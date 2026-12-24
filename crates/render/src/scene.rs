@@ -754,6 +754,9 @@ fn paint_blocks(
                 let decor = layout::paragraph_decor(blocks, i, units, decor_clip);
                 paint_paragraph_decor(&decor, base_x, base_y, units, cmds);
                 let ground = p.shading.map_or(ground, |f| {
+                    if f.shade.lines.is_some() {
+                        return Ground::unknown();
+                    }
                     /* The text area: `paragraph_decor` fills that at least,
                     cut to the same clip. */
                     let (lo, hi) = decor_clip.unwrap_or((f32::NEG_INFINITY, f32::INFINITY));
@@ -761,7 +764,7 @@ fn paint_blocks(
                     let x1 = (p.origin.x + p.size.width - f.inset[1]).min(hi);
                     let y = base_y + p.origin.y;
                     let area = [base_x + x0, y, base_x + x1, y + p.size.height];
-                    Ground::filled(filled(area, units), f.rgba)
+                    Ground::filled(filled(area, units), f.shade.rgba)
                 });
                 paint_paragraph(p, base_x, base_y, ground, units, cmds);
             }
@@ -780,12 +783,9 @@ fn paint_paragraph_decor(
     units: BorderUnits,
     cmds: &mut Vec<DisplayCmd>,
 ) {
-    for ([x0, y0, x1, y1], [r, g, b, a]) in &decor.fills {
+    for ([x0, y0, x1, y1], shade) in &decor.fills {
         let area = [base_x + x0, base_y + y0, base_x + x1, base_y + y1];
-        cmds.push(DisplayCmd::FillRect {
-            rect: filled(area, units),
-            paint: Paint::solid(Color::from_rgba8(*r, *g, *b, *a)),
-        });
+        paint_shade(filled(area, units), *shade, units, cmds);
     }
     for e in decor.edges.iter().chain(&decor.bars) {
         e.pieces([base_x, base_y], units, &mut |p| push_border_piece(p, cmds));
@@ -813,30 +813,31 @@ fn paint_table(
             if matches!(cell.v_merge, engine::VMergeRole::Continue) {
                 continue;
             }
-            let cell_x = row_x + cell.origin.x;
-            let cell_y = row_y + cell.origin.y;
             let (at, size) = cell.frame();
             let (x0, y0) = (row_x + at.x, row_y + at.y);
             let rect = filled([x0, y0, x0 + size.width, y0 + size.height], units);
             /* Shading first — behind content. */
-            if let Some([r, g, b, a]) = cell.shading {
-                cmds.push(DisplayCmd::FillRect {
-                    rect,
-                    paint: Paint::solid(Color::from_rgba8(r, g, b, a)),
-                });
+            if let Some(shade) = cell.shade() {
+                paint_shade(rect, shade, units, cmds);
             }
-            /* Recurse — paragraphs + nested tables. Phase 2 audit
-            (gap B.1/B.2) — content origin is offset by the cell's
-            resolved `<w:tcMar>` / `<w:tblCellMar>` padding so text
-            doesn't render flush against the border. */
-            let content_x = cell_x + cell.padding_left;
-            let content_y = cell_y + cell.padding_top;
+            /* Recurse — paragraphs + nested tables, where the cell says its
+            content lies (issue #1061: turned text in a space of its own,
+            whose ground the areas on the page do not tell). */
             let mut host = Host {
                 limit: None,
                 decor_clip: cell.decor_clip(),
-                ground: cell
-                    .shading
-                    .map_or(ground, |rgba| Ground::filled(rect, rgba)),
+                ground: match cell.shade() {
+                    _ if cell.turn.is_some() => Ground::unknown(),
+                    None => ground,
+                    Some(shade) if shade.lines.is_some() => Ground::unknown(),
+                    Some(shade) => Ground::filled(rect, shade.rgba),
+                },
+            };
+            let inside = cell.content_transform();
+            let content = |host: Host<'_>, cmds: &mut Vec<DisplayCmd>| {
+                under_transform(inside, row_x, row_y, cmds, |dx, dy, cmds| {
+                    paint_blocks(&cell.content, dx, dy, host, units, cmds);
+                });
             };
             if row.clips(cell) {
                 /* Issue #169 — `<w:trHeight w:hRule="exact">`: the row
@@ -847,10 +848,10 @@ fn paint_table(
                 clip, Vello / PDF clip exactly. */
                 host.limit = Some(cell.content_limit());
                 cmds.push(DisplayCmd::PushClip { rect });
-                paint_blocks(&cell.content, content_x, content_y, host, units, cmds);
+                content(host, cmds);
                 cmds.push(DisplayCmd::PopClip);
             } else {
-                paint_blocks(&cell.content, content_x, content_y, host, units, cmds);
+                content(host, cmds);
             }
             for line in cell.diagonals([row_x, row_y]) {
                 paint_diagonal(&line, units, cmds);
@@ -860,6 +861,23 @@ fn paint_table(
     /* The lines go over the content; `layout::table_border` knows how they
     cross. */
     layout::table_border_pieces(t, [tx, ty], units, &mut |p| push_border_piece(p, cmds));
+}
+
+/// A `<w:shd>` over `rect`: its colour, and the lines of its pattern
+/// (issue #1060).
+fn paint_shade(rect: Rect, shade: engine::Shade, units: BorderUnits, cmds: &mut Vec<DisplayCmd>) {
+    let fill = layout::shade_fill([rect.x0, rect.y0, rect.x1, rect.y1], shade, units);
+    let [r, g, b, a] = fill.rgba;
+    cmds.push(DisplayCmd::FillRect {
+        rect,
+        paint: Paint::solid(Color::from_rgba8(r, g, b, a)),
+    });
+    if let Some(lines) = fill.lines {
+        cmds.push(DisplayCmd::DrawPath {
+            item: Arc::new(lines),
+            at: Point::ZERO,
+        });
+    }
 }
 
 /// Issue #988 — a line across a cell, cut at the cell's frame.

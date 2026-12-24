@@ -17,6 +17,7 @@ import {
     BreaksMenu,
     CapsButtons,
     CaptionButton,
+    CellBordersButton,
     ChangeButtons,
     ChangeCaseMenu,
     ClearFormattingButton,
@@ -91,6 +92,7 @@ import {
     TableDesignButton,
     TableLayoutButton,
     TextBoxButton,
+    TextDirectionButton,
     ThemeMenu,
     TocButton,
     TrackChangesButton,
@@ -336,6 +338,7 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
             <RibbonTab label="Table" when={state.cellProperties() !== undefined}>
                 <RibbonGroup label="Design" icon={<Icon name="table-design" />} keep={1}>
                     <TableDesignButton />
+                    <CellBordersButton />
                 </RibbonGroup>
                 <RibbonGroup
                     label="Rows and columns"
@@ -346,6 +349,7 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                 </RibbonGroup>
                 <RibbonGroup label="Table layout" icon={<Icon name="table-layout" />} keep={1}>
                     <TableLayoutButton />
+                    <TextDirectionButton />
                 </RibbonGroup>
             </RibbonTab>
 

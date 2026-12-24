@@ -40,6 +40,7 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
         underline,
         strike,
         bg_color,
+        bg_pattern,
         highlight,
         font_family,
         font_family_cs,
@@ -74,7 +75,7 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
     italic_cs.hash(h);
     underline.hash(h);
     strike.hash(h);
-    bg_color.hash(h);
+    (bg_color, bg_pattern).hash(h);
     highlight.hash(h);
     font_family.hash(h);
     font_family_cs.hash(h);

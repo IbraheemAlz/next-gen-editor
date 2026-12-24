@@ -7,8 +7,9 @@
 //! resolver can reuse them without depending on `parts::document`.
 
 use crate::error::{DocxWarning, warn};
+use crate::schema::ct_shd::read_shd;
 use crate::schema::measure::describe;
-use engine::text_ground::{AUTOMATIC, NO_COLOR, highlight_color};
+use engine::text_ground::{AUTOMATIC, highlight_color};
 use engine::{FontFamily, SpanStyle, UnderlineStyle, VertAlign};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
@@ -232,21 +233,6 @@ fn text_color(v: &str) -> Option<[u8; 4]> {
     parse_hex_color(v).or(auto.then_some(AUTOMATIC))
 }
 
-/// The run shading a `<w:shd>` says (issue #1026): its fill, and "none" for
-/// Word's own way to say so, `clear` with both colours `auto`. Any other
-/// pattern without a fill says nothing: a style's shading shows through
-/// `w:val="nil"` (measured in Word for the web, 2026-12-24).
-fn run_shading(e: &BytesStart<'_>) -> Option<[u8; 4]> {
-    let says = |name: &[u8], word: &str| {
-        attr_val(e, name).is_some_and(|v| v.trim().eq_ignore_ascii_case(word))
-    };
-    let fill = attr_val(e, b"w:fill").and_then(|v| parse_hex_color(&v));
-    fill.or_else(|| {
-        (says(b"w:val", "clear") && says(b"w:fill", "auto") && says(b"w:color", "auto"))
-            .then_some(NO_COLOR)
-    })
-}
-
 pub fn family_from_docx(name: &str) -> Option<FontFamily> {
     /* Issue #23 — resolve the three seed faces by name and preserve every
     other `<w:rFonts w:ascii>` value as a `Custom` face (verbatim display
@@ -409,7 +395,13 @@ pub fn apply_rpr(name: &[u8], e: &BytesStart, style: &mut SpanStyle) {
         b"w:highlight" => {
             style.highlight = attr_val(e, b"w:val").and_then(|v| highlight_color(&v));
         }
-        b"w:shd" => style.bg_color = run_shading(e),
+        b"w:shd" => {
+            let (fill, pattern) = read_shd(e);
+            /* `nil` says nothing: a style's shading shows through it
+            (measured in Word for the web, 2026-12-24). */
+            let pattern = pattern.filter(|p| fill.is_some() || p.val != "nil");
+            (style.bg_color, style.bg_pattern) = (fill, pattern.map(Box::new));
+        }
         b"w:rFonts" => {
             /* Audit gap A.M2 — accept ANY font name, not just the
             three the engine has loaded. Resolved names hit

@@ -60,6 +60,8 @@ mod symbol_marker_tests;
 /* Issues #639 / #808 - the document's tab grid and bar stops, read and
 written back. */
 #[cfg(test)]
+mod shading_tests;
+#[cfg(test)]
 mod tab_stop_tests;
 #[doc(hidden)]
 pub mod test_fixtures;

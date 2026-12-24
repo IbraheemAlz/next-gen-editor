@@ -48,20 +48,14 @@ fn on_line(line: &LineGeom, y: f32) -> bool {
     line.y_top <= y && y < line.y_top + line.height
 }
 
-/// The part of `[start, end)` of `path` on `line`, as one rectangle.
-fn rect_on_line(
-    geom: &[LineGeom],
-    line: &LineGeom,
-    path: &BridgeBlockPath,
-    (start, end): (u32, u32),
-) -> Option<BridgeRect> {
+/// The part of `[start, end)` of its paragraph on `line`, as one rectangle.
+fn rect_on_line(line: &LineGeom, (start, end): (u32, u32)) -> Option<BridgeRect> {
     let pos = |offset| BridgeLogicalPos {
-        path: path.clone(),
+        path: line.path.clone(),
         offset,
     };
-    selection_rects_geom(geom, &pos(start), &pos(end))
+    selection_rects_geom(core::slice::from_ref(line), &pos(start), &pos(end))
         .into_iter()
-        .filter(|r| r.y == line.y_top)
         .reduce(|a, b| {
             let (x, y) = (a.x.min(b.x), a.y.min(b.y));
             BridgeRect {
@@ -353,7 +347,7 @@ impl Engine {
         let link = self
             .with_selection_doc(|d| d.paragraph_at_path(&path)?.link_touching(sel.caret.offset))?;
         let rect = caret_line(geom, &sel.caret, self.caret_line_hint)
-            .and_then(|line| rect_on_line(geom, line, &sel.caret.path, (link.start, link.end)));
+            .and_then(|line| rect_on_line(line, (link.start, link.end)));
         Some(self.link_info(&path, &link, rect))
     }
 
@@ -437,10 +431,11 @@ impl Engine {
         };
         let (x, y) = (at.x, at.y + page_top);
         let geom = self.geometry_at_point(BridgePoint { x, y })?;
-        let Some(line) = nearest_line(&geom, x, y).filter(|l| on_line(l, y)) else {
+        let Some(line) = nearest_line(&geom, x, y) else {
             return Ok(None);
         };
-        let Some(byte) = char_start_under_x(line, x) else {
+        let (x, y) = line.local(x, y);
+        let Some(byte) = char_start_under_x(line, x).filter(|_| on_line(line, y)) else {
             return Ok(None);
         };
         let path = bridge_to_engine_path(line.path.clone());
@@ -452,7 +447,7 @@ impl Engine {
             let link = links.find(|l| l.start <= byte && byte < l.end);
             (link, note_nav::reference_at(p, byte))
         });
-        let rect = |start, end| rect_on_line(&geom, line, &line.path, (start, end));
+        let rect = |start, end| rect_on_line(line, (start, end));
         let link = link.map(|l| self.link_info(&path, &l, rect(l.start, l.end)));
         let note = note.map(|anchor| (anchor, rect(byte, byte + note_nav::MARK)));
         Ok(Some((link, note)))

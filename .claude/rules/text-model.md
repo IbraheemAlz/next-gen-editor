@@ -53,8 +53,9 @@ paths:
   style with Word's English name (`heading 1` under `berschrift1`), for `Normal` the default style. A gallery row says it
   (`builtin_id`): a label or a key asks for that, never for the row's id.
 - **Two colours lie behind text (#1026):** `SpanStyle::highlight` (`<w:highlight>`) over `bg_color` (`<w:shd>`), each with a
-  "none" (`NO_COLOR`) that switches off what a style gives. Painters, clipboard and exports read `shading()`; a tool sets
-  both through `with_color_behind` (Word's 16 colours are a highlight, any other a shading).
+  "none" (`NO_COLOR`, also the "No Color" of cells and paragraphs, #955) that switches off what a style gives. Painters,
+  clipboard and exports read `shading(theme)`; a tool sets both through `with_color_behind` (Word's 16 colours are a
+  highlight, any other a shading).
 - **A font is ONE family, however it is named (#430).** What a command names (an id from the font list, a name) becomes a
   family in `Engine::picked_family`: a loaded face says its own name, `FontFamily::from_id` reads any other text (the
   spelling of the substitution table, else as it stands). The family's id is the slug of its name, before and after a

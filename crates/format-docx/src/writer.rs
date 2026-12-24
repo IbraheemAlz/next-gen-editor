@@ -19,12 +19,14 @@ use crate::opc::splice::{
 use crate::parts::document::parse_sect_pr_fragment;
 use crate::parts::footnotes::emit_note_pr;
 use crate::parts::omml;
+use crate::parts::row_exceptions;
 use crate::schema::NsFamily;
 use crate::schema::block_envelope::EnvelopeStack;
 use crate::schema::breaks::BreakKind;
 use crate::schema::comment_anchors;
 use crate::schema::ct_ppr::ppr_child_rank;
 use crate::schema::ct_rpr::{mark_rpr_style, rpr_child_rank, unmodeled_rpr_children};
+use crate::schema::ct_shd::{push_theme_ref, shd_xml};
 use crate::schema::ct_tbl::{tbl_pr_child_rank, tc_pr_child_rank, tr_pr_child_rank};
 use crate::schema::drawing::scan_drawing;
 use crate::schema::drawing_patch::{patch_drawing, source_rect, transform_attrs};
@@ -519,15 +521,8 @@ fn rpr_children(style: &SpanStyle) -> PrChildren {
         };
         ch.push(rank(b"w:u"), format!("<w:u w:val=\"{v}\"/>"));
     }
-    if style.bg_color.is_some() {
-        /* "None" is `auto`: a file has no transparent black. */
-        let fill = style.fill().map_or("auto".to_owned(), |[r, g, b, _]| {
-            format!("{r:02X}{g:02X}{b:02X}")
-        });
-        ch.push(
-            rank(b"w:shd"),
-            format!("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{fill}\"/>"),
-        );
+    if let Some(shd) = shd_xml(style.bg_color, style.bg_pattern.as_deref()) {
+        ch.push(rank(b"w:shd"), shd);
     }
     /* Audit gap A.M1 — `<w:vertAlign>` after shading per OOXML §17.3.2.42
     ordering. Skip when the resolved value is the implicit baseline (the
@@ -560,9 +555,11 @@ pub(crate) fn color_xml(style: &SpanStyle) -> String {
         Some([r, g, b, _]) => format!("<w:color w:val=\"{r:02X}{g:02X}{b:02X}\""),
         None => String::from("<w:color w:val=\"auto\""),
     };
-    if let Some(t) = style.color_theme.as_deref() {
-        push_theme_color(t, &mut s);
-    }
+    push_theme_ref(
+        style.color_theme.as_deref(),
+        ["Color", "Tint", "Shade"],
+        &mut s,
+    );
     s.push_str("/>");
     s
 }
@@ -655,24 +652,6 @@ fn push_text_element(text: &str, delete_kind: bool, src: Option<&SourceRun>, out
     out.push_str("</");
     out.push_str(tag);
     out.push('>');
-}
-
-/// The attributes that say a colour is the theme's, as read (issue #355) or as
-/// picked in a palette (issue #938).
-pub(crate) fn push_theme_color(theme: &engine::ThemeColorRef, out: &mut String) {
-    for (attr, value) in [
-        ("w:themeColor", Some(&theme.color)),
-        ("w:themeTint", theme.tint.as_ref()),
-        ("w:themeShade", theme.shade.as_ref()),
-    ] {
-        if let Some(v) = value {
-            out.push(' ');
-            out.push_str(attr);
-            out.push_str("=\"");
-            push_escaped_attr(v, out);
-            out.push('"');
-        }
-    }
 }
 
 /// Escape `&` `<` `>` `"` for an XML attribute value. Quotes matter here
@@ -1134,29 +1113,8 @@ fn ppr_children(
         s.push_str("</w:pBdr>");
         ch.push(rank(b"w:pBdr"), s);
     }
-    /* Paragraph shading mirrors the rPr / tcPr `<w:shd>` emitters: the
-    arbitrary RGB rides `w:fill` with a `clear` pattern; alpha has no
-    OOXML slot. Issue #419 — a modeled pattern (`w:val` + `w:color`)
-    is written instead of `clear` / `auto`. */
-    if props.shading.is_some() || props.shading_pattern.is_some() {
-        let hex = |c: Option<[u8; 4]>| {
-            c.map_or_else(
-                || "auto".to_string(),
-                |[r, g, b, _]| format!("{r:02X}{g:02X}{b:02X}"),
-            )
-        };
-        let (val, color) = props
-            .shading_pattern
-            .as_ref()
-            .map_or(("clear", None), |p| (p.val.as_str(), p.color));
-        let mut s = String::from("<w:shd w:val=\"");
-        push_escaped_attr(val, &mut s);
-        s.push_str(&format!(
-            "\" w:color=\"{}\" w:fill=\"{}\"/>",
-            hex(color),
-            hex(props.shading)
-        ));
-        ch.push(rank(b"w:shd"), s);
+    if let Some(shd) = shd_xml(props.shading, props.shading_pattern.as_ref()) {
+        ch.push(rank(b"w:shd"), shd);
     }
     /* Audit gap A.M3 — `<w:tabs>` custom stops, child order preserved.
     Empty list ⇒ no element. `Clear` kind round-trips so a user-defined
@@ -4236,11 +4194,20 @@ fn emit_table_row(row: &TableRow, out: &mut String, hyperlink_rel_map: &LinkIds)
         attrs_xml(&m.attrs, out);
     }
     out.push('>');
-    /* Issue #103 — `<w:tblPrEx>` (CT_Row: tblPrEx?, trPr?, cells) is
-    unmodeled: always its source bytes. */
-    if let Some(ex) = markup.and_then(|m| m.tbl_pr_ex.as_ref()) {
-        push_utf8(&ex.lead, out);
-        push_utf8(&ex.xml, out);
+    /* Issues #103 / #1062 — `<w:tblPrEx>` (CT_Row: tblPrEx?, trPr?, cells):
+    its source bytes, or what an edit left of it. */
+    let own = row.props.exceptions.as_deref();
+    let source = markup.and_then(|m| m.tbl_pr_ex.as_ref());
+    match source.filter(|ex| row_exceptions::still_says(&ex.xml, own)) {
+        Some(ex) => {
+            push_utf8(&ex.lead, out);
+            push_utf8(&ex.xml, out);
+        }
+        None => {
+            if let Some(own) = own {
+                row_exceptions::emit_row_exceptions(&own.children, out);
+            }
+        }
     }
     emit_source_element(
         markup.and_then(|m| m.tr_pr.as_ref()),
@@ -4397,7 +4364,9 @@ fn emit_tc_pr(props: &engine::CellProperties, source: Option<&[u8]>, out: &mut S
         || props.width.is_some()
         || props.borders.is_some()
         || props.shading.is_some()
+        || props.shading_pattern.is_some()
         || props.own_v_align().is_some()
+        || !props.text.is_silent()
         || props.cell_margins.is_some()
         || props.grab_bag.is_some();
     if !has {
@@ -4406,8 +4375,7 @@ fn emit_tc_pr(props: &engine::CellProperties, source: Option<&[u8]>, out: &mut S
     /* Issue #84 — CT_TcPrBase is a strict sequence; the sink orders the
     modeled children (tcW, gridSpan, vMerge, tcBorders, shd, tcMar,
     vAlign — `tcMar` precedes `vAlign` in the schema) and slots grab-bag
-    fragments (`<w:noWrap>`, `<w:textDirection>`, `<w:hideMark>`, …) at
-    their own rank. */
+    fragments (`<w:cnfStyle>`, `<w:hideMark>`, …) at their own rank. */
     let rank = tc_pr_child_rank;
     let mut ch = PrChildren::new();
     if let Some(w) = props.width {
@@ -4431,11 +4399,8 @@ fn emit_tc_pr(props: &engine::CellProperties, source: Option<&[u8]>, out: &mut S
         emit_cell_borders("w:tcBorders", b, &mut s);
         ch.push(rank(b"w:tcBorders"), s);
     }
-    if let Some([r, g, b, _]) = props.shading {
-        ch.push(
-            rank(b"w:shd"),
-            format!("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{r:02X}{g:02X}{b:02X}\"/>"),
-        );
+    if let Some(shd) = shd_xml(props.shading, props.shading_pattern.as_deref()) {
+        ch.push(rank(b"w:shd"), shd);
     }
     if let Some(place) = props.own_v_align() {
         let val = match place {
@@ -4449,6 +4414,22 @@ fn emit_tc_pr(props: &engine::CellProperties, source: Option<&[u8]>, out: &mut S
         let mut s = String::new();
         emit_cell_margins("w:tcMar", m, &mut s);
         ch.push(rank(b"w:tcMar"), s);
+    }
+    /* Issue #1061 — how the text runs. */
+    if let Some(way) = props.text.direction {
+        ch.push(
+            rank(b"w:textDirection"),
+            format!("<w:textDirection w:val=\"{}\"/>", way.token()),
+        );
+    }
+    for (name, said) in [
+        ("w:noWrap", props.text.no_wrap),
+        ("w:tcFitText", props.text.fit),
+    ] {
+        if let Some(on) = said {
+            let off = if on { "" } else { " w:val=\"0\"" };
+            ch.push(rank(name.as_bytes()), format!("<{name}{off}/>"));
+        }
     }
     ch.push_bag(&props.grab_bag, tc_pr_child_rank);
     ch.adopt(source, |xml| {
@@ -4519,6 +4500,11 @@ pub(crate) fn emit_border_edge(elem: &str, edge: &Option<BorderStroke>, out: &mu
     if let Some([r, g, b, _]) = s.color {
         attrs.push_str(&format!(" w:color=\"{r:02X}{g:02X}{b:02X}\""));
     }
+    push_theme_ref(
+        s.color_theme.as_deref(),
+        ["Color", "Tint", "Shade"],
+        &mut attrs,
+    );
     if s.shadow {
         attrs.push_str(" w:shadow=\"1\"");
     }
@@ -7146,8 +7132,10 @@ mod tests {
         );
         assert_eq!(
             engine::GrabBag::fragments_of(&table.rows[0].cells[0].props.grab_bag),
-            &[b"<w:hideMark/>".to_vec(), b"<w:noWrap/>".to_vec()]
+            &[b"<w:hideMark/>".to_vec()],
+            "issue #1061 — noWrap is modeled"
         );
+        assert_eq!(table.rows[0].cells[0].props.text.no_wrap, Some(true));
         assert!(
             xml.contains(
                 r#"<w:tblPr><w:bidiVisual/><w:tblW w:w="0" w:type="auto"/><w:jc w:val="center"/><w:tblLook w:val="04A0"/></w:tblPr>"#

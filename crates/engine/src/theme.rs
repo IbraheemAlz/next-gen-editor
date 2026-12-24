@@ -488,6 +488,24 @@ impl DocumentTheme {
     }
 }
 
+/// The colour of `r`, which stands over `named`, the one a producer writes
+/// beside it. Where the two say the same but for the rounding of a tint or a
+/// shade, it is the producer's: Word's own arithmetic is not published
+/// ([`apply_theme_shade`]).
+pub(crate) fn color_over(
+    theme: Option<&DocumentTheme>,
+    r: Option<&ThemeColorRef>,
+    named: Option<[u8; 4]>,
+) -> Option<[u8; 4]> {
+    let ours = r.zip(theme).and_then(|(r, t)| t.resolve_color(r));
+    let same = |a: [u8; 4], b: [u8; 4]| (0..4).all(|i| a[i].abs_diff(b[i]) <= 2);
+    match (ours, named) {
+        (Some(a), Some(b)) if same(a, b) => named,
+        (Some(_), _) => ours,
+        (None, _) => named,
+    }
+}
+
 /// `w:themeShade` (§17.3.2.6): darken toward black by scaling the HSL
 /// lightness — `L' = L · s`, `s = shade / 255` — computed on the sRGB
 /// values (not linear light), channels truncated.
@@ -571,11 +589,7 @@ impl crate::SpanStyle {
     /// `w:val` RGB, else `None`: the automatic colour, which depends on what
     /// the text stands on ([`crate::text_ground::automatic_text_color`]).
     pub fn resolve_color(&self, theme: Option<&DocumentTheme>) -> Option<[u8; 4]> {
-        self.color_theme
-            .as_deref()
-            .zip(theme)
-            .and_then(|(r, t)| t.resolve_color(r))
-            .or(self.named_color())
+        color_over(theme, self.color_theme.as_deref(), self.named_color())
     }
 }
 

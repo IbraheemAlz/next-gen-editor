@@ -280,6 +280,8 @@ export type {
     BridgeBorderStyle,
     BridgeCellBorders,
     BridgeBorderStroke,
+    CellFill,
+    CellTextDirection,
     CellMarginSides,
     ParagraphSortKey,
     TextFieldsReport,

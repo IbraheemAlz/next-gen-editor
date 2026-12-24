@@ -265,6 +265,8 @@ fn hostile_borders(u: &mut Unstructured) -> BridgeCellBorders {
         left: border_stroke(u),
         bottom: border_stroke(u),
         right: border_stroke(u),
+        tl2br: border_stroke(u),
+        tr2bl: border_stroke(u),
         between: border_stroke(u),
     }
 }
@@ -1796,6 +1798,7 @@ fn gen_table_command(u: &mut Unstructured) -> Option<Command> {
                         },
                         false => CellMarginsPatch::Table,
                     }),
+                    text_direction: some(u).then(|| u.arbitrary().unwrap_or_default()),
                 }),
                 cell_margins: some(u).then(|| cell_margins(u)),
             },

@@ -87,7 +87,8 @@ impl LinkLook {
             italic_cs: _,
             underline: _,
             strike: _,
-            bg_color: _,
+            bg_color,
+            bg_pattern,
             highlight: _,
             font_family: _,
             font_family_cs: _,
@@ -116,7 +117,6 @@ impl LinkLook {
             italic_cs,
             underline,
             strike,
-            bg_color,
             highlight,
             font_family,
             font_family_cs,
@@ -130,6 +130,13 @@ impl LinkLook {
             lang,
             vanish,
         );
+        /* One `<w:shd>`. */
+        if (bg_color.is_some() || bg_pattern.is_some())
+            && (!repeats || (&out.bg_color, &out.bg_pattern) == (bg_color, bg_pattern))
+        {
+            out.bg_color = None;
+            out.bg_pattern = None;
+        }
         /* `w:val` and the theme reference are ONE colour. */
         if (color.is_some() || color_theme.is_some())
             && (!repeats || (&out.color, &out.color_theme) == (color, color_theme))

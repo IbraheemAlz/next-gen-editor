@@ -2332,14 +2332,9 @@ fn emit_block_shading(
     /* `<w:pPr><w:shd>` — the rects `render/scene.rs` fills, borders and
     glyphs drawn on top in the later passes. */
     let decor = layout::paragraph_decor(blocks, i, units, clip);
-    for ([x0, y0, x1, y1], [r, g, b, _]) in decor.fills {
-        content.set_fill_rgb(
-            f32::from(r) / 255.0,
-            f32::from(g) / 255.0,
-            f32::from(b) / 255.0,
-        );
-        content.rect(origin_x + x0, page_h - (origin_y + y1), x1 - x0, y1 - y0);
-        content.fill_nonzero();
+    for ([x0, y0, x1, y1], shade) in decor.fills {
+        let area = [origin_x + x0, origin_y + y0, origin_x + x1, origin_y + y1];
+        drawing::emit_shade(content, page_h, area, shade, units);
     }
     /* Issue #880 — the lines of bar tab stops belong to this pass: the text
     runs over them. */
@@ -2395,7 +2390,8 @@ fn emit_paragraph_text(
     let para_y = origin_y + para.origin.y;
     let id = para.source_paragraph_id;
     if let Some(sem) = res.sem {
-        sem.paragraph_placed(para, para_x, para_y);
+        let outer = res.drawings.borrow().outer;
+        sem.paragraph_placed(para, para_x, para_y, outer);
     }
     /* Issue #360 — in a tagged export the highlight, leader and
     decoration passes are artifacts; the marker and line glyphs are the
@@ -3137,16 +3133,13 @@ fn emit_table_shading(
             if matches!(cell.v_merge, engine::VMergeRole::Continue) {
                 continue;
             }
-            let Some([r, g, b, _]) = cell.shading else {
+            let Some(shade) = cell.shade() else {
                 continue;
             };
-            content.set_fill_rgb(
-                f32::from(r) / 255.0,
-                f32::from(g) / 255.0,
-                f32::from(b) / 255.0,
-            );
-            cell_rect(content, page_h, cell, row_x, row_y);
-            content.fill_nonzero();
+            let (at, size) = cell.frame();
+            let (x0, y0) = (row_x + at.x, row_y + at.y);
+            let area = [x0, y0, x0 + size.width, y0 + size.height];
+            drawing::emit_shade(content, page_h, area, shade, units);
         }
     }
     /* Recurse — cell paragraphs + nested tables carry their own shading.
@@ -3158,25 +3151,27 @@ fn emit_table_shading(
             if matches!(cell.v_merge, engine::VMergeRole::Continue) {
                 continue;
             }
-            let cell_x = row_x + cell.origin.x;
-            let cell_y = row_y + cell.origin.y;
-            /* Content sits inside the resolved <w:tcMar> padding — the
-            frame rect above stays unpadded (fills cover the whole cell),
-            but nested content recurses from the padded origin, matching
-            render/scene.rs paint_table. */
-            let content_x = cell_x + cell.padding_left;
-            let content_y = cell_y + cell.padding_top;
-            with_cell_clip(content, page_h, row, cell, row_x, row_y, |content, i, _| {
-                emit_block_shading(
-                    content,
-                    page_h,
-                    [content_x, content_y],
-                    &cell.content,
-                    i,
-                    cell.decor_clip(),
-                    units,
-                );
-            });
+            /* The fills above cover the whole cell; what stands in it lies
+            where the cell says, as in render/scene.rs paint_table. */
+            with_cell_content(
+                content,
+                page_h,
+                row,
+                cell,
+                [row_x, row_y],
+                None,
+                |content, i, _, at| {
+                    emit_block_shading(
+                        content,
+                        page_h,
+                        at,
+                        &cell.content,
+                        i,
+                        cell.decor_clip(),
+                        units,
+                    );
+                },
+            );
         }
     }
 }
@@ -3204,27 +3199,21 @@ fn emit_table_text(
             if matches!(cell.v_merge, engine::VMergeRole::Continue) {
                 continue;
             }
-            let cell_x = row_x + cell.origin.x;
-            let cell_y = row_y + cell.origin.y;
-            /* Issue #31 — content origin is offset by the cell's resolved
-            <w:tcMar>/<w:tblCellMar> padding (boxes.rs contract: inner
-            origins are frame-relative, the consumer adds the padding),
-            exactly like render/scene.rs paint_table's content pass. */
-            let content_x = cell_x + cell.padding_left;
-            let content_y = cell_y + cell.padding_top;
-            with_cell_clip(
+            /* Issue #31 — where the cell says its content lies, exactly like
+            render/scene.rs paint_table's content pass. */
+            with_cell_content(
                 content,
                 page_h,
                 row,
                 cell,
-                row_x,
-                row_y,
-                |content, _, inner| match inner {
+                [row_x, row_y],
+                Some(res),
+                |content, _, inner, [x, y]| match inner {
                     LayoutBlock::Paragraph(p) => {
-                        emit_paragraph_text(content, page_h, content_x, content_y, p, res);
+                        emit_paragraph_text(content, page_h, x, y, p, res);
                     }
                     LayoutBlock::Table(nested) => {
-                        emit_table_text(content, page_h, content_x, content_y, nested, res);
+                        emit_table_text(content, page_h, x, y, nested, res);
                     }
                 },
             );
@@ -3257,36 +3246,75 @@ fn repeats_a_row(row: &layout::TableRowBox, sem: &semantic::SemCtx<'_>) -> bool 
 /// are dropped (`LayoutBlock::clip_lines_at`, the same cut the renderer
 /// makes) and the straddling line is cut by the clip path. Rows that grow
 /// to fit pass straight through, byte-identical to the unclipped path.
-/// `emit` also gets the block's index in `cell.content`; the row stands at
-/// `(row_x, row_y)`.
-fn with_cell_clip(
+/// `emit` also gets the block's index in `cell.content` and where the content
+/// begins; the row stands at `at`.
+///
+/// Issue #1061 — the content of a turned cell is emitted in a space of its
+/// own that a `cm` puts in its place, as a drawing's turned text is
+/// (`drawing::emit_drawing_text`); `res` when it holds anything that asks
+/// where on the page it stands.
+fn with_cell_content(
     content: &mut Content,
     page_h: f32,
     row: &layout::TableRowBox,
     cell: &layout::TableCellBox,
-    row_x: f32,
-    row_y: f32,
-    mut emit: impl FnMut(&mut Content, usize, &LayoutBlock),
+    at: [f32; 2],
+    res: Option<&Res<'_>>,
+    mut emit: impl FnMut(&mut Content, usize, &LayoutBlock, [f32; 2]),
 ) {
-    if !row.clips(cell) {
-        for (i, inner) in cell.content.iter().enumerate() {
-            emit(content, i, inner);
-        }
+    let clips = row.clips(cell);
+    let inside = cell
+        .content_transform()
+        .then(layout::Transform::translate(at[0], at[1]));
+    if cell.content.is_empty() || !inside.is_finite() {
         return;
     }
-    content.save_state();
-    cell_rect(content, page_h, cell, row_x, row_y);
-    content.clip_nonzero();
-    content.end_path();
-    let limit = cell.content_limit();
+    if clips || cell.turn.is_some() {
+        content.save_state();
+    }
+    if clips {
+        cell_rect(content, page_h, cell, at[0], at[1]);
+        content.clip_nonzero();
+        content.end_path();
+    }
+    let mut before = None;
+    let start = if let Some((x, y)) = inside.as_translation() {
+        [x, y]
+    } else {
+        let turned = drawing::flip(page_h)
+            .then(inside)
+            .then(drawing::flip(page_h));
+        if let Some(res) = res {
+            let mut drawings = res.drawings.borrow_mut();
+            before = Some(drawings.outer);
+            drawings.outer = turned.then(drawings.outer);
+        }
+        content.transform(turned.0);
+        [0.0, 0.0]
+    };
+    let limit = if clips {
+        cell.content_limit()
+    } else {
+        f32::INFINITY
+    };
     for (i, inner) in cell.content.iter().enumerate() {
-        match inner.clip_lines_at(limit) {
-            Some(clipped) => emit(content, i, &clipped),
-            None if inner.origin().y < limit => emit(content, i, inner),
+        let cut = if clips {
+            inner.clip_lines_at(limit)
+        } else {
+            None
+        };
+        match cut {
+            Some(clipped) => emit(content, i, &clipped, start),
+            None if inner.origin().y < limit => emit(content, i, inner, start),
             None => {}
         }
     }
-    content.restore_state();
+    if let (Some(res), Some(outer)) = (res, before) {
+        res.drawings.borrow_mut().outer = outer;
+    }
+    if clips || cell.turn.is_some() {
+        content.restore_state();
+    }
 }
 
 /// The path of a cell's own box, what its fill and its clip cover
@@ -3323,23 +3351,27 @@ fn emit_table_borders(
             if matches!(cell.v_merge, engine::VMergeRole::Continue) {
                 continue;
             }
-            let cell_x = row_x + cell.origin.x;
-            let cell_y = row_y + cell.origin.y;
             /* Recurse — cell paragraphs + nested tables carry their own
-            borders. Same padded content origins as `emit_table_text`. */
-            let content_x = cell_x + cell.padding_left;
-            let content_y = cell_y + cell.padding_top;
-            with_cell_clip(content, page_h, row, cell, row_x, row_y, |content, i, _| {
-                emit_block_borders(
-                    content,
-                    page_h,
-                    [content_x, content_y],
-                    &cell.content,
-                    i,
-                    cell.decor_clip(),
-                    units,
-                );
-            });
+            borders. */
+            with_cell_content(
+                content,
+                page_h,
+                row,
+                cell,
+                [row_x, row_y],
+                None,
+                |content, i, _, at| {
+                    emit_block_borders(
+                        content,
+                        page_h,
+                        at,
+                        &cell.content,
+                        i,
+                        cell.decor_clip(),
+                        units,
+                    );
+                },
+            );
             for line in cell.diagonals([row_x, row_y]) {
                 stroke_diagonal(content, page_h, cell, [row_x, row_y], &line, units);
             }
@@ -5583,7 +5615,7 @@ mod tests {
             unreachable!("fixture emits one paragraph block");
         };
         para.shading = Some(layout::ParagraphFill {
-            rgba: [0xE8, 0xF0, 0xFF, 0xFF],
+            shade: [0xE8, 0xF0, 0xFF, 0xFF].into(),
             inset: [0.0; 2],
             lines: [[0.0; 2]; 2],
             scale: 1.0,

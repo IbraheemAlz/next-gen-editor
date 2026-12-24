@@ -2304,6 +2304,11 @@ pub struct TablePropertiesPatch {
 /// Wire shape for `engine::CellBorders` — per-edge strokes for one
 /// cell or paragraph. Phase 5 PR 3b: cell-level only; the `inside_*` edges
 /// apply only at table level and have no wire path yet.
+///
+/// In [`Command::SetCellBorders`] a side that is absent has no line; in
+/// [`crate::TableCellsPatch`] it stays as it is and a stroke of style `None`
+/// takes the line away, and [`crate::TablePropertiesReport`] says so in the
+/// same words, an absent one being a line the cells do not share.
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub struct BridgeCellBorders {
@@ -2311,6 +2316,16 @@ pub struct BridgeCellBorders {
     pub left: Option<BridgeBorderStroke>,
     pub bottom: Option<BridgeBorderStroke>,
     pub right: Option<BridgeBorderStroke>,
+    /// Issue #1067 — `<w:tl2br>`: from the top left corner to the bottom
+    /// right one. Absent in a command: it stays as it is, also in
+    /// [`Command::SetCellBorders`]. Cells only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub tl2br: Option<BridgeBorderStroke>,
+    /// `<w:tr2bl>`: from the top right corner to the bottom left one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub tr2bl: Option<BridgeBorderStroke>,
     /// Issue #824 — the line between two paragraphs in one box
     /// (`<w:between>`). Paragraphs only: a cell and a page have none.
     #[serde(default, skip_serializing_if = "Option::is_none")]

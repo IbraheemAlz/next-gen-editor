@@ -933,6 +933,12 @@ fn hash_table(h: &mut impl Hasher, t: &TableBox, first: u32) {
             hash_f32(h, c.origin.y);
             hash_f32(h, c.size.width);
             hash_f32(h, c.size.height);
+            /* Issue #1061 — nothing for upright text: every value from before
+            holds. */
+            if let Some(turn) = c.turn {
+                turn.way.hash(h);
+                hash_f32(h, turn.length);
+            }
             (c.content.len() as u64).hash(h);
             for b in &c.content {
                 hash_block_from(h, b, first.wrapping_add(r.first_paragraph));

@@ -12,6 +12,7 @@ pub mod border_paint;
 pub mod boxes;
 mod break_rules;
 mod cell_diagonal;
+pub mod cell_turn;
 pub mod change_bars;
 mod char_fx;
 pub mod check_box;
@@ -56,6 +57,7 @@ mod probe;
 #[cfg(test)]
 mod probe_tests;
 mod row_cells;
+pub mod shade;
 pub mod shape;
 pub mod shape_geometry;
 #[cfg(test)]
@@ -88,6 +90,7 @@ pub use boxes::{
 };
 pub use break_rules::{BreakRules, INERT_BREAK};
 pub use cell_diagonal::CellDiagonal;
+pub use cell_turn::{CellTurn, fit_line};
 pub use check_box::{CheckBoxShape, CheckMark, check_mark, without_drawn_boxes};
 pub use column_flow::{ColumnReflow, refit_fragment};
 pub use drawing::{
@@ -118,10 +121,11 @@ pub use paragraph::{
 };
 pub use pattern::{MAX_PATTERN_TILES, PatternBudget, pattern_tile_bound};
 pub use row_cells::{Reach, RowCells, RowFacts};
+pub use shade::{ShadeFill, shade_fill};
 pub use table_bidi::{mirror_bidi_visual, mirror_rows};
 pub use table_border::{border_room, cell_inset, close_last_row, table_border_pieces};
 pub use table_merge::{align_cells, fit_merged_cells, recompute_vmerge_spans};
-pub use table_place::{place_table, resolve_table_placement};
+pub use table_place::{place_row, place_table, resolve_table_placement};
 pub use table_split::restack_rows;
 pub use vector::{
     GradientStop, LineCap, LineJoin, PathItem, PathSeg, Transform, VectorPaint, VectorPath,

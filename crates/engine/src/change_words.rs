@@ -380,8 +380,9 @@ fn text_look(now: &SpanStyle, was: &SpanStyle, out: &mut Vec<&'static str>) {
         "font-color",
     );
     /* The colour behind text is kept as both: one is said. */
+    let shade = |s: &SpanStyle| (s.bg_color, s.bg_pattern.clone());
     say(
-        now.bg_color != was.bg_color && now.highlight == was.highlight,
+        shade(now) != shade(was) && now.highlight == was.highlight,
         "shading",
     );
     let font = |s: &SpanStyle| {

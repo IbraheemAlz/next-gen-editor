@@ -814,7 +814,7 @@ fn the_brush_takes_a_styles_shading_off() {
     let shading = |d: &DocumentTree| {
         let p = para(d, 1);
         d.resolve_text_style(p.style_id.as_deref(), Some(&p.style_at(0)))
-            .shading()
+            .shading(d.theme.as_deref())
     };
     assert_eq!(shading(&d), Some([255, 255, 0, 255]));
     let copied = copy(&d, target(0, 0, 3, false));

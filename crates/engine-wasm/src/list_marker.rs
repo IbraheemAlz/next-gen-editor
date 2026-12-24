@@ -44,7 +44,7 @@ pub(crate) fn list_marker(
     let text = sctx.hidden.marker(para)?.to_string();
     let run_base = sctx.run_base(para.style_id.as_deref());
     let look = sctx.marker_look(para, &run_base);
-    let ground = sctx.on(para.props.shading);
+    let ground = sctx.on_paragraph(para);
     let whole = 0..text.len() as u32;
     let mut spans = Vec::new();
     push_run_spans(&text, &look, whole, ground, cfg.px_size, scale, &mut spans);

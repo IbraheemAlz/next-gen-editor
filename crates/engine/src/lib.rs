@@ -192,11 +192,16 @@ pub use font_size_bounds::{
     MAX_FONT_SIZE_PT, MIN_FONT_SIZE_PT, clamp_font_size_pt, first_font_size_beyond_bound,
     font_size_in_bound,
 };
+/// Issue #432 — `SetParagraphBorders` stores DIRECT borders.
+mod cell_look;
+mod cell_text;
+pub use cell_text::{CellTextDirection, CellTextFlow, TextTurn};
+#[cfg(test)]
+mod cell_look_tests;
 /// Issue #847 — Change Case.
 mod change_case;
 #[cfg(test)]
 mod change_case_tests;
-/// Issue #432 — `SetParagraphBorders` stores DIRECT borders.
 mod direct_borders;
 pub use direct_borders::{BorderEdges, BordersApart};
 #[cfg(test)]
@@ -469,15 +474,23 @@ mod table_style_props;
 #[cfg(test)]
 mod table_style_props_tests;
 pub use table_style_props::{RowFormat, StyledRowProps, StyledTableProps};
+mod row_exceptions;
+pub use row_exceptions::{RowExceptions, RowPlace};
+/// Issue #1060 — what a `<w:shd>` paints.
+mod shading;
+#[cfg(test)]
+mod shading_tests;
+pub use cell_look::SharedCellLook;
+pub use shading::{LineSet, Shade, ShadeLines, ShadingPattern};
 /// Issue #356 — table styles and their conditional formatting.
 mod table_style;
 #[cfg(test)]
 mod table_style_tests;
 pub use table_style::{
     CellFormat, FoldedTableStyle, RegionSet, TableCellLayer, TableFormat, TableLook, TableRegion,
-    TableStyle, TableStylePart, applied_table_style, fold_table_style, resolve_cell_borders,
-    resolve_cell_layer, resolve_cell_shading, resolve_row_layers, resolve_table_format,
-    resolve_table_layers,
+    TableStyle, TableStylePart, TableStyles, applied_table_style, fold_table_style,
+    resolve_cell_borders, resolve_cell_layer, resolve_cell_shading, resolve_row_layers,
+    resolve_table_format, resolve_table_layers,
 };
 /// Issue #1073 — how the tab stops of the styles and the paragraph add up.
 pub mod tab_stops;
@@ -3285,6 +3298,9 @@ pub struct SpanStyle {
     pub strike: Option<bool>,
     /// `<w:shd>` of the run (`crate::text_ground`).
     pub bg_color: Option<[u8; 4]>,
+    /// Issue #1060 — the rest of that `<w:shd>`; travels with the fill.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bg_pattern: Option<Box<ShadingPattern>>,
     /// Issue #1026 — `<w:highlight>`, on top of [`Self::bg_color`]
     /// (`crate::text_ground`).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -3642,6 +3658,10 @@ impl SpanStyle {
         } else {
             self.color_theme
         };
+        let (bg_color, bg_pattern) = shading::merged(
+            (self.bg_color, self.bg_pattern),
+            (patch.bg_color, patch.bg_pattern),
+        );
         SpanStyle {
             font_size: patch.font_size.or(self.font_size),
             font_size_cs: patch.font_size_cs.or(self.font_size_cs),
@@ -3652,7 +3672,8 @@ impl SpanStyle {
             italic_cs: patch.italic_cs.or(self.italic_cs),
             underline: patch.underline.or(self.underline),
             strike: patch.strike.or(self.strike),
-            bg_color: patch.bg_color.or(self.bg_color),
+            bg_color,
+            bg_pattern,
             highlight: patch.highlight.or(self.highlight),
             font_family: fonts.family,
             font_family_cs: patch.font_family_cs.or(self.font_family_cs),
@@ -5189,16 +5210,13 @@ impl ParaProperties {
             };
             (from.spacing.after_twips, from.spacing_zero.after)
         };
+        let (shading, shading_pattern) = shading::merged(
+            (self.shading, self.shading_pattern),
+            (patch.shading, patch.shading_pattern),
+        );
         ParaProperties {
-            /* Issue #419 — the pattern travels with the `<w:shd>` that
-            set it (evaluated first: `or` below moves nothing, but the
-            pattern is not `Copy`). */
-            shading_pattern: if patch.shading.is_some() || patch.shading_pattern.is_some() {
-                patch.shading_pattern
-            } else {
-                self.shading_pattern
-            },
-            shading: patch.shading.or(self.shading),
+            shading,
+            shading_pattern,
             alignment: patch.alignment.or(self.alignment),
             indent: patch.indent.over(self.indent),
             spacing: Spacing {
@@ -5478,16 +5496,6 @@ fn merged_border_spelling(
             }
         }
     }
-}
-
-/// Issue #419 — `<w:shd w:val w:color>`: the ST_Shd pattern (`pct25`,
-/// `solid`, `horzStripe`, …) and its colour (`None` = `auto`), drawn over
-/// the `w:fill` background ([`ParaProperties::shading`]).
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
-#[serde(default)]
-pub struct ShadingPattern {
-    pub val: String,
-    pub color: Option<[u8; 4]>,
 }
 
 /// `<w:numPr>` reference — a paragraph's binding to a numbering definition.
@@ -7003,6 +7011,11 @@ pub struct BorderStroke {
     /// Issue #419 — `w:frame`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub frame: bool,
+    /// Issue #1060 — `w:themeColor` / `w:themeTint` / `w:themeShade`: stands
+    /// over [`Self::color`], which producers cache beside it. Whoever draws the
+    /// line asks [`Self::in_theme`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color_theme: Option<Box<ThemeColorRef>>,
 }
 
 /// Issue #352 — which paragraph-border edges the source spelled with the
@@ -7174,6 +7187,15 @@ pub struct RowProperties {
     /// ([`TableProperties::cell_spacing`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cell_spacing: Option<CellWidth>,
+    /// Issue #1062 — `<w:tblPrEx>`: what the row says over its table.
+    /// Skipped when `None`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exceptions: Option<Box<RowExceptions>>,
+    /// Issue #1062 — `<w:jc>`: a typed view of the element in
+    /// [`Self::grab_bag`], like [`TableProperties::look`]. Skipped when
+    /// `None`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alignment: Option<Alignment>,
 }
 
 impl TableRow {
@@ -7191,7 +7213,13 @@ pub struct CellProperties {
     pub v_merge: VMergeRole,
     pub width: Option<CellWidth>,
     pub borders: Option<CellBorders>,
+    /// `<w:shd w:fill>`; [`text_ground::NO_COLOR`] is Word's "no fill" (issue
+    /// #955). What the cell shows: [`resolve_cell_shading`].
     pub shading: Option<[u8; 4]>,
+    /// Issue #1060 — the rest of the `<w:shd>`: its pattern and the colours
+    /// of the theme it names.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shading_pattern: Option<Box<ShadingPattern>>,
     pub v_align: VerticalAlign,
     /// Phase 2 audit (gap B.1) — `<w:tcMar>` per-cell padding override.
     /// `None` ⇒ inherit from the table's `<w:tblCellMar>`; an explicit
@@ -7202,6 +7230,9 @@ pub struct CellProperties {
     /// `false`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub v_align_top: bool,
+    /// Issue #1061 — how its text runs.
+    #[serde(skip_serializing_if = "CellTextFlow::is_silent")]
+    pub text: CellTextFlow,
     /// Issue #84 — unmodeled `<w:tcPr>` children, verbatim. See
     /// [`GrabBag`].
     pub grab_bag: Option<Box<GrabBag>>,
@@ -7392,8 +7423,9 @@ pub struct RowSourceMarkup {
     /// whitespace before `</w:tbl>` (`after` of the last row). Same
     /// fragments and writer stack as the block level (issue #120).
     pub body_xml: Option<Box<BodyPassthrough>>,
-    /// Issue #103 — the row's `<w:tblPrEx>` (table property exceptions),
-    /// unmodeled: always re-emitted verbatim (`model` unused).
+    /// Issue #103 — the row's `<w:tblPrEx>` (table property exceptions):
+    /// re-emitted verbatim while [`RowProperties::exceptions`] has its
+    /// children (`model` unused).
     pub tbl_pr_ex: Option<SourceElement<()>>,
     pub tr_pr: Option<SourceElement<RowProperties>>,
 }
@@ -8050,7 +8082,7 @@ impl Table {
             .or_else(|| self.rows.get(at));
         let props = donor_row
             .filter(|row| !row.cells.is_empty())
-            .map_or_else(RowProperties::default, |row| row.props.gaps_only());
+            .map_or_else(RowProperties::default, |row| row.props.of_new_row());
         let mut cells = Vec::with_capacity(width);
         let mut g = usize::from(props.grid_before);
         /* The skipped columns behind are skipped only where the grid has
@@ -8324,17 +8356,21 @@ fn cell_formatted_like(
             width: _,
             borders,
             shading,
+            shading_pattern,
             v_align,
             v_align_top,
+            text,
             cell_margins,
-            // Unmodelled `<w:tcPr>` children (`<w:cnfStyle>`, `<w:noWrap>`,
+            // Unmodelled `<w:tcPr>` children (`<w:cnfStyle>`, `<w:hideMark>`,
             // …) stay with the cell they were read on.
             grab_bag: _,
         } = &donor.props;
         cell.props.borders = borders.clone();
         cell.props.shading = *shading;
+        cell.props.shading_pattern = shading_pattern.clone();
         cell.props.v_align = *v_align;
         cell.props.v_align_top = *v_align_top;
+        cell.props.text = *text;
         cell.props.cell_margins = *cell_margins;
         if let Some(Block::Paragraph(p)) = cell.blocks.first_mut() {
             TableSeed::like_cell_end(doc, donor).format(p);
@@ -11346,16 +11382,10 @@ impl DocumentTree {
         end: LogicalPos,
         color: Option<[u8; 4]>,
     ) -> Option<Self> {
+        let cascade = self.style_cascade();
+        let theme = self.theme.as_deref();
         self.try_format_range_paragraphs(start, end, |para| {
-            para.props.shading = color;
-            /* Sprint 12 (#11) — shadow into direct_overrides. */
-            para.direct_overrides.shading = color;
-            /* Issue #419 — a new fill keeps the source pattern drawn over
-            it (`pct25` + its colour); clearing the shading clears both. */
-            if color.is_none() {
-                para.props.shading_pattern = None;
-                para.direct_overrides.shading_pattern = None;
-            }
+            cascade.set_direct_shading(para, &self.style_defaults, color, theme);
         })
     }
 
@@ -12286,8 +12316,9 @@ impl DocumentTree {
         edges: BorderEdges,
     ) -> Option<Self> {
         let cascade = self.style_cascade();
+        let theme = self.theme.as_deref();
         self.try_format_range_paragraphs(start, end, |para| {
-            cascade.set_direct_borders(para, &self.style_defaults, borders, edges);
+            cascade.set_direct_borders(para, &self.style_defaults, borders, edges, theme);
         })
     }
 
@@ -13914,7 +13945,9 @@ impl DocumentTree {
     /// Set the per-edge borders of the cell that visually owns GRID
     /// position `(row, col)` (issue #484, [`Table::owner_at_grid`]): the
     /// cell shows exactly these edges, whatever its table and table style
-    /// draw (issue #864, `direct_borders::cell_borders_showing`).
+    /// draw (issue #864), and so do the cells beside a side that changes
+    /// (issue #954). A diagonal `borders` does not name stays as it is; a
+    /// stroke of style `BorderStyle::None` takes it away (issue #1067).
     pub fn set_cell_borders(
         &self,
         table_path: BlockPath,
@@ -13948,9 +13981,11 @@ impl DocumentTree {
         borders: CellBorders,
         edges: BorderEdges,
     ) -> Option<Self> {
-        self.try_edit_cell(&table_path, (row, col), |edit| {
-            edit.borders = Some((borders, edges));
-        })
+        let table = self.table_at_path(&table_path)?;
+        let (r, i) = table.owner_at_grid(row, col)?;
+        let cell = (r as usize, i);
+        let asked = cell_look::changed_lines(self, table, cell, (&borders, edges))?;
+        self.try_edit_cell(&table_path, (row, col), |edit| edit.borders = Some(asked))
     }
 
     /// One change of the cell that visually owns GRID position `(row, col)`.

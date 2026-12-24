@@ -1,0 +1,16 @@
+/* Issue #1061 - a line of text with its arrow, turned as the entry says. */
+.nge-textdir {
+    display: inline-flex;
+}
+
+.nge-textdir[data-direction='Down'] {
+    transform: rotate(90deg);
+}
+
+.nge-textdir[data-direction='Up'] {
+    transform: rotate(-90deg);
+}
+
+.nge-menu__item[aria-checked='true'] .nge-textdir {
+    color: var(--nge-color-primary);
+}

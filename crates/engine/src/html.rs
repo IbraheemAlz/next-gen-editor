@@ -430,6 +430,7 @@ fn push_paragraph_attrs(p: &Paragraph, around: bool, w: &Writer<'_>, out: &mut S
             rtl: paragraph_direction(p, w.source) == Some(TextDirection::Rtl),
             no_auto: doc.settings.no_html_auto_spacing,
             alike: w.alike,
+            theme: doc.theme.as_deref(),
         };
         push_look(p, shown.as_ref().unwrap_or(&p.props), at, out);
     } else if let Some(a) = p.props.alignment {
@@ -496,6 +497,7 @@ fn emit_own_content(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
                 look: &look,
                 own: named,
                 ink: None,
+                theme: w.source.and_then(|doc| doc.theme.as_deref()),
             },
             blank,
             out,
@@ -1485,7 +1487,8 @@ impl<'a> HtmlTarget<'a> {
         self.styled.as_ref().or(self.doc)
     }
 
-    /// Issue #1085 — what its style gives `p` here.
+    /// Issue #1085 — what its style gives `p` here, its lines in the colours
+    /// one sees, as the markup has them.
     pub(crate) fn given_to(&self, p: &Paragraph) -> ParaProperties {
         let direction = ParaProperties {
             direction: p.direct_overrides.direction,
@@ -1495,7 +1498,9 @@ impl<'a> HtmlTarget<'a> {
             return direction;
         };
         let cascade = doc.style_cascade();
-        cascade.resolve(&doc.style_defaults, p.style_id.as_deref(), &direction)
+        let mut given = cascade.resolve(&doc.style_defaults, p.style_id.as_deref(), &direction);
+        given.borders = given.borders.map(|b| b.in_theme(doc.theme.as_deref()));
+        given
     }
 
     /// Issue #1085 — the target's id for the paragraph style `style` of the

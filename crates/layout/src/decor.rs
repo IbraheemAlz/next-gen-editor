@@ -240,6 +240,7 @@ mod tests {
             style: engine::BorderStyle::Single,
             size_eighth_pt: 12,
             color: None,
+            color_theme: None,
             space_pt: Some(space),
             shadow: false,
             frame: false,

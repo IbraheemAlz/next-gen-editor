@@ -1598,6 +1598,16 @@ pub use table_style::*;
 mod table_look;
 pub use table_look::*;
 
+/// Issues #1060 / #955 — shading.
+#[path = "test_fixtures_shading.rs"]
+mod shading;
+pub use shading::*;
+
+/// Issue #1061 — turned text, text that may not wrap, text that fills its cell.
+#[path = "test_fixtures_cell_text.rs"]
+mod cell_text;
+pub use cell_text::*;
+
 /// Issue #382 — a paragraph centred by a tracked change whose
 /// `<w:pPrChange>` (`w:id="7"`, by Ann) records it right-aligned, then a
 /// plain paragraph. No styles part.

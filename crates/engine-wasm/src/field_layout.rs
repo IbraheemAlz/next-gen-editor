@@ -468,7 +468,7 @@ pub(crate) fn reshape_placed_paragraph(
         let same_height = (fresh.text_height() - pb.text_height()).abs() < 0.5;
         if fresh.lines.len() == pb.lines.len() && same_height {
             to_source_offsets(&mut fresh.lines, source, &live.text, &splices);
-            transplant_reshaped_paragraph(pb, fresh, source, relay.scale);
+            transplant_reshaped_paragraph(pb, fresh, source, sctx.theme, relay.scale);
             return;
         }
     }

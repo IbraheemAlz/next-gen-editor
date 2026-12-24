@@ -1522,7 +1522,11 @@ pub struct TableCellBox {
     pub grid_span: u8,
     pub v_merge: engine::VMergeRole,
     pub borders: engine::CellBorders,
+    /// The colour behind the cell: what its text stands on.
     pub shading: Option<[u8; 4]>,
+    /// Issue #1060 — the lines of its shading's pattern; `shading` is then
+    /// what they add up to ([`Self::shade`]).
+    pub shade_lines: Option<engine::ShadeLines>,
     /// Recursive content — paragraphs and nested tables. Phase 5 PR 2
     /// recursion bound: practical 8 levels (matches Word). Deeper
     /// nesting silently truncates with a placeholder.
@@ -1553,6 +1557,9 @@ pub struct TableCellBox {
     /// line rather than a border of the cell or of its style region: at a
     /// page break such an edge is the table's outer border.
     pub table_lines: [bool; 2],
+    /// Issue #1061 — its text is turned: `content` lies in a space of its own
+    /// ([`Self::content_transform`]).
+    pub turn: Option<crate::cell_turn::CellTurn>,
 }
 
 impl TableRowBox {
@@ -1564,15 +1571,6 @@ impl TableRowBox {
             .get(index)
             .and_then(|c| c.content_of)
             .unwrap_or(own)
-    }
-
-    /// Whether the content of `cell`, one of the row's, is cut at its box
-    /// ([`TableCellBox::content_limit`]): a row of an exact height does not
-    /// grow with it, nor does a merged cell whose last row has one (issue
-    /// #1053).
-    pub fn clips(&self, cell: &TableCellBox) -> bool {
-        let merged = cell.v_merge == engine::VMergeRole::Restart;
-        self.exact_height || merged && stacked_height(&cell.content) > cell.content_limit() + 0.5
     }
 }
 
@@ -1594,11 +1592,23 @@ impl TableCellBox {
         )
     }
 
+    /// What the cell is painted with.
+    pub fn shade(&self) -> Option<engine::Shade> {
+        self.shading.map(|rgba| engine::Shade {
+            rgba,
+            lines: self.shade_lines,
+        })
+    }
+
     /// Issue #648 — the horizontal extent the cell's paragraph borders may
     /// paint in, in the space its content origins live in: the cell's own
     /// box. A paragraph border stands in the cell padding; one that would
     /// reach past the cell edge is not drawn (Word clips it to the cell).
     pub fn decor_clip(&self) -> Option<(f32, f32)> {
+        if self.turn.is_some() {
+            let [x0, _, x1, _] = self.edges_in_content(false);
+            return Some((x0, x1));
+        }
         Some((
             self.gap.left - self.padding_left,
             self.size.width - self.gap.right - self.padding_left,
@@ -1608,6 +1618,9 @@ impl TableCellBox {
     /// Where the cell's box ends, below its content's origin: what an
     /// `exact` row cuts its content at.
     pub fn content_limit(&self) -> f32 {
+        if self.turn.is_some() {
+            return self.edges_in_content(false)[3];
+        }
         self.size.height - self.gap.bottom - self.padding_top
     }
 }

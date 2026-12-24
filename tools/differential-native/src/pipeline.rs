@@ -297,7 +297,7 @@ fn span_from_style(
         italic: style.italic.unwrap_or(false),
         underline: style.underline.unwrap_or(engine::UnderlineStyle::None),
         strike: style.strike.unwrap_or(false),
-        bg_color: style.shading(),
+        bg_color: style.shading(None),
         font_family,
         caps_transform: style.caps.unwrap_or(false),
         baseline_shift_px: 0.0,

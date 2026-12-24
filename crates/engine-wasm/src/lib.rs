@@ -150,6 +150,8 @@ pub(crate) use paragraph_cache_key::paragraph_layout_key;
 /// Issue #503 (residue) - the command-boundary border stroke width guard
 /// (`2..=96` eighths of a point, Word's 1/4 pt ..= 12 pt).
 mod border_guard;
+/// Issue #1061 — turned text, text that may not wrap, text that fills its cell.
+mod cell_flow;
 /// Issue #833 — copied cells take the places of a table's cells.
 mod cell_paste;
 /// Issue #865 — drop caps by command.
@@ -176,6 +178,12 @@ mod played_metafile;
 /// point fields (margins, indents, column gutter, tab stops, line-spacing
 /// multiples stay inside Word's limits).
 mod point_guard;
+#[cfg(test)]
+mod row_exceptions_tests;
+/// Issue #915 — rows nothing of which shows.
+mod shown_rows;
+#[cfg(test)]
+mod shown_rows_tests;
 mod table_cache;
 /// Issue #864 — table styles, Table Properties, distribute, AutoFit, sort.
 mod table_commands;
@@ -187,6 +195,7 @@ mod table_widths;
 mod text_input_guard;
 /// Issue #921 — paragraphs as records with fields: Sort.
 mod text_table_commands;
+mod turned_lines;
 /// Issue #893 — a typed address becomes a link.
 mod typed_links;
 /// Issue #774 — a typing / deleting burst is ONE undo step.
@@ -1480,6 +1489,9 @@ struct LineGeom {
     /// Per-`VisualRun` geometry, in visual order. Selection rectangles clip
     /// the selected byte range against each run (Backlog #7).
     runs: Vec<RunGeom>,
+    /// Issue #1061 — a line of turned text: the coordinates above, `cells`
+    /// aside, are those of its own space, not the page's.
+    turn: Option<turned_lines::LineTurn>,
 }
 
 /// Issue #568 — an axis-aligned rectangle in absolute page coordinates
@@ -2932,6 +2944,8 @@ fn cell_tab_step(
             .and_then(|row| row.cells.get(cc as usize))
             .is_some_and(|cell| matches!(cell.props.v_merge, engine::VMergeRole::Continue))
     };
+    /* Issue #915 — nor into a row that takes no room. */
+    let gone = doc.hidden_text().collapsed_rows(table);
     /* A destination cell's own path. */
     let cell_path = |row: u32, col: u32| {
         let mut steps = table_path.steps.clone();
@@ -2976,7 +2990,7 @@ fn cell_tab_step(
         } else {
             return stay();
         }
-        if !is_continue(rr, cc) {
+        if !is_continue(rr, cc) && gone.get(rr as usize) != Some(&true) {
             /* Issue #551 — the first paragraph in document order, not
             `Block(0)`: a cell may start with a nested table. */
             let cell = cell_path(rr, cc);
@@ -4372,6 +4386,14 @@ impl<'a> StyleContext<'a> {
         }
     }
 
+    /// The table styles, and the theme their colours are in.
+    fn table_styles(&self) -> engine::TableStyles<'a> {
+        engine::TableStyles {
+            by_id: self.table_styles,
+            theme: self.theme,
+        }
+    }
+
     /// Issue #1019 — this context for what stands on `fill`; `None` and a
     /// transparent colour let what is behind through.
     fn on(self, fill: Option<[u8; 4]>) -> Self {
@@ -4382,10 +4404,15 @@ impl<'a> StyleContext<'a> {
         }
     }
 
+    /// This context for the text of `para`: on its shading, where it has one.
+    fn on_paragraph(self, para: &engine::Paragraph) -> Self {
+        self.on(para.props.shade(self.theme).map(|s| s.rgba))
+    }
+
     /// Issue #1019 — the colour of `para`'s text where a run names none and
     /// has no shading of its own (list markers too).
     fn automatic_color(&self, para: &engine::Paragraph) -> [u8; 4] {
-        automatic_text_color(self.on(para.props.shading).ground)
+        automatic_text_color(self.on_paragraph(para).ground)
     }
 
     /// Issue #826 — how two neighbouring paragraphs' spacing combines in
@@ -4622,7 +4649,7 @@ fn materialize_span(
     /* Issue #355 — a theme colour supersedes the cached `w:val`. Issue #1019
     — text without a colour takes the one that shows on what it stands on. */
     let named = style.resolve_color(sctx.theme);
-    let ground = sctx.on(style.fill()).ground;
+    let ground = sctx.on(style.fill(sctx.theme)).ground;
     let span = StyleSpan {
         start,
         end,
@@ -4632,7 +4659,7 @@ fn materialize_span(
         italic: face.italic,
         underline: style.underline.unwrap_or(engine::UnderlineStyle::None),
         strike: style.strike.unwrap_or(false),
-        bg_color: style.shading(),
+        bg_color: style.shading(sctx.theme),
         font_family: face.family,
         caps_transform: false,
         baseline_shift_px: raw_base_px * shift_factor,
@@ -4656,7 +4683,7 @@ fn build_style_spans(
     default_size: f32,
     scale: f32,
 ) -> Vec<StyleSpan> {
-    let sctx = sctx.on(para.props.shading);
+    let sctx = sctx.on_paragraph(para);
     let len = para.text.len() as u32;
     let mut spans: Vec<StyleSpan> = Vec::new();
     let mut cursor = 0_u32;
@@ -5242,7 +5269,7 @@ fn layout_story_blocks_cut(
                 } else {
                     field_layout::layout_fields(para, sctx)
                 };
-                paragraph_decor::stamp_paragraph_decor(&mut p, para, scale);
+                paragraph_decor::stamp_paragraph_decor(&mut p, para, sctx.theme, scale);
                 /* Issue #722 — asked where a note is cut between columns. */
                 p.flow.widow_control = sctx.widow_control(para);
                 LayoutBlock::Paragraph(p)
@@ -5718,7 +5745,8 @@ fn apply_page_decor(
         let borders = page_sect
             .and_then(|s| sections[s].page_borders.as_ref())
             .filter(|b| b.shows_on(page_in_section))
-            .and_then(|b| layout::decor::page_border_box(b, page.size, page.margins, scale));
+            .map(|b| b.clone().in_theme(sctx.theme))
+            .and_then(|b| layout::decor::page_border_box(&b, page.size, page.margins, scale));
         if page.decor.borders != borders {
             page.decor.borders = borders;
             changed.push(pi);
@@ -5907,6 +5935,7 @@ fn transplant_reshaped_paragraph(
     placed: &mut ParagraphBox,
     fresh: ParagraphBox,
     source: &engine::Paragraph,
+    theme: Option<&engine::DocumentTheme>,
     scale: f32,
 ) {
     let ParagraphBox {
@@ -5937,7 +5966,7 @@ fn transplant_reshaped_paragraph(
     placed.direction = direction;
     placed.marker = marker;
     placed.set_borders(borders);
-    paragraph_decor::stamp_fill_and_marks(placed, source, scale);
+    paragraph_decor::stamp_fill_and_marks(placed, source, theme, scale);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -6107,7 +6136,7 @@ fn lay_out_header_footer_box(
                 loop never stamped them, so a bordered / shaded header or
                 footer paragraph painted bare; the #43 field reshape
                 re-lays a band through here, so its restamp is covered. */
-                paragraph_decor::stamp_paragraph_decor(&mut p, para, scale);
+                paragraph_decor::stamp_paragraph_decor(&mut p, para, sctx.theme, scale);
                 LayoutBlock::Paragraph(p)
             }
             /* Issue #72 — `<w:tbl>` inside a part rides the SAME table
@@ -6587,6 +6616,9 @@ struct TableLayout<'r, 'a> {
     /// Issue #356 / #875 — table address → its cells' resolved formatting
     /// and the room of their borders ([`Self::styled`]).
     styled: HashMap<usize, std::rc::Rc<StyledTable>>,
+    /// Issue #915 — table address → the table without its rows that take no
+    /// room ([`Self::shown`]); `None` where every row takes some.
+    shown: HashMap<usize, Option<std::rc::Rc<shown_rows::ShownTable>>>,
     /// Table past the cap address → its flattened paragraphs'
     /// `(min_content, max_content)`.
     flat_intrinsic: HashMap<usize, (f32, f32)>,
@@ -6642,6 +6674,7 @@ impl<'r, 'a> TableLayout<'r, 'a> {
             intrinsic: HashMap::new(),
             asked: HashMap::new(),
             styled: HashMap::new(),
+            shown: HashMap::new(),
             flat_intrinsic: HashMap::new(),
             asks: None,
             nesting_capped: false,
@@ -6722,8 +6755,9 @@ fn layout_table_box_at(
         available_width_px.to_bits(),
         tl.sctx.ground,
     );
+    let shown = tl.shown(table);
     if let Some(hit) = tl.boxes.get(&key) {
-        if cached_table_is_consistent(hit, table) {
+        if cached_table_is_consistent(hit, table, shown.as_deref()) {
             return hit.clone();
         }
         tl.boxes.remove(&key);
@@ -6737,10 +6771,20 @@ fn layout_table_box_at(
 
 /// Issue #318 — post-conditions a memoized `TableBox` must satisfy for
 /// the table it is about to stand in for (the [`cached_paragraph_is_consistent`]
-/// counterpart): one row box per model row, in order, each with one cell
-/// box per model cell carrying the cell's span and vertical-merge role.
-/// O(rows + cells).
-fn cached_table_is_consistent(cached: &TableBox, table: &engine::Table) -> bool {
+/// counterpart): one row box per model row that takes room (issue #915,
+/// `shown`: the table without the others, when there are any), in order,
+/// each with one cell box per model cell carrying the cell's span and
+/// vertical-merge role. O(rows + cells).
+fn cached_table_is_consistent(
+    cached: &TableBox,
+    table: &engine::Table,
+    shown: Option<&shown_rows::ShownTable>,
+) -> bool {
+    let table = shown.map_or(table, |(seen, _)| seen);
+    let source = |i: usize| match shown {
+        Some((_, rows)) => rows.get(i).copied(),
+        None => Some(i as u32),
+    };
     cached.rows.len() == table.rows.len()
         && cached
             .rows
@@ -6748,7 +6792,7 @@ fn cached_table_is_consistent(cached: &TableBox, table: &engine::Table) -> bool 
             .zip(&table.rows)
             .enumerate()
             .all(|(i, (row_box, row))| {
-                row_box.source_row == i as u32
+                Some(row_box.source_row) == source(i)
                     && row_box.cells.len() == row.cells.len()
                     && row_box.cells.iter().zip(row.grid_extents()).all(
                         |(cell_box, (ci, start, span))| {
@@ -6853,9 +6897,9 @@ fn table_width_of(columns: &[f32], available_width_px: f32) -> f32 {
     }
 }
 
-/// One grid layout of `table` (nesting level `depth`) — the body of
-/// [`layout_table_box`], reached through the memo for inner tables.
-fn layout_table_box_uncached(
+/// The grid layout of `table` (nesting level `depth`), all of whose rows
+/// take room — the body of [`shown_rows::layout_table_box_uncached`].
+fn layout_shown_table(
     tl: &mut TableLayout<'_, '_>,
     table: &engine::Table,
     available_width_px: f32,
@@ -6865,7 +6909,7 @@ fn layout_table_box_uncached(
     TABLE_GRID_LAYOUTS.with(|n| n.set(n.get() + 1));
     let plan = TablePlan::new(tl, table, available_width_px, depth);
     let mut rows = plan.lay_out(tl, 0..table.rows.len());
-    plan.settle(&mut rows, 0);
+    plan.settle(tl, &mut rows, 0);
     plan.table_box(rows)
 }
 
@@ -6961,7 +7005,15 @@ impl<'t> TablePlan<'t> {
             let mut blocks = cell.content.iter();
             blocks.all(|b| b.as_paragraph().is_some_and(|p| p.stands_in(room)))
         };
-        if model.cells.len() != row.cells.len() || !places().zip(&row.cells).all(stands) {
+        /* Issue #1061 — turned text and text that fills its cell. */
+        let own_way = |ci: usize| {
+            let format = self.styled.format.cell(ri, ci);
+            format.is_some_and(|f| f.text.turn().is_some() || f.text.fits())
+        };
+        if model.cells.len() != row.cells.len()
+            || (0..model.cells.len()).any(own_way)
+            || !places().zip(&row.cells).all(stands)
+        {
             return false;
         }
         let mut row_width = 0.0_f32;
@@ -7017,22 +7069,29 @@ impl<'t> TablePlan<'t> {
             content, the text starts beside a line, never on it. */
             let pad = rooms.padding(format, (ri, ci), scale);
             let content_width = (cell_width - pad.start - pad.end).max(0.0);
-            /* Issue #1019 — the cell's shading is what its text, and a table
-            in it, stands on. */
-            let around = tl.sctx.ground;
-            tl.sctx = tl.sctx.on(format.cell(ri, ci).and_then(|f| f.shading));
-            let inner_blocks = layout_cell_blocks(
-                tl,
-                &cell.blocks,
-                content_width,
-                self.depth + 1,
-                format.layer(ri, ci),
-            );
-            tl.sctx.ground = around;
+            let spot = cell_flow::CellSpot {
+                format,
+                at: (ri, ci),
+                cell,
+                depth: self.depth,
+            };
+            let turn = spot.turn().map(|way| layout::CellTurn {
+                way,
+                length: match props.height {
+                    Some(engine::RowHeight::Exact { twips }) if twips > 0 => {
+                        let height =
+                            rooms.beside_height(ri, true) + twips_to_layout_px(twips, scale);
+                        (height - pad.top - pad.bottom).max(0.0)
+                    }
+                    _ => spot.asked_length(tl, content_width),
+                },
+            });
+            let inner_blocks = spot.lay_out(tl, turn.map_or(content_width, |t| t.length));
             /* The rows make room for a merged cell below. */
             if cell.props.v_merge == engine::VMergeRole::None {
-                let measured = layout::stacked_height(&inner_blocks) + pad.top + pad.bottom;
-                row_height = row_height.max(measured);
+                let height =
+                    turn.map_or_else(|| layout::stacked_height(&inner_blocks), |t| t.length);
+                row_height = row_height.max(height + pad.top + pad.bottom);
             }
             cells_out.push(TableCellBox {
                 origin: Point { x, y: 0.0 },
@@ -7046,6 +7105,9 @@ impl<'t> TablePlan<'t> {
                 v_merge: cell.props.v_merge,
                 borders: styled.map(|f| f.borders.clone()).unwrap_or_default(),
                 shading: row_tint.or(styled.and_then(|f| f.shading)),
+                shade_lines: styled
+                    .filter(|_| row_tint.is_none())
+                    .and_then(|f| f.shade_lines),
                 content: inner_blocks,
                 padding_left: pad.start,
                 padding_top: pad.top,
@@ -7055,6 +7117,7 @@ impl<'t> TablePlan<'t> {
                 content_of: None,
                 gap: pad.gap,
                 table_lines: styled.map(|f| f.table_lines).unwrap_or_default(),
+                turn,
             });
         }
         /* `<w:trHeight>`: `atLeast` is a floor under the measured
@@ -7117,11 +7180,12 @@ impl<'t> TablePlan<'t> {
 
     /// What the rows of a table do to each other, for its rows from `first`
     /// on: whole groups that vertical merges tie together.
-    fn settle(&self, rows: &mut [TableRowBox], first: usize) {
+    fn settle(&self, tl: &mut TableLayout<'_, '_>, rows: &mut [TableRowBox], first: usize) {
         /* Audit gap C.M1 — the rows are high enough for the merged cells
         (issue #1053), and a merged cell is as tall as the rows it covers. */
         layout::fit_merged_cells(rows);
         layout::recompute_vmerge_spans(rows);
+        cell_flow::fill_turned_cells(tl, self, rows, first);
         /* Audit gap A.H1 — `<w:vAlign>`, now that every cell has its height. */
         layout::align_cells(rows, |row, cell| {
             self.styled
@@ -7162,16 +7226,36 @@ impl<'t> TablePlan<'t> {
         `bidiVisual`): the table's offset inside the band it was laid out
         for. Every placement site (paginator page parts, cell content,
         header/footer bands, note bodies) adds it to the band's x. */
-        let props = &self.styled.format.props;
-        let [start, end] = self.styled.rooms.outside(props.alignment);
+        let (format, rooms) = (&self.styled.format, &self.styled.rooms);
+        let outside = |alignment| {
+            let [start, end] = rooms.outside(alignment);
+            if self.rtl { [end, start] } else { [start, end] }
+        };
+        let alignment = format.props.alignment;
         layout::place_table(
             &mut table_box,
-            props.alignment,
-            twips_to_layout_px(props.indent_twips.unwrap_or(0), self.scale),
+            alignment,
+            twips_to_layout_px(format.props.indent_twips.unwrap_or(0), self.scale),
             self.rtl,
             self.available_width_px,
-            if self.rtl { [end, start] } else { [start, end] },
+            outside(alignment),
         );
+        /* Issue #1062 — a row that stands somewhere else. */
+        let at = (table_box.placement_dx, self.width);
+        for (ri, row) in table_box.rows.iter_mut().enumerate() {
+            let Some(place) = format.row(ri).place else {
+                continue;
+            };
+            layout::place_row(
+                at,
+                row,
+                place.alignment,
+                twips_to_layout_px(place.indent_twips, self.scale),
+                self.rtl,
+                self.available_width_px,
+                outside(Some(place.alignment)),
+            );
+        }
         table_box
     }
 }
@@ -7254,6 +7338,8 @@ fn autofit_distribute_uncached(
 
     let mut col_natural: Vec<f32> = vec![MIN_COL_WIDTH_PT * scale; n_cols];
     let mut col_min_content: Vec<f32> = vec![0.0_f32; n_cols];
+    /* Issue #1061 — the lines `<w:noWrap/>` keeps whole. */
+    let mut col_lines: Vec<f32> = vec![0.0_f32; n_cols];
     /* Issue #356 — each cell is measured with its table-style layer (a
     bold header row is wider), as it will be laid out. */
     let styled = tl.styled(table, depth);
@@ -7262,12 +7348,26 @@ fn autofit_distribute_uncached(
         let asks = kept_table::row_asks(tl, table, ri, asking, |tl, ci| {
             let cell = &row.cells[ci];
             if matches!(cell.props.v_merge, engine::VMergeRole::Continue) {
-                return [0.0; 2];
+                return kept_table::CellAsk::default();
             }
-            let layer = styled.format.layer(ri, ci);
-            let line = cell_natural_width(tl, &cell.blocks, probe_width, depth + 1, layer);
-            let word = measure_unbreakable_width_at(tl, &cell.blocks, depth + 1, layer).0;
-            [word, line]
+            let spot = cell_flow::CellSpot {
+                format: &styled.format,
+                at: (ri, ci),
+                cell,
+                depth,
+            };
+            /* L2.2 (#7) — min-content probe: the longest stretch between two
+            break opportunities. */
+            let (word, unbroken) = spot.widths(tl);
+            /* Lay out at the probe width — max line width across all
+            paragraphs is the natural fit. */
+            let line = if spot.turn().is_some() {
+                word
+            } else {
+                let layer = styled.format.layer(ri, ci);
+                cell_natural_width(tl, &cell.blocks, probe_width, depth + 1, layer)
+            };
+            [word, line, spot.unwrapped(unbroken).unwrap_or(0.0)]
         });
         for (ci, col_cursor, span) in row.grid_extents() {
             let cell = &row.cells[ci];
@@ -7280,9 +7380,7 @@ fn autofit_distribute_uncached(
             symmetrically here so the measure matches the actual fit. */
             let pad = styled.rooms.padding(&styled.format, (ri, ci), scale);
             let pad = pad.start + pad.end;
-            /* Lay out at the probe width — max line width across all
-            paragraphs is the natural fit. */
-            let [cell_min_content, natural_content_w] = asks[ci];
+            let [cell_min_content, natural_content_w, unwrapped] = asks[ci];
             let cell_natural = natural_content_w + pad;
             let share = cell_natural / span as f32;
             for i in 0..span {
@@ -7291,11 +7389,14 @@ fn autofit_distribute_uncached(
                     col_natural[ci] = share;
                 }
             }
-            /* L2.2 (#7) — min-content probe. Width=1.0 forces the line
-            breaker to wrap at every available break opportunity from
-            `icu_segmenter`; the resulting max line width is the
-            longest atom that cannot be split. Padding is folded into
-            the floor on the same basis as the natural measure. */
+            if unwrapped > 0.0 {
+                let share = (unwrapped + pad) / span as f32;
+                for w in col_lines.iter_mut().skip(col_cursor).take(span) {
+                    *w = w.max(share);
+                }
+            }
+            /* Padding is folded into the floor on the same basis as the
+            natural measure. */
             let min_share = (cell_min_content + pad) / span as f32;
             for i in 0..span {
                 let ci = col_cursor + i;
@@ -7312,7 +7413,7 @@ fn autofit_distribute_uncached(
     let mut col_floor: Vec<f32> = (0..n_cols)
         .map(|i| {
             let hint = grid_hint.get(i).copied().unwrap_or(0.0);
-            hint.max(col_min_content[i])
+            hint.max(col_min_content[i]).max(col_lines[i])
         })
         .collect();
     for i in 0..n_cols {
@@ -7333,7 +7434,20 @@ fn autofit_distribute_uncached(
     let grid_total: f32 = grid_hint.iter().fold(0.0, |sum, w| sum + w.max(0.0));
     let grid_yields = role == GridRole::Yields || grid_total <= available_width_px + GRID_SLACK_PX;
     if grid_yields && floor_total > available_width_px {
-        col_floor = col_min_content;
+        col_floor.clone_from(&col_min_content);
+        for (floor, line) in col_floor.iter_mut().zip(&col_lines) {
+            *floor = floor.max(*line);
+        }
+        floor_total = col_floor.iter().sum();
+    }
+    /* Issue #1061 — a column grows with a line that may not wrap while the
+    table has the room. Without it, it wraps. */
+    if floor_total > available_width_px && col_lines.iter().any(|w| *w > 0.0) {
+        for i in 0..n_cols {
+            let hint = grid_hint.get(i).copied().unwrap_or(0.0);
+            let hint = if grid_yields { 0.0 } else { hint };
+            col_floor[i] = hint.max(col_min_content[i]);
+        }
         floor_total = col_floor.iter().sum();
     }
 
@@ -7652,10 +7766,19 @@ fn table_asked_width(tl: &mut TableLayout<'_, '_>, table: &engine::Table, depth:
             if !matches!(cell.props.v_merge, engine::VMergeRole::Continue) {
                 let pad = styled.rooms.padding(&styled.format, (ri, ci), scale);
                 let pad = pad.start + pad.end;
-                let layer = styled.format.layer(ri, ci);
-                let content = measure_unbreakable_width_at(tl, &cell.blocks, depth + 1, layer)
-                    .0
-                    .max(nested_asked_width(tl, &cell.blocks, depth + 1));
+                let spot = cell_flow::CellSpot {
+                    format: &styled.format,
+                    at: (ri, ci),
+                    cell,
+                    depth,
+                };
+                let (word, line) = spot.widths(tl);
+                let content = word.max(spot.unwrapped(line).unwrap_or(0.0));
+                let content = if spot.turn().is_some() {
+                    content
+                } else {
+                    content.max(nested_asked_width(tl, &cell.blocks, depth + 1))
+                };
                 let share = (content + pad) / span as f32;
                 for w in asked.iter_mut().skip(col).take(span) {
                     *w = w.max(share);
@@ -8137,7 +8260,7 @@ fn layout_cell_blocks(
             sctx,
             tl.cache,
         );
-        paragraph_decor::stamp_paragraph_decor(&mut pb, &p, tl.scale);
+        paragraph_decor::stamp_paragraph_decor(&mut pb, &p, sctx.theme, tl.scale);
         /* Issue #126 — a cell's fields resolve per page like the body's. */
         pb.fields = field_layout::layout_fields(&p, sctx);
         pb.flow.widow_control = sctx.widow_control(&p);
@@ -8345,6 +8468,7 @@ fn nearest_line(geom: &[LineGeom], x: f32, y: f32) -> Option<&LineGeom> {
     including) the `Cell` step of the innermost cell holding the point. */
     let mut scope: &[BridgePathStep] = &[];
     let mut depth = 0usize;
+    let place = (x, y);
     for l in geom {
         for (level, cell) in l.cells.iter().enumerate().skip(depth).rev() {
             if cell.contains(x, y)
@@ -8359,10 +8483,13 @@ fn nearest_line(geom: &[LineGeom], x: f32, y: f32) -> Option<&LineGeom> {
     geom.iter()
         .filter(|l| l.path.steps.starts_with(scope))
         .min_by(|a, b| {
-            band_y_dist(a, y)
-                .total_cmp(&band_y_dist(b, y))
-                .then_with(|| line_x_dist(a, x).total_cmp(&line_x_dist(b, x)))
-                .then_with(|| line_y_dist(a, y).total_cmp(&line_y_dist(b, y)))
+            /* Issue #1061 — turned lines are told apart in their own space
+            when the point is in their cell. */
+            let far = |l: &LineGeom| l.distance(place, l.turn.is_some_and(|t| t.level < depth));
+            let ([a0, a1, a2], [b0, b1, b2]) = (far(a), far(b));
+            a0.total_cmp(&b0)
+                .then_with(|| a1.total_cmp(&b1))
+                .then_with(|| a2.total_cmp(&b2))
         })
 }
 
@@ -8559,6 +8686,7 @@ fn collect_paragraph_line_geom(
             rtl: para_box.direction == ShapingDirection::Rtl,
             slots,
             runs,
+            turn: None,
         });
     }
 }
@@ -8638,8 +8766,25 @@ fn collect_table_line_geom_at(
             border-box origin, so every caret, highlight and click in a
             cell sat one left padding (Word's stock 5.4 pt) off its
             glyphs — and a nested table would compound that per level. */
-            let content_x = cell_x + cell.padding_left;
-            let content_y = cell_y + cell.padding_top;
+            let inside = cell
+                .content_transform()
+                .then(layout::Transform::translate(row_x, row_y));
+            /* Issue #1061 — turned text is collected in the space it was laid
+            out in, then put on the page. */
+            let turned = cell.turn.is_some();
+            let (content_x, content_y) = inside.as_translation().unwrap_or((0.0, 0.0));
+            let [left, above, right, below] = if turned {
+                cell.edges_in_content(true)
+            } else {
+                let above = -cell.padding_top;
+                [
+                    cell_x,
+                    above,
+                    cell_x + cell.size.width,
+                    cell.size.height + above,
+                ]
+            };
+            let first = out.len();
             /* Issue #568 — the cell's border box (a restart cell's
             `size.height` already spans its vertical merge), pushed onto
             the enclosing chain for everything inside it. */
@@ -8655,10 +8800,7 @@ fn collect_table_line_geom_at(
             cell above its text (top padding, a `vAlign` offset), the last
             the cell below it, so a click low in a short cell lands on its
             last line. Content coordinates, like the blocks' origins. */
-            let claims = block_hit_claims(
-                &cell.content,
-                Some((-cell.padding_top, cell.size.height - cell.padding_top)),
-            );
+            let claims = block_hit_claims(&cell.content, Some((above, below)));
             for (block_idx, content) in cell.content.iter().enumerate() {
                 let mut steps = Vec::with_capacity(table_path.len() + 2);
                 steps.extend_from_slice(table_path);
@@ -8680,8 +8822,8 @@ fn collect_table_line_geom_at(
                             a click anywhere in the cell lands on this
                             paragraph's lines — not the leftmost cell that
                             happens to share `y_top`. */
-                            left: cell_x,
-                            width: cell.size.width,
+                            left,
+                            width: right - left,
                             claim: claims.get(block_idx).copied().unwrap_or(NO_CLAIM),
                             cells: &cells,
                         },
@@ -8699,6 +8841,9 @@ fn collect_table_line_geom_at(
                         out,
                     ),
                 }
+            }
+            if turned {
+                turned_lines::turn_lines(&mut out[first..], inside, enclosing.len());
             }
         }
     }
@@ -9067,6 +9212,7 @@ fn hit_test_geom_hinted(geom: &[LineGeom], x: f32, y: f32) -> (BridgeLogicalPos,
     let Some(line) = nearest_line(geom, x, y) else {
         return (bpos_top(0, 0), LineHint::default());
     };
+    let (x, _) = line.local(x, y);
     let offset = match line_edge_at(line, x) {
         Some(edge) => line.edge_byte(edge),
         None => line
@@ -9132,6 +9278,7 @@ fn word_target_geom(geom: &[LineGeom], x: f32, y: f32) -> (BridgeBlockPath, Word
     let Some(line) = nearest_line(geom, x, y) else {
         return (bpos_top(0, 0).path, WordTarget::Char(0));
     };
+    let (x, _) = line.local(x, y);
     let target = match line_edge_at(line, x) {
         Some(LineEdge::End) => WordTarget::LineEnd {
             start: line.start_byte,
@@ -9253,8 +9400,9 @@ fn reachable_at_x(geom: &[LineGeom], x: f32) -> Vec<bool> {
                 let e = cells
                     .entry(key(&l.path.steps[..=i]))
                     .or_insert((f32::INFINITY, f32::NEG_INFINITY));
-                e.0 = e.0.min(l.hit_left);
-                e.1 = e.1.max(l.hit_left + l.hit_width);
+                let (lo, hi) = l.across();
+                e.0 = e.0.min(lo);
+                e.1 = e.1.max(hi);
             }
         }
     }
@@ -9297,13 +9445,18 @@ fn reachable_at_x(geom: &[LineGeom], x: f32) -> Vec<bool> {
 /// by distance to `ideal`. Falls back to the unrestricted scan when the
 /// caret's own line is not reachable at `ideal` (the reachability model
 /// does not describe this layout), and to [`table_exit_line`] when
-/// nothing is found from inside a cell.
+/// nothing is found from inside a cell. Issue #1061 — from a line of turned
+/// text the step, and `ideal`, are of its own space
+/// ([`turned_lines::line_beside`]).
 fn vertical_target<'a>(
     geom: &'a [LineGeom],
     cur_line: &LineGeom,
     ideal: f32,
     going_up: bool,
 ) -> Option<&'a LineGeom> {
+    if cur_line.turn.is_some() {
+        return turned_lines::line_beside(geom, cur_line, ideal, going_up);
+    }
     let reachable = reachable_at_x(geom, ideal);
     let cur_reachable = geom
         .iter()
@@ -9315,9 +9468,9 @@ fn vertical_target<'a>(
             continue;
         }
         let on_other_side = if going_up {
-            line.y_top + 0.5 < cur_line.y_top
+            line.top() + 0.5 < cur_line.y_top
         } else {
-            line.y_top > cur_line.y_top + 0.5
+            line.top() > cur_line.y_top + 0.5
         };
         if !on_other_side {
             continue;
@@ -9328,8 +9481,8 @@ fn vertical_target<'a>(
                 /* Prefer the candidate CLOSER in Y to the current line;
                 tie-break by X-overlap with `ideal` (same-height lines at
                 different X spans). */
-                let cur_dy = (line.y_top - cur_line.y_top).abs();
-                let b_dy = (b.y_top - cur_line.y_top).abs();
+                let cur_dy = (line.top() - cur_line.y_top).abs();
+                let b_dy = (b.top() - cur_line.y_top).abs();
                 if cur_dy < b_dy - 0.5 {
                     Some(line)
                 } else if (cur_dy - b_dy).abs() < 0.5 {
@@ -9411,8 +9564,7 @@ fn nearest_slot_by_x(slots: &[CaretSlot], target_x: f32) -> Option<&CaretSlot> {
 /// multiple cells (the cell that contains `ideal_x` wins; if none
 /// does, the nearest one).
 fn x_distance_to_line(line: &LineGeom, target_x: f32) -> f32 {
-    let left = line.hit_left;
-    let right = line.hit_left + line.hit_width;
+    let (left, right) = line.across();
     if target_x < left {
         left - target_x
     } else if target_x > right {
@@ -10191,12 +10343,12 @@ fn caret_rect_geom(
             line.baseline - line.y_top,
             line.y_top + line.height - line.baseline,
         ));
-    BridgeRect {
+    line.on_page(BridgeRect {
         x,
         y: line.baseline - above,
         w: caret_w,
         h: above + below,
-    }
+    })
 }
 
 /// Affinity-aware x lookup. At a BiDi seam two slots share the same
@@ -10345,12 +10497,12 @@ fn selection_rects_geom(
             let xa = nearest_slot_x(&run.slots, clip_lo, line.start_x);
             let xb = nearest_slot_x(&run.slots, clip_hi, line.start_x);
             let (x0, x1) = if xa <= xb { (xa, xb) } else { (xb, xa) };
-            rects.push(BridgeRect {
+            rects.push(line.on_page(BridgeRect {
                 x: x0,
                 y: line.y_top,
                 w: x1 - x0,
                 h: line.height,
-            });
+            }));
         }
     }
     rects
@@ -10404,12 +10556,12 @@ fn point_comment_rect(geom: &[LineGeom], pos: &BridgeLogicalPos, w: f32) -> Opti
         .iter()
         .find(|l| l.path == pos.path && pos.offset >= l.start_byte && pos.offset <= l.end_byte)?;
     let x = slot_x_for_byte_with_affinity(line, pos.offset, CaretAffinity::LeadingX);
-    Some(BridgeRect {
+    Some(line.on_page(BridgeRect {
         x: x - w / 2.0,
         y: line.y_top,
         w,
         h: line.height,
-    })
+    }))
 }
 
 /// The formatting of a replaced character: as it was, and — issue #846 — for
@@ -11456,7 +11608,17 @@ fn a11y_rows(
     its first grid column. Continue cells are skipped from the DOM — the
     Restart cell carries the span. */
     let mut rows: Vec<A11yRow> = Vec::with_capacity(range.len());
+    /* Issue #915 — a row that takes no room is not read, and no merged cell
+    counts it. */
+    let gone = scope
+        .sctx
+        .map(|s| s.hidden.collapsed_rows(t))
+        .unwrap_or_default();
+    let shows = |r: u32| gone.get(r as usize) != Some(&true);
     for (r, row) in range.clone().zip(t.rows.range(range)) {
+        if !shows(r as u32) {
+            continue;
+        }
         let mut out_cells: Vec<A11yCell> = Vec::with_capacity(row.cells.len());
         for (c, cell) in row.cells.iter().enumerate() {
             /* Continue rows are visually owned by the Restart above —
@@ -11469,7 +11631,7 @@ fn a11y_rows(
             let region = t.cell_region(r as u32, c as u32);
             let row_span = match region {
                 Some(g) if cell.props.v_merge == engine::VMergeRole::Restart => {
-                    g.bottom - g.top + 1
+                    (g.top..=g.bottom).filter(|&r| shows(r)).count() as u32
                 }
                 _ => 1,
             };
@@ -11541,6 +11703,7 @@ fn patch_to_latin_span_style(
         underline: attrs.underline.map(bridge_to_engine_underline),
         strike: attrs.strike,
         bg_color: None,
+        bg_pattern: None,
         highlight: None,
         font_family: family,
         /* Audit gap A.H3 — closed: `TextAttrsPatch` now carries
@@ -15733,7 +15896,9 @@ impl Engine {
                             /* The two are one on the page: a page break
                             before the paragraph is one before its cap. */
                             c.frame.flow.page_break_before |= para.props.page_break_before;
-                            paragraph_decor::stamp_paragraph_decor(&mut probe, para, scale);
+                            paragraph_decor::stamp_paragraph_decor(
+                                &mut probe, para, sctx.theme, scale,
+                            );
                             cap_bottom = c.bottom_in_text(&probe, &font_stack);
                             let mut frame = c.into_frame(&probe, &font_stack);
                             frame.flow.auto_before = paragraph_gap::automatic_before(para, sctx);
@@ -15762,7 +15927,12 @@ impl Engine {
                         strokes, `<w:shd>` shading and the tracked-mark
                         pilcrow, stamped by the ONE helper every
                         paragraph path shares (issue #455). */
-                        paragraph_decor::stamp_paragraph_decor(&mut para_box, para, scale);
+                        paragraph_decor::stamp_paragraph_decor(
+                            &mut para_box,
+                            para,
+                            sctx.theme,
+                            scale,
+                        );
                         /* In columns of different widths the next paragraph
                         may turn out another box. */
                         if !section.columns.has_explicit_widths() {
@@ -15771,7 +15941,13 @@ impl Engine {
                                 .and_then(|i| doc.blocks.get(i as usize));
                             let direction =
                                 |p: &engine::Paragraph| resolve_base_direction(p, &cfg, sctx);
-                            paragraph_decor::note_follower(&mut para_box, below, direction, scale);
+                            paragraph_decor::note_follower(
+                                &mut para_box,
+                                below,
+                                sctx.theme,
+                                direction,
+                                scale,
+                            );
                         }
                         /* Issue #95 / #178 / #179 — pagination
                         constraints from the resolved (style-cascaded)
@@ -18675,6 +18851,9 @@ impl Engine {
             sel.anchor = anchor;
             sel.caret = caret;
         }
+        /* Issue #1061 — an arrow points along the page; turned text reads it
+        in its own space. */
+        let direction = self.arrow_in_line(&sel.caret, direction);
         /* Phase 3 (#39) — story-aware document view; word-steps + doc-end
         must walk the story's paragraphs, not the body's. */
         let doc = self.selection_doc();
@@ -18860,8 +19039,18 @@ impl Engine {
                     None if going_up => geom.last(),
                     None => geom.first(),
                 };
+                let mut keeps_column = true;
                 let new_caret = match target {
                     Some(line) => {
+                        /* Issue #1061 — into turned text, or out of it. */
+                        let ideal = match cur {
+                            Some(from) if from.shares_space_with(line) => ideal,
+                            from => {
+                                keeps_column = false;
+                                let x = from.map_or(ideal, |from| from.page_x(ideal));
+                                line.landing_x(x, !going_up)
+                            }
+                        };
                         /* An empty paragraph's placeholder line carries
                         no slots — fall back to the line's start_byte
                         (= end_byte = 0) so the caret still LANDS on
@@ -18890,7 +19079,7 @@ impl Engine {
                     None if extend => story_edge_pos(&doc, direction == MoveDirection::Down),
                     None => sel.caret.clone(),
                 };
-                (new_caret, Some(ideal))
+                (new_caret, Some(ideal).filter(|_| keeps_column))
             }
         };
         /* Issue #117 — clamp FIRST against the story-aware selection
@@ -19482,14 +19671,14 @@ impl Engine {
         };
         self.with_selection_doc(|d| {
             let table = d.table_at_path(&bridge_to_engine_path(table_path.clone()))?;
-            let cell = table.rows.get(row as usize)?.cells.get(col as usize)?;
             let region = table.cell_region(row, col)?;
-            /* Issue #864 — the edges the cell shows, the ones its table and
-            table style draw included: `SetCellBorders` takes them back. */
-            let (shown, _) =
-                engine::resolve_cell_borders(table, row as usize, col as usize, &d.table_styles)?;
+            /* Issues #864 / #955 — the edges and the fill the cell shows, the
+            ones its table and table style give it included: `SetCellBorders`
+            and `SetCellShading` take them back. */
+            let (r, c) = (row as usize, col as usize);
+            let (shown, _) = engine::resolve_cell_borders(table, r, c, d)?;
             Some(BridgeCellProperties {
-                shading: cell.props.shading.map(rgba_to_bridge_color),
+                shading: engine::resolve_cell_shading(table, r, c, d).map(rgba_to_bridge_color),
                 borders: border_wire::cell_borders_to_bridge(&shown),
                 table_bidi_visual: d.table_is_bidi_visual(table),
                 address: Some(bridge::TableCellAddress {
@@ -19521,7 +19710,7 @@ impl Engine {
             let para = d.paragraph_at_path(&engine_path)?;
             let borders = para.props.borders.as_ref()?;
             Some(border_wire::paragraph_borders_to_bridge(
-                borders,
+                &borders.clone().in_theme(d.theme.as_deref()),
                 apart.spaces,
             ))
         })
@@ -19959,7 +20148,7 @@ impl Engine {
             .active_story
             .part()
             .map_or((None, None), |at| doc.text_box_look(&at));
-        let ground = full.fill().or(around).or(box_ground);
+        let ground = full.fill(doc.theme.as_deref()).or(around).or(box_ground);
         let automatic_color =
             box_color.unwrap_or_else(|| automatic_text_color(ground.or_else(|| page_ground(doc))));
         CaretStyle {
@@ -19981,7 +20170,8 @@ impl Engine {
             caret.full.clone()
         };
         let default_size = self.layout_cfg.as_ref().map_or(16.0, |c| c.px_size);
-        let named = style.resolve_color(self.undo.current().theme.as_deref());
+        let theme = self.undo.current().theme.as_deref();
+        let named = style.resolve_color(theme);
         let [r, g, b, a] = named.unwrap_or(caret.automatic_color);
         let underline =
             engine_to_bridge_underline(style.underline.unwrap_or(engine::UnderlineStyle::None));
@@ -20000,7 +20190,9 @@ impl Engine {
             font_size: style.font_size.unwrap_or(default_size),
             color: Color { r, g, b, a },
             color_automatic: named.is_none(),
-            bg_color: style.shading().map(|[r, g, b, a]| Color { r, g, b, a }),
+            bg_color: style
+                .shading(theme)
+                .map(|[r, g, b, a]| Color { r, g, b, a }),
             /* Map the engine's `VertAlign` (Baseline / Superscript /
             Subscript) to the bridge's `VerticalScript`
             (Normal / Superscript / Subscript). Hardcoding `Normal`
@@ -20635,7 +20827,7 @@ impl Engine {
                             && l.start_byte <= caret.offset
                             && caret.offset <= l.end_byte
                     })
-                    .map(|l| self.page_index_at_y(l.y_top))
+                    .map(|l| self.page_index_at_y(l.top()))
             })
             .unwrap_or(0)
     }
@@ -24165,6 +24357,7 @@ impl Engine {
                 font_size: r.font_size,
                 color: r.color.map(|c| text_color([c.r, c.g, c.b, c.a])),
                 bg_color: None,
+                bg_pattern: None,
                 highlight: None,
                 font_family: family,
                 caps: r.caps,
@@ -26506,6 +26699,7 @@ mod tests {
             formula: None,
         };
         let line = LineGeom {
+            turn: None,
             path: BridgeBlockPath::top(0),
             start_x: 0.0,
             hit_left: 0.0,
@@ -26553,6 +26747,7 @@ mod tests {
             formula: None,
         };
         let line = LineGeom {
+            turn: None,
             path: BridgeBlockPath::top(0),
             start_x: 0.0,
             hit_left: 0.0,
@@ -26584,6 +26779,7 @@ mod tests {
     #[test]
     fn hit_test_disambiguates_sibling_cells_by_x() {
         let cell_line = |cell_idx: u32, hit_left: f32, hit_width: f32| LineGeom {
+            turn: None,
             path: BridgeBlockPath {
                 steps: vec![
                     BridgePathStep::Block { idx: 1 },
@@ -27460,6 +27656,7 @@ mod tests {
         at very different x's — the LTR-run trailing edge (x=80) and
         the RTL-run trailing edge (x=20). */
         let line = LineGeom {
+            turn: None,
             path: BridgeBlockPath::top(0),
             start_x: 0.0,
             hit_left: 0.0,
@@ -37777,6 +37974,14 @@ mod table_geometry_tests;
 /// The lines and fills of tables as painted (`.claude/rules/tables.md`).
 #[cfg(test)]
 mod table_lines_tests;
+
+/// Issues #1060 / #955 — shading: the theme, patterns, "no color".
+#[cfg(test)]
+mod shading_tests;
+
+/// Issues #954 / #955 / #1067 — fill and lines of cells by command.
+#[cfg(test)]
+mod cell_look_tests;
 
 /// Where tables stand beside the text (`.claude/rules/tables.md`).
 #[cfg(test)]
