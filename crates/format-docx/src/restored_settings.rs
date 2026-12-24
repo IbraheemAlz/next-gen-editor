@@ -42,6 +42,9 @@ const RECORDS_SECTION_CHANGES: u8 = 4;
 /// The first one that records where the text of a page stands.
 const RECORDS_VERTICAL_ALIGNMENT: u8 = 5;
 
+/// The first one whose note marks look as their runs say.
+const RECORDS_NOTE_MARKS: u8 = 6;
+
 /// Give every entry of a restored undo history, its source package attached,
 /// the settings its snapshot lacks. `format` is the version the snapshot was
 /// written with (`engine::snapshot::Decoded::version`).
@@ -86,6 +89,9 @@ pub fn complete_restored_settings(history: &mut [DocumentTree], format: u8) {
         if format < RECORDS_VERTICAL_ALIGNMENT {
             let page = doc.settings.default_page_size.geometry();
             doc.complete_sections(|section| complete_section(section, page, format));
+        }
+        if format < RECORDS_NOTE_MARKS {
+            doc.complete_note_marks();
         }
     }
 }
@@ -251,6 +257,7 @@ fn fill_level(level: &mut LvlDef, source: &LvlDef) {
         align,
         tab_stops,
         marker_style,
+        style,
         /* Known to every snapshot that holds lists. */
         ilvl: _,
         start: _,
@@ -272,6 +279,11 @@ fn fill_level(level: &mut LvlDef, source: &LvlDef) {
     }
     if level.marker_style.is_none() {
         level.marker_style.clone_from(marker_style);
+    }
+    /* One a command took off comes back with it: the style that names no list
+    any more is what counts. */
+    if level.style.is_none() {
+        level.style.clone_from(style);
     }
 }
 

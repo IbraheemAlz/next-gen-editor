@@ -22,6 +22,7 @@ import {
     type LinkInfo,
 } from '@nge/core';
 import { focusEditorInput } from './focus';
+import { t } from './language';
 import { linkDialogFor } from './linkDialogState';
 import { deadLink, linkBox, onBox, pageOf, placeBy } from './linkPlace';
 import { LinkTip } from './LinkTip';
@@ -200,7 +201,7 @@ export const LinkCard: Component = () => {
                             ref={cardEl}
                             class="nge-linkcard"
                             role="dialog"
-                            aria-label="Link"
+                            aria-label={t('Link')}
                             style={{ left: `${at().x}px`, top: `${at().y}px` }}
                         >
                             <span class="nge-linkcard__icon" aria-hidden="true">
@@ -215,8 +216,8 @@ export const LinkCard: Component = () => {
                             <button
                                 type="button"
                                 class="nge-btn nge-btn--icon"
-                                aria-label="Copy link"
-                                title={copied() ? 'Copied' : 'Copy link'}
+                                aria-label={t('Copy link')}
+                                title={t(copied() ? 'Copied' : 'Copy link')}
                                 onClick={() => void copy(now().link)}
                             >
                                 <span aria-hidden="true">{copied() ? '✓' : '⧉'}</span>
@@ -224,8 +225,8 @@ export const LinkCard: Component = () => {
                             <button
                                 type="button"
                                 class="nge-btn nge-btn--icon"
-                                aria-label="Edit link"
-                                title={editGate.title('Edit link')}
+                                aria-label={t('Edit link')}
+                                title={editGate.title(t('Edit link'))}
                                 disabled={editGate.locked()}
                                 onClick={edit}
                             >
@@ -234,8 +235,8 @@ export const LinkCard: Component = () => {
                             <button
                                 type="button"
                                 class="nge-btn nge-btn--icon"
-                                aria-label="Remove link"
-                                title={removeGate.title('Remove link')}
+                                aria-label={t('Remove link')}
+                                title={removeGate.title(t('Remove link'))}
                                 disabled={removeGate.locked()}
                                 onClick={() => void remove()}
                             >

@@ -1002,6 +1002,8 @@ fn read_entries_scoped(
     if document.numbering.has_words() {
         document.restamp_lists();
     }
+    /* Issue #1117 — last: a reference may stand in the text of a shape. */
+    document.record_orphan_notes();
 
     Ok(DocxArchive {
         other_entries,

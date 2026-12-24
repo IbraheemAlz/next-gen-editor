@@ -16,6 +16,8 @@
  *     needs an "Engine pending" badge. Issue #567 — so is a legacy `.doc`
  *     (a read-only import; what it does not carry over is listed by the
  *     open-warnings banner, and a save writes a new `.docx`).
+ *     **Recent files** (issue #1188, `RecentFilesMenu.tsx`): the last ten
+ *     files, where the browser hands out handles to them.
  *   - **Save** (`Ctrl/Cmd+S`) → `Command::SaveDocument { format: Docx }`,
  *     into the file the document came from (issue #895, `saveFlow.ts`): in
  *     Chrome and Edge the document counts as saved once that file is
@@ -93,6 +95,7 @@ import {
     createEditorState,
     looksLikePicture,
     recoveredWhole,
+    tError,
     useEngine,
     useFontRegistry,
     type Event,
@@ -100,11 +103,13 @@ import {
 } from '@nge/core';
 import { createMenu } from './createMenu';
 import { Dialog } from './Dialog';
+import { documentNameFor } from './documentName';
 import { createDocumentSaves, type ExportFormat } from './documentSaves';
 import { downloadBlob, triggerDownload } from './download';
 import { isShownByItsControl } from './errorOwners';
 import { toastMessageFor } from './ErrorToast';
 import {
+    asItIsNow,
     droppedFile,
     fileBoxes,
     isOpenable,
@@ -129,6 +134,7 @@ import {
     type LeaveReason,
 } from './leaveDocument';
 import { Chevron } from './icons';
+import { t, tn } from './language';
 import { openErrorMessage } from './openErrorCopy';
 import { openPickedFile } from './openFile';
 import { openFilesFor } from './openFiles';
@@ -136,8 +142,10 @@ import { createPdfMaker } from './pdfMaker';
 import { createPrintFlow, type PrintState } from './printFlow';
 import { PrintMessage } from './PrintMessage';
 import { createPrintSurface } from './printSurface';
+import { browserRecentStore, createRecentFiles, readRecent, type RecentFile } from './recentFiles';
+import { RecentFilesMenu } from './RecentFilesMenu';
 import { mayBeReadInPart, repairedName } from './repairOffer';
-import { createSaveFlow, type SaveOutcome } from './saveFlow';
+import { createSaveFlow, type DiskFile, type SaveOutcome } from './saveFlow';
 import { UnsavedChangesDialog } from './UnsavedChangesDialog';
 import './FileMenu.css';
 
@@ -169,8 +177,16 @@ export interface FileMenuProps {
 /** What is said of dropped files the editor can do nothing with. */
 const neitherMessage = (files: readonly File[]): string =>
     files.length === 1
-        ? `\u2068${files[0]!.name}\u2069 is neither a document nor a picture the editor can open.`
-        : 'None of these files is a document or a picture the editor can open.';
+        ? t('{file} is neither a document nor a picture the editor can open.', {
+              file: `\u2068${files[0]!.name}\u2069`,
+          })
+        : t('None of these files is a document or a picture the editor can open.');
+
+/** What is said when the editor restarted instead of answering. */
+const RESTARTED = {
+    closed: 'The document could not be closed because the editor restarted. Try again.',
+    exported: 'The document could not be exported because the editor restarted. Try again.',
+} as const;
 
 /** How long a message at the bottom of the window stays. */
 const MESSAGE_MS = 6000;
@@ -180,8 +196,8 @@ const MESSAGE_MS = 6000;
 interface Banner {
     readonly text: string;
     readonly stays: boolean;
-    /** Issue #496 - the damaged file that may be opened in part. */
-    readonly damaged?: PickedFile;
+    /** What can be done about it. */
+    readonly offer?: { readonly label: string; readonly run: () => void };
 }
 
 /* The banner text for an engine `ERROR` lives in `openErrorCopy.ts`
@@ -198,7 +214,9 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
     const fileMenu = createMenu();
     const exportMenu = createMenu({ parent: fileMenu });
     const pdfMenu = createMenu({ parent: exportMenu });
-    const [docName, setDocName] = createSignal<string | undefined>(undefined);
+    /* Issue #1186 - shown, and changed, in the line above the ribbon. */
+    const names = documentNameFor(engine);
+    const { name: docName, settle: setDocName } = names;
     const [error, setError] = createSignal<Banner | undefined>(undefined);
     /* Issue #895 - the file being written, and the one just written. */
     const [slowSave, setSlowSave] = createSignal<string | undefined>(undefined);
@@ -250,13 +268,31 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
      * the client can tell when one is written. */
     const boxes: FileBoxes =
         engine.saveForFile === undefined ? {} : fileBoxes(window as BoxHost);
+    /* Issue #1188 - the last files of this browser. */
+    const recent = createRecentFiles(browserRecentStore());
+    if (boxes.askFile) void recent.refresh();
+    /** The document's own file, if it has one. */
+    let own: DiskFile | undefined;
+    const askPlace: FileBoxes['askPlace'] = async (...asked) => {
+        const place = await boxes.askPlace!(...asked);
+        names.choose(place.name);
+        return place;
+    };
     const saving = createSaveFlow({
         forFile: () => engine.saveForFile!(),
-        askPlace: boxes.askPlace,
+        askPlace: boxes.askPlace && askPlace,
         download: () => cmd.saveDocument('docx'),
         suggestedName: () => `${stem()}.docx`,
-        onFile: setDocName,
-        onHold: openFilesFor(engine).hold,
+        onFile: (name) => {
+            setDocName(name);
+            /* That there is a file with a password is for nobody else to read. */
+            const listed = state.filePassword() === 'None';
+            if (own) void (listed ? recent.add(own) : recent.forget(own));
+        },
+        onHold: (file) => {
+            own = file;
+            openFilesFor(engine).hold(file);
+        },
         onSlow: setSlowSave,
         onConflict: setConflict,
     });
@@ -289,8 +325,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
 
     /** No answer came: the editor restarted under the request, and what it
      *  says about that does not name the request. */
-    const sayRestarted = (what: string) =>
-        showError(`The document could not be ${what} because the editor restarted. Try again.`);
+    const sayRestarted = (what: keyof typeof RESTARTED) => showError(t(RESTARTED[what]));
 
     /* Subscribe to engine events so saves auto-download (an export is
      * downloaded by the request it answers, a save into a file is written by
@@ -300,7 +335,11 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
             switch (evt.type) {
                 case 'DOCUMENT_SAVED':
                     if (engine.isForFile?.(evt)) break;
-                    if (saves.onSaved(evt.bytes)) engine.savedAsDownload?.();
+                    if (!saves.onSaved(evt.bytes)) break;
+                    engine.savedAsDownload?.();
+                    /* The download has the name it was offered under. */
+                    names.choose(`${stem()}.docx`);
+                    setDocName(`${stem()}.docx`);
                     break;
                 /* An open or a close, this menu's or the host's. What this
                    menu opened gets its name back in `openFile`. */
@@ -363,8 +402,12 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
     const preparingText = () => {
         const count = state.pageCount();
         return count?.complete && count.laid > 1
-            ? `Preparing ${count.laid} pages for printing…`
-            : 'Preparing the document for printing…';
+            ? tn(
+                  count.laid,
+                  'Preparing the document for printing…',
+                  'Preparing {n} pages for printing…',
+              )
+            : t('Preparing the document for printing…');
     };
 
     const onPrint = () => {
@@ -430,6 +473,9 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                 if (evt.type !== 'ERROR') {
                     setDocName(name);
                     saving.replaced(ours, known);
+                    /* Issue #1188 - that there is a file with a password is
+                     * for nobody else to read. */
+                    if (onDisk) void (pw === undefined ? recent.add(onDisk) : recent.forget(onDisk));
                 }
                 return evt;
             } finally {
@@ -459,9 +505,16 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
             const bytes = await picked.file.arrayBuffer().catch(() => new ArrayBuffer(0));
             /* The message is still this one's: nothing else was opened or said. */
             if (error()?.text === text && mayBeReadInPart(new Uint8Array(bytes))) {
-                say({ error: { text, stays: true, damaged: picked } });
+                const offer = {
+                    label: t('Open what can be read'),
+                    run: () => void leaveDocument('open', { ...picked, repair: true }),
+                };
+                say({ error: { text, stays: true, offer } });
             }
         }
+        /* What is typed next is for the document, also when the file was chosen
+         * with the keys. */
+        if (evt.type !== 'ERROR') focusEditorInput();
     };
 
     const [oneMoreClick, setOneMoreClick] = createSignal(false);
@@ -483,7 +536,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
             if (name === 'AbortError') return;
             /* Inside another site's frame there is only the plain box. */
             if (name === 'SecurityError') fileInput?.click();
-            else showError('The file could not be read. It may have been moved or deleted.');
+            else showError(t('The file could not be read. It may have been moved or deleted.'));
         }
     };
 
@@ -500,8 +553,8 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
         if (evt.type === 'ERROR') {
             setPasswordError(
                 evt.kind === 'WrongPassword'
-                    ? 'That password is incorrect. Try again.'
-                    : evt.message,
+                    ? t('That password is incorrect. Try again.')
+                    : tError(evt.message),
             );
             return;
         }
@@ -513,7 +566,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
      * changes are saved or given up. */
     const replaceDocument = async (reason: LeaveReason, file: PickedFile | undefined) => {
         if (reason === 'open') {
-            await (file === undefined ? chooseFile() : onPickFile(file));
+            await (file === undefined ? chooseFile() : onPickFile(await asItIsNow(file)));
             return;
         }
         let evt: Event;
@@ -530,12 +583,14 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
 
     /** Save, and say so when the browser does not. */
     const saveDocument = async (as: boolean): Promise<SaveOutcome> => {
+        names.commit();
         /* Nothing else may wait here: the click is good for the browser's own
          * box for a few seconds only. The answer to this one is a new click. */
         if (state.filePassword() === 'Forgotten' && !(await filePassword.ask('save'))) {
             return { kind: 'not-saved', why: 'The document is not saved: it needs its password.' };
         }
-        const outcome = await (as ? saving.saveAs() : saving.save());
+        /* A new name is a new file. */
+        const outcome = await (as || names.renamed() ? saving.saveAs() : saving.save());
         if (outcome.kind === 'saved') {
             say(outcome.file === undefined ? {} : { saved: outcome.file });
         }
@@ -543,7 +598,8 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
     };
 
     const leave = createLeaveFlow({
-        mustAsk: () => mustAskBeforeLeaving(engine, () => cmd.requestStats()),
+        mustAsk: async () =>
+            names.renamed() || (await mustAskBeforeLeaving(engine, () => cmd.requestStats())),
         save: saveDocument,
         replace: replaceDocument,
         say: (message) => showError(message, true),
@@ -555,6 +611,32 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
         setOneMoreClick(false);
         await leave.request(reason, file);
     };
+
+    /* Issue #1188 - the browser's question first: it is asked only right behind
+     * a click or a key, and one about unsaved changes may take long. */
+    const openRecent = async (asked: RecentFile) => {
+        closeAll();
+        const file = await readRecent(asked.handle);
+        if (typeof file !== 'string') {
+            await leaveDocument('open', { file, onDisk: asked.handle });
+            return;
+        }
+        const { name } = asked;
+        const text =
+            file === 'gone'
+                ? t('“{name}” is not there any more. It was moved, renamed or deleted.', { name })
+                : file === 'refused'
+                  ? t(
+                        '“{name}” was not opened: the browser may not read it. Choose it again and allow that.',
+                        { name },
+                    )
+                  : t('“{name}” could not be read. Another program may be using it.', { name });
+        const offer = { label: t('Remove from the list'), run: () => void recent.remove(asked) };
+        say({ error: { text, stays: true, ...(file === 'refused' ? {} : { offer }) } });
+    };
+    createEffect(() => {
+        if (boxes.askFile && fileMenu.open()) void recent.refresh();
+    });
 
     /* The whole page takes a dropped file: without the `preventDefault` the
      * browser would leave the editor and show the file itself. */
@@ -629,7 +711,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                     type="button"
                     {...fileMenu.trigger}
                 >
-                    File
+                    {t('File')}
                     <Chevron />
                 </button>
 
@@ -643,7 +725,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                                 data-nge-command="CLOSE_DOCUMENT"
                                 onClick={() => void leaveDocument('new')}
                             >
-                                <span>New</span>
+                                <span>{t('New')}</span>
                             </button>
                         </li>
                         <li role="none">
@@ -654,10 +736,19 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                                 data-nge-command="OPEN_DOCUMENT"
                                 onClick={() => void leaveDocument('open')}
                             >
-                                <span>Open…</span>
-                                <span class="nge-menu__aside">.docx · .doc · .txt · .html</span>
+                                <span>{t('Open…')}</span>
+                                <span class="nge-menu__aside" dir="ltr">
+                                    .docx · .doc · .txt · .html
+                                </span>
                             </button>
                         </li>
+                        <Show when={boxes.askFile}>
+                            <RecentFilesMenu
+                                parent={fileMenu}
+                                recent={recent}
+                                onOpen={(file) => void openRecent(file)}
+                            />
+                        </Show>
                         <li role="none">
                             <button
                                 class="nge-menu__item nge-fm__item"
@@ -666,7 +757,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                                 data-nge-command="SAVE_DOCUMENT"
                                 onClick={() => onSave(false)}
                             >
-                                <span>Save</span>
+                                <span>{t('Save')}</span>
                                 <kbd class="nge-menu__aside">Ctrl+S</kbd>
                             </button>
                         </li>
@@ -679,7 +770,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                                     data-nge-command="SAVE_DOCUMENT"
                                     onClick={() => onSave(true)}
                                 >
-                                    <span>Save as…</span>
+                                    <span>{t('Save as…')}</span>
                                     <kbd class="nge-menu__aside">Ctrl+Shift+S</kbd>
                                 </button>
                             </li>
@@ -695,9 +786,9 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                                     void filePassword.ask('change');
                                 }}
                             >
-                                <span>Encrypt with password…</span>
+                                <span>{t('Encrypt with password…')}</span>
                                 <Show when={state.filePassword() !== 'None'}>
-                                    <span class="nge-menu__aside">On</span>
+                                    <span class="nge-menu__aside">{t('On')}</span>
                                 </Show>
                             </button>
                         </li>
@@ -710,7 +801,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                                 data-nge-command="EXPORT_PDF"
                                 onClick={onPrint}
                             >
-                                <span>Print…</span>
+                                <span>{t('Print…')}</span>
                                 <kbd class="nge-menu__aside">Ctrl+P</kbd>
                             </button>
                         </li>
@@ -721,7 +812,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                                 role="menuitem"
                                 {...exportMenu.trigger}
                             >
-                                <span>Export</span>
+                                <span>{t('Export')}</span>
                                 <span class="nge-menu__more" aria-hidden="true" />
                             </button>
                             <Show when={exportMenu.open()}>
@@ -733,7 +824,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                                             role="menuitem"
                                             {...pdfMenu.trigger}
                                         >
-                                            <span>PDF…</span>
+                                            <span>{t('PDF…')}</span>
                                             <span class="nge-menu__more" aria-hidden="true" />
                                         </button>
                                         <Show when={pdfMenu.open()}>
@@ -745,11 +836,11 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                                                             type="button"
                                                             role="menuitem"
                                                             data-nge-command="EXPORT_PDF"
-                                                            title={c.hint}
+                                                            title={t(c.hint)}
                                                             onClick={() => void onExportPdf(c.value)}
                                                         >
                                                             <span class="nge-fm__label">{c.label}</span>
-                                                            <span class="nge-menu__hint">{c.hint}</span>
+                                                            <span class="nge-menu__hint">{t(c.hint)}</span>
                                                         </button>
                                                     </li>
                                                 ))}
@@ -764,8 +855,10 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                                             data-nge-command="SAVE_DOCUMENT"
                                             onClick={() => void onExport('html')}
                                         >
-                                            <span>HTML</span>
-                                            <span class="nge-menu__aside">.html</span>
+                                            <span>{t('HTML')}</span>
+                                            <span class="nge-menu__aside" dir="ltr">
+                                                .html
+                                            </span>
                                         </button>
                                     </li>
                                     <li role="none">
@@ -776,8 +869,10 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                                             data-nge-command="SAVE_DOCUMENT"
                                             onClick={() => void onExport('plain_text')}
                                         >
-                                            <span>Plain Text</span>
-                                            <span class="nge-menu__aside">.txt</span>
+                                            <span>{t('Plain Text')}</span>
+                                            <span class="nge-menu__aside" dir="ltr">
+                                                .txt
+                                            </span>
                                         </button>
                                     </li>
                                 </ul>
@@ -792,7 +887,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                                 data-nge-command="CLOSE_DOCUMENT"
                                 onClick={() => void leaveDocument('close')}
                             >
-                                <span>Close</span>
+                                <span>{t('Close')}</span>
                             </button>
                         </li>
                     </ul>
@@ -856,24 +951,23 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                     {(shown) => (
                         <div class="nge-fm__error" role="alert">
                             <span>{shown().text}</span>
-                            <Show when={shown().damaged}>
-                                {(damaged) => (
+                            <Show when={shown().offer}>
+                                {(offer) => (
                                     <button
-                                        class="nge-btn nge-fm__repair"
+                                        class="nge-btn"
                                         type="button"
                                         onClick={() => {
-                                            const file = { ...damaged(), repair: true };
+                                            offer().run();
                                             say({});
-                                            void leaveDocument('open', file);
                                         }}
                                     >
-                                        Open what can be read
+                                        {offer().label}
                                     </button>
                                 )}
                             </Show>
                             <Show when={shown().stays}>
                                 <button class="nge-btn" type="button" onClick={() => say({})}>
-                                    Dismiss
+                                    {t('Dismiss')}
                                 </button>
                             </Show>
                         </div>
@@ -906,13 +1000,13 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
             {/* Issue #345 — the password prompt for an encrypted file. */}
             <Dialog
                 open={locked() !== null}
-                title="Password required"
+                title={t('Password required')}
                 size="sm"
                 onClose={() => setLocked(null)}
                 footer={
                     <>
                         <button class="nge-btn" type="button" onClick={() => setLocked(null)}>
-                            Cancel
+                            {t('Cancel')}
                         </button>
                         <button
                             class="nge-btn nge-btn--primary nge-fm__unlock"
@@ -920,7 +1014,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                             disabled={unlocking() || password() === ''}
                             onClick={() => void unlock()}
                         >
-                            Open
+                            {t('Open')}
                         </button>
                     </>
                 }
@@ -933,14 +1027,16 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                     }}
                 >
                     <p class="nge-fm__pw-text">
-                        “{locked()?.file.name}” is encrypted. Enter its password to open it.
+                        {t('“{file}” is encrypted. Enter its password to open it.', {
+                            file: locked()?.file.name ?? '',
+                        })}
                     </p>
                     <input
                         class="nge-fm__pw-input"
                         type="password"
                         autofocus
                         autocomplete="off"
-                        aria-label="Document password"
+                        aria-label={t('Document password')}
                         value={password()}
                         onInput={(e) => {
                             setPassword(e.currentTarget.value);
@@ -953,8 +1049,9 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                         </p>
                     </Show>
                     <p class="nge-fm__pw-note">
-                        The document keeps this password when you save it. It is never stored in
-                        the browser.
+                        {t(
+                            'The document keeps this password when you save it. It is never stored in the browser.',
+                        )}
                     </p>
                 </form>
             </Dialog>

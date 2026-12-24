@@ -71,6 +71,7 @@ const TABLE: readonly (readonly [FormatShortcutId, string, string, string, unkno
     ['clear-paragraph', 'KeyQ', 'C', 'Ctrl+Q', { type: 'CLEAR_FORMATTING', scope: 'Paragraph' }],
     ['copy-formatting', 'KeyC', 'CA', 'Ctrl+Alt+C', { type: 'COPY_FORMATTING' }],
     ['paste-formatting', 'KeyV', 'CA', 'Ctrl+Alt+V', { type: 'PASTE_FORMATTING' }],
+    ['new-comment', 'KeyM', 'CA', 'Ctrl+Alt+M', 'new-comment'],
     ['no-break-space', 'Space', 'CS', 'Ctrl+Shift+Space', insert('\u00a0')],
     ['no-break-hyphen', 'Minus', 'CS', 'Ctrl+Shift+-', insert('\u2011')],
     ['optional-hyphen', 'Minus', 'CA', 'Ctrl+Alt+-', insert('\u00ad')],

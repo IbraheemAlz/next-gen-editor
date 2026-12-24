@@ -4,7 +4,7 @@
  * Everything that DECIDES what a key does in a `role="menu"` lives here as
  * a function of plain data, so it is unit-tested without a DOM (the vitest
  * harness has none): which item a key lands on (Up / Down wrap, Home / End,
- * disabled items skipped), when a key closes the menu (Escape = this menu,
+ * a letter, disabled items skipped), when a key closes the menu (Escape = this menu,
  * Tab = the whole tree), which key opens / leaves a submenu (mirrored in
  * RTL) and which key opens a menu from its trigger. `Menu.tsx` only
  * translates the outcome into focus moves and signal writes.
@@ -16,6 +16,8 @@ export interface MenuNavItem {
     readonly disabled: boolean;
     /** `aria-checked="true"` — the item a menu opens on, when it has one. */
     readonly checked?: boolean;
+    /** Its words: a typed letter goes to the next item that begins with it. */
+    readonly label?: string;
 }
 
 export type TextDirection = 'ltr' | 'rtl';
@@ -91,16 +93,36 @@ export function stepEnabled(
     return NONE;
 }
 
+/** The next enabled item behind `from`, round the end, that begins with the
+ *  typed letter; `-1` when none does or `typed` is no letter. */
+export function nextByLetter(
+    items: readonly MenuNavItem[],
+    from: number,
+    typed: string,
+): number {
+    if ([...typed].length !== 1 || typed.trim() === '') return NONE;
+    const letter = typed.toLocaleLowerCase();
+    let i = from;
+    for (let tried = 0; tried < items.length; tried++) {
+        i = stepEnabled(items, i, 1);
+        if (i < 0) return NONE;
+        if (items[i]?.label?.toLocaleLowerCase().startsWith(letter)) return i;
+    }
+    return NONE;
+}
+
+/** Where a menu starts: at an end of its list, or (`list`) with no item yet,
+ *  the way one opened by the mouse does. */
+export type MenuEdge = 'first' | 'last' | 'list';
+
 /**
  * The item a freshly opened menu focuses: from the top edge, the checked
  * (active) item when one is enabled, else the first enabled one; from the
  * bottom edge (ArrowUp on the trigger), the last enabled item. `-1` when
  * nothing can take focus — the menu element itself takes it then.
  */
-export function initialIndex(
-    items: readonly MenuNavItem[],
-    edge: 'first' | 'last',
-): number {
+export function initialIndex(items: readonly MenuNavItem[], edge: MenuEdge): number {
+    if (edge === 'list') return NONE;
     if (edge === 'last') return lastEnabled(items);
     const checked = items.findIndex((it) => it.checked === true && !it.disabled);
     return checked >= 0 ? checked : firstEnabled(items);
@@ -150,11 +172,13 @@ export function menuKeyOutcome(k: MenuKey, ctx: MenuKeyContext): MenuKeyOutcome 
         }
         case 'Escape':
             return { type: 'close' };
-        default:
+        default: {
             if (ctx.isSubmenu && k.key === backKey(ctx.direction)) {
                 return { type: 'close' };
             }
-            return { type: 'pass' };
+            const index = nextByLetter(ctx.items, ctx.active, k.key);
+            return index < 0 ? { type: 'pass' } : { type: 'focus', index };
+        }
     }
 }
 

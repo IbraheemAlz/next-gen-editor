@@ -29,6 +29,7 @@ import {
 import { createEditorCommands, createEditorState } from '@nge/core';
 import { createDraftInput } from './createDraftInput';
 import { focusEditorInput } from './focus';
+import { t } from './language';
 import { noSuchPage, parsePageInput } from './pageInput';
 import './PageCounter.css';
 
@@ -116,9 +117,11 @@ export const PageCounter: Component<PageCounterProps> = (props) => {
             const evt = await cmd.goToPage(wanted.page);
             if (evt.type !== 'ERROR') return true;
             if (evt.kind === 'OutOfRange') setMissing(wanted.page);
-            else setRefusal('That page could not be opened. Try again.');
+            else setRefusal(t('That page could not be opened. Try again.'));
         } catch {
-            setRefusal('That page could not be opened because the editor restarted. Try again.');
+            setRefusal(
+                t('That page could not be opened because the editor restarted. Try again.'),
+            );
         } finally {
             clearTimeout(slow);
             setSlowPage(undefined);
@@ -142,7 +145,7 @@ export const PageCounter: Component<PageCounterProps> = (props) => {
 
     const message = () => {
         const going = slowPage();
-        if (going !== undefined) return `Going to page ${going}…`;
+        if (going !== undefined) return t('Going to page {page}…', { page: going });
         const none = missing();
         return none === undefined ? refusal() : noSuchPage(none, state.pageCount());
     };
@@ -157,21 +160,25 @@ export const PageCounter: Component<PageCounterProps> = (props) => {
                         type="button"
                         aria-haspopup="dialog"
                         aria-expanded={open()}
-                        aria-label={
-                            `Page ${at().now} of ${at().count.complete ? '' : 'at least '}` +
-                            `${at().count.laid}. Go to page`
-                        }
-                        title="Go to page"
+                        aria-label={t(
+                            at().count.complete
+                                ? 'Page {page} of {count}. Go to page'
+                                : 'Page {page} of at least {count}. Go to page',
+                            { page: at().now, count: at().count.laid },
+                        )}
+                        title={t('Go to page')}
                         onClick={toggle}
                     >
-                        Page {at().now} of {at().count.laid}
-                        {at().count.complete ? '' : '+'}
+                        {t('Page {page} of {count}', {
+                            page: at().now,
+                            count: `${at().count.laid}${at().count.complete ? '' : '+'}`,
+                        })}
                     </button>
                     <Show when={open()}>
                         <div
                             class="nge-page-box"
                             role="dialog"
-                            aria-label="Go to page"
+                            aria-label={t('Go to page')}
                             onKeyDown={(e) => {
                                 if (e.key !== 'Escape') return;
                                 e.preventDefault();
@@ -187,7 +194,7 @@ export const PageCounter: Component<PageCounterProps> = (props) => {
                                 }}
                             >
                                 <label class="nge-page-box__label" for={ids.input}>
-                                    Page
+                                    {t('Page')}
                                 </label>
                                 <input
                                     ref={input}
@@ -205,11 +212,12 @@ export const PageCounter: Component<PageCounterProps> = (props) => {
                                     }}
                                 />
                                 <span class="nge-page-box__total">
-                                    of {at().count.laid}
-                                    {at().count.complete ? '' : '+'}
+                                    {t('of {count}', {
+                                        count: `${at().count.laid}${at().count.complete ? '' : '+'}`,
+                                    })}
                                 </span>
                                 <button class="nge-btn" type="submit">
-                                    Go
+                                    {t('Go')}
                                 </button>
                             </form>
                             <p

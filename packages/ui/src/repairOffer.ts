@@ -4,6 +4,7 @@
  * `opc/salvage.rs`); here is only for which files it is offered and what the
  * document is called. No DOM: unit-tested.
  */
+import { t } from '@nge/core';
 
 const starts = (bytes: Uint8Array, at: number, mark: readonly number[]): boolean =>
     mark.every((byte, i) => bytes[at + i] === byte);
@@ -26,5 +27,5 @@ export function mayBeReadInPart(bytes: Uint8Array): boolean {
 /** `Report.docx` -> `Report (repaired).docx`: a document of its own, so no
  *  save goes into the damaged file. */
 export function repairedName(name: string): string {
-    return `${name.replace(/\.[^.]+$/, '')} (repaired).docx`;
+    return `${name.replace(/\.[^.]+$/, '')} (${t('repaired')}).docx`;
 }

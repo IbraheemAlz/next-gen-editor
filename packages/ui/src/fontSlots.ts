@@ -9,6 +9,7 @@
  * character too.
  */
 import type { BridgeSlotFormat, SlotFormatPatch } from '@nge/core';
+import { t } from './language';
 
 export interface SlotDraft {
     /** Font-registry / resolution id of the family. */
@@ -57,5 +58,5 @@ export function sizeProblem(seed: SlotDraft, draft: SlotDraft): string | null {
     if (saysNoSize(seed, draft)) return null;
     const pt = draft.size!;
     if (Number.isFinite(pt) && pt >= MIN_PT && pt <= MAX_PT) return null;
-    return `size must be between ${MIN_PT} and ${MAX_PT} pt.`;
+    return t('size must be between {min} and {max} pt.', { min: MIN_PT, max: MAX_PT });
 }

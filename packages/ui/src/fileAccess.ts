@@ -8,6 +8,7 @@
  * boxes nor what a drop gives, so both are described here. Every function
  * takes the object it reads them from: unit-tested without a browser.
  */
+import { t } from './language';
 import type { DiskFile } from './saveFlow';
 
 export const WORD_MIME =
@@ -73,7 +74,7 @@ export function fileBoxes(host: BoxHost): FileBoxes {
     if (typeof host.showOpenFilePicker === 'function') {
         boxes.askFile = async () => {
             const [chosen] = await host.showOpenFilePicker!({
-                types: [{ description: 'Documents', accept: DOCUMENTS }],
+                types: [{ description: t('Documents'), accept: DOCUMENTS }],
                 multiple: false,
             });
             return { file: await chosen!.getFile(), onDisk: chosen! };
@@ -84,12 +85,23 @@ export function fileBoxes(host: BoxHost): FileBoxes {
         boxes.askPlace = (suggestedName, beside) =>
             host.showSaveFilePicker!({
                 suggestedName,
-                types: [{ description: 'Word document', accept: { [WORD_MIME]: ['.docx'] } }],
+                types: [{ description: t('Word document'), accept: { [WORD_MIME]: ['.docx'] } }],
                 excludeAcceptAllOption: true,
                 ...(beside === undefined ? {} : { startIn: beside }),
             });
     }
     return boxes;
+}
+
+/** The same file as it is now: the question about unsaved changes may have been
+ *  answered by a save into this very one, and what was read before is void. */
+export async function asItIsNow({ file, onDisk }: PickedFile): Promise<PickedFile> {
+    if (onDisk === undefined) return { file };
+    try {
+        return { file: await (onDisk as FileHandle).getFile(), onDisk };
+    } catch {
+        return { file, onDisk };
+    }
 }
 
 type DropItem = Pick<DataTransferItem, 'kind'> & {

@@ -31,12 +31,15 @@ use engine::{
 };
 use hidden_view::{CaretWalk, OBJECT_LEN};
 use kurbo::Rect;
+#[cfg(test)]
+use layout::layout_paragraph;
 use layout::{
     A4Page, LayoutBlock, LineBox, PageBox, ParagraphBox, ParagraphConfig, Point, Size, StyleSpan,
-    TableBox, TableCellBox, TableRowBox, layout_paragraph,
+    TableBox, TableCellBox, TableRowBox,
     paginate::{PageGeometry as PaginatorGeometry, Paginator},
 };
 use lru::LruCache;
+use note_numbers::{NoteNumbers, NumberedByPage};
 use paragraph_gap::Place;
 use render::atlas::GlyphAtlas;
 use render::canvas2d_backend::render_canvas2d;
@@ -45,6 +48,7 @@ use render::vello_backend::VelloRenderer;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
+use std::rc::Rc;
 use std::sync::Arc;
 use table_cache::LayoutCache;
 use table_rooms::StyledTable;
@@ -73,6 +77,8 @@ mod chart;
 mod column_breaks;
 use chart::{chart_description, chart_key, chart_picture, restore_charts};
 mod comment_edit;
+/// Issue #1163 — what is drawn over commented text.
+mod comment_marks;
 mod content_controls;
 mod control_text;
 mod error_reply;
@@ -89,6 +95,7 @@ mod formula_edit;
 mod geometry_window;
 /// Epic #555 row 2 — caret stops on grapheme cluster boundaries only.
 mod grapheme_slots;
+mod heading_numbers;
 mod hidden_view;
 /// Issue #922 — the screen layout, made from the last one.
 mod incremental_layout;
@@ -97,6 +104,7 @@ mod kept_table;
 mod kept_table_tests;
 /// Issues #846 / #149 / #850 - links, and the places they point to.
 mod links;
+mod list_format;
 mod list_marker;
 mod live_fields;
 /// Issue #964 — where a command that names no place acts.
@@ -108,6 +116,7 @@ mod media_registry;
 mod missing_glyphs;
 mod mixed_look;
 mod note_nav;
+mod note_numbers;
 mod note_separators;
 /// Issues #1024 / #903 — a picture, shape or line selected as an object.
 mod object_selection;
@@ -858,6 +867,8 @@ struct LazyLayoutInfo {
     /// with body text. `None` — every page is final (up to the usual
     /// partial last page).
     open_from_page: Option<usize>,
+    /// The numbers of the notes, where only the pages say them (issue #319).
+    note_numbers: Option<Rc<NoteNumbers>>,
     /// Issue #1055 — values the pages ask for and do not show: the document
     /// is laid out again with them ([`Engine::settle_live_fields`]).
     wanted: Vec<live_fields::Wanted>,
@@ -1023,8 +1034,9 @@ impl Drop for ForcedWrapBandCap {
 /// (`layout::layout_paragraph_wrapped`): a capped composition painted the
 /// rest of the paragraph with its cutouts ignored, and that escape hatch
 /// is reported as a `FloatWrapCapped` note like every other
-/// (`.claude/rules/render.md`, "Layout self-defense"). Never call the
-/// layout function directly from the engine.
+/// (`.claude/rules/render.md`, "Layout self-defense"). So is a line with too
+/// many Kashida strokes, wherever it is (issue #1159: no `cuts`). Never call
+/// the layout function directly from the engine.
 fn lay_out_wrapped(cfg: ParagraphConfig<'_>, cuts: &[layout::WrapCutout]) -> ParagraphBox {
     let band_cap = layout::wrap_band_cap(cfg.text.len(), cuts.len());
     #[cfg(test)]
@@ -1086,6 +1098,7 @@ fn bridge_reason(reason: layout::DegradeReason) -> LayoutDegradeReason {
         R::FloatWrapCapped => LayoutDegradeReason::FloatWrapCapped,
         R::ColumnBalanceFallback => LayoutDegradeReason::ColumnBalanceFallback,
         R::BorderPatternCapped => LayoutDegradeReason::BorderPatternCapped,
+        R::KashidaCapped => LayoutDegradeReason::KashidaCapped,
     }
 }
 
@@ -1645,6 +1658,8 @@ pub struct Engine {
     layout_memory: RefCell<Option<incremental_layout::LayoutMemory>>,
     /// Issue #1055 — the blocks laid out with live values in their text.
     live_fields: RefCell<live_fields::LiveFields>,
+    /// Issue #1163 — the rectangles over commented text, per comment.
+    comment_marks: comment_marks::CommentMarks,
     /// Phase 3 (#40) — revision-keyed memo of the derived
     /// `effective_sections()` table. Sections now derive from paragraph
     /// markers by walking the block list, and the lookup sits on the
@@ -1925,6 +1940,7 @@ fn assemble_engine(
         layout_snapshot: RefCell::new(None),
         layout_memory: RefCell::new(None),
         live_fields: RefCell::default(),
+        comment_marks: comment_marks::CommentMarks::default(),
         sections_memo: RefCell::new(None),
         detached_package: RefCell::new(None),
         active_story: StoryTarget::Body,
@@ -2216,6 +2232,13 @@ impl Engine {
         self.page_revision() as f64
     }
 
+    /// Issue #237 — whether pages laid out since the last accessibility delta
+    /// number their notes another way than the mirror says. `page_text_seq`
+    /// stays then, so the worker asks after a repaint.
+    pub fn note_numbers_moved(&mut self) -> bool {
+        self.mirror_shows_other_note_numbers()
+    }
+
     /// Issue #231 — the engine's own "a repaint just produced fresh page
     /// geometry" signal (see the `paint_geometry_seq` field): a monotonic
     /// counter bumped once per completed `render_document` call,
@@ -2296,7 +2319,8 @@ impl Engine {
     /// `Delete`), author, and date. The TS shell uses this to render
     /// hover tooltips over revision-marked text in the canvas.
     pub fn revisions_snapshot(&self) -> Result<JsValue, JsValue> {
-        let rows = revision_rows(self.undo.current());
+        let doc = self.undo.current();
+        let rows = revision_rows_as(doc, &|| self.painted_note_markers(doc));
         serde_wasm_bindgen::to_value(&rows)
             .map_err(|e| JsValue::from_str(&format!("encode revisions: {e}")))
     }
@@ -2325,12 +2349,14 @@ impl Engine {
     /// current document and geometry (per-line rects of every commented
     /// range), or `undefined` when the document has no comments. The
     /// worker calls this whenever the document or its painted geometry
-    /// moved and posts the event on the subscribe path.
+    /// moved and posts the event on the subscribe path; `null` when every
+    /// range is still where it was posted last (issue #1163).
     pub fn comment_highlights(&mut self) -> Result<JsValue, JsValue> {
-        match self.comment_highlights_event() {
-            Some(evt) => serde_wasm_bindgen::to_value(&evt)
+        match self.comment_highlights_to_post() {
+            Some(Some(evt)) => serde_wasm_bindgen::to_value(&evt)
                 .map_err(|e| JsValue::from_str(&format!("encode comment highlights: {e}"))),
-            None => Ok(JsValue::UNDEFINED),
+            Some(None) => Ok(JsValue::UNDEFINED),
+            None => Ok(JsValue::NULL),
         }
     }
 }
@@ -2492,16 +2518,18 @@ fn is_zero_u32(v: &u32) -> bool {
 /// nesting depth included (they used to be dropped: only top-level
 /// paragraphs and rows were listed), each with its full `path` and `depth`;
 /// `block` is the top-level block the change sits in.
-fn revision_rows(doc: &DocumentTree) -> Vec<RevisionOut> {
+///
+/// A row in a note names it by the number `notes` gives it.
+fn revision_rows_as(doc: &DocumentTree, notes: engine::NoteLabels) -> Vec<RevisionOut> {
     let entries = doc.revision_entries();
     let in_note =
         |e: &engine::RevisionEntry<'_>| matches!(e.at.story.root, engine::StoryRoot::Note(..));
     let markers = if entries.iter().any(in_note) {
-        doc.note_markers()
+        notes()
     } else {
         HashMap::new()
     };
-    let words = doc.change_words(&entries);
+    let words = doc.change_words(&entries, notes);
     let mut said: Vec<_> = entries.into_iter().zip(words).collect();
     engine::sort::by_key(&mut said, |(_, words)| words.place);
     said.into_iter()
@@ -2563,6 +2591,12 @@ fn revision_rows(doc: &DocumentTree) -> Vec<RevisionOut> {
             })
         })
         .collect()
+}
+
+/// [`revision_rows_as`] without a layout.
+#[cfg(test)]
+fn revision_rows(doc: &DocumentTree) -> Vec<RevisionOut> {
+    revision_rows_as(doc, &|| doc.note_markers())
 }
 
 /// The `revisions_snapshot()` wire label of a revision kind.
@@ -3768,7 +3802,7 @@ fn build_inline_object_infos(
                 }
             }
             /* Issue #80 — note references shape their document-order
-            marker (`"1"`, `"iv"`, …) as real superscript glyphs at
+            marker (`"1"`, `"iv"`, …) as real glyphs of their run at
             layout time (`layout::paragraph::shape_note_marker`); the
             anchor rides the first glyph so the paginator can reserve
             the note's band space when the line is placed. Width /
@@ -5385,7 +5419,7 @@ fn layout_note_paragraph_with_composition(
     paragraph it lands in (the replaced selection taken out). */
     let base_direction = composition_base_direction(&preview.base, &c.text, cfg, sctx);
     let (lh_px, lh_exact, font_line) = paragraph_line_rule(&preview.base, cfg, scale, sctx, fonts);
-    layout_paragraph(ParagraphConfig {
+    let line_cfg = ParagraphConfig {
         text: &text,
         fonts,
         spans: &spans,
@@ -5406,7 +5440,8 @@ fn layout_note_paragraph_with_composition(
         font_line,
         hyphenation: None,
         breaks: sctx.break_rules(),
-    })
+    };
+    lay_out_wrapped(line_cfg, &[])
 }
 
 /// Issue #80 — the per-paint note tables the paginator consumes: every
@@ -5481,26 +5516,6 @@ fn build_note_bodies(
     (bodies, notice)
 }
 
-/// Issue #129 — the note labels a settled layout calls for: `base` (the
-/// document-order labels) with every footnote of an `eachPage` section
-/// (`rules`: anchor → `(numStart, numFmt)`) relabelled by its ordinal on
-/// the page carrying its head entry. A footnote not laid out (a culled
-/// band) keeps its `base` label.
-fn page_restart_note_markers(
-    base: &HashMap<engine::NoteAnchor, String>,
-    rules: &HashMap<engine::NoteAnchor, (u32, engine::PageNumFormat)>,
-    language: engine::DateLanguage,
-    pages: &[PageBox],
-) -> HashMap<engine::NoteAnchor, String> {
-    let mut out = base.clone();
-    for (anchor, n) in layout::page_note_ordinals(pages, |a| rules.get(&a).map(|r| r.0)) {
-        if let Some((_, fmt)) = rules.get(&anchor) {
-            out.insert(anchor, fmt.render(n, language));
-        }
-    }
-    out
-}
-
 /// Issue #130 — one note table: the referenced note bodies laid out at
 /// one content width, plus the continuation notice at that width.
 type NoteTable = (
@@ -5540,7 +5555,7 @@ fn note_table_at<'t>(
 }
 
 /// Issue #80 — the endnotes referenced by top-level blocks in
-/// `[start, end)`, in reference order (deduped), paired with their laid
+/// `[start, end)`, in the order they count (each once), paired with their laid
 /// out bodies — the paginator's trailing-band input. Issue #278 — a
 /// reference in a cell or a text box counts at its host block, one in a
 /// header / footer part at the start block of the first section painting
@@ -5552,11 +5567,11 @@ fn endnote_entries_for(
     start: u32,
     end: u32,
     bodies: &HashMap<engine::NoteAnchor, layout::NoteBody>,
-    markers: &HashMap<engine::NoteAnchor, String>,
+    numbers: &NoteNumbers,
     placed: &mut std::collections::HashSet<engine::NoteAnchor>,
 ) -> Vec<(engine::NoteAnchor, String, layout::NoteBody)> {
     let mut out = Vec::new();
-    for r in doc.note_references_under(hidden) {
+    for r in doc.notes_in_order(hidden, &numbers.order) {
         if r.anchor.kind != engine::NoteKind::Endnote
             || r.top_block < start
             || r.top_block >= end
@@ -5568,7 +5583,8 @@ fn endnote_entries_for(
             continue;
         };
         placed.insert(r.anchor);
-        let mark = markers
+        let mark = numbers
+            .markers
             .get(&r.anchor)
             .cloned()
             .unwrap_or_else(|| r.anchor.id.to_string());
@@ -6153,7 +6169,7 @@ fn lay_out_header_footer_box(
                         }
                     }
                 }
-                let mut p = layout_paragraph(ParagraphConfig {
+                let line_cfg = ParagraphConfig {
                     text: &text,
                     fonts,
                     spans: &spans,
@@ -6174,7 +6190,8 @@ fn lay_out_header_footer_box(
                     font_line,
                     hyphenation: None,
                     breaks: sctx.break_rules(),
-                });
+                };
+                let mut p = lay_out_wrapped(line_cfg, &[]);
                 /* Phase 2 audit (gap D.1) — propagate field overlays so
                 the paginator can re-evaluate PAGE / NUMPAGES per page.
                 Identical plumbing to the body-paragraph path. Skipped
@@ -7903,13 +7920,16 @@ fn layout_paragraph_cached(
 ) -> ParagraphBox {
     let key = paragraph_layout_key(para, cfg, scale, max_width, sctx);
     let key = text_box_fit::keyed(key, para, fonts, cfg, scale, sctx);
-    if let Some(cached) = cache.get(&key) {
+    if let Some((cached, note)) = cache.get(&key) {
         /* Issue #87 — verified fast path at the paragraph tier. A cache
         hit predicts "this paragraph's layout is what it was"; check the
         cheap post-conditions before trusting it. A key collision or an
         input the key forgot to mix in would otherwise paint a stale
         box forever. */
         if cached_paragraph_is_consistent(cached, para, max_width) {
+            if let Some(reason) = note {
+                note_layout_degradation(reason);
+            }
             return cached.clone();
         }
     }
@@ -7917,8 +7937,10 @@ fn layout_paragraph_cached(
         cache.pop(&key);
         note_layout_degradation(LayoutDegradeReason::CacheMismatch);
     }
-    let laid = layout_paragraph_wrapped_uncached(para, fonts, cfg, scale, max_width, sctx, &[]);
-    cache.put(key, laid.clone());
+    let (laid, notes) = table_cache::with_captured_notes(|| {
+        layout_paragraph_wrapped_uncached(para, fonts, cfg, scale, max_width, sctx, &[])
+    });
+    cache.put_noted(key, laid.clone(), notes.first().copied());
     laid
 }
 
@@ -10598,27 +10620,6 @@ fn geometry_to_source_offsets_in(mut geom: Vec<LineGeom>, doc: &DocumentTree) ->
     geom
 }
 
-/// Issue #387 — width (layout pt, × the paint scale) of the marker a
-/// collapsed (point) comment gets: wide enough to hover.
-const COMMENT_POINT_MARK_W: f32 = 3.0;
-
-/// Issue #387 — the marker rect of a collapsed comment anchored at `pos`:
-/// `w` wide, centred on the caret slot, on the line holding `pos`; `None`
-/// when no laid-out line holds it (never the first line's fallback
-/// [`caret_rect_geom`] uses for the caret).
-fn point_comment_rect(geom: &[LineGeom], pos: &BridgeLogicalPos, w: f32) -> Option<BridgeRect> {
-    let line = geom
-        .iter()
-        .find(|l| l.path == pos.path && pos.offset >= l.start_byte && pos.offset <= l.end_byte)?;
-    let x = slot_x_for_byte_with_affinity(line, pos.offset, CaretAffinity::LeadingX);
-    Some(line.on_page(BridgeRect {
-        x: x - w / 2.0,
-        y: line.y_top,
-        w,
-        h: line.height,
-    }))
-}
-
 /// The formatting of a replaced character: as it was, and — issue #846 — for
 /// text that takes its place outside the link it was in.
 struct ReplacedStyle {
@@ -11208,21 +11209,6 @@ fn a11y_note_kind(kind: engine::NoteKind) -> bridge::A11yNoteKind {
     }
 }
 
-/// Issue #203 — the note anchor a reference inline object names.
-fn note_ref_anchor(kind: &engine::InlineKind) -> Option<engine::NoteAnchor> {
-    match kind {
-        engine::InlineKind::FootnoteRef { id, .. } => Some(engine::NoteAnchor {
-            kind: engine::NoteKind::Footnote,
-            id: *id,
-        }),
-        engine::InlineKind::EndnoteRef { id, .. } => Some(engine::NoteAnchor {
-            kind: engine::NoteKind::Endnote,
-            id: *id,
-        }),
-        _ => None,
-    }
-}
-
 /// Issue #203 / #215 — the sentinel marks of `p` in `scope`: a note
 /// reference mark / self-mark when the walk carries a note context (only
 /// then — see [`A11yNotes`]), and (unconditionally, any scope) an inline
@@ -11329,16 +11315,18 @@ fn a11y_inline_marks(
             }),
             _ => {
                 if let Some(notes) = scope.notes
-                    && let Some(anchor) = note_ref_anchor(&io.kind)
+                    && let Some(anchor) = io.kind.note_reference()
                 {
-                    let note_ref = notes.doc.note_story(anchor).map(|_| bridge::A11yNoteRef {
-                        kind: a11y_note_kind(anchor.kind),
-                        id: a11y_note_id(anchor),
-                    });
+                    /* Issue #319 — a header no page shows leads to no note. */
+                    let marker = notes.markers.get(&anchor);
+                    let story = marker.and_then(|_| notes.doc.note_story(anchor));
                     marks.push(A11ySentinelMark {
                         at: io.at,
-                        text: notes.markers.get(&anchor).cloned().unwrap_or_default(),
-                        note_ref,
+                        text: marker.cloned().unwrap_or_default(),
+                        note_ref: story.map(|_| bridge::A11yNoteRef {
+                            kind: a11y_note_kind(anchor.kind),
+                            id: a11y_note_id(anchor),
+                        }),
                         object: None,
                     });
                 } else if let Some(marker) = scope.self_marker
@@ -11556,20 +11544,20 @@ fn push_a11y_paragraph(
         let mut refs: Vec<(u32, engine::NoteAnchor)> = p
             .inline_objects
             .iter()
-            .filter_map(|io| note_ref_anchor(&io.kind).map(|a| (io.at, a)))
+            .filter_map(|io| io.kind.note_reference().map(|a| (io.at, a)))
             .filter(|(_, a)| a.kind == engine::NoteKind::Footnote)
             .filter(|(at, _)| !in_ranges(&gone, *at))
             .collect();
         engine::sort::by_key(&mut refs, |(at, _)| *at);
         for (_, anchor) in refs {
+            let Some(marker) = notes.markers.get(&anchor) else {
+                continue;
+            };
             if notes.doc.note_story(anchor).is_none() || !notes.emitted.borrow_mut().insert(anchor)
             {
                 continue;
             }
-            let marker = notes.markers.get(&anchor).cloned().unwrap_or_default();
-            if let Some(node) = build_a11y_note(notes.doc, anchor, &marker, dirs) {
-                out.push(node);
-            }
+            out.extend(build_a11y_note(notes.doc, anchor, marker, dirs));
         }
     }
 }
@@ -11941,7 +11929,7 @@ impl Engine {
             if !shift {
                 let first = collapsed
                     && self.with_selection_doc(|d| {
-                        d.is_first_list_item(&bridge_to_engine_path(start.path.clone()))
+                        d.level_key_moves_list(&bridge_to_engine_path(start.path.clone()))
                     });
                 return if first {
                     Command::ShiftListIndent {
@@ -12794,6 +12782,8 @@ impl Engine {
             Command::SetDocumentPassword { password, withheld } => {
                 self.do_set_document_password(password, withheld)
             }
+            Command::GetNumbering => self.do_get_numbering(),
+            Command::SetHeadingNumbers { numbers } => self.do_set_heading_numbers(numbers),
             Command::MergeCells {
                 table_path,
                 from_row,
@@ -12997,6 +12987,9 @@ impl Engine {
             Command::ToggleList { range, kind } => {
                 self.over_selection(range, |e, r| e.do_toggle_list(r, kind))
             }
+            Command::SetListFormat { range, format } => {
+                self.over_selection(range, |e, r| e.do_set_list_format(r, format))
+            }
             Command::ChangeListLevel { range, delta } => {
                 self.over_selection(range, |e, r| e.do_change_list_level(r, delta))
             }
@@ -13017,10 +13010,14 @@ impl Engine {
                     move |d, p| match mode {
                         bridge::ListNumbering::Restart => d.restart_numbering_at(p),
                         bridge::ListNumbering::Continue => d.continue_numbering_at(p),
+                        bridge::ListNumbering::StartAt { value } => {
+                            d.start_numbering_at(p, i32::try_from(value).ok()?)
+                        }
                     },
                     match mode {
                         bridge::ListNumbering::Restart => "Numbering restarted",
                         bridge::ListNumbering::Continue => "Numbering continued",
+                        bridge::ListNumbering::StartAt { .. } => "Number changed",
                     },
                 )
             }),
@@ -14922,9 +14919,9 @@ impl Engine {
         mut reuse: Option<&mut incremental_layout::Reuse>,
     ) -> Result<incremental_layout::Built, Box<Event>> {
         let doc = &live.stored;
-        /* One full wrap-converged layout with `markers` (None = the
-        document-order note markers). */
-        let mut wrap_converged = |markers: Option<&HashMap<engine::NoteAnchor, String>>| {
+        /* One full wrap-converged layout with `numbers` (None = the ones the
+        text says). */
+        let mut wrap_converged = |numbers: Option<&NoteNumbers>| {
             let mut plan = layout::WrapPlan::new();
             let mut built = self.build_pages_pass(
                 live,
@@ -14934,7 +14931,7 @@ impl Engine {
                 mode,
                 bands,
                 &plan,
-                markers,
+                numbers,
                 reuse.as_deref_mut(),
             )?;
             let slab = self
@@ -14965,7 +14962,7 @@ impl Engine {
                             mode,
                             bands,
                             &plan,
-                            markers,
+                            numbers,
                             reuse.as_deref_mut(),
                         )?;
                     }
@@ -14977,73 +14974,21 @@ impl Engine {
                 .extend(conv.take_notes().into_iter().map(bridge_degradation));
             Ok::<_, Box<Event>>(built)
         };
-        /* Issue #129 — `<w:numRestart w:val="eachPage"/>`: the page a
-        footnote reference lands on is only known once pagination has
-        settled, so the labels are a post-pass. Lay out with the
-        document-order labels, read the per-page ordinals off the pages
-        (`layout::page_note_ordinals`), and — when they differ — lay out
-        again with them (they re-shape every reference mark and note
-        self-mark through the marker-aware paragraph cache key). A
-        narrower label can move a reference across a page break, so the
-        observation is re-checked: one re-run under the bounded fixed
-        point (`layout::converge_stamped`), then the last pass is kept
-        with a `NoteRestartCap` note. Documents without the rule (the
-        default) take the single-pass path untouched. */
-        let restart_rules = doc.each_page_note_numbering();
-        let mut built = if restart_rules.is_empty() {
-            let built = wrap_converged(None)?;
-            if reuse.as_ref().is_some_and(|r| r.is_lost()) {
-                return Ok(built);
+        /* Issues #129 / #319 — numbers only the pages can say are guessed and
+        checked. Every other document takes the single pass. */
+        let mut built = match NumberedByPage::of(doc) {
+            Some(numbering) => {
+                self.lay_out_numbered(&numbering, |numbers| wrap_converged(Some(numbers)))?
             }
-            built
-        } else {
-            let base = doc.note_markers();
-            let mut last = None;
-            let mut failure = None;
-            let conv = layout::converge_stamped(
-                base.clone(),
-                1,
-                layout::DegradeReason::NoteRestartCap,
-                |stamp| match wrap_converged(Some(stamp)) {
-                    Ok(b) => {
-                        let observed = page_restart_note_markers(
-                            &base,
-                            &restart_rules,
-                            doc.text_language(),
-                            &b.0,
-                        );
-                        last = Some(b);
-                        observed
-                    }
-                    Err(e) => {
-                        /* Echo the stamp: the fixed point ends the loop. */
-                        failure = Some(e);
-                        stamp.clone()
-                    }
-                },
-            );
-            if let Some(e) = failure {
-                return Err(e);
-            }
-            let mut b = last.expect("converge_stamped lays out at least once");
-            b.3.degradations
-                .extend(conv.degraded.into_iter().map(bridge_degradation));
-            b
+            None => wrap_converged(None)?,
         };
-        /* Issue #278 — the labels the pages were painted with (the
-        document-order markers, relabelled per page under `eachPage`):
-        a reference mark inside a text box story shapes the same label
-        its band entry shows. */
-        let frame_markers = if restart_rules.is_empty() {
-            doc.note_markers()
-        } else {
-            page_restart_note_markers(
-                &doc.note_markers(),
-                &restart_rules,
-                doc.text_language(),
-                &built.0,
-            )
-        };
+        if reuse.as_ref().is_some_and(|r| r.is_lost()) {
+            return Ok(built);
+        }
+        /* Issue #278 — a reference mark inside a text box story shapes the
+        number its band entry shows. */
+        let painted = built.3.note_numbers.clone();
+        let painted = painted.unwrap_or_else(|| Rc::new(NoteNumbers::of_text(doc)));
         /* Issue #83 — the boxes are final: lay every text box's story
         into its content rect. */
         let total = built.0.len();
@@ -15056,7 +15001,7 @@ impl Engine {
             doc,
             scale,
             with_composition,
-            &frame_markers,
+            &painted.markers,
         );
         if let Some(r) = reuse {
             nested_notes = r.frame_notes(total, nested_notes);
@@ -15191,7 +15136,7 @@ impl Engine {
     /// One layout pass of [`Self::build_pages_of`] against the wrap
     /// `plan` (cutouts keyed by `ParagraphBox::source_paragraph_id`, the
     /// walk-order id this pass assigns; empty ⇒ nothing is cut), with the
-    /// note labels `markers` (issue #129; `None` = document order).
+    /// note numbers `numbers` (issue #129; `None` = the ones the text says).
     #[allow(clippy::type_complexity, clippy::too_many_arguments)]
     fn build_pages_pass(
         &self,
@@ -15202,7 +15147,7 @@ impl Engine {
         mode: FieldMode,
         bands: BandScope,
         plan: &layout::WrapPlan,
-        markers: Option<&HashMap<engine::NoteAnchor, String>>,
+        numbers: Option<&NoteNumbers>,
         mut reuse: Option<&mut incremental_layout::Reuse>,
     ) -> Result<incremental_layout::Built, Box<Event>> {
         /* Issue #1055 — the flow is that of the live text; from the finished
@@ -15232,17 +15177,17 @@ impl Engine {
 
         /* Per-script font stack; the cached `font_id` is the fallback root. */
         let font_stack = self.font_stack(&cfg.font_id);
-        /* Issue #80 — document-order note markers are a layout input
-        (shaped into every reference and self-mark); issue #129 — the
-        per-page relabelling pass hands its own table in. */
-        let doc_markers;
-        let note_markers: &HashMap<engine::NoteAnchor, String> = match markers {
-            Some(m) => m,
+        /* Issue #80 — the numbers of the notes are a layout input (shaped
+        into every reference and self-mark). */
+        let of_text;
+        let note_numbers = match numbers {
+            Some(n) => n,
             None => {
-                doc_markers = doc.note_markers();
-                &doc_markers
+                of_text = NoteNumbers::of_text(&doc);
+                &of_text
             }
         };
+        let note_markers = &note_numbers.markers;
         let sctx = StyleContext::of(&doc).with_note_markers(note_markers);
         let mut cache = self.layout_cache.borrow_mut();
         let composition = if with_composition {
@@ -15276,6 +15221,7 @@ impl Engine {
                 .map(|id| (engine::NoteAnchor { kind: *kind, id }, c)),
             _ => None,
         };
+        let notes_once = Arc::new(doc.notes_asked_for_again(sctx.hidden));
         let separators =
             note_separators::of_document(&doc, &font_stack, &cfg, scale, sctx, &mut cache);
         /* The width of the table the live paginator draws from. */
@@ -15617,14 +15563,19 @@ impl Engine {
                 /* Issue #647 — the pages carry the layout scale: border
                 widths and separator rules follow the zoom / DPR. */
                 .with_scale(scale)
-                /* Issue #278 — a header / footer note an earlier
-                section's pages already carry is not placed again. */
-                .with_placed_band_notes(emitted_pages.iter().flat_map(|p| {
-                    p.footnotes.entries.iter().map(|e| engine::NoteAnchor {
-                        kind: e.kind,
-                        id: e.id,
-                    })
-                }))
+                /* Issues #278 / #319 — a note several places ask for that an
+                earlier section's pages carry is not placed again. */
+                .with_notes_once(Arc::clone(&notes_once))
+                .with_placed_band_notes(
+                    emitted_pages
+                        .iter()
+                        .flat_map(|p| &p.footnotes.entries)
+                        .map(|e| engine::NoteAnchor {
+                            kind: e.kind,
+                            id: e.id,
+                        })
+                        .filter(|note| notes_once.contains(note)),
+                )
                 .with_note_separators(separators)
                 .with_note_bodies(note_bodies)
                 .with_continuation_notice(continuation_notice)
@@ -15709,9 +15660,10 @@ impl Engine {
                         /* Issue #93 — stopping inside a multi-column
                         section that a continuous section follows leaves
                         its balance pass pending: the in-progress page is
-                        provisional. */
+                        provisional. So do endnotes below it (#1183). */
                         let balance_pending = section.columns.is_multi()
-                            && section_start::shares_page(&sections, sect_idx + 1);
+                            && (section_start::shares_page(&sections, sect_idx + 1)
+                                || !doc.endnote_stories.is_empty());
                         /* Issue #181 — stopping while a footnote cut on
                         the in-progress page still waits for its
                         continuation: `finish` drains it onto notes-only
@@ -16087,7 +16039,7 @@ impl Engine {
                         note_comp,
                     )
                     .0,
-                    note_markers,
+                    note_numbers,
                     &mut endnotes_placed,
                 );
                 pag.push_trailing_notes(entries);
@@ -16129,7 +16081,7 @@ impl Engine {
                     note_comp,
                 )
                 .0,
-                note_markers,
+                note_numbers,
                 &mut endnotes_placed,
             );
             pag.push_trailing_notes(entries);
@@ -16150,6 +16102,7 @@ impl Engine {
                 remaining_blocks: total_blocks,
                 degradations: drain_layout_notes(),
                 open_from_page: None,
+                note_numbers: None,
                 wanted: Vec::new(),
             };
             return Ok((Vec::new(), font_stack, Vec::new(), info));
@@ -16259,6 +16212,7 @@ impl Engine {
             degradations: notes.all(),
             wanted,
             open_from_page,
+            note_numbers: None,
         };
         Ok((emitted_pages, font_stack, emitted_paths, info))
     }
@@ -17982,65 +17936,6 @@ impl Engine {
         empty.then(|| (rid.clone(), is_header))
     }
 
-    /// Issue #387 — per-line highlight rectangles for every top-level
-    /// comment, built from the BODY's laid-out lines exactly like
-    /// selection rectangles ([`selection_rects_geom`]); `None` when the
-    /// document has no comment ranges (the worker then broadcasts nothing
-    /// — or one empty list when the last comment went). Replies ride
-    /// their root's range and are skipped. A collapsed (point) comment
-    /// gets one narrow marker at its anchor; an anchor past the laid-out
-    /// band gets no rects until layout reaches it.
-    fn comment_highlights_event(&mut self) -> Option<Event> {
-        self.in_view(|e| e.comment_highlights_on_page())
-    }
-
-    fn comment_highlights_on_page(&self) -> Option<Event> {
-        let doc = self.undo.current();
-        if doc.comment_ranges.is_empty() {
-            return None;
-        }
-        let scale = self.scale();
-        /* Issue #922 — the lines of the pages the last comment is on: the
-        comments of a page come one after another. */
-        let mut near: Option<(std::ops::Range<usize>, Vec<LineGeom>)> = None;
-        let highlights = doc
-            .comment_ranges
-            .iter()
-            .filter_map(|r| {
-                let def = doc.comment_defs.get(&r.id);
-                if def.and_then(|d| d.parent_id).is_some() {
-                    return None;
-                }
-                let (start, end) = ordered(
-                    BridgeLogicalPos {
-                        path: engine_to_bridge_path(r.start.path.clone()),
-                        offset: r.start.offset,
-                    },
-                    BridgeLogicalPos {
-                        path: engine_to_bridge_path(r.end.path.clone()),
-                        offset: r.end.offset,
-                    },
-                );
-                let geom = self.lines_of_comment(&start.path, &end.path, &mut near)?;
-                let rects = if start == end {
-                    point_comment_rect(geom, &start, COMMENT_POINT_MARK_W * scale)
-                        .into_iter()
-                        .collect()
-                } else {
-                    selection_rects_geom(geom, &start, &end)
-                };
-                Some(bridge::CommentHighlight {
-                    id: r.id,
-                    author: def.map(|d| d.author.clone()).unwrap_or_default(),
-                    resolved: def.is_some_and(|d| d.resolved),
-                    rects,
-                    rtl: geom.iter().any(|l| l.rtl && l.path == start.path),
-                })
-            })
-            .collect();
-        Some(Event::CommentHighlights { highlights })
-    }
-
     /// Issue #44 — flatten the current document into absolute-device-px
     /// image rectangles (with resize addresses) for the shell's
     /// resize-handle overlay + image hit-testing. Reuses the cached
@@ -18087,54 +17982,12 @@ impl Engine {
         let mut out: Vec<bridge::ImageRect> = Vec::new();
         let mut page_top: f32 = 0.0;
         for (pi, page) in pages.iter().enumerate() {
-            let content_x = page.margins.left;
-            let content_y = page_top + page.margins.top;
-            let paths = page_paths.get(pi).map(|v| v.as_slice()).unwrap_or(&[]);
-            /* Issue #69 — floating objects were positioned by the
-            paginator (`PageBox::floats`, page-relative px). Map each
-            anchor back to a body block path so the shell can select and
-            drag it. Header / footer floats are objects only while their
-            part is edited (issue #573, below). Issues #83 / #167 — a text
-            box is one too, with the objects in its text on top of it (issue
-            #206). The whole list is in paint order: of the objects under a
-            point the last one is seen. */
-            let floats = picture_rects::from_below(&page.floats);
-            let list = |behind: bool, out: &mut Vec<bridge::ImageRect>| {
-                for f in floats.iter().filter(|f| f.behind_doc == behind) {
-                    if let Some(host) = float_host_path(paths, f) {
-                        picture_rects::list_float(f, host, (0.0, page_top), &[], out);
-                    }
-                }
-            };
-            list(true, &mut out);
-            for (i, layout_block) in page.blocks.iter().enumerate() {
-                let Some(path) = paths.get(i) else {
-                    continue;
-                };
-                match layout_block {
-                    LayoutBlock::Paragraph(para_box) => {
-                        let column_x = content_x + page.column_band_of(i).x;
-                        collect_paragraph_image_rects(
-                            para_box,
-                            (content_x, column_x),
-                            content_y,
-                            &engine_to_bridge_path(path.clone()),
-                            &mut out,
-                        );
-                    }
-                    LayoutBlock::Table(table_box) => {
-                        let table_block_idx = path.last_block_index().unwrap_or(0);
-                        collect_table_image_rects(
-                            table_box,
-                            table_block_idx,
-                            content_x + table_box.origin.x,
-                            content_y + table_box.origin.y,
-                            &mut out,
-                        );
-                    }
-                }
+            /* Issue #1163 — asked after every key: of the pages without a
+            picture nothing is read. */
+            if snap.facts[pi].pictures {
+                let paths = page_paths.get(pi).map_or(&[][..], Vec::as_slice);
+                picture_rects::collect_body(page, paths, page_top, &mut out);
             }
-            list(false, &mut out);
             if let Some(band) = &band_story
                 && band.page as usize == pi
             {
@@ -18421,14 +18274,16 @@ impl Engine {
             Ok(p) => p,
             Err(e) => return *e,
         };
-        let geom = match self.document_geometry() {
-            Ok(geom) => geom,
-            Err(e) => return *e,
-        };
-        let object = self.clicked_object(&geom, &pos, point);
+        let object = self.clicked_object(&pos, point);
         /* Issue #898 — a click on a formula goes into it. */
-        if object.is_none() && self.press_in_equation(&geom, point) {
-            return self.selection_changed();
+        if object.is_none() {
+            let geom = match self.geometry_at_point(point) {
+                Ok(geom) => geom,
+                Err(e) => return *e,
+            };
+            if self.press_in_equation(&geom, point) {
+                return self.selection_changed();
+            }
         }
         let (start, end) = object.unwrap_or_else(|| (pos.clone(), pos));
         let reply = self.do_set_selection(
@@ -22932,6 +22787,7 @@ impl Engine {
                 } else {
                     para.next_offset(at)
                 };
+                let (at, to) = para.step_beside_own_number(at, to, true)?;
                 Some((on(at, SeamSide::After), on(to, SeamSide::Before)))
             } else if let Some((next_path, _)) = doc_paragraph_neighbor(doc, &engine_path, true) {
                 Some((
@@ -22955,6 +22811,7 @@ impl Engine {
                 over the whole cluster). */
                 para.backspace_offset(at)
             };
+            let (from, at) = para.step_beside_own_number(from, at, false)?;
             Some((on(from, SeamSide::After), on(at, SeamSide::Before)))
         } else if let Some((prev_path, prev_para)) =
             doc_paragraph_neighbor(doc, &engine_path, false)
@@ -23368,37 +23225,6 @@ impl Engine {
                 undo_depth: self.undo.depth(),
             },
         }
-    }
-
-    /// Issue #129 — the note labels as PAINTED: the document-order
-    /// markers, with every `eachPage` footnote relabelled from the head
-    /// entry of the current layout snapshot (the label its band entry and
-    /// reference mark were shaped with). Without a snapshot of the current
-    /// revision — or for a footnote beyond a culled band — the
-    /// document-order label stands.
-    fn painted_note_markers(&self, doc: &DocumentTree) -> HashMap<engine::NoteAnchor, String> {
-        let mut markers = doc.note_markers();
-        let rules = doc.each_page_note_numbering();
-        if rules.is_empty() {
-            return markers;
-        }
-        let snap = self.layout_snapshot.borrow();
-        let Some(snap) = snap
-            .as_ref()
-            .filter(|s| s.doc_revision == self.undo.revision() && !s.code_view)
-        else {
-            return markers;
-        };
-        for entry in snap.pages.iter().flat_map(|p| p.footnotes.entries.iter()) {
-            let anchor = engine::NoteAnchor {
-                kind: entry.kind,
-                id: entry.id,
-            };
-            if !entry.continued_from_previous && rules.contains_key(&anchor) {
-                markers.insert(anchor, entry.marker.clone());
-            }
-        }
-        markers
     }
 
     /// `Command::GetSelectionAsClipboard` — snapshot the selection as the
@@ -24589,6 +24415,9 @@ impl Engine {
         self.copied_format = None;
         self.caret_affinity = CaretAffinity::default();
         self.a11y_cache = None;
+        /* Issue #1163 — the shell takes the old marks down: they are posted
+        again, also where they stand as before. */
+        self.comment_marks = comment_marks::CommentMarks::default();
         self.image_cache.clear();
         self.forget_painted_pages();
         self.last_paint_dims = LastPaintDims::default();
@@ -24892,20 +24721,16 @@ impl Engine {
     /// blob via `format_html::to_html_with_note_markers`. `String::
     /// into_bytes()` consumes the buffer in place — no extra copy
     /// crossing the wasm bridge; the resulting `Vec<u8>` flows back to TS
-    /// as a single `Uint8Array`. Issue #226 — footnote/endnote labels use
-    /// the PAINTED per-page markers when a live layout snapshot exists
-    /// (`painted_note_markers`, the same source `build_a11y_nodes` reads),
-    /// so an each-page-restart numbering scheme exports the number the
-    /// page actually shows; without a snapshot this falls back to the
-    /// plain document-order labels, exactly `format_html::to_html`.
+    /// as a single `Uint8Array`. Issue #226 — the notes have the numbers and
+    /// the order the pages show ([`Self::painted_note_numbers`]).
     fn save_html_bytes(&mut self) -> Event {
         self.in_view(|e| e.html_file())
     }
 
     fn html_file(&self) -> Event {
         let doc = self.undo.current();
-        let markers = self.painted_note_markers(doc);
-        let html = format_html::to_html_with_note_markers(doc, &markers);
+        let notes = self.painted_note_numbers(doc);
+        let html = format_html::to_html_with_note_markers(doc, &notes.markers, &notes.order);
         let bytes = html.into_bytes();
         let size = bytes.len() as u32;
         Event::DocumentSaved {
@@ -26419,6 +26244,7 @@ mod tests {
             layout_snapshot: RefCell::new(None),
             layout_memory: RefCell::new(None),
             live_fields: RefCell::default(),
+            comment_marks: comment_marks::CommentMarks::default(),
             sections_memo: RefCell::new(None),
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
@@ -27313,6 +27139,7 @@ mod tests {
             layout_snapshot: RefCell::new(None),
             layout_memory: RefCell::new(None),
             live_fields: RefCell::default(),
+            comment_marks: comment_marks::CommentMarks::default(),
             sections_memo: RefCell::new(None),
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
@@ -27391,6 +27218,7 @@ mod tests {
             layout_snapshot: RefCell::new(None),
             layout_memory: RefCell::new(None),
             live_fields: RefCell::default(),
+            comment_marks: comment_marks::CommentMarks::default(),
             sections_memo: RefCell::new(None),
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
@@ -27460,6 +27288,7 @@ mod tests {
             layout_snapshot: RefCell::new(None),
             layout_memory: RefCell::new(None),
             live_fields: RefCell::default(),
+            comment_marks: comment_marks::CommentMarks::default(),
             sections_memo: RefCell::new(None),
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
@@ -27612,6 +27441,7 @@ mod tests {
             layout_snapshot: RefCell::new(None),
             layout_memory: RefCell::new(None),
             live_fields: RefCell::default(),
+            comment_marks: comment_marks::CommentMarks::default(),
             sections_memo: RefCell::new(None),
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
@@ -28350,6 +28180,7 @@ mod tests {
                 layout_snapshot: RefCell::new(None),
                 layout_memory: RefCell::new(None),
                 live_fields: RefCell::default(),
+                comment_marks: comment_marks::CommentMarks::default(),
                 sections_memo: RefCell::new(None),
                 detached_package: RefCell::new(None),
                 active_story: StoryTarget::Body,
@@ -32188,6 +32019,7 @@ mod tests {
             layout_snapshot: RefCell::new(None),
             layout_memory: RefCell::new(None),
             live_fields: RefCell::default(),
+            comment_marks: comment_marks::CommentMarks::default(),
             sections_memo: RefCell::new(None),
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
@@ -37492,6 +37324,9 @@ mod clipboard_note_tests;
 /// clipboard whole (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod clipboard_object_tests;
+/// Issue #1163 — the comments' rectangles and the pictures, per key.
+#[cfg(test)]
+mod comment_marks_tests;
 /// Issue #805 — the pictures an opened page only links to (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod open_html_tests;
@@ -37674,6 +37509,9 @@ mod toc_page_tests;
 /// Issues #1171 / #1218 — a second list, behind or right at the first one.
 #[cfg(test)]
 mod second_list_tests;
+/// Issue #1171 — two lists that meet in one paragraph.
+#[cfg(test)]
+mod toc_meeting_tests;
 
 /// Issue #258 — the rest of the `tools/pdf-validate` tier-a corpus:
 /// images, a bordered/shaded table, justified Arabic (Kashida), and
@@ -37752,6 +37590,14 @@ mod note_container_tests;
 #[cfg(test)]
 mod cell_note_tests;
 
+/// Issue #1115 — the size and the height of the marks of notes.
+#[cfg(test)]
+mod note_mark_tests;
+
+/// Issue #1117 — a deleted note is gone from the saved file.
+#[cfg(test)]
+mod note_delete_tests;
+
 /// Issue #930 — page breaks in headers, footers, notes and text boxes.
 #[cfg(test)]
 mod story_break_tests;
@@ -37759,6 +37605,18 @@ mod story_break_tests;
 /// Issue #238 — a copy and an export number the notes as the page does.
 #[cfg(test)]
 mod note_label_tests;
+
+/// Issue #319 — the notes count as a reader meets them.
+#[cfg(test)]
+mod note_order_tests;
+
+/// Issue #1183 — the endnotes of sections that share a page.
+#[cfg(test)]
+mod section_endnote_tests;
+
+/// Issue #1208 — the line through text goes through its letters.
+#[cfg(test)]
+mod strike_line_tests;
 
 /// Issue #133 — between a reference and its note.
 #[cfg(test)]
@@ -38035,6 +37893,10 @@ mod tracked_format_save_tests;
 #[cfg(test)]
 mod revision_address_tests;
 
+/// Issues #1224 / #1222 — numbered headings, and a list that starts at any
+/// number.
+#[cfg(test)]
+mod heading_numbers_tests;
 #[cfg(test)]
 mod list_comment_noop_tests;
 
@@ -38048,6 +37910,10 @@ mod comment_story_tests;
 /// Continue numbering, RTL list geometry.
 #[cfg(test)]
 mod list_edit_tests;
+/// Issues #1221 / #1223 — the bullet, the number format and the scheme of a
+/// list.
+#[cfg(test)]
+mod list_format_tests;
 /// Issue #565 — Backspace / Delete inside a header table cell.
 #[cfg(test)]
 mod story_delete_tests;
@@ -39270,6 +39136,10 @@ mod paragraph_cache_key_tests;
 /// (`FloatWrapCapped`) and a hard failure under the strict note sink.
 #[cfg(test)]
 mod float_wrap_cap_tests;
+
+/// Issue #1159 — so is a line with too many Kashida strokes.
+#[cfg(test)]
+mod kashida_cap_tests;
 
 /// Issue #457 — the paragraph layout cache is weighted in bytes.
 #[cfg(test)]

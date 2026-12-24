@@ -9,6 +9,7 @@ import {
     initialIndex,
     lastEnabled,
     menuKeyOutcome,
+    nextByLetter,
     stepEnabled,
     triggerKeyOutcome,
     type MenuKeyContext,
@@ -228,5 +229,49 @@ describe('triggerKeyOutcome', () => {
         expect(triggerKeyOutcome({ key: 'ArrowDown', shiftKey: true }, root)).toEqual({
             type: 'pass',
         });
+    });
+});
+
+describe('a typed letter (issue #1185)', () => {
+    const named = (label: string, disabled = false): MenuNavItem => ({ label, disabled });
+    const items = [
+        named('Cut', true),
+        named('Copy'),
+        named('Paste'),
+        named('Paste as text only'),
+        named('لصق'),
+    ];
+
+    it('goes to the next item that begins with it, round the end, past the grey ones', () => {
+        expect(nextByLetter(items, -1, 'c')).toBe(1);
+        expect(nextByLetter(items, 1, 'C')).toBe(1);
+        expect(nextByLetter(items, -1, 'p')).toBe(2);
+        expect(nextByLetter(items, 2, 'p')).toBe(3);
+        expect(nextByLetter(items, 3, 'p')).toBe(2);
+        expect(nextByLetter(items, 0, 'ل')).toBe(4);
+    });
+
+    it('is nothing when none begins with it, and for a key that is no letter', () => {
+        expect(nextByLetter(items, 0, 'x')).toBe(-1);
+        expect(nextByLetter(items, 0, ' ')).toBe(-1);
+        expect(nextByLetter(items, 0, 'F10')).toBe(-1);
+        expect(nextByLetter([named('Cut', true)], -1, 'c')).toBe(-1);
+    });
+
+    it('moves the focus in an open menu; with Ctrl it is somebody else\'s key', () => {
+        const open = ctx({ items, active: -1 });
+        expect(menuKeyOutcome({ key: 'p' }, open)).toEqual({ type: 'focus', index: 2 });
+        expect(menuKeyOutcome({ key: 'p', ctrlKey: true }, open)).toEqual({ type: 'pass' });
+        expect(menuKeyOutcome({ key: 'x' }, open)).toEqual({ type: 'pass' });
+    });
+});
+
+describe('a menu opened with the mouse', () => {
+    it('starts on no item, and the arrows go on from the ends', () => {
+        const items = [on(true), on(), on()];
+        expect(initialIndex(items, 'list')).toBe(-1);
+        const open = ctx({ items, active: -1 });
+        expect(menuKeyOutcome({ key: 'ArrowDown' }, open)).toEqual({ type: 'focus', index: 0 });
+        expect(menuKeyOutcome({ key: 'ArrowUp' }, open)).toEqual({ type: 'focus', index: 2 });
     });
 });
