@@ -21,10 +21,10 @@ use std::borrow::Cow;
 use std::mem::take;
 use text_pipeline::{
     Alignment, FontStack, JustifyMode, ParagraphBidi, Script, ShapingDirection, SymbolFont,
-    grapheme_boundaries,
+    first_strong_direction, grapheme_boundaries, is_complex_script,
     justify::is_arabic_codepoint,
     justify_kashida::{JoinRole, KashidaPriority, join_role, kashida_point},
-    segment_by_script_class, shape_text,
+    script_of, segment_by_script_class, shape_text,
 };
 
 /// Phase 7 — per-paragraph inline object metadata (image dimensions). The
@@ -1539,6 +1539,7 @@ pub(crate) fn ink_end(text: &str, from: usize, to: usize) -> usize {
 /// segment fits — measures nothing more.
 pub(crate) fn segment_fits(
     cfg: &ParagraphConfig<'_>,
+    bidi: &ParagraphBidi,
     max_width: f32,
     line_width: f32,
     seg_from: usize,
@@ -1556,14 +1557,7 @@ pub(crate) fn segment_fits(
         /* Nothing but white space: the line's ink does not grow. */
         return true;
     }
-    let ink_width = measure_text(
-        cfg.fonts,
-        &cfg.text[seg_from..ink],
-        seg_from as u32,
-        cfg.spans,
-        cfg.base_direction,
-        cfg.inline_objects,
-    );
+    let ink_width = measure_painted(cfg, bidi, seg_from, ink);
     line_width + ink_width <= max_width
 }
 
@@ -1773,9 +1767,19 @@ fn plan_pieces<'o>(
     abs: u32,
     spans: &[StyleSpan],
     objects: &'o [InlineObjectInfo],
+    neutral: (Script, bool),
 ) -> Vec<Piece<'o>> {
     let mut out = Vec::new();
     for (srange, script, complex) in segment_by_script_class(stretch) {
+        /* Issue (neutral segments) — `segment_by_script_class` answers
+        `Common` only for a stretch of script-neutral characters alone:
+        that stretch is painted in the class the caller resolved from its
+        context ([`neutral_class`]), not in the Latin set. */
+        let (script, complex) = if script == Script::Common {
+            neutral
+        } else {
+            (script, complex)
+        };
         let mut cursor = abs + srange.start as u32;
         let seg_end = abs + srange.end as u32;
         while cursor < seg_end {
@@ -1862,8 +1866,9 @@ fn shape_stretch<'f, 'o>(
     spans: &[StyleSpan],
     objects: &'o [InlineObjectInfo],
     direction: ShapingDirection,
+    neutral: (Script, bool),
 ) -> Vec<ShapedPiece<'f, 'o>> {
-    let pieces = plan_pieces(fonts, stretch, abs, spans, objects);
+    let pieces = plan_pieces(fonts, stretch, abs, spans, objects, neutral);
     let resolved: Vec<Option<(text_pipeline::Resolved<'f>, f32)>> = pieces
         .iter()
         .map(|p| {
@@ -2066,6 +2071,16 @@ pub(crate) fn build_line(
 
         /* Shaped in logical order; an RTL run reads right to left, so its
         pieces are emitted in reverse. */
+        let neutral = if is_all_neutral(brun_text) {
+            neutral_class(
+                cfg.text,
+                brun.direction,
+                brun_abs as usize,
+                brun_abs as usize + brun_text.len(),
+            )
+        } else {
+            (Script::Common, false)
+        };
         let mut shaped = shape_stretch(
             cfg.fonts,
             brun_text,
@@ -2073,6 +2088,7 @@ pub(crate) fn build_line(
             cfg.spans,
             cfg.inline_objects,
             brun.direction,
+            neutral,
         );
         if matches!(brun.direction, ShapingDirection::Rtl) {
             shaped.reverse();
@@ -2581,8 +2597,39 @@ pub(crate) fn measure_text(
     direction: ShapingDirection,
     inline_objects: &[InlineObjectInfo],
 ) -> f32 {
+    measure_text_in(
+        fonts,
+        text,
+        abs_start,
+        spans,
+        direction,
+        inline_objects,
+        (Script::Common, false),
+    )
+}
+
+/// [`measure_text`] for a stretch whose script-neutral characters are
+/// painted in the class `neutral` ([`neutral_class`]) — the probe's width
+/// must be the one [`build_line`] gives the same characters.
+fn measure_text_in(
+    fonts: &FontStack,
+    text: &str,
+    abs_start: u32,
+    spans: &[StyleSpan],
+    direction: ShapingDirection,
+    inline_objects: &[InlineObjectInfo],
+    neutral: (Script, bool),
+) -> f32 {
     let mut total = 0.0_f32;
-    for unit in shape_stretch(fonts, text, abs_start, spans, inline_objects, direction) {
+    for unit in shape_stretch(
+        fonts,
+        text,
+        abs_start,
+        spans,
+        inline_objects,
+        direction,
+        neutral,
+    ) {
         match unit {
             /* Issue #80 — a note marker measures what its piece will
             shape. Issue #357 — a symbol measures its Unicode equivalent
@@ -2631,6 +2678,88 @@ pub(crate) fn measure_text(
         }
     }
     total
+}
+
+/// Whether `text` holds only script-neutral characters (spaces, dashes,
+/// arrows, emoji, digits): the stretch [`segment_by_script_class`] answers
+/// `Common` for, which no script of its own can claim.
+fn is_all_neutral(text: &str) -> bool {
+    segment_by_script_class(text)
+        .iter()
+        .all(|(_, script, _)| *script == Script::Common)
+}
+
+/// The class (script, complex-script) an all-neutral stretch `[from..to)`
+/// of `text` is PAINTED in, where its BiDi run runs in `direction`
+/// (issue: a lone dash / emoji between Arabic words took the Latin set in
+/// the width probe while [`build_line`] painted it with the complex set).
+///
+/// A neutral is absorbed by the run around it, so it is painted with the
+/// class of the nearest strong character before it, else the nearest one
+/// after it, when that character runs in the same direction; a strong
+/// character of the other direction is a run boundary. `(Common, false)`
+/// when the paragraph holds none (the Latin set, as before).
+pub(crate) fn neutral_class(
+    text: &str,
+    direction: ShapingDirection,
+    from: usize,
+    to: usize,
+) -> (Script, bool) {
+    let strong = |c: char| {
+        let mut utf8 = [0u8; 4];
+        first_strong_direction(c.encode_utf8(&mut utf8))
+            .map(|d| (d, (script_of(c), is_complex_script(c))))
+    };
+    let before = text[..from].chars().rev().find_map(strong);
+    if let Some((d, class)) = before
+        && d == direction
+    {
+        return class;
+    }
+    let after = text[to..].chars().find_map(strong);
+    if let Some((d, class)) = after
+        && d == direction
+    {
+        return class;
+    }
+    (Script::Common, false)
+}
+
+/// The advance of the segment `[from..to)` of the paragraph as its line
+/// PAINTS it: [`measure_text`], except that an all-neutral segment takes
+/// the class of its context ([`neutral_class`]). Every width probe of a
+/// segment goes through here so it agrees with [`build_line`].
+pub(crate) fn measure_painted(
+    cfg: &ParagraphConfig<'_>,
+    bidi: &ParagraphBidi,
+    from: usize,
+    to: usize,
+) -> f32 {
+    let text = &cfg.text[from..to];
+    if !is_all_neutral(text) {
+        return measure_text(
+            cfg.fonts,
+            text,
+            from as u32,
+            cfg.spans,
+            cfg.base_direction,
+            cfg.inline_objects,
+        );
+    }
+    let direction = bidi
+        .line(cfg.text, from..to)
+        .visual_runs
+        .first()
+        .map_or(cfg.base_direction, |run| run.direction);
+    measure_text_in(
+        cfg.fonts,
+        text,
+        from as u32,
+        cfg.spans,
+        cfg.base_direction,
+        cfg.inline_objects,
+        neutral_class(cfg.text, direction, from, to),
+    )
 }
 
 /// Horizontal offset of a line within its paragraph's content width.
