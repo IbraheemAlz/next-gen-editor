@@ -70,7 +70,8 @@ export const CharacterSpacing: Component<{
     'data-nge-command': 'APPLY_FORMATTING' | 'MODIFY_STYLE';
     draft: EffectsDraft;
     onChange: (patch: Partial<EffectsDraft>) => void;
-    /** What a field reads that is left as it is; without it none can be. */
+    /** The words for a field that is left as it is, a choice of its own then.
+     *  Without them such a field is empty (issue #1344). */
     unset?: string;
 }> = (props) => (
     <div class="nge-font-dialog__offsets">
@@ -138,7 +139,12 @@ const OffsetField: Component<{
     value: Offset | undefined;
     onChange: (value: Offset | undefined) => void;
 }> = (props) => {
+    let waysEl: HTMLSelectElement | undefined;
     const far = () => (props.value && props.value.way !== 'normal' ? props.value : undefined);
+    /* Empty: every way is a choice, the first of the list too. */
+    createEffect(() => {
+        if (props.value === undefined && !props.unset && waysEl) waysEl.selectedIndex = -1;
+    });
     return (
         <div class="nge-font-dialog__field">
             <label class="nge-form__label" for={props.id}>
@@ -146,6 +152,7 @@ const OffsetField: Component<{
             </label>
             <div class="nge-font-dialog__family">
                 <select
+                    ref={waysEl}
                     id={props.id}
                     class="nge-form__select"
                     {...{ 'data-nge-command': props['data-nge-command'] }}

@@ -20,9 +20,9 @@ const STYLES = stylesXml(
 const MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 const INPUT = 'textarea[data-nge-hidden-input]';
 
-async function open(page: Page): Promise<void> {
+async function open(page: Page, body = BODY): Promise<void> {
     await boot(page);
-    const buffer = Buffer.from(storedDocx(documentXml(BODY), STYLES));
+    const buffer = Buffer.from(storedDocx(documentXml(body), STYLES));
     await openFile(page, { name: 'two-words.docx', mimeType: MIME, buffer });
 }
 
@@ -96,6 +96,39 @@ test('the Font dialog shows what the selected words agree on and leaves the rest
 
     /* One step each. */
     await press(page, 'Control+z', 'Control+z');
+    expect(await documentPart(page)).toBe(opened);
+});
+
+/* Issue #1344 */
+test('words with a scale, a spacing and a position of their own are made normal with the rest', async ({
+    page,
+}) => {
+    test.setTimeout(60_000);
+    const spaced = run('<w:spacing w:val="60"/><w:w w:val="150"/><w:position w:val="6"/>', 'spaced');
+    await open(page, `<w:p>${run('', 'plain ')}${spaced}</w:p>`);
+    const opened = await documentPart(page);
+    const box = (name: string) => page.locator(`.nge-font-dialog [data-nge-field="${name}"]`);
+
+    await press(page, 'Control+a');
+    await fontDialog(page);
+    for (const name of ['scale', 'spacing', 'position']) {
+        await expect(box(name), name).toHaveValue('');
+    }
+    await applyDialog(page);
+    expect(await documentPart(page), 'nothing was said').toBe(opened);
+
+    /* What the first word shows already is a choice for all of them. */
+    await press(page, 'Control+a');
+    await fontDialog(page);
+    await box('scale').fill('100');
+    await box('spacing').selectOption('Normal');
+    await box('position').selectOption('Normal');
+    await applyDialog(page);
+    const xml = await documentPart(page);
+    expect(xml).toContain('spaced');
+    expect(xml).not.toMatch(/<w:(?:spacing|w|position) /);
+
+    await press(page, 'Control+z');
     expect(await documentPart(page)).toBe(opened);
 });
 

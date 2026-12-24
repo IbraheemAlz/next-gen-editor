@@ -31,6 +31,8 @@
  * box and Word's "Advanced" values the engine lays out (scale, spacing,
  * position; `FontEffectsSection`). Their changes ride on the Latin
  * section's command, so the dialog stays at two undo steps at most.
+ * Issue #1344 - over text that does not agree on one of them its box is
+ * empty too.
  *
  * Modal via the shared `<Dialog>` primitive (solid-js/web `<Portal>`).
  * Every control carries `data-nge-command="APPLY_FORMATTING"` (the
@@ -190,7 +192,7 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
                 return;
             }
         }
-        const problem = effectsProblem(effects());
+        const problem = effectsProblem(effects(), effectsWere());
         if (problem !== null) {
             setError(problem);
             return;
