@@ -29,10 +29,14 @@ pub enum DocError {
         /// `FibBase.nFib` as found.
         n_fib: u16,
     },
-    /// `FibBase.fEncrypted` is set: the document is password-protected
-    /// (XOR obfuscation or RC4, [MS-DOC] 2.2.6). Decryption is not
-    /// implemented.
+    /// `FibBase.fEncrypted` is set, and no password was given: the document
+    /// has one ([MS-DOC] 2.2.6, [`crate::crypt`]).
     Encrypted,
+    /// The password given is not the document's.
+    WrongPassword,
+    /// The document is encrypted with something [MS-DOC] does not know; what,
+    /// by a fixed name or by the numbers of its header.
+    UnsupportedEncryption(String),
     /// A Word structure is malformed beyond recovery. `part` names the
     /// stream and the structure (`WordDocument: FIB`, `1Table: Clx`).
     Malformed { part: String, detail: String },
@@ -62,10 +66,13 @@ impl fmt::Display for DocError {
                 "a Word 6.0/95 or older binary document (wIdent 0x{w_ident:04X}, nFib \
                  0x{n_fib:04X}); only Word 97-2003 .doc files can be opened"
             ),
-            DocError::Encrypted => write!(
+            DocError::Encrypted => {
+                write!(f, "the document is encrypted (password protected)")
+            }
+            DocError::WrongPassword => write!(f, "the password is incorrect"),
+            DocError::UnsupportedEncryption(what) => write!(
                 f,
-                "the document is encrypted (password protected); opening encrypted Word \
-                 97-2003 .doc files is not supported yet"
+                "the document is encrypted with an unsupported scheme: {what}"
             ),
             DocError::Malformed { part, detail } => write!(f, "{part}: {detail}"),
             DocError::TooLarge { what, max } => {

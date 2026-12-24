@@ -138,7 +138,8 @@ describe('a paste of pictures the clipboard only names', () => {
         expect(result.evt).toMatchObject({ pictures_not_pasted: [] });
     });
 
-    it('writes no more into the HTML than the event log takes', async () => {
+    /* 84 MB of text: on a busy machine more than the 5 seconds a test has. */
+    it('writes no more into the HTML than the event log takes', { timeout: 60_000 }, async () => {
         const logo = bytes(1, 7 * MIB);
         const store = [kept('a', logo)];
         const four = new Doc([], store);

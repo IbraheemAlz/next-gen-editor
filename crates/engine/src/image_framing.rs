@@ -163,15 +163,23 @@ pub struct ImageFraming {
     pub flip_h: bool,
     #[serde(skip_serializing_if = "is_false")]
     pub flip_v: bool,
-    /// Issue #934 - Word's "washout", the pale look of a picture watermark:
-    /// every colour channel becomes `0.3 x value + 0.7`
-    /// ([`WASHOUT_STRENGTH`]). It moves no geometry.
+    /// Issue #934 - Word's "washout", the pale look of a picture watermark
+    /// ([`washed_out`]). It moves no geometry.
     #[serde(skip_serializing_if = "is_false")]
     pub washout: bool,
 }
 
-/// How much of a washed-out picture is left; the rest is white.
+/// Issue #1033 - Word's washout, measured in Word for the web: a colour keeps
+/// this much of its range, ...
 pub const WASHOUT_STRENGTH: f32 = 0.3;
+/// ... on top of the grey that black becomes.
+pub const WASHOUT_BLACK: u8 = 205;
+
+/// One colour channel of a washed-out picture, cut at white. The alpha stays:
+/// what the picture covers, the colour of the page does not show through.
+pub fn washed_out(v: u8) -> u8 {
+    WASHOUT_BLACK.saturating_add((f32::from(v) * WASHOUT_STRENGTH) as u8)
+}
 
 impl ImageFraming {
     /// `true` for an upright, uncropped, unmirrored picture.
@@ -299,6 +307,21 @@ impl ImageFraming {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Measured in Word for the web on 24 December 2026.
+    #[test]
+    fn the_washout_makes_the_colours_of_word() {
+        for (color, seen) in [
+            ([0x00; 3], [0xCD; 3]),
+            ([0x80; 3], [0xF3; 3]),
+            ([0xC0, 0x00, 0x00], [0xFF, 0xCD, 0xCD]),
+            ([0x1F, 0x77, 0xB4], [0xD6, 0xF0, 0xFF]),
+            ([0x00, 0xB0, 0x50], [0xCD, 0xFF, 0xE5]),
+            ([0xFF; 3], [0xFF; 3]),
+        ] {
+            assert_eq!(color.map(washed_out), seen, "{color:X?}");
+        }
+    }
 
     fn crop(left: i32, top: i32, right: i32, bottom: i32) -> ImageCrop {
         ImageCrop {

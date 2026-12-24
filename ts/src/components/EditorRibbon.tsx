@@ -17,6 +17,7 @@ import {
     BreaksMenu,
     CapsButtons,
     CaptionButton,
+    CellBordersButton,
     ChangeButtons,
     ChangeCaseMenu,
     ClearFormattingButton,
@@ -33,6 +34,9 @@ import {
     editedBand,
     EditingModeMenu,
     EmojiPicker,
+    EquationButton,
+    EquationLayoutMenu,
+    EquationStructures,
     FieldAtCaret,
     FieldButtons,
     FieldCodesButton,
@@ -89,6 +93,7 @@ import {
     TableDesignButton,
     TableLayoutButton,
     TextBoxButton,
+    TextDirectionButton,
     ThemeMenu,
     TocButton,
     TrackChangesButton,
@@ -227,6 +232,7 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                     <PageNumbersMenu />
                 </RibbonGroup>
                 <RibbonGroup label="Symbols" icon={<Icon name="symbol" />} keep={3}>
+                    <EquationButton />
                     <SymbolPicker />
                     <EmojiPicker />
                 </RibbonGroup>
@@ -336,6 +342,7 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
             <RibbonTab label="Table" when={state.cellProperties() !== undefined}>
                 <RibbonGroup label="Design" icon={<Icon name="table-design" />} keep={1}>
                     <TableDesignButton />
+                    <CellBordersButton />
                 </RibbonGroup>
                 <RibbonGroup
                     label="Rows and columns"
@@ -346,6 +353,7 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                 </RibbonGroup>
                 <RibbonGroup label="Table layout" icon={<Icon name="table-layout" />} keep={1}>
                     <TableLayoutButton />
+                    <TextDirectionButton />
                 </RibbonGroup>
             </RibbonTab>
 
@@ -381,6 +389,7 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                     </RibbonGroup>
                     <RibbonGroup label="Arrange" icon={<Icon name="wrap-square" />} keep={3}>
                         <WrapTextMenu />
+                        <RotateMenu />
                     </RibbonGroup>
                 </Show>
                 <RibbonGroup
@@ -390,6 +399,18 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                     more={<PictureSizeButton />}
                 >
                     <PictureSizeBoxes />
+                </RibbonGroup>
+            </RibbonTab>
+
+            <RibbonTab label="Equation" when={state.equation() !== undefined}>
+                <RibbonGroup label="Symbols" icon={<Icon name="symbol" />} keep={1}>
+                    <SymbolPicker />
+                </RibbonGroup>
+                <RibbonGroup label="Structures" icon={<Icon name="equation" />} keep={2}>
+                    <EquationStructures />
+                </RibbonGroup>
+                <RibbonGroup label="Layout" icon={<Icon name="align-center" />}>
+                    <EquationLayoutMenu />
                 </RibbonGroup>
             </RibbonTab>
 

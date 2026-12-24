@@ -54,7 +54,19 @@ impl RowFacts {
             let (top, bottom) = (cell.origin.y, cell.origin.y + cell.size.height);
             facts.reach.add(top, bottom);
             for block in &cell.content {
-                facts.reach.take(block, top + cell.padding_top);
+                if cell.turn.is_some() {
+                    /* Issue #1061 — its lines run along the cell. */
+                    let (at, size) = (block.origin(), block.size());
+                    let [_, y0, _, y1] = cell.content_transform().map_rect([
+                        at.x,
+                        at.y,
+                        at.x + size.width,
+                        at.y + size.height,
+                    ]);
+                    facts.reach.add(y0, y1);
+                } else {
+                    facts.reach.take(block, top + cell.padding_top);
+                }
             }
         }
         facts.read(cells, true);

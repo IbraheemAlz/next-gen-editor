@@ -66,6 +66,7 @@ const FORMAT: Readonly<Record<FormatShortcutId, readonly [FormatGroup, string]>>
     'optional-hyphen': ['insert', 'Optional hyphen'],
     'page-break': ['insert', 'Page break'],
     'column-break': ['insert', 'Column break'],
+    equation: ['insert', 'Equation'],
 };
 
 const row = (label: string, ...keys: KeyChord[]): KeyRow => ({ label, keys });

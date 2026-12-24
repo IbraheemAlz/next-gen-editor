@@ -16,8 +16,8 @@
 
 use crate::{
     Alignment, Block, BorderStroke, BorderStyle, CellBorders, CellMargins, DocumentTheme,
-    DocumentTree, FontBinding, LineHeight, ParaProperties, RunFontBindings, SpanStyle,
-    StyledTableProps, TableRegion, TableStyle, TableStylePart, ThemeColorRef, theme,
+    DocumentTree, FontBinding, LineHeight, ParaProperties, RunFontBindings, ShadingPattern,
+    SpanStyle, StyledTableProps, TableRegion, TableStyle, TableStylePart, ThemeColorRef, theme,
 };
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -634,6 +634,7 @@ impl Lower<'_> {
                     },
                     size_eighth_pt: size,
                     color: tone.rgba(self.accent, self.theme),
+                    color_theme: tone.reference(self.accent).map(Box::new),
                     space_pt: Some(0),
                     ..BorderStroke::default()
                 },
@@ -709,6 +710,10 @@ impl Lower<'_> {
             },
             run: self.run(look),
             shading: look.fill.and_then(|t| t.rgba(self.accent, self.theme)),
+            shading_pattern: look
+                .fill
+                .and_then(|t| t.reference(self.accent))
+                .map(|fill| Box::new(ShadingPattern::of_theme(fill))),
             borders: self.borders(look),
             ..TableStylePart::default()
         }

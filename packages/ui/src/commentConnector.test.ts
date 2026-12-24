@@ -98,6 +98,15 @@ describe('activeCommentId', () => {
         expect(activeCommentId(range(pos(0, 30), pos(0, 30)), cs)).toBeNull();
         expect(activeCommentId(undefined, cs)).toBeNull();
     });
+    it('is the one that was clicked while the caret is at it, its end included', () => {
+        const at = (offset: number) => range(pos(0, offset), pos(0, offset));
+        expect(activeCommentId(at(8), cs, 2)).toBe(2);
+        expect(activeCommentId(at(6), cs, 1)).toBe(1);
+        expect(activeCommentId(at(20), cs)).toBeNull();
+        expect(activeCommentId(at(20), cs, 1)).toBe(1);
+        expect(activeCommentId(at(9), cs, 2)).toBe(1);
+        expect(activeCommentId(at(21), cs, 1)).toBeNull();
+    });
 });
 
 describe('commentBeside', () => {

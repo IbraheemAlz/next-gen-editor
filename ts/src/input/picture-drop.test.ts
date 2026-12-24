@@ -27,4 +27,14 @@ describe('wayTo', () => {
         ]);
         expect(wayTo(on(1), header)).toEqual([{ type: 'EXIT_HEADER_FOOTER' }, place(1)]);
     });
+
+    it('from a text box of a header as from the header (#162)', () => {
+        const box = { area: 'TextBox', band: 'Header', page: 1 };
+        expect(wayTo(on(1, 'Header'), box)).toEqual([place(1)]);
+        expect(wayTo(on(2, 'Header'), box)).toEqual([
+            { type: 'ENTER_HEADER_FOOTER', page: 2, area: 'Header' },
+            place(2),
+        ]);
+        expect(wayTo(on(1), box)).toEqual([{ type: 'EXIT_HEADER_FOOTER' }, place(1)]);
+    });
 });

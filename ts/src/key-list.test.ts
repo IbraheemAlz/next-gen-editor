@@ -3,7 +3,7 @@
  * that does something and is not listed, or is listed and does nothing, is named.
  * What the page itself answers (arrows, Tab, F9 ...) is pressed in
  * `ts/e2e/key-list.spec.ts`. */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { chordLabel, headingShortcut, type KeyChord } from '@nge/core';
 import { fileShortcut } from '../../packages/ui/src/fileShortcuts';
 import { keyGroups } from '../../packages/ui/src/keyList';
@@ -34,7 +34,7 @@ const NAMED = [
 ];
 const MODS = {
     other: ['none', 'alt', 'shift', 'ctrl', 'ctrl-shift', 'ctrl-alt', 'alt-shift'],
-    apple: ['none', 'alt', 'shift', 'ctrl', 'ctrl-shift', 'ctrl-alt', 'cmd-alt-shift'],
+    apple: ['none', 'alt', 'shift', 'ctrl', 'ctrl-shift', 'ctrl-alt', 'alt-shift', 'cmd-alt-shift'],
 } as const;
 
 const press = (mods: string, code: string, apple: boolean) => {
@@ -70,6 +70,8 @@ const PAGE_GROUPS = new Set(['Move the caret', 'Lists and tables', 'A selected p
 for (const apple of [false, true]) {
     describe(`the list and the handlers, ${apple ? 'on a Mac' : 'elsewhere'}`, () => {
         const answered = new Map<string, string>();
+        /* The handlers ask the browser which system this is. */
+        vi.stubGlobal('navigator', { platform: apple ? 'MacIntel' : 'Linux x86_64' });
         for (const mods of apple ? MODS.apple : MODS.other) {
             for (const code of [...LETTERS, ...Object.keys(SIGNS), ...NAMED]) {
                 const e = press(mods, code, apple);
@@ -85,6 +87,7 @@ for (const apple of [false, true]) {
                 );
             }
         }
+        vi.unstubAllGlobals();
         const listed = new Map(
             keyGroups(apple)
                 .filter((group) => !PAGE_GROUPS.has(group.title))

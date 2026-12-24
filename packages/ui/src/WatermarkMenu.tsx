@@ -1,15 +1,22 @@
 /**
- * WatermarkMenu — the text behind every page (issue #860): Word's stock
- * watermarks and their Arabic counterparts, a dialog for any other text, and
- * "Remove Watermark". One `SET_WATERMARK` per choice, so one undo step; it
- * replaces the watermark there is.
+ * WatermarkMenu — the text or the picture behind every page (issues #860,
+ * #934): Word's stock watermarks and their Arabic counterparts, a dialog for
+ * any other text and for a picture, and "Remove Watermark". One command per
+ * choice, so one undo step; it replaces the watermark there is.
  */
 import { createSignal, createUniqueId, For, Show, type Component } from 'solid-js';
-import { createEditorCommands, createEditorState, type BridgeWatermark } from '@nge/core';
+import {
+    createEditorCommands,
+    createEditorState,
+    describePictureNotPasted,
+    readPictures,
+    type BridgeWatermark,
+} from '@nge/core';
 import { createMenu } from './createMenu';
 import { Dialog } from './Dialog';
 import { focusEditorInput } from './focus';
 import { Chevron, Icon } from './icons';
+import { PICTURE_FILES } from './InsertImageButton';
 import { t } from './language';
 import { fromHex, toHex } from './pagePalette';
 import { protectionGate } from './protectionGate';
@@ -39,11 +46,21 @@ const FONTS = [
     'Scheherazade New',
 ];
 
+/** Word's sizes of a picture watermark; the first one fills the margins. */
+const SCALES: readonly { label: string; scale: number | undefined }[] = [
+    { label: 'Auto', scale: undefined },
+    { label: '500%', scale: 5 },
+    { label: '200%', scale: 2 },
+    { label: '150%', scale: 1.5 },
+    { label: '100%', scale: 1 },
+    { label: '50%', scale: 0.5 },
+];
+
 export const WatermarkMenu: Component = () => {
     const cmd = createEditorCommands();
     const state = createEditorState();
     const menu = createMenu();
-    const gate = protectionGate(state, 'setWatermark');
+    const gate = protectionGate(state, 'setWatermark', 'setPictureWatermark');
     const ready = () => state.selection() !== undefined && !gate.locked();
     const current = () => state.pageMarks()?.watermark;
     /** A text or a picture (Word's "Picture watermark"). */
@@ -59,6 +76,14 @@ export const WatermarkMenu: Component = () => {
     const [semitransparent, setSemitransparent] = createSignal(true);
     const [diagonal, setDiagonal] = createSignal(true);
     const layoutName = createUniqueId();
+    const [ofPicture, setOfPicture] = createSignal(false);
+    const kindName = createUniqueId();
+    const [file, setFile] = createSignal<File>();
+    /** Why the chosen file is no picture. */
+    const [refusal, setRefusal] = createSignal('');
+    const [scale, setScale] = createSignal(0);
+    const [washout, setWashout] = createSignal(true);
+    let fileEl: HTMLInputElement | undefined;
 
     const apply = async (watermark: BridgeWatermark | undefined) => {
         menu.close();
@@ -76,13 +101,44 @@ export const WatermarkMenu: Component = () => {
         setColor(w === undefined ? '#c0c0c0' : toHex(w.color));
         setSemitransparent(w?.semitransparent ?? true);
         setDiagonal(w?.diagonal ?? true);
+        setOfPicture(state.pageMarks()?.picture_watermark === true);
+        setFile(undefined);
+        setRefusal('');
+        setScale(0);
+        setWashout(true);
         menu.close({ restoreFocus: false });
         setDialog(true);
     };
 
-    const canApply = () => text().trim() !== '';
+    /** The picture in the chosen file. It is read again for the command: the
+     *  bytes go to the engine, and a refused command would have kept them. */
+    const readChosen = async (chosen: File) => {
+        const { pictures, leftOut } = await readPictures([chosen]);
+        const [why] = leftOut;
+        setRefusal(why ? describePictureNotPasted(why) : '');
+        setFile(why ? undefined : chosen);
+        return pictures[0];
+    };
+
+    const applyPicture = async () => {
+        const chosen = file();
+        const picture = chosen && (await readChosen(chosen));
+        if (!picture) return;
+        setDialog(false);
+        await cmd.setPictureWatermark(picture, {
+            scale: SCALES[scale()]?.scale,
+            washout: washout(),
+        });
+        focusEditorInput();
+    };
+
+    const canApply = () => (ofPicture() ? file() !== undefined : text().trim() !== '');
     const applyDialog = () => {
         if (!canApply()) return;
+        if (ofPicture()) {
+            void applyPicture();
+            return;
+        }
         void apply({
             text: text().trim(),
             font: font(),
@@ -96,6 +152,79 @@ export const WatermarkMenu: Component = () => {
         const w = current();
         return w !== undefined && w.text === p && w.diagonal && w.semitransparent;
     };
+
+    const textFields = () => (
+        <>
+            <label class="nge-page-marks__field">
+                <span>{t('Text')}</span>
+                <input
+                    class="nge-page-marks__input"
+                    type="text"
+                    dir="auto"
+                    maxlength={200}
+                    autocomplete="off"
+                    autofocus
+                    value={text()}
+                    onInput={(e) => setText(e.currentTarget.value)}
+                    onKeyDown={(e) => {
+                        if (e.key !== 'Enter') return;
+                        e.preventDefault();
+                        applyDialog();
+                    }}
+                />
+            </label>
+            <label class="nge-page-marks__field">
+                <span>{t('Font')}</span>
+                <select
+                    class="nge-page-marks__input"
+                    value={font()}
+                    onChange={(e) => setFont(e.currentTarget.value)}
+                >
+                    <For each={fonts()}>
+                        {(f) => <option value={f}>{f}</option>}
+                    </For>
+                </select>
+            </label>
+            <label class="nge-page-marks__field">
+                <span>{t('Color')}</span>
+                <input
+                    class="nge-page-marks__color"
+                    type="color"
+                    value={color()}
+                    onInput={(e) => setColor(e.currentTarget.value)}
+                />
+            </label>
+            <label class="nge-page-marks__check">
+                <input
+                    type="checkbox"
+                    checked={semitransparent()}
+                    onChange={(e) => setSemitransparent(e.currentTarget.checked)}
+                />
+                <span>{t('Semitransparent')}</span>
+            </label>
+            <fieldset class="nge-page-marks__layout">
+                <legend>{t('Layout')}</legend>
+                <label class="nge-page-marks__check">
+                    <input
+                        type="radio"
+                        name={layoutName}
+                        checked={diagonal()}
+                        onChange={() => setDiagonal(true)}
+                    />
+                    <span>{t('Diagonal')}</span>
+                </label>
+                <label class="nge-page-marks__check">
+                    <input
+                        type="radio"
+                        name={layoutName}
+                        checked={!diagonal()}
+                        onChange={() => setDiagonal(false)}
+                    />
+                    <span>{t('Horizontal')}</span>
+                </label>
+            </fieldset>
+        </>
+    );
 
     return (
         <div class="nge-menu-button">
@@ -182,74 +311,78 @@ export const WatermarkMenu: Component = () => {
                 }
             >
                 <div class="nge-page-marks__form">
-                    <label class="nge-page-marks__field">
-                        <span>{t('Text')}</span>
-                        <input
-                            class="nge-page-marks__input"
-                            type="text"
-                            dir="auto"
-                            maxlength={200}
-                            autocomplete="off"
-                            autofocus
-                            value={text()}
-                            onInput={(e) => setText(e.currentTarget.value)}
-                            onKeyDown={(e) => {
-                                if (e.key !== 'Enter') return;
-                                e.preventDefault();
-                                applyDialog();
-                            }}
-                        />
-                    </label>
-                    <label class="nge-page-marks__field">
-                        <span>{t('Font')}</span>
-                        <select
-                            class="nge-page-marks__input"
-                            value={font()}
-                            onChange={(e) => setFont(e.currentTarget.value)}
-                        >
-                            <For each={fonts()}>
-                                {(f) => <option value={f}>{f}</option>}
-                            </For>
-                        </select>
-                    </label>
-                    <label class="nge-page-marks__field">
-                        <span>{t('Color')}</span>
-                        <input
-                            class="nge-page-marks__color"
-                            type="color"
-                            value={color()}
-                            onInput={(e) => setColor(e.currentTarget.value)}
-                        />
-                    </label>
-                    <label class="nge-page-marks__check">
-                        <input
-                            type="checkbox"
-                            checked={semitransparent()}
-                            onChange={(e) => setSemitransparent(e.currentTarget.checked)}
-                        />
-                        <span>{t('Semitransparent')}</span>
-                    </label>
                     <fieldset class="nge-page-marks__layout">
-                        <legend>{t('Layout')}</legend>
+                        <legend>{t('Kind')}</legend>
                         <label class="nge-page-marks__check">
                             <input
                                 type="radio"
-                                name={layoutName}
-                                checked={diagonal()}
-                                onChange={() => setDiagonal(true)}
+                                name={kindName}
+                                checked={!ofPicture()}
+                                onChange={() => setOfPicture(false)}
                             />
-                            <span>{t('Diagonal')}</span>
+                            <span>{t('Text watermark')}</span>
                         </label>
                         <label class="nge-page-marks__check">
                             <input
                                 type="radio"
-                                name={layoutName}
-                                checked={!diagonal()}
-                                onChange={() => setDiagonal(false)}
+                                name={kindName}
+                                checked={ofPicture()}
+                                onChange={() => setOfPicture(true)}
                             />
-                            <span>{t('Horizontal')}</span>
+                            <span>{t('Picture watermark')}</span>
                         </label>
                     </fieldset>
+                    <Show when={ofPicture()} fallback={textFields()}>
+                        <div class="nge-page-marks__file">
+                            <button
+                                class="nge-btn"
+                                type="button"
+                                onClick={() => fileEl?.click()}
+                            >
+                                {t('Select Picture…')}
+                            </button>
+                            <span class="nge-page-marks__file-name" dir="auto">
+                                {file()?.name ?? t('No picture chosen')}
+                            </span>
+                            <input
+                                ref={(el) => (fileEl = el)}
+                                type="file"
+                                aria-label={t('Picture file')}
+                                accept={PICTURE_FILES}
+                                style={{ display: 'none' }}
+                                onChange={(e) => {
+                                    const chosen = e.currentTarget.files?.[0];
+                                    e.currentTarget.value = '';
+                                    if (chosen) void readChosen(chosen);
+                                }}
+                            />
+                        </div>
+                        <Show when={refusal()}>
+                            <p class="nge-page-marks__refusal" role="alert">
+                                {refusal()}
+                            </p>
+                        </Show>
+                        <label class="nge-page-marks__field">
+                            <span>{t('Scale')}</span>
+                            <select
+                                class="nge-page-marks__input"
+                                value={scale()}
+                                onChange={(e) => setScale(Number(e.currentTarget.value))}
+                            >
+                                <For each={SCALES}>
+                                    {(s, i) => <option value={i()}>{t(s.label)}</option>}
+                                </For>
+                            </select>
+                        </label>
+                        <label class="nge-page-marks__check">
+                            <input
+                                type="checkbox"
+                                checked={washout()}
+                                onChange={(e) => setWashout(e.currentTarget.checked)}
+                            />
+                            <span>{t('Washout')}</span>
+                        </label>
+                    </Show>
                 </div>
             </Dialog>
         </div>

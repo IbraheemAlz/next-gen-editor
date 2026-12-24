@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+    BORDER_REACH,
     alongFrame,
     boundsWithKnob,
+    boxPart,
     frameBounds,
     handleCursor,
     offsetAfter,
@@ -52,6 +54,26 @@ describe('onFrame', () => {
         const [sin, cos] = [0.5, Math.sqrt(3) / 2];
         const corner = { x: 200 - 99 * cos + 49 * sin, y: 150 - 99 * sin - 49 * cos };
         expect(onFrame(FRAME, 30, corner.x, corner.y)).toBe(true);
+    });
+});
+
+describe('boxPart', () => {
+    it('is the border on either side of the edge and the text further in', () => {
+        for (const x of [100 - BORDER_REACH, 100, 103, 297, 300 + BORDER_REACH]) {
+            expect(boxPart(FRAME, x, 150)).toBe('border');
+        }
+        expect(boxPart(FRAME, 200, 100)).toBe('border');
+        expect(boxPart(FRAME, 100 + BORDER_REACH, 150)).toBe('inside');
+        expect(boxPart(FRAME, 200, 150)).toBe('inside');
+        expect(boxPart(FRAME, 100 - BORDER_REACH - 1, 150)).toBeUndefined();
+        expect(boxPart(FRAME, 200, 205)).toBeUndefined();
+    });
+
+    it('leaves half of a small box to its text', () => {
+        const small = { x: 0, y: 0, w: 8, h: 8 };
+        expect(boxPart(small, 4, 4)).toBe('inside');
+        expect(boxPart(small, 2, 4)).toBe('inside');
+        expect(boxPart(small, 1, 4)).toBe('border');
     });
 });
 

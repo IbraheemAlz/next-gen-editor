@@ -12,9 +12,9 @@
 
 use crate::table_style::{CellFormat, TableFormat, TableStyle, fold_table_style};
 use crate::{
-    Alignment, BorderStroke, BorderStyle, CellMargins, CellProperties, CellWidth, DocumentSettings,
-    DocumentTree, ResolvedCellMargins, RowHeight, RowProperties, Table, TableLayout,
-    TableProperties, VerticalAlign,
+    Alignment, BorderStroke, BorderStyle, CellBorders, CellMargins, CellProperties, CellWidth,
+    DocumentSettings, DocumentTree, ResolvedCellMargins, RowHeight, RowPlace, RowProperties, Table,
+    TableLayout, TableProperties, VerticalAlign,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -128,6 +128,7 @@ impl StyledRowProps {
             header: self.header.unwrap_or(false),
             cant_split: self.cant_split.unwrap_or(false),
             height: self.height.filter(|h| *h != RowHeight::Auto),
+            place: None,
         }
     }
 }
@@ -139,6 +140,8 @@ pub struct RowFormat {
     pub cant_split: bool,
     /// `None`: as high as its content.
     pub height: Option<RowHeight>,
+    /// Issue #1062 — where it stands, when that is not its table's place.
+    pub place: Option<RowPlace>,
 }
 
 impl RowFormat {
@@ -289,9 +292,23 @@ impl TableStyle {
             let part = self.parts.entry(*region).or_default();
             part.cell_margins = part.cell_margins.or(from.cell_margins);
             part.v_align = part.v_align.or(from.v_align);
+            part.text = part.text.over(from.text);
             part.row = part.row.over(from.row);
+            if part.shading_pattern.is_none() && part.shading == from.shading {
+                part.shading_pattern.clone_from(&from.shading_pattern);
+            }
+            complete_lines(&mut part.borders, &from.borders);
         }
+        complete_lines(&mut self.table_borders, &read.table_borders);
         self.parts.retain(|_, part| !part.is_empty());
+    }
+}
+
+/// Issue #1060 — the colours of the theme `lines` name, from the same lines
+/// as this build reads them.
+fn complete_lines(lines: &mut Option<CellBorders>, read: &Option<CellBorders>) {
+    if *lines == read.clone().map(|b| b.in_theme(None)) {
+        lines.clone_from(read);
     }
 }
 

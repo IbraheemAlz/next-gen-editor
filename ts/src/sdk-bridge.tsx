@@ -72,6 +72,9 @@ export interface SdkShelfProps {
      *  the loading screen covers it, and a control the user cannot see must
      *  not take a key press. */
     engineReady?: () => boolean;
+    /** Issue #98 — the engine starts AGAIN, after a crash: the keyboard stays
+     *  where it is, and what is typed waits (`HiddenInput`). */
+    engineRestarting?: () => boolean;
     /** Issue #1135 — the engine could not be started (again): the host's own
      *  screen says so, in place of the crash overlay, which says that the
      *  document is being restored. */
@@ -103,7 +106,7 @@ export const SdkShelf: Component<SdkShelfProps> = (props) => {
         >
           <FontRegistryProvider registry={props.fontRegistry}>
           <TelemetryProvider config={props.telemetry}>
-            <div class="nge-root nge-shell" inert={!ready()}>
+            <div class="nge-root nge-shell" inert={!ready() && !props.engineRestarting?.()}>
                 <header class="nge-shell__topbar">
                     <EditorRibbon
                         selectedObject={() => props.selectedObject?.()}
@@ -144,7 +147,10 @@ export const SdkShelf: Component<SdkShelfProps> = (props) => {
                 {/* Issue #1185 - the right mouse button and the Menu key. */}
                 <PageMenu
                     bandAt={(page, at) =>
-                        headerFooterZoneAt(page, at.y * deviceRatio()) ?? undefined
+                        headerFooterZoneAt(page, {
+                            x: at.x * deviceRatio(),
+                            y: at.y * deviceRatio(),
+                        }) ?? undefined
                     }
                     objectBox={() =>
                         document.querySelector('.image-handles')?.getBoundingClientRect()

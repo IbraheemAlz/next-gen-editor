@@ -459,7 +459,7 @@ fn every_resolved_selection_move_replays_exactly_without_layout() {
     );
     for (i, row) in s.journal.iter().enumerate() {
         assert!(
-            row.meta().journal == bridge::JournalForm::AsSent
+            row.meta().journal != bridge::JournalForm::Resolved
                 || matches!(row, Command::EnterHeaderFooter { slot: Some(_), .. }),
             "row {i} is journalled resolved, never as sent: {row:?}"
         );

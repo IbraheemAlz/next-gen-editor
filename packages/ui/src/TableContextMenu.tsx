@@ -25,7 +25,7 @@ import {
     type TablePropertiesReport,
 } from '@nge/core';
 import { CellPropertiesDialog } from './CellPropertiesDialog';
-import { createTableTools, type TableCells } from './createTableTools';
+import { createTableTools } from './createTableTools';
 import { t } from './language';
 import type { MenuRow } from './MenuRow';
 import { protectionGate } from './protectionGate';
@@ -37,13 +37,10 @@ import { TablePropertiesDialog } from './TablePropertiesDialog';
 export function createTableMenu() {
     const cmd = createEditorCommands();
     const state = createEditorState();
-    /* Cell-properties dialog state. Captures the table context at
-     * the moment the user clicks "Cell Properties…" so the menu
-     * dismissal doesn't drop the selection mid-flight. */
-    const [propsOpen, setPropsOpen] = createSignal(false);
-    const [propsCtx, setPropsCtx] = createSignal<TableCells | undefined>(undefined);
-    /* Issue #864 — the table tools, shared with "Table layout". */
+    /* Issue #864 — the table tools, shared with "Table layout". Each dialog
+     * holds the table as the engine read it when it was opened. */
     const tools = createTableTools(cmd, state);
+    const [cellProps, setCellProps] = createSignal<TablePropertiesReport>();
     const [tableProps, setTableProps] = createSignal<TablePropertiesReport>();
     const [sorting, setSorting] = createSignal<SortTarget>();
 
@@ -67,12 +64,6 @@ export function createTableMenu() {
     );
     const locked = () => gate.refusal()?.title;
 
-    const openCellProperties = () => {
-        const c = ctx();
-        if (!c) return;
-        setPropsCtx(c);
-        setPropsOpen(true);
-    };
     /* Issue #79 — `<w:bidiVisual>`: the engine reports the caret
      * table's state on every `SelectionChanged` (`cell_properties.
      * table_bidi_visual`), so the checkbox reflects the live document
@@ -121,7 +112,7 @@ export function createTableMenu() {
                     (tools.canSplit() ? undefined : t('Only a merged cell can be split')),
                 run: tools.split,
             },
-            { label: 'Cell Properties…', why: locked, run: openCellProperties },
+            { label: 'Cell Properties…', why: locked, run: () => openWith(setCellProps) },
         ],
         [
             {
@@ -158,13 +149,7 @@ export function createTableMenu() {
     /* Outside the menu, so they survive its immediate close-on-click. */
     const Dialogs: Component = () => (
         <>
-        <CellPropertiesDialog
-            open={propsOpen()}
-            onClose={() => setPropsOpen(false)}
-            tablePath={propsCtx()?.tablePath}
-            row={propsCtx()?.top ?? 0}
-            col={propsCtx()?.left ?? 0}
-        />
+        <CellPropertiesDialog table={cellProps()} onClose={() => setCellProps(undefined)} />
         <TablePropertiesDialog table={tableProps()} onClose={() => setTableProps(undefined)} />
         <SortDialog target={sorting()} onClose={() => setSorting(undefined)} />
         </>

@@ -108,6 +108,10 @@ export type { TypedLinkAddress } from './linkAddress';
 export { shortcutChord, shortcutCode, typesAltGrCharacter } from './keyChord';
 export type { ChordKeyEvent, ShortcutChord } from './keyChord';
 
+/* Issue #162 - the header or footer a story is in, also from its text boxes. */
+export { bandOf } from './storyBand';
+export type { Band, StoryPlace } from './storyBand';
+
 /* Issue #850 - the pages the document has (`pageCount()`), and which page a
  * point is on. */
 export { pageIndexAt } from './pageStack';
@@ -230,6 +234,7 @@ export {
 export {
     insertPictures,
     looksLikePicture,
+    PICTURE_FIT,
     readPicture,
     readPictures,
     type PictureFiles,
@@ -264,6 +269,7 @@ export type {
     DocumentDefaults,
     DefaultPageSize,
     ErrorKind,
+    FilePasswordState,
     ReadWarning,
     ReadWarningKind,
     SaveNote,
@@ -303,6 +309,8 @@ export type {
     BridgeBorderStyle,
     BridgeCellBorders,
     BridgeBorderStroke,
+    CellFill,
+    CellTextDirection,
     CellMarginSides,
     ParagraphSortKey,
     TextFieldsReport,
@@ -322,6 +330,8 @@ export type {
     ControlDay,
     ControlValue,
     ControlAppearance,
+    EquationState,
+    EquationAlign,
     BridgeHfRole,
     FieldKind,
     TocSwitches,
@@ -341,9 +351,11 @@ export type {
     AttrsMixed,
     FontSource,
     FontSubstitution,
+    MissingStyle,
     BridgeFontSources,
     BridgeSlotFormat,
     BridgeSlotFormats,
+    BridgeSlotMixed,
     EngineStats,
     EngineCapabilities,
     A11yTree,

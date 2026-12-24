@@ -264,6 +264,25 @@ test('a file with a password is not listed', async ({ page }) => {
     await expect(files(page)).toHaveText(['Plain.docx']);
 });
 
+test('a file that is saved with a password is listed no more', async ({ page }) => {
+    await useFiles(page);
+    await put(page, 'Plain.docx', docx('Plain'));
+    await openFromBox(page, 'Plain.docx');
+    await showList(page);
+    await expect(files(page)).toHaveText(['Plain.docx']);
+    await page.keyboard.press('Escape');
+    await item(page, /^Encrypt with password/).click();
+    const box = page.getByRole('dialog', { name: 'Encrypt Document' });
+    await box.getByLabel('Password', { exact: true }).fill('Sesame');
+    await box.getByLabel('Reenter password').fill('Sesame');
+    await page.keyboard.press('Enter');
+    await expect(box).toBeHidden();
+    await page.keyboard.press('ControlOrMeta+s');
+    await expect(page.locator('.nge-fm__save')).toHaveText('Saved “Plain.docx”.');
+    await openMenu(page);
+    await expect(item(page, 'Recent files')).toBeDisabled();
+});
+
 test('in the Arabic interface it opens to the left, and long names lose their middle', async ({
     page,
 }) => {

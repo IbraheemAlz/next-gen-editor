@@ -345,7 +345,8 @@ fn a_press_on_a_text_box_picture_from_the_body_enters_the_box_that_owns_it() {
     let bytes = include_bytes!("../../format-docx/tests/fixtures/text_box_pictures.docx");
     let archive = format_docx::read_docx(bytes).expect("fixture");
     let mut e = tests::test_engine_with_doc(archive.document);
-    let rects = e.image_geometry().expect("geometry");
+    let mut rects = e.image_geometry().expect("geometry");
+    rects.retain(|r| !r.text_box);
     assert_eq!(rects.len(), 2, "{rects:?}");
     let body_press = BridgePoint {
         x: 1.0 * 72.0 * e.scale(),

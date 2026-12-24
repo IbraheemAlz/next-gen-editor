@@ -43,12 +43,14 @@
  *     with `html` / `plain_text`. Sprint 9 wired the engine
  *     serializers (`crates/format-html` + `DocumentTree::to_plain_text`).
  *
- * Issue #345 — an encrypted (password-protected) `.docx` picked here
- * answers `ERROR { kind: 'EncryptedDocument' }`; the menu then asks for
- * the password in a dialog and re-opens the file with it
+ * Issue #345 — an encrypted (password-protected) file picked here, an old
+ * `.doc` too (issue #582), answers `ERROR { kind: 'EncryptedDocument' }`; the
+ * menu then asks for the password in a dialog and re-opens the file with it
  * (`openDocument(…, { password })`), saying so on a wrong one. The
- * password is never stored, and the dialog says that a save writes the
- * document WITHOUT one (writing encrypted packages is not supported).
+ * document keeps it: every save is encrypted with it (issue #445). "Encrypt
+ * with password" sets, changes and removes it. The browser's storage never
+ * gets it (issue #446), so the first save after the page was loaded again asks
+ * for it (`filePassword.ts`).
  *
  * Issue #399 — New, Close and Open replace the document in the window. When
  * it holds changes nobody saved (`leaveDocument.ts`, on the client's
@@ -120,6 +122,8 @@ import {
 import type { FileConflict } from './fileConflict';
 import { FileConflictDialog } from './FileConflictDialog';
 import { FontWaitMessage, OneMoreClick, SaveMessage } from './FileMessages';
+import { createPasswordFlow, type PasswordBox } from './filePassword';
+import { FilePasswordDialog } from './FilePasswordDialog';
 import { fileShortcut } from './fileShortcuts';
 import { versionOfBytes } from './fileVersion';
 import { focusEditorInput } from './focus';
@@ -266,10 +270,10 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
     /* Issue #1188 - the last files of this browser. */
     const recent = createRecentFiles(browserRecentStore());
     if (boxes.askFile) void recent.refresh();
-    /** Chosen for a save, and not written yet. */
-    let place: DiskFile | undefined;
+    /** The document's own file, if it has one. */
+    let own: DiskFile | undefined;
     const askPlace: FileBoxes['askPlace'] = async (...asked) => {
-        place = await boxes.askPlace!(...asked);
+        const place = await boxes.askPlace!(...asked);
         names.choose(place.name);
         return place;
     };
@@ -280,15 +284,26 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
         suggestedName: () => `${stem()}.docx`,
         onFile: (name) => {
             setDocName(name);
-            if (place?.name === name) void recent.add(place);
-            place = undefined;
+            /* That there is a file with a password is for nobody else to read. */
+            const listed = state.filePassword() === 'None';
+            if (own) void (listed ? recent.add(own) : recent.forget(own));
         },
-        onHold: openFilesFor(engine).hold,
+        onHold: (file) => {
+            own = file;
+            openFilesFor(engine).hold(file);
+        },
         onSlow: setSlowSave,
         onConflict: setConflict,
     });
+    /* Issue #445 - the password the document is saved with. */
+    const [passwordBox, setPasswordBox] = createSignal<PasswordBox | undefined>(undefined);
+    const filePassword = createPasswordFlow({
+        set: (next) => cmd.setDocumentPassword(next),
+        onBox: setPasswordBox,
+    });
     /** Another document is in the window: nothing of the last one's file. */
     const anotherDocument = () => {
+        filePassword.cancel();
         saving.replaced();
         setDocName(undefined);
         if (error()?.stays) say({});
@@ -552,6 +567,11 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
     /** Save, and say so when the browser does not. */
     const saveDocument = async (as: boolean): Promise<SaveOutcome> => {
         names.commit();
+        /* Nothing else may wait here: the click is good for the browser's own
+         * box for a few seconds only. The answer to this one is a new click. */
+        if (state.filePassword() === 'Forgotten' && !(await filePassword.ask('save'))) {
+            return { kind: 'not-saved', why: 'The document is not saved: it needs its password.' };
+        }
         /* A new name is a new file. */
         const outcome = await (as || names.renamed() ? saving.saveAs() : saving.save());
         if (outcome.kind === 'saved') {
@@ -738,6 +758,23 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                                 </button>
                             </li>
                         </Show>
+                        <li role="none">
+                            <button
+                                class="nge-menu__item nge-fm__item"
+                                type="button"
+                                role="menuitem"
+                                data-nge-command="SET_DOCUMENT_PASSWORD"
+                                onClick={() => {
+                                    closeAll();
+                                    void filePassword.ask('change');
+                                }}
+                            >
+                                <span>{t('Encrypt with password…')}</span>
+                                <Show when={state.filePassword() !== 'None'}>
+                                    <span class="nge-menu__aside">{t('On')}</span>
+                                </Show>
+                            </button>
+                        </li>
                         <li class="nge-menu__separator" role="separator" />
                         <li role="none">
                             <button
@@ -921,9 +958,10 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                 </Show>
             </div>
 
-            {/* Issue #399 — Save / Don't save / Cancel. */}
+            {/* Issue #399 — Save / Don't save / Cancel. Its Save may have to ask
+                for the password first: one box at a time. */}
             <UnsavedChangesDialog
-                reason={leaveReason()}
+                reason={passwordBox() === undefined ? leaveReason() : undefined}
                 documentName={docName()}
                 known={engine.hasUnsavedChanges !== undefined}
                 saving={leaving()?.saving === true}
@@ -934,6 +972,12 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                 onCancel={() => leave.cancel()}
             />
 
+            <FilePasswordDialog
+                box={passwordBox()}
+                flow={filePassword}
+                documentName={docName()}
+                protectedNow={state.filePassword() !== 'None'}
+            />
             <FileConflictDialog conflict={conflict()} onAnswer={saving.answer} />
 
             {/* Issue #345 — the password prompt for an encrypted file. */}
@@ -989,7 +1033,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                     </Show>
                     <p class="nge-fm__pw-note">
                         {t(
-                            'The password is not stored. Saving writes this document without a password.',
+                            'The document keeps this password when you save it. It is never stored in the browser.',
                         )}
                     </p>
                 </form>

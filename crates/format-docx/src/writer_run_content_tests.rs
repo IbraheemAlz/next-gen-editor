@@ -87,8 +87,9 @@ fn a_regenerated_paragraph_re_emits_the_elements() {
 /// (`SourceRun::literal_hyphens`) keeps that spelling when the paragraph
 /// regenerates: the probe finds it byte-identical, and typing at the end
 /// is a pure insertion — no `<w:softHyphen/>` minted for a character the
-/// source never wrote as one. (Text typed outside those runs still gets
-/// the elements: `engine_authored_hyphen_characters_write_as_elements`.)
+/// source never wrote as one. A hyphen that is typed is an element, in those
+/// runs too (issue #458), as it is everywhere else:
+/// `engine_authored_hyphen_characters_write_as_elements`.
 #[test]
 fn literal_hyphen_characters_keep_their_source_spelling() {
     let body = format!(
@@ -138,14 +139,11 @@ fn literal_hyphen_characters_keep_their_source_spelling() {
     );
 
     /* Text typed into the run travels with it (an insertion at its start
-    joins it) and is spelled the run's way. */
+    joins it); its hyphen is an element, the run's own stays a letter. */
     let fresh = edited.insert_text(at(0), "co\u{AD}op ");
     let out = document_xml_of(&write_docx(&archive, &fresh).expect("write"));
-    assert!(!out.contains("<w:softHyphen/>"), "{out}");
-    assert!(
-        out.contains("<w:t>co\u{AD}op Extra\u{AD}ordinary</w:t>"),
-        "{out}"
-    );
+    let joined = "<w:r><w:t>co</w:t><w:softHyphen/><w:t>op Extra\u{AD}ordinary</w:t></w:r>";
+    assert!(out.contains(joined), "{out}");
 }
 
 /// A run holding nothing but a soft hyphen is a text run now (it used to
@@ -449,7 +447,7 @@ fn a_language_only_style_writes_no_run_properties() {
     let style = SpanStyle {
         lang: Some(Box::new(engine::Lang {
             val: Some("es-ES".into()),
-            bidi: None,
+            ..Default::default()
         })),
         ..Default::default()
     };
@@ -466,6 +464,7 @@ fn a_language_only_style_writes_no_run_properties() {
         Some(&engine::Lang {
             val: Some("fr-FR".into()),
             bidi: Some("ar-SA".into()),
+            ..Default::default()
         })
     );
     assert!(
