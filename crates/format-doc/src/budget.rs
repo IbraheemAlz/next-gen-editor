@@ -99,6 +99,12 @@ impl Budget {
         self.runs.spend(1)
     }
 
+    /// A tracked change is kept with its author's name and the formatting it
+    /// changed: as much as a run, and more under a long name.
+    pub(crate) fn change(&mut self, author: &str) -> Result<(), DocError> {
+        self.runs.spend(1 + author.len() as u64 / 256)
+    }
+
     pub(crate) fn picture(&mut self, bytes: usize) -> Result<(), DocError> {
         self.pictures.spend(bytes as u64)
     }

@@ -47,11 +47,10 @@ test('Ctrl+A + Ctrl+B in review mode records each paragraph mark, saves it and r
 
     const sidebar = page.getByRole('complementary', { name: 'Track changes' });
     const rows = sidebar.locator('.nge-tc__row');
-    const markRows = rows.filter({ hasText: 'Paragraph mark formatted' });
     const refresh = () => sidebar.getByRole('button', { name: 'Refresh' }).click();
     await refresh();
-    await expect(rows).toHaveCount(4);
-    await expect(markRows).toHaveCount(2);
+    await expect(rows).toHaveCount(1);
+    await expect(rows).toContainText('Bold');
 
     /* Saved: two text records and one record per mark. */
     const saved = await saveThroughFileMenu(page);
@@ -60,20 +59,20 @@ test('Ctrl+A + Ctrl+B in review mode records each paragraph mark, saves it and r
     expect(markRecords(xml)).toBe(2);
     expect(xml).toMatch(/<w:pPr>(?:(?!<\/w:pPr>).)*<w:b\/>(?:(?!<\/w:pPr>).)*<w:rPrChange /);
 
-    /* Reopened: the marks are review items again; Reject one by its row. */
+    /* Reopened: they are one change again. Rejected, the marks are as they
+       were with the text. */
     await openThroughFileMenu(page, saved);
-    await expect(rows).toHaveCount(4);
-    await expect(markRows).toHaveCount(2);
-    await markRows.first().getByRole('button', { name: 'Reject revision' }).click();
-    await expect(rows).toHaveCount(3);
-    await expect(markRows).toHaveCount(1);
-    const oneLeft = documentXml(await saveThroughFileMenu(page));
-    expect(markRecords(oneLeft)).toBe(1);
+    await expect(rows).toHaveCount(1);
+    await rows.getByRole('button', { name: 'Reject revision' }).click();
+    await expect(rows).toHaveCount(0);
+    expect(documentXml(await saveThroughFileMenu(page))).not.toMatch(/<w:b\/>|<w:rPrChange /);
+    await input(page).focus();
+    await page.keyboard.press('ControlOrMeta+z');
+    await expect(rows).toHaveCount(1);
 
-    /* Accept the other: its mark stays bold, with no record. */
-    await markRows.first().getByRole('button', { name: 'Accept revision' }).click();
-    await expect(markRows).toHaveCount(0);
-    await expect(rows).toHaveCount(2);
+    /* Accepted, the marks stay bold, with no record. */
+    await rows.getByRole('button', { name: 'Accept revision' }).click();
+    await expect(rows).toHaveCount(0);
     const none = documentXml(await saveThroughFileMenu(page));
     expect(markRecords(none)).toBe(0);
     expect(none).toMatch(/<w:b\/><w:bCs\/>(?:(?!<\/w:pPr>).)*<\/w:rPr><\/w:pPr>/);

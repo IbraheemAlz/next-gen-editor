@@ -29,6 +29,7 @@
 //! | `SetTableProperties` | `patch.indent_pt` | `-1584 ..= 1584` |
 //! | `SetTableProperties` | `patch.width`, `patch.columns.width`, `patch.rows.height` in points | `0 ..= 1584` |
 //! | `SetTableProperties` | the same widths in percent | `0 ..= 600` |
+//! | `SetTableProperties` | `patch.cell_margins`, `patch.cells.margins` (issue #919) | `0 ..= 1584` each |
 //! | `ModifyStyle` | `properties.para_props.{indent_start_pt, indent_end_pt, first_line_pt, line_spacing_multiplier, space_before_pt, space_after_pt}` | as the direct commands |
 //!
 //! (1584 pt = 22 in, Word's largest margin / indent / spacing / tab
@@ -44,7 +45,10 @@
 //! A NEW command field that carries a page / paragraph measure in points
 //! must be added to [`first_refused`].
 
-use bridge::{BridgeParaPropertiesPatch, Command, ErrorKind, Event, TableRowHeight, TableWidth};
+use bridge::{
+    BridgeParaPropertiesPatch, CellMarginSides, CellMarginsPatch, Command, ErrorKind, Event,
+    TableRowHeight, TableWidth,
+};
 use engine::{
     MAX_COLUMNS, MAX_LINE_SPACING_MULTIPLE, MAX_POINT_FIELD_PT, MAX_TAB_STOPS,
     MIN_LINE_SPACING_MULTIPLE, MIN_PAGE_SIDE_PT, column_count_in_bound, column_gutter_in_bound,
@@ -230,6 +234,17 @@ fn measure(field: &str, value: f32) -> Option<Refused> {
     })
 }
 
+fn cell_margins(field: &str, m: &CellMarginSides) -> Option<Refused> {
+    [
+        ("top", m.top),
+        ("start", m.start),
+        ("bottom", m.bottom),
+        ("end", m.end),
+    ]
+    .into_iter()
+    .find_map(|(side, value)| measure(&format!("{field}.{side}"), value?))
+}
+
 /// Issue #864 — Word takes a table or column of up to 600 percent.
 const MAX_TABLE_PERCENT: f32 = 600.0;
 
@@ -328,6 +343,11 @@ fn first_refused(cmd: &Command) -> Option<Refused> {
                 TableRowHeight::AtLeast { points } | TableRowHeight::Exactly { points } => {
                     measure("patch.rows.height", points)
                 }
+            })
+            .or_else(|| cell_margins("patch.cell_margins", patch.cell_margins.as_ref()?))
+            .or_else(|| match patch.cells.as_ref()?.margins.as_ref()? {
+                CellMarginsPatch::Table => None,
+                CellMarginsPatch::Own { margins } => cell_margins("patch.cells.margins", margins),
             }),
         _ => None,
     }

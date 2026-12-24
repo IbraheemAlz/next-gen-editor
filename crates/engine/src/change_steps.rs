@@ -4,8 +4,10 @@
 //! fewer changes: what was typed with an Enter in it is three records (the
 //! text, the paragraph mark, the text behind it), an inserted table one per
 //! row and more for its text. Records that touch, of one kind and by one
-//! author, are ONE [`Change`]: one step of Previous / Next, one decision.
-//! Formatting is one change only where it was made at one time.
+//! author, are ONE [`Change`]: one step of Previous / Next, one decision, one
+//! card of the review pane. Formatting is one change only where it was made at
+//! one time. A deletion and what the same author typed beside it are one
+//! change too, as in Word for the web ("Replaced old words with new words").
 //!
 //! What a decision over a selection reaches is
 //! [`DocumentTree::resolve_changes_in`]: the changes in it, and of a change
@@ -35,6 +37,9 @@ pub struct Change {
     pub to_mark: bool,
     /// It is rows `1..=2` of the table at `0` and nothing else.
     pub rows: Option<(BlockPath, u32, u32)>,
+    /// It is a deletion and the insertion in its place; `kind` is the one's
+    /// that stands first.
+    pub replaced: bool,
     /// Where it stands among the others (they are listed in this order).
     pub at: LogicalPos,
     key: ChangeKey,
@@ -129,25 +134,29 @@ impl DocumentTree {
     /// Every tracked change (module docs), in the order of
     /// [`Self::revision_entries`].
     pub fn changes(&self) -> Vec<Change> {
+        self.changes_among(&self.revision_entries())
+    }
+
+    /// [`Self::changes`] for who has the records at hand (`entries`, all of
+    /// [`Self::revision_entries`]).
+    pub fn changes_among(&self, entries: &[RevisionEntry<'_>]) -> Vec<Change> {
         let mut out = Vec::new();
-        let entries = self.revision_entries();
         for of_story in entries.chunk_by(|a, b| a.at.story == b.at.story) {
             if let Some(story) = of_story.first()
                 && let Some(tree) = tree(self, &story.at.story)
             {
-                changes_of(&tree, of_story.iter().collect(), &mut out);
+                let mut changes = Vec::new();
+                changes_of(&tree, of_story.iter().collect(), &mut changes);
+                out.extend(with_replacements(&tree, changes));
             }
         }
         out
     }
 
-    /// The one record listed under `revision_id`, as a change.
+    /// The change the record listed under `revision_id` is part of.
     pub fn change_by_id(&self, revision_id: u32) -> Option<Change> {
-        let entries = self.revision_entries();
-        let entry = entries.iter().find(|e| e.id == revision_id)?;
-        let mut out = Vec::new();
-        changes_of(&*tree(self, &entry.at.story)?, vec![entry], &mut out);
-        out.pop()
+        let holds = |c: &Change| c.ids.contains(&revision_id);
+        self.changes().into_iter().find(holds)
     }
 
     /// The change a caret at `pos` of the story `at` is in, the innermost one:
@@ -420,6 +429,7 @@ fn changes_of(story: &DocumentTree, mut entries: Vec<&RevisionEntry<'_>>, out: &
                     end: piece.end,
                     to_mark: piece.to_mark,
                     rows: piece.row.clone().map(|(table, row)| (table, row, row)),
+                    replaced: false,
                     at: piece.at,
                     key,
                 });
@@ -432,6 +442,46 @@ fn changes_of(story: &DocumentTree, mut entries: Vec<&RevisionEntry<'_>>, out: &
             chain.rows.push((n, table, row));
         }
     }
+}
+
+/// `changes` of one story with every deletion and the insertion in its place
+/// as one: what the same author typed right behind it or right in front of it
+/// (after a Backspace), in the same paragraph. The first two that meet are a
+/// pair, whenever they were made; a third one stays alone, and so does an
+/// Enter beside a deletion (all measured in Word for the web).
+fn with_replacements(story: &DocumentTree, changes: Vec<Change>) -> Vec<Change> {
+    use RevisionKind::{Delete, Insert};
+    let mut out: Vec<Change> = Vec::with_capacity(changes.len());
+    /* The single ones by where they end. */
+    let mut single: HashMap<(BlockPath, u32), usize> = HashMap::new();
+    for change in changes {
+        let of_text = change.rows.is_none() && matches!(change.kind, Insert | Delete);
+        let place = |p: &LogicalPos| (p.path.clone(), p.offset);
+        /* What starts at the end of a paragraph starts with its mark. */
+        let with_text = |p: &LogicalPos| {
+            let text = story.paragraph_at_path(&p.path).map(|para| &para.text);
+            text.is_some_and(|text| (p.offset as usize) < text.len())
+        };
+        if of_text
+            && let Some(&n) = single.get(&place(&change.start))
+            && out[n].kind != change.kind
+            && out[n].key.author == change.key.author
+            && with_text(&change.start)
+        {
+            single.remove(&place(&change.start));
+            let pair = &mut out[n];
+            pair.ids.extend(change.ids);
+            pair.end = change.end;
+            pair.to_mark = change.to_mark;
+            pair.replaced = true;
+            continue;
+        }
+        if of_text && change.end.offset > 0 {
+            single.insert(place(&change.end), out.len());
+        }
+        out.push(change);
+    }
+    out
 }
 
 /// Where the record `e` of `story` is; `None` when the tree does not have it.

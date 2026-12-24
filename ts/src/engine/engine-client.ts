@@ -18,7 +18,7 @@ import type {
     Event,
     RendererDowngrade,
 } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
-import type { FileSave, SessionAside } from '@nge/core';
+import type { FileSave, RevisionSnapshot, SessionAside } from '@nge/core';
 import { commandMeta } from '@nge/core/command-meta';
 import type { PictureLeftOut } from '@nge/core/paste-notes';
 import { clockFor } from './render-clock';
@@ -133,30 +133,6 @@ export interface CommentSnapshot {
     /** Issue #27 — parent comment `w:id` when this row is a threaded
      *  reply; `undefined` on top-level comments. */
     parent_id?: number;
-}
-
-/** Phase 8b — read-only snapshot row for revision tooltips. */
-export interface RevisionSnapshot {
-    block: number;
-    start: number;
-    end: number;
-    /** Issue #247 — `move-from` / `move-to` are the two halves of a
-     *  tracked move; `format` a tracked formatting change. */
-    kind: 'insert' | 'delete' | 'format' | 'move-from' | 'move-to';
-    author: string;
-    date: string;
-    /** Issue #247 — the move's range name; both halves share it. */
-    move_name?: string;
-    /** Issue #262 — a paragraph-MARK revision (a tracked paragraph split
-     *  or merge), addressed by the empty range at the paragraph end. */
-    mark?: boolean;
-    /** Issue #365 — a tracked table-ROW insertion / deletion: the row's
-     *  index in the top-level table at `block` (`start == end == 0`). */
-    row?: number;
-    /** Issue #304 — the revision's stable id (`ACCEPT_REVISION` /
-     *  `REJECT_REVISION` `revision_id`): unique per row, unchanged by
-     *  edits elsewhere. */
-    revision_id?: number;
 }
 
 /** Issue #85 — what the most recent `recover()` achieved. */
@@ -483,10 +459,10 @@ export class EngineClient {
     /** Issue #315 — listeners for completed recoveries (the recovery
      *  banner, the Dev HUD, the telemetry `CRASH` sample). */
     private recoveryListeners = new Set<(info: RecoveryInfo) => void>();
-    /** Issue #240 — whether the boot worker probed the GPU backend.
-     *  Issue #270 — re-set by every recovery (a respawned generation
-     *  probes unless the crash-loop downgrade forces Canvas2D). */
-    private bootProbed = true;
+    /** Issue #240 — whether the current worker probed for the GPU renderer
+     *  (it does only where somebody chose it, #233). Re-set by every
+     *  recovery (#270). */
+    private bootProbed = false;
     /** Issue #270 — an in-place renderer retry is retiring the live
      *  worker (guards against a second click). */
     private retiring = false;
@@ -540,11 +516,11 @@ export class EngineClient {
         new URLSearchParams(globalThis.location?.search ?? '').get('mockBackend') === 'vello'
             ? 'vello'
             : undefined;
-    /** Issue #428 - a renderer the USER chose in Settings
-     *  (`setRenderer('canvas2d')`): every later generation of this session
-     *  boots without a GPU probe, exactly like a crash-loop downgrade but
-     *  without the downgrade record (nothing failed). */
-    private userRenderer: 'canvas2d' | undefined;
+    /** Issue #233 — the GPU renderer runs only where somebody chose it in
+     *  Settings (`setRenderer('vello')`, for the rest of the session) or the
+     *  test hook stands in for it: it draws the first page of a document and
+     *  no pictures, so a browser that merely OFFERS WebGPU must not get it. */
+    private gpuChosen = this.mockBackend === 'vello';
     /** Issue #428 - tears down the pending-reload watch of
      *  `prepareCarryOver`. */
     private cancelCarryOverWatch: (() => void) | undefined;
@@ -722,7 +698,7 @@ export class EngineClient {
                 documentId: this.documentId,
                 logDb: this.logDb,
                 ...(this.mockBackend ? { mockBackend: this.mockBackend } : {}),
-                ...(this.downgrade ? { forceRenderer: 'canvas2d' } : {}),
+                ...(this.probesGpu ? { probeGpu: true } : {}),
             },
             [canvas],
         );
@@ -731,7 +707,7 @@ export class EngineClient {
         if (!r.ok) throw new Error(r.error);
         this.workerIsolated = r.crossOriginIsolated === true;
         this.activeRenderer = r.renderer ?? 'canvas2d';
-        this.bootProbed = r.probed !== false;
+        this.bootProbed = r.probed === true;
         this.noteGenerationStart();
         this.armStableTimer();
     }
@@ -935,12 +911,22 @@ export class EngineClient {
     }
 
     /** Issue #388 - the banner's "Discard": drop an archived session
-     *  (issue #426: `id` picks the ring entry; default the newest). */
+     *  (issue #426: `id` picks the ring entry; default the newest). The offer
+     *  goes at once: on a busy disk the browser took more than a minute to
+     *  delete it. When it cannot be deleted the offer is back, and the caller
+     *  hears why. */
     async discardPreviousSession(id?: string): Promise<void> {
-        const target = id ?? this.previous[0]?.id;
+        const before = this.previous;
+        const target = id ?? before[0]?.id;
         if (target === undefined) return;
-        await discardArchive(target);
-        this.setPrevious(await listArchive().catch(() => []));
+        this.setPrevious(before.filter((p) => p.id !== target));
+        try {
+            await discardArchive(target);
+        } catch (e: unknown) {
+            this.setPrevious(await listArchive().catch(() => before));
+            throw e;
+        }
+        this.setPrevious(await listArchive().catch(() => this.previous));
     }
 
     /** Issue #426 - the banner's "Dismiss": record that the offered
@@ -962,11 +948,16 @@ export class EngineClient {
         if (replaced.length > 0) this.setPrevious(this.previous);
     }
 
-    /** Issue #240 — whether the current worker generation probed the GPU
-     *  backend (`false` when a crash-loop downgrade — persisted or
-     *  tripped this session — forced Canvas2D). */
+    /** Issue #240 — whether the current worker generation probed for the
+     *  GPU renderer. */
     get rendererProbed(): boolean {
         return this.bootProbed;
+    }
+
+    /** Whether the next generation probes for it: chosen (#233), and not
+     *  given up after a crash loop (#99, #240). */
+    private get probesGpu(): boolean {
+        return this.gpuChosen && this.downgrade === undefined;
     }
 
     /** Issue #240 — observe the crash-loop downgrade (set at boot from the
@@ -996,36 +987,36 @@ export class EngineClient {
      * counts it from zero.
      */
     async retryGpuRenderer(): Promise<void> {
-        await this.switchRendererInPlace(undefined);
+        await this.switchRendererInPlace('vello');
     }
 
     /**
      * Issue #428 - the Settings menu's renderer switch, on the same
      * in-place retire-respawn path as {@link retryGpuRenderer} (#270): the
      * document, selection, undo window and zoom survive, nothing reloads.
-     * `'vello'` lifts any downgrade and probes the GPU again (an adapter-
+     * `'vello'` lifts any downgrade and probes for the GPU (an adapter-
      * less machine lands on Canvas2D, reported by `renderer`); `'canvas2d'`
-     * pins the rest of the session to Canvas2D without probing. A no-op
+     * goes back to the renderer every session starts with (#233). A no-op
      * while a recovery / retirement is already running. Session-scoped:
-     * a page reload starts from the boot policy again.
+     * a page reload starts on Canvas2D again.
      */
     async setRenderer(kind: 'vello' | 'canvas2d'): Promise<void> {
-        const done = await this.switchRendererInPlace(kind === 'canvas2d' ? 'canvas2d' : undefined);
+        const done = await this.switchRendererInPlace(kind);
         /* Resolve once the new generation is up, so `renderer` is current. */
         await done;
     }
 
     /** Resolves to the recovery's settle promise (when one was started). */
     private async switchRendererInPlace(
-        pin: 'canvas2d' | undefined,
+        kind: 'vello' | 'canvas2d',
     ): Promise<Promise<void> | undefined> {
         if (this.recovering || this.retiring) return undefined;
         this.retiring = true;
         const generation = this.generations;
         let retired: WorkerReply;
         try {
-            this.userRenderer = pin;
-            if (pin === undefined) {
+            this.gpuChosen = kind === 'vello';
+            if (this.gpuChosen) {
                 await clearRendererStreak().catch((e: unknown) =>
                     console.warn('[recovery] renderer streak not cleared', e),
                 );
@@ -1431,11 +1422,8 @@ export class EngineClient {
                 logComplete: recoveryLog.logComplete,
                 journalGapSeqs: recoveryLog.journalGapSeqs,
                 ...(this.mockBackend ? { mockBackend: this.mockBackend } : {}),
-                ...(this.downgrade
-                    ? { forceRenderer: 'canvas2d', rendererDowngrade: this.downgrade }
-                    : this.userRenderer
-                      ? { forceRenderer: 'canvas2d' }
-                      : {}),
+                ...(this.probesGpu ? { probeGpu: true } : {}),
+                ...(this.downgrade ? { rendererDowngrade: this.downgrade } : {}),
             },
             [
                 canvas,
@@ -1457,8 +1445,7 @@ export class EngineClient {
         if (!r.ok) throw new Error(r.error);
         this.activeRenderer = r.renderer ?? 'canvas2d';
         if (r.crossOriginIsolated !== undefined) this.workerIsolated = r.crossOriginIsolated;
-        /* Issue #270 — this generation probed unless it was forced. */
-        this.bootProbed = this.downgrade === undefined && this.userRenderer === undefined;
+        this.bootProbed = this.probesGpu;
         const recovered = r.evt?.type === 'RECOVERED' ? r.evt : undefined;
         const deviceScale = recovered?.device_scale;
         /* Issue #906 — a new engine: only what the log brought back. */

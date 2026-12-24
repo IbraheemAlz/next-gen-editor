@@ -2,6 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { boot, ribbonTool, settle } from './helpers/editor';
 import { documentXml, readZipEntry, storedDocx } from './helpers/docx';
 import { openFile, saveFile } from './helpers/files';
+import { openTableMenu } from './helpers/tables';
 
 /* Issues #735 / #736 — a table's row flags and its style id survive a save.
  *
@@ -71,15 +72,6 @@ function firstTrPr(xml: string): string {
 }
 
 const rows = (page: Page) => page.locator('table[role="table"] tr[role="row"]');
-
-/** The table context menu, for the cell the caret is in. */
-async function openTableMenu(page: Page): Promise<void> {
-    await page.evaluate(() => {
-        document.body.dispatchEvent(
-            new MouseEvent('contextmenu', { clientX: 200, clientY: 200, bubbles: true, cancelable: true }),
-        );
-    });
-}
 
 test('a row that says "do not repeat / may split" keeps both OFF after an edit and a tracked deletion (#735)', async ({
     page,

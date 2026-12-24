@@ -72,7 +72,8 @@ paths:
   `Engine::format_targets_in` (character formatting, `attrs_mixed_over`, the
   `ToggleFormatting` state `range_flags`: all on -> clear, else set) and
   `format_pieces` / `fold_pieces` (a paragraph-level command folded over one range
-  per selected cell); a range that is not the live selection's stays linear.
+  per selected cell, in every story: `format_story_paragraphs`, #904); a range that is not the live selection's
+  stays linear.
   **A covered paragraph MARK takes character formatting too (issue #489,
   `RangeTarget::mark`).** A mark is covered when the range runs PAST its paragraph's
   end (every paragraph but the last of a linear range), and for every paragraph of
@@ -129,8 +130,9 @@ paths:
   slicing walk or a `same_parent` branch. A paste that opens with a table at the
   start of a paragraph goes ABOVE it (`paste_goes_above`: no empty head, unless a
   table is right in front), so a table cut and pasted back is where it was.
-  Copied cells pasted into a table's cells still nest a table (#833).
+  Copied cells pasted into a table's cells take their places (#833, `tables.md`).
   Review mode keeps #365 for Backspace; Delete and a replace mark the entered rows' cell text
   (`try_tracked_delete_range_rows`). A rectangle that is not the whole table marks
   only its own cells' text, whichever key (#618, `tracked_delete_cell_rect`).
   Spec: UX_BEHAVIOR_SPEC §IV.3 / §IV.10 / §IV.11.
+- **A floating object is stepped over like hidden text (issue #987).** `CaretWalk::steps` is the text of a paragraph without the places of its floating objects; the arrows, Backspace / Delete (`collapsed_delete_plan`), whole words and the ends of a selection inside one paragraph read it. The caret rests in FRONT of such an object (`before_floats`), so Home and an arrow leave it at one place. The object goes when it is selected itself, or with its paragraph's mark. Native: `floating_steps_tests.rs`; e2e: `floating-object-keys.spec.ts`.

@@ -4,19 +4,13 @@
  *
  * Inputs:
  *   - Background colour (hex picker + text input). Empty / blank clears
- *     shading (`setCellShading` with `undefined`).
+ *     shading.
  *   - Per-edge borders via the shared `BorderEditor` (issue #45): each of
  *     top/right/bottom/left holds an independent style/width/colour.
  *
- * When the current selection spans multiple cells
- * (`selectionKind() === 'TABLE_CELLS'`) the borders + shading apply to
- * every cell in the rectangle (a client-side loop — the engine's
- * `SetCellBorders` is single-cell, one undo push per cell). What is sent is
- * settled before the first command goes out: `cellPropertiesForm.ts`
- * (issue #978). Issue #484 —
- * `row` / `col` and the rectangle are GRID coordinates, which the
- * commands take (a merged cell receives the same values once per grid
- * position it covers).
+ * What Apply sends is ONE `SetTableProperties` patch for the selected cells
+ * (`cellPropertiesForm.ts`), so one Ctrl+Z takes it back (issue #1023).
+ * `row` / `col` and the selected rectangle are GRID coordinates (#484).
  *
  * Driven by an externally-controlled `open` signal so the
  * TableContextMenu can pop it.
@@ -25,7 +19,7 @@ import { createSignal, createEffect, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState, type BlockPath } from '@nge/core';
 import { Dialog } from './Dialog';
 import { BorderEditor } from './BorderEditor';
-import { createCellPropertiesForm, type GridCell } from './cellPropertiesForm';
+import { createCellPropertiesForm, type CellRange } from './cellPropertiesForm';
 import { refusalText } from './ErrorToast';
 
 export interface CellPropertiesDialogProps {
@@ -47,19 +41,18 @@ export const CellPropertiesDialog: Component<CellPropertiesDialogProps> = (props
 
     /* The cells the edit targets: the full rectangle when a multi-cell
        table selection is active, else just the context-menu cell. */
-    const targetCells = (): GridCell[] => {
+    const targetCells = (): CellRange => {
         const kind = state.selectionKind();
-        if (kind && kind.kind === 'TABLE_CELLS') {
-            const cells: GridCell[] = [];
-            const r0 = Math.min(kind.from_row, kind.to_row);
-            const r1 = Math.max(kind.from_row, kind.to_row);
-            const c0 = Math.min(kind.from_col, kind.to_col);
-            const c1 = Math.max(kind.from_col, kind.to_col);
-            for (let r = r0; r <= r1; r++)
-                for (let c = c0; c <= c1; c++) cells.push({ row: r, col: c });
-            return cells;
+        const { row, col } = props;
+        if (kind?.kind !== 'TABLE_CELLS') {
+            return { from_row: row, from_col: col, to_row: row, to_col: col };
         }
-        return [{ row: props.row, col: props.col }];
+        return {
+            from_row: Math.min(kind.from_row, kind.to_row),
+            from_col: Math.min(kind.from_col, kind.to_col),
+            to_row: Math.max(kind.from_row, kind.to_row),
+            to_col: Math.max(kind.from_col, kind.to_col),
+        };
     };
 
     const apply = async () => {
@@ -68,17 +61,14 @@ export const CellPropertiesDialog: Component<CellPropertiesDialogProps> = (props
             setError('No table cell selected.');
             return;
         }
-        const edits = form.edits(targetCells());
-        if ('error' in edits) {
-            setError(edits.error);
+        const answer = form.patch(targetCells());
+        if ('error' in answer) {
+            setError(answer.error);
             return;
         }
         try {
-            for (const edit of edits) {
-                const evt =
-                    'borders' in edit
-                        ? await cmd.setCellBorders(path, edit.row, edit.col, edit.borders)
-                        : await cmd.setCellShading(path, edit.row, edit.col, edit.shading);
+            if (answer.patch) {
+                const evt = await cmd.setTableProperties(path, { cells: answer.patch });
                 if (evt.type === 'ERROR') {
                     setError(refusalText(evt));
                     return;
@@ -90,7 +80,10 @@ export const CellPropertiesDialog: Component<CellPropertiesDialogProps> = (props
         }
     };
 
-    const cellCount = () => targetCells().length;
+    const cellCount = () => {
+        const { from_row, from_col, to_row, to_col } = targetCells();
+        return (to_row - from_row + 1) * (to_col - from_col + 1);
+    };
 
     return (
         <Dialog
