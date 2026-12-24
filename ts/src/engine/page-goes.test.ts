@@ -41,6 +41,10 @@ class FakeWorker {
     tell(evt: object): void {
         this.onmessage?.({ data: { evt } });
     }
+    /** Its files are there. */
+    up(): void {
+        this.onmessage?.({ data: { up: true } });
+    }
     asked(type: string): Promise<Sent> {
         return soon(() => {
             const msg = this.sent.find((m) => m.type === type);
@@ -276,18 +280,29 @@ describe('a page that goes while the engine is behind', () => {
         expect(next.client.lastRecovery).toMatchObject({ lostCommands: 2 });
     });
 
-    it('may go again before the next engine is up, and once more: then it is without', async () => {
+    it('may go again before the next engine is done, and once more: then it is without', async () => {
         (await busyPage()).goes();
         for (const [round, expected] of ['Min', 'Min', 'M'].entries()) {
             const page = await openPage();
             await page.start();
             const recover = await page.recovers();
+            FakeWorker.last.up();
             expect(texts(recover), `engine ${round + 1}`).toBe(expected);
             if (round < 2) page.goes();
             else {
                 await page.recovered(recover);
                 expect(page.client.lastRecovery).toMatchObject({ lostCommands: 2 });
             }
+        }
+    });
+
+    it('may go as often as it likes while the files of the engine do not come', async () => {
+        (await busyPage()).goes();
+        for (let round = 1; round <= 4; round++) {
+            const page = await openPage();
+            await page.start();
+            expect(texts(await page.recovers()), `page ${round}`).toBe('Min');
+            page.goes();
         }
     });
 

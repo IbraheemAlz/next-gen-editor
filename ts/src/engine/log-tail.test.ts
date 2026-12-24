@@ -297,6 +297,8 @@ describe('the tail the page keeps', () => {
         const second = tail.handOver(stored);
         expect(texts(second.commands)).toBe('abde');
         expect(second.lost).toBe(1);
+        expect(tail.leave([]).tries, 'the first one has tried nothing').toBe(1);
+        expect(tail.leave([], [], false).tries, 'and this one, if it is not up').toBe(0);
         /* One that ran and died has had its try. */
         tail.died([], undefined);
         const third = tail.handOver(stored);

@@ -284,8 +284,8 @@ export interface LeftTail {
     unrun: SentCommand[];
     firstIsFatal?: true;
     lost: number;
-    /** How many engines were given `unrun` and did not come to its end; of what
-     *  waited for the pages, not to the end of its first command. */
+    /** How many engines that were up had `unrun` and did not come to its end; of
+     *  what waited for the pages, not to the end of its first command. */
     tries: number;
 }
 
@@ -327,8 +327,10 @@ export class LogTail {
     /** The first of them may be the one the engine died in: nobody said. */
     private firstIsFatal = false;
     private lost = 0;
-    /** These three as they were before the last hand-over. */
-    private before: { unrun: SentCommand[]; firstIsFatal: boolean; lost: number } | undefined;
+    /** These three, and `tries`, as they were before the last hand-over. */
+    private before:
+        | { unrun: SentCommand[]; firstIsFatal: boolean; lost: number; tries: number }
+        | undefined;
     /** Issue #1386 - what the engine that is up now still has to be given. */
     private later: SentCommand[] = [];
     /** ... and the first of it, once it was. */
@@ -401,20 +403,27 @@ export class LogTail {
     }
 
     /** Issue #1370 - the page goes, and its worker with it: what is left to the next
-     *  one. `waiting`: as in {@link died}; `typed`: what was not even posted. Nothing
-     *  changes here, the page may stay. A hand-over that is under way is handed on, but
-     *  not without end, and so is a command in which the engine hangs again. No password
-     *  is named, and nothing the worker took; of what is meant for another document,
-     *  which may be a secret one, only the number. */
-    leave(waiting: Iterable<SentCommand>, typed: readonly SentCommand[] = []): LeftTail {
-        const { unrun, firstIsFatal, lost } = this.before ?? {
+     *  one. `waiting`, `ran`: as in {@link died}; `typed`: what was not even posted.
+     *  Nothing changes here, the page may stay. A hand-over that is under way is handed
+     *  on, but not without end, and so is a command in which the engine hangs again. No
+     *  password is named, and nothing the worker took; of what is meant for another
+     *  document, which may be a secret one, only the number. */
+    leave(
+        waiting: Iterable<SentCommand>,
+        typed: readonly SentCommand[] = [],
+        ran = true,
+    ): LeftTail {
+        const asked = this.before ?? {
             unrun: this.unrun,
             firstIsFatal: this.firstIsFatal,
             lost: this.lost,
+            tries: this.tries,
         };
-        const again = this.before === undefined || this.tries < TRIES_MAX;
+        const { unrun, firstIsFatal, lost } = asked;
+        const tries = ran ? this.tries : asked.tries;
+        const again = this.before === undefined || tries < TRIES_MAX;
         const queue = [...(again ? unrun : []), ...waiting, ...this.later, ...typed];
-        const stuck = this.tries >= TRIES_MAX && queue[0] && queue[0].cmd === this.given;
+        const stuck = tries >= TRIES_MAX && queue[0] && queue[0].cmd === this.given;
         const opens = queue.findIndex(({ cmd }) => commandMeta(cmd.type).new_document);
         return {
             newest: this.newest,
@@ -427,7 +436,7 @@ export class LogTail {
             ...((again && firstIsFatal) || stuck ? { firstIsFatal: true } : {}),
             lost: lost + (again ? 0 : unrun.filter(changesDocument).length),
             /* What still waits for the pages this engine has not tried. */
-            tries: !again || stuck ? 0 : this.tries - (this.waits ? 1 : 0),
+            tries: !again || stuck ? 0 : tries - (this.waits ? 1 : 0),
         };
     }
 
@@ -458,6 +467,7 @@ export class LogTail {
             this.unrun = this.before.unrun;
             this.firstIsFatal = this.before.firstIsFatal;
             this.lost = this.before.lost;
+            this.tries = this.before.tries;
         }
         this.before = undefined;
         if (!ran) {
@@ -482,7 +492,12 @@ export class LogTail {
      *  stand in for a storage that cannot be read. */
     handOver(log: RecoveryLog, readable = true): Handover {
         let queue = this.unrun.splice(0);
-        this.before = { unrun: [...queue], firstIsFatal: this.firstIsFatal, lost: this.lost };
+        this.before = {
+            unrun: [...queue],
+            firstIsFatal: this.firstIsFatal,
+            lost: this.lost,
+            tries: this.tries,
+        };
         if (queue.length > 0) this.tries += 1;
         let unsaved = false;
         if (readable) {

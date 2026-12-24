@@ -706,6 +706,7 @@ export class EngineClient {
         const left = this.tail.leave(
             this.inflightCommands.values(),
             typed.map((cmd) => ({ cmd })),
+            this.engineUp,
         );
         left.lost += ahead.length - typed.length;
         /* What is typed behind an open is not about the document in this log. */
