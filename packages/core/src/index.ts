@@ -48,6 +48,7 @@ export { errorCommand } from './errorCommand';
 export type { ErrorEventLike } from './errorCommand';
 export type {
     EditorState,
+    TableStyleGallery,
     CheckpointHealth,
     CanvasContextHealth,
     EditorError,
@@ -260,6 +261,18 @@ export type {
     RendererDowngradeReason,
     CommentHighlight,
     StyleGalleryEntry,
+    TableAlignment,
+    TableAutoFit,
+    TableAxis,
+    TablePropertiesReport,
+    TableRowHeight,
+    TableSortKey,
+    TableSortKind,
+    TableStyleOptions,
+    TableStyleSection,
+    TableStyleTile,
+    TableWidth,
+    CellVerticalAlignment,
     StylePreview,
 } from './types';
 

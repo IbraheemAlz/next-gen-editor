@@ -18,6 +18,9 @@
 //! | `SetLineSpacing` | `multiplier` | `<= 0` (clear) or `0.06 ..= 132` |
 //! | `SetTabStops` | `stops[i].position_pt` | `-1584 ..= 1584` |
 //! | `SetTabStops` | `stops` (the list length) | at most 64 (issue #503 residue) |
+//! | `SetTableProperties` | `patch.indent_pt` | `-1584 ..= 1584` |
+//! | `SetTableProperties` | `patch.width`, `patch.columns.width`, `patch.rows.height` in points | `0 ..= 1584` |
+//! | `SetTableProperties` | the same widths in percent | `0 ..= 600` |
 //! | `ModifyStyle` | `properties.para_props.{indent_start_pt, indent_end_pt, first_line_pt, line_spacing_multiplier}` | as the direct commands |
 //!
 //! (1584 pt = 22 in, Word's largest margin / indent / spacing / tab
@@ -33,7 +36,7 @@
 //! A NEW command field that carries a page / paragraph measure in points
 //! must be added to [`first_refused`].
 
-use bridge::{BridgeParaPropertiesPatch, Command, ErrorKind, Event};
+use bridge::{BridgeParaPropertiesPatch, Command, ErrorKind, Event, TableRowHeight, TableWidth};
 use engine::{
     MAX_LINE_SPACING_MULTIPLE, MAX_POINT_FIELD_PT, MAX_TAB_STOPS, MIN_LINE_SPACING_MULTIPLE,
     column_gutter_in_bound, indent_in_bound, line_spacing_multiple_in_bound, margin_in_bound,
@@ -125,6 +128,32 @@ fn para_patch(patch: &BridgeParaPropertiesPatch) -> Option<Refused> {
         })
 }
 
+/// Issue #864 — a table width, column width or row height.
+fn measure(field: &str, value: f32) -> Option<Refused> {
+    (!margin_in_bound(value)).then(|| Refused {
+        field: field.to_string(),
+        value,
+        range: format!("0..={MAX_POINT_FIELD_PT}, Word's table measure limits (22 in)"),
+    })
+}
+
+/// Issue #864 — Word takes a table or column of up to 600 percent.
+const MAX_TABLE_PERCENT: f32 = 600.0;
+
+fn table_width(field: &str, width: TableWidth) -> Option<Refused> {
+    match width {
+        TableWidth::Auto => None,
+        TableWidth::Points { points } => measure(field, points),
+        TableWidth::Percent { percent } => {
+            (!(0.0..=MAX_TABLE_PERCENT).contains(&percent)).then(|| Refused {
+                field: field.to_string(),
+                value: percent,
+                range: format!("0..={MAX_TABLE_PERCENT} percent"),
+            })
+        }
+    }
+}
+
 fn first_refused(cmd: &Command) -> Option<Refused> {
     match cmd {
         Command::SetPageMargins {
@@ -157,6 +186,20 @@ fn first_refused(cmd: &Command) -> Option<Refused> {
         Command::ModifyStyle { properties, .. } => {
             properties.para_props.as_ref().and_then(para_patch)
         }
+        Command::SetTableProperties { patch, .. } => patch
+            .indent_pt
+            .and_then(|v| indent("patch.indent_pt", v))
+            .or_else(|| patch.width.and_then(|w| table_width("patch.width", w)))
+            .or_else(|| {
+                let width = patch.columns.as_ref()?.width?;
+                table_width("patch.columns.width", width)
+            })
+            .or_else(|| match patch.rows.as_ref()?.height? {
+                TableRowHeight::Auto => None,
+                TableRowHeight::AtLeast { points } | TableRowHeight::Exactly { points } => {
+                    measure("patch.rows.height", points)
+                }
+            }),
         _ => None,
     }
 }

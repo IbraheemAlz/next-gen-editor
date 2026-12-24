@@ -680,6 +680,27 @@ pub enum Event {
         paragraph_styles: Vec<StyleGalleryEntry>,
     },
 
+    /// Issue #864 — reply to [`crate::Command::GetTableProperties`];
+    /// `table` is absent when the selection is in no table.
+    TableProperties {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        table: Option<crate::TablePropertiesReport>,
+    },
+    /// Issue #864 — reply to [`crate::Command::GetTableStyleGallery`].
+    TableStyleGallery {
+        /// The accent the built-in tiles are drawn in.
+        accent: u8,
+        /// The current table's style in that accent, when it comes in
+        /// accents: what "Table colour" applies.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        style_in_accent: Option<String>,
+        /// The seven "Table colour" swatches (CSS): neutral, accents 1–6.
+        swatches: Vec<String>,
+        tiles: Vec<crate::TableStyleTile>,
+    },
+
     /// Reply to `Command::GetSelectionAsClipboard` — the selection as
     /// clipboard MIME payloads (`html` / `docx_fragment` populated since
     /// Phase 5 sprint 7's rich-clipboard work).

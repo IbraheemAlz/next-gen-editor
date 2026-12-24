@@ -86,6 +86,10 @@ mod font_size_guard;
 /// multiples stay inside Word's limits).
 mod point_guard;
 mod table_cache;
+/// Issue #864 — table styles, Table Properties, distribute, AutoFit, sort.
+mod table_commands;
+/// Issue #864 — an autofit table laid out from the widths it states.
+mod table_widths;
 /// Issue #467 — the command-boundary text guard (control characters,
 /// noncharacters) every text-bearing command passes through.
 mod text_input_guard;
@@ -5876,6 +5880,9 @@ struct TableLayout<'r, 'a> {
     /// `(table address, available width bits, grid role)` → the autofit
     /// column widths.
     columns: HashMap<(usize, u32, GridRole), Vec<f32>>,
+    /// Issue #864 — the same key → the column widths of a table that states
+    /// widths ([`table_widths::stated_columns`]).
+    stated: HashMap<(usize, u32, GridRole), Vec<f32>>,
     /// `(cell blocks address, block count)` → `(min_content,
     /// max_content)` — width-independent, measured once per cell.
     intrinsic: HashMap<(usize, usize), (f32, f32)>,
@@ -5929,6 +5936,7 @@ impl<'r, 'a> TableLayout<'r, 'a> {
             cache,
             boxes: HashMap::new(),
             columns: HashMap::new(),
+            stated: HashMap::new(),
             intrinsic: HashMap::new(),
             asked: HashMap::new(),
             flat_intrinsic: HashMap::new(),
@@ -6094,11 +6102,17 @@ fn table_columns(
         .iter()
         .map(|&t| twips_to_layout_px(t, tl.scale))
         .collect();
-    if matches!(table.props.layout, engine::TableLayout::Autofit) {
-        autofit_distribute_at(tl, table, available_width_px, &grid, depth, role)
-    } else {
-        grid
+    if !matches!(table.props.layout, engine::TableLayout::Autofit) {
+        return grid;
     }
+    /* Issue #864 — a table that states widths is laid out from them. */
+    if role != GridRole::Ignored
+        && let Some(widths) =
+            table_widths::stated_columns(tl, table, available_width_px, &grid, depth, role)
+    {
+        return widths;
+    }
+    autofit_distribute_at(tl, table, available_width_px, &grid, depth, role)
 }
 
 /// A table's laid-out width (`TableBox::size.width`): its columns' sum,
@@ -11370,6 +11384,31 @@ impl Engine {
             }
             Command::GetImageRects => self.do_get_image_rects(),
             Command::GetStyleGallery => self.do_get_style_gallery(),
+            Command::GetTableProperties => self.do_get_table_properties(),
+            Command::GetTableStyleGallery { accent } => self.do_get_table_style_gallery(accent),
+            Command::ApplyTableStyle {
+                table_path,
+                style_id,
+            } => self.do_apply_table_style(table_path, style_id),
+            Command::DistributeTable {
+                table_path,
+                axis,
+                from,
+                to,
+                measured,
+            } => self.do_distribute_table(table_path, axis, (from, to), measured),
+            Command::AutoFitTable {
+                table_path,
+                mode,
+                measured,
+            } => self.do_autofit_table(table_path, mode, measured),
+            Command::SortTable {
+                table_path,
+                from,
+                to,
+                keys,
+                header,
+            } => self.do_sort_table(table_path, (from, to), keys, header),
             Command::SelectWordAt { at } => self.do_select_word_at(at),
             Command::SelectParagraphAt { at } => self.do_select_paragraph_at(at),
             Command::SelectUnitsInPage {
@@ -20059,6 +20098,9 @@ impl Engine {
         from the next save (design review B5). */
         new_real.numbering = mutated.numbering.clone();
         new_real.styles = mutated.styles.clone();
+        /* Issue #864 — Insert Table and the style gallery define table
+        styles. */
+        new_real.table_styles = mutated.table_styles.clone();
         new_real.styles_dirty |= mutated.styles_dirty;
         self.undo.push(new_real);
         if preserve_selection {
@@ -24007,35 +24049,6 @@ impl Engine {
             true,
         )
     }
-    /// Issue #79 — apply a [`bridge::TablePropertiesPatch`]. An empty
-    /// patch (or a path that is not a table) is a no-op that still
-    /// replies `SelectionChanged`, never an undo step.
-    fn do_set_table_properties(
-        &mut self,
-        path: bridge::BlockPath,
-        patch: bridge::TablePropertiesPatch,
-    ) -> Event {
-        let Some(bidi_visual) = patch.bidi_visual else {
-            return self.selection_changed();
-        };
-        /* Issue #116 — the same validated boundary as every table
-        command (typed error for a non-table / nested path). */
-        if let Err(e) = self.validate_table_cmd("SetTableProperties", &path, None, None, |_| Ok(()))
-        {
-            return *e;
-        }
-        let epath = bridge_to_engine_path(path);
-        self.apply_table_edit(
-            |d| d.try_set_table_bidi_visual(epath, bidi_visual),
-            if bidi_visual {
-                "Table set to right-to-left"
-            } else {
-                "Table set to left-to-right"
-            },
-            true,
-        )
-    }
-
     fn do_set_cell_borders(
         &mut self,
         path: bridge::BlockPath,
@@ -32235,6 +32248,7 @@ mod tests {
             BridgeBlockPath::top(1),
             bridge::TablePropertiesPatch {
                 bidi_visual: Some(true),
+                ..Default::default()
             },
         );
         assert_eq!(bidi_of(&evt), Some(true));
@@ -32259,6 +32273,7 @@ mod tests {
             BridgeBlockPath::top(0),
             bridge::TablePropertiesPatch {
                 bidi_visual: Some(true),
+                ..Default::default()
             },
         );
         assert!(matches!(evt, Event::Error { .. }), "{evt:?}");
@@ -35908,6 +35923,10 @@ mod nested_table_flow_tests;
 /// the live caret, and Enter above a table that starts its container.
 #[cfg(test)]
 mod insert_table_at_caret_tests;
+
+/// Issue #864 — the table tools through `Engine::apply`.
+#[cfg(test)]
+mod table_commands_tests;
 
 /// Issue #379 — the content-keyed table layout cache across repaints.
 #[cfg(test)]

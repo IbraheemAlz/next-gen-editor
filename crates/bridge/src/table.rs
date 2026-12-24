@@ -1,0 +1,301 @@
+//! Issue #864 — the wire shapes of the table tools: the parts a Table
+//! Properties change is made of (the optional fields of
+//! [`crate::TablePropertiesPatch`]) and what the dialog reads back
+//! ([`TablePropertiesReport`], the answer to
+//! [`crate::Command::GetTableProperties`]).
+//!
+//! Measures are in points, percentages in percent. Rows and columns are
+//! the table's own; a column is a GRID column, as in every table command
+//! (issue #484), and a range is inclusive and unordered. In a patch an
+//! absent field leaves the property alone. In the report an absent value
+//! means the selected rows / columns / cells do not agree — Word shows an
+//! empty box, and a box left empty sends nothing.
+
+use serde::{Deserialize, Serialize};
+use tsify_next::Tsify;
+
+use crate::common::{Alignment, BlockPath};
+
+/// `<w:tblPr><w:jc>` — where a table stands between the margins, in reading
+/// direction (`Start` is the right margin of a right-to-left table).
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum TableAlignment {
+    #[default]
+    Start,
+    Center,
+    End,
+}
+
+/// A preferred width: the table's `<w:tblW>` or a column's `<w:tcW>`.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum TableWidth {
+    /// No preferred width ("Preferred width" unticked): the columns decide
+    /// the table's width, the content a column's.
+    #[default]
+    Auto,
+    Points {
+        points: f32,
+    },
+    /// A table's share of the room between the margins (or of its host
+    /// cell), a column's share of its table.
+    Percent {
+        percent: f32,
+    },
+}
+
+/// `<w:trHeight>`.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum TableRowHeight {
+    /// No height ("Specify height" unticked): the content decides.
+    #[default]
+    Auto,
+    AtLeast {
+        points: f32,
+    },
+    Exactly {
+        points: f32,
+    },
+}
+
+/// `<w:tcPr><w:vAlign>`.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum CellVerticalAlignment {
+    #[default]
+    Top,
+    Center,
+    Bottom,
+}
+
+/// `<w:tblLook>` — the six "Table Style Options" of Word: which parts of
+/// its style a table shows.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(default)]
+pub struct TableStyleOptions {
+    pub header_row: bool,
+    pub total_row: bool,
+    pub banded_rows: bool,
+    pub first_column: bool,
+    pub last_column: bool,
+    pub banded_columns: bool,
+}
+
+/// Where the gallery lists a table style: the document's own styles, then
+/// Word's three families.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TableStyleSection {
+    Document,
+    Plain,
+    Grid,
+    List,
+}
+
+/// One tile of the table style gallery: a [`TABLE_STYLE_TILE_SIZE`] square
+/// sample table, formatted by the engine's own resolver.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq)]
+pub struct TableStyleTile {
+    /// `w:styleId`, what [`crate::Command::ApplyTableStyle`] takes.
+    pub id: String,
+    /// Word's display name ("Grid Table 4 Accent 1").
+    pub name: String,
+    pub section: TableStyleSection,
+    /// Row by row.
+    pub cells: Vec<TableStyleTileCell>,
+}
+
+/// Rows and columns of a [`TableStyleTile`].
+pub const TABLE_STYLE_TILE_SIZE: usize = 5;
+
+/// One cell of a tile. Colours are CSS (`#RRGGBB`); absent = nothing drawn.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq)]
+pub struct TableStyleTileCell {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub fill: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub text: Option<String>,
+    pub bold: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub top: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub start: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub bottom: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub end: Option<String>,
+}
+
+/// What [`crate::Command::DistributeTable`] makes even.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum TableAxis {
+    Rows,
+    Columns,
+}
+
+/// Word's three AutoFit behaviours.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum TableAutoFit {
+    /// The columns are as wide as their text.
+    Contents,
+    /// The table is as wide as the text area.
+    Window,
+    /// The columns keep the widths they have.
+    Fixed,
+}
+
+/// How [`crate::Command::SortTable`] reads a column.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum TableSortKind {
+    #[default]
+    Text,
+    Number,
+    Date,
+}
+
+/// One "Sort by" / "Then by" line of Word's Sort dialog.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(default)]
+pub struct TableSortKey {
+    /// Grid column.
+    pub column: u32,
+    pub kind: TableSortKind,
+    pub descending: bool,
+}
+
+/// The Row part of a Table Properties change: rows `from ..= to`.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(default)]
+pub struct TableRowsPatch {
+    pub from: u32,
+    pub to: u32,
+    /// `<w:tblHeader>` — "Repeat as header row at the top of each page".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub header: Option<bool>,
+    /// "Allow row to break across pages" (`false` writes `<w:cantSplit>`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub allow_break: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub height: Option<TableRowHeight>,
+}
+
+/// The Column part of a Table Properties change: the preferred width of
+/// grid columns `from ..= to`.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(default)]
+pub struct TableColumnsPatch {
+    pub from: u32,
+    pub to: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub width: Option<TableWidth>,
+}
+
+/// The Cell part of a Table Properties change: every cell of a rectangle.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(default)]
+pub struct TableCellsPatch {
+    pub from_row: u32,
+    pub from_col: u32,
+    pub to_row: u32,
+    pub to_col: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub vertical: Option<CellVerticalAlignment>,
+    /// The alignment of every paragraph in the cells (the other half of
+    /// Word's nine alignment buttons).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub horizontal: Option<Alignment>,
+}
+
+/// Issue #864 — the table the selection is in, as the Table Properties
+/// dialog and the table menus show it. The measures the document LAYS OUT
+/// (`*_shown_pt`) seed a box whose property is automatic; they are absent
+/// when the engine has no layout yet.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq)]
+pub struct TablePropertiesReport {
+    /// The innermost table holding the selection.
+    pub table_path: BlockPath,
+    pub row_count: u32,
+    /// Grid columns.
+    pub column_count: u32,
+    /// The selected rectangle (the caret's cell for a text selection),
+    /// merged cells whole.
+    pub from_row: u32,
+    pub from_col: u32,
+    pub to_row: u32,
+    pub to_col: u32,
+
+    pub alignment: TableAlignment,
+    /// `<w:tblInd>`: the indent from the start margin (start-aligned
+    /// tables only).
+    pub indent_pt: f32,
+    pub width: TableWidth,
+    /// The table's style; absent when it names none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub style_id: Option<String>,
+    pub style_options: TableStyleOptions,
+    /// `false` for `<w:tblLayout w:type="fixed"/>`.
+    pub autofit: bool,
+    pub bidi_visual: bool,
+    /// `false` when cells are merged across rows: such a table cannot be
+    /// sorted.
+    pub sortable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub width_shown_pt: Option<f32>,
+
+    /// The selected rows repeat at the top of each page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub header: Option<bool>,
+    /// How many rows, counted from the first, repeat.
+    pub header_rows: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub allow_break: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub row_height: Option<TableRowHeight>,
+    /// The laid-out height the selected rows share.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub row_height_shown_pt: Option<f32>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub column_width: Option<TableWidth>,
+    /// The laid-out width the selected columns share.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub column_width_shown_pt: Option<f32>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub vertical: Option<CellVerticalAlignment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub horizontal: Option<Alignment>,
+}

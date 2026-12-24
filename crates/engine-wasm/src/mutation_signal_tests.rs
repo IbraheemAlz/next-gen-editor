@@ -597,6 +597,18 @@ fn query_cases() -> Vec<Case> {
             vec![],
             Command::GetStyleGallery,
         ),
+        case(
+            "table: properties",
+            text_doc,
+            vec![],
+            Command::GetTableProperties,
+        ),
+        case(
+            "table: style gallery",
+            text_doc,
+            vec![],
+            Command::GetTableStyleGallery { accent: Some(1) },
+        ),
         /* Issue #742 — selecting the review mode the engine is already in
         changes nothing a save would write. (A real flip is a mutation:
         see `mutating_cases` and `track_changes_flip_is_a_saved_change`.) */

@@ -170,6 +170,25 @@ impl TableLook {
     pub const NO_H_BAND: u16 = 0x0200;
     pub const NO_V_BAND: u16 = 0x0400;
 
+    /// Issue #864 — how a table without a `<w:tblLook>` is formatted: the
+    /// header row and the first column on, no bands (measured in Word for
+    /// the web, which shows those two options ticked).
+    pub const WHEN_ABSENT: TableLook = TableLook {
+        first_row: true,
+        last_row: false,
+        first_column: true,
+        last_column: false,
+        no_h_band: true,
+        no_v_band: true,
+    };
+
+    /// What Word gives a table it inserts (`04A0`): header row, first
+    /// column, banded rows.
+    pub const INSERTED: TableLook = TableLook {
+        no_h_band: false,
+        ..Self::WHEN_ABSENT
+    };
+
     /// The flags a `w:val` mask spells.
     pub fn from_bits(bits: u16) -> Self {
         Self {
@@ -261,6 +280,9 @@ impl TableStylePart {
 #[serde(default)]
 pub struct TableStyle {
     pub id: String,
+    /// Issue #864 — `<w:name>`, what a gallery shows.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
     /// `<w:basedOn w:val>` — the parent TABLE style.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub based_on: Option<String>,
@@ -305,6 +327,26 @@ pub struct FoldedTableStyle {
 }
 
 impl TableProperties {
+    /// Issue #864 — the conditional parts that apply to the table.
+    pub fn effective_look(&self) -> TableLook {
+        self.look.unwrap_or(TableLook::WHEN_ABSENT)
+    }
+
+    /// Issue #864 — switch the style options: the typed flags and the
+    /// `<w:tblLook>` element the grab bag writes them from. `false` when
+    /// they are what the table shows already.
+    pub fn set_look(&mut self, look: TableLook) -> bool {
+        if self.effective_look() == look {
+            return false;
+        }
+        self.look = Some(look);
+        if let Some(bag) = self.grab_bag.as_mut() {
+            bag.fragments.retain(|f| !f.starts_with(b"<w:tblLook"));
+        }
+        crate::GrabBag::push_into(&mut self.grab_bag, look.to_ooxml());
+        true
+    }
+
     /// Issue #786 — `true` when the table is presented right-to-left
     /// (`<w:bidiVisual>`): what the table spells itself, ON or OFF, else
     /// its table style's (`styles`: the document's). The ONE reading of the
@@ -525,7 +567,7 @@ struct TableStyleScope {
 impl TableStyleScope {
     fn new(table: &Table, styles: &HashMap<String, TableStyle>) -> Self {
         let style = fold_table_style(styles, table.props.table_style_id.as_deref());
-        let look = table.props.look.unwrap_or_default();
+        let look = table.props.effective_look();
         let nrows = table.rows.len();
         let span_cols = table
             .rows

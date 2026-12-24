@@ -630,6 +630,14 @@ command_meta! {
     GetStyleGallery => M::QUERY ; (),
     // Issue #600 - InsertTable at the engine's live caret (the toolbar's).
     InsertTableAtCaret { .. } => M::EDIT ; (),
+    // Issue #864 - the Table Properties read-back (read-only).
+    GetTableProperties => M::QUERY ; (),
+    ApplyTableStyle { .. } => M::FORMAT ;
+        (style_id: T::Exempt("a style id the gallery lists")),
+    GetTableStyleGallery { .. } => M::QUERY ; (),
+    DistributeTable { .. } => M::FORMAT.journal_resolved() ; (),
+    AutoFitTable { .. } => M::FORMAT.journal_resolved() ; (),
+    SortTable { .. } => M::EDIT ; (),
 }
 
 impl CommandKind {
@@ -903,7 +911,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 115;
+    const EXPECTED_VARIANT_COUNT: usize = 121;
 
     #[test]
     fn command_meta_is_exhaustive() {
@@ -1077,13 +1085,17 @@ mod tests {
                 K::SelectCellAt,
                 K::EnterHeaderFooter,
                 K::SelectUnitsInPage,
+                K::DistributeTable,
+                K::AutoFitTable,
             ],
             "a new layout-dependent command is journalled resolved (and the engine's \
              `journal_entry` knows its resolved form)"
         );
         for k in &resolved {
             let m = k.meta();
-            assert!(m.logged && m.moves_selection, "{k:?}");
+            /* Issue #864 — the table commands carry what they measured. */
+            let measured = matches!(k, K::DistributeTable | K::AutoFitTable);
+            assert!(m.logged && (m.moves_selection || measured), "{k:?}");
         }
         let restore = K::RestoreSelection.meta();
         assert_eq!(restore.journal, JournalForm::AsSent);

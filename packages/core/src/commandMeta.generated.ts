@@ -173,6 +173,12 @@ export const COMMAND_META: { readonly [K in CommandType]: CommandMeta } = {
     TAB_KEY: { variant: 'TabKey', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'text' },
     GET_STYLE_GALLERY: { variant: 'GetStyleGallery', mutates_doc: false, moves_selection: false, logged: false, journal: 'as_sent', read_only: true, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt' },
     INSERT_TABLE_AT_CARET: { variant: 'InsertTableAtCaret', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other' },
+    GET_TABLE_PROPERTIES: { variant: 'GetTableProperties', mutates_doc: false, moves_selection: false, logged: false, journal: 'as_sent', read_only: true, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt' },
+    APPLY_TABLE_STYLE: { variant: 'ApplyTableStyle', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other' },
+    GET_TABLE_STYLE_GALLERY: { variant: 'GetTableStyleGallery', mutates_doc: false, moves_selection: false, logged: false, journal: 'as_sent', read_only: true, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt' },
+    DISTRIBUTE_TABLE: { variant: 'DistributeTable', mutates_doc: true, moves_selection: false, logged: true, journal: 'resolved', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other' },
+    AUTO_FIT_TABLE: { variant: 'AutoFitTable', mutates_doc: true, moves_selection: false, logged: true, journal: 'resolved', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other' },
+    SORT_TABLE: { variant: 'SortTable', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other' },
 };
 
 /** Issue #345 — the protection classes each enforced mode admits

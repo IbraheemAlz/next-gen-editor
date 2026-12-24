@@ -672,6 +672,7 @@ fn repair_table<'a>(t: &'a mut Table, children: &mut Vec<&'a mut Block>) -> u32 
 fn repair_table_style(style: &mut TableStyle) -> u32 {
     let TableStyle {
         id: _,
+        name: _,
         based_on: _,
         is_default: _,
         table_borders,

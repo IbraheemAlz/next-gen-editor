@@ -7,6 +7,10 @@ use crate::common::{
     Alignment, BlockPath, Color, Direction, DocFormat, FontPriority, ImageWrapMode, LogicalPos,
     LogicalRange, Point, Rect, RendererDowngrade, TextBoxHop, UnderlineStyle, VerticalScript,
 };
+use crate::table::{
+    TableAlignment, TableAutoFit, TableAxis, TableCellsPatch, TableColumnsPatch, TableRowsPatch,
+    TableSortKey, TableStyleOptions, TableWidth,
+};
 
 /// A command issued to the engine. Serialized internally-tagged
 /// (`{ "type": "INSERT_TEXT", ... }`).
@@ -658,12 +662,13 @@ pub enum Command {
         col: u32,
         borders: BridgeCellBorders,
     },
-    /// Issue #79 — patch table-level properties of the table at
-    /// `table_path` (any depth, like every table command — #175). Every
-    /// `None` field of the patch leaves that property untouched. Flips
-    /// the table dirty (one undo step) and replies
-    /// `Event::SelectionChanged` — its `cell_properties.table_bidi_visual`
-    /// reflects the new state.
+    /// Issue #79 — patch the properties of the table at `table_path`
+    /// (any depth, like every table command — #175): the table's own and,
+    /// since issue #864, those of a range of rows, of grid columns and of
+    /// a rectangle of cells. Every `None` field of the patch leaves that
+    /// property untouched. Flips the table dirty (one undo step for the
+    /// whole patch) and replies `Event::SelectionChanged` — its
+    /// `cell_properties.table_bidi_visual` reflects the new state.
     SetTableProperties {
         table_path: BlockPath,
         patch: TablePropertiesPatch,
@@ -1189,6 +1194,69 @@ pub enum Command {
         rows: u32,
         cols: u32,
     },
+
+    /// Issue #864 — what the Table Properties dialog and the table menus
+    /// show: the innermost table the selection is in, with the values the
+    /// selected rows, columns and cells share. Read-only; the engine owns
+    /// the selection, so nothing is passed. Replies
+    /// `Event::TableProperties` (no table: `table` absent).
+    GetTableProperties,
+    /// Issue #864 — give the table at `table_path` the table style
+    /// `style_id` (absent: "Clear", no style). A built-in style of Word's
+    /// the document lacks is defined in it on first use. Only
+    /// `<w:tblStyle>` changes: the style options and what the cells set
+    /// themselves stay.
+    ApplyTableStyle {
+        table_path: BlockPath,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        style_id: Option<String>,
+    },
+    /// Issue #864 — the tiles of the table style gallery, the built-in ones
+    /// in `accent` (`0` neutral, `1`–`6` the theme's accents; absent: the
+    /// accent of the current table's style), drawn with the style options of
+    /// the table the selection is in. Answered by
+    /// [`crate::Event::TableStyleGallery`].
+    GetTableStyleGallery {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        accent: Option<u8>,
+    },
+    /// Issue #864 — make rows / grid columns `from ..= to` equally high /
+    /// wide; they keep the height / width they have together.
+    DistributeTable {
+        table_path: BlockPath,
+        axis: TableAxis,
+        from: u32,
+        to: u32,
+        /// The laid-out sizes of every row / column in twips. The shell
+        /// leaves it empty and the engine measures; the crash-recovery
+        /// journal records what was measured (a replay has no layout).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[tsify(optional)]
+        measured: Vec<i32>,
+    },
+    /// Issue #864 / #46 — Word's AutoFit behaviours.
+    AutoFitTable {
+        table_path: BlockPath,
+        mode: TableAutoFit,
+        /// The laid-out column widths in twips (see
+        /// [`Command::DistributeTable`]).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[tsify(optional)]
+        measured: Vec<i32>,
+    },
+    /// Issue #864 — sort rows `from ..= to` by up to three columns. Refused
+    /// for a table with vertically merged cells. `header`: the first of
+    /// those rows is a heading and stays where it is; rows that repeat as
+    /// header rows always do.
+    SortTable {
+        table_path: BlockPath,
+        from: u32,
+        to: u32,
+        keys: Vec<TableSortKey>,
+        header: bool,
+    },
 }
 
 /// Issue #708 — the band a [`Command::EnterHeaderFooter`] resolved to:
@@ -1204,13 +1272,47 @@ pub struct HeaderFooterSlot {
 /// Issue #79 — additive patch for [`Command::SetTableProperties`]. Each
 /// field is optional; `None` = leave as is. Grows one optional field per
 /// newly-authorable `<w:tblPr>` property.
-#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq, Eq)]
+///
+/// Issue #864 — and one part per tab of Word's Table Properties dialog
+/// (`rows`, `columns`, `cells`), so the dialog's OK is ONE command and one
+/// undo step whatever it changed. A patch that changes nothing is no undo
+/// step.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[serde(default)]
 pub struct TablePropertiesPatch {
     /// `<w:bidiVisual>` — right-to-left visual column order (grid
     /// column 1 rightmost). Purely visual: logical cell order is kept.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
     pub bidi_visual: Option<bool>,
+    /// `<w:jc>` — the table between the margins.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub alignment: Option<TableAlignment>,
+    /// `<w:tblLook>` — all six options at once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub style_options: Option<TableStyleOptions>,
+    /// `<w:tblInd>` in points, from the start margin; negative into it.
+    /// Laid out only for a start-aligned table, like Word.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub indent_pt: Option<f32>,
+    /// `<w:tblW>` — the table's preferred width. Points and percentages
+    /// scale the columns to it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub width: Option<TableWidth>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub rows: Option<TableRowsPatch>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub columns: Option<TableColumnsPatch>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub cells: Option<TableCellsPatch>,
 }
 
 /// Wire shape for `engine::CellBorders` — per-edge strokes for one

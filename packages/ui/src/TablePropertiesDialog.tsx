@@ -1,0 +1,322 @@
+/**
+ * TablePropertiesDialog — issue #864: Word's Table Properties for the table
+ * the selection is in: Table (alignment, indent, preferred width), Row
+ * (height, page break, header row), Column (preferred width), Cell (vertical
+ * alignment). The rules live in the pure `tablePropertiesForm.ts`.
+ *
+ * Its openers name the gated command (`protectionGate`).
+ */
+import { createEffect, createSignal, Show, type Component, type JSX } from 'solid-js';
+import {
+    createEditorCommands,
+    type TableAlignment,
+    type CellVerticalAlignment,
+    type TablePropertiesReport,
+} from '@nge/core';
+import { Dialog } from './Dialog';
+import {
+    openForm,
+    patchFrom,
+    suggestedMeasure,
+    type HeightKind,
+    type Mixed,
+    type TablePropertiesForm,
+    type WidthKind,
+} from './tablePropertiesForm';
+import './TablePropertiesDialog.css';
+
+export interface TablePropertiesDialogProps {
+    /** The table as the engine read it when the dialog was opened;
+     *  `undefined` = closed. */
+    table: TablePropertiesReport | undefined;
+    onClose: () => void;
+}
+
+const span = (word: string, from: number, to: number) =>
+    from === to ? `${word} ${from + 1}` : `${word}s ${from + 1}–${to + 1}`;
+
+export const TablePropertiesDialog: Component<TablePropertiesDialogProps> = (props) => {
+    const cmd = createEditorCommands();
+    const [form, setForm] = createSignal<TablePropertiesForm>();
+    const [error, setError] = createSignal<string>();
+    let opened: TablePropertiesForm | undefined;
+
+    createEffect(() => {
+        const t = props.table;
+        opened = t && openForm(t);
+        setForm(opened);
+        setError(undefined);
+    });
+
+    const set = (change: Partial<TablePropertiesForm>) =>
+        setForm((f) => (f ? { ...f, ...change } : f));
+
+    const apply = async () => {
+        const [t, f] = [props.table, form()];
+        if (!t || !f || !opened) return;
+        const answer = patchFrom(opened, f, t);
+        if ('error' in answer) {
+            setError(answer.error);
+            return;
+        }
+        if (answer.patch) {
+            const evt = await cmd.setTableProperties(t.table_path, answer.patch);
+            if (evt.type === 'ERROR') {
+                setError(evt.message);
+                return;
+            }
+        }
+        props.onClose();
+    };
+
+    const NumberBox = (p: {
+        label: string;
+        value: string;
+        unit: string;
+        disabled?: boolean;
+        onInput: (v: string) => void;
+    }): JSX.Element => (
+        <span class="nge-form__inline">
+            <input
+                class="nge-form__input nge-tprops__number"
+                type="text"
+                inputmode="decimal"
+                aria-label={p.label}
+                value={p.value}
+                disabled={p.disabled ?? false}
+                onInput={(e) => p.onInput(e.currentTarget.value)}
+            />
+            <span class="nge-form__hint">{p.unit}</span>
+        </span>
+    );
+    /** A flag the selected rows may not share: a third, empty state. */
+    const Flag = (p: {
+        label: string;
+        value: Mixed<'yes' | 'no'>;
+        onChange: (v: 'yes' | 'no') => void;
+    }): JSX.Element => (
+        <label class="nge-form__inline">
+            <input
+                type="checkbox"
+                checked={p.value === 'yes'}
+                prop:indeterminate={p.value === ''}
+                onChange={(e) => p.onChange(e.currentTarget.checked ? 'yes' : 'no')}
+            />
+            {p.label}
+        </label>
+    );
+
+    return (
+        <Dialog
+            open={props.table !== undefined}
+            title="Table Properties"
+            onClose={props.onClose}
+            size="md"
+            footer={
+                <>
+                    <button class="nge-btn" type="button" onClick={props.onClose}>
+                        Cancel
+                    </button>
+                    <button
+                        class="nge-btn nge-btn--primary"
+                        type="button"
+                        onClick={() => void apply()}
+                    >
+                        OK
+                    </button>
+                </>
+            }
+        >
+            <Show when={props.table && form() ? { t: props.table, f: form()! } : undefined}>
+                {(open) => (
+                    <form
+                        class="nge-form"
+                        onSubmit={(e) => {
+                            e.preventDefault();
+                            void apply();
+                        }}
+                    >
+                        <fieldset class="nge-tprops__section">
+                            <legend class="nge-form__label">Table</legend>
+                            <div class="nge-form__row">
+                                <span>Alignment</span>
+                                <select
+                                    class="nge-form__select"
+                                    aria-label="Table alignment"
+                                    value={open().f.alignment}
+                                    onChange={(e) =>
+                                        set({ alignment: e.currentTarget.value as TableAlignment })
+                                    }
+                                >
+                                    <option value="Start">Start</option>
+                                    <option value="Center">Center</option>
+                                    <option value="End">End</option>
+                                </select>
+                            </div>
+                            <div class="nge-form__row">
+                                <span>Indent from start</span>
+                                <NumberBox
+                                    label="Indent from start"
+                                    unit="pt"
+                                    value={open().f.indent}
+                                    disabled={open().f.alignment !== 'Start'}
+                                    onInput={(indent) => set({ indent })}
+                                />
+                            </div>
+                            <div class="nge-form__row">
+                                <span>Preferred width</span>
+                                <span class="nge-form__inline">
+                                    <select
+                                        class="nge-form__select"
+                                        aria-label="Preferred width is in"
+                                        value={open().f.widthKind}
+                                        onChange={(e) => {
+                                            const widthKind = e.currentTarget.value as WidthKind;
+                                            set({
+                                                widthKind,
+                                                width: suggestedMeasure(
+                                                    widthKind,
+                                                    open().t.width_shown_pt,
+                                                ),
+                                            });
+                                        }}
+                                    >
+                                        <option value="AUTO">Automatic</option>
+                                        <option value="POINTS">Points</option>
+                                        <option value="PERCENT">Percent</option>
+                                    </select>
+                                    <NumberBox
+                                        label="Preferred width"
+                                        unit={open().f.widthKind === 'PERCENT' ? '%' : 'pt'}
+                                        value={open().f.width}
+                                        disabled={open().f.widthKind === 'AUTO'}
+                                        onInput={(width) => set({ width })}
+                                    />
+                                </span>
+                            </div>
+                        </fieldset>
+                        <fieldset class="nge-tprops__section">
+                            <legend class="nge-form__label">
+                                {span('Row', open().t.from_row, open().t.to_row)}
+                            </legend>
+                            <div class="nge-form__row">
+                                <span>Height</span>
+                                <span class="nge-form__inline">
+                                    <select
+                                        class="nge-form__select"
+                                        aria-label="Row height is"
+                                        value={open().f.heightKind}
+                                        onChange={(e) => {
+                                            const heightKind = e.currentTarget.value as HeightKind;
+                                            set({
+                                                heightKind,
+                                                height: suggestedMeasure(
+                                                    heightKind,
+                                                    open().t.row_height_shown_pt,
+                                                ),
+                                            });
+                                        }}
+                                    >
+                                        <Show when={open().f.heightKind === ''}>
+                                            <option value="" />
+                                        </Show>
+                                        <option value="AUTO">Automatic</option>
+                                        <option value="AT_LEAST">At least</option>
+                                        <option value="EXACTLY">Exactly</option>
+                                    </select>
+                                    <NumberBox
+                                        label="Row height"
+                                        unit="pt"
+                                        value={open().f.height}
+                                        disabled={['', 'AUTO'].includes(open().f.heightKind)}
+                                        onInput={(height) => set({ height })}
+                                    />
+                                </span>
+                            </div>
+                            <Flag
+                                label="Allow row to break across pages"
+                                value={open().f.allowBreak}
+                                onChange={(allowBreak) => set({ allowBreak })}
+                            />
+                            <Flag
+                                label="Repeat as header row at the top of each page"
+                                value={open().f.header}
+                                onChange={(header) => set({ header })}
+                            />
+                        </fieldset>
+                        <fieldset class="nge-tprops__section">
+                            <legend class="nge-form__label">
+                                {span('Column', open().t.from_col, open().t.to_col)}
+                            </legend>
+                            <div class="nge-form__row">
+                                <span>Preferred width</span>
+                                <span class="nge-form__inline">
+                                    <select
+                                        class="nge-form__select"
+                                        aria-label="Column width is in"
+                                        value={open().f.columnKind}
+                                        onChange={(e) => {
+                                            const columnKind = e.currentTarget.value as WidthKind;
+                                            set({
+                                                columnKind,
+                                                column: suggestedMeasure(
+                                                    columnKind,
+                                                    open().t.column_width_shown_pt,
+                                                ),
+                                            });
+                                        }}
+                                    >
+                                        <Show when={open().f.columnKind === ''}>
+                                            <option value="" />
+                                        </Show>
+                                        <option value="AUTO">Automatic</option>
+                                        <option value="POINTS">Points</option>
+                                        <option value="PERCENT">Percent</option>
+                                    </select>
+                                    <NumberBox
+                                        label="Column width"
+                                        unit={open().f.columnKind === 'PERCENT' ? '%' : 'pt'}
+                                        value={open().f.column}
+                                        disabled={['', 'AUTO'].includes(open().f.columnKind)}
+                                        onInput={(column) => set({ column })}
+                                    />
+                                </span>
+                            </div>
+                        </fieldset>
+                        <fieldset class="nge-tprops__section">
+                            <legend class="nge-form__label">Cell</legend>
+                            <div class="nge-form__row">
+                                <span>Vertical alignment</span>
+                                <select
+                                    class="nge-form__select"
+                                    aria-label="Vertical alignment"
+                                    value={open().f.vertical}
+                                    onChange={(e) =>
+                                        set({
+                                            vertical: e.currentTarget
+                                                .value as Mixed<CellVerticalAlignment>,
+                                        })
+                                    }
+                                >
+                                    <Show when={open().f.vertical === ''}>
+                                        <option value="" />
+                                    </Show>
+                                    <option value="Top">Top</option>
+                                    <option value="Center">Center</option>
+                                    <option value="Bottom">Bottom</option>
+                                </select>
+                            </div>
+                        </fieldset>
+                        <Show when={error()}>
+                            <div class="nge-tprops__error" role="alert">
+                                {error()}
+                            </div>
+                        </Show>
+                        {/* Enter in a box is OK. */}
+                        <button type="submit" hidden aria-hidden="true" tabIndex={-1} />
+                    </form>
+                )}
+            </Show>
+        </Dialog>
+    );
+};

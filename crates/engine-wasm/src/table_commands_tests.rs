@@ -1,0 +1,420 @@
+//! Issue #864 — the table tools through `Engine::apply`, over a laid-out
+//! document: styles and options, the properties read-back, distribute,
+//! AutoFit, sort, the crash-recovery journal, header tables.
+
+use super::page_decor_tests::decor_engine;
+use super::*;
+
+fn block_on<F: std::future::Future>(fut: F) -> F::Output {
+    use std::task::{Context, Poll, Waker};
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut fut = Box::pin(fut);
+    match fut.as_mut().poll(&mut cx) {
+        Poll::Ready(v) => v,
+        Poll::Pending => panic!("Engine::apply suspended in a native test"),
+    }
+}
+
+fn run(e: &mut Engine, cmd: Command) -> Event {
+    let name = format!("{cmd:?}");
+    let evt = block_on(e.apply(cmd));
+    /* A never-painted headless engine answers `NotReady` for the reply's
+    geometry; the edit is in. */
+    if let Event::Error { kind, message, .. } = &evt {
+        assert_eq!(
+            *kind,
+            Some(bridge::ErrorKind::NotReady),
+            "{name}: {message}"
+        );
+    }
+    evt
+}
+
+fn path() -> BridgeBlockPath {
+    BridgeBlockPath {
+        steps: vec![BridgePathStep::Block { idx: 0 }],
+    }
+}
+
+fn in_cell(row: u32, col: u32, offset: u32) -> BridgeLogicalPos {
+    BridgeLogicalPos {
+        path: BridgeBlockPath {
+            steps: vec![
+                BridgePathStep::Block { idx: 0 },
+                BridgePathStep::Cell { row, col },
+                BridgePathStep::Block { idx: 0 },
+            ],
+        },
+        offset,
+    }
+}
+
+fn select(e: &mut Engine, start: BridgeLogicalPos, end: BridgeLogicalPos) {
+    run(
+        e,
+        Command::SetSelection {
+            range: BridgeLogicalRange {
+                start,
+                end: end.clone(),
+            },
+            caret: end,
+        },
+    );
+}
+
+/// A 3 x 3 table with `texts` in its first column, the caret in it.
+fn engine(texts: [&str; 3]) -> Engine {
+    let mut doc = DocumentTree::from_text("after").insert_table(EngineBlockPath::top(0), 3, 3);
+    for (row, text) in texts.iter().enumerate() {
+        doc = doc.insert_text(to_engine_pos(in_cell(row as u32, 0, 0)), text);
+    }
+    let bytes = format_docx::save_docx(&doc).expect("save");
+    let mut e = decor_engine(&bytes);
+    select(&mut e, in_cell(0, 0, 0), in_cell(0, 0, 0));
+    e
+}
+
+fn table(e: &Engine) -> engine::Table {
+    e.undo.current().blocks[0].as_table().unwrap().clone()
+}
+
+fn report(e: &mut Engine) -> bridge::TablePropertiesReport {
+    match run(e, Command::GetTableProperties) {
+        Event::TableProperties { table: Some(t) } => t,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn depth(e: &Engine) -> u32 {
+    e.undo.depth()
+}
+
+#[test]
+fn a_style_from_the_gallery_is_one_step_and_its_options_another() {
+    let mut e = engine(["a", "b", "c"]);
+    let Event::TableStyleGallery {
+        swatches, tiles, ..
+    } = run(&mut e, Command::GetTableStyleGallery { accent: Some(1) })
+    else {
+        panic!("no gallery")
+    };
+    assert_eq!(swatches.len(), 7);
+    assert_eq!(swatches[1], "#156082");
+    let tile = tiles.iter().find(|t| t.id == "GridTable4-Accent1").unwrap();
+    assert_eq!(tile.name, "Grid Table 4 Accent 1");
+    assert_eq!(tile.cells.len(), 25);
+    assert_eq!(tile.cells[0].fill.as_deref(), Some("#156082"));
+    assert_eq!(tile.cells[0].text.as_deref(), Some("#FFFFFF"));
+    assert!(tile.cells[0].bold);
+
+    let before = depth(&e);
+    let apply = Command::ApplyTableStyle {
+        table_path: path(),
+        style_id: Some("GridTable4-Accent1".into()),
+    };
+    run(&mut e, apply.clone());
+    assert_eq!(depth(&e), before + 1);
+    run(&mut e, apply);
+    assert_eq!(depth(&e), before + 1, "the same style again is no step");
+    let now = report(&mut e);
+    assert_eq!(now.style_id.as_deref(), Some("GridTable4-Accent1"));
+    assert!(now.style_options.header_row && now.style_options.banded_rows);
+    let off = bridge::TableStyleOptions {
+        header_row: false,
+        ..now.style_options
+    };
+    let options = Command::SetTableProperties {
+        table_path: path(),
+        patch: bridge::TablePropertiesPatch {
+            style_options: Some(off),
+            ..Default::default()
+        },
+    };
+    run(&mut e, options.clone());
+    run(&mut e, options);
+    assert_eq!(depth(&e), before + 2);
+    assert_eq!(report(&mut e).style_options, off);
+    run(&mut e, Command::Undo);
+    run(&mut e, Command::Undo);
+    assert_eq!(report(&mut e).style_id.as_deref(), Some("TableGrid"));
+
+    let refused = block_on(e.apply(Command::ApplyTableStyle {
+        table_path: path(),
+        style_id: Some("NoSuchStyle".into()),
+    }));
+    assert!(matches!(
+        refused,
+        Event::Error {
+            kind: Some(bridge::ErrorKind::NoSuchTarget),
+            ..
+        }
+    ));
+}
+
+/// A table styled in a header takes the style definition with it: the
+/// story's tree is a synthetic one, and what it defines is carried back.
+#[test]
+fn a_header_table_brings_its_style_into_the_document() {
+    let mut e = engine(["a", "b", "c"]);
+    run(
+        &mut e,
+        Command::EnterHeaderFooter {
+            page: 0,
+            area: bridge::HeaderFooterArea::Header,
+            slot: None,
+        },
+    );
+    assert!(e.story_active());
+    run(&mut e, Command::InsertTableAtCaret { rows: 2, cols: 2 });
+    let table_path = report(&mut e).table_path;
+    run(
+        &mut e,
+        Command::ApplyTableStyle {
+            table_path,
+            style_id: Some("ListTable3-Accent2".into()),
+        },
+    );
+    assert_eq!(
+        report(&mut e).style_id.as_deref(),
+        Some("ListTable3-Accent2")
+    );
+    let doc = e.undo.current();
+    assert!(doc.table_styles.contains_key("ListTable3-Accent2"));
+    assert!(doc.styles_dirty);
+}
+
+#[test]
+fn the_dialog_reads_the_selection_and_one_ok_is_one_step() {
+    let mut e = engine(["a", "b", "c"]);
+    select(&mut e, in_cell(0, 0, 0), in_cell(1, 0, 1));
+    let shown = report(&mut e);
+    assert_eq!((shown.from_row, shown.to_row), (0, 1));
+    assert_eq!((shown.row_count, shown.column_count), (3, 3));
+    assert!(shown.row_height_shown_pt.unwrap() > 10.0);
+    let width = shown.column_width_shown_pt.unwrap();
+    assert!((width - 150.45).abs() < 0.2, "{width}");
+    let before = depth(&e);
+    run(
+        &mut e,
+        Command::SetTableProperties {
+            table_path: path(),
+            patch: bridge::TablePropertiesPatch {
+                alignment: Some(bridge::TableAlignment::Center),
+                rows: Some(bridge::TableRowsPatch {
+                    from: 0,
+                    to: 0,
+                    header: Some(true),
+                    height: Some(bridge::TableRowHeight::Exactly { points: 30.0 }),
+                    ..Default::default()
+                }),
+                columns: Some(bridge::TableColumnsPatch {
+                    from: 0,
+                    to: 0,
+                    width: Some(bridge::TableWidth::Points { points: 72.0 }),
+                }),
+                cells: Some(bridge::TableCellsPatch {
+                    from_row: 0,
+                    from_col: 0,
+                    to_row: 0,
+                    to_col: 2,
+                    vertical: Some(bridge::CellVerticalAlignment::Center),
+                    horizontal: Some(BridgeAlignment::End),
+                }),
+                ..Default::default()
+            },
+        },
+    );
+    assert_eq!(depth(&e), before + 1);
+    let shown = report(&mut e);
+    assert_eq!(shown.alignment, bridge::TableAlignment::Center);
+    assert_eq!(shown.header, None, "mixed");
+    assert_eq!(shown.header_rows, 1);
+    assert_eq!(shown.vertical, None, "mixed");
+    /* An autofit table with stated widths is laid out at them (#625). */
+    assert_eq!(shown.column_width_shown_pt, Some(72.0));
+    assert_eq!(
+        table(&e).rows[0].cells[2].blocks[0]
+            .as_paragraph()
+            .unwrap()
+            .props
+            .alignment,
+        Some(engine::Alignment::End)
+    );
+    let refused = block_on(e.apply(Command::SetTableProperties {
+        table_path: path(),
+        patch: bridge::TablePropertiesPatch {
+            width: Some(bridge::TableWidth::Points { points: 9000.0 }),
+            ..Default::default()
+        },
+    }));
+    assert!(matches!(
+        refused,
+        Event::Error {
+            kind: Some(bridge::ErrorKind::OutOfRange),
+            ..
+        }
+    ));
+}
+
+/// "Distribute" makes what is on the PAGE even, and a replay — which has no
+/// layout — ends with the same document.
+#[test]
+fn distributed_columns_and_rows_look_even_and_replay_the_same() {
+    let mut e = engine([
+        "one two three four five six seven eight nine ten eleven twelve thirteen fourteen",
+        "b",
+        "c",
+    ]);
+    run(
+        &mut e,
+        Command::SetTableProperties {
+            table_path: path(),
+            patch: bridge::TablePropertiesPatch {
+                columns: Some(bridge::TableColumnsPatch {
+                    from: 0,
+                    to: 0,
+                    width: Some(bridge::TableWidth::Points { points: 60.0 }),
+                }),
+                ..Default::default()
+            },
+        },
+    );
+    let start = e.undo.current().clone();
+    let commands = [
+        Command::DistributeTable {
+            table_path: path(),
+            axis: bridge::TableAxis::Columns,
+            from: 0,
+            to: 2,
+            measured: Vec::new(),
+        },
+        Command::DistributeTable {
+            table_path: path(),
+            axis: bridge::TableAxis::Rows,
+            from: 0,
+            to: 2,
+            measured: Vec::new(),
+        },
+        Command::AutoFitTable {
+            table_path: path(),
+            mode: bridge::TableAutoFit::Fixed,
+            measured: Vec::new(),
+        },
+    ];
+    let mut journal = Vec::new();
+    for cmd in commands {
+        let evt = run(&mut e, cmd.clone());
+        journal.push(e.journal_entry_for(&cmd, !matches!(evt, Event::Error { .. })));
+        let doc = e.undo.current();
+        let (rows, columns) = e
+            .measure_table(doc, &EngineBlockPath::top(0))
+            .expect("laid out");
+        let spread = |v: &Vec<i32>| v.iter().max().unwrap() - v.iter().min().unwrap();
+        assert!(spread(&columns) <= 1, "{cmd:?}: {columns:?}");
+        if !matches!(
+            cmd,
+            Command::DistributeTable {
+                axis: bridge::TableAxis::Columns,
+                ..
+            }
+        ) {
+            assert!(spread(&rows) <= 1, "{cmd:?}: {rows:?}");
+        }
+    }
+    let live = table(&e);
+    let mut replayed = assemble_engine(None, None);
+    replayed.undo = UndoStack::new(start, 100);
+    for cmd in journal {
+        run(&mut replayed, cmd);
+    }
+    let again = table(&replayed);
+    assert_eq!(again.grid, live.grid);
+    assert_eq!(again.props, live.props);
+    for (a, b) in again.rows.iter().zip(&live.rows) {
+        assert_eq!(a.props, b.props);
+        assert!(
+            a.cells
+                .iter()
+                .zip(&b.cells)
+                .all(|(a, b)| a.props == b.props)
+        );
+    }
+}
+
+#[test]
+fn a_table_sorts_and_a_merged_one_is_refused() {
+    let mut e = engine(["pear", "Apple", "fig"]);
+    let sort = Command::SortTable {
+        table_path: path(),
+        from: 0,
+        to: 2,
+        keys: vec![bridge::TableSortKey::default()],
+        header: false,
+    };
+    run(&mut e, sort.clone());
+    let first: Vec<String> = table(&e)
+        .rows
+        .iter()
+        .map(|r| r.cells[0].blocks[0].as_paragraph().unwrap().text.clone())
+        .collect();
+    assert_eq!(first, ["Apple", "fig", "pear"]);
+    assert!(report(&mut e).sortable);
+    run(
+        &mut e,
+        Command::MergeCells {
+            table_path: path(),
+            from_row: 0,
+            from_col: 1,
+            to_row: 1,
+            to_col: 1,
+        },
+    );
+    assert!(!report(&mut e).sortable);
+    assert!(matches!(
+        block_on(e.apply(sort)),
+        Event::Error {
+            kind: Some(bridge::ErrorKind::UnsupportedHere),
+            ..
+        }
+    ));
+}
+
+/// Issue #864 — the widths a table states decide its columns: a stated
+/// column keeps its width beside a wordy one, an `auto` column follows its
+/// text, and a table whose cells all say `auto` is not stretched.
+#[test]
+fn stated_widths_decide_an_autofit_table() {
+    let mut e = engine(["a", "b", "c"]);
+    run(
+        &mut e,
+        Command::AutoFitTable {
+            table_path: path(),
+            mode: bridge::TableAutoFit::Contents,
+            measured: Vec::new(),
+        },
+    );
+    let narrow = report(&mut e).width_shown_pt.unwrap();
+    assert!(narrow < 60.0, "fits its letters: {narrow}");
+    run(
+        &mut e,
+        Command::AutoFitTable {
+            table_path: path(),
+            mode: bridge::TableAutoFit::Window,
+            measured: Vec::new(),
+        },
+    );
+    let wide = report(&mut e).width_shown_pt.unwrap();
+    assert!((wide - 451.3).abs() < 0.5, "the text width: {wide}");
+    run(
+        &mut e,
+        Command::SetTableProperties {
+            table_path: path(),
+            patch: bridge::TablePropertiesPatch {
+                width: Some(bridge::TableWidth::Percent { percent: 50.0 }),
+                ..Default::default()
+            },
+        },
+    );
+    let half = report(&mut e).width_shown_pt.unwrap();
+    assert!((half - wide / 2.0).abs() < 0.5, "{half}");
+}

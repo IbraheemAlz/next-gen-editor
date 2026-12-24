@@ -49,6 +49,9 @@ import type {
     Color,
     BridgeCellBorders,
     TablePropertiesPatch,
+    TableAutoFit,
+    TableAxis,
+    TableSortKey,
     BridgeTabStop,
     InsertSide,
     PageOrientation,
@@ -357,6 +360,31 @@ export interface EditorCommands {
     /** Issue #79 — convenience: toggle `<w:bidiVisual>` (right-to-left
      *  visual column order; grid column 1 becomes the rightmost). */
     setTableBidiVisual(tablePath: BlockPath, bidiVisual: boolean): Promise<Event>;
+    /** Issue #864 — read the table the selection is in (place, widths, the
+     *  selected rows / columns / cells); the reply also feeds
+     *  `createEditorState().tableProperties()`. */
+    getTableProperties(): Promise<Event>;
+    /** Issue #864 — a table style (`undefined`: "Clear"). A built-in style
+     *  of Word's is defined in the document on first use. */
+    applyTableStyle(tablePath: BlockPath, styleId: string | undefined): Promise<Event>;
+    /** Issue #864 — the table style gallery, its built-in styles in `accent`
+     *  (0 neutral, 1-6 the theme's accents; `undefined`: as the current
+     *  table's style); the reply also feeds
+     *  `createEditorState().tableStyleGallery()`. */
+    getTableStyleGallery(accent?: number): Promise<Event>;
+    /** Issue #864 — rows / grid columns `from ..= to` equally high / wide. */
+    distributeTable(tablePath: BlockPath, axis: TableAxis, from: number, to: number): Promise<Event>;
+    /** Issues #864 / #46 — Word's AutoFit Contents / Window / Fixed. */
+    autoFitTable(tablePath: BlockPath, mode: TableAutoFit): Promise<Event>;
+    /** Issue #864 — sort rows `from ..= to` by one to three columns; a table
+     *  with cells merged across rows is refused. */
+    sortTable(
+        tablePath: BlockPath,
+        from: number,
+        to: number,
+        keys: TableSortKey[],
+        header: boolean,
+    ): Promise<Event>;
 
     /* Layout authoring (Sprint 2 UI Edition — shipped with the
      * matching Rust bridge additions in `crates/bridge/src/command.rs`
@@ -849,6 +877,24 @@ function build(
                 table_path,
                 patch: { bidi_visual },
             }),
+        getTableProperties: () => dispatch({ type: 'GET_TABLE_PROPERTIES' }),
+        applyTableStyle: (table_path, style_id) =>
+            dispatch({
+                type: 'APPLY_TABLE_STYLE',
+                table_path,
+                ...(style_id === undefined ? {} : { style_id }),
+            }),
+        getTableStyleGallery: (accent) =>
+            dispatch({
+                type: 'GET_TABLE_STYLE_GALLERY',
+                ...(accent === undefined ? {} : { accent }),
+            }),
+        distributeTable: (table_path, axis, from, to) =>
+            dispatch({ type: 'DISTRIBUTE_TABLE', table_path, axis, from, to }),
+        autoFitTable: (table_path, mode) =>
+            dispatch({ type: 'AUTO_FIT_TABLE', table_path, mode }),
+        sortTable: (table_path, from, to, keys, header) =>
+            dispatch({ type: 'SORT_TABLE', table_path, from, to, keys, header }),
 
         setColumns: (at, count, gutter_pt) =>
             dispatch({ type: 'SET_COLUMNS', at, count, gutter_pt }),
