@@ -1,0 +1,233 @@
+//! Issue #1306 — the fonts a document brings along (Word: "Embed fonts in the
+//! file").
+//!
+//! `fontTable.xml` lists the fonts of the document; one that travels with it
+//! has `<w:embedRegular>` and its bold, italic and bold italic companions, each
+//! naming a part through the table's own relationships. The part is the font
+//! file; `w:fontKey` says that its first 32 bytes are mixed with that key
+//! (ECMA-376 Part 1, 17.8.1). Without a key the file lies there as it is.
+//!
+//! Read only: the parts stay in the retained package and a save writes them
+//! back byte for byte. Whether a file IS a font, and one that may be used, is
+//! asked of whoever parses it.
+
+use crate::opc::part_names::{PartNames, rels_entry_name, target_candidates};
+use crate::opc::relationships::{TargetMode, parse_relationships};
+use engine::SourcePackage;
+use quick_xml::events::{BytesStart, Event};
+use quick_xml::reader::Reader;
+
+/// The most font files read from one document: sixteen families of four.
+pub const MAX_EMBEDDED_FONTS: usize = 64;
+/// The most bytes of them, all together.
+pub const MAX_EMBEDDED_FONT_BYTES: usize = 64 * 1024 * 1024;
+/// The most rows of the table whose names are kept.
+const MAX_LISTED_FONTS: usize = 1000;
+
+/// A font file of the document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbeddedFont {
+    /// What the document calls it: the table's name, then its other names.
+    pub names: Vec<String>,
+    pub bold: bool,
+    pub italic: bool,
+    pub data: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EmbeddedFonts {
+    pub fonts: Vec<EmbeddedFont>,
+    /// The families with a file that is not there or past the bounds.
+    pub left_out: Vec<String>,
+    /// The names of all fonts in the table, as the document spells them.
+    pub listed: Vec<String>,
+}
+
+/// One `<w:font>`: its names and the relationship and key of each file.
+#[derive(Default)]
+struct Row {
+    name: String,
+    others: Vec<String>,
+    files: Vec<File>,
+}
+
+struct File {
+    bold: bool,
+    italic: bool,
+    id: String,
+    key: Option<String>,
+}
+
+/// The font files `package`, which a document was opened from, brings along.
+pub fn embedded_fonts(package: &SourcePackage) -> EmbeddedFonts {
+    let get = |name: &str| package.entry(name);
+    let table = PartNames::font_table_name(&get);
+    let mut out = EmbeddedFonts::default();
+    let rows = get(&table).map(font_rows).unwrap_or_default();
+    let names = rows.iter().take(MAX_LISTED_FONTS);
+    out.listed = names.map(|row| row.name.clone()).collect();
+    if rows.iter().all(|row| row.files.is_empty()) {
+        return out;
+    }
+    let rels = get(&rels_entry_name(&table))
+        .and_then(|xml| parse_relationships(xml).ok())
+        .unwrap_or_default();
+    let part = |id: &str| {
+        let rel = rels
+            .by_id(id)
+            .filter(|r| r.target_mode == TargetMode::Internal)?;
+        let places = target_candidates(&table, &rel.target).ok()?;
+        places.iter().find_map(|name| get(name))
+    };
+    let mut room = MAX_EMBEDDED_FONT_BYTES;
+    for row in &rows {
+        for file in &row.files {
+            let data = part(&file.id)
+                .filter(|data| out.fonts.len() < MAX_EMBEDDED_FONTS && data.len() <= room);
+            let Some(data) = data else {
+                if !out.left_out.contains(&row.name) {
+                    out.left_out.push(row.name.clone());
+                }
+                continue;
+            };
+            room -= data.len();
+            /* Another name that is a font of the table itself is that font's. */
+            let others = row.others.iter();
+            let others = others.filter(|other| rows.iter().all(|r| r.name != **other));
+            out.fonts.push(EmbeddedFont {
+                names: std::iter::once(&row.name).chain(others).cloned().collect(),
+                bold: file.bold,
+                italic: file.italic,
+                data: readable(data, file.key.as_deref()),
+            });
+        }
+    }
+    out
+}
+
+/// The rows of a font table; those of what can be read of a damaged one.
+fn font_rows(xml: &[u8]) -> Vec<Row> {
+    let mut rows: Vec<Row> = Vec::new();
+    let mut reader = Reader::from_reader(xml);
+    let mut buf = Vec::new();
+    loop {
+        let (Event::Start(e) | Event::Empty(e)) = (match reader.read_event_into(&mut buf) {
+            Ok(Event::Eof) | Err(_) => break,
+            Ok(event) => event,
+        }) else {
+            buf.clear();
+            continue;
+        };
+        let local = e.local_name();
+        if local.as_ref() == b"font" {
+            rows.push(Row {
+                name: attr(&e, b"name").unwrap_or_default(),
+                ..Row::default()
+            });
+        } else if let Some(row) = rows.last_mut() {
+            if local.as_ref() == b"altName" {
+                let names = attr(&e, b"val").unwrap_or_default();
+                let names = names.split(',').map(str::trim).filter(|n| !n.is_empty());
+                row.others.extend(names.map(String::from));
+            } else if let Some((bold, italic)) = place(local.as_ref())
+                && let Some(id) = attr(&e, b"id")
+            {
+                row.files.push(File {
+                    bold,
+                    italic,
+                    id,
+                    key: attr(&e, b"fontKey"),
+                });
+            }
+        }
+        buf.clear();
+    }
+    rows.retain(|row| !row.name.is_empty());
+    rows
+}
+
+/// `(bold, italic)` of the element that names a font file.
+fn place(local: &[u8]) -> Option<(bool, bool)> {
+    match local {
+        b"embedRegular" => Some((false, false)),
+        b"embedBold" => Some((true, false)),
+        b"embedItalic" => Some((false, true)),
+        b"embedBoldItalic" => Some((true, true)),
+        _ => None,
+    }
+}
+
+fn attr(e: &BytesStart<'_>, local: &[u8]) -> Option<String> {
+    let value = e
+        .attributes()
+        .flatten()
+        .find(|a| a.key.local_name().as_ref() == local)?
+        .unescape_value()
+        .ok()?;
+    Some(value.trim().to_string())
+}
+
+/// The font file of a part. One that is plain although it has a key is taken
+/// as it is.
+fn readable(data: &[u8], key: Option<&str>) -> Vec<u8> {
+    const STARTS: [&[u8]; 4] = [&[0, 1, 0, 0], b"OTTO", b"true", b"ttcf"];
+    let mut data = data.to_vec();
+    if !STARTS.iter().any(|start| data.starts_with(start))
+        && let Some(key) = key.and_then(key_bytes)
+    {
+        for (i, byte) in data.iter_mut().take(32).enumerate() {
+            *byte ^= key[i % 16];
+        }
+    }
+    data
+}
+
+/// The bytes a `w:fontKey` (a GUID in braces) is mixed in with: its digits in
+/// the order they are written, from the last pair to the first.
+fn key_bytes(guid: &str) -> Option<[u8; 16]> {
+    let digits: Vec<u8> = guid
+        .chars()
+        .filter(|c| !matches!(c, '{' | '}' | '-'))
+        .map(|c| c.to_digit(16).map(|d| d as u8))
+        .collect::<Option<_>>()?;
+    let mut key = [0; 16];
+    if digits.len() != 32 {
+        return None;
+    }
+    for (byte, pair) in key.iter_mut().rev().zip(digits.chunks_exact(2)) {
+        *byte = pair[0] << 4 | pair[1];
+    }
+    Some(key)
+}
+
+/// `table` without the elements that name font files: a part of the document
+/// goes to the clipboard without them.
+pub(crate) fn without_font_files(table: &[u8]) -> Vec<u8> {
+    let mut reader = Reader::from_reader(table);
+    let mut buf = Vec::new();
+    let mut out = Vec::with_capacity(table.len());
+    let mut kept = 0;
+    loop {
+        let from = reader.buffer_position() as usize;
+        let event = match reader.read_event_into(&mut buf) {
+            Ok(Event::Eof) | Err(_) => break,
+            Ok(event) => event,
+        };
+        let names_file = match &event {
+            Event::Start(e) | Event::Empty(e) => place(e.local_name().as_ref()).is_some(),
+            Event::End(e) => place(e.local_name().as_ref()).is_some(),
+            _ => false,
+        };
+        if names_file && let Some(text) = table.get(kept..from) {
+            out.extend_from_slice(text);
+            kept = reader.buffer_position() as usize;
+        }
+        buf.clear();
+    }
+    out.extend_from_slice(table.get(kept..).unwrap_or_default());
+    out
+}
+
+#[cfg(test)]
+#[path = "embedded_fonts_tests.rs"]
+mod tests;

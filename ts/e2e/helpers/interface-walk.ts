@@ -31,7 +31,7 @@ async function faults(page: Page): Promise<string[]> {
                 '\\b(?:Ctrl|Shift|Alt|Esc|Escape|Tab|Enter|Delete|F\\d+)\\b',
                 '\\b(?:Word|Office|PDF|HTML|JIS|OMML|LaTeX|cm|mm|in|Toggle Dev HUD)\\b',
                 '\\b(?:https?|mailto|tel):\\S*',
-                'U\\+[\\dA-F]{4,}|#(?:[\\da-f]{6}|RRGGBB)\\b|\\.(?:docx?|txt|html)\\b',
+                'U\\+[\\dA-F]{4,}|#(?:[\\da-f]{6}|RRGGBB)\\b|\\.(?:docx?|txt|html|[ot]tf)\\b',
             ].join('|'),
             'gu',
         );
@@ -218,11 +218,13 @@ export class Walk {
         await this.closeAll();
         for (const [i, name] of names.entries()) {
             await open();
-            if (!(await more.nth(i).isEnabled())) continue;
-            await more.nth(i).click();
-            await told(this.page);
-            if (await dialog.count()) this.dialogs++;
-            await this.look(`${where} > ${name.trim()}`);
+            if (await more.nth(i).isEnabled()) {
+                await more.nth(i).click();
+                await told(this.page);
+                if (await dialog.count()) this.dialogs++;
+                await this.look(`${where} > ${name.trim()}`);
+            }
+            /* A list left open lies over the next door in a small window. */
             await this.closeAll();
         }
     }

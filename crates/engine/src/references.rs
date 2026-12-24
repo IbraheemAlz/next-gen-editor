@@ -16,12 +16,15 @@ use crate::captions::caption_number;
 use crate::fields::StoryField;
 use crate::nesting::for_each_paragraph_nested;
 use crate::numbering::NumFmt;
+use crate::style_ref::{StyleRef, StyledText};
 use crate::text_input::is_break;
 use crate::toc::{HeadingLevels, entry_text, entry_text_at};
+use crate::tracked_fields::NewResult;
 use crate::{
     BlockPath, BookmarkRange, DocumentTree, Field, FieldInstruction, LogicalPos, NoteAnchor,
-    NoteKind, PageLabels, Paragraph, SpanStyle, StoryRef, TextDirection, VertAlign,
+    NoteKind, PageLabels, Paragraph, SpanStyle, StoryRef, StoryRoot, TextDirection, VertAlign,
 };
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 /// Something in the body a reference can name.
@@ -92,7 +95,10 @@ fn reference_code(f: &Field) -> Option<FieldInstruction> {
         return None;
     }
     let code = f.instruction_parsed();
-    let known = matches!(code.keyword.as_str(), "REF" | "PAGEREF" | "NOTEREF");
+    let known = matches!(
+        code.keyword.as_str(),
+        "REF" | "PAGEREF" | "NOTEREF" | "STYLEREF"
+    );
     /* A table of contents keeps its own `PAGEREF`s. */
     let own = |name: &String| code.keyword == "PAGEREF" && name.starts_with("_Toc");
     (known && code.args.first().is_some_and(|n| !own(n))).then_some(code)
@@ -109,20 +115,47 @@ fn arabic(text: &str) -> bool {
         .any(|c| matches!(c, '\u{0600}'..='\u{06FF}' | '\u{0750}'..='\u{077F}'))
 }
 
+/// The two words of a reference in `here` for a place above it and one below
+/// it, in the language of the text.
+pub(crate) fn position_words(here: &Paragraph, there: &Paragraph) -> [&'static str; 2] {
+    if here.props.direction == Some(TextDirection::Rtl)
+        && (arabic(&here.text) || arabic(&there.text))
+    {
+        ["أعلاه", "أدناه"]
+    } else {
+        ["above", "below"]
+    }
+}
+
 /// A numbered paragraph.
-struct Item {
-    path: BlockPath,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Item {
+    pub(crate) path: BlockPath,
     list: u32,
     level: u8,
     /// The number it shows.
     shown: String,
+    /// Of it the numerals and what is between them: `2.1` of `Section 2.1:`.
+    numerals: String,
     /// It spells the levels above it itself: "2.1".
     whole: bool,
 }
 
+/// [`Item::numerals`] of the number `shown`, spelled by the level's text
+/// `spelling` (`Section %1.%2:`).
+fn numerals_of(shown: &str, spelling: &str) -> String {
+    let (Some(first), Some(last)) = (spelling.find('%'), spelling.rfind('%')) else {
+        return shown.to_owned();
+    };
+    let before = spelling[..first].trim_start();
+    let after = spelling.get(last + 2..).unwrap_or_default().trim_end();
+    let own = shown.strip_prefix(before).unwrap_or(shown);
+    own.strip_suffix(after).unwrap_or(own).trim().to_owned()
+}
+
 /// `p` at `path` with the number it shows; `None` without one, or for a
 /// bullet.
-fn numbered(doc: &DocumentTree, path: &BlockPath, p: &Paragraph) -> Option<Item> {
+pub(crate) fn numbered(doc: &DocumentTree, path: &BlockPath, p: &Paragraph) -> Option<Item> {
     let item = p.list_item?;
     let level = doc.numbering.level_for(item.num_id, item.ilvl)?;
     let shown = p.resolved_marker.as_deref()?.trim();
@@ -134,19 +167,22 @@ fn numbered(doc: &DocumentTree, path: &BlockPath, p: &Paragraph) -> Option<Item>
         list: item.num_id,
         level: item.ilvl,
         shown: shown.to_owned(),
+        numerals: numerals_of(shown, &level.lvl_text),
         whole: (1..=item.ilvl).any(|n| level.lvl_text.contains(&format!("%{n}"))),
     })
 }
 
 /// What every reference of one pass looks up: the bookmarks by their name
-/// in lower case, and the numbers of the body's lists.
-struct Places {
+/// in lower case, the numbers of the body's lists, and the texts in the styles
+/// that were asked for so far (`None`: there is no such style).
+pub(crate) struct Places {
     marks: HashMap<String, (StoryRef, BookmarkRange)>,
     items: Vec<Item>,
+    pub(crate) styles: RefCell<HashMap<String, Option<Vec<StyledText>>>>,
 }
 
 impl Places {
-    fn of(doc: &DocumentTree) -> Self {
+    pub(crate) fn of(doc: &DocumentTree) -> Self {
         let mut marks = HashMap::new();
         for (story, mark) in doc.all_bookmarks() {
             marks
@@ -157,11 +193,15 @@ impl Places {
         for_each_paragraph_nested(doc.blocks.iter(), &mut |path, p| {
             items.extend(numbered(doc, &path, p));
         });
-        Self { marks, items }
+        Self {
+            marks,
+            items,
+            styles: RefCell::default(),
+        }
     }
 
     /// The item at `path` with the ones it stands under, outermost first.
-    fn chain(&self, path: &BlockPath) -> Vec<&Item> {
+    pub(crate) fn chain(&self, path: &BlockPath) -> Vec<&Item> {
         let Some(at) = self.items.iter().position(|i| i.path == *path) else {
             return Vec::new();
         };
@@ -362,17 +402,29 @@ impl DocumentTree {
         Some((out, LogicalPos::new(at.path.clone(), end)))
     }
 
-    /// Every reference shows what it refers to now; `None` when all do.
-    pub fn updated_references(&self, env: &ReferenceEnv) -> Option<Self> {
+    /// Every reference shows what it refers to now, recorded with `review`;
+    /// `None` when all do. The `STYLEREF`s come first: the chapter's number of
+    /// a caption is one, and what refers to that caption repeats it.
+    pub fn updated_references(
+        &self,
+        env: &ReferenceEnv,
+        review: Option<ReviewStamp<'_>>,
+    ) -> Option<Self> {
         if !self.has_references(|_| true) {
             return None;
         }
-        let places = Places::of(self);
-        self.with_field_results(|site: StoryField<'_>| {
-            let code = reference_code(site.field)?;
-            let at = LogicalPos::new(site.path.clone(), site.field.start);
-            self.reference_value(site.story, &at, &code, env, &places)
-        })
+        let update = |doc: &Self, titles: bool| {
+            let places = Places::of(doc);
+            doc.with_field_results(NewResult::asked(review), |site: StoryField<'_>| {
+                let code = reference_code(site.field)?;
+                let at = LogicalPos::new(site.path.clone(), site.field.start);
+                ((code.keyword == "STYLEREF") == titles)
+                    .then(|| doc.reference_value(site.story, &at, &code, env, &places))?
+            })
+        };
+        let titled = self.has_references(|keyword| keyword == "STYLEREF");
+        let titled = titled.then(|| update(self, true)).flatten();
+        update(titled.as_ref().unwrap_or(self), false).or(titled)
     }
 
     /// Whether a reference with a keyword `which` takes stands anywhere:
@@ -401,6 +453,11 @@ impl DocumentTree {
         env: &ReferenceEnv,
         places: &Places,
     ) -> Option<String> {
+        if code.keyword == "STYLEREF" {
+            let asked = StyleRef::of(code)?;
+            let (path, offset) = self.place_in_body(story, at)?;
+            return places.styled(self, &asked, (&path, offset), story.is_body());
+        }
         let name = code.args.first()?;
         let Some((home, mark)) = places.marks.get(&name.to_lowercase()) else {
             let missing = if code.keyword == "REF" {
@@ -413,7 +470,7 @@ impl DocumentTree {
         /* A format that changes the letters, a note to carry along, a
         separator: not ours to guess. */
         let plain = code.switches.iter().all(|s| match s.name.as_str() {
-            "h" | "p" | "n" | "r" | "w" | "f" => true,
+            "h" | "p" | "n" | "r" | "w" | "f" | "t" => true,
             "*" => s.arg.as_deref().is_some_and(|a| {
                 a.eq_ignore_ascii_case("MERGEFORMAT") || a.eq_ignore_ascii_case("CHARFORMAT")
             }),
@@ -429,13 +486,7 @@ impl DocumentTree {
             }
             let here = self.story_paragraph(story, &at.path)?;
             let there = self.story_paragraph(home, &mark.start.path)?;
-            let words = if here.props.direction == Some(TextDirection::Rtl)
-                && (arabic(&here.text) || arabic(&there.text))
-            {
-                ["أعلاه", "أدناه"]
-            } else {
-                ["above", "below"]
-            };
+            let words = position_words(&here, &there);
             let order = mark.start.path.cmp_doc_order(&at.path);
             let order = order.then(mark.start.offset.cmp(&at.offset));
             Some(words[usize::from(order.is_gt())].to_owned())
@@ -483,6 +534,33 @@ impl DocumentTree {
         Some(value)
     }
 
+    /// Where in the body the place `at` of `story` belongs: a note to its mark,
+    /// a text box to its anchor. `None` for a header or a footer.
+    pub(crate) fn place_in_body(
+        &self,
+        story: &StoryRef,
+        at: &LogicalPos,
+    ) -> Option<(BlockPath, u32)> {
+        match (&story.root, story.boxes.first()) {
+            (StoryRoot::Body, None) => Some((at.path.clone(), at.offset)),
+            (StoryRoot::Body, Some((host, anchor))) => Some((host.clone(), *anchor)),
+            (StoryRoot::Note(kind, id), _) => {
+                let note = (*kind, u32::try_from(*id).ok()?);
+                let mut found = None;
+                for_each_paragraph_nested(self.blocks.iter(), &mut |path, p| {
+                    if found.is_none() {
+                        let own = |o: &&crate::InlineObject| {
+                            note_at(p, o.at).is_some_and(|n| (n.kind, n.id) == note)
+                        };
+                        found = p.inline_objects.iter().find(own).map(|o| (path, o.at));
+                    }
+                });
+                found
+            }
+            (StoryRoot::Header(_) | StoryRoot::Footer(_), _) => None,
+        }
+    }
+
     /// The bookmarked text a reader sees, when it is of one paragraph.
     fn referred_text(&self, home: &StoryRef, mark: &BookmarkRange) -> Option<String> {
         if mark.start.path != mark.end.path {
@@ -495,6 +573,7 @@ impl DocumentTree {
         } else {
             hidden.visible(&p)
         };
+        let shown = shown.without_deleted(&p);
         let (from, to) = (
             shown.to_visible(mark.start.offset) as usize,
             shown.to_visible(mark.end.offset) as usize,
@@ -530,6 +609,18 @@ fn referred_number(
     } else {
         Vec::new()
     };
+    spelled_number(&chain, here, code.has_switch("n"), code.has_switch("t"))
+}
+
+/// The number at the end of `chain`: `alone`, or with those above it that are
+/// not in `here`. `numerals`: without the words around it. `0` where there is
+/// none.
+pub(crate) fn spelled_number(
+    chain: &[&Item],
+    here: &[&Item],
+    alone: bool,
+    numerals: bool,
+) -> String {
     let Some(own) = chain.len().checked_sub(1) else {
         return "0".to_owned();
     };
@@ -538,17 +629,17 @@ fn referred_number(
         .zip(here)
         .take_while(|(a, b)| a.path == b.path)
         .count();
-    let from = if code.has_switch("n") {
-        own
-    } else {
-        shared.min(own)
-    };
+    let from = if alone { own } else { shared.min(own) };
     let mut out = String::new();
     for item in &chain[from..] {
         if item.whole {
             out.clear();
         }
-        out.push_str(&item.shown);
+        out.push_str(if numerals {
+            &item.numerals
+        } else {
+            &item.shown
+        });
     }
     out.trim_end_matches('.').to_owned()
 }

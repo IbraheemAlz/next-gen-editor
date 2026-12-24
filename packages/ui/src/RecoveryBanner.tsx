@@ -34,6 +34,10 @@
  * "missing-font"`): it is drawn as boxes, the notice says it is safe. Until
  * dismissed, another script appears, or another document opens. Issue #1135 -
  * and a font of the start that did not come (`awaited-font`), until it does.
+ * Issue #1306 - and the fonts inside the document that are not used
+ * (`document-fonts`). Issue #907 - and the ones this computer may have
+ * (`replaced-fonts`), with the button that asks the browser for them; text
+ * without any font has it too.
  *
  * Issue #190 - and a PDF export or a print that left something out (pictures
  * a PDF cannot carry, characters no font draws): one line per kind
@@ -64,7 +68,9 @@ import {
     pasteNotices,
     previousSessionNotice,
     recoveryNotices,
+    refusedFontNotice,
     rendererNotice,
+    replacedFontNotice,
     saveNotices,
     useEngine,
     useFontRegistry,
@@ -73,6 +79,7 @@ import {
     type RecoveryNotice,
     type RecoveryNoticeOptions,
     type RecoveryReport,
+    type RefusedFont,
     type RendererChoice,
     type SaveNote,
 } from '@nge/core';
@@ -174,6 +181,25 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
     };
     const missingFont = perTitle(() => missingFontNotice(fonts.unavailable()));
     const awaitedFont = perTitle(() => awaitedFontNotice(fonts.awaited()));
+    /* Issue #907 - a question put aside is not asked again for the same fonts,
+       in the next document either. */
+    const { askable, use: useComputerFonts } = fonts.computer;
+    const [putAside, setPutAside] = createSignal<readonly string[]>([]);
+    const replacedFonts = createMemo(
+        () => {
+            const names = fonts.replaced().filter((name) => !putAside().includes(name));
+            return askable() ? replacedFontNotice(names) : undefined;
+        },
+        undefined,
+        { equals: (a, b) => a?.title === b?.title },
+    );
+    /* Issue #1306 - dismissed per document. */
+    const [refusedDismissed, setRefusedDismissed] = createSignal<RefusedFont[]>();
+    const refusedFont = () => {
+        const { refused } = fonts.documentFonts();
+        const notice = refused === refusedDismissed() ? undefined : refusedFontNotice(refused);
+        return notice ? [notice] : [];
+    };
     /* Issue #190 - dismissed per export: the next incomplete one shows
        again. */
     const [exportDismissed, setExportDismissed] = createSignal<ExportNote[] | undefined>(
@@ -224,6 +250,8 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
             ...pasted,
             ...awaitedFont.shown(),
             ...missingFont.shown(),
+            ...[replacedFonts()].flatMap((notice) => notice ?? []),
+            ...refusedFont(),
         ];
     });
     const visible = createMemo(() => notices().length > 0);
@@ -276,6 +304,22 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
                                             onClick={() => void cmd.retryGpuRenderer()}
                                         >
                                             {t('Retry')}
+                                        </button>
+                                    </div>
+                                </Show>
+                                <Show
+                                    when={
+                                        ['missing-font', 'replaced-fonts'].includes(notice.kind) &&
+                                        askable()
+                                    }
+                                >
+                                    <div class="nge-recovery-banner__choices">
+                                        <button
+                                            class="nge-btn nge-recovery-banner__use-fonts"
+                                            type="button"
+                                            onClick={() => void useComputerFonts()}
+                                        >
+                                            {t("Use this computer's fonts")}
                                         </button>
                                     </div>
                                 </Show>
@@ -344,6 +388,8 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
                         setPasteDismissed(() => state.lastPasteNotes());
                         awaitedFont.dismiss();
                         missingFont.dismiss();
+                        if (askable()) setPutAside((names) => [...names, ...fonts.replaced()]);
+                        setRefusedDismissed(fonts.documentFonts().refused);
                         setExportDismissed(() => state.lastExportNotes());
                         setElsewhereDismissed(true);
                         setPreviousDismissed(newestPrevious());

@@ -68,7 +68,7 @@ pub(crate) fn run_page_numbers_roundtrip() -> Result<()> {
         rtl: false,
     };
     let moved = doc
-        .try_insert_page_numbers(&new, None)
+        .try_insert_page_numbers(&new, None, None)
         .context("step 317: the footer has another number now")?;
     let after = save(&archive, &moved)?;
     let names = changed(&parts, &after);
@@ -92,15 +92,15 @@ pub(crate) fn run_page_numbers_roundtrip() -> Result<()> {
     let entries = after.iter().map(|(n, b)| (n.as_str(), b.as_slice()));
     let back = read_docx(&test_fixtures::zip_entries(entries.collect()))?.document;
     ensure!(
-        back.try_insert_page_numbers(&new, None).is_none(),
+        back.try_insert_page_numbers(&new, None, None).is_none(),
         "step 317: the saved number is another one"
     );
     new.header = true;
     let both = moved
-        .try_insert_page_numbers(&new, None)
+        .try_insert_page_numbers(&new, None, None)
         .context("step 317: the header has none yet")?;
     let none = both
-        .try_remove_page_numbers(None)
+        .try_remove_page_numbers(None, None)
         .context("step 317: two numbers to remove")?;
     ensure!(!none.has_page_numbers_in(&none.effective_sections()));
     const HEADER: &str = "word/header1.xml";

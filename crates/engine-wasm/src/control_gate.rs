@@ -203,7 +203,7 @@ impl Engine {
         let row = self.appended_row(cmd);
         let reach = if row.is_some() {
             Reach::Table
-        } else if self.characters_only(cmd) {
+        } else if self.characters_only(cmd) || self.styles_characters(cmd) {
             Reach::Characters
         } else {
             cmd.meta().reach
@@ -324,6 +324,9 @@ impl Engine {
                 engine::sort::by(&mut parts, |a, b| a.path.cmp_doc_order(&b.path));
                 parts
             }
+            Command::NewStyle { .. } | Command::UpdateStyle { .. } => {
+                self.styled_targets(&doc, cmd)?
+            }
             /* Nothing is selected: the look of what is typed next. */
             _ if !paragraphs && start == end => {
                 let at = to_engine_pos(start);
@@ -421,6 +424,9 @@ impl Engine {
             path, at, story, ..
         }
         | Command::SetShapeLook {
+            path, at, story, ..
+        }
+        | Command::SetChart {
             path, at, story, ..
         }) = cmd
         else {

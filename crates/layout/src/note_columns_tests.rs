@@ -196,7 +196,8 @@ fn notes_from_right_to_left() {
     let at: Vec<(u32, f32)> = entries(&pages[0]).iter().map(|e| (e.0, e.1)).collect();
     assert_eq!(at, [(1, 170.0), (2, 0.0)]);
     let (x, _, width, _) = pages[0].footnotes.separator_rule(&pages[0]).expect("one");
-    assert_eq!((x, width), (40.0 + 170.0, 144.0));
+    /* Issue #929 — over all the columns; on which side is its paragraph's say. */
+    assert_eq!((x, width), (40.0, 144.0));
 }
 
 /// Two notes, 10 after the first and 20 before the second: between them the

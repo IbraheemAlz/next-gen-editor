@@ -46,7 +46,7 @@ use crate::text_remap::TextEdit;
 use crate::words::{WordClass, word_units};
 use crate::{
     BlockPath, DocumentTree, Field, LogicalPos, Paragraph, RangeTarget, ReviewStamp, RevisionKind,
-    SourceMarkup, SpanStyle, mutate_changed_paragraphs_in_top, tracked,
+    SpanStyle, mutate_changed_paragraphs_in_top, tracked,
 };
 
 /// Word's five cases (module docs).
@@ -551,26 +551,19 @@ impl Stretch {
             return;
         }
         for r in self.respelled.iter().rev() {
-            let old_len = para.text.len() as u32;
             if r.text.len() as u32 == r.len {
                 para.splice_text(r.at, r.len, &r.text);
+                para.note_corrected(r.at, r.at + r.len);
                 continue;
             }
-            /* As `fields::restamp_paragraph`: the overlays, then the source
-            markup, then (the caller) the comment anchors. */
-            let inserted = r.text.len() as u32;
+            /* As `fields::restamp_paragraph`: what lies over the text, then
+            (the caller) the comment anchors. */
             *para = para.with_spliced_range(r.at, r.at + r.len, &r.text);
-            SourceMarkup::note_replace(
-                &mut para.source_markup,
-                old_len,
-                r.at,
-                r.at + r.len,
-                inserted,
-            );
+            para.note_corrected(r.at, r.at + r.text.len() as u32);
             edits.push(TextEdit {
                 at: r.at,
                 removed: r.len,
-                inserted,
+                inserted: r.text.len() as u32,
             });
         }
     }

@@ -193,7 +193,9 @@ impl Engine {
     /// paragraph it is measured from moved with the edit (a footer's text goes
     /// down when a picture leaves it, text gives way to it) its offsets follow,
     /// in the same step. Not when the paragraph went to another page. Three
-    /// times at most: the text may give way each time.
+    /// times at most: the text may give way each time. Where that takes the
+    /// picture further off it goes back and stays (the text beside a picture in
+    /// a footer has to go below it, and pushes it up whatever its offset is).
     fn hold_picture_at(
         &mut self,
         path: &BridgeBlockPath,
@@ -203,18 +205,21 @@ impl Engine {
     ) -> Option<Event> {
         let epath = bridge_to_engine_path(path.clone());
         let mut last = None;
+        let mut nearest: Option<(f32, (i64, i64))> = None;
         for _ in 0..3 {
             let (im, same_page) = match self.place_on_page(path, at, story, want.1) {
                 Ok(im) => im?,
                 Err(e) => return Some(*e),
             };
             let off = (want.0 - im.rect.x, want.1 - im.rect.y);
-            let there = off.0.abs() < 0.25 && off.1.abs() < 0.25;
-            if there || !same_page {
+            let far = off.0.abs().max(off.1.abs());
+            if far < 0.25 || !same_page {
                 break;
             }
-            let h = self.emu_of(want.0 - im.frame_x);
-            let v = self.emu_of(want.1 - im.frame_y);
+            let from = |x, y| (self.emu_of(x - im.frame_x), self.emu_of(y - im.frame_y));
+            let back = nearest.filter(|(was, _)| far >= *was);
+            let (h, v) = back.map_or_else(|| from(want.0, want.1), |(_, offsets)| offsets);
+            nearest = Some((far, from(im.rect.x, im.rect.y)));
             let (hops, _) = self
                 .resolve_story_image("MoveImage", story, &epath, at)
                 .ok()?;
@@ -223,6 +228,9 @@ impl Engine {
                 self.commit_image_edit(&hops, |d| d.try_move_floating_image_at(&epath, at, h, v));
             self.undo.end_coalesce();
             last = Some(evt);
+            if back.is_some() {
+                break;
+            }
         }
         last
     }

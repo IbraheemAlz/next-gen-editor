@@ -16,6 +16,7 @@ const picture = (part: Partial<ToolPicture> = {}, framing: Partial<Framing> = {}
     canTurn: true,
     textBox: false,
     look: undefined,
+    chart: false,
     line: false,
     floating: false,
     canFloat: true,

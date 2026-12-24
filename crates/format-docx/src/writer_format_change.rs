@@ -35,15 +35,68 @@
 //!
 //! Issue #967 — a section's is the `<w:sectPrChange>` of its `<w:sectPr>`
 //! ([`sect_change_xml`]).
+//!
+//! Issue #660 — a table's, a row's and a cell's are the last child of their
+//! properties ([`push_table_change`]), the widths a table's columns had the
+//! last one of its grid ([`grid_change_xml`]).
 
 use engine::{
-    ParaProperties, ParaPropsChange, Paragraph, Revision, RevisionKind, SectionChange, SpanStyle,
+    ParaProperties, ParaPropsChange, Paragraph, PropsChange, Revision, RevisionKind, SectionChange,
+    SpanStyle, TrackedProps,
 };
 
 use super::change_tags::ChangeTags;
 use super::{
-    fragment_qname, ppr_children, push_escaped_attr, revision_ids, rpr_children, signature_of,
+    PrChildren, fragment_qname, ppr_children, push_escaped_attr, revision_ids, rpr_children,
+    signature_of,
 };
+
+/// Issue #660 — the record of `props` into `children`, the ones of its
+/// element, unless the bag brought the one a file had: what they were,
+/// written by the element's own writer `emit`, unchanged children in the
+/// spelling of `source`.
+pub(super) fn push_table_change<T: TrackedProps>(
+    children: &mut PrChildren,
+    props: &T,
+    rank_of: fn(&[u8]) -> u16,
+    source: Option<&[u8]>,
+    emit: fn(&T, Option<&[u8]>, &mut String),
+) {
+    let record = T::RECORD.as_bytes();
+    let Some(change) = props.change() else {
+        return;
+    };
+    let is_record = |(_, xml): &(u16, String)| fragment_qname(xml.as_bytes()) == record;
+    if children.items.iter().any(is_record) {
+        return;
+    }
+    children.push(rank_of(record), table_change_xml(change, source, emit));
+}
+
+fn table_change_xml<T: TrackedProps>(
+    change: &PropsChange<T>,
+    source: Option<&[u8]>,
+    emit: fn(&T, Option<&[u8]>, &mut String),
+) -> String {
+    let mut recorded = String::new();
+    emit(&change.before, source, &mut recorded);
+    if recorded.is_empty() {
+        recorded = format!("<{}/>", T::ELEMENT);
+    }
+    let open = open_record(T::RECORD, &change.revision);
+    format!("{open}{recorded}</{}>", T::RECORD)
+}
+
+/// Issue #660 — the `<w:tblGridChange>` that says how wide the columns were:
+/// it names nobody (`CT_Markup`), the `<w:tblPrChange>` beside it does.
+pub(super) fn grid_change_xml(columns: &[i32]) -> String {
+    let id = revision_ids::token(None);
+    let columns: String = columns
+        .iter()
+        .map(|w| format!("<w:gridCol w:w=\"{w}\"/>"))
+        .collect();
+    format!("<w:tblGridChange w:id=\"{id}\"><w:tblGrid>{columns}</w:tblGrid></w:tblGridChange>")
+}
 
 /// `style` (the formatting of the run segment at byte `off`) with the
 /// `<w:rPrChange>` of the first `FormatChange` covering `off`, unless the

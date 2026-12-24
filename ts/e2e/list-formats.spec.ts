@@ -272,11 +272,12 @@ test('Arabic text: its formats first, the number right of the text', async ({ pa
     await cell(page, 'Numbering Library', '١. ٢. ٣.').click();
     expect(await markers(page)).toEqual(['١.', '٢.']);
 
-    /* The text ends at its indent; between it and the margin is the number. */
+    /* The text ends at its indent; between it and the margin is the number. In
+     * Arabic the bar ends at its place (#1233). */
     const text = await caretRectAt(page, block(0));
     const pt = (await page.evaluate(() => (window.devicePixelRatio || 1) * 96)) / 72;
     const right = (595.3 - 72) * pt;
-    expect((right - text.x) / pt).toBeCloseTo(36, 0);
+    expect((right - text.x - text.w) / pt).toBeCloseTo(36, 0);
     const strip = async (from: number, to: number): Promise<number> => {
         const points = [];
         for (let x = from; x < to; x += 1) {
@@ -284,7 +285,7 @@ test('Arabic text: its formats first, the number right of the text', async ({ pa
         }
         return (await pixels(page, points)).filter((p) => p && p[3] > 200 && p[1] < 110).length;
     };
-    expect(await strip(text.x + 2, right)).toBeGreaterThan(5);
+    expect(await strip(text.x + text.w + 2, right)).toBeGreaterThan(5);
     expect(await strip(72 * pt, 100 * pt)).toBe(0);
 
     await choose(page, 'Numbering options', 'أ - ب - ت -');

@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
-import { documentXml, storedDocx } from './helpers/docx';
+import { documentXml, readZipEntry, storedDocx } from './helpers/docx';
 import { boot, openTab, settle } from './helpers/editor';
+import { openFile, saveFile } from './helpers/files';
 import { block, caretRectsAt, client, openDocx, p } from './helpers/tables';
 
 /* Issue #722 - the footnotes of a page with two columns stand in two columns:
@@ -120,4 +121,66 @@ test('a note from the second column shortens both columns', async ({ page }) => 
     expect(after.left).toBeLessThan(before.left);
     expect(after.right).toBe(after.left);
     expect(after.foot).toBeLessThan(note.y);
+});
+
+/** Text in one column whose footnotes stand in two ("Footnote layout, Columns"
+ *  in Word): A4, margins of an inch, two columns half an inch apart. */
+const OWN_COLUMNS =
+    '<w15:footnoteColumns xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml" w:val="2"/>';
+
+const oneColumn = {
+    name: 'note-columns.docx',
+    mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    buffer: Buffer.from(
+        storedDocx(
+            documentXml(
+                '<w:p><w:r><w:t>Some text</w:t></w:r></w:p>' +
+                    '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/>' +
+                    '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/>' +
+                    `<w:cols w:space="708"/>${OWN_COLUMNS}</w:sectPr>`,
+            ),
+        ),
+    ),
+};
+
+test('a file gives its notes columns of their own, and a table in one stays in it', async ({
+    page,
+}) => {
+    await boot(page);
+    await openFile(page, oneColumn);
+    await page.locator(INPUT).focus();
+    await page.keyboard.press('Control+End');
+    await addNote(page, 'first');
+    const first = await caret(page);
+    await closeNote(page);
+    await page.keyboard.press('Control+End');
+    await addNote(page, 'second');
+    const second = await caret(page);
+    expect(first.x).toBeLessThan(SECOND);
+    expect(second.x).toBeGreaterThan(SECOND);
+    expect(second.y).toBeCloseTo(first.y, 0);
+
+    /* Back into the first one, behind its text: a table of two columns there is
+     * as wide as the note, so its second cell begins in the middle of it. */
+    const card = (await page.locator('.editor-page').first().boundingBox())!;
+    await page.mouse.click(card.x + first.x + 20, card.y + first.y + first.h / 2);
+    await settle(page);
+    await openTab(page, 'Insert');
+    await page.getByRole('button', { name: 'Insert table' }).click();
+    await page.getByRole('menuitem', { name: '2 × 2 table', exact: true }).click();
+    await settle(page);
+    await page.locator(INPUT).focus();
+    await page.keyboard.press('Tab');
+    await page.keyboard.type('b');
+    await settle(page);
+    const cell = await caret(page);
+    const width = SECOND - INCH / 2 - INCH;
+    expect(cell.x).toBeGreaterThan(INCH + width / 2);
+    expect(cell.x).toBeLessThan(INCH + (width * 3) / 4);
+
+    /* What the file says about its notes is still there. */
+    await openTab(page, 'References');
+    await closeNote(page);
+    const saved = readZipEntry(await saveFile(page), 'word/document.xml');
+    expect(saved).toContain(OWN_COLUMNS);
 });

@@ -44,6 +44,8 @@ export const SHELL_ARABIC: Readonly<Record<string, string | ArabicPlural>> = {
     'Keyboard shortcuts': 'اختصارات لوحة المفاتيح',
     Edit: 'تحرير',
     'Move the caret': 'تحريك المؤشر',
+    'Left Shift': 'Shift الأيسر',
+    'Right Shift': 'Shift الأيمن',
     'With Shift the same keys select.': 'مع Shift تُحدِّد المفاتيح نفسها.',
     'Lists and tables': 'القوائم والجداول',
     'A selected picture or shape': 'صورة محددة أو شكل محدد',

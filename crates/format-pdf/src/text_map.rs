@@ -41,8 +41,11 @@
 //!   … EMC` marked-content sequence (ISO 32000-1 §14.9.4), which replaces
 //!   the decoded glyphs in a reader's extraction (poppler's `pdftotext`,
 //!   which `tools/pdf-validate` runs, honours it). Copy, search and a
-//!   screen reader then get exactly the source text: `تَ` after `بَ`, a
-//!   real U+2010, Kashida-justified Arabic without its tatweels.
+//!   screen reader then get exactly the source text: a real U+2010, `fi`
+//!   where the text has U+FB01. Firefox does not know it and cuts the line
+//!   there, which puts right-to-left text in the wrong order: a letter of
+//!   such text gets ONE code instead (`moved_glyphs::joined`), its
+//!   tatweels and all.
 //!
 //! A SYMBOL run (issue #764: a `<w:sym>`, or one code of a run set in
 //! Symbol / Wingdings that no loaded face answers to) draws the Unicode
@@ -159,6 +162,26 @@ pub(crate) struct Cluster<'a> {
     /// A note reference (issue #80): its continuation glyphs are
     /// `synthetic` only for the caret, they are the marker's characters.
     note_marker: bool,
+}
+
+/// One code of a cluster that is not written glyph for glyph.
+pub(crate) struct Piece {
+    /// Where it stands and what it takes.
+    pub(crate) glyph: PositionedGlyph,
+    /// Invisible, and so many times as wide as the glyph is.
+    pub(crate) narrow: Option<f32>,
+    /// The code, where it is not the glyph's own.
+    pub(crate) code: Option<u16>,
+}
+
+impl Piece {
+    pub(crate) fn of(glyph: PositionedGlyph) -> Self {
+        Self {
+            glyph,
+            narrow: None,
+            code: None,
+        }
+    }
 }
 
 impl<'a> Cluster<'a> {
@@ -279,7 +302,7 @@ pub(crate) fn run_clusters<'a>(run: &'a VisualRun, src: &RunSource<'a>) -> Vec<C
 }
 
 /// `run.glyphs[range]` in logical order (an RTL run stores them visually).
-fn logical<'r>(
+pub(crate) fn logical<'r>(
     run: &'r VisualRun,
     range: Range<usize>,
 ) -> Box<dyn Iterator<Item = &'r PositionedGlyph> + 'r> {
@@ -309,7 +332,26 @@ pub(crate) fn actual_text<'c>(
             None => return Some(text),
         }
     }
-    (any && decoded != text).then_some(text)
+    (any && !same_text(&decoded, text)).then_some(text)
+}
+
+/// Are these the same text? The vowel signs of one letter may stand in another
+/// order: each has a combining class of its own, so every order of them is
+/// canonically equivalent (UAX #15). The shaper puts a shadda in front of the
+/// vowel, whichever the document has first.
+pub(crate) fn same_text(a: &str, b: &str) -> bool {
+    let sorted = |text: &str| {
+        let mut all: Vec<char> = text.chars().collect();
+        for signs in all.chunk_by_mut(|a, b| is_vowel_sign(*a) && is_vowel_sign(*b)) {
+            signs.sort_unstable();
+        }
+        all
+    };
+    a == b || sorted(a) == sorted(b)
+}
+
+pub(crate) fn is_vowel_sign(c: char) -> bool {
+    matches!(c, '\u{064B}'..='\u{0652}' | '\u{0670}')
 }
 
 /// `true` when every character of a glyph's decode is invisible
@@ -382,8 +424,16 @@ fn insert_first_seen(map: &mut UnicodeMap, gid: u16, chars: Vec<char>) {
 #[derive(Default)]
 struct Harvest {
     maps: HashMap<String, UnicodeMap>,
-    /// (font, the cluster's glyph ids in logical order, its text).
-    deferred: Vec<(String, Vec<u16>, Vec<char>)>,
+    deferred: Vec<Deferred>,
+}
+
+/// A cluster of several glyphs.
+struct Deferred {
+    font: String,
+    /// In logical order: the glyph's id, and whether it takes room on the line.
+    /// A vowel sign takes none.
+    glyphs: Vec<(u16, bool)>,
+    text: Vec<char>,
 }
 
 impl Harvest {
@@ -403,27 +453,30 @@ impl Harvest {
             /* Only a glyph that reaches a `Tj` has a decode worth
             keeping: a leadered tab's glyph (often the space glyph) must
             not decide what every real space extracts as. */
-            let real: Vec<u16> = logical(run, c.glyphs.clone())
+            let glyphs: Vec<(u16, bool)> = logical(run, c.glyphs.clone())
                 .filter(|g| shows(g) && (c.note_marker || !g.synthetic))
-                .map(|g| g.id)
+                .map(|g| (g.id, g.x_advance != 0.0))
                 .collect();
-            match real.as_slice() {
+            let text = text.chars().collect();
+            match glyphs.as_slice() {
                 [] => {}
-                [gid] => insert_first_seen(map, *gid, text.chars().collect()),
-                _ => self
-                    .deferred
-                    .push((run.font.clone(), real, text.chars().collect())),
+                [(gid, _)] => insert_first_seen(map, *gid, text),
+                _ => self.deferred.push(Deferred {
+                    font: run.font.clone(),
+                    glyphs,
+                    text,
+                }),
             }
         }
     }
 
     fn finish(mut self, fonts: &FontStack) -> HashMap<String, UnicodeMap> {
-        for (font, ids, text) in std::mem::take(&mut self.deferred) {
+        for Deferred { font, glyphs, text } in std::mem::take(&mut self.deferred) {
             let face = fonts.face(&font);
             let map = self.maps.entry(font).or_default();
             /* Tier 2 — the character the face's own cmap draws with the
             glyph (a mark glyph is its combining character's). */
-            for &gid in &ids {
+            for &(gid, _) in &glyphs {
                 if map.get(&gid).is_some_and(|d| !is_weak_decode(d)) {
                     continue;
                 }
@@ -436,24 +489,37 @@ impl Harvest {
             /* Tier 3 — what of the cluster's text its decoded glyphs do
             not account for goes to the first glyph still without one;
             any further one takes the whole text (its clusters carry an
-            `/ActualText` anyway). */
+            `/ActualText` anyway). Of a letter and its vowel signs, the
+            signs go to the glyphs that take no room (issue #797). */
             let mut rest = text.clone();
-            for gid in &ids {
+            for (gid, _) in &glyphs {
                 for ch in map.get(gid).into_iter().flatten() {
                     if let Some(p) = rest.iter().position(|r| r == ch) {
                         rest.remove(p);
                     }
                 }
             }
-            for &gid in &ids {
+            let mut open = glyphs;
+            open.retain(|(gid, _)| !map.contains_key(gid));
+            let mut without_room = open.iter().filter(|g| !g.1).count();
+            let mut signs = Vec::new();
+            if open.len() > 1 && without_room > 0 {
+                (signs, rest) = rest.into_iter().partition(|&c| is_vowel_sign(c));
+            }
+            for (gid, takes_room) in open {
                 if map.contains_key(&gid) {
                     continue;
                 }
-                let decode = if rest.is_empty() {
-                    text.clone()
+                let mut decode = if !takes_room && !signs.is_empty() {
+                    let own = if without_room > 1 { 1 } else { signs.len() };
+                    signs.drain(..own).collect()
                 } else {
                     std::mem::take(&mut rest)
                 };
+                without_room -= usize::from(!takes_room);
+                if decode.is_empty() {
+                    decode.clone_from(&text);
+                }
                 map.insert(gid, decode);
             }
         }
@@ -588,8 +654,8 @@ fn add_leader_mappings(run: &VisualRun, fonts: &FontStack, map: &mut UnicodeMap)
 /// source cluster of its own), so the cluster harvest skips it. Map every
 /// synthetic occurrence of the face's Tatweel glyph to `'\u{0640}'` — the
 /// character the glyph draws, which PDF/A's every-glyph-maps rule needs.
-/// Issue #680: the elongated cluster's `/ActualText` keeps it out of the
-/// extracted text, which is the source text without tatweels.
+/// Issue #680: it is not in the extracted text, which is the source text: it
+/// is part of its letter's code, or under its cluster's `/ActualText`.
 fn add_kashida_mappings(run: &VisualRun, fonts: &FontStack, map: &mut UnicodeMap) {
     let Some(face) = fonts.face(&run.font) else {
         return;

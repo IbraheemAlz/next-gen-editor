@@ -62,7 +62,7 @@ const table = (page: Page): Promise<string[][]> =>
 async function into(page: Page, row: number, col: number): Promise<void> {
     const at = await caretRectAt(page, inCell(block(1), row, col));
     const canvas = (await page.locator('.editor-page canvas').first().boundingBox())!;
-    await page.mouse.click(canvas.x + at.x - 2, canvas.y + at.y + at.h / 2);
+    await page.mouse.click(canvas.x + at.x + at.w - 2, canvas.y + at.y + at.h / 2);
     await settle(page);
 }
 

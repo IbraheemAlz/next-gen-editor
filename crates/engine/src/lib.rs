@@ -100,7 +100,12 @@ pub use bookmarks::{
 };
 /// Issue #866 — captions and the `SEQ` fields that number them.
 mod captions;
-pub use captions::{Caption, CaptionLabel, NumberLook};
+/// Issue #1249 — where places stand after an edit that moved blocks or cells.
+mod carried_places;
+pub use captions::{Caption, CaptionChapter, CaptionLabel, ChapterSeparator, NumberLook};
+/// Issue #1077 — the "Text Wrapping" break.
+mod clearing_break;
+pub use clearing_break::BreakClear;
 /// Issue #1220 — which section a new header is made in.
 mod band_home;
 /// Issue #692 — the number of a new comment, and where a comment goes
@@ -167,7 +172,7 @@ pub use counter_format::{MAX_LETTER_COUNTER, PageNumFormat};
 mod columns;
 pub use columns::{
     ColumnBand, ColumnDef, ColumnLayout, ColumnSpec, DEFAULT_COLUMN_SPACE_PT, MAX_COLUMNS,
-    clamp_column_count, column_count_in_bound,
+    NOTE_COLUMN_SPACE_PT, clamp_column_count, column_count_in_bound,
 };
 /* Issues #920 / #921 — paragraphs as records with fields. */
 mod paragraph_run;
@@ -224,11 +229,16 @@ mod direct_borders;
 /// #1199).
 mod direct_format;
 pub use direct_borders::{BorderEdges, BordersApart};
+/// Issue #1133 — a paragraph mark in the result of a field.
+mod cut_fields;
 #[cfg(test)]
 mod direct_borders_tests;
 #[cfg(test)]
 mod direct_format_tests;
+/// Issues #1131 / #1132 — a field's result somebody corrected.
+mod field_result;
 pub mod fields;
+pub use field_result::{ResultEdge, Struck, correcting_part};
 /// Issue #845 — THE text matcher and the search over a document.
 pub mod find;
 #[cfg(test)]
@@ -378,6 +388,12 @@ mod page_valign_tests;
 pub use page_valign::PageVAlign;
 #[cfg(test)]
 mod indent_sides_tests;
+/// Issue #1110 — the look of the one paragraph several lines will be.
+mod joined_look;
+#[cfg(test)]
+mod joined_look_tests;
+/// Issue #302 — the marks of a move between two blocks.
+mod move_marks;
 #[cfg(test)]
 mod paper_size_tests;
 #[cfg(test)]
@@ -394,6 +410,8 @@ mod paragraph_sort_tests;
 /// Issue #561 — a range deleted / copied across containers; issue #615 —
 /// snapped to whole rows of a table it enters, cleared or removed.
 mod range_delete;
+#[cfg(test)]
+mod revision_twins_tests;
 pub use range_delete::RowDelete;
 /// Issue #901 — which paragraphs of a selection a paragraph tool acts on.
 #[cfg(test)]
@@ -427,12 +445,17 @@ pub use review_view::{ReviewLens, ReviewView};
 #[cfg(test)]
 mod own_mark_tests;
 #[cfg(test)]
+mod review_marks_tests;
+#[cfg(test)]
 mod review_view_tests;
 mod revisions;
 #[cfg(test)]
 mod revisions_since_tests;
 /// Issue #852 — which runs are marked right-to-left, and who marks them.
 mod run_direction;
+/// Issue #279 — the headers and footers of an exported page.
+mod section_bands;
+pub use section_bands::{Band, BandedSection};
 /// Issue #967 — a tracked change of a section's page setup.
 mod section_change;
 #[cfg(test)]
@@ -473,6 +496,12 @@ mod nearest_place;
 mod next_style;
 #[cfg(test)]
 mod next_style_tests;
+/// Issues #1298 / #1299 — a style made from formatted text, or brought to
+/// match it.
+mod own_styles;
+#[cfg(test)]
+mod own_styles_tests;
+pub use own_styles::{NewStyle, StyleKind, StyleRefusal};
 mod style_reset;
 #[cfg(test)]
 mod style_reset_tests;
@@ -536,10 +565,13 @@ mod table_props_tests;
 /// Issue #864 — rows sorted by the text, numbers or dates of columns.
 mod table_sort;
 pub use table_sort::{ParagraphSortKey, SortKey, SortKind, SortRefusal};
+/// Issue #660 — a tracked change of how a table, a row or a cell is set.
+mod table_change;
 #[cfg(test)]
 mod table_look_tests;
 #[cfg(test)]
 mod table_sort_tests;
+pub use table_change::{PropsChange, TrackedProps};
 /// Issue #726 — what a table style says about the table, its rows and cells.
 mod table_style_props;
 #[cfg(test)]
@@ -565,19 +597,24 @@ pub use table_style::{
 };
 /// Issue #1073 — how the tab stops of the styles and the paragraph add up.
 pub mod tab_stops;
+mod text_language;
 mod typography;
 pub use typography::Typography;
 mod text_remap;
+pub use text_language::{LangSlot, is_language_tag};
 mod tracked;
+mod tracked_fields;
 mod tracked_format;
 #[cfg(test)]
 mod tracked_format_tests;
 #[cfg(test)]
 mod tracked_paste_tests;
+mod tracked_sort;
 #[cfg(test)]
 mod tracked_table_tests;
 #[cfg(test)]
 mod tracked_tests;
+mod tracked_toc;
 mod typing_format;
 #[cfg(test)]
 mod typing_format_tests;
@@ -603,7 +640,7 @@ pub use tracked::{TrackedDeletion, TrackedEditError};
 /// offset tables (spans, inline objects, revisions, hyperlinks, fields)
 /// and the tree's comment anchors.
 mod offset_repair;
-pub use offset_repair::check_text_offsets;
+pub use offset_repair::{check_object_marks, check_text_offsets};
 /// Issue #579 — the ONE base64 codec (clipboard `data:` URIs, the HTML
 /// export, MS-OFFCRYPTO key material).
 pub mod base64;
@@ -612,7 +649,7 @@ pub mod border_line;
 pub use border_line::{BorderGap, BorderLine};
 /// Issue #855 — character spacing, scale and position.
 mod char_advanced;
-pub use char_advanced::{CharAdvanced, MAX_CHAR_OFFSET_PT, MAX_CHAR_SCALE_PCT};
+pub use char_advanced::{CharAdvanced, MAX_CHAR_OFFSET_PT, MAX_CHAR_SCALE_PCT, said_char_scale};
 /// Issue #857 — which text is hidden, and the text a reader sees.
 mod hidden_text;
 pub use hidden_text::{Gaps, HiddenText, SeamSide, VisibleText, visible_pieces};
@@ -638,6 +675,7 @@ pub use formula_doc::FORMULA_LEN;
 pub mod horizontal_line;
 pub mod html;
 /// Issue #836 — what a table's style makes of the text in its cells, in HTML.
+mod html_bookmark;
 mod html_cell_text;
 /// Issue #801 — a run's character style across the HTML clipboard.
 mod html_char_style;
@@ -660,8 +698,12 @@ mod html_list_read;
 pub mod html_math;
 mod html_note;
 pub mod html_object;
+/// Issue #1173 — how the paragraphs of an exported page look.
+mod html_page;
 mod html_para;
 mod html_para_look;
+/// Issue #1089 — the place and the border of a copied picture.
+mod html_picture;
 /// The one reader of pasted HTML and `.html` files.
 mod html_reader;
 mod html_run;
@@ -698,6 +740,10 @@ mod note_marks_tests;
 mod note_numbers;
 #[cfg(test)]
 mod note_numbers_tests;
+mod note_options;
+pub use note_options::{MAX_NOTE_START, NoteNumbering};
+#[cfg(test)]
+mod note_options_tests;
 mod note_orphans;
 #[cfg(test)]
 mod note_orphans_tests;
@@ -721,6 +767,8 @@ pub mod run_content;
 pub mod snapshot;
 pub mod snapshot_parts;
 pub mod sort;
+/// Issue #1317 — `STYLEREF`: the chapter a page is in.
+pub mod style_ref;
 /// Issue #398 — the encoding of a text file.
 pub mod text_encoding;
 #[cfg(test)]
@@ -748,7 +796,7 @@ pub mod word_defaults;
 pub mod words;
 pub use fields::{
     FieldCodeRefusal, FieldEnv, FieldInstruction, FieldSite, FieldStory, FieldSwitch, PageContext,
-    TocCaptions, TocMarked, TocSwitches, TypedField, render_date_time_picture,
+    PageTexts, TocCaptions, TocMarked, TocSwitches, TypedField, render_date_time_picture,
 };
 pub use package::{MediaRef, PackageEntry, SourcePackage};
 pub use page_labels::PageLabels;
@@ -934,6 +982,12 @@ pub struct DocumentTree {
     /// a pre-#282 snapshot encodes unchanged.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deleted_comments: Vec<u32>,
+    /// Issue #383 — the ids of decided changes that have a like which is still
+    /// to be decided (the same word put in twice within a second):
+    /// [`Self::revision_entries`] gives them to nobody else, so the like keeps
+    /// its own. Rides the tree: undo brings a change back with its id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decided_revision_ids: Vec<u32>,
     /// Phase 2 audit — typed `word/settings.xml` flags. Currently only
     /// `even_and_odd_headers`; grows as more settings get modelled.
     pub settings: DocumentSettings,
@@ -1549,6 +1603,9 @@ pub struct Section {
     /// Issue #1080 — `<w:vAlign>`.
     #[serde(skip_serializing_if = "PageVAlign::is_top")]
     pub v_align: PageVAlign,
+    /// Issue #929 — see [`SectionProps::note_columns`].
+    #[serde(skip_serializing_if = "columns::is_none")]
+    pub note_columns: u8,
     /// Issue #967 — see [`SectionProps::change`].
     #[serde(
         skip_serializing_if = "Option::is_none",
@@ -1721,6 +1778,11 @@ pub struct SectionProps {
     /// the bottom margin of the section's pages.
     #[serde(skip_serializing_if = "PageVAlign::is_top")]
     pub v_align: PageVAlign,
+    /// Issue #929 — `<w15:footnoteColumns>` ([MS-DOCX]): how many columns the
+    /// footnotes of the section stand in, `0`: as many as its text
+    /// ([`Section::footnote_columns`]).
+    #[serde(skip_serializing_if = "columns::is_none")]
+    pub note_columns: u8,
     /// Issue #967 — `<w:sectPrChange>`: what these properties were before a
     /// reviewer changed them ([`section_change`]). One level deep, like
     /// [`ParaProperties::change`].
@@ -1755,11 +1817,12 @@ impl SectionProps {
             bidi: self.bidi,
             page_num: self.page_num,
             section_type: self.section_type,
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
+            footnote_props: self.footnote_props.clone(),
+            endnote_props: self.endnote_props.clone(),
             page_borders: self.page_borders,
             line_numbering: self.line_numbering,
             v_align: self.v_align,
+            note_columns: self.note_columns,
             change: self.change,
             source_xml: self.source_xml,
             gutter_at_top: false,
@@ -1788,11 +1851,12 @@ impl From<&Section> for SectionProps {
             bidi: s.bidi,
             page_num: s.page_num,
             section_type: s.section_type,
-            footnote_props: s.footnote_props,
-            endnote_props: s.endnote_props,
+            footnote_props: s.footnote_props.clone(),
+            endnote_props: s.endnote_props.clone(),
             page_borders: s.page_borders.clone(),
             line_numbering: s.line_numbering,
             v_align: s.v_align,
+            note_columns: s.note_columns,
             change: s.change.clone(),
             source_xml: s.source_xml.clone(),
         }
@@ -2146,12 +2210,17 @@ pub enum NoteNumRestart {
 /// single property and inherit the rest from the document level
 /// (`settings.xml`); [`DocumentTree::resolved_note_props`] folds the two
 /// with the schema defaults.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
 #[serde(default)]
 pub struct NoteProps {
     pub position: Option<NotePosition>,
     /// `<w:numFmt w:val>` — how the marks are written, like page numbers.
     pub num_format: Option<PageNumFormat>,
+    /// Issue #1339 — the pattern of `<w:numFmt w:val="custom" w:format>`
+    /// ([`counter_format::spell_pattern`]): the marks are written by it, and
+    /// `num_format` is what a reader that knows no patterns falls back to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub num_pattern: Option<String>,
     /// `<w:numStart w:val>` — first number of the sequence.
     pub num_start: Option<u32>,
     pub num_restart: Option<NoteNumRestart>,
@@ -2162,15 +2231,20 @@ impl NoteProps {
     pub fn is_empty(&self) -> bool {
         self.position.is_none()
             && self.num_format.is_none()
+            && self.num_pattern.is_none()
             && self.num_start.is_none()
             && self.num_restart.is_none()
     }
 
-    /// `self` with every unset field taken from `base`.
-    pub fn inherit_from(self, base: &NoteProps) -> NoteProps {
+    /// `self` with every unset field taken from `base`. A format and its
+    /// pattern are one field.
+    pub fn inherit_from(&self, base: &NoteProps) -> NoteProps {
+        let says_format = self.num_format.is_some() || self.num_pattern.is_some();
+        let format = if says_format { self } else { base };
         NoteProps {
             position: self.position.or(base.position),
-            num_format: self.num_format.or(base.num_format),
+            num_format: format.num_format,
+            num_pattern: format.num_pattern.clone(),
             num_start: self.num_start.or(base.num_start),
             num_restart: self.num_restart.or(base.num_restart),
         }
@@ -2179,10 +2253,12 @@ impl NoteProps {
 
 /// Issue #80 — fully-resolved note properties for one kind in one
 /// section (schema defaults applied).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedNoteProps {
     pub position: NotePosition,
     pub num_format: PageNumFormat,
+    /// Wins over `num_format` ([`NoteProps::num_pattern`]).
+    pub num_pattern: Option<String>,
     pub num_start: u32,
     pub num_restart: NoteNumRestart,
 }
@@ -2305,6 +2381,14 @@ impl BlockPath {
         let mut steps = self.steps.clone();
         steps.pop();
         Self { steps }
+    }
+
+    /// The top-level block the path is in; `u32::MAX` for no path at all.
+    pub fn top_block_index(&self) -> u32 {
+        match self.steps.first() {
+            Some(PathStep::Block(n)) => *n,
+            _ => u32::MAX,
+        }
     }
 
     /// The path's final `Block`-step index, when one terminates the
@@ -4614,6 +4698,9 @@ pub struct FieldSource {
     /// Issue #1205 — `w:fldLock`: [`Field::is_locked`].
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub locked: bool,
+    /// Issue #1132 — [`Field::is_by_hand`]. No file says it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub by_hand: bool,
 }
 
 impl FieldSource {
@@ -6101,7 +6188,7 @@ impl Paragraph {
     /// merges the patch's set fields. Adjacent equal spans are coalesced and
     /// default-only spans dropped, so the representation stays minimal.
     pub fn apply_style(&self, start: u32, end: u32, patch: SpanStyle) -> Paragraph {
-        self.restyle_with(start, end, |style| style.merged_with(patch.clone()))
+        self.restyle_with(start, end, |style| style.formatted_with(patch.clone()))
     }
 
     /// Issue #276 — the style typing at byte `at` produces (before any
@@ -6278,8 +6365,7 @@ impl Paragraph {
         /* Issue #43 — FIELD anchors shift too (they render live now;
         a stale range would repaint the wrong bytes). Typing at a
         field's start boundary stays outside (shift); strictly inside
-        grows the field (the cached result was hand-edited — the next
-        resolution overwrites it wholesale). */
+        grows the field: its result is by hand from now on (#1132). */
         self.make_room_in_fields(off, len);
         /* Issue #242 — hyperlinks follow their text the same way
         (typing at either boundary stays outside the link); a stale
@@ -6592,11 +6678,12 @@ impl Paragraph {
                     ..f.clone()
                 });
             } else if f.start <= s && f.end >= e {
-                let nf = Field {
+                let mut nf = Field {
                     start: f.start,
                     end: f.end - gap,
                     ..f.clone()
                 };
+                nf.note_by_hand();
                 if nf.start < nf.end {
                     fields.push(nf);
                 }
@@ -6735,8 +6822,8 @@ impl Paragraph {
         (see its comment). Hyperlinks and revisions remap through the
         edit each half is (issue #292, below): a link or a tracked change
         straddling the split point continues on both halves. FIELDS remap
-        (issue #43): whole-side fields survive, a field straddling the
-        split point is dropped (the atom is broken). */
+        (issue #43): whole-side fields survive, one straddling the split
+        point has its beginning left and its end right (#1133). */
         let mut fields_left = Vec::new();
         let mut fields_right = Vec::new();
         for (i, f) in self.fields.iter().enumerate() {
@@ -6773,7 +6860,13 @@ impl Paragraph {
                     end: f.end - at,
                     ..f.clone()
                 }),
-                None => {}
+                /* Issue #1133 — the field goes on over the new mark. Of two
+                that end at one place the inner one ends first. */
+                None => {
+                    let (head, tail) = f.cut_at(at);
+                    fields_left.push(head);
+                    fields_right.insert(0, tail);
+                }
             }
         }
         /* Issue #80 — inline objects travel with the half that holds
@@ -6961,6 +7054,7 @@ impl Paragraph {
                 ..f.clone()
             });
         }
+        cut_fields::join_cut_fields(&mut fields, self.fields.len());
         let mut bookmarks = self.bookmarks.clone();
         bookmarks.extend(other.bookmarks.iter().cloned());
         /* Issue #80 — both sides' inline objects survive; the tail's
@@ -7073,7 +7167,9 @@ impl Paragraph {
     /// This is the field-resolution splice primitive: the per-page
     /// reshape and the body substitution pass both run it on CLONES
     /// destined for layout — it deliberately does NOT set `dirty` or
-    /// clear `source_xml` (the model text is not being edited).
+    /// clear `source_xml` (the model text is not being edited). The source
+    /// markup goes along ([`SourceMarkup::note_replace`]): what is laid out
+    /// is read like any other text.
     pub fn with_spliced_range(&self, start: u32, end: u32, replacement: &str) -> Paragraph {
         let start = self.snap_offset(start);
         let end = self.snap_offset(end).max(start);
@@ -7101,6 +7197,13 @@ impl Paragraph {
         };
         let mut out = self.clone();
         out.text = text;
+        SourceMarkup::note_replace(
+            &mut out.source_markup,
+            self.text.len() as u32,
+            start,
+            end,
+            rep_len,
+        );
         out.spans = self
             .spans
             .iter()
@@ -7423,6 +7526,13 @@ pub struct RowProperties {
     /// ([`TableProperties::cell_spacing`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cell_spacing: Option<CellWidth>,
+    /// Issue #660 — how the row was set before a tracked change
+    /// ([`crate::PropsChange`]).
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "recorded::de_change"
+    )]
+    pub change: Option<Box<PropsChange<Self>>>,
     /// Issue #1062 — `<w:tblPrEx>`: what the row says over its table.
     /// Skipped when `None`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -7472,6 +7582,13 @@ pub struct CellProperties {
     /// Issue #84 — unmodeled `<w:tcPr>` children, verbatim. See
     /// [`GrabBag`].
     pub grab_bag: Option<Box<GrabBag>>,
+    /// Issue #660 — how the cell was set before a tracked change
+    /// ([`crate::PropsChange`]).
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "recorded::de_change"
+    )]
+    pub change: Option<Box<PropsChange<Self>>>,
 }
 
 /// Audit gap A.M8 — `<w:tblLayout w:type>`. `Autofit` (Word's
@@ -7545,6 +7662,13 @@ pub struct TableProperties {
     /// that apart. A row may say otherwise ([`RowProperties::cell_spacing`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cell_spacing: Option<CellWidth>,
+    /// Issue #660 — how the table and the widths of its columns were set before a tracked change
+    /// ([`crate::PropsChange`]).
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "recorded::de_change"
+    )]
+    pub change: Option<Box<PropsChange<Self>>>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
@@ -8358,7 +8482,7 @@ impl Table {
             match through {
                 Some(cont) => {
                     cells.push(TableCell {
-                        props: cont.props.clone(),
+                        props: cont.props.to_record(),
                         blocks: vec![Block::Paragraph(placeholder.clone())],
                         source_markup: None,
                     });
@@ -8623,6 +8747,8 @@ fn cell_formatted_like(
             // Unmodelled `<w:tcPr>` children (`<w:cnfStyle>`, `<w:hideMark>`,
             // …) stay with the cell they were read on.
             grab_bag: _,
+            // What the neighbour was before is no change of the new cell.
+            change: _,
         } = &donor.props;
         cell.props.borders = borders.clone();
         cell.props.shading = *shading;
@@ -8945,6 +9071,7 @@ impl DocumentTree {
             comment_defs: Default::default(),
             comment_ranges: Default::default(),
             deleted_comments: Vec::new(),
+            decided_revision_ids: Vec::new(),
             settings: DocumentSettings::default(),
             styles: Default::default(),
             table_styles: Default::default(),
@@ -9007,6 +9134,7 @@ impl DocumentTree {
             comment_defs: Default::default(),
             comment_ranges: Default::default(),
             deleted_comments: Vec::new(),
+            decided_revision_ids: Vec::new(),
             settings: DocumentSettings::default(),
             styles: Default::default(),
             table_styles: Default::default(),
@@ -9071,6 +9199,7 @@ impl DocumentTree {
             comment_defs: Default::default(),
             comment_ranges: Default::default(),
             deleted_comments: Vec::new(),
+            decided_revision_ids: Vec::new(),
             settings: DocumentSettings::default(),
             styles: Default::default(),
             table_styles: Default::default(),
@@ -9114,6 +9243,7 @@ impl DocumentTree {
             comment_defs: Default::default(),
             comment_ranges: Default::default(),
             deleted_comments: Vec::new(),
+            decided_revision_ids: Vec::new(),
             settings: DocumentSettings::default(),
             styles: Default::default(),
             table_styles: Default::default(),
@@ -9157,6 +9287,7 @@ impl DocumentTree {
             comment_defs: Default::default(),
             comment_ranges: Default::default(),
             deleted_comments: Vec::new(),
+            decided_revision_ids: Vec::new(),
             settings: DocumentSettings::default(),
             styles: Default::default(),
             table_styles: Default::default(),
@@ -9253,6 +9384,7 @@ impl DocumentTree {
             comment_defs: Default::default(),
             comment_ranges: Default::default(),
             deleted_comments: Vec::new(),
+            decided_revision_ids: Vec::new(),
             settings: DocumentSettings::default(),
             styles: Default::default(),
             table_styles: Default::default(),
@@ -9485,26 +9617,13 @@ impl DocumentTree {
             NoteKind::Footnote => &self.footnote_props,
             NoteKind::Endnote => &self.endnote_props,
         };
-        let merged = match section {
+        match section {
             Some(s) => match kind {
                 NoteKind::Footnote => s.footnote_props.inherit_from(doc_level),
                 NoteKind::Endnote => s.endnote_props.inherit_from(doc_level),
-            },
-            None => *doc_level,
-        };
-        let (default_pos, default_format) = match kind {
-            NoteKind::Footnote => (NotePosition::PageBottom, PageNumFormat::Decimal),
-            NoteKind::Endnote => (NotePosition::DocEnd, PageNumFormat::LowerRoman),
-        };
-        let num_format = match merged.num_format.unwrap_or(default_format) {
-            PageNumFormat::Bullet => PageNumFormat::Decimal,
-            format => format,
-        };
-        ResolvedNoteProps {
-            position: merged.position.unwrap_or(default_pos),
-            num_format,
-            num_start: merged.num_start.unwrap_or(1).max(1),
-            num_restart: merged.num_restart.unwrap_or_default(),
+            }
+            .resolved(kind),
+            None => doc_level.resolved(kind),
         }
     }
 
@@ -9534,7 +9653,7 @@ impl DocumentTree {
     /// relabelling pass at all.
     pub fn each_page_note_numbering(
         &self,
-    ) -> std::collections::HashMap<NoteAnchor, (u32, PageNumFormat)> {
+    ) -> std::collections::HashMap<NoteAnchor, Arc<ResolvedNoteProps>> {
         self.each_page_note_numbering_under(self.hidden_text())
     }
 
@@ -9543,18 +9662,17 @@ impl DocumentTree {
     pub fn each_page_note_numbering_under(
         &self,
         hidden: HiddenText<'_>,
-    ) -> std::collections::HashMap<NoteAnchor, (u32, PageNumFormat)> {
+    ) -> std::collections::HashMap<NoteAnchor, Arc<ResolvedNoteProps>> {
         let mut out = std::collections::HashMap::new();
         if self.footnote_stories.is_empty() {
             return out;
         }
         let sections = self.effective_sections();
-        let each_page: Vec<Option<(u32, PageNumFormat)>> = sections
+        let each_page: Vec<Option<Arc<ResolvedNoteProps>>> = sections
             .iter()
             .map(|s| {
                 let props = self.resolved_note_props(NoteKind::Footnote, Some(s));
-                (props.num_restart == NoteNumRestart::EachPage)
-                    .then_some((props.num_start, props.num_format))
+                (props.num_restart == NoteNumRestart::EachPage).then(|| Arc::new(props))
             })
             .collect();
         if each_page.iter().all(Option::is_none) {
@@ -9569,7 +9687,7 @@ impl DocumentTree {
                 .position(|s| r.top_block >= s.start_block && r.top_block < s.end_block)
                 .unwrap_or(sections.len().saturating_sub(1));
             if let Some(Some(rule)) = each_page.get(si) {
-                out.entry(r.anchor).or_insert(*rule);
+                out.entry(r.anchor).or_insert_with(|| rule.clone());
             }
         }
         out
@@ -10115,9 +10233,8 @@ impl DocumentTree {
             doc.path_to_last_paragraph_deep()
                 .unwrap_or(BlockPath::top(0))
         };
-        let pre = self
-            .paragraph_at_path(&target_path)
-            .map_or(&[][..], |p| p.revisions.as_slice());
+        let pre = self.paragraph_at_path(&target_path);
+        let (pre, fields) = pre.map_or((&[][..], &[][..]), |p| (&p.revisions[..], &p.fields[..]));
         let mut blocks = doc.blocks.clone();
         let _ = mutate_paragraph_in_top(&mut blocks, &target_path, |para| {
             /* `insert_text` clamps `at.offset` to `para.text.len()`
@@ -10127,6 +10244,7 @@ impl DocumentTree {
             let pre_text_len = (para.text.len() as u32).saturating_sub(len);
             let off = off_input.min(pre_text_len);
             tracked::record_insertion(para, pre, off, len, &author, &date);
+            para.corrected_in_review(fields);
         });
         doc.blocks = blocks;
         doc
@@ -10199,12 +10317,13 @@ impl DocumentTree {
                 media: self.media.clone(),
                 footnote_stories: self.footnote_stories.clone(),
                 endnote_stories: self.endnote_stories.clone(),
-                footnote_props: self.footnote_props,
-                endnote_props: self.endnote_props,
+                footnote_props: self.footnote_props.clone(),
+                endnote_props: self.endnote_props.clone(),
                 notes_dirty: self.notes_dirty.clone(),
                 comment_defs: self.comment_defs.clone(),
                 comment_ranges: self.comment_ranges.clone(),
                 deleted_comments: self.deleted_comments.clone(),
+                decided_revision_ids: self.decided_revision_ids.clone(),
                 settings: self.settings.clone(),
                 styles: self.styles.clone(),
                 table_styles: self.table_styles.clone(),
@@ -10251,12 +10370,13 @@ impl DocumentTree {
             media: self.media.clone(),
             footnote_stories: self.footnote_stories.clone(),
             endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
+            footnote_props: self.footnote_props.clone(),
+            endnote_props: self.endnote_props.clone(),
             notes_dirty: self.notes_dirty.clone(),
             comment_defs: self.comment_defs.clone(),
             comment_ranges: self.comment_ranges.clone(),
             deleted_comments: self.deleted_comments.clone(),
+            decided_revision_ids: self.decided_revision_ids.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
             table_styles: self.table_styles.clone(),
@@ -10946,12 +11066,13 @@ impl DocumentTree {
             media: self.media.clone(),
             footnote_stories: self.footnote_stories.clone(),
             endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
+            footnote_props: self.footnote_props.clone(),
+            endnote_props: self.endnote_props.clone(),
             notes_dirty: self.notes_dirty.clone(),
             comment_defs,
             comment_ranges,
             deleted_comments,
+            decided_revision_ids: self.decided_revision_ids.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
             table_styles: self.table_styles.clone(),
@@ -10990,12 +11111,13 @@ impl DocumentTree {
             media: self.media.clone(),
             footnote_stories: self.footnote_stories.clone(),
             endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
+            footnote_props: self.footnote_props.clone(),
+            endnote_props: self.endnote_props.clone(),
             notes_dirty: self.notes_dirty.clone(),
             comment_defs,
             comment_ranges: self.comment_ranges.clone(),
             deleted_comments: self.deleted_comments.clone(),
+            decided_revision_ids: self.decided_revision_ids.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
             table_styles: self.table_styles.clone(),
@@ -11582,12 +11704,13 @@ impl DocumentTree {
             media: self.media.clone(),
             footnote_stories: self.footnote_stories.clone(),
             endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
+            footnote_props: self.footnote_props.clone(),
+            endnote_props: self.endnote_props.clone(),
             notes_dirty: self.notes_dirty.clone(),
             comment_defs: self.comment_defs.clone(),
             comment_ranges: self.comment_ranges.clone(),
             deleted_comments: self.deleted_comments.clone(),
+            decided_revision_ids: self.decided_revision_ids.clone(),
             settings: self.settings.clone(),
             styles: styled.styles.clone(),
             table_styles: self.table_styles.clone(),
@@ -11691,12 +11814,13 @@ impl DocumentTree {
             media: self.media.clone(),
             footnote_stories: self.footnote_stories.clone(),
             endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
+            footnote_props: self.footnote_props.clone(),
+            endnote_props: self.endnote_props.clone(),
             notes_dirty: self.notes_dirty.clone(),
             comment_defs: self.comment_defs.clone(),
             comment_ranges: self.comment_ranges.clone(),
             deleted_comments: self.deleted_comments.clone(),
+            decided_revision_ids: self.decided_revision_ids.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
             table_styles: self.table_styles.clone(),
@@ -11764,12 +11888,13 @@ impl DocumentTree {
             media: self.media.clone(),
             footnote_stories: self.footnote_stories.clone(),
             endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
+            footnote_props: self.footnote_props.clone(),
+            endnote_props: self.endnote_props.clone(),
             notes_dirty: self.notes_dirty.clone(),
             comment_defs: self.comment_defs.clone(),
             comment_ranges: self.comment_ranges.clone(),
             deleted_comments: self.deleted_comments.clone(),
+            decided_revision_ids: self.decided_revision_ids.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
             table_styles: self.table_styles.clone(),
@@ -11963,12 +12088,13 @@ impl DocumentTree {
             media,
             footnote_stories: self.footnote_stories.clone(),
             endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
+            footnote_props: self.footnote_props.clone(),
+            endnote_props: self.endnote_props.clone(),
             notes_dirty: self.notes_dirty.clone(),
             comment_defs: self.comment_defs.clone(),
             comment_ranges: self.comment_ranges.clone(),
             deleted_comments: self.deleted_comments.clone(),
+            decided_revision_ids: self.decided_revision_ids.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
             table_styles: self.table_styles.clone(),
@@ -12418,12 +12544,13 @@ impl DocumentTree {
                 media: self.media.clone(),
                 footnote_stories: self.footnote_stories.clone(),
                 endnote_stories: self.endnote_stories.clone(),
-                footnote_props: self.footnote_props,
-                endnote_props: self.endnote_props,
+                footnote_props: self.footnote_props.clone(),
+                endnote_props: self.endnote_props.clone(),
                 notes_dirty: self.notes_dirty.clone(),
                 comment_defs: self.comment_defs.clone(),
                 comment_ranges: self.comment_ranges.clone(),
                 deleted_comments: self.deleted_comments.clone(),
+                decided_revision_ids: self.decided_revision_ids.clone(),
                 settings: self.settings.clone(),
                 styles: self.styles.clone(),
                 table_styles: self.table_styles.clone(),
@@ -12584,12 +12711,13 @@ impl DocumentTree {
             media: self.media.clone(),
             footnote_stories: self.footnote_stories.clone(),
             endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
+            footnote_props: self.footnote_props.clone(),
+            endnote_props: self.endnote_props.clone(),
             notes_dirty: self.notes_dirty.clone(),
             comment_defs: self.comment_defs.clone(),
             comment_ranges: self.comment_ranges.clone(),
             deleted_comments: self.deleted_comments.clone(),
+            decided_revision_ids: self.decided_revision_ids.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
             table_styles: self.table_styles.clone(),
@@ -12711,12 +12839,13 @@ impl DocumentTree {
                 media: self.media.clone(),
                 footnote_stories: self.footnote_stories.clone(),
                 endnote_stories: self.endnote_stories.clone(),
-                footnote_props: self.footnote_props,
-                endnote_props: self.endnote_props,
+                footnote_props: self.footnote_props.clone(),
+                endnote_props: self.endnote_props.clone(),
                 notes_dirty: self.notes_dirty.clone(),
                 comment_defs: self.comment_defs.clone(),
                 comment_ranges: self.comment_ranges.clone(),
                 deleted_comments: self.deleted_comments.clone(),
+                decided_revision_ids: self.decided_revision_ids.clone(),
                 settings: self.settings.clone(),
                 styles: self.styles.clone(),
                 table_styles: self.table_styles.clone(),
@@ -12745,37 +12874,11 @@ impl DocumentTree {
         once, by `split_at`, issue #292): Enter inside a reviewer's
         pending insertion used to turn the typed text into plain,
         unreviewable text. */
-        /* Issue #857 — hidden text that ends the paragraph stays in it, and
-        the new one takes the formatting of the text that shows. */
         let layer = self.table_layer_at(&at.path);
         let hidden = self.hidden_text();
         let hidden = hidden.in_table_cell(layer.as_ref());
-        let typed = hidden.typing_style(p, at.offset, &self.char_styles);
-        let offset = hidden.visible(p).past_hidden_tail(at.offset);
+        let ((left, right), offset) = self.enter_halves(p, at.offset, &hidden, recorded);
         let at = LogicalPos { offset, ..at };
-        /* Issue #273 — and the controls of the line it goes through. */
-        let ready = control_split::ready_for_enter(p, p.snap_offset(at.offset));
-        let (p, lifted) = match &ready {
-            Some((p, lifted)) => (p, Some(lifted)),
-            None => (p, None),
-        };
-        let (mut left, mut right) = p.split_typing(at.offset, typed, ControlCut::Enter);
-        self.name_halves(&left, &mut right);
-        if let Some(lifted) = lifted {
-            lifted.stand_around(&mut left, &mut right);
-        }
-        /* Issue #277 — Word's "next style" rule: Enter at the very END of a
-        paragraph begins the new one in its style's `<w:next>` (Heading 1 ->
-        Normal), without the formatting of the old one (issue #294,
-        `next_style`); a split anywhere else keeps the style on both halves
-        (`split_at`). */
-        if let Some(next) = self.next_style_at(&at) {
-            /* Of an empty paragraph, and of one that is all new, a rejection
-            leaves this mark alone. */
-            let unmodeled = !(recorded && section_change::all_inserted(p));
-            let cascade = self.style_cascade();
-            right.begin_in_style(next, &cascade, &self.style_defaults, unmodeled);
-        }
         replace_block_in_top(&mut blocks, &at.path, Block::Paragraph(left));
         insert_block_after_path_in_top(&mut blocks, &at.path, Block::Paragraph(right));
         let mut split = Self {
@@ -12786,12 +12889,13 @@ impl DocumentTree {
             media: self.media.clone(),
             footnote_stories: self.footnote_stories.clone(),
             endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
+            footnote_props: self.footnote_props.clone(),
+            endnote_props: self.endnote_props.clone(),
             notes_dirty: self.notes_dirty.clone(),
             comment_defs: self.comment_defs.clone(),
             comment_ranges: self.comment_ranges.clone(),
             deleted_comments: self.deleted_comments.clone(),
+            decided_revision_ids: self.decided_revision_ids.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
             table_styles: self.table_styles.clone(),
@@ -12892,7 +12996,7 @@ impl DocumentTree {
         let blocks_in = roomy.as_deref().unwrap_or(blocks_in);
         let fitted = crate::nesting::fit_fragment_at(blocks_in, &target);
         let new_text = |b: &Block| match b {
-            Block::Paragraph(p) => Block::Paragraph(strip_section_marker(p.clone())),
+            Block::Paragraph(p) => Block::Paragraph(p.clone().pasted()),
             table => table.clone(),
         };
         let pasted = fitted.iter().map(new_text).collect();
@@ -12918,13 +13022,26 @@ impl DocumentTree {
             }
         }
         let above = self.paste_goes_above(target, offset, &pasted);
+        /* Issue #1110 — struck text is no text: what the paste makes of the
+        one paragraph the lines around it will be. */
+        let like = review.and_then(|stamp| {
+            let at = LogicalPos::new(target.clone(), offset);
+            let (one, at) = self.paragraph_when_accepted(&at)?;
+            let parts = self.pasted_into(&one, at, &pasted, above, None).blocks;
+            Some((parts, stamp))
+        });
         let Pasted { blocks, caret } = self.pasted_into(into, offset, &pasted, above, review);
+        let like = like.filter(|(parts, _)| parts.len() == blocks.len());
         let (container, idx) = split_block_path(target);
         let last = idx + blocks.len() as u32 - 1;
         let caret = LogicalPos::new(block_path_in(&container, last), caret);
         let mut out = self.clone();
         if splice_block_in_top(&mut out.blocks, target, blocks).is_none() {
             return (self.clone(), LogicalPos::new(target.clone(), offset));
+        }
+        if let Some((parts, stamp)) = &like {
+            let parts = parts.iter().map(Block::as_paragraph);
+            out = out.with_parts_set_like(target, parts, *stamp);
         }
         let mut out = out.with_list_markers_refreshed();
         /* Issue #252 — comment anchors follow the text around the paste:
@@ -13279,12 +13396,13 @@ impl DocumentTree {
             media: self.media.clone(),
             footnote_stories: self.footnote_stories.clone(),
             endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
+            footnote_props: self.footnote_props.clone(),
+            endnote_props: self.endnote_props.clone(),
             notes_dirty: self.notes_dirty.clone(),
             comment_defs: self.comment_defs.clone(),
             comment_ranges: self.comment_ranges.clone(),
             deleted_comments: self.deleted_comments.clone(),
+            decided_revision_ids: self.decided_revision_ids.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
             table_styles: self.table_styles.clone(),
@@ -16464,6 +16582,28 @@ impl UndoStack {
             self.cursor = self.cursor.saturating_sub(1);
         }
         self.revision += 1;
+    }
+
+    /// Issue #447 — change what is no step of the history, something about
+    /// the FILE: no Undo brings it back and no Redo takes it away.
+    pub fn change_every_step(&mut self, change: impl Fn(&mut DocumentTree)) {
+        if self.refuses_edits() {
+            return;
+        }
+        self.snapshots.iter_mut().for_each(change);
+        self.revision += 1;
+    }
+
+    /// Issue #1343 — the history begins anew with the document as it is.
+    pub fn forget_history(&mut self) {
+        if self.refuses_edits() {
+            return;
+        }
+        self.snapshots.truncate(self.cursor + 1);
+        self.snapshots.drain(..self.cursor);
+        self.step_ids = vec![next_undo_step_id()];
+        self.cursor = 0;
+        self.coalesce = false;
     }
 
     pub fn undo(&mut self) -> bool {
@@ -20508,6 +20648,7 @@ mod tests {
             comment_defs: Default::default(),
             comment_ranges: Default::default(),
             deleted_comments: Vec::new(),
+            decided_revision_ids: Vec::new(),
             settings: DocumentSettings::default(),
             styles: Default::default(),
             table_styles: Default::default(),
@@ -20956,9 +21097,13 @@ mod tests {
         let (l2, r2) = p.split_at(5);
         assert_eq!((l2.fields[0].start, l2.fields[0].end), (2, 4));
         assert!(r2.fields.is_empty());
-        /* Split inside — straddler drops on both sides. */
+        /* Split inside — one field over both (issue #1133), and one again
+        in one paragraph. */
         let (l3, r3) = p.split_at(3);
-        assert!(l3.fields.is_empty() && r3.fields.is_empty());
+        let half = |p: &Paragraph| (p.fields[0].start, p.fields[0].end, p.fields[0].span);
+        assert_eq!(half(&l3), (2, 3, Some(FieldSpan::Head)));
+        assert_eq!(half(&r3), (0, 1, Some(FieldSpan::Tail)));
+        assert_eq!(half(&l3.concat(&r3)), (2, 4, None));
         /* Concat — tail's field shifts right by head len. */
         let head = Paragraph {
             text: "head ".into(),
@@ -21331,6 +21476,28 @@ mod undo_history_tests {
             s.current_step(),
             "ids are process-unique"
         );
+    }
+
+    /// Issues #447 / #1343 — what belongs to the file has no history of its
+    /// own, and a history can end without the document.
+    #[test]
+    fn the_whole_history_changes_or_ends() {
+        let mut s = stack_with(2, 3); /* "0" "1" "2" */
+        assert!(s.undo());
+        let revision = s.revision();
+        s.change_every_step(|doc| doc.settings.mirror_margins = true);
+        assert!(s.revision() > revision, "another current document");
+        assert!(s.current().settings.mirror_margins);
+        assert!(s.undo() && s.current().settings.mirror_margins);
+        assert!(s.redo() && s.redo() && s.current().settings.mirror_margins);
+        assert!(s.undo());
+        let step = s.current_step().unwrap();
+        s.forget_history();
+        assert_eq!((text(s.current()), s.depth()), ("1", 1));
+        assert!(!s.has_step(step) && !s.undo() && !s.redo());
+        s.push(DocumentTree::from_text("next"));
+        assert!(s.undo());
+        assert_eq!(text(s.current()), "1");
     }
 
     /// Issue #774 — an armed push amends the current step: same id, same

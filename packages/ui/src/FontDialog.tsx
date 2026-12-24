@@ -20,9 +20,9 @@
  * mark (`fontSlots.ts`).
  *
  * Apply: per slot, only the fields the user changed go out, as ONE
- * `APPLY_FORMATTING` with that slot (`cmd.setSlotFormat`) — at most two
- * undo steps, and a mixed selection keeps every attribute nobody
- * touched. A changed family is loaded just in time first
+ * `APPLY_FORMATTING` with that slot (`cmd.setSlotFormat`), or one for
+ * both when both are given the same — at most two undo steps, and a mixed
+ * selection keeps every attribute nobody touched. A changed family is loaded just in time first
  * (`registry.ensureFont`). The range is the engine's live selection; a
  * collapsed caret arms the formatting for the next keystroke. An
  * `Event::Error` reply is shown inline and the dialog stays open.
@@ -36,17 +36,25 @@
  * Every control carries `data-nge-command="APPLY_FORMATTING"` (the
  * issue #342 parity matrix) and `data-nge-font-slot` for tests.
  */
-import { createEffect, createSignal, For, Show, untrack, type Component } from 'solid-js';
+import {
+    createEffect,
+    createSignal,
+    createUniqueId,
+    For,
+    Show,
+    untrack,
+    type Component,
+} from 'solid-js';
 import { createStore } from 'solid-js/store';
 import {
     createEditorCommands,
     createEditorState,
-    tError,
     useFontRegistry,
     type FontSlot,
     type SlotFormatPatch,
 } from '@nge/core';
 import { Dialog } from './Dialog';
+import { refusalText } from './ErrorToast';
 import { effectsPatch, effectsProblem, effectsSeed, NO_EFFECTS } from './fontEffects';
 import { FontEffectsSection } from './FontEffectsSection';
 import {
@@ -54,10 +62,12 @@ import {
     MIN_PT,
     roundPt,
     sizeProblem,
+    slotCommands,
     slotPatch,
     slotSeed,
     type SlotDraft,
 } from './fontSlots';
+import { FontOptions } from './FontOptions';
 import { slotFromTheme } from './fontSourceMarkers';
 import { t } from './language';
 import { NumberField } from './NumberField';
@@ -119,6 +129,7 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
     const cmd = createEditorCommands();
     const state = createEditorState();
     const registry = useFontRegistry();
+    const form = createUniqueId();
 
     const [drafts, setDrafts] = createStore<Record<SlotKey, SlotDraft>>({
         latin: { ...EMPTY },
@@ -162,7 +173,7 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
         });
     });
 
-    const inRegistry = (id: string | undefined) => registry.fonts().some((f) => f.id === id);
+    const inRegistry = (id: string | undefined) => id !== undefined && registry.offers(id);
 
     const patchFor = (key: SlotKey): SlotFormatPatch => {
         const patch = slotPatch(seeds()[key], drafts[key]);
@@ -187,12 +198,14 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
         setBusy(true);
         setError(null);
         try {
-            for (const { key, slot } of SLOTS) {
-                const patch = patchFor(key);
+            for (const [slot, patch] of slotCommands(patchFor('latin'), patchFor('complex_script'))) {
                 if (Object.keys(patch).length === 0) continue;
-                if (patch.fontFamily !== undefined) await registry.ensureFont(patch.fontFamily);
+                if (patch.fontFamily !== undefined) {
+                    await registry.ensureFont(patch.fontFamily);
+                    patch.fontFamily = registry.nameOf(patch.fontFamily);
+                }
                 const evt = await cmd.setSlotFormat(slot, patch);
-                if (evt.type === 'ERROR') throw new Error(tError(evt.message));
+                if (evt.type === 'ERROR') throw new Error(refusalText(evt));
             }
             props.onClose();
         } catch (e) {
@@ -218,10 +231,10 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
                     </button>
                     <button
                         class="nge-btn nge-btn--primary"
-                        type="button"
+                        type="submit"
+                        form={form}
                         disabled={busy()}
                         data-nge-command="APPLY_FORMATTING"
-                        onClick={() => void apply()}
                     >
                         {t('Apply')}
                     </button>
@@ -229,7 +242,9 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
             }
         >
             <form
+                id={form}
                 class="nge-form nge-font-dialog"
+                noValidate
                 onSubmit={(e) => {
                     e.preventDefault();
                     void apply();
@@ -245,7 +260,6 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
                                 id={s.id}
                                 slot={s.slot}
                                 draft={drafts[s.key]}
-                                fonts={registry.fonts()}
                                 placeholder={!inRegistry(seeds()[s.key].family)}
                                 seed={seeds()[s.key]}
                                 onFamily={(v) => setDrafts(s.key, 'family', v)}
@@ -278,7 +292,6 @@ const SlotSection: Component<{
     slot: FontSlot;
     draft: SlotDraft;
     seed: SlotSeed;
-    fonts: ReadonlyArray<{ id: string; label: string }>;
     /** The seed family is not a registry font: offer it as a disabled
      *  placeholder option so the select can show it. */
     placeholder: boolean;
@@ -289,10 +302,12 @@ const SlotSection: Component<{
 }> = (props) => {
     /* The select's value is synced in a user effect, after the option
        list rendered (a `value` binding could run first). */
+    const registry = useFontRegistry();
     let familyEl: HTMLSelectElement | undefined;
     createEffect(() => {
         const id = props.draft.family;
-        void props.fonts.length;
+        registry.fonts();
+        registry.groups();
         void props.placeholder;
         void props.seed.family;
         if (!familyEl) return;
@@ -327,9 +342,7 @@ const SlotSection: Component<{
                                 {props.seed.name}
                             </option>
                         </Show>
-                        <For each={props.fonts}>
-                            {(f) => <option value={f.id}>{f.label}</option>}
-                        </For>
+                        <FontOptions />
                     </select>
                     <Show when={themeMarker()}>
                         <span

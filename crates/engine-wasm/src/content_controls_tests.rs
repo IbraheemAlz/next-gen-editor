@@ -1142,6 +1142,7 @@ fn caption(picture: Option<BridgeLogicalPos>) -> Command {
         above: false,
         without_label: false,
         picture,
+        chapter: None,
     }
 }
 
@@ -1245,6 +1246,7 @@ fn a_selection_with_a_locked_control_is_not_replaced() {
         ("reference", reference("Place")),
         ("picture", picture(line::FIXED, len)),
         ("column break", Command::InsertColumnBreak),
+        ("text wrapping break", Command::InsertTextWrappingBreak),
         (
             "page break",
             Command::InsertPageBreak {

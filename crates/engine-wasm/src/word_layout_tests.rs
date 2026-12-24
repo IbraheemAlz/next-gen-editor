@@ -380,7 +380,13 @@ fn the_blank_sheet_is_empty_counted_and_printed() {
 
     let mut e = e;
     let conformance = bridge::PdfConformance::A1b;
-    match apply(&mut e, Command::ExportPdf { conformance }) {
+    match apply(
+        &mut e,
+        Command::ExportPdf {
+            conformance,
+            page_background: None,
+        },
+    ) {
         Event::PdfExported { pages, .. } => assert_eq!(pages, 3, "printed sheets"),
         other => panic!("export: {other:?}"),
     }
@@ -455,7 +461,13 @@ fn a_page_break_in_a_table_cell_is_not_read() {
     let tree = format!("{:?}", apply(&mut e, Command::RequestAccessibilityDelta));
     assert!(tree.contains("beforeafter"), "{tree}");
     let conformance = bridge::PdfConformance::Ua1;
-    let Event::PdfExported { bytes, .. } = apply(&mut e, Command::ExportPdf { conformance }) else {
+    let Event::PdfExported { bytes, .. } = apply(
+        &mut e,
+        Command::ExportPdf {
+            conformance,
+            page_background: None,
+        },
+    ) else {
         panic!("export");
     };
     let text = format_pdf::test_support::extracted_text(&bytes).concat();

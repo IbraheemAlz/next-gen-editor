@@ -529,3 +529,13 @@ export async function burst(page: Page, steps: BurstStep[]): Promise<void> {
         }
     }, steps);
 }
+
+/** What the row of the style `name` offers behind its "…" (issue #1299), the
+ *  style menu opened for it: `Edit style…`, `Update Heading 1 to match
+ *  selection`. */
+export async function styleTool(page: Page, name: string, tool: string): Promise<Locator> {
+    const trigger = page.locator('.nge-styles__trigger');
+    if ((await trigger.getAttribute('aria-expanded')) !== 'true') await trigger.click();
+    await page.getByRole('menuitem', { name: `More for ${name}`, exact: true }).click();
+    return page.getByRole('menuitem', { name: tool, exact: true });
+}

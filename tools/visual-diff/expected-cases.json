@@ -7,6 +7,7 @@
         "cell-paragraph-decor",
         "cell-text",
         "charts",
+        "charts-report",
         "docx-round-trip",
         "drop-cap",
         "editing-arabic",

@@ -130,7 +130,7 @@ fn a_shared_page_goes_on_counting() {
         num_restart: Some(NoteNumRestart::EachSect),
         ..Default::default()
     };
-    section.footnote_props = props;
+    section.footnote_props = props.clone();
     d.body_section.footnote_props = props;
     end.section_end = Some(Box::new(section));
     d.blocks = vec![

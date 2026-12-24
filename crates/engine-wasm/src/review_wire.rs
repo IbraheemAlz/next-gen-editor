@@ -31,6 +31,7 @@ impl Engine {
             Command::ExtendSelection { to, .. } => to_page(to),
             Command::GetCaptionContext {
                 picture: Some(picture),
+                ..
             } => to_page(picture),
             Command::GoToPlace {
                 place: bridge::DocumentPlace::Heading { path },
@@ -174,6 +175,7 @@ impl Engine {
             | Event::Pong
             | Event::Log { .. }
             | Event::FontLoaded { .. }
+            | Event::DocumentFonts { .. }
             | Event::GlyphPainted { .. }
             | Event::ShapedAndPainted { .. }
             | Event::PageRendered { .. }
@@ -212,7 +214,8 @@ impl Engine {
             | Event::CanvasContext { .. }
             | Event::MissingGlyphs { .. }
             | Event::MathFontWanted
-            | Event::DocumentPassword { .. } => {}
+            | Event::DocumentPassword { .. }
+            | Event::ChartData { .. } => {}
         }
     }
 

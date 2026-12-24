@@ -217,46 +217,20 @@ fn a_first_turn_adds_the_transform() {
     );
 }
 
-/// The size of a turned frame is told from its bounding box by the picture's
-/// own extent: with a new turn the two are written equal, or the next reader
-/// takes the one for the other.
+/// Issue #868 - `<wp:extent>` is the unturned frame whatever the angle: a turn
+/// leaves both sizes as the source says them, also where they differ.
 #[test]
-fn a_new_turn_makes_the_two_extents_agree() {
+fn a_turn_writes_no_size() {
+    let own = r#"<a:ext cx="914400" cy="1828800"/>"#;
     let src = drawing(INLINE, "</wp:inline>", "")
         .replace(r#"rot="5400000" "#, "")
-        .replace(
-            r#"<a:ext cx="1828800" cy="914400"/>"#,
-            r#"<a:ext cx="914400" cy="1828800"/>"#,
-        );
+        .replace(r#"<a:ext cx="1828800" cy="914400"/>"#, own);
     let mut obj = object(&src);
     frame(&mut obj, |f| f.rotation = 5_400_000);
     let got = patched(&obj, &src);
-    assert!(
-        got.contains(r#"<wp:extent cx="1828800" cy="914400"/>"#),
-        "{got}"
-    );
-    assert!(
-        got.contains(r#"<a:ext cx="1828800" cy="914400"/>"#),
-        "{got}"
-    );
-}
-
-/// A producer that writes the bounding box as the extent gets the box of the
-/// new turn, and the plain size when the picture stands upright.
-#[test]
-fn a_bounding_box_extent_follows_the_turn() {
-    let src = drawing(INLINE, "</wp:inline>", "").replacen(
-        r#"<wp:extent cx="1828800" cy="914400"/>"#,
-        r#"<wp:extent cx="914400" cy="1828800"/>"#,
-        1,
-    );
-    let mut obj = object(&src);
-    frame(&mut obj, |f| f.rotation = 0);
-    let got = patched(&obj, &src);
-    assert!(
-        got.contains(r#"<wp:extent cx="1828800" cy="914400"/>"#),
-        "{got}"
-    );
+    assert!(got.contains(r#"rot="5400000""#), "{got}");
+    assert!(got.contains(r#"<wp:extent cx="1828800" cy="914400"/>"#));
+    assert!(got.contains(own), "{got}");
 }
 
 /// Issue #869 - a new wrap is one element and one attribute.

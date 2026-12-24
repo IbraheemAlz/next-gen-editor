@@ -18,6 +18,7 @@ import { createDraftInput } from './createDraftInput';
 import { focusEditorInput } from './focus';
 import { leaveOnPress } from './leaveOnPress';
 import { measureText, PT_PER, typedPoints, type MeasureUnit } from './measure';
+import { showNumber } from './numberKeys';
 
 export interface ToolbarNumberProps {
     /** In front of the box. */
@@ -29,7 +30,7 @@ export interface ToolbarNumberProps {
     value: number | undefined;
     unit: MeasureUnit;
     step: number;
-    /** The limits, points. */
+    /** The limits of its arrows, points. */
     min: number;
     max: number;
     disabled: boolean;
@@ -45,12 +46,13 @@ export const ToolbarNumber: Component<ToolbarNumberProps> = (props) => {
     const draft = createDraftInput((raw) => {
         /* What the box shows is rounded: it goes back only when edited. */
         if (raw === shown()) return;
-        const pt = typedPoints(raw, props.unit, props.min, props.max);
+        /* Beyond the limits the engine refuses, and the toast says so. */
+        const pt = typedPoints(raw, props.unit, -Infinity, Infinity);
         return pt === undefined ? undefined : props.onCommit(pt);
     });
     createEffect(() => {
         const engine = shown();
-        if (!draft.editing() && el) el.value = engine;
+        if (!draft.editing() && el) showNumber(el, engine);
     });
     leaveOnPress(() => el, draft.editing);
     /* Enter and Escape give the focus back themselves: the `change` their
@@ -69,6 +71,7 @@ export const ToolbarNumber: Component<ToolbarNumberProps> = (props) => {
                 ref={el}
                 class="nge-ribbon__number"
                 type="number"
+                data-nge-typed=""
                 min={props.min / PT_PER[props.unit]}
                 max={props.max / PT_PER[props.unit]}
                 step={props.step}

@@ -34,7 +34,7 @@ import {
     type ErrorEventLike,
     type ErrorKind,
 } from '@nge/core';
-import { isShownByItsControl } from './errorOwners';
+import { isShownByItsControl, saysItself, unlessSaid } from './errorOwners';
 import './ErrorToast.css';
 
 /** `ErrorKind` -> the user-facing sentence (what happened + what to do).
@@ -82,6 +82,9 @@ export const ERROR_TOAST_COPY: Partial<Record<ErrorKind, string>> = {
         'This equation holds something the editor cannot change yet, so it stays as it is — delete it and insert a new one to replace it.',
     PicturesTooLarge:
         'With these pictures the document would get too large to be opened again, so nothing was changed — make the pictures smaller first.',
+    StyleNameTaken: 'There is a style with this name already — choose another one.',
+    StyleNameInvalid:
+        'A style needs a name of 1 to 253 characters without a comma, a semicolon, a backslash or a brace.',
 };
 
 /** Kinds the toast deliberately does not cover: a surface of their own
@@ -128,6 +131,8 @@ export const ERROR_KIND_PRESENTATION: Record<ErrorKind, 'toast' | 'own'> = {
     FormFieldFull: 'toast',
     EquationReadOnly: 'toast',
     PicturesTooLarge: 'toast',
+    StyleNameTaken: 'toast',
+    StyleNameInvalid: 'toast',
     PackageTooLarge: 'own',
     EncryptedDocument: 'own',
     WrongPassword: 'own',
@@ -142,8 +147,10 @@ const ownWords = (error: { message: string }): string =>
 
 /** What a surface that stays open on a refusal (a dialog) says about it: the
  *  toast's sentence, else the engine's own. What is in the way
- *  (`UnsupportedHere`) only the engine's own says, where it has the words. */
+ *  (`UnsupportedHere`) only the engine's own says, where it has the words.
+ *  Nobody else says it then. */
 export function refusalText(error: { kind?: ErrorKind | undefined; message: string }): string {
+    saysItself(error);
     const own = ownWords(error);
     const said = tEngine(own);
     if (error.kind === 'UnsupportedHere' && (interfaceLanguage() === 'en' || said !== own)) {
@@ -179,15 +186,18 @@ export const ErrorToast: Component<ErrorToastProps> = (props) => {
     const [message, setMessage] = createSignal<string | undefined>(undefined);
     let timer: ReturnType<typeof setTimeout> | undefined;
 
-    createEffect(() => {
-        const text = toastMessageFor(state.lastError(), { ...ERROR_TOAST_COPY, ...props.copy });
-        if (text === undefined) return;
+    const say = (text: string) => {
         setMessage(text);
         if (timer !== undefined) clearTimeout(timer);
         timer = setTimeout(() => {
             timer = undefined;
             setMessage(undefined);
         }, props.durationMs ?? 4000);
+    };
+    createEffect(() => {
+        const error = state.lastError();
+        const text = toastMessageFor(error, { ...ERROR_TOAST_COPY, ...props.copy });
+        if (error !== undefined && text !== undefined) unlessSaid(error, () => say(text));
     });
     onCleanup(() => {
         if (timer !== undefined) clearTimeout(timer);

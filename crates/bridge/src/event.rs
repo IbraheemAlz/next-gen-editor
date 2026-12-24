@@ -5,13 +5,13 @@ use tsify_next::Tsify;
 
 use crate::command::{
     BorderEdges, BridgeCellBorders, BridgeDropCap, BridgeTabStop, FontSlot, HeaderFooterArea,
-    LineNumberRestart, ListFormat, ListKind, ListScheme, PageBorderPages, PageOrientation,
-    PageVerticalAlignment,
+    LineNumberRestart, ListFormat, ListKind, ListScheme, NoteNumbering, PageBorderPages,
+    PageOrientation, PageVerticalAlignment,
 };
 use crate::common::{
-    Alignment, BlockPath, BridgeColumn, BridgePageMarks, Color, ControlState, Direction, DocFormat,
-    FontPriority, ImageRect, LogicalPos, LogicalRange, PictureDetails, Rect, RendererDowngrade,
-    Script, SelectionKind, TextAttrs,
+    Alignment, BlockPath, BridgeColumn, BridgePageMarks, ChartData, Color, ControlState, Direction,
+    DocFormat, FontPriority, ImageRect, LogicalPos, LogicalRange, PictureDetails, Rect,
+    RendererDowngrade, Script, SelectionKind, TextAttrs,
 };
 use crate::password::FilePasswordState;
 use crate::review::{ChangeBar, MarkupView};
@@ -59,6 +59,11 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[tsify(optional)]
         substituted: Vec<FontSubstitution>,
+        /// Issue #1307 — what the file says of itself; absent for a font that
+        /// was taken away.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        face: Option<LoadedFace>,
     },
     GlyphPainted {
         font_id: String,
@@ -820,6 +825,16 @@ pub enum Event {
         details: Option<PictureDetails>,
     },
 
+    /// Issue #947 — reply to [`crate::Command::GetChart`]. No `data`: a chart
+    /// whose numbers this editor does not change (points with x values of
+    /// their own, a kind it does not draw). `locked`: only its looks can be
+    /// changed, its numbers belong to cells it cannot write.
+    ChartData {
+        #[tsify(optional)]
+        data: Option<ChartData>,
+        locked: bool,
+    },
+
     /// Issue #658 — reply to [`crate::Command::GetStyleGallery`]: the
     /// paragraph styles a style menu lists, in display order (quick styles
     /// first). `engine::DocumentTree::style_gallery` decides membership,
@@ -833,6 +848,10 @@ pub enum Event {
         /// listed apart (`StyleGalleryEntry::character_half`).
         #[serde(default)]
         character_styles: Vec<StyleGalleryEntry>,
+        /// Issue #1298 — a part of one paragraph's text is selected: a style
+        /// made from it is a character style, unless the user wants another.
+        #[serde(default)]
+        part_of_paragraph: bool,
     },
 
     /// Issue #866 — reply to [`crate::Command::GetCaptionContext`].
@@ -842,6 +861,11 @@ pub enum Event {
         rtl: bool,
         /// The labels the document's captions use, in document order.
         labels: Vec<CaptionLabel>,
+        /// Issue #1035 — the chapter such a caption is in, when the question
+        /// named a heading level and the document has such a heading.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        chapter: Option<ChapterNumber>,
     },
 
     /// Issue #866 — reply to [`crate::Command::GetReferenceTargets`].
@@ -1165,6 +1189,13 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[tsify(optional)]
         families: Vec<String>,
+        /// Issue #907 - those of them that letters of the document are set in
+        /// and that are drawn in a font of other widths. Said when the document
+        /// is read whole: opened, or another face is there. Additive: skipped
+        /// on the wire when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[tsify(optional)]
+        replaced: Vec<String>,
     },
 
     /// Issue #858 — the document holds a formula, on whatever page, and no
@@ -1181,6 +1212,17 @@ pub enum Event {
     /// holds the password.
     DocumentPassword {
         state: FilePasswordState,
+    },
+
+    /// Issue #1306 — the fonts the open document brings along. Broadcast ahead
+    /// of the reply to the command that changed them (another document, a
+    /// recovery).
+    DocumentFonts {
+        /// The families drawn with the document's own files, as it spells
+        /// them.
+        families: Vec<String>,
+        /// Those with a file that is not used.
+        refused: Vec<RefusedFont>,
     },
 }
 
@@ -1255,6 +1297,16 @@ pub struct CaptionLabel {
     pub above: Vec<String>,
     /// The number of one made below.
     pub below: Vec<String>,
+}
+
+/// Issue #1035 — the number of the chapter a caption is in; "0" where its
+/// heading has none.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+pub struct ChapterNumber {
+    /// Of a caption made above.
+    pub above: String,
+    /// Of one made below.
+    pub below: String,
 }
 
 /// Issue #133 — what a pointer resting on a note's reference is shown.
@@ -1599,11 +1651,18 @@ error_kinds! {
     /// ([`crate::MarkupView::Original`]), where an edit would not show.
     /// Nothing was changed.
     OriginalView,
+    /// Issue #1298 — a style of the document, or one of Word's own, has the
+    /// name asked for (two names that differ in case only are one).
+    StyleNameTaken,
+    /// Issue #1298 — a style cannot have the name: it is empty, longer than
+    /// 253 characters, or holds a comma, a semicolon, a backslash or a brace.
+    StyleNameInvalid,
 }
 
 /// Issue #345 — an enforced editing restriction (`w:documentProtection`
 /// `w:edit`, spelled as in OOXML on the wire).
 #[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[serde(rename_all = "camelCase")]
 pub enum ProtectionMode {
     /// No edits at all.
@@ -1731,6 +1790,18 @@ pub enum ReadWarningKind {
     /// Issue #1193 — nothing went wrong: the file has macros. They stay in
     /// it and are never run here.
     MacrosNotRun,
+    /// Issue #496 — a damaged file was opened as far as it can be read
+    /// ([`crate::PackageLimitsOverride::repair`]), and part of this is missing
+    /// or not what it was (the detail names the parts of the file): the text.
+    DamagedText,
+    /// Issue #496 — likewise: headers, footers or notes.
+    DamagedStory,
+    /// Issue #496 — likewise: pictures; a grey one stands in for a lost one.
+    DamagedPicture,
+    /// Issue #496 — likewise: styles, lists, settings or the theme.
+    DamagedLook,
+    /// Issue #496 — likewise: anything else in the file.
+    DamagedPart,
 }
 
 /// Issue #579 - one picture blob a [`Event::ClipboardPayload`] carries:
@@ -1897,6 +1968,9 @@ pub enum ExportNoteKind {
     TextNotDrawable,
     /// Glyphs without a usable position or size (issue #681).
     TextNotPlaceable,
+    /// Text in a font that may not or cannot be put into a file (issues
+    /// #1307 / #632), written in another one: [`ExportNote::fonts`].
+    FontNotEmbeddable,
     /// See-through fills or lines of drawings (issue #856), written opaque
     /// because this kind of PDF allows no transparency (PDF/A-1b, PDF/X-3):
     /// what lies under them does not show.
@@ -1932,6 +2006,11 @@ pub struct ExportNote {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[tsify(optional)]
     pub characters: Vec<String>,
+    /// The families of an [`ExportNoteKind::FontNotEmbeddable`] entry. Never
+    /// sent anywhere. Skipped when empty (every other kind).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[tsify(optional)]
+    pub fonts: Vec<String>,
 }
 
 impl Event {
@@ -2170,6 +2249,15 @@ pub struct BridgeSectionGeometry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub page_number_start: Option<u32>,
+    /// Issue #1339 — how the section's notes are numbered; absent when as Word
+    /// does it by itself (footnotes 1, 2, 3, endnotes i, ii, iii, through the
+    /// whole document). Additive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub footnote_numbering: Option<NoteNumbering>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub endnote_numbering: Option<NoteNumbering>,
     /// Issue #610 — the DOCUMENT-wide `<w:mirrorMargins/>` state:
     /// `margin_left_pt` / `margin_right_pt` are the inside / outside
     /// margins, and an even page has them the other way round. Additive.
@@ -2190,6 +2278,19 @@ pub struct BridgeSectionGeometry {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[tsify(optional)]
     pub mixed: Vec<SectionPart>,
+    /// Issue #1142 — the text area the caret stands in: what the ruler shows.
+    #[serde(default)]
+    #[tsify(optional)]
+    pub caret_area: Option<BridgeTextArea>,
+}
+
+/// A text area on its page: a column, the inside of a table cell, of a note or
+/// of a text box.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq)]
+pub struct BridgeTextArea {
+    /// From the left edge of the paper.
+    pub left_pt: f32,
+    pub width_pt: f32,
 }
 
 /// A part of a section's page setup the selected sections can differ in
@@ -2309,6 +2410,11 @@ pub struct AttrsMixed {
     #[serde(default)]
     #[tsify(optional)]
     pub small_caps: Option<bool>,
+    /// Issue #1154 — the selection holds text in more than one language of
+    /// one script: the language list shows blank.
+    #[serde(default)]
+    #[tsify(optional)]
+    pub language: Option<bool>,
 }
 
 /// Issue #423 — where a script slot's resolved family came from (the
@@ -2357,6 +2463,31 @@ pub struct FontSubstitution {
     /// (same advance widths, so line breaks follow the original); `false`
     /// for a closest-style pick (every Arabic row).
     pub metric_compatible: bool,
+}
+
+/// Issue #1307 — which face of which family a font file is
+/// ([`Event::FontLoaded`]).
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+pub struct LoadedFace {
+    /// The name a document says for it, as fonts are listed.
+    pub family: String,
+    pub bold: bool,
+    pub italic: bool,
+}
+
+/// Issue #1306 — a font that is not used ([`Event::DocumentFonts`]).
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+pub struct RefusedFont {
+    pub family: String,
+    pub reason: FontRefusal,
+}
+
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FontRefusal {
+    /// Its maker does not let it travel in a document (`OS/2` `fsType`).
+    Restricted,
+    /// The file is damaged, missing or too large.
+    Unreadable,
 }
 
 /// Issue #474 — a weight and slant the document asks of a family and no loaded
@@ -2437,7 +2568,7 @@ pub struct BridgeSlotFormats {
 }
 
 /// Font vertical metrics, scaled to a requested pixel size.
-#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug)]
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default)]
 pub struct FontMetrics {
     pub units_per_em: u16,
     pub ascent: f32,
@@ -3245,12 +3376,14 @@ mod a11y_note_wire_tests {
                     count: 2,
                     formats: vec!["EMF".into(), "SVG".into()],
                     characters: vec![],
+                    fonts: vec![],
                 },
                 ExportNote {
                     kind: ExportNoteKind::TextNotDrawable,
                     count: 7,
                     formats: vec![],
                     characters: vec!["\u{2714}".into()],
+                    fonts: vec![],
                 },
             ],
         })

@@ -145,7 +145,7 @@ ArrowLeft and ArrowRight are **visual** motions, not logical. They follow the sc
 | LTR (English-led) | logical Backward (offset−) | logical Forward (offset+) |
 | RTL (Arabic-led) | logical Forward (offset+) | logical Backward (offset−) |
 
-`[TODO]` — Implement BiDi-aware arrow mapping. The engine already knows the paragraph's resolved direction (`ParagraphBox.direction` from layout); plumb it into `do_move_caret` via the caret's host paragraph.
+`[DONE]` — a press never moves the caret against its key and never rests before the end of the text; from one end of a line to the other every place of the text is met once (issue #1227, `visual_walk.rs`).
 
 **Inside a BiDi-mixed line** — at the seam between a logical-LTR run and a logical-RTL run, ArrowLeft / ArrowRight follow **visual continuity**: the caret moves one visual position left/right, even if that means jumping discontinuously in logical byte order.
 
@@ -184,12 +184,9 @@ Both Home and End are logical — they refer to the **start** and **end** of the
 
 ### III.5 — Caret rect orientation at the BiDi seam
 
-A caret at the boundary between an LTR run and an RTL run has TWO valid visual positions — one at the trailing edge of the LTR run, one at the trailing edge of the RTL run (which visually point in opposite directions). The current engine picks one; the target rule is to pick based on the **direction of the most recent motion**:
+A caret at the boundary between an LTR run and an RTL run has TWO valid visual positions — one at the trailing edge of the LTR run, one at the trailing edge of the RTL run (which visually point in opposite directions). `[DONE]` — the caret stays where the press led it (`CaretAffinity`): next to the stop it came from, never at the byte's other place, so the next press goes on from there.
 
-- If the caret arrived via ArrowRight in an LTR-base paragraph → render at the LTR-trailing position (the visual right edge of the LTR run).
-- If the caret arrived via ArrowLeft in an LTR-base paragraph → render at the RTL-trailing position.
-
-`[TODO]` — Track the last motion's "directional intent" on `SelectionState` (or derive from `ideal_x` carrying a small direction flag).
+The bar is drawn on the side of the next letter: to the right of the caret's place in left-to-right text, to the left of it in right-to-left text, so it never lies over the letter typed last (issue #1233).
 
 ### III.6 — Selection across BiDi seams
 
@@ -284,9 +281,10 @@ Issue #864, after Word for the web (measured 2026-12-24; what it does not have i
 3. **Distribute Columns / Rows** evens out the selected columns / rows, the whole table when only one is selected; together they stay as wide (columns), and a row is never lower than its fullest cell needs.
 4. **AutoFit** Contents clears every preferred width, Window makes the table 100 % of the text width, Fixed keeps the columns as they are.
 5. **Repeat Header Rows** makes the rows from the first down to the selected one repeat on every page; again: none.
-6. **Sort** orders rows by up to three columns as text, number or date; equal rows keep their order; repeating header rows, and the first row when it is said to be a heading, stay. A table with cells merged across rows is refused with a message. Order of text: `engine/src/table_sort.rs`. **Sort on the Home tab (issue #921)** does the same to the selected paragraphs, by all their text or by a field between two tabs, commas or other characters, and to the rows of the table when the caret or a cell selection is in one (several paragraphs selected inside ONE cell are sorted there). One undo step, the sorted paragraphs stay selected, list numbers are counted anew. A table, a section break or a field over several paragraphs among them is refused in words; while Track Changes is on both sorts are closed, for a changed order cannot be recorded.
+6. **Sort** orders rows by up to three columns as text, number or date; equal rows keep their order; repeating header rows, and the first row when it is said to be a heading, stay. A table with cells merged across rows is refused with a message. Order of text: `engine/src/table_sort.rs`. **Sort on the Home tab (issue #921)** does the same to the selected paragraphs, by all their text or by a field between two tabs, commas or other characters, and to the rows of the table when the caret or a cell selection is in one (several paragraphs selected inside ONE cell are sorted there). One undo step, the sorted paragraphs stay selected, list numbers are counted anew. A table, a section break or a field over several paragraphs among them is refused in words; while Track Changes is on sorted rows are recorded (point 9) and the sort of paragraphs is closed, for their new order cannot be recorded yet (#1264).
 7. **Cell Properties** shows the lines the cell draws, its own or its table style's. Switched off is off, whatever the style says. Over several cells only what was touched is applied, all of it one undo step (issue #1023). The line between two cells also belongs to the other one (#954). `[DONE]`
 8. **The caret stays where the work is (issue #1104; deletions: Word for the web and Google Docs, 2026-12-24).** A deleted table: the start of the text behind it (both), else the end of the text in front, never in another section (one that held only the table keeps an empty paragraph). A deleted column: the first row's cell of the column that took its place, else of the last one (both). A deleted row: the row that moved up, in the caret's column (Word: its first cell; Google Docs: the end of the row above); the last row: the end of the row above (Google Docs; Word puts an empty paragraph under the table, which nobody asked for). The view never moves. Merged cells: the start of the merged cell. A new row or column, on whichever side: its cell in the caret's column or row (Word desktop selects the new row; not measured in Word for the web). The same in a header, a footer, a note, a text box and for a table inside a cell; Undo brings the caret back. `[DONE]`
+9. **In review mode** (issues #660, #1095; not measured in Word) every tool of this section is recorded: how the table, its rows, cells and column widths are set as ONE change with the table as it was, a sort as rows deleted and inserted, as few as possible. Inserting or deleting columns, merging and splitting cells are closed and say why (#488). `[DONE]`
 
 ---
 
@@ -456,6 +454,7 @@ Document them here so they aren't lost; pick them up when a user requests them.
 | Ctrl+D | Font dialog | Win |
 | Shift+F3 | next letter case | Win |
 | Ctrl+L / E / R / J | align left / centre / right / justify; again: back (see below) | web |
+| Ctrl+Left Shift / Ctrl+Right Shift, alone, on release | left to right / right to left; only for a reader of, or a document with, right-to-left text (issue #1267) | Win |
 | Ctrl+M / Ctrl+Shift+M | indent more / less (a list item: its level) | Win |
 | Tab / Shift+Tab over whole paragraphs | the same (see below) | Win, Docs |
 | Ctrl+1 / 2 / 5 | line spacing 1 / 2 / 1.5 | Win |
@@ -558,7 +557,7 @@ Every command of this section is one undo step (none when nothing changes), work
 | Page Number Settings | The caret's section: the format, and "Continue from previous section" or "Start at" (0 to 32767) |
 | Remove Page Numbers | Out of EVERY header and footer, with the words that only go with a number ("Page", "صفحة", "of N", dashes, brackets). Word takes the footer's only |
 | Keys | One undo step each; the next key goes on where the caret was, in a header being edited behind its new number |
-| Review mode | The places and "Remove" are closed: a header's change of this kind cannot be recorded. The settings are recorded with the section |
+| Review mode | A number put in is an insertion, one taken out a deletion with the words and the line that go with it; another place is the same change, and one's own number taken out again leaves none. A document without a header gets one, which a rejection leaves empty (issue #1054; not measured in Word). The settings are recorded with the section |
 
 A file's page number without a stored result (Word for the web, docx.js and
 python-docx write those) shows its number and is saved as it came. (issue #1051)

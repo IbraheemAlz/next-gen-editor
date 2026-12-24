@@ -19,14 +19,17 @@ const CAPACITY: usize = 4096;
 /// evicted until the total fits; the glyph just inserted always stays.
 pub const BYTE_BUDGET: usize = 64 * 1024 * 1024;
 
-/// Cache key. `px_size` is fixed-point (pt × 100) so the key is `Eq`/`Hash`.
+/// Cache key. `px_size` is fixed-point (pixels × 100) so the key is
+/// `Eq`/`Hash`, and wide enough for every size a mask is made at
+/// (`text_pipeline::MAX_RASTER_PX`): in 16 bits all letters over 655 px had
+/// one key, and after a zoom the page showed them in the old size.
 /// `bold` / `italic` keep faux-styled masks (Backlog #1) distinct from the
 /// plain glyph and from each other.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct GlyphKey {
     pub font_id: FontId,
     pub glyph_id: u16,
-    pub px_size: u16,
+    pub px_size: u32,
     pub bold: bool,
     pub italic: bool,
 }
@@ -36,7 +39,7 @@ impl GlyphKey {
         Self {
             font_id,
             glyph_id,
-            px_size: (px_size * 100.0).round() as u16,
+            px_size: (px_size * 100.0).round() as u32,
             bold,
             italic,
         }
@@ -180,6 +183,22 @@ mod tests {
         /* An entry over the whole budget stays (newest), alone. */
         a.insert(key(4), raster(5000));
         assert_eq!((a.len(), a.bytes()), (1, 5000));
+    }
+
+    /// 500 pt at 100 % is 667 px, at 125 % it is 833: two masks.
+    #[test]
+    fn a_very_large_letter_is_drawn_anew_at_another_zoom() {
+        let bytes = include_bytes!("../../../ts/fonts/LiberationSans-Regular.ttf").to_vec();
+        let font = LoadedFont::parse("f".to_string(), bytes).expect("font");
+        let glyph = font.glyph_id('H').expect("H");
+        let mut a = GlyphAtlas::new();
+        let mut width = |px: f32| {
+            let key = GlyphKey::new("f".to_string(), glyph, px, false, false);
+            let mask = a.get_or_rasterize(&key, &font, px).expect("mask");
+            mask.width as f32
+        };
+        let (one, two) = (width(666.7), width(833.3));
+        assert!((two / one - 1.25).abs() < 0.01, "{one} px, then {two} px");
     }
 
     #[test]

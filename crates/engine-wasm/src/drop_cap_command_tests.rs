@@ -210,9 +210,9 @@ fn the_letter_fills_its_lines_and_the_text_goes_around_it() {
 }
 
 /// A text of fewer lines than its letter: the letter is no smaller, hangs from
-/// the first line's capitals and pushes what follows below itself.
+/// the first line's capitals, and what follows runs beside it (issue #983).
 #[test]
-fn a_text_shorter_than_its_letter_makes_room_for_it() {
+fn what_follows_a_short_text_runs_beside_the_letter() {
     let size = |e: &Engine, letter: &LineBox| capital(e, letter);
     let mut long = engine(LATIN, |_| {});
     apply(&mut long, set(1, cap(DropCapKind::Dropped)));
@@ -249,15 +249,14 @@ fn a_text_shorter_than_its_letter_makes_room_for_it() {
         let capitals = body.origin.y + first.origin.y + first.baseline - capital(&e, first);
         assert!((top - capitals).abs() < 0.6, "{top} beside {capitals}");
         assert!(top > before.origin.y + before.size.height);
-        /* What follows begins where the letter's last line ends. */
-        let room = after.origin.y - body.origin.y;
-        let below = after.origin.y - baseline;
-        assert!(room > three_lines - 0.1, "{room}, not {three_lines}");
-        assert!(room < three_lines + first.height, "{room}");
-        assert!(
-            (below - (first.height - first.baseline)).abs() < 0.5,
-            "{below}"
-        );
+        /* It is as high as three lines, and what follows stands right below
+        the text, beside it. */
+        assert!((letter.height - three_lines).abs() < first.height);
+        let gap = after.origin.y - body.origin.y - body.size.height;
+        assert!(gap.abs() < 0.01, "{gap} below the text");
+        let ((left, right), (l, r)) = (ink(letter), ink(&after.lines[0]));
+        let gap = if rtl { left - r } else { l - right };
+        assert!(gap > 3.5, "{gap} from the letter");
 
         /* In the margin it is in nobody's way. */
         apply(&mut e, set(2, cap(DropCapKind::InMargin)));
@@ -600,4 +599,51 @@ fn the_text_beside_the_letter_is_clicked_and_walked_like_any_other() {
         assert!((mark.y - edge(0)).abs() < 0.01, "{mark:?}");
         assert!((mark.y + mark.h - edge(2) - body.lines[2].height).abs() < 0.01);
     }
+}
+
+/// Issue #1268 — the word that is selected is dropped as a whole, in one step,
+/// and a recovery that has no fonts makes the same of it. A place somebody
+/// names takes one letter, whatever is selected.
+#[test]
+fn a_selected_word_is_dropped_as_a_whole() {
+    let word = "كان".len();
+    let texts = |e: &Engine| -> Vec<String> {
+        let doc = e.undo.current();
+        let all = 0..doc.blocks.len();
+        all.map(|i| doc.nth_paragraph(i as u32).unwrap().text.clone())
+            .collect()
+    };
+    let mut e = engine(ARABIC, |_| {});
+    let base = e.undo.current().clone();
+    let depth = e.undo.depth();
+    /* Ctrl+Shift+arrow takes the space along. */
+    let (from, to) = (bpos_top(1, 0), bpos_top(1, word as u32 + 1));
+    select(&mut e, from.clone(), to.clone());
+    let live = Command::SetDropCap {
+        at: None,
+        drop_cap: cap(DropCapKind::Dropped),
+        measured: None,
+    };
+    apply(&mut e, live.clone());
+    let capped = texts(&e);
+    assert_eq!(capped, ["before", "كان", &ARABIC[word..], "after"]);
+    assert_eq!(e.undo.depth(), depth + 1);
+    assert_eq!(ends(&e), (bpos_top(2, 0), bpos_top(2, 0)));
+    let pages = pages_of(&e);
+    assert_eq!(paragraphs(&pages[0])[1].lines.len(), 1, "on one line");
+
+    let entry = e.journal_entry_for(&live, true);
+    let mut cold = tests::test_engine_with_doc(DocumentTree::from_text(""));
+    cold.undo = UndoStack::new(base, 100);
+    cold.layout_cfg = None;
+    cold.fonts.clear();
+    select(&mut cold, from.clone(), to.clone());
+    block_on(cold.apply(entry));
+    assert_eq!(texts(&cold), capped);
+
+    apply(&mut e, Command::Undo);
+    assert_eq!(texts(&e)[1], ARABIC);
+    select(&mut e, from, to);
+    apply(&mut e, set(1, cap(DropCapKind::Dropped)));
+    assert_eq!(texts(&e)[1], "ك", "a place of its own");
 }

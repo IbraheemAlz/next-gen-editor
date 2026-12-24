@@ -68,6 +68,9 @@ export type {
     FormatShortcutId,
     KeyChord,
 } from './formatShortcuts';
+/* Issue #1267 - Ctrl and a Shift key turn the paragraph. */
+export { DIRECTION_KEYS, DirectionKeys, withDirectionKey, writesFromTheRight } from './directionKeys';
+export type { DirectionKeyEvent } from './directionKeys';
 export { onUiRequest, requestUi } from './uiRequests';
 export type { UiRequest } from './uiRequests';
 /* Issue #1186 - whether something is in no file yet, as a signal. */
@@ -125,9 +128,13 @@ export { pageWidthAt100Css } from './pageWidth';
 
 export { createFontRegistry, normalizeScriptDefaults, SCRIPT_KEYS } from './createFontRegistry';
 export type { OnDemandFont } from './onDemandFonts';
+export type { FontChoice, FontGroup } from './fontChoices';
+export type { AddedFont, FontProblem, OwnFonts } from './ownFonts';
+export type { OwnFace } from './ownFontStore';
 export type {
     FontRegistry,
     DocumentFont,
+    DocumentFonts,
     FontDescriptor,
     FontManifest,
     FontLoadState,
@@ -252,7 +259,13 @@ export { isWordFormat, WORD_FILES, wordFormatOf, type WordFormat } from './wordF
 
 /* Issue #861 - text no font here has (`FontRegistry.unavailable()`), and
    #1135 - a font that did not come (`FontRegistry.awaited()`), worded. */
-export { awaitedFontNotice, describeMissingText, missingFontNotice } from './missingFontNotice';
+export {
+    awaitedFontNotice,
+    describeMissingText,
+    missingFontNotice,
+    refusedFontNotice,
+    replacedFontNotice,
+} from './missingFontNotice';
 
 /* Issue #500 - the engine's layout caches (`layoutCacheStats()`), worded. */
 export {
@@ -290,6 +303,8 @@ export type {
     SaveNoteKind,
     ExportNote,
     ExportNoteKind,
+    FontRefusal,
+    RefusedFont,
     PictureNotPasted,
     PictureSkipReason,
     ProtectionMode,
@@ -323,6 +338,10 @@ export type {
     ShapePaint,
     ShapePreset,
     TextBoxFit,
+    ChartData,
+    ChartKind,
+    ChartLegendPlace,
+    ChartSeriesData,
     SelectionModifier,
     SelectionUnit,
     MoveDirection,
@@ -411,6 +430,7 @@ export type {
     BorderColor,
     LineNumberingPatch,
     LineNumberRestart,
+    NoteNumbering,
     BridgeDropCap,
     DropCapKind,
     DropCapMeasure,
@@ -426,6 +446,7 @@ export type {
     BridgeIndent,
     BridgeParagraphSpacing,
     BridgeStyleProperties,
+    StyleKind,
     BridgeSpanStylePatch,
     BridgeParaPropertiesPatch,
     RendererDowngrade,
@@ -451,6 +472,7 @@ export type {
     ThemeSwatch,
     CellVerticalAlignment,
     StylePreview,
+    CaptionChapter,
     CaptionLabel,
     CaptionNumber,
     ReferenceContent,

@@ -28,9 +28,11 @@ impl Engine {
         slot: Option<bridge::FontSlot>,
     ) -> (Option<EngineFontFamily>, Option<bridge::FontSlot>) {
         let family = named.and_then(|named| self.picked_family(named));
-        let face = family
-            .as_ref()
-            .and_then(|f| self.fonts.get(self.shell_font_id(f)));
+        let face = family.as_ref().and_then(|f| {
+            self.fonts
+                .get(font_family_id(f))
+                .or_else(|| Some(self.face_named(f)?.1))
+        });
         let slot = match slot {
             None | Some(bridge::FontSlot::Both)
                 if face.is_some_and(|f| f.has_east_asian_letters()) =>
@@ -50,15 +52,26 @@ impl Engine {
         if self.fonts.contains_key(own) {
             return own;
         }
+        /* Issue #1306 — the document's own faces and the user's have a name
+        for the shell, no id. */
+        self.face_named(family)
+            .map(|(id, _)| id.as_str())
+            .filter(|id| !text_pipeline::serves_its_name(id))
+            .unwrap_or(own)
+    }
+
+    /// The loaded font that answers to the name of `family`: the editor's
+    /// before any other, its regular file.
+    fn face_named(&self, family: &EngineFontFamily) -> Option<(&String, &Arc<LoadedFont>)> {
         let answers = |face: &LoadedFont| {
             let named = |n: &String| text_pipeline::same_family(n, family.display_name());
             face.family_names().iter().any(named)
         };
-        self.fonts
-            .iter()
-            .filter(|(_, face)| answers(face))
-            .min_by_key(|(id, face)| (face.is_bold(), face.is_italic(), id.as_str()))
-            .map_or(own, |(id, _)| id)
+        let faces = self.fonts.iter().filter(|(_, face)| answers(face));
+        faces.min_by_key(|(id, face)| {
+            let own = text_pipeline::serves_its_name(id);
+            (own, face.is_bold(), face.is_italic(), id.as_str())
+        })
     }
 
     /// `cmd` as the journal keeps it: the font it picks by name. A replay has

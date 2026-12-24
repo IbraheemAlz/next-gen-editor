@@ -235,16 +235,16 @@ fn row(kinds: &[RevisionKind], cells: [&str; 2]) -> (Vec<RevisionKind>, Vec<Stri
 }
 
 /// Issue #365 — step 53: tracked table rows (`tracked_table_rows.docx`:
-/// a deleted row, an inserted row, `<w:tblPrChange>` / `<w:trPrChange>`
-/// history).
+/// a deleted row, an inserted row, a `<w:tblPrChange>` and a
+/// `<w:trPrChange>`).
 ///
 /// a. `<w:trPr><w:del/>` / `<w:ins/>` read as row revisions; the
 ///    untouched save is byte-identical on both save paths.
 /// b. Typing in any row regenerates the table as a pure insertion: the
-///    row revisions and the property history re-emit verbatim.
+///    row revisions and the property changes re-emit verbatim.
 /// c. Accept-all removes the deleted row and keeps the inserted one,
 ///    reject-all the reverse; both save with no `<w:ins>` / `<w:del>`
-///    left (the property history stays) and re-read clean.
+///    and no property change left (issue #660) and re-read clean.
 /// d. A tracked deletion of the first two rows (start of the first cell
 ///    to the end of the second row) saves `<w:trPr><w:del …/>` on the
 ///    source row under a fresh id; on the re-read, accepting that row
@@ -325,8 +325,7 @@ pub(crate) fn run_tracked_table_rows_roundtrip() -> Result<()> {
             if got.contains("<w:del ")
                 || got.contains("<w:ins ")
                 || got.contains("<w:delText")
-                || !got.contains("<w:trPrChange ")
-                || !got.contains("<w:tblPrChange ")
+                || got.contains("PrChange")
                 || reread.has_revisions()
                 || table_rows(&reread) != want
             {
@@ -338,7 +337,7 @@ pub(crate) fn run_tracked_table_rows_roundtrip() -> Result<()> {
         }
     }
     println!(
-        "[roundtrip] step 53c OK — accept-all / reject-all remove the right row; saves clean, property history kept"
+        "[roundtrip] step 53c OK — accept-all / reject-all remove the right row; saves clean, property changes decided"
     );
 
     let deleted = doc

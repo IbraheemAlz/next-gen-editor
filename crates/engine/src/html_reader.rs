@@ -17,6 +17,7 @@ use crate::control_copy::stand_around;
 use crate::html::{
     COPIED_MARK, HtmlTarget, LINK_TARGET, extract_attr, find_ci, parse_img, safe_link_target,
 };
+use crate::html_bookmark;
 use crate::html_cell_text::{self, GivenBy};
 use crate::html_char_style::CharStyleSpan;
 use crate::html_control::HeldControl;
@@ -866,6 +867,9 @@ impl<'h> Reader<'h, '_, '_> {
         }
         if self.look().shows != Shows::All {
             return;
+        }
+        if let Some(end) = html_bookmark::declared(body) {
+            self.cur.push_bookmark_end(end);
         }
         if let Some(control) = self.target.carried_control(body) {
             self.cur.controls.begin(self.cur.text.len(), &control);

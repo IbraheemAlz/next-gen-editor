@@ -69,7 +69,7 @@ impl Paragraph {
     }
 
     /// [`Self::markup_with_room`] for the text of `pasted`, with the content
-    /// controls in it (issue #1088).
+    /// controls (issue #1088) and the ends of bookmarks (issue #1035) in it.
     fn markup_with(&self, at: u32, pasted: &Paragraph) -> Option<Box<SourceMarkup>> {
         let len = pasted.text.len() as u32;
         let mut markup = self.markup_with_room(at, len);
@@ -138,7 +138,13 @@ impl Seam<'_> {
     fn inside(&self, at: u32, pasted: &Paragraph) -> Paragraph {
         let (head, tail) = self.target.split_at(at);
         let mut out = head.concat(pasted).concat(&tail);
+        let len = pasted.text.len() as u32;
         out.source_markup = self.target.markup_with(at, pasted);
+        /* Issue #1132 — what is pasted into a date is a correction of it. */
+        match self.review {
+            Some(_) => out.corrected_in_review(&head.fields),
+            None => out.note_corrected(at, at + len),
+        }
         self.dressed(out, self.target, pasted)
     }
 

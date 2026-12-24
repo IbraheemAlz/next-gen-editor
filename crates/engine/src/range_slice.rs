@@ -25,19 +25,29 @@
 //!   starts above the cut is an empty cell of its own.
 //! - A field over several paragraphs (a table of contents) is one when all
 //!   of it is covered, else its text (issue #1002).
+//! - A bookmark goes along when all it marks is covered (issue #1035).
 //! - A content control goes along where a cut would take it away, else its
 //!   text does (issue #1088, [`control_copy`]).
 //!
 //! The fragment is new content wherever it lands: no section break, structural
 //! revision or other source markup travels ([`strip_section_marker`]).
 
+use crate::bookmarks::Covered;
 use crate::html_note::CopiedNote;
 use crate::{
     Block, BlockPath, CellWidth, DocumentTree, HiddenText, InlineKind, InlineObject, LogicalPos,
-    Paragraph, PathStep, RangeTarget, SpanStyle, Table, TableCell, TableRow, VMergeRole,
-    control_copy, for_each_image_mut, row_extents, strip_section_marker, whole_fields,
+    Paragraph, PathStep, RangeTarget, SpanStyle, Table, TableCell, TableRow, TrackedProps,
+    VMergeRole, VisibleText, control_copy, for_each_image_mut, row_extents, strip_section_marker,
+    whole_fields,
 };
 use std::collections::HashMap;
+
+/// What a slice takes of the paragraphs it reaches: the text this shows, the
+/// bookmarks it covers whole.
+struct Takes<'a> {
+    hidden: HiddenText<'a>,
+    marks: Covered,
+}
 
 /// Push the covered part of `p`, as a paragraph of its own, without what
 /// it hides (issue #857). Out of line, like every helper here that holds a
@@ -47,35 +57,43 @@ use std::collections::HashMap;
 #[inline(never)]
 fn push_clipped(
     doc: &DocumentTree,
-    hidden: &HiddenText<'_>,
+    takes: &Takes<'_>,
     p: &Paragraph,
     target: &RangeTarget,
     out: &mut Vec<Block>,
 ) {
+    let hidden = &takes.hidden;
     let len = p.text.len() as u32;
-    let ends = control_copy::ends_at(&p.body_xml, (target.lo == 0, target.hi >= len));
-    if let Some(shown) = hidden.clip(doc, target, p) {
-        if let Some(clip) = shown {
+    let mut clip = match hidden.clip(doc, target, p) {
+        Some(None) => return,
+        Some(Some(clip)) => strip_section_marker(clip),
+        None => {
+            let mut clip = if hidden.is_shown() {
+                saying_what_is_hidden(doc, hidden.shown(false), p, target)
+            } else {
+                p.clone()
+            };
+            if target.hi < len {
+                clip = clip.split_at(target.hi).0;
+            }
+            if target.lo > 0 {
+                clip = clip.split_at(target.lo).1;
+            }
             let mut clip = strip_section_marker(clip);
-            clip.body_xml = ends;
-            out.push(Block::Paragraph(clip));
+            clip.source_markup = control_copy::of_the_line(p, (target.lo, target.hi.min(len)));
+            clip
         }
-        return;
-    }
-    let controls = control_copy::of_the_line(p, (target.lo, target.hi.min(len)));
-    let mut clip = if hidden.is_shown() {
-        saying_what_is_hidden(doc, hidden.shown(false), p, target)
-    } else {
-        p.clone()
     };
-    if target.hi < len {
-        clip = clip.split_at(target.hi).0;
+    clip.body_xml = control_copy::ends_at(&p.body_xml, (target.lo == 0, target.hi >= len));
+    if takes.marks.any_in(&target.path) {
+        let ranges = match hidden.is_shown() {
+            true => Vec::new(),
+            false => hidden.at(doc, &target.path, |h| h.ranges(p)),
+        };
+        let text = VisibleText::new(&p.text, ranges);
+        let shown = |at| text.to_visible(p.snap_offset(at));
+        takes.marks.put_into(&mut clip, target, &shown);
     }
-    if target.lo > 0 {
-        clip = clip.split_at(target.lo).1;
-    }
-    let mut clip = strip_section_marker(clip);
-    (clip.source_markup, clip.body_xml) = (controls, ends);
     out.push(Block::Paragraph(clip));
 }
 
@@ -185,12 +203,13 @@ impl<'t> TableCutout<'t> {
     }
 }
 
-/// Push `row`'s formatting over `cells`; a tracked insertion or deletion
-/// of the row stays behind. Of the columns it skips (issue #986) those in
-/// the cutout are skipped there too.
+/// Push `row`'s formatting over `cells`; a tracked change of the row stays
+/// behind (issue #660: of a table and a cell too, `TrackedProps::to_record`).
+/// Of the columns it skips (issue #986) those in the cutout are skipped there
+/// too.
 #[inline(never)]
 fn push_row(row: &TableRow, cut: &TableCutout<'_>, cells: Vec<TableCell>, out: &mut Vec<TableRow>) {
-    let mut props = row.props.clone();
+    let mut props = row.props.to_record();
     props.revisions.clear();
     props.grid_before = cut.kept(0, usize::from(props.grid_before)) as u8;
     props.grid_after = cut.kept(row.cells_end(), usize::from(props.grid_after)) as u8;
@@ -213,7 +232,7 @@ fn push_table(t: &Table, cut: &TableCutout<'_>, rows: Vec<TableRow>, out: &mut V
         .filter(|&(g, _)| cut.kept(g, 1) > 0)
         .map(|(_, w)| *w)
         .collect();
-    let mut props = t.props.clone();
+    let mut props = t.props.to_record();
     if columns_cut && props.width.is_some() {
         /* The table's own width was for all its columns. */
         let width = grid.iter().fold(0i32, |sum, w| sum.saturating_add(*w));
@@ -301,6 +320,8 @@ impl DocumentTree {
         let (Some(first), Some(last)) = (targets.first(), targets.last()) else {
             return out;
         };
+        let marks = Covered::by(self, targets);
+        let takes = Takes { hidden, marks };
         let (fs, ls) = (&first.path.steps, &last.path.steps);
         /* The innermost container both ends live in: their common steps up
         to the last one that leads into a block list. */
@@ -315,7 +336,7 @@ impl DocumentTree {
         match fs[..d].split_last() {
             None => {
                 let block = |i: usize| self.blocks.get(i);
-                self.slice_into(&hidden, &block, targets, 0, inside_table, &mut out);
+                self.slice_into(&takes, &block, targets, 0, inside_table, &mut out);
             }
             Some((PathStep::Cell { row, col }, table)) => {
                 let table = BlockPath {
@@ -326,7 +347,7 @@ impl DocumentTree {
                     .and_then(|t| t.rows.get(*row as usize)?.cells.get(*col as usize))
                 {
                     let block = |i: usize| cell.blocks.get(i);
-                    self.slice_into(&hidden, &block, targets, d, inside_table, &mut out);
+                    self.slice_into(&takes, &block, targets, d, inside_table, &mut out);
                 }
             }
             Some((PathStep::Block(_), _)) => {}
@@ -340,7 +361,7 @@ impl DocumentTree {
     /// depth ([`crate::MAX_TABLE_NESTING`]).
     fn slice_into<'a>(
         &self,
-        hidden: &HiddenText<'_>,
+        takes: &Takes<'_>,
         block: &dyn Fn(usize) -> Option<&'a Block>,
         targets: &[RangeTarget],
         d: usize,
@@ -353,7 +374,7 @@ impl DocumentTree {
                 continue;
             };
             match block(*i as usize) {
-                Some(Block::Paragraph(p)) => push_clipped(self, hidden, p, first, out),
+                Some(Block::Paragraph(p)) => push_clipped(self, takes, p, first, out),
                 Some(Block::Table(t)) => {
                     let Some(cut) = TableCutout::new(t, group, d + 1, inside_table) else {
                         continue;
@@ -373,7 +394,7 @@ impl DocumentTree {
                                 /* The range parted above this level: a
                                 table in here is entered from outside. */
                                 let inner = |i: usize| cell.blocks.get(i);
-                                self.slice_into(hidden, &inner, group, d + 2, false, &mut blocks);
+                                self.slice_into(takes, &inner, group, d + 2, false, &mut blocks);
                             }
                             self.push_cell(cell, (kept < span).then_some(kept), blocks, &mut cells);
                         }
@@ -413,7 +434,7 @@ impl DocumentTree {
         mut blocks: Vec<Block>,
         out: &mut Vec<TableCell>,
     ) {
-        let mut props = cell.props.clone();
+        let mut props = cell.props.to_record();
         if let Some(kept) = narrowed {
             props.grid_span = kept as u8;
             props.width = None;

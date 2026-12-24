@@ -7,6 +7,7 @@
  * commands; the textarea itself never accumulates text. */
 import { createEffect, onCleanup, onMount } from 'solid-js';
 import {
+    DirectionKeys,
     formatPainterFor,
     headingShortcut,
     nextDocumentFor,
@@ -15,6 +16,7 @@ import {
     requestUi,
     shortcutChord,
     t,
+    writesFromTheRight,
     type EngineHandle,
 } from '@nge/core';
 import { linkDialogFor, pictureToolsFor } from '@nge/ui';
@@ -147,6 +149,7 @@ export function HiddenInput(props: {
        view is the caret reveal's job (`CaretReveal`, issue #387), which
        knows when the user asked for it. */
     const focus = (): void => ref?.focus({ preventScroll: true });
+    const behindDialog = (): boolean => document.querySelector('[aria-modal="true"]') !== null;
 
     /* Focus stewardship (issues #35/#49). A canvas click blurs focus to
        <body> via the mousedown default, so the textarea re-grabs it on
@@ -170,6 +173,7 @@ export function HiddenInput(props: {
        page or outside the window. The box still has the keys then. */
     const fromSink = new Set<number>();
     const onPointerDown = (e: PointerEvent): void => {
+        loseDirectionKeys();
         if (inSink(e.target)) fromSink.add(e.pointerId);
         else fromSink.delete(e.pointerId);
     };
@@ -182,6 +186,9 @@ export function HiddenInput(props: {
         if (began && ended) return;
         /* Only one end of the drag lies there: whoever has the focus decides. */
         if ((began || ended) && inSink(document.activeElement)) return;
+        /* A right click opens a menu while the button is still down (Linux,
+           macOS): the keys are the menu's now. */
+        if (e.button === 2 && document.activeElement?.closest('[role="menu"]')) return;
         focus();
     };
     /* On window re-focus the browser restores the pre-blur activeElement
@@ -189,15 +196,14 @@ export function HiddenInput(props: {
        focus, otherwise the restore is immediately undone. */
     const onWindowFocus = (): void => {
         const a = document.activeElement;
-        if (!a || a === document.body || a === ref) focus();
+        if ((!a || a === document.body || a === ref) && !behindDialog()) focus();
     };
     /* Issue #1155 — the button that had the focus went with its notice, its card
        or its row: a key that is nobody's belongs to the document. What moves the
        focus on from there stays the browser's. */
     const onStrayKey = (e: KeyboardEvent): void => {
         if (e.target !== document.body || MOVES_FOCUS.has(e.key)) return;
-        if (!props.takesStrayKeys()) return;
-        if (document.querySelector('[aria-modal="true"]') === null) focus();
+        if (props.takesStrayKeys() && !behindDialog()) focus();
     };
     onMount(() => {
         focus();
@@ -266,8 +272,23 @@ export function HiddenInput(props: {
         if (ref) ref.value = '';
     };
 
+    /* Issue #1267 — Ctrl and a Shift key alone. */
+    const directionKeys = new DirectionKeys();
+    const loseDirectionKeys = (): void => directionKeys.forget();
+    const onKeyUp = (e: KeyboardEvent): void => {
+        const direction = directionKeys.up(e);
+        if (!direction || onApple()) return;
+        const bothWays =
+            writesFromTheRight() ||
+            document.querySelector('.a11y-mirror [dir="rtl"]') !== null;
+        if (bothWays) {
+            void post({ type: 'SET_PARAGRAPH_DIRECTION', direction });
+        }
+    };
+
     const onKeyDown = (e: KeyboardEvent): void => {
-        if (e.isComposing) return;
+        if (e.isComposing) return loseDirectionKeys();
+        directionKeys.down(e);
 
         /* Issue #847 — Escape puts an armed Format Painter down, before it
            means anything else (leave the picture, leave the header). */
@@ -730,6 +751,8 @@ export function HiddenInput(props: {
             onCompositionEnd={onCompositionEnd}
             onBeforeInput={onBeforeInput}
             onKeyDown={onKeyDown}
+            onKeyUp={onKeyUp}
+            onBlur={loseDirectionKeys}
             onCopy={copyHere}
             onCut={cutHere}
             onPaste={onPaste}

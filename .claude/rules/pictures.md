@@ -127,6 +127,16 @@ Nothing here is measured in Word for the web; it is Word's documented behaviour.
 - Specs list boxes with `textBoxes(page)`; `images(page)` are the pictures and shapes. e2e:
   `text-box-{object,fit,places}.spec.ts`; native: `text_box_{object,fit,places}_tests.rs`, `band_boxes_tests.rs`.
 
+## An object behind the text (#123)
+
+- **A press on a letter over it is the text's, beside the letters it takes the object.** Where letters stand is ONE
+  module, `engine-wasm/src/text_over.rs`: each line from its first letter to its last (the spaces between them too, not
+  measured in Word), of the body with its notes, of a box's own text, of the header or footer while it is edited.
+- The shell decides on a press at once, so it is told the lines (`ImageRect.text_over`, only for an object behind the
+  text): `imageAtPoint` passes the object by there, and the overlay of a selected one has holes there
+  (`ts/src/input/text-over.ts`). The way into a text box asks the module itself (`text_box_at_point`).
+- e2e: `text-around-objects.spec.ts`; native: `text_over_tests.rs`.
+
 ## Rules that stood in CLAUDE.md until 2026-12-24
 
 - **Pictures paint from bitmaps the WORKER decodes: those of the pages with a canvas, as large as they are drawn

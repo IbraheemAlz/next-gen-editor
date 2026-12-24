@@ -40,10 +40,13 @@ pub(crate) struct ReviewPage {
     /// [`Engine::shown_image_count`]).
     changes: RefCell<ChangeTally>,
     pictures: RefCell<BlockTally>,
+    pub(crate) taken: crate::taken_away::LastTaken,
     /// Where the reviewer is among the changes (`review_nav.rs`), and what the
     /// last decision was about.
     pub(crate) at_hand: Option<crate::review_nav::ChangeAtHand>,
     pub(crate) decided: Option<Vec<u32>>,
+    /// What time the running command records at.
+    pub(crate) clock: crate::command_clock::CommandClock,
 }
 
 impl Default for ReviewPage {
@@ -55,14 +58,16 @@ impl Default for ReviewPage {
             viewing: None,
             changes: RefCell::default(),
             pictures: RefCell::new(BlockTally::of_pictures()),
+            taken: RefCell::default(),
             at_hand: None,
             decided: None,
+            clock: Default::default(),
         }
     }
 }
 
 /// A state of the stored document: the undo step, and the revision in it.
-type StateKey = (Option<u64>, u64);
+pub(crate) type StateKey = (Option<u64>, u64);
 /// And the view its changes are shown in: Simple Markup and No Markup show the
 /// same text, but only one of them knows which of its lines changed (issue
 /// #1126).
@@ -324,7 +329,7 @@ impl Engine {
         }
     }
 
-    fn state_key(&self) -> StateKey {
+    pub(crate) fn state_key(&self) -> StateKey {
         (self.undo.current_step(), self.undo.stored_revision())
     }
 
@@ -726,9 +731,17 @@ impl Engine {
                 return D::Nothing;
             };
             let code_view = e.field_code_view;
-            e.with_selection_doc(|d| {
-                Self::collapsed_delete_plan(d, caret, forward, by_word, code_view)
-            })
+            let plan = e.with_selection_doc(|d| {
+                Self::collapsed_delete_plan(d, caret.clone(), forward, by_word, code_view)
+            });
+            /* Issue #1132 — a caret in the result takes a letter of it. */
+            match plan {
+                D::SelectField(lo, hi) => match e.delete_target(caret, forward, by_word) {
+                    Some(FieldDeleteStep::Delete(lo, hi)) => D::Range(lo, hi),
+                    _ => D::SelectField(lo, hi),
+                },
+                plan => plan,
+            }
         };
         self.decide_on_page(plan, |e, way, planned| {
             let range = |lo: BridgeLogicalPos, hi: BridgeLogicalPos| way.range(&lo, &hi);

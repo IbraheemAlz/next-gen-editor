@@ -1,0 +1,23 @@
+/* Issue #1343 — what others may do in the document: a choice and what it means
+ * a row. */
+.nge-restrict {
+    display: grid;
+    gap: var(--nge-space-2);
+}
+
+.nge-restrict__kind {
+    align-items: start;
+}
+
+.nge-restrict__kind > input {
+    margin-block-start: 2px;
+}
+
+.nge-restrict__hint {
+    display: block;
+}
+
+.nge-restrict__text {
+    margin: 0;
+    font: 400 var(--nge-font-size-sm)/1.4 var(--nge-font-ui);
+}
