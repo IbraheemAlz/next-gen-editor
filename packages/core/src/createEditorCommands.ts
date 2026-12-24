@@ -1146,8 +1146,10 @@ export interface EditorCommands {
      *  uses, because it leaves the least out (an archival or a print-shop
      *  profile cannot carry a CMYK picture, a printed page must). What an
      *  export did leave out is `createEditorState().lastExportNotes()`
-     *  (issue #190). */
-    exportPdf(conformance: PdfConformance): Promise<Event>;
+     *  (issue #190). Issue #937 — `pageBackground: false` leaves the page
+     *  colour out, as a print does; without it the PDF looks like the
+     *  screen. */
+    exportPdf(conformance: PdfConformance, opts?: { pageBackground?: boolean }): Promise<Event>;
     /** `SaveDocument { format: 'html' }` — `crates/format-html` (Sprint 9). */
     exportHtml(): Promise<Event>;
     /** `SaveDocument { format: 'plain_text' }` — `DocumentTree::to_plain_text`. */
@@ -1856,7 +1858,15 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
         },
         saveDocument: (format) => dispatch({ type: 'SAVE_DOCUMENT', format }),
         saveDocx: () => dispatch({ type: 'SAVE_DOCX' }),
-        exportPdf: (conformance) => dispatch({ type: 'EXPORT_PDF', conformance }),
+        exportPdf: (conformance, opts) =>
+            dispatch({
+                type: 'EXPORT_PDF',
+                conformance,
+                /* Issue #937 — omitted, never `undefined`, when not said. */
+                ...(opts?.pageBackground !== undefined
+                    ? { page_background: opts.pageBackground }
+                    : {}),
+            }),
         exportHtml: () => dispatch({ type: 'SAVE_DOCUMENT', format: 'html' }),
         exportPlainText: () =>
             dispatch({ type: 'SAVE_DOCUMENT', format: 'plain_text' }),

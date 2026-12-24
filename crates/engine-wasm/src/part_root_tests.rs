@@ -227,6 +227,7 @@ fn a_header_is_saved_without_the_package_it_came_from() {
                 seq: Some(1),
                 detach_package: Some(true),
                 known_package_hash: None,
+                detach_parts: None,
             },
         );
         let Event::Snapshot { bytes, .. } = evt else {

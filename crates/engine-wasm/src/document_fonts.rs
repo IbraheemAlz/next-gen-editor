@@ -176,21 +176,33 @@ impl Engine {
     /// `Command::ExportPdf`. A PDF takes its fonts along; one that may not go
     /// (issue #1307) or that no PDF can hold (issue #632) stays here: the file
     /// is laid out without it, and the answer names it.
-    pub(crate) fn export_pdf(&mut self, profile: format_pdf::PdfProfile) -> Event {
+    /// Without `page_background` (issue #937) as if the page had no colour.
+    pub(crate) fn export_pdf(
+        &mut self,
+        profile: format_pdf::PdfProfile,
+        page_background: bool,
+    ) -> Event {
+        let export = |e: &Self| {
+            if page_background {
+                e.do_export_pdf(profile)
+            } else {
+                e.export_pdf_on_white(profile)
+            }
+        };
         let stays = |face: &LoadedFont| {
             /* What a colour face draws goes as pictures, never as a font. */
             let held = face.is_color() || format_pdf::can_embed(face.data());
             !(held && face.rights().may_travel)
         };
         if !self.fonts.values().any(|face| stays(face)) {
-            return self.do_export_pdf(profile);
+            return export(self);
         }
         let used = self.families_drawn_by(&stays);
         let fonts = self.fonts.clone();
         let cache = std::mem::replace(&mut self.layout_cache, new_layout_cache());
         let told = layout::take_missing_text();
         self.fonts.retain(|_, face| !stays(face));
-        let mut event = self.do_export_pdf(profile);
+        let mut event = export(self);
         /* What the page on the screen lacks is what it lacked. */
         layout::put_missing_text(told);
         self.fonts = fonts;

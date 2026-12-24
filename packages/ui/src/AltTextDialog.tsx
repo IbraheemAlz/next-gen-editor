@@ -60,7 +60,11 @@ export const AltTextDialog: Component<AltTextDialogProps> = (props) => {
     const load = async (): Promise<void> => {
         if (!picture) return;
         const evt = await cmd.getPictureDetails(picture);
-        if (!props.open || evt.type !== 'PICTURE_DETAILS') return;
+        if (!props.open) return;
+        if (evt.type !== 'PICTURE_DETAILS') {
+            if (evt.type === 'ERROR') setMessage(refusalText(evt));
+            return;
+        }
         setTold(evt.details);
         if (!evt.details) setMessage(t('This picture is no longer in the document.'));
     };

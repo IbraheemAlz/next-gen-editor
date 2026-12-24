@@ -35,7 +35,7 @@ use crate::semantic::{AnnotPlan, CellSemantics, Collected, ObjectSemantics, SemC
 use pdf_writer::types::{ArtifactSubtype, ArtifactType, ListNumbering, TableHeaderScope};
 use pdf_writer::writers::{StructElement, StructTreeRoot};
 use pdf_writer::{Content, Name, Pdf, Ref, TextStr};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Who owns a marked-content sequence.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -120,6 +120,8 @@ pub(crate) struct TagState {
     alt_missing: Vec<String>,
     artifact_depth: u32,
     open: Option<Owner>,
+    /// How many links the paragraph has in front of the open sequence.
+    links_before: usize,
     text_para: Option<u32>,
 }
 
@@ -375,24 +377,29 @@ impl SemCtx<'_> {
     }
 
     /// A glyph whose source byte is `byte` is about to show: switch to the
-    /// sequence of the hyperlink containing it (or of the paragraph).
+    /// sequence of the hyperlink containing it (or of the paragraph). Issue
+    /// #797: the text in front of a link and the text behind it are two
+    /// sequences also where nothing stands between them on the page. A line
+    /// written from right to left paints its beginning last, and the next line
+    /// goes on from there.
     pub(crate) fn glyph(&self, c: &mut Content, byte: u32) {
-        let (id, open) = {
+        let (id, open, open_after) = {
             let st = self.st.borrow();
             match st.tag.text_para {
-                Some(id) => (id, st.tag.open),
+                Some(id) => (id, st.tag.open, st.tag.links_before),
                 None => return,
             }
         };
-        let link = self.sem.paragraph(id).and_then(|m| {
-            m.links
-                .iter()
-                .enumerate()
-                .find(|(_, l)| l.start <= byte && byte < l.end)
-                .map(|(i, l)| (i as u32, l.start))
+        let link = self.link_at(id, byte).and_then(|i| {
+            let start = self.sem.paragraph(id)?.links.get(i)?.start;
+            Some((i as u32, start))
         });
         let owner = link.map_or(Owner::Para(id), |(i, _)| Owner::Link(id, i));
-        if open != Some(owner) {
+        let links_before = match (link, self.sem.paragraph(id)) {
+            (None, Some(p)) => p.links.partition_point(|l| l.start <= byte),
+            _ => 0,
+        };
+        if open != Some(owner) || open_after != links_before {
             self.close_mc(c);
             if let Some((_, start)) = link {
                 let mut st = self.st.borrow_mut();
@@ -405,6 +412,7 @@ impl SemCtx<'_> {
                 }
             }
             self.open_mc(c, owner, byte);
+            self.st.borrow_mut().tag.links_before = links_before;
         }
         /* The open sequence is its owner's newest kid. */
         let mut st = self.st.borrow_mut();
@@ -597,7 +605,7 @@ struct Builder<'a, 'c> {
     nodes: Vec<Node>,
     owner_node: HashMap<Owner, usize>,
     /// Annotation indices per `(paragraph, link)`.
-    annots_of: HashMap<(u32, u32), Vec<usize>>,
+    annots_of: BTreeMap<(u32, u32), Vec<usize>>,
     annots: &'a [AnnotPlan],
     annot_node: Vec<Option<usize>>,
     root_lang: &'a str,
@@ -696,13 +704,12 @@ impl Builder<'_, '_> {
                 Kid::Child { .. } => {}
             }
         }
-        let mut annotation_only: Vec<u32> = self
+        let annotation_only: Vec<u32> = self
             .annots_of
-            .keys()
-            .filter(|(p, l)| *p == id && !self.owner_node.contains_key(&Owner::Link(*p, *l)))
-            .map(|&(_, l)| l)
+            .range((id, 0)..=(id, u32::MAX))
+            .map(|(&(_, l), _)| l)
+            .filter(|&l| !self.owner_node.contains_key(&Owner::Link(id, l)))
             .collect();
-        annotation_only.sort_unstable();
         for l in annotation_only {
             self.link(Owner::Link(id, l), node);
         }
@@ -933,7 +940,7 @@ impl Collected<'_> {
         root_lang: &str,
         alloc: &mut impl FnMut() -> Ref,
     ) -> StructPlan {
-        let mut annots_of: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
+        let mut annots_of: BTreeMap<(u32, u32), Vec<usize>> = BTreeMap::new();
         for (i, a) in annots.iter().enumerate() {
             annots_of.entry((a.para, a.link)).or_default().push(i);
         }

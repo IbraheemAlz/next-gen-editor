@@ -147,6 +147,7 @@ export function HiddenInput(props: {
        view is the caret reveal's job (`CaretReveal`, issue #387), which
        knows when the user asked for it. */
     const focus = (): void => ref?.focus({ preventScroll: true });
+    const behindDialog = (): boolean => document.querySelector('[aria-modal="true"]') !== null;
 
     /* Focus stewardship (issues #35/#49). A canvas click blurs focus to
        <body> via the mousedown default, so the textarea re-grabs it on
@@ -192,15 +193,14 @@ export function HiddenInput(props: {
        focus, otherwise the restore is immediately undone. */
     const onWindowFocus = (): void => {
         const a = document.activeElement;
-        if (!a || a === document.body || a === ref) focus();
+        if ((!a || a === document.body || a === ref) && !behindDialog()) focus();
     };
     /* Issue #1155 — the button that had the focus went with its notice, its card
        or its row: a key that is nobody's belongs to the document. What moves the
        focus on from there stays the browser's. */
     const onStrayKey = (e: KeyboardEvent): void => {
         if (e.target !== document.body || MOVES_FOCUS.has(e.key)) return;
-        if (!props.takesStrayKeys()) return;
-        if (document.querySelector('[aria-modal="true"]') === null) focus();
+        if (props.takesStrayKeys() && !behindDialog()) focus();
     };
     onMount(() => {
         focus();

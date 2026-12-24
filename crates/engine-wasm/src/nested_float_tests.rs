@@ -157,6 +157,7 @@ fn a_picture_floats_in_its_own_cell_at_any_depth() {
 fn pdf() -> Command {
     Command::ExportPdf {
         conformance: bridge::PdfConformance::Plain,
+        page_background: None,
     }
 }
 

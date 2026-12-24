@@ -124,7 +124,13 @@ fn both_painters_draw_a_separator_over_each() {
     }
 
     let conformance = PdfConformance::Plain;
-    let Event::PdfExported { bytes, .. } = ok(&mut e, Command::ExportPdf { conformance }) else {
+    let Event::PdfExported { bytes, .. } = ok(
+        &mut e,
+        Command::ExportPdf {
+            conformance,
+            page_background: None,
+        },
+    ) else {
         panic!("no PDF");
     };
     let mut in_pdf = Vec::new();

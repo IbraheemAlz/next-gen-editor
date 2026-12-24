@@ -31,6 +31,7 @@ import {
     type PageVerticalAlignment,
 } from '@nge/core';
 import { Dialog } from './Dialog';
+import { restarted } from './dialogAnswer';
 import { refusalText } from './ErrorToast';
 import { t, tn } from './language';
 import { PageIcon } from './layoutIcons';
@@ -199,8 +200,8 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
             const evt = await cmd.setPageSetupAtCaret(patch);
             if (evt.type === 'ERROR') setError(refusalText(evt));
             else props.onClose();
-        } catch (e) {
-            setError(String(e));
+        } catch {
+            setError(restarted());
         } finally {
             setBusy(false);
         }

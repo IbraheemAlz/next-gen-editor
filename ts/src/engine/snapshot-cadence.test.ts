@@ -22,6 +22,7 @@ async function typed(commands: number, persist: () => Promise<void>): Promise<nu
             taken.push(seq);
             return { type: 'SNAPSHOT', bytes: new Uint8Array([1]) };
         },
+        partToStore: () => undefined,
         persist,
         retry: { noteFailed: () => undefined, noteOk: () => undefined },
         track: (w) => writes.push(w),

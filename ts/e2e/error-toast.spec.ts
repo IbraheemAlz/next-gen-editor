@@ -141,6 +141,8 @@ test('a typed refusal shows the toast, and it auto-dismisses (#364)', async ({ p
 
     await stopClock(page);
     await deliverRefusal(page);
+    /* A dialog that asked says it itself: the toast lets it go first. */
+    await page.clock.runFor(1);
     await expect(toast).toContainText('could not be tracked');
     await expect(toast).toContainText('turn off Track Changes');
     /* The toast lives in a persistent `role="status"` live region
@@ -199,6 +201,7 @@ test('InsertFootnote inside a header shows a typed toast (#427)', async ({ page 
     });
     expect(reply.type).toBe('ERROR');
     expect(reply.kind).toBe('InStory');
+    await page.clock.runFor(1);
     const toast = page.locator('.nge-toast');
     await expect(toast).toContainText('not available while editing a note');
     await expectToastFor4s(page);
