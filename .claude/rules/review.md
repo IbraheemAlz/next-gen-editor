@@ -111,6 +111,11 @@ paths:
   line that is one with it (`Engine::struck_goes`, `lines_of_paragraph`). The
   caret itself still walks over struck letters. Enter there is not measured in
   Word.
+- **A key over text that is struck already moves the caret and does nothing else
+  (#1446):** no undo step, the document stays saved, a key held down stays one
+  step (`caret_goes_over`). `Engine::commit_deletion` and the table tools ask
+  whether the recorder left the very same blocks (`ptr_eq`): one that writes a
+  block it did not change brings the empty step back.
 - **A content control (#1120, #1121):** text over a control's first words is the
   control's, in front of what is struck there (`text_in_its_control`); a
   decision that empties a control puts its prompt back in the same step, in

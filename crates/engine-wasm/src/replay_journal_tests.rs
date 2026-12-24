@@ -66,7 +66,7 @@ impl Session {
 
 /// The replay counters of an `Event::Recovered`:
 /// `(applied, refused, layout_dependent, skipped)`.
-fn counts(evt: &Event) -> (u32, u32, u32, u32) {
+pub(super) fn counts(evt: &Event) -> (u32, u32, u32, u32) {
     match evt {
         Event::Recovered {
             applied_commands,
@@ -1178,7 +1178,7 @@ fn an_undo_that_moves_the_open_text_box_replays_into_it() {
 }
 
 /// Recover a cold engine from the snapshot `base` and the rows behind it.
-fn recover_from(base: &[u8], tail: &[Command]) -> (Engine, Event) {
+pub(super) fn recover_from(base: &[u8], tail: &[Command]) -> (Engine, Event) {
     let mut b = tests::test_engine_with_doc(DocumentTree::from_text("stale engine"));
     let evt = apply(
         &mut b,

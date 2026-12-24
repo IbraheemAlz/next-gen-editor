@@ -45,12 +45,17 @@ fn seen(doc: &DocumentTree) -> Vec<String> {
     (0..).map_while(paragraph).collect()
 }
 
-/// The stored document and its changes.
-fn stored(e: &Engine) -> (Vec<String>, Vec<String>) {
+/// The stored document, which list an item is in, and the changes.
+fn stored(e: &Engine) -> [Vec<String>; 3] {
     let doc = e.undo.stored();
     let entries = doc.revision_entries();
     let change = |r: &engine::RevisionEntry| format!("{:?} {:?}", r.at, r.revision);
-    (seen(doc), entries.iter().map(change).collect())
+    let list = |i: u32| Some(format!("{:?}", doc.nth_paragraph(i)?.list_item));
+    [
+        seen(doc),
+        (0..).map_while(list).collect(),
+        entries.iter().map(change).collect(),
+    ]
 }
 
 /// The document on the page.
