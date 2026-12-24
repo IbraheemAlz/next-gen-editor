@@ -14,9 +14,10 @@
 //! Both sources of those values come back with the snapshot: the source
 //! package, and the kept bytes in front of `<w:body>`.
 //!
-//! The same holds for a tracked change of a section (issue #967) and for its
-//! vertical alignment (issue #1080): the bytes of the section kept them, and a
-//! model without them means that they were decided, or set to the top.
+//! The same holds for a tracked change of a section (issue #967), for its
+//! vertical alignment (issue #1080) and for the pattern its notes are numbered
+//! by (issue #1339): the bytes of the section kept them, and a model without
+//! them means that they were decided, or set to the top, or to 1, 2, 3.
 //!
 //! So does what a table style says about margins, places and rows (issue
 //! #726): without it the text of a recovered session's tables would stand on
@@ -47,6 +48,9 @@ const RECORDS_VERTICAL_ALIGNMENT: u8 = 5;
 
 /// The first one whose note marks look as their runs say.
 const RECORDS_NOTE_MARKS: u8 = 6;
+
+/// The first one that records how notes are numbered as this build reads it.
+const RECORDS_NOTE_NUMBERING: u8 = 7;
 
 /// Give every entry of a restored undo history, its source package attached,
 /// the settings its snapshot lacks. `format` is the version the snapshot was
@@ -85,12 +89,16 @@ pub fn complete_restored_settings(history: &mut [DocumentTree], format: u8) {
         if let Some(part) = &part {
             fill_absent(&mut doc.settings, part);
             doc.settings.display_background |= !knows_color && part.display_background;
+            if format < RECORDS_NOTE_NUMBERING {
+                doc.footnote_props = part.footnote_props.clone();
+                doc.endnote_props = part.endnote_props.clone();
+            }
         }
         if !knows_color && doc.settings.page_color.is_none() {
             doc.settings.page_color =
                 page_background::read_color(&doc.document_envelope.root_to_body);
         }
-        if format < RECORDS_VERTICAL_ALIGNMENT {
+        if format < RECORDS_NOTE_NUMBERING {
             let page = doc.settings.default_page_size.geometry();
             doc.complete_sections(|section| complete_section(section, page, format));
         }
@@ -101,20 +109,26 @@ pub fn complete_restored_settings(history: &mut [DocumentTree], format: u8) {
     }
 }
 
-/// What the bytes of a section say and a snapshot of `format` does not.
+/// What the bytes of a section say and a snapshot of `format` does not. No
+/// command of such a build changed any of it.
 fn complete_section(section: &mut SectionProps, page: PageGeometry, format: u8) {
-    /* No command of such a build changed the alignment. */
-    let v_align = |s: &SectionProps| {
-        let xml = s.source_xml.as_deref().unwrap_or_default();
-        parse_recorded_sect_pr(xml, page).v_align
+    let complete = |s: &mut SectionProps| {
+        if let Some(xml) = s.source_xml.as_deref() {
+            let read = parse_recorded_sect_pr(xml, page);
+            s.footnote_props = read.footnote_props;
+            s.endnote_props = read.endnote_props;
+            if format < RECORDS_VERTICAL_ALIGNMENT {
+                s.v_align = read.v_align;
+            }
+        }
     };
-    section.v_align = v_align(section);
+    complete(section);
     if format < RECORDS_SECTION_CHANGES && section.change.is_none() {
         let xml = section.source_xml.as_deref().unwrap_or_default();
         section.change = parse_sect_pr_fragment(xml, page).change;
     }
     if let Some(change) = section.change.as_deref_mut() {
-        change.before.v_align = v_align(&change.before);
+        complete(&mut change.before);
     }
 }
 

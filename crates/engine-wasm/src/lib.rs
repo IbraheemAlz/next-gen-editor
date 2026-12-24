@@ -126,6 +126,7 @@ mod missing_glyphs;
 mod mixed_look;
 mod note_nav;
 mod note_numbers;
+mod note_options;
 mod note_separators;
 /// Issues #1024 / #903 — a picture, shape or line selected as an object.
 mod object_selection;
@@ -12932,6 +12933,11 @@ impl Engine {
             Command::SetFormattingMarks { enabled, names } => {
                 self.do_set_formatting_marks(enabled, names)
             }
+            Command::SetNoteNumbering {
+                endnotes,
+                numbering,
+                whole_document,
+            } => self.do_set_note_numbering(endnotes, numbering, whole_document),
             Command::SetFieldInstruction { at, instruction } => {
                 self.at_caret(at, |e, at| e.do_set_field_instruction(at, instruction))
             }
@@ -19603,6 +19609,8 @@ impl Engine {
                 .map(page_decor_commands::line_numbering_to_bridge),
             page_number_format: section.page_num.format.token().to_owned(),
             page_number_start: section.page_num.start,
+            footnote_numbering: self.note_numbering_shown(engine::NoteKind::Footnote, &section),
+            endnote_numbering: self.note_numbering_shown(engine::NoteKind::Endnote, &section),
             mirror_margins: self.undo.current().settings.mirror_margins,
             vertical_alignment: page_setup_commands::vertical_to_bridge(section.v_align),
             selected_sections,
@@ -37779,6 +37787,9 @@ mod strike_line_tests;
 /// Issue #133 — between a reference and its note.
 #[cfg(test)]
 mod note_nav_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod note_options_tests;
 
 /// Issue #1069 — new headers, footers and notes have Word's styles.
 #[cfg(test)]

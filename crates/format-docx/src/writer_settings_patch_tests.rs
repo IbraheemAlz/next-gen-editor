@@ -35,8 +35,79 @@ fn build_settings_xml(s: &DocumentSettings) -> Option<String> {
     super::build_settings_xml(s, [&NoteProps::default(), &NoteProps::default()])
 }
 
+/// The patched part of a document whose notes are numbered as the part says.
 fn patch(xml: &str, s: &DocumentSettings) -> Option<String> {
-    patch_settings_xml(xml.as_bytes(), s).map(|b| String::from_utf8(b).expect("utf8"))
+    let source = parse_settings_xml(xml.as_bytes()).unwrap_or_default();
+    patch_notes(xml, s, [&source.footnote_props, &source.endnote_props])
+}
+
+fn patch_notes(xml: &str, s: &DocumentSettings, notes: [&NoteProps; 2]) -> Option<String> {
+    patch_settings_xml(xml.as_bytes(), s, notes).map(|b| String::from_utf8(b).expect("utf8"))
+}
+
+/// Issue #1339 — how the notes are numbered goes into the part and nothing
+/// else moves: which stories are the separators, the attributes and the
+/// children nobody changed keep their bytes.
+#[test]
+fn the_numbering_of_the_notes_is_patched_child_by_child() {
+    let separators = "<w:footnote w:id=\"-1\"/><w:footnote w:id=\"0\"/>";
+    let arabic = "<mc:AlternateContent xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\">\
+        <mc:Choice Requires=\"w14\" xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\">\
+        <w:numFmt w:val=\"custom\" w:format=\"\u{661}, \u{662}, \u{663}, ...\"/></mc:Choice>\
+        <mc:Fallback><w:numFmt w:val=\"decimal\"/></mc:Fallback></mc:AlternateContent>";
+    let digits = NoteProps {
+        num_format: Some(PageNumFormat::Decimal),
+        num_pattern: Some(engine::ARABIC_DIGITS.into()),
+        num_start: Some(3),
+        ..NoteProps::default()
+    };
+    let none = NoteProps::default();
+    let s = DocumentSettings::default();
+    let part = |notes: &str| word_settings("").replace("<w:compat>", &format!("{notes}<w:compat>"));
+    /* Beside the separators, in the order of the schema. */
+    let source = part(&format!("<w:footnotePr>{separators}</w:footnotePr>"));
+    let saved = part(&format!(
+        "<w:footnotePr>{arabic}<w:numStart w:val=\"3\"/>{separators}</w:footnotePr>"
+    ));
+    assert_eq!(
+        patch_notes(&source, &s, [&digits, &none]).as_ref(),
+        Some(&saved)
+    );
+    let back = parse_settings_xml(saved.as_bytes()).unwrap();
+    assert_eq!(
+        (&back.footnote_props, &back.endnote_props),
+        (&digits, &none)
+    );
+    assert_eq!(patch_notes(&saved, &s, [&digits, &none]), None);
+    /* One child of several, in the source's own spelling. */
+    let own =
+        "<w:footnotePr><w:pos  w:val='beneathText'/><w:numFmt w:val='upperRoman'/></w:footnotePr>";
+    let beneath = NoteProps {
+        position: Some(NotePosition::BeneathText),
+        num_format: Some(PageNumFormat::UpperRoman),
+        num_restart: Some(NoteNumRestart::EachPage),
+        ..NoteProps::default()
+    };
+    let restarts = own.replace(
+        "</w:footnotePr>",
+        "<w:numRestart w:val=\"eachPage\"/></w:footnotePr>",
+    );
+    assert_eq!(
+        patch_notes(&part(own), &s, [&beneath, &none]),
+        Some(part(&restarts))
+    );
+    /* An element of its own, where the schema has it. */
+    let endnotes = "<w:endnotePr><w:numFmt w:val=\"upperRoman\"/><w:numRestart w:val=\"eachPage\"/></w:endnotePr>";
+    let roman = NoteProps {
+        position: None,
+        ..beneath
+    };
+    assert_eq!(
+        patch_notes(&source, &s, [&none, &roman]),
+        Some(part(&format!(
+            "<w:footnotePr>{separators}</w:footnotePr>{endnotes}"
+        )))
+    );
 }
 
 #[test]

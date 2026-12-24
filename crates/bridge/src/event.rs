@@ -5,8 +5,8 @@ use tsify_next::Tsify;
 
 use crate::command::{
     BorderEdges, BridgeCellBorders, BridgeDropCap, BridgeTabStop, FontSlot, HeaderFooterArea,
-    LineNumberRestart, ListFormat, ListKind, ListScheme, PageBorderPages, PageOrientation,
-    PageVerticalAlignment,
+    LineNumberRestart, ListFormat, ListKind, ListScheme, NoteNumbering, PageBorderPages,
+    PageOrientation, PageVerticalAlignment,
 };
 use crate::common::{
     Alignment, BlockPath, BridgeColumn, BridgePageMarks, Color, ControlState, Direction, DocFormat,
@@ -2131,6 +2131,15 @@ pub struct BridgeSectionGeometry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub page_number_start: Option<u32>,
+    /// Issue #1339 — how the section's notes are numbered; absent when as Word
+    /// does it by itself (footnotes 1, 2, 3, endnotes i, ii, iii, through the
+    /// whole document). Additive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub footnote_numbering: Option<NoteNumbering>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub endnote_numbering: Option<NoteNumbering>,
     /// Issue #610 — the DOCUMENT-wide `<w:mirrorMargins/>` state:
     /// `margin_left_pt` / `margin_right_pt` are the inside / outside
     /// margins, and an even page has them the other way round. Additive.

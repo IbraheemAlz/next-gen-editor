@@ -130,6 +130,7 @@ export type {
     BorderColor,
     LineNumberingPatch,
     LineNumberRestart,
+    NoteNumbering,
     BridgeDropCap,
     DropCapKind,
     DropCapMeasure,

@@ -863,8 +863,8 @@ fn read_docx_scoped(
         part's bytes still pass through verbatim). */
         document.settings.protection = settings.protection.clone();
         /* Issue #80 — document-level note properties. */
-        document.footnote_props = settings.footnote_props;
-        document.endnote_props = settings.endnote_props;
+        document.footnote_props = settings.footnote_props.clone();
+        document.endnote_props = settings.endnote_props.clone();
     }
 
     /* Issue #355 — the theme part rides `other_entries` verbatim; the

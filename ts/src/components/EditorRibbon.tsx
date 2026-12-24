@@ -68,6 +68,7 @@ import {
     NewCommentButton,
     NewCommentKey,
     NoteButtons,
+    NoteOptionsButton,
     PageBordersMenu,
     PageBreakButton,
     PageColorMenu,
@@ -290,7 +291,12 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                 <RibbonGroup label="Table of contents" icon={<Icon name="contents" />} keep={2}>
                     <TocButton />
                 </RibbonGroup>
-                <RibbonGroup label="Notes" icon={<Icon name="footnote" />} keep={2}>
+                <RibbonGroup
+                    label="Notes"
+                    icon={<Icon name="footnote" />}
+                    keep={2}
+                    more={<NoteOptionsButton />}
+                >
                     <NoteButtons />
                 </RibbonGroup>
                 <RibbonGroup label="Captions" icon={<Icon name="caption" />} keep={1}>

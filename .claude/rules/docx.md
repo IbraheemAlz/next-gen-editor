@@ -613,7 +613,8 @@ paths:
   (`aa`, `bb`), Roman 0 is empty and 4000 is `MMMM`, as Word draws them;
   every `ST_NumberFormat` has its table or its words (#889,
   `lists-and-dates.md`). `PageNumFormat` holds every token, so a
-  regenerated `<w:pgNumType>` / note `<w:numFmt>` keeps its own. Never a
+  regenerated `<w:pgNumType>` / note `<w:numFmt>` keeps its own; a pattern
+  (`custom`) is `NoteProps::num_pattern` beside it (#1339). Never a
   second letter / Roman function.
 - **The default paragraph style (issue #556).** `<w:style w:type=
   "paragraph" w:default="1">` (`Normal`, `a`, `Standard`, … — the LAST
@@ -1629,6 +1630,8 @@ toggle is on. Review mode is engine state (`tracking_changes`, no undo
 step): `trackRevisions` seeds it on open and `Engine::save_docx_bytes`
 stamps it back (`saved_track_revisions`: under `trackedChanges` protection
 the document's own value is kept). A new owned toggle is one `TOGGLES` row.
+The `<w:footnotePr>` / `<w:endnotePr>` of the whole document go the same way,
+child by child (#1339): the ids of the separators in them stay.
 Harness: `tools/roundtrip` step 65 (`track_revisions.docx`,
 `mirror_margins.docx`) and step 250 (mirrored margins switched in Page
 Setup, `Command::SetPageSetup`, #610).

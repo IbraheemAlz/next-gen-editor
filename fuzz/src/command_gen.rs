@@ -1973,10 +1973,35 @@ fn gen_reference_command(u: &mut Unstructured) -> Option<Command> {
 /// the story-aware selection / edit paths see real note stories, not just
 /// the blind half's rarely-well-formed positions.
 fn gen_note_command(u: &mut Unstructured) -> Option<Command> {
-    Some(match small(u, 3) {
+    use bridge::{LineNumberRestart, NoteNumbering};
+    Some(match small(u, 5) {
         0 => Command::InsertFootnote { at: Some(pos(u)) },
         1 => Command::InsertEndnote { at: Some(pos(u)) },
         2 => Command::GoToNote,
+        /* Issue #1339 */
+        3 | 4 => {
+            let format = u.choose(&["decimal", "upperRoman", "custom", "none"]);
+            let format = (*format.ok()?).to_owned();
+            let pattern = *u
+                .choose(&["١, ٢, ٣, ...", "001, 002, ...", "", "ç, a"])
+                .ok()?;
+            Command::SetNoteNumbering {
+                endnotes: u.ratio(1, 2).unwrap_or(false),
+                numbering: NoteNumbering {
+                    pattern: (format == "custom").then(|| pattern.to_owned()),
+                    format,
+                    start_at: *u.choose(&[1, 5, 16_383, 0, u32::MAX]).ok()?,
+                    restart: *u
+                        .choose(&[
+                            LineNumberRestart::Continuous,
+                            LineNumberRestart::EachSection,
+                            LineNumberRestart::EachPage,
+                        ])
+                        .ok()?,
+                },
+                whole_document: u.ratio(1, 2).unwrap_or(false),
+            }
+        }
         _ => Command::ExitHeaderFooter,
     })
 }
@@ -2728,6 +2753,7 @@ classify_variants! {
     GetNumbering => true, // gen_list_command (#1221)
     SetHeadingNumbers { .. } => true, // gen_list_command (#1224)
     SetFormattingMarks { .. } => false, // #1261 - the blind draw reaches it
+    SetNoteNumbering { .. } => true, // gen_note_command (#1339)
 }
 
 thread_local! {
@@ -3530,7 +3556,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 187;
+        const EXPECTED_VARIANT_COUNT: usize = 188;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,
