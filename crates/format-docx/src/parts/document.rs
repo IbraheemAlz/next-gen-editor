@@ -1685,10 +1685,16 @@ impl CommentEvent {
 
 /// Pair range starts and ends (document order) into
 /// [`engine::CommentRange`]s: an end closes the latest start of its id;
-/// an unpaired piece is no range (its bytes still ride the passthrough).
+/// an unpaired piece is no range (its bytes still ride the passthrough). A
+/// comment with a reference and no range mark at all (LibreOffice writes one
+/// on a place so) stands where its reference does.
 pub(crate) fn pair_comment_events(events: &[CommentEvent]) -> Vec<engine::CommentRange> {
     let mut open: std::collections::HashMap<u32, &engine::LogicalPos> =
         std::collections::HashMap::new();
+    let mut placed: std::collections::HashSet<u32> = (events.iter())
+        .filter(|e| e.kind != engine::CommentAnchorKind::Reference)
+        .map(|e| e.id)
+        .collect();
     let mut out = Vec::new();
     for e in events {
         match e.kind {
@@ -1704,7 +1710,15 @@ pub(crate) fn pair_comment_events(events: &[CommentEvent]) -> Vec<engine::Commen
                     });
                 }
             }
-            engine::CommentAnchorKind::Reference => {}
+            engine::CommentAnchorKind::Reference => {
+                if placed.insert(e.id) {
+                    out.push(engine::CommentRange {
+                        id: e.id,
+                        start: e.pos.clone(),
+                        end: e.pos.clone(),
+                    });
+                }
+            }
         }
     }
     out

@@ -2298,6 +2298,7 @@ export const ARABIC: Words = {
     /* Comments */
     'Edit comment': 'تحرير التعليق',
     'Edit reply': 'تحرير الرد',
+    'This comment is not on any text.': 'هذا التعليق ليس على أي نص.',
     Edit: 'تحرير',
     'Cancel (Esc)': 'إلغاء الأمر (Esc)',
     'Save ({keys})': 'حفظ ({keys})',

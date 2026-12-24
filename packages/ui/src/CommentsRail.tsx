@@ -20,9 +20,11 @@
  * (full `start_path`s: a comment inside a table cell sorts at its cell,
  * not under the cell paragraph's index read as a top-level block), and a
  * card's location button puts the caret in front of the commented text
- * through the same path (`SET_SELECTION`), then asks the host to reveal it
- * (`onNavigate`). Typing before an anchor moves it: the rail asks again when
- * the keys pause, and before it goes there.
+ * (`GO_TO_PLACE`), then asks the host to reveal it (`onNavigate`). Typing
+ * before an anchor moves it: the rail asks again when the keys pause; the
+ * engine finds a comment by its number at any time. Issue #264 — the comments
+ * of headers, footers, notes and text boxes come behind those of the body
+ * (`commentPlace`).
  *
  * Issue #387 — the active thread is the shared comment focus
  * (`commentFocusFor`): clicking a comment's on-canvas highlight
@@ -45,14 +47,14 @@ import {
     createEditorCommands,
     createEditorState,
     useEngine,
-    type BlockPath,
+    type BridgeStoryRef,
     type CommentSnapshot,
     type LogicalPos,
-    type LogicalRange,
 } from '@nge/core';
 import { holdPlace } from './cardFocus';
 import { answerOf, answerTo, commentDraftsFor } from './commentDrafts';
-import { commentFocusFor } from './commentFocus';
+import { commentFocusFor, onControl } from './commentFocus';
+import { anchorOf, compareComments, standsIn } from './commentPlace';
 import { CommentText, createCommentEdit } from './CommentText';
 import { createDocumentRows, createKeptList, createRowsInFlight } from './documentRows';
 import { Icon } from './icons';
@@ -61,7 +63,7 @@ import { protectionGate } from './protectionGate';
 import { reviewDate } from './reviewDate';
 import { authorName, signature } from './reviewer';
 import { reviewPaneFor } from './reviewPane';
-import { activeCommentId, comparePos } from './commentConnector';
+import { activeCommentId } from './commentConnector';
 import './CommentsRail.css';
 
 export interface CommentsRailProps {
@@ -91,20 +93,6 @@ function authorInitials(author: string): string {
     if (!author) return '?';
     const parts = authorName(author).trim().split(/\s+/).slice(0, 2);
     return parts.map((p) => p[0]?.toUpperCase() ?? '').join('') || '?';
-}
-
-/** Issue #254 — the anchored range of a row: its full paths when the
- *  engine reports them, else the flat index read as a top-level block
- *  (implementations that pre-date the paths). */
-function anchorOf(c: CommentSnapshot): LogicalRange {
-    const pos = (path: BlockPath | undefined, block: number, offset: number): LogicalPos => ({
-        path: path ?? { steps: [{ kind: 'BLOCK', idx: block }] },
-        offset,
-    });
-    return {
-        start: pos(c.start_path, c.start_block, c.start_offset),
-        end: pos(c.end_path, c.end_block, c.end_offset),
-    };
 }
 
 /** Human-readable anchor position: `block 2 › cell 1,0 › block 0:6`. */
@@ -146,11 +134,7 @@ function groupThreads(rows: readonly CommentSnapshot[]): CommentThread[] {
     }
     for (const t of threads.values()) t.replies.sort((a, b) => a.id - b.id);
     /* Issue #254 — document order of the thread anchors. */
-    return [...threads.values()].sort(
-        (a, b) =>
-            comparePos(anchorOf(a.root).start, anchorOf(b.root).start) ||
-            a.root.id - b.root.id,
-    );
+    return [...threads.values()].sort((a, b) => compareComments(a.root, b.root));
 }
 
 export const CommentsRail: Component<CommentsRailProps> = (props) => {
@@ -165,7 +149,7 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
     const deleteGate = protectionGate(editorState, 'deleteComment');
     /* Asked for behind a closed column too: the buttons of the Review tab and
        the highlight of the comment at the caret go by these places. */
-    const { rows, error, refresh, stale } = createDocumentRows(engine, 'commentsSnapshot');
+    const { rows, error, refresh } = createDocumentRows(engine, 'commentsSnapshot');
     const edit = createCommentEdit(editorState, refresh);
     const drafts = commentDraftsFor(engine);
     createEffect(() => drafts.listed(rows() ?? []));
@@ -177,18 +161,21 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
     const setActiveId = focus.setActiveId;
     let listEl: HTMLUListElement | undefined;
     const threads = createKeptList(() => groupThreads(rows() ?? []));
-    const places = createMemo(() =>
-        threads().map((t) => ({ id: t.root.id, range: anchorOf(t.root) })),
-    );
+    /* Issue #264 — a place in a header or a note says nothing in the body. */
+    const placesIn = (story: BridgeStoryRef | undefined) =>
+        threads()
+            .filter((thread) => standsIn(thread.root, story))
+            .map((thread) => ({ id: thread.id, range: anchorOf(thread.root) }));
+    const places = createMemo(() => placesIn(undefined));
     /* Issue #465 - the caret drives the active card: the thread whose
        range holds the selection start (innermost wins). The shared focus
        follows it, so the card, the on-canvas highlight and the connector
-       agree, and leaving the range clears all three. Comments stand in the
-       body (#264): the places of an open header or note are its own. */
+       agree, and leaving the range clears all three. */
     const caretThreadId = createMemo(() =>
         activeCommentId(
-            editorState.editingStory() === undefined ? editorState.selection() : undefined,
-            places(),
+            editorState.selection(),
+            placesIn(editorState.editingStory()),
+            focus.pressedId(),
         ),
     );
     createEffect(() => {
@@ -218,23 +205,19 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
         await cmd.resolveComment(c.id, !c.resolved);
         await refresh();
     };
-    /* Issue #254 — the caret in front of the commented text, through its
-     * full anchor path (a cell comment lands in its cell), then the host
-     * reveals it. The text is not selected (issue #1165): the document has
-     * the focus after a click on a card, and the next letter would replace
-     * it. Its highlight says how far the comment reaches. */
+    /* Issue #254 — the caret in front of the commented text, then the host
+     * reveals it. The engine finds the comment by its number, so it does not
+     * matter whether the list is a key behind, and it knows the way: into a
+     * cell, to a page nobody has reached yet (issue #1282), and (issue #264)
+     * into a header or a note and out of one. The text is not selected (issue
+     * #1165): the document has the focus after a click on a card, and the next
+     * letter would replace it. Its highlight says how far the comment reaches. */
     const goTo = async (id: number) => {
-        /* The keys just before the click have moved it. Else at once: the next
-           key belongs in front of the comment. */
-        if (stale()) await refresh();
+        const reply = await cmd.goToPlace({ type: 'COMMENT', id });
+        if (reply.type === 'ERROR') return;
+        setActiveId(id);
         const c = rows()?.find((row) => row.id === id);
         if (c === undefined) return;
-        const { start } = anchorOf(c);
-        /* Its paragraph first (issue #1282): that lays out the pages down to
-           it, which `SET_SELECTION` does not, and leaves an open header. */
-        void cmd.goToPlace({ type: 'HEADING', path: start.path });
-        await cmd.setSelection({ start, end: start }, start);
-        setActiveId(id);
         props.onNavigate?.(c);
     };
     /* Issue #863 — the buttons of the Review tab act on this list. */
@@ -321,16 +304,9 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                 data-anchor={describePos(anchorOf(thread.root).start)}
                                 onClick={(e) => {
                                     /* Issue #465 - a click on the card itself
-                                       selects its text and reveals it, like
-                                       "Go to comment"; its controls keep
-                                       their own behaviour, their icons (no
-                                       `HTMLElement`) with them. */
-                                    const el = e.target;
-                                    if (
-                                        el instanceof Element &&
-                                        el.closest('button, textarea, input, a')
-                                    )
-                                        return;
+                                       is "Go to comment"; its controls keep
+                                       their own behaviour. */
+                                    if (onControl(e)) return;
                                     void goTo(thread.id);
                                 }}
                                 onKeyDown={(e) => {

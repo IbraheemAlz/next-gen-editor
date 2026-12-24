@@ -5,6 +5,7 @@ paths:
   - "crates/engine-wasm/src/{review_*,change_bar*}.rs"
   - "crates/layout/src/change_bars.rs"
   - "packages/ui/src/{Markup,Change,change,TrackChanges,Review,review,Comment,comment,card,documentRows}*"
+  - "crates/engine/src/comment_*.rs"
   - "ts/e2e/{markup-views,change-steps,tracked-*,review-*,comment*}.spec.ts"
 ---
 
@@ -62,10 +63,37 @@ paths:
   click beside it, a refusal, an undo or a crash.
 - **Going to a comment puts a caret in front of its text and selects nothing:**
   the document has the focus after a click on a card, and the next letter would
-  replace a selection. It is sent in the task of the click, unless the list is
-  old (`stale()`).
+  replace a selection. It is sent in the task of the click and names the comment
+  (`GoToPlace { Comment }`), so a list that is a key behind does no harm.
 - **With the keyboard:** Ctrl+F6 goes round the text, the ribbon and the column
   (`landmarks.ts`; a new part of the window calls `addLandmark`), Up / Down /
   Home / End go over whatever carries `data-nge-card`, Escape goes back to the
   text. e2e: `review-keyboard.spec.ts`.
 - **One name** signs comments, answers and recorded changes: `reviewer.ts`.
+
+## Comments (issues #1180 / #1166 / #264 / #692 / #1201 / #465)
+
+- A comment is corrected in its card ("Edit" beside the name, `CommentText.tsx`;
+  Ctrl+Enter keeps, Escape gives the old text back), a reply too:
+  `Command::EditComment`, one undo step, never a tracked change; the author, the
+  date and the thread stay. Anybody may correct any comment, as in Word.
+- What names a comment by its id (edit, reply, resolve, delete) works while a
+  header, note or text box is open; only `InsertComment` needs the body
+  (`CommandMeta::story`): in Word for the web "New Comment" is grey in a story
+  (measured 2026-12-24).
+- **A file's comments outside the body are listed** behind the body's, with the
+  place they are in (`CommentSnapshot.story`, `commentPlace.ts`), have no
+  highlight, and Next / Previous pass them by. The ONE way to any comment is
+  `GoToPlace { Comment }`: it opens or leaves the story and lays out the page.
+- **A comment stands in a paragraph.** Its text deleted, it stays and its card
+  says that it is on no text; its last paragraph deleted, it moves to the next
+  one, in a story it goes with it. Made with nothing selected it takes the word
+  at the caret (`words::text_at_caret`, #1229), between spaces the place.
+- **A date is the clock of its author** (`w:date` with "Z", as Word writes it),
+  shown as it stands (`reviewDate.ts`); no date shows nothing (#1201 / #1211).
+- The card, the highlight and the line follow the caret, `[start, end)`; a click
+  on the far half of the last letter counts too (`CommentFocus.pressedId`). The
+  line begins at the side the paragraph does (`CommentHighlight.rtl`). A
+  comment on a page nobody has reached yet has its card and no highlight.
+- A click on the card goes to its text, one on a control in it does not
+  (`onControl`: the icon of a button is an `Element`, no `HTMLElement`).

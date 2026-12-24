@@ -349,7 +349,9 @@ impl TextSlots for DocumentPlace {
     ) -> ControlFlow<()> {
         match self {
             DocumentPlace::Bookmark { name } => f(path, class, name),
-            DocumentPlace::Heading { path: _ } => ControlFlow::Continue(()),
+            DocumentPlace::Heading { path: _ } | DocumentPlace::Comment { id: _ } => {
+                ControlFlow::Continue(())
+            }
         }
     }
 }

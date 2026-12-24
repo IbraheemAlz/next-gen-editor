@@ -24,9 +24,10 @@ const STORY_LABELS: Readonly<Record<RevisionStory['area'], string>> = {
     TextBox: 'Text box',
 };
 
-/** Issue #368 — the badge of a change outside the body: the story it is in,
- *  a note with its printed mark. `undefined` for the body. */
-export function storyLabel(rev: RevisionSnapshot): string | undefined {
+/** Issue #368 — the badge of a change (issue #264: or a comment) outside the
+ *  body: the story it is in, a note with its printed mark. `undefined` for the
+ *  body. */
+export function storyLabel(rev: { story?: RevisionStory }): string | undefined {
     if (rev.story === undefined) return undefined;
     const name = t(STORY_LABELS[rev.story.area]);
     return rev.story.marker === undefined ? name : `${name} ${rev.story.marker}`;

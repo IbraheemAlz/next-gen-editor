@@ -1356,6 +1356,11 @@ pub struct CommentHighlight {
     /// yields one narrow marker at its anchor; an anchor the laid-out
     /// lines do not reach yields none.
     pub rects: Vec<Rect>,
+    /// Issue #465 — the paragraph it begins in reads from the right: the
+    /// first rect begins at its right edge.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[tsify(optional)]
+    pub rtl: bool,
 }
 
 error_kinds! {
@@ -3113,6 +3118,7 @@ mod a11y_note_wire_tests {
                     w: 30.0,
                     h: 12.0,
                 }],
+                rtl: false,
             }],
         })
         .unwrap();
