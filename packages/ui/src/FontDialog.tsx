@@ -20,9 +20,9 @@
  * mark (`fontSlots.ts`).
  *
  * Apply: per slot, only the fields the user changed go out, as ONE
- * `APPLY_FORMATTING` with that slot (`cmd.setSlotFormat`) — at most two
- * undo steps, and a mixed selection keeps every attribute nobody
- * touched. A changed family is loaded just in time first
+ * `APPLY_FORMATTING` with that slot (`cmd.setSlotFormat`), or one for
+ * both when both are given the same — at most two undo steps, and a mixed
+ * selection keeps every attribute nobody touched. A changed family is loaded just in time first
  * (`registry.ensureFont`). The range is the engine's live selection; a
  * collapsed caret arms the formatting for the next keystroke. An
  * `Event::Error` reply is shown inline and the dialog stays open.
@@ -62,6 +62,7 @@ import {
     MIN_PT,
     roundPt,
     sizeProblem,
+    slotCommands,
     slotPatch,
     slotSeed,
     type SlotDraft,
@@ -196,8 +197,7 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
         setBusy(true);
         setError(null);
         try {
-            for (const { key, slot } of SLOTS) {
-                const patch = patchFor(key);
+            for (const [slot, patch] of slotCommands(patchFor('latin'), patchFor('complex_script'))) {
                 if (Object.keys(patch).length === 0) continue;
                 if (patch.fontFamily !== undefined) await registry.ensureFont(patch.fontFamily);
                 const evt = await cmd.setSlotFormat(slot, patch);
