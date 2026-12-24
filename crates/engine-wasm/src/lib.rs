@@ -23509,10 +23509,12 @@ impl Engine {
         /* Issue #1105 — the copy holds what a cut takes: a floating object
         that stays in its paragraph would stand there twice after a paste. */
         let with_mark = self.includes_its_mark(&start, &end);
+        let mut whole_tree = true;
         if linear
             && let Some(letters) = floating_delete::without_staying(&doc, &start, &end, with_mark)
         {
             (doc, end) = letters;
+            whole_tree = false;
         }
         /* Issue #561 — the plain text walks every paragraph the selection
         reaches, the paragraphs formatting would act on (#509): across
@@ -23522,7 +23524,7 @@ impl Engine {
         out (it travels in `html`). */
         let targets = self.format_targets_in(&doc, &start, &end);
         /* Issue #1102 — struck text stays behind. */
-        let taken = self.taken_from(doc, targets);
+        let taken = self.taken_from(doc, whole_tree, targets);
         let (doc, targets) = (&taken.doc, taken.targets);
         let source = if self.story_active() {
             self.undo.current()
@@ -23550,28 +23552,19 @@ impl Engine {
         }
         /* Issue #914 — what the copy leaves out, for the paste of a cut. */
         let whole = doc.slice_with_hidden(&targets, &block_slice);
-        self.clipboard_payload(
-            source,
-            plain,
-            block_slice,
-            whole,
-            range,
-            include_docx,
-            cuts_mark,
-        )
+        let blocks = (block_slice, whole);
+        self.clipboard_payload(source, plain, blocks, range, include_docx, cuts_mark)
     }
 
-    /// The flavours of a copy: `blocks` of the story being edited, `whole`
-    /// with the hidden text that stays behind, `source` the document they are
-    /// of. `cuts_mark`: a cut of them takes the last paragraph's mark along
+    /// The flavours of a copy: `blocks` of the story being edited, and with
+    /// the hidden text that stays behind, `source` the document they are of.
+    /// `cuts_mark`: a cut of them takes the last paragraph's mark along
     /// (issue #1195).
-    #[allow(clippy::too_many_arguments)]
     fn clipboard_payload(
         &self,
         source: &DocumentTree,
         plain: String,
-        block_slice: Vec<engine::Block>,
-        whole: Option<Vec<engine::Block>>,
+        (block_slice, whole): (Vec<engine::Block>, Option<Vec<engine::Block>>),
         range: Option<BridgeLogicalRange>,
         include_docx: bool,
         cuts_mark: bool,
@@ -25063,7 +25056,7 @@ impl Engine {
     }
 
     fn html_file(&self) -> Event {
-        let (doc, notes) = (self.taken_whole().0, self.taken_notes());
+        let (doc, notes) = (self.taken_whole().0, self.taken_note_numbers());
         let html = format_html::to_html_with_note_markers(&doc, &notes.markers, &notes.order);
         let bytes = html.into_bytes();
         let size = bytes.len() as u32;

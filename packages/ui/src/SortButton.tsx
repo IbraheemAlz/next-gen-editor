@@ -35,9 +35,7 @@ export const SortButton: Component = () => {
         const rows = state.selectionKind()?.kind === 'TABLE_CELLS' || !overSeveral();
         const refusal = (rows ? rowsGate : linesGate).refusal();
         if (refusal) return refusal.title;
-        if (!tools.inTable() && !overSeveral()) {
-            return t('Sort: select the paragraphs to sort first');
-        }
+        if (!tools.inTable() && !overSeveral()) return t('Sort: select the paragraphs to sort first');
         return rows ? undefined : untrackedReason(state);
     };
     const open = async () => {

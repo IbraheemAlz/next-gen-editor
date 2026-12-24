@@ -181,7 +181,9 @@ pub trait TrackedProps: Clone + PartialEq {
                 el.model.keep_beside(self);
             }
         }
-        let nothing = |el: &SourceElement<Self>| is_empty_element(&el.xml);
+        /* A table has its element always (`CT_Tbl`), be it empty. */
+        let may_go = Self::ELEMENT != "w:tblPr";
+        let nothing = |el: &SourceElement<Self>| may_go && is_empty_element(&el.xml);
         if edited && source.as_ref().is_some_and(nothing) {
             *source = None;
         }

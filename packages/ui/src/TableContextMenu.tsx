@@ -59,11 +59,11 @@ export function createTableMenu() {
         'distributeTable',
         'sortTable',
     );
-    const locked = () => gate.refusal()?.title;
 
     /* Issue #488 — columns, merged and split cells cannot be tracked. */
     const shapeGate = protectionGate(state, 'insertColumn', 'mergeCells', 'splitCell');
     const shapeClosed = () => shapeGate.refusal()?.title ?? untrackedReason(state);
+    const locked = () => gate.refusal()?.title;
 
     /* Issue #79 — `<w:bidiVisual>`: the engine reports the caret
      * table's state on every `SelectionChanged` (`cell_properties.

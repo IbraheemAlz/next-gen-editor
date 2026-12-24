@@ -57,8 +57,7 @@ impl BlockTally {
     }
 }
 
-/// `t` with these rows alone. How it is set stays on it: a change of that is
-/// one of the table (issue #660).
+/// The table `t` with these rows alone; how it is set counts each time.
 fn rows_of(t: &Table, rows: Range<usize>) -> Block {
     Block::Table(Table {
         rows: t.rows.part(rows),

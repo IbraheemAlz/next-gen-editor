@@ -787,9 +787,8 @@ fn blocks_have_revisions(blocks: &[&Block]) -> bool {
     any || blocks.iter().any(|b| block_has_table_revisions(b))
 }
 
-/// How many paragraphs or rows `block` is that carry a tracked change, the
-/// table itself one more ([`crate::ChangeTally`]): a body has one where one of
-/// its blocks has.
+/// How many paragraphs, rows or tables `block` is that carry a tracked change
+/// ([`crate::ChangeTally`]): a body has one where one of its blocks has.
 pub(crate) fn changes_in(block: &Block) -> u32 {
     let Block::Table(t) = block else {
         return u32::from(block_has_revisions(block));
@@ -802,7 +801,7 @@ pub(crate) fn changes_in(block: &Block) -> u32 {
             ..Table::default()
         }))
     });
-    u32::from(t.props.change.is_some()) + changed.count() as u32
+    changed.count() as u32 + u32::from(t.props.change.is_some())
 }
 
 /// Whether `block`, or a text box in it, carries a tracked change.

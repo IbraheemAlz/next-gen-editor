@@ -362,15 +362,11 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
                         id="nge-page-multiple"
                         class="nge-form__select"
                         disabled={onlyRecorded()}
-                        title={
+                        title={t(
                             onlyRecorded()
-                                ? t(
-                                      'Mirrored margins cannot be recorded as a tracked change: this document is protected (tracked changes only)',
-                                  )
-                                : t(
-                                      'Mirror margins: for a document printed on both sides, the inside margin is at the binding of every page',
-                                  )
-                        }
+                                ? 'Mirrored margins cannot be recorded as a tracked change: this document is protected (tracked changes only)'
+                                : 'Mirror margins: for a document printed on both sides, the inside margin is at the binding of every page',
+                        )}
                         value={draft().mirrorMargins ? 'mirror' : 'normal'}
                         onChange={(e) =>
                             edit({ ...draft(), mirrorMargins: e.currentTarget.value === 'mirror' })

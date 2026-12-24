@@ -11,6 +11,7 @@
 //! story: a struck row is no row, a struck paragraph mark parts no lines, a
 //! moved passage stands in its new place, a struck note is no note.
 
+use super::note_numbers::NoteNumbers;
 use super::review_view::StateKey;
 use super::*;
 use engine::{RangeTarget, ReviewLens, ReviewView, StoryRef};
@@ -33,10 +34,22 @@ pub(crate) struct Taken {
 }
 
 impl Engine {
-    /// `doc` — the document in front, or its story `story` — with every change
-    /// accepted. `None`: it is like that already.
+    /// Nothing is struck in the document in front.
+    fn is_as_taken(&self) -> bool {
+        self.viewing() || !self.has_changes()
+    }
+
+    /// `doc` with every change accepted. `None`: it is like that already.
+    fn accepted(&self, doc: &DocumentTree) -> Option<Arc<ReviewLens>> {
+        if self.is_as_taken() {
+            return None;
+        }
+        ReviewLens::new(doc, ReviewView::NoMarkup).map(Arc::new)
+    }
+
+    /// [`Self::accepted`] of the document in front, or of its story `story`.
     fn taken_along(&self, doc: &DocumentTree, story: Option<StoryRef>) -> Option<Arc<ReviewLens>> {
-        if self.viewing() || !self.has_changes() {
+        if self.is_as_taken() {
             return None;
         }
         let of = (self.state_key(), story);
@@ -46,14 +59,24 @@ impl Engine {
         {
             return lens.clone();
         }
-        let lens = ReviewLens::new(doc, ReviewView::NoMarkup).map(Arc::new);
+        let lens = self.accepted(doc);
         *last = Some((of, lens.clone()));
         lens
     }
 
-    /// The parts `targets` of `doc`, the tree the selection stands in.
-    pub(crate) fn taken_from(&self, doc: DocumentTree, targets: Vec<RangeTarget>) -> Taken {
-        let Some(lens) = self.taken_along(&doc, self.active_story.part()) else {
+    /// The parts `targets` of `doc`: the tree the selection stands in, or, not
+    /// `whole`, what a copy made of it first (`floating_delete`).
+    pub(crate) fn taken_from(
+        &self,
+        doc: DocumentTree,
+        whole: bool,
+        targets: Vec<RangeTarget>,
+    ) -> Taken {
+        let lens = match whole {
+            true => self.taken_along(&doc, self.active_story.part()),
+            false => self.accepted(&doc),
+        };
+        let Some(lens) = lens else {
             return Taken {
                 doc,
                 targets,
@@ -81,10 +104,9 @@ impl Engine {
         }
     }
 
-    /// The number of every note of [`Self::taken_whole`], and their order: as
-    /// the page shows them, or, where a struck note is left out, as the rest are
-    /// counted then.
-    pub(crate) fn taken_notes(&self) -> Rc<NoteNumbers> {
+    /// The number of every note of [`Self::taken_whole`]: as the page shows it,
+    /// or, where a struck note is left out, as the rest are counted then.
+    pub(super) fn taken_note_numbers(&self) -> Rc<NoteNumbers> {
         let (doc, as_on_page) = self.taken_whole();
         let here = self.undo.current();
         let counted = NoteNumbers::of_text(&doc);
@@ -95,6 +117,6 @@ impl Engine {
     }
 
     pub(crate) fn taken_note_markers(&self) -> HashMap<engine::NoteAnchor, String> {
-        self.taken_notes().markers.clone()
+        self.taken_note_numbers().markers.clone()
     }
 }

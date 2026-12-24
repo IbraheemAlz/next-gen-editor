@@ -856,7 +856,7 @@ command_meta! {
     SetDocumentPassword { .. } => M::VIEW.stored() ; (),
     SetPictureWatermark { .. } => M::FORMAT ; (image: T::Nested),
     // Issue #1221 - over the live selection, like the list buttons.
-    SetListFormat { .. } => M::FORMAT ; (format: T::Nested),
+    SetListFormat { .. } => M::FORMAT.protection(P::Recorded) ; (format: T::Nested),
     GetNumbering => M::QUERY ; (),
     // Issue #1224 - the styles, like ModifyStyle.
     SetHeadingNumbers { .. } => M::FORMAT ; (numbers: T::Nested),

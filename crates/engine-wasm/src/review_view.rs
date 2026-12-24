@@ -61,7 +61,7 @@ impl Default for ReviewPage {
             taken: RefCell::default(),
             at_hand: None,
             decided: None,
-            clock: crate::command_clock::CommandClock::default(),
+            clock: Default::default(),
         }
     }
 }

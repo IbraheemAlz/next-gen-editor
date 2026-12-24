@@ -40,7 +40,7 @@ paths:
   page, so a place in the document is also in `data-nge-href`.
 - **Hidden text is on no flavour.** The copy that has it (`CLIPBOARD_PAYLOAD.own_html`) stays in the page
   (`own-copy.ts`) and only the paste of that very copy, in that page, gets it. A cut of whole paragraphs keeps
-  `cut_html` there instead (`asCut`, #1195): it ends with the mark the cut took. Deleted text is on none:
+  `cut_html` there instead (`asCut`, #1195): it ends with the mark the cut took.
 - **What leaves the document holds no struck text (#1102, `engine-wasm/src/taken_away.rs`).** A copy on every flavour,
   the Word fragment included, a cut, a web page and a text file are made of the document with every change accepted, so
   the resolver says what that means for a row, a paragraph mark, a note or a move. A new way out asks `taken_from` or

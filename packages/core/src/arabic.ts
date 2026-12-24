@@ -227,9 +227,9 @@ export const ARABIC: Words = {
     'Multiple pages': 'صفحات متعددة',
     'Mirror margins: for a document printed on both sides, the inside margin is at the binding of every page':
         'هوامش معكوسة: لمستند يُطبع على وجهي الورق، يكون الهامش الداخلي عند موضع التجليد في كل صفحة',
-    Normal: 'عادي',
     'Mirrored margins cannot be recorded as a tracked change: this document is protected (tracked changes only)':
         'لا يمكن تسجيل الهوامش المعكوسة كتغيير متعقب: هذا المستند محمي (التغييرات المتعقبة فقط)',
+    Normal: 'عادي',
     'Mirror margins': 'هوامش معكوسة',
     Units: 'الوحدات',
     Inches: 'بوصات',
@@ -1987,6 +1987,9 @@ export const ARABIC: Words = {
     'Don’t save': 'عدم الحفظ',
     Documents: 'المستندات',
     'Word document': 'مستند Word',
+    'Word macro-enabled document': 'مستند Word ممكّن بماكرو',
+    'Word template': 'قالب Word',
+    'Word macro-enabled template': 'قالب Word ممكّن بماكرو',
 
     /* What saving says */
     'The document could not be saved because the editor restarted. Try again.':
@@ -2192,6 +2195,21 @@ export const ARABIC: Words = {
     'It vouched for the document as it was signed.': 'كان يخص المستند كما كان عند توقيعه.',
     'What you typed is saved. Word would have put the old text back.':
         'ما كتبته محفوظ. ولولا ذلك لأعاد Word النص القديم.',
+    'A .docx or .dotx file cannot hold macros. The file you opened still has them.':
+        'لا يمكن أن يحتوي ملف ‎.docx أو ‎.dotx على وحدات ماكرو. وما زالت موجودة في الملف الذي فتحته.',
+    '{n} fields you changed are no longer filled in from the document’s properties or data.': {
+        one: 'حقل واحد غيّرته لم يعد يُملأ من خصائص المستند أو بياناته.',
+        two: 'حقلان غيّرتهما لم يعودا يُملآن من خصائص المستند أو بياناته.',
+        few: '{n} حقول غيّرتها لم تعد تُملأ من خصائص المستند أو بياناته.',
+        other: '{n} حقلًا غيّرتها لم تعد تُملأ من خصائص المستند أو بياناته.',
+    },
+
+    /* What the opened file is */
+    'This document is digitally signed': 'هذا المستند موقّع رقميًا',
+    'Saving a change removes the signature.': 'حفظ أي تغيير يزيل التوقيع.',
+    'This document has macros': 'يحتوي هذا المستند على وحدات ماكرو',
+    'They stay in the file. They do not run here.': 'تبقى في الملف، ولا تعمل هنا.',
+    'Dismiss notice about the file': 'إخفاء الإشعار الخاص بالملف',
 
     /* Equations */
     Equation: 'معادلة',

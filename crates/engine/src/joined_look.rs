@@ -282,14 +282,14 @@ impl DocumentTree {
         let layer = self.table_layer_at(&at.path);
         let hidden = self.hidden_text();
         let hidden = hidden.in_table_cell(layer.as_ref());
-        Some(self.enter_halves(&p, offset, &hidden, true).0)
+        Some(self.enter_halves(&p, offset, &hidden, false).0)
     }
 
     /// What Enter at byte `offset` makes of `p`, and where it cuts. Issue
     /// #857 — hidden text that ends the paragraph stays in it, and the new one
     /// takes the formatting of the text that shows. Issue #277 — Word's "next
     /// style" rule: Enter at the very END of a paragraph begins the new one in
-    /// its style's `<w:next>` (Heading 1 -> Normal), without the formatting of
+    /// its style's `<w:next>` (Heading 1 → Normal), without the formatting of
     /// the old one (issue #294, `next_style`); a split anywhere else keeps the
     /// style on both halves (`split_at`). `recorded`: the caller records it, so
     /// nothing goes that no record could bring back.
@@ -301,11 +301,10 @@ impl DocumentTree {
         recorded: bool,
     ) -> ((Paragraph, Paragraph), u32) {
         let typed = hidden.typing_style(p, offset, &self.char_styles);
-        let offset = hidden.visible(p).past_hidden_tail(offset);
+        let seen = hidden.visible(p);
+        let offset = seen.past_hidden_tail(offset);
         let (left, mut right) = p.split_typing(offset, typed);
-        if p.snap_offset(offset) as usize == p.text.len()
-            && let Some(next) = self.next_style_after(right.style_id.as_deref())
-        {
+        if let Some(next) = self.next_style_in(p, &seen, offset) {
             /* Of an empty paragraph a rejection leaves this mark alone. */
             let unmodeled = !(recorded && p.text.is_empty());
             let cascade = self.style_cascade();
