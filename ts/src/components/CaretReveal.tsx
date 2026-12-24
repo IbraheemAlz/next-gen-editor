@@ -35,13 +35,17 @@ export function shellCaretBox(
     const page = viewport.querySelector(`.editor-page[data-page-index="${idx}"]`);
     if (page) {
         const o = offsetInViewport(page, viewport);
-        return { top: o.top + y - store.pageTopCss(idx), left: o.left + x, ...size };
+        const box = { top: o.top + y - store.pageTopCss(idx), left: o.left + x, ...size };
+        /* Below the last page there is: the caret's own comes with the paint
+           that follows the reply. */
+        const below = y >= store.pageTopCss(idx) + store.pageHeightCss(idx);
+        return below ? { ...box, estimated: true } : box;
     }
     /* The card is not mounted yet: place it against the page stack. */
     const pages = viewport.querySelector('.editor-pages');
     if (!pages) return undefined;
     const o = offsetInViewport(pages, viewport);
-    return { top: o.top + y, left: o.left + x, ...size };
+    return { top: o.top + y, left: o.left + x, ...size, estimated: true };
 }
 
 export function CaretReveal(props: {

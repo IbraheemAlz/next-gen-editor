@@ -261,6 +261,10 @@ impl Engine {
                 slot: Some(slot),
             };
         }
+        /* Issue #864 — Distribute / AutoFit work from the laid-out sizes. */
+        if let Some(entry) = self.table_journal_entry(cmd) {
+            return entry;
+        }
         match engine::snapshot::encode(&self.selection_session()) {
             Ok(state) => Command::RestoreSelection { state },
             /* Unreachable for plain data; never lose the command. */

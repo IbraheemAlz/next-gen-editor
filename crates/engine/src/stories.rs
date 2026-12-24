@@ -244,8 +244,10 @@ impl DocumentTree {
 
     /// A tree rooted in `blocks` that edits like this document: the styles,
     /// document defaults and numbering a cascade or a list marker reads
-    /// ride along; the parts, media, notes and comments of the document
-    /// stay behind (no path of theirs means anything here).
+    /// ride along, and what a link looks like (issue #846: its style, and
+    /// the theme a new one takes its colour from); the parts, media, notes
+    /// and comments of the document stay behind (no path of theirs means
+    /// anything here).
     pub fn rooted_in(&self, blocks: Vec<Block>) -> Self {
         let mut tree = DocumentTree::from_blocks(blocks);
         tree.styles = self.styles.clone();
@@ -254,6 +256,8 @@ impl DocumentTree {
         /* Issue #558 — the default character style is the run cascade's
         too (the caret read-back of story text). */
         tree.default_char_style = self.default_char_style.clone();
+        tree.link_styles = self.link_styles.clone();
+        tree.theme = self.theme.clone();
         tree.numbering = self.numbering.clone();
         tree
     }

@@ -2,7 +2,8 @@
 //! inside its cells: the two parts share the gap a break lands in as Word
 //! shares it (the space-after above the break, what the next paragraph asks
 //! for beyond it below), every other gap survives, and the row parts are as
-//! tall as what they hold.
+//! tall as what they hold. A paragraph ends above the break only with its
+//! space-after (issue #879).
 
 use crate::boxes::{
     GapRule, LayoutBlock, LineBox, LineHyphen, ParaFlow, ParagraphBox, Point, Size, StackCursor,
@@ -43,6 +44,7 @@ fn paragraph(n: usize) -> LayoutBlock {
         page_break_after_line: Vec::new(),
         borders: None,
         shading: None,
+        bars: Vec::new(),
         keep_next: false,
         flow: ParaFlow::default(),
         review_mark: None,
@@ -100,6 +102,8 @@ fn row(cells: Vec<TableCellBox>) -> TableRowBox {
         cant_split: false,
         source_row: 0,
         exact_height: false,
+        border_below: 0.0,
+        closed: false,
     }
 }
 
@@ -107,12 +111,10 @@ fn tops(c: &TableCellBox) -> Vec<f32> {
     c.content.iter().map(|b| b.origin().y).collect()
 }
 
-/// The cut a page with `avail` left for `r` makes, its space-after kept.
+/// The cut a page with `avail` left for `r` makes.
 fn cut(r: &TableRowBox, avail: f32, rule: SplitRule, gap: GapRule) -> RowSplit {
-    let mut split = split_row_in_cells(r, avail, rule, gap).expect("cut");
-    let text = split.head.size.height;
-    split.keep_space_after(avail);
-    assert!(split.head.size.height >= text && split.head.size.height <= avail);
+    let split = split_row_in_cells(r, avail, rule, gap).expect("cut");
+    assert!(split.head.size.height <= avail);
     split
 }
 
@@ -124,12 +126,6 @@ fn a_cut_between_paragraphs_keeps_the_space_after_above_it() {
     let r = row(vec![cell(&[p, p, p], 0.0)]);
     assert_eq!(r.size.height, 6.0 + 3.0 * 28.0 + 5.0);
     /* Room for the first paragraph and its space-after, not for the next. */
-    let split = split_row_in_cells(&r, 50.0, SplitRule::EveryCell, GapRule::Larger).expect("cut");
-    assert_eq!(
-        split.head.size.height,
-        6.0 + 16.0 + 5.0,
-        "the text decides the cut and its notes"
-    );
     let split = cut(&r, 50.0, SplitRule::EveryCell, GapRule::Larger);
     let tail = split.tail.expect("continues");
     assert_eq!(tops(&split.head.cells[0]), vec![6.0]);
@@ -142,9 +138,11 @@ fn a_cut_between_paragraphs_keeps_the_space_after_above_it() {
         28.0 + 16.0 + 12.0 + 5.0,
         "the last after counts"
     );
-    /* The continuation is itself cut the same way on the next page, where not
-    all of the space-after has room. */
-    let again = cut(&tail, 30.0, SplitRule::EveryCell, GapRule::Larger);
+    /* The next page has room for one more line but not for the space below it:
+    the row moves on whole, and on a page of its own the space is cut. */
+    let gap = GapRule::Larger;
+    assert!(split_row_in_cells(&tail, 30.0, SplitRule::EveryCell, gap).is_none());
+    let again = cut(&tail, 30.0, SplitRule::AnyCell, gap);
     assert_eq!(tops(&again.head.cells[0]), vec![0.0]);
     assert_eq!(again.head.size.height, 30.0, "never past the page");
     let rest = again.tail.expect("continues");
@@ -215,11 +213,11 @@ fn the_v_align_offset_is_not_the_space_before() {
     assert_eq!(tops(&split.head.cells[1]), vec![7.0]);
 }
 
-/// Only the last paragraph's space-after overruns: nothing continues, the
-/// row part ends at the page's edge.
+/// A space-after that no page holds together with its line is cut at the
+/// page's end: nothing continues.
 #[test]
 fn trailing_space_never_makes_a_blank_continuation() {
-    let r = row(vec![cell(&[(2, 0.0, 40.0)], 0.0)]);
+    let r = row(vec![cell(&[(1, 0.0, 40.0)], 0.0)]);
     let split = cut(&r, 50.0, SplitRule::AnyCell, GapRule::Larger);
     assert!(split.tail.is_none());
     assert_eq!(split.head.size.height, 50.0);
@@ -239,4 +237,59 @@ fn a_row_shortened_to_the_page_keeps_every_cells_text() {
     assert_eq!(split.head.size.height, 50.0);
     assert_eq!(tops(&split.head.cells[0]), vec![20.0]);
     assert_eq!(tops(&split.head.cells[1]), vec![0.0]);
+}
+
+/// Issue #879 (Word's page) — all the text of a paragraph has room and its
+/// space-after has not: the last line goes on with the space, two lines under
+/// widow control, and a paragraph that would leave one line behind whole.
+#[test]
+fn the_last_line_goes_on_with_its_space() {
+    let row_of = |paras: &[(usize, f32, f32)], widow: bool| {
+        let mut c = cell(paras, 0.0);
+        for b in &mut c.content {
+            if let LayoutBlock::Paragraph(p) = b {
+                p.flow.widow_control = widow;
+            }
+        }
+        row(vec![c])
+    };
+    let lines = |r: &TableRowBox| -> Vec<usize> {
+        let blocks = r.cells[0].content.iter();
+        blocks
+            .map(|b| b.as_paragraph().expect("text").lines.len())
+            .collect()
+    };
+    for (n, widow, above, below) in [
+        (5, false, 4, 1),
+        (5, true, 3, 2),
+        (4, true, 2, 2),
+        (2, false, 1, 1),
+    ] {
+        let r = row_of(&[(n, 0.0, 20.0)], widow);
+        let text = n as f32 * 16.0;
+        let split = cut(&r, text + 19.0 + 5.0, SplitRule::EveryCell, GapRule::Larger);
+        let tail = split.tail.expect("continues");
+        assert_eq!(lines(&split.head), vec![above], "{n} lines, {widow}");
+        assert_eq!(lines(&tail), vec![below], "{n} lines, {widow}");
+        assert_eq!(split.head.size.height, above as f32 * 16.0 + 5.0);
+        assert_eq!(tail.size.height, below as f32 * 16.0 + 20.0 + 5.0);
+    }
+    let whole = |paras: &[(usize, f32, f32)], widow: bool, avail: f32| {
+        split_row_in_cells(
+            &row_of(paras, widow),
+            avail,
+            SplitRule::EveryCell,
+            GapRule::Larger,
+        )
+    };
+    for (n, widow) in [(3, true), (1, false)] {
+        let avail = n as f32 * 16.0 + 24.0;
+        assert!(whole(&[(n, 0.0, 20.0)], widow, avail).is_none(), "{n}");
+        /* Under another paragraph only that one stays, with its own space. */
+        let above = whole(&[(1, 0.0, 8.0), (n, 0.0, 20.0)], widow, avail + 24.0);
+        let split = above.expect("cut");
+        assert_eq!(lines(&split.head), vec![1]);
+        assert_eq!(split.head.size.height, 16.0 + 8.0 + 5.0);
+        assert_eq!(lines(&split.tail.expect("continues")), vec![n]);
+    }
 }

@@ -1,0 +1,11 @@
+.nge-unsaved__text,
+.nge-unsaved__error {
+    margin: 0;
+    font: 400 var(--nge-font-size-sm)/1.5 var(--nge-font-ui);
+    overflow-wrap: anywhere;
+}
+
+.nge-unsaved__error {
+    margin-top: var(--nge-space-3);
+    color: var(--nge-color-danger);
+}

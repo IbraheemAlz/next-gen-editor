@@ -746,6 +746,7 @@ mod tests {
             frame_origin: Point::default(),
             wrap,
             text_box: None,
+            drawing: None,
         }
     }
 
@@ -953,6 +954,7 @@ mod tests {
             page_break_after_line: Vec::new(),
             borders: None,
             shading: None,
+            bars: Vec::new(),
             keep_next: false,
             flow: crate::boxes::ParaFlow::default(),
             review_mark: None,

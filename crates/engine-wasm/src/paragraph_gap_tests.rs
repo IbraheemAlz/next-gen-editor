@@ -30,6 +30,7 @@ fn with_object(head: &str, kind: engine::InlineKind) -> engine::Paragraph {
         at: head.len() as u32,
         kind,
         source_xml: None,
+        drawing: None,
         anchor: None,
     }];
     p
@@ -391,19 +392,17 @@ fn automatic(text: &str) -> engine::Paragraph {
 }
 
 /// `w:beforeAutospacing` / `w:afterAutospacing`: 14 pt, one gap between two
-/// neighbours, and nothing at the top and the bottom of any flow (issue
-/// #842: Word's own page has none at the top of a page nor at a cell's
-/// edges).
+/// neighbours, nothing on top of any flow, and under its last paragraph the
+/// 14 pt count but for a cell's (issues #842 / #879: Word's own page).
 #[test]
-fn automatic_spacing_is_fourteen_points_and_none_at_a_flows_edges() {
+fn automatic_spacing_is_fourteen_points_and_none_on_top_of_a_flow() {
     let pair = || vec![automatic("one"), automatic("two")];
     assert_gaps(gaps_of(&[], &pair), 14.0, "automatic");
     let page = &pages(everywhere(&pair))[0];
     for (name, blocks) in flows(page) {
         assert_eq!(blocks[0].flow_spacing(), (0.0, 14.0), "{name}: the first");
-        if name != "body" {
-            assert_eq!(blocks[1].flow_spacing(), (14.0, 0.0), "{name}: the last");
-        }
+        let below = if name == "cell" { 0.0 } else { 14.0 };
+        assert_eq!(blocks[1].flow_spacing(), (14.0, below), "{name}: the last");
     }
     assert_eq!(page.blocks[1].flow_spacing(), (14.0, 14.0), "over a table");
 }
@@ -524,6 +523,49 @@ fn an_automatic_gap_never_opens_a_page() {
     };
     assert_eq!(opened(ends_section(), automatic("next")), 0.0);
     assert_eq!(opened(ends_section(), plain()), 9.0);
+}
+
+/// Issue #879 (Word's page, compatibility modes 15, 14 and 12): the 30 pt
+/// before a paragraph go behind a page break character; behind `pageBreakBefore`
+/// only since mode 15; the first paragraph of a section has them, and one that
+/// starts in the middle of a page adds them to the 10 pt after the section
+/// above.
+#[test]
+fn what_opens_the_page_decides_the_first_space_before() {
+    let layout = |mode: Option<u32>, first: engine::Paragraph, second: engine::Paragraph| {
+        let mut d = DocumentTree::new();
+        d.settings.compatibility_mode = mode;
+        d.blocks = blocks(vec![first, second]).into();
+        pages(d)
+    };
+    let next = || spaced("next", 30, 0);
+    let ends_section = |start: engine::SectionType| {
+        let mut p = spaced("one", 0, 10);
+        p.section_end = Some(Box::new(engine::SectionProps::default()));
+        let mut d = DocumentTree::new();
+        d.blocks = blocks(vec![p, next()]).into();
+        d.body_section.section_type = start;
+        pages(d)
+    };
+    for (mode, behind_break_before) in [
+        (None, 30.0),
+        (Some(12), 30.0),
+        (Some(14), 30.0),
+        (Some(15), 0.0),
+    ] {
+        let page = layout(mode, spaced("one\u{000C}", 0, 10), next());
+        assert_eq!(page[1].blocks[0].origin().y, 0.0, "a character, {mode:?}");
+        let mut fresh = next();
+        fresh.props.page_break_before = true;
+        let page = layout(mode, spaced("one", 0, 10), fresh);
+        let top = page[1].blocks[0].origin().y;
+        assert_eq!(top, behind_break_before, "pageBreakBefore, {mode:?}");
+    }
+    let page = ends_section(engine::SectionType::NextPage);
+    assert_eq!(page[1].blocks[0].origin().y, 30.0, "a section");
+    let page = ends_section(engine::SectionType::Continuous);
+    assert_eq!(page.len(), 1);
+    assert!((gap(&page[0].blocks) - 40.0).abs() < 0.01, "10 + 30");
 }
 
 /// A drop cap stands beside its paragraph and takes the space above it: none
@@ -665,6 +707,10 @@ fn a_drop_cap_is_stepped_over() {
 /// A one-cell row of `cell`, in 20 pt lines, on a page with `room` pt left for
 /// it: its part on each page as `(height, where its first text starts)`.
 fn cut_row(room: f32, sum: bool, cell: Vec<engine::Paragraph>) -> Vec<Option<(f32, f32)>> {
+    row_parts(&pages(row_doc(room, sum, cell)))
+}
+
+fn row_doc(room: f32, sum: bool, cell: Vec<engine::Paragraph>) -> DocumentTree {
     let exact = |mut p: engine::Paragraph, pt: f32| {
         let twips = (pt * 20.0).round() as i32;
         p.props.line_height = Some(engine::LineHeight::Exact { twips });
@@ -689,7 +735,11 @@ fn cut_row(room: f32, sum: bool, cell: Vec<engine::Paragraph>) -> Vec<Option<(f3
         }),
     ]
     .into();
-    pages(d)
+    d
+}
+
+fn row_parts(pages: &[PageBox]) -> Vec<Option<(f32, f32)>> {
+    pages
         .iter()
         .map(|page| {
             let row = &page.blocks.iter().find_map(LayoutBlock::as_table)?.rows[0];
@@ -701,8 +751,9 @@ fn cut_row(room: f32, sum: bool, cell: Vec<engine::Paragraph>) -> Vec<Option<(f3
 
 /// Word's own page: 40 pt of text with 10 after, then a paragraph with 20 before,
 /// and 60 pt of the page left. The 10 stay above the break, the other 10 open the
-/// continued cell. A row whose text fits and whose last space-after does not
-/// moves whole.
+/// continued cell. Issue #879 — a paragraph whose lines have room and whose
+/// space-after has not keeps none of the two lines above the break under widow
+/// control, else the first.
 #[test]
 fn a_row_cut_between_paragraphs_shares_the_gap() {
     let near = |got: Vec<Option<(f32, f32)>>, want: Vec<Option<(f32, f32)>>, what: &str| {
@@ -735,8 +786,6 @@ fn a_row_cut_between_paragraphs_shares_the_gap() {
         (60.0, false, (20, 10), [(60.0, 0.0), (60.0, 0.0)]),
         (60.0, false, (0, 20), [(40.0, 0.0), (80.0, 20.0)]),
         (60.0, true, (10, 20), [(50.0, 0.0), (80.0, 20.0)]),
-        /* No room for all of the space-after: the part ends with the page. */
-        (45.0, false, (10, 20), [(45.0, 0.0), (70.0, 10.0)]),
         /* A cut inside a paragraph has no gap to share. */
         (85.0, false, (10, 20), [(80.0, 0.0), (40.0, 0.0)]),
     ] {
@@ -744,6 +793,33 @@ fn a_row_cut_between_paragraphs_shares_the_gap() {
         let what = format!("{room} pt left, {gap:?}, added {sum}");
         near(got, want.map(Some).to_vec(), &what);
     }
+    near(
+        cut_row(45.0, false, two(10, 20)),
+        vec![None, Some((120.0, 0.0))],
+        "no room for the space-after",
+    );
+    let apart = |mut cell: Vec<engine::Paragraph>| {
+        cell[0].props.widow_control = Some(false);
+        cell
+    };
+    let parts = vec![Some((20.0, 0.0)), Some((100.0, 0.0))];
+    near(
+        cut_row(45.0, false, apart(two(10, 20))),
+        parts.clone(),
+        "no widow control",
+    );
+
+    /* The table cache sees the switch. */
+    let _strict = StrictLayoutNotes::on();
+    let mut e = tests::test_engine_with_doc(row_doc(45.0, false, two(10, 20)));
+    let laid = |e: &Engine| {
+        let (pages, _, _, _) = e.build_pages(1.0, false, None).expect("layout");
+        row_parts(&pages)
+    };
+    near(laid(&e), vec![None, Some((120.0, 0.0))], "cold");
+    e.undo.push(row_doc(45.0, false, apart(two(10, 20))));
+    near(laid(&e), parts.clone(), "switched off");
+    near(laid(&e), parts, "warm");
 }
 
 /// A space-before no page can hold gives way: the text opens a page of its own

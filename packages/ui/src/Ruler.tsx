@@ -79,12 +79,12 @@ interface DragState {
 const HANDLE_HIT_PX = 14;
 
 /* Cycle order for tab kinds when clicking an existing marker. */
-const TAB_CYCLE: BridgeTabKind[] = ['Left', 'Center', 'Right', 'Decimal'];
+const TAB_CYCLE: BridgeTabKind[] = ['Left', 'Center', 'Right', 'Decimal', 'Bar'];
 
 function nextKind(k: BridgeTabKind): BridgeTabKind {
     const i = TAB_CYCLE.indexOf(k);
-    /* Beyond `Decimal` wraps to `Left`; `Clear` and `Bar` come from a
-    document and are not part of the UI cycle. */
+    /* Beyond `Bar` (a vertical line, issue #880) wraps to `Left`; `Clear`
+    comes from a document and is not part of the UI cycle. */
     return TAB_CYCLE[(i + 1) % TAB_CYCLE.length] ?? 'Left';
 }
 

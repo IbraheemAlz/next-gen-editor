@@ -314,7 +314,7 @@ pub(crate) fn reshape_placed_paragraph(
     );
     if fresh.lines.len() == pb.lines.len() && (fresh.text_height() - pb.text_height()).abs() < 0.5 {
         to_source_offsets(&mut fresh.lines, source, &splices);
-        transplant_reshaped_paragraph(pb, fresh, source);
+        transplant_reshaped_paragraph(pb, fresh, source, scale);
     }
 }
 

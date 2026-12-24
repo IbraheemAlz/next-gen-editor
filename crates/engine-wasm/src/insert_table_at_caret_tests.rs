@@ -161,6 +161,7 @@ fn size28(e: &mut Engine, steps: Vec<BridgePathStep>, len: u32) {
                 caps: None,
                 small_caps: None,
                 font_slot: None,
+                effects: None,
             },
         },
     );

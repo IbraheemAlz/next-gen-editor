@@ -16,7 +16,7 @@ use crate::fields::StoryField;
 use crate::nesting::for_each_paragraph_nested;
 use crate::numbering::NumFmt;
 use crate::para_change::ReviewStamp;
-use crate::toc::{HeadingLevels, entry_text};
+use crate::toc::{HeadingLevels, entry_text, entry_text_at};
 use crate::{
     BlockPath, BookmarkRange, DocumentTree, Field, FieldInstruction, InlineKind, LogicalPos,
     NoteAnchor, NoteKind, Paragraph, SpanStyle, StoryRef, TextDirection, VertAlign,
@@ -188,10 +188,11 @@ impl DocumentTree {
     /// bookmarks are [`Self::bookmarks`].
     pub fn reference_targets(&self, notes: &HashMap<NoteAnchor, String>) -> Vec<ReferenceTarget> {
         let levels = HeadingLevels::of(self);
+        let hidden = self.hidden_text();
         let mut out = Vec::new();
         for_each_paragraph_nested(self.blocks.iter(), &mut |path, p| {
             let at = |offset| LogicalPos::new(path.clone(), offset);
-            let text = entry_text(p);
+            let text = entry_text_at(self, &path, p, &hidden);
             let number = numbered(self, &path, p);
             let with_number = match &number {
                 Some(item) => format!("{} {text}", item.shown),
@@ -237,7 +238,7 @@ impl DocumentTree {
                     .and_then(|id| stories.get(&id));
                 let body = note
                     .and_then(|s| s.body.iter().find_map(|b| b.as_paragraph()))
-                    .map_or_else(String::new, entry_text);
+                    .map_or_else(String::new, |p| entry_text(p, &hidden));
                 out.push(ReferenceTarget {
                     kind,
                     at: at(o.at),
@@ -483,16 +484,25 @@ impl DocumentTree {
         Some(value)
     }
 
-    /// The bookmarked text, when it is of one paragraph.
+    /// The bookmarked text a reader sees, when it is of one paragraph.
     fn referred_text(&self, home: &StoryRef, mark: &BookmarkRange) -> Option<String> {
         if mark.start.path != mark.end.path {
             return None;
         }
         let p = self.story_paragraph(home, &mark.start.path)?;
-        let text = p
+        let hidden = self.hidden_text();
+        let shown = if home.is_body() {
+            hidden.visible_at(self, &mark.start.path, &p)
+        } else {
+            hidden.visible(&p)
+        };
+        let (from, to) = (
+            shown.to_visible(mark.start.offset) as usize,
+            shown.to_visible(mark.end.offset) as usize,
+        );
+        let text: String = shown
             .text
-            .get(mark.start.offset as usize..mark.end.offset as usize)?;
-        let text: String = text
+            .get(from..to)?
             .chars()
             .filter(|c| *c != '\u{FFFC}')
             .map(|c| match c {

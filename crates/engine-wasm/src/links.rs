@@ -1,0 +1,451 @@
+//! Links, and the places inside the document they point to (issues #846 /
+//! #149 / #850).
+
+use super::*;
+
+impl Engine {
+    /// `Command::GetDocumentOutline` — the body's headings and visible
+    /// bookmarks, in document order. Asks the model, not the layout: the
+    /// answer is complete whatever part of the document is laid out.
+    pub(crate) fn do_get_document_outline(&self) -> Event {
+        let doc = self.undo.current();
+        Event::DocumentOutline {
+            headings: doc
+                .headings()
+                .into_iter()
+                .map(|h| bridge::OutlineHeading {
+                    path: engine_to_bridge_path(h.path),
+                    level: h.level,
+                    text: h.text,
+                    number: h.number,
+                })
+                .collect(),
+            bookmarks: doc
+                .bookmark_places()
+                .into_iter()
+                .filter(|b| !engine::is_hidden_bookmark(&b.name))
+                .map(|b| bridge::OutlineBookmark {
+                    at: BridgeLogicalPos {
+                        path: engine_to_bridge_path(b.path),
+                        offset: b.offset,
+                    },
+                    name: b.name,
+                })
+                .collect(),
+        }
+    }
+}
+
+/// The page-local vertical extent a link is hit in is its line's box: the
+/// space between two lines is no link.
+fn on_line(line: &LineGeom, y: f32) -> bool {
+    line.y_top <= y && y < line.y_top + line.height
+}
+
+/// The part of `[start, end)` of `path` on `line`, as one rectangle.
+fn rect_on_line(
+    geom: &[LineGeom],
+    line: &LineGeom,
+    path: &BridgeBlockPath,
+    (start, end): (u32, u32),
+) -> Option<BridgeRect> {
+    let pos = |offset| BridgeLogicalPos {
+        path: path.clone(),
+        offset,
+    };
+    selection_rects_geom(geom, &pos(start), &pos(end))
+        .into_iter()
+        .filter(|r| r.y == line.y_top)
+        .reduce(|a, b| {
+            let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+            BridgeRect {
+                x,
+                y,
+                w: (a.x + a.w).max(b.x + b.w) - x,
+                h: (a.y + a.h).max(b.y + b.h) - y,
+            }
+        })
+}
+
+/* ---- making, changing and removing (issue #846) ---------------------- */
+
+impl Engine {
+    /// What a link command acts on in `doc`, the tree the selection
+    /// addresses. A selection with no text to link counts as its start.
+    fn link_scope(&self, doc: &DocumentTree) -> Option<engine::LinkScope> {
+        let sel = self.selection.as_ref()?;
+        let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
+        let caret = to_engine_pos(start.clone());
+        let selected = (start != end)
+            .then(|| doc.link_scope(None, &self.format_targets_in(doc, &start, &end)))
+            .flatten();
+        selected.or_else(|| doc.link_scope(Some(&caret), &[]))
+    }
+
+    /// `Command::GetLinkContext`.
+    pub(crate) fn do_get_link_context(&self) -> Event {
+        self.with_selection_doc(|doc| {
+            let scope = self.link_scope(doc);
+            let link = match &scope {
+                Some(engine::LinkScope::Link { path, link }) => {
+                    Some(self.link_info(path, link, None))
+                }
+                _ => None,
+            };
+            Event::LinkContext {
+                link,
+                text: scope.and_then(|s| doc.link_text(&s)),
+            }
+        })
+    }
+
+    /// `Command::SetLink`.
+    pub(crate) fn do_set_link(
+        &mut self,
+        target: Option<bridge::LinkAddress>,
+        text: Option<String>,
+    ) -> Event {
+        if self.selection.is_none() {
+            return Event::error_kind(bridge::ErrorKind::NoSelection, "SetLink: no caret");
+        }
+        let doc = self.undo.current().clone();
+        let (base, address, title) = match target {
+            None => (doc, None, None),
+            Some(bridge::LinkAddress::Url { url }) => {
+                let Some(url) = engine::openable_url(&url) else {
+                    return Event::error_kind(
+                        bridge::ErrorKind::InvalidArgument,
+                        "SetLink: only http, https, mailto, ftp and tel addresses can be linked",
+                    );
+                };
+                (doc, Some(url.to_owned()), None)
+            }
+            Some(bridge::LinkAddress::Place { place }) => match link_place(doc, place) {
+                Some((doc, name, title)) => (doc, Some(format!("#{name}")), Some(title)),
+                None => return no_such_place("SetLink"),
+            },
+        };
+        /* The bookmark a heading needs is minted in the body; the story being
+        edited is read from the tree that has it. */
+        let story = self.active_story.part();
+        let tree = match &story {
+            None => base.clone(),
+            Some(part) => match base.story_tree(part) {
+                Some(tree) => tree,
+                None => return self.story_vanished(),
+            },
+        };
+        let Some(scope) = self.link_scope(&tree) else {
+            return Event::error_kind(
+                bridge::ErrorKind::NotInParagraph,
+                "SetLink: the caret is in no paragraph",
+            );
+        };
+        let at_caret = match &scope {
+            engine::LinkScope::Text { path, lo, hi } if lo == hi => Some(BridgeLogicalPos {
+                path: engine_to_bridge_path(path.clone()),
+                offset: *lo,
+            }),
+            _ => None,
+        };
+        if address.is_none() && !matches!(scope, engine::LinkScope::Link { .. }) {
+            return Event::error_kind(
+                bridge::ErrorKind::InvalidArgument,
+                "SetLink: a new link needs an address",
+            );
+        }
+        let text = text
+            .filter(|t| !t.is_empty())
+            .or_else(|| at_caret.as_ref().and(title));
+        /* A link typed into an empty paragraph does what text typed there
+        does: it decides the direction (issue #731) and the mark's formatting
+        (issue #293). */
+        let shown = text.as_deref().or(address.as_deref()).unwrap_or_default();
+        let typed = at_caret
+            .as_ref()
+            .and_then(|at| typed_direction_at(&tree, &at.path, shown));
+        let was_empty = at_caret
+            .as_ref()
+            .is_some_and(|at| paragraph_is_empty(&tree, at));
+        let date = self.tracking_changes.then(|| self.current_review_date());
+        let review = self.review_stamp(date.as_deref());
+        let edit = engine::LinkEdit {
+            address: address.as_deref(),
+            text: text.as_deref(),
+            typing: self.pending_format.as_ref(),
+        };
+        let Some((mut edited, caret)) = tree.try_set_link(&scope, edit, review) else {
+            return self.selection_changed();
+        };
+        if let Some(at) = &at_caret {
+            /* Paragraph formatting inside a story is not recorded yet
+            (#368). */
+            let review = review.filter(|_| story.is_none());
+            edited = with_typed_direction(edited, &at.path, &at.path, typed, review);
+            if was_empty {
+                edited = edited.mark_follows_text(&bridge_to_engine_path(at.path.clone()));
+            }
+        }
+        self.commit_link_edit(&base, edited, Some(caret))
+    }
+
+    /// `Command::RemoveLink`.
+    pub(crate) fn do_remove_link(&mut self) -> Event {
+        let base = self.undo.current().clone();
+        let tree = self.selection_doc();
+        let date = self.tracking_changes.then(|| self.current_review_date());
+        let removed = self
+            .link_scope(&tree)
+            .and_then(|scope| tree.try_remove_links(&scope, self.review_stamp(date.as_deref())));
+        match removed {
+            Some((edited, caret)) => self.commit_link_edit(&base, edited, caret),
+            None => self.selection_changed(),
+        }
+    }
+
+    /// Commit `edited`, a changed copy of the tree the selection addresses, as
+    /// one undo step; in a story its blocks go back into their part of `base`
+    /// with the link style they use. `caret` collapses the selection there;
+    /// `None` keeps it (no text moved).
+    fn commit_link_edit(
+        &mut self,
+        base: &DocumentTree,
+        edited: DocumentTree,
+        caret: Option<EnginePos>,
+    ) -> Event {
+        let doc = match self.active_story.part() {
+            None => edited,
+            Some(part) => {
+                let blocks = edited.blocks.iter().cloned().collect();
+                let mut doc = write_story(base, &part, blocks);
+                doc.link_styles = edited.link_styles;
+                doc.styles_dirty |= edited.styles_dirty;
+                doc
+            }
+        };
+        self.undo.push(doc);
+        if let Some(at) = caret {
+            let at = self.with_selection_doc(|d| clamp_pos(d, to_bridge_pos(at)));
+            self.caret_affinity = CaretAffinity::default();
+            self.selection = Some(SelectionState {
+                anchor: at.clone(),
+                caret: at,
+                ideal_x: None,
+                kind: SelectionKind::Linear,
+            });
+        }
+        self.dirty.invalidate(full_page_rect(self.scale()));
+        if let Err(e) = self.maybe_repaint_result() {
+            return *e;
+        }
+        self.selection_changed()
+    }
+}
+
+/// The document with a bookmark at `place`, the bookmark's name and the text a
+/// link to it shows; `None` when the document has no such place.
+fn link_place(
+    doc: DocumentTree,
+    place: bridge::DocumentPlace,
+) -> Option<(DocumentTree, String, String)> {
+    match place {
+        bridge::DocumentPlace::Bookmark { name } => {
+            doc.anchor_place(&name)?;
+            Some((doc, name.clone(), name))
+        }
+        bridge::DocumentPlace::Heading { path } => {
+            let path = bridge_to_engine_path(path);
+            let (doc, name) = doc.with_place_bookmark(&path)?;
+            let title = doc.place_title(&EnginePos { path, offset: 0 });
+            let title = title.unwrap_or_else(|| name.clone());
+            Some((doc, name, title))
+        }
+    }
+}
+
+fn no_such_place(command: &str) -> Event {
+    Event::error_kind(
+        bridge::ErrorKind::NoSuchTarget,
+        format!("{command}: the document has no such place"),
+    )
+}
+
+/* ---- finding and following (issue #149) ------------------------------ */
+
+impl Engine {
+    /// `link` of the paragraph at `path` as the shell shows it.
+    fn link_info(
+        &self,
+        path: &EngineBlockPath,
+        link: &engine::ParagraphLink,
+        rect: Option<BridgeRect>,
+    ) -> bridge::LinkInfo {
+        use bridge::LinkDestination as To;
+        let doc = self.undo.current();
+        let destination = match link.address.strip_prefix('#') {
+            Some(name) => match doc.anchor_place(name) {
+                Some(at) => To::Place {
+                    name: name.to_owned(),
+                    title: doc.place_title(&at),
+                },
+                None => To::Missing,
+            },
+            None => match engine::openable_url(&link.address) {
+                Some(url) => To::Url {
+                    url: url.to_owned(),
+                },
+                None => To::Blocked,
+            },
+        };
+        bridge::LinkInfo {
+            path: engine_to_bridge_path(path.clone()),
+            start: link.start,
+            end: link.end,
+            address: link.address.clone(),
+            destination,
+            tooltip: link.tooltip.clone(),
+            rect,
+        }
+    }
+
+    /// `SelectionChanged.link_at_caret`: the link a collapsed caret touches.
+    pub(crate) fn link_at_caret(
+        &self,
+        geom: &[LineGeom],
+        sel: &SelectionState,
+    ) -> Option<bridge::LinkInfo> {
+        if sel.anchor != sel.caret {
+            return None;
+        }
+        let path = bridge_to_engine_path(sel.caret.path.clone());
+        let link = self
+            .with_selection_doc(|d| d.paragraph_at_path(&path)?.link_touching(sel.caret.offset))?;
+        let rect = caret_line(geom, &sel.caret, self.caret_line_hint)
+            .and_then(|line| rect_on_line(geom, line, &sel.caret.path, (link.start, link.end)));
+        Some(self.link_info(&path, &link, rect))
+    }
+
+    /// `Command::ResolveLinkAtPoint`.
+    pub(crate) fn do_resolve_link_at_point(&mut self, page: u32, at: BridgePoint) -> Event {
+        let _display = self.display_scope();
+        let target_y = Some(self.lazy_layout.min_target_y * self.scale());
+        if let Err(e) = self.ensure_layout_snapshot(self.scale(), false, target_y) {
+            return *e;
+        }
+        /* Read the story under the point through the geometry every other
+        lookup uses; nothing is entered. */
+        let under = self.story_under(page, at);
+        let active = std::mem::replace(&mut self.active_story, under);
+        let link = self.link_under(page, at);
+        self.active_story = active;
+        match link {
+            Ok(link) => Event::LinkTarget { link },
+            Err(e) => *e,
+        }
+    }
+
+    /// The story a click at `at` of `page` would reach
+    /// ([`Self::do_place_caret_at_point`]).
+    fn story_under(&self, page: u32, at: BridgePoint) -> StoryTarget {
+        if matches!(
+            self.active_story,
+            StoryTarget::Header { .. } | StoryTarget::Footer { .. }
+        ) {
+            return self.active_story.clone();
+        }
+        if let Some((host, box_at, inner)) = self.text_box_at_point(page, at) {
+            return StoryTarget::TextBox {
+                section_block: match host.steps.first() {
+                    Some(EnginePathStep::Block(i)) => *i,
+                    _ => 0,
+                },
+                host,
+                at: box_at,
+                page,
+                inner,
+            };
+        }
+        match self.note_entry_at(page, at) {
+            Some(anchor) => StoryTarget::Note {
+                kind: anchor.kind,
+                id: anchor.id as i32,
+                page,
+                section_block: self.note_reference_block(anchor),
+            },
+            None => StoryTarget::Body,
+        }
+    }
+
+    /// The link of the active story whose text or picture is at `at` of
+    /// `page`.
+    fn link_under(
+        &self,
+        page: u32,
+        at: BridgePoint,
+    ) -> Result<Option<bridge::LinkInfo>, Box<Event>> {
+        let page_top = {
+            let snap = self.layout_snapshot.borrow();
+            let pages = snap.as_ref().map_or(&[][..], |s| &s.pages);
+            if page as usize >= pages.len() {
+                return Ok(None);
+            }
+            let gap = render::scene::PAGE_GAP_PT * self.scale();
+            let above = pages.iter().take(page as usize);
+            above.map(|p| p.size.height + gap).sum::<f32>()
+        };
+        let (x, y) = (at.x, at.y + page_top);
+        let geom = self.document_geometry()?;
+        let Some(line) = nearest_line(&geom, x, y).filter(|l| on_line(l, y)) else {
+            return Ok(None);
+        };
+        let Some(byte) = char_start_under_x(line, x) else {
+            return Ok(None);
+        };
+        let path = bridge_to_engine_path(line.path.clone());
+        let link = self.with_selection_doc(|d| {
+            let links = d.paragraph_at_path(&path)?.links();
+            links.into_iter().find(|l| l.start <= byte && byte < l.end)
+        });
+        Ok(link.map(|l| {
+            let rect = rect_on_line(&geom, line, &line.path, (l.start, l.end));
+            self.link_info(&path, &l, rect)
+        }))
+    }
+
+    /// `Command::GoToPlace`.
+    pub(crate) fn do_go_to_place(&mut self, place: bridge::DocumentPlace) -> Event {
+        let doc = self.undo.current();
+        let at = match place {
+            bridge::DocumentPlace::Bookmark { name } => doc.anchor_place(&name),
+            bridge::DocumentPlace::Heading { path } => {
+                let path = bridge_to_engine_path(path);
+                let there = doc.paragraph_at_path(&path).is_some();
+                there.then_some(EnginePos { path, offset: 0 })
+            }
+        };
+        let Some(at) = at.map(to_bridge_pos) else {
+            return no_such_place("GoToPlace");
+        };
+        if self.story_active() {
+            self.flush_composition_for_story_switch();
+            self.exit_story_to_body();
+            self.announce(AnnouncementPriority::Polite, "Returned to document body");
+        }
+        let here = BridgeLogicalRange {
+            start: at.clone(),
+            end: at.clone(),
+        };
+        let reply = self.do_set_selection(here, at.clone());
+        /* The rest of the way as an arrow key goes it
+        ([`Self::do_move_caret_reaching`]): the place may be on a page that
+        is not laid out yet. */
+        match self.lazy_nav_reach_pos(&at) {
+            Ok(false) => reply,
+            Ok(true) => match self.maybe_repaint_result() {
+                Ok(_) => self.selection_changed(),
+                Err(e) => *e,
+            },
+            Err(e) => *e,
+        }
+    }
+}

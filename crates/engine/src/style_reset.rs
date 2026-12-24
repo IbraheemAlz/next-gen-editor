@@ -14,7 +14,8 @@
 //! sets: size, bold, italic (each with its complex-script twin, one
 //! property for Latin and Arabic text alike), underline, strikethrough,
 //! colour (with its theme binding), the font (every slot: name, theme
-//! binding, complex-script name), caps, small caps and super / subscript.
+//! binding, complex-script name), caps, small caps, super / subscript and
+//! the character spacing, scale and position (issue #855).
 //! Never touched: the highlight (`bg_color` — Word keeps a highlight), the
 //! language, the grab bag (`<w:rtl/>`, `<w:cs/>`, unmodeled children), and a
 //! run that names a character style (`char_style`): the reader folds the
@@ -59,6 +60,18 @@ const PROPERTIES: &[Property] = &[
     Property {
         carried: |s| s.strike.is_some(),
         clear: |s| s.strike = None,
+    },
+    Property {
+        carried: |s| s.advanced.spacing_twips.is_some(),
+        clear: |s| s.advanced.spacing_twips = None,
+    },
+    Property {
+        carried: |s| s.advanced.scale_pct.is_some(),
+        clear: |s| s.advanced.scale_pct = None,
+    },
+    Property {
+        carried: |s| s.advanced.position_half_pt.is_some(),
+        clear: |s| s.advanced.position_half_pt = None,
     },
     Property {
         carried: |s| s.color.is_some() || s.color_theme.is_some(),

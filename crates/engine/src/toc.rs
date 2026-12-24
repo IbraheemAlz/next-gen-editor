@@ -43,7 +43,7 @@ use crate::nesting::for_each_paragraph_nested;
 use crate::para_change::ReviewStamp;
 use crate::tracked::{mark_change, stamp_inserted};
 use crate::{
-    Block, BlockPath, DocumentTree, Field, FieldSpan, Hyperlink, Indent, LogicalPos,
+    Block, BlockPath, DocumentTree, Field, FieldSpan, HiddenText, Hyperlink, Indent, LogicalPos,
     ParaProperties, Paragraph, PathStep, RevisionKind, Spacing, TabKind, TabLeader, TabStop,
     TextDirection, TocSwitches, TypedField,
 };
@@ -192,8 +192,21 @@ impl<'d> HeadingLevels<'d> {
 /// Fold a heading paragraph's text into entry text (tabs, breaks and
 /// form feeds become spaces, object sentinels vanish, edges trimmed) —
 /// the TOC entry text, and (issue #360) the PDF outline entry title.
-pub fn entry_text(p: &Paragraph) -> String {
-    entry_text_of(&p.text)
+/// Issue #857 — the text a reader sees: a table of contents never prints
+/// what its heading hides.
+pub fn entry_text(p: &Paragraph, hidden: &HiddenText<'_>) -> String {
+    entry_text_of(&hidden.visible(p).text)
+}
+
+/// [`entry_text`] of the paragraph `p` at `path` of `doc`, the tree `hidden`
+/// is of: a table style may hide the text of a cell.
+pub(crate) fn entry_text_at(
+    doc: &DocumentTree,
+    path: &BlockPath,
+    p: &Paragraph,
+    hidden: &HiddenText<'_>,
+) -> String {
+    entry_text_of(&hidden.visible_at(doc, path, p).text)
 }
 
 /// [`entry_text`] over a slice of a paragraph's text.
@@ -406,6 +419,7 @@ impl DocumentTree {
     /// captions are: a picture often stands in a table with its caption.
     pub fn toc_headings(&self, switches: &TocSwitches) -> Vec<TocHeading> {
         let mut out = Vec::new();
+        let hidden = self.hidden_text();
         let mut collect = |content_ordinal: usize, path: BlockPath, p: &Paragraph, from: u32| {
             let (level, from) = match &switches.captions {
                 Some(c) => {
@@ -419,7 +433,9 @@ impl DocumentTree {
                     None => return,
                 },
             };
-            let text = entry_text_of(p.text.get(p.snap_offset(from) as usize..).unwrap_or(""));
+            let shown = hidden.visible(p);
+            let from = shown.to_visible(p.snap_offset(from)) as usize;
+            let text = entry_text_of(shown.text.get(from..).unwrap_or(""));
             if text.is_empty() {
                 return;
             }
@@ -1098,7 +1114,7 @@ fn collect_bookmark_names<'a>(
             Block::Paragraph(p) => {
                 out.extend(p.bookmarks.iter().map(|b| b.name.clone()));
                 for o in &p.inline_objects {
-                    if let crate::InlineKind::TextBox { story, .. } = &o.kind {
+                    for story in o.stories() {
                         collect_bookmark_names(story.body.iter(), out, depth + 1);
                     }
                 }

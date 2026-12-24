@@ -58,6 +58,24 @@ fn style_borders_paint_per_edge_by_the_paragraph_direction() {
     );
 }
 
+/// Issue #855 — the fixture's Title is expanded by 0.25 pt per character
+/// (`<w:spacing w:val="5"/>`): without it the geometry is the one from
+/// before that spacing was laid out.
+#[test]
+fn only_the_titles_character_spacing_moved_the_pinned_geometry() {
+    let bytes = format_docx::test_fixtures::styled_paragraph_borders_docx();
+    let mut doc = format_docx::read_docx(&bytes).expect("read").document;
+    let title = doc.styles.get_mut("Title").expect("Title");
+    assert_eq!(title.run.advanced.spacing_twips, Some(5));
+    title.run.advanced = Default::default();
+    let engine = crate::tests::test_engine_with_doc(doc);
+    let (pages, _, _, _) = engine.build_pages(1.0, false, None).expect("layout");
+    assert_eq!(
+        format!("{:#018x}", layout::geometry_fingerprint(&pages)),
+        "0x8c7bbc0b6c2feb9a"
+    );
+}
+
 /// Eyeballed against the fixture's intent (A4, 72 pt margins → content
 /// x 72..523; 3 pt red / blue strokes centred on the edge, the Title's
 /// 1 pt accent rule): Title — bottom only; boxed — top, left, bottom
@@ -85,5 +103,6 @@ const GOLDEN: [(char, char, i32, i32, i32); 9] = [
 ];
 
 /// Issue #329 — was `0x1b3b06bbca34b0ac` under the configured pitch; issue
-/// #648 — `0x4da969f4646ef429` while borders took no room.
-const GOLDEN_FINGERPRINT: &str = "0x8c7bbc0b6c2feb9a";
+/// #648 — `0x4da969f4646ef429` while borders took no room; issue #855 —
+/// `0x8c7bbc0b6c2feb9a` while the Title's character spacing was ignored.
+const GOLDEN_FINGERPRINT: &str = "0x80f1e05a5a3073ce";

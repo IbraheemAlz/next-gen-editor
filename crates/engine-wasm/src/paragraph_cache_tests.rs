@@ -69,7 +69,7 @@ fn a_box_is_charged_for_its_glyphs_lines_and_strings() {
         .flat_map(|r| r.glyphs.iter_mut())
         .next()
         .expect("a glyph");
-    glyph.inline_image_rel_id = Some("rId17".to_string());
+    glyph.inline_picture = Some(layout::InlinePicture::Media("rId17".to_string()));
     let with_image = paragraph_box_bytes(&owned);
     assert!(with_image > base + 5, "{base} -> {with_image}");
     let glyph = owned
@@ -81,6 +81,53 @@ fn a_box_is_charged_for_its_glyphs_lines_and_strings() {
         .expect("a glyph");
     glyph.inline_footnote_marker = Some("iv".to_string());
     assert!(paragraph_box_bytes(&owned) > with_image + 2);
+
+    /* Issue #856 — a drawing is charged for all it holds: at the glyph or
+    in a float, its paths' points and its laid-out text. */
+    let drawing = |items: Vec<layout::DrawingItem>| {
+        Arc::new(layout::DrawingBox {
+            size: layout::Size {
+                width: 10.0,
+                height: 10.0,
+            },
+            items,
+            key: 1,
+        })
+    };
+    let mut path = layout::VectorPath::new();
+    path.move_to(0.0, 0.0);
+    for i in 0..1000 {
+        path.line_to(i as f32, 1.0);
+    }
+    let shape = layout::DrawingItem::Path(Arc::new(layout::PathItem::filled(path, [0, 0, 0, 255])));
+    let mut drawn = short.clone();
+    let mut charge = |picture: Option<layout::InlinePicture>| {
+        let glyph = &mut drawn.lines[0].runs[0].glyphs[0];
+        glyph.inline_picture = picture;
+        paragraph_box_bytes(&drawn)
+    };
+    let base = charge(None);
+    let empty = charge(Some(layout::InlinePicture::Drawing(drawing(Vec::new()))));
+    assert!(empty > base);
+    let with_path = charge(Some(layout::InlinePicture::Drawing(drawing(vec![
+        shape.clone(),
+    ]))));
+    assert!(
+        with_path >= empty + 1001 * size_of::<layout::PathSeg>(),
+        "{empty} -> {with_path}"
+    );
+    let text = layout::DrawingItem::Text(layout::DrawingText {
+        blocks: vec![LayoutBlock::Paragraph(long.clone())],
+        texts: Vec::new(),
+        transform: layout::Transform::IDENTITY,
+    });
+    let with_text = charge(Some(layout::InlinePicture::Drawing(drawing(vec![
+        shape, text,
+    ]))));
+    assert!(
+        with_text >= with_path + long_bytes,
+        "{with_path} -> {with_text}"
+    );
 
     /* So are the field overlays and the page-break list. */
     let mut fielded = short.clone();

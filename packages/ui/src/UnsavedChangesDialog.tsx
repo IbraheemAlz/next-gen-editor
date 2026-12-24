@@ -1,0 +1,73 @@
+/**
+ * UnsavedChangesDialog - issue #399: Save / Don't save / Cancel, asked before
+ * File > New, Close or Open replaces a document that holds unsaved changes
+ * (the decision and the wording are `leaveDocument.ts`).
+ *
+ * `Save` is the default (it has the focus, so Enter saves); Escape, × and a
+ * click beside the box are Cancel. A save that fails is said in the box and
+ * leaves the document where it is.
+ */
+import { Show, type Component } from 'solid-js';
+import { Dialog } from './Dialog';
+import { LEAVE_TITLE, leaveQuestion, type LeaveReason } from './leaveDocument';
+import './UnsavedChangesDialog.css';
+
+export interface UnsavedChangesDialogProps {
+    /** What is about to replace the document; `undefined` keeps it closed. */
+    reason: LeaveReason | undefined;
+    documentName?: string | undefined;
+    /** Whether the client KNOWS that something is unsaved. */
+    known: boolean;
+    /** A save the box asked for is under way. */
+    saving: boolean;
+    /** Why that save did not work. */
+    error?: string | undefined;
+    onSave: () => void;
+    onDiscard: () => void;
+    onCancel: () => void;
+}
+
+export const UnsavedChangesDialog: Component<UnsavedChangesDialogProps> = (props) => (
+    <Dialog
+        open={props.reason !== undefined}
+        title={LEAVE_TITLE}
+        onClose={props.onCancel}
+        footer={
+            <>
+                <button class="nge-btn" type="button" onClick={props.onCancel}>
+                    Cancel
+                </button>
+                <button
+                    class="nge-btn"
+                    type="button"
+                    disabled={props.saving}
+                    onClick={props.onDiscard}
+                >
+                    Don’t save
+                </button>
+                <button
+                    class="nge-btn nge-btn--primary"
+                    type="button"
+                    autofocus
+                    disabled={props.saving}
+                    onClick={props.onSave}
+                >
+                    {props.saving ? 'Saving…' : 'Save'}
+                </button>
+            </>
+        }
+    >
+        <Show when={props.reason}>
+            {(reason) => (
+                <p class="nge-unsaved__text">
+                    {leaveQuestion(reason(), props.documentName, props.known)}
+                </p>
+            )}
+        </Show>
+        <Show when={props.error}>
+            <p class="nge-unsaved__error" role="alert">
+                {props.error}
+            </p>
+        </Show>
+    </Dialog>
+);

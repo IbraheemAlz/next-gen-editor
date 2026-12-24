@@ -352,8 +352,8 @@ fn a_body_selection_into_a_table_deletes_and_copies_across_it() {
 }
 
 /// A cell into the body: snapped to the start of the anchor's row; a paste
-/// over it removes those rows (here the whole table) and lands where the
-/// tail took the table's place.
+/// over it clears those rows and lands in the first of their cells (issue
+/// #756, as Delete), the tail keeps its own paragraph.
 #[test]
 fn a_selection_from_a_cell_into_the_body() {
     let mut e = tests::test_engine_with_doc(body_doc());
@@ -371,7 +371,10 @@ fn a_selection_from_a_cell_into_the_body() {
         },
     );
     assert_sound(&e, "after paste");
-    assert_eq!(body(&e), "\"intro\", \"x\", \"yro\"");
+    assert_eq!(
+        body(&e),
+        "\"intro\", [\"x\", \"y\" | \"\" / \"\" | \"\"], \"ro\""
+    );
 }
 
 /// A `TABLE_CELLS` rectangle: Delete empties exactly its cells, typing

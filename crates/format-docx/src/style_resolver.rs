@@ -32,7 +32,7 @@
 //! stylesheets cannot loop the parser.
 
 use crate::parts::styles::{StyleDef, StyleKind, StyleTable};
-use engine::{ParaProperties, SpanStyle};
+use engine::{LinkStyle, ParaProperties, SpanStyle};
 use std::collections::HashSet;
 
 /// Cap on `<w:basedOn>` chain depth. Matches the ECMA-376 §17.7.4.5
@@ -129,12 +129,34 @@ impl<'a> StyleResolver<'a> {
     /// by several styles resolves to the smallest id so the answer never
     /// depends on map order. `None` when the document defines none.
     pub fn builtin_character_style(&self, id: &str, name: &str) -> Option<SpanStyle> {
+        self.builtin_character_def(id, name)
+            .map(|def| self.character_run(&def.id))
+    }
+
+    /// Issue #846 — the character styles links are shown in, under the ids
+    /// this document gives them; none it does not define.
+    pub fn link_styles(&self) -> Vec<LinkStyle> {
+        [("Hyperlink", false), ("FollowedHyperlink", true)]
+            .into_iter()
+            .filter_map(|(name, followed)| {
+                let def = self.builtin_character_def(name, name)?;
+                Some(LinkStyle {
+                    id: def.id.clone(),
+                    run: self.character_run(&def.id),
+                    followed,
+                })
+            })
+            .collect()
+    }
+
+    /// The definition behind [`Self::builtin_character_style`].
+    fn builtin_character_def(&self, id: &str, name: &str) -> Option<&StyleDef> {
         let by_id = self
             .table
             .by_id
             .get(id)
             .filter(|d| d.kind == StyleKind::Character);
-        let leaf = by_id.or_else(|| {
+        by_id.or_else(|| {
             self.table
                 .by_id
                 .values()
@@ -145,16 +167,16 @@ impl<'a> StyleResolver<'a> {
                             .is_some_and(|n| n.eq_ignore_ascii_case(name))
                 })
                 .min_by(|a, b| a.id.cmp(&b.id))
-        })?;
-        let mut run = SpanStyle::default();
-        for s in self
-            .collect_chain(&leaf.id, StyleKind::Character)
-            .iter()
-            .rev()
-        {
-            run = run.merged_with(s.run.clone());
-        }
-        Some(run)
+        })
+    }
+
+    /// What character style `id` gives a run: its `basedOn` chain folded
+    /// root-first, WITHOUT the docDefaults.
+    fn character_run(&self, id: &str) -> SpanStyle {
+        let chain = self.collect_chain(id, StyleKind::Character);
+        chain.iter().rev().fold(SpanStyle::default(), |run, s| {
+            run.merged_with(s.run.clone())
+        })
     }
 
     /// Issue #558 — the run formatting of the DEFAULT character style
@@ -170,10 +192,7 @@ impl<'a> StyleResolver<'a> {
     /// layout are unchanged.
     pub fn default_character_style(&self) -> Option<SpanStyle> {
         let id = self.table.default_character.as_deref()?;
-        let mut run = SpanStyle::default();
-        for s in self.collect_chain(id, StyleKind::Character).iter().rev() {
-            run = run.merged_with(s.run.clone());
-        }
+        let mut run = self.character_run(id);
         /* A style's `<w:rPr>` names no character style of its own. */
         run.char_style = None;
         (run != SpanStyle::default()).then_some(run)

@@ -382,7 +382,7 @@ pub fn nested_tables_docx(depth: usize) -> Vec<u8> {
 }
 
 /// Deflated zip of `entries`, in order.
-fn zip_entries(entries: Vec<(&str, &[u8])>) -> Vec<u8> {
+pub fn zip_entries(entries: Vec<(&str, &[u8])>) -> Vec<u8> {
     let mut buf: Vec<u8> = Vec::new();
     {
         let mut zip = ZipWriter::new(Cursor::new(&mut buf));
@@ -1564,6 +1564,16 @@ pub use default_char_style::*;
 mod settings;
 pub use settings::*;
 
+/* Issue #884 — the finer points of tab stops, as Word prints them. */
+#[path = "test_fixtures_tab_details.rs"]
+mod tab_details;
+pub use tab_details::*;
+
+/// Issue #872 — exact top and bottom margins under tall bands.
+#[path = "test_fixtures_page_margins.rs"]
+mod page_margins;
+pub use page_margins::*;
+
 /* Issue #356 — a table formatted by a banded table style. */
 #[path = "test_fixtures_table_style.rs"]
 mod table_style;
@@ -1604,6 +1614,11 @@ pub use paragraph_spacing::*;
 mod pictures;
 pub use pictures::*;
 
+/* Issue #856 — shapes, groups, lines, VML and the horizontal line. */
+#[path = "test_fixtures_shapes.rs"]
+mod shapes;
+pub use shapes::*;
+
 /* Issue #730 — Word's symbol-font bullets, a Symbol run and a `<w:sym>`. */
 #[path = "test_fixtures_symbol_fonts.rs"]
 mod symbol_fonts;
@@ -1614,3 +1629,18 @@ mirror describes. */
 #[path = "test_fixtures_lists_headings.rs"]
 mod lists_headings;
 pub use lists_headings::*;
+
+/// Issue #858 — Office Math.
+#[path = "test_fixtures_formulas.rs"]
+pub mod formulas;
+
+/* Issue #860 — a page colour, a watermark in every kind of header and
+Word's horizontal lines. */
+#[path = "test_fixtures_page_marks.rs"]
+mod page_marks;
+pub use page_marks::*;
+
+/* Issue #859 — charts. */
+#[path = "test_fixtures_chart.rs"]
+mod chart;
+pub use chart::*;

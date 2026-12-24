@@ -153,7 +153,10 @@ impl Engine {
             };
             return Some(self.protection_refusal(mode, cmd, why));
         }
-        if self.story_active() && !class.admitted_in_story_by(mode) {
+        /* Issue #845 — "replace all" is not about the story being edited: it
+        asks for every match itself, in whatever story it is. */
+        let everywhere = matches!(cmd, Command::ReplaceAllMatches { .. });
+        if self.story_active() && !everywhere && !class.admitted_in_story_by(mode) {
             return Some(self.protection_refusal(
                 mode,
                 cmd,
@@ -188,6 +191,16 @@ impl Engine {
     /// `forms` protection for a `Text`-class command.
     fn forms_gate(&mut self, mode: ProtectionMode, cmd: &Command) -> Option<Event> {
         let refuse_why = "only form fields and content controls can be edited.";
+        /* Issue #845 — a replacement goes INTO the place of the text it
+        replaces, so it stays inside the field or control around that. */
+        match cmd {
+            Command::ReplaceAllMatches { .. } => return None,
+            Command::ReplaceMatch { query, replacement } => {
+                return (!self.current_match_is_form_content(query, replacement))
+                    .then(|| self.protection_refusal(mode, cmd, refuse_why));
+            }
+            _ => {}
+        }
         let target = match self.text_intent(cmd) {
             TextIntent::Inert => return None,
             TextIntent::Unknown => return Some(self.protection_refusal(mode, cmd, refuse_why)),
@@ -343,6 +356,9 @@ impl Engine {
                 }
                 _ => TextIntent::Inert,
             },
+            /* Issue #789 — a paste that brings nothing edits nothing
+            (`do_paste_plain`), so it must not empty a selected field text. */
+            Command::PastePlain { text } if text.is_empty() => TextIntent::Inert,
             Command::PastePlain { text } => {
                 let caret = self
                     .selection

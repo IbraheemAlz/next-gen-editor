@@ -83,7 +83,7 @@ fn page_bottom_px(s: &LayoutSnapshot, k: usize, gap: f32) -> f32 {
 }
 
 /// The top-level body block an engine path starts in.
-fn top_block_of(path: &EngineBlockPath) -> Option<u32> {
+pub(crate) fn top_block_of(path: &EngineBlockPath) -> Option<u32> {
     match path.steps.first() {
         Some(engine::PathStep::Block(i)) => Some(*i),
         _ => None,
@@ -111,7 +111,7 @@ fn complete_pages(s: &LayoutSnapshot) -> usize {
 }
 
 /// The last band page holding (part of) top-level block `block`.
-fn last_page_of_block(s: &LayoutSnapshot, block: u32) -> Option<usize> {
+pub(crate) fn last_page_of_block(s: &LayoutSnapshot, block: u32) -> Option<usize> {
     s.page_paths
         .iter()
         .rposition(|paths| paths.iter().any(|p| top_block_of(p) == Some(block)))
@@ -278,6 +278,23 @@ impl Engine {
                 + LAYOUT_BUFFER_PT
         };
         self.lazy_nav_expand_until(Some(first), |s| band_covers_block(s, block))
+    }
+
+    /// Issue #845 — make the band reach whatever `shown` finds in it (it
+    /// answers the band page showing the thing), with
+    /// [`NAV_PAGES_AHEAD`] settled page(s) below. Answers that page; `None`
+    /// when the whole document is laid and no page shows it. Works for any
+    /// story: a header, a note and a text box are on body pages.
+    pub(crate) fn lazy_nav_reach_shown(
+        &mut self,
+        shown: impl Fn(&LayoutSnapshot) -> Option<usize>,
+    ) -> Result<Option<usize>, Box<Event>> {
+        let covered = |s: &LayoutSnapshot| {
+            shown(s)
+                .is_some_and(|k| s.info.is_full_layout || k + NAV_PAGES_AHEAD < settled_pages(s))
+        };
+        self.lazy_nav_expand_until(Some(self.lazy_layout.min_target_y), covered)?;
+        Ok(self.layout_snapshot.borrow().as_ref().and_then(shown))
     }
 
     /// Issue #462 — `Ctrl+End`: lay out the whole document (one full
@@ -1209,6 +1226,7 @@ mod tests {
             caps: None,
             small_caps: None,
             font_slot: None,
+            effects: None,
         };
         for cmd in [
             Command::InsertText {

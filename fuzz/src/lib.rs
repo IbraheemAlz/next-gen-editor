@@ -48,6 +48,10 @@ pub fn run_docx_reader(data: &[u8]) {
     if let Some(bytes) = docx_gen::build_picture_docx(&mut Unstructured::new(data)) {
         check_framed_pictures(&bytes);
     }
+    /* Issue #859 - and one of charts, read and laid out. */
+    if let Some(bytes) = docx_gen::build_chart_docx(&mut Unstructured::new(data)) {
+        check_charts(&bytes);
+    }
 }
 
 /// `doc_reader` (issue #567) — the legacy Word 97-2003 `.doc` importer
@@ -206,6 +210,36 @@ pub fn read_raw_package(data: &[u8]) -> Result<format_docx::DocxArchive, format_
         true,
         &FUZZ_PACKAGE_LIMITS,
     )
+}
+
+/// Issue #859 - what [`docx_gen::build_chart_docx`] is for: a chart is held to
+/// the model's bounds whatever its part says, the document lays out (every
+/// chart is drawn, or named in its frame), and a save without an edit returns
+/// every part byte for byte. Answers the kind the chart was read as.
+pub fn check_charts(bytes: &[u8]) -> String {
+    use engine::chart::{MAX_CHART_POINTS, MAX_CHART_SERIES};
+    let archive = format_docx::read_docx(bytes).expect("a chart package reads");
+    let doc = &archive.document;
+    let same = format_docx::write_docx(&archive, doc).expect("a chart package saves");
+    assert!(
+        document_xml_of(&same) == document_xml_of(bytes),
+        "docx_reader (charts): a zero-edit save changed document.xml"
+    );
+    let charts = doc.charts.as_deref().expect("the document names a chart");
+    let mut kind = String::new();
+    for spec in charts.values() {
+        assert!(spec.series().count() <= MAX_CHART_SERIES);
+        for s in spec.series() {
+            for n in [s.values.len(), s.xs.len(), s.categories.len()] {
+                assert!(n <= MAX_CHART_POINTS, "{n} points");
+            }
+        }
+        kind = spec.kind_label().to_string();
+    }
+    let mut engine = engine_wasm::Engine::new_headless(doc.clone());
+    engine.ensure_layout_for_fuzzing().expect("lays out");
+    assert!(engine.layout_page_count_for_fuzzing() <= 6);
+    kind
 }
 
 /// Issue #191 - what [`docx_gen::build_picture_docx`] is for: the framing the
@@ -608,11 +642,15 @@ fn touches_point_fields(cmd: &bridge::Command) -> bool {
             | C::SetPageOrientation { .. }
             | C::SetColumns { .. }
             | C::SetSectionDirection { .. }
+            | C::SetPageSetup { .. }
             | C::SetParagraphIndent { .. }
             | C::SetLineSpacing { .. }
             | C::SetParagraphSpacing { .. }
             | C::SetTabStops { .. }
             | C::SetCellBorders { .. }
+            | C::SetTableProperties { .. }
+            | C::DistributeTable { .. }
+            | C::AutoFitTable { .. }
             | C::SetParagraphBorders { .. }
             | C::ModifyStyle { .. }
             | C::InsertSectionBreak { .. }
@@ -682,6 +720,10 @@ fn keeps_tables_square(cmd: &bridge::Command) -> bool {
             | C::SetCellShading { .. }
             | C::SetCellBorders { .. }
             | C::SetTableProperties { .. }
+            | C::ApplyTableStyle { .. }
+            | C::DistributeTable { .. }
+            | C::AutoFitTable { .. }
+            | C::SortTable { .. }
     )
 }
 

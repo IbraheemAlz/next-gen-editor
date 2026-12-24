@@ -175,12 +175,21 @@ fn mentions_comment(xml: &[u8]) -> bool {
 /// `(kind, id)` of every comment anchor in a block-level verbatim
 /// fragment (a range marker between two paragraphs, issue #120).
 fn scan_fragment(xml: &[u8], out: &mut HashSet<(CommentAnchorKind, u32)>) {
+    out.extend(anchors_in(xml).into_iter().map(|a| (a.kind, a.id)));
+}
+
+/// Every comment anchor in `xml`, in document order.
+pub(crate) fn anchors_in(xml: &[u8]) -> Vec<CommentAnchor> {
+    let mut out = Vec::new();
+    if !mentions_comment(xml) {
+        return out;
+    }
     let mut reader = Reader::from_reader(xml);
     let mut buf = Vec::new();
     loop {
         let e = match reader.read_event_into(&mut buf) {
             Ok(Event::Empty(e)) | Ok(Event::Start(e)) => e,
-            Ok(Event::Eof) | Err(_) => return,
+            Ok(Event::Eof) | Err(_) => return out,
             Ok(_) => {
                 buf.clear();
                 continue;
@@ -199,7 +208,7 @@ fn scan_fragment(xml: &[u8], out: &mut HashSet<(CommentAnchorKind, u32)>) {
                 .find(|a| a.key.as_ref() == b"w:id")
                 .and_then(|a| std::str::from_utf8(&a.value).ok()?.trim().parse().ok())
         {
-            out.insert((kind, id));
+            out.push(CommentAnchor { kind, id });
         }
         buf.clear();
     }
@@ -289,6 +298,14 @@ impl CommentPlan {
                         scan_fragment(src, present);
                     }
                     return;
+                }
+                /* Issue #858 — so does a formula, wherever it stands. */
+                for o in &p.inline_objects {
+                    if let engine::InlineKind::Math { .. } = o.kind
+                        && let Some(src) = o.source_xml.as_deref()
+                    {
+                        scan_fragment(src, present);
+                    }
                 }
                 let Some(m) = p.source_markup.as_deref() else {
                     return;

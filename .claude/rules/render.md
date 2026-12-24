@@ -39,6 +39,31 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   pre- / post-context (`text_pipeline::ShapeContext`) so Arabic letters
   keep their joining forms (a face's `calt` cannot see across). Never
   shape a piece with a bare `shape_text` call in layout again.
+- **Hidden text never reaches the composer (issue #857).**
+  `materialize_span` marks a hidden span (`StyleSpan::fx`,
+  `SpanFx::hidden`); both composers lay out the text a reader sees
+  (`layout::hidden::Shown`) and the finished box gets its STORED offsets
+  back. So hidden text has no glyph, width, height, break opportunity or
+  object, and no run's `source_range` covers a byte of it. Glyphs on both
+  sides of a seam shape as neighbours but never merge into one
+  (`SpanFx::seam`). The caret geometry gives hidden bytes to the line they
+  stand on (`give_hidden_bytes_to_lines`). A paragraph hidden with its mark
+  is `ParagraphBox::collapsed`: no line, no spacing, no border room.
+- **Character spacing, scale and position are advances and offsets of
+  shaped text (issue #855).** `engine::CharAdvanced` (`<w:spacing>`,
+  `<w:w>`, `<w:position>`) lands on `SpanFx`; `layout::char_fx::
+  space_and_scale` runs inside `shape_stretch`, so `build_line`, the width
+  probe, justification and the caret slots read the same advances. Shape
+  first, then space: the amount follows EVERY cluster, the last one
+  included, Arabic letters keep their joined shapes and part with real gaps
+  (no Tatweel), and no cluster is condensed past its own width. `x_scale`
+  stretches advances, offsets and the glyph itself (`GlyphRun::x_scale`:
+  Canvas2D fills the outline, Vello a glyph transform, the PDF the text
+  matrix), never the height. A raised / lowered run adds what it reaches
+  past the line AFTER the line-spacing multiple (`char_fx::growth`) and
+  shifts through `baseline_shift_px`. The paragraph cache key hashes all of
+  it (`hash_span_style`, exhaustive). `<w:em>` and the `<w:kern>` threshold
+  are transported, not laid out (#912).
 - **Kashida sites are cluster JUNCTIONS (issue #700).**
   `distribute_to_kashida_points` walks `line_clusters` (glyphs sharing a
   cluster value), reads each cluster's joining off ALL its characters
@@ -90,8 +115,19 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   segment's ink takes the whole segment (the picture overflows alone, its
   space hangs). (6) Automatic hyphenation offers the WHOLE word's points
   (#761): the word starts where its letters do — before `seg_from` when an
-  earlier line hyphenated it — and only points past `seg_from` qualify.
-- **Tab stops have ONE model, `layout::tabs` (issues #639 / #807 / #808).**
+  earlier line hyphenated it — and only points past `seg_from` qualify. (7)
+  Justification stretches U+0020 and nothing else (#603,
+  `break_rules::is_justify_space`, the ONE predicate for the shares of a
+  Latin and of a mixed line): a no-break, em or ideographic space keeps its
+  width, and a Latin line without a U+0020 is not stretched. A soft break
+  (U+2028, `<w:cr/>`) stretches the line it ends like a wrapped one, at its
+  spaces only (no Kashida), unless `<w:doNotExpandShiftReturn/>`
+  (`DocumentSettings::do_not_expand_shift_return`); what a break character
+  does to the lines around it is `ParagraphConfig::breaks`
+  (`layout::BreakRules`), built by `StyleContext::break_rules` and part of
+  the paragraph key.
+- **Tab stops have ONE model, `layout::tabs` (issues #639 / #807 / #808 /
+  #881 / #882 / #884).**
   The filler resolves each tab WHILE it fills the line (`TabRules::reach`,
   from the line's own frame `LineWidths::frame(i)`) and records it
   (`PlacedTab`); the tab pass (`apply_placed_tabs`) only turns the records
@@ -104,16 +140,35 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   (2) Automatic stops reach up to the trailing indent, custom ones up to the
   trailing margin; an aligned stop past the margin is a right stop at the
   indent. (3) With no stop in reach the tab starts the next line; already
-  first there, it takes the whole line. (4) A word that does not fit behind a
-  tab takes the tab along, unless the tab is first on its line. (5) An
-  aligned tab gives way to its text; only text behind the last tab is
-  justified. ECMA-376 defines (1); the rest is Word's print rendering, pinned
-  by `word_tabs.docx` in `tab_layout_tests` (two cases Word was not measured
-  for: #884). The grid is `DocumentSettings::default_tab_stop_twips`
-  (720 when absent, 1..=31 680), scaled by `StyleContext::default_tab_px`
-  into `ParagraphConfig::default_tab_px` at every place that builds one, and
-  hashed by `paragraph_layout_key` (the table key reaches it through that).
-  `bar` and `clear` are no stops; the bar's line is not drawn yet (#880).
+  first there, it takes the whole line. (4) A line never ends between a tab
+  and the word behind it (#884): a word that does not fit takes the tab
+  along, however long it is, and is cut behind a tab that opens its line;
+  the text in front of the tab stays. (5) An aligned tab gives way to its
+  text; only text behind the last tab is justified. (6) A decimal stop
+  aligns the first number's decimal sign, `1,234.50` at the point (#881,
+  `integer_end`): the sign is `DocumentSettings::decimal_sign`
+  (`<w:decimalSymbol>`, else the default text language's), asked through
+  `StyleContext::decimal_sign` and carried by `TabKind::Decimal`; never
+  compare with a literal `.` or `,`. (7) In a table cell a decimal stop that
+  is the paragraph's ONLY custom stop takes its lines without a tab
+  character, wrapped and empty ones too (#882): `StyleContext::in_cell` says
+  "cell", `tab_stops_to_layout_px` marks the stop (`leads`), and
+  `TabRules::leading` opens each line with it; the line carries that room
+  itself (`ComposedLine::lead`, no glyph has it), so alignment, justification
+  and the caret of an empty line go through `text_origin_x` / `blank_lead`.
+  ECMA-376 defines (1); the rest is Word's print rendering, pinned by
+  `word_tabs_docx` in `tab_layout_tests` and by `word_tab_wraps_docx` /
+  `word_number_cells_docx` in `tab_detail_tests`. The grid is
+  `DocumentSettings::default_tab_stop_twips` (720 when absent, 1..=31 680),
+  scaled by `StyleContext::default_tab_px` into
+  `ParagraphConfig::default_tab_px` at every place that builds one, and
+  hashed by `paragraph_layout_key` (the table key reaches it through that),
+  which hashes the stops as LOWERED (`tab_stops_to_layout_px`), not as stored.
+  `bar` and `clear` are no stops. A bar is a black half-point line over the
+  whole height of its paragraph, its own spacing included, under the text
+  (#880, measured): `ParagraphBox::bars`, stamped with the other decorations
+  and lowered by `layout::paragraph_decor` (`bar_tabs::bar_lines`) for the
+  display list and the PDF alike.
 - **Paragraph direction has ONE resolution (issues #195 / #552 / #731).**
   `paragraph_base_direction(p, styles, base)`: the paragraph's own
   `props.direction` (the reader folds style chain + `<w:docDefaults>`
@@ -171,7 +226,8 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   re-introduce a per-direction slot swap for list indents.
 - **A page's margins have ONE per-page resolution (issue #354).**
   `layout::Margins::for_page(page_number, mirror)`: under
-  `<w:mirrorMargins/>` (`DocumentSettings::mirror_margins`,
+  `<w:mirrorMargins/>` (`DocumentSettings::mirror_margins`, switched by
+  `Command::SetPageSetup`, issue #610;
   `Paginator::with_mirror_margins`) an even-NUMBERED page (the
   formatted number, `pgNumType` restart included — the even / odd band
   parity) swaps its section's left / right margins. It is applied where
@@ -181,6 +237,25 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   on a call site; flag off is geometry-identical. The formatted number
   itself is `engine::PageNumType::number` (issue #732: saturating), for the
   stamp and the PAGE fields alike.
+- **Which side of a sheet a section opens on is ONE rule (issues #74 /
+  #876).** `section_start::SheetSides::blank_sheet_before` (engine-wasm)
+  puts an EMPTY sheet in front of an `evenPage` / `oddPage` section on the
+  wrong side and, in a two-sided document (`<w:mirrorMargins/>` or
+  `<w:evenAndOddHeaders/>`), of any section whose first number has the
+  parity of the page in front (a restart). The sheet takes the number it
+  skips, has no bands, text or page decoration (`blank_sheets`), and
+  counts: NUMPAGES is stamped over the whole document
+  (`layout::stamp_page_count`), not per section. A section without a
+  restart goes on from the NUMBER of the page in front, never from the
+  sheet count.
+- **An exact margin does not move (issue #872).** `<w:pgMar w:top>` /
+  `w:bottom` below zero is Word's "Exactly": `Section::page_geometry()` gives
+  the distance, `Section::exact_margins()` says which edges are exact, and
+  the paginator's `header_intrusion` / `footer_intrusion` are 0 there, so a
+  taller band prints over the text instead of moving it. Where a page's body
+  starts and ends is `PageBox::body_top()` / `body_bottom()` (the edges are
+  stamped on `PageDecor::exact_margins`): the header / footer click zones
+  read it too. Never add a band's height to `margins` on a call site.
 - **A section's columns have ONE resolution (issue #460).**
   `engine::ColumnLayout::resolve(spec, text_width, scale, rtl)` turns the
   `<w:cols>` model (`ColumnSpec`: `count` / `gutter_pt`, and with
@@ -238,8 +313,9 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   (the script's explicit priority, then the id-sorted covering faces, then
   the fallback chain) is the only place that order lives: `resolve_detailed`
   takes the FAMILY of its first face whose family has a regular face (issue
-  #707, below), `resolve_covering(ch)` (the list-marker / `<w:sym>` glyph
-  fallback) the first one whose cmap has the glyph, walked for `script_of(ch)` — a bullet
+  #707, below), `resolve_cluster(text)` the same over the faces that map all
+  of the text (issue #790), `resolve_covering(ch)` (the list-marker glyph
+  fallback, the stand-in) the first one whose cmap has the glyph, walked for `script_of(ch)` — a bullet
   or a digit is `Script::Common`, so the **`common`** default
   (`defaults_by_script.common`, declared explicitly since #490, also in
   `harness_fonts::DEFAULTS_BY_SCRIPT` and in `corpus-native`'s
@@ -248,6 +324,21 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   face of the id-sorted tail (primary face first); a glyph only one face
   has comes from that face whatever the order. Never reintroduce a second
   hand-rolled walk over `fallback_chain` / `by_script`.
+- **A character the run's face lacks is drawn by another face (issue
+  #790).** `layout::shape_stretch` shapes as resolved, then looks at the
+  glyph ids: a `.notdef` whose character some loaded face has
+  (`FontStack::draws`, memoized; `needs_glyph` leaves out white space,
+  controls, default-ignorables and U+FFFC) moves with its whole
+  user-perceived character to `FontStack::resolve_fallback`'s face — the
+  `walk_order` of the CHARACTER's script, then the closest weight / slant of
+  that family, faux synthesis for the rest — as a piece of its own
+  (`cover_missing`), shaped with its neighbours as context, so an Arabic
+  letter from another face still joins. Neighbours that fall back to one face
+  stay one run; one round, only for a stretch that has a missing glyph; text
+  its face covers is untouched, and a character no loaded face has stays
+  `.notdef` in its run. Because it lives in `shape_stretch`, the width probe
+  and the painted line agree. Never resolve per character before shaping:
+  a ligature or a mark positioned by the run's own face would be lost.
 - **A bold / italic run resolves its FAMILY first (issue #707).** Word's
   order, for every branch of `FontStack::resolve_detailed`: the family (the
   run's own when it resolves — an exact id names its face's family, a name
@@ -295,9 +386,75 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   `VisualRun::reads_as` (set by `shape_symbol` for a `<w:sym>` and for a
   symbol piece; `format-pdf` `text_map::run_clusters` makes it the cluster's
   exact text, issue #764). A mapped character no loaded face draws
-  paints the visible stand-in U+25A1 (`symbol_face`, and `shape_marker` for
-  markers), never nothing — the shipped faces draw • ▪ ● ■ □ but no Dingbats
-  (#763). A symbol face that IS loaded shapes the text as stored.
+  paints the visible stand-in U+25A1 (`symbol_face`, and `build_marker` for
+  markers), never nothing — the boot faces draw • ▪ ● ■ □, the Dingbats come
+  from the on-demand symbols face (#763). A symbol face that IS loaded shapes
+  the text as stored.
+- **No character is ever blank (issues #861 / #790).** A text piece whose
+  face answers with glyph 0 goes through `layout::glyph_fallback`
+  (`fill_gaps`, called at the end of `shape_stretch`, so `build_line` and
+  `measure_text` agree). Per GRAPHEME CLUSTER, never per character: another
+  loaded face that has ALL of it draws it
+  (`FontStack::resolve_cluster`: the one walk, then the family's closest
+  weight / slant; neighbours of one face shape as one buffer with the
+  stretch as pre / post context, so Arabic joins across the seams); else a
+  base some face has keeps its glyph and the rest is a box; else ONE visible
+  stand-in U+25A1 at its own advance. Symbols and note marks take the same
+  lookup (`symbol_face`). `text_pipeline::needs_glyph` is the ONE list of
+  characters that are not meant to be seen (controls, white space, the
+  inline-object characters, every default-ignorable: ZWJ, variation
+  selectors, bidi controls, soft hyphen) — they never get a box and never
+  decide a face. The text itself never changes: carets, Backspace,
+  clipboard, a11y, save read the document, PDF extraction writes the
+  cluster's `/ActualText`, and the export report counts the clusters not
+  drawn (`PdfWarning::MissingGlyphs`). A borrowed glyph or a box carries the
+  run's own face as `metrics_font`: it never makes a line taller. A piece
+  without glyph 0 never enters the module, so covered text is
+  glyph-identical.
+- **A big face loads when a character needs it (issue #763).** Never at boot
+  and never from a hand-kept list: `fonts.json` `on_demand` rows carry the
+  face's EXACT character map as `ranges` (`cargo test -p harness-fonts`
+  checks it, `NGE_UPDATE_FONT_RANGES=1` rewrites it). Every place that paints
+  the stand-in names the characters (`layout::missing_text`, a thread-local
+  set like the degradation notes); an opened document is read whole once
+  (`Engine::read_document_glyphs`), so far pages and a PDF export do not wait
+  for a scroll. The worker drains them BEFORE each reply
+  (`Event::MissingGlyphs`, each character once per document and set of
+  loaded faces: `LoadFont` starts over) and `createFontRegistry` fetches the
+  first face left to ask that declares each (`planOnDemand`), then sends one
+  `REQUEST_PAINT`; the worker re-broadcasts the selection after it. A face is
+  asked for once per engine (`reset()` on recovery), so nothing loops; one
+  that cannot be fetched passes its characters on to the next.
+  `registry.settled()` is what an export awaits. What no face has is
+  `registry.unavailable()`, told by the `missing-font` notice of
+  `RecoveryBanner`, which names the script (`missingFontNotice.ts`). The
+  report of a new document or face comes right before that reply and is
+  complete (the document is read again after every `LoadFont`), so the list
+  never keeps what a face settled, and it is published only while no face is
+  on its way. A new place that paints a stand-in must call `note_text`.
+  Declared after Liberation in `defaults_by_script.common`, the symbols faces
+  move nothing the boot faces draw
+  (`the_on_demand_faces_add_dingbats_and_move_nothing`).
+- **Colour emoji are pictures of a colour face (issue #861).** ONE rule says
+  which grapheme cluster is an emoji: `text_pipeline::emoji_presentation` (UTS
+  #51: default-emoji characters, U+FE0F, skin tones, ZWJ sequences, flags,
+  keycaps; U+FE0E asks for the text look). `glyph_fallback` sends such a
+  cluster whole to a loaded face with colour bitmaps (`LoadedFont::is_color`,
+  `FontStack::resolve_color_cluster`) even when the run's face has a plain
+  glyph for it; until one is loaded the cluster is named in
+  `MissingText::emoji` and follows the ordinary rules. For everything else a
+  colour face comes LAST in every walk and never answers to a family name: it
+  maps digits and spaces (for its keycaps) and draws nothing for them. Text
+  only it has (a plain `✔`) is a picture for now and still named in
+  `MissingText::text`, so the symbols face comes: a page must not depend on
+  which face was loaded first. The glyph takes no text colour, no faux weight
+  / slant and moves no line. Painters read the glyph's PNG and its place from
+  `LoadedFont::color_glyph`: Canvas2D composites it
+  (`render/src/color_canvas.rs`, `drawImage`: `put_image_data` would cut its
+  corners out of a highlight), Vello draws bitmap strikes itself, a PDF paints
+  an image XObject and keeps the text in an invisible layer beside it
+  (`format-pdf/src/color_glyphs.rs`; a colour face is never embedded). A new
+  painter branches on `is_color` before it asks for an outline or a mask.
 - **Line pitch has ONE model (issue #475).** Every document — read from
   a Word package or built in the editor (the seeded page, `.txt` /
   `.html` opens, the `RenderPage` harness) — lays out with Word's
@@ -530,8 +687,8 @@ hard failure so CI catches a new loop instead of a silent recovery.
   each styled cell's paragraphs AS LAID OUT under the layer. Never paint
   a cell from `CellProperties::{shading, borders}` directly.
 - **The gap between two paragraphs has ONE rule, in every flow (issues
-  #826 / #623 / #816 / #818 / #821 / #842).** Word leaves the LARGER of the space after
-  the first and the space before the second (measured in Word for the web):
+  #826 / #623 / #816 / #818 / #821 / #842 / #879).** Word leaves the LARGER of
+  the space after the first and the space before the second (measured in Word for the web):
   `layout::GapRule`, asked by the paginator (`Paginator::with_gap_rule`:
   body, column balance, keep chains, a cut note's slices) and by
   `layout::StackCursor`, the stacker of everything that does not paginate
@@ -544,12 +701,13 @@ hard failure so CI catches a new loop instead of a silent recovery.
   `paragraph_gap::gaps_px`: its cascaded `<w:spacing>`, an automatic gap as
   14 pt, and `<w:contextualSpacing/>` dropping the paragraph's OWN gap
   towards a neighbour of the same applied style (`StyleCascade::same_style`;
-  a drop-cap frame is stepped over). An automatic gap stands between two
-  paragraphs only (measured on the page Word prints): none at the top and
-  bottom of a cell, note, text box or band, none between two items of one
-  list (same `numId`, any level), none where the paragraph opens a page or a
-  column (`ParaFlow::auto_before`, the paginator's part) - and under the
-  setting there are none at all, the numbers beside the switches count.
+  a drop-cap frame is stepped over). An automatic gap needs something above
+  it (measured on the page Word prints): none on top of a cell, note, text box
+  or band, none between two items of one list (same `numId`, any level), none
+  where the paragraph opens a page or a column (`ParaFlow::auto_before`, the
+  paginator's part). Under the LAST paragraph of a flow it counts, but for a
+  table cell's (`Place::in_cell`). Under the setting there are none at all, the
+  numbers beside the switches count.
   A cell passes the paragraph AS IT LAYS OUT
   (`StyleContext::cell_paragraph`: "Table Grid"'s after = 0 decides).
   The boxes carry each paragraph's own gaps (`ParaFlow::space_before /
@@ -560,14 +718,23 @@ hard failure so CI catches a new loop instead of a silent recovery.
   cell's / band's top, the last one's space-after above a cell's bottom
   padding and in a band's height (`layout::stacked_height`, never a sum of
   block heights). A block that MOVED to a fresh page or column opens it
-  without its space-before. A table row cut BETWEEN two paragraphs shares
-  their gap instead (Word's page: 10 after, 20 before): the space-after stays
-  above the break (`RowSplit::keep_space_after`, as far as the page has room:
-  the text alone decides where the row is cut and which notes come along) and
-  the continued cell opens with the rest, `GapRule::added_before`. A row whose
-  text fits and whose last space-after does not moves whole. #879 lists the
-  edges Word has not been measured at. The #379 table key hashes the resolved
-  gaps and the rule, and the verified hit checks them.
+  without its space-before, and so does one a page break puts there: behind a
+  page break character always (`Paginator::cur_follows_break`), behind
+  `<w:pageBreakBefore/>` since compatibility mode 15
+  (`DocumentSettings::page_break_before_keeps_space`; a document that names no
+  mode is one of the older ones). The first paragraph of the document or of a
+  section keeps it, and where a continuous section starts in the middle of a
+  page the two gaps ADD (`set_section_cursor`).
+  A table row cut BETWEEN two paragraphs shares their gap instead (Word's
+  page: 10 after, 20 before): the space-after stays above the break and the
+  continued cell opens with the rest, `GapRule::added_before`. So a paragraph
+  ends above the break only where its space-after has room too: when it has
+  not, the last line goes on together with the space, two lines under widow
+  control (`table_split::lines_above_without_space`; in the body the line stays
+  and the space is cut at the page's end). On a page of the row's own the space
+  gives way, or the cut would never land. The #379 table key hashes the
+  resolved gaps, the rule and the widow switch, and the verified hit checks
+  them.
 - **A list marker never prints over its text (issue #819).** A list item
   with no room in front of it (`<w:ind w:left="0" w:firstLine="0"/>`) starts
   its first line behind the marker (`paragraph::with_marker_room`: a first-line
@@ -577,6 +744,15 @@ hard failure so CI catches a new loop instead of a silent recovery.
   `<w:ind>` part by part, then the numbering level (when the paragraph names
   the list itself; a list its STYLE binds ranks below the style's indent),
   then the style.
+- **A page break inside a cell does nothing (issue #256).** Word prints
+  `before`, a page break, `after` as `beforeafter`: no page, no line. The
+  text keeps the U+000C (it saves back); whatever SHOWS a cell paragraph
+  reads it through engine-wasm `cell_breaks`: layout by
+  `StyleContext::cell_paragraph` (so both caches key it), where the break is
+  `layout::INERT_BREAK`, one byte like the break (every offset holds, the
+  caret stops on both sides), with no width, no ink and no line break
+  opportunity; the column widths and the a11y mirror without it. Never lay a
+  cell paragraph out from the model's text.
 - **A nested table stays inside its host cell (issue #607).** A
   `<w:tblGrid>` width is a preference, never content (`GridRole`): a cell
   is at least as wide as its longest word and its nested tables' words
@@ -586,8 +762,18 @@ hard failure so CI catches a new loop instead of a silent recovery.
   towards their content (`GridRole::Yields`). Only a fixed-layout host
   narrower than a nested word is overflowed (words are never broken, #7).
   A page-level table keeps its grid as a hard floor (#820).
+- **Stated widths decide an autofit table (issues #625 / #864,
+  `engine-wasm/src/table_widths.rs`).** As soon as `<w:tblW>` or any
+  `<w:tcW>` says something, the columns are what the cells ask (never
+  narrower than their longest word, measured as formatted), `auto` cells
+  follow their content, and the table is as wide as `<w:tblW>` asks, else as
+  its columns together when each asks for a width; it is not stretched to the
+  margins otherwise. A surplus or shortage goes to the columns that asked for
+  nothing first. A table that states nothing keeps the older solve. Both
+  properties are layout inputs of the #379 table key.
 - **Paragraph decorations are stamped by ONE helper (issue #455).**
-  `pBdr` borders, `shd` shading and the tracked-mark pilcrow colour are
+  `pBdr` borders, `shd` shading, the lines of bar tab stops (#880) and the
+  tracked-mark pilcrow colour are
   not inputs of the TEXT layout, so `paragraph_layout_key` leaves them out
   and the paragraph LRU holds an undecorated box (a border's room, #648, is
   added by the stamp, and its joins by the stacking loop: both above the
@@ -646,25 +832,50 @@ hard failure so CI catches a new loop instead of a silent recovery.
   `LineBox` / `VisualRun` / `PositionedGlyph` that holds heap memory
   must be added to `paragraph_box_bytes`, or the budget under-counts it.
 
-## Borders (issues #487 / #647 / #648)
+## Borders (issues #487 / #644 / #647 / #648 / #875)
 
-- **ONE border-stroke routine.** Every border — table cell and
-  table-outer edges, paragraph `<w:pBdr>`, the `<w:pgBorders>` box — is
-  lowered by `layout::border_pieces` (`layout/src/border_paint.rs`) into
-  axis-aligned `BorderPiece`s (centre line + width): `render::scene`
-  fills each as a `FillRect` (Canvas2D and Vello read the same display
-  list), `format-pdf::stroke_border_edge` strokes its centre line with
-  butt caps (same area; inside the decoration pass, so a tagged export
-  wraps it as an `/Artifact`). Never add a per-painter pattern table.
+- **ONE border-stroke routine.** Every border — table lines, paragraph
+  `<w:pBdr>`, the `<w:pgBorders>` box — is lowered by
+  `layout::border_pieces` (`layout/src/border_paint.rs`) into axis-aligned
+  `BorderPiece`s (centre line + width + colour: a 3-D style has three):
+  `render::scene` fills each as a `FillRect` (Canvas2D and Vello read the
+  same display list), `format-pdf::stroke_borders` strokes its centre line
+  with butt caps (same area, one path per colour and width; inside the
+  decoration pass, so a tagged export wraps it as an `/Artifact`). Never
+  add a per-painter pattern table.
+- **The band table is MEASURED (#644): Word's own page rendering, read at 4
+  px per pt.** The lines of a compound border come in ONE order, top to
+  bottom and left to right, on all four sides (never mirrored by which side
+  is outside), and its thin lines are 0.75 / 1.5 pt whatever `w:sz` is;
+  waves and slanted stripes do not scale at all. Do not "correct" a width
+  by reasoning: measure it (`border_paint_tests` pins the table).
+- **Compound lines close with each other:** where two edges meet, the k-th
+  line from outside ends at the other edge's k-th line (`BorderEdge::meets`;
+  `None` = flush). So a `double` box is two closed rectangles.
 - What a `w:val` means is `engine::BorderLine` (`engine/src/border_line.rs`,
   `BorderStyle::line()` / `from_token()` / `token()`): the readers store
   a line style in its canonical `ST_Border` spelling and an artwork name
   verbatim, the writer emits `token()`. A token missing from its table is
   an artwork border (`BorderLine::Art`, painted solid, #644).
-- A table paints all four edges of every cell, so an interior line is
-  stroked twice: take each edge's side from `layout::table_cell_sides`
-  (perimeter edges face out, interior lines one fixed orientation) so an
-  asymmetric style lays out identical pieces from both cells.
+- **A table paints its GRID, not its cells: `layout::table_border_pieces`
+  (`layout/src/table_border.rs`), after the content.** Every line once: of
+  the two cells beside it the thicker stroke, the later cell's on a tie. The
+  horizontal line owns each junction and runs from outer edge to outer edge;
+  compound lines close per cell (`double` everywhere = one rectangle per
+  cell and one around the table; the middle lines of three are one grid).
+- **A table's borders take room (#875), resolved ONCE per table:
+  engine-wasm `TableRooms` (`TableLayout::styled`), folded into the cells'
+  `padding_*`.** A row starts with its top border's FULL thickness (the
+  thickest of its cells; `atLeast` counts without it, `exact` with it); a
+  bottom border has room only where nothing follows: `TableRowBox::close` /
+  `close_last_row` (end of the table, and of every part the page fitter
+  cuts, which reserves `closing_room()`). A vertical line is centred on its
+  grid line and never widens the grid: `layout::cell_inset` = max(cell
+  margin, half the line). A table is placed, and fills 100 %, by the OUTER
+  edges of its frame (`outside`; Word's mode 15, older modes: #183). Never
+  read `CellMargins` for a cell's padding directly.
+- A page border's `w:space` ends at the border: from the page edge to its
+  OUTER side, from the text to its INNER side (`decor::page_border_box`).
 - **Points painted outside the box geometry scale with the page (#647).**
   `PageBox::scale` (layout units per point, `Paginator::with_scale`) is the
   only source: border widths take `BorderUnits::screen(page.scale)`, the
@@ -672,8 +883,7 @@ hard failure so CI catches a new loop instead of a silent recovery.
   `COLUMN_RULE_WIDTH * page.scale`, and the paginator reserves the note
   separator's gap scaled too. Never a literal px in `scene.rs`; a new
   point-sized decoration joins `border_scale_tests` (scene at scale 4 = the
-  one at scale 2, times two). A solid line is the one-band case of the
-  compound rule: it runs half its width past each end, so corners close.
+  one at scale 2, times two).
 - **A paragraph border takes room, in ONE module (#648):
   `layout::para_border`.** `ParagraphBox::set_borders` grows the box by
   `w:space` + thickness above and below and moves the lines down, so every
@@ -694,14 +904,33 @@ hard failure so CI catches a new loop instead of a silent recovery.
   cursor (`join_border_box`, taken back by `undo_join` when the block moves
   on; `place_atomic` is its only placement step); the column balance in
   `plan_balance`, which measures CLOSED boxes and joins the pairs it stacks.
-  A cut (page, column, row) closes the box above it and opens it below, and
-  every splitter reserves `closing_room()` (closed vs open in Word: #823). A
-  viewport band that stops inside a group is provisional
+  A viewport band that stops inside a group is provisional
   (`open_from_page`), never deferred.
+- **A break leaves the box OPEN on both sides (#823, measured).** No bottom
+  border above a page / column / row cut, no top border below it, no room
+  for either; the side lines run to the end of the text; a group's
+  `w:between` rule opens the next part. Whoever cuts says so in
+  `ParagraphBorders::cut`: `split_paragraph_owned` (halves of one
+  paragraph), `para_border::cut_apart` (two members: cells, notes, balanced
+  columns), the paginator at the first block of a column or page
+  (`opens_column`). Only a paragraph's LAST line needs `closing_room()`.
+- **Shading without borders runs from indent to indent (#822, measured):**
+  1.5 pt outside the text area (`layout::text_inset`, the borders' rule: a
+  hanging first line counts, a first-line indent does not), clipped to the
+  cell. The spacing down to a shaded paragraph with EQUAL indents is filled
+  in the upper one's colour. `ParagraphFill` carries it; with borders the
+  fill is the border box.
 - **The box is painted by its FIRST member**: `layout::paragraph_decor(blocks,
   i, units, clip)` gives scene and PDF the same fills and edges; `clip` is
   the cell's box (`TableCellBox::decor_clip`: a side line past the cell edge
-  is dropped). Never stroke a `ParagraphBox` rect.
+  is dropped). Beside a float the outline and the fill follow the shortened
+  lines, no side line there (`para_border::Steps`, #823). Never stroke a
+  `ParagraphBox` rect.
+- **Text over a fill carries the fill's colour** (`GlyphRun::bg_color`: the
+  highlight, else the paragraph's shading, else its cell's, else the text
+  box's fill; `scene::Host::fill`). The glyph blit replaces a glyph's whole
+  box, so a new coloured background that does not hand its colour down shows
+  white boxes around the letters.
 
 ## Picture frames (issue #191)
 
@@ -731,6 +960,135 @@ hard failure so CI catches a new loop instead of a silent recovery.
 - The shell turns the selection overlay with ONE CSS rotation
   (`ImageRect.rotation_deg`), reads a drag along the frame's own axes and
   hit-tests the turned shape (`ts/src/input/picture-frame.ts`).
+
+## Formulas (issue #858)
+
+- **A formula is one box in the line.** `layout::math::layout_formula` sets an
+  `engine::math::MathFormula` into a `MathBox` (glyph runs, filled rules,
+  ascent / descent about the text's baseline); the paragraph gives it one
+  glyph (`InlineObjectInfoKind::Math`, `VisualRun::math`) as wide as the box,
+  so line breaking, carets and alignment need no rule of their own. A display
+  formula (`m:oMathPara`) is as wide as its line and places its content by
+  `m:jc` inside; the empty part is `MathBox::slack`, which autofit columns take
+  off (`engine-wasm` `formula::line_slack`).
+- **The rules are the published ones, one module each** (`crates/layout/src/
+  math/`): `atoms.rs` — classes and the spacing table of The TeXbook
+  (Knuth, ch. 18); `setter.rs` — styles D / T / S / SS, fractions, scripts,
+  roots, limits (App. G; [MathML Core](https://w3c.github.io/mathml-core/)
+  §3.2.4.3, §3.3.2, §3.3.3, §3.4); `glyphs.rs` — letters, grown glyphs (a
+  variant, else an assembly, §5.3), words. Every distance is a constant of the
+  face's OpenType [`MATH`](https://learn.microsoft.com/en-us/typography/opentype/spec/math)
+  table (`text_pipeline::math_font`); a face without the table answers from its
+  metrics. Never put a literal distance into the setter where the table has one.
+- Inline, a sum and an integral keep their limits beside them whatever
+  `m:limLoc` says, and a fraction is script size; `m:limLow` stays below. That
+  is Word's picture (reading view, 2026-12-24).
+- **The face for formulas is no text face.** A face with a `MATH` table is out
+  of the per-script tables and of every fallback walk
+  (`FontStack::math_face`); `fonts.json` names it under `math`. It loads when
+  the first formula shows: the engine sets the formula in the text faces and
+  notes it (`Engine::take_math_font_wanted`), the worker posts
+  `MATH_FONT_WANTED`, the shell calls `FontRegistry.loadMathFont`, and the
+  worker paints again after the `LOAD_FONT` (`settleMathFont`).
+- **Glyphs of a formula stand inside each other's boxes** (a root's degree, a
+  limit), and `put_image_data` replaces every pixel of a glyph's box: a formula
+  run has `GlyphRun::overlaps`, and Canvas2D fills its outlines. Ordinary text
+  still blits (#900).
+- Letters outside the mathematical alphabets (words, Arabic) shape as text,
+  joined, upright, in the paragraph's families.
+- PDF: a formula is one `/Span << /ActualText >>` with its linear text, in a
+  tagged export a `Formula` element with `/Alt`; its rules are artifacts
+  (`format-pdf/src/formula.rs`).
+- The setter recurses at most `2 x MAX_MATH_DEPTH + 2` deep: the tree is
+  bounded where it is built (`docx.md`, "Formulas"), and the parts of grown
+  brackets where they are made (`MAX_FORMULA_PARTS`). What Word does beyond
+  this (breaking a long formula, `m:mathPr`) is #899.
+- Golden `formulas`; `engine-wasm` `formula_tests.rs`; e2e `formulas.spec.ts`.
+
+## Page colour, watermark, horizontal line (issue #860)
+
+- **The paper is not always white.** `PageDecor::background` (stamped from
+  `DocumentSettings::shown_page_color()`: a colour AND
+  `<w:displayBackgroundShape/>`) is the first thing scene, Vello and PDF paint,
+  edge to edge. Whatever blends with "the paper" (glyph edges on Canvas2D, the
+  flattened alpha of PDF/A-1b and PDF/X-3) mixes with it, never with white. The
+  export has one switch, `PdfExportOptions::with_page_background`.
+- **A watermark is ONE path** in a behind-text header float
+  (`engine-wasm/src/page_marks.rs` `watermark_drawing`): the shaped line's
+  advance fills the shape's width and its faces' `em_extents` the height, each
+  scaled on its own, then the shape is turned. It reserves no room in the
+  header, is never hit-tested, and is an `/Artifact` in a PDF.
+- **A washed-out picture (#934)** is 30 % opaque on the canvas
+  (`DrawImage::opacity`); in a PDF it is an image object of its own whose
+  `/Decode` does the paling (`image_key`), so no profile needs transparency.
+- **A horizontal line is an in-line object as wide as its text line; what is
+  painted, selected and resized is its BAR** (`engine::HorizontalLine::bar`, the
+  one place that knows Word's width and alignment rule). `ImageRect` reports the
+  bar, the a11y mirror a separator, a tagged PDF a decoration, HTML an `<hr>`,
+  plain text nothing.
+
+## Shapes and vector drawings (issue #856)
+
+- **One model, one lowering, one item.** `engine::Drawing` (flat list of
+  `Shape`s in the object's own EMU space: frame + turn + flips, geometry,
+  fill, line, text) → `layout::paint_shape` (preset formulas or a path →
+  `PathItem`s and the text rectangle) → `layout::DrawingBox { size, items,
+  key }`, whose `DrawingItem::{Path, Image, Text}` are all a painter sees:
+  `render::scene` lowers them to `DrawPath` / `DrawImage` / glyph runs for
+  Canvas2D and Vello, `format-pdf/src/drawing.rs` to operators. A new kind of
+  drawing (charts, #859) BUILDS a `DrawingBox`; it never adds a display
+  command or a painter branch. A path's paint is a `Brush` (solid / linear /
+  radial), its stroke a `PathStroke`; both may be translucent, which PDF/A-1b
+  and PDF/X-3 flatten on the page's colour, else white
+  (`PdfWarning::TransparencyFlattened`).
+- **Presets are data.** `layout/src/preset_shapes.txt` holds all 187 shapes
+  of ECMA-376's `presetShapeDefinitions.xml` as guide formulas;
+  `shape_geometry.rs` is the ONE evaluator (also of `a:custGeom`). Never write
+  a preset as code. An unknown name draws its rectangle.
+- **A drawing is painted at the size of `<wp:extent>`** (`layout::fitted`
+  scales the shapes, never their line widths), THEN turned about its centre;
+  the line is as high as the extent, and a turned shape may lie over its
+  neighbours. Outlines are centred on the edge.
+- **Text in a shape.** The one text of an object is a text box's story
+  (`InlineKind::TextBox`, `Shape::own_story`): `shape_layout::fit_text_box`
+  sets it into the shape's text rectangle and the drawing paints fill and
+  outline. Every other text is `Shape::text`, laid out into a
+  `DrawingItem::Text` (painted, not editable, #940). Both go through the
+  story paragraph loop; the shape's font colour is a default UNDER the text's
+  own formatting.
+- Cache keys: `hash_inline_object` hashes the drawing, and the paragraphs of
+  every text inside it are mixed in with their own `paragraph_layout_key`
+  (they read styles). `drawing_box_bytes` weighs a box for the budget.
+- What is not understood is a light frame that NAMES it
+  (`UnsupportedDrawing::label`), never a grey block.
+
+## Charts (issue #859)
+
+- **A chart is an `InlineKind::Image` without a picture whose `media_key` names
+  the chart part** (`InlineKind::chart_part`); what the part says is
+  `engine::chart::ChartSpec` in the ONE derived table `DocumentTree::charts`
+  (never serialized, never written back; a recovery rebuilds it from the
+  retained package, `chart::restore_charts`). No spec, no plot, an unread kind
+  or too many points = the chart's own frame with "Chart: <title>" in it, never
+  a grey box.
+- **ONE drawing module, `engine-wasm/src/chart/`.** `draw.rs` turns a spec into
+  one `layout::DrawingBox` (paths + laid-out paragraphs), so Canvas2D, Vello and
+  PDF paint the same items and a label shapes like any text. Its constants are
+  measured off Word's page rendering, in points; `scale.rs` holds the axis
+  arithmetic (Microsoft's published automatic limits, 1 / 2 / 5 steps, label
+  skipping). A new kind is a `PlotKind` variant (the matches name every place)
+  plus one paint function over `Plane` / `Along`; never a second axis layout.
+- Names under a plot stand on one line, else break between words, else turn by
+  45 then 90 degrees, else every n-th one shows: they never overlap
+  (`category_row`, the one place). Data labels are collected (`note`) and
+  painted over the whole plot, held inside the chart's box.
+- **Built once per key.** `ChartSpec::key` hashes everything the spec holds and
+  is part of the paragraph / table layout keys (`chart_key`); the drawing memo
+  adds size, scale and `FontStack::fingerprint`. A new `ChartSpec` field that
+  changes the picture is in the key by construction (the key hashes the part's
+  bytes and the theme), a new layout input is not: add it to `drawn`.
+- The words for a chart (a11y `role="img"`, the PDF `/Figure`'s `/Alt`) are
+  `chart_description`; an author's own `descr` wins.
 
 ## PDF export
 

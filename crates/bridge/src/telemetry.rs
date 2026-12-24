@@ -11,7 +11,8 @@ use tsify_next::Tsify;
 
 use crate::common::{RendererDowngrade, Script};
 use crate::event::{
-    EngineStats, ErrorKind, LayoutDegradeReason, ReadWarningKind, SaveNote, SaveNoteKind,
+    EngineStats, ErrorKind, ExportNoteKind, LayoutDegradeReason, ReadWarningKind, SaveNote,
+    SaveNoteKind,
 };
 
 /// One telemetry sample. `doc_id` is anonymized — never a document title or
@@ -147,6 +148,17 @@ pub enum TelemetryKind {
         size_bytes: u32,
         save_notes: Vec<SaveNoteCount>,
     },
+    /// Issue #190 - a PDF export (a print is one too) that left something
+    /// out of the file (`Event::PdfExported::notes`). Only such an export
+    /// samples (a complete one emits nothing), so the sample rate is the
+    /// rate of incomplete PDFs. `size_bytes` is the PDF's byte length,
+    /// `export_notes` one count per kind: codes and counts only, no
+    /// document content and no format names.
+    DocExport {
+        size_bytes: u32,
+        pages: u32,
+        export_notes: Vec<ExportNoteCount>,
+    },
 }
 
 /// Issue #500 (item 3) - the layout caches on
@@ -218,6 +230,14 @@ pub fn save_note_counts(notes: &[SaveNote]) -> Vec<SaveNoteCount> {
         .into_iter()
         .map(|(kind, count)| SaveNoteCount { kind, count })
         .collect()
+}
+
+/// Issue #190 - one kind's count on [`TelemetryKind::DocExport::
+/// export_notes`] (the engine already sent one entry per kind).
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExportNoteCount {
+    pub kind: ExportNoteKind,
+    pub count: u32,
 }
 
 /// Issue #406 — one warning kind's count on
@@ -796,6 +816,28 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    /// Issue #190 - an incomplete export samples its kinds and counts.
+    #[test]
+    fn doc_export_sample_carries_per_kind_counts() {
+        let kind = TelemetryKind::DocExport {
+            size_bytes: 2048,
+            pages: 4,
+            export_notes: vec![ExportNoteCount {
+                kind: ExportNoteKind::PictureDamaged,
+                count: 2,
+            }],
+        };
+        assert_eq!(
+            serde_json::to_value(&kind).unwrap(),
+            serde_json::json!({
+                "type": "DOC_EXPORT",
+                "size_bytes": 2048,
+                "pages": 4,
+                "export_notes": [{ "kind": "PictureDamaged", "count": 2 }],
+            })
+        );
     }
 
     /// Issue #485 - a degraded save samples `DOC_SAVE` with per-kind

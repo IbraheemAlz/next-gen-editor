@@ -1,0 +1,67 @@
+/**
+ * Issue #861 — text the editor has no font for (`FontRegistry.unavailable()`),
+ * worded for the user. It is painted as boxes, so a reader would take it for
+ * lost; the notice names the script and says the text is safe.
+ *
+ * Headless and pure: `@nge/ui`'s `RecoveryBanner` renders it.
+ */
+import type { RecoveryNotice } from './recovery';
+
+/** What people call the writing. The first match names a character. */
+const SCRIPTS: readonly (readonly [RegExp, string])[] = [
+    [/[\p{sc=Hiragana}\p{sc=Katakana}]/u, 'Japanese'],
+    [/[\p{sc=Han}\p{sc=Bopomofo}]/u, 'Chinese'],
+    [/\p{sc=Hangul}/u, 'Korean'],
+    [/\p{sc=Thai}/u, 'Thai'],
+    [/\p{sc=Devanagari}/u, 'Devanagari (Hindi)'],
+    [/\p{sc=Bengali}/u, 'Bengali'],
+    [/\p{sc=Tamil}/u, 'Tamil'],
+    [/\p{sc=Telugu}/u, 'Telugu'],
+    [/\p{sc=Malayalam}/u, 'Malayalam'],
+    [/\p{sc=Kannada}/u, 'Kannada'],
+    [/\p{sc=Gujarati}/u, 'Gujarati'],
+    [/\p{sc=Gurmukhi}/u, 'Gurmukhi (Punjabi)'],
+    [/\p{sc=Sinhala}/u, 'Sinhala'],
+    [/\p{sc=Myanmar}/u, 'Myanmar (Burmese)'],
+    [/\p{sc=Khmer}/u, 'Khmer'],
+    [/\p{sc=Lao}/u, 'Lao'],
+    [/\p{sc=Tibetan}/u, 'Tibetan'],
+    [/\p{sc=Ethiopic}/u, 'Ethiopic (Amharic)'],
+    [/\p{sc=Armenian}/u, 'Armenian'],
+    [/\p{sc=Georgian}/u, 'Georgian'],
+    [/\p{sc=Hebrew}/u, 'Hebrew'],
+    [/\p{sc=Arabic}/u, 'Arabic'],
+];
+
+/** `Chinese and Thai text, and symbols`; `''` for no characters. */
+export function describeMissingText(chars: string): string {
+    const scripts = new Set<string>();
+    let [letters, symbols] = [false, false];
+    for (const c of chars) {
+        const script = SCRIPTS.find(([test]) => test.test(c))?.[1];
+        if (script) scripts.add(script);
+        else if (/[\p{L}\p{M}]/u.test(c)) letters = true;
+        else symbols = true;
+    }
+    /* Japanese is written with Han characters too. */
+    if (scripts.has('Japanese')) scripts.delete('Chinese');
+    const list = new Intl.ListFormat('en');
+    const text = scripts.size > 0 ? `${list.format(scripts)} text` : '';
+    const rest = [letters ? 'letters' : '', symbols ? 'symbols' : ''].filter((s) => s !== '');
+    if (text === '') return list.format(rest);
+    return rest.length > 0 ? `${text}, and ${list.format(rest)}` : text;
+}
+
+/** The notice for the characters no font here has; none for no characters. */
+export function missingFontNotice(chars: string): RecoveryNotice | undefined {
+    const what = describeMissingText(chars);
+    if (what === '') return undefined;
+    return {
+        kind: 'missing-font',
+        title: `No font for the ${what}`,
+        detail:
+            `This document has ${what}. No font for it is loaded, so it is shown as boxes; ` +
+            'the text itself is kept and saved.',
+        action: 'Another application that has the font, such as Word, shows it in the saved file.',
+    };
+}

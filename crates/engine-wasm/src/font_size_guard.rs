@@ -14,9 +14,10 @@
 //! - `ApplyFormatting.attrs.font_size` - the run / mark / pending-format
 //!   size;
 //! - `ModifyStyle.properties.run_props.font_size` - a style's size;
-//! - `px_size` of the Phase-1 harness commands (`RenderPage` - the
-//!   document's default size - `RasterizeGlyph`, `ShapeAndRasterize`),
-//!   in device px but the same `1..=1638` bound (1 pt = 1 px there).
+//! - `px_size` of `RenderPage` and `SetLayoutConfig` (the document's
+//!   default size) and of the Phase-1 harness commands `RasterizeGlyph` and
+//!   `ShapeAndRasterize`, in device px but the same `1..=1638` bound
+//!   (1 pt = 1 px there).
 //!
 //! A value outside is refused with `Event::Error { kind: OutOfRange }`
 //! naming the command, the field and the value; nothing is applied (the
@@ -50,6 +51,7 @@ fn first_refused(cmd: &Command) -> Option<Refused> {
             .as_ref()
             .and_then(|r| optional("properties.run_props.font_size", r.font_size)),
         Command::RenderPage { px_size, .. }
+        | Command::SetLayoutConfig { px_size, .. }
         | Command::RasterizeGlyph { px_size, .. }
         | Command::ShapeAndRasterize { px_size, .. } => size("px_size", *px_size),
         _ => None,

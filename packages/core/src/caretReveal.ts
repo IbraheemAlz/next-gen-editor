@@ -6,6 +6,7 @@
  * `SELECTION_CHANGED.reveal_caret` stamp; `EditorSurface` and the
  * reference shell both use it.
  */
+import { isOnPage, pageIndexAt, type PageStack } from './pageStack';
 
 /** MIRROR of the engine's `MAX_PAINT_SCALE` (`crates/engine-wasm`): the
  *  ceiling on device px per layout pt a zoom may push the backing store
@@ -49,6 +50,9 @@ export interface ViewBox {
     left: number;
     width: number;
     height: number;
+    /** Its page is not on screen yet, so this is only about where it will
+     *  be: the reveal looks again after the next paint. */
+    estimated?: boolean;
 }
 
 /**
@@ -79,6 +83,50 @@ export function revealScroll(
         return null;
     }
     return { top, left };
+}
+
+/** Room (CSS px) kept above a page shown from its top, so its edge — the
+ *  sign that this is where the page starts — stays in view. */
+export const PAGE_TOP_GAP_PX = 16;
+
+/**
+ * Issue #850 — the scroll offsets that show the page holding the caret from
+ * its top ("Go to page" lands on a page's first line; a minimal reveal would
+ * leave that line at the bottom edge of the view and the page below it).
+ *
+ * `caret` and `pages` are engine coordinates (document device px); `box` is
+ * the same caret in the viewport's scroll content, so the two together say
+ * where the page's top is there, whatever the zoom. A first line that starts
+ * further down the page than the view is tall still ends up visible: the
+ * caret goes before the page's top edge. `undefined` while the page that
+ * holds the caret is not among `pages` (it was laid out by this very
+ * command and its paint has not arrived).
+ */
+export function pageTopScroll(
+    view: ScrollView,
+    caret: { y: number; h: number },
+    box: ViewBox,
+    pages: PageStack,
+    margin: number = CARET_REVEAL_MARGIN_PX,
+): { top: number; left: number } | undefined {
+    const page = pageIndexAt(pages, caret.y);
+    if (page === undefined || !isOnPage(pages, page, caret.y) || !(caret.h > 0)) return undefined;
+    const perDevicePx = box.height / caret.h;
+    const pageTop = box.top - (caret.y - (pages.tops[page] ?? 0)) * perDevicePx;
+    const top = Math.max(0, pageTop - PAGE_TOP_GAP_PX);
+    const kept = revealScroll({ ...ofView(view), scrollTop: top }, box, margin);
+    return { top: kept?.top ?? top, left: kept?.left ?? view.scrollLeft };
+}
+
+/** The four numbers of a view: an `HTMLElement`'s live on its prototype,
+ *  where a spread does not reach them. */
+function ofView(v: ScrollView): ScrollView {
+    return {
+        scrollTop: v.scrollTop,
+        scrollLeft: v.scrollLeft,
+        clientWidth: v.clientWidth,
+        clientHeight: v.clientHeight,
+    };
 }
 
 /**

@@ -582,6 +582,7 @@ impl StyleScratch {
             parts.retain(|_, p| !p.is_empty());
             Box::new(engine::TableStyle {
                 id: id.clone(),
+                name: self.name.clone().unwrap_or_default(),
                 based_on: self.based_on.clone(),
                 is_default: false,
                 table_borders: scratch.table_borders,

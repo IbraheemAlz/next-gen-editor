@@ -47,6 +47,7 @@ fn square_wrapped_doc() -> DocumentTree {
                 ..engine::FloatAnchor::default()
             })),
             source_xml: None,
+            drawing: None,
         });
     }
     doc

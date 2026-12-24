@@ -61,6 +61,15 @@ import CELL_DECOR_DOCX_URL from '../../../crates/format-docx/tests/fixtures/cell
 import BORDER_STYLES_DOCX_URL from '../../../crates/format-docx/tests/fixtures/border_styles.docx?url';
 /* Issue #191 — the `picture-framing` golden. */
 import FRAMED_PICTURES_DOCX_URL from '../../../crates/format-docx/tests/fixtures/framed_pictures.docx?url';
+/* Issue #859 — the `charts` golden. */
+import CHARTS_DOCX_URL from '../../../crates/format-docx/tests/fixtures/charts.docx?url';
+/* Issues #858 / #856 — the `formulas` and `shapes` goldens: a document part
+ * committed as text, packed here. */
+import FORMULAS_DOCUMENT_URL from '../../../crates/format-docx/tests/fixtures/formulas_document.xml?url';
+import SHAPES_DOCUMENT_URL from '../../../crates/format-docx/tests/fixtures/shapes_document.xml?url';
+import { docxOfDocumentXml } from '../harness/stored-zip';
+/* Issue #860 — the `page-marks` golden. */
+import PAGE_MARKS_DOCX_URL from '../../../crates/format-docx/tests/fixtures/page_marks.docx?url';
 
 declare const self: DedicatedWorkerGlobalScope;
 
@@ -459,14 +468,43 @@ async function repaintAllPages(): Promise<void> {
         viewport: { x: 0, y: 0, w: 0, h: 0 },
         dirty: undefined,
     });
+    /* Issue #906 — a document opened before the shell sent its layout
+       config: nothing can paint yet, and the config's own paint shows it. */
+    if (evt.type === 'ERROR' && evt.kind === 'NotReady') return;
     notePaintVersion(evt);
     self.postMessage({ evt });
+}
+
+/* Issue #858 — the face formulas are set in is loaded when the first one is
+   laid out: until then the engine sets it in the text faces and says so. The
+   shell is told (`MATH_FONT_WANTED`), and the page is laid out and painted
+   again when a face arrives; one that was not made for formulas leaves the
+   engine asking, so nothing is missed. */
+let mathFontWanted = false;
+
+async function settleMathFont(command: Command['type'], reply: Event['type']): Promise<void> {
+    if (!engine) return;
+    if (mathFontWanted && command === 'LOAD_FONT' && reply !== 'ERROR') {
+        mathFontWanted = false;
+        await repaintAllPages();
+        broadcastPaintDims();
+        broadcastSelection();
+    }
+    if (engine.take_math_font_wanted() && !mathFontWanted) {
+        mathFontWanted = true;
+        self.postMessage({ evt: { type: 'MATH_FONT_WANTED' } satisfies Event });
+    }
 }
 
 async function fetchBytes(url: string): Promise<Uint8Array> {
     const r = await fetch(url);
     if (!r.ok) throw new Error(`fetch ${url}: HTTP ${r.status}`);
     return new Uint8Array(await r.arrayBuffer());
+}
+
+/** The `.docx` around a document part that is committed as text. */
+async function docxOfFixture(url: string): Promise<Uint8Array> {
+    return docxOfDocumentXml(new TextDecoder().decode(await fetchBytes(url)));
 }
 
 async function dispatch(cmd: Command): Promise<Event> {
@@ -552,15 +590,44 @@ async function handleInit(msg: InitMsg): Promise<void> {
             } as Command);
             self.postMessage({ type: 'FONT_LOADED_RESULT', event: e });
         }
-    } else if (testCase === 'font-substitution') {
+    } else if (testCase === 'font-substitution' || testCase === 'charts') {
         /* Issue #329 — the faces the fixture's families substitute to
            (Carlito for Calibri, Noto Naskh Arabic for Simplified Arabic),
            under their `fonts.json` ids; Carlito is a `public/` asset, so
-           it is fetched by its base-relative URL, not imported. */
+           it is fetched by its base-relative URL, not imported. The labels
+           of the `charts` golden are Calibri too. */
         for (const [id, url] of [
             ['liberation', LATIN_URL],
             ['noto-naskh', ARABIC_URL],
             ['carlito', `${import.meta.env.BASE_URL}fonts/Carlito-Regular.ttf`],
+        ] as const) {
+            const e = await dispatch({
+                type: 'LOAD_FONT',
+                id,
+                bytes: await fetchBytes(url),
+            } as Command);
+            self.postMessage({ type: 'FONT_LOADED_RESULT', event: e });
+        }
+    } else if (testCase === 'visible-text') {
+        /* Issues #861 / #763 — the on-demand faces, as the shell loads them. */
+        for (const [id, url] of [
+            ['liberation', LATIN_URL],
+            ['noto-naskh', ARABIC_URL],
+            ['noto-symbols2', `${import.meta.env.BASE_URL}fonts/NotoSansSymbols2-Regular.ttf`],
+            ['noto-emoji', `${import.meta.env.BASE_URL}fonts/NotoColorEmoji.ttf`],
+        ] as const) {
+            const e = await dispatch({
+                type: 'LOAD_FONT',
+                id,
+                bytes: await fetchBytes(url),
+            } as Command);
+            self.postMessage({ type: 'FONT_LOADED_RESULT', event: e });
+        }
+    } else if (testCase === 'formulas') {
+        for (const [id, url] of [
+            ['liberation', LATIN_URL],
+            ['noto-naskh', ARABIC_URL],
+            ['dejavu-math', `${import.meta.env.BASE_URL}fonts/DejaVuMathTeXGyre.ttf`],
         ] as const) {
             const e = await dispatch({
                 type: 'LOAD_FONT',
@@ -622,6 +689,36 @@ async function handleInit(msg: InitMsg): Promise<void> {
                 align: 'JUSTIFY',
             } as Command);
             break;
+
+        /* Issue #861 — symbols, emoji (a skin tone, a ZWJ sequence, a flag, a
+           keycap; the text look with U+FE0E) and characters no face has, in
+           both directions and over a highlight. */
+        case 'visible-text': {
+            const plain = 'Done \u2714 \u27a2 next \u2717, hot \u2600 or \u231a\ufe0e. ';
+            const marked = 'Emoji \u{1f600} \u{1f44d}\u{1f3fd} \u2764\ufe0f';
+            await dispatch({
+                type: 'RENDER_PAGE',
+                text:
+                    `${plain}${marked} \u{1f469}\u200d\u{1f680} \u{1f1f8}\u{1f1e6} ` +
+                    '1\ufe0f\u20e3 \u231a! \u0645\u0631\u062d\u0628\u0627 \u{1f44b} \u0628\u0643 ' +
+                    '\u2714 No face: \u4e2d\u6587 \u0e01 end',
+                font_id: 'liberation',
+                base_direction: 'LTR',
+                px_size: 32,
+                line_height: 44,
+                align: 'START',
+            } as Command);
+            const at = (text: string) => ({
+                path: { steps: [{ kind: 'BLOCK', idx: 0 }] },
+                offset: new TextEncoder().encode(text).length,
+            });
+            paintEvt = await dispatch({
+                type: 'APPLY_FORMATTING',
+                range: { start: at(plain), end: at(plain + marked) },
+                attrs: { bg_color: { r: 180, g: 230, b: 255, a: 255 } },
+            } as Command);
+            break;
+        }
 
         case 'editing-arabic': {
             await dispatch({
@@ -763,6 +860,82 @@ async function handleInit(msg: InitMsg): Promise<void> {
                 at: cellPos(2, 1),
                 text: 'below',
             } as Command);
+            break;
+        }
+
+        case 'table-styles': {
+            /* Issue #864 — Word's built-in table styles, from the gallery's
+               own command: Grid Table 4 (as inserted: header row, first
+               column, banded rows), List Table 3 with every option on, and
+               Plain Table 3 in a right-to-left table (its rule beside the
+               first column stands on the left of it). */
+            const at = (idx: number, row: number, col: number) => ({
+                path: {
+                    steps: [
+                        { kind: 'BLOCK', idx },
+                        { kind: 'CELL', row, col },
+                        { kind: 'BLOCK', idx: 0 },
+                    ],
+                },
+                offset: 0,
+            });
+            paintEvt = await dispatch({
+                type: 'RENDER_PAGE',
+                text: 'Table styles',
+                font_id: LATIN_ID,
+                base_direction: 'LTR',
+                px_size: 14,
+                line_height: 20,
+                align: 'START',
+            } as Command);
+            const styled = [
+                { style_id: 'GridTable4-Accent1', patch: {} },
+                {
+                    style_id: 'ListTable3-Accent2',
+                    patch: {
+                        style_options: {
+                            header_row: true,
+                            total_row: true,
+                            banded_rows: true,
+                            first_column: true,
+                            last_column: true,
+                            banded_columns: true,
+                        },
+                    },
+                },
+                { style_id: 'PlainTable3', patch: { bidi_visual: true } },
+            ];
+            for (const [i, { style_id, patch }] of styled.entries()) {
+                const idx = 1 + 2 * i;
+                const table_path = { steps: [{ kind: 'BLOCK', idx }] };
+                await dispatch({ type: 'INSERT_TABLE', at: table_path, rows: 5, cols: 4 } as Command);
+                for (const [row, col, text] of [
+                    [0, 0, 'Region'],
+                    [0, 1, 'Spring'],
+                    [0, 2, 'Summer'],
+                    [0, 3, 'Year'],
+                    [1, 0, 'North'],
+                    [2, 0, 'South'],
+                    [2, 2, '12'],
+                    [3, 0, 'West'],
+                    [4, 0, 'Total'],
+                    [4, 3, '48'],
+                ] as const) {
+                    const caret = at(idx, row, col);
+                    await dispatch({
+                        type: 'SET_SELECTION',
+                        range: { start: caret, end: caret },
+                        caret,
+                    } as Command);
+                    await dispatch({ type: 'INSERT_TEXT', at: caret, text } as Command);
+                }
+                await dispatch({ type: 'APPLY_TABLE_STYLE', table_path, style_id } as Command);
+                paintEvt = await dispatch({
+                    type: 'SET_TABLE_PROPERTIES',
+                    table_path,
+                    patch,
+                } as Command);
+            }
             break;
         }
 
@@ -1175,11 +1348,14 @@ async function handleInit(msg: InitMsg): Promise<void> {
         case 'line-numbers':
         case 'cell-paragraph-decor':
         case 'border-styles':
+        case 'page-marks':
         case 'drop-cap': {
             /* Issue #328 — `<w:pgBorders>` / `<w:lnNumType>` /
                `<w:framePr w:dropCap>` fixtures (`tools/roundtrip
                --gen-seed`), A4 at 1:1. Issue #487 — `border-styles`: a
-               double page border + one paragraph per line style. */
+               double page border + one paragraph per line style. Issue
+               #860 — `page-marks`: a page colour, a diagonal watermark and
+               Word's horizontal lines (page 1 of 3). */
             await dispatch({
                 type: 'RENDER_PAGE',
                 text: '',
@@ -1200,7 +1376,9 @@ async function handleInit(msg: InitMsg): Promise<void> {
                             ? CELL_DECOR_DOCX_URL
                             : testCase === 'border-styles'
                               ? BORDER_STYLES_DOCX_URL
-                              : DROP_CAP_DOCX_URL,
+                              : testCase === 'page-marks'
+                                ? PAGE_MARKS_DOCX_URL
+                                : DROP_CAP_DOCX_URL,
                 ),
             } as Command);
             break;
@@ -1232,6 +1410,71 @@ async function handleInit(msg: InitMsg): Promise<void> {
                 viewport: { x: 0, y: 0, w: 0, h: 0 },
                 dirty: undefined,
             });
+            break;
+        }
+
+        case 'formulas': {
+            /* Issue #858 — one line per kind of formula, inline and
+               displayed, Latin and Arabic. Zoom 2: a script is 7 pt. */
+            await dispatch({ type: 'SET_ZOOM', scale: 2 } as Command);
+            await dispatch({
+                type: 'RENDER_PAGE',
+                text: '',
+                font_id: 'liberation',
+                base_direction: 'LTR',
+                px_size: 15,
+                line_height: 22,
+                align: 'START',
+            } as Command);
+            paintEvt = await dispatch({
+                type: 'LOAD_DOCX',
+                bytes: await docxOfFixture(FORMULAS_DOCUMENT_URL),
+            } as Command);
+            break;
+        }
+
+        case 'charts': {
+            /* Issue #859 — ten charts, two in a row: columns, stacked bars
+               (an Arabic title), 100 % columns with the legend on the right,
+               smooth lines with markers, a pie with percentages, stacked
+               areas, a doughnut, a scatter chart, columns with data labels
+               over turned names, and a kind that is not drawn (a frame
+               naming it). Zoom 2 so the 10 pt labels stay legible. */
+            await dispatch({ type: 'SET_ZOOM', scale: 2 } as Command);
+            await dispatch({
+                type: 'RENDER_PAGE',
+                text: '',
+                font_id: 'liberation',
+                base_direction: 'LTR',
+                px_size: 15,
+                line_height: 22,
+                align: 'START',
+            } as Command);
+            paintEvt = await dispatch({
+                type: 'LOAD_DOCX',
+                bytes: await fetchBytes(CHARTS_DOCX_URL),
+            } as Command);
+            break;
+        }
+
+        case 'shapes': {
+            /* Issue #856 — the reference document's rows of shapes (presets,
+               gradient, dashes, a turned rectangle, an arrow, a group at half
+               scale, VML, the horizontal line), then text in shapes, a
+               freeform, a turned group and two floating shapes. A4 at 1:1. */
+            await dispatch({
+                type: 'RENDER_PAGE',
+                text: '',
+                font_id: LATIN_ID,
+                base_direction: 'LTR',
+                px_size: 15,
+                line_height: 22,
+                align: 'START',
+            } as Command);
+            paintEvt = await dispatch({
+                type: 'LOAD_DOCX',
+                bytes: await docxOfFixture(SHAPES_DOCUMENT_URL),
+            } as Command);
             break;
         }
 
@@ -1490,11 +1733,12 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
         const renderer = recovered?.renderer ?? probed;
         const restored = recovered?.snapshot_restored === true;
         /* Issue #97 — the engine holds a live session when a snapshot was
-           restored OR the replayed tail re-seeded one (it carried the boot
-           RENDER_PAGE → a layout config, reported as `device_scale`). The
-           shell then keeps it instead of re-seeding, so it needs the same
-           media re-decode + a11y rebuild as a snapshot restore. */
-        const sessionRestored = restored || recovered?.device_scale !== undefined;
+           restored OR the replayed tail brought a document of its own (the
+           boot RENDER_PAGE, an open: issue #906, with or without a layout
+           config). The shell then keeps it instead of re-seeding, so it
+           needs the same media re-decode + a11y rebuild as a snapshot
+           restore. */
+        const sessionRestored = recovered?.document_restored === true;
         /* Phase 7 — a restored document may carry inline images whose
            bitmaps died with the old worker; decode them again. */
         if (sessionRestored) {
@@ -1619,6 +1863,9 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
         const documentChanged = ran.document_mutation_seq() !== revisionBefore;
         const elapsed = performance.now() - t0;
         notePaintVersion(evt);
+        /* Issue #763 - ahead of the reply: whoever awaits the command (a PDF
+           export) can then wait for the faces it turned out to need. */
+        broadcastMissingGlyphs();
         self.postMessage({ id: msg.id, ok: true, evt, elapsed, documentChanged });
         /* Issue #388 - fold the command into the clean marker (off the
            critical path, queued ahead of this command's log row). */
@@ -1742,6 +1989,16 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
         if (startsNewDocument(msg.cmd) && evt.type !== 'ERROR' && evt.type !== 'SELECTION_CHANGED') {
             broadcastSelection();
         }
+        /* Issue #763 - a face that arrived while the document is open gives
+           text new advances, and the repaint that shows it moves no caret of
+           its own: the drawn caret and selection would stay where the boxes
+           ended. */
+        if (msg.cmd.type === 'LOAD_FONT') facesChanged = true;
+        if (facesChanged && evt.type === 'PAINTED') {
+            facesChanged = false;
+            broadcastSelection();
+        }
+        await settleMathFont(msg.cmd.type, evt.type);
         /* Sprint 10 — drain queued aria-live announcements (queued by
            the engine's mutation handlers via `Engine::announce`). Each
            one rides the subscribe path (no `id`) so the
@@ -1856,6 +2113,21 @@ function broadcastCommentHighlights(): void {
         }
     } catch (e: unknown) {
         console.warn('[worker] comment_highlights broadcast failed', e);
+    }
+}
+
+/** Issue #763 - a `LOAD_FONT` whose repaint has not run yet. */
+let facesChanged = false;
+
+/** Issues #861 / #763 - name the characters no loaded face draws to the shell
+ *  (`Event::MissingGlyphs`, id-less); nothing is posted when there is none. */
+function broadcastMissingGlyphs(): void {
+    if (!engine) return;
+    try {
+        const evt = engine.drain_missing_glyphs() as Event | undefined;
+        if (evt) self.postMessage({ evt });
+    } catch (e: unknown) {
+        console.warn('[worker] drain_missing_glyphs failed', e);
     }
 }
 

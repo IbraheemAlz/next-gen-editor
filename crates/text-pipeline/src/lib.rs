@@ -7,13 +7,21 @@
 //! script detection + per-script font resolution, §13.A).
 //! Issue #329: `substitution` (metric-compatible font substitution table).
 //! Issue #730: `symbol_fonts` (Symbol / Wingdings code pages -> Unicode).
+//! Issue #861: `coverage` (which characters a missing glyph would lose),
+//! `emoji` (which clusters are colour emoji) + `color_glyph` (their pictures).
+//! Issue #845: `normalize` (Unicode decomposition for comparing text).
 
 pub mod bidi;
+pub mod color_glyph;
+pub mod coverage;
+pub mod emoji;
 pub mod fonts;
 pub mod hyphenate;
 pub mod justify;
 pub mod justify_kashida;
 pub mod line_break;
+pub mod math_font;
+pub mod normalize;
 pub mod script;
 pub mod shape;
 pub mod substitution;
@@ -24,6 +32,9 @@ pub mod symbol_fonts;
 pub mod test_fonts;
 
 pub use bidi::{BidiAnalysis, ParagraphBidi, VisualRun, analyze_bidi, first_strong_direction};
+pub use color_glyph::{ColorBitmap, ColorGlyph};
+pub use coverage::needs_glyph;
+pub use emoji::{emoji_presentation, may_hold_emoji};
 pub use fonts::{
     FamilyMatch, FamilyResolution, FontError, FontId, FontMetrics, FontStack, GlyphMetrics,
     LineMetrics, LoadedFont, MAX_OUTLINE_PX, MAX_RASTER_PX, OutlineCmd, RasterizedGlyph, Resolved,
@@ -32,6 +43,7 @@ pub use fonts::{
 pub use hyphenate::Hyphenator;
 pub use justify::{Alignment, JustifyMode};
 pub use line_break::{break_opportunities, grapheme_boundaries};
+pub use math_font::{GlyphExtents, KernCorner, MathConstants, Stretch, StretchPart};
 pub use script::{
     Script, complex_script_tag, is_complex_script, script_of, segment_by_script,
     segment_by_script_class,

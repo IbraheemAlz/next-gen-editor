@@ -1,0 +1,133 @@
+.nge-symbols {
+    position: relative;
+    display: inline-flex;
+}
+
+.nge-symbols__trigger {
+    gap: var(--nge-space-1);
+}
+
+.nge-symbols__icon {
+    font-size: 14px;
+    line-height: 1;
+}
+
+.nge-symbols__label {
+    font-size: var(--nge-font-size-sm);
+}
+
+.nge-symbols__box {
+    position: absolute;
+    top: calc(100% + var(--nge-space-1));
+    inset-inline-start: 0;
+    z-index: var(--nge-z-popover);
+    box-sizing: border-box;
+    width: 372px;
+    max-width: calc(100vw - 2 * var(--nge-space-4));
+    padding: var(--nge-space-3);
+    background: var(--nge-color-bg);
+    border: 1px solid var(--nge-color-border);
+    border-radius: var(--nge-radius-md);
+    box-shadow: var(--nge-shadow-md);
+    color: var(--nge-color-text);
+    font: 500 var(--nge-font-size-sm)/1.4 var(--nge-font-ui);
+}
+
+.nge-symbols__search {
+    box-sizing: border-box;
+    width: 100%;
+    height: 30px;
+    padding: 0 var(--nge-space-2);
+    border: 1px solid var(--nge-color-border-strong);
+    border-radius: var(--nge-radius-sm);
+    background: var(--nge-color-bg);
+    color: var(--nge-color-text);
+    font: 500 var(--nge-font-size-sm)/1 var(--nge-font-ui);
+}
+
+.nge-symbols__search::placeholder {
+    color: var(--nge-color-text-muted);
+    opacity: 1;
+}
+
+.nge-symbols__search:focus-visible,
+.nge-symbols__symbol:focus-visible {
+    outline: 2px solid var(--nge-color-primary);
+    outline-offset: 1px;
+}
+
+/* A fixed height: the box must not jump while a search narrows it. */
+.nge-symbols__list {
+    height: 288px;
+    margin-block: var(--nge-space-2);
+    padding-inline: 2px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+}
+
+.nge-symbols__heading {
+    margin: var(--nge-space-2) 0 var(--nge-space-1);
+    color: var(--nge-color-text-muted);
+    font: 600 var(--nge-font-size-xs)/1.4 var(--nge-font-ui);
+}
+
+/* As many columns as `SYMBOL_COLUMNS`: the arrow keys count on it. */
+.nge-symbols__grid {
+    display: grid;
+    grid-template-columns: repeat(10, minmax(0, 1fr));
+    gap: 2px;
+}
+
+.nge-symbols__symbol {
+    height: 32px;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: var(--nge-radius-sm);
+    background: transparent;
+    color: var(--nge-color-text);
+    /* The host's document faces: the characters look as they will on the
+       page, and one the system has no face for is not a box. */
+    font: 400 18px/30px var(--nge-font-symbols, var(--nge-font-ui));
+    text-align: center;
+    white-space: nowrap;
+    overflow: hidden;
+    cursor: pointer;
+}
+
+.nge-symbols__symbol:hover {
+    background: var(--nge-color-surface-alt);
+    border-color: var(--nge-color-border-strong);
+}
+
+.nge-symbols__symbol[data-labelled="true"] {
+    border-color: var(--nge-color-border);
+    color: var(--nge-color-text-muted);
+    font: 600 8px/1 var(--nge-font-ui);
+    white-space: normal;
+}
+
+.nge-symbols__none {
+    margin: var(--nge-space-4) 0;
+    text-align: center;
+    overflow-wrap: anywhere;
+}
+
+.nge-symbols__name {
+    min-height: 1.4em;
+    margin: 0;
+    color: var(--nge-color-text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.nge-symbols__status {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}

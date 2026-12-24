@@ -474,9 +474,9 @@ impl DocumentTree {
 
     /// Issue #615 — [`Self::try_tracked_delete_range`] with the key's
     /// intent for the rows of a table the range ENTERS from outside (one
-    /// end inside it): [`RowDelete::Remove`] (Backspace, Cut, a replace)
-    /// marks those rows deleted (the #365 rule); [`RowDelete::Clear`]
-    /// (Delete) marks the CONTENTS of every cell of those rows deleted
+    /// end inside it): [`RowDelete::Remove`] (Backspace, Cut) marks those
+    /// rows deleted (the #365 rule); [`RowDelete::Clear`] (Delete, and a
+    /// replace: #756) marks the CONTENTS of every cell of those rows deleted
     /// instead and leaves the rows alone, so accepting it clears the cells
     /// exactly as the untracked Delete does (`range_delete.rs`). Rows of a
     /// table the range brackets, and rows inside one table, are marked
@@ -756,7 +756,7 @@ impl DocumentTree {
     /// Record the tracked deletion of bytes `[from, to)` of the paragraph
     /// at `path` (see [`tracked_delete_span`]); the comment anchors and
     /// source markup follow every edit. Returns the edits performed.
-    fn tracked_delete_text(
+    pub(crate) fn tracked_delete_text(
         &mut self,
         path: &BlockPath,
         from: u32,
@@ -807,6 +807,26 @@ impl DocumentTree {
             });
         }
         false
+    }
+
+    /// Issue #756 — this tree with the mark of the paragraph at `para`
+    /// recorded as deleted by `review`'s author. `None` at a path that is
+    /// no paragraph.
+    pub(crate) fn with_mark_recorded_deleted(
+        &self,
+        para: &BlockPath,
+        review: ReviewStamp<'_>,
+    ) -> Option<Self> {
+        let mut out = self.clone();
+        mutate_paragraph_in_top(&mut out.blocks, para, |p| {
+            p.mark_revisions.push(mark_change(
+                RevisionKind::Delete,
+                review.author,
+                review.date,
+            ));
+            p.dirty = true;
+        })?;
+        Some(out)
     }
 
     /// Issue #365 — delete rows `from ..= to` of the table at `table`
@@ -1329,7 +1349,7 @@ fn child(container: &[PathStep], i: u32) -> BlockPath {
 /// Record the tracked deletion of bytes `[s, e)` of `para` by `author`
 /// (see [`DocumentTree::try_tracked_delete_range`]); returns the text
 /// edits performed, in order, for the caller's comment-anchor remap.
-fn tracked_delete_span(
+pub(crate) fn tracked_delete_span(
     para: &mut Paragraph,
     s: u32,
     e: u32,
@@ -1372,7 +1392,7 @@ fn tracked_delete_span(
 }
 
 /// Sorted union of the non-empty intervals `it`.
-fn union(it: impl Iterator<Item = (u32, u32)>) -> Vec<(u32, u32)> {
+pub(crate) fn union(it: impl Iterator<Item = (u32, u32)>) -> Vec<(u32, u32)> {
     let mut v: Vec<(u32, u32)> = it.filter(|(a, b)| a < b).collect();
     v.sort_unstable();
     let mut out: Vec<(u32, u32)> = Vec::with_capacity(v.len());
@@ -1386,7 +1406,7 @@ fn union(it: impl Iterator<Item = (u32, u32)>) -> Vec<(u32, u32)> {
 }
 
 /// `segments` minus the sorted, disjoint `cuts`.
-fn subtract(segments: &[(u32, u32)], cuts: &[(u32, u32)]) -> Vec<(u32, u32)> {
+pub(crate) fn subtract(segments: &[(u32, u32)], cuts: &[(u32, u32)]) -> Vec<(u32, u32)> {
     let mut out = Vec::new();
     for &(mut a, b) in segments {
         for &(c, d) in cuts {

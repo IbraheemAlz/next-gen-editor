@@ -11,6 +11,12 @@
 //!   (`<wp14:sizeRelH>` / `sizeRelV`) the fixed one replaces;
 //! - a drag: `<wp:positionH>` / `<wp:positionV>` and `simplePos`.
 //!
+//! A shape or a group (issue #856) is patched the same way, its own
+//! transform's `<a:ext>` in proportion (a group's members scale with it). It
+//! has no typed regeneration, so where the patch does not read back its old
+//! bytes are written. Word keeps one in an `<mc:AlternateContent>`: the branch
+//! a reader takes is patched, the VML twin for Word 2007 keeps the old numbers.
+//!
 //! The result is a prediction like every other splice: the writer re-scans it
 //! ([`super::drawing::scan_drawing`]) and regenerates from the typed fields
 //! when it does not read back as exactly the live object.
@@ -20,6 +26,7 @@ use quick_xml::events::Event;
 use quick_xml::reader::Reader;
 
 use super::drawing::scan_drawing;
+use super::mce::select_branch;
 use super::wp_anchor::{emit_position_h, emit_position_v};
 
 /// One replacement in the source: bytes `start..end` become `text`.
@@ -30,9 +37,21 @@ struct Edit {
 }
 
 /// `src` (a `<w:drawing>`) with the extents and the fixed offsets of `obj`;
-/// `None` when it is not a plain drawing of the same picture, or something
-/// besides its size and position changed.
+/// `None` when it is not a plain drawing of the same picture or shape, or
+/// something besides its size and position changed.
 pub fn patch_drawing(obj: &InlineObject, src: &[u8]) -> Option<String> {
+    if obj.drawing.is_none() || !src.starts_with(b"<mc:AlternateContent") {
+        return patch_element(obj, src);
+    }
+    let text = core::str::from_utf8(src).ok()?;
+    let (start, end) = select_branch(src)?;
+    let start = end - text.get(start..end)?.trim_start().len();
+    let patched = patch_element(obj, src.get(start..end)?)?;
+    Some([text.get(..start)?, &patched, text.get(end..)?].concat())
+}
+
+/// [`patch_drawing`] of one `<w:drawing>`.
+fn patch_element(obj: &InlineObject, src: &[u8]) -> Option<String> {
     let InlineKind::Image {
         rel_id,
         width_emu,
@@ -50,7 +69,9 @@ pub fn patch_drawing(obj: &InlineObject, src: &[u8]) -> Option<String> {
     }
     let text = core::str::from_utf8(src).ok()?;
     let scan = scan_drawing(src);
-    if scan.rel_id.as_deref() != Some(rel_id) || scan.framing != *framing {
+    /* A shape names no picture; one inside a group is not the object's. */
+    let same = !rel_id.is_empty() && scan.rel_id.as_deref() == Some(rel_id);
+    if !(same || rel_id.is_empty() && obj.drawing.is_some()) || scan.framing != *framing {
         return None;
     }
     /* An extent the reader could not use (garbage) is the 0 the model shows;
@@ -205,7 +226,7 @@ impl Plan<'_> {
         match (path.len(), leaf) {
             (3, b"wp:extent") => sized(self.extent),
             (3, b"wp:effectExtent") if self.framing.rotation != 0 => Some(self.effect_extent(tag)),
-            (8, b"a:ext") if is_picture_transform(path) => {
+            (8, b"a:ext") if is_own_transform(path) => {
                 /* The two extents agree in Word's files; elsewhere the
                 picture's own keeps its proportion to the drawing's, inside
                 the bound every drawing measure has. */
@@ -251,16 +272,24 @@ impl Plan<'_> {
     }
 }
 
-/// `path` is the `<a:ext>` of the drawing's own picture's `<a:xfrm>`.
-fn is_picture_transform(path: &[Vec<u8>]) -> bool {
-    path[2..].iter().map(Vec::as_slice).eq([
-        b"a:graphic".as_slice(),
-        b"a:graphicData",
-        b"pic:pic",
-        b"pic:spPr",
-        b"a:xfrm",
-        b"a:ext",
-    ])
+/// `path` is the `<a:ext>` of the `<a:xfrm>` of the drawing's own picture,
+/// shape or group.
+fn is_own_transform(path: &[Vec<u8>]) -> bool {
+    let path: Vec<&[u8]> = path[2..].iter().map(Vec::as_slice).collect();
+    matches!(
+        path.as_slice(),
+        [
+            b"a:graphic",
+            b"a:graphicData",
+            object,
+            properties,
+            b"a:xfrm",
+            b"a:ext",
+        ] if matches!(
+            (*object, *properties),
+            (b"pic:pic", b"pic:spPr") | (b"wps:wsp", b"wps:spPr") | (b"wpg:wgp", b"wpg:grpSpPr")
+        )
+    )
 }
 
 /// The byte range of attribute `name`'s value in a start tag.
@@ -370,6 +399,7 @@ mod tests {
             },
             anchor: scan.anchor,
             source_xml: Some(src.as_bytes().to_vec()),
+            drawing: None,
         }
     }
 

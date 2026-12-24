@@ -13,7 +13,8 @@
 //!   sections, and custom `<w:tabs>` stops.
 //! - table cell vertical alignment (always top) and vertical-merge height
 //!   synchronization across rows (a `Restart` cell's height comes only from
-//!   its own row; `Continue` cells render no content).
+//!   its own row; `Continue` cells render no content), and the room a
+//!   table's borders take (issue #875).
 //!
 //! None of this is copied from or informed by `/data/code/reference/` — it
 //! re-derives the same public `layout` / `text-pipeline` APIs `engine-wasm`
@@ -114,6 +115,9 @@ fn resolve_list_markers(doc: &mut DocumentTree) {
 }
 
 fn to_layout_geometry(g: &engine::PageGeometry) -> LayoutPageGeometry {
+    /* Issue #872 — an exact margin: the distance, and that it is one. */
+    let exact = g.exact_margins();
+    let g = g.with_margin_distances();
     LayoutPageGeometry {
         width: g.width,
         height: g.height,
@@ -125,6 +129,7 @@ fn to_layout_geometry(g: &engine::PageGeometry) -> LayoutPageGeometry {
         },
         header_offset: g.header_offset,
         footer_offset: g.footer_offset,
+        exact,
     }
 }
 
@@ -284,6 +289,7 @@ fn span_from_style(
         caps_transform: style.caps.unwrap_or(false),
         baseline_shift_px: 0.0,
         cs: None,
+        fx: Default::default(),
     };
     /* Issues #359 / #104 / #249 — complex-script text lays out with the
     run's complex-script twins, exactly as engine-wasm's
@@ -402,6 +408,7 @@ fn build_paragraph_box(
         default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
         font_line,
         hyphenation: None,
+        breaks: Default::default(),
     };
 
     let mut pbox = layout_paragraph(cfg);
@@ -413,20 +420,21 @@ fn build_paragraph_box(
     // reader's `<w:br w:type="page"/>` mapping) forces a page flush after
     // its containing line, same as engine-wasm's `compute_page_break_lines`.
     pbox.page_break_after_line = compute_page_break_lines(&p.text, &pbox);
-    pbox.set_borders(props.borders.as_ref().and_then(|b| {
-        layout::ParagraphBorders::around_indents(
-            b,
-            direction,
-            [
-                twips_to_pt(indent.start_twips),
-                twips_to_pt(indent.end_twips),
-                twips_to_pt(indent.first_line_twips),
-                twips_to_pt(indent.hanging_twips),
-            ],
-            1.0,
-        )
-    }));
-    pbox.shading = props.shading;
+    let indents = [
+        twips_to_pt(indent.start_twips),
+        twips_to_pt(indent.end_twips),
+        twips_to_pt(indent.first_line_twips),
+        twips_to_pt(indent.hanging_twips),
+    ];
+    pbox.set_borders(
+        props
+            .borders
+            .as_ref()
+            .and_then(|b| layout::ParagraphBorders::around_indents(b, direction, indents, 1.0)),
+    );
+    pbox.shading = props
+        .shading
+        .map(|rgba| layout::ParagraphFill::around_indents(rgba, direction, indents, 1.0));
     pbox
 }
 
@@ -583,7 +591,11 @@ fn build_table_box(
             if !matches!(cell.props.v_merge, engine::VMergeRole::Continue) {
                 for b in &cell.blocks {
                     let mut lb = build_layout_block(b, doc, fonts, content_w, para_texts, next_id);
-                    cy = layout::join_stacked(content_blocks.last_mut(), &mut lb, cy);
+                    cy = layout::join_stacked(
+                        LayoutBlock::last_shown(&mut content_blocks),
+                        &mut lb,
+                        cy,
+                    );
                     let mut origin = lb.origin();
                     origin.x = pad_l + lb.placement_dx();
                     origin.y = cy + pad_t;
@@ -650,6 +662,8 @@ fn build_table_box(
                 || matches!(row.props.height, Some(engine::RowHeight::Exact { .. })),
             source_row: rows_out.len() as u32,
             exact_height,
+            border_below: 0.0,
+            closed: false,
         });
         y += row_height;
     }
@@ -679,6 +693,9 @@ fn build_table_box(
         twips_to_pt(t.props.indent_twips),
         t.props.bidi_visual,
         avail_width,
+        /* This mirror gives table borders no room (issue #875 is
+        engine-wasm's `TableRooms`). */
+        [0.0; 2],
     );
     table_box
 }

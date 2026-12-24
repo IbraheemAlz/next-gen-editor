@@ -20,10 +20,11 @@
 //! own `<w:tcPr>` (shading, `<w:tcBorders>`) and the paragraphs' / runs'
 //! direct formatting sit on top.
 //!
-//! Nothing here is ever written: the model keeps only what the source
-//! said, so inherited conditional formatting is never materialised and
-//! the writer stays byte-neutral (`styles.xml` rides the source package
-//! verbatim, `<w:tblLook>` the table's grab bag).
+//! Inherited conditional formatting is never materialised: the model
+//! keeps what the source said and the writer stays byte-neutral. What the
+//! user changes is the reference — `<w:tblStyle>`, `<w:tblLook>` — and, on
+//! the first use of a built-in style, its definition
+//! ([`crate::builtin_table_styles`], issue #864).
 //!
 //! Word-compat rules (clean-room behaviour notes, `plans/cleanroom/
 //! PRD_ONLYOFFICE.md` "Conditional bands"; Microsoft's [MS-OI29500]
@@ -146,10 +147,11 @@ impl RegionSet {
 
 /// `<w:tblLook>` (§17.4.56): which conditional parts of the table's
 /// style apply. Read from either form — the `w:val` hex bitmask and the
-/// ISO 29500 attributes (an attribute wins over the mask). Read-only: the
-/// element rides the table's grab bag verbatim (the `<w:widowControl>` /
-/// `<w:outlineLvl>` pattern), so the writer never spells it from here; a
-/// pasted table mints that bag element itself ([`Self::to_ooxml`]).
+/// ISO 29500 attributes (an attribute wins over the mask). The element
+/// rides the table's grab bag verbatim (the `<w:widowControl>` /
+/// `<w:outlineLvl>` pattern); a changed style option
+/// ([`TableProperties::set_look`]) and a pasted table mint that bag
+/// element ([`Self::to_ooxml`]), nothing else spells it.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 #[serde(default)]
 pub struct TableLook {
@@ -169,6 +171,25 @@ impl TableLook {
     pub const LAST_COLUMN: u16 = 0x0100;
     pub const NO_H_BAND: u16 = 0x0200;
     pub const NO_V_BAND: u16 = 0x0400;
+
+    /// Issue #864 — how a table without a `<w:tblLook>` is formatted: the
+    /// header row and the first column on, no bands (measured in Word for
+    /// the web, which shows those two options ticked).
+    pub const WHEN_ABSENT: TableLook = TableLook {
+        first_row: true,
+        last_row: false,
+        first_column: true,
+        last_column: false,
+        no_h_band: true,
+        no_v_band: true,
+    };
+
+    /// What Word gives a table it inserts (`04A0`): header row, first
+    /// column, banded rows.
+    pub const INSERTED: TableLook = TableLook {
+        no_h_band: false,
+        ..Self::WHEN_ABSENT
+    };
 
     /// The flags a `w:val` mask spells.
     pub fn from_bits(bits: u16) -> Self {
@@ -261,6 +282,9 @@ impl TableStylePart {
 #[serde(default)]
 pub struct TableStyle {
     pub id: String,
+    /// Issue #864 — `<w:name>`, what a gallery shows.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
     /// `<w:basedOn w:val>` — the parent TABLE style.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub based_on: Option<String>,
@@ -305,6 +329,26 @@ pub struct FoldedTableStyle {
 }
 
 impl TableProperties {
+    /// Issue #864 — the conditional parts that apply to the table.
+    pub fn effective_look(&self) -> TableLook {
+        self.look.unwrap_or(TableLook::WHEN_ABSENT)
+    }
+
+    /// Issue #864 — switch the style options: the typed flags and the
+    /// `<w:tblLook>` element the grab bag writes them from. `false` when
+    /// they are what the table shows already.
+    pub fn set_look(&mut self, look: TableLook) -> bool {
+        if self.effective_look() == look {
+            return false;
+        }
+        self.look = Some(look);
+        if let Some(bag) = self.grab_bag.as_mut() {
+            bag.fragments.retain(|f| !f.starts_with(b"<w:tblLook"));
+        }
+        crate::GrabBag::push_into(&mut self.grab_bag, look.to_ooxml());
+        true
+    }
+
     /// Issue #786 — `true` when the table is presented right-to-left
     /// (`<w:bidiVisual>`): what the table spells itself, ON or OFF, else
     /// its table style's (`styles`: the document's). The ONE reading of the
@@ -525,7 +569,7 @@ struct TableStyleScope {
 impl TableStyleScope {
     fn new(table: &Table, styles: &HashMap<String, TableStyle>) -> Self {
         let style = fold_table_style(styles, table.props.table_style_id.as_deref());
-        let look = table.props.look.unwrap_or_default();
+        let look = table.props.effective_look();
         let nrows = table.rows.len();
         let span_cols = table
             .rows
@@ -566,6 +610,15 @@ impl TableStyleScope {
 
     fn parts(&self) -> Option<&BTreeMap<TableRegion, TableStylePart>> {
         self.style.as_ref().map(|s| &s.parts)
+    }
+
+    /// The table's own `<w:tblBorders>` over its style's.
+    fn table_borders(&self, table: &Table) -> CellBorders {
+        merged_borders(
+            self.style.as_ref().and_then(|s| s.table_borders.clone()),
+            table.props.borders.clone(),
+        )
+        .unwrap_or_default()
     }
 
     /// The paragraph / run layer of a cell in `regions`.
@@ -616,6 +669,44 @@ pub fn resolve_cell_layer(
     };
     let layer = scope.layer(cell_regions(&scope.grid, &scope.look, pos));
     (!layer.is_empty()).then_some(layer)
+}
+
+/// Issue #864 — the edges of ONE cell, `table.rows[row].cells[cell]`, by
+/// the rules of [`resolve_table_format`]: as the cell shows them, and as it
+/// would without its own `<w:tcBorders>`. An edge on which a neighbour's
+/// border wins is still reported as this cell's.
+pub fn resolve_cell_borders(
+    table: &Table,
+    row: usize,
+    cell: usize,
+    styles: &HashMap<String, TableStyle>,
+) -> Option<(CellBorders, CellBorders)> {
+    let own = table.rows.get(row)?.cells.get(cell)?.props.borders.as_ref();
+    let region = table.cell_region(row as u32, cell as u32)?;
+    let pos = CellPos {
+        row: region.top as usize,
+        last_row: region.bottom as usize,
+        col: region.left as usize,
+        span: (region.right - region.left) as usize + 1,
+    };
+    let scope = TableStyleScope::new(table, styles);
+    let regions = cell_regions(&scope.grid, &scope.look, pos);
+    let table_borders = scope.table_borders(table);
+    let empty = BTreeMap::new();
+    let parts = scope.parts().unwrap_or(&empty);
+    let edges = |own: Option<&CellBorders>| {
+        let [top, left, bottom, right] =
+            cell_edges(&scope.grid, pos, regions, parts, &table_borders, own);
+        CellBorders {
+            top: top.stroke,
+            left: left.stroke,
+            bottom: bottom.stroke,
+            right: right.stroke,
+            inside_h: None,
+            inside_v: None,
+        }
+    };
+    Some((edges(own), edges(None)))
 }
 
 /// Issue #356 — [`resolve_table_format`] without its paint half (every
@@ -697,11 +788,7 @@ pub fn resolve_table_format(table: &Table, styles: &HashMap<String, TableStyle>)
         positions.push(out);
     }
 
-    let table_borders = merged_borders(
-        scope.style.as_ref().and_then(|s| s.table_borders.clone()),
-        table.props.borders.clone(),
-    )
-    .unwrap_or_default();
+    let table_borders = scope.table_borders(table);
     let empty = BTreeMap::new();
     let parts = scope.parts().unwrap_or(&empty);
 

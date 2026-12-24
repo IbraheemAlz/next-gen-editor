@@ -133,23 +133,35 @@ test('read-only: no control is left enabled that only produces a refusal', async
     const enabled = await enabledControls(page);
     /* What a read-only document still lets the user do: open / save /
        export, look at a header or footer (entering a band is exempt - the
-       edits in it are refused), toggle the field-code VIEW, zoom, the
-       renderer / settings menu, and go to a bookmark (References, whose
+       edits in it are refused), toggle the field-code VIEW, zoom, go to a
+       page and the renderer / settings menu, search (Find opens the
+       Navigation pane, whose Replace buttons are locked themselves:
+       `find-replace.spec.ts`), and go to a bookmark (References, whose
        other entries are locked: below). Anything else enabled here would
        answer a click with a `Protected` toast. */
     const allowed = [
         /^File/,
+        /^Find$/,
         /^Edit header$/,
         /^Edit footer$/,
         /Field$/,
         /Codes$/,
         /zoom/i,
         /Fit page width/,
+        /Go to page$/,
         /^Settings/,
         /^References$/,
     ];
     const surprising = enabled.filter((name) => !allowed.some((re) => re.test(name)));
     expect(surprising, `enabled under read-only protection: ${surprising.join(', ')}`).toEqual([]);
+
+    /* Issue #850 - going to a page only moves the caret: it is not refused. */
+    await page.getByRole('button', { name: /Go to page$/ }).click();
+    const box = page.getByRole('dialog', { name: 'Go to page' });
+    await box.getByRole('textbox', { name: 'Page' }).fill('1');
+    await page.keyboard.press('Enter');
+    await expect(box).toBeHidden();
+    await expect(page.locator('.nge-toast__message')).toHaveCount(0);
 
     await page.getByRole('button', { name: 'References', exact: true }).click();
     for (const name of ['Caption…', 'Table of figures…', 'Cross-reference…']) {

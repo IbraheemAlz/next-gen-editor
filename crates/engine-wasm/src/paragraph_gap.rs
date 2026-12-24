@@ -9,11 +9,12 @@
 //! 1. the paragraph's cascaded `<w:spacing>`, an automatic gap
 //!    (`w:beforeAutospacing` / `w:afterAutospacing`) read as Word's 14 pt
 //!    ([`engine::ParaProperties::gaps_twips`]);
-//! 2. an automatic gap stands between two paragraphs only (issue #842,
-//!    measured on Word's own page): none at the top and the bottom of its
-//!    flow - a table cell, a note, a text box, a header / footer; the top of
-//!    a page is the paginator's part ([`automatic_before`]) - and none
-//!    towards the next item of the SAME list (an HTML `<li>` has no margin).
+//! 2. an automatic gap needs something above it (issues #842 / #879,
+//!    measured on Word's own page): none at the top of its flow - a table
+//!    cell, a note, a text box, a header / footer; the top of a page is the
+//!    paginator's part ([`automatic_before`]). Under the LAST paragraph it
+//!    counts, but for a table cell's. And none towards the next item of the
+//!    SAME list (an HTML `<li>` has no margin).
 //!    `<w:doNotUseHTMLParagraphAutoSpacing/>` switches automatic gaps off:
 //!    the numbers beside the switches count, like any other;
 //! 3. `<w:contextualSpacing/>` (§17.3.1.9): the paragraph drops its OWN gap
@@ -30,22 +31,37 @@ pub(crate) struct Place<'a> {
     /// stands ([`Self::alone`]).
     at: Option<&'a dyn Fn(usize) -> Option<&'a Block>>,
     index: usize,
+    /// The flow is a table cell.
+    cell: bool,
 }
 
 impl<'a> Place<'a> {
     /// Block `index` of its flow: the body, a note, a text box, a header or
-    /// footer, a table cell.
+    /// footer.
     pub(crate) fn in_flow(at: &'a dyn Fn(usize) -> Option<&'a Block>, index: usize) -> Self {
         Self {
             at: Some(at),
             index,
+            cell: false,
+        }
+    }
+
+    /// Block `index` of a table cell.
+    pub(crate) fn in_cell(at: &'a dyn Fn(usize) -> Option<&'a Block>, index: usize) -> Self {
+        Self {
+            cell: true,
+            ..Self::in_flow(at, index)
         }
     }
 
     /// A paragraph of a table past the nesting cap, laid out flattened: its
     /// own gaps, whatever is around it.
     pub(crate) fn alone() -> Self {
-        Self { at: None, index: 0 }
+        Self {
+            at: None,
+            index: 0,
+            cell: true,
+        }
     }
 }
 
@@ -56,12 +72,18 @@ fn in_flow(b: &Block) -> bool {
         if engine::page_decor::drop_cap_from_bag(&p.props.grab_bag).is_some())
 }
 
-/// The block a gap points at: the nearest one in the flow on that side.
+/// The block a gap points at: the nearest one in the flow on that side. A
+/// hidden paragraph (issue #857) takes no room, so it is nobody's neighbour.
 fn neighbour<'a>(
     at: &dyn Fn(usize) -> Option<&'a Block>,
     mut indices: impl Iterator<Item = usize>,
+    sctx: StyleContext,
 ) -> Option<&'a Block> {
-    indices.by_ref().map_while(at).find(|b| in_flow(b))
+    let shows = |b: &Block| !matches!(b, Block::Paragraph(p) if sctx.hidden.paragraph(p));
+    indices
+        .by_ref()
+        .map_while(at)
+        .find(|b| in_flow(b) && shows(b))
 }
 
 /// Both are items of one list, at whatever levels.
@@ -104,8 +126,8 @@ pub(crate) fn gaps_px(
         return own.into();
     }
     /* Whether the paragraph drops its own gap towards `neighbour`. */
-    let drops = |automatic: bool, neighbour: Option<&Block>| match neighbour {
-        None => automatic,
+    let drops = |automatic: bool, neighbour: Option<&Block>, none_at_edge: bool| match neighbour {
+        None => automatic && none_at_edge,
         Some(Block::Paragraph(q)) => {
             (automatic && same_list(para, q))
                 || (contextual
@@ -115,8 +137,10 @@ pub(crate) fn gaps_px(
         }
         Some(Block::Table(_)) => false,
     };
-    let above = drops(automatic[0], neighbour(at, (0..place.index).rev()));
-    let below = drops(automatic[1], neighbour(at, place.index + 1..));
+    let above = neighbour(at, (0..place.index).rev(), sctx);
+    let below = neighbour(at, place.index + 1.., sctx);
+    let above = drops(automatic[0], above, true);
+    let below = drops(automatic[1], below, place.cell);
     (
         if above { 0.0 } else { own[0] },
         if below { 0.0 } else { own[1] },

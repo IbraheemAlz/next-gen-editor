@@ -61,6 +61,7 @@ fn span(start: usize, end: usize) -> StyleSpan {
         caps_transform: false,
         baseline_shift_px: 0.0,
         cs: None,
+        fx: Default::default(),
     }
 }
 
@@ -112,6 +113,7 @@ fn config<'a>(
         default_tab_px: crate::tabs::DEFAULT_TAB_GRID_PT,
         font_line: None,
         hyphenation: None,
+        breaks: Default::default(),
     }
 }
 
@@ -121,7 +123,7 @@ fn justified(fonts: &FontStack, text: &str, extra: f32) -> LineBox {
     let cfg = config(fonts, text, &spans, Alignment::Justify, 10_000.0);
     let mut line = build_line(&cfg, &paragraph_bidi(&cfg), 0, text.len());
     let target = line.width + extra;
-    justify_line(&mut line, target, text, fonts, None);
+    justify_line(&mut line, target, text, Some(fonts), None);
     line
 }
 

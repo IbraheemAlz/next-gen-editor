@@ -67,7 +67,7 @@ use layout::{LineBox, MarkerBox, PageBox, ParagraphBox, PositionedGlyph, VisualR
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
-use text_pipeline::{FontStack, ShapingDirection};
+use text_pipeline::{FontStack, LoadedFont, ShapingDirection, needs_glyph};
 
 /// One font's glyph id → Unicode decode (the `/ToUnicode` CMap before it
 /// is re-keyed by subset code).
@@ -157,7 +157,7 @@ fn break_hyphen(line: &LineBox, run: &VisualRun, fonts: &FontStack) -> Option<u1
 /// object's sentinel (the object paints as an XObject), not a leadered
 /// tab (its fill is painted in a separate pass).
 pub(crate) fn shows(g: &PositionedGlyph) -> bool {
-    g.id != 0 && g.float.is_none() && g.inline_image_rel_id.is_none() && g.leader.is_none()
+    g.id != 0 && g.float.is_none() && g.inline_picture.is_none() && g.leader.is_none()
 }
 
 /// One cluster of a run: glyphs that share a source offset.
@@ -337,13 +337,29 @@ pub(crate) fn is_weak_decode(chars: &[char]) -> bool {
     })
 }
 
-/// Issue #681 — `true` when `text` holds a character a reader would miss
-/// if it vanished: not a control, not whitespace, not invisible
-/// formatting. A cluster that shapes to `.notdef` only counts as a
-/// missing glyph then (a FORM FEED page break never does).
-pub(crate) fn has_visible_char(text: &str) -> bool {
-    text.chars()
-        .any(|c| !c.is_control() && !c.is_whitespace() && !is_weak_decode(&[c]))
+/// Issues #681 / #861 — `true` when the page does not show what cluster `c`
+/// of `run` says: a character meant to be seen (`text_pipeline::
+/// needs_glyph` — a FORM FEED page break never is) shaped to `.notdef`, or
+/// layout drew the visible stand-in (`stand_in`, the run face's glyph for
+/// `UNKNOWN_SYMBOL`) for a character no loaded face has. The cluster's text
+/// extracts either way; the ink is what the report tells about.
+pub(crate) fn text_not_drawn(
+    run: &VisualRun,
+    c: &Cluster<'_>,
+    face: Option<&LoadedFont>,
+    stand_in: Option<u16>,
+) -> bool {
+    let missing = run.glyphs[c.glyphs.clone()].iter().any(|g| {
+        let own_ink = g.float.is_none() && g.inline_picture.is_none() && g.leader.is_none();
+        own_ink && !g.synthetic && (g.id == 0 || Some(g.id) == stand_in)
+    });
+    missing
+        && c.source_text().is_some_and(|text| {
+            text.chars().any(needs_glyph)
+                && !text
+                    .chars()
+                    .any(|ch| stand_in.is_some() && face.and_then(|f| f.glyph_id(ch)) == stand_in)
+        })
 }
 
 /// The pre-#680 rule for a glyph that is its cluster's only glyph: the
@@ -443,10 +459,10 @@ impl Harvest {
 }
 
 /// Harvest a glyph-id → Unicode map, per font, from every laid-out page
-/// (body, header / footer bands, note bands, text-box stories, line
-/// numbers). Paragraphs look up their source text by
+/// (body, header / footer bands, note bands, text-box stories, the text of
+/// drawings, line numbers). Paragraphs look up their source text by
 /// `ParagraphBox::source_paragraph_id` — split paragraphs share an id, so
-/// both halves resolve against the same text.
+/// both halves resolve against the same text; a drawing brings its own table.
 pub(crate) fn harvest(
     pages: &[PageBox],
     para_texts: &[&str],
@@ -454,8 +470,8 @@ pub(crate) fn harvest(
 ) -> HashMap<String, UnicodeMap> {
     let mut h = Harvest::default();
     for page in pages {
-        let mut collect = |para: &ParagraphBox| {
-            let text = paragraph_text(para, para_texts);
+        let mut collect_from = |para: &ParagraphBox, texts: &[&str]| {
+            let text = paragraph_text(para, texts);
             for line in &para.lines {
                 for run in &line.runs {
                     h.run(run, &RunSource::body(para, text, line, run, fonts));
@@ -463,6 +479,7 @@ pub(crate) fn harvest(
                     add_leader_mappings(run, fonts, map);
                     add_kashida_mappings(run, fonts, map);
                     add_hyphen_mappings(line, run, fonts, map);
+                    crate::formula::add_mappings(run, &mut h.maps);
                 }
             }
             /* Issue #360 (found by veraPDF on a tagged list) — the list
@@ -475,6 +492,7 @@ pub(crate) fn harvest(
                 h.run(&marker.run, &RunSource::marker(marker));
             }
         };
+        let mut collect = |para: &ParagraphBox| collect_from(para, para_texts);
         crate::for_each_paragraph(&page.blocks, &mut collect);
         /* Issue #71 — band + footnote glyphs need `/ToUnicode` coverage
         too (a header-only character otherwise copies as nothing).
@@ -497,10 +515,21 @@ pub(crate) fn harvest(
                 });
             }
         }
+        crate::for_each_drawing(page, &mut |d| {
+            for t in d.texts() {
+                let texts: Vec<&str> = t.texts.iter().map(String::as_str).collect();
+                crate::for_each_paragraph(&t.blocks, &mut |p| collect_from(p, &texts));
+            }
+        });
         /* Issue #328 — a line number maps through its own text. */
         for n in &page.decor.line_numbers {
             h.run(&n.run, &RunSource::marker(n));
         }
+    }
+    for page in pages {
+        crate::color_glyphs::for_each_run(page, &mut |run| {
+            crate::color_glyphs::add_mappings(run, fonts, &mut h.maps);
+        });
     }
     h.finish(fonts)
 }
