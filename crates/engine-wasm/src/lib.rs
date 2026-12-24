@@ -17401,6 +17401,14 @@ impl Engine {
     /// only the active story's drawings are hit-testable), on the story's
     /// anchor page, tagged `story_area` + `story_rid`.
     fn image_geometry(&self) -> Result<Vec<bridge::ImageRect>, Box<Event>> {
+        self.image_geometry_on(None)
+    }
+
+    /// [`Self::image_geometry`], or of the pages `only` alone.
+    fn image_geometry_on(
+        &self,
+        only: Option<std::ops::Range<usize>>,
+    ) -> Result<Vec<bridge::ImageRect>, Box<Event>> {
         let target_y = Some(self.lazy_layout.min_target_y * self.scale());
         self.ensure_layout_snapshot(self.scale(), false, target_y)?;
         let snap_cell = self.layout_snapshot.borrow();
@@ -17443,6 +17451,10 @@ impl Engine {
         let mut out: Vec<bridge::ImageRect> = Vec::new();
         let mut page_top: f32 = 0.0;
         for (pi, page) in pages.iter().enumerate() {
+            if only.as_ref().is_some_and(|only| !only.contains(&pi)) {
+                page_top += page.size.height + gap;
+                continue;
+            }
             let content_x = page.margins.left;
             let content_y = page_top + page.margins.top;
             let paths = page_paths.get(pi).map(|v| v.as_slice()).unwrap_or(&[]);
@@ -37270,6 +37282,8 @@ mod follow_reference_tests;
 /// Issues #846 / #149 / #850 — links and the document's outline.
 #[cfg(test)]
 mod link_tests;
+#[cfg(test)]
+mod picture_link_tests;
 
 /// Issue #919 — cell margins.
 #[cfg(test)]

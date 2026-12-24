@@ -1876,11 +1876,16 @@ fn emit_page_borders(
 /// objects (the scene's `paint_floats` twin: `behind` selects the
 /// `behindDoc` group, sorted stably by z-order).
 fn emit_floats(content: &mut Content, page: &PageBox, behind: bool, res: &Res<'_>) {
+    let hosts = AnchorBlocks {
+        body: &page.blocks,
+        header: page.header.as_ref().map_or(&[], |b| &b.blocks),
+        footer: page.footer.as_ref().map_or(&[], |b| &b.blocks),
+    };
     emit_float_group(
         content,
         page.size.height,
         &page.floats,
-        &page.blocks,
+        hosts,
         0.0,
         0.0,
         behind,
@@ -1922,26 +1927,33 @@ fn decoration_pass(content: &mut Content, res: &Res<'_>, pass: impl Fn(&mut Cont
     }
 }
 
-/// Issue #360 — the source paragraph a float is anchored in, resolved
-/// against the blocks its anchor indexes (the page's, or a text box
-/// story's for a nested float). `None` for a band anchor.
-fn anchor_paragraph(blocks: &[LayoutBlock], anchor: layout::FloatAnchorRef) -> Option<u32> {
-    let para = |b: &LayoutBlock| match b {
+/// The blocks the anchors of a group of floats index: the page's and its
+/// bands', or a text box story's for a nested group.
+#[derive(Clone, Copy)]
+struct AnchorBlocks<'a> {
+    body: &'a [LayoutBlock],
+    header: &'a [LayoutBlock],
+    footer: &'a [LayoutBlock],
+}
+
+/// Issue #360 — the source paragraph a float is anchored in.
+fn anchor_paragraph(hosts: AnchorBlocks<'_>, anchor: layout::FloatAnchorRef) -> Option<u32> {
+    let blocks = match anchor {
+        layout::FloatAnchorRef::Body { .. } => hosts.body,
+        layout::FloatAnchorRef::Header { .. } => hosts.header,
+        layout::FloatAnchorRef::Footer { .. } => hosts.footer,
+    };
+    let (block, cell) = anchor.place();
+    let host = match (blocks.get(block)?, cell) {
+        (LayoutBlock::Table(t), Some(c)) => {
+            t.rows.get(c.row)?.cells.get(c.col)?.content.get(c.inner)?
+        }
+        (block, None) => block,
+        (LayoutBlock::Paragraph(_), Some(_)) => return None,
+    };
+    match host {
         LayoutBlock::Paragraph(p) => Some(p.source_paragraph_id),
         LayoutBlock::Table(_) => None,
-    };
-    match anchor {
-        layout::FloatAnchorRef::Body { block, cell: None } => para(blocks.get(block)?),
-        layout::FloatAnchorRef::Body {
-            block,
-            cell: Some(c),
-        } => match blocks.get(block)? {
-            LayoutBlock::Table(t) => {
-                para(t.rows.get(c.row)?.cells.get(c.col)?.content.get(c.inner)?)
-            }
-            LayoutBlock::Paragraph(_) => None,
-        },
-        layout::FloatAnchorRef::Header { .. } | layout::FloatAnchorRef::Footer { .. } => None,
     }
 }
 
@@ -1956,7 +1968,7 @@ fn emit_float_group(
     content: &mut Content,
     page_h: f32,
     floats: &[layout::FloatBox],
-    blocks: &[LayoutBlock],
+    hosts: AnchorBlocks<'_>,
     base_x: f32,
     base_y: f32,
     behind: bool,
@@ -1978,15 +1990,20 @@ fn emit_float_group(
         if let Some(kind) = band {
             artifact_begin(content, res, kind);
         }
+        let anchor = anchor_paragraph(hosts, f.anchor);
+        let (at, size) = f.painted_rect();
+        let (x, y) = (base_x + at.x, page_h - (base_y + at.y));
+        let covered = [x, y - size.height, x + size.width, y];
+        if let (Some(sem), None) = (res.sem, &f.text_box) {
+            sem.object_placed(anchor, f.at, covered);
+        }
         match (f.text_box.as_deref(), f.drawing.as_deref()) {
             (Some(tb), _) => emit_text_box(content, page_h, f, tb, base_x, base_y, res),
             (None, Some(d)) => {
-                let anchor = anchor_paragraph(blocks, f.anchor);
                 let (x, y) = (base_x + f.origin.x, base_y + f.origin.y);
                 emit_figure_drawing(content, page_h, d, (x, y), anchor, f.at, res);
             }
             (None, None) => {
-                let anchor = anchor_paragraph(blocks, f.anchor);
                 let mark = figure_begin(content, res, &f.rel_id, &f.framing, anchor, f.at);
                 emit_image(
                     content,
@@ -2004,10 +2021,7 @@ fn emit_float_group(
                 if let Some(sem) = res.sem {
                     sem.figure_end(content, mark);
                 }
-                let (at, size) = f.painted_rect();
-                let (x, y) = (base_x + at.x, page_h - (base_y + at.y));
-                let rect = [x, y - size.height, x + size.width, y];
-                res.drawings.borrow_mut().cover(rect);
+                res.drawings.borrow_mut().cover(covered);
             }
         }
         if band.is_some() {
@@ -2197,7 +2211,12 @@ fn emit_text_box(
         content.rect(x, pdf_y, w, h);
         content.clip_nonzero();
         content.end_path();
-        emit_float_group(content, page_h, &tb.floats, &tb.blocks, cx, cy, true, res);
+        let hosts = AnchorBlocks {
+            body: &tb.blocks,
+            header: &[],
+            footer: &[],
+        };
+        emit_float_group(content, page_h, &tb.floats, hosts, cx, cy, true, res);
         decoration_pass(content, res, |c| {
             for i in 0..tb.blocks.len() {
                 emit_block_shading(c, page_h, [cx, cy], &tb.blocks, i, None, res.units);
@@ -2218,7 +2237,7 @@ fn emit_text_box(
                 emit_block_borders(c, page_h, [cx, cy], &tb.blocks, i, None, res.units);
             }
         });
-        emit_float_group(content, page_h, &tb.floats, &tb.blocks, cx, cy, false, res);
+        emit_float_group(content, page_h, &tb.floats, hosts, cx, cy, false, res);
         content.restore_state();
     }
     if let Some(([r, g, b, _], lw)) = tb.source.outline

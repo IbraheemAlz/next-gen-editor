@@ -640,8 +640,9 @@ pub enum Event {
         #[tsify(optional)]
         replaced: Option<ReplaceReport>,
         /// Issue #846 — the link or cross-reference the collapsed caret
-        /// touches (its text or either end). Additive: skipped on the wire
-        /// when there is none.
+        /// touches (its text or either end), or the selected picture is in
+        /// or has itself (issue #894). Additive: skipped on the wire when
+        /// there is none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         link_at_caret: Option<LinkInfo>,
@@ -1152,8 +1153,9 @@ pub struct LinkInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub tooltip: Option<String>,
-    /// The part of the link on the line of the caret or the pointer, in
-    /// absolute document device px (as `SelectionChanged.rects`).
+    /// The part of the link on the line of the caret or the pointer, or the
+    /// selected or floating picture that has it, in absolute document device
+    /// px (as `SelectionChanged.rects`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub rect: Option<Rect>,
