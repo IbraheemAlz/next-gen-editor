@@ -79,6 +79,23 @@ fn every_place_of_every_formula_can_be_clicked() {
 }
 
 #[test]
+fn no_caret_is_higher_than_the_frame() {
+    let lone = ["-", "_", "."].map(|c| omml::inline(&omml::run(c)));
+    for xml in all().into_iter().chain(lone) {
+        for fonts in stacks() {
+            let formula = format_docx::read_formula(xml.as_bytes());
+            let set = set_in(fonts, &xml, 1000.0);
+            let (above, below) = set.frame();
+            for at in places(&formula) {
+                let here = place(&set, &formula, &at);
+                let fits = here.ascent - here.y <= above && here.descent + here.y <= below;
+                assert!(fits, "{here:?} in {above} + {below}: {xml}");
+            }
+        }
+    }
+}
+
+#[test]
 fn the_caret_goes_forward_with_the_characters() {
     let xml = omml::inline(&omml::run("a=b"));
     for fonts in stacks() {

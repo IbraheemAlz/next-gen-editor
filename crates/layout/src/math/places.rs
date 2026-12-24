@@ -152,6 +152,18 @@ impl MathBox {
         })
     }
 
+    /// How far the formula reaches above and below its baseline, and no less
+    /// than a caret does anywhere in it: a lone `-` is lower than one.
+    pub fn frame(&self) -> (f32, f32) {
+        let own = (self.ascent, self.descent);
+        self.rows.iter().fold(own, |(above, below), row| {
+            (
+                above.max(row.ascent - row.y),
+                below.max(row.descent + row.y),
+            )
+        })
+    }
+
     /// What the items `items` of the row at `node` cover: left, top, width
     /// and height, from the box's left edge and its baseline.
     pub fn covered(&self, node: usize, items: std::ops::Range<u32>) -> Vec<[f32; 4]> {

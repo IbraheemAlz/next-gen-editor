@@ -18629,6 +18629,9 @@ impl Engine {
         if let Some(evt) = self.follow_note_mark(&geom, at) {
             return evt;
         }
+        if let Some(evt) = self.double_click_in_equation(at, at) {
+            return evt;
+        }
         let (lo, hi) = self.unit_range_at(&geom, at, SelectionUnit::Word);
         self.select_unit_range(lo, hi, SelectionUnit::Word)
     }
