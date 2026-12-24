@@ -104,3 +104,28 @@ fn nothing_struck_nothing_joined() {
     let (whole, place) = gone.paragraph_when_accepted(&at(1, 2)).expect("struck");
     assert_eq!((whole.text.as_str(), place), ("owo", 2));
 }
+
+#[test]
+fn typed_text_goes_on_what_stays_beside_it() {
+    let bold = SpanStyle {
+        bold: Some(true),
+        ..Default::default()
+    };
+    let doc = lines(&[("Bold and plain", Center), ("", End), ("the end", End)]);
+    let doc = doc.apply_style(at(0, 0), at(0, 5), bold);
+    let looks = |doc: &DocumentTree, at| {
+        let look = doc.typing_style_when_accepted(&at)?;
+        Some(look.bold == Some(true))
+    };
+    assert_eq!(looks(&doc, at(0, 5)), None, "as it looks here");
+    /* The empty line is the end of the bold one. */
+    let joined = struck(&doc, at(0, 4), at(1, 0));
+    assert_eq!(looks(&joined, at(0, 4)), None);
+    assert_eq!(looks(&joined, at(1, 0)), Some(true));
+    /* In front of what is left of a line there is nothing bold any more. */
+    let left = struck(&doc, at(0, 0), at(0, 5));
+    assert_eq!(looks(&left, at(0, 5)), Some(false));
+    /* Behind a struck mark the line in front goes on. */
+    let next = struck(&joined, at(1, 0), at(2, 0));
+    assert_eq!(looks(&next, at(2, 0)), Some(true));
+}
