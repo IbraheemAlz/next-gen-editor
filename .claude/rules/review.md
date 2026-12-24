@@ -43,9 +43,9 @@ paths:
   `settle_paragraph_changes`, a section's through `Engine::commit_page_setup`:
   one record, of how it was at first, gone when it is like that again. So is the
   look a paragraph's mark takes from the first text typed or pasted into it
-  (`mark_follows_text`) and from an Enter at the end of a line that is all new
-  (#1158); Backspace over one's own Enter takes that back (`delete_own_mark`,
-  #1110). What
+  (`mark_follows_text`) and from an Enter at the end of a line that is empty
+  (#294) or all new (#1158): a rejection leaves nothing but that mark. Backspace
+  over one's own Enter takes it back (`delete_own_mark`, #1110). What
   cannot be recorded is refused (`refuse_untracked`) and its control closed
   (`untrackedReason`): a drop cap, a page number's line in a header. Neither
   yet: table, row and cell properties (#660), columns and merged cells (#488),
