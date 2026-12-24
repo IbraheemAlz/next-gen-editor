@@ -7,8 +7,7 @@ import {
     htmlVisibleText,
     isPasteImageType,
     MAX_PASTE_CHARS,
-    MAX_PASTE_LINES,
-    MAX_PASTE_TAGS,
+    MAX_PASTE_PIECES,
     planPaste,
     type PasteFlavours,
 } from './paste-plan';
@@ -121,22 +120,22 @@ describe('one paste holds so much and no more (#653)', () => {
     const lines = (n: number) => 'a\r\n'.repeat(n);
 
     it('counts what can become a paragraph: opening tags, lines', () => {
-        const html = `${paragraphs(MAX_PASTE_TAGS)}</p></b> 1 < 2`;
+        const html = `${paragraphs(MAX_PASTE_PIECES)}</p></b> 1 < 2`;
         expect(planPaste(flavours({ html }))).toEqual({ kind: 'html', html });
-        const plain = lines(MAX_PASTE_LINES);
+        const plain = lines(MAX_PASTE_PIECES);
         expect(planPaste(flavours({ plain }))).toEqual({ kind: 'plain', text: plain });
-        expect(planPaste(flavours({ plain: lines(MAX_PASTE_LINES + 1) })).kind).toBe('too-much');
+        expect(planPaste(flavours({ plain: lines(MAX_PASTE_PIECES + 1) })).kind).toBe('too-much');
     });
 
     it('brings the text alone when only the HTML is too much', () => {
-        const html = paragraphs(MAX_PASTE_TAGS + 1);
+        const html = paragraphs(MAX_PASTE_PIECES + 1);
         expect(planPaste(flavours({ html, plain: 'a' }))).toEqual({
             kind: 'plain',
             text: 'a',
             unformatted: true,
         });
         expect(planPaste(flavours({ html }))).toEqual({ kind: 'too-much' });
-        expect(planPaste(flavours({ html, plain: lines(MAX_PASTE_LINES + 1) })).kind).toBe('too-much');
+        expect(planPaste(flavours({ html, plain: lines(MAX_PASTE_PIECES + 1) })).kind).toBe('too-much');
     });
 
     it('and the length, whatever it is made of', () => {
