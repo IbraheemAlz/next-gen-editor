@@ -1517,9 +1517,7 @@ fn read_sect_pr(
                 }
             }
             Ok(Event::Empty(e)) if seen_root && e.name().as_ref() == b"w:sectPrChange" => {
-                if with_change {
-                    accum.change = Some(section_change(&e, &[], default_geometry));
-                }
+                accum.change = with_change.then(|| section_change(&e, &[], default_geometry));
             }
             Ok(Event::Start(e)) | Ok(Event::Empty(e)) => {
                 if !seen_root {
