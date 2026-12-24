@@ -983,6 +983,17 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   opened. `control_refusal` is the ONE rule for locks and for controls that
   take no typing. `tools/roundtrip` step 220, fixture
   `content_controls.docx`.
+- **A control around blocks or rows outlives its first and last one (issue
+  #862, `engine/src/envelope.rs`).** Its opener rides the first block, its
+  closer the last: whoever removes a block or a row goes through
+  `envelope::remove_handing_over` / `remove_block` (the neighbour takes the
+  half over), a 1:1 replacement through `in_place_of`, never a bare
+  `blocks.remove`; a lost closer lets the control swallow the rest of its
+  container. Its edge is a wall for text: `envelope::seam` decides whether
+  the two ends of a deletion join, one goes because it is empty, or both
+  stay (`delete_range`, accepted paragraph marks; `step_stops_at_control` for
+  the keys, `delete_range_for_text` for what is typed over it). Custom XML,
+  which nobody sees, grows instead.
 - **Run-level wrappers (issue #245).** An in-paragraph `<w:sdt>` keeps
   its runs as paragraph content; its wrapper rides as a marker pair —
   `MarkerRole::Open { id, close_xml }` (`<w:sdt>…<w:sdtContent>`, the

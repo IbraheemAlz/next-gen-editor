@@ -908,3 +908,164 @@ fn a_locked_control_refuses_a_line_and_not_the_page_colour() {
     };
     assert_eq!(refusal(&apply(&mut e, landscape)), None);
 }
+
+/// The control around the two paragraphs from `line::NOTES` on, with the lock
+/// `val`.
+fn lock_notes(e: &mut Engine, val: &str) {
+    let doc = e.undo.current().clone();
+    let at = to_engine_pos(bpos_top(line::NOTES as u32, 3));
+    let c = doc.content_controls_at(&at, &at).pop().expect("a control");
+    let lock = format!("<w:lock w:val=\"{val}\"/></w:sdtPr>");
+    let locked = doc.with_control_bytes(&c, |xml| {
+        let xml = String::from_utf8(xml.to_vec()).expect("utf-8");
+        Some(xml.replacen("</w:sdtPr>", &lock, 1).into_bytes())
+    });
+    e.undo.push(locked.expect("locked"));
+}
+
+/// What the control `id` holds in the file, its paragraphs one per line.
+fn saved_control(e: &mut Engine, id: &str) -> Option<String> {
+    let xml = saved(e);
+    let from = xml.find(&format!("<w:id w:val=\"{id}\"/>"))?;
+    let start = from + xml[from..].find("<w:sdtContent>")?;
+    let content = &xml[start..start + xml[start..].find("</w:sdtContent></w:sdt>")?];
+    /* An empty paragraph is one tag. */
+    let paragraphs = content.replace("<w:p/>", "</w:p>");
+    let paragraphs = paragraphs.split("</w:p>").map(|p| {
+        let runs = p.split("<w:t").skip(1);
+        let text = runs.filter_map(|r| r.split_once('>')?.1.split('<').next());
+        text.collect::<String>()
+    });
+    Some(paragraphs.collect::<Vec<_>>().join("\n"))
+}
+
+/// The keys at the edges of a control around whole paragraphs: what lies on
+/// one side never joins the other one, and the control ends where it did.
+#[test]
+fn deleting_at_the_edge_of_a_block_control_keeps_the_control() {
+    use ErrorKind::ControlContentLocked as Fixed;
+    use ErrorKind::ControlLocked as Kept;
+    let (red, one, two) = (
+        CONTROL_TEXTS[line::RED],
+        CONTROL_TEXTS[line::NOTES],
+        CONTROL_TEXTS[line::NOTES + 1],
+    );
+    let (r, n) = (line::RED, line::NOTES);
+    let both = format!("{one}\n{two}\n");
+    let rest = CONTROL_TEXTS.len() - (n + 2);
+    for lock in ["", "sdtLocked", "contentLocked"] {
+        /* What the key takes, whether it is Delete; the refusal (or none)
+        and what the control holds after it. */
+        let fixed = |why| (lock == "contentLocked").then_some(why);
+        for (from, to, forward, refused, left) in [
+            ((n, 0), (n, 0), false, None, both.clone()),
+            ((r, red.len()), (r, red.len()), true, None, both.clone()),
+            ((n + 2, 0), (n + 2, 0), false, None, both.clone()),
+            (
+                (n + 1, two.len()),
+                (n + 1, two.len()),
+                true,
+                None,
+                both.clone(),
+            ),
+            ((r, 0), (n, 0), true, None, both.clone()),
+            (
+                (n + 1, 0),
+                (n + 2, 0),
+                true,
+                fixed(Fixed),
+                format!("{one}\n"),
+            ),
+            (
+                (n, 0),
+                (n, one.len()),
+                true,
+                fixed(Fixed),
+                format!("\n{two}\n"),
+            ),
+            (
+                (r, 1),
+                (n, 2),
+                false,
+                fixed(Fixed),
+                format!("{}\n{two}\n", &one[2..]),
+            ),
+        ] {
+            let mut e = open("");
+            if !lock.is_empty() {
+                lock_notes(&mut e, lock);
+            }
+            let untouched = saved(&mut e);
+            let [start, end] = [from, to].map(|(i, at)| bpos_top(i as u32, at as u32));
+            let range = BridgeLogicalRange {
+                start,
+                end: end.clone(),
+            };
+            apply(&mut e, Command::SetSelection { range, caret: end });
+            let evt = delete(&mut e, forward);
+            let case = format!("{lock:?} {from:?}..{to:?} forward: {forward}");
+            assert_eq!(refusal(&evt), refused, "{case}");
+            let left = if refused.is_some() { &both } else { &left };
+            assert_eq!(saved_control(&mut e, "1013").as_ref(), Some(left), "{case}");
+            /* What follows is where it was, outside. */
+            let count = e.undo.current().blocks.len();
+            assert_eq!(text(&e, count - rest), CONTROL_TEXTS[n + 2], "{case}");
+            if from == to || refused.is_some() {
+                assert_eq!(saved(&mut e), untouched, "{case}");
+            } else {
+                apply(&mut e, Command::Undo);
+                assert_eq!(saved(&mut e), untouched, "{case}: undone");
+            }
+        }
+        /* All of it and more: it goes, unless it is locked. */
+        let mut e = open("");
+        if !lock.is_empty() {
+            lock_notes(&mut e, lock);
+        }
+        let (start, end) = (bpos_top(n as u32, 0), bpos_top(n as u32 + 2, 0));
+        let range = BridgeLogicalRange {
+            start,
+            end: end.clone(),
+        };
+        apply(&mut e, Command::SetSelection { range, caret: end });
+        let evt = delete(&mut e, true);
+        let kept = lock == "sdtLocked";
+        assert_eq!(refusal(&evt), kept.then_some(Kept), "{lock:?}");
+        assert_eq!(saved_control(&mut e, "1013").is_some(), kept, "{lock:?}");
+    }
+}
+
+/// Text typed over a paragraph beside a control stays beside it.
+#[test]
+fn typing_over_the_edge_of_a_block_control_stays_on_its_side() {
+    let (red, one, two) = (
+        CONTROL_TEXTS[line::RED],
+        CONTROL_TEXTS[line::NOTES],
+        CONTROL_TEXTS[line::NOTES + 1],
+    );
+    let mut e = open("");
+    let range = BridgeLogicalRange {
+        start: bpos_top(line::RED as u32, 0),
+        end: bpos_top(line::NOTES as u32, 0),
+    };
+    let caret = range.end.clone();
+    apply(&mut e, Command::SetSelection { range, caret });
+    type_text(&mut e, "x");
+    assert_eq!(text(&e, line::RED), "x");
+    let both = format!("{one}\n{two}\n");
+    assert_eq!(saved_control(&mut e, "1013"), Some(both.clone()));
+    /* In review mode the old text goes when the deletion is accepted. */
+    let mut e = open("");
+    apply(&mut e, Command::ToggleTrackChanges { enabled: true });
+    let range = BridgeLogicalRange {
+        start: bpos_top(line::RED as u32, 0),
+        end: bpos_top(line::NOTES as u32, 0),
+    };
+    let caret = range.end.clone();
+    apply(&mut e, Command::SetSelection { range, caret });
+    delete(&mut e, true);
+    assert_eq!(text(&e, line::RED), red);
+    let accepted = e.undo.current().resolve_all_revisions(true);
+    e.undo.push(accepted);
+    assert_eq!(saved_control(&mut e, "1013"), Some(both));
+}

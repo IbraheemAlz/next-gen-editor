@@ -1295,8 +1295,11 @@ impl DocumentTree {
                 }
                 continue;
             }
-            /* A range that only touches a boundary reaches nothing. */
-            if c.end == *start || c.start == *end {
+            /* A range that only touches a boundary reaches nothing, but for the
+            one that takes the empty last line of a control. */
+            let takes_line =
+                || c.end == *start && !c.is_run_level() && self.takes_empty_end(start, end);
+            if c.start == *end || (c.end == *start && !takes_line()) {
                 continue;
             }
             let whole = at_or_before(start, &c.start) && at_or_before(&c.end, end);

@@ -21731,6 +21731,11 @@ impl Engine {
         let start_path = bridge_to_engine_path(start.path.clone());
         let end_path = bridge_to_engine_path(end.path.clone());
         if engine::same_parent(&start_path, &end_path) {
+            /* Issue #862 — the edge of a content control holds text back as
+            a cell's does. */
+            if doc.step_stops_at_control(&start_path, &end_path) {
+                return CollapsedDelete::Nothing;
+            }
             return CollapsedDelete::Range(start, end);
         }
         if !forward {
@@ -22563,11 +22568,17 @@ impl Engine {
         }
         let rows = self.row_delete_for_key(doc, start, &end, true);
         if self.tracking_changes {
-            self.tracked_delete_rows(cmd, doc, start, &end, rows)
-                .map(|t| (t.doc, to_bridge_pos(t.start)))
-        } else {
-            Ok(self.delete_range_in(doc, start, &end, rows))
+            return self
+                .tracked_delete_rows(cmd, doc, start, &end, rows)
+                .map(|t| (t.doc, to_bridge_pos(t.start)));
         }
+        /* Issue #862 — text over the edge of a content control goes in on
+        the side the range starts on. */
+        let (from, to) = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
+        if let Some(kept) = doc.delete_range_for_text(&from, &to) {
+            return Ok((kept, start.clone()));
+        }
+        Ok(self.delete_range_in(doc, start, &end, rows))
     }
 
     /// `Command::PasteHtml` (Backlog #12) — parse HTML into styled paragraphs
