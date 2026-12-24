@@ -14,6 +14,9 @@ rustflags = [
     "-C", "link-arg=--initial-memory=67108864",   # 64 MB
     "-C", "link-arg=--max-memory=2147483648",     # 2 GB
     "-C", "link-arg=-z",                          # stack-size needs `-z` prefix in modern wasm-ld
-    "-C", "link-arg=stack-size=1048576",          # 1 MB stack
+    # 4 MB stack. `Engine::apply` keeps one frame for every command there is, and
+    # an insert into a long block list builds 70 KB chunks on the stack: an
+    # unoptimized build ran out of 1 MB on Enter in a list of 200 items.
+    "-C", "link-arg=stack-size=4194304",
     "-C", "link-arg=--export=__heap_base",
 ]

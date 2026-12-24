@@ -331,10 +331,10 @@ One pane at the start of the document, "Navigation", with three tabs (Headings |
 |---|---|
 | typing in the box | selects the first match from where the selection is; the focus stays in the box |
 | `Enter`, `F3`, down arrow button | next match, round to the first |
-| `Shift+Enter`, `Shift+F3`, up arrow button | previous match, round to the last |
+| `Shift+Enter`, `Shift+F3` (in the pane), up arrow button | previous match, round to the last |
 | `Escape` | closes the pane; the match stays selected and the document has the focus |
 
-`F3` / `Shift+F3` work from the document too, with the pane closed as well (it opens on the last search).
+`F3` works from the document too, with the pane closed as well (it opens on the last search). `Shift+F3` there is Word's Change Case (§IX).
 
 Under the box: "Result 2 of 5", then one row per match with its line and the match in bold, the current one outlined; a row in a header, footer, note or text box says so. A click goes there. In the document every match is highlighted and the current one is the real selection. After an edit, an undo or a replace the count, the rows and the highlights are those of the document as it is.
 

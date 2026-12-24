@@ -115,6 +115,8 @@ test('Ctrl+F finds while typing, and Enter walks the matches', async ({ page }) 
     await expect(count(page), 'round to the first').toHaveText('Result 1 of 4');
     await page.keyboard.press('Shift+Enter');
     await expect(count(page), 'and back to the last').toHaveText('Result 4 of 4');
+    await page.keyboard.press('Shift+F3');
+    await expect(count(page), 'Shift+F3 in the pane').toHaveText('Result 3 of 4');
 
     /* A click on a row, and F3 from the document. */
     await rows(page).nth(1).click();
@@ -125,8 +127,12 @@ test('Ctrl+F finds while typing, and Enter walks the matches', async ({ page }) 
     expect(await selected(page), 'the match stays selected').toBe('zcat');
     await page.keyboard.press('F3');
     await expect(count(page)).toHaveText('Result 3 of 4');
-    await page.keyboard.press('Shift+F3');
-    await expect(count(page)).toHaveText('Result 2 of 4');
+    /* Shift+F3 there is Word's Change Case: F3 goes round. */
+    for (const n of [4, 1, 2]) {
+        await page.keyboard.press('F3');
+        await expect(count(page)).toHaveText(`Result ${n} of 4`);
+    }
+    expect(await selected(page)).toBe('zcat');
 
     /* The focus is in the document: typing replaces the match, and the
        list follows. */
