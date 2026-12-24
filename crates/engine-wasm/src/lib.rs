@@ -37040,6 +37040,10 @@ mod paste_in_story_tests;
 /// why; a pasted picture replaces the selection (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod paste_notice_tests;
+/// Issue #1085 — the look of a copied paragraph, in every story
+/// (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod paste_paragraph_look_tests;
 
 /// Issue #599 - `&nbsp;` in pasted / opened HTML is U+00A0 through the real
 /// doors (paste, `.html` open, `.docx` save + reopen) (`fuzz-native`).

@@ -32,6 +32,16 @@ paths:
   written as Word's `supportFields` comments; a `HYPERLINK` is a link. A text form field also has its settings.
 - **What a table's style makes of the text in a cell** (`html_cell_text`) stands on one `<span>` per paragraph;
   `data-nge-given` lets our paste drop it where the table gets it from its style again.
+- **How a paragraph looks (#1085) is `html_para_look`, both ways.** The CSS says everything it shows; `data-nge-own`
+  says which of it is the paragraph's own. A target that knows the style (by id and name, else by name; a Word
+  built-in it lacks comes along) takes only the own values, the rest is its style's there. Where the style is
+  unknown its look becomes direct formatting and the text's look comes on one span, `data-nge-given="style"`.
+  Never store a CSS value as it is: `beyond` keeps what the target's style does not already give.
+- **Whose CSS it is decides what counts** (`html_para_look::Origin`): word processors mean every value, a web page
+  only its indents and the lines around a paragraph; its gaps and its line height are the page's. Google Docs counts
+  lines from 1.2; Word for the web says the line height in `data-ccp-props` only. In a list the indents are the list's.
+- **A reviewed paste that ends in the target's own mark records its new look** as a `<w:pPrChange>`
+  (`settle_replaced_props`), or a rejected paste would leave the paragraph formatted.
 - **An object without HTML of its own** (shape, group, text box, chart, check box, form list) is a small `.docx`
   package in `data-nge-object`, beside the text other programs show. `format_docx::ObjectCopier` / `ObjectPaster`
   write and read it; `clipboard/filter.rs` says what markup may come in. Pasted markup names PART names, never

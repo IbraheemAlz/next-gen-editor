@@ -16,7 +16,7 @@
 use crate::html::{
     COPIED_MARK, HtmlTarget, LINK_TARGET, extract_attr, find_ci, parse_img, safe_link_target,
 };
-use crate::html_cell_text;
+use crate::html_cell_text::{self, GivenBy};
 use crate::html_char_style::CharStyleSpan;
 use crate::html_css::Sheet;
 use crate::html_field::{FieldPart, OpenField, declared_code, field_parts};
@@ -24,6 +24,7 @@ use crate::html_grid::{Fill, TableBuild};
 use crate::html_hidden::{Hiding, hides};
 use crate::html_list_read::{ListElement, innermost_item, innermost_list, is_list_element};
 use crate::html_para::{Para, ParaLook, declared_direction, declares_mso_list_ignore};
+use crate::html_para_look::Origin;
 use crate::html_run::RunLook;
 use crate::html_tags::{Markup, Tag, attr, decode_entities, markup_at, raw_attr, skip_past_close};
 use crate::html_text::{
@@ -348,6 +349,7 @@ pub(crate) fn read_html(
         space: false,
         unclosed: Vec::new(),
         fill: Fill::default(),
+        origin: Origin::of(html),
     };
     reader.cur.line.starts_copy = source == Source::Fragment;
     reader.read();
@@ -386,6 +388,7 @@ struct Reader<'h, 'r, 't> {
     /// Elements that nothing behind this place closes.
     unclosed: Vec<String>,
     fill: Fill,
+    origin: Origin,
 }
 
 impl<'h> Reader<'h, '_, '_> {
@@ -714,11 +717,17 @@ impl<'h> Reader<'h, '_, '_> {
         body: &str,
         (look, para): (Rc<Look>, Rc<ParaLook>),
     ) -> (Rc<Look>, Rc<ParaLook>) {
-        /* Issue #836 — the style of the table says it again here. */
+        /* Issues #836 / #1085 — the style of the table, or the paragraph's
+        own, says it again here. */
         if name == "span"
-            && self.in_cell()
-            && self.tables.last().is_some_and(TableBuild::inherits)
-            && html_cell_text::is_given(body)
+            && match html_cell_text::given_by(body) {
+                Some(GivenBy::Table) => self.in_cell() && self.styled_cell(),
+                Some(GivenBy::Style) => match &para.style {
+                    Some(style) => self.target.paragraph_style(style).is_some(),
+                    None => true,
+                },
+                None => false,
+            }
         {
             return (look, para);
         }
@@ -732,7 +741,7 @@ impl<'h> Reader<'h, '_, '_> {
         }
         if is_block(name) {
             let mut own = (*inside.1).clone();
-            own.enter(name, body, &css);
+            own.enter(name, body, &css, self.origin);
             if own != *inside.1 {
                 inside.1 = Rc::new(own);
             }
@@ -756,6 +765,14 @@ impl<'h> Reader<'h, '_, '_> {
             replaced: false,
             field: None,
         });
+        /* Issue #1085 — what Word for the web says of the paragraph it is in. */
+        if let Some(props) = attr(body, "data-ccp-props") {
+            let base = self.base();
+            let around = self.open[base..].iter_mut().rev().take(MAX_REACH);
+            if let Some(block) = around.into_iter().find(|o| is_block(&o.name)) {
+                Rc::make_mut(&mut block.para).declared.read_word_web(&props);
+            }
+        }
     }
 
     fn open_inline(&mut self, name: Cow<'h, str>, body: &'h str) {
@@ -896,11 +913,12 @@ impl<'h> Reader<'h, '_, '_> {
             return;
         }
         let (block, para, base) = (self.block_look(), self.para(), self.base());
+        let para = (&*para, self.styled_cell());
         let item = self.scope().has("li").then(|| {
             let open = self.open[base..].iter_mut();
             innermost_item(open.filter_map(|o| o.list.as_mut()))
         });
-        if let Some(p) = cur.finish(&block, &para, item.flatten(), self.target, &mut self.space) {
+        if let Some(p) = cur.finish(&block, para, item.flatten(), self.target, &mut self.space) {
             let number = self.number;
             self.number += 1;
             let scope = self.scope();
@@ -1016,6 +1034,12 @@ impl<'h> Reader<'h, '_, '_> {
         &mut self.tables[last]
     }
 
+    /// Whether what stands in the innermost table gets there what its style
+    /// gave it where it was copied; so does what is in none.
+    fn styled_cell(&self) -> bool {
+        self.tables.last().is_none_or(TableBuild::inherits)
+    }
+
     /// Whether the innermost table has a cell open: then that is the
     /// innermost scope.
     fn in_cell(&self) -> bool {
@@ -1093,7 +1117,8 @@ impl<'h> Reader<'h, '_, '_> {
             let mut blank = Para::default();
             blank.line.blank();
             blank.mark = Some(Rc::clone(&cell.look));
-            let p = blank.finish(&cell.look, &cell.para, None, self.target, &mut false);
+            let para = (&*cell.para, self.styled_cell());
+            let p = blank.finish(&cell.look, para, None, self.target, &mut false);
             cell.blocks.extend(p.map(Block::Paragraph));
         }
         self.table().end_cell(cell.blocks);

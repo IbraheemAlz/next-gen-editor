@@ -238,6 +238,8 @@ mod html_field_tests;
 mod html_look_tests;
 /// Issues #781 / #749 — other word processors' clipboard HTML.
 #[cfg(test)]
+mod html_para_look_tests;
+#[cfg(test)]
 mod html_paste_tests;
 #[cfg(test)]
 mod html_sources_tests;
@@ -492,6 +494,7 @@ mod html_list_read;
 pub mod html_math;
 pub mod html_object;
 mod html_para;
+mod html_para_look;
 /// The one reader of pasted HTML and `.html` files.
 mod html_reader;
 mod html_run;

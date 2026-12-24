@@ -398,7 +398,9 @@ impl DocumentTree {
     /// fresh mark) and each middle paragraph's; the last pasted
     /// paragraph's mark gives way to the target's original one, which
     /// ends the tail (`Paragraph::concat`), so a one-paragraph paste
-    /// creates none. Rejecting the result removes the text and merges the
+    /// creates none. That original mark then has the last pasted
+    /// paragraph's look (issue #1085), which is a recorded change like a
+    /// command's. Rejecting the result removes the text and merges the
     /// paragraphs back; accepting keeps everything.
     pub fn tracked_insert_rich_blocks(
         &self,
@@ -450,6 +452,11 @@ impl DocumentTree {
         for i in created {
             let _ = mutate_paragraph_in_top(&mut blocks, &child(container, i), |p| {
                 p.mark_revisions = vec![mark_change(RevisionKind::Insert, author, date)];
+            });
+        }
+        if let Some(was) = target.as_ref().and_then(|(t, _)| self.paragraph_at_path(t)) {
+            let _ = mutate_paragraph_in_top(&mut blocks, &caret.path, |p| {
+                p.settle_replaced_props(was, ReviewStamp { author, date });
             });
         }
         out.blocks = blocks;
