@@ -64,17 +64,12 @@ impl ShapeContext<'_> {
         } = paint_shape(shape, self.px());
         items.extend(paths);
         if let Some(t) = shape.text.as_deref() {
-            items.extend(self.text(t, text, shape.text_color).map(DrawingItem::Text));
+            items.extend(self.text(t, text, shape).map(DrawingItem::Text));
         }
     }
 
     /// The text of a shape in its place.
-    fn text(
-        &self,
-        text: &ShapeText,
-        place: TextPlace,
-        color: Option<[u8; 4]>,
-    ) -> Option<DrawingText> {
+    fn text(&self, text: &ShapeText, place: TextPlace, shape: &Shape) -> Option<DrawingText> {
         let ShapeText {
             story,
             frame: _,
@@ -84,10 +79,10 @@ impl ShapeContext<'_> {
         let (left, top) = (px(story.inset_left_emu), px(story.inset_top_emu));
         let width = place.size.width - left - px(story.inset_right_emu);
         let height = place.size.height - top - px(story.inset_bottom_emu);
-        let defaults = text_defaults(self.sctx, color);
+        let defaults = text_defaults(self.sctx, shape.text_color);
         let sctx = StyleContext {
             run_defaults: defaults.as_ref().unwrap_or(self.sctx.run_defaults),
-            ..self.sctx
+            ..self.sctx.on(shape.ground())
         };
         let mut blocks = layout_story_blocks_cut(
             &story.body,
@@ -252,6 +247,7 @@ pub(crate) fn fit_text_box(
         *inset += by.max(0.0);
     }
     glyph.text_color = shape.text_color;
+    glyph.ground = shape.ground();
 }
 
 /// The document's run defaults with the colour a shape's style gives its

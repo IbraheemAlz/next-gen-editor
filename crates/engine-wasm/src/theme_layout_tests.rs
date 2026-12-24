@@ -135,7 +135,7 @@ fn word_default_theme_names_reach_layout_and_substitute() {
     /* One family per run: the complex-script one where it is marked. */
     let ids = |i: u32| -> Vec<String> {
         let p = doc.nth_paragraph(i).expect("paragraph");
-        build_style_spans(p, sctx, 11.0, [0, 0, 0, 255], 1.0)
+        build_style_spans(p, sctx, 11.0, 1.0)
             .into_iter()
             .map(|s| s.font_family.expect("a named family"))
             .collect()
@@ -146,7 +146,7 @@ fn word_default_theme_names_reach_layout_and_substitute() {
     /* Theme colours: heading accent1 shaded BF, accent2, text1 tinted A6. */
     let colours = |i: u32| -> Vec<[u8; 4]> {
         let p = doc.nth_paragraph(i).expect("paragraph");
-        build_style_spans(p, sctx, 11.0, [0, 0, 0, 255], 1.0)
+        build_style_spans(p, sctx, 11.0, 1.0)
             .into_iter()
             .map(|s| s.color)
             .collect()

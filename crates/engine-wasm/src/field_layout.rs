@@ -256,6 +256,7 @@ pub(crate) fn reshape_table_fields(
             continue;
         };
         for (ci, (cell, source_cell)) in row.cells.iter_mut().zip(&source_row.cells).enumerate() {
+            let sctx = sctx.on(cell.shading);
             let layer = layers.as_ref().and_then(|l| l.layer(ri, ci));
             let first = cell.content_offset as usize;
             for (inner, source_block) in cell
@@ -314,7 +315,7 @@ pub(crate) fn reshape_placed_paragraph(
     );
     if fresh.lines.len() == pb.lines.len() && (fresh.text_height() - pb.text_height()).abs() < 0.5 {
         to_source_offsets(&mut fresh.lines, source, &splices);
-        transplant_reshaped_paragraph(pb, fresh, source, scale);
+        transplant_reshaped_paragraph(pb, fresh, source, scale, sctx);
     }
 }
 

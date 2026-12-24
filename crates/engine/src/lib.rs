@@ -315,7 +315,7 @@ mod table_style_tests;
 pub use table_style::{
     CellFormat, FoldedTableStyle, RegionSet, TableCellLayer, TableFormat, TableLook, TableRegion,
     TableStyle, TableStylePart, applied_table_style, fold_table_style, resolve_cell_borders,
-    resolve_cell_layer, resolve_table_format, resolve_table_layers,
+    resolve_cell_layer, resolve_cell_shading, resolve_table_format, resolve_table_layers,
 };
 mod text_remap;
 mod tracked;
@@ -402,6 +402,7 @@ pub mod run_content;
 pub mod snapshot;
 /// Issue #467 — the input boundary's text normalisation (one table for
 /// every door text enters the model by).
+pub mod text_ground;
 pub mod text_input;
 pub mod theme;
 
@@ -2939,7 +2940,12 @@ pub struct SpanStyle {
     pub italic_cs: Option<bool>,
     pub underline: Option<UnderlineStyle>,
     pub strike: Option<bool>,
+    /// `<w:shd>` of the run (`crate::text_ground`).
     pub bg_color: Option<[u8; 4]>,
+    /// Issue #1026 — `<w:highlight>`, on top of [`Self::bg_color`]
+    /// (`crate::text_ground`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub highlight: Option<[u8; 4]>,
     pub font_family: Option<FontFamily>,
     /// Issue #249 — `<w:rFonts w:cs>`: the complex-script twin of
     /// [`Self::font_family`] (which holds `w:ascii` / `w:hAnsi`). Arabic
@@ -3198,12 +3204,6 @@ impl SpanStyle {
         }
     }
 
-    /// The colour behind the text. "No highlight" is a fully transparent
-    /// one: it covers what a style says, and paints nothing.
-    pub fn shading(&self) -> Option<[u8; 4]> {
-        self.bg_color.filter(|&[_, _, _, alpha]| alpha != 0)
-    }
-
     /// Issues #359 / #852 — whether the run's text is formatted with the
     /// complex-script twins: `<w:rtl/>` or `<w:cs/>` (which rides the grab
     /// bag) says so for EVERY character of the run, Latin digits and
@@ -3311,6 +3311,7 @@ impl SpanStyle {
             underline: patch.underline.or(self.underline),
             strike: patch.strike.or(self.strike),
             bg_color: patch.bg_color.or(self.bg_color),
+            highlight: patch.highlight.or(self.highlight),
             font_family,
             font_family_cs: patch.font_family_cs.or(self.font_family_cs),
             /* Issue #801 — an empty id in a patch says "in none". */
@@ -14497,15 +14498,22 @@ impl<'a> StyleCascade<'a> {
     /// `run_defaults → [table-style layer <w:rPr>] → applied style chain
     /// <w:rPr> (root → leaf)`: the `SpanStyle` a run of a `style_id`
     /// paragraph inherits before its own formatting (issues #29 / #356).
+    /// The paragraph style toggles the table style's on / off properties
+    /// (issue #913, [`char_styles`]).
     pub fn run(&self, run_defaults: &SpanStyle, style_id: Option<&str>) -> SpanStyle {
-        let mut out = run_defaults.clone();
-        if let Some(layer) = self.table_layer {
-            out = out.merged_with(layer.run.clone());
+        let chain = self.chain(style_id);
+        let over = |below: SpanStyle| {
+            let styles = chain.iter().rev();
+            styles.fold(below, |out, def| out.merged_with(def.run.clone()))
+        };
+        match self.table_layer {
+            Some(layer) => char_styles::over_level_below(
+                run_defaults.clone().merged_with(layer.run.clone()),
+                &over(SpanStyle::default()),
+                Some(run_defaults),
+            ),
+            None => over(run_defaults.clone()),
         }
-        for def in self.chain(style_id).iter().rev() {
-            out = out.merged_with(def.run.clone());
-        }
-        out
     }
 
     /// Issue #558 — the formatting of TEXT whose own run formatting is

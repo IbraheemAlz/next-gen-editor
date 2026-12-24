@@ -270,9 +270,13 @@ impl CharProps {
                     s.color = (*auto != 0xFF).then_some([*r, *g, *b, 255]);
                 }
             }
-            /* sprmCHighlight: an Ico, 0 = no highlight (the `.docx`
-            reader's `<w:highlight>` lands on `bg_color` too). */
-            C_HIGHLIGHT => s.bg_color = ico_rgb(p.operand.first().copied().unwrap_or(0)),
+            /* sprmCHighlight: an Ico, 0 = no highlight. */
+            C_HIGHLIGHT => {
+                s.highlight = match p.operand.first().copied().unwrap_or(0) {
+                    0 => Some(engine::text_ground::NO_COLOR),
+                    ico => ico_rgb(ico),
+                }
+            }
             /* sprmCIss: 0 normal, 1 superscript, 2 subscript. */
             C_ISS => {
                 s.vert_align = Some(match p.operand.first().copied() {

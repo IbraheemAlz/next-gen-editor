@@ -127,3 +127,106 @@ pub(super) fn run_silent_look_roundtrip() -> Result<()> {
     println!("[roundtrip] step 256 OK — a silent look is not written, a new document's is");
     Ok(())
 }
+
+/// Steps 257 / 258 — issues #1019 / #1026. The white of text on a dark cell is
+/// read, never written; a highlight and a run's shading, set or taken away,
+/// each stay the element they are when the run is edited.
+pub(super) fn run_text_ground_roundtrip() -> Result<()> {
+    let dark = r#"<w:tbl><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="1F3864"/></w:tcPr><w:p><w:r><w:t>cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p/>"#;
+    let archive = read_docx(&docx_with_body(dark)).context("read")?;
+    let doc = &archive.document;
+    let path = BlockPath {
+        steps: vec![
+            engine::PathStep::Block(0),
+            engine::PathStep::Cell { row: 0, col: 0 },
+            engine::PathStep::Block(0),
+        ],
+    };
+    let ground = doc.text_ground_at(&path);
+    if engine::text_ground::automatic_text_color(ground) != [255; 4] {
+        bail!("text on {ground:?} is not white");
+    }
+    let typed = doc.insert_text(LogicalPos { path, offset: 4 }, "ed");
+    same(
+        "typing in a dark cell",
+        &saved(&archive, &typed)?,
+        &saved(&archive, doc)?.replacen("cell", "celled", 1),
+    )?;
+    println!("[roundtrip] step 257 OK — automatic white is not written");
+
+    let run = |rpr: &str, text: &str| format!("<w:r><w:rPr>{rpr}</w:rPr><w:t>{text}</w:t></w:r>");
+    let runs = [
+        (r#"<w:highlight w:val="darkCyan"/>"#, "ab"),
+        (r#"<w:highlight w:val="none"/>"#, "cd"),
+        (
+            r#"<w:shd w:val="clear" w:color="auto" w:fill="auto"/>"#,
+            "ef",
+        ),
+        (r#"<w:shd w:val="nil"/>"#, "gh"),
+        (
+            r#"<w:highlight w:val="green"/><w:shd w:val="pct25" w:color="FF0000" w:fill="FFFF00"/>"#,
+            "ij",
+        ),
+    ];
+    let body: String = runs.iter().map(|(rpr, text)| run(rpr, text)).collect();
+    let archive = read_docx(&docx_with_body(&format!("<w:p>{body}</w:p>"))).context("read")?;
+    let doc = &archive.document;
+    let source = saved(&archive, doc)?;
+    if !source.contains(&body) {
+        bail!("an untouched save respells a colour behind text: {source}");
+    }
+    let bold = engine::SpanStyle {
+        bold: Some(true),
+        ..Default::default()
+    };
+    let restyled = doc.apply_style(at(0, 0), at(0, 10), bold);
+    let expected: String = runs
+        .iter()
+        .map(|(rpr, text)| run(&format!("<w:b/>{rpr}"), text))
+        .collect();
+    same(
+        "bold over runs with colours behind them",
+        &saved(&archive, &restyled)?,
+        &source.replacen(&body, &expected, 1),
+    )?;
+    println!("[roundtrip] step 258 OK — a highlight and a run's shading keep their elements");
+    Ok(())
+}
+
+/// Step 259 — issue #913: bold said by a table style, a paragraph style and a
+/// character style. What they come to is read, never written: an edit in the
+/// cell keeps every byte and adds its text.
+pub(super) fn run_toggle_levels_roundtrip() -> Result<()> {
+    let style = |kind: &str, id: &str| {
+        format!(
+            r#"<w:style w:type="{kind}" w:styleId="{id}"><w:name w:val="{id}"/><w:rPr><w:b/></w:rPr></w:style>"#
+        )
+    };
+    let styles = style("table", "TB") + &style("paragraph", "PB") + &style("character", "CB");
+    let body = r#"<w:tbl><w:tblPr><w:tblStyle w:val="TB"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:p><w:pPr><w:pStyle w:val="PB"/></w:pPr><w:r><w:t>two</w:t></w:r><w:r><w:rPr><w:rStyle w:val="CB"/></w:rPr><w:t>three</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p/>"#;
+    let archive = read_docx(&package_with_styles(body, "", &styles)).context("read")?;
+    let doc = &archive.document;
+    let path = BlockPath {
+        steps: vec![
+            engine::PathStep::Block(0),
+            engine::PathStep::Cell { row: 0, col: 0 },
+            engine::PathStep::Block(0),
+        ],
+    };
+    let bold = |offset: u32| {
+        let own = doc.paragraph_at_path(&path)?.style_at(offset);
+        doc.resolve_text_style_at(&path, Some("PB"), Some(&own))
+            .bold
+    };
+    if (bold(1), bold(5)) != (Some(false), Some(true)) {
+        bail!("two styles say bold: {:?}, three: {:?}", bold(1), bold(5));
+    }
+    let typed = doc.insert_text(LogicalPos { path, offset: 8 }, "!");
+    same(
+        "typing where three styles say bold",
+        &saved(&archive, &typed)?,
+        &saved(&archive, doc)?.replacen("three", "three!", 1),
+    )?;
+    println!("[roundtrip] step 259 OK — styles that toggle each other are read, not written");
+    Ok(())
+}

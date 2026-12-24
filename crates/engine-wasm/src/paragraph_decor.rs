@@ -33,10 +33,15 @@ use std::hash::{Hash, Hasher};
 /// Put `para`'s decorations on its laid-out box `pb` (laid out at `scale`):
 /// a closed border box of its own with its room, the bars, the shading and
 /// the review mark.
-pub(crate) fn stamp_paragraph_decor(pb: &mut ParagraphBox, para: &engine::Paragraph, scale: f32) {
+pub(crate) fn stamp_paragraph_decor(
+    pb: &mut ParagraphBox,
+    para: &engine::Paragraph,
+    scale: f32,
+    sctx: StyleContext,
+) {
     pb.set_borders(borders_of(para, pb.direction, scale));
     pb.bars = bars_of(para, scale);
-    stamp_fill_and_mark(pb, para, scale);
+    stamp_fill_and_marks(pb, para, scale, sctx);
 }
 
 /// The `<w:shd>` fill of `para`, from indent to indent (issue #822).
@@ -74,8 +79,26 @@ fn bars_of(para: &engine::Paragraph, scale: f32) -> Vec<f32> {
         .collect()
 }
 
+/// Issue #1019 — a list marker is drawn in the colour of plain text
+/// (`layout` paints it black), so it shows on a dark ground too.
+pub(crate) fn stamp_marker_color(
+    pb: &mut ParagraphBox,
+    para: &engine::Paragraph,
+    sctx: StyleContext,
+) {
+    if let Some(marker) = &mut pb.marker {
+        marker.run.attrs.color = sctx.automatic_color(para);
+    }
+}
+
 /// The paint-only half of [`stamp_paragraph_decor`].
-pub(crate) fn stamp_fill_and_mark(pb: &mut ParagraphBox, para: &engine::Paragraph, scale: f32) {
+pub(crate) fn stamp_fill_and_marks(
+    pb: &mut ParagraphBox,
+    para: &engine::Paragraph,
+    scale: f32,
+    sctx: StyleContext,
+) {
+    stamp_marker_color(pb, para, sctx);
     /* Sprint 6 (UI Edition) — `<w:shd>` paragraph shading. */
     pb.shading = fill_of(para, pb.direction, scale);
     /* Issue #262 — the pilcrow of a tracked mark. */

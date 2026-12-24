@@ -122,6 +122,7 @@ pub fn repair_span_style_sizes(style: &mut SpanStyle) -> u32 {
         underline: _,
         strike: _,
         bg_color: _,
+        highlight: _,
         font_family: _,
         font_family_cs: _,
         char_style: _,

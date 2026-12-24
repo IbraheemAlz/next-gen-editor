@@ -42,7 +42,7 @@ pub(crate) fn document_font_substitutions(
     the cell's table-style layer, as layout shapes them. */
     let mut visit = |para: &engine::Paragraph, layer: Option<&engine::TableCellLayer>| {
         let sctx = sctx.in_cell(layer);
-        let spans = build_style_spans(para, sctx, 11.0, [0, 0, 0, 255], 1.0);
+        let spans = build_style_spans(para, sctx, 11.0, 1.0);
         let pieces = spans
             .chunk_by(|a, b| a.fx.order == b.fx.order)
             .flat_map(|run| {

@@ -386,6 +386,7 @@ fn empty_sctx() -> StyleContext<'static> {
         para_defaults: Box::leak(Box::default()),
         charts: None,
         table_cell: false,
+        ground: None,
         measuring: false,
     }
 }
@@ -443,7 +444,7 @@ fn a_poisoned_memo_entry_is_relaid_and_reported() {
     let _ = drain_layout_notes();
     let clean = layout_table_box_at(&mut tl, inner, 300.0, 1);
     let clean_fp = layout::geometry_fingerprint(&[page_with(clean.clone())]);
-    let key = (node_addr(inner), 300.0_f32.to_bits());
+    let key = (node_addr(inner), 300.0_f32.to_bits(), None);
     assert!(tl.boxes.contains_key(&key), "an inner table is memoized");
     /* Poison it: the box of a table with no rows. */
     let mut poisoned = clean;

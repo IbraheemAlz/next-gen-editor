@@ -192,6 +192,9 @@ pub struct SpanFx {
     /// [`text_pipeline::ParagraphBidi::of_runs`]). `None`: the span comes from
     /// no run (a chart's label), and UAX #9 orders its text.
     pub order: Option<text_pipeline::RunOrder>,
+    /// Issue #1019 — the run names no colour: [`StyleSpan::color`] is the one
+    /// that shows on what it stands on, and an overlay's colour goes over it.
+    pub automatic: bool,
 }
 
 impl SpanFx {
@@ -214,6 +217,7 @@ impl Default for SpanFx {
             x_scale: 1.0,
             raise_px: 0.0,
             order: None,
+            automatic: false,
         }
     }
 }
@@ -422,6 +426,8 @@ pub struct TextBoxGlyph {
     pub note_anchors: Vec<(engine::NoteAnchor, String)>,
     /// Issue #856 — the colour the shape's style gives text that names none.
     pub text_color: Option<[u8; 4]>,
+    /// Issue #1019 — the colour the shape is filled with, whoever paints it.
+    pub ground: Option<[u8; 4]>,
 }
 
 impl PartialEq for TextBoxGlyph {
@@ -434,6 +440,7 @@ impl PartialEq for TextBoxGlyph {
             && self.inline == other.inline
             && self.note_anchors == other.note_anchors
             && self.text_color == other.text_color
+            && self.ground == other.ground
     }
 }
 

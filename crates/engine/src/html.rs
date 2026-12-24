@@ -24,6 +24,7 @@ use crate::media::{
     media_fingerprint, mint_media_key,
 };
 use crate::numbering::NumberingDefinitions;
+use crate::text_ground::highlight_name;
 use crate::{
     Alignment, Block, BorderStroke, BorderStyle, CellBorders, CellProperties, FontFamily,
     Hyperlink, ImageBlob, InlineKind, InlineObject, ListItem, ParaProperties, Paragraph, SpanStyle,
@@ -399,6 +400,11 @@ fn style_attr(s: &SpanStyle) -> Option<String> {
     }
     if let Some(c) = s.shading() {
         css.push_str(&format!("background-color:{};", color_to_hex(c)));
+        /* Issue #1026 — Word's word for a highlight: a background without it
+        is shading. */
+        if s.highlight == Some(c) {
+            css.push_str(&format!("mso-highlight:{};", color_to_hex(c)));
+        }
     }
     if let Some(f) = &s.font_family {
         match f {
@@ -1285,6 +1291,9 @@ fn parse_inline_style(css: &str) -> SpanStyle {
         match k.as_str() {
             "color" => s.color = parse_css_color(v),
             "background-color" | "background" => s.bg_color = css_background_color(v),
+            "mso-highlight" => {
+                s.highlight = css_background_color(v).filter(|&c| highlight_name(c).is_some());
+            }
             "font-family" => s.font_family = css_font_family(v),
             "font-weight" => {
                 let bold = v.eq_ignore_ascii_case("bold")
@@ -1317,6 +1326,11 @@ fn parse_inline_style(css: &str) -> SpanStyle {
             }
             _ => {}
         }
+    }
+    /* The background beside a highlight is the same colour, for readers that
+    do not know highlights. */
+    if s.highlight.is_some() && s.bg_color == s.highlight {
+        s.bg_color = None;
     }
     s
 }

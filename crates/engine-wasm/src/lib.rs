@@ -20,6 +20,7 @@ use bridge::{
 use engine::snapshot::SnapshotError;
 /* Issue #598 — the ONE word model (Ctrl+arrows, Ctrl+Backspace / Delete;
 double-click and the drag by words read it through `Paragraph::word_bounds`). */
+use engine::text_ground::automatic_text_color;
 use engine::words::{word_stop_backward, word_stop_forward};
 use engine::{
     Alignment as EngineAlignment, BlockPath as EngineBlockPath, DocumentTree,
@@ -3071,6 +3072,15 @@ fn review_mark_color(para: &engine::Paragraph) -> Option<[u8; 4]> {
     })
 }
 
+/// Give `span` the colour of an overlay, unless its run names one of its own;
+/// plain black does not count as one.
+fn tint(span: &mut StyleSpan, color: [u8; 4]) {
+    if span.fx.automatic || span.color == [0, 0, 0, 255] {
+        span.color = color;
+        span.fx.automatic = false;
+    }
+}
+
 /// Phase 8b — overlay each revision range so insertions render with
 /// `underline = true` + the insert colour and deletions render with
 /// `strike = true` + the delete colour. The base span list is split at
@@ -3081,11 +3091,7 @@ fn review_mark_color(para: &engine::Paragraph) -> Option<[u8; 4]> {
 /// overlay). Nested revisions (insertion inside a deletion) stack
 /// additively for underline / strike — the inner revision's colour
 /// wins last.
-fn apply_revision_overlay(
-    spans: Vec<StyleSpan>,
-    revisions: &[engine::Revision],
-    default_color: [u8; 4],
-) -> Vec<StyleSpan> {
+fn apply_revision_overlay(spans: Vec<StyleSpan>, revisions: &[engine::Revision]) -> Vec<StyleSpan> {
     if revisions.is_empty() {
         return spans;
     }
@@ -3117,15 +3123,11 @@ fn apply_revision_overlay(
                 match r.kind {
                     engine::RevisionKind::Insert => {
                         sub.underline = engine::UnderlineStyle::Single;
-                        if sub.color == default_color {
-                            sub.color = REVISION_INSERT_COLOR;
-                        }
+                        tint(&mut sub, REVISION_INSERT_COLOR);
                     }
                     engine::RevisionKind::Delete => {
                         sub.strike = true;
-                        if sub.color == default_color {
-                            sub.color = REVISION_DELETE_COLOR;
-                        }
+                        tint(&mut sub, REVISION_DELETE_COLOR);
                     }
                     /* Issue #247 — a move's source half reads like a
                     deletion, its destination like an insertion (double
@@ -3133,15 +3135,11 @@ fn apply_revision_overlay(
                     advances do not change. */
                     engine::RevisionKind::MoveFrom => {
                         sub.strike = true;
-                        if sub.color == default_color {
-                            sub.color = REVISION_MOVE_COLOR;
-                        }
+                        tint(&mut sub, REVISION_MOVE_COLOR);
                     }
                     engine::RevisionKind::MoveTo => {
                         sub.underline = engine::UnderlineStyle::Double;
-                        if sub.color == default_color {
-                            sub.color = REVISION_MOVE_COLOR;
-                        }
+                        tint(&mut sub, REVISION_MOVE_COLOR);
                     }
                     /* Sprint 14 (#14) — FormatChange has no text-wrap
                     visual; the style change itself is the visible
@@ -3162,7 +3160,6 @@ fn apply_revision_overlay(
 fn apply_hyperlink_overlay(
     spans: Vec<StyleSpan>,
     hyperlinks: &[engine::Hyperlink],
-    default_color: [u8; 4],
 ) -> Vec<StyleSpan> {
     /* Issue #81 — an internal `w:anchor` link (a TOC entry) renders in
     the run's own formatting, as Word does: its look comes from the
@@ -3204,9 +3201,7 @@ fn apply_hyperlink_overlay(
                 carries the plain default colour — explicit `<w:rPr>`
                 colour wins (matches Word's behaviour where a hand-tinted
                 hyperlink keeps its custom colour). */
-                if sub.color == default_color {
-                    sub.color = HYPERLINK_BLUE;
-                }
+                tint(&mut sub, HYPERLINK_BLUE);
             }
             out.push(sub);
         }
@@ -3717,7 +3712,7 @@ fn lay_text_box_frame(
     let defaults = shape_layout::text_defaults(ctx.sctx, tb.source.text_color);
     let sctx = StyleContext {
         run_defaults: defaults.as_ref().unwrap_or(ctx.sctx.run_defaults),
-        ..ctx.sctx
+        ..ctx.sctx.on(tb.source.ground)
     };
     let lay = |plan: &layout::WrapPlan, cache: &mut LayoutCache| {
         layout_story_blocks_cut(
@@ -3789,11 +3784,15 @@ fn lay_text_box_frame(
         }
         let story_paths: Vec<EngineBlockPath> =
             (0..blocks.len() as u32).map(EngineBlockPath::top).collect();
+        let inside = TextBoxLayoutCtx {
+            sctx: ctx.sctx.on(tb.source.ground),
+            ..*ctx
+        };
         for nf in nested.iter_mut().filter(|nf| nf.text_box.is_some()) {
             let inner_comp = nested_comp.and_then(|(h, a, c)| {
                 (nf.at == a && float_host_path(&story_paths, nf).as_ref() == Some(h)).then_some(c)
             });
-            lay_text_box_frame(nf, ctx, cache, inner_comp, None, depth + 1, notes);
+            lay_text_box_frame(nf, &inside, cache, inner_comp, None, depth + 1, notes);
         }
     }
     let used = blocks
@@ -3901,6 +3900,7 @@ fn text_box_glyph(
         inline,
         note_anchors: text_box_note_anchors(story, sctx),
         text_color: None,
+        ground: story.fill,
     }
 }
 
@@ -3967,6 +3967,10 @@ struct StyleContext<'a> {
     /// Issue #882 — the paragraphs are those of a table cell
     /// ([`Self::in_cell`]).
     table_cell: bool,
+    /// Issue #1019 — the colour the paragraphs stand on, `None` for white
+    /// paper: the page's, then the innermost text box's or cell's that has one
+    /// ([`Self::on`]).
+    ground: Ground,
     /// See [`Self::measuring`].
     measuring: bool,
 }
@@ -3980,6 +3984,7 @@ impl<'a> StyleContext<'a> {
             para_defaults: &doc.style_defaults,
             charts: doc.charts.as_deref(),
             table_cell: false,
+            ground: page_ground(doc),
             cascade: doc.style_cascade(),
             hidden: doc.hidden_text(),
             run_defaults: &doc.style_run_defaults,
@@ -3994,6 +3999,22 @@ impl<'a> StyleContext<'a> {
                 h.finish()
             }),
         }
+    }
+
+    /// Issue #1019 — this context for what stands on `fill`; `None` and a
+    /// transparent colour let what is behind through.
+    fn on(self, fill: Option<[u8; 4]>) -> Self {
+        let fill = fill.filter(|&[_, _, _, alpha]| alpha != 0);
+        StyleContext {
+            ground: fill.or(self.ground),
+            ..self
+        }
+    }
+
+    /// Issue #1019 — the colour of `para`'s text where a run names none and
+    /// has no shading of its own (list markers too).
+    fn automatic_color(&self, para: &engine::Paragraph) -> [u8; 4] {
+        automatic_text_color(self.on(para.props.shading).ground)
     }
 
     /// Issue #826 — how two neighbouring paragraphs' spacing combines in
@@ -4214,6 +4235,16 @@ impl<'a> StyleContext<'a> {
     }
 }
 
+/// Issue #1019 — the colour text stands on; `None` is white paper.
+type Ground = Option<[u8; 4]>;
+
+/// The page's colour as text sees it.
+fn page_ground(doc: &engine::DocumentTree) -> Ground {
+    doc.settings
+        .shown_page_color()
+        .map(|[r, g, b]| [r, g, b, 255])
+}
+
 /// What a run is shown in ([`StyleContext::run_face`]).
 struct RunFace {
     size: Option<f32>,
@@ -4234,7 +4265,6 @@ fn materialize_span(
     end: u32,
     sctx: StyleContext,
     default_size: f32,
-    default_color: [u8; 4],
     scale: f32,
 ) -> (StyleSpan, f32) {
     let text = para_text.get(start as usize..end as usize).unwrap_or("");
@@ -4247,12 +4277,15 @@ fn materialize_span(
         engine::VertAlign::Subscript => (0.65, -0.15),
     };
     let base_px = (raw_base_px * px_factor).max(1.0);
+    /* Issue #355 — a theme colour supersedes the cached `w:val`. Issue #1019
+    — text without a colour takes the one that shows on what it stands on. */
+    let named = style.resolve_color(sctx.theme);
+    let ground = sctx.on(style.fill()).ground;
     let span = StyleSpan {
         start,
         end,
         px_size: base_px,
-        /* Issue #355 — a theme colour supersedes the cached `w:val`. */
-        color: style.resolve_color(sctx.theme).unwrap_or(default_color),
+        color: named.unwrap_or_else(|| automatic_text_color(ground)),
         bold: face.bold,
         italic: face.italic,
         underline: style.underline.unwrap_or(engine::UnderlineStyle::None),
@@ -4268,6 +4301,7 @@ fn materialize_span(
             x_scale: style.advanced.scale(),
             raise_px: style.advanced.raise_pt() * scale,
             order: Some(style.run_order()),
+            automatic: named.is_none(),
             ..Default::default()
         },
     };
@@ -4278,9 +4312,9 @@ fn build_style_spans(
     para: &engine::Paragraph,
     sctx: StyleContext,
     default_size: f32,
-    default_color: [u8; 4],
     scale: f32,
 ) -> Vec<StyleSpan> {
+    let sctx = sctx.on(para.props.shading);
     let len = para.text.len() as u32;
     let mut spans: Vec<StyleSpan> = Vec::new();
     let mut cursor = 0_u32;
@@ -4294,16 +4328,8 @@ fn build_style_spans(
     let run_base = sctx.run_base(para.style_id.as_deref());
     let plain = sctx.text_style(&run_base, None);
     let emit = |style: &engine::SpanStyle, start: u32, end: u32, out: &mut Vec<StyleSpan>| {
-        let (template, base_px) = materialize_span(
-            &para.text,
-            style,
-            start,
-            end,
-            sctx,
-            default_size,
-            default_color,
-            scale,
-        );
+        let (template, base_px) =
+            materialize_span(&para.text, style, start, end, sctx, default_size, scale);
         push_caps_spans(&para.text, style, &template, base_px, out);
     };
     for run in &para.spans {
@@ -4555,12 +4581,11 @@ fn composition_preview<'a>(
     if base.mark_style != shown.mark_style {
         base.to_mut().mark_style = shown.mark_style.clone();
     }
-    let spans = build_style_spans(&shown, sctx, default_size, [0, 0, 0, 255], scale);
+    let spans = build_style_spans(&shown, sctx, default_size, scale);
     let spans = with_composition_look(spans, off..off + ins);
     let spans = apply_revision_overlay(
-        apply_hyperlink_overlay(spans, &shown.hyperlinks, [0, 0, 0, 255]),
+        apply_hyperlink_overlay(spans, &shown.hyperlinks),
         &shown.revisions,
-        [0, 0, 0, 255],
     );
     CompositionPreview {
         base,
@@ -4833,7 +4858,7 @@ fn layout_story_blocks_cut(
                 } else {
                     field_layout::layout_fields(para, sctx)
                 };
-                paragraph_decor::stamp_paragraph_decor(&mut p, para, scale);
+                paragraph_decor::stamp_paragraph_decor(&mut p, para, scale, sctx);
                 LayoutBlock::Paragraph(p)
             }
             engine::Block::Table(t) => LayoutBlock::Table(layout_table_box(
@@ -5243,7 +5268,7 @@ fn apply_page_decor(
         px_size: number_run.font_size.unwrap_or(base_px) * scale,
         color: number_run
             .resolve_color(sctx.theme)
-            .unwrap_or([0, 0, 0, 255]),
+            .unwrap_or_else(|| automatic_text_color(sctx.ground)),
         bold: number_run.bold.unwrap_or(false),
         italic: number_run.italic.unwrap_or(false),
     };
@@ -5464,6 +5489,7 @@ fn transplant_reshaped_paragraph(
     fresh: ParagraphBox,
     source: &engine::Paragraph,
     scale: f32,
+    sctx: StyleContext,
 ) {
     let ParagraphBox {
         /* The re-shaped content. */
@@ -5493,7 +5519,7 @@ fn transplant_reshaped_paragraph(
     placed.direction = direction;
     placed.marker = marker;
     placed.set_borders(borders);
-    paragraph_decor::stamp_fill_and_mark(placed, source, scale);
+    paragraph_decor::stamp_fill_and_marks(placed, source, scale, sctx);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5662,7 +5688,7 @@ fn lay_out_header_footer_box(
                 loop never stamped them, so a bordered / shaded header or
                 footer paragraph painted bare; the #43 field reshape
                 re-lays a band through here, so its restamp is covered. */
-                paragraph_decor::stamp_paragraph_decor(&mut p, para, scale);
+                paragraph_decor::stamp_paragraph_decor(&mut p, para, scale, sctx);
                 LayoutBlock::Paragraph(p)
             }
             /* Issue #72 — `<w:tbl>` inside a part rides the SAME table
@@ -6172,8 +6198,9 @@ struct TableLayout<'r, 'a> {
     sctx: StyleContext<'a>,
     /// The paragraph LRU + the content-keyed table cache.
     cache: &'r mut LayoutCache,
-    /// `(inner table address, available width bits)` → its laid-out box.
-    boxes: HashMap<(usize, u32), TableBox>,
+    /// `(inner table address, available width bits, what it stands on)` →
+    /// its laid-out box.
+    boxes: HashMap<(usize, u32, Ground), TableBox>,
     /// `(table address, available width bits, grid role)` → the autofit
     /// column widths.
     columns: HashMap<(usize, u32, GridRole), Vec<f32>>,
@@ -6194,12 +6221,13 @@ struct TableLayout<'r, 'a> {
     flat_intrinsic: HashMap<usize, (f32, f32)>,
     /// A table past [`MAX_TABLE_LAYOUT_DEPTH`] was flattened.
     nesting_capped: bool,
-    /// Issue #379 — `(table address, depth)` → its content key and
-    /// nesting-cap flag ([`table_cache::table_content_key`]).
-    content_keys: HashMap<(usize, u32), (u64, bool)>,
-    /// Issue #379 — `(cell blocks address, block count, depth)` → their
-    /// content key and nesting-cap flag ([`table_cache::cell_blocks_key`]).
-    cell_keys: HashMap<(usize, usize, u32), (u64, bool)>,
+    /// Issue #379 — `(table address, depth, what it stands on)` → its content
+    /// key and nesting-cap flag ([`table_cache::table_content_key`]).
+    content_keys: HashMap<(usize, u32, Ground), (u64, bool)>,
+    /// Issue #379 — `(cell blocks address, block count, depth, what they
+    /// stand on)` → their content key and nesting-cap flag
+    /// ([`table_cache::cell_blocks_key`]).
+    cell_keys: HashMap<(usize, usize, u32, Ground), (u64, bool)>,
 }
 
 /// Issue #607 — what an autofit solve takes a table's `<w:tblGrid>` widths
@@ -6314,7 +6342,11 @@ fn layout_table_box_at(
     available_width_px: f32,
     depth: u32,
 ) -> TableBox {
-    let key = (node_addr(table), available_width_px.to_bits());
+    let key = (
+        node_addr(table),
+        available_width_px.to_bits(),
+        tl.sctx.ground,
+    );
     if let Some(hit) = tl.boxes.get(&key) {
         if cached_table_is_consistent(hit, table) {
             return hit.clone();
@@ -6489,6 +6521,10 @@ fn layout_table_box_uncached(
             content, the text starts beside a line, never on it. */
             let pad = rooms.padding(table, (ri, ci), scale);
             let content_width = (cell_width - pad.start - pad.end).max(0.0);
+            /* Issue #1019 — the cell's shading is what its text, and a table
+            in it, stands on. */
+            let around = tl.sctx.ground;
+            tl.sctx = tl.sctx.on(format.cell(ri, ci).and_then(|f| f.shading));
             let inner_blocks = layout_cell_blocks(
                 tl,
                 &cell.blocks,
@@ -6496,6 +6532,7 @@ fn layout_table_box_uncached(
                 depth + 1,
                 format.layer(ri, ci),
             );
+            tl.sctx.ground = around;
             let content_height = layout::stacked_height(&inner_blocks);
             /* `VMergeRole::Continue` cells contribute zero — the matching
             `Restart` cell visually owns the merged region. */
@@ -7396,12 +7433,10 @@ fn paragraph_layout_spans(
     }
     let spans = apply_revision_overlay(
         apply_hyperlink_overlay(
-            build_style_spans(para, sctx, cfg.px_size, [0, 0, 0, 255], scale),
+            build_style_spans(para, sctx, cfg.px_size, scale),
             &para.hyperlinks,
-            [0, 0, 0, 255],
         ),
         &para.revisions,
-        [0, 0, 0, 255],
     );
     (spans, line_height_px)
 }
@@ -7445,10 +7480,9 @@ fn empty_paragraph_mark(
         ..m.clone()
     });
     let mark = sctx.text_style(&run_base, own_mark.as_ref());
-    let black = [0, 0, 0, 255];
     let doc_default = sctx.text_style(&sctx.run_base(None), None);
-    let (base_span, _) = materialize_span("", &doc_default, 0, 0, sctx, default_size, black, scale);
-    let (mark_span, _) = materialize_span("", &mark, 0, 0, sctx, default_size, black, scale);
+    let (base_span, _) = materialize_span("", &doc_default, 0, 0, sctx, default_size, scale);
+    let (mark_span, _) = materialize_span("", &mark, 0, 0, sctx, default_size, scale);
     let complex = mark.forces_complex_script();
     let pitch = match para.props.line_height {
         None | Some(engine::LineHeight::Auto { .. }) => {
@@ -7592,9 +7626,11 @@ impl layout::ColumnReflow for BodyColumnReflow<'_> {
     ) -> Option<ParagraphBox> {
         let block_idx = *self.blocks.borrow().get(&source_paragraph_id)?;
         let para = self.doc.blocks.get(block_idx as usize)?.as_paragraph()?;
-        Some(layout_paragraph_fragment_uncached(
+        let mut fragment = layout_paragraph_fragment_uncached(
             para, self.fonts, self.cfg, self.scale, width, self.sctx, range,
-        ))
+        );
+        paragraph_decor::stamp_marker_color(&mut fragment, para, self.sctx);
+        Some(fragment)
     }
 }
 
@@ -7743,7 +7779,7 @@ fn layout_cell_blocks(
             sctx,
             tl.cache,
         );
-        paragraph_decor::stamp_paragraph_decor(&mut pb, &p, tl.scale);
+        paragraph_decor::stamp_paragraph_decor(&mut pb, &p, tl.scale, sctx);
         /* Issue #126 — a cell's fields resolve per page like the body's. */
         pb.fields = field_layout::layout_fields(&p, sctx);
         pb.flow.widow_control = sctx.widow_control(&p);
@@ -9475,6 +9511,8 @@ struct CaretStyle {
     /// The theme's supplemental script entry the complex-script slot
     /// resolves through (`Arab`, `Hebr`, …).
     script_hint: &'static str,
+    /// Issue #1019 — the colour of its text where nothing names one.
+    automatic_color: [u8; 4],
 }
 
 /// Issues #423 / #420 — `Engine::font_slots_of`'s result: the per-slot
@@ -11074,7 +11112,8 @@ fn build_a11y_table(
 /// default, Word's ribbon) both.
 fn patch_to_span_style(attrs: &TextAttrsPatch) -> SpanStyle {
     let style = patch_to_latin_span_style(attrs);
-    let style = text_effects::with_patch(style, attrs.effects);
+    let style = text_effects::with_patch(style, attrs.effects)
+        .with_color_behind(attrs.bg_color.map(|c| [c.r, c.g, c.b, c.a]));
     match attrs.font_slot.unwrap_or_default() {
         bridge::FontSlot::Both => style.with_cs_twins(),
         bridge::FontSlot::Latin => style,
@@ -11093,7 +11132,8 @@ fn patch_to_latin_span_style(attrs: &TextAttrsPatch) -> SpanStyle {
         /* Bridge → engine underline variant mapping (1:1 by name). */
         underline: attrs.underline.map(bridge_to_engine_underline),
         strike: attrs.strike,
-        bg_color: attrs.bg_color.map(|c| [c.r, c.g, c.b, c.a]),
+        bg_color: None,
+        highlight: None,
         font_family: attrs.font_family.as_deref().and_then(parse_font_family),
         /* Audit gap A.H3 — closed: `TextAttrsPatch` now carries
         `caps` / `small_caps` so the toolbar's Caps controls
@@ -14859,7 +14899,7 @@ impl Engine {
                             /* The two are one on the page: a page break
                             before the paragraph is one before its cap. */
                             c.frame.flow.page_break_before |= para.props.page_break_before;
-                            paragraph_decor::stamp_paragraph_decor(&mut probe, para, scale);
+                            paragraph_decor::stamp_paragraph_decor(&mut probe, para, scale, sctx);
                             let prev_pages_in_pag = pag.page_count_emitted();
                             let cap_path = c.path.clone();
                             cap_bottom = c.bottom_in_text(&probe, &font_stack);
@@ -14897,7 +14937,7 @@ impl Engine {
                         strokes, `<w:shd>` shading and the tracked-mark
                         pilcrow, stamped by the ONE helper every
                         paragraph path shares (issue #455). */
-                        paragraph_decor::stamp_paragraph_decor(&mut para_box, para, scale);
+                        paragraph_decor::stamp_paragraph_decor(&mut para_box, para, scale, sctx);
                         /* Issue #95 / #178 / #179 — pagination
                         constraints from the resolved (style-cascaded)
                         properties. keepNext/keepLines are tri-state
@@ -18986,48 +19026,64 @@ impl Engine {
         values the renderer paints (Heading 1 reports bold even with
         zero direct formatting). Phase 3 (#39) — story-aware doc. */
         let pending = self.pending_format.clone().filter(|_| collapsed);
-        let (full, direct, char_style, complex, script_hint) = self.with_selection_doc(|doc| {
-            let Some(p) = doc.paragraph_at_path(&engine_path) else {
-                let armed = pending.unwrap_or_default();
-                return (armed.clone(), armed, None, false, "Arab");
-            };
-            let mut direct = if collapsed {
-                let layer = doc.table_layer_at(&engine_path);
-                doc.hidden_text()
-                    .in_table_cell(layer.as_ref())
-                    .typing_style(p, pos.offset, &doc.char_styles)
-            } else {
-                p.style_at(pos.offset)
-            };
-            /* Backlog #11 — formatting armed for typing is the next text's
-            own; issue #801 — the character style among it brings its look. */
-            let mut styles = std::borrow::Cow::Borrowed(doc);
-            if let Some(mut patch) = pending {
-                styles = char_style::defined_for(doc, &mut patch);
-                direct = direct.merged_with(patch);
-            }
-            (
-                /* Issue #558 — with the default character style;
-                issue #356 — and a table cell's style layer. */
-                styles.resolve_text_style_at(&engine_path, p.style_id.as_deref(), Some(&direct)),
-                direct.clone(),
-                direct
-                    .char_style
-                    .filter(|id| styles.char_styles.get(id).is_some_and(|s| !s.is_default)),
-                awaits_complex_script(p),
-                caret_script_tag(p, pos.offset),
-            )
-        });
+        let (full, direct, char_style, complex, script_hint, around) =
+            self.with_selection_doc(|doc| {
+                let Some(p) = doc.paragraph_at_path(&engine_path) else {
+                    let armed = pending.unwrap_or_default();
+                    return (armed.clone(), armed, None, false, "Arab", None);
+                };
+                let mut direct = if collapsed {
+                    let layer = doc.table_layer_at(&engine_path);
+                    doc.hidden_text()
+                        .in_table_cell(layer.as_ref())
+                        .typing_style(p, pos.offset, &doc.char_styles)
+                } else {
+                    p.style_at(pos.offset)
+                };
+                /* Backlog #11 — formatting armed for typing is the next text's
+                own; issue #801 — the character style among it brings its look. */
+                let mut styles = std::borrow::Cow::Borrowed(doc);
+                if let Some(mut patch) = pending {
+                    styles = char_style::defined_for(doc, &mut patch);
+                    direct = direct.merged_with(patch);
+                }
+                (
+                    /* Issue #558 — with the default character style;
+                    issue #356 — and a table cell's style layer. */
+                    styles.resolve_text_style_at(
+                        &engine_path,
+                        p.style_id.as_deref(),
+                        Some(&direct),
+                    ),
+                    direct.clone(),
+                    direct
+                        .char_style
+                        .filter(|id| styles.char_styles.get(id).is_some_and(|s| !s.is_default)),
+                    awaits_complex_script(p),
+                    caret_script_tag(p, pos.offset),
+                    doc.text_ground_at(&engine_path),
+                )
+            });
         /* Issues #359 / #104 / #249 — marked text reports (and toggles
         against) the twins it is laid out with, as Word's ribbon does: a
         caret in `w:sz="22" w:szCs="28"` Arabic shows 14 pt. */
         let complex = complex || full.forces_complex_script();
+        /* Issue #1019 — as `materialize_span` colours the text. */
+        let doc = self.undo.current();
+        let (box_color, box_ground) = self
+            .active_story
+            .part()
+            .map_or((None, None), |at| doc.text_box_look(&at));
+        let ground = full.fill().or(around).or(box_ground);
+        let automatic_color =
+            box_color.unwrap_or_else(|| automatic_text_color(ground.or_else(|| page_ground(doc))));
         CaretStyle {
             full,
             direct,
             char_style,
             complex,
             script_hint,
+            automatic_color,
         }
     }
 
@@ -19040,7 +19096,7 @@ impl Engine {
             caret.full.clone()
         };
         let default_size = self.layout_cfg.as_ref().map_or(16.0, |c| c.px_size);
-        let [r, g, b, a] = style.color.unwrap_or([0, 0, 0, 255]);
+        let [r, g, b, a] = style.color.unwrap_or(caret.automatic_color);
         let underline =
             engine_to_bridge_underline(style.underline.unwrap_or(engine::UnderlineStyle::None));
         TextAttrs {
@@ -23267,7 +23323,8 @@ impl Engine {
                 strike: r.strike,
                 font_size: r.font_size,
                 color: r.color.map(|c| [c.r, c.g, c.b, c.a]),
-                bg_color: r.bg_color.map(|c| [c.r, c.g, c.b, c.a]),
+                bg_color: None,
+                highlight: None,
                 font_family: r
                     .font_family
                     .as_deref()
@@ -23290,6 +23347,7 @@ impl Engine {
                 font_family_cs: None,
                 char_style: None,
             }
+            .with_color_behind(r.bg_color.map(|c| [c.r, c.g, c.b, c.a]))
             .with_cs_twins()
         });
         let based_on = if props.clear_based_on == Some(true) {
@@ -27094,6 +27152,7 @@ mod tests {
             para_defaults: Box::leak(Box::default()),
             charts: None,
             table_cell: false,
+            ground: None,
             measuring: false,
         }
     }
@@ -27140,6 +27199,7 @@ mod tests {
             para_defaults: Box::leak(Box::default()),
             charts: None,
             table_cell: false,
+            ground: None,
             measuring: false,
         };
         let mut para = engine::Paragraph {
@@ -27156,7 +27216,7 @@ mod tests {
                 ..Default::default()
             },
         });
-        let spans = build_style_spans(&para, sctx, 12.0, [0, 0, 0, 255], 1.0);
+        let spans = build_style_spans(&para, sctx, 12.0, 1.0);
         assert_eq!(spans.len(), 2);
         assert!(spans[0].bold && spans[0].italic, "direct folds OVER style");
         assert!((spans[0].px_size - 16.0).abs() < 0.01, "style size applies");
@@ -27219,6 +27279,7 @@ mod tests {
             para_defaults: Box::leak(Box::default()),
             charts: None,
             table_cell: false,
+            ground: None,
             measuring: false,
         };
         let theme: &'static engine::DocumentTheme = Box::leak(Box::new(theme));
@@ -27240,7 +27301,7 @@ mod tests {
         with as it is, and where the text is marked right-to-left. */
         let ids = |p: &engine::Paragraph, theme, key| -> Vec<(Option<String>, Option<String>)> {
             let families = |rtl| {
-                build_style_spans(p, ctx(theme, key, rtl), 12.0, [0, 0, 0, 255], 1.0)
+                build_style_spans(p, ctx(theme, key, rtl), 12.0, 1.0)
                     .into_iter()
                     .map(|s| s.font_family)
             };
@@ -27865,14 +27926,14 @@ mod tests {
             ..Default::default()
         };
         let k_before = paragraph_layout_key(&para, &cfg, 1.0, 300.0, empty_sctx());
-        let before = build_style_spans(&para, empty_sctx(), 12.0, [0, 0, 0, 255], 1.0);
+        let before = build_style_spans(&para, empty_sctx(), 12.0, 1.0);
         assert!(before.iter().all(|s| !s.caps_transform));
         let patch = engine::SpanStyle {
             caps: Some(true),
             ..Default::default()
         };
         let capped = para.apply_style(0, 5, patch);
-        let spans = build_style_spans(&capped, empty_sctx(), 12.0, [0, 0, 0, 255], 1.0);
+        let spans = build_style_spans(&capped, empty_sctx(), 12.0, 1.0);
         assert!(
             !spans.is_empty() && spans.iter().any(|s| s.caps_transform),
             "caps must materialize as caps_transform spans"
@@ -27901,13 +27962,13 @@ mod tests {
             ..Default::default()
         });
 
-        let base_spans = build_style_spans(&para, empty_sctx(), 24.0, [0, 0, 0, 255], 1.0);
+        let base_spans = build_style_spans(&para, empty_sctx(), 24.0, 1.0);
         assert_eq!(
             base_spans.len(),
             1,
             "an unstyled paragraph still gets one gap-fill span for apply_hyperlink_overlay to split"
         );
-        let overlaid = apply_hyperlink_overlay(base_spans, &para.hyperlinks, [0, 0, 0, 255]);
+        let overlaid = apply_hyperlink_overlay(base_spans, &para.hyperlinks);
         let linked_span = overlaid
             .iter()
             .find(|s| s.start == 10 && s.end == 17)
@@ -37376,6 +37437,15 @@ mod style_gallery_tests;
 /// document, laid out and read back.
 #[cfg(test)]
 mod word_look_tests;
+
+/// Issues #1019 / #1026 — automatic text colour, and highlights beside
+/// shading.
+#[cfg(test)]
+mod text_ground_tests;
+
+/// Issue #913 — toggle properties set in several styles.
+#[cfg(test)]
+mod toggle_levels_tests;
 
 /// Issue #407 — the command-boundary finiteness guard (`InvalidArgument`).
 #[cfg(test)]

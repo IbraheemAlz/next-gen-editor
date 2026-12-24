@@ -10,6 +10,7 @@
 //! formatting, without a name.
 
 use crate::html::{HtmlTarget, extract_attr, push_attr};
+use crate::text_ground::NO_COLOR;
 use crate::{SpanStyle, UnderlineStyle};
 
 const STYLE: &str = "data-nge-character-style";
@@ -24,7 +25,9 @@ pub(crate) fn push_attrs(own: &SpanStyle, out: &mut String) {
     let flag = |value: Option<bool>, on, off| value.map(|v| if v { on } else { off });
     let spelled = [
         own.color.map(|_| "color"),
-        own.bg_color.map(|_| "background"),
+        own.shading().map(|_| "background"),
+        (own.shading().is_none() && (own.highlight, own.bg_color) != (None, None))
+            .then_some("no-background"),
         own.font_family.as_ref().map(|_| "font"),
         own.font_size.map(|_| "size"),
         flag(own.bold, "bold", "no-bold"),
@@ -69,7 +72,8 @@ impl CharStyleSpan {
         for value in self.own.split_ascii_whitespace() {
             match value {
                 "color" => s.color = look.color,
-                "background" => s.bg_color = look.bg_color,
+                "background" => (s.highlight, s.bg_color) = (look.highlight, look.bg_color),
+                "no-background" => s = s.with_color_behind(Some(NO_COLOR)),
                 "font" => s.font_family.clone_from(&look.font_family),
                 "size" => s.font_size = look.font_size,
                 "bold" => s.bold = look.bold,

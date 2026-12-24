@@ -23,7 +23,9 @@
 //!   and `Emphasis` in an italic quotation come out upright, as in Word; an
 //!   explicit OFF in a style leaves the paragraph's value; a property the
 //!   document defaults turn on stays on; the run's own formatting is
-//!   absolute.
+//!   absolute. The paragraph level toggles a table style's the same way
+//!   (issue #913, [`crate::StyleCascade::run`]); one level's `basedOn` chain
+//!   does not toggle itself.
 //!
 //! **Built-in styles** ([`builtin_character_style`]). Word knows `Emphasis`,
 //! `Strong`, `Subtle Reference`, … whether or not `styles.xml` defines them.
@@ -218,31 +220,41 @@ fn with_toggles(style: SpanStyle, value: impl Fn(Toggle) -> Option<bool>) -> Spa
     }
 }
 
-/// `character` (a character style's folded formatting) over `below` (what
-/// the levels under it give the text): plain properties replace, toggle
+/// `style` (the folded formatting of one style and its chain) over `below`
+/// (what the levels under it give the text): plain properties replace, toggle
 /// properties toggle (module docs). `defaults` is the document's
 /// `<w:rPrDefault>`: a property it turns on stays on.
-pub(crate) fn over_paragraph_level(
+pub(crate) fn over_level_below(
     below: SpanStyle,
-    character: &SpanStyle,
+    style: &SpanStyle,
     defaults: Option<&SpanStyle>,
 ) -> SpanStyle {
-    let plain = SpanStyle {
-        /* A style's `<w:rPr>` names no character style. */
-        char_style: None,
-        /* Issue #852 — Word ignores `<w:rtl/>` in a character style
-        (measured 2026-12-24); a paragraph style's counts. */
-        rtl: below.rtl,
-        ..below.clone().merged_with(character.clone())
-    };
+    let plain = below.clone().merged_with(style.clone());
     with_toggles(plain, |toggle| {
         let under = toggle(&below);
-        if toggle(character) != Some(true) || defaults.and_then(toggle) == Some(true) {
+        if toggle(style) != Some(true) || defaults.and_then(toggle) == Some(true) {
             under
         } else {
             Some(under != Some(true))
         }
     })
+}
+
+/// [`over_level_below`] for a CHARACTER style.
+pub(crate) fn over_paragraph_level(
+    below: SpanStyle,
+    character: &SpanStyle,
+    defaults: Option<&SpanStyle>,
+) -> SpanStyle {
+    let rtl = below.rtl;
+    SpanStyle {
+        /* A style's `<w:rPr>` names no character style. */
+        char_style: None,
+        /* Issue #852 — Word ignores `<w:rtl/>` in a character style
+        (measured 2026-12-24); a paragraph style's counts. */
+        rtl,
+        ..over_level_below(below, character, defaults)
+    }
 }
 
 impl SpanStyle {

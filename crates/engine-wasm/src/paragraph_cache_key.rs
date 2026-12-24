@@ -40,6 +40,7 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
         underline,
         strike,
         bg_color,
+        highlight,
         font_family,
         font_family_cs,
         // A name: what the style gives the text is hashed resolved, where
@@ -73,6 +74,7 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
     underline.hash(h);
     strike.hash(h);
     bg_color.hash(h);
+    highlight.hash(h);
     font_family.hash(h);
     font_family_cs.hash(h);
     caps.hash(h);
@@ -348,6 +350,8 @@ pub(crate) fn paragraph_layout_key(
         tab_stops,
         // See `Paragraph::list_item` above.
         list_item: _,
+        // … but for the colour text without one takes on it
+        // (`StyleContext::automatic_color`, below).
         shading: _,
         shading_pattern: _,
         grab_bag: _,
@@ -458,11 +462,15 @@ pub(crate) fn paragraph_layout_key(
         // paragraph's `props`.
         table_styles: _,
         para_defaults: _,
+        // Issue #1019 — with the paragraph's shading: hashed below as the
+        // colour of its automatic text.
+        ground: _,
         charts,
         // Part of `StyleContext::break_rules`, hashed below.
         measuring: _,
     } = sctx;
     theme_key.hash(&mut h);
+    sctx.automatic_color(para).hash(&mut h);
     /* Issue #639 — the document's automatic tab grid (`scale` is hashed
     below). */
     sctx.default_tab_twips().hash(&mut h);

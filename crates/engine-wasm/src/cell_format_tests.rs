@@ -366,7 +366,7 @@ fn every_character_attribute_reaches_every_cell_of_a_rectangle() {
                 bg_color: Some(yellow),
                 ..patch()
             },
-            |s| s.bg_color == Some([255, 255, 0, 255]),
+            |s| s.highlight == Some([255, 255, 0, 255]),
         ),
         (
             "superscript",

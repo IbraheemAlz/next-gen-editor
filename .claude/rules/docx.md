@@ -1665,7 +1665,7 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   (`schema::source_markup::adopt_source_rpr_children`): a child whose
   source twin folds to the same model value keeps the source bytes
   (`<w:b w:val="false" />`, `<w:rFonts w:ascii="X" />` without the
-  regenerated `w:hAnsi`, `<w:highlight>` for a regenerated `<w:shd>`); a
+  regenerated `w:hAnsi`); a
   changed `<w:rFonts>` / `<w:u>` keeps its unowned attributes
   (`w:eastAsia`, `w:hint`, `w:color`); a source child the model reads as
   nothing (`<w:rFonts w:hint="cs"/>`, `<w:color w:val="auto"/>`) is
@@ -1728,8 +1728,7 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
 
 - `<w:vanish>` is `SpanStyle::vanish` (`None` unset, `Some(false)` an
   explicit off, written as `w:val="0"`), folded like bold (a character style
-  toggles the paragraph level, #801; a table style's layer does not toggle
-  yet, #913); `<w:spacing>` (twips), `<w:w>`
+  toggles the paragraph level, #801, and that one a table style's, #913); `<w:spacing>` (twips), `<w:w>`
   (percent, read with or without `%`) and `<w:position>` (half-points) of a
   run are `SpanStyle::advanced` (`engine::CharAdvanced`, clamped to Word's
   ranges on read; an explicit `0` / `100` is kept, it overrides a style). A

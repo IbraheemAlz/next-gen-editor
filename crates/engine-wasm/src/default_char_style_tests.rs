@@ -19,7 +19,7 @@ fn fixture() -> DocumentTree {
 fn spans(doc: &DocumentTree, i: u32) -> Vec<(bool, bool, f32)> {
     let sctx = StyleContext::of(doc);
     let para = doc.nth_paragraph(i).expect("paragraph");
-    build_style_spans(para, sctx, 12.0, [0, 0, 0, 255], 1.0)
+    build_style_spans(para, sctx, 12.0, 1.0)
         .iter()
         .map(|s| (s.bold, s.italic, s.px_size))
         .collect()

@@ -26,9 +26,10 @@
 //! included) except
 //!
 //! - the highlight ("the Clear Formatting command will not remove
-//!   highlighting", Microsoft). `<w:highlight>` and run shading share one
-//!   slot in the model, so run shading stays with it; a shading the character
-//!   style gives goes with the style (issue #801: the run only names it);
+//!   highlighting", Microsoft), and the run's shading with it: the highlight
+//!   tool writes the colours Word's highlighter lacks as shading
+//!   (`crate::text_ground`). What the character style gives goes with the
+//!   style (issue #801: the run only names it);
 //! - what is no look: the language and proofing, the script direction
 //!   (`<w:rtl/>`, `<w:cs/>`), structural marks, a recorded revision.
 //!
@@ -158,6 +159,7 @@ fn with_look(
 fn cleared_run(style: &SpanStyle) -> SpanStyle {
     SpanStyle {
         bg_color: style.bg_color,
+        highlight: style.highlight,
         lang: style.lang.clone(),
         rtl: style.rtl,
         grab_bag: with_look(&style.grab_bag, KEPT_RUN_CHILDREN, Vec::new()),

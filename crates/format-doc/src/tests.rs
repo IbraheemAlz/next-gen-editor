@@ -1303,7 +1303,7 @@ fn fonts_marks_and_the_remaining_character_sprms() {
     assert_eq!((caps.caps, caps.small_caps), (Some(true), Some(true)));
     assert_eq!(at("sup").vert_align, Some(VertAlign::Superscript));
     assert_eq!(at("sub").vert_align, Some(VertAlign::Subscript));
-    assert_eq!(at("lit").bg_color, Some([255, 255, 0, 255]));
+    assert_eq!(at("lit").highlight, Some([255, 255, 0, 255]));
     let mark = ps[1].mark_style.as_deref().expect("the mark's formatting");
     assert_eq!((mark.bold, mark.font_size), (Some(true), Some(20.0)));
     assert!(ps[0].mark_style.is_none());

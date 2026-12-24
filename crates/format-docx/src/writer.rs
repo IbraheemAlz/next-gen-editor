@@ -36,6 +36,7 @@ use crate::schema::source_markup::{
 };
 use crate::schema::wp_anchor::{emit_anchor_open, emit_effect_extent};
 use engine::char_styles::{CharacterStyle, DEFAULT_CHARACTER_STYLE, builtin_character_style};
+use engine::text_ground::highlight_name;
 use engine::{
     Alignment, Block, BorderStroke, CellBorders, CellWidth, DocumentTree, Field, FontFamily,
     Hyperlink, InlineKind, InlineObject, LineHeight, ParaProperties, Paragraph, PathStep, Revision,
@@ -290,9 +291,8 @@ impl PrChildren {
 }
 
 /// Emit a `<w:rPr>` block for `style`, or nothing when it is the default.
-/// Children follow the CT_RPr schema order (rFonts, b, i, strike, color, u,
-/// shd). A background colour is written as `<w:shd w:fill>` — that carries
-/// arbitrary hex, where `<w:highlight>` is limited to a named palette.
+/// Children follow the CT_RPr schema order (rFonts, b, i, strike, color,
+/// highlight, u, shd).
 /// Issue #84 — grab-bag fragments (`<w:lang>`, `<w:fitText>`, …)
 /// interleave at their own schema rank.
 fn emit_rpr(style: &SpanStyle, out: &mut String) {
@@ -469,6 +469,14 @@ fn rpr_children(style: &SpanStyle) -> PrChildren {
     measure("w:spacing", advanced.spacing_twips.map(i64::from));
     measure("w:w", advanced.scale_pct.map(i64::from));
     measure("w:position", advanced.position_half_pt.map(i64::from));
+    /* Issue #1026 — by its name; "none" for a colour that has none. */
+    if let Some(highlight) = style.highlight {
+        let name = highlight_name(highlight).unwrap_or("none");
+        ch.push(
+            rank(b"w:highlight"),
+            format!("<w:highlight w:val=\"{name}\"/>"),
+        );
+    }
     /* `<w:u w:val="…"/>` — emit only when the variant is visible. The
     explicit `none` round-trips when the engine carries it (overrides an
     inherited underline); a sticky `Some(None)` is rare but legal. */
@@ -484,8 +492,8 @@ fn rpr_children(style: &SpanStyle) -> PrChildren {
         ch.push(rank(b"w:u"), format!("<w:u w:val=\"{v}\"/>"));
     }
     if style.bg_color.is_some() {
-        /* "No highlight" is `auto`: a file has no transparent black. */
-        let fill = style.shading().map_or("auto".to_owned(), |[r, g, b, _]| {
+        /* "None" is `auto`: a file has no transparent black. */
+        let fill = style.fill().map_or("auto".to_owned(), |[r, g, b, _]| {
             format!("{r:02X}{g:02X}{b:02X}")
         });
         ch.push(
