@@ -943,7 +943,7 @@ fn emit_paragraph_style(id: &str, def: &engine::ParagraphStyle, out: &mut String
     /* Issue #451 — the style's list binding (`List Bullet`, a numbered
     heading) is its `<w:numPr>`, in schema order with the rest. */
     emit_ppr(&def.para, None, def.para.list_item, None, None, out);
-    emit_rpr(&def.run, out);
+    emit_style_rpr(&def.run, out);
     out.push_str("</w:style>");
 }
 
@@ -962,8 +962,23 @@ fn emit_character_style(def: &CharacterStyle, out: &mut String) {
         },
         out,
     );
-    emit_rpr(&def.run, out);
+    emit_style_rpr(&def.run, out);
     out.push_str("</w:style>");
+}
+
+/// The `<w:rPr>` of a style. A run brings the bytes of what is only read of it
+/// along; a style keeps none, so its kerning is written from what was read
+/// (issue #912: the styles of a `.doc`).
+fn emit_style_rpr(run: &SpanStyle, out: &mut String) {
+    let mut run = run.clone();
+    let kept = engine::GrabBag::fragments_of(&run.grab_bag);
+    if let Some(from) = run.typography.kern_from_half_pt
+        && !kept.iter().any(|f| fragment_qname(f) == b"w:kern")
+    {
+        let kern = format!("<w:kern w:val=\"{from}\"/>");
+        engine::GrabBag::push_into(&mut run.grab_bag, kern.into_bytes());
+    }
+    emit_rpr(&run, out);
 }
 
 /// What a `<w:style>` says before its properties.

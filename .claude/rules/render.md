@@ -91,6 +91,8 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   with alef). A FILE that says nothing means neither
   (`Typography::OF_SILENCE`, laid under its styles by
   `word_defaults::complete_run_defaults`); text no file speaks for has both.
+  The number of a note follows its text (`shape_mark`), the numbers of lines in
+  the margin (`decor.rs`) do not yet.
   Word's Arial, Times New Roman and Cambria have no ligatures: a face that
   stands in for them must have none in `liga` either (tested).
 - **Kashida sites are cluster JUNCTIONS (issue #700).**
@@ -157,7 +159,10 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   are SQUEEZED when that takes one more word on the line (#1241, measured on
   2,800 line ends; compatibility mode 15): each by at most a quarter, and by
   less than half of what it would gain without the word
-  (`break_rules::takes_by_squeezing`, the last line too). A soft break
+  (`break_rules::takes_by_squeezing`, the last line too). Spaces of different
+  widths share the room of a line by their widths up to half of them, the rest
+  alike (`break_rules::SpaceShares`, #1363, measured). `word_line_ends_tests`
+  holds Word's own line ends. A soft break
   (U+2028, `<w:cr/>`) stretches the line it ends like a wrapped one, at its
   spaces only (no Kashida), unless `<w:doNotExpandShiftReturn/>`
   (`DocumentSettings::do_not_expand_shift_return`); what a break character

@@ -128,6 +128,43 @@ pub(crate) fn drop_inert_advances(
     }
 }
 
+/// Issue #1363 — how the spaces of a justified line share the room it has, or
+/// lacks: up to half of its width a space grows, and shrinks, in proportion to
+/// its width, and what is left after that goes to all of them alike. Measured in
+/// Word's own PDF, on 102 lines that hold spaces of 8 and of 14 pt text
+/// (`tools/layout-compare`, `make_probes.py`, `justify-more`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct SpaceShares {
+    /// Of a space's own width.
+    by_width: f32,
+    /// On top of that, whatever its width.
+    alike: f32,
+}
+
+impl SpaceShares {
+    /// The shares of `extra`, which is less than nothing in a squeezed line, for
+    /// spaces of these `widths`. `None`: there is no space.
+    pub(crate) fn of(widths: &[f32], extra: f32) -> Option<Self> {
+        let first = *widths.first()?;
+        let together: f32 = widths.iter().sum();
+        /* Equally wide spaces share alike, by either half of the rule. */
+        let by_width = if together <= 0.0 || widths.iter().all(|w| *w == first) {
+            0.0
+        } else {
+            (extra / together).min(0.5)
+        };
+        Some(SpaceShares {
+            by_width,
+            alike: (extra - by_width * together) / widths.len() as f32,
+        })
+    }
+
+    /// What a space `width` wide gets.
+    pub(crate) fn at(self, width: f32) -> f32 {
+        self.by_width * width + self.alike
+    }
+}
+
 /// Issue #603 — the ONE white space justification stretches, as in Word:
 /// U+0020. A no-break space, an em space, an ideographic space … keep the
 /// width they were typed for, and a tab the one its stop gives it.
