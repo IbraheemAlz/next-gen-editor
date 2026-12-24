@@ -7,9 +7,12 @@
 
 use super::*;
 use crate::composition_style_tests::{document, paragraph, park};
+use crate::geometry_window::PAGES_READ;
+use crate::incremental_layout::tally;
 use crate::incremental_layout_tests::place;
 use crate::review_record_tests::{open, p, track};
 use crate::story_tab_tests::apply as send;
+use crate::tests::test_engine_with_doc;
 use crate::varied_documents::{Rng, With, varied_document};
 use bridge::HeaderFooterArea as Area;
 use format_docx::test_fixtures as fixtures;
@@ -456,6 +459,66 @@ fn composing_in_a_story_a_view_and_a_form() {
     check(&mut e, "My", "over the first word of a control");
     let text = e.undo.current().paragraph_text(1).expect("text");
     assert_eq!(text, "Name: My name here.");
+}
+
+/// Issue #922 — a letter an input method composes costs what a typed one does:
+/// its own paragraph is laid out, on its own pages, however long the document.
+#[test]
+fn a_composed_letter_costs_what_a_typed_one_does() {
+    let text = "many words that fill a line of the page ".repeat(12);
+    let doc = DocumentTree::from_paragraphs((0..300).map(|_| text.clone()));
+    let mut e = test_engine_with_doc(doc);
+    e.lazy_layout.min_target_y = 1.0e9;
+    let cost = |e: &mut Engine, cmd: Command| {
+        let count = |e: &Engine| {
+            let laid_out = e.layout_cache.borrow().observed().paragraph_misses;
+            (laid_out, tally(), PAGES_READ.get())
+        };
+        let before = count(e);
+        apply(e, cmd);
+        e.ensure_layout_snapshot(e.scale(), true, e.band_target())
+            .expect("a layout");
+        let after = count(e);
+        assert_eq!(after.1.lost, before.1.lost, "a rule is missing");
+        let snap = e.layout_snapshot.borrow();
+        let pages = snap.as_ref().expect("a layout").pages.len();
+        assert!(pages > 40, "{pages}");
+        (
+            after.0 - before.0,
+            after.1.fresh_pages - before.1.fresh_pages,
+            after.2 - before.2,
+        )
+    };
+    let update = |text: &str| Command::UpdateComposition {
+        text: text.to_string(),
+        target_range: None,
+    };
+    let start = bpos_top(150, 4);
+    select(&mut e, start.clone(), start);
+    cost(&mut e, Command::BeginComposition { at: None });
+    cost(&mut e, Command::EndComposition { commit: false });
+    let typed = cost(
+        &mut e,
+        Command::InsertText {
+            at: None,
+            text: "a".into(),
+        },
+    );
+    assert_eq!(typed.0, 1, "a typed letter: its paragraph");
+    assert!((1..=3).contains(&typed.1), "a typed letter: {typed:?}");
+    cost(&mut e, Command::BeginComposition { at: None });
+    for (cmd, what) in [
+        (update("k"), "the first letter"),
+        (update("ka"), "the second letter"),
+        (update("k"), "a letter less"),
+        (update("か"), "another word"),
+        (Command::EndComposition { commit: true }, "the commit"),
+    ] {
+        let composed = cost(&mut e, cmd);
+        assert!(composed.0 <= typed.0, "{what}: {composed:?}, {typed:?}");
+        assert!(composed.1 <= typed.1 + 1, "{what}: {composed:?}, {typed:?}");
+        assert!(composed.2 <= typed.2 + 2, "{what}: {composed:?}, {typed:?}");
+    }
 }
 
 /// The carets of a composition: in front of the text, where the windows of an
