@@ -409,3 +409,29 @@ fn a_list_item_goes_back_to_the_indent_of_its_list() {
     assert_eq!(settings(&back, 0).indent, list);
     assert!(own(&back).0.indent == Indent::default());
 }
+
+/// Issue #1143 — a session keeps "off" apart from "nothing said"; the `false`
+/// of an older build, which could not, is the latter.
+#[test]
+fn a_session_keeps_a_page_break_that_is_off() {
+    #[derive(serde::Serialize)]
+    struct Older {
+        page_break_before: bool,
+    }
+    let read = |bytes: &[u8]| {
+        let props: ParaProperties = rmp_serde::from_slice(bytes).expect("decode");
+        props.page_break_before
+    };
+    for page_break_before in [None, Some(false), Some(true)] {
+        let said = ParaProperties {
+            page_break_before,
+            ..Default::default()
+        };
+        let bytes = rmp_serde::to_vec_named(&said).expect("encode");
+        assert_eq!(read(&bytes), page_break_before);
+    }
+    for (page_break_before, means) in [(false, None), (true, Some(true))] {
+        let bytes = rmp_serde::to_vec_named(&Older { page_break_before }).expect("encode");
+        assert_eq!(read(&bytes), means);
+    }
+}

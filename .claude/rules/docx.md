@@ -1507,9 +1507,9 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
 ## `settings.xml` toggles are patched only when they change (issue #354)
 
 `settings.xml` rides the passthrough; `parts::settings::parse_settings_xml`
-is its ONE parse. The writer owns four toggles (`writer_settings_patch.rs`:
+is its ONE parse. The writer owns five toggles (`writer_settings_patch.rs`:
 `evenAndOddHeaders`, `trackRevisions`, `mirrorMargins`,
-`displayBackgroundShape` (#860)) and compares each
+`displayBackgroundShape` (#860), `autoHyphenation` (#1215)) and compares each
 live value with what that parse reads from the SOURCE part — not
 `settings_dirty`: equal → bytes kept (any spelling); on → every
 occurrence removed and the bare element inserted at its CT_Settings rank

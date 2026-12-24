@@ -4660,13 +4660,15 @@ impl Indent {
         out
     }
 
-    /// `self` with its explicit zeros kept only where `beneath` indents: a
-    /// zero over nothing would only be written as a needless `w:left="0"`.
-    pub fn zeros_over(self, beneath: &Indent) -> Indent {
+    /// `self` with its explicit zeros kept only where `beneath` indents or the
+    /// paragraph had one before (`was`, its own indent): a new zero over
+    /// nothing would only be written as a needless `w:left="0"`.
+    pub fn zeros_over(self, beneath: &Indent, was: &Indent) -> Indent {
         let mut out = self;
-        out.zero.start &= beneath.start_twips != 0;
-        out.zero.end &= beneath.end_twips != 0;
-        out.zero.first_line &= beneath.first_line_twips != 0 || beneath.hanging_twips != 0;
+        out.zero.start &= was.zero.start || beneath.start_twips != 0;
+        out.zero.end &= was.zero.end || beneath.end_twips != 0;
+        out.zero.first_line &=
+            was.zero.first_line || beneath.first_line_twips != 0 || beneath.hanging_twips != 0;
         out
     }
 
@@ -10971,9 +10973,8 @@ impl DocumentTree {
             let style = cascade
                 .para(&self.style_defaults, para.style_id.as_deref())
                 .indent;
-            let own = want
-                .over(para.direct_overrides.indent)
-                .zeros_over(&para.indent_beneath(style));
+            let was = para.direct_overrides.indent;
+            let own = want.over(was).zeros_over(&para.indent_beneath(style), &was);
             para.props.indent = own.over(style);
             /* Sprint 12 (#11) — shadow into direct_overrides. */
             para.direct_overrides.indent = own;

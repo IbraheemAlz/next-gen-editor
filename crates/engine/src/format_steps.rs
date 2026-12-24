@@ -236,7 +236,8 @@ impl DocumentTree {
                         let style = cascade
                             .para(&self.style_defaults, para.style_id.as_deref())
                             .indent;
-                        let indent = indent.zeros_over(&para.indent_beneath(style));
+                        let indent = indent
+                            .zeros_over(&para.indent_beneath(style), &para.direct_overrides.indent);
                         para.props.indent = indent;
                         para.direct_overrides.indent = indent;
                     }

@@ -1334,10 +1334,7 @@ fn serialize_paragraph_body(para: &Paragraph, out: &mut String, hyperlink_rel_ma
         /* Issues #556 / #560 — regenerated with nothing to splice into:
         what the paragraph only inherits from its style cascade
         (docDefaults, its style's chain, `Normal` for no style) stays on
-        `styles.xml`. (A splice needs no such step: the recorded side is
-        cascaded through the same styles, an edited or newly applied one
-        included (issue #841, `StyleCascade::recompute`), so those children
-        compare equal and keep the source's absence.) */
+        `styles.xml`. */
         sp => emit_ppr(
             without_inherited(para, &props).as_ref().unwrap_or(&props),
             para.style_id.as_deref(),
@@ -1571,94 +1568,100 @@ fn direction_is_inherited(para: &Paragraph) -> bool {
 /// caller. The list binding needs no step here: `emit_ppr` is given the
 /// paragraph's OWN `<w:numPr>` (`Paragraph::direct_list_binding`, issue
 /// #630), so a list only its style binds stays on `styles.xml`. A splice
-/// needs no such step either: its
-/// recorded side was cascaded through the same styles, so the inherited
-/// children compare equal and keep the source's absence. `None` when
+/// needs it on both of its sides ([`splice_source_ppr`]). `None` when
 /// nothing changes — inside [`write_docx`] only, whose output carries the
 /// style table.
 fn without_inherited(para: &Paragraph, props: &ParaProperties) -> Option<ParaProperties> {
     WRITE_INHERITED_PROPS.with(|c| {
         let table = c.borrow();
         let inherited = table.as_ref()?.of(para.style_id.as_deref());
-        let direct = &para.direct_overrides;
-        let mut p = props.clone();
-        /* Clear `$field` (to "not written") when `p` holds exactly the
-        cascade's value and nothing direct set it. */
-        macro_rules! omit {
-            ($($field:ident),+ ; $direct_unset:expr) => {
-                if ($(&p.$field,)+) == ($(&inherited.$field,)+) && $direct_unset {
-                    $(p.$field = Default::default();)+
-                }
-            };
-        }
-        /* Exhaustive: a new `ParaProperties` field does not compile here
-        until it is classified. */
-        let ParaProperties {
-            alignment: _,
-            indent: _,
-            spacing: _,
-            spacing_zero: _,
-            auto_spacing: _,
-            line_height: _,
-            keep_next: _,
-            keep_lines: _,
-            page_break_before: _,
-            tab_stops: _,
-            shading: _,
-            shading_pattern: _,
-            borders: _,
-            border_spelling: _,
-            // `direction_is_inherited` (issue #202).
-            direction: _,
-            // `emit_ppr` writes `Paragraph::direct_list_binding` (#630).
-            list_item: _,
-            // Direct only: style definitions carry no bag (issue #84).
-            grab_bag: _,
-            // Issue #382 — direct only, like the bag; the `<w:pPrChange>`
-            // element itself rides `grab_bag`.
-            change: _,
-            // Read-only, cleared by `serialize_paragraph_body`.
-            outline_level: _,
-            widow_control: _,
-            contextual_spacing: _,
-            suppress_auto_hyphens: _,
-            suppress_line_numbers: _,
-        } = props;
-        omit!(alignment; direct.alignment.is_none());
-        /* Issue #819 — each part of the indent on its own. */
-        p.indent = p.indent.without_inherited(&inherited.indent, &direct.indent);
-        /* Issue #623 — `<w:spacing>` cascades per attribute, so each gap
-        is left out on its own. */
-        if !direct.names_space_before()
-            && p.spacing.before_twips == inherited.spacing.before_twips
-        {
-            p.spacing.before_twips = 0;
-            p.spacing_zero.before = false;
-        }
-        if !direct.names_space_after() && p.spacing.after_twips == inherited.spacing.after_twips {
-            p.spacing.after_twips = 0;
-            p.spacing_zero.after = false;
-        }
-        /* Issue #818 — the automatic gaps likewise, each on its own. */
-        if direct.auto_spacing.before.is_none()
-            && p.auto_spacing.before == inherited.auto_spacing.before
-        {
-            p.auto_spacing.before = None;
-        }
-        if direct.auto_spacing.after.is_none()
-            && p.auto_spacing.after == inherited.auto_spacing.after
-        {
-            p.auto_spacing.after = None;
-        }
-        omit!(line_height; direct.line_height.is_none());
-        omit!(keep_next; direct.keep_next.is_none());
-        omit!(keep_lines; direct.keep_lines.is_none());
-        omit!(page_break_before; direct.page_break_before.is_none());
-        p.tab_stops = own_tab_stops(&p.tab_stops, &direct.tab_stops, &inherited.tab_stops);
-        omit!(shading, shading_pattern; direct.shading.is_none() && direct.shading_pattern.is_none());
-        omit!(borders, border_spelling; direct.borders.is_none());
-        (p != *props).then_some(p)
+        let own = own_props(props, &para.direct_overrides, inherited);
+        (own != *props).then_some(own)
     })
+}
+
+/// `shown` without the values that are the styles' (`inherited`) and that the
+/// paragraph does not say itself (`direct`).
+fn own_props(
+    shown: &ParaProperties,
+    direct: &ParaProperties,
+    inherited: &ParaProperties,
+) -> ParaProperties {
+    let mut p = shown.clone();
+    /* Clear `$field` (to "not written") when `p` holds exactly the
+    cascade's value and nothing direct set it. */
+    macro_rules! omit {
+        ($($field:ident),+ ; $direct_unset:expr) => {
+            if ($(&p.$field,)+) == ($(&inherited.$field,)+) && $direct_unset {
+                $(p.$field = Default::default();)+
+            }
+        };
+    }
+    /* Exhaustive: a new `ParaProperties` field does not compile here
+    until it is classified. */
+    let ParaProperties {
+        alignment: _,
+        indent: _,
+        spacing: _,
+        spacing_zero: _,
+        auto_spacing: _,
+        line_height: _,
+        keep_next: _,
+        keep_lines: _,
+        page_break_before: _,
+        tab_stops: _,
+        shading: _,
+        shading_pattern: _,
+        borders: _,
+        border_spelling: _,
+        // `direction_is_inherited` (issue #202).
+        direction: _,
+        // `emit_ppr` writes `Paragraph::direct_list_binding` (#630).
+        list_item: _,
+        // Direct only: style definitions carry no bag (issue #84).
+        grab_bag: _,
+        // Issue #382 — direct only, like the bag; the `<w:pPrChange>`
+        // element itself rides `grab_bag`.
+        change: _,
+        // Read-only, cleared by `serialize_paragraph_body`.
+        outline_level: _,
+        widow_control: _,
+        contextual_spacing: _,
+        suppress_auto_hyphens: _,
+        suppress_line_numbers: _,
+    } = shown;
+    omit!(alignment; direct.alignment.is_none());
+    /* Issue #819 — each part of the indent on its own. */
+    p.indent = p
+        .indent
+        .without_inherited(&inherited.indent, &direct.indent);
+    /* Issue #623 — `<w:spacing>` cascades per attribute, so each gap
+    is left out on its own. */
+    if !direct.names_space_before() && p.spacing.before_twips == inherited.spacing.before_twips {
+        p.spacing.before_twips = 0;
+        p.spacing_zero.before = false;
+    }
+    if !direct.names_space_after() && p.spacing.after_twips == inherited.spacing.after_twips {
+        p.spacing.after_twips = 0;
+        p.spacing_zero.after = false;
+    }
+    /* Issue #818 — the automatic gaps likewise, each on its own. */
+    if direct.auto_spacing.before.is_none()
+        && p.auto_spacing.before == inherited.auto_spacing.before
+    {
+        p.auto_spacing.before = None;
+    }
+    if direct.auto_spacing.after.is_none() && p.auto_spacing.after == inherited.auto_spacing.after {
+        p.auto_spacing.after = None;
+    }
+    omit!(line_height; direct.line_height.is_none());
+    omit!(keep_next; direct.keep_next.is_none());
+    omit!(keep_lines; direct.keep_lines.is_none());
+    omit!(page_break_before; direct.page_break_before.is_none());
+    p.tab_stops = own_tab_stops(&p.tab_stops, &direct.tab_stops, &inherited.tab_stops);
+    omit!(shading, shading_pattern; direct.shading.is_none() && direct.shading_pattern.is_none());
+    omit!(borders, border_spelling; direct.borders.is_none());
+    p
 }
 
 /// Issue #1073 — the tab stops a paragraph that shows `shown` has to spell
@@ -1722,6 +1725,9 @@ fn source_ppr_is_current(sp: &SourcePPr, para: &Paragraph) -> bool {
         (a split's left half inherits it): never replayed whole. */
         && !sp.xml.windows(9).any(|w| w == b"<w:sectPr")
         && sp.props == para.props
+        /* Issue #1214 — a value given back to a style that says the same
+        shows nothing, and leaves the bytes all the same. */
+        && (sp.direct.as_deref()).is_none_or(|said| *said == para.direct_overrides)
         && sp.style_id == para.style_id
         /* Issue #630 — the bytes spell the paragraph's own binding. */
         && sp.list_item == para.direct_list_binding()
@@ -1745,22 +1751,20 @@ fn splice_source_ppr(sp: &SourcePPr, para: &Paragraph, live: &ParaProperties) ->
     }
     let mut rec = sp.props.clone();
     let mut live = Cow::Borrowed(live);
-    /* Issue #1073 — both sides with the stops the paragraph spells itself:
-    a `<w:tabs>` that changes never takes the style's along. */
+    /* Both sides with what the paragraph says itself; the recorded one is
+    cascaded through the styles of now (issue #841). A child that changes
+    never takes the style's part along (#1073), and a value the paragraph
+    gave up leaves the source too: written as the style's it would hold off
+    the next change of the style (#1214). `direct` is missing in an old
+    snapshot only. */
+    let said = sp.direct.as_deref().unwrap_or(&para.direct_overrides);
     WRITE_INHERITED_PROPS.with(|c| {
         let table = c.borrow();
         let Some(inherited) = table.as_ref().map(|t| t.of(para.style_id.as_deref())) else {
             return;
         };
-        let own = |shown: &[TabStop], direct: Option<&ParaProperties>| {
-            let direct = direct.map_or(&[][..], |d| &d.tab_stops);
-            own_tab_stops(shown, direct, &inherited.tab_stops)
-        };
-        rec.tab_stops = own(&rec.tab_stops, sp.direct.as_deref());
-        let stops = own(&live.tab_stops, Some(&para.direct_overrides));
-        if stops != live.tab_stops {
-            live.to_mut().tab_stops = stops;
-        }
+        rec = own_props(&rec, said, inherited);
+        live = Cow::Owned(own_props(&live, &para.direct_overrides, inherited));
     });
     let live_children = ppr_children(
         &live,
@@ -1775,10 +1779,12 @@ fn splice_source_ppr(sp: &SourcePPr, para: &Paragraph, live: &ParaProperties) ->
     rec.suppress_auto_hyphens = None;
     rec.suppress_line_numbers = None;
     /* The live direction was dropped as inherited from the style
-    (issue #202): the same value recorded is inherited too. */
+    (issue #202): the same value recorded is inherited too, unless the
+    source says it itself. */
     if live.direction.is_none()
         && para.props.direction.is_some()
         && sp.props.direction == para.props.direction
+        && said.direction.is_none()
     {
         rec.direction = None;
     }

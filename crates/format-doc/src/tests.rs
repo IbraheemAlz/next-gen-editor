@@ -1402,7 +1402,10 @@ fn keep_page_break_widow_and_outline_sprms() {
             ]),
         )
         .styled(1),
-        Para::new(vec![run("restyled", Vec::new())], sprm::paragraph_style(1)),
+        Para::new(
+            vec![run("restyled", Vec::new())],
+            cat(&[sprm::paragraph_style(1), sprm::page_break_before(false)]),
+        ),
     ];
     let doc = import(&spec).document;
     let ps = paragraphs(&doc);
@@ -1414,6 +1417,7 @@ fn keep_page_break_widow_and_outline_sprms() {
     assert_eq!(p.outline_level, Some(9), "held to body text");
     assert_eq!(ps[1].style_id.as_deref(), Some("Heading1"));
     assert_eq!(ps[1].props.keep_next, Some(true));
+    assert_eq!(ps[1].props.page_break_before, Some(false), "said, and off");
 }
 
 /// A physical justification (sprmPJc80) is read against the direction
