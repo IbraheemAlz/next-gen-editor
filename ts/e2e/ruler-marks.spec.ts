@@ -46,18 +46,20 @@ test('a number stands that many inches from where the lines begin, from both sid
 
     for (const way of [1, -1]) {
         await settle(page);
-        const at = await page.evaluate(() => {
+        const at = await page.evaluate((way) => {
             const middle = (el: Element) => {
                 const box = el.getBoundingClientRect();
                 return box.left + box.width / 2;
             };
             const numbers = [...document.querySelectorAll('.nge-ruler__tick-label')];
+            /* The bar of the caret lies on the side of the next letter (#1233). */
+            const bar = document.querySelector('.editor-page .caret')!.getBoundingClientRect();
             return {
                 begins: middle(document.querySelector('.nge-ruler__handle--left-indent')!),
-                caret: document.querySelector('.editor-page .caret')!.getBoundingClientRect().left,
+                caret: way === 1 ? bar.left : bar.right,
                 numbers: numbers.map((el) => [Number(el.textContent), middle(el)] as const),
             };
-        });
+        }, way);
         expect(Math.abs(at.begins - at.caret)).toBeLessThan(2);
         expect(at.numbers.map(([n]) => n).sort()).toEqual([1, 2, 3, 4, 5, 6]);
         for (const [n, x] of at.numbers) {
