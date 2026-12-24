@@ -373,8 +373,8 @@ fn a_comment_on_ones_own_insertion_moves_with_it() {
     let mut e = open(&fixtures::settings_docx(&p("One. "), A4, "", ""));
     e.review_date = "2026-12-01T10:00:00Z".into();
     track(&mut e, true);
-    let at = Some(bpos_top(0, 5));
-    let text = "Two.".into();
+    select(&mut e, range((0, 5), (0, 5)));
+    let (at, text) = (None, "Two.".into());
     done(apply(&mut e, Command::InsertText { at, text }));
     done(apply(
         &mut e,
