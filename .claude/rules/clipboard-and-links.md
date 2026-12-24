@@ -51,10 +51,20 @@ paths:
 - **What a table's style makes of the text in a cell** (`html_cell_text`) stands on one `<span>` per paragraph;
   `data-nge-given` lets our paste drop it where the table gets it from its style again.
 - **How a paragraph looks (#1085) is `html_para_look`, both ways.** The CSS says everything it shows; `data-nge-own`
-  says which of it is the paragraph's own. A target that knows the style (by id and name, else by name; a Word
-  built-in it lacks comes along) takes only the own values, the rest is its style's there. Where the style is
+  says which of it is the paragraph's own. A target that knows the style (the next rule) takes only the own values,
+  the rest is its style's there. Where the style is
   unknown its look becomes direct formatting and the text's look comes on one span, `data-nge-given="style"`.
   Never store a CSS value as it is: `beyond` keeps what the target's style does not already give.
+- **A copy brings the styles its text is in (#1301, `html_styles.rs`),** with those they lean on (`basedOn`, `next`,
+  `link`) and their lists: a small package in `data-nge-styles` on its first element, written and read through the
+  filter of the objects (`format-docx/src/clipboard/styles.rs`). A style that says what Word says stays behind, and so
+  does the default one of each kind. A paste goes by the NAME: the target's style of that name, whatever it looks like;
+  in a document that comes from no file, Word's; else the one that came, under an id that is free there. Text, tables
+  and the text of objects ask `HtmlTarget::{paragraph_style, character_style, table_style}`, nobody else looks one up.
+  What nothing is in afterwards goes again (`without_idle_styles`). Its definition stays as its file wrote it
+  (`ParagraphStyle::source_xml`) and is saved like that, with what was changed since. A number that the style gave is the
+  style's matter here too: `data-nge-own` says `list:style`, and the paragraph has the list its style has here, or none.
+  Not measured in Word: the id.
 - **Whose CSS it is decides what counts** (`html_para_look::Origin`): word processors mean every value, a web page
   only its indents and the lines around a paragraph; its gaps and its line height are the page's. Google Docs counts
   lines from 1.2; Word for the web says the line height in `data-ccp-props` only. In a list the indents are the list's.

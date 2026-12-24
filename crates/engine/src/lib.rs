@@ -527,7 +527,7 @@ mod next_style_tests;
 mod own_styles;
 #[cfg(test)]
 mod own_styles_tests;
-pub use own_styles::{NewStyle, StyleKind, StyleRefusal};
+pub use own_styles::{NewStyle, StyleKind, StyleRefusal, is_style_of_word};
 /// What a style says, and a change of it (issue #1348).
 mod style_change;
 mod style_family;
@@ -753,6 +753,7 @@ mod html_picture;
 /// The one reader of pasted HTML and `.html` files.
 mod html_reader;
 mod html_run;
+mod html_styles;
 mod html_table;
 mod html_tags;
 /// Issue #1038 — breaks, tabs and spaces of text in HTML.
@@ -1243,9 +1244,8 @@ pub struct ParagraphStyle {
     pub is_default: bool,
     /// Issue #658 — `<w:uiPriority>` / `<w:qFormat>` / `<w:semiHidden>` /
     /// `<w:unhideWhenUsed>` / `<w:hidden>`: whether and where a style
-    /// menu lists this style ([`DocumentTree::style_gallery`]). Read-only:
-    /// no command edits it. Skipped when unset, so a pre-#658 snapshot
-    /// (and every engine-authored style) encodes unchanged.
+    /// menu lists this style ([`DocumentTree::style_gallery`]). Skipped when
+    /// unset, so a pre-#658 snapshot encodes unchanged.
     #[serde(skip_serializing_if = "StyleGallery::is_unset")]
     pub gallery: StyleGallery,
     /// Issue #801 — `<w:link w:val>`: the character style that is this
@@ -1254,6 +1254,11 @@ pub struct ParagraphStyle {
     /// Skipped when `None`, so an older snapshot encodes unchanged.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
+    /// Issue #1301 — the element of a style a paste brought: a save writes it
+    /// with what was changed since. `None` for a style of the file, whose
+    /// element is in the file's part, and for one made here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_xml: Option<String>,
 }
 
 /// Phase 8a — author, date and text of one entry of `word/comments.xml`.
@@ -17953,6 +17958,7 @@ mod tests {
                 link: None,
                 is_default: false,
                 gallery: StyleGallery::default(),
+                source_xml: None,
             },
         );
         d
@@ -18037,6 +18043,7 @@ mod tests {
                 link: None,
                 is_default: false,
                 gallery: StyleGallery::default(),
+                source_xml: None,
             },
         );
         d.styles.insert(
@@ -18055,6 +18062,7 @@ mod tests {
                 link: None,
                 is_default: false,
                 gallery: StyleGallery::default(),
+                source_xml: None,
             },
         );
         let p0 = LogicalPos {
@@ -18966,6 +18974,7 @@ mod tests {
                 link: None,
                 is_default: false,
                 gallery: StyleGallery::default(),
+                source_xml: None,
             },
         );
         let mut para = doc.nth_paragraph(0).unwrap().clone();

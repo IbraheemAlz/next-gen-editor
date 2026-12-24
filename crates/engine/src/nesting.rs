@@ -402,7 +402,7 @@ impl DocumentTree {
 
 /// `blocks` and every block in the table cells and the text boxes they hold,
 /// in no particular order.
-fn for_each_block_within<'a>(
+pub(crate) fn for_each_block_within<'a>(
     blocks: impl IntoIterator<Item = &'a Block>,
     f: &mut dyn FnMut(&'a Block),
 ) {

@@ -80,6 +80,9 @@ pub struct CharacterStyle {
     /// Where a style menu lists it ([`DocumentTree::character_gallery`]).
     #[serde(skip_serializing_if = "StyleGallery::is_unset")]
     pub gallery: StyleGallery,
+    /// Issue #1301 — as [`crate::ParagraphStyle::source_xml`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_xml: Option<String>,
 }
 
 /// [`DocumentTree::char_styles`]: by `w:styleId`.
@@ -165,6 +168,7 @@ pub fn builtin_character_style(id: &str, default: &str) -> Option<CharacterStyle
         link: None,
         is_default,
         gallery: builtin_character_gallery(name),
+        source_xml: None,
     })
 }
 
@@ -472,6 +476,7 @@ impl DocumentTree {
                     ui_priority: self.styles[id].gallery.ui_priority,
                     ..StyleGallery::default()
                 },
+                source_xml: None,
             },
         );
         if let Some(style) = self.styles.get_mut(id) {

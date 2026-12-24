@@ -850,23 +850,19 @@ fn painted_cell<'p>(
 
 /* ---- reading ----------------------------------------------------------- */
 
-/// Read a pasted table's own attributes (`style` its
-/// `data-nge-table-style`, `list` its `data-nge-table`) into `props`, which
-/// hold what its CSS says. `true` when the table inherits in `target` what
-/// it inherited where it was copied: its style is defined there, or it names
-/// none.
+/// Read a pasted table's own attributes (`style` what `target` calls the one
+/// it names, `Some(None)` where it knows none; `list` its `data-nge-table`)
+/// into `props`, which hold what its CSS says. `true` when the table inherits
+/// in `target` what it inherited where it was copied: its style is defined
+/// there, or it names none.
 pub(crate) fn read_table_attrs(
-    style: Option<String>,
+    style: Option<Option<String>>,
     list: Option<&str>,
     target: Option<&DocumentTree>,
     props: &mut TableProperties,
 ) -> bool {
-    let known = style
-        .as_ref()
-        .is_none_or(|id| target.is_some_and(|d| d.table_styles.contains_key(id)));
-    if known {
-        props.table_style_id = style;
-    }
+    let known = !matches!(style, Some(None));
+    props.table_style_id = style.flatten();
     /* The CSS of our own table shows what it has, from whomever; the list
     tells its own values from its style's. */
     let mut own = match list {

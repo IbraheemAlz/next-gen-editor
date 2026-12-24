@@ -24057,6 +24057,8 @@ impl Engine {
         let new_doc = hidden_view::shown_paste(new_doc, &from, &caret);
         /* Issue #662 — with review mode on the stamp is recorded. */
         let new_doc = with_typed_direction(new_doc, &landing, &landing, typed, review);
+        /* Issue #1301 — words out of a paragraph leave its style behind. */
+        let new_doc = new_doc.without_idle_styles(self.undo.current());
         let caret = to_bridge_pos(caret);
         let reply = if self.story_active() {
             self.commit_story_edit(&new_doc, caret)
@@ -24576,7 +24578,8 @@ impl Engine {
     fn do_modify_style(&mut self, style_id: String, props: BridgeStyleProperties) -> Event {
         /* Issue #1262 — one of Word's own that nothing is in yet is defined
         with its change, in one undo step. */
-        let (doc, style_id) = match self.undo.current().with_style_defined(&style_id) {
+        let current = self.undo.current();
+        let (doc, style_id) = match current.with_style_defined(&style_id) {
             Ok(defined) => defined,
             Err(why) => return own_style_commands::refused("ModifyStyle", why),
         };
@@ -28056,6 +28059,7 @@ mod tests {
                 link: None,
                 is_default: false,
                 gallery: engine::StyleGallery::default(),
+                source_xml: None,
             },
         );
         let run_defaults = engine::SpanStyle::default();
@@ -37922,6 +37926,9 @@ mod paste_paragraph_look_tests;
 /// (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod paste_reopen_tests;
+/// Issue #1301 — the styles of a copied text go along (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod pasted_styles_tests;
 /// Issue #904 — paragraph commands on the cells selected in a story
 /// (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]

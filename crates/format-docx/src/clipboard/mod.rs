@@ -18,6 +18,9 @@ mod filter;
 mod paste;
 #[cfg(test)]
 mod picture_tests;
+mod styles;
+#[cfg(test)]
+mod styles_tests;
 #[cfg(test)]
 mod tests;
 
@@ -285,6 +288,10 @@ impl ObjectWriter for ObjectCopier<'_> {
             placeholder_text(package.entry(GLOSSARY_PART)?, &name)
         });
         Some(CopiedControl { markup, prompt })
+    }
+
+    fn styles(&self, ids: &BTreeSet<&str>) -> Option<Vec<u8>> {
+        styles::copied(self.doc, &self.source, ids)
     }
 
     fn in_notes(&self, kind: NoteKind) -> Box<dyn ObjectWriter + '_> {

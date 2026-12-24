@@ -87,6 +87,7 @@ impl Engine {
             false => doc,
         };
         let doc = doc.with_pasted_notes(&notes, review);
+        let doc = doc.without_idle_styles(self.undo.current());
         let caret = to_bridge_pos(caret);
         Some(match self.story_active() {
             true => self.commit_story_edit(&doc, caret),

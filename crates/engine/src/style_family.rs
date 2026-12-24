@@ -419,15 +419,7 @@ impl DocumentTree {
             for style in self.char_styles.values_mut() {
                 gone.hand_over(&mut style.link, None);
             }
-            /* The level of a list that was the style's belongs to none. */
-            let of_it = |level: &LvlDef| level.style.as_ref() == Some(&gone.id);
-            if self.numbering.levels_anywhere().any(of_it) {
-                let numbering = self.numbering_mut();
-                for level in numbering.levels_anywhere_mut() {
-                    gone.hand_over(&mut level.style, None);
-                }
-                numbering.dirty = true;
-            }
+            self.free_levels_of(&|id| id == gone.id);
         }
         if let Some(gone) = &leaving.character {
             let base = self.char_styles.remove(&gone.id).and_then(|s| s.based_on);
@@ -440,6 +432,19 @@ impl DocumentTree {
         }
         self.styles_dirty = true;
         self.refold_derived_char_styles();
+    }
+
+    /// The levels of a list that were those of the styles that are `gone`
+    /// belong to none.
+    pub(crate) fn free_levels_of(&mut self, gone: &dyn Fn(&str) -> bool) {
+        let of_them = |level: &LvlDef| level.style.as_deref().is_some_and(gone);
+        if self.numbering.levels_anywhere().any(of_them) {
+            let numbering = self.numbering_mut();
+            for level in numbering.levels_anywhere_mut().filter(|l| of_them(l)) {
+                level.style = None;
+            }
+            numbering.dirty = true;
+        }
     }
 }
 

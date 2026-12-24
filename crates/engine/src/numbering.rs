@@ -468,12 +468,28 @@ impl NumberingDefinitions {
                 ids.map(|(id, _)| *id).min()
             })
             .flatten();
-        let abstract_num_id = borrowed.unwrap_or_else(|| {
-            let id = self.next_abstract_id();
-            self.abstract_nums.insert(id, AbstractNum::new(id, levels));
-            id
-        });
-        self.add_num(abstract_num_id, Vec::new())
+        match borrowed {
+            Some(id) => self.add_num(id, Vec::new()),
+            None => self.start_own_list(levels),
+        }
+    }
+
+    /// [`Self::start_list_of`] for the list of a style (issue #1301): its
+    /// definition is nobody else's, however alike they are.
+    pub(crate) fn start_own_list(&mut self, levels: Vec<LvlDef>) -> u32 {
+        let id = self.next_abstract_id();
+        self.abstract_nums.insert(id, AbstractNum::new(id, levels));
+        self.add_num(id, Vec::new())
+    }
+
+    /// The levels of `num_id`'s list, none of them a style's.
+    pub(crate) fn levels_of_nobody(&self, num_id: u32) -> Vec<LvlDef> {
+        let levels = (0..=MAX_LEVEL).filter_map(|l| self.level_for(num_id, l));
+        let nobody_s = |level: &LvlDef| LvlDef {
+            style: None,
+            ..level.clone()
+        };
+        levels.map(nobody_s).collect()
     }
 
     /// A fresh `<w:num>` over `abstract_num_id`. Sets `self.dirty`.
@@ -518,15 +534,7 @@ impl NumberingDefinitions {
     pub(crate) fn give_level(&mut self, num_id: u32, ilvl: u8, style: &str) -> u32 {
         let owner = self.level_for(num_id, ilvl).and_then(|l| l.style.as_ref());
         let num_id = match owner.is_some_and(|owner| owner != style) {
-            true => {
-                let levels = (0..=MAX_LEVEL).filter_map(|l| self.level_for(num_id, l));
-                let nobody_s = |level: &LvlDef| LvlDef {
-                    style: None,
-                    ..level.clone()
-                };
-                let levels: Vec<LvlDef> = levels.map(nobody_s).collect();
-                self.start_list_of(levels)
-            }
+            true => self.start_list_of(self.levels_of_nobody(num_id)),
             false => num_id,
         };
         let definition = self.num_instances.get(&num_id).map(|n| n.abstract_num_id);

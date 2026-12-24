@@ -56,6 +56,8 @@ pub(crate) enum Markup {
     /// A main part whose only paragraph holds an empty content control: what
     /// is in one is read as the text it is (issue #1088).
     Control,
+    /// A styles part with nothing but definitions (issue #1301).
+    Styles,
 }
 
 /// `xml` for `place`. `None`: nothing of it goes there.
@@ -298,6 +300,8 @@ impl<'p> Filter<'p> {
         match self.markup {
             Markup::Chart => true,
             Markup::Control => self.depth() == 3,
+            /* Each goes into another part by itself. */
+            Markup::Styles => self.depth() == 1,
             Markup::Object => match self.depth() {
                 3 => name.0 == "mc",
                 4 => self.inside("w", "r"),
@@ -350,7 +354,7 @@ impl<'p> Filter<'p> {
         let structure = match self.markup {
             Markup::Object => 4,
             Markup::Chart => 1,
-            Markup::Control => usize::MAX,
+            Markup::Control | Markup::Styles => usize::MAX,
         };
         if self.depth() >= structure {
             push_escaped(text, &mut self.out);
@@ -386,6 +390,14 @@ impl<'p> Filter<'p> {
                 });
             }
             (Markup::Control, _) => return self.control_fate(name, reader, e),
+            (Markup::Styles, 0) => {
+                return (prefix == "w" && local == "styles").then_some(Fate::Keep);
+            }
+            (Markup::Styles, 1) => {
+                let keep = prefix == "w" && local == "style";
+                return Some(if keep { Fate::Keep } else { Fate::Leave });
+            }
+            (Markup::Styles, _) => return self.style_fate(name, reader, e),
             _ => {}
         }
         let keep_if = |yes: bool| if yes { Fate::Keep } else { Fate::Leave };
@@ -430,13 +442,7 @@ impl<'p> Filter<'p> {
     ) -> Option<Fate> {
         let local = local.as_str();
         if self.around().any(|(p, l)| *p == "w" && l == "rPr") {
-            /* What is no run property ranks behind them all. */
-            let known = |name: String| rpr_child_rank(name.as_bytes()) < u16::MAX - 1;
-            return match *prefix {
-                "w" if known(format!("w:{local}")) => self.word_fate(local, reader, e),
-                "w14" => Some(Fate::Keep),
-                _ => Some(Fate::Leave),
-            };
+            return self.run_property_fate(prefix, local, reader, e);
         }
         let around = self.around().next().map(|(p, l)| (*p, l.as_str()))?;
         let known: &[&str] = match (around, *prefix) {
@@ -492,6 +498,44 @@ impl<'p> Filter<'p> {
             true => Fate::Keep,
             false => Fate::Leave,
         })
+    }
+
+    /// What stands in the properties of a run.
+    fn run_property_fate(
+        &mut self,
+        prefix: &str,
+        local: &str,
+        reader: &NsReader<&[u8]>,
+        e: &BytesStart<'_>,
+    ) -> Option<Fate> {
+        /* What is no run property ranks behind them all. */
+        let known = |name: String| rpr_child_rank(name.as_bytes()) < u16::MAX - 1;
+        match prefix {
+            "w" if known(format!("w:{local}")) => self.word_fate(local, reader, e),
+            "w14" => Some(Fate::Keep),
+            _ => Some(Fate::Leave),
+        }
+    }
+
+    /// A definition says how text looks (ECMA-376 §17.7.4.17), and in what
+    /// list it is; no text is in one, and who edited it when (`<w:rsid>`) is a
+    /// matter of its file.
+    fn style_fate(
+        &mut self,
+        (prefix, local): &Name,
+        reader: &NsReader<&[u8]>,
+        e: &BytesStart<'_>,
+    ) -> Option<Fate> {
+        if self.around().any(|(p, l)| *p == "w" && l == "rPr") {
+            return self.run_property_fate(prefix, local, reader, e);
+        }
+        match (*prefix, local.as_str()) {
+            ("w", "p" | "r" | "tbl" | "sdt" | "customXml" | "smartTag" | "rsid") => {
+                Some(Fate::Leave)
+            }
+            ("w", local) => self.word_fate(local, reader, e),
+            _ => Some(Fate::Leave),
+        }
     }
 
     fn word_fate(

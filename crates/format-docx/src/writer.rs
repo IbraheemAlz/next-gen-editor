@@ -82,7 +82,7 @@ mod roots;
 
 /// Issue #371 — `styles.xml` patched, not regenerated.
 #[path = "writer_styles_patch.rs"]
-mod styles_patch;
+pub(crate) mod styles_patch;
 
 /// Issue #306 — the start tags of tracked changes, as the file spelled them.
 #[path = "writer_change_tags.rs"]
@@ -798,26 +798,32 @@ fn jc_val(a: Alignment) -> &'static str {
 pub(crate) fn build_styles_xml(doc: &engine::DocumentTree) -> Vec<u8> {
     let mut out = String::with_capacity(1024);
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>");
-    out.push_str(&crate::schema::family::to_family(
-        concat!(
-            "<w:styles xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"",
-            " xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\"",
-            " xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\" mc:Ignorable=\"w14\">",
-        ),
-        doc_family(doc),
-    ));
+    out.push_str(&styles_root(doc_family(doc)));
     emit_doc_defaults(doc, &mut out);
     let mut ids: Vec<&String> = doc.styles.keys().collect();
     engine::sort::natural(&mut ids);
     for id in ids {
-        emit_paragraph_style(id, &doc.styles[id], &mut out);
+        styles_patch::emit_new(id, doc, &mut out);
     }
-    for style in character_styles_to_write(doc).values() {
-        emit_character_style(style, &mut out);
+    for (id, style) in &character_styles_to_write(doc) {
+        match style {
+            Cow::Borrowed(_) => styles_patch::emit_new(id, doc, &mut out),
+            Cow::Owned(style) => emit_character_style(style, &mut out),
+        }
     }
-    emit_builtin_table_styles(doc, |_| false, &mut out);
+    emit_new_table_styles(doc, |_| false, &mut out);
     out.push_str("</w:styles>");
     out.into_bytes()
+}
+
+/// The start tag of a styles part made here.
+fn styles_root(family: NsFamily) -> Cow<'static, str> {
+    let root = concat!(
+        "<w:styles xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"",
+        " xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\"",
+        " xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\" mc:Ignorable=\"w14\">",
+    );
+    crate::schema::family::to_family(root, family)
 }
 
 /// Issues #801 / #627 — the character styles a `styles.xml` built from the
@@ -866,13 +872,10 @@ fn character_styles_to_write(doc: &DocumentTree) -> BTreeMap<String, Cow<'_, Cha
     out
 }
 
-/// Issue #864 — the definitions of the built-in table styles the document
-/// took on (a table given one from the gallery, an inserted table), each
-/// in the document's theme colours. A table style the source part holds
-/// (`in_source`) keeps its bytes there; one that is no built-in can only
-/// come from the source. The style they are based on is the document's own
-/// `Normal Table`, whatever its id.
-fn emit_builtin_table_styles(
+/// Issue #864 — the definitions of the table styles the document took on (a
+/// table given one from the gallery, an inserted or a pasted table). One the
+/// source part holds (`in_source`) keeps its bytes there.
+fn emit_new_table_styles(
     doc: &engine::DocumentTree,
     in_source: impl Fn(&str) -> bool,
     out: &mut String,
@@ -884,40 +887,47 @@ fn emit_builtin_table_styles(
         .collect();
     engine::sort::natural(&mut ids);
     for id in ids {
-        use engine::builtin_table_styles::{TABLE_NORMAL, builtin_table_style_xml};
-        /* Issue #1331 — a built-in under an id of its own. */
-        let builtin = doc.builtin_table_style_of(id);
-        let builtin = builtin.as_deref().unwrap_or(id);
-        let Some(mut xml) = builtin_table_style_xml(builtin, doc.theme.as_deref()) else {
-            continue;
-        };
-        if builtin != id {
-            let own = |id: &str| {
-                let mut x = String::from(" w:styleId=\"");
-                push_escaped_attr(id, &mut x);
-                x + "\""
-            };
-            xml = xml.replacen(&own(builtin), &own(id), 1);
-        }
-        let based_on = |base: &str| {
-            let mut x = String::from("<w:basedOn w:val=\"");
-            push_escaped_attr(base, &mut x);
-            x + "\"/>"
-        };
-        match doc.table_styles[id].based_on.as_deref() {
-            Some(TABLE_NORMAL) => {}
-            Some(base) => xml = xml.replacen(&based_on(TABLE_NORMAL), &based_on(base), 1),
-            /* Issue #925 — the document has no such style. */
-            None => xml = xml.replacen(&based_on(TABLE_NORMAL), "", 1),
-        }
-        /* The document's own default table style keeps its claim. */
-        let xml = if doc.table_styles[id].is_default {
-            xml
-        } else {
-            xml.replacen(" w:default=\"1\"", "", 1)
-        };
-        out.push_str(&crate::schema::family::to_family(&xml, doc_family(doc)));
+        styles_patch::emit_new(id, doc, out);
     }
+}
+
+/// The definition of Word's own table style that `id` is, in the document's
+/// theme colours. The style it is based on is the document's own `Normal
+/// Table`, whatever its id.
+fn emit_builtin_table_style(id: &str, doc: &engine::DocumentTree, out: &mut String) {
+    use engine::builtin_table_styles::{TABLE_NORMAL, builtin_table_style_xml};
+    /* Issue #1331 — a built-in under an id of its own. */
+    let builtin = doc.builtin_table_style_of(id);
+    let builtin = builtin.as_deref().unwrap_or(id);
+    let Some(mut xml) = builtin_table_style_xml(builtin, doc.theme.as_deref()) else {
+        return;
+    };
+    if builtin != id {
+        let own = |id: &str| {
+            let mut x = String::from(" w:styleId=\"");
+            push_escaped_attr(id, &mut x);
+            x + "\""
+        };
+        xml = xml.replacen(&own(builtin), &own(id), 1);
+    }
+    let based_on = |base: &str| {
+        let mut x = String::from("<w:basedOn w:val=\"");
+        push_escaped_attr(base, &mut x);
+        x + "\"/>"
+    };
+    match doc.table_styles[id].based_on.as_deref() {
+        Some(TABLE_NORMAL) => {}
+        Some(base) => xml = xml.replacen(&based_on(TABLE_NORMAL), &based_on(base), 1),
+        /* Issue #925 — the document has no such style. */
+        None => xml = xml.replacen(&based_on(TABLE_NORMAL), "", 1),
+    }
+    /* The document's own default table style keeps its claim. */
+    let xml = if doc.table_styles[id].is_default {
+        xml
+    } else {
+        xml.replacen(" w:default=\"1\"", "", 1)
+    };
+    out.push_str(&crate::schema::family::to_family(&xml, doc_family(doc)));
 }
 
 /// `<w:docDefaults>` from the model's defaults.
@@ -1042,25 +1052,26 @@ fn emit_style_open(head: &StyleHead<'_>, out: &mut String) {
     }
     /* Issue #658 — the user-interface children, CT_Style order: hidden,
     uiPriority, semiHidden, unhideWhenUsed, qFormat (after
-    autoRedefine, which is not modelled). A source style keeps its own
-    bytes through the styles.xml patch; this spells a style built from
-    the table. */
-    let g = head.gallery;
-    if g.hidden {
-        out.push_str("<w:hidden/>");
-    }
-    if let Some(priority) = g.ui_priority {
-        out.push_str(&format!("<w:uiPriority w:val=\"{priority}\"/>"));
-    }
-    if g.semi_hidden {
-        out.push_str("<w:semiHidden/>");
-    }
-    if g.unhide_when_used {
-        out.push_str("<w:unhideWhenUsed/>");
-    }
-    if g.q_format {
-        out.push_str("<w:qFormat/>");
-    }
+    autoRedefine, which is not modelled). A source style keeps the bytes of
+    those that did not change through the styles.xml patch. */
+    gallery_children(head.gallery).for_each(|(_, child)| out.push_str(&child));
+}
+
+/// The children of a `<w:style>` that say where a menu lists it, by name, in
+/// their order.
+fn gallery_children(
+    g: &engine::StyleGallery,
+) -> impl Iterator<Item = (&'static str, String)> + use<> {
+    let flag = |name: &'static str, on: bool| on.then(|| (name, format!("<{name}/>")));
+    let priority = |p: i32| ("w:uiPriority", format!("<w:uiPriority w:val=\"{p}\"/>"));
+    let children = [
+        flag("w:hidden", g.hidden),
+        g.ui_priority.map(priority),
+        flag("w:semiHidden", g.semi_hidden),
+        flag("w:unhideWhenUsed", g.unhide_when_used),
+        flag("w:qFormat", g.q_format),
+    ];
+    children.into_iter().flatten()
 }
 
 /// Emit a paragraph's `<w:pPr>`, children in the TRUE CT_PPrBase schema

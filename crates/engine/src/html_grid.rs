@@ -203,8 +203,10 @@ impl TableBuild {
         css: &str,
         looks: (Look, ParaLook),
         side: Option<CssAlign>,
-        target: &HtmlTarget<'_>,
+        target: &mut HtmlTarget<'_>,
     ) -> Self {
+        let style = attr(body, "data-nge-table-style").map(|id| target.table_style(&id));
+        let target = &*target;
         let rtl = looks.1.dir == Some(Dir::To(TextDirection::Rtl));
         let mut props = TableProperties {
             bidi_visual: rtl,
@@ -221,12 +223,8 @@ impl TableBuild {
         /* Issue #617 — the table's own formatting, when our clipboard wrote
         it, and whether it inherits its style's here. */
         let list = attr(body, "data-nge-table");
-        let inherits = html_table::read_table_attrs(
-            attr(body, "data-nge-table-style").map(|v| v.into_owned()),
-            list.as_deref(),
-            target.document(),
-            &mut props,
-        );
+        let inherits =
+            html_table::read_table_attrs(style, list.as_deref(), target.styles(), &mut props);
         if list.is_none() {
             let word = value_of(css, "mso-padding-alt").map(|v| lengths(four(v)));
             let web = raw_attr(body, "cellpadding").and_then(css_length_to_twips);
@@ -235,12 +233,12 @@ impl TableBuild {
                 padding.swap(1, 3);
             }
             let margins = cell_margins(padding);
-            if !same_room(margins, html_table::room_given(&props, target.document())) {
+            if !same_room(margins, html_table::room_given(&props, target.styles())) {
                 props.cell_margins = margins.over(props.cell_margins);
             }
             props.indent_twips = declared_indent(css, rtl);
         }
-        let given = html_table::room_given(&props, target.document());
+        let given = html_table::room_given(&props, target.styles());
         let ruled = raw_attr(body, "border")
             .is_some_and(|v| v.is_empty() || css_length_to_twips(v).is_some_and(|tw| tw > 0));
         TableBuild {
@@ -258,7 +256,7 @@ impl TableBuild {
             row: None,
             blank: Rc::new(
                 target
-                    .document()
+                    .styles()
                     .map_or_else(Paragraph::default, DocumentTree::new_paragraph),
             ),
             spans: Vec::new(),

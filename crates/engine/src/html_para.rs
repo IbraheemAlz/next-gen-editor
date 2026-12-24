@@ -269,6 +269,7 @@ pub(crate) fn finish_paragraph(
     let known = look.style.as_ref().and_then(|s| target.paragraph_style(s));
     /* Its own style and its table's say the rest here as they did there. */
     let styled = styled && known.is_some() == look.style.is_some();
+    let by_style = known.is_some() && look.declared.is_listed_by_style();
     let ours = look.declared.is_own();
     p.style_id = known.or_else(|| {
         let heading = look.heading.as_ref().filter(|_| !ours || !styled)?;
@@ -306,7 +307,12 @@ pub(crate) fn finish_paragraph(
     }
     p.props = p.direct_overrides.clone();
     if let Some(item) = item {
-        target.place_in_item(p, item);
+        target.place_in_item(p, item, by_style);
+        return;
+    }
+    if by_style {
+        let list = target.list_of_style(p);
+        target.cascade(p, list);
         return;
     }
     let word = look.mso_list.map(|mso| target.word_item(mso));

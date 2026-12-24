@@ -521,6 +521,11 @@ impl DocumentTree {
     /// style has it, in whatever case, nor one of Word's own, nor does text
     /// name it without a definition.
     pub fn own_style_id(&self, name: &str) -> String {
+        style_id_for(name, &self.style_ids_taken())
+    }
+
+    /// The ids a new style cannot have, in lower case.
+    pub(crate) fn style_ids_taken(&self) -> HashSet<String> {
         let mut taken: HashSet<String> = HashSet::new();
         let mut take = |id: &str| {
             taken.insert(id.to_ascii_lowercase());
@@ -536,23 +541,7 @@ impl DocumentTree {
         for id in self.ids_in_source() {
             take(&id);
         }
-        let free = |id: &String| {
-            !taken.contains(&id.to_ascii_lowercase())
-                && builtin_paragraph_style(id, "").is_none()
-                && builtin_character_style(id, "").is_none()
-                && builtin_table_style_name(id).is_none()
-        };
-        let kept: String = name.chars().filter(char::is_ascii_alphanumeric).collect();
-        let stem = match kept.is_empty() {
-            true => "Style",
-            false => &kept,
-        };
-        let plain = (!kept.is_empty()).then(|| kept.clone());
-        plain
-            .into_iter()
-            .chain((1u32..).map(|n| format!("{stem}{n}")))
-            .find(free)
-            .unwrap_or_default()
+        taken
     }
 
     /// The style ids of the opened file, the ones the model leaves out
@@ -593,13 +582,7 @@ impl DocumentTree {
     /// Whether a style of the document, `but` that one, is named `name`, or
     /// shown so; two names that differ in case only are one.
     pub(crate) fn style_named(&self, name: &str, but: Option<&str>) -> bool {
-        let wanted = name.trim().to_lowercase();
-        let is = |id: &str, name: &str| {
-            but != Some(id)
-                && [name.trim(), &style_display_name(id, name)]
-                    .map(str::to_lowercase)
-                    .contains(&wanted)
-        };
+        let is = |id: &str, own: &str| but != Some(id) && is_named(id, own, name);
         self.styles.values().any(|s| is(&s.id, &s.name))
             || self.char_styles.values().any(|s| is(&s.id, &s.name))
             || self.table_styles.values().any(|s| is(&s.id, &s.name))
@@ -1109,6 +1092,51 @@ impl DocumentTree {
         let out = out.settle_moved_formatting(before, targets, making.review);
         (out, changed)
     }
+}
+
+/// Whether the style `id`, whose `<w:name>` is `own`, is called `name`, as a
+/// file or as a menu spells it.
+pub(crate) fn is_named(id: &str, own: &str, name: &str) -> bool {
+    let wanted = name.trim().to_lowercase();
+    let names = [own.trim(), &style_display_name(id, own)];
+    names.map(str::to_lowercase).contains(&wanted)
+}
+
+/// Whether a file can have a style called `name`.
+pub(crate) fn is_style_name(name: &str) -> bool {
+    !name.is_empty() && name.chars().count() <= MAX_NAME && !name.contains(char::is_control)
+}
+
+/// Whether `id` is the id Word has for one of its own styles, which every
+/// document knows.
+pub fn is_style_of_word(id: &str) -> bool {
+    builtin_paragraph_style(id, "").is_some()
+        || builtin_character_style(id, "").is_some()
+        || builtin_table_style_name(id).is_some()
+}
+
+/// Whether a new style may have the id `id`, when the ids in `taken` are;
+/// `of_word`: it is the style Word has that id for.
+pub(crate) fn may_be_its_id(id: &str, of_word: bool, taken: &HashSet<String>) -> bool {
+    is_style_name(id)
+        && !taken.contains(&id.to_ascii_lowercase())
+        && (of_word || !is_style_of_word(id))
+}
+
+/// The id of a new style called `name`: its Latin letters and digits, as Word
+/// makes it, with a number behind them where `taken` has that.
+pub(crate) fn style_id_for(name: &str, taken: &HashSet<String>) -> String {
+    let kept: String = name.chars().filter(char::is_ascii_alphanumeric).collect();
+    let stem = match kept.is_empty() {
+        true => "Style",
+        false => &kept,
+    };
+    let plain = (!kept.is_empty()).then(|| kept.clone());
+    plain
+        .into_iter()
+        .chain((1u32..).map(|n| format!("{stem}{n}")))
+        .find(|id| may_be_its_id(id, false, taken))
+        .unwrap_or_default()
 }
 
 /// Whether Word keeps `name` for a style of its own.

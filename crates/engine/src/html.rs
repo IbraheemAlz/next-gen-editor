@@ -41,6 +41,7 @@ pub use crate::html_picture::{PicturePlace, corners_of, picture_place};
 use crate::html_reader::{MAX_READ_AGAIN, Source, read_html};
 use crate::html_run::push_mark;
 pub use crate::html_run::{WrittenRun, push_run};
+use crate::html_styles::{self, Kind};
 use crate::html_table::align_token;
 pub use crate::html_table::{CellContent, TableHtml, push_table};
 use crate::html_tags::{attr, next_tag, raw_attr};
@@ -948,8 +949,11 @@ fn clipboard_html(
             .written_by(part.and_then(|(_, write)| write.as_deref()));
         emit_blocks_into(&note.body, &mut w, out);
     });
+    let copied = blocks
+        .iter()
+        .chain(notes.iter().flat_map(|note| &note.body));
     ClipboardHtml {
-        html,
+        html: html_styles::with_styles(html, copied, source, objects),
         media: w.embedded,
     }
 }
@@ -1304,7 +1308,7 @@ pub struct HtmlTarget<'a> {
     /// The document adopted into: its styles cascade the parsed paragraphs.
     doc: Option<&'a crate::DocumentTree>,
     /// The target's numbering, as list adoption grows it; `None`: no lists.
-    numbering: Option<Arc<NumberingDefinitions>>,
+    pub(crate) numbering: Option<Arc<NumberingDefinitions>>,
     /// The room there is where the fragment lands, when the caller knows it
     /// ([`Self::with_room`]).
     room: Option<crate::TextArea>,
@@ -1312,9 +1316,11 @@ pub struct HtmlTarget<'a> {
     pub(crate) place: PastePlace,
     /// The fragment's lists there.
     lists: FragmentLists,
-    /// Issues #801 / #1085 — the target with the built-in styles the fragment
+    /// Issues #801 / #1085 / #1301 — the target with the styles the fragment
     /// needs.
-    styled: Option<crate::DocumentTree>,
+    pub(crate) styled: Option<crate::DocumentTree>,
+    /// Issue #1301 — the styles the fragment brings.
+    pub(crate) brought: html_styles::Brought,
     /// Issue #801 — each character style the fragment names: the target's id
     /// for it, `None` where the target knows no such style.
     character_styles: HashMap<String, Option<String>>,
@@ -1494,6 +1500,7 @@ impl<'a> HtmlTarget<'a> {
             place: PastePlace::Body,
             lists: FragmentLists::default(),
             styled: None,
+            brought: html_styles::Brought::default(),
             character_styles: HashMap::new(),
             paragraph_styles: HashMap::new(),
             notes: html_note::Notes::default(),
@@ -1518,7 +1525,7 @@ impl<'a> HtmlTarget<'a> {
         HtmlAdoption {
             media: self.media.added,
             charts: self.charts,
-            numbering: self.numbering.filter(|_| self.lists.grew()),
+            numbering: (self.numbering).filter(|_| self.lists.grew() || self.brought.grew()),
             styled: self.styled,
             notes: self.notes.finish(),
             commented: self.comments.is_some_and(|read| !read.is_empty()),
@@ -1571,7 +1578,7 @@ impl<'a> HtmlTarget<'a> {
     }
 
     /// The document as it will be: with the styles the fragment brought.
-    fn styles(&self) -> Option<&crate::DocumentTree> {
+    pub(crate) fn styles(&self) -> Option<&crate::DocumentTree> {
         self.styled.as_ref().or(self.doc)
     }
 
@@ -1592,8 +1599,9 @@ impl<'a> HtmlTarget<'a> {
     }
 
     /// Issue #1085 — the target's id for the paragraph style `style` of the
-    /// fragment, its definition added when it is a Word built-in the target
-    /// lacks; `None` when the target knows no such style.
+    /// fragment, its definition added when the target lacks one that is Word's
+    /// or that the fragment brings ([`html_styles`]); `None` when the target
+    /// knows no such style.
     pub(crate) fn paragraph_style(&mut self, style: &PStyle) -> Option<String> {
         let Some(doc) = self.styles() else {
             return Some(style.id.to_string());
@@ -1613,20 +1621,22 @@ impl<'a> HtmlTarget<'a> {
 
     fn adopt_paragraph_style(&mut self, style: &PStyle) -> Option<String> {
         let doc = self.styles()?;
-        let mut id = style.id.to_string();
         if let Some(name) = style.name.as_deref() {
             let same = doc.styles.values();
-            let same = same.filter(|s| s.name.eq_ignore_ascii_case(name));
+            let same = same.filter(|s| crate::own_styles::is_named(&s.id, &s.name, name));
             if let Some(found) = same.map(|s| &s.id).min() {
                 return Some(found.clone());
             }
-            /* `heading 1`: Word's own names give their ids. */
-            id = name.split(' ').map(capitalized).collect();
         }
-        let built_in = crate::builtin_styles::builtin_paragraph_style(&id, "Normal")?;
-        if (style.name.as_deref()).is_some_and(|n| !built_in.name.eq_ignore_ascii_case(n)) {
-            return None;
+        if let Some(brought) = self.brought_style(Kind::Paragraph, &style.id) {
+            return Some(brought);
         }
+        let id = match style.name.as_deref() {
+            Some(name) => html_styles::id_of_word(Kind::Paragraph, name)?,
+            None => style.id.to_string(),
+        };
+        crate::builtin_styles::builtin_paragraph_style(&id, "Normal")?;
+        let doc = self.styles()?;
         let (defined, id) = doc.with_style_for(&id);
         if !doc.styles.contains_key(&id) {
             self.styled = Some(defined);
@@ -1675,16 +1685,21 @@ impl<'a> HtmlTarget<'a> {
     }
 
     /// Make `p`, a paragraph of the open `item` of `list`, what it is there
-    /// ([`InItem`]).
+    /// ([`InItem`]); `by_style`: it was in the list through its style.
     pub(crate) fn place_in_item(
         &mut self,
         p: &mut Paragraph,
         (list, item): (&mut ListTag, &mut ItemTag),
+        by_style: bool,
     ) {
         match item.place() {
             InItem::First => {
-                let place =
-                    Wanted::of(list, item).and_then(|want| self.list_item(&want, Some(list), p));
+                let place = match by_style {
+                    true => self.list_of_style(p),
+                    false => {
+                        Wanted::of(list, item).and_then(|want| self.list_item(&want, Some(list), p))
+                    }
+                };
                 item.placed(place);
                 self.cascade(p, place);
             }
@@ -1694,6 +1709,14 @@ impl<'a> HtmlTarget<'a> {
             }
             InItem::Text => self.cascade(p, None),
         }
+    }
+
+    /// The place its style gives `p` in a list here.
+    pub(crate) fn list_of_style(&self, p: &Paragraph) -> Option<ListItem> {
+        let doc = self.styles()?;
+        let style = p.style_id.as_deref();
+        let given = doc.style_cascade().para(&doc.style_defaults, style);
+        given.list_binding()
     }
 
     /// The target list item for `p`, an item of the open element `list` that
@@ -1758,8 +1781,9 @@ impl<'a> HtmlTarget<'a> {
     }
 
     fn adopt_character_style(&mut self, id: &str) -> Option<String> {
+        let brought = self.brought_style(Kind::Character, id);
         let doc = self.styles()?;
-        let (defined, id) = doc.with_char_style_for(id);
+        let (defined, id) = doc.with_char_style_for(brought.as_deref().unwrap_or(id));
         if defined.char_styles.get(&id)?.is_default {
             return None;
         }
@@ -1775,7 +1799,8 @@ impl<'a> HtmlTarget<'a> {
     /// commands do (issue #630, [`crate::StyleCascade::bind_list`]): the
     /// markup says whether the paragraph is a list item, so a style that
     /// binds a list does not make a pasted non-item one (its explicit
-    /// removal is recorded), and an item keeps its list whatever its style.
+    /// removal is recorded), and an item keeps its list whatever its style;
+    /// ours says when that was the style's doing ([`Self::list_of_style`]).
     pub(crate) fn cascade(&self, p: &mut Paragraph, list: Option<ListItem>) {
         match self.styles() {
             Some(doc) => {
@@ -1798,13 +1823,6 @@ impl<'a> HtmlTarget<'a> {
             doc.style_cascade().recompute(p, &doc.style_defaults);
         }
     }
-}
-
-/// `heading` as `Heading`.
-fn capitalized(word: &str) -> String {
-    let mut chars = word.chars();
-    let first = chars.next().map(|c| c.to_ascii_uppercase());
-    first.into_iter().chain(chars).collect()
 }
 
 /// Parse an `<img>` body's attributes into an `InlineObject` carrying
@@ -1991,6 +2009,7 @@ fn adopt_html(html: &str, source: Source, target: &mut HtmlTarget<'_>) -> Vec<Bl
         target.lists.sheet = sheet_levels(&sheets);
     }
     let sheet = Sheet::new(&sheets);
+    target.brought = html_styles::Brought::of(html);
     let html = displayed(html, &sheet);
     let notes = NoteTexts::of(&html);
     let blocks = read_html(&html, &sheet, source, &notes, target);
@@ -3435,12 +3454,13 @@ mod tests {
         let html = to_clipboard_html(&blocks, &source).html;
         let id = |num| crate::html_list::list_id(&source, num, &blocks).expect("a list");
         let (bullets_id, numbers_id) = (id(bullets), id(numbers));
-        /* Issue #1085 — no gaps, and nothing the paragraph says itself. */
+        /* Issue #1085 — no gaps, and nothing the paragraph says itself. The
+        heading is in no list because its style is in none (#1301). */
         let gaps = "margin-top:0pt;margin-bottom:0pt;\" data-nge-own=\"";
         assert_eq!(
             html,
             format!(
-                "<h2 style=\"{gaps}\" data-nge-style=\"Heading2\">\
+                "<h2 style=\"{gaps}list:style;\" data-nge-style=\"Heading2\">\
                  <span data-nge-given=\"style\" style=\"font-weight:normal;\">Title</span></h2>\
                  <ul dir=\"rtl\" data-nge-list=\"{bullets}\" data-nge-list-id=\"{bullets_id}\">\
                  <li dir=\"rtl\" style=\"text-align:center;{gaps}\">one\
