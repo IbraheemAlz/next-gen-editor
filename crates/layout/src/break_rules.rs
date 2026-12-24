@@ -7,7 +7,7 @@ use crate::paragraph::SENTINEL_LEN;
 /// How the composer treats the break characters of a paragraph's text. The
 /// default is Word's own behaviour for a body paragraph.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct BreakRules {
+pub struct BreakRules<'a> {
     /// Issue #603 — a justified line that a soft break (Shift+Enter: U+2028,
     /// `<w:cr/>`) ends is stretched to the full width, like a line that
     /// wrapped. Off under `<w:compat><w:doNotExpandShiftReturn/>`.
@@ -16,13 +16,17 @@ pub struct BreakRules {
     /// more word ([`takes_by_squeezing`]), as Word does since its
     /// compatibility mode 15.
     pub squeeze_spaces: bool,
+    /// Issue #1077 — the line breaks behind which the text goes on below the
+    /// floating objects ([`crate::clear_break`]), each by its byte.
+    pub clearing: &'a [(u32, engine::BreakClear)],
 }
 
-impl Default for BreakRules {
+impl Default for BreakRules<'_> {
     fn default() -> Self {
         BreakRules {
             expand_soft_break: true,
             squeeze_spaces: true,
+            clearing: &[],
         }
     }
 }
@@ -38,7 +42,13 @@ pub(crate) fn takes_by_squeezing(over: f32, with: f32, short: f32, without: f32)
     over <= 0.25 * with && (without <= 0.0 || 2.0 * over * without < short * with)
 }
 
-impl BreakRules {
+impl BreakRules<'_> {
+    /// What the line break at byte `at` clears.
+    pub(crate) fn clears_at(self, at: usize) -> Option<engine::BreakClear> {
+        let mut breaks = self.clearing.iter();
+        breaks.find(|(b, _)| *b as usize == at).map(|&(_, c)| c)
+    }
+
     /// Is `line` of `text` stretched although it did not wrap?
     pub(crate) fn stretches(self, line: &LineBox, text: &str) -> bool {
         self.expand_soft_break && ends_at_soft_break(line, text)

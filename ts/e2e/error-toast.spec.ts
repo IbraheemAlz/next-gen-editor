@@ -123,7 +123,11 @@ test('Backspace across a table in review mode is recorded, not refused - no toas
             }),
         )
         .toEqual([['delete', 0]]);
-    expect(await documentText(page)).toBe(before);
+    const mirror = page.locator('.a11y-mirror');
+    await expect(mirror).toContainText('before');
+    await expect(mirror).toContainText('after');
+    /* A copy holds what stays (#1102). */
+    expect(await documentText(page)).toBe('beter');
     /* Absence is asserted behind the answers to the Backspace's commands
        (issue #699), an `Event::Error` among them. */
     await expectNoMessage(toast.locator('.nge-toast__message'));

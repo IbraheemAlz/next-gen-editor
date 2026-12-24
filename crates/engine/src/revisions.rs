@@ -26,11 +26,11 @@ use crate::resolve_map::{BlockFate, ResolveMap, StoryMap};
 use crate::revision_refs::RevisionPick;
 use crate::stories::{StoryRef, push_story};
 use crate::text_remap::TextEdit;
-use crate::whole_fields::{pieces_inside, take_out_of_body};
+use crate::whole_fields::{Place, pieces_inside, take_out_of_body};
 use crate::{
-    Block, BlockPath, CellMove, DocumentTree, Paragraph, PathStep, Revision, RevisionKind, Table,
-    bump_last_block_index, delete_block_at_path, envelope, mutate_paragraph_in_top,
-    parent_container_len, replace_block_in_top,
+    Block, BlockPath, CellMove, DocumentTree, FieldSpan, Paragraph, PathStep, Revision,
+    RevisionKind, Table, bump_last_block_index, delete_block_at_path, envelope,
+    mutate_paragraph_in_top, parent_container_len, replace_block_in_top,
 };
 
 impl DocumentTree {
@@ -140,7 +140,12 @@ impl DocumentTree {
         if !accept {
             out.drop_notes_gone_since(self);
         }
-        (out.with_whole_fields(self), map)
+        out.decided_revision_ids = self.ids_out_of_use(pick);
+        let out = out.with_whole_fields(self);
+        match accept {
+            true => (out, map),
+            false => (out.without_unnamed_toc_marks(), map),
+        }
     }
 
     /// Issue #830 — a rejected note is gone whole: the story of every note
@@ -168,7 +173,11 @@ impl DocumentTree {
 
     /// [`Self::resolve_revisions_mapped`] over this tree's own blocks — the
     /// body, or the story the tree is rooted in.
-    fn resolve_own_revisions(&self, accept: bool, pick: &RevisionPick) -> (Self, StoryMap) {
+    pub(crate) fn resolve_own_revisions(
+        &self,
+        accept: bool,
+        pick: &RevisionPick,
+    ) -> (Self, StoryMap) {
         let mut out = self.clone();
         let mut map = StoryMap::default();
         let mut moves = ResolvedMoves::default();
@@ -205,13 +214,26 @@ impl DocumentTree {
                     }
                     None => false,
                 };
-                ends.extend(pieces_inside(&path, p, &cuts, (joined, runs_on)));
+                let gone = pieces_inside(&path, p, &cuts, (joined, runs_on));
+                /* Issue #1095 — the entries of a list brought up to date under
+                review are in the field, whatever goes in front of it. */
+                let begins = |place: Place| {
+                    matches!(place, Place::Field(i)
+                        if p.fields[i].span == Some(FieldSpan::Head))
+                };
+                let stays = |place| begins(place) && accept && self.new_behind(&path, pick);
+                ends.extend(gone.into_iter().filter(|gone| !stays(gone.2)));
             }
             if !picked.is_empty() {
                 paths.push(path);
             }
         });
-        take_out_of_body(&mut out.blocks, &ends);
+        if !ends.is_empty() {
+            take_out_of_body(&mut out.blocks, &ends);
+            /* The other end goes before the marks are decided: its paragraph
+            vanishes as if the field had not been there. */
+            out = out.with_whole_fields(self);
+        }
         for path in paths {
             let mut edits = Vec::new();
             let _ = mutate_paragraph_in_top(&mut out.blocks, &path, |para| {
@@ -222,8 +244,13 @@ impl DocumentTree {
                 out.remap_text_edit_record(&path, e);
             }
         }
+        out.drop_emptied_tocs(self, |r| match accept {
+            true => self.toc_marks_go(r, pick),
+            false => self.toc_is_inserted(r),
+        });
         out.resolve_props_changes(accept, pick);
         out.resolve_section_changes(accept, pick);
+        out.resolve_table_changes(accept, pick);
         out.resolve_marks_in(&[], accept, pick, &mut map);
         out.drop_move_range_markers(&moves, pick);
         (out.with_list_markers_refreshed(), map)
@@ -256,10 +283,10 @@ impl DocumentTree {
         }
     }
 
-    /// Step 3: drop the in-paragraph range markers of the moves this pass
-    /// resolved — every move-range marker when everything was resolved,
-    /// otherwise the `w:name`d starts of the resolved moves and the ends
-    /// sharing their `w:id`.
+    /// Step 3: drop the range markers of the moves this pass resolved, in a
+    /// paragraph or (issue #302) between two blocks — every move-range marker
+    /// when everything was resolved, otherwise the `w:name`d starts of the
+    /// resolved moves and the ends sharing their `w:id`.
     fn drop_move_range_markers(&mut self, moves: &ResolvedMoves, pick: &RevisionPick) {
         if !moves.any {
             return;
@@ -271,16 +298,20 @@ impl DocumentTree {
         /* The ends carry only `w:id`: pair them through their starts. */
         let mut ends: HashSet<(bool, String)> = HashSet::new();
         if let Some(names) = names {
+            let mut note = |xml: &[u8]| {
+                if let Some((from, true)) = move_range_role(xml)
+                    && xml_attr(xml, b"w:name").is_some_and(|n| names.contains(&n))
+                    && let Some(id) = xml_attr(xml, b"w:id")
+                {
+                    ends.insert((from, id));
+                }
+            };
             for_each_paragraph_nested(&self.blocks, &mut |_, p| {
                 for mk in p.source_markup.iter().flat_map(|m| m.markers.iter()) {
-                    if let Some((from, true)) = move_range_role(&mk.xml)
-                        && xml_attr(&mk.xml, b"w:name").is_some_and(|n| names.contains(&n))
-                        && let Some(id) = xml_attr(&mk.xml, b"w:id")
-                    {
-                        ends.insert((from, id));
-                    }
+                    note(&mk.xml);
                 }
             });
+            self.markup_between_blocks(&mut note);
         }
         let drops = |xml: &[u8]| match (move_range_role(xml), names) {
             (None, _) => false,
@@ -308,6 +339,7 @@ impl DocumentTree {
                 }
             });
         }
+        self.drop_between_blocks(&drops);
     }
 
     /// Resolve every paragraph-mark revision `pick` selects in the
@@ -355,13 +387,29 @@ impl DocumentTree {
                 Some(Block::Paragraph(p))
                     if (0..p.mark_revisions.len()).any(|j| pick.mark(&path, j)) =>
                 {
-                    self.resolve_mark(container, i, accept, pick)
+                    let lost_text = map.lost_text(&path);
+                    self.resolve_mark(container, i, accept, pick, lost_text)
                 }
                 _ => BlockFate::Stays,
             };
             fates.push(fate);
         }
         map.blocks_moved(container, fates);
+    }
+
+    /// The first paragraph behind the one at `path` that stays once the picked
+    /// changes are accepted came in under review.
+    fn new_behind(&self, path: &BlockPath, pick: &RevisionPick) -> bool {
+        let mut path = bump_last_block_index(path);
+        while let Some(Block::Paragraph(p)) = self.block_at(&path) {
+            let mut marks = p.mark_revisions.iter().enumerate();
+            if !marks.any(|(j, r)| r.kind.removes_text(true) && pick.mark(&path, j)) {
+                let new = |r: &Revision| r.kind == RevisionKind::Insert;
+                return p.mark_revisions.iter().any(new);
+            }
+            path = bump_last_block_index(&path);
+        }
+        false
     }
 
     /// Resolve the mark revisions `pick` selects of paragraph `i` of
@@ -380,6 +428,7 @@ impl DocumentTree {
         i: u32,
         accept: bool,
         pick: &RevisionPick,
+        lost_text: bool,
     ) -> BlockFate {
         let path = child(container, i);
         let Some(Block::Paragraph(head)) = self.block_at(&path) else {
@@ -399,7 +448,7 @@ impl DocumentTree {
         let (vanishes, len) = (vanishes_whole(head), head.text.len() as u32);
         let merged = removes
             && match accept {
-                true => self.merge_paragraph_with_next(container, i),
+                true => self.merge_paragraph(container, i, lost_text),
                 false => self.take_back_mark(container, i),
             };
         if merged {
@@ -614,7 +663,7 @@ impl DocumentTree {
     /// insertion (#866, a caption above a table; #1076, a section break)
     /// leaves the document as it was. `false` — nothing done — otherwise
     /// (the mark just loses its revision).
-    fn remove_emptied_before_table(
+    pub(crate) fn remove_emptied_before_table(
         &mut self,
         container: &[PathStep],
         i: u32,
@@ -666,6 +715,13 @@ impl DocumentTree {
     /// inherited (absence = link-to-previous) keeps resolving to the part
     /// it inherited, now that the section it inherited from is gone.
     pub(crate) fn merge_paragraph_with_next(&mut self, container: &[PathStep], i: u32) -> bool {
+        self.merge_paragraph(container, i, false)
+    }
+
+    /// [`Self::merge_paragraph_with_next`]; `lost_text`: the paragraph had
+    /// text that goes with the mark. When that was all of it, a control that
+    /// held nothing else goes too, as in the untracked deletion.
+    fn merge_paragraph(&mut self, container: &[PathStep], i: u32, lost_text: bool) -> bool {
         let path = child(container, i);
         let next = child(container, i + 1);
         let (Some(Block::Paragraph(head)), Some(Block::Paragraph(tail))) =
@@ -676,6 +732,7 @@ impl DocumentTree {
         /* Issue #862 — nor when text would cross the edge of a control. */
         let cut = envelope::Cut {
             keeps_first: !head.text.is_empty(),
+            from_the_start: lost_text && head.text.is_empty(),
             ..Default::default()
         };
         let Some((siblings, k)) = self.blocks_around(&path) else {
@@ -757,10 +814,10 @@ fn blocks_have_revisions(blocks: &[&Block]) -> bool {
             || p.props_change().is_some()
             || p.section_change().is_some();
     });
-    any || blocks.iter().any(|b| block_has_row_revisions(b))
+    any || blocks.iter().any(|b| block_has_table_revisions(b))
 }
 
-/// How many paragraphs or rows `block` is that carry a tracked change
+/// How many paragraphs, rows or tables `block` is that carry a tracked change
 /// ([`crate::ChangeTally`]): a body has one where one of its blocks has.
 pub(crate) fn changes_in(block: &Block) -> u32 {
     let Block::Table(t) = block else {
@@ -774,7 +831,7 @@ pub(crate) fn changes_in(block: &Block) -> u32 {
             ..Table::default()
         }))
     });
-    changed.count() as u32
+    changed.count() as u32 + u32::from(t.props.change.is_some())
 }
 
 /// Whether `block`, or a text box in it, carries a tracked change.
@@ -786,17 +843,21 @@ pub(crate) fn block_has_revisions(block: &Block) -> bool {
         .any(|(_, blocks)| blocks_have_revisions(blocks))
 }
 
-/// Issue #365 — `block` is (or holds, down to [`MAX_TABLE_NESTING`]
-/// levels — issue #440) a table row carrying a tracked change.
-fn block_has_row_revisions(block: &Block) -> bool {
+/// Issues #365 / #660 — `block` is (or holds, down to [`MAX_TABLE_NESTING`]
+/// levels — issue #440) a table with a tracked change of its own, of a row
+/// or of a cell.
+fn block_has_table_revisions(block: &Block) -> bool {
     fn at(block: &Block, depth: u32) -> bool {
         match block {
-            Block::Table(t) if depth < MAX_TABLE_NESTING => t.rows.iter().any(|r| {
-                !r.props.revisions.is_empty()
-                    || r.cells
-                        .iter()
-                        .any(|c| c.blocks.iter().any(|b| at(b, depth + 1)))
-            }),
+            Block::Table(t) if depth < MAX_TABLE_NESTING => {
+                t.has_props_change()
+                    || t.rows.iter().any(|r| {
+                        !r.props.revisions.is_empty()
+                            || r.cells
+                                .iter()
+                                .any(|c| c.blocks.iter().any(|b| at(b, depth + 1)))
+                    })
+            }
             _ => false,
         }
     }
@@ -817,6 +878,14 @@ fn child(container: &[PathStep], i: u32) -> BlockPath {
     let mut steps = container.to_vec();
     steps.push(PathStep::Block(i));
     BlockPath { steps }
+}
+
+/// Whether a rejection leaves nothing of `p` but its mark: what stands in it
+/// is new.
+pub(crate) fn holds_only_new_text(p: &Paragraph) -> bool {
+    let mut left = p.clone();
+    resolve_text_revisions(&mut left, false, |_| true);
+    vanishes_whole(&left)
 }
 
 /// An empty paragraph with nothing positioned in it (an end of a field over
@@ -870,7 +939,7 @@ fn merge_pair(head: &Paragraph, tail: &Paragraph) -> Paragraph {
 /// [`DocumentTree::resolve_all_revisions`] step 1); the others stay
 /// pending and shift with the removed text. Returns the text edits
 /// performed, in order, for the caller's anchor remap.
-fn resolve_text_revisions(
+pub(crate) fn resolve_text_revisions(
     para: &mut Paragraph,
     accept: bool,
     pick: impl Fn(usize) -> bool,
@@ -942,8 +1011,9 @@ pub(crate) fn remove_text(para: &mut Paragraph, s: u32, e: u32) -> TextEdit {
 /// of `removed_len` bytes at `from` (the text and the source markup were
 /// already spliced by [`Paragraph::splice_text`]): offsets at or past the
 /// gap's end move left; a range boundary inside the gap clamps to its
-/// start and a range left empty is dropped (spans, hyperlinks, fields,
-/// pending revisions); an inline object — a single U+FFFC sentinel byte,
+/// start and a range left empty is dropped (spans, hyperlinks, fields but
+/// the one that goes on in the next paragraph, pending revisions); an
+/// inline object — a single U+FFFC sentinel byte,
 /// nothing to clamp onto — whose sentinel lay inside the gap is dropped
 /// with it (issue #265, the `Paragraph::delete_text` rule), so no object
 /// is left pointing at removed text (issue #305).

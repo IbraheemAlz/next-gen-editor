@@ -20,7 +20,7 @@
 //! `sprmTDxaCol` cell operations Word writes only inside `sprmPTableProps`
 //! (which is not processed: Word also writes `sprmTDefTable` for every
 //! row, 2.4.3). A tracked change of the formatting (`sprmTPropRMark`) is only
-//! noticed (issue #660): the row shows what the modifiers behind its wall say.
+//! noticed (issue #1285): the row shows what the modifiers behind its wall say.
 
 use engine::{
     Alignment, BorderStroke, CellBorders, CellMargins, CellTextDirection, CellTextFlow, CellWidth,

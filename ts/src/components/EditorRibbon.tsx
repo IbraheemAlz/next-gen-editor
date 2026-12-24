@@ -20,6 +20,7 @@ import {
     CellBordersButton,
     ChangeButtons,
     ChangeCaseMenu,
+    ChartDataButton,
     ClearFormattingButton,
     ClipboardButton,
     CloseHeaderFooterButton,
@@ -82,6 +83,7 @@ import {
     PictureSizeButton,
     RemoveListButton,
     ResetPictureButton,
+    RestrictEditingButton,
     Ribbon,
     RibbonGroup,
     RibbonTab,
@@ -335,6 +337,9 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                 >
                     <ChangeButtons />
                 </RibbonGroup>
+                <RibbonGroup label="Protect" icon={<Icon name="lock" />}>
+                    <RestrictEditingButton />
+                </RibbonGroup>
             </RibbonTab>
 
             <RibbonTab label="View">
@@ -399,6 +404,11 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
             </RibbonTab>
 
             <RibbonTab label="Shape" when={isShape()}>
+                <Show when={props.selectedObject()?.chart}>
+                    <RibbonGroup label="Data" icon={<Icon name="table-design" />} keep={4}>
+                        <ChartDataButton />
+                    </RibbonGroup>
+                </Show>
                 <Show when={isDrawing()}>
                     <RibbonGroup label="Shape styles" icon={<Icon name="shape-fill" />} keep={4}>
                         <ShapeFillMenu />
