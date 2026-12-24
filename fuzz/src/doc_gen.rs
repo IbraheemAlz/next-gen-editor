@@ -1,17 +1,20 @@
 //! Issue #567 — inputs for the `doc_reader` target (legacy Word 97-2003
 //! `.doc` import, `format-doc`).
 //!
-//! NOT a structure-aware generator (that is a follow-up issue): the target
-//! reads raw bytes (a committed seed or a mutation of one) as the file
-//! itself, and every other input as a SPLICE — a small valid image built by
-//! `format_doc::test_builder` from the input's head (text, run / paragraph
+//! The target reads raw bytes (a committed seed or a mutation of one) as the
+//! file itself, and every other input as a SPLICE — a small valid image built
+//! by `format_doc::test_builder` from the input's head (text, run / paragraph
 //! flags, an optional section, an out-of-order piece split, — issue #576 —
-//! the paragraphs as the cells of one table row, and — issue #575 — an
-//! optional style sheet and font table with paragraph and character
-//! styles), then the rest of the input overwriting bytes of its two streams
-//! at input-chosen offsets before the compound file is assembled. That
-//! keeps the random sweep inside the FIB / piece table / FKP / SEPX / STSH /
-//! SttbfFfn parsers instead of failing on the container signature.
+//! the paragraphs as the cells of one table row, — issue #575 — an optional
+//! style sheet and font table with paragraph and character styles, and —
+//! issue #583 — what stands beside the text, [`beside`]), then the rest of the
+//! input overwriting bytes of its streams at input-chosen offsets before the
+//! compound file is assembled. That keeps the random sweep inside the parsers
+//! instead of failing on the container signature. Not generated yet: `Prc`
+//! chains, formatting spread over several FKP pages and gaps between its runs
+//! (issue #583).
+
+mod beside;
 
 use arbitrary::Unstructured;
 use format_doc::test_builder::{
@@ -156,8 +159,14 @@ pub fn spliced(data: &[u8]) -> Option<Vec<u8>> {
     let mut u = Unstructured::new(data);
     let flags: u8 = u.arbitrary().ok()?;
     /* Issue #575 — a second flag byte (the first one's eight bits are
-    taken): bit 0 adds the style sheet and font table. */
-    let styled = u.arbitrary::<u8>().unwrap_or(0) & 1 != 0;
+    taken): bit 0 adds the style sheet and font table, bit 1 (issue #583) a
+    third byte for what stands beside the text. */
+    let more: u8 = u.arbitrary().unwrap_or(0);
+    let styled = more & 1 != 0;
+    let beside = match more & 2 {
+        0 => 0,
+        _ => u.arbitrary::<u8>().unwrap_or(0),
+    };
     let paragraphs = usize::from(u.int_in_range(1u8..=4).ok()?);
     let mut paras = Vec::with_capacity(paragraphs);
     for _ in 0..paragraphs {
@@ -224,13 +233,14 @@ pub fn spliced(data: &[u8]) -> Option<Vec<u8>> {
             .concat(),
         ));
     }
-    let mut spec = DocSpec::new(paras);
+    let mut spec = beside::beside(&mut u, beside, paras);
     let total = spec.ccp_text();
     if flags & 16 != 0 {
         spec.sections = vec![(total, sprm::page_size(12240, 15840))];
     }
     /* Split the text in two UTF-16 pieces stored in reverse order (a
     fast-saved layout), when there is something to split. */
+    let total = spec.ccp_total();
     if flags & 32 != 0 && total >= 2 {
         let first = total / 2;
         spec.pieces = vec![
@@ -265,15 +275,20 @@ pub fn spliced(data: &[u8]) -> Option<Vec<u8>> {
         let Ok(value) = u.arbitrary::<u8>() else {
             break;
         };
-        let target = if at & 1 == 0 { &mut word } else { &mut table };
+        let target = match at & 3 {
+            0 | 2 => &mut word,
+            3 if !spec.data.is_empty() => &mut spec.data,
+            _ => &mut table,
+        };
         let len = target.len();
         if len > 0 {
             target[usize::from(at >> 1) % len] = value;
         }
     }
     let table_name = if spec.one_table { "1Table" } else { "0Table" };
-    Some(format_docx::opc::cfb::test_writer::build(&[
-        ("WordDocument", &word),
-        (table_name, &table),
-    ]))
+    let mut files = vec![("WordDocument", &word[..]), (table_name, &table[..])];
+    if !spec.data.is_empty() {
+        files.push(("Data", &spec.data[..]));
+    }
+    Some(format_docx::opc::cfb::test_writer::build(&files))
 }
