@@ -61,7 +61,7 @@ use std::collections::{HashMap, HashSet};
 /// markers are document order — see [`to_html_with_note_markers`] for a
 /// caller with a live layout snapshot.
 pub fn to_html(doc: &DocumentTree) -> String {
-    to_html_with_note_markers(doc, &doc.note_markers())
+    to_html_with_note_markers(doc, &doc.note_markers(), &[])
 }
 
 /// [`to_html`], with a caller-supplied override for the footnote/endnote
@@ -71,10 +71,13 @@ pub fn to_html(doc: &DocumentTree) -> String {
 /// (`DocumentTree::note_markers`); a caller that holds a layout snapshot
 /// — engine-wasm's `painted_note_markers` — passes the PAINTED per-page
 /// label instead (the number a footnote actually carries on the page it
-/// lands on, for an each-page-restart numbering scheme).
+/// lands on, for an each-page-restart numbering scheme). `order`: the notes in
+/// the order they count on those pages, empty where it is the document's
+/// ([`DocumentTree::notes_in_order`]).
 pub fn to_html_with_note_markers(
     doc: &DocumentTree,
     note_markers: &HashMap<engine::NoteAnchor, String>,
+    order: &[engine::NoteAnchor],
 ) -> String {
     let mut out = String::with_capacity(4096);
     let page = PageLook::new(doc);
@@ -94,7 +97,7 @@ pub fn to_html_with_note_markers(
     out.push_str("</style></head><body");
     out.push_str(dir);
     out.push('>');
-    emit_document_body(doc, note_markers, rtl, &mut out);
+    emit_document_body(doc, note_markers, order, rtl, &mut out);
     out.push_str("</body></html>");
     out
 }
@@ -115,7 +118,7 @@ pub fn to_html_fragment_with_note_markers(
     note_markers: &HashMap<engine::NoteAnchor, String>,
 ) -> String {
     let mut out = String::with_capacity(512);
-    emit_document_body(doc, note_markers, false, &mut out);
+    emit_document_body(doc, note_markers, &[], false, &mut out);
     out
 }
 
@@ -128,6 +131,7 @@ pub fn to_html_fragment_with_note_markers(
 fn emit_document_body(
     doc: &DocumentTree,
     note_markers: &HashMap<engine::NoteAnchor, String>,
+    order: &[engine::NoteAnchor],
     rtl: bool,
     out: &mut String,
 ) {
@@ -152,7 +156,7 @@ fn emit_document_body(
             let last = i + 1 == sections.len();
             if last {
                 up_to(blocks.len(), out);
-                emit_trailing_notes(doc, &media, out);
+                emit_trailing_notes(doc, order, &media, out);
             }
             if !section.footers.is_empty() {
                 up_to(section.blocks.end, out);
@@ -313,21 +317,21 @@ fn emit_bands(tag: &str, index: usize, bands: &[Band<'_>], media: &Media<'_>, ou
 /// trailing region: each footnote an `<aside role="doc-footnote">`,
 /// every endnote an `<li>` filed into one trailing
 /// `<section role="doc-endnotes">` (DPUB-ARIA 1.1's replacement for the
-/// deprecated `doc-endnote` role) — in document order of first
-/// reference, deduplicated (a note referenced more than once is written
-/// once). Each region opens with its visible marker (`<sup>…</sup>`,
+/// deprecated `doc-endnote` role) — in the `order` they count, each once.
+/// Each region opens with its visible marker (`<sup>…</sup>`,
 /// from `media.markers`) since — unlike the visually-hidden a11y mirror —
 /// an exported file has no on-canvas number to fall back on.
-fn emit_trailing_notes(doc: &DocumentTree, media: &Media<'_>, out: &mut String) {
+fn emit_trailing_notes(
+    doc: &DocumentTree,
+    order: &[engine::NoteAnchor],
+    media: &Media<'_>,
+    out: &mut String,
+) {
     if doc.footnote_stories.is_empty() && doc.endnote_stories.is_empty() {
         return;
     }
-    let mut seen: std::collections::HashSet<engine::NoteAnchor> = std::collections::HashSet::new();
     let mut endnotes = String::new();
-    for r in doc.note_references() {
-        if !seen.insert(r.anchor) {
-            continue;
-        }
+    for r in doc.notes_in_order(doc.hidden_text(), order) {
         let Some(story) = doc.note_story(r.anchor) else {
             continue;
         };
@@ -552,7 +556,7 @@ impl InlineWriter for Inline<'_, '_> {
         Some(attributes)
     }
 
-    /// A `<span>`: an `<a>` would end the link it stands in.
+    /// No `<a>`: it would end the link it stands in.
     fn places(&self, _: &Paragraph) -> Vec<(u32, String)> {
         let place = |(at, name): &(u32, String)| {
             let mut open = String::from("<span");
@@ -584,20 +588,25 @@ fn emit_inline_object(obj: &InlineObject, media: &Media<'_>, out: &mut String) {
                 out.push_str("</aside>");
             }
         }
-        /* Issue #950 — a chart, or a drawing without a text: its frame, with
-        its name in it. */
+        /* Issue #950 — a chart, a drawing without a text or a picture that is
+        only linked (#225): its frame, with its name in it. */
         InlineKind::Image {
             rel_id,
             width_emu,
             height_emu,
             ..
         } if rel_id.is_empty() => {
-            out.push_str("<span role=\"img\"");
-            push_attr(
-                out,
-                "aria-label",
-                &engine::html_object::description(obj, media.doc),
-            );
+            out.push_str("<span");
+            if obj.is_decorative() {
+                push_attr(out, "aria-hidden", "true");
+            } else {
+                push_attr(out, "role", "img");
+                push_attr(
+                    out,
+                    "aria-label",
+                    &engine::html_object::description(obj, media.doc),
+                );
+            }
             let (w, h) = (emu_to_css_px(*width_emu), emu_to_css_px(*height_emu));
             let place = place_of(obj, media);
             out.push_str(&format!(
@@ -1854,3 +1863,6 @@ mod tests {
 #[cfg(test)]
 #[path = "alt_text_tests.rs"]
 mod alt_text_tests;
+#[cfg(test)]
+#[path = "frame_tests.rs"]
+mod frame_tests;

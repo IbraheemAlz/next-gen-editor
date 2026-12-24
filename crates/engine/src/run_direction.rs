@@ -36,7 +36,7 @@
 //! The mark of a paragraph (its pilcrow) says the paragraph's direction, as
 //! Word writes it.
 
-use std::cell::OnceCell;
+use std::cell::{LazyCell, OnceCell};
 use std::collections::HashMap;
 use std::sync::Arc;
 use text_pipeline::{ShapingDirection, TypedKind, TypedMark, first_strong_direction, typed_marks};
@@ -44,9 +44,15 @@ use text_pipeline::{ShapingDirection, TypedKind, TypedMark, first_strong_directi
 use crate::tracked_format::Look;
 use crate::{
     Block, DocumentTree, GrabBag, InlineKind, Lang, NoteKind, NoteStory, Paragraph, ReviewStamp,
-    RevisionKind, SpanStyle, StyleCascade, Table, TableCellLayer, TableRow, TableStyle,
+    RevisionKind, Shared, SpanStyle, StyleCascade, Table, TableCellLayer, TableRow, TableStyle,
     TextBoxStory, TextDirection, Vector, resolve_row_layers,
 };
+
+#[cfg(test)]
+thread_local! {
+    /// How many stories beside the body were compared.
+    pub(crate) static STORIES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// Stands for the end of a paragraph among its characters.
 const END: char = '\u{2029}';
@@ -78,10 +84,15 @@ impl DocumentTree {
             held: &|_| false,
         };
         let blocks = edit.body(&before.blocks, &self.blocks);
-        /* A part or a note with a new id is a copy of another one, or new. */
+        /* A part or a note with a new id is a copy of another one, or new. A
+        table of them the edit shares is not read (issue #922). */
+        type Bands = Shared<HashMap<String, Vec<Block>>>;
         let bands = || before.headers.values().chain(before.footers.values());
-        let bands = Held::of(bands().flatten());
-        let parts = |was: &HashMap<String, Vec<Block>>, now: &HashMap<String, Vec<Block>>| {
+        let bands = LazyCell::new(|| Held::of(bands().flatten()));
+        let parts = |was: &Bands, now: &Bands| {
+            if was.same(now) {
+                return Vec::new();
+            }
             let part = |(rid, now): (&String, &Vec<Block>)| {
                 let changed = match was.get(rid) {
                     Some(was) => edit.story(was, now),
@@ -93,10 +104,18 @@ impl DocumentTree {
         };
         let headers = parts(&before.headers, &self.headers);
         let footers = parts(&before.footers, &self.footers);
-        let stories = before.footnote_stories.values();
-        let stories = stories.chain(before.endnote_stories.values());
-        let stories = Held::of(stories.flat_map(|n| &n.body));
-        let notes = |was: &HashMap<i32, NoteStory>, now: &HashMap<i32, NoteStory>| {
+        type Notes = Shared<HashMap<i32, NoteStory>>;
+        let stories = || {
+            before
+                .footnote_stories
+                .values()
+                .chain(before.endnote_stories.values())
+        };
+        let stories = LazyCell::new(|| Held::of(stories().flat_map(|n| &n.body)));
+        let notes = |was: &Notes, now: &Notes| {
+            if was.same(now) {
+                return Vec::new();
+            }
             let note = |(id, now): (&i32, &NoteStory)| {
                 let changed = match was.get(id) {
                     Some(was) => edit.story(&was.body, &now.body),
@@ -432,6 +451,8 @@ impl Edit<'_> {
 
     /// The blocks of a story that is not the body, where they change.
     fn story(&self, was: &[Block], now: &[Block]) -> Option<Vec<Block>> {
+        #[cfg(test)]
+        STORIES_READ.set(STORIES_READ.get() + 1);
         let held = Held::of(was);
         let plan = match was {
             [] => self.list(was, now),

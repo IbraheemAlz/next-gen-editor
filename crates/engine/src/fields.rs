@@ -39,7 +39,7 @@
 //!    entry text.
 
 use crate::Vector;
-use crate::captions::sequence_name;
+use crate::captions::{NumberLook, sequence_name};
 use crate::date_language::MonthForm;
 use crate::nesting::for_each_paragraph_nested;
 use crate::tc_fields::CONTENTS_LIST;
@@ -251,8 +251,13 @@ fn tokenize(text: &str) -> Vec<Token> {
 /// them verbatim; #81 adds `Toc` here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TypedField {
-    Page,
-    NumPages,
+    /// Issue #1123 — `look`: how its switches want the number written.
+    Page {
+        look: NumberLook,
+    },
+    NumPages {
+        look: NumberLook,
+    },
     Date {
         picture: Option<String>,
         /// Issue #827 — the calendar its switch asks for.
@@ -499,8 +504,14 @@ impl Field {
     pub fn typed(&self) -> TypedField {
         let ins = self.instruction_parsed();
         match ins.keyword.as_str() {
-            "PAGE" => TypedField::Page,
-            "NUMPAGES" => TypedField::NumPages,
+            "PAGE" | "NUMPAGES" => match NumberLook::of(&ins) {
+                Some(look) if ins.keyword == "PAGE" => TypedField::Page { look },
+                Some(look) => TypedField::NumPages { look },
+                /* In a way we do not have: the cached result stands. */
+                None => TypedField::Other {
+                    keyword: ins.keyword,
+                },
+            },
             /* Issue #827 — a calendar switch belongs to DATE, one of them
             to one field. What another combination shows is not known: the
             cached result stands, as for any unknown kind. */
@@ -585,12 +596,17 @@ impl TypedField {
     /// dispatches on the kind does not tokenize the instruction twice.
     pub fn evaluate_in(&self, env: &FieldEnv) -> Option<String> {
         match self {
-            TypedField::Page => env.page.as_ref().and_then(|p| p.current.clone()),
-            TypedField::NumPages => env
-                .page
-                .as_ref()
-                .and_then(|p| p.total)
-                .map(|t| t.to_string()),
+            TypedField::Page { look } => {
+                let (number, shown) = env.page.as_ref()?.current.as_ref()?;
+                Some(match look {
+                    NumberLook::Unsaid => shown.clone(),
+                    look => look.write(*number, env.language),
+                })
+            }
+            TypedField::NumPages { look } => {
+                let total = env.page.as_ref()?.total?;
+                Some(look.write(total, env.language))
+            }
             /* Issue #695 — `None` when the picture needs an input the
             environment lacks (a DATE picture with seconds and no clock):
             the cached result stands rather than a half-rendered one. */
@@ -699,9 +715,9 @@ fn unwrap_code_view_braces(text: &str) -> &str {
 /// Page context the paginator supplies while flushing a page.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PageContext {
-    /// The page's FORMATTED number (`pgNumType` applied) — `None`
-    /// outside a page flush.
-    pub current: Option<String>,
+    /// The page's number, and how its section writes it (`pgNumType`) —
+    /// `None` outside a page flush.
+    pub current: Option<(u32, String)>,
     /// Total page count — only known after the whole document has
     /// paginated (`Paginator::finish`).
     pub total: Option<u32>,
@@ -735,7 +751,7 @@ pub struct FieldEnv {
 
 impl FieldEnv {
     /// Copy of `self` with the page context replaced.
-    pub fn with_page(&self, current: Option<String>, total: Option<u32>) -> FieldEnv {
+    pub fn with_page(&self, current: Option<(u32, String)>, total: Option<u32>) -> FieldEnv {
         let mut env = self.clone();
         env.page = Some(PageContext { current, total });
         env
@@ -1149,6 +1165,18 @@ pub enum FieldStory<'a> {
     TextBox(&'a StoryRef),
 }
 
+impl FieldStory<'_> {
+    /// Whether this is a header or footer no edit has reached: a save leaves
+    /// its part as the file has it.
+    pub fn is_untouched_part(&self, doc: &DocumentTree) -> bool {
+        match self {
+            Self::Header(rid) => !doc.hf_dirty.headers.contains(*rid),
+            Self::Footer(rid) => !doc.hf_dirty.footers.contains(*rid),
+            Self::Body | Self::TextBox(_) => false,
+        }
+    }
+}
+
 /// One field visited by [`DocumentTree::with_field_results`].
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct StoryField<'a> {
@@ -1418,10 +1446,13 @@ impl DocumentTree {
             /* From the tree edited so far: a text box inside this story may
             have changed. */
             let base = out.as_ref().unwrap_or(self);
-            let Some(blocks) = base.story_blocks(&story) else {
-                continue;
+            let blocks: Vector<Block> = match story.is_body() {
+                true => base.blocks.clone(),
+                false => match base.story_blocks(&story) {
+                    Some(blocks) => blocks.into(),
+                    None => continue,
+                },
             };
-            let blocks: Vector<Block> = blocks.into_iter().collect();
             let mut edits = Vec::new();
             let Some(changed) = restamp_blocks(
                 &blocks,
@@ -1439,16 +1470,16 @@ impl DocumentTree {
             ) else {
                 continue;
             };
-            let Some(mut next) = base.with_story_blocks(&story, changed.into_iter().collect())
-            else {
-                continue;
-            };
             if story.is_body() {
+                let mut next = base.with_blocks(changed);
                 for (path, edit) in &edits {
                     next.remap_text_edit_record(path, *edit);
                 }
+                out = Some(next);
+            } else if let Some(next) = base.with_story_blocks(&story, changed.into_iter().collect())
+            {
+                out = Some(next);
             }
-            out = Some(next);
         }
         out
     }
@@ -1477,12 +1508,20 @@ fn restamp_blocks(
     how: NewResult<'_>,
     edits: &mut Vec<(BlockPath, TextEdit)>,
 ) -> Option<Vector<Block>> {
-    let mut steps = Vec::new();
-    restamp_block_list(blocks.iter(), &mut steps, 0, resolve, how, edits)
-        .map(|v| v.into_iter().collect())
+    let changed = restamp_block_list(blocks.iter(), &mut Vec::new(), 0, resolve, how, edits);
+    if changed.is_empty() {
+        return None;
+    }
+    /* The others stay the very same blocks. */
+    let mut out = blocks.clone();
+    for (at, block) in changed {
+        out.set(at, block);
+    }
+    Some(out)
 }
 
-/// [`restamp_blocks`] over one block list (`steps` = the path into it).
+/// The blocks of one block list that change, with their places (`steps` = the
+/// path into it).
 fn restamp_block_list<'a>(
     blocks: impl Iterator<Item = &'a Block>,
     steps: &mut Vec<PathStep>,
@@ -1490,10 +1529,9 @@ fn restamp_block_list<'a>(
     resolve: &mut impl FnMut(&BlockPath, usize, &Field, &Paragraph) -> Option<String>,
     how: NewResult<'_>,
     edits: &mut Vec<(BlockPath, TextEdit)>,
-) -> Option<Vec<Block>> {
-    let blocks: Vec<&Block> = blocks.collect();
-    let mut out: Option<Vec<Block>> = None;
-    for (bi, block) in blocks.iter().enumerate() {
+) -> Vec<(usize, Block)> {
+    let mut out = Vec::new();
+    for (bi, block) in blocks.enumerate() {
         steps.push(PathStep::Block(bi as u32));
         let changed = match block {
             Block::Paragraph(p) => {
@@ -1508,10 +1546,7 @@ fn restamp_block_list<'a>(
             Block::Table(_) => None,
         };
         steps.pop();
-        if let Some(nb) = changed {
-            let v = out.get_or_insert_with(|| blocks.iter().map(|b| (*b).clone()).collect());
-            v[bi] = nb;
-        }
+        out.extend(changed.map(|block| (bi, block)));
     }
     out
 }
@@ -1536,8 +1571,8 @@ fn restamp_table(
             let changed =
                 restamp_block_list(cell.blocks.iter(), steps, depth + 1, resolve, how, edits);
             steps.pop();
-            if let Some(blocks) = changed {
-                table.get_or_insert_with(|| t.clone()).rows[ri].cells[ci].blocks = blocks;
+            for (at, block) in changed {
+                table.get_or_insert_with(|| t.clone()).rows[ri].cells[ci].blocks[at] = block;
             }
         }
     }
@@ -1689,6 +1724,26 @@ impl Paragraph {
         begin.unwrap_or(self.fields.len())
     }
 
+    /// `len` bytes, text or an object, went in at `at`: the fields follow.
+    pub(crate) fn make_room_in_fields(&mut self, at: u32, len: u32) {
+        let slot = self.slot_for_text(at);
+        for (i, f) in self.fields.iter_mut().enumerate() {
+            /* Issue #984 — the end of a multi-paragraph field is a point,
+            and text typed at it follows it: below the entries of a table of
+            contents it is the document's own. */
+            if f.span == Some(crate::FieldSpan::Tail) {
+                if f.end > at || f.end == at && i >= slot {
+                    f.end += len;
+                }
+            } else if f.start >= at {
+                f.start += len;
+                f.end += len;
+            } else if f.end > at {
+                f.end += len;
+            }
+        }
+    }
+
     /// Of the fields that begin at the byte `at` and do not end there, the one
     /// around the others.
     pub fn outer_head(&self, at: u32) -> Option<usize> {
@@ -1833,10 +1888,13 @@ mod tests {
 
     #[test]
     fn typed_dispatch_and_code_text() {
-        assert_eq!(field(0, 1, "PAGE").typed(), TypedField::Page);
+        let look = NumberLook::Unsaid;
+        assert_eq!(field(0, 1, "PAGE").typed(), TypedField::Page { look });
         assert_eq!(
             field(0, 1, "NUMPAGES \\* Arabic").typed(),
-            TypedField::NumPages
+            TypedField::NumPages {
+                look: NumberLook::Format(crate::PageNumFormat::Decimal)
+            }
         );
         assert_eq!(
             field(0, 1, "DATE \\@ \"yyyy\"").typed(),
@@ -1876,7 +1934,7 @@ mod tests {
     fn evaluate_in_resolves_every_kind_from_the_environment() {
         let env = FieldEnv {
             page: Some(PageContext {
-                current: Some("iv".into()),
+                current: Some((4, "iv".into())),
                 total: Some(12),
             }),
             date: Some((2026, 9, 1)),

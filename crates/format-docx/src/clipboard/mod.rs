@@ -222,6 +222,11 @@ impl<'a> ObjectCopier<'a> {
 
 impl ObjectWriter for ObjectCopier<'_> {
     fn object(&self, object: &InlineObject) -> Option<Vec<u8>> {
+        /* Issue #225 — an address of a file stays here, and a picture that is
+        only linked is nothing else. */
+        if object.external_picture().is_some() {
+            return None;
+        }
         let shown = match &object.kind {
             InlineKind::Image { rel_id, .. } if !rel_id.is_empty() => Some(rel_id.as_str()),
             _ => None,

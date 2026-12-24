@@ -15,6 +15,7 @@ import type {
     PageVerticalAlignment,
     SectionPart,
 } from '@nge/core';
+import { tn } from './language';
 import { sectionMargins, type Margins } from './marginPresets';
 import { sameLength } from './measure';
 import { laid, samePaper, upright, type Paper } from './pageSizes';
@@ -50,8 +51,7 @@ export function differ(
 export function sectionWords(
     g: Pick<BridgeSectionGeometry, 'selected_sections'> | undefined,
 ): string {
-    const n = g?.selected_sections ?? 1;
-    return n > 1 ? `the ${n} selected sections` : 'the section';
+    return tn(g?.selected_sections ?? 1, 'the section', 'the {n} selected sections');
 }
 
 /** The selected sections as the dialog finds them. */

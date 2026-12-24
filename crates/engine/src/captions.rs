@@ -14,9 +14,9 @@ use crate::toc::HeadingLevels;
 use crate::tracked::{mark_change, stamp_inserted};
 use crate::tracked_fields::NewResult;
 use crate::{
-    Block, BlockList, BlockPath, DocumentTree, Field, FieldInstruction, InlineKind, LogicalPos,
-    PageNumFormat, Paragraph, PathStep, ReviewStamp, RevisionKind, StoryRef, TextDirection,
-    block_path_in, mutate_cell_blocks_in_top, mutate_paragraph_in_top,
+    Block, BlockList, BlockPath, DateLanguage, DocumentTree, Field, FieldInstruction, InlineKind,
+    LogicalPos, PageNumFormat, Paragraph, PathStep, ReviewStamp, RevisionKind, StoryRef,
+    TextDirection, block_path_in, mutate_cell_blocks_in_top, mutate_paragraph_in_top,
 };
 
 /// What Insert Caption writes.
@@ -73,7 +73,7 @@ struct Sequence {
     /// `\s n`: starts over behind a heading of this level or above.
     restart: Option<u8>,
     /// `None`: a spelling of the number we do not have.
-    format: Option<PageNumFormat>,
+    look: Option<NumberLook>,
 }
 
 impl Sequence {
@@ -100,48 +100,80 @@ impl Sequence {
             name: name.to_lowercase(),
             step,
             restart: number("s").and_then(|n| u8::try_from(n).ok()),
-            format: number_format(&ins),
+            look: NumberLook::of(&ins),
         })
     }
 }
 
-/// How a field writes its number: the `\*` switches, `ARABIC` when none
-/// says. Their case is the letters' (`roman`, `ROMAN`).
-fn number_format(ins: &FieldInstruction) -> Option<PageNumFormat> {
-    if ins.has_switch("#") {
-        return None;
-    }
-    let mut format = PageNumFormat::Decimal;
-    for arg in ins
-        .switches
-        .iter()
-        .filter(|s| s.name == "*")
-        .filter_map(|s| s.arg.as_deref())
-    {
-        let upper = arg.starts_with(|c: char| c.is_ascii_uppercase());
-        format = match (arg.to_ascii_lowercase().as_str(), upper) {
-            ("arabic", _) => PageNumFormat::Decimal,
-            ("alphabetic", false) => PageNumFormat::LowerLetter,
-            ("alphabetic", true) => PageNumFormat::UpperLetter,
-            ("roman", false) => PageNumFormat::LowerRoman,
-            ("roman", true) => PageNumFormat::UpperRoman,
-            ("mergeformat" | "charformat", _) => format,
-            (other, _) => {
-                SWITCHES
-                    .iter()
-                    .find(|(name, _)| name.eq_ignore_ascii_case(other))?
-                    .1
+/// How a field wants its number written: what its `\*` and `\#` switches say
+/// (a caption's `SEQ`, issue #1123: `PAGE` and `NUMPAGES`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NumberLook {
+    /// Nothing: a page number is written as its section does, any other one in
+    /// digits.
+    Unsaid,
+    /// `\* ROMAN`
+    Format(PageNumFormat),
+    /// `\# "000"`: in digits, at least so many.
+    Digits(u8),
+}
+
+impl NumberLook {
+    /// `None` for a way to write a number that we do not have. The case of a
+    /// switch is the letters' (`roman`, `ROMAN`).
+    pub(crate) fn of(ins: &FieldInstruction) -> Option<Self> {
+        let mut look = Self::Unsaid;
+        for switch in &ins.switches {
+            let said = |glued: &'_ str| match glued {
+                "" => switch.arg.clone(),
+                glued => Some(glued.to_string()),
+            };
+            if let Some(picture) = switch.name.strip_prefix('#') {
+                let picture = said(picture)?;
+                let zeros = u8::try_from(picture.trim().len()).ok()?;
+                if !(1..=20).contains(&zeros) || picture.trim().contains(|c| c != '0') {
+                    return None;
+                }
+                look = Self::Digits(zeros);
+                continue;
             }
-        };
+            let Some(way) = switch.name.strip_prefix('*').and_then(said) else {
+                continue;
+            };
+            let upper = way.starts_with(|c: char| c.is_ascii_uppercase());
+            look = match (way.to_ascii_lowercase().as_str(), upper) {
+                /* The look of the result's letters, not of its number. */
+                ("mergeformat" | "charformat", _) => look,
+                ("arabic", _) => Self::Format(PageNumFormat::Decimal),
+                ("alphabetic", false) => Self::Format(PageNumFormat::LowerLetter),
+                ("alphabetic", true) => Self::Format(PageNumFormat::UpperLetter),
+                ("roman", false) => Self::Format(PageNumFormat::LowerRoman),
+                ("roman", true) => Self::Format(PageNumFormat::UpperRoman),
+                (other, _) => {
+                    let known = |(name, _): &&(&str, _)| name.eq_ignore_ascii_case(other);
+                    Self::Format(SWITCHES.iter().find(known)?.1)
+                }
+            };
+        }
+        Some(look)
     }
-    Some(format)
+
+    /// `n` written so.
+    pub fn write(self, n: u32, language: DateLanguage) -> String {
+        match self {
+            Self::Unsaid => n.to_string(),
+            Self::Format(format) => format.render(n, language),
+            Self::Digits(least) => format!("{n:0>width$}", width = usize::from(least)),
+        }
+    }
 }
 
 /// The number formats whose `\*` name does not depend on its case
 /// (ECMA-376 §17.16.4.3.1) and that a list spells the same way.
-const SWITCHES: [(&str, PageNumFormat); 4] = [
+const SWITCHES: [(&str, PageNumFormat); 5] = [
     ("ArabicAlpha", PageNumFormat::ArabicAlpha),
     ("ArabicAbjad", PageNumFormat::ArabicAbjad),
+    ("ArabicDash", PageNumFormat::NumberInDash),
     ("Ordinal", PageNumFormat::Ordinal),
     ("Hex", PageNumFormat::Hex),
 ];
@@ -291,11 +323,11 @@ impl DocumentTree {
         let mut numbers: HashMap<StoryRef, HashMap<(BlockPath, usize), String>> = HashMap::new();
         let language = self.text_language();
         for c in self.counted_sequences() {
-            if let Some(format) = c.sequence.format {
+            if let Some(look) = c.sequence.look {
                 numbers
                     .entry(c.story)
                     .or_default()
-                    .insert((c.path, c.index), format.render(c.number, language));
+                    .insert((c.path, c.index), look.write(c.number, language));
             }
         }
         if numbers.is_empty() {

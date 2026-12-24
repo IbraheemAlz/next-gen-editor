@@ -599,7 +599,10 @@ fn tracked_changes_protection_forces_review_mode() {
     for cmd in [
         Command::AcceptAllRevisions,
         Command::RejectAllRevisions,
-        Command::SetEvenOddHeaders { enabled: true },
+        Command::SetEvenOddHeaders {
+            enabled: true,
+            slot: None,
+        },
     ] {
         let name = cmd.kind().name();
         let evt = apply(&mut e, cmd);

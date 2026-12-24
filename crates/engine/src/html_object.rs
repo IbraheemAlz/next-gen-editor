@@ -21,6 +21,13 @@ use std::sync::Arc;
 /// The object an element stands for; empty for one that cannot travel.
 pub(crate) const OBJECT: &str = "data-nge-object";
 
+/// Why the element holds no object; the reader knows [`LINKED`].
+const LEFT_OUT: &str = "data-nge-media";
+
+/// Issue #225 — a picture that is only linked never travels: the address would
+/// be one that whoever wrote the pasted page chose, for Word to fetch.
+const LINKED: &str = "linked";
+
 /// What is set for the text form field whose text an element holds.
 const FORM: &str = "data-nge-form";
 
@@ -125,6 +132,9 @@ impl<'a> Objects<'a> {
         });
         out.push_str("<span");
         push_attr(out, OBJECT, value.as_deref().unwrap_or(""));
+        if value.is_none() && object.external_picture().is_some() {
+            push_attr(out, LEFT_OUT, LINKED);
+        }
         out.push('>');
         true
     }
@@ -174,9 +184,15 @@ fn chart_of(object: &InlineObject, doc: Option<&DocumentTree>) -> Option<Arc<Cha
 
 /// What the drawing or the chart `object` is called.
 pub fn description(object: &InlineObject, doc: &DocumentTree) -> String {
+    let own = object.alt_text().map(|a| a.text);
+    if let Some(own) = own.filter(|text| !text.is_empty()) {
+        return own;
+    }
     match chart_of(object, Some(doc)) {
         Some(chart) => chart.description(),
-        None => "Drawing".into(),
+        None => object
+            .external_picture()
+            .unwrap_or_else(|| "Drawing".into()),
     }
 }
 
@@ -184,6 +200,10 @@ pub fn description(object: &InlineObject, doc: &DocumentTree) -> String {
 pub fn push_shown_text(object: &InlineObject, doc: Option<&DocumentTree>, out: &mut String) {
     if let Some(chart) = chart_of(object, doc) {
         escape_text_into(&chart.label(), out);
+        return;
+    }
+    if let Some(words) = object.external_picture() {
+        escape_text_into(&words, out);
         return;
     }
     let mut lines = 0;
@@ -259,7 +279,12 @@ impl HtmlTarget<'_> {
             .payload(&payload, crate::media::MAX_CLIPBOARD_MEDIA_BYTES)
             .and_then(|bytes| read.object(&bytes, &|name| self.media.holds(name)));
         let Some(mut pasted) = pasted else {
-            self.media.skipped.push(PictureSkip::Drawing);
+            self.media
+                .skipped
+                .push(match attr(body, LEFT_OUT).as_deref() {
+                    Some(LINKED) => PictureSkip::LinkedFile,
+                    _ => PictureSkip::Drawing,
+                });
             return None;
         };
         if let Some(why) = self.place.refuses(&pasted.object) {

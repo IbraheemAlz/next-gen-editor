@@ -134,7 +134,13 @@ fn every_change_of_a_section_is_recorded() {
             format: "lowerRoman".into(),
             start_at: Some(4),
         };
-        for cmd in [Command::SetTitlePage { enabled: true }, numbering] {
+        for cmd in [
+            Command::SetTitlePage {
+                enabled: true,
+                slot: None,
+            },
+            numbering,
+        ] {
             check(&two_sections(), &|e| {
                 caret(e, block);
                 done(apply(e, cmd.clone()));
@@ -246,7 +252,13 @@ fn a_first_page_of_its_own_is_recorded_from_its_header() {
         Command::EnterHeaderFooter { page, area, slot },
     ));
     track(&mut e);
-    done(apply(&mut e, Command::SetTitlePage { enabled: true }));
+    done(apply(
+        &mut e,
+        Command::SetTitlePage {
+            enabled: true,
+            slot: None,
+        },
+    ));
     done(apply(&mut e, Command::ExitHeaderFooter));
     assert_eq!(revision_rows(e.undo.stored()).len(), 1);
     done(apply(&mut e, Command::RejectAllRevisions));

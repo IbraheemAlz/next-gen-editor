@@ -31,14 +31,17 @@ pub(crate) fn vertical_to_bridge(v: PageVAlign) -> Vertical {
 impl Engine {
     /// The sections a page setup command changes: with `at` the one
     /// containing it, else every one the live selection touches (a caret:
-    /// its own). The journal keeps the selection a replay needs, so a
-    /// command without a place replays on the same sections.
+    /// its own). While a header, a footer, a note or a text box is open, it
+    /// is the section of its page: a place in there says nothing about the
+    /// body. The journal keeps the selection a replay needs, so a command
+    /// without a place replays on the same sections.
     pub(crate) fn section_scope(
         &self,
         command: &str,
         at: Option<LogicalPos>,
     ) -> Result<SectionScope, Box<Event>> {
-        at.map(|at| to_engine_pos(at).into())
+        at.filter(|_| !self.story_active())
+            .map(|at| to_engine_pos(at).into())
             .or_else(|| self.selection_scope())
             .ok_or_else(|| {
                 Box::new(Event::error_kind(
@@ -49,6 +52,10 @@ impl Engine {
     }
 
     fn selection_scope(&self) -> Option<SectionScope> {
+        if self.story_active() {
+            let (block, _) = self.section_anchor_for_toggles();
+            return Some(engine::LogicalPos::new(engine::BlockPath::top(block), 0).into());
+        }
         let selection = self.settled_selection()?;
         let (from, to) = ordered(selection.anchor, selection.caret);
         Some(SectionScope::Range {
@@ -59,17 +66,14 @@ impl Engine {
     }
 
     /// The indices of `sections` a command without a place changes: what the
-    /// menus and the dialog show. `own` is the caret's; in a header, a note
-    /// or a text box, where these commands are refused, it is the only one.
+    /// menus and the dialog show. `own` is the caret's.
     pub(crate) fn selected_sections(
         &self,
         sections: &[Section],
         own: usize,
     ) -> RangeInclusive<usize> {
-        let blocks = (!self.story_active())
-            .then(|| self.selection_scope())
-            .flatten()
-            .map(|scope| self.undo.current().blocks_of_scope(&scope));
+        let scope = self.selection_scope();
+        let blocks = scope.map(|scope| self.undo.current().blocks_of_scope(&scope));
         let holds = |s: &Section| {
             blocks.is_some_and(|(first, last)| s.start_block <= last && first < s.end_block)
         };

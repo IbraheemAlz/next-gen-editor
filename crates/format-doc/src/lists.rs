@@ -196,6 +196,7 @@ fn level<'b>(b: &'b [u8], ilvl: u8, fonts: &FontTable) -> Option<(LvlDef, &'b [u
         },
         tab_stops: para.own_tab_stops(),
         marker_style: (look != plain).then(|| Box::new(look)),
+        style: None,
     };
     Some((level, b.get(end..)?))
 }

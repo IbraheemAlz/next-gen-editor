@@ -1,0 +1,67 @@
+/* Issue #1187 — the list of the keys: two columns of groups, one in a narrow
+ * window. */
+.nge-keys {
+    columns: 260px 2;
+    column-gap: var(--nge-space-5);
+    /* The focus scrolls it into view: with the room above it. */
+    scroll-margin-block-start: var(--nge-space-4);
+}
+
+/* The ring goes around what one sees of the list, not around all of it. */
+.nge-keys:focus {
+    outline: none;
+}
+
+.nge-dialog__body:has(> .nge-keys:focus-visible) {
+    outline: 2px solid var(--nge-color-primary);
+    outline-offset: -2px;
+}
+
+.nge-keys__group {
+    width: 100%;
+    margin-block-end: var(--nge-space-4);
+    border-collapse: collapse;
+    break-inside: avoid;
+}
+
+.nge-keys__title {
+    padding-block-end: var(--nge-space-1);
+    color: var(--nge-color-text);
+    font-weight: 600;
+    text-align: start;
+}
+
+.nge-keys__note {
+    display: block;
+    color: var(--nge-color-text-muted);
+    font-weight: 400;
+}
+
+.nge-keys__group tr {
+    border-block-start: 1px solid var(--nge-color-border);
+}
+
+.nge-keys__group th {
+    padding-block: var(--nge-space-1);
+    font-weight: 400;
+    text-align: start;
+}
+
+.nge-keys__group td {
+    padding-block: var(--nge-space-1);
+    padding-inline-start: var(--nge-space-2);
+    text-align: end;
+}
+
+.nge-keys__group kbd {
+    display: inline-block;
+    margin-block: 1px;
+    margin-inline-start: var(--nge-space-1);
+    padding-inline: 5px;
+    border: 1px solid var(--nge-color-border);
+    border-radius: var(--nge-radius-sm);
+    background: var(--nge-color-surface);
+    color: var(--nge-color-text-muted);
+    font: inherit;
+    white-space: nowrap;
+}

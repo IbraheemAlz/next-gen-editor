@@ -63,18 +63,18 @@ impl DocumentTree {
                 shows_something(part).then_some(Band { role, blocks: part })
             };
             let mut before: Option<Band<'_>> = None;
-            for i in 0..sections.len() {
+            for (i, section) in out.iter_mut().enumerate() {
                 let Some(band) = of(i, false) else { continue };
                 if before.is_none_or(|b| !same(b.blocks, band.blocks)) {
-                    out[i].headers.push(band);
+                    section.headers.push(band);
                 }
                 before = Some(band);
             }
             let mut behind: Option<Band<'_>> = None;
-            for i in (0..sections.len()).rev() {
+            for (i, section) in out.iter_mut().enumerate().rev() {
                 let Some(band) = of(i, true) else { continue };
                 if behind.is_none_or(|b| !same(b.blocks, band.blocks)) {
-                    out[i].footers.push(band);
+                    section.footers.push(band);
                 }
                 behind = Some(band);
             }

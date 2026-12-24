@@ -182,7 +182,17 @@ impl<'r> Paginator<'r> {
     /// L2.3 (#8), issue #1056 — the active section ends on this page: its
     /// columns get the least height that holds its text here. Called at a
     /// continuous section break before the next section's columns take over;
-    /// that section starts below the deepest column.
+    /// that section starts below the deepest column, and below the endnotes
+    /// under it (issue #1183).
+    pub fn balance_current_section_columns(&mut self) {
+        if !self.ends_in_endnotes() {
+            self.even_out_columns();
+        }
+        self.end_section_here();
+    }
+
+    /// The columns of the active section on this page, with the cursor below
+    /// the deepest.
     ///
     /// * The text is taken as it came to the page: a paragraph or a table the
     ///   flow cut between two of these columns is whole again.
@@ -193,10 +203,9 @@ impl<'r> Paginator<'r> {
     ///   flow's placement stands, noted as `ColumnBalanceFallback`.
     /// * No text crosses a column break (issue #871): the flow's placement
     ///   stands then too.
-    pub fn balance_current_section_columns(&mut self) {
+    pub(super) fn even_out_columns(&mut self) {
         let start = self.cur_section_start_idx;
         if !self.columns.is_multi() {
-            self.end_section_here();
             return;
         }
         let Some(first) = self.cur_blocks.get(start) else {

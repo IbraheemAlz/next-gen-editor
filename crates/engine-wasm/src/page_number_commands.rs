@@ -6,7 +6,7 @@
 
 use crate::lazy_nav::top_block_of;
 use crate::{
-    Engine, EngineBlockPath, EnginePos, StoryTarget, bridge_to_engine_path, hf_role_to_engine,
+    Engine, EnginePos, StoryTarget, bridge_to_engine_path, hf_role_to_engine,
     paragraph_base_direction, to_bridge_pos, to_engine_pos,
 };
 use bridge::{
@@ -78,13 +78,7 @@ impl Engine {
                 "SetPageNumbering: no such number format",
             );
         };
-        /* Issue #998 - every section the selection touches; the one a header
-        or a note stands in. */
-        let story = self.story_active().then(|| {
-            let (block, _) = self.section_anchor_for_toggles();
-            to_bridge_pos(EnginePos::new(EngineBlockPath::top(block), 0))
-        });
-        let scope = match self.section_scope("SetPageNumbering", story) {
+        let scope = match self.section_scope("SetPageNumbering", None) {
             Ok(scope) => scope,
             Err(e) => return *e,
         };

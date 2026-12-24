@@ -105,6 +105,12 @@ fn a_second_one_beside_the_first_shares_its_bytes() {
     assert_eq!(told(a), told(b));
     let bytes = saved(&mut e);
     assert_eq!(stored_pictures(&bytes), 1);
+    /* Each with a number of its own (issue #1129). */
+    let xml = document_xml(&bytes);
+    let numbers = xml.split("<wp:docPr ").skip(1);
+    let numbers = numbers.filter_map(|tag| tag.split("id=\"").nth(1)?.split('"').next());
+    let numbers: std::collections::HashSet<&str> = numbers.collect();
+    assert_eq!(numbers.len(), 2, "{xml}");
     let again = open(&bytes);
     let [a, b] = &pictures(&again)[..] else {
         panic!("{:?}", pictures(&again));

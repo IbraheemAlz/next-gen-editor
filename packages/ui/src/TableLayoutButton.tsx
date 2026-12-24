@@ -15,6 +15,7 @@ import {
 import { createMenu } from './createMenu';
 import { createTableTools } from './createTableTools';
 import { Chevron, Icon, Tick, type IconName } from './icons';
+import { t } from './language';
 import { protectionGate } from './protectionGate';
 import { untrackedReason } from './reviewGate';
 import { SortDialog } from './SortDialog';
@@ -22,9 +23,18 @@ import type { SortTarget } from './sortForm';
 import { TablePropertiesDialog } from './TablePropertiesDialog';
 import './TableLayoutButton.css';
 
-const VERTICAL: CellVerticalAlignment[] = ['Top', 'Center', 'Bottom'];
-const HORIZONTAL: Alignment[] = ['Start', 'Center', 'End'];
-const ALIGNMENTS = VERTICAL.flatMap((v) => HORIZONTAL.map((h) => ({ v, h })));
+/** Three rows of three, as they stand in the menu. */
+const ALIGNMENTS: readonly { v: CellVerticalAlignment; h: Alignment; label: string }[] = [
+    { v: 'Top', h: 'Start', label: 'Align Top Start' },
+    { v: 'Top', h: 'Center', label: 'Align Top Center' },
+    { v: 'Top', h: 'End', label: 'Align Top End' },
+    { v: 'Center', h: 'Start', label: 'Align Center Start' },
+    { v: 'Center', h: 'Center', label: 'Align Center Center' },
+    { v: 'Center', h: 'End', label: 'Align Center End' },
+    { v: 'Bottom', h: 'Start', label: 'Align Bottom Start' },
+    { v: 'Bottom', h: 'Center', label: 'Align Bottom Center' },
+    { v: 'Bottom', h: 'End', label: 'Align Bottom End' },
+];
 
 export const TableLayoutButton: Component = () => {
     const cmd = createEditorCommands();
@@ -94,34 +104,40 @@ export const TableLayoutButton: Component = () => {
             <button
                 class="nge-btn"
                 type="button"
-                aria-label="Table layout"
+                aria-label={t('Table layout')}
                 disabled={!tools.inTable() || gate.locked()}
                 title={gate.title(
-                    tools.inTable()
+                    t(tools.inTable()
                         ? 'Header rows, sizes, alignment and sorting'
-                        : 'Table layout: place the cursor in a table first',
+                        : 'Table layout: place the cursor in a table first'),
                 )}
                 {...menu.trigger}
             >
                 <Icon name="table-layout" />
-                <span class="nge-btn__word">Table Layout</span>
+                <span class="nge-btn__word">{t('Table Layout')}</span>
                 <Chevron />
             </button>
             <Show when={menu.open()}>
                 <ul class="nge-menu" {...menu.list}>
                     <li role="none" class="nge-tlayout__align">
                         <span class="nge-tlayout__group" aria-hidden="true">
-                            Align
+                            {t('Align')}
                         </span>
-                        <span class="nge-tlayout__grid" role="group" aria-label="Cell alignment">
+                        {/* On the side the text goes to, whatever the interface speaks. */}
+                        <span
+                            class="nge-tlayout__grid"
+                            dir={state.paragraphDirection() === 'Rtl' ? 'rtl' : 'ltr'}
+                            role="group"
+                            aria-label={t('Cell alignment')}
+                        >
                             <For each={ALIGNMENTS}>
                                 {(a) => (
                                     <button
                                         class="nge-tlayout__cell"
                                         type="button"
                                         role="menuitemradio"
-                                        aria-label={`Align ${a.v} ${a.h}`}
-                                        title={`Align ${a.v} ${a.h}`}
+                                        aria-label={t(a.label)}
+                                        title={t(a.label)}
                                         aria-checked={
                                             table()?.vertical === a.v && table()?.horizontal === a.h
                                         }
@@ -137,54 +153,54 @@ export const TableLayoutButton: Component = () => {
                     </li>
                     <li role="separator" class="nge-menu__separator" />
                     <Check
-                        label="Repeat Header Rows"
-                        title="Repeat the rows up to this one at the top of every page"
+                        label={t('Repeat Header Rows')}
+                        title={t('Repeat the rows up to this one at the top of every page')}
                         on={table()?.header === true}
                         onPick={() => run(tools.toggleHeaderRows)}
                     />
                     <Check
-                        label="Allow Row to Break Across Pages"
-                        title="Let a row that does not fit continue on the next page"
+                        label={t('Allow Row to Break Across Pages')}
+                        title={t('Let a row that does not fit continue on the next page')}
                         on={table()?.allow_break === true}
                         onPick={() => run(tools.toggleAllowBreak)}
                     />
                     <li role="separator" class="nge-menu__separator" />
                     <Item
-                        label="Distribute Rows"
+                        label={t('Distribute Rows')}
                         disabled={(table()?.row_count ?? 0) < 2}
-                        title="Make the selected rows (or all of them) equally high"
+                        title={t('Make the selected rows (or all of them) equally high')}
                         onPick={() => run(() => tools.distribute('Rows'))}
                     />
                     <Item
-                        label="Distribute Columns"
+                        label={t('Distribute Columns')}
                         disabled={(table()?.column_count ?? 0) < 2}
-                        title="Make the selected columns (or all of them) equally wide"
+                        title={t('Make the selected columns (or all of them) equally wide')}
                         onPick={() => run(() => tools.distribute('Columns'))}
                     />
                     <li role="separator" class="nge-menu__separator" />
                     <Item
-                        label="AutoFit Contents"
+                        label={t('AutoFit Contents')}
                         onPick={() => run(() => tools.autoFit('Contents'))}
                     />
-                    <Item label="AutoFit Window" onPick={() => run(() => tools.autoFit('Window'))} />
+                    <Item label={t('AutoFit Window')} onPick={() => run(() => tools.autoFit('Window'))} />
                     <Item
-                        label="Fixed Column Width"
+                        label={t('Fixed Column Width')}
                         onPick={() => run(() => tools.autoFit('Fixed'))}
                     />
                     <li role="separator" class="nge-menu__separator" />
                     <Item
-                        label="Sort…"
+                        label={t('Sort…')}
                         disabled={table()?.sortable === false || (table()?.row_count ?? 0) < 2}
                         title={
                             table()?.sortable === false
-                                ? 'A table with cells merged across rows cannot be sorted'
-                                : 'Sort the rows'
+                                ? t('A table with cells merged across rows cannot be sorted')
+                                : t('Sort the rows')
                         }
                         onPick={() =>
                             void openWith((t) => setSorting(t && { of: 'rows', table: t }))
                         }
                     />
-                    <Item label="Table Properties…" onPick={() => void openWith(setProperties)} />
+                    <Item label={t('Table Properties…')} onPick={() => void openWith(setProperties)} />
                 </ul>
             </Show>
             <TablePropertiesDialog table={properties()} onClose={() => setProperties(undefined)} />
@@ -254,27 +270,27 @@ export const TableCellButtons: Component = () => {
     return (
         <>
             <Button
-                label="Insert row above"
-                word="Above"
+                label={t('Insert row above')}
+                word={t('Above')}
                 icon="row-above"
                 onPick={() => tools.insertRow('Before')}
             />
             <Button
-                label="Insert row below"
-                word="Below"
+                label={t('Insert row below')}
+                word={t('Below')}
                 icon="row-below"
                 onPick={() => tools.insertRow('After')}
             />
             <Button
-                label="Insert column left"
-                word="Left"
+                label={t('Insert column left')}
+                word={t('Left')}
                 icon="column-left"
                 closed={shapeClosed()}
                 onPick={() => tools.insertColumn('Left')}
             />
             <Button
-                label="Insert column right"
-                word="Right"
+                label={t('Insert column right')}
+                word={t('Right')}
                 icon="column-right"
                 closed={shapeClosed()}
                 onPick={() => tools.insertColumn('Right')}
@@ -283,39 +299,39 @@ export const TableCellButtons: Component = () => {
                 <button
                     class="nge-btn"
                     type="button"
-                    title={gate.title('Delete the row, the column or the table')}
+                    title={gate.title(t('Delete the row, the column or the table'))}
                     disabled={!tools.inTable() || gate.locked()}
                     {...menu.trigger}
                 >
                     <Icon name="delete-cells" />
-                    <span class="nge-btn__word">Delete</span>
+                    <span class="nge-btn__word">{t('Delete')}</span>
                     <Chevron />
                 </button>
                 <Show when={menu.open()}>
                     <ul class="nge-menu" {...menu.list}>
-                        <Delete label="Delete row" onPick={tools.deleteRow} />
+                        <Delete label={t('Delete row')} onPick={tools.deleteRow} />
                         <Delete
-                            label="Delete column"
+                            label={t('Delete column')}
                             closed={shapeClosed()}
                             onPick={tools.deleteColumn}
                         />
-                        <Delete label="Delete table" onPick={tools.deleteTable} />
+                        <Delete label={t('Delete table')} onPick={tools.deleteTable} />
                     </ul>
                 </Show>
             </div>
             <Button
-                label="Merge cells"
-                word="Merge Cells"
-                title={tools.canMerge() ? 'Merge the selected cells' : 'Select several cells to merge'}
+                label={t('Merge cells')}
+                word={t('Merge Cells')}
+                title={t(tools.canMerge() ? 'Merge the selected cells' : 'Select several cells to merge')}
                 icon="merge-cells"
                 disabled={!tools.canMerge()}
                 closed={shapeClosed()}
                 onPick={tools.merge}
             />
             <Button
-                label="Split cell"
-                word="Split Cell"
-                title={tools.canSplit() ? 'Split the merged cell' : 'Only a merged cell can be split'}
+                label={t('Split cell')}
+                word={t('Split Cell')}
+                title={t(tools.canSplit() ? 'Split the merged cell' : 'Only a merged cell can be split')}
                 icon="split-cell"
                 disabled={!tools.canSplit()}
                 closed={shapeClosed()}

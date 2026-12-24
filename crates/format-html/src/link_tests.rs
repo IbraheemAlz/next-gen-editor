@@ -60,6 +60,22 @@ fn a_link_is_a_link_and_a_place_can_be_gone_to() {
     );
 }
 
+/// Word names the text of a link itself (`_Hlk…`): an `<a>` for the place
+/// would end the link in front of its text.
+#[test]
+fn a_place_in_a_link_leaves_it_whole() {
+    let mut p = text("see it");
+    p.hyperlinks = vec![link(0, 6, "https://example.org/")];
+    p.bookmarks = vec![Bookmark {
+        name: "_Hlk1".into(),
+        id: Some(1),
+    }];
+    let html = exported(vec![p]);
+    assert!(html.contains("<span id=\"_Hlk1\"></span>"), "{html}");
+    assert_eq!(html.matches("<a ").count(), 1, "{html}");
+    assert!(html.contains("see it</a>"), "{html}");
+}
+
 #[test]
 fn a_hyperlink_field_is_a_link_too() {
     let mut p = text("see it now");

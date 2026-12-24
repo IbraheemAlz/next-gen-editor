@@ -81,15 +81,20 @@ impl Engine {
         }
     }
 
-    /// The number of every note of [`Self::taken_whole`]: as the page shows it,
-    /// or, where a struck note is left out, as the rest are counted then.
-    pub(crate) fn taken_note_markers(&self) -> HashMap<engine::NoteAnchor, String> {
+    /// The number of every note of [`Self::taken_whole`], and their order: as
+    /// the page shows them, or, where a struck note is left out, as the rest are
+    /// counted then.
+    pub(crate) fn taken_notes(&self) -> Rc<NoteNumbers> {
         let (doc, as_on_page) = self.taken_whole();
         let here = self.undo.current();
-        let counted = doc.note_markers();
-        if as_on_page || counted == here.note_markers() {
-            return self.painted_note_markers(here);
+        let counted = NoteNumbers::of_text(&doc);
+        if as_on_page || counted.markers == here.note_markers() {
+            return self.painted_note_numbers(here);
         }
-        counted
+        Rc::new(counted)
+    }
+
+    pub(crate) fn taken_note_markers(&self) -> HashMap<engine::NoteAnchor, String> {
+        self.taken_notes().markers.clone()
     }
 }

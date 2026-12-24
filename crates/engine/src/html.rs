@@ -21,6 +21,7 @@ use crate::html_cell_text::push_in_style;
 pub use crate::html_cell_text::{CellText, push_in_cell};
 use crate::html_css::{Sheet, style_sheets, value_of};
 use crate::html_field;
+use crate::html_grid::Fill;
 use crate::html_hidden::displayed;
 pub use crate::html_inline::{InlineWriter, push_inline};
 pub use crate::html_list::{OpenLists, list_tag, number_attributes};
@@ -32,10 +33,10 @@ use crate::html_note::{self, NoteTexts};
 pub use crate::html_note::{CopiedNote, PastedNote};
 use crate::html_object::{self, ObjectReader, ObjectWriter, Objects};
 pub use crate::html_page::{PageLook, PagePlace, WrittenText, list_room};
-use crate::html_para::{MsoList, PStyle, STYLE_NAME, declared_direction, implied_mark};
+use crate::html_para::{Dir, MsoList, PStyle, STYLE_NAME, declared_direction, implied_mark};
 use crate::html_para_look::{Standing, push_look};
 pub use crate::html_picture::{PicturePlace, picture_place};
-use crate::html_reader::{Source, read_html};
+use crate::html_reader::{MAX_READ_AGAIN, Source, read_html};
 use crate::html_run::push_mark;
 pub use crate::html_run::{WrittenRun, push_run};
 use crate::html_table::align_token;
@@ -909,6 +910,12 @@ fn clipboard_html(
     }
 }
 
+/// Whether a copy of ours ends with the mark of its last paragraph: an empty
+/// one stands behind it when it is read.
+pub fn ends_with_its_mark(html: &str) -> bool {
+    html.contains(COPIED_MARK)
+}
+
 /// Nothing is in it, and nothing is to be said of it.
 fn is_bare(p: &Paragraph) -> bool {
     p.text.is_empty() && p.fields.is_empty() && p.list_item.is_none()
@@ -1268,6 +1275,11 @@ pub struct HtmlTarget<'a> {
     paragraph_styles: HashMap<PStyle, Option<String>>,
     /// Issue #1086 — the notes the fragment brings.
     pub(crate) notes: html_note::Notes,
+    /// Issue #1145 — what the fragment may still ask for beyond its own
+    /// markup, its notes with it: cells its tables add, and bytes of style
+    /// read once more ([`crate::html_reader`]).
+    pub(crate) fill: Fill,
+    pub(crate) again: usize,
 }
 
 /// Issue #616 — why a picture of an adopted fragment did not come across
@@ -1429,6 +1441,8 @@ impl<'a> HtmlTarget<'a> {
             character_styles: HashMap::new(),
             paragraph_styles: HashMap::new(),
             notes: html_note::Notes::default(),
+            fill: Fill::default(),
+            again: MAX_READ_AGAIN,
         }
     }
 
@@ -1958,9 +1972,8 @@ pub struct HtmlDocument {
 /// becomes text) through the same parser the rich paste uses — paragraphs,
 /// tables, styles, `dir` / CSS `direction` on block containers. A
 /// document-level `dir` on `<body>` / `<html>` is inherited by every
-/// paragraph (table cells included) that declares none itself; an explicit
-/// `dir="auto"` paragraph inside an RTL body is indistinguishable from an
-/// undeclared one here and inherits too.
+/// paragraph (table cells included) that declares none itself, and by one of
+/// `dir="auto"` without a letter.
 pub fn from_html_document(html: &str) -> HtmlDocument {
     let direction = page_direction(html);
     /* What the page says beyond the look its document will have. */
@@ -2004,7 +2017,7 @@ fn page_direction(html: &str) -> Option<TextDirection> {
             break;
         }
     }
-    says[1].or(says[0]).flatten()
+    says[1].or(says[0]).and_then(Dir::fixed)
 }
 
 /// Give every paragraph in `block` (recursively through table cells) that
@@ -3087,8 +3100,9 @@ mod tests {
                 Some(TextDirection::Rtl),
                 Some(TextDirection::Ltr),
                 None,
-                None
-            ]
+                Some(TextDirection::Ltr),
+            ],
+            "issue #398: `auto` is that of its first letter"
         );
         assert_eq!(
             parsed[0].direct_overrides.direction,

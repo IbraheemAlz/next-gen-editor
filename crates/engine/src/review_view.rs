@@ -22,7 +22,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::revision_refs::RevisionPick;
 use crate::stories::{StoryRef, StoryRoot};
-use crate::{BlockPath, DocumentTree, LogicalPos, PlacedAt, RangeTarget, Reach, ResolveMap};
+use crate::{
+    Block, BlockPath, DocumentTree, LogicalPos, PlacedAt, RangeTarget, Reach, ResolveMap, Shared,
+};
 
 /// How the page shows tracked changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -77,6 +79,37 @@ impl ReviewLens {
             map,
             parts: OnceLock::new(),
         })
+    }
+
+    /// This lens, where it shows the same as `before`, made of the very same
+    /// blocks and parts (issue #1148). A view is made anew for every edit, and
+    /// who keeps something of a page asks by identity what an edit changed:
+    /// a paragraph with a tracked change nobody touched did not.
+    pub fn sharing(mut self, before: &ReviewLens) -> Self {
+        fn part<T: PartialEq>(now: &mut Shared<T>, then: &Shared<T>) {
+            if now == then {
+                *now = then.clone();
+            }
+        }
+        let shown = Arc::make_mut(&mut self.shown);
+        let before = &*before.shown;
+        shown.blocks = std::mem::take(&mut shown.blocks).sharing(&before.blocks);
+        /* A table that is not the same shares its rows (issue #1071). */
+        let (new, old) = shown.blocks.changed_since(&before.blocks);
+        if new.len() == old.len() {
+            for (i, was) in new.zip(before.blocks.range(old)) {
+                if let (Block::Table(was), Some(Block::Table(_))) = (was, shown.blocks.get(i))
+                    && let Some(Block::Table(now)) = shown.blocks.get_mut(i)
+                {
+                    now.rows = std::mem::take(&mut now.rows).sharing(&was.rows);
+                }
+            }
+        }
+        part(&mut shown.headers, &before.headers);
+        part(&mut shown.footers, &before.footers);
+        part(&mut shown.footnote_stories, &before.footnote_stories);
+        part(&mut shown.endnote_stories, &before.endnote_stories);
+        self
     }
 
     /// The document the view shows.

@@ -28,26 +28,28 @@ fn family(name: &str) -> Option<FontFamily> {
 /// 11 pt Calibri, 8 pt under a paragraph, 1.08 lines; a centred title of 28
 /// pt, a grey quotation, a white heading on blue.
 fn styled() -> DocumentTree {
-    let mut doc = DocumentTree::default();
-    doc.style_run_defaults = SpanStyle {
-        font_size: Some(11.0),
-        font_size_cs: Some(14.0),
-        font_family: family("Calibri"),
-        font_family_cs: family("Traditional Arabic"),
-        lang: Some(Box::new(Lang {
-            val: Some("en-GB".into()),
-            bidi: Some("ar-SA".into()),
-            ..Lang::default()
-        })),
-        ..SpanStyle::default()
-    };
-    doc.style_defaults = ParaProperties {
-        spacing: Spacing {
-            after_twips: 160,
-            ..Spacing::default()
+    let mut doc = DocumentTree {
+        style_run_defaults: SpanStyle {
+            font_size: Some(11.0),
+            font_size_cs: Some(14.0),
+            font_family: family("Calibri"),
+            font_family_cs: family("Traditional Arabic"),
+            lang: Some(Box::new(Lang {
+                val: Some("en-GB".into()),
+                bidi: Some("ar-SA".into()),
+                ..Lang::default()
+            })),
+            ..SpanStyle::default()
         },
-        line_height: Some(LineHeight::Auto { twips: 259 }),
-        ..ParaProperties::default()
+        style_defaults: ParaProperties {
+            spacing: Spacing {
+                after_twips: 160,
+                ..Spacing::default()
+            },
+            line_height: Some(LineHeight::Auto { twips: 259 }),
+            ..ParaProperties::default()
+        },
+        ..DocumentTree::default()
     };
     let title = ParaProperties {
         alignment: Some(Alignment::Center),
@@ -219,17 +221,14 @@ fn right_to_left_is_mirrored() {
         ..ParaProperties::default()
     };
     let mut p = para(&doc, "", "نص عربي", direct);
-    let marked = |end| {
-        vec![StyleRun {
-            start: 0,
-            end,
-            style: SpanStyle {
-                rtl: Some(true),
-                ..SpanStyle::default()
-            },
-        }]
-    };
-    p.spans = marked(p.text.len() as u32);
+    p.spans = vec![StyleRun {
+        start: 0,
+        end: p.text.len() as u32,
+        style: SpanStyle {
+            rtl: Some(true),
+            ..SpanStyle::default()
+        },
+    }];
     let left = ParaProperties {
         direction: Some(TextDirection::Ltr),
         ..ParaProperties::default()

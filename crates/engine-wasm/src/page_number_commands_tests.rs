@@ -16,7 +16,7 @@ fn apply(e: &mut Engine, cmd: Command) -> Event {
 }
 
 /// `n` sections of two pages each: "1a", a page break, "1b".
-fn two_page_sections(n: u32) -> DocumentTree {
+pub(super) fn two_page_sections(n: u32) -> DocumentTree {
     let texts = (1..=n).map(|i| format!("{i}a\u{000C}{i}b"));
     let mut doc = DocumentTree::from_paragraphs(texts);
     for i in 0..n - 1 {
@@ -49,9 +49,14 @@ fn put_caret(e: &mut Engine, at: BridgeLogicalPos) {
 
 /// What the header (or footer) of every page shows, laid out.
 fn shown(e: &Engine, area: HeaderFooterArea) -> Vec<String> {
+    shown_with(e, area, false)
+}
+
+/// [`shown`], with the live composition or without it.
+pub(super) fn shown_with(e: &Engine, area: HeaderFooterArea, composing: bool) -> Vec<String> {
     let font = &e.fonts["test-latin"];
     let letter = |id: u16| (' '..='~').find(|c| font.glyph_id(*c) == Some(id));
-    let (pages, ..) = e.build_pages(1.0, false, None).expect("layout");
+    let (pages, ..) = e.build_pages(1.0, composing, None).expect("layout");
     let band = |page: &PageBox| {
         let mut lines = Vec::new();
         let band = if area == HEADER {
@@ -109,8 +114,20 @@ fn a_number_goes_to_the_kind_of_page_the_caret_is_on() {
     let first_and_even = |block, offset| {
         let mut e = tests::test_engine_with_doc(two_page_sections(2));
         put_caret(&mut e, bpos_top(1, 0));
-        apply(&mut e, Command::SetTitlePage { enabled: true });
-        apply(&mut e, Command::SetEvenOddHeaders { enabled: true });
+        apply(
+            &mut e,
+            Command::SetTitlePage {
+                enabled: true,
+                slot: None,
+            },
+        );
+        apply(
+            &mut e,
+            Command::SetEvenOddHeaders {
+                enabled: true,
+                slot: None,
+            },
+        );
         put_caret(&mut e, bpos_top(block, offset));
         apply(&mut e, number(HEADER, PageNumberPlace::Right, false));
         shown(&e, HEADER)
@@ -234,7 +251,13 @@ fn a_section_counts_the_way_that_was_chosen() {
     assert_eq!(shown(&e, FOOTER), ["1", "2", "- 3 -", "- 4 -"]);
 
     /* Its first page is its own as well. */
-    apply(&mut e, Command::SetTitlePage { enabled: true });
+    apply(
+        &mut e,
+        Command::SetTitlePage {
+            enabled: true,
+            slot: None,
+        },
+    );
     let own_first_page = |e: &Engine| -> Vec<bool> {
         let sections = e.undo.current().effective_sections();
         sections.iter().map(|s| s.title_pg).collect()

@@ -21,7 +21,7 @@ use crate::revisions::{holds_only_new_text, resolve_text_revisions};
 use crate::tracked_format::Look;
 use crate::{
     BlockPath, DocumentTree, LogicalPos, Paragraph, PathStep, ReviewStamp, Revision, RevisionKind,
-    bump_last_block_index, envelope, mutate_paragraph_in_top, recompute_paragraph_props,
+    bump_last_block_index, envelope, mutate_paragraph_in_top,
 };
 
 /// The blocks `first..=last` of one list: one paragraph once every change is
@@ -282,27 +282,23 @@ impl DocumentTree {
         let layer = self.table_layer_at(&at.path);
         let hidden = self.hidden_text();
         let hidden = hidden.in_table_cell(layer.as_ref());
-        Some(self.enter_halves(&p, offset, &hidden).0)
+        Some(self.enter_halves(&p, offset, &hidden, true).0)
     }
 
     /// What Enter at byte `offset` makes of `p`, and where it cuts. Issue
     /// #857 — hidden text that ends the paragraph stays in it, and the new one
     /// takes the formatting of the text that shows. Issue #277 — Word's "next
-    /// style" rule: Enter at the very END of a paragraph gives the NEW
-    /// paragraph its style's `<w:next>` (Heading 1 → Normal); a split anywhere
-    /// else keeps the style on both halves (`split_at`). An unknown / absent
-    /// next keeps the same style. The direct paragraph formatting and the
-    /// paragraph's OWN list binding survive the switch, exactly as
-    /// `set_paragraph_style` keeps them; a list only the old style bound (a
-    /// numbered heading) is left behind (issue #630), as in Word. Issue #747 —
-    /// the next style is APPLIED to the new paragraph: its mark's direct
-    /// formatting goes like any paragraph's (Word, oracle M7: Ctrl+A, 10 pt on
-    /// a heading, Enter at its end → a Normal paragraph at Normal's size).
+    /// style" rule: Enter at the very END of a paragraph begins the new one in
+    /// its style's `<w:next>` (Heading 1 -> Normal), without the formatting of
+    /// the old one (issue #294, `next_style`); a split anywhere else keeps the
+    /// style on both halves (`split_at`). `recorded`: the caller records it, so
+    /// nothing goes that no record could bring back.
     pub(crate) fn enter_halves(
         &self,
         p: &Paragraph,
         offset: u32,
         hidden: &HiddenText<'_>,
+        recorded: bool,
     ) -> ((Paragraph, Paragraph), u32) {
         let typed = hidden.typing_style(p, offset, &self.char_styles);
         let offset = hidden.visible(p).past_hidden_tail(offset);
@@ -310,9 +306,10 @@ impl DocumentTree {
         if p.snap_offset(offset) as usize == p.text.len()
             && let Some(next) = self.next_style_after(right.style_id.as_deref())
         {
-            right = right.reset_direct_formatting_for_style();
-            right.style_id = Some(next);
-            recompute_paragraph_props(&mut right, &self.styles, &self.style_defaults);
+            /* Of an empty paragraph a rejection leaves this mark alone. */
+            let unmodeled = !(recorded && p.text.is_empty());
+            let cascade = self.style_cascade();
+            right.begin_in_style(next, &cascade, &self.style_defaults, unmodeled);
         }
         ((left, right), offset)
     }
