@@ -224,6 +224,9 @@ impl<'d> PageLook<'d> {
         rule("li>ol,li>ul", "text-align:start");
         rule("ul,ol", "margin:0;padding:0");
         rule("sup,sub", "font-size:65%;line-height:0");
+        /* A picture that floats keeps to the text it is in. */
+        rule("header,footer", "display:flow-root");
+        rule("header,footer,[role^=doc-]", "clear:both");
         /* The number of a note stands in front of its text. */
         rule(
             "[role=doc-footnote]>sup,[role=doc-endnotes] li>sup",
@@ -471,7 +474,9 @@ impl<'d> PageLook<'d> {
         let auto = shown.auto_spacing;
         let close = shown.contextual_spacing == Some(true);
         let gap = |twips: i32, auto: bool, beside: Beside<'_>| {
-            let Beside::Text(q) = beside else { return twips };
+            let Beside::Text(q) = beside else {
+                return twips;
+            };
             let alike = |a: &Paragraph, b: &Paragraph| {
                 self.cascade
                     .same_style(a.style_id.as_deref(), b.style_id.as_deref())

@@ -108,7 +108,11 @@ impl OpenLists {
                     out.push_str(if rtl { " dir=\"rtl\"" } else { " dir=\"ltr\"" });
                 }
                 let around = self.start();
-                let start = if lvl == ilvl { start.max(around) } else { around };
+                let start = if lvl == ilvl {
+                    start.max(around)
+                } else {
+                    around
+                };
                 attributes(lvl == ilvl, start - around, out);
                 out.push('>');
                 self.open.push(OpenList {

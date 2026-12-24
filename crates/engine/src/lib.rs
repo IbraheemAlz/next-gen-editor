@@ -592,6 +592,8 @@ pub mod html_object;
 mod html_page;
 mod html_para;
 mod html_para_look;
+/// Issue #1089 — the place and the border of a copied picture.
+mod html_picture;
 /// The one reader of pasted HTML and `.html` files.
 mod html_reader;
 mod html_run;

@@ -50,7 +50,10 @@ fn a_link_is_a_link_and_a_place_can_be_gone_to() {
     );
     assert!(html.contains(">web</a>") && html.contains("href=\"mailto:someone@example.org\""));
     assert!(html.contains("href=\"#Results\""), "{html}");
-    assert!(html.contains("<span id=\"Results\"></span>Results"), "{html}");
+    assert!(
+        html.contains("<span id=\"Results\"></span>Results"),
+        "{html}"
+    );
     assert!(
         html.contains(" bad end") && !html.contains("script:"),
         "{html}"
