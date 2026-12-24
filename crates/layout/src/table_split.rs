@@ -45,14 +45,20 @@ fn content_bottom(blocks: &[LayoutBlock]) -> f32 {
         .fold(0.0_f32, f32::max)
 }
 
-/// Issue #879 — how many lines of `p` stay above the break when all of them
-/// have room there and the space after the last one has not: that line goes
-/// on together with its space, under widow control the one above it too, and
-/// a paragraph that would leave less behind goes whole (`0`).
-fn lines_above_without_space(p: &ParagraphBox) -> usize {
-    let least = if p.flow.widow_control { 2 } else { 1 };
-    let above = p.lines.len().saturating_sub(least);
-    if above < least { 0 } else { above }
+/// How many lines of `p` stay above a break that leaves `room` for it and the
+/// space `after` it.
+///
+/// Issue #172 — as many as widow and orphan control lets stay there, as in the
+/// text beside the table. Issue #879 — where all of them have room and the
+/// space after the last one has not, that line goes on together with its
+/// space, and counts like one that had none.
+fn lines_that_stay(p: &ParagraphBox, room: f32, after: f32) -> usize {
+    let n = p.lines.len();
+    let fit = crate::paginate::lines_within(p, room);
+    if fit == n && after <= 0.0 {
+        return n;
+    }
+    p.lines_above(fit.min(n.saturating_sub(1)))
 }
 
 /// Cut one cell's content at the deepest line boundary within `budget`
@@ -71,10 +77,10 @@ fn lines_above_without_space(p: &ParagraphBox) -> usize {
 /// takes its whole space-before along; a cut inside a paragraph opens the
 /// tail at `y = 0`.
 ///
-/// Issue #879 — so a paragraph ends above the break only where its
-/// space-after has room too ([`lines_above_without_space`]). `text_only`
-/// waives that: the space is then cut at the page's end, as it is outside a
-/// table.
+/// Issues #172 / #879 — a paragraph parts where its widow control lets it, and
+/// ends above the break only where its space-after has room too
+/// ([`lines_that_stay`]). `text_only` waives both: any line stays that has room,
+/// and the space is cut at the page's end, as it is outside a table.
 ///
 /// Issues #648 / #823 — a border box the cut runs through stays open on
 /// both sides of it.
@@ -106,14 +112,13 @@ pub(crate) fn split_cell_blocks(
         /* The cut block: what of it lands in the tail. */
         let cut_tail = match b {
             LayoutBlock::Paragraph(p) => {
-                let (mut hd, mut tl) =
-                    crate::paginate::split_paragraph_at_line(p, budget - origin.y);
-                if tl.is_none() && after > 0.0 {
-                    (hd, tl) = crate::paginate::split_paragraph_at_line_index(
-                        p,
-                        lines_above_without_space(p),
-                    );
-                }
+                let room = budget - origin.y;
+                let (hd, tl) = if text_only {
+                    crate::paginate::split_paragraph_at_line(p, room)
+                } else {
+                    let stay = lines_that_stay(p, room, after);
+                    crate::paginate::split_paragraph_at_line_index(p, stay)
+                };
                 let y = if hd.is_some() { 0.0 } else { lead(i) };
                 head.extend(hd.map(LayoutBlock::Paragraph));
                 /* No tail: every line fit (the box only overran by trailing

@@ -875,9 +875,10 @@ hard failure so CI catches a new loop instead of a silent recovery.
   page: 10 after, 20 before): the space-after stays above the break and the
   continued cell opens with the rest, `GapRule::added_before`. So a paragraph
   ends above the break only where its space-after has room too: when it has
-  not, the last line goes on together with the space, two lines under widow
-  control (`table_split::lines_above_without_space`; in the body the line stays
-  and the space is cut at the page's end). On a page of the row's own the space
+  not, the last line goes on together with the space (in the body the line stays
+  and the space is cut at the page's end), and it leaves two lines on each side
+  under widow control as in the body (#172): `table_split::lines_that_stay`, by
+  the one rule `ParaFlow::lines_above`. On a page of the row's own the space
   gives way, or the cut would never land. The #379 table key hashes the
   resolved gaps, the rule and the widow switch, and the verified hit checks
   them.

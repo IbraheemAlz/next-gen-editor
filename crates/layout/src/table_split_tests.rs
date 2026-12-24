@@ -323,3 +323,39 @@ fn the_last_line_goes_on_with_its_space() {
         assert_eq!(lines(&split.tail.expect("continues")), vec![n]);
     }
 }
+
+/// Issue #172 (Word's page) — widow and orphan control holds in a cell: a
+/// paragraph leaves two lines on each side of the break or goes on whole, and
+/// a row of which a cell would keep nothing goes with it.
+#[test]
+fn a_cut_leaves_two_lines_of_a_paragraph_on_each_side() {
+    let row_of = |heights: &[usize], widow: bool| {
+        let cells = heights.iter().map(|&n| {
+            let mut c = cell(&[(n, 0.0, 0.0)], 0.0);
+            if let LayoutBlock::Paragraph(p) = &mut c.content[0] {
+                p.flow.widow_control = widow;
+            }
+            c
+        });
+        row(cells.collect())
+    };
+    let lines = |r: &TableRowBox| -> Vec<usize> {
+        let first = |c: &TableCellBox| c.content[0].as_paragraph().expect("text").lines.len();
+        r.cells.iter().map(first).collect()
+    };
+    let parts = |heights: &[usize], widow: bool, room: usize| {
+        let avail = room as f32 * 16.0 + 5.0;
+        let r = row_of(heights, widow);
+        let split = split_row_in_cells(&r, avail, SplitRule::EveryCell, GapRule::Larger)?;
+        Some((lines(&split.head), lines(&split.tail.expect("goes on"))))
+    };
+    /* Room for one line, for two: no cell may leave one behind. */
+    assert_eq!(parts(&[5, 4], true, 1), None);
+    assert_eq!(parts(&[4, 3], true, 2), None);
+    assert_eq!(parts(&[5, 4], true, 2), Some((vec![2, 2], vec![3, 2])));
+    /* The last line takes the one above it along. */
+    assert_eq!(parts(&[5, 5], true, 4), Some((vec![3, 3], vec![2, 2])));
+    /* A paragraph that does not ask for it parts at any line. */
+    assert_eq!(parts(&[5, 4], false, 1), Some((vec![1, 1], vec![4, 3])));
+    assert_eq!(parts(&[5, 5], false, 4), Some((vec![4, 4], vec![1, 1])));
+}

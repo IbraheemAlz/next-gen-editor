@@ -3846,7 +3846,7 @@ pub fn split_paragraph_at_line(
 }
 
 /// How many lines of `para` end within `budget` of its top.
-fn lines_within(para: &ParagraphBox, budget: f32) -> usize {
+pub(crate) fn lines_within(para: &ParagraphBox, budget: f32) -> usize {
     let n = para.lines.len();
     /* Issues #648 / #823 — the last line of a bordered paragraph also needs
     the room that closes the box; a cut before it leaves the box open. */

@@ -312,3 +312,46 @@ fn the_row_that_goes_on_has_its_heading_row() {
     let below = laid[1].blocks.last().and_then(LayoutBlock::as_paragraph);
     assert!(below.is_some_and(|p| p.origin.y >= parts[1].size.height - 0.01));
 }
+
+/// A cell with one paragraph of `n` lines, a line break at the end of each.
+fn cell_of_lines(n: usize, look: &str) -> String {
+    let lines = vec!["a"; n].join("</w:t><w:br/><w:t>");
+    look_cell("", &lines).replacen("<w:p>", &format!("<w:p><w:pPr>{look}</w:pPr>"), 1)
+}
+
+/// `above` lines of text, then a row with a cell for each of `cells`, of so many
+/// lines. How many lines of each cell stand on each page.
+fn lines_of_cells(above: usize, cells: &[usize], look: &str) -> Vec<Vec<usize>> {
+    let cells: Vec<String> = cells.iter().map(|&n| cell_of_lines(n, look)).collect();
+    let body = body(above, &[look_row("", &cells)]);
+    let laid = pages_at(&open(&table_look_docx(&body, "", 15)), 1.0);
+    let lines = |c: &TableCellBox| {
+        let text = c.content.iter().filter_map(LayoutBlock::as_paragraph);
+        text.map(|p| p.lines.len()).sum()
+    };
+    let on = |page: &PageBox| {
+        let tables = page.blocks.iter().filter_map(LayoutBlock::as_table);
+        let cells = tables.flat_map(|t| &t.rows).flat_map(|r| &r.cells);
+        cells.map(lines).collect()
+    };
+    laid.iter().map(on).collect()
+}
+
+/// Issue #172 — widow and orphan control holds in a cell. The first two are
+/// rows of Word's own page: one cell that cannot leave two lines on each side
+/// of the break holds the whole row back.
+#[test]
+fn a_page_leaves_two_lines_of_a_cells_paragraph_on_each_side() {
+    let parts = |room: usize, cells: &[usize]| lines_of_cells(58 - room, cells, "");
+    assert_eq!(parts(1, &[5, 4]), [vec![], vec![5, 4]]);
+    assert_eq!(parts(2, &[4, 3]), [vec![], vec![4, 3]]);
+    assert_eq!(parts(2, &[5, 4]), [[2, 2], [3, 2]]);
+    /* The last line takes the one above it along. */
+    assert_eq!(parts(4, &[5, 5]), [[3, 3], [2, 2]]);
+    /* A paragraph that says no is cut at any line. */
+    let off = |room: usize, cells: &[usize]| {
+        lines_of_cells(58 - room, cells, "<w:widowControl w:val=\"0\"/>")
+    };
+    assert_eq!(off(1, &[5, 4]), [[1, 1], [4, 3]]);
+    assert_eq!(off(4, &[5, 5]), [[4, 4], [1, 1]]);
+}

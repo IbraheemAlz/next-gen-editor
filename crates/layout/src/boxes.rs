@@ -1141,6 +1141,25 @@ impl ParagraphBox {
         last.map_or(0.0, |i| self.lines[i].origin.y + self.lines[i].needs())
     }
 
+    /// Issue #172 — how many of its lines stay above a page break in a cell that
+    /// has room for `fit` of them ([`ParaFlow::lines_above`]). The parts of a
+    /// line that an object cuts are one (issue #82).
+    pub(crate) fn lines_above(&self, fit: usize) -> usize {
+        let n = self.lines.len();
+        let ends_line = |i: &usize| {
+            let Some(next) = self.lines.get(*i) else {
+                return true;
+            };
+            let this = &self.lines[i - 1];
+            let parts = !this.segments.is_empty() && !next.segments.is_empty();
+            !parts || this.origin.y != next.origin.y
+        };
+        let ends: Vec<usize> = (1..=n).filter(ends_line).collect();
+        let room = ends.partition_point(|&end| end <= fit);
+        let above = self.flow.lines_above(room, ends.len());
+        above.checked_sub(1).map_or(0, |i| ends[i])
+    }
+
     /// Issue #857 — the box of a hidden paragraph: no line, no height. It
     /// only keeps a container's boxes parallel to its model blocks; whoever
     /// stacks it gives it no spacing, and the next block stands under the
