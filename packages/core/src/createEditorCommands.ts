@@ -492,6 +492,15 @@ export interface EditorCommands {
     increaseIndent(stepPt?: number, range?: LogicalRange): Promise<Event>;
     decreaseIndent(stepPt?: number, range?: LogicalRange): Promise<Event>;
     setLineSpacing(multiplier: number, range?: LogicalRange): Promise<Event>;
+    /**
+     * Issue #815 — the space before / after every paragraph the range
+     * reaches, in pt (0 to 1584). An omitted side stays as it is; `0` is a
+     * value (it holds the style's gap off).
+     */
+    setParagraphSpacing(
+        spacing: { beforePt?: number; afterPt?: number },
+        range?: LogicalRange,
+    ): Promise<Event>;
     setParagraphShading(color: Color | undefined, range?: LogicalRange): Promise<Event>;
     /**
      * Sprint 11 (#13) — replace `<w:pPr><w:tabs>` on every paragraph
@@ -999,6 +1008,13 @@ function build(
                 type: 'SET_LINE_SPACING',
                 range: currentRange(range),
                 multiplier,
+            }),
+        setParagraphSpacing: ({ beforePt, afterPt }, range) =>
+            dispatch({
+                type: 'SET_PARAGRAPH_SPACING',
+                range: currentRange(range),
+                before_pt: beforePt,
+                after_pt: afterPt,
             }),
         setParagraphShading: (color, range) =>
             dispatch({

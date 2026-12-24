@@ -93,6 +93,7 @@ export type {
     BridgeTabKind,
     BridgeTabLeader,
     BridgeIndent,
+    BridgeParagraphSpacing,
     RendererDowngrade,
     RendererDowngradeReason,
     CommentHighlight,

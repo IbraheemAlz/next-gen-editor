@@ -198,8 +198,9 @@ fn a_cell_groups_its_bordered_paragraphs_and_grows_by_their_room() {
     assert!((v[0].height() - f64::from(tops[2])).abs() < 0.01, "{v:?}");
 }
 
-/// Issue #623 with #648 — the spacing between two members of one box lies
-/// inside it, in a cell as in the body.
+/// Issues #623 / #826 with #648 — the spacing between two members of one box
+/// (the larger of the first's after and the second's before) lies inside it,
+/// in a cell as in the body.
 #[test]
 fn a_cells_paragraph_spacing_lies_inside_the_box() {
     let spaced = |text: &str| {
@@ -218,14 +219,15 @@ fn a_cells_paragraph_spacing_lies_inside_the_box() {
     let content = &t.rows[0].cells[0].content;
     let tops = line_tops(content);
     let line = content[0].as_paragraph().expect("p").text_height();
-    /* 5 pt before, 5 of border room; then the line, 10 after, 5 before. */
+    /* 5 pt before, 5 of border room; then the line and the larger of 10
+    after and 5 before. */
     assert!((tops[0] - 10.0).abs() < 0.01, "{tops:?}");
-    assert!((tops[1] - (tops[0] + line + 15.0)).abs() < 0.01, "{tops:?}");
+    assert!((tops[1] - (tops[0] + line + 10.0)).abs() < 0.01, "{tops:?}");
     /* The box spans both lines, the gap and its own room; the spacing above
     and below stays outside, inside the row. */
-    let want = f64::from(2.0 * line + 15.0 + 10.0);
+    let want = f64::from(2.0 * line + 10.0 + 10.0);
     assert!((v[0].height() - want).abs() < 0.01, "{v:?} vs {want}");
-    assert!((t.rows[0].size.height - (2.0 * line + 40.0)).abs() < 0.01);
+    assert!((t.rows[0].size.height - (2.0 * line + 35.0)).abs() < 0.01);
 }
 
 /// The table cache serves a cell whose neighbours' borders changed the

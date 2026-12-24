@@ -142,6 +142,7 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     SET_LIST_NUMBERING: 'setListNumbering',
     SET_PARAGRAPH_INDENT: 'setParagraphIndent',
     SET_LINE_SPACING: 'setLineSpacing',
+    SET_PARAGRAPH_SPACING: 'setParagraphSpacing',
     SET_PARAGRAPH_SHADING: 'setParagraphShading',
     /* ---- Review --------------------------------------------------------- */
     TOGGLE_TRACK_CHANGES: 'toggleTrackChanges',
@@ -253,6 +254,7 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         increaseIndent: ['SET_PARAGRAPH_INDENT'],
         decreaseIndent: ['SET_PARAGRAPH_INDENT'],
         setLineSpacing: ['SET_LINE_SPACING'],
+        setParagraphSpacing: ['SET_PARAGRAPH_SPACING'],
         setParagraphShading: ['SET_PARAGRAPH_SHADING'],
         setTabStops: ['SET_TAB_STOPS'],
         toggleTrackChanges: ['TOGGLE_TRACK_CHANGES'],

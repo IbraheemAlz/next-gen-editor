@@ -92,13 +92,15 @@ pub use columns::{
     ColumnBand, ColumnDef, ColumnLayout, ColumnSpec, DEFAULT_COLUMN_SPACE_PT, MAX_COLUMNS,
     clamp_column_count, column_count_in_bound,
 };
+/// Issue #815 — setting / reading a paragraph's space before / after.
+mod paragraph_spacing;
 mod point_bounds;
 pub use point_bounds::{
     MAX_LINE_SPACING_MULTIPLE, MAX_POINT_FIELD_PT, MAX_POINT_FIELD_TWIPS, MAX_TAB_STOPS,
     MIN_LINE_SPACING_MULTIPLE, MIN_PAGE_SIDE_PT, MIN_TEXT_AREA_PT, TextAreaAxis,
     column_gutter_in_bound, column_width_in_bound, first_point_field_beyond_bound,
     fit_margins_to_text_area, indent_in_bound, line_spacing_multiple_in_bound, margin_in_bound,
-    margins_leave_text_area, tab_position_in_bound,
+    margins_leave_text_area, paragraph_spacing_in_bound, tab_position_in_bound,
 };
 /// Issue #503 (residue) - Word's 2..=48 eighth-point border stroke width.
 mod border_bounds;
@@ -1432,6 +1434,14 @@ pub struct DocumentSettings {
     /// yet); absent from snapshots while off.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub mirror_margins: bool,
+    /// Issue #826 — `<w:compat><w:doNotUseHTMLParagraphAutoSpacing/>`
+    /// (§17.15.3.21; Word's "Don't use HTML paragraph auto spacing"): the
+    /// space after a paragraph and the space before the next one ADD UP
+    /// instead of the larger winning, and an automatic gap is the number
+    /// written beside its switch (both measured on Word's own page).
+    /// Read-only ingest; absent from snapshots while off.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_html_auto_spacing: bool,
     /// Issue #639 — `<w:defaultTabStop w:val>` (ECMA-376 §17.15.1.25),
     /// twips: the distance between the automatic tab stops, the ones a tab
     /// goes to once it is past every custom stop of its paragraph. `None`
@@ -1505,6 +1515,7 @@ impl Default for DocumentSettings {
             protection: None,
             track_revisions: false,
             mirror_margins: false,
+            no_html_auto_spacing: false,
             default_tab_stop: None,
             decimal_symbol: None,
             gutter_at_top: false,
@@ -3985,6 +3996,13 @@ pub enum Alignment {
 /// `engine-wasm` boundary so the pure document model has no float-DPI
 /// dependency. `first_line` and `hanging` are mutually exclusive in OOXML;
 /// the reader sets the matching field and zeroes the other.
+///
+/// Issue #819 — the attributes cascade one by one (§17.3.1.12: an omitted
+/// one keeps what the level below set; `firstLine` / `hanging` are ONE, the
+/// first line's offset), and an explicit zero is a value: set them through
+/// [`Self::set_start`] / [`Self::set_end`] / [`Self::set_first_line`] /
+/// [`Self::set_hanging`], ask [`Self::names_start`] & co., fold with
+/// [`Self::over`].
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(default)]
 pub struct Indent {
@@ -3992,6 +4010,124 @@ pub struct Indent {
     pub end_twips: i32,
     pub first_line_twips: i32,
     pub hanging_twips: i32,
+    /// The parts set to ZERO on purpose (see [`IndentZero`]). Not
+    /// serialized when default.
+    #[serde(skip_serializing_if = "IndentZero::is_default")]
+    pub zero: IndentZero,
+}
+
+/// Issue #819 — which parts of an [`Indent`] its level sets to zero
+/// explicitly (`<w:ind w:left="0"/>`), as [`SpacingZero`] does for the
+/// paragraph spacing: a flat `0` also means "this level says nothing".
+/// Read only where the value beside it is 0.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct IndentZero {
+    pub start: bool,
+    pub end: bool,
+    /// `w:firstLine="0"` / `w:hanging="0"`: no first-line offset.
+    pub first_line: bool,
+}
+
+impl IndentZero {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl Indent {
+    pub fn set_start(&mut self, twips: i32) {
+        self.start_twips = twips;
+        self.zero.start = twips == 0;
+    }
+
+    pub fn set_end(&mut self, twips: i32) {
+        self.end_twips = twips;
+        self.zero.end = twips == 0;
+    }
+
+    /// The first line starts `twips` further in (clears a hanging indent).
+    pub fn set_first_line(&mut self, twips: i32) {
+        self.first_line_twips = twips;
+        self.hanging_twips = 0;
+        self.zero.first_line = twips == 0;
+    }
+
+    /// The first line starts `twips` further out (clears a first-line
+    /// indent).
+    pub fn set_hanging(&mut self, twips: i32) {
+        self.hanging_twips = twips;
+        self.first_line_twips = 0;
+        self.zero.first_line = twips == 0;
+    }
+
+    /// This level says something about the leading indent (a value, or an
+    /// explicit zero).
+    pub fn names_start(&self) -> bool {
+        self.start_twips != 0 || self.zero.start
+    }
+
+    /// [`Self::names_start`] for the trailing indent.
+    pub fn names_end(&self) -> bool {
+        self.end_twips != 0 || self.zero.end
+    }
+
+    /// [`Self::names_start`] for the first line's offset.
+    pub fn names_first_line(&self) -> bool {
+        self.first_line_twips != 0 || self.hanging_twips != 0 || self.zero.first_line
+    }
+
+    /// `self` over `base`: each part from `self` where it names it, else
+    /// `base`'s.
+    pub fn over(self, base: Indent) -> Indent {
+        let mut out = base;
+        if self.names_start() {
+            out.start_twips = self.start_twips;
+            out.zero.start = self.zero.start;
+        }
+        if self.names_end() {
+            out.end_twips = self.end_twips;
+            out.zero.end = self.zero.end;
+        }
+        if self.names_first_line() {
+            out.first_line_twips = self.first_line_twips;
+            out.hanging_twips = self.hanging_twips;
+            out.zero.first_line = self.zero.first_line;
+        }
+        out
+    }
+
+    /// `self` with its explicit zeros kept only where `beneath` indents: a
+    /// zero over nothing would only be written as a needless `w:left="0"`.
+    pub fn zeros_over(self, beneath: &Indent) -> Indent {
+        let mut out = self;
+        out.zero.start &= beneath.start_twips != 0;
+        out.zero.end &= beneath.end_twips != 0;
+        out.zero.first_line &= beneath.first_line_twips != 0 || beneath.hanging_twips != 0;
+        out
+    }
+
+    /// `self` with every part left out that it only repeats from `base` and
+    /// `own` does not name (what the writer leaves to the cascade).
+    pub fn without_inherited(self, base: &Indent, own: &Indent) -> Indent {
+        let mut out = self;
+        if !own.names_start() && self.start_twips == base.start_twips {
+            out.start_twips = 0;
+            out.zero.start = false;
+        }
+        if !own.names_end() && self.end_twips == base.end_twips {
+            out.end_twips = 0;
+            out.zero.end = false;
+        }
+        if !own.names_first_line()
+            && (self.first_line_twips, self.hanging_twips)
+                == (base.first_line_twips, base.hanging_twips)
+        {
+            (out.first_line_twips, out.hanging_twips) = (0, 0);
+            out.zero.first_line = false;
+        }
+        out
+    }
 }
 
 /// Per-paragraph vertical spacing. Twips, matching `<w:spacing>`.
@@ -4031,6 +4167,35 @@ pub struct SpacingZero {
 impl SpacingZero {
     fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+}
+
+/// Issue #818 — a level's automatic gaps (`<w:spacing w:beforeAutospacing>`
+/// / `w:afterAutospacing`, §17.3.1.33): while on, the gap is the
+/// application's ("as an HTML `<p>` has it"), and the `w:before` /
+/// `w:after` beside it is ignored. Each cascades on its own; an explicit
+/// `"0"` switches an inherited one off.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct AutoSpacing {
+    pub before: Option<bool>,
+    pub after: Option<bool>,
+}
+
+impl AutoSpacing {
+    /// Word's automatic gap: 14 pt.
+    pub const TWIPS: i32 = 280;
+
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn before_on(self) -> bool {
+        self.before == Some(true)
+    }
+
+    pub fn after_on(self) -> bool {
+        self.after == Some(true)
     }
 }
 
@@ -4153,6 +4318,19 @@ pub struct ParaProperties {
     /// [`SpacingZero`]). Not serialized when default.
     #[serde(skip_serializing_if = "SpacingZero::is_default")]
     pub spacing_zero: SpacingZero,
+    /// Issue #818 — the automatic gaps ([`AutoSpacing`]); read through
+    /// [`Self::gaps_twips`]. Not serialized when default.
+    #[serde(skip_serializing_if = "AutoSpacing::is_default")]
+    pub auto_spacing: AutoSpacing,
+    /// Issue #818 — `<w:contextualSpacing>` (§17.3.1.9, Word's "Don't add
+    /// space between paragraphs of the same style", part of its built-in
+    /// "List Paragraph"): the paragraph drops its own gap towards a
+    /// neighbour of the SAME style. Tri-state like [`Self::widow_control`],
+    /// and READ-ONLY like it: the direct element rides the grab bag
+    /// verbatim, a style definition emits it. Layout reads it where it
+    /// knows the neighbours (engine-wasm `paragraph_gap`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contextual_spacing: Option<bool>,
     pub direction: Option<TextDirection>,
     pub line_height: Option<LineHeight>,
     /// Issue #178 — `<w:keepNext>` resolved through the style cascade.
@@ -4312,6 +4490,25 @@ impl ParaProperties {
         self.spacing_zero.after = twips == 0;
     }
 
+    /// Issue #818 — the space above / below the paragraph, automatic gaps
+    /// resolved ([`AutoSpacing`]); under `no_html_auto`
+    /// ([`DocumentSettings::no_html_auto_spacing`]) there are none, the
+    /// numbers count. What a neighbour makes of it (contextual spacing, the
+    /// larger gap winning) is layout's.
+    pub fn gaps_twips(&self, no_html_auto: bool) -> Spacing {
+        let gap = |automatic: bool, twips: i32| {
+            if automatic && !no_html_auto {
+                AutoSpacing::TWIPS
+            } else {
+                twips
+            }
+        };
+        Spacing {
+            before_twips: gap(self.auto_spacing.before_on(), self.spacing.before_twips),
+            after_twips: gap(self.auto_spacing.after_on(), self.spacing.after_twips),
+        }
+    }
+
     /// Issue #623 — this level says something about the space above the
     /// paragraph (a value, or an explicit zero).
     pub fn names_space_before(&self) -> bool {
@@ -4328,14 +4525,9 @@ impl ParaProperties {
     /// the Phase 3 `format_docx::style_resolver` to fold a basedOn chain
     /// root → leaf and then drop direct `<w:pPr>` on top.
     ///
-    /// Issue #623 — `<w:spacing>` cascades per ATTRIBUTE (ECMA-376
-    /// §17.3.1.33: an omitted `w:before` / `w:after` keeps what the level
-    /// below set), and an explicit zero counts as set.
-    ///
-    /// **Known limitation.** `Indent` is still flat and replaced whole, so
-    /// we cannot distinguish "child specified 0" from "child inherited": a
-    /// child whose `<w:ind w:start="0"/>` is intentional will lose to a
-    /// parent's non-zero start.
+    /// Issues #623 / #819 — `<w:spacing>` and `<w:ind>` cascade per
+    /// ATTRIBUTE (ECMA-376 §17.3.1.33 / §17.3.1.12: an omitted one keeps
+    /// what the level below set), and an explicit zero counts as set.
     pub fn merged_with(self, patch: ParaProperties) -> ParaProperties {
         /* Issue #395 — borders cascade PER EDGE (evaluated first: the
         struct literal below moves both sides' borders). */
@@ -4373,11 +4565,7 @@ impl ParaProperties {
             },
             shading: patch.shading.or(self.shading),
             alignment: patch.alignment.or(self.alignment),
-            indent: if patch.indent == Indent::default() {
-                self.indent
-            } else {
-                patch.indent
-            },
+            indent: patch.indent.over(self.indent),
             spacing: Spacing {
                 before_twips,
                 after_twips,
@@ -4386,6 +4574,11 @@ impl ParaProperties {
                 before: zero_before,
                 after: zero_after,
             },
+            auto_spacing: AutoSpacing {
+                before: patch.auto_spacing.before.or(self.auto_spacing.before),
+                after: patch.auto_spacing.after.or(self.auto_spacing.after),
+            },
+            contextual_spacing: patch.contextual_spacing.or(self.contextual_spacing),
             direction: patch.direction.or(self.direction),
             line_height: patch.line_height.or(self.line_height),
             /* Issue #178 — last explicit wins: the direct override
@@ -4529,6 +4722,8 @@ impl ParaProperties {
             indent,
             spacing,
             spacing_zero,
+            auto_spacing,
+            contextual_spacing,
             direction,
             line_height,
             keep_next,
@@ -4578,6 +4773,8 @@ impl ParaProperties {
             indent: pick!(indent),
             spacing,
             spacing_zero,
+            auto_spacing: pick!(auto_spacing),
+            contextual_spacing: pick!(contextual_spacing),
             direction: pick!(direction),
             line_height: pick!(line_height),
             keep_next: pick!(keep_next),
@@ -4971,6 +5168,41 @@ impl Paragraph {
             (Some(own), _) => Some(own.into()),
             (None, Some(_)) => Some(NumPr::NO_LIST),
             (None, None) => None,
+        }
+    }
+
+    /// The indent this paragraph SHOWS (values in twips): THE resolution of
+    /// its own `<w:ind>`, its style's and its list level's
+    /// (`resolved_list_indent`, stamped with the marker), for layout, the
+    /// ruler's read-back (issue #58: the two used to differ) and the list
+    /// commands. Part by part, an explicit zero being a value (issue #819:
+    /// `<w:ind w:left="0" w:firstLine="0"/>` puts a list item flush at the
+    /// margin; a part nobody names comes from below, issue #50).
+    ///
+    /// Word applies a numbering level between the paragraph STYLE and the
+    /// paragraph's own formatting when the paragraph carries the `<w:numPr>`
+    /// itself (one that spells only a level within the style's list too,
+    /// issue #651): "List Paragraph" indents every item by 0.5 in, and it is
+    /// the level's indent that sets the second level of a list further in. A
+    /// list the style binds keeps the style's own indent over the level's.
+    ///
+    /// Issue #778 — every part is LOGICAL (ECMA-376 §17.3.1.12: `start` is
+    /// the leading edge, the right one in a `w:bidi` paragraph), and so are
+    /// the layout slots: nothing is swapped for an RTL paragraph.
+    pub fn shown_indent(&self) -> Indent {
+        self.direct_overrides
+            .indent
+            .over(self.indent_beneath(self.props.indent))
+    }
+
+    /// The indent that shows where the paragraph's own `<w:ind>` says
+    /// nothing: `style`'s (the cascade below the paragraph) and the list
+    /// level's, ranked as [`Self::shown_indent`] does.
+    fn indent_beneath(&self, style: Indent) -> Indent {
+        match self.resolved_list_indent {
+            None => style,
+            Some(level) if self.direct_overrides.list_item.is_some() => level.over(style),
+            Some(level) => style.over(level),
         }
     }
 
@@ -9982,20 +10214,22 @@ impl DocumentTree {
         /* No `.max(0.0)` floor: negative start/end are first-class outdents
         (Bug B — "the grey area"). The Ruler clamps the drag to the page
         edge so the model never receives an outdent larger than the margin. */
-        let start_twips = (start_pt * 20.0).round() as i32;
-        let end_twips = (end_pt * 20.0).round() as i32;
-        let (first_line_twips, hanging_twips) = if first_line_pt >= 0.0 {
-            ((first_line_pt * 20.0).round() as i32, 0)
+        let mut want = Indent::default();
+        want.set_start((start_pt * 20.0).round() as i32);
+        want.set_end((end_pt * 20.0).round() as i32);
+        if first_line_pt >= 0.0 {
+            want.set_first_line((first_line_pt * 20.0).round() as i32);
         } else {
-            (0, (-first_line_pt * 20.0).round() as i32)
-        };
-        let new_ind = Indent {
-            start_twips,
-            end_twips,
-            first_line_twips,
-            hanging_twips,
-        };
+            want.set_hanging((-first_line_pt * 20.0).round() as i32);
+        }
+        let cascade = self.style_cascade();
         self.try_format_range_paragraphs(start, end, |para| {
+            /* Issue #819 — a zero is spelled out only where it holds an
+            inherited indent off (the style's, or the list level's). */
+            let style = cascade
+                .para(&self.style_defaults, para.style_id.as_deref())
+                .indent;
+            let new_ind = want.zeros_over(&para.indent_beneath(style));
             para.props.indent = new_ind;
             /* Sprint 12 (#11) — shadow into direct_overrides. */
             para.direct_overrides.indent = new_ind;
@@ -13587,6 +13821,13 @@ impl<'a> StyleCascade<'a> {
         style_id
             .and_then(|id| self.styles.get(id))
             .or(self.default_style)
+    }
+
+    /// Issue #818 — two paragraphs are of the same style (what
+    /// `<w:contextualSpacing/>` asks): their APPLIED styles, so a paragraph
+    /// naming no style and one naming the default style are.
+    pub fn same_style(&self, a: Option<&str>, b: Option<&str>) -> bool {
+        self.applied_style(a).map(|s| &s.id) == self.applied_style(b).map(|s| &s.id)
     }
 
     /// The applied style's `<w:basedOn>` chain, LEAF FIRST (callers fold
@@ -18996,6 +19237,7 @@ mod tests {
                 end_twips: 0,
                 first_line_twips: 0,
                 hanging_twips: 360,
+                ..Default::default()
             }),
             "level-0 stock indent must ride along with the marker"
         );
@@ -19028,6 +19270,7 @@ mod tests {
                 end_twips: 0,
                 first_line_twips: 0,
                 hanging_twips: 360,
+                ..Default::default()
             }),
             "level-1 stock indent must follow the demote"
         );

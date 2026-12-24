@@ -481,6 +481,30 @@
         "document_xml_drift_bytes": 0
       }
     },
+    "paragraph_spacing.docx": {
+      "generator": "handcrafted",
+      "phase_introduced": 12,
+      "asserts": {
+        "paragraph_count": 12,
+        "paragraph_texts": [
+          "Body text",
+          "Heading",
+          "Item one",
+          "Item two",
+          "Nested item",
+          "Item apart",
+          "Web one",
+          "Web two",
+          "Web three",
+          "Indented",
+          "Flush",
+          "No first line"
+        ]
+      },
+      "roundtrip": {
+        "document_xml_drift_bytes": 0
+      }
+    },
     "run_content.docx": {
       "generator": "handcrafted",
       "phase_introduced": 12,

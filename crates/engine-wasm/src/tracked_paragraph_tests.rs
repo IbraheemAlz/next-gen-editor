@@ -132,6 +132,14 @@ fn commands(block: u32) -> Vec<(&'static str, Command)> {
             },
         ),
         (
+            "spacing",
+            Command::SetParagraphSpacing {
+                range: range(block),
+                before_pt: Some(12.0),
+                after_pt: Some(0.0),
+            },
+        ),
+        (
             "style",
             Command::ApplyStyle {
                 range: Some(range(block)),

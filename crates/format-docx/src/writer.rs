@@ -1001,14 +1001,23 @@ fn ppr_children(
     omit the element entirely when none of its attributes are set. Issue
     #623 — an explicit zero IS set: it holds an inherited gap off. */
     let (before, after) = (props.names_space_before(), props.names_space_after());
-    if before || after || props.line_height.is_some() {
+    let auto = props.auto_spacing;
+    if before || after || auto != engine::AutoSpacing::default() || props.line_height.is_some() {
         let mut s = String::from("<w:spacing");
+        /* Issue #818 — an automatic gap beside its plain twin. */
+        let push_auto = |s: &mut String, name: &str, on: Option<bool>| {
+            if let Some(on) = on {
+                s.push_str(&format!(" w:{name}Autospacing=\"{}\"", u8::from(on)));
+            }
+        };
         if before {
             s.push_str(&format!(" w:before=\"{}\"", props.spacing.before_twips));
         }
+        push_auto(&mut s, "before", auto.before);
         if after {
             s.push_str(&format!(" w:after=\"{}\"", props.spacing.after_twips));
         }
+        push_auto(&mut s, "after", auto.after);
         if let Some(lh) = props.line_height {
             let (line, rule) = match lh {
                 LineHeight::Auto { twips } => (twips, "auto"),
@@ -1020,26 +1029,7 @@ fn ppr_children(
         s.push_str("/>");
         ch.push(rank(b"w:spacing"), s);
     }
-    let ind = &props.indent;
-    if ind.start_twips != 0
-        || ind.end_twips != 0
-        || ind.first_line_twips != 0
-        || ind.hanging_twips != 0
-    {
-        let mut s = String::from("<w:ind");
-        if ind.start_twips != 0 {
-            s.push_str(&format!(" w:start=\"{}\"", ind.start_twips));
-        }
-        if ind.end_twips != 0 {
-            s.push_str(&format!(" w:end=\"{}\"", ind.end_twips));
-        }
-        if ind.first_line_twips != 0 {
-            s.push_str(&format!(" w:firstLine=\"{}\"", ind.first_line_twips));
-        }
-        if ind.hanging_twips != 0 {
-            s.push_str(&format!(" w:hanging=\"{}\"", ind.hanging_twips));
-        }
-        s.push_str("/>");
+    if let Some(s) = ind_xml(&props.indent) {
         ch.push(rank(b"w:ind"), s);
     }
     if let Some(a) = props.alignment {
@@ -1072,6 +1062,22 @@ fn ppr_children(
                 "<w:widowControl/>".into()
             } else {
                 "<w:widowControl w:val=\"0\"/>".into()
+            },
+        );
+    }
+    /* Issue #818 — a style's `<w:contextualSpacing>`; same contract as
+    `widowControl` above. */
+    if let Some(on) = props.contextual_spacing
+        && !engine::GrabBag::fragments_of(&props.grab_bag)
+            .iter()
+            .any(|f| f.starts_with(b"<w:contextualSpacing"))
+    {
+        ch.push(
+            rank(b"w:contextualSpacing"),
+            if on {
+                "<w:contextualSpacing/>".into()
+            } else {
+                "<w:contextualSpacing w:val=\"0\"/>".into()
             },
         );
     }
@@ -1155,6 +1161,7 @@ fn serialize_paragraph_body(
     let inherited_bidi = direction_is_inherited(para);
     let props = if para.props.outline_level.is_some()
         || para.props.widow_control.is_some()
+        || para.props.contextual_spacing.is_some()
         || para.props.suppress_auto_hyphens.is_some()
         || para.props.suppress_line_numbers.is_some()
         || inherited_bidi
@@ -1162,6 +1169,8 @@ fn serialize_paragraph_body(
         let mut p = para.props.clone();
         p.outline_level = None;
         p.widow_control = None;
+        /* Issue #818 — read-only likewise. */
+        p.contextual_spacing = None;
         /* Issue #326 — read-only like the two above (the direct element
         rides the grab bag; a style-inherited value is not baked in). */
         p.suppress_auto_hyphens = None;
@@ -1475,6 +1484,7 @@ fn without_inherited(para: &Paragraph, props: &ParaProperties) -> Option<ParaPro
             indent: _,
             spacing: _,
             spacing_zero: _,
+            auto_spacing: _,
             line_height: _,
             keep_next: _,
             keep_lines: _,
@@ -1496,11 +1506,13 @@ fn without_inherited(para: &Paragraph, props: &ParaProperties) -> Option<ParaPro
             // Read-only, cleared by `serialize_paragraph_body`.
             outline_level: _,
             widow_control: _,
+            contextual_spacing: _,
             suppress_auto_hyphens: _,
             suppress_line_numbers: _,
         } = props;
         omit!(alignment; direct.alignment.is_none());
-        omit!(indent; direct.indent == engine::Indent::default());
+        /* Issue #819 — each part of the indent on its own. */
+        p.indent = p.indent.without_inherited(&inherited.indent, &direct.indent);
         /* Issue #623 — `<w:spacing>` cascades per attribute, so each gap
         is left out on its own. */
         if !direct.names_space_before()
@@ -1513,6 +1525,17 @@ fn without_inherited(para: &Paragraph, props: &ParaProperties) -> Option<ParaPro
             p.spacing.after_twips = 0;
             p.spacing_zero.after = false;
         }
+        /* Issue #818 — the automatic gaps likewise, each on its own. */
+        if direct.auto_spacing.before.is_none()
+            && p.auto_spacing.before == inherited.auto_spacing.before
+        {
+            p.auto_spacing.before = None;
+        }
+        if direct.auto_spacing.after.is_none()
+            && p.auto_spacing.after == inherited.auto_spacing.after
+        {
+            p.auto_spacing.after = None;
+        }
         omit!(line_height; direct.line_height.is_none());
         omit!(keep_next; direct.keep_next.is_none());
         omit!(keep_lines; direct.keep_lines.is_none());
@@ -1522,6 +1545,29 @@ fn without_inherited(para: &Paragraph, props: &ParaProperties) -> Option<ParaPro
         omit!(borders, border_spelling; direct.borders.is_none());
         (p != *props).then_some(p)
     })
+}
+
+/// `<w:ind>` for `ind`, `None` when it says nothing. Issue #819 — a part
+/// set to zero on purpose is written as `"0"`: it holds an inherited indent
+/// off. Shared by paragraphs, styles and the numbering levels.
+pub(crate) fn ind_xml(ind: &engine::Indent) -> Option<String> {
+    if !(ind.names_start() || ind.names_end() || ind.names_first_line()) {
+        return None;
+    }
+    let mut s = String::from("<w:ind");
+    if ind.names_start() {
+        s.push_str(&format!(" w:start=\"{}\"", ind.start_twips));
+    }
+    if ind.names_end() {
+        s.push_str(&format!(" w:end=\"{}\"", ind.end_twips));
+    }
+    if ind.hanging_twips != 0 {
+        s.push_str(&format!(" w:hanging=\"{}\"", ind.hanging_twips));
+    } else if ind.names_first_line() {
+        s.push_str(&format!(" w:firstLine=\"{}\"", ind.first_line_twips));
+    }
+    s.push_str("/>");
+    Some(s)
 }
 
 /// Issues #199 / #106 — the recorded source `<w:pPr>` still describes the
@@ -1571,6 +1617,7 @@ fn splice_source_ppr(sp: &SourcePPr, para: &Paragraph, live: &ParaProperties) ->
     let mut rec = sp.props.clone();
     rec.outline_level = None;
     rec.widow_control = None;
+    rec.contextual_spacing = None;
     /* Issue #326 — cleared on the live side too (read-only). */
     rec.suppress_auto_hyphens = None;
     rec.suppress_line_numbers = None;
@@ -8827,6 +8874,8 @@ mod tests {
                 after_twips: 240,
             },
             spacing_zero: Default::default(),
+            auto_spacing: Default::default(),
+            contextual_spacing: None,
             line_height: Some(LineHeight::Auto { twips: 360 }),
             direction: Some(TextDirection::Rtl),
             keep_next: Some(true),

@@ -374,6 +374,9 @@ fn layout_paragraph_in(
     in the shrunken content space — alignment_origin_x positions inside it
     — and the leading-edge shift drops onto the line origin. */
     let content_width = (cfg.max_width - cfg.indent_start_px - cfg.indent_end_px).max(0.0);
+    /* Issue #819 — a list item with no room in front of its text starts
+    its first line behind the marker; the line's width below follows. */
+    let (cfg, shaped_marker) = with_marker_room(cfg);
     /* Issue #460 — where the fragment sits in its paragraph (a whole
     paragraph is both). */
     let starts_paragraph = fragment.as_ref().is_none_or(|r| r.start == 0);
@@ -547,7 +550,9 @@ fn layout_paragraph_in(
     line layout — purely a side-car run. Issue #460 — only the fragment
     that starts the paragraph carries it. */
     let marker = if starts_paragraph {
-        build_marker(&cfg, lines.first())
+        shaped_marker
+            .zip(lines.first())
+            .map(|(m, first)| place_marker(&cfg, first, m))
     } else {
         None
     };
@@ -654,6 +659,7 @@ pub fn layout_paragraph_wrapped_with_cap(
     }
     use crate::wrap::{MIN_SEGMENT_LINE_HEIGHTS, next_band_edge, segments_for_band};
 
+    let (cfg, shaped_marker) = with_marker_room(cfg);
     let rtl = matches!(cfg.base_direction, ShapingDirection::Rtl);
     let content_width = (cfg.max_width - cfg.indent_start_px - cfg.indent_end_px).max(0.0);
     let leading_off = if rtl {
@@ -749,7 +755,9 @@ pub fn layout_paragraph_wrapped_with_cap(
         lines.extend(band.lines);
     }
 
-    let marker = build_marker(&cfg, lines.first());
+    let marker = shaped_marker
+        .zip(lines.first())
+        .map(|(m, first)| place_marker(&cfg, first, m));
     let paragraph = ParagraphBox {
         origin: Point::default(),
         size: Size {
@@ -917,20 +925,44 @@ fn compose_band(
     })
 }
 
-/// Issue #778 — the marker sits in the LEADING gutter, measured from the
-/// leading edge by the logical start indent (`indent_start_px`) in both
-/// directions: an LTR text column starts `start` from the left edge, an
-/// RTL one ends `start` from the right edge (the line placement above),
-/// so an RTL marker is mirrored into the right-hand hanging gutter. (The
-/// RTL path used to take the END indent — the physical-left inset — so
-/// the marker landed inside the text of a list item.)
-fn build_marker(cfg: &ParagraphConfig<'_>, first_line: Option<&LineBox>) -> Option<MarkerBox> {
-    let leading_off = cfg.indent_start_px;
+/// Issue #819 — how far the first line has to start in from the leading
+/// indent so its text clears the marker of `width`: 0 while the marker fits
+/// in front of the text ([`place_marker`]), else the marker's overrun. A
+/// list item flush at the margin (`<w:ind w:left="0" w:firstLine="0"/>`) has
+/// no room at all: Word sets the marker at the margin and the text after
+/// it, it never prints one over the other.
+fn marker_overrun(cfg: &ParagraphConfig<'_>, width: f32) -> f32 {
+    let (gap, min_gap) = marker_gaps(cfg);
+    let gap = if cfg.hanging_indent_px > 0.0 {
+        min_gap
+    } else {
+        gap
+    };
+    (width + gap - cfg.indent_start_px).max(0.0)
+}
+
+/// `(gap, min_gap)` between a marker and the text: without a hanging gutter
+/// / inside one ([`place_marker`]).
+fn marker_gaps(cfg: &ParagraphConfig<'_>) -> (f32, f32) {
+    (cfg.px_size_for_marker * 0.5, cfg.px_size_for_marker * 0.125)
+}
+
+/// The paragraph's shaped marker, and `cfg` with its first line clear of it
+/// ([`marker_overrun`]).
+fn with_marker_room(mut cfg: ParagraphConfig<'_>) -> (ParagraphConfig<'_>, Option<MarkerBox>) {
+    let marker = shape_marker(&cfg);
+    if let Some(m) = &marker {
+        cfg.first_line_indent_px = cfg.first_line_indent_px.max(marker_overrun(&cfg, m.width));
+    }
+    (cfg, marker)
+}
+
+/// The paragraph's list marker, shaped; [`place_marker`] positions it.
+fn shape_marker(cfg: &ParagraphConfig<'_>) -> Option<MarkerBox> {
     let text = cfg.marker_text.as_deref()?;
     if text.is_empty() {
         return None;
     }
-    let first = first_line?;
     let direction = cfg.base_direction;
     let script = match direction {
         ShapingDirection::Rtl => Script::Arabic,
@@ -996,47 +1028,9 @@ fn build_marker(cfg: &ParagraphConfig<'_>, first_line: Option<&LineBox>) -> Opti
         })
         .collect();
     let width = glyphs.iter().map(|g| g.x_advance).sum::<f32>();
-    /* Small visual gap between the marker and the body text — the OOXML
-    `<w:suff>` element controls this in Word; Phase 4 ships a fixed
-    em-fraction so the marker doesn't kiss the first glyph. */
-    let gap = cfg.px_size_for_marker * 0.5;
-    let rtl = matches!(direction, ShapingDirection::Rtl);
-    /* Issue #50 — when the paragraph carries a hanging gutter, the marker's
-    LEADING edge sits at `start − hanging` (Word's inline-marker position);
-    the text lines all sit at the start indent, so marker and body cannot
-    collide. Without a gutter, fall back to hugging the first line's leading
-    edge with a fixed em-fraction gap (the pre-#50 behaviour: LTR trailing
-    edge at `leading_off − gap`; RTL leading edge at
-    `max_width − leading_off + gap`). */
-    let gutter = cfg.hanging_indent_px;
-    /* Overflow guard — a marker wider than the gutter ("viii.", "100.")
-    would bleed past the text's leading edge; text lines cannot move (they
-    are pinned at the start indent), so the marker shifts AWAY from the
-    text instead, keeping a small air gap. `min_gap` is an eighth of an em
-    so the common stock case (18 pt gutter, "1." at body size) keeps its
-    Word-exact `start − hanging` position untouched. */
-    let min_gap = cfg.px_size_for_marker * 0.125;
-    let origin_x = if rtl {
-        if gutter > 0.0 {
-            (cfg.max_width - leading_off + gutter - width)
-                .max(cfg.max_width - leading_off + min_gap)
-        } else {
-            cfg.max_width - leading_off + gap
-        }
-    } else if gutter > 0.0 {
-        (leading_off - gutter)
-            .min(leading_off - width - min_gap)
-            .max(0.0)
-    } else {
-        (leading_off - gap - width).max(0.0)
-    };
-    let origin_y = first.origin.y;
     Some(MarkerBox {
-        origin: Point {
-            x: origin_x,
-            y: origin_y,
-        },
-        baseline: first.baseline,
+        origin: Point::default(),
+        baseline: 0.0,
         run: VisualRun {
             glyphs,
             font: font_id.clone(),
@@ -1058,6 +1052,63 @@ fn build_marker(cfg: &ParagraphConfig<'_>, first_line: Option<&LineBox>) -> Opti
         width,
         text: text.to_string(),
     })
+}
+
+/// Position a shaped `marker` in front of the paragraph's `first` line.
+///
+/// Issue #778 — the marker sits in the LEADING gutter, measured from the
+/// leading edge by the logical start indent (`indent_start_px`) in both
+/// directions: an LTR text column starts `start` from the left edge, an
+/// RTL one ends `start` from the right edge ([`layout_paragraph_in`]'s line
+/// placement), so an RTL marker is mirrored into the right-hand hanging
+/// gutter. (The RTL path used to take the END indent — the physical-left
+/// inset — so the marker landed inside the text of a list item.)
+fn place_marker(cfg: &ParagraphConfig<'_>, first: &LineBox, mut marker: MarkerBox) -> MarkerBox {
+    let leading_off = cfg.indent_start_px;
+    let width = marker.width;
+    /* Small visual gap between the marker and the body text — the OOXML
+    `<w:suff>` element controls this in Word; Phase 4 ships a fixed
+    em-fraction so the marker doesn't kiss the first glyph. */
+    let (gap, min_gap) = marker_gaps(cfg);
+    let rtl = matches!(cfg.base_direction, ShapingDirection::Rtl);
+    /* Issue #50 — when the paragraph carries a hanging gutter, the marker's
+    LEADING edge sits at `start − hanging` (Word's inline-marker position);
+    the text lines all sit at the start indent, so marker and body cannot
+    collide. Without a gutter, fall back to hugging the first line's leading
+    edge with a fixed em-fraction gap (the pre-#50 behaviour: LTR trailing
+    edge at `leading_off − gap`; RTL leading edge at
+    `max_width − leading_off + gap`). */
+    let gutter = cfg.hanging_indent_px;
+    /* Overflow guard — a marker wider than the gutter ("viii.", "100.")
+    would bleed past the text's leading edge; text lines cannot move (they
+    are pinned at the start indent), so the marker shifts AWAY from the
+    text instead, keeping a small air gap. `min_gap` is an eighth of an em
+    so the common stock case (18 pt gutter, "1." at body size) keeps its
+    Word-exact `start − hanging` position untouched. */
+    let origin_x = if rtl {
+        /* Issue #819 — never past the paragraph's leading edge (the LTR
+        `max(0.0)`): a marker with no room keeps to the edge and the first
+        line clears it ([`marker_overrun`]). */
+        (if gutter > 0.0 {
+            (cfg.max_width - leading_off + gutter - width)
+                .max(cfg.max_width - leading_off + min_gap)
+        } else {
+            cfg.max_width - leading_off + gap
+        })
+        .min(cfg.max_width - width)
+    } else if gutter > 0.0 {
+        (leading_off - gutter)
+            .min(leading_off - width - min_gap)
+            .max(0.0)
+    } else {
+        (leading_off - gap - width).max(0.0)
+    };
+    marker.origin = Point {
+        x: origin_x,
+        y: first.origin.y,
+    };
+    marker.baseline = first.baseline;
+    marker
 }
 
 /// Issue #460 — [`compose_lines`] over the fragment `range`
@@ -1312,7 +1363,7 @@ impl LineWidths {
         /* Issue #50 — a list paragraph's `<w:hanging>` is the MARKER's
         gutter, not a first-text-line outdent: Word renders the marker
         inline at `start − hanging` and tabs the body text to `start`. Our
-        marker is a side-car box (`build_marker`), so every text line must
+        marker is a side-car box (`place_marker`), so every text line must
         sit at the start indent — outdenting the first line would slide it
         underneath the marker glyph. Non-list paragraphs keep the classic
         hanging behaviour. */

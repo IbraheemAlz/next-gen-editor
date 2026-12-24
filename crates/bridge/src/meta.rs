@@ -614,6 +614,7 @@ command_meta! {
     SetListNumbering { .. } => M::FORMAT ; (),
     SetParagraphIndent { .. } => M::FORMAT ; (),
     SetLineSpacing { .. } => M::FORMAT ; (),
+    SetParagraphSpacing { .. } => M::FORMAT ; (),
     SetParagraphShading { .. } => M::FORMAT ; (),
     // Issue #368 - review mode covers every story: a header, footer, note
     // or text box records like the body, and a decision reaches any story
@@ -928,7 +929,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 116;
+    const EXPECTED_VARIANT_COUNT: usize = 117;
 
     #[test]
     fn command_meta_is_exhaustive() {

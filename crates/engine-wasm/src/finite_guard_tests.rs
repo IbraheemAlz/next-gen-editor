@@ -125,6 +125,14 @@ fn poisoned(bad: f32) -> Vec<(Command, &'static str)> {
             "SetLineSpacing: multiplier is ",
         ),
         (
+            Command::SetParagraphSpacing {
+                range: range(0, 0),
+                before_pt: None,
+                after_pt: Some(bad),
+            },
+            "SetParagraphSpacing: after_pt is ",
+        ),
+        (
             Command::SetColumns {
                 at: bpos_top(0, 0),
                 count: 2,
