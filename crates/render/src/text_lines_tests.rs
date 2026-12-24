@@ -313,7 +313,10 @@ fn turned_text_keeps_its_exact_lines() {
     };
     let of = |turn: f32| {
         let text = DrawingItem::Text(DrawingText {
-            blocks: vec![LayoutBlock::Paragraph(paragraph(&[look.clone()], scale))],
+            blocks: vec![LayoutBlock::Paragraph(paragraph(
+                std::slice::from_ref(&look),
+                scale,
+            ))],
             texts: vec![TEXT.into()],
             transform: Transform::rotate(turn),
         });
@@ -358,7 +361,7 @@ fn turned_text_keeps_its_exact_lines() {
     };
     assert!(all(&upright).iter().all(whole));
     let turned = of(0.5);
-    let p = paragraph(&[look.clone()], scale);
+    let p = paragraph(std::slice::from_ref(&look), scale);
     let px = f64::from(look.px_size);
     let lines = lined(&turned);
     assert_eq!(lines.len(), p.lines.len());
