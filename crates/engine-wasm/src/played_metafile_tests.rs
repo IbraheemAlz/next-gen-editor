@@ -117,6 +117,7 @@ fn the_pdf_draws_it_too_and_misses_nothing() {
         swap(&mut e, &letterhead());
         let pdf = Command::ExportPdf {
             conformance: PdfConformance::A1b,
+            page_background: None,
         };
         let Event::PdfExported { bytes, notes, .. } = apply(&mut e, pdf) else {
             panic!("{place}: no PDF");

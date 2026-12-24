@@ -29,7 +29,13 @@ fn on_the_canvas(e: &Engine) -> Vec<(f32, f32)> {
 /// The same in a PDF.
 fn in_a_pdf(e: &mut Engine) -> Vec<(f32, f32)> {
     let conformance = bridge::PdfConformance::Plain;
-    let Event::PdfExported { bytes, .. } = ok(e, Command::ExportPdf { conformance }) else {
+    let Event::PdfExported { bytes, .. } = ok(
+        e,
+        Command::ExportPdf {
+            conformance,
+            page_background: None,
+        },
+    ) else {
         panic!("no PDF");
     };
     let mut runs: Vec<(f32, f32)> = Vec::new();

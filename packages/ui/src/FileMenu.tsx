@@ -143,6 +143,7 @@ import { openErrorMessage } from './openErrorCopy';
 import { openPickedFile } from './openFile';
 import { openFilesFor } from './openFiles';
 import { createPdfMaker } from './pdfMaker';
+import { choosePrintBackground, printsBackground } from './printBackground';
 import { createPrintFlow, type PrintState } from './printFlow';
 import { PrintMessage } from './PrintMessage';
 import { createPrintSurface } from './printSurface';
@@ -387,10 +388,18 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
      * export and a print can wait at once, each with its own answer. */
     const [printWaits, setPrintWaits] = createSignal(false);
     const [exportWaits, setExportWaits] = createSignal(false);
-    const pdfMaker = (onWait: (waiting: boolean) => void) =>
-        createPdfMaker({ exportPdf: (conformance) => cmd.exportPdf(conformance), fonts, onWait });
-    const printPdf = pdfMaker(setPrintWaits);
-    const exportedPdf = pdfMaker(setExportWaits);
+    const printPdf = createPdfMaker({
+        /* Issue #937 - white paper, unless the user wants the page colour. */
+        exportPdf: (conformance) =>
+            cmd.exportPdf(conformance, { pageBackground: printsBackground() }),
+        fonts,
+        onWait: setPrintWaits,
+    });
+    const exportedPdf = createPdfMaker({
+        exportPdf: (conformance) => cmd.exportPdf(conformance),
+        fonts,
+        onWait: setExportWaits,
+    });
     const printing = createPrintFlow({
         exportPdf: () => printPdf.make('Plain'),
         surface: createPrintSurface({
@@ -830,6 +839,18 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                             >
                                 <span>{t('Print…')}</span>
                                 <kbd class="nge-menu__aside">Ctrl+P</kbd>
+                            </button>
+                        </li>
+                        <li role="none">
+                            <button
+                                class="nge-menu__item nge-fm__item"
+                                type="button"
+                                role="menuitemcheckbox"
+                                aria-checked={printsBackground()}
+                                title={t('Print the page color too')}
+                                onClick={() => choosePrintBackground(!printsBackground())}
+                            >
+                                <span>{t('Print background colors')}</span>
                             </button>
                         </li>
                         <li role="none" class="nge-menu__anchor">

@@ -2113,6 +2113,8 @@ export const ARABIC: Words = {
     'Save as…': 'حفظ باسم…',
     'Saving…': 'جارٍ الحفظ…',
     'Print…': 'طباعة…',
+    'Print background colors': 'طباعة ألوان الخلفية',
+    'Print the page color too': 'طباعة لون الصفحة أيضًا',
     Export: 'تصدير',
     'PDF…': 'PDF…',
     HTML: 'HTML',

@@ -240,6 +240,14 @@ pub enum Command {
     },
     ExportPdf {
         conformance: PdfConformance,
+        /// Issue #937 — whether the page colour goes into the file. `None` (a
+        /// caller that does not say) is yes: an exported document looks as on
+        /// the screen. File > Print says no unless the user wants it on paper;
+        /// text without a colour of its own is black there then, whatever the
+        /// page's colour is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        page_background: Option<bool>,
     },
     /// Issues #338 / #399 — leave the open document for a new blank one
     /// (File > New and File > Close are the same command): one empty
@@ -3615,7 +3623,22 @@ mod tests {
         assert!(matches!(
             print,
             Command::ExportPdf {
-                conformance: PdfConformance::Plain
+                conformance: PdfConformance::Plain,
+                page_background: None,
+            }
+        ));
+        /* Issue #937 — a print without the page colour. */
+        let white: Command = serde_json::from_value(serde_json::json!({
+            "type": "EXPORT_PDF",
+            "conformance": "Plain",
+            "page_background": false,
+        }))
+        .expect("decodes");
+        assert!(matches!(
+            white,
+            Command::ExportPdf {
+                page_background: Some(false),
+                ..
             }
         ));
         let go: Command =
