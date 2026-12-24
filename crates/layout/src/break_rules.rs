@@ -45,8 +45,8 @@ pub(crate) fn takes_by_squeezing(over: f32, with: f32, short: f32, without: f32)
 impl BreakRules<'_> {
     /// What the line break at byte `at` clears.
     pub(crate) fn clears_at(self, at: usize) -> Option<engine::BreakClear> {
-        let mut breaks = self.clearing.iter();
-        breaks.find(|(b, _)| *b as usize == at).map(|&(_, c)| c)
+        let found = (self.clearing).binary_search_by_key(&at, |(b, _)| *b as usize);
+        found.ok().map(|i| self.clearing[i].1)
     }
 
     /// Is `line` of `text` stretched although it did not wrap?

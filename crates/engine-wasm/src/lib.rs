@@ -23485,8 +23485,10 @@ impl Engine {
         if taken.nothing_left && !block_slice.iter().any(|b| b.as_table().is_some()) {
             return empty;
         }
-        /* Issue #914 — what the copy leaves out, for the paste of a cut. */
-        let whole = doc.slice_with_hidden(&targets, &block_slice);
+        /* Issues #914 / #1277 — what the copy leaves out, for the paste of a
+        cut: hidden text, and which comments are on it. */
+        let whole = (doc.slice_with_comments(&targets))
+            .or_else(|| doc.slice_with_hidden(&targets, &block_slice));
         let blocks = (block_slice, whole);
         self.clipboard_payload(source, plain, blocks, range, include_docx, cuts_mark)
     }
@@ -23658,7 +23660,8 @@ impl Engine {
                 .landing_in(place)
                 .with_formula_reader(format_docx::pasted_formula)
                 .with_object_reader(&objects)
-                .without_controls(self.tracking_changes);
+                .without_controls(self.tracking_changes)
+                .taking_comments(!self.story_active());
             let blocks = engine::html::from_html_blocks_into(&html, &mut target);
             (blocks, target.finish())
         };
@@ -23709,6 +23712,7 @@ impl Engine {
         the replaced selection never drops a blob (#299), so they are
         still free in `base`. The numbering is the current tree's plus
         the lists the fragment needed (a deletion changes no definition). */
+        let commented = adopted.commented;
         let notes = cell_paste::adopt_fragment(&mut base, adopted);
         /* Issue #1244 — items pasted into a list are items of that list. */
         let landing_at = to_engine_pos(start.clone()).path;
@@ -23732,10 +23736,15 @@ impl Engine {
             }
             None => base.insert_rich_blocks(to_engine_pos(start), &blocks_in),
         };
+        /* Issue #1277 — the comments that were on it. */
+        let new_doc = match commented {
+            true => new_doc.with_pasted_comments(),
+            false => new_doc,
+        };
         /* Issue #1120 — over a content control's first words: its text (a
         control of the copy stands beside it, issue #1088). */
         let new_doc = match blocks_in.first() {
-            Some(engine::Block::Paragraph(p0)) if p0.source_markup.is_none() => {
+            Some(engine::Block::Paragraph(p0)) if !p0.holds_a_control() => {
                 let len = p0.text.len() as u32;
                 into.text_in_its_control(new_doc, (&replaced.0, &replaced.1), &from, len)
             }
@@ -38124,6 +38133,9 @@ mod typed_direction_tests;
 mod run_marks_tests;
 #[cfg(test)]
 mod text_wrapping_break_tests;
+
+#[cfg(test)]
+mod clearing_break_copy_tests;
 /// Issue #603 — layout facts measured in Word's page rendering, end to end
 /// from a `.docx`.
 #[cfg(test)]
@@ -38242,6 +38254,9 @@ mod list_comment_noop_tests;
 
 #[cfg(test)]
 mod comment_edit_tests;
+
+#[cfg(test)]
+mod comment_move_tests;
 
 #[cfg(test)]
 mod comment_story_tests;
@@ -39786,6 +39801,8 @@ mod review_look_tests;
 /* Issue #1121 — a form filled in with review mode on. */
 #[cfg(test)]
 mod review_control_tests;
+#[cfg(test)]
+mod table_behind_control_tests;
 /* Issue #302 — the marks of a moved passage between two paragraphs. */
 #[cfg(test)]
 mod review_move_tests;
