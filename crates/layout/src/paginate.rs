@@ -3771,8 +3771,8 @@ impl<'r> Paginator<'r> {
         }
         /* Issue #77 — frozen fields (field-code view) skip the pass. */
         if !self.fields_frozen {
-            let total = self.pages.len() as u32;
-            stamp_page_count(&mut self.pages[self.pages_kept..], total);
+            let (total, language) = (self.pages.len() as u32, self.field_env.language);
+            stamp_page_count(&mut self.pages[self.pages_kept..], total, language);
         }
         std::mem::take(&mut self.pages)
     }
@@ -3782,9 +3782,11 @@ impl<'r> Paginator<'r> {
 /// asks for the page count shows `total`, which is only fixed once every page
 /// has flushed. One paginator knows the pages of its own sections; a caller
 /// that puts a document together from several (issue #876) stamps the whole
-/// again, blank sheets included.
-pub fn stamp_page_count(pages: &mut [PageBox], total: u32) {
-    let env = engine::FieldEnv::default().with_page(None, Some(total));
+/// again, blank sheets included. `language` is the text's (`\* Ordinal`).
+pub fn stamp_page_count(pages: &mut [PageBox], total: u32, language: engine::DateLanguage) {
+    let env = engine::FieldEnv::default()
+        .with_language(language)
+        .with_page(None, Some(total));
     let mut stamp = |para: &mut ParagraphBox| {
         for f in para.fields.iter_mut() {
             /* No other field has a value from the count alone. */

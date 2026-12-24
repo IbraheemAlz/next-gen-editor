@@ -52,3 +52,25 @@ fn a_number_is_written_as_its_switch_says_wherever_it_stands() {
     let foot = doc.footers["f"][0].as_paragraph().expect("text");
     assert_eq!(foot.text, "004 D");
 }
+
+/// A number with an ending has that of the text's language, a count too.
+#[test]
+fn a_page_and_a_count_have_the_same_language() {
+    let mut doc = DocumentTree::from_text("one\u{000C}two");
+    doc.style_run_defaults.lang = Some(Box::new(engine::Lang {
+        val: Some("de-DE".into()),
+        bidi: None,
+    }));
+    let line = with_fields(r"{PAGE \* Ordinal|1} {NUMPAGES \* Ordinal|1}");
+    let doc = doc
+        .with_updated_footer_part("f", vec![engine::Block::Paragraph(line)])
+        .set_section_hf_ref_at(
+            engine::LogicalPos::new(engine::BlockPath::top(0), 0),
+            false,
+            engine::HeaderFooterRole::Default,
+            Some("f"),
+        );
+    let e = tests::test_engine_with_doc(doc);
+    let foot = bridge::HeaderFooterArea::Footer;
+    assert_eq!(shown_with(&e, foot, false), ["1. 2.", "2. 2."]);
+}

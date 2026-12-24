@@ -15838,7 +15838,8 @@ impl Engine {
         /* Issue #876 — each section's paginator counted its own pages;
         NUMPAGES is the document's, the blank sheets included. */
         if mode != FieldMode::Codes {
-            layout::stamp_page_count(&mut emitted_pages[fresh.clone()], total as u32);
+            let fresh = &mut emitted_pages[fresh.clone()];
+            layout::stamp_page_count(fresh, total as u32, doc.text_language());
         }
         /* Issue #43 — the paginator stamped every field's resolved
         value into `LayoutField::evaluated_text`, but painted glyphs
