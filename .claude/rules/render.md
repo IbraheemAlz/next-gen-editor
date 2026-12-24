@@ -159,7 +159,8 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   less than half of what it would gain without the word
   (`break_rules::takes_by_squeezing`, the last line too). Spaces of different
   widths share the room of a line by their widths up to half of them, the rest
-  alike (`break_rules::SpaceShares`, #1363, measured). A soft break
+  alike (`break_rules::SpaceShares`, #1363, measured). `word_line_ends_tests`
+  holds Word's own line ends. A soft break
   (U+2028, `<w:cr/>`) stretches the line it ends like a wrapped one, at its
   spaces only (no Kashida), unless `<w:doNotExpandShiftReturn/>`
   (`DocumentSettings::do_not_expand_shift_return`); what a break character

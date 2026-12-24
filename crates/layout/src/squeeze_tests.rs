@@ -6,8 +6,8 @@
 use crate::boxes::{LineBox, ParagraphBox, StyleSpan};
 use crate::break_rules::{SpaceShares, takes_by_squeezing};
 use crate::paragraph::{
-    InlineObjectInfo, InlineObjectInfoKind, ParagraphConfig, SUPERSCRIPT_RAISE, SUPERSCRIPT_SCALE,
-    layout_paragraph, layout_paragraph_fragment,
+    InlineObjectInfo, InlineObjectInfoKind, ParagraphConfig, SHAPED_GLYPHS, SUPERSCRIPT_RAISE,
+    SUPERSCRIPT_SCALE, layout_paragraph, layout_paragraph_fragment,
 };
 use crate::probe::Probe;
 use crate::tabs::{DEFAULT_TAB_GRID_PT, TabKind};
@@ -306,6 +306,39 @@ fn every_composer_squeezes() {
         part.lines[0].width.to_bits(),
         whole.lines[0].width.to_bits()
     );
+}
+
+/// Whether a line squeezes is asked with the widths the filler has: where no
+/// line does, asking shapes a single space, and over many widths a justified
+/// paragraph costs what it did.
+#[test]
+fn the_question_shapes_no_text_again() {
+    let text = format!("{FIVE} pounds and more of the same in the years that followed, ").repeat(2);
+    let (fonts, spans) = (stack(), spans(&text));
+    let shaped = |width: f32, squeeze_spaces| {
+        let mut cfg = cfg(&text, width, &fonts, &spans, LTR);
+        cfg.breaks.squeeze_spaces = squeeze_spaces;
+        SHAPED_GLYPHS.set(0);
+        let p = layout_paragraph(cfg);
+        let starts: Vec<u32> = p.lines.iter().map(|l| l.source_start).collect();
+        (SHAPED_GLYPHS.get(), starts)
+    };
+    let (mut declined, mut together, mut before) = (0, 0, 0);
+    for width in (60..400).step_by(11) {
+        let (squeezed, now) = shaped(width as f32, true);
+        let (stretched, then) = shaped(width as f32, false);
+        if now == then {
+            assert!(
+                squeezed <= stretched + 1,
+                "{width}: {squeezed}, {stretched}"
+            );
+            declined += 1;
+        }
+        together += squeezed;
+        before += stretched;
+    }
+    assert!((3..28).contains(&declined), "{declined}");
+    assert!(together <= before + before / 200, "{together}, {before}");
 }
 
 /// One span for the text of `text` and one for each of its object characters: the

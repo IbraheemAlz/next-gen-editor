@@ -37969,6 +37969,10 @@ mod theme_colors_tests;
 #[cfg(test)]
 mod word_look_tests;
 
+/// Issues #1241 / #912 — justified paragraphs beside Word's own line ends.
+#[cfg(test)]
+mod word_line_ends_tests;
+
 /// Issues #1019 / #1026 — automatic text colour, and highlights beside
 /// shading.
 #[cfg(test)]
