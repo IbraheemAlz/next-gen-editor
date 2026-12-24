@@ -97,6 +97,8 @@ export const NavigationPane: Component<NavigationPaneProps> = (props) => {
         port: cmd,
         zoom: state.zoom,
         selection: state.selection,
+        selectionRects: state.rects,
+        pageTops: () => state.pageGeometry().tops,
         reveal: () => props.onReveal?.(),
     });
     provideFindSession(engine, find);
@@ -211,7 +213,7 @@ export const NavigationPane: Component<NavigationPaneProps> = (props) => {
             e.stopPropagation();
             const active = document.activeElement;
             if (!ready() || active?.closest('[aria-modal="true"]')) return;
-            if (opens !== undefined) find.open(opens);
+            if (opens !== undefined) find.open(opens, pane?.contains(active) === true);
             else again(e.shiftKey ? 'PREVIOUS' : 'NEXT');
         };
         window.addEventListener('keydown', onKey, true);
@@ -591,7 +593,7 @@ export const NavigationPane: Component<NavigationPaneProps> = (props) => {
                                                                 <b>{row.found}</b>
                                                                 {row.after}
                                                             </span>
-                                                            {/* Issue #888 */}
+                                                            {/* Issue #162 */}
                                                             <Show when={!row.reachable}>
                                                                 <span class="nge-navigation__note">
                                                                     This text box cannot be opened

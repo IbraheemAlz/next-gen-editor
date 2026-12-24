@@ -1,6 +1,6 @@
 import { createRoot } from 'solid-js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Event, FindQuery, LogicalRange } from '@nge/core';
+import type { Event, FindQuery, LogicalRange, Rect } from '@nge/core';
 import { createFindSession, ROWS, SETTLE_MS, type FindPort, type FindSession } from './findSession';
 
 /* Issue #845 — the bookkeeping of the Navigation pane against an engine that
@@ -25,6 +25,8 @@ describe('findSession', () => {
     let sent: Sent[];
     let session: FindSession;
     let selection: LogicalRange;
+    let selected: Rect[];
+    let zoom: number;
     let reveals: number;
     let dispose: () => void;
 
@@ -50,6 +52,8 @@ describe('findSession', () => {
         vi.useFakeTimers();
         sent = [];
         selection = at(0);
+        selected = [];
+        zoom = 1;
         reveals = 0;
         const call =
             (what: Sent['what']) =>
@@ -77,8 +81,10 @@ describe('findSession', () => {
             dispose = end;
             return createFindSession({
                 port,
-                zoom: () => 1,
+                zoom: () => zoom,
                 selection: () => selection,
+                selectionRects: () => selected,
+                pageTops: () => [0, 1000],
                 reveal: () => (reveals += 1),
             });
         });
@@ -144,6 +150,11 @@ describe('findSession', () => {
         session.open('find');
         await last('getFindSeed').answer({ type: 'FIND_SEED' });
         expect(session.text(), 'nothing selected: the last search').toBe('dog');
+
+        const seeds = of('getFindSeed').length;
+        session.open('replace', true);
+        expect(session.text(), 'from inside the pane: what is in the box').toBe('dog');
+        expect(of('getFindSeed')).toHaveLength(seeds);
     });
 
     it('counts again once typing in the document pauses, and draws at once', async () => {
@@ -156,7 +167,7 @@ describe('findSession', () => {
             type: 'FIND_HIGHLIGHTS',
             pages: [{ page: 0, rects: [{ x: 1, y: 2, w: 3, h: 4 }] }],
         });
-        expect(session.highlights()?.pages.get(0)).toHaveLength(1);
+        expect(session.highlights(0, 1)).toHaveLength(1);
         const [searches, drawings] = [of('find').length, of('getFindHighlights').length];
         session.documentChanged();
         expect(of('getFindHighlights')).toHaveLength(drawings + 1);
@@ -166,6 +177,35 @@ describe('findSession', () => {
         expect(of('find')).toHaveLength(searches);
         vi.advanceTimersByTime(1);
         expect(of('find')).toHaveLength(searches + 1);
+    });
+
+    it('draws the matches of a page but the selected one, at the zoom of the page', async () => {
+        session.pageVisible(1, true);
+        session.show('find');
+        session.type('cat');
+        await last('getFindHighlights').answer({
+            type: 'FIND_HIGHLIGHTS',
+            pages: [
+                {
+                    page: 1,
+                    rects: [
+                        { x: 10, y: 20, w: 30, h: 16 },
+                        { x: 80, y: 20, w: 30, h: 16 },
+                    ],
+                },
+            ],
+        });
+        expect(last('getFindHighlights').args.slice(1), 'the pages on screen').toEqual([1, 1]);
+        selected = [{ x: 10, y: 1020, w: 30, h: 20 }];
+        expect(session.highlights(1, 1)).toEqual([{ x: 80, y: 20, w: 30, h: 16 }]);
+        expect(session.highlights(1, 2), 'two device px to a CSS px').toEqual([
+            { x: 40, y: 10, w: 15, h: 8 },
+        ]);
+        expect(session.highlights(0, 1)).toEqual([]);
+        zoom = 2;
+        expect(session.highlights(1, 1), 'until they are asked for again').toEqual([
+            { x: 160, y: 40, w: 60, h: 32 },
+        ]);
     });
 
     it('its own moves are no news', async () => {
@@ -230,7 +270,7 @@ describe('findSession', () => {
             });
         }
         session.painted();
-        expect(session.highlights()).toBeUndefined();
+        expect(session.highlights(0, 1)).toEqual([]);
         expect(session.results()).toBeUndefined();
 
         const searches = of('find').length;

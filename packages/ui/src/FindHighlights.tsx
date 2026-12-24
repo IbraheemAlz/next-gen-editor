@@ -6,9 +6,11 @@
  * page's `<canvas>`. It tells the session when the page is on screen, and
  * the session asks the engine for the matches of those pages only. The
  * current match is the document's selection, which the host draws itself.
+ * It reads nothing but the session: a long document has hundreds of these,
+ * and none may listen to every engine event.
  */
 import { createEffect, createMemo, For, onCleanup, type Component } from 'solid-js';
-import { createEditorState, deviceRatioFor, useEngine, type Rect } from '@nge/core';
+import { useEngine, type Rect } from '@nge/core';
 import { findSessionOf } from './findSession';
 import './FindHighlights.css';
 
@@ -19,7 +21,6 @@ export interface FindHighlightsProps {
 
 export const FindHighlights: Component<FindHighlightsProps> = (props) => {
     const session = findSessionOf(useEngine());
-    const state = createEditorState();
     let root: HTMLDivElement | undefined;
 
     const searching = createMemo(() => {
@@ -42,27 +43,9 @@ export const FindHighlights: Component<FindHighlightsProps> = (props) => {
         });
     });
 
-    const rects = createMemo<Rect[]>(() => {
-        const drawn = session()?.highlights();
-        const here = drawn?.pages.get(props.pageIdx);
-        if (drawn === undefined || here === undefined) return [];
-        const top = state.pageGeometry().tops[props.pageIdx] ?? 0;
-        const selected = state.rects();
-        const isSelected = (r: Rect): boolean =>
-            selected.some(
-                (s) =>
-                    Math.abs(s.x - r.x) < 1 &&
-                    Math.abs(s.y - top - r.y) < 1 &&
-                    Math.abs(s.w - r.w) < 1,
-            );
-        /* Painted at the zoom they were asked at: follow the page card
-           until the new ones are here. */
-        const ratio =
-            (deviceRatioFor(drawn.zoom, window.devicePixelRatio || 1) * drawn.zoom) / state.zoom();
-        return here
-            .filter((r) => !isSelected(r))
-            .map((r) => ({ x: r.x / ratio, y: r.y / ratio, w: r.w / ratio, h: r.h / ratio }));
-    });
+    const rects = createMemo<Rect[]>(
+        () => session()?.highlights(props.pageIdx, window.devicePixelRatio || 1) ?? [],
+    );
 
     return (
         <div ref={(el) => (root = el)} class="nge-find-highlights" aria-hidden="true">

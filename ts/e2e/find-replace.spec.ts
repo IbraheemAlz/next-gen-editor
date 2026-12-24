@@ -149,6 +149,16 @@ test('the box starts with the selected words', async ({ page }) => {
     await page.keyboard.type('two');
     await expect(box(page)).toHaveValue('two');
     await expect(count(page)).toHaveText('Result 1 of 2');
+    /* Ctrl+H in the box goes on with its text, not with the match "Two". */
+    await page.keyboard.press('Enter');
+    await expect(count(page)).toHaveText('Result 2 of 2');
+    await page.keyboard.press('Control+h');
+    await expect(page.getByRole('tab', { name: 'Replace' })).toHaveAttribute(
+        'aria-selected',
+        'true',
+    );
+    await expect(box(page)).toBeFocused();
+    await expect(box(page)).toHaveValue('two');
 });
 
 test('the filter narrows the search and says so', async ({ page }) => {

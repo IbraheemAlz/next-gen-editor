@@ -18,6 +18,7 @@
  *   done, until something else happens.
  */
 import { batch, createRoot, createSignal, onCleanup, type Accessor, type Signal } from 'solid-js';
+import { deviceRatioFor } from '@nge/core';
 import type {
     EditorCommands,
     EngineHandle,
@@ -60,7 +61,7 @@ export interface FindResults {
     revision: number;
 }
 
-export interface PageHighlights {
+interface PageHighlights {
     /** Device px from each page's top left, painted at `zoom`. */
     pages: ReadonlyMap<number, readonly Rect[]>;
     zoom: number;
@@ -80,15 +81,19 @@ export interface FindSession {
     replacement: Accessor<string>;
     options: Accessor<FindOptions>;
     results: Accessor<FindResults | undefined>;
-    highlights: Accessor<PageHighlights | undefined>;
+    /** The matches to draw on `page`, in CSS px from its top left at
+     *  `dpr` device px per CSS px; not the current one, which is the
+     *  document's selection. Reactive. */
+    highlights(page: number, dpr: number): Rect[];
     outcome: Accessor<ReplaceOutcome | undefined>;
     /** Moves when the search box should take the focus. */
     focusWanted: Accessor<number>;
     /** Change the tab (opening the pane). */
     show(tab: NavigationTab): void;
     /** Open the pane to type in its box: it takes the focus, and starts with
-     *  the selected words if there are a few. */
-    open(tab: NavigationTab): void;
+     *  the selected words if there are a few. `keep`: with the text that is
+     *  in it, if there is any (the shortcut was pressed in the pane). */
+    open(tab: NavigationTab, keep?: boolean): void;
     close(): void;
     type(text: string): void;
     setReplacement(text: string): void;
@@ -112,6 +117,10 @@ export interface FindSessionDeps {
     port: FindPort;
     zoom: () => number;
     selection: () => LogicalRange | undefined;
+    /** Where the selection is drawn: document device px. */
+    selectionRects: () => readonly Rect[];
+    /** Each page's top, in the same units. */
+    pageTops: () => readonly number[];
     /** Scroll the selection into view: a step that lands on the match that
      *  is selected already moves nothing, and may be out of sight. */
     reveal: () => void;
@@ -136,7 +145,7 @@ export function createFindSession(deps: FindSessionDeps): FindSession {
     const [replacement, setReplacement] = createSignal('');
     const [options, setOptions] = createSignal<FindOptions>(NO_OPTIONS);
     const [results, setResults] = createSignal<FindResults | undefined>(undefined);
-    const [highlights, setHighlights] = createSignal<PageHighlights | undefined>(undefined);
+    const [drawn, setDrawn] = createSignal<PageHighlights | undefined>(undefined);
     const [outcome, setOutcome] = createSignal<ReplaceOutcome | undefined>(undefined);
     const [focusWanted, setFocusWanted] = createSignal(0);
 
@@ -207,7 +216,7 @@ export function createFindSession(deps: FindSessionDeps): FindSession {
     const clear = (): void => {
         batch(() => {
             setResults(undefined);
-            setHighlights(undefined);
+            setDrawn(undefined);
         });
     };
 
@@ -271,7 +280,7 @@ export function createFindSession(deps: FindSessionDeps): FindSession {
         drawWanted = false;
         const q = query();
         if (q === undefined || outcome() !== undefined || visible.size === 0) {
-            setHighlights(undefined);
+            setDrawn(undefined);
             return;
         }
         const at = asked;
@@ -284,7 +293,7 @@ export function createFindSession(deps: FindSessionDeps): FindSession {
                     at === asked &&
                     outcome() === undefined
                 ) {
-                    setHighlights({
+                    setDrawn({
                         pages: new Map(evt.pages.map((p) => [p.page, p.rects])),
                         zoom: deps.zoom(),
                     });
@@ -318,9 +327,28 @@ export function createFindSession(deps: FindSessionDeps): FindSession {
         replacement,
         options,
         results,
-        highlights,
         outcome,
         focusWanted,
+        highlights(page, dpr) {
+            const now = drawn();
+            const here = now?.pages.get(page);
+            if (now === undefined || here === undefined) return [];
+            const top = deps.pageTops()[page] ?? 0;
+            const selected = deps.selectionRects();
+            const isSelected = (r: Rect): boolean =>
+                selected.some(
+                    (s) =>
+                        Math.abs(s.x - r.x) < 1 &&
+                        Math.abs(s.y - top - r.y) < 1 &&
+                        Math.abs(s.w - r.w) < 1,
+                );
+            /* Drawn for the zoom they were asked at: they follow the page
+               until the new ones are here. */
+            const ratio = (deviceRatioFor(now.zoom, dpr) * now.zoom) / deps.zoom();
+            return here
+                .filter((r) => !isSelected(r))
+                .map((r) => ({ x: r.x / ratio, y: r.y / ratio, w: r.w / ratio, h: r.h / ratio }));
+        },
         show(next) {
             batch(() => {
                 setTab(next);
@@ -328,12 +356,16 @@ export function createFindSession(deps: FindSessionDeps): FindSession {
             });
             ask();
         },
-        open(next) {
+        open(next, keep = false) {
             batch(() => {
                 setTab(next);
                 resume();
             });
             setFocusWanted((n) => n + 1);
+            if (keep && text() !== '') {
+                ask();
+                return;
+            }
             asked += 1;
             const at = asked;
             void quietly(port.getFindSeed()).then((evt) => {
