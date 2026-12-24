@@ -78,13 +78,14 @@ Nothing here is measured in Word for the web; it is Word's documented behaviour.
   text around it), `StepIn` (Enter on a selected box; a letter typed on it goes in too). `SelectObject` leads out of the
   edited box, never into another one: a press there posts `PLACE_CARET_AT_POINT` first, as for a picture.
 - **The press that selects a floating object also moves it**, past 4 px of travel (`object-grab.ts`: the canvas hands the
-  press to the overlay). A selected box is held by border strips (`image-body-drag--border`), its inside stays the page's.
+  press to the overlay); a finger's does not, it scrolls (#1137, `canHold`). A selected box is held by border strips
+  (`image-body-drag--border`), its inside stays the page's.
 - **A box that fits its text (Word's "Resize shape to fit text", #163) has ONE height, `text_box_fit.rs`:** the text with
   its last gap, the insets, what the outline takes, to the nearest twip (the arithmetic of Word's own gallery box). A box
   nobody changed keeps the file's height while its text fits in. The model is not touched for it: layout, handles and
   cache keys ask that module, only a save and a copied piece write it down (`with_fitted_boxes`). So it is no undo step
   and no matter of the journal. The hand sets the width alone. None for text that runs up or down or stands in one of
-  several shapes.
+  several shapes. A field in it counts as it is stored: no page is known where the paragraph is measured.
 - **A box of a header or footer belongs to it (#162, `engine-wasm/src/band_boxes.rs`).** It is listed, hit and entered only
   while that part is edited, on the page it is edited on; a press beside it and the second Escape lead back into the part.
   `StoryTarget::TextBox::band` says where the box stands: whoever asks "which header?" (its tools, link to previous, page

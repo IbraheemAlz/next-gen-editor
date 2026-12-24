@@ -355,6 +355,45 @@ fn history_keeps_the_open_box() {
     assert_eq!(e.check_invariants_for_fuzzing(), Ok(()));
 }
 
+/// The number of pages in front of the box is written shorter: the box moves,
+/// and its text stays open, back and forth.
+#[test]
+fn an_update_of_the_fields_keeps_the_open_box() {
+    let mut doc = document();
+    let head = DocumentTree::from_blocks(vec![para("9999 pages")]);
+    let mut head = with_box(&head, at(0, 4), vec![para(IN)]);
+    if let Some(engine::Block::Paragraph(p)) = head.blocks.get_mut(0) {
+        p.fields.push(engine::Field {
+            start: 0,
+            end: 4,
+            instruction: "NUMPAGES".into(),
+            span: None,
+            source: None,
+        });
+    }
+    doc.headers
+        .insert("h1".into(), head.blocks.iter().cloned().collect());
+    let mut e = engine_with(doc);
+    ok(&mut e, Command::ExpandLayout { target_y: 1.0e6 });
+    ok(&mut e, enter(1));
+    let im = header_box(&mut e);
+    ok(&mut e, select(&im));
+    ok(&mut e, Command::StepIn);
+    assert_eq!(story(&e), (BOX, "h1:0@4".into(), 1, HEADER));
+    ok(&mut e, Command::UpdateFields);
+    assert_eq!(story(&e), (BOX, "h1:0@1".into(), 1, HEADER));
+    ok(&mut e, typed("!"));
+    let text = |e: &Engine| {
+        let blocks = e.story_blocks().expect("the box is open");
+        blocks[0].as_paragraph().expect("text").text.clone()
+    };
+    assert_eq!(text(&e), format!("{IN}!"));
+    ok(&mut e, Command::Undo);
+    ok(&mut e, Command::Undo);
+    assert_eq!(story(&e), (BOX, "h1:0@4".into(), 1, HEADER));
+    assert_eq!(text(&e), IN);
+}
+
 /// What an IME composes stands in the box on every page with that header, and
 /// is committed there.
 #[test]
