@@ -18,7 +18,7 @@ import {
     start,
     type,
 } from './helpers/combo';
-import { ribbonTool, settle, viewportScroll } from './helpers/editor';
+import { ribbonTool, settle, viewAtRest, viewportScroll } from './helpers/editor';
 import { outline } from './helpers/outline';
 import { decideAll, setTracking } from './helpers/review';
 
@@ -79,6 +79,46 @@ test('the line one works on stays in the window when the paper changes, page 15 
     await choose(page, 'Layout', 'Columns', /^One/);
     await settle(page);
     expect((await viewportScroll(page)).scrollTop).toBe(scrollTop);
+});
+
+test('the ruler stands over the page one works on: a tab clicked in it is where one clicked (#1140)', async ({
+    page,
+}) => {
+    await start(
+        page,
+        book([
+            { body: para('one') },
+            { landscape: true, body: para('wide') },
+            { landscape: true, margin: 720, body: para('عريض') },
+        ]),
+    );
+    const left = async (selector: string) => {
+        await viewAtRest(page);
+        return (await page.locator(selector).boundingBox())!.x;
+    };
+    /* `way`: the text runs to the right (1) or to the left (-1). */
+    const clickedTab = async (what: string, way: 1 | -1) => {
+        await keys(page, 'Home');
+        const from = await left('.editor-page .caret');
+        const ruler = (await page.locator('.nge-ruler__strip').boundingBox())!;
+        await page.mouse.click(from + way * 150, ruler.y + ruler.height / 2);
+        await keys(page, 'Tab');
+        const went = way * ((await left('.editor-page .caret')) - from);
+        expect(Math.abs(went - 150), `${what}: the tab went ${went} px`).toBeLessThan(2);
+    };
+    await clickedTab('portrait', 1);
+    await keys(page, 'ArrowDown');
+    await clickedTab('landscape', 1);
+    await keys(page, 'ArrowDown');
+    await clickedTab('landscape, right to left', -1);
+    /* The paper changes under the ruler; a page wider than the window. */
+    await keys(page, 'Control+z', 'Control+z');
+    await choose(page, 'Layout', 'Orientation', 'Portrait');
+    await clickedTab('turned upright', -1);
+    await keys(page, 'Control+z', 'Control+z', 'Control+z');
+    await choose(page, 'View', 'Zoom', '200%');
+    await keys(page, 'Control+Home', 'Control+End');
+    await clickedTab('200 %', -1);
 });
 
 test('a section break taken back with Backspace: the page keeps the paper behind it', async ({
