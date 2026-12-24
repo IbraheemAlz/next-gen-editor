@@ -59,6 +59,11 @@ test('when it takes long the crash dialog comes, and what was typed until then s
     await page.keyboard.type('two');
     await page.clock.fastForward(10_000);
     await expect(page.getByRole('button', { name: 'Reload engine' })).toBeFocused();
+    /* No log has what waits: a page that goes would take it along. */
+    const question = page.waitForEvent('dialog');
+    await page.getByRole('button', { name: /Reload page/ }).click();
+    expect((await question).type()).toBe('beforeunload');
+    await (await question).dismiss();
 
     await engineComes();
     await expect(page.locator('.nge-trap')).toHaveCount(0);

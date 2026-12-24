@@ -927,6 +927,9 @@ describe('a log that is not this session’s (#1128)', () => {
         await client.prepareCarryOver();
         expect(await activeTexts()).toEqual(['of today']);
         expect(await eventLog.loadCleanMarker(), 'and is unsaved there').toBe(false);
+        expect(client.hasUnsavedChanges, 'the page may go').toBe(false);
+        client.typedAhead = () => true;
+        expect(client.hasUnsavedChanges, 'not with keys that wait: no log has them').toBe(true);
     });
 
     it('an engine whose files do not come: the newest changes are stored without it', async () => {

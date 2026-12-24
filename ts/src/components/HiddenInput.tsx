@@ -78,6 +78,8 @@ export function HiddenInput(props: {
     /* Issue #98 — nobody stops typing because the engine crashed: the keys wait
        for the next one, and its caret stands where the last one's stood. */
     createEffect(() => (props.engineReady ? order.release() : order.hold()));
+    props.client.typedAhead = () => order.typedAhead;
+    onCleanup(() => (props.client.typedAhead = () => false));
 
     const linkDialog = linkDialogFor(props.client as unknown as EngineHandle);
     /* Issue #789 — Tab / Shift+Tab and PageUp / PageDown with a picture

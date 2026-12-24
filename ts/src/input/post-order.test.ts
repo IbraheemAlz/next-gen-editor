@@ -94,6 +94,19 @@ describe('createPostOrder', () => {
         expect(order.waiting).toBe(false);
     });
 
+    it('says whether something waits that only this page has (#98)', () => {
+        order.hold();
+        expect(order.typedAhead, 'nothing was typed').toBe(false);
+        void order.run(send('x'));
+        expect(order.typedAhead).toBe(true);
+        order.release();
+        expect(order.typedAhead).toBe(false);
+        order.place();
+        expect(order.typedAhead, 'a paste that is read is no text yet').toBe(false);
+        void order.run(send('y'));
+        expect(order.typedAhead).toBe(true);
+    });
+
     it('a paste that is still reading when the engine is back keeps its place (#98)', () => {
         order.hold();
         const paste = order.place();

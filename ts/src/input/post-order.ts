@@ -36,6 +36,8 @@ export interface PostOrder {
     release(): void;
     /** Whether a post would have to wait. */
     readonly waiting: boolean;
+    /** Whether posts do wait: nothing but this page has what was typed then. */
+    readonly typedAhead: boolean;
 }
 
 interface Row {
@@ -69,6 +71,9 @@ export function createPostOrder(longestWait = LONGEST_WAIT_MS): PostOrder {
     return {
         get waiting() {
             return held || rows.length > 0;
+        },
+        get typedAhead() {
+            return rows.some((row) => row.posts.length > 0);
         },
         hold() {
             held = true;

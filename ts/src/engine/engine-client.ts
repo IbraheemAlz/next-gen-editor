@@ -932,10 +932,14 @@ export class EngineClient {
         };
     }
 
+    /** Issue #98 - whether keys wait for an engine to go to (`HiddenInput`). They
+     *  are in no log, and a page that goes takes them along. */
+    typedAhead: () => boolean = () => false;
+
     /** Issue #388 - whether closing the page now would lose edits: the
      *  document differs from the last save and no carry-over is prepared. */
     get hasUnsavedChanges(): boolean {
-        return !this.mark.clean && !this.carryOverPrepared;
+        return this.typedAhead() || (!this.mark.clean && !this.carryOverPrepared);
     }
 
     /**
