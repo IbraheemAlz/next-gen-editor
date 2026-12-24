@@ -309,6 +309,9 @@ const CARRY_OVER_MAX_AGE_MS = 2 * 60 * 1000;
 /** Issue #330 — how long a planned retirement may take before the
  *  worker is declared unresponsive and terminated anyway. */
 const RETIRE_TIMEOUT_MS = 3000;
+/** Issue #1135 - how long "Reload engine" goes along with a recovery whose
+ *  files have not come before it begins again. */
+const RECOVERY_PATIENCE_MS = 5000;
 /** Issue #428 - how long a prepared carry-over reload may take to start
  *  (`pagehide`) before the page is declared still alive and the unload
  *  guard re-armed. */
@@ -480,7 +483,7 @@ export class EngineClient {
      *  the message that starts the engine (`undefined`: not preparing). */
     private heldCommands: Array<() => void> | undefined;
     private documentId: string;
-    private onCrash: () => void;
+    private onCrash: (cause: RecoveryCause) => void;
     private recovering = false;
     private workerIsolated = false;
     private activeRenderer = 'canvas2d';
@@ -542,7 +545,18 @@ export class EngineClient {
      *  canvas and call `recover()` until that recovery settles. Lets
      *  "Reload engine" join a recovery already under way instead of
      *  starting a second one. */
-    private recoveryPending: { promise: Promise<void>; settle: () => void } | undefined;
+    private recoveryPending:
+        | { promise: Promise<void>; settle: () => void; since: number }
+        | undefined;
+    /** Issue #1135 - this worker has its files (`{ up: true }`): from here on
+     *  an error of it is a crash, and what takes long is work. */
+    private engineUp = false;
+    /** Issue #1135 - why this worker never ran: its own file did not come. */
+    private unstarted: string | undefined;
+    /** Issue #1135 - see `restartable`. */
+    private logIsOurs = false;
+    /** Issue #1135 - `recover()` calls: the newest one has the live canvas. */
+    private recoveryTurn = 0;
     /** Issue #240 — the persisted streak currently marks a live Vello
      *  generation (cleared on a clean `pagehide`). */
     private streakLive = false;
@@ -576,9 +590,10 @@ export class EngineClient {
      *                   retry. The handler must create a fresh `<canvas>`,
      *                   transfer it, and call `recover()` —
      *                   `transferControlToOffscreen()` is one-shot, so the
-     *                   old surface cannot be reused.
+     *                   old surface cannot be reused. Any cause but `trap`
+     *                   is somebody's wish.
      */
-    constructor(documentId: string, onCrash: () => void) {
+    constructor(documentId: string, onCrash: (cause: RecoveryCause) => void) {
         this.documentId = documentId;
         this.onCrash = onCrash;
         this.spawn();
@@ -642,8 +657,33 @@ export class EngineClient {
         this.worker = new Worker(new URL('./engine.worker.ts', import.meta.url), {
             type: 'module',
         });
+        this.engineUp = false;
+        this.unstarted = undefined;
         this.worker.onmessage = (ev) => this.handle(ev.data);
-        this.worker.onerror = (e) => this.onWorkerError(e);
+        this.worker.onerror = (e) =>
+            this.engineUp ? this.onWorkerError(e) : this.onNeverStarted(e);
+    }
+
+    /** Issue #1135 - the worker's file could not be fetched. Nothing has run,
+     *  so there is nothing to recover from, and the next worker would only ask
+     *  for the same file, without end. `init()` / `recover()` fail instead. */
+    private onNeverStarted(e: ErrorEvent): void {
+        if (this.recovering) return;
+        const error = e.message || 'the engine worker could not be loaded';
+        console.error('[boot] the engine worker did not start:', error);
+        this.unstarted = error;
+        this.worker.terminate();
+        this.tail.died(this.inflightCommands.values(), undefined, false);
+        for (const resolve of this.pending.values()) resolve({ ok: false, error });
+        this.pending.clear();
+        this.abandonWrites();
+    }
+
+    /** Issue #1135 - whether a start that failed can be repeated in this page
+     *  (`restartInPlace`): the event log is this session's. Before that it is
+     *  the last session's, which only a new page sets aside and offers. */
+    get restartable(): boolean {
+        return this.logIsOurs;
     }
 
     /** Start the engine on `canvas`. Issue #906 — it first settles which
@@ -759,6 +799,7 @@ export class EngineClient {
         this.releaseHeldCommands();
         const r = await started;
         if (!r.ok) throw new Error(r.error);
+        this.logIsOurs = true;
         this.workerIsolated = r.crossOriginIsolated === true;
         this.activeRenderer = r.renderer ?? 'canvas2d';
         this.bootProbed = r.probed === true;
@@ -1152,7 +1193,24 @@ export class EngineClient {
         if (this.recoveryPending) return;
         let settle!: () => void;
         const promise = new Promise<void>((r) => (settle = r));
-        this.recoveryPending = { promise, settle };
+        this.recoveryPending = { promise, settle, since: Date.now() };
+    }
+
+    /** Issue #1135 - whether the recovery under way gets nowhere: it has had
+     *  `RECOVERY_PATIENCE_MS`, and the files of the engine are not there. */
+    private async recoveryHangs(): Promise<boolean> {
+        const pending = this.recoveryPending;
+        if (!pending) return false;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const patience = new Promise<void>((resolve) => {
+            const left = pending.since + RECOVERY_PATIENCE_MS - Date.now();
+            timer = setTimeout(resolve, Math.max(0, left));
+        });
+        await Promise.race([pending.promise, patience]);
+        clearTimeout(timer);
+        if (this.recoveryPending !== pending || this.engineUp) return false;
+        pending.since = Date.now();
+        return true;
     }
 
     /**
@@ -1165,21 +1223,26 @@ export class EngineClient {
      * like a crash recovery. A worker that does not answer the retirement
      * within `RETIRE_TIMEOUT_MS` is terminated anyway: the log already
      * holds everything it acknowledged. Resolves once the recovery
-     * settles.
+     * settles. Issue #1135 - a recovery that waits for files that do not come
+     * is given up and begun again.
      */
     async restartInPlace(): Promise<void> {
-        if (this.recoveryPending) return this.recoveryPending.promise;
+        const under = this.recoveryPending?.promise;
+        const hangs = await this.recoveryHangs();
+        if (under && !hangs) return under;
         if (this.retiring) return;
         this.retiring = true;
         const generation = this.generations;
         let retired: WorkerReply;
         try {
-            retired = await this.retireWorker();
+            retired = hangs
+                ? { ok: false, error: 'the engine did not start' }
+                : await this.retireWorker();
         } finally {
             this.retiring = false;
         }
         const joined = this.recoveryPending as { promise: Promise<void> } | undefined;
-        if (joined) return joined.promise;
+        if (joined && !hangs) return joined.promise;
         if (this.generations !== generation || retired.trap) return;
         if (!retired.ok) {
             console.warn('[recovery] engine reload: the worker did not retire cleanly', retired.error);
@@ -1221,8 +1284,10 @@ export class EngineClient {
      *  a command. */
     private haltWorker(retired: boolean): void {
         this.worker.terminate();
+        const fatal = retired ? undefined : this.firstWaiting;
+        this.tail.died(this.inflightCommands.values(), fatal, this.engineUp);
+        this.engineUp = false;
         this.recovering = true;
-        this.tail.died(this.inflightCommands.values(), retired ? undefined : this.firstWaiting);
         for (const resolve of this.pending.values()) {
             resolve({ ok: false, error: 'engine worker restarted in place' });
         }
@@ -1235,7 +1300,7 @@ export class EngineClient {
      *  fresh canvas -> `recover()`). */
     private handOver(cause: RecoveryCause): void {
         this.pendingCause = cause;
-        this.onCrash();
+        this.onCrash(cause);
     }
 
     /**
@@ -1497,6 +1562,8 @@ export class EngineClient {
            starts the next one as a plain `trap`. */
         const cause = this.pendingCause;
         this.pendingCause = 'trap';
+        this.logIsOurs = true;
+        const turn = ++this.recoveryTurn;
         /* An event-log read failure (IndexedDB rejection / corruption) must
            not strand a dead client — respawn with an empty log instead. */
         const found = await loadRecoveryLog().catch((e: unknown) => {
@@ -1504,6 +1571,8 @@ export class EngineClient {
             this.logUnread = true;
             return undefined;
         });
+        /* Issue #1135 - begun again meanwhile, on a newer canvas. */
+        if (turn !== this.recoveryTurn) throw new Error('a newer recovery took over');
         const stored = found && this.isOurs(found.session) ? found : undefined;
         if (stored) this.logSession = stored.session;
         const recoveryLog = stored ?? emptyRecoveryLog();
@@ -2021,6 +2090,9 @@ export class EngineClient {
     }
 
     private send(payload: any, transfer: Transferable[] = [], write = false) {
+        if (this.unstarted !== undefined) {
+            return Promise.resolve<WorkerReply>({ ok: false, error: this.unstarted });
+        }
         if (this.recovering) {
             /* The worker is dead and the respawn has not completed yet — a
                postMessage would hang forever. Settle immediately instead. */
@@ -2059,6 +2131,7 @@ export class EngineClient {
     }
 
     private handle(msg: any): void {
+        if (msg.up) this.engineUp = true;
         /* Issue #390 — the worker's unsolicited `Event::CheckpointState`
            (id-less, like the a11y delta): fold it into the client's own
            health view, then fan it out to subscribers like any event. */
@@ -2105,6 +2178,7 @@ export class EngineClient {
      */
     private onTrap(stack: string, fatal: SentCommand | 'first' | undefined): void {
         if (this.recovering) return;
+        this.engineUp = false;
         this.recovering = true;
         /* Issue #653 - one that raised an error lives on, and would write its
            rows and snapshots into the log of the worker that follows it. */
@@ -2138,6 +2212,6 @@ export class EngineClient {
         const trapEvt: Event = { type: 'TRAP', stack };
         this.subscribers.forEach((s) => s(trapEvt));
         this.markRecoveryPending();
-        this.onCrash();
+        this.onCrash('trap');
     }
 }

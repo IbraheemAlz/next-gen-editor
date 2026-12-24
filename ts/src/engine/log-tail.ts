@@ -180,6 +180,8 @@ export class LogTail {
     /** The first of them may be the one the engine died in: nobody said. */
     private firstIsFatal = false;
     private lost = 0;
+    /** These three as they were before the last hand-over. */
+    private before: { unrun: SentCommand[]; firstIsFatal: boolean; lost: number } | undefined;
 
     constructor(
         private readonly rowsMax = HELD_ROWS_MAX,
@@ -194,6 +196,7 @@ export class LogTail {
         this.whole = fresh;
         this.unrun = [];
         this.firstIsFatal = false;
+        this.before = undefined;
     }
 
     /** The rows held, for whoever writes them (`EngineClient.storeTail`). */
@@ -222,8 +225,24 @@ export class LogTail {
 
     /** The worker is gone. `waiting`: the commands it never answered. `fatal`:
      *  the one it died in; `'first'`: nobody could say, so it is the first it had
-     *  not run; `undefined`: none, it was stopped between two commands. */
-    died(waiting: Iterable<SentCommand>, fatal: SentCommand | 'first' | undefined): void {
+     *  not run; `undefined`: none, it was stopped between two commands. `ran`:
+     *  its files had come. One that never ran (#1135) has tried nothing of what it
+     *  was handed: that is still to be handed over, and what waited behind it. */
+    died(
+        waiting: Iterable<SentCommand>,
+        fatal: SentCommand | 'first' | undefined,
+        ran = true,
+    ): void {
+        if (!ran && this.before) {
+            this.unrun = this.before.unrun;
+            this.firstIsFatal = this.before.firstIsFatal;
+            this.lost = this.before.lost;
+        }
+        this.before = undefined;
+        if (!ran) {
+            this.unrun.push(...waiting);
+            return;
+        }
         this.unrun = [...waiting];
         this.firstIsFatal = fatal === 'first';
         if (typeof fatal === 'object' && changesDocument(fatal)) this.lost += 1;
@@ -235,6 +254,7 @@ export class LogTail {
      *  stand in for a storage that cannot be read. */
     handOver(log: RecoveryLog, readable = true): Handover {
         const queue = this.unrun.splice(0);
+        this.before = { unrun: [...queue], firstIsFatal: this.firstIsFatal, lost: this.lost };
         let unsaved = false;
         if (readable) {
             /* Terminated from outside, a worker may have run (and logged)
@@ -302,6 +322,7 @@ export class LogTail {
     /** The next worker has it all, and writes what is not stored. A row that
      *  could not be handed over is gone: what is typed now does not hang on it. */
     handedOver({ commands, lastSeq, resumed }: Handover): void {
+        this.before = undefined;
         this.lost = 0;
         this.newest = lastSeq;
         const there = new Set(commands.map((row) => row.seq));

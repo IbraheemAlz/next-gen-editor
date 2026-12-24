@@ -209,6 +209,27 @@ describe('the tail the page keeps', () => {
     });
 
     /* Issue #837 - the log gets the steps of the worker, with the pictures. */
+    it('hands over again what went to a worker that never ran (#1135)', () => {
+        const tail = typed('a');
+        tail.died([sent('b'), sent('c'), sent('d')], 'first');
+        /* 'b' was run and stored, its answer never came: the engine died in 'c'. */
+        const stored = log(2, [type('a'), type('b')]);
+        const first = tail.handOver(stored);
+        expect(texts(first.commands)).toBe('abd');
+        expect(first.lost).toBe(1);
+        /* Its files do not come; somebody asks for the next one. */
+        tail.died([sent('e')], undefined, false);
+        tail.died([], undefined, false);
+        const second = tail.handOver(stored);
+        expect(texts(second.commands)).toBe('abde');
+        expect(second.lost).toBe(1);
+        /* One that ran and died has had its try. */
+        tail.died([], undefined);
+        const third = tail.handOver(stored);
+        expect(texts(third.commands)).toBe('ab');
+        expect(third.lost).toBe(3);
+    });
+
     it('cannot repeat a paste whose pictures only the worker had', () => {
         const paste = {
             type: 'PASTE_HTML',

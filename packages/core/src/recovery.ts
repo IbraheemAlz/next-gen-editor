@@ -39,6 +39,8 @@ export type RecoveryNoticeKind =
        (`SELECTION_CHANGED.pictures_not_pasted`). */
     | 'paste-notes'
     | 'missing-font'
+    /* Issue #1135 - a font of the start that is still asked for. */
+    | 'awaited-font'
     /* Issue #190 - a PDF export or a print that left something out
        (`PDF_EXPORTED.notes`). */
     | 'export-notes'

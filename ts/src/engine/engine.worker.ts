@@ -1695,6 +1695,8 @@ async function handleClientInit(msg: ClientInitMsg): Promise<void> {
                 import.meta.url,
             ),
         });
+        /* Issue #1135 - the files are here: an error from now on is a crash. */
+        self.postMessage({ up: true });
         /* Pick the renderer once, before the canvas takes a context:
            transferControlToOffscreen is one-shot, so this choice is permanent
            for the canvas (Backlog #4). Issue #233 — Canvas2D, unless the
@@ -1748,6 +1750,7 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
                 import.meta.url,
             ),
         });
+        self.postMessage({ up: true });
         if (msg.logDb) setActiveLogDb(msg.logDb);
         sweepCopies();
         /* Issue #66 — pick the backend exactly as INIT does. The fresh

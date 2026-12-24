@@ -797,6 +797,8 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                     <SaveMessage saving={slowSave()} saved={saved()} />
                     <Show when={oneMoreClick()}>
                         <OneMoreClick
+                            /* Issue #1127 - an Open like any other: it asks about
+                             * what was typed beside the note. */
                             onChoose={() => void leaveDocument('open')}
                             onDismiss={() => setOneMoreClick(false)}
                         />
