@@ -29,13 +29,14 @@ use crate::schema::comment_anchors;
 use crate::schema::ct_ppr::ppr_child_rank;
 use crate::schema::ct_rpr::{mark_rpr_style, rpr_child_rank, unmodeled_rpr_children};
 use crate::schema::ct_tbl::{tbl_pr_child_rank, tc_pr_child_rank, tr_pr_child_rank};
-use crate::schema::drawing::scan_drawing;
-use crate::schema::drawing_patch::{patch_drawing, source_rect, transform_attrs};
+use crate::schema::drawing_patch::{
+    is_current as drawing_is_current, patch_drawing, source_rect, transform_attrs,
+};
 use crate::schema::grab_bag::fragment_qname;
 use crate::schema::source_markup::{
     adopt_source_children, adopt_source_rpr_children, attrs_xml, text_needs_preserve, unread_twin,
 };
-use crate::schema::wp_anchor::{emit_anchor_open, emit_effect_extent, same_placement};
+use crate::schema::wp_anchor::{emit_anchor_open, emit_effect_extent};
 use engine::char_styles::{CharacterStyle, DEFAULT_CHARACTER_STYLE, builtin_character_style};
 use engine::text_ground::highlight_name;
 use engine::{
@@ -3133,24 +3134,6 @@ fn run_leaf_element(ch: char) -> Option<&'static str> {
 /// anchor for `InlineObject` in a paragraph's `text`).
 const OBJECT_REPLACE_UTF8: &str = "\u{FFFC}";
 
-/// Issue #119 — `true` when the object's verbatim source element still
-/// describes it: the same picture, extent, framing (issue #191: crop,
-/// rotation, flips) and (typed) anchor come out of a re-scan of the bytes.
-/// An edit of any of them makes the model diverge: the writer then changes
-/// only that in the bytes (`schema::drawing_patch`, checked by this
-/// same re-scan) and regenerates from the typed fields when it cannot. Issue
-/// #856 — an object that is no picture is held to its size and place alone.
-fn preserved_drawing_is_current(obj: &InlineObject, src: &[u8]) -> bool {
-    let scan = scan_drawing(src);
-    let (rel_id, cx, cy) = scan.image_fields();
-    let same_image = matches!(
-        &obj.kind,
-        InlineKind::Image { rel_id: r, width_emu: w, height_emu: h, framing, .. }
-            if (r.is_empty() || *r == rel_id) && *w == cx && *h == cy && *framing == scan.framing
-    );
-    same_image && same_placement(scan.anchor.as_deref(), obj.anchor.as_deref())
-}
-
 fn emit_inline_object(
     obj: &InlineObject,
     style: &SpanStyle,
@@ -3185,15 +3168,11 @@ fn emit_inline_object(
                     let size = (*width_emu, *height_emu);
                     drawing::drawing_xml(d, size, obj.anchor.as_deref(), Some(story), &emit_story)
                 });
-            out.push_str(&drawn.unwrap_or_else(|| {
-                crate::parts::textbox::container_xml(
-                    *width_emu,
-                    *height_emu,
-                    obj.anchor.as_deref(),
-                    story,
-                    &emit_story,
-                )
-            }));
+            out.push_str(
+                &drawn.unwrap_or_else(|| {
+                    crate::parts::textbox::container_xml(obj, story, &emit_story)
+                }),
+            );
             out.push_str("</w:r>");
         }
         InlineKind::Image {
@@ -3212,7 +3191,7 @@ fn emit_inline_object(
             #856 / #137). Issue #358 — bytes that are not UTF-8 (junk the
             reader never decoded) are written lossily instead of dropping
             the object. */
-            let current = |bytes: &[u8]| preserved_drawing_is_current(obj, bytes);
+            let current = |bytes: &[u8]| drawing_is_current(obj, bytes);
             if let Some(bytes) = obj.source_xml.as_deref()
                 && current(bytes)
             {
@@ -3237,8 +3216,8 @@ fn emit_inline_object(
                 return;
             }
             if rel_id.is_empty() {
-                /* An object changed in a way the patch cannot express (VML:
-                issue #941) keeps its old bytes. One that never had any
+                /* An object changed in a way the patch cannot express keeps
+                its old bytes. One that never had any
                 (issue #581, an importer's) is written from its model. No
                 picture, no bytes and no drawing (a pre-#119 snapshot, or a
                 fragment the part root could not bind): nothing to write. */

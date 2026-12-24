@@ -185,14 +185,27 @@ pub(crate) fn apply_text_place(shape: &Node, story: &mut TextBoxStory) {
     story.v_align = style_of(shape).v_align();
 }
 
+/// The turn of a shape (60 000ths of a degree, clockwise) and its mirrors
+/// across and down.
+pub(crate) type Turn = (i32, bool, bool);
+
+pub(crate) fn turn_of(shape: &Node) -> Turn {
+    turn(&style_of(shape))
+}
+
+fn turn(style: &VmlStyle) -> Turn {
+    let flip = style.get("flip").unwrap_or_default();
+    (style.rotation(), flip.contains('x'), flip.contains('y'))
+}
+
 /// A frame with the `rotation` and `flip` of a style. (A line from the lower
 /// left to the upper right is one from the upper left, flipped.)
 fn turned(frame: ShapeFrame, style: &VmlStyle) -> ShapeFrame {
-    let flip = style.get("flip").unwrap_or_default();
+    let (rotation, flip_h, flip_v) = turn(style);
     ShapeFrame {
-        rotation: style.rotation(),
-        flip_h: flip.contains('x'),
-        flip_v: flip.contains('y'),
+        rotation,
+        flip_h,
+        flip_v,
         ..frame
     }
 }

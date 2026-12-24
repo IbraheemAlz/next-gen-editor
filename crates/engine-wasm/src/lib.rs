@@ -8625,8 +8625,8 @@ fn collect_band_image_rects(
 /// origin of the space `f.origin` is relative to (the page top-left for a
 /// page float, the parent's content rect for a nested box); `chain` is the
 /// `(host, at)` hop list down to and including `f`, host paths rooted in
-/// the enclosing story. Every rect it emits carries the chain of its story
-/// + the `outer/inner` rid and a path rooted in that story.
+/// the enclosing story. Every rect it emits carries the chain of its story,
+/// the `outer/inner` rid and a path rooted in that story.
 /// Bounded by the layout's nesting cap: a frame past it has no floats.
 fn collect_text_box_image_rects(
     f: &layout::FloatBox,

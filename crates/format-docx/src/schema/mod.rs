@@ -25,6 +25,9 @@ pub(crate) mod mce;
 pub(crate) mod measure;
 pub mod ns_normalize;
 pub mod source_markup;
+pub(crate) mod vml_patch;
+#[cfg(test)]
+mod vml_patch_tests;
 pub mod wp_anchor;
 
 /// WordprocessingML namespace.

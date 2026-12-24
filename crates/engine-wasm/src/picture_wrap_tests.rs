@@ -305,11 +305,10 @@ fn check_saved(docx: &[u8], is: impl Fn(&engine::InlineObject) -> bool, what: &s
 fn it_is_saved_for_a_picture_a_shape_and_a_chart() {
     let picture = |io: &engine::InlineObject| io.drawing.is_none() && io.anchor.is_none();
     check_saved(&fx::framed_pictures_docx(), picture, "a picture");
-    /* Issue #941 - VML is saved as it came. */
+    /* The ovals of the file are VML (issue #941). */
     let shape = |io: &engine::InlineObject| {
-        let source = io.source_xml.as_deref().unwrap_or_default();
         let is = matches!(io.kind, engine::InlineKind::Image { .. }) && io.drawing.is_some();
-        is && io.anchor.is_none() && !source.starts_with(b"<w:pict")
+        is && io.anchor.is_none()
     };
     check_saved(&fx::shapes_docx(), shape, "a shape");
     check_saved(

@@ -17,13 +17,15 @@
 //!
 //! A shape or a group (issue #856) is patched the same way, its own
 //! transform's `<a:ext>` in proportion (a group's members scale with it), and
-//! so is a chart. Neither has a typed regeneration, so where the patch does
-//! not read back its old bytes are written. Word keeps one in an `<mc:AlternateContent>`: the branch
-//! a reader takes is patched, the VML twin for Word 2007 keeps the old numbers.
+//! so are a chart and a text box (issue #167). None of them has a typed
+//! regeneration, so where the patch does not read back their old bytes are
+//! written. Word keeps one in an `<mc:AlternateContent>`: the branch a reader
+//! takes is patched, and so is the VML twin for Word 2007
+//! ([`super::vml_patch`], issue #941), which also patches what is VML alone.
 //!
-//! The result is a prediction like every other splice: the writer re-scans it
-//! ([`super::drawing::scan_drawing`]) and regenerates from the typed fields
-//! when it does not read back as exactly the live object.
+//! The result is a prediction like every other splice: the writer reads it
+//! back ([`is_current`]) and regenerates from the typed fields when it does
+//! not say exactly what the live object is.
 
 use core::ops::Range;
 
@@ -31,11 +33,13 @@ use engine::{FloatAnchor, ImageCrop, ImageFraming, InlineKind, InlineObject};
 
 use super::drawing::{DrawingScan, scan_drawing};
 use super::drawing_places::{Places, attr, foreign_attrs, int_attr, with_attr, without_attr};
-use super::mce::select_branch;
+use super::mce::{branches, select_branch};
+use super::vml_patch::{self, Look, is_vml};
 use super::wp_anchor::{
     anchor_attrs, emit_effect_extent, emit_placement, emit_position_h, emit_position_v,
-    emit_simple_pos, wrap_element,
+    emit_simple_pos, same_placement, wrap_element,
 };
+use crate::parts::textbox::VML_BOX;
 
 /// The replacements to make in the source, and the source.
 struct Edits<'a> {
@@ -72,47 +76,204 @@ impl Edits<'_> {
     }
 }
 
-/// `src` (a `<w:drawing>`) with the size, framing and placement of `obj`;
-/// `None` when it is not a plain drawing of the same picture or shape.
-pub fn patch_drawing(obj: &InlineObject, src: &[u8]) -> Option<String> {
-    if obj.drawing.is_none() || !src.starts_with(b"<mc:AlternateContent") {
-        return patch_element(obj, src);
+/// The bytes a reader takes of an object: the selected branch of an
+/// `<mc:AlternateContent>`, else all of them.
+fn taken(src: &[u8]) -> Option<Range<usize>> {
+    if !src.starts_with(b"<mc:AlternateContent") {
+        return Some(0..src.len());
     }
-    let text = core::str::from_utf8(src).ok()?;
     let (start, end) = select_branch(src)?;
-    let start = end - text.get(start..end)?.trim_start().len();
-    let patched = patch_element(obj, src.get(start..end)?)?;
-    Some([text.get(..start)?, &patched, text.get(end..)?].concat())
+    Some(trimmed(src, start..end))
+}
+
+/// `at` without the white space at its two ends.
+fn trimmed(src: &[u8], at: Range<usize>) -> Range<usize> {
+    let whole = src.get(at.clone()).unwrap_or_default();
+    let front = whole.len() - whole.trim_ascii_start().len();
+    let from = at.start + front;
+    from..from + whole.trim_ascii().len()
+}
+
+/// The look of a VML object that is no picture, by the reader of shapes
+/// (`parts::shape`): the scan of the bytes knows no place for one. `None` for
+/// every other object.
+fn vml_shape(obj: &InlineObject, src: &[u8]) -> Option<Option<Look>> {
+    let unnamed = match &obj.kind {
+        InlineKind::TextBox { .. } => VML_BOX,
+        /* What the reader made no drawing of has the size of the scan. */
+        InlineKind::Image { rel_id, .. } if rel_id.is_empty() && obj.drawing.is_some() => (0, 0),
+        _ => return None,
+    };
+    let bytes = src.get(taken(src)?)?;
+    is_vml(bytes).then(|| vml_patch::look(bytes, unnamed))
+}
+
+/// What `obj` is to look like in VML; what the model does not hold of it
+/// (`read` does) stays.
+fn look_of(obj: &InlineObject, read: &Look) -> Option<Look> {
+    let (size, turn) = match &obj.kind {
+        InlineKind::Image {
+            rel_id,
+            width_emu,
+            height_emu,
+            framing,
+            ..
+        } => {
+            let turn = match rel_id.is_empty() {
+                true => read.turn,
+                false => (framing.rotation, framing.flip_h, framing.flip_v),
+            };
+            ((*width_emu, *height_emu), turn)
+        }
+        InlineKind::TextBox {
+            width_emu,
+            height_emu,
+            ..
+        } => ((*width_emu, *height_emu), read.turn),
+        _ => return None,
+    };
+    Some(Look {
+        size,
+        anchor: obj.anchor.clone(),
+        turn,
+    })
+}
+
+/// The look a scan of an object's bytes gives.
+fn scanned(src: &[u8]) -> Look {
+    let scan = scan_drawing(src);
+    let (_, w, h) = scan.image_fields();
+    let framing = &scan.framing;
+    Look {
+        size: (w, h),
+        turn: (framing.rotation, framing.flip_h, framing.flip_v),
+        anchor: scan.anchor,
+    }
+}
+
+/// Issue #119 - `true` when the object's verbatim source element still
+/// describes it: the same picture, extent, framing (issue #191: crop,
+/// rotation, flips) and (typed) anchor come out of a re-scan of the bytes.
+/// An edit of any of them makes the model diverge: the writer then changes
+/// only that in the bytes ([`patch_drawing`], checked by this same re-scan)
+/// and regenerates from the typed fields when it cannot. An object that is no
+/// picture (issue #856), a text box included (#167), is held to its size and
+/// place alone.
+pub(crate) fn is_current(obj: &InlineObject, src: &[u8]) -> bool {
+    if let Some(read) = vml_shape(obj, src) {
+        return read.is_some_and(|read| {
+            look_of(obj, &read).is_some_and(|live| vml_patch::same(&read, &live))
+        });
+    }
+    let scan = scan_drawing(src);
+    let (rel_id, cx, cy) = scan.image_fields();
+    let same = match &obj.kind {
+        InlineKind::Image {
+            rel_id: r,
+            width_emu: w,
+            height_emu: h,
+            framing,
+            ..
+        } => (r.is_empty() || *r == rel_id) && (*w, *h) == (cx, cy) && *framing == scan.framing,
+        InlineKind::TextBox {
+            width_emu: w,
+            height_emu: h,
+            ..
+        } => (*w, *h) == (cx, cy),
+        _ => false,
+    };
+    /* VML has no words for all of an anchor; a picture's is held to those. */
+    let place = || match taken(src).and_then(|at| src.get(at)).is_some_and(is_vml) {
+        true => {
+            let read = scanned(src);
+            look_of(obj, &read).is_some_and(|live| vml_patch::same(&read, &live))
+        }
+        false => same_placement(scan.anchor.as_deref(), obj.anchor.as_deref()),
+    };
+    same && place()
+}
+
+/// `src` (a `<w:drawing>`, or VML) with the size, framing and placement of
+/// `obj`; `None` when it is not a plain drawing of the same picture or shape.
+pub fn patch_drawing(obj: &InlineObject, src: &[u8]) -> Option<String> {
+    let text = core::str::from_utf8(src).ok()?;
+    let at = taken(src)?;
+    let whole = at == (0..src.len());
+    let boxed = matches!(obj.kind, InlineKind::TextBox { .. });
+    /* A picture in an `mc:AlternateContent` is made anew. */
+    if !whole && obj.drawing.is_none() && !boxed {
+        return None;
+    }
+    let inner = src.get(at.clone())?;
+    let patched = match is_vml(inner) {
+        true => {
+            let read = match vml_shape(obj, inner) {
+                Some(read) => read?,
+                None => scanned(inner),
+            };
+            vml_patch::patch(text.get(at.clone())?, &read, &look_of(obj, &read)?)?
+        }
+        false => patch_element(obj, inner)?,
+    };
+    if whole {
+        return Some(patched);
+    }
+    let mut edits = Edits {
+        text,
+        list: Vec::new(),
+    };
+    /* The twin says what the drawing says. One that cannot keeps its bytes:
+    only Word 2007 reads them. */
+    if !is_vml(inner) {
+        let was = scanned(inner);
+        let now = look_of(obj, &was)?;
+        for (start, end) in branches(src) {
+            let twin = trimmed(src, start..end);
+            if twin != at
+                && is_vml(src.get(twin.clone())?)
+                && let Some(new) = vml_patch::patch(text.get(twin.clone())?, &was, &now)
+            {
+                edits.set(&twin, new);
+            }
+        }
+    }
+    edits.set(&at, patched);
+    edits.apply()
 }
 
 /// [`patch_drawing`] of one `<w:drawing>`.
 fn patch_element(obj: &InlineObject, src: &[u8]) -> Option<String> {
-    let InlineKind::Image {
-        rel_id,
-        width_emu,
-        height_emu,
-        framing,
-        ..
-    } = &obj.kind
-    else {
-        return None;
-    };
-    /* An `mc:AlternateContent` carries a VML twin the patch would leave
-    stale, and VML itself has none of these elements. */
     if !src.starts_with(b"<w:drawing") {
         return None;
     }
     let text = core::str::from_utf8(src).ok()?;
     let scan = scan_drawing(src);
-    /* A shape or a chart names no picture; one inside a group is not the
-    object's. */
-    let same = match rel_id.is_empty() {
-        true => obj.drawing.is_some() || scan.rel_id.is_none(),
-        false => scan.rel_id.as_deref() == Some(rel_id),
+    let (new, framing) = match &obj.kind {
+        InlineKind::Image {
+            rel_id,
+            width_emu,
+            height_emu,
+            framing,
+            ..
+        } => {
+            /* A shape or a chart names no picture; one inside a group is not
+            the object's. */
+            let same = match rel_id.is_empty() {
+                true => obj.drawing.is_some() || scan.rel_id.is_none(),
+                false => scan.rel_id.as_deref() == Some(rel_id),
+            };
+            if !same || scan.framing.washout != framing.washout {
+                return None;
+            }
+            ((*width_emu, *height_emu), framing)
+        }
+        InlineKind::TextBox {
+            width_emu,
+            height_emu,
+            ..
+        } => ((*width_emu, *height_emu), &scan.framing),
+        _ => return None,
     };
-    if !same || scan.framing.washout != framing.washout {
-        return None;
-    }
     let at = Places::of(text)?;
     /* An extent the reader could not use (garbage) is the 0 the model shows;
     a drawing with no `<wp:extent>` to write into fails the re-scan. */
@@ -121,7 +282,7 @@ fn patch_element(obj: &InlineObject, src: &[u8]) -> Option<String> {
         scan: &scan,
         now: framing,
         old: (old_w, old_h),
-        new: (*width_emu, *height_emu),
+        new,
         at: &at,
     };
     let mut edits = Edits {
@@ -677,8 +838,14 @@ pub(in crate::schema) mod tests {
             framing.washout = true;
         }
         assert_eq!(patch_drawing(&other, src.as_bytes()), None);
-        /* VML and an AlternateContent have no single set of extents. */
+        /* A picture an `mc:AlternateContent` holds is made anew. */
+        let both = format!(
+            r#"<mc:AlternateContent><mc:Choice Requires="wps">{src}</mc:Choice></mc:AlternateContent>"#
+        );
+        assert_eq!(patch_drawing(&obj, both.as_bytes()), None);
+        /* What says it already says it again. */
         let pict = r#"<w:pict><v:shape style="width:72pt;height:36pt"><v:imagedata r:id="rId5"/></v:shape></w:pict>"#;
-        assert_eq!(patch_drawing(&object(pict), pict.as_bytes()), None);
+        let same = patch_drawing(&object(pict), pict.as_bytes());
+        assert_eq!(same.as_deref(), Some(pict));
     }
 }
