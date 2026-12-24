@@ -62,8 +62,10 @@ fn a_way_we_do_not_have_leaves_the_stored_result() {
 
 #[test]
 fn a_caption_counts_with_leading_zeros() {
-    let mut p = Paragraph::default();
-    p.text = "Figure 7".into();
+    let mut p = Paragraph {
+        text: "Figure 7".into(),
+        ..Default::default()
+    };
     p.fields.push(Field {
         start: 7,
         end: 8,
