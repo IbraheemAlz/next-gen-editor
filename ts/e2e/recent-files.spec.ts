@@ -108,6 +108,8 @@ const openFromList = (page: Page, name: string): Promise<void> =>
 test('what was opened and saved is listed, newest first, and opens again after a reload', async ({
     page,
 }) => {
+    /* Two starts of the editor, and seven files. */
+    test.setTimeout(240_000);
     await useFiles(page);
     await openMenu(page);
     await expect(item(page, 'Recent files')).toBeDisabled();

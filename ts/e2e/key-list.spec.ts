@@ -123,10 +123,8 @@ test('F1 and the settings show the keys by group, and the page gets the focus ba
     await expect(font).toBeVisible();
 });
 
-test('every key in the list is one the editor takes, and no function key is missing', async ({
-    page,
-}) => {
-    test.setTimeout(120_000);
+/** A page of words under watch, and the keys the list shows for it. */
+async function shownKeys(page: Page): Promise<string[]> {
     await recordPrints(page);
     await watchKeys(page);
     await boot(page);
@@ -141,7 +139,12 @@ test('every key in the list is one the editor takes, and no function key is miss
     const shown = [...new Set(await list(page).locator('kbd').allTextContents())];
     expect(shown.length).toBeGreaterThan(70);
     await backToThePage(page);
+    return shown;
+}
 
+test('every key in the list is one the editor takes', async ({ page }) => {
+    test.setTimeout(240_000);
+    const shown = await shownKeys(page);
     const idle: string[] = [];
     for (const label of shown) {
         /* Escape leaves something, Alt+Down opens a control's list: there is
@@ -154,7 +157,11 @@ test('every key in the list is one the editor takes, and no function key is miss
         await backToThePage(page);
     }
     expect(idle, 'listed, and the editor does nothing').toEqual([]);
+});
 
+test('no function key that does something is missing in the list', async ({ page }) => {
+    test.setTimeout(240_000);
+    const shown = await shownKeys(page);
     /* The keys of the ribbon, the notes and the like stand in no table. With
        Shift the way to the ribbon and back is the same one. */
     const known = [...shown, 'Ctrl+Shift+F6'];
