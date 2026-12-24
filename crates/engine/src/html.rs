@@ -18,16 +18,17 @@ use std::sync::Arc;
 use crate::html_char_style::{self, CharStyleSpan};
 use crate::html_hidden::{Hiding, displayed, tag_hides};
 pub use crate::html_list::{OpenLists, list_tag, number_attributes};
+use crate::html_list_read::{FragmentList, FragmentLists, InItem, ItemTag, ListTag, Wanted};
 use crate::html_table;
 use crate::media::{
     DataUriRefusal, MAX_CLIPBOARD_MEDIA_BYTES, check_image_data_uri, embeddable_image_type,
     media_fingerprint, mint_media_key,
 };
-use crate::numbering::NumberingDefinitions;
+use crate::numbering::{NumFmt, NumberingDefinitions};
 use crate::{
     Alignment, Block, BorderStroke, BorderStyle, CellBorders, CellProperties, FontFamily,
-    Hyperlink, ImageBlob, InlineKind, InlineObject, ListItem, ParaProperties, Paragraph, SpanStyle,
-    StyleRun, Table, TableCell, TableProperties, TableRow, TextDirection, VMergeRole,
+    Hyperlink, ImageBlob, Indent, InlineKind, InlineObject, ListItem, ParaProperties, Paragraph,
+    SpanStyle, StyleRun, Table, TableCell, TableProperties, TableRow, TextDirection, VMergeRole,
 };
 
 /// `<w:sz>` is in eighths of a point. CSS borders are typed in CSS px;
@@ -1429,9 +1430,9 @@ struct BlockFrame {
     /// Issue #714 — the paragraph style: `data-nge-style`, else a heading
     /// element's `HeadingN`.
     style: Option<String>,
-    /// Issue #714 — a `<ul>` / `<ol>`: numbered?, and the source list
-    /// (`data-nge-list`, our own clipboard).
-    list: Option<(bool, Option<u32>)>,
+    /// A `<ul>` / `<ol>`, an `<li>` (issues #714 / #888).
+    list: Option<ListTag>,
+    item: Option<ItemTag>,
     /// Issue #749 — a Word list paragraph (`style="mso-list:l0 level2
     /// lfo1"`).
     mso_list: Option<MsoList>,
@@ -1494,12 +1495,11 @@ fn declares_mso_list_ignore(css: &str) -> bool {
     })
 }
 
-/// Issue #749 — the kind of every Word list level the fragment's `<style>`
-/// sheets declare: `(list, level) -> bulleted?` from `@list l0:level1 {
-/// mso-level-number-format: bullet; … }`. A level the sheet does not
-/// declare (or declares without a number format: Word's default is
-/// decimal) is numbered.
-fn mso_list_kinds(html: &str) -> HashMap<(u32, u8), bool> {
+/// Issue #749 — the number format of every Word list level the fragment's
+/// `<style>` sheets declare: `(list, level) -> format` from `@list l0:level1
+/// { mso-level-number-format: alpha-lower; … }`; `None` for one that has no
+/// name here. A level the sheet does not declare is numbered.
+fn mso_list_kinds(html: &str) -> HashMap<(u32, u8), Option<NumFmt>> {
     let mut kinds = HashMap::new();
     let mut from = 0;
     while let Some(rel) = find_ci(&html[from..], "<style") {
@@ -1520,7 +1520,7 @@ fn mso_list_kinds(html: &str) -> HashMap<(u32, u8), bool> {
 }
 
 /// [`mso_list_kinds`] over one style sheet's text.
-fn read_list_rules(css: &str, kinds: &mut HashMap<(u32, u8), bool>) {
+fn read_list_rules(css: &str, kinds: &mut HashMap<(u32, u8), Option<NumFmt>>) {
     let mut rest = css;
     while let Some(at) = find_ci(rest, "@list") {
         rest = &rest[at + "@list".len()..];
@@ -1546,13 +1546,23 @@ fn read_list_rules(css: &str, kinds: &mut HashMap<(u32, u8), bool>) {
         ) else {
             continue;
         };
-        let bullet = block.split(';').any(|decl| {
-            decl.split_once(':').is_some_and(|(k, v)| {
-                k.trim().eq_ignore_ascii_case("mso-level-number-format")
-                    && matches!(v.trim().to_ascii_lowercase().as_str(), "bullet" | "image")
-            })
+        let format = block.split(';').find_map(|decl| {
+            let (k, v) = decl.split_once(':')?;
+            k.trim()
+                .eq_ignore_ascii_case("mso-level-number-format")
+                .then(|| v.trim().to_ascii_lowercase())
         });
-        kinds.insert((list, level), bullet);
+        /* Word leaves its default, decimal, out. */
+        let format = match format.as_deref() {
+            None | Some("arabic") => Some(NumFmt::Decimal),
+            Some("bullet" | "image") => Some(NumFmt::Bullet),
+            Some("alpha-lower") => Some(NumFmt::LowerLetter),
+            Some("alpha-upper") => Some(NumFmt::UpperLetter),
+            Some("roman-lower") => Some(NumFmt::LowerRoman),
+            Some("roman-upper") => Some(NumFmt::UpperRoman),
+            Some(_) => None,
+        };
+        kinds.insert((list, level), format);
     }
 }
 
@@ -1566,10 +1576,6 @@ impl BlockFrame {
         let style = extract_attr(body, "data-nge-style")
             .filter(|s| !s.is_empty())
             .or(heading);
-        let list = matches!(name, "ul" | "ol").then(|| {
-            let source = extract_attr(body, "data-nge-list").and_then(|v| v.trim().parse().ok());
-            (name == "ol", source)
-        });
         let mso_list = extract_attr(body, "style")
             .as_deref()
             .and_then(declared_mso_list);
@@ -1578,7 +1584,8 @@ impl BlockFrame {
             dir: declared_direction(body),
             align: declared_alignment(body),
             style,
-            list,
+            list: None,
+            item: None,
             mso_list,
             hides: tag_hides(body) == Hiding::Text,
         }
@@ -1647,7 +1654,7 @@ fn first_strong_is_rtl(text: &str) -> bool {
 /// resolved properties ([`HtmlTarget::cascade`]).
 fn finish_paragraph(
     cur: &mut ParaBuilder,
-    frames: &[BlockFrame],
+    frames: &mut [BlockFrame],
     target: &mut HtmlTarget<'_>,
 ) -> Option<Paragraph> {
     let mut p = cur.finish()?;
@@ -1678,35 +1685,49 @@ fn finish_paragraph(
     p.style_id = frames.iter().rev().find_map(|f| f.style.clone());
     /* A list item: an `<li>` open inside the innermost list. Its level is
     the list nesting depth. */
-    let item_or_list = frames
+    let item = frames
         .iter()
-        .rev()
-        .find(|f| f.tag == "li" || f.list.is_some());
+        .rposition(|f| f.item.is_some() || f.list.is_some())
+        .filter(|&at| frames[at].item.is_some());
+    let list = item.and_then(|at| frames[..at].iter().rposition(|f| f.list.is_some()));
+    if let (Some(at), Some(of)) = (item, list) {
+        let depth = frames[..of].iter().filter(|f| f.list.is_some()).count();
+        let (outer, inner) = frames.split_at_mut(at);
+        if let (Some(list), Some(item)) = (&mut outer[of].list, &mut inner[0].item) {
+            match item.place() {
+                InItem::First => {
+                    let place = Wanted::of(list, item, depth)
+                        .and_then(|want| target.list_item(&want, Some(list), &p));
+                    item.placed(place);
+                    target.cascade(&mut p, place);
+                }
+                InItem::Under(item) => {
+                    target.cascade(&mut p, None);
+                    target.indent_under(&mut p, item);
+                }
+                InItem::Text => target.cascade(&mut p, None),
+            }
+            return Some(p);
+        }
+    }
     let mut list = None;
-    if item_or_list.is_some_and(|f| f.tag == "li")
-        && let Some((ordered, source)) = frames.iter().rev().find_map(|f| f.list)
-    {
-        let depth = frames.iter().filter(|f| f.list.is_some()).count();
-        let level = depth.saturating_sub(1).min(8) as u8;
-        let source = source.map_or(FragmentList::Unnamed, FragmentList::Own);
-        list = target.list_item(ordered, level, source, p.style_id.as_deref());
-    } else if let Some(mso) = frames.iter().rev().find_map(|f| f.mso_list) {
+    if let Some(mso) = frames.iter().rev().find_map(|f| f.mso_list) {
         /* Issue #749 — a Word list paragraph: its level is Word's
         (1-based), its kind the style sheet's. */
-        let ordered = !target
-            .mso_lists
-            .get(&(mso.list, mso.level))
-            .copied()
-            .unwrap_or(false);
-        list = target.list_item(
-            ordered,
-            mso.level - 1,
-            FragmentList::Word {
+        let format = target.mso_lists.get(&(mso.list, mso.level));
+        let format = format.cloned().flatten();
+        let ordered = format != Some(NumFmt::Bullet);
+        let want = Wanted {
+            source: FragmentList::Word {
                 list: mso.list,
                 lfo: mso.lfo,
             },
-            p.style_id.as_deref(),
-        );
+            ordered,
+            level: mso.level - 1,
+            format: format.filter(|_| ordered),
+            number: None,
+        };
+        list = target.list_item(&want, None, &p);
     }
     target.cascade(&mut p, list);
     Some(p)
@@ -1903,35 +1924,17 @@ pub struct HtmlTarget<'a> {
     doc: Option<&'a crate::DocumentTree>,
     /// The target's numbering, as list adoption grows it; `None`: no lists.
     numbering: Option<Arc<NumberingDefinitions>>,
-    /// `(fragment list, ordered) -> target numId`, one per fragment list.
-    lists: Vec<((FragmentList, bool), u32)>,
-    /// Issue #970 — the numIds the fragment says how to recognise: is it
-    /// this document's list of that number? One the fragment only numbers
-    /// (an older copy) is taken as before.
-    own_lists: HashMap<u32, bool>,
-    /// A list adoption added a definition to `numbering`.
-    numbering_grew: bool,
-    /// Issue #749 — the fragment's Word list levels and their kinds
-    /// ([`mso_list_kinds`]: `(list, level) -> bulleted?`).
-    mso_lists: HashMap<(u32, u8), bool>,
+    /// The fragment's lists there.
+    lists: FragmentLists,
+    /// Issue #749 — the number formats of the fragment's Word list levels
+    /// ([`mso_list_kinds`]).
+    mso_lists: HashMap<(u32, u8), Option<NumFmt>>,
     /// Issue #801 — the target with the built-in character styles the
     /// fragment needs.
     styled: Option<crate::DocumentTree>,
     /// Issue #801 — each character style the fragment names: the target's id
     /// for it, `None` where the target knows no such style.
     character_styles: HashMap<String, Option<String>>,
-}
-
-/// Issue #749 — which list of the FRAGMENT a list item belongs to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FragmentList {
-    /// A `<ul>` / `<ol>` that names none.
-    Unnamed,
-    /// `data-nge-list`: a numId of the document it was copied from (our
-    /// own clipboard) — kept where the target defines it alike.
-    Own(u32),
-    /// Word's `mso-list: l<list> … lfo<lfo>` — names nothing in the target.
-    Word { list: u32, lfo: u32 },
 }
 
 /// Issue #616 — why a picture of an adopted fragment did not come across
@@ -2016,9 +2019,7 @@ impl<'a> HtmlTarget<'a> {
             formulas: None,
             doc: None,
             numbering: None,
-            lists: Vec::new(),
-            own_lists: HashMap::new(),
-            numbering_grew: false,
+            lists: FragmentLists::default(),
             mso_lists: HashMap::new(),
             styled: None,
             character_styles: HashMap::new(),
@@ -2038,7 +2039,7 @@ impl<'a> HtmlTarget<'a> {
         skipped.sort();
         HtmlAdoption {
             media: self.media.added,
-            numbering: self.numbering.filter(|_| self.numbering_grew),
+            numbering: self.numbering.filter(|_| self.lists.grew()),
             styled: self.styled,
             skipped,
         }
@@ -2053,81 +2054,69 @@ impl<'a> HtmlTarget<'a> {
         }
     }
 
-    /// Issue #970 — a list element of the fragment says how to recognise
-    /// the list `num_id` it was copied from (its first element does).
-    fn note_list_id(&mut self, num_id: u32, body: &str) {
-        if let Some(doc) = self.doc
+    /// The list element a `name` tag (`ul` / `ol`) opens inside `outer`.
+    /// Issue #970 — the first element of a list of ours says how to
+    /// recognise the list it was copied from.
+    fn open_list(&mut self, name: &str, body: &str, outer: Option<&ListTag>) -> ListTag {
+        let list = self.lists.open(name, body, outer);
+        if let Some(num_id) = list.source()
+            && let Some(doc) = self.doc
             && let Some(id) = extract_attr(body, "data-nge-list-id")
         {
-            self.own_lists
+            self.lists
+                .own
                 .entry(num_id)
                 .or_insert_with(|| crate::html_list::is_same_list(doc, num_id, &id));
         }
+        list
     }
 
-    /// The target list item for an item of an `ordered` (`<ol>`) or
-    /// bulleted list at `level`, whose fragment list is `source`; `style`
-    /// is the item's paragraph style.
+    /// The target list item for `p`, an item of the open element `list` that
+    /// asks for `want` ([`FragmentLists::join`]).
     ///
     /// Issue #970 — a list of another document is a list of its own here,
     /// except where the item's style binds one: a numbered heading pasted
     /// into a document whose headings are numbered is the next of those.
     fn list_item(
         &mut self,
-        ordered: bool,
-        level: u8,
-        source: FragmentList,
-        style: Option<&str>,
+        want: &Wanted,
+        list: Option<&mut ListTag>,
+        p: &Paragraph,
     ) -> Option<ListItem> {
         let numbering = self.numbering.as_mut()?;
-        let same_kind = |numbering: &NumberingDefinitions, id: u32| {
-            numbering.level_for(id, level).is_some_and(|lvl| {
-                matches!(lvl.num_fmt, crate::numbering::NumFmt::Bullet) != ordered
-            })
-        };
-        let own = match source {
-            FragmentList::Own(id) if self.own_lists.get(&id).copied().unwrap_or(true) => Some(id),
-            _ => None,
-        };
-        if own.is_none()
-            && source != FragmentList::Unnamed
+        let style = p.style_id.as_deref();
+        if !matches!(want.source, FragmentList::Element(_))
+            && self.lists.known(want.source).is_none()
             && let Some(doc) = self.doc.filter(|_| style.is_some())
             && let Some(bound) = doc
                 .style_cascade()
                 .para(&doc.style_defaults, style)
                 .list_binding()
-            && same_kind(numbering, bound.num_id)
+            && numbering.is_numbered(bound.num_id, want.level) == Some(want.ordered)
         {
             return Some(ListItem {
                 num_id: bound.num_id,
-                ilvl: level.min(8),
+                ilvl: want.level,
             });
         }
-        let key = (source, ordered);
-        let num_id = match self.lists.iter().find(|(k, _)| *k == key) {
-            Some(&(_, id)) => id,
-            None => {
-                let id = match own.filter(|&id| same_kind(numbering, id)) {
-                    Some(id) => id,
-                    None => {
-                        let before = numbering.num_instances.len();
-                        let id = Arc::make_mut(numbering).start_new_list(if ordered {
-                            crate::numbering::ListSynthesisKind::Number
-                        } else {
-                            crate::numbering::ListSynthesisKind::Bullet
-                        });
-                        self.numbering_grew |= numbering.num_instances.len() != before;
-                        id
-                    }
-                };
-                self.lists.push((key, id));
-                id
-            }
-        };
-        Some(ListItem {
-            num_id,
-            ilvl: level.min(8),
-        })
+        Some(self.lists.join(numbering, want, list))
+    }
+
+    /// Issue #888 — `p`, a further paragraph of the list item `item`, starts
+    /// where the item's text does.
+    fn indent_under(&self, p: &mut Paragraph, item: ListItem) {
+        let numbering = self.numbering.as_ref();
+        if let Some(doc) = self.doc
+            && let Some(level) = numbering.and_then(|n| n.level_for(item.num_id, item.ilvl))
+        {
+            let cascade = doc.style_cascade();
+            let style = cascade.para(&doc.style_defaults, p.style_id.as_deref());
+            let mut indent = Indent::default();
+            indent.set_start(level.indent.start_twips);
+            indent.set_first_line(0);
+            p.direct_overrides.indent = indent.zeros_over(&style.indent);
+            cascade.recompute(p, &doc.style_defaults);
+        }
     }
 
     /// The target's id for the character style `id` of the fragment, its
@@ -3117,7 +3106,7 @@ fn from_html_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Paragraph> {
 
             if is_end {
                 if is_block(&name) {
-                    if let Some(p) = finish_paragraph(&mut cur, &frames, target) {
+                    if let Some(p) = finish_paragraph(&mut cur, &mut frames, target) {
                         paras.push(p);
                     }
                 }
@@ -3138,7 +3127,7 @@ fn from_html_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Paragraph> {
                     /* A container closing ends its paragraph even when it
                     is not a paragraph-breaking block itself (`</body>`,
                     `</ul>`). */
-                    if let Some(p) = finish_paragraph(&mut cur, &frames, target) {
+                    if let Some(p) = finish_paragraph(&mut cur, &mut frames, target) {
                         paras.push(p);
                     }
                     forget(&mut open_frames, frames[pos..].iter().map(|f| &f.tag));
@@ -3155,7 +3144,7 @@ fn from_html_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Paragraph> {
                     }
                 }
                 if is_block(&name) {
-                    if let Some(p) = finish_paragraph(&mut cur, &frames, target) {
+                    if let Some(p) = finish_paragraph(&mut cur, &mut frames, target) {
                         paras.push(p);
                     }
                 }
@@ -3175,7 +3164,7 @@ fn from_html_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Paragraph> {
                     let (line, own) = crate::horizontal_line::HorizontalLine::from_html(|a| {
                         extract_attr(tag_body, a)
                     });
-                    if !own && let Some(p) = finish_paragraph(&mut cur, &frames, target) {
+                    if !own && let Some(p) = finish_paragraph(&mut cur, &mut frames, target) {
                         paras.push(p);
                     }
                     cur.push_object(
@@ -3189,7 +3178,7 @@ fn from_html_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Paragraph> {
                         link(&links),
                         hides(&stack, &frames),
                     );
-                    if !own && let Some(p) = finish_paragraph(&mut cur, &frames, target) {
+                    if !own && let Some(p) = finish_paragraph(&mut cur, &mut frames, target) {
                         paras.push(p);
                     }
                     continue;
@@ -3226,7 +3215,7 @@ fn from_html_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Paragraph> {
                 if is_dir_container(&name) && !raw.ends_with('/') {
                     /* The new container's content starts a fresh
                     paragraph under what it declares. */
-                    if let Some(p) = finish_paragraph(&mut cur, &frames, target) {
+                    if let Some(p) = finish_paragraph(&mut cur, &mut frames, target) {
                         paras.push(p);
                     }
                     /* Implied end tags (HTML's rule for the common case):
@@ -3235,8 +3224,8 @@ fn from_html_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Paragraph> {
                     let implied = match name.as_str() {
                         "li" => frames
                             .iter()
-                            .rposition(|f| f.tag == "li" || f.list.is_some())
-                            .filter(|&pos| frames[pos].tag == "li"),
+                            .rposition(|f| f.item.is_some() || f.list.is_some())
+                            .filter(|&pos| frames[pos].item.is_some()),
                         "p" => frames
                             .len()
                             .checked_sub(1)
@@ -3249,10 +3238,14 @@ fn from_html_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Paragraph> {
                     }
                     let mut frame = BlockFrame::open(&name, tag_body);
                     frame.hides |= frames.last().is_some_and(|f| f.hides);
-                    frames.push(frame);
-                    if let Some((_, Some(num_id))) = frames.last().and_then(|f| f.list) {
-                        target.note_list_id(num_id, tag_body);
+                    if matches!(name.as_str(), "ul" | "ol") {
+                        let outer = frames.iter().rev().find_map(|f| f.list.as_ref());
+                        frame.list = Some(target.open_list(&name, tag_body, outer));
+                    } else if name == "li" {
+                        let list = frames.iter_mut().rev().find_map(|f| f.list.as_mut());
+                        frame.item = Some(ItemTag::open(tag_body, list));
                     }
+                    frames.push(frame);
                     *open_frames.entry(name.clone()).or_default() += 1;
                 }
                 let ignore = name == "span"
@@ -3301,7 +3294,7 @@ fn from_html_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Paragraph> {
             i = end;
         }
     }
-    if let Some(p) = finish_paragraph(&mut cur, &frames, target) {
+    if let Some(p) = finish_paragraph(&mut cur, &mut frames, target) {
         paras.push(p);
     }
     paras

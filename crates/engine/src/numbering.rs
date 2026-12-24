@@ -628,6 +628,42 @@ impl NumberingDefinitions {
         true
     }
 
+    /// Issue #888 — the first item of `num_id` at level `ilvl` gets the
+    /// number `first` (`<w:startOverride>`).
+    pub fn start_list_at(&mut self, num_id: u32, ilvl: u8, first: i32) {
+        if let Some(num) = self.num_instances.get_mut(&num_id) {
+            num.override_entry(ilvl).start_override = Some(first);
+            self.dirty = true;
+        }
+    }
+
+    /// [`Self::restart_list`] with `first` for the item's own level.
+    pub fn restart_list_at(&mut self, num_id: u32, ilvl: u8, first: i32) -> Option<u32> {
+        let id = self.restart_list(num_id, ilvl)?;
+        self.start_list_at(id, ilvl, first);
+        Some(id)
+    }
+
+    /// Issue #888 — the number format of level `ilvl` in the definition of
+    /// `num_id`, a list just made: every list over it shows the change.
+    pub fn set_level_format(&mut self, num_id: u32, ilvl: u8, format: NumFmt) {
+        let definition = self
+            .num_instances
+            .get(&num_id)
+            .and_then(|num| self.abstract_nums.get_mut(&num.abstract_num_id));
+        let mut levels = definition.into_iter().flat_map(|a| a.levels.iter_mut());
+        if let Some(level) = levels.find(|l| l.ilvl == ilvl) {
+            level.num_fmt = format;
+            self.dirty = true;
+        }
+    }
+
+    /// Does level `ilvl` of `num_id` count (`false`: bullets)? `None` for a
+    /// level the document does not define.
+    pub fn is_numbered(&self, num_id: u32, ilvl: u8) -> Option<bool> {
+        Some(self.level_for(num_id, ilvl)?.num_fmt != NumFmt::Bullet)
+    }
+
     /// The smallest numId nothing defines ([`Self::num_instances`]) or
     /// names ([`Self::undefined_nums`]). 1-based: `numId` 0 is "no list".
     fn next_num_id(&self) -> u32 {

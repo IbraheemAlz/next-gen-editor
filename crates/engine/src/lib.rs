@@ -381,6 +381,7 @@ mod html_char_style;
 mod html_hidden;
 /// Issues #970 / #993 — a list across the HTML clipboard.
 mod html_list;
+mod html_list_read;
 /// Issue #858 — a formula across the HTML clipboard.
 pub mod html_math;
 mod html_table;
