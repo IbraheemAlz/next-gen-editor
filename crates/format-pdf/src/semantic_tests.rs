@@ -418,6 +418,34 @@ fn a_link_wrapping_over_lines_gets_one_annotation_per_line() {
     }
 }
 
+/// A field can stand inside a link: the first of the two that holds a letter
+/// is the one it belongs to, also where the inner one has ended.
+#[test]
+fn a_letter_belongs_to_the_first_link_that_holds_it() {
+    let stack = stack();
+    let text = "one two three four";
+    let pages = vec![page(vec![LayoutBlock::Paragraph(para(
+        &stack, text, 0, None, false,
+    ))])];
+    let rects = |links: Vec<LinkSpan>| {
+        let sem = PdfSemantics {
+            paragraphs: vec![ParagraphSemantics {
+                links,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let options = PdfExportOptions::new(PdfProfile::A1b);
+        link_rects(&export_with(&pages, &stack, &[text], &sem, options))
+    };
+    let outer = || uri(0, 13, "https://outer.example/");
+    let last = || uri(14, 18, "https://last.example/");
+    let inner = uri(4, 7, "https://inner.example/");
+    let alone = rects(vec![outer(), last()]);
+    assert_eq!(alone.len(), 2);
+    assert_eq!(rects(vec![outer(), inner, last()]), alone);
+}
+
 #[test]
 fn an_internal_link_targets_the_bookmarked_paragraph() {
     let stack = stack();
@@ -433,14 +461,14 @@ fn an_internal_link_targets_the_bookmarked_paragraph() {
             ParagraphSemantics {
                 links: vec![
                     LinkSpan {
-                        start: 8,
-                        end: 16,
-                        target: LinkTarget::Bookmark("_Toc1".into()),
-                    },
-                    LinkSpan {
                         start: 0,
                         end: 3,
                         target: LinkTarget::Bookmark("missing".into()),
+                    },
+                    LinkSpan {
+                        start: 8,
+                        end: 16,
+                        target: LinkTarget::Bookmark("_Toc1".into()),
                     },
                 ],
                 ..Default::default()

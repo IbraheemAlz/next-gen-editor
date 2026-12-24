@@ -19,7 +19,7 @@ use pdf_writer::types::{ActionType, AnnotationFlags, AnnotationType};
 use pdf_writer::writers::Destination;
 use pdf_writer::{Name, Pdf, Rect, Ref, Str, TextStr};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Issue #360 — the document-model facts about one source paragraph that
 /// the PDF needs and the layout box tree does not carry. Indexed by
@@ -35,8 +35,8 @@ pub struct ParagraphSemantics {
     /// (Word parity: empty headings are not bookmarked).
     pub title: String,
     /// Hyperlink ranges over the paragraph's source text (`<w:hyperlink>`,
-    /// `engine::Hyperlink`), non-overlapping — one `/Link` annotation per
-    /// laid-out line each range touches.
+    /// `engine::Hyperlink`), in the order of their starts — one `/Link`
+    /// annotation per laid-out line each range touches.
     pub links: Vec<LinkSpan>,
     /// Bookmark names anchored in this paragraph (`<w:bookmarkStart
     /// w:name>`) — the destinations of internal links. A bookmark resolves
@@ -255,6 +255,9 @@ pub(crate) struct SemCtx<'s> {
     /// Tagging — each heading paragraph's structure level (`H1`–`H6`),
     /// normalized so the first is `H1` and none skips a level.
     pub(crate) heading_roles: HashMap<u32, u8>,
+    /// For each paragraph with links: how far they reach, up to each of them
+    /// ([`Self::link_at`]).
+    link_reach: HashMap<u32, Vec<u32>>,
     pub(crate) st: RefCell<State>,
 }
 
@@ -270,8 +273,29 @@ impl<'s> SemCtx<'s> {
             } else {
                 HashMap::new()
             },
+            link_reach: (0_u32..)
+                .zip(&sem.paragraphs)
+                .filter(|(_, p)| !p.links.is_empty())
+                .map(|(id, p)| {
+                    let mut reach = 0;
+                    let ends = p.links.iter().map(|l| {
+                        reach = l.end.max(reach);
+                        reach
+                    });
+                    (id, ends.collect())
+                })
+                .collect(),
             st: RefCell::new(State::default()),
         }
+    }
+
+    /// The first link of paragraph `id` that holds byte `at`. Asked for every
+    /// glyph, so it does not walk the links: they start one behind the other,
+    /// and the first one to reach past `at` holds it, or none does.
+    pub(crate) fn link_at(&self, id: u32, at: u32) -> Option<usize> {
+        let first = self.link_reach.get(&id)?.partition_point(|&end| end <= at);
+        let link = self.sem.paragraph(id)?.links.get(first)?;
+        (link.start <= at).then_some(first)
     }
 
     /// The page emitters are about to build page `index` (`page_h` tall).
@@ -315,32 +339,30 @@ impl<'s> SemCtx<'s> {
         for line in &para.lines {
             let line_x = x + line.origin.x;
             let line_top = top + line.origin.y;
-            /* Per link: [min x, max x] on this line. */
-            let mut spans: Vec<Option<(f32, f32)>> = vec![None; meta.links.len()];
+            /* Per link of this line: [min x, max x]. */
+            let mut spans: BTreeMap<usize, (f32, f32)> = BTreeMap::new();
             let mut pen = 0.0_f32;
             for run in &line.runs {
                 for g in &run.glyphs {
                     let at = run.source_range.start + g.cluster;
-                    if let Some(i) = meta.links.iter().position(|l| l.start <= at && at < l.end)
+                    if let Some(i) = self.link_at(id, at)
                         && g.x_advance > 0.0
                     {
                         let (x0, x1) = (line_x + pen, line_x + pen + g.x_advance);
-                        let span = spans[i].get_or_insert((x0, x1));
+                        let span = spans.entry(i).or_insert((x0, x1));
                         span.0 = span.0.min(x0);
                         span.1 = span.1.max(x1);
                     }
                     pen += g.x_advance;
                 }
             }
-            for (link, span) in spans.into_iter().enumerate() {
-                if let Some((x0, x1)) = span {
-                    st.links.push(LinkHit {
-                        para: id,
-                        link,
-                        page,
-                        rect: [x0, page_h - (line_top + line.height), x1, page_h - line_top],
-                    });
-                }
+            for (link, (x0, x1)) in spans {
+                st.links.push(LinkHit {
+                    para: id,
+                    link,
+                    page,
+                    rect: [x0, page_h - (line_top + line.height), x1, page_h - line_top],
+                });
             }
         }
     }
@@ -461,26 +483,51 @@ struct OutlineEntry {
     dest: Placement,
 }
 
-impl Collected<'_> {
-    /// Where bookmark `name` resolves: the first placed paragraph (in
-    /// document order) carrying it, in this spelling, else in another case;
-    /// `_top` is the top of the first page. The rule a link is followed by in
-    /// the editor ([`engine::DocumentTree::anchor_place`]).
-    fn bookmark(&self, name: &str) -> Option<Placement> {
+/// Where bookmarks resolve: the first placed paragraph (in document order)
+/// carrying the name, in its spelling, else in another case; `_top` is the top
+/// of the first page. The rule a link is followed by in the editor
+/// ([`engine::DocumentTree::anchor_place`]).
+struct Places<'s> {
+    top: Option<Placement>,
+    by_name: HashMap<&'s str, Placement>,
+    any_case: HashMap<String, Placement>,
+}
+
+impl Places<'_> {
+    fn of(&self, name: &str) -> Option<Placement> {
         if name == engine::TOP_OF_DOCUMENT {
             return self.top;
         }
-        let mut ids: Vec<u32> = self.placements.keys().copied().collect();
-        ids.sort_unstable();
-        let first = |is: &dyn Fn(&str) -> bool| {
-            ids.iter().find_map(|id| {
-                let meta = self.sem.paragraph(*id)?;
-                let has = meta.bookmarks.iter().any(|b| is(b));
-                has.then(|| self.placements[id])
-            })
+        self.by_name
+            .get(name)
+            .or_else(|| self.any_case.get(&name.to_lowercase()))
+            .copied()
+    }
+}
+
+impl<'s> Collected<'s> {
+    fn places(&self) -> Places<'s> {
+        let mut places = Places {
+            top: self.top,
+            by_name: HashMap::new(),
+            any_case: HashMap::new(),
         };
-        let folded = name.to_lowercase();
-        first(&|b| b == name).or_else(|| first(&|b| b.to_lowercase() == folded))
+        for (id, at) in self.in_order() {
+            for name in self.sem.paragraph(id).iter().flat_map(|p| &p.bookmarks) {
+                places.by_name.entry(name).or_insert(at);
+                places.any_case.entry(name.to_lowercase()).or_insert(at);
+            }
+        }
+        places
+    }
+
+    /// The headings and bookmarked paragraphs that reached a page, in document
+    /// order (source id order — the body walk that numbers paragraphs is
+    /// document order).
+    fn in_order(&self) -> Vec<(u32, Placement)> {
+        let mut out: Vec<_> = self.placements.iter().map(|(id, at)| (*id, *at)).collect();
+        engine::sort::by_key(&mut out, |(id, _)| *id);
+        out
     }
 
     /// Allocate one `/Link` annotation per collected line × link, in paint
@@ -488,6 +535,9 @@ impl Collected<'_> {
     /// [`sanitize_uri`] refuses, plan nothing — the text stays, unlinked.
     pub fn plan_links(&self, alloc: &mut impl FnMut() -> Ref) -> Vec<AnnotPlan> {
         let mut out = Vec::new();
+        /* Read once, for the first link that needs it: a book has thousands
+        of links and as many bookmarks. */
+        let mut places = None;
         for hit in &self.links {
             let Some(meta) = self.sem.paragraph(hit.para) else {
                 continue;
@@ -500,10 +550,12 @@ impl Collected<'_> {
                     Some(bytes) => LinkAction::Uri(bytes),
                     None => continue,
                 },
-                LinkTarget::Bookmark(name) => match self.bookmark(name) {
-                    Some(p) => LinkAction::Dest(p),
-                    None => continue,
-                },
+                LinkTarget::Bookmark(name) => {
+                    match places.get_or_insert_with(|| self.places()).of(name) {
+                        Some(p) => LinkAction::Dest(p),
+                        None => continue,
+                    }
+                }
             };
             let source = self.texts.get(hit.para as usize).copied().unwrap_or("");
             let text: String = engine::visible_pieces(&meta.hidden, span.start, span.end)
@@ -533,20 +585,18 @@ impl Collected<'_> {
         out
     }
 
-    /// Every heading that reached a page, in document order (source id
-    /// order — the body walk that numbers paragraphs is document order).
+    /// Every heading that reached a page, in document order.
     fn outline_entries(&self) -> Vec<OutlineEntry> {
-        let mut ids: Vec<u32> = self.placements.keys().copied().collect();
-        ids.sort_unstable();
-        ids.into_iter()
-            .filter_map(|id| {
+        self.in_order()
+            .into_iter()
+            .filter_map(|(id, dest)| {
                 let meta = self.sem.paragraph(id)?;
                 let level = meta.heading?.clamp(1, 9);
                 let title = meta.title.trim();
                 (!title.is_empty()).then(|| OutlineEntry {
                     level,
                     title: title.to_string(),
-                    dest: self.placements[&id],
+                    dest,
                 })
             })
             .collect()
@@ -600,9 +650,16 @@ impl OutlinePlan {
             parent.push(stack.last().copied());
             stack.push(i);
         }
-        let children = |p: Option<usize>| -> Vec<usize> {
-            (0..entries.len()).filter(|&i| parent[i] == p).collect()
-        };
+        /* The children of each entry and of the root, in one pass; `place` is
+        an entry's own among its siblings. */
+        let mut top: Vec<usize> = Vec::new();
+        let mut kids: Vec<Vec<usize>> = vec![Vec::new(); entries.len()];
+        let mut place: Vec<usize> = Vec::with_capacity(entries.len());
+        for (i, p) in parent.iter().enumerate() {
+            let siblings = p.map_or(&mut top, |p| &mut kids[p]);
+            place.push(siblings.len());
+            siblings.push(i);
+        }
         /* Every item is open, so `/Count` is the number of descendants. */
         let mut descendants = vec![0_i32; entries.len()];
         for i in (0..entries.len()).rev() {
@@ -610,7 +667,6 @@ impl OutlinePlan {
                 descendants[p] += 1 + descendants[i];
             }
         }
-        let top = children(None);
         {
             let mut outline = pdf.outline(root);
             outline.first(refs[top[0]]);
@@ -618,9 +674,8 @@ impl OutlinePlan {
             outline.count(entries.len() as i32);
         }
         for (i, e) in entries.iter().enumerate() {
-            let siblings = children(parent[i]);
-            let pos = siblings.iter().position(|&s| s == i).expect("self");
-            let kids = children(Some(i));
+            let siblings = parent[i].map_or(&top, |p| &kids[p]);
+            let (pos, kids) = (place[i], &kids[i]);
             let mut item = pdf.outline_item(refs[i]);
             item.title(TextStr(&e.title));
             item.parent(parent[i].map_or(root, |p| refs[p]));

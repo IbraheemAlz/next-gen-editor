@@ -1159,6 +1159,10 @@ pub fn export_pdf_document(
         .kids(page_refs.iter().map(|(p, _)| *p))
         .count(page_refs.len() as i32)
         .media_box(default_size);
+    let mut annots_of_page: Vec<Vec<Ref>> = vec![Vec::new(); pages.len()];
+    for a in &annots {
+        annots_of_page[a.page].push(a.id);
+    }
     for (page_idx, ((page_id, content_id), page)) in page_refs.iter().zip(pages.iter()).enumerate()
     {
         let media = Rect::new(0.0, 0.0, page.size.width, page.size.height);
@@ -1173,11 +1177,7 @@ pub fn export_pdf_document(
         }
         p.contents(*content_id);
         /* Issue #360 — this page's link annotations. */
-        let page_annots: Vec<Ref> = annots
-            .iter()
-            .filter(|a| a.page == page_idx)
-            .map(|a| a.id)
-            .collect();
+        let page_annots = std::mem::take(&mut annots_of_page[page_idx]);
         if let Some(key) = structure.as_ref().and_then(|s| s.page_key(page_idx)) {
             p.struct_parents(key);
         }
@@ -2215,14 +2215,16 @@ fn emit_text_box(
                 emit_block_shading(c, page_h, [cx, cy], &tb.blocks, i, None, res.units);
             }
         });
+        let limit = f.origin.y + h - origin.y;
         for block in &tb.blocks {
-            match block {
-                LayoutBlock::Paragraph(p) => {
+            match shown_above(block, limit).as_deref() {
+                Some(LayoutBlock::Paragraph(p)) => {
                     emit_paragraph_text(content, page_h, cx, cy, p, res);
                 }
-                LayoutBlock::Table(t) => {
+                Some(LayoutBlock::Table(t)) => {
                     emit_table_text(content, page_h, cx, cy, t, res);
                 }
+                None => {}
             }
         }
         decoration_pass(content, res, |c| {
@@ -2249,6 +2251,31 @@ fn emit_text_box(
         content.restore_state();
         artifact_end(content, res);
     }
+}
+
+/// `block` as far as a box shows it that ends at `limit` and does not grow:
+/// without the lines, and the rows of a table, that begin below it (the canvas
+/// leaves the same lines out). A clip alone hides them from the eye only: a
+/// search finds them, a screen reader reads them, and a link in them is a
+/// place to click on over whatever stands below the box.
+fn shown_above(block: &LayoutBlock, limit: f32) -> Option<Cow<'_, LayoutBlock>> {
+    if let LayoutBlock::Table(t) = block {
+        let above = |row: &&layout::TableRowBox| t.origin.y + row.origin.y < limit;
+        let shown = t.rows.iter().take_while(above).count();
+        if shown == t.rows.len() {
+            return Some(Cow::Borrowed(block));
+        }
+        let mut cut = t.clone();
+        cut.rows.truncate(shown);
+        return (shown > 0).then(|| Cow::Owned(LayoutBlock::Table(cut)));
+    }
+    let mut cut = block.clip_lines_at(limit);
+    if let Some(LayoutBlock::Paragraph(p)) = &mut cut
+        && p.lines.is_empty()
+    {
+        p.marker = None;
+    }
+    Some(cut.map_or(Cow::Borrowed(block), Cow::Owned))
 }
 
 /// Issue #71 — one header/footer band: the same shading → text →
