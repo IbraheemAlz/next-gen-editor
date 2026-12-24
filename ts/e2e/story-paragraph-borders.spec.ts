@@ -7,6 +7,9 @@ import { saveFile } from './helpers/files';
 /* Issue #1174 - the line under a header. Home > Paragraph borders was grey in a
  * header, a footer, a note and a text box, though the engine draws it there. */
 
+/* Many steps each: a busy machine needs more than the usual 30 s. */
+test.describe.configure({ timeout: 90_000 });
+
 const press = (tab: 'Insert' | 'References', name: string) => async (page: Page) =>
     (await ribbonTool(page, tab, name)).click();
 

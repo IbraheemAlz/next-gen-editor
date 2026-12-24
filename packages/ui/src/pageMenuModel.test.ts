@@ -32,6 +32,11 @@ describe('pageMenu', () => {
         ]);
         expect(rows({ object: 'drawing' })[2]).toBe('wrap alt-text size');
         expect(rows({ object: 'line' })).toEqual([CLIPBOARD, 'comment', 'size']);
+        expect(rows({ story: 'TextBox' })[2]).toBe('wrap alt-text size');
+        expect(rows({ story: 'TextBox', object: 'picture' }).slice(2)).toEqual([
+            'wrap alt-text size crop',
+            'close-story',
+        ]);
     });
 
     it('everything a place has, the table last', () => {
@@ -44,7 +49,8 @@ describe('pageMenu', () => {
         ]);
     });
 
-    it('goes into the band under the pointer and out of the part one is in', () => {
+    it('goes into the note of a reference, the band under the pointer, and out of the part one is in', () => {
+        expect(rows({ note: true, table: true }).slice(2)).toEqual(['go-to-note', 'table']);
         expect(rows({ band: 'Header' }).at(-1)).toBe('edit-band');
         expect(rows({ band: 'Header', story: 'Header' }).at(-1)).toBe('close-story');
         expect(rows({ band: 'Footer', story: 'Header' }).at(-1)).toBe('edit-band close-story');

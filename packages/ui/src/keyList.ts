@@ -119,6 +119,7 @@ export function keyGroups(apple = onApple()): readonly KeyGroup[] {
                 row('Replace', ['ctrl', 'KeyH']),
                 row('Link…', ['ctrl', 'KeyK']),
                 row('Open the link at the caret', ['alt', 'Enter']),
+                row('To a note and back', ['ctrl', 'F8']),
                 row(
                     'Menu of the page',
                     ['shift', 'F10'],

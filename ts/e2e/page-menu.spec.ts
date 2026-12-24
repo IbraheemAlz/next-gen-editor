@@ -4,9 +4,10 @@
  * and keyboard; `__dispatch` only finds the place of a character. */
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import { protectionSettingsXml } from './helpers/docx';
-import { boot, burst, documentText, openTab, settle } from './helpers/editor';
+import { boot, burst, documentText, openTab, ribbonTool, settle } from './helpers/editor';
 import { clipboardText, copied } from './helpers/clipboard';
 import { clickRect, images, waitForImages } from './helpers/images';
+import { Walk } from './helpers/interface-walk';
 import { shownMarkers } from './helpers/lists';
 import { docxPackage, NS, REL, XML, pictureRun, png, type Rel } from './helpers/picture-docx';
 import { PLACES, selectIn } from './helpers/picture-places';
@@ -15,6 +16,8 @@ import { reviewRows, setTracking } from './helpers/review';
 import { block, caretRectAt, client, inCell, openDocx, p, type Step } from './helpers/tables';
 
 test.use({ viewport: { width: 1280, height: 1300 } });
+/* Many steps each: a busy machine needs more than the usual 30 s. */
+test.describe.configure({ timeout: 90_000 });
 
 const INPUT = 'textarea[data-nge-hidden-input]';
 
@@ -375,6 +378,50 @@ test('in a table of contents: its own row brings it up to date', async ({ page }
     expect(await paragraph(page, 0)).toBe('Alpha\t1');
 });
 
+test('on the reference of a note: into the note, and back behind the reference', async ({ page }) => {
+    await boot(page);
+    await page.locator(INPUT).focus();
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.type('one');
+    await (await ribbonTool(page, 'References', 'Insert footnote')).click();
+    await page.keyboard.type('its words');
+    await page.keyboard.press('Escape');
+    await settle(page);
+    /* The caret is right behind the reference. */
+    const mark = (await page.locator('.caret').boundingBox())!;
+    await page.keyboard.type(' two');
+    await settle(page);
+    const note = page.locator('.a11y-mirror [role="doc-footnote"]');
+
+    await page.mouse.click(mark.x - 2, mark.y + mark.height / 2, { button: 'right' });
+    await expect(row(page, 'Go to the note')).toBeVisible();
+    expect((await rows(page)).slice(-2)).toEqual(['-', 'Go to the note']);
+    await row(page, 'Go to the note').click();
+    await page.keyboard.type('In ');
+    await expect(note).toContainText('In its words');
+    await page.keyboard.press('Shift+F10');
+    await page.keyboard.press('b');
+    await expect(row(page, 'Back to the text')).toBeFocused();
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('!');
+    const line = page.locator('.a11y-mirror p').first();
+    await expect(line).toHaveText(/^one1?! two$/);
+
+    /* With the keys alone, from in front of it; and nowhere else. */
+    await page.keyboard.press('Shift+F10');
+    await expect(menu(page)).toBeVisible();
+    await expect(row(page, 'Go to the note')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('ArrowLeft');
+    await page.keyboard.press('ArrowLeft');
+    await page.keyboard.press('Shift+F10');
+    await page.keyboard.press('g');
+    await expect(row(page, 'Go to the note')).toBeFocused();
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('and ');
+    await expect(note).toContainText('and In its words');
+});
+
 test('in a table: its rows stand below the text\'s, all of them in the window', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 720 });
     await open(page, TABLE + p('The end'));
@@ -416,6 +463,26 @@ test('in a header: into it from the margin, out of it again; the keys follow', a
     await row(page, 'Close header').click();
     await page.keyboard.type('Z');
     expect(await paragraph(page, PLAIN)).toBe('Plain words to look atZ');
+});
+
+test('in a text box: the rows of its text, those of the box itself are grey', async ({ page }) => {
+    await open(page);
+    await (await ribbonTool(page, 'Insert', 'Insert text box')).click();
+    await settle(page);
+    await page.keyboard.type('Boxed');
+    await settle(page);
+    const caret = (await page.locator('.caret').boundingBox())!;
+    await page.mouse.click(caret.x - 3, caret.y + caret.height / 2, { button: 'right' });
+    await expect(menu(page)).toBeVisible();
+    const box = ['Wrap Text', 'Alt text…', 'Size and Position…'];
+    expect(await rows(page)).toEqual([...TEXT, '-', ...box, '-', 'Back to the text']);
+    for (const name of box) {
+        await expect(row(page, name)).toBeDisabled();
+        await expect(row(page, name)).toHaveAttribute('title', /from inside the text box/);
+    }
+    await row(page, 'Back to the text').click();
+    await page.keyboard.type('Z');
+    expect(await documentText(page)).toContain('Z');
 });
 
 /** The row that ends the editing of the part a picture stands in. */
@@ -650,4 +717,28 @@ test('in the Arabic interface, on Arabic text: its words, from right to left', a
     await expect(arabic.getByRole('menuitem', { name: 'التفاف النص' })).toBeVisible();
     await arabic.getByRole('menuitem', { name: 'التفاف النص' }).click();
     await expect(page.getByRole('menuitemradio', { name: 'مربع' })).toBeInViewport({ ratio: 1 });
+
+    /* No place has a row that is English, cut off or outside the window. */
+    const walk = new Walk(page);
+    await walk.look('on a picture');
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    const places: [string, Step[], number][] = [
+        ['on a link', block(LINK), 11],
+        ['on a field', block(FIELD), 14],
+        ['on a change', block(CHANGES), 6],
+        ['in a list', block(LIST + 1), 2],
+        ['in a table', inCell(block(TABLE_AT), 0, 0), 1],
+    ];
+    for (const [where, steps, offset] of places) {
+        const to = await at(page, steps, offset);
+        await page.mouse.click(to.x, to.y, { button: 'right' });
+        await expect(arabic).toBeVisible();
+        await walk.look(where);
+        await page.keyboard.press('Escape');
+        await expect(arabic).toHaveCount(0);
+    }
+    /* The names of files, fonts and people are nobody's words. */
+    const names = /\.docx|nge-font__origin|nge-tc__author/;
+    expect(walk.found.filter((f) => !names.test(f))).toEqual([]);
 });

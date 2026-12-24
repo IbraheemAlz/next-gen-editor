@@ -61,6 +61,7 @@ const IN_THE_PAGE = new Set([
     ...['Cut', 'Copy', 'Paste', 'Menu of the page', 'Line break', 'This list'],
     ...['Delete the word before the caret', 'Delete the word after the caret'],
     ...['Update the fields', 'Show or hide the field codes', 'To the ribbon and back'],
+    'To a note and back',
     ...['Open the list of a content control', 'Close a box, or leave a header, note or text box'],
 ]);
 const PAGE_GROUPS = new Set(['Move the caret', 'Lists and tables', 'A selected picture or shape']);

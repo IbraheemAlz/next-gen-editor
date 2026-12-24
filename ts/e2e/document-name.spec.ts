@@ -11,11 +11,15 @@ import {
 } from './helpers/disk';
 import { documentXml, storedDocx } from './helpers/docx';
 import { downloaded, newDocument, openFile } from './helpers/files';
+import { Walk } from './helpers/interface-walk';
 import { replyTo } from './helpers/replies';
 
 /* Issue #1186 - the document has a name one sees: in the line above the ribbon
  * and in the browser's tab, with what is not saved yet, and a click changes it.
  * Everything goes through the real mouse and keyboard. */
+
+/* Many steps each: a busy machine needs more than the usual 30 s. */
+test.describe.configure({ timeout: 90_000 });
 
 const APP = 'Next-Gen Editor';
 const WORD = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
@@ -251,10 +255,22 @@ test('an Arabic name keeps its own direction, in the line, the box and the tab',
 test('the words of the Arabic interface', async ({ page }) => {
     await page.addInitScript(() => localStorage.setItem('nge.language', 'ar'));
     await boot(page);
+    const walk = new Walk(page);
+    await expect(name(page)).toHaveText('مستند بلا عنوان');
+    await typeAtStart(page, 'س');
+    await expect(word(page)).toHaveText('غير محفوظ');
+    await walk.look('not saved');
+    await name(page).click();
+    await page.keyboard.insertText('خطة/1');
+    await expect(page.locator('.nge-docname').getByRole('alert')).toBeVisible();
+    await walk.look('a letter no file name can have');
+    await page.keyboard.press('Enter');
+    await expect(name(page)).toHaveText('خطة1.docx');
+    await walk.look('another name');
+    expect(walk.found).toEqual([]);
+
     await openFile(page, file('Report.docx'));
     await expect(word(page)).toHaveText('محفوظ');
-    await typeAtStart(page, 'x');
-    await expect(word(page)).toHaveText('غير محفوظ');
     await name(page).click();
     await expect(page.getByRole('textbox', { name: 'اسم المستند' })).toHaveValue('Report');
 });

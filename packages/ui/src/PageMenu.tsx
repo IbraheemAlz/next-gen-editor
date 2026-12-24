@@ -14,6 +14,7 @@ import { For, Show, createSignal, onCleanup, onMount, type Component } from 'sol
 import {
     createEditorCommands,
     createEditorState,
+    deviceRatioFor,
     onApple,
     openExternalLink,
     requestUi,
@@ -83,6 +84,36 @@ export const PageMenu: Component<PageMenuProps> = (props) => {
     });
     const comment = createCommentDraft((box) => placeList(box, here()!.anchor, under));
 
+    /** A caret: nothing is selected. */
+    const justCaret = (): boolean => {
+        const range = state.selection();
+        return (
+            state.selectionKind()?.kind === 'LINEAR' &&
+            JSON.stringify(range?.start) === JSON.stringify(range?.end)
+        );
+    };
+    /** Whether the reference of a note is at the pressed point, or beside the
+     *  caret. The engine is asked as for the tip of a resting pointer. */
+    const noteAt = async (at: Anchor): Promise<boolean> => {
+        const cards = [...document.querySelectorAll<HTMLElement>('[data-page-index]')];
+        const ratio = deviceRatioFor(state.zoom(), window.devicePixelRatio || 1);
+        const y = (at.top + at.bottom) / 2;
+        for (const x of at.left === at.right ? [at.left] : [at.left - 2, at.right + 2]) {
+            const card = cards.find((on) => {
+                const box = on.getBoundingClientRect();
+                return x >= box.left && x < box.right && y >= box.top && y < box.bottom;
+            });
+            if (!card) continue;
+            const { left, top } = card.getBoundingClientRect();
+            const evt = await cmd.resolveLinkAtPoint(Number(card.dataset['pageIndex']), {
+                x: (x - left) * ratio,
+                y: (y - top) * ratio,
+            });
+            if (evt.type === 'LINK_TARGET' && evt.note?.text) return true;
+        }
+        return false;
+    };
+
     /** What is selected, and what stands there. */
     const placeNow = (link: LinkInfo | undefined): PagePlace => {
         const object = state.selectionKind()?.kind === 'OBJECT' ? pictures.picture() : undefined;
@@ -130,6 +161,8 @@ export const PageMenu: Component<PageMenuProps> = (props) => {
         early = [];
         const evt = await cmd.getLinkContext();
         const changes = state.hasChanges() ? ((await engine.revisionsSnapshot?.()) ?? []) : [];
+        const inText = justCaret() && state.editingStory() === undefined;
+        const note = inText && (await noteAt(anchor()));
         const range = state.selection();
         const kind = state.selectionKind();
         if (ask !== asked) return;
@@ -145,6 +178,7 @@ export const PageMenu: Component<PageMenuProps> = (props) => {
             band: pressed?.band,
             page: pressed?.page ?? 0,
             change: decide !== undefined,
+            note,
             anchor: anchor(),
             info,
             decide,
@@ -260,19 +294,17 @@ export const PageMenu: Component<PageMenuProps> = (props) => {
     );
     const cannotLink = reason(protectionGate(state, 'setLink'));
     const cannotUnlink = reason(protectionGate(state, 'removeLink'));
+    /** The rows of a text box, while the caret is in its text. */
+    const inside = (): string | undefined =>
+        here()?.object === undefined ? t('Not possible from inside the text box') : undefined;
     const cannotWrap = reason(protectionGate(state, 'setImageWrap'));
     const cannotDescribe = reason(protectionGate(state, 'setImageAltText'));
     const cannotFrame = reason(protectionGate(state, 'setImageFraming'));
     const cannotDecide = reason(protectionGate(state, 'resolveSelectedChanges'));
     const cannotNumber = reason(protectionGate(state, 'setListNumbering'));
     const cannotUpdate = reason(protectionGate(state, 'updateFields'));
-    const nothingSelected = (): string | undefined => {
-        const range = state.selection();
-        const empty =
-            state.selectionKind()?.kind === 'LINEAR' &&
-            JSON.stringify(range?.start) === JSON.stringify(range?.end);
-        return empty ? t('Select text or a picture first') : undefined;
-    };
+    const nothingSelected = (): string | undefined =>
+        justCaret() ? t('Select text or a picture first') : undefined;
 
     const link = () => here()?.info;
     const follow = (): void => {
@@ -282,6 +314,7 @@ export const PageMenu: Component<PageMenuProps> = (props) => {
     };
     const decide = (accept: boolean) => cmd.resolveSelectedChanges(accept, here()?.decide?.ids);
     const area = () => here()?.story;
+    const inNote = () => area() === 'Footnote' || area() === 'Endnote';
 
     const rows: Record<Exclude<PageMenuRow, 'table' | 'wrap'>, () => MenuRow> = {
         cut: () => ({
@@ -360,14 +393,14 @@ export const PageMenu: Component<PageMenuProps> = (props) => {
             label: 'Alt text…',
             icon: 'alt-text',
             hint: 'What somebody who cannot see it is told about it',
-            why: cannotDescribe,
+            why: () => inside() ?? cannotDescribe(),
             run: () => setDialog('alt-text'),
         }),
         size: () => ({
             label: 'Size and Position…',
             icon: 'picture-size',
             hint: 'The size, the angle and the place in numbers',
-            why: cannotFrame,
+            why: () => inside() ?? cannotFrame(),
             run: () => setDialog('size'),
         }),
         crop: () => ({
@@ -430,6 +463,12 @@ export const PageMenu: Component<PageMenuProps> = (props) => {
             why: cannotUpdate,
             run: () => cmd.updateFields(),
         }),
+        'go-to-note': () => ({
+            label: 'Go to the note',
+            icon: 'footnote',
+            keys: key('F8'),
+            run: () => cmd.goToNote(),
+        }),
         'edit-band': () => ({
             label: here()?.band === 'Footer' ? 'Edit footer' : 'Edit header',
             icon: here()?.band === 'Footer' ? 'footer' : 'header',
@@ -444,7 +483,7 @@ export const PageMenu: Component<PageMenuProps> = (props) => {
                       : 'Back to the text',
             icon: 'close',
             keys: 'Esc',
-            run: () => cmd.exitHeaderFooter(),
+            run: () => (inNote() ? cmd.goToNote() : cmd.exitHeaderFooter()),
         }),
     };
 
@@ -457,23 +496,26 @@ export const PageMenu: Component<PageMenuProps> = (props) => {
         <For each={own.of}>{(row) => <MenuRowItem row={row} onChoose={choose} />}</For>
     );
     const Line: Component = () => <li role="separator" class="nge-menu__separator" />;
-    const Wrap: Component = () => (
-        <li role="none" class="nge-menu__anchor">
-            <button
-                class="nge-menu__item"
-                type="button"
-                role="menuitem"
-                title={cannotWrap() ?? t('How the text runs around it')}
-                disabled={cannotWrap() !== undefined}
-                {...wrapMenu.trigger}
-            >
-                <Icon name="wrap-square" size={16} />
-                {t('Wrap Text')}
-                <span class="nge-menu__more" aria-hidden="true" />
-            </button>
-            <WrapChoices menu={wrapMenu} />
-        </li>
-    );
+    const Wrap: Component = () => {
+        const why = () => inside() ?? cannotWrap();
+        return (
+            <li role="none" class="nge-menu__anchor">
+                <button
+                    class="nge-menu__item"
+                    type="button"
+                    role="menuitem"
+                    title={why() ?? t('How the text runs around it')}
+                    disabled={why() !== undefined}
+                    {...wrapMenu.trigger}
+                >
+                    <Icon name="wrap-square" size={16} />
+                    {t('Wrap Text')}
+                    <span class="nge-menu__more" aria-hidden="true" />
+                </button>
+                <WrapChoices menu={wrapMenu} />
+            </li>
+        );
+    };
 
     return (
         <>

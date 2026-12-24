@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, documentText, settle } from './helpers/editor';
+import { Walk } from './helpers/interface-walk';
 import { recordPrints } from './helpers/print';
 
 /* Issue #1187 - F1 lists every key by group, and the list is true. Which key of
@@ -189,17 +190,21 @@ test('every key in the list is one the editor takes, and no function key is miss
 
 test('in the Arabic interface the keys stay as the keyboard has them', async ({ page }) => {
     await page.addInitScript(() => localStorage.setItem('nge.language', 'ar'));
-    await page.setViewportSize({ width: 390, height: 844 });
+    await page.setViewportSize({ width: 1280, height: 800 });
     await boot(page);
     await page.locator(INPUT).focus();
     await page.keyboard.press('F1');
     const dialog = page.getByRole('dialog', { name: 'اختصارات لوحة المفاتيح' });
     await expect(dialog).toBeVisible();
+    const walk = new Walk(page);
+    await walk.look('the keys');
+    expect(walk.found).toEqual([]);
     const bold = dialog.getByRole('row').filter({ hasText: 'غامق' });
     await expect(bold.locator('kbd')).toHaveText('Ctrl+B');
     await expect(bold.locator('kbd')).toHaveCSS('direction', 'ltr');
     await expect(bold).toHaveCSS('direction', 'rtl');
     /* A phone's width: one column, nothing beside the window. */
+    await page.setViewportSize({ width: 390, height: 844 });
     const box = (await dialog.boundingBox())!;
     expect(box.x).toBeGreaterThanOrEqual(0);
     expect(box.x + box.width).toBeLessThanOrEqual(390);

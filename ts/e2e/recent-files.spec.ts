@@ -3,12 +3,16 @@ import { fileURLToPath } from 'node:url';
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import { boot, documentText, settle } from './helpers/editor';
 import { documentXml, storedDocx } from './helpers/docx';
+import { Walk } from './helpers/interface-walk';
 import { replyTo } from './helpers/replies';
 
 /* Issue #1188 - File > Recent files: what was opened or saved in this browser,
  * newest first. The files are the origin's own (`navigator.storage`), whose
  * handles the browser really keeps in its store; the boxes and the question
  * "May this page read it?", which nothing can drive, are answered here. */
+
+/* Many steps each: a busy machine needs more than the usual 30 s. */
+test.describe.configure({ timeout: 90_000 });
 
 const docx = (text: string) =>
     storedDocx(documentXml(`<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`));
@@ -104,7 +108,6 @@ const openFromList = (page: Page, name: string): Promise<void> =>
 test('what was opened and saved is listed, newest first, and opens again after a reload', async ({
     page,
 }) => {
-    test.setTimeout(90_000);
     await useFiles(page);
     await openMenu(page);
     await expect(item(page, 'Recent files')).toBeDisabled();
@@ -286,6 +289,10 @@ test('in the Arabic interface it opens to the left, and long names lose their mi
         'تقرير المبيعات.docx',
     ]);
     await expect(list.getByRole('menuitem').first()).toHaveAttribute('title', long);
+    const walk = new Walk(page);
+    await walk.look('recent files');
+    /* The names of files and fonts are nobody's words. */
+    expect(walk.found.filter((f) => !/\.docx|nge-font__origin/.test(f))).toEqual([]);
     const box = (await list.boundingBox())!;
     const parent = (await page.locator('.nge-fm__menu').first().boundingBox())!;
     expect(box.x).toBeGreaterThanOrEqual(0);
