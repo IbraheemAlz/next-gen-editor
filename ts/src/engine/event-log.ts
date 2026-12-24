@@ -389,6 +389,8 @@ interface ArchiveRow {
     id: string;
     /** When the session was set aside (ms since the epoch). */
     archivedAt: number;
+    /** Issue #443 - see {@link ArchiveInfo.closedAt}. */
+    closedAt?: number;
     /** When the archived log's last document edit was logged. */
     lastEditAt: number | undefined;
     /** Issue #426 - per-entry decision state. Absent on a #388 row. */
@@ -419,7 +421,10 @@ export interface ActiveLogStatus {
 export interface ArchiveInfo {
     /** Issue #426 - the ring entry's id (`recoverPreviousSession(id)`). */
     id: string;
+    /** When it became an offer. */
     archivedAt: number;
+    /** Issue #443 - when its page was last there: the order of the offers. */
+    closedAt: number;
     lastEditAt: number | undefined;
     commandCount: number;
     decision: ArchiveDecision;
@@ -432,6 +437,9 @@ export interface ArchiveInfo {
     /** Issue #653 - how many sessions with unsaved edits nobody had decided on
      *  the full ring gave up for this one. */
     gaveWay?: number;
+    /** Issue #443 - on the first offer: how many older sessions wait until one of
+     *  these is decided on. */
+    waiting?: number;
 }
 
 /** Persist the clean marker (the worker's off-critical-path write). */
@@ -496,7 +504,14 @@ export interface ArchiveLogOptions {
     /** Issue #443 - nobody writes `source` any more, and it is the primary
      *  database, which cannot be deleted: empty it in the same transaction. */
     empty?: boolean;
+    /** Issue #443 - when the page of a tab that is gone was last there. */
+    closedAt?: number;
 }
+
+/** The latest closed first. */
+const closedAt = (r: ArchiveRow): number => r.closedAt ?? r.archivedAt;
+const latestFirst = (a: ArchiveRow, b: ArchiveRow): number =>
+    closedAt(b) - closedAt(a) || (b.lastEditAt ?? 0) - (a.lastEditAt ?? 0);
 
 /** A short id no other row, and no other session, has. */
 export function newId(): string {
@@ -538,6 +553,7 @@ export async function archiveLog(
     const row: ArchiveRow = {
         id: `a-${newId()}`,
         archivedAt: now,
+        ...(opts.closedAt === undefined ? {} : { closedAt: opts.closedAt }),
         lastEditAt: commands.at(-1)?.at,
         decision: 'undecided',
         ...(opts.replaced ? { replaced: true } : {}),
@@ -581,7 +597,7 @@ export async function archiveLog(
             r.replaced ? 0 : r.decision === 'seen' ? 1 : 2;
         const victims = [...rows]
             .filter((r) => r.id !== opts.leaving && (r.id !== row.id || r.replaced))
-            .sort((x, y) => order(x) - order(y) || x.archivedAt - y.archivedAt)
+            .sort((x, y) => order(x) - order(y) || latestFirst(y, x))
             .slice(0, Math.max(0, over));
         for (const v of victims) {
             console.warn(
@@ -612,17 +628,32 @@ export async function listArchive(): Promise<ArchiveInfo[]> {
     const gone = givenUp();
     return (req.result as ArchiveRow[])
         .filter((row) => !gone.includes(row.id))
+        .sort(latestFirst)
         .map((row) => ({
             id: row.id,
             archivedAt: row.archivedAt,
+            closedAt: closedAt(row),
             lastEditAt: row.lastEditAt,
             commandCount: row.commands.length,
             decision: row.decision ?? 'undecided',
             ...(row.replaced ? { replaced: true as const } : {}),
             ...firstWordsOf(row),
             ...(row.gaveWay ? { gaveWay: row.gaveWay } : {}),
-        }))
-        .sort((a, b) => b.archivedAt - a.archivedAt);
+        }));
+}
+
+/** Issue #443 - a session nobody has decided on is given up without having been
+ *  an offer: the latest offer says so. */
+export async function noteGaveWay(): Promise<void> {
+    const db = await getDb(PRIMARY_DB);
+    const tx = db.transaction(ARCHIVE_STORE, 'readwrite');
+    const store = tx.objectStore(ARCHIVE_STORE);
+    const all = store.getAll();
+    all.onsuccess = () => {
+        const [latest] = (all.result as ArchiveRow[]).filter((r) => !r.replaced).sort(latestFirst);
+        if (latest) store.put({ ...latest, gaveWay: (latest.gaveWay ?? 0) + 1 });
+    };
+    await txDone(tx);
 }
 
 /** Issue #426 - mark entries as seen-and-dismissed (the banner's
@@ -642,13 +673,14 @@ export async function markArchiveSeen(ids: string[]): Promise<void> {
     await txDone(tx);
 }
 
-/** Make archive entry `id` (default: the newest) the ACTIVE log of this
- *  context. The active stores are replaced in one transaction, and the entry goes
- *  in the same one, or, from the database of another tab, right behind it: the
- *  log then says where it came from (issue #443), so a page that dies in between
- *  does not offer the session twice. Resolves `false` when there is no such
- *  entry; rejects when nothing was replaced. */
-export async function restoreArchive(id?: string): Promise<boolean> {
+/** Make archive entry `id` (default: the newest) the log of database `into`
+ *  (default: the ACTIVE one of this context). The stores are replaced in one
+ *  transaction, and the entry goes in the same one, or, from the database of
+ *  another tab, right behind it: the log then says where it came from (issue
+ *  #443), so a page that dies in between does not offer the session twice.
+ *  Resolves `false` when there is no such entry; rejects when nothing was
+ *  replaced. */
+export async function restoreArchive(id?: string, into = activeDbName): Promise<boolean> {
     const target = id ?? (await listArchive())[0]?.id;
     if (target === undefined) return false;
     const primary = await getDb(PRIMARY_DB);
@@ -657,7 +689,7 @@ export async function restoreArchive(id?: string): Promise<boolean> {
     await txDone(read);
     const row = req.result as ArchiveRow | undefined;
     if (!row) return false;
-    const db = await getDb();
+    const db = await getDb(into);
     const here = db === primary;
     const tx = db.transaction(
         here ? [...ACTIVE_STORES, ARCHIVE_STORE] : [...ACTIVE_STORES],

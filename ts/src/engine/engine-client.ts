@@ -47,7 +47,14 @@ import {
 } from './event-log';
 import { foldDownload, foldReply, foldWritten, type CleanMark } from './clean-state';
 import { LogTail, type LogNote, type SentCommand } from './log-tail';
-import { claimTabSession } from './tab-session';
+import {
+    claimTabSession,
+    keepSweeping,
+    makeRoom,
+    waitingSessions,
+    type Sweeper,
+    type TabSession,
+} from './tab-session';
 import { whileWriting } from './copy-store';
 import { namedPictures } from './large-copy';
 import { devHooksEnabled } from '../dev-hooks';
@@ -518,6 +525,9 @@ export class EngineClient {
     private carryOverPrepared = false;
     /** Issue #388 - the previous session waiting for a decision. */
     private previous: PreviousSession[] = [];
+    /** Issue #443 - this tab, and what looks for closed ones while it runs. */
+    private tab: TabSession | undefined;
+    private sweeper: Sweeper | undefined;
     private previousListeners = new Set<(p: PreviousSession | undefined) => void>();
     private previousListListeners = new Set<(p: PreviousSession[]) => void>();
     /** Issue #426 - the event-log database this tab owns
@@ -673,6 +683,8 @@ export class EngineClient {
         });
         this.logDb = session?.db ?? PRIMARY_DB;
         setActiveLogDb(this.logDb);
+        this.tab = session;
+        if (session) this.sweeper = keepSweeping(session, () => this.publishArchive());
         /* Issue #240 — honour a crash loop that spanned reloads / tab
            deaths: resume its count, and once it reached the limit boot on
            Canvas2D without probing the GPU. An unreadable log is no
@@ -709,7 +721,7 @@ export class EngineClient {
             ) {
                 /* Issue #388 - the carried log keeps its own marker. */
                 this.mark = { clean: (await loadCleanMarker().catch(() => undefined)) !== false };
-                this.setPrevious(await listArchive().catch(() => []));
+                await this.publishArchive();
                 this.worker.terminate();
                 this.pendingCause = 'page-reload';
                 await this.recover(canvas);
@@ -800,6 +812,9 @@ export class EngineClient {
         let setAside = true;
         if (status?.clean === false && status.hasContent) {
             try {
+                await makeRoom().catch((e: unknown) =>
+                    console.warn('[recovery] an older offer gives way to this session', e),
+                );
                 await archiveLog();
             } catch (e: unknown) {
                 console.error(
@@ -809,13 +824,19 @@ export class EngineClient {
                 setAside = false;
             }
         }
-        this.setPrevious(
-            await listArchive().catch((e: unknown) => {
-                console.warn('[recovery] the archived sessions could not be listed', e);
-                return [];
-            }),
-        );
+        await this.publishArchive();
         return setAside;
+    }
+
+    /** Offer what the archive holds, and say how many more wait for a place in
+     *  it (issue #443). Where it cannot be read: `otherwise`. */
+    private async publishArchive(otherwise: PreviousSession[] = []): Promise<void> {
+        const list = await listArchive().catch((e: unknown) => {
+            console.warn('[recovery] the archived sessions could not be listed', e);
+            return otherwise;
+        });
+        const waiting = this.tab ? await waitingSessions(this.tab).catch(() => 0) : 0;
+        this.setPrevious(list.map((p, i) => (i === 0 && waiting > 0 ? { ...p, waiting } : p)));
     }
 
     private setPrevious(next: PreviousSession[]): void {
@@ -922,11 +943,12 @@ export class EngineClient {
             /* Nothing was swapped: bring the live session back as it was,
                and take back the copy of it just set aside. */
             if (setAside !== undefined) await discardArchive(setAside).catch(() => undefined);
-            this.setPrevious(await listArchive().catch(() => []));
+            await this.publishArchive();
             this.handOver('engine-reload');
             return done;
         }
-        this.setPrevious(await listArchive().catch(() => []));
+        await this.publishArchive();
+        void done.then(() => this.sweeper?.look());
         this.mark = { clean: false };
         this.logSession = undefined;
         this.tail.reset(false);
@@ -985,7 +1007,7 @@ export class EngineClient {
             return undefined;
         }
         return {
-            offer: async () => this.setPrevious(await listArchive().catch(() => this.previous)),
+            offer: () => this.publishArchive(this.previous),
             drop: () => discardArchive(id).catch(() => undefined),
         };
     }
@@ -1004,10 +1026,11 @@ export class EngineClient {
         try {
             await discardArchive(target);
         } catch (e: unknown) {
-            this.setPrevious(await listArchive().catch(() => before));
+            await this.publishArchive(before);
             throw e;
         }
-        this.setPrevious(await listArchive().catch(() => this.previous));
+        await this.publishArchive(this.previous);
+        void this.sweeper?.look();
     }
 
     /** Issue #426 - the banner's "Dismiss": record that the offered
@@ -1224,19 +1247,26 @@ export class EngineClient {
      * it). A plain reload without this call still starts a new session.
      */
     async prepareCarryOver(): Promise<void> {
+        let restart: (() => void) | undefined;
         if (!this.recoveryPending && !this.recovering && !this.retiring) {
             this.retiring = true;
+            const generation = this.generations;
+            let retired: WorkerReply;
             try {
-                await this.retireWorker();
+                retired = await this.retireWorker();
             } finally {
                 this.retiring = false;
             }
             /* Issue #98 - this page is about to go, and its rows with it. */
             await this.storeTail();
+            restart = () => {
+                if (this.recovering || this.generations !== generation) return;
+                this.respawnAfterRetire('engine-reload', retired.ok);
+            };
         }
         writeCarryOver(this.documentId, this.logSession);
         this.carryOverPrepared = true;
-        this.watchCarryOver();
+        this.watchCarryOver(restart);
     }
 
     /**
@@ -1248,9 +1278,11 @@ export class EngineClient {
      * restoring from the bfcache) without a `pagehide` in between - or
      * `CARRY_OVER_WATCH_MS` passing with the page still up - means no
      * reload is under way: drop the flag and the one-shot token, which
-     * re-arms the guard (it reads `hasUnsavedChanges` live).
+     * re-arms the guard (it reads `hasUnsavedChanges` live), and `restart` the
+     * engine that was stopped for it (issue #443): what was typed since then
+     * waits for the next one.
      */
-    private watchCarryOver(): void {
+    private watchCarryOver(restart: (() => void) | undefined): void {
         this.cancelCarryOverWatch?.();
         const g = globalThis;
         if (typeof g.addEventListener !== 'function') return;
@@ -1271,7 +1303,8 @@ export class EngineClient {
             } catch {
                 /* storage blocked: nothing to clear */
             }
-            console.warn('[recovery] the prepared page reload did not happen; unload guard re-armed');
+            console.warn('[recovery] the prepared page reload did not happen; the engine is back');
+            restart?.();
         };
         const onHide = (): void => {
             left = true;

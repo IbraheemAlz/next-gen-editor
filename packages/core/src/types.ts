@@ -364,6 +364,9 @@ export interface PreviousSessionInfo {
     /** Issue #653 - how many sessions nobody had decided on were given up for
      *  this one: only the latest are kept. */
     gaveWay?: number;
+    /** Issue #443 - on the first of them: how many older sessions are kept, too,
+     *  and become an offer when one of these is decided on. */
+    waiting?: number;
 }
 
 /** Issue #333 - see `EngineClientLike.checkpointStatus`. */

@@ -27,20 +27,27 @@
  *     (`nge.log-owner`); any other live tab opens its own database
  *     `engine-log-<token>`. A boot therefore only ever archives (and then
  *     clears) a log whose owning tab is gone - its own previous page, or a
- *     tab that has since closed. A closed secondary tab's database is swept
- *     by the next boot: unsaved content joins the archive ring, then the
- *     database is deleted.
+ *     tab that has since closed;
+ *   - issue #443 - the logs of closed tabs are looked for by every start and,
+ *     once a minute, by the tab somebody is looking at (`keepSweeping`): what
+ *     was not saved is offered there. The archive ring offers the latest few;
+ *     older ones wait in databases of their own until it has room again.
  *
  * The claim runs under a Web Lock so two tabs booting together cannot both
  * take the primary. Everything here is best effort: with storage blocked
  * the page falls back to the primary database, i.e. the pre-#426 behaviour. */
 import {
+    ARCHIVE_RING_SIZE,
     PRIMARY_DB,
     SECONDARY_DB_PREFIX,
     archiveLog,
     deleteLogDb,
     inspectActiveLog,
+    listArchive,
     listSecondaryDbs,
+    noteGaveWay,
+    restoreArchive,
+    type ArchiveInfo,
 } from './event-log';
 
 const TAB_KEY = 'nge.tab';
@@ -66,6 +73,14 @@ export const TAB_FALLBACK_STALE_MS = 90_000;
  *  recognised by token, but OTHER tabs wait this long before treating the
  *  tab as closed and taking its log. */
 export const TAB_LEAVE_GRACE_MS = 4000;
+/** Issue #443 - how often the tab somebody looks at looks for closed ones. */
+export const TAB_SWEEP_MS = 60_000;
+/** ... and how soon after it came up or into view: a tab closed just before
+ *  that is past its grace by then. */
+export const TAB_FIRST_SWEEP_MS = TAB_LEAVE_GRACE_MS + 1000;
+/** Issue #443 - databases beside the primary, those of running tabs among them:
+ *  beyond that the longest closed session goes, and the banner says so. */
+export const TAB_DBS_MAX = 8;
 
 export interface TabSession {
     /** This tab's identity (stable across reloads of the tab). */
@@ -83,6 +98,9 @@ export interface Beat {
     at: number;
     instance: string;
     left?: boolean;
+    /** Issue #443 - the page holds its liveness lock, so nobody holding it means
+     *  that the page is dead, however fresh the beat. */
+    lock?: boolean;
 }
 
 function newId(): string {
@@ -95,7 +113,12 @@ function readBeat(token: string): Beat | undefined {
         if (!raw) return undefined;
         const b = JSON.parse(raw) as Partial<Beat>;
         return typeof b.at === 'number' && typeof b.instance === 'string'
-            ? { at: b.at, instance: b.instance, ...(b.left === true ? { left: true } : {}) }
+            ? {
+                  at: b.at,
+                  instance: b.instance,
+                  ...(b.left === true ? { left: true } : {}),
+                  ...(b.lock === true ? { lock: true } : {}),
+              }
             : undefined;
     } catch {
         return undefined;
@@ -119,9 +142,12 @@ function writeBeat(token: string, beat: Beat): void {
  *   throttled or frozen page is alive).
  * - A `left` beat is a page that just went away - mid-reload for the
  *   `TAB_LEAVE_GRACE_MS` grace, gone after it.
- * - No lock: only a beat fresher than `TAB_STALE_MS` is a running page (one
- *   that holds no lock: a build before #645). Without Web Locks the beat
- *   decides alone, stale past `TAB_FALLBACK_STALE_MS`.
+ * - No lock: gone, if its beat says that it held one. A tab that crashed and
+ *   was reloaded at once took its own dead page for a running one, and nobody
+ *   offered what was typed in it (#443). Else only a beat fresher than
+ *   `TAB_STALE_MS` is a running page (one that holds no lock: a build before
+ *   #645). Without Web Locks the beat decides alone, stale past
+ *   `TAB_FALLBACK_STALE_MS`.
  */
 export function isTabGone(
     beat: Beat | undefined,
@@ -132,6 +158,7 @@ export function isTabGone(
     if (!beat) return true;
     const age = now - beat.at;
     if (beat.left) return age > TAB_LEAVE_GRACE_MS;
+    if (locked === false && beat.lock) return true;
     return age > (locked === false ? TAB_STALE_MS : TAB_FALLBACK_STALE_MS);
 }
 
@@ -165,18 +192,28 @@ function lockedIn(names: Set<string> | undefined, token: string): boolean | unde
     return names === undefined ? undefined : names.has(TAB_LOCK_PREFIX + token);
 }
 
+interface TabLock {
+    /** The lock is this page's, or will be once the page before it is gone. */
+    held: boolean;
+    release(): void;
+}
+
 /** Issue #645 - hold `token`'s liveness lock until `release` (or the
  *  page's death). Not awaited: a reload's successor page queues behind its
  *  predecessor's lock, and a queued request already counts as live. */
-function holdTabLock(token: string): () => void {
+function holdTabLock(token: string): TabLock {
+    const lock: TabLock = { held: false, release: () => undefined };
     const locks = lockManager();
-    if (!locks) return () => undefined;
-    let release: () => void = () => undefined;
-    const held = new Promise<void>((resolve) => (release = resolve));
+    if (!locks) return lock;
+    const until = new Promise<void>((resolve) => (lock.release = resolve));
+    lock.held = true;
     void locks
-        .request(TAB_LOCK_PREFIX + token, { mode: 'exclusive' }, () => held)
-        .catch((e: unknown) => console.warn('[event-log] tab liveness lock not held', e));
-    return release;
+        .request(TAB_LOCK_PREFIX + token, { mode: 'exclusive' }, () => until)
+        .catch((e: unknown) => {
+            lock.held = false;
+            console.warn('[event-log] tab liveness lock not held', e);
+        });
+    return lock;
 }
 
 function readStored(): { token: string; db: string | undefined } | undefined {
@@ -260,12 +297,11 @@ export async function claimTabSession(): Promise<TabSession> {
         } catch {
             /* storage blocked: the next reload claims afresh */
         }
-        writeBeat(token, { at: now, instance });
         /* Issue #645 - held for the page's life, before the claim lock is
            released: the next tab to claim sees this one running. */
-        const releaseLock = holdTabLock(token);
-        const stopBeat = startHeartbeat(token, instance);
-        const sweptArchives = await sweepGoneTabs(token, live).catch((e: unknown) => {
+        const lock = holdTabLock(token);
+        const stopBeat = startHeartbeat(token, instance, lock);
+        const sweptArchives = await sweepGoneTabs({ token, db }, live).catch((e: unknown) => {
             console.warn('[event-log] sweeping closed tabs failed', e);
             return 0;
         });
@@ -275,17 +311,23 @@ export async function claimTabSession(): Promise<TabSession> {
             sweptArchives,
             release: () => {
                 stopBeat();
-                releaseLock();
+                lock.release();
             },
         };
     });
 }
 
-/** Beat every `TAB_BEAT_MS` until `pagehide` (or the returned stop). */
-function startHeartbeat(token: string, instance: string): () => void {
+/** Beat now and every `TAB_BEAT_MS` until `pagehide` (or the returned stop). */
+function startHeartbeat(token: string, instance: string, lock: TabLock): () => void {
     const g = globalThis;
     const beat = (left = false): void =>
-        writeBeat(token, { at: Date.now(), instance, ...(left ? { left: true } : {}) });
+        writeBeat(token, {
+            at: Date.now(),
+            instance,
+            ...(left ? { left: true } : {}),
+            ...(lock.held ? { lock: true } : {}),
+        });
+    beat();
     let timer: ReturnType<typeof setInterval> | undefined = setInterval(() => beat(), TAB_BEAT_MS);
     const stop = (): void => {
         if (timer !== undefined) clearInterval(timer);
@@ -310,27 +352,171 @@ function startHeartbeat(token: string, instance: string): () => void {
     return stop;
 }
 
-/** Archive (when unsaved) and delete the databases of tabs that are gone.
- *  Returns how many archive entries were created. */
-async function sweepGoneTabs(selfToken: string, live: Set<string> | undefined): Promise<number> {
+/** A closed tab's log with changes in it that were never saved. */
+export interface ClosedLog {
+    name: string;
+    /** When its page was last there. */
+    closedAt: number;
+}
+
+/** Issue #443 - the closed logs that become an offer now, the latest one last:
+ *  those among the `size` latest of them and of what is `offered` (when it was
+ *  closed) already. The others wait. */
+export function planSweep(
+    closed: readonly ClosedLog[],
+    offered: readonly number[],
+    size = ARCHIVE_RING_SIZE,
+): ClosedLog[] {
+    return [
+        ...offered.map((at) => ({ at, log: undefined })),
+        ...closed.map((log) => ({ at: log.closedAt, log })),
+    ]
+        .sort((a, b) => b.at - a.at)
+        .slice(0, size)
+        .flatMap(({ log }) => log ?? [])
+        .reverse();
+}
+
+/** The offers that hold a place in the ring, the latest closed first. A document
+ *  that was saved as a download gives its own up (#1022). */
+async function offers(): Promise<ArchiveInfo[]> {
+    return (await listArchive()).filter((a) => !a.replaced);
+}
+
+/** The databases of tabs that are gone, the longest closed first. */
+async function goneTabs(self: string, live: Set<string> | undefined): Promise<ClosedLog[]> {
     const now = Date.now();
-    let archived = 0;
-    for (const name of await listSecondaryDbs()) {
-        const token = tokenOf(name);
-        if (token === selfToken || !isTabGone(readBeat(token), now, lockedIn(live, token))) {
-            continue;
+    return (await listSecondaryDbs())
+        .map((name) => ({ name, token: tokenOf(name), beat: readBeat(tokenOf(name)) }))
+        .filter(({ token, beat }) => token !== self && isTabGone(beat, now, lockedIn(live, token)))
+        .map(({ name, beat }) => ({ name, closedAt: beat?.at ?? 0 }))
+        .sort((a, b) => a.closedAt - b.closedAt);
+}
+
+/** The ring is about to take one more: its oldest offer moves into a database of
+ *  its own, as if its tab had only been closed. */
+async function moveOldestOut(): Promise<void> {
+    const oldest = (await offers())[ARCHIVE_RING_SIZE - 1];
+    if (!oldest) return;
+    const token = newId();
+    writeBeat(token, { at: oldest.closedAt, instance: token, left: true });
+    await restoreArchive(oldest.id, secondaryName(token));
+}
+
+/** Issue #443 - a session is about to join the ring: nobody has to go for it. */
+export async function makeRoom(): Promise<void> {
+    await withLock(moveOldestOut);
+}
+
+/** Issue #443 - how many sessions of closed tabs wait for a place among the
+ *  offers. The last look deleted every other database of a closed tab. */
+export async function waitingSessions(self: Pick<TabSession, 'token'>): Promise<number> {
+    return (await goneTabs(self.token, await liveLockNames())).length;
+}
+
+/** Offer what closed tabs left unsaved ({@link planSweep}) and delete the
+ *  databases nobody needs. Under the claim lock: no tab may be coming up on one
+ *  of them. Returns how many offers there are more. */
+async function sweepGoneTabs(
+    self: Pick<TabSession, 'token' | 'db'>,
+    live: Set<string> | undefined,
+): Promise<number> {
+    const gone = await goneTabs(self.token, live);
+    /* The primary is offered by the next tab that takes it. Until then there may
+       be only tabs with databases of their own to see that its owner is gone. */
+    const owner = globalThis.localStorage?.getItem(OWNER_KEY) ?? undefined;
+    if (self.db !== PRIMARY_DB && owner !== undefined && owner !== self.token) {
+        const beat = readBeat(owner);
+        if (isTabGone(beat, Date.now(), lockedIn(live, owner))) {
+            gone.push({ name: PRIMARY_DB, closedAt: beat?.at ?? 0 });
         }
+    }
+    const drop = async (name: string): Promise<void> => {
+        if (name === PRIMARY_DB) return;
+        await deleteLogDb(name);
+        globalThis.localStorage?.removeItem(BEAT_PREFIX + tokenOf(name));
+    };
+    const closed: ClosedLog[] = [];
+    for (const log of gone) {
         try {
-            const status = await inspectActiveLog(name);
-            if (status.clean === false && status.hasContent) {
-                await archiveLog(name);
-                archived += 1;
-            }
-            await deleteLogDb(name);
-            globalThis.localStorage?.removeItem(BEAT_PREFIX + token);
+            const status = await inspectActiveLog(log.name);
+            if (status.clean === false && status.hasContent) closed.push(log);
+            else await drop(log.name);
+        } catch (e: unknown) {
+            console.warn(`[event-log] could not look into ${log.name}`, e);
+        }
+    }
+    if (closed.length === 0) return 0;
+
+    let archived = 0;
+    const offered = (await offers()).map((a) => a.closedAt);
+    for (const { name, closedAt } of planSweep(closed, offered)) {
+        try {
+            await moveOldestOut();
+            await archiveLog(name, { closedAt, empty: name === PRIMARY_DB });
+            archived += 1;
+            await drop(name);
         } catch (e: unknown) {
             console.warn(`[event-log] could not sweep ${name}`, e);
         }
     }
+    const over = Math.max(0, (await listSecondaryDbs()).length - TAB_DBS_MAX);
+    for (const { name } of (await goneTabs(self.token, live)).slice(0, over)) {
+        console.warn(`[event-log] too many closed tabs: ${name} is given up`);
+        await noteGaveWay();
+        await drop(name);
+    }
     return archived;
+}
+
+export interface Sweeper {
+    /** Look now: an offer was decided on, so there is room for another. */
+    look(): Promise<void>;
+    stop(): void;
+}
+
+/**
+ * Issue #443 - look for closed tabs while this one runs, and call `onOffer` when
+ * their unsaved sessions joined the archive. Only the tab somebody looks at does
+ * it, soon after it came into view: a tab closed by mistake is offered where the
+ * user is then, a few seconds later.
+ */
+export function keepSweeping(
+    session: Pick<TabSession, 'token' | 'db'>,
+    onOffer: () => void | Promise<void>,
+): Sweeper {
+    const page = globalThis.document as Document | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const look = async (): Promise<void> => {
+        try {
+            const found = await withLock(async () => sweepGoneTabs(session, await liveLockNames()));
+            if (found > 0) await onOffer();
+        } catch (e: unknown) {
+            console.warn('[event-log] looking for closed tabs failed', e);
+        }
+    };
+    const stop = (): void => {
+        if (timer !== undefined) clearTimeout(timer);
+        timer = undefined;
+    };
+    const lookIn = (ms: number): void => {
+        stop();
+        timer = setTimeout(() => {
+            lookIn(TAB_SWEEP_MS);
+            void look();
+        }, ms);
+    };
+    const onVisibility = (): void => {
+        if (page?.visibilityState === 'hidden') stop();
+        else lookIn(TAB_FIRST_SWEEP_MS);
+    };
+    page?.addEventListener('visibilitychange', onVisibility);
+    onVisibility();
+    return {
+        look,
+        stop: () => {
+            page?.removeEventListener('visibilitychange', onVisibility);
+            stop();
+        },
+    };
 }

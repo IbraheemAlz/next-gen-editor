@@ -276,6 +276,14 @@ describe('previousSessionNotice (#388)', () => {
         expect(n?.detail).toContain('last edit around t100');
     });
 
+    it('says how many older ones wait for a decision (#443)', () => {
+        const detail = (waiting?: number) =>
+            previousSessionNotice([info(waiting ? { waiting } : {}), info({})], fmt)[0]?.detail;
+        expect(detail()).not.toContain('kept, too');
+        expect(detail(1)).toContain(' An older one is kept, too, and offered when you have decided');
+        expect(detail(4)).toContain(' 4 older ones are kept, too, ');
+    });
+
     it('says how many older ones are gone, when any is (#653)', () => {
         const detail = (...gaveWay: number[]) =>
             previousSessionNotice(gaveWay.map((n) => info({ gaveWay: n })), fmt)[0]?.detail;
