@@ -318,15 +318,29 @@ impl DocumentTree {
             None
         };
         let original = self.paragraph_at_path(&at.path).cloned();
+        /* Issue #1110 — struck text is no text: what Enter makes of the
+        paragraph without it. */
+        let halves = self.halves_when_accepted(&at);
         let mut out = self.split_paragraph(at);
         if let Some(path) = target {
             /* Issue #677 — the original mark's paragraph (the right half)
             records the next-style switch, if any. */
             let right_path = bump_last_block_index(&path);
             let review = Some(ReviewStamp { author, date });
+            let new_line = out
+                .paragraph_at_path(&path)
+                .is_some_and(|p| p.text.is_empty());
             let right = original.as_ref().and_then(|original| {
                 let mut right = out.paragraph_at_path(&right_path)?.clone();
-                right.settle_props_change(original, review).then_some(right)
+                if let Some((_, like)) = &halves {
+                    /* A rejection takes the look of the mark from the text in
+                    front of it, or from here: then it is on the record. */
+                    let of_text_in_front = right.text.is_empty() && !new_line;
+                    let mark = if of_text_in_front { like } else { original };
+                    right.mark_style = mark.mark_style.clone();
+                }
+                let settled = right.settle_props_change(original, review);
+                (settled || halves.is_some()).then_some(right)
             });
             /* The new mark looks like the old one, and what is pending about
             that look is pending here too: a rejection finds the first one
@@ -343,12 +357,18 @@ impl DocumentTree {
             let mut blocks = out.blocks.clone();
             let _ = mutate_paragraph_in_top(&mut blocks, &path, |p| {
                 p.mark_revisions = new_mark;
+                if let Some((like, _)) = halves.as_ref().filter(|_| new_line) {
+                    p.mark_style = like.mark_style.clone();
+                }
                 p.dirty = true;
             });
             if let Some(right) = right {
                 let _ = mutate_paragraph_in_top(&mut blocks, &right_path, |p| *p = right);
             }
             out.blocks = blocks;
+            if let Some(halves) = &halves {
+                out = out.with_halves_set_like(&path, halves, ReviewStamp { author, date });
+            }
         }
         out
     }
@@ -540,9 +560,12 @@ impl DocumentTree {
         {
             return Err(TrackedEditError::NoParagraph);
         }
+        /* Issue #1110 — what is left looks as without review mode. */
+        let like = self.look_behind_deletion(&start, &end);
         let mut out = self.clone();
         let (start, end) = out.tracked_delete_between(&start, &end, author, date, rows)?;
         let (start, end) = (out.settle_pos(start), out.settle_pos(end));
+        let out = out.with_look_behind_deletion(&start, like, ReviewStamp { author, date });
         Ok(TrackedDeletion {
             doc: out.with_list_markers_refreshed(),
             start,

@@ -149,7 +149,7 @@ pub(crate) fn reject(para: &mut Paragraph, cascade: &StyleCascade<'_>, defaults:
 /// paragraph property — the `<w:pPrChange>` element and the paragraph
 /// MARK's `<w:rPr>` (reject keeps the mark's, [`reject`]).
 #[derive(PartialEq)]
-struct PropsState {
+pub(crate) struct PropsState {
     style_id: Option<String>,
     props: ParaProperties,
 }
@@ -180,7 +180,7 @@ impl ParaPropsChange {
 
 impl Paragraph {
     /// The paragraph's current [`PropsState`].
-    fn props_state(&self) -> PropsState {
+    pub(crate) fn props_state(&self) -> PropsState {
         let mut props = without_attachments(self.direct_overrides.clone());
         props.list_item = self.direct_list_binding();
         PropsState {

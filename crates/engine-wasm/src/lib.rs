@@ -6231,8 +6231,18 @@ fn typed_direction_at(
     at: &BridgeBlockPath,
     text: &str,
 ) -> Option<engine::TextDirection> {
-    let p = doc.paragraph_at_path(&bridge_to_engine_path(at.clone()))?;
-    typed_text_direction(keeps_no_text(p, 0), p.props.direction, text)
+    let at = EnginePos::new(bridge_to_engine_path(at.clone()), 0);
+    let p = doc.paragraph_at_path(&at.path)?;
+    if !keeps_no_text(p, 0) {
+        return None;
+    }
+    /* Issue #1110 — nor may the lines it is one paragraph with once every
+    change is accepted hold any. */
+    let (empty, own) = match doc.paragraph_when_accepted(&at) {
+        Some((whole, _)) => (holds_no_text(&whole.text), whole.props.direction),
+        None => (true, p.props.direction),
+    };
+    typed_text_direction(empty, own, text)
 }
 
 /// The base direction an IME composition previews with: the direction the
@@ -6292,8 +6302,12 @@ fn multiline_typed_direction(
     start: &BridgeLogicalPos,
     text: &str,
 ) -> Option<(u32, engine::TextDirection)> {
-    let p = doc.paragraph_at_path(&bridge_to_engine_path(start.path.clone()))?;
-    let tail_empty = keeps_no_text(p, start.offset as usize);
+    let start = to_engine_pos(start.clone());
+    let p = doc.paragraph_at_path(&start.path)?;
+    /* Issue #1110 — as it will be without what is struck. */
+    let whole = doc.paragraph_when_accepted(&start);
+    let (p, from) = whole.as_ref().map_or((p, start.offset), |(p, at)| (p, *at));
+    let tail_empty = keeps_no_text(p, from as usize);
     text.split('\n').enumerate().find_map(|(i, line)| {
         let was_empty = if i == 0 {
             keeps_no_text(p, 0)
@@ -23326,14 +23340,18 @@ impl Engine {
         start: &BridgeLogicalPos,
         end: BridgeLogicalPos,
     ) -> Result<(engine::DocumentTree, BridgeLogicalPos), Box<Event>> {
+        /* Issue #1110 — with review mode on the text goes in front of what is
+        struck: that line is set like the paragraph the text will be in. */
+        let ready = |doc: &DocumentTree, at: &EnginePos| {
+            self.with_review(|r| r.map_or_else(|| doc.clone(), |r| doc.ready_for_insertion(at, r)))
+        };
         if *start == end {
-            return Ok((doc.clone(), start.clone()));
+            return Ok((ready(doc, &to_engine_pos(start.clone())), start.clone()));
         }
         let rows = self.row_delete_for_key(doc, start, &end, true);
         if self.tracking_changes {
-            return self
-                .tracked_delete_rows(cmd, doc, start, &end, rows)
-                .map(|t| (t.doc, to_bridge_pos(t.start)));
+            let t = self.tracked_delete_rows(cmd, doc, start, &end, rows)?;
+            return Ok((ready(&t.doc, &t.start), to_bridge_pos(t.start)));
         }
         /* Issue #862 — text over the edge of a content control goes in on
         the side the range starts on. */
@@ -39172,6 +39190,9 @@ mod review_random_tests;
 /* Issue #1102 — what leaves the document holds no struck text. */
 #[cfg(test)]
 mod taken_away_tests;
+/* Issue #1110 — how a line looks that is typed or parted over struck text. */
+#[cfg(test)]
+mod review_look_tests;
 
 /// Issue #922 — random documents for the equality tests of the shortcuts.
 #[cfg(test)]

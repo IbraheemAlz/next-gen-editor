@@ -45,6 +45,15 @@ paths:
   a sort and a field update (#1095).
 - **What Word does not record, we do not either:** a picture's size, place and
   wrap, which header a section shows, mirrored margins, odd and even headers.
+- **Whoever comes to decide the look of a joined paragraph takes it over (#1110,
+  `engine/src/joined_look.rs`).** Struck marks stay, so what is one paragraph
+  once accepted stands on the page as several, and the first of them with text
+  that stays gives it its look (`Paragraph::concat`). Text in front of struck
+  text, both halves of an Enter and what a deletion leaves are therefore set, on
+  the record, as the paragraph is at that moment without review mode. The
+  resolver cannot do it afterwards: a heading typed over and joined later reads
+  the same and stays one. `review_random_tests` holds both ways against each
+  other after every edit.
 - **One harness checks every recorded command**, `review_record_tests::check`:
   Reject All = the package before, byte for byte; Accept All = the command
   without review mode; the same after a reopen; one undo step.

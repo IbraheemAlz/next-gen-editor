@@ -296,6 +296,10 @@ mod page_valign_tests;
 pub use page_valign::PageVAlign;
 #[cfg(test)]
 mod indent_sides_tests;
+/// Issue #1110 — the look of the one paragraph several lines will be.
+mod joined_look;
+#[cfg(test)]
+mod joined_look_tests;
 #[cfg(test)]
 mod paper_size_tests;
 #[cfg(test)]
@@ -12618,34 +12622,11 @@ impl DocumentTree {
         once, by `split_at`, issue #292): Enter inside a reviewer's
         pending insertion used to turn the typed text into plain,
         unreviewable text. */
-        /* Issue #857 — hidden text that ends the paragraph stays in it, and
-        the new one takes the formatting of the text that shows. */
         let layer = self.table_layer_at(&at.path);
         let hidden = self.hidden_text();
         let hidden = hidden.in_table_cell(layer.as_ref());
-        let typed = hidden.typing_style(p, at.offset, &self.char_styles);
-        let offset = hidden.visible(p).past_hidden_tail(at.offset);
+        let ((left, right), offset) = self.enter_halves(p, at.offset, &hidden);
         let at = LogicalPos { offset, ..at };
-        let (left, mut right) = p.split_typing(at.offset, typed);
-        /* Issue #277 — Word's "next style" rule: Enter at the very END
-        of a paragraph gives the NEW paragraph its style's `<w:next>`
-        (Heading 1 → Normal); a split anywhere else keeps the style on
-        both halves (`split_at`). An unknown / absent next keeps the
-        same style. The direct paragraph formatting and the paragraph's
-        OWN list binding survive the switch, exactly as
-        `set_paragraph_style` keeps them; a list only the old style bound
-        (a numbered heading) is left behind (issue #630), as in Word. */
-        if p.snap_offset(at.offset) as usize == p.text.len()
-            && let Some(next) = self.next_style_after(right.style_id.as_deref())
-        {
-            /* Issue #747 — the next style is APPLIED to the new paragraph:
-            its mark's direct formatting goes like any paragraph's (Word,
-            oracle M7: Ctrl+A, 10 pt on a heading, Enter at its end → a
-            Normal paragraph at Normal's size). */
-            right = right.reset_direct_formatting_for_style();
-            right.style_id = Some(next);
-            recompute_paragraph_props(&mut right, &self.styles, &self.style_defaults);
-        }
         replace_block_in_top(&mut blocks, &at.path, Block::Paragraph(left));
         insert_block_after_path_in_top(&mut blocks, &at.path, Block::Paragraph(right));
         let mut split = Self {

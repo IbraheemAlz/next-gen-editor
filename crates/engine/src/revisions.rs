@@ -816,7 +816,7 @@ fn merge_pair(head: &Paragraph, tail: &Paragraph) -> Paragraph {
 /// [`DocumentTree::resolve_all_revisions`] step 1); the others stay
 /// pending and shift with the removed text. Returns the text edits
 /// performed, in order, for the caller's anchor remap.
-fn resolve_text_revisions(
+pub(crate) fn resolve_text_revisions(
     para: &mut Paragraph,
     accept: bool,
     pick: impl Fn(usize) -> bool,
