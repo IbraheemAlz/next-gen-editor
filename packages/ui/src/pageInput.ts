@@ -8,6 +8,7 @@
  * knows (`cmd.goToPage`).
  */
 import type { PageCount } from '@nge/core';
+import { t, tn } from './language';
 import { toWesternDigits } from './typedNumber';
 
 export type PageInput = { page: number } | { refusal: string };
@@ -15,23 +16,20 @@ export type PageInput = { page: number } | { refusal: string };
 /** Far more pages than any document has; past it the number is not sent. */
 const PAGE_LIMIT = 1_000_000;
 
-function pagesText(n: number): string {
-    return n === 1 ? '1 page' : `${n} pages`;
-}
 
 /** Why page `page` is not in the document. `count` as far as it is known. */
 export function noSuchPage(page: number, count: PageCount | undefined): string {
     return count?.complete
-        ? `This document has ${pagesText(count.laid)}.`
-        : `This document has no page ${page}.`;
+        ? tn(count.laid, 'This document has 1 page.', 'This document has {n} pages.')
+        : t('This document has no page {page}.', { page });
 }
 
 export function parsePageInput(raw: string, count: PageCount | undefined): PageInput {
     const text = toWesternDigits(raw).trim();
-    if (text === '') return { refusal: 'Type a page number.' };
-    if (!/^\d+$/.test(text)) return { refusal: 'Type the page as a number, for example 3.' };
+    if (text === '') return { refusal: t('Type a page number.') };
+    if (!/^\d+$/.test(text)) return { refusal: t('Type the page as a number, for example 3.') };
     const page = Number(text);
-    if (page === 0) return { refusal: 'Page numbers start at 1.' };
+    if (page === 0) return { refusal: t('Page numbers start at 1.') };
     if (page > PAGE_LIMIT || (count?.complete === true && page > count.laid)) {
         return { refusal: noSuchPage(page, count) };
     }

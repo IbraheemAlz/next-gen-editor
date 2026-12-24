@@ -18,6 +18,7 @@ import { useEngine } from '@nge/core';
 import { Dialog } from './Dialog';
 import { refusalText } from './ErrorToast';
 import { focusEditorInput } from './focus';
+import { t } from './language';
 import { measureLabel, type FieldUnit } from './measure';
 import { MeasureField } from './MeasureField';
 import {
@@ -86,8 +87,8 @@ export const PictureSizeDialog: Component<PictureSizeDialogProps> = (props) => {
         refused = true;
         setMessage(text);
     };
-    const range = (what: string, min: number, max: number, unit: FieldUnit) => () =>
-        refuse(`Enter ${what} from ${measureLabel(min, unit)} to ${measureLabel(max, unit)}.`);
+    const range = (wanted: string, min: number, max: number, unit: FieldUnit) => () =>
+        refuse(t(wanted, { min: measureLabel(min, unit), max: measureLabel(max, unit) }));
 
     const apply = async () => {
         const p = picture();
@@ -106,12 +107,12 @@ export const PictureSizeDialog: Component<PictureSizeDialogProps> = (props) => {
     return (
         <Dialog
             open={props.open && draft() !== undefined}
-            title="Size and Position"
+            title={t('Size and Position')}
             onClose={close}
             footer={
                 <>
                     <button class="nge-btn" type="button" onClick={close}>
-                        Cancel
+                        {t('Cancel')}
                     </button>
                     <button
                         class="nge-btn nge-btn--primary"
@@ -122,7 +123,7 @@ export const PictureSizeDialog: Component<PictureSizeDialogProps> = (props) => {
                         onPointerDown={newPress}
                         onKeyDown={newPress}
                     >
-                        OK
+                        {t('OK')}
                     </button>
                 </>
             }
@@ -141,10 +142,10 @@ export const PictureSizeDialog: Component<PictureSizeDialogProps> = (props) => {
                     >
                         <fieldset class="nge-picture-size">
                             <legend class="nge-form__sublabel nge-picture-size__legend">
-                                Size
+                                {t('Size')}
                             </legend>
                             <label class="nge-form__label" for={`${id}-height`}>
-                                Height (in)
+                                {t('Height (in)')}
                             </label>
                             <MeasureField
                                 id={`${id}-height`}
@@ -155,14 +156,14 @@ export const PictureSizeDialog: Component<PictureSizeDialogProps> = (props) => {
                                 autofocus
                                 onCommit={(v) => edit(withSide(d(), 'height', v))}
                                 onReject={range(
-                                    'a height',
+                                    'Enter a height from {min} to {max}.',
                                     MIN_SIDE_PT,
                                     longestSide(d(), 'height'),
                                     'in',
                                 )}
                             />
                             <label class="nge-form__label" for={`${id}-width`}>
-                                Width (in)
+                                {t('Width (in)')}
                             </label>
                             <MeasureField
                                 id={`${id}-width`}
@@ -172,7 +173,7 @@ export const PictureSizeDialog: Component<PictureSizeDialogProps> = (props) => {
                                 max={longestSide(d(), 'width')}
                                 onCommit={(v) => edit(withSide(d(), 'width', v))}
                                 onReject={range(
-                                    'a width',
+                                    'Enter a width from {min} to {max}.',
                                     MIN_SIDE_PT,
                                     longestSide(d(), 'width'),
                                     'in',
@@ -186,11 +187,11 @@ export const PictureSizeDialog: Component<PictureSizeDialogProps> = (props) => {
                                         edit({ ...d(), lockAspect: e.currentTarget.checked })
                                     }
                                 />
-                                <span>Lock aspect ratio</span>
+                                <span>{t('Lock aspect ratio')}</span>
                             </label>
                             <Show when={picture()?.canTurn}>
                                 <label class="nge-form__label" for={`${id}-angle`}>
-                                    Rotation (°)
+                                    {t('Rotation (°)')}
                                 </label>
                                 <MeasureField
                                     id={`${id}-angle`}
@@ -199,14 +200,19 @@ export const PictureSizeDialog: Component<PictureSizeDialogProps> = (props) => {
                                     min={-360}
                                     max={360}
                                     onCommit={(v) => edit({ ...d(), degrees: v })}
-                                    onReject={range('an angle', -360, 360, '°')}
+                                    onReject={range(
+                                        'Enter an angle from {min} to {max}.',
+                                        -360,
+                                        360,
+                                        '°',
+                                    )}
                                 />
                             </Show>
                         </fieldset>
                         <Show when={picture()?.hasFile}>
                             <fieldset class="nge-picture-size">
                                 <legend class="nge-form__sublabel nge-picture-size__legend">
-                                    Crop from (% of the picture)
+                                    {t('Crop from (% of the picture)')}
                                 </legend>
                                 <For each={CROPS}>
                                     {(c) => (
@@ -215,7 +221,7 @@ export const PictureSizeDialog: Component<PictureSizeDialogProps> = (props) => {
                                                 class="nge-form__label"
                                                 for={`${id}-crop-${c.side}`}
                                             >
-                                                {c.label}
+                                                {t(c.label)}
                                             </label>
                                             <MeasureField
                                                 id={`${id}-crop-${c.side}`}
@@ -228,14 +234,16 @@ export const PictureSizeDialog: Component<PictureSizeDialogProps> = (props) => {
                                                     if (next) edit(next);
                                                     else {
                                                         refuse(
-                                                            v > 0
-                                                                ? 'Leave some of the picture.'
-                                                                : 'This makes the picture larger than a page can be.',
+                                                            t(
+                                                                v > 0
+                                                                    ? 'Leave some of the picture.'
+                                                                    : 'This makes the picture larger than a page can be.',
+                                                            ),
                                                         );
                                                     }
                                                 }}
                                                 onReject={() =>
-                                                    refuse('Enter a crop of 100% at most.')
+                                                    refuse(t('Enter a crop of 100% at most.'))
                                                 }
                                             />
                                         </>
@@ -246,10 +254,10 @@ export const PictureSizeDialog: Component<PictureSizeDialogProps> = (props) => {
                         <Show when={picture()?.floating}>
                             <fieldset class="nge-picture-size">
                                 <legend class="nge-form__sublabel nge-picture-size__legend">
-                                    Position
+                                    {t('Position')}
                                 </legend>
                                 <label class="nge-form__label" for={`${id}-horizontal`}>
-                                    Horizontal (in)
+                                    {t('Horizontal (in)')}
                                 </label>
                                 <MeasureField
                                     id={`${id}-horizontal`}
@@ -259,14 +267,14 @@ export const PictureSizeDialog: Component<PictureSizeDialogProps> = (props) => {
                                     max={MAX_DISTANCE_PT}
                                     onCommit={(v) => edit({ ...d(), horizontal: v })}
                                     onReject={range(
-                                        'a distance',
+                                        'Enter a distance from {min} to {max}.',
                                         -MAX_DISTANCE_PT,
                                         MAX_DISTANCE_PT,
                                         'in',
                                     )}
                                 />
                                 <label class="nge-form__label" for={`${id}-vertical`}>
-                                    Vertical (in)
+                                    {t('Vertical (in)')}
                                 </label>
                                 <MeasureField
                                     id={`${id}-vertical`}
@@ -276,7 +284,7 @@ export const PictureSizeDialog: Component<PictureSizeDialogProps> = (props) => {
                                     max={MAX_DISTANCE_PT}
                                     onCommit={(v) => edit({ ...d(), vertical: v })}
                                     onReject={range(
-                                        'a distance',
+                                        'Enter a distance from {min} to {max}.',
                                         -MAX_DISTANCE_PT,
                                         MAX_DISTANCE_PT,
                                         'in',

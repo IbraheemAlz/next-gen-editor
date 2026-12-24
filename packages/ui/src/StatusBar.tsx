@@ -29,6 +29,7 @@ import {
 } from 'solid-js';
 import { createEditorCommands, createEditorState } from '@nge/core';
 import { choiceList } from './choiceList';
+import { t, tn } from './language';
 import { PageCounter } from './PageCounter';
 import { ZoomControls } from './ZoomControls';
 import { Icon } from './icons';
@@ -96,10 +97,12 @@ export const StatusBar: Component<StatusBarProps> = (props) => {
     createEffect(on(selecting, (yes) => void (yes && refresh()), { defer: true }));
     /** `104 words`, or `3 of 104 words` while words are selected. */
     const words = (): string => {
-        const total = state.stats()?.word_count ?? '–';
+        const total = state.stats()?.word_count;
         const selected = state.selectionWords();
-        const unit = total === 1 ? 'word' : 'words';
-        return selected ? `${selected} of ${total} ${unit}` : `${total} ${unit}`;
+        const said = { n: total ?? '–', selected: selected ?? 0 };
+        return selected
+            ? tn(total ?? 0, '{selected} of 1 word', '{selected} of {n} words', said)
+            : tn(total ?? 0, '1 word', '{n} words', said);
     };
 
     const applyLanguage = async (v: string) => {
@@ -113,16 +116,18 @@ export const StatusBar: Component<StatusBarProps> = (props) => {
             <div class="nge-statusbar__group">
                 <PageCounter pageInView={props.pageInView} />
                 <Show when={(state.sectionGeometry()?.section_count ?? 1) > 1}>
-                    <span class="nge-statusbar__stat" title="The section the caret is in">
-                        Section {(state.sectionGeometry()?.section_index ?? 0) + 1} of{' '}
-                        {state.sectionGeometry()?.section_count}
+                    <span class="nge-statusbar__stat" title={t('The section the caret is in')}>
+                        {t('Section {section} of {count}', {
+                            section: (state.sectionGeometry()?.section_index ?? 0) + 1,
+                            count: state.sectionGeometry()?.section_count ?? 1,
+                        })}
                     </span>
                 </Show>
                 {/* Off: it changes with every word that is typed. */}
                 <span
                     class="nge-statusbar__stat"
                     aria-live="off"
-                    title="Words, without headers, footers, text boxes and tracked deletions"
+                    title={t('Words, without headers, footers, text boxes and tracked deletions')}
                 >
                     {words()}
                 </span>
@@ -135,14 +140,14 @@ export const StatusBar: Component<StatusBarProps> = (props) => {
                     <Icon name="language" size={16} />
                     <select
                         class="nge-select nge-statusbar__select"
-                        aria-label="Language"
+                        aria-label={t('Language')}
                         disabled={languageGate.locked()}
-                        title={languageGate.title('Language of the selected text')}
+                        title={languageGate.title(t('Language of the selected text'))}
                         value={lang()}
                         {...choiceList((value) => void applyLanguage(value))}
                     >
                         {LANGUAGES.map((l) => (
-                            <option value={l.value}>{l.label}</option>
+                            <option value={l.value}>{t(l.label)}</option>
                         ))}
                     </select>
                 </label>

@@ -7,6 +7,7 @@
  * (`tools/harness-fonts/tests/{symbols,emoji}.rs`) lay each one out and fail
  * for one that would be invisible in the document.
  */
+import { interfaceLanguage } from '@nge/core';
 import emoji from './emoji.json';
 import symbols from './symbols.json';
 
@@ -15,6 +16,8 @@ export interface SymbolEntry {
     /** Its hex code points, each at least four digits, a space between. */
     readonly code: string;
     readonly name: string;
+    /** Its Arabic name ([`symbolName`] chooses). */
+    readonly ar: string;
     /** What its button says when the character itself paints nothing. */
     readonly label?: string | undefined;
     /** Further words the search finds it by. */
@@ -34,9 +37,10 @@ export interface SymbolTable {
     /** The entry for `char`; `undefined` when it is not offered. */
     of(char: string): SymbolEntry | undefined;
     /**
-     * The symbols `query` finds: every word of it starts a word of the name
-     * (or of the further words). `U+20C1`, `20C1` and the character itself
-     * find it too. Names that begin with what was typed come first.
+     * The symbols `query` finds: every word of it starts a word of one of the
+     * names, English and Arabic (or of the further words). `U+20C1`, `20C1`
+     * and the character itself find it too. Names that begin with what was
+     * typed come first.
      */
     find(query: string): SymbolEntry[];
 }
@@ -44,6 +48,7 @@ export interface SymbolTable {
 interface TableRow {
     code: string;
     name: string;
+    ar: string;
     label?: string;
     words?: string;
 }
@@ -56,6 +61,7 @@ const entryOf = (row: TableRow): SymbolEntry => ({
     char: String.fromCodePoint(...row.code.split(' ').map((code) => Number.parseInt(code, 16))),
     code: row.code,
     name: row.name,
+    ar: row.ar,
     label: row.label,
     words: row.words,
 });
@@ -80,7 +86,8 @@ function symbolTable(id: string, file: TableFile): SymbolTable {
     const searched = all.map((entry) => ({
         entry,
         name: wordsOf(entry.name),
-        words: wordsOf(`${entry.name} ${entry.words ?? ''}`),
+        ar: wordsOf(entry.ar),
+        words: wordsOf(`${entry.name} ${entry.ar} ${entry.words ?? ''}`),
     }));
     return {
         id,
@@ -106,8 +113,8 @@ function symbolTable(id: string, file: TableFile): SymbolTable {
                     (wanted.length > 0 &&
                         wanted.every((want) => words.some((word) => word.startsWith(want)))),
             );
-            const rank = ({ entry, name }: (typeof searched)[number]) =>
-                entry === exact || entry.code === code ? 0 : starts(name) ? 1 : 2;
+            const rank = ({ entry, name, ar }: (typeof searched)[number]) =>
+                entry === exact || entry.code === code ? 0 : starts(name) || starts(ar) ? 1 : 2;
             return found.sort((a, b) => rank(a) - rank(b)).map(({ entry }) => entry);
         },
     };
@@ -115,6 +122,10 @@ function symbolTable(id: string, file: TableFile): SymbolTable {
 
 export const SYMBOLS: SymbolTable = symbolTable('symbols', symbols);
 export const EMOJI: SymbolTable = symbolTable('emoji', emoji);
+
+/** The symbol's name in the language of the interface. */
+export const symbolName = (entry: SymbolEntry): string =>
+    interfaceLanguage() === 'ar' ? entry.ar : entry.name;
 
 /** What a symbol's button shows: a combining mark sits on a dotted circle. */
 export const symbolFace = (entry: SymbolEntry): string =>

@@ -21,6 +21,7 @@ import {
 } from '@nge/core';
 import { createMenu } from './createMenu';
 import { Chevron, Icon, type IconName } from './icons';
+import { t } from './language';
 import { protectionGate } from './protectionGate';
 
 const ListButton: Component<{
@@ -70,7 +71,7 @@ export const ListButtons: Component = () => {
     return (
         <>
             <ListButton
-                label="Bulleted list"
+                label={t('Bulleted list')}
                 icon="bullets"
                 kind="Bullet"
                 op="BulletList"
@@ -78,7 +79,7 @@ export const ListButtons: Component = () => {
             />
             <div class="nge-split">
                 <ListButton
-                    label="Numbered list"
+                    label={t('Numbered list')}
                     icon="numbering"
                     kind="Number"
                     op="NumberedList"
@@ -87,8 +88,8 @@ export const ListButtons: Component = () => {
                 <button
                     class="nge-btn nge-split__arrow"
                     type="button"
-                    aria-label="Numbering options"
-                    title={gate.title('Numbering options')}
+                    aria-label={t('Numbering options')}
+                    title={gate.title(t('Numbering options'))}
                     disabled={state.selection() === undefined || gate.locked()}
                     {...menu.trigger}
                 >
@@ -105,14 +106,18 @@ export const ListButtons: Component = () => {
                                         role="menuitem"
                                         disabled={!inList()}
                                         title={
-                                            inList() ? choice.title : 'Place the caret in a list item'
+                                            t(
+                                                inList()
+                                                    ? choice.title
+                                                    : 'Place the caret in a list item',
+                                            )
                                         }
                                         onClick={() => {
                                             menu.close();
                                             void cmd.setListNumbering(choice.mode);
                                         }}
                                     >
-                                        {choice.label}
+                                        {t(choice.label)}
                                     </button>
                                 </li>
                             )}
@@ -133,13 +138,13 @@ export const RemoveListButton: Component = () => {
         <button
             class="nge-btn"
             type="button"
-            aria-label="Remove list"
-            title={gate.title('Remove the bullet or number from the selected paragraphs')}
+            aria-label={t('Remove list')}
+            title={gate.title(t('Remove the bullet or number from the selected paragraphs'))}
             disabled={state.selection() === undefined || gate.locked()}
             onClick={() => void cmd.toggleList('Off')}
         >
             <Icon name="list-remove" />
-            <span class="nge-btn__word">Remove list</span>
+            <span class="nge-btn__word">{t('Remove list')}</span>
         </button>
     );
 };

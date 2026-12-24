@@ -10,7 +10,7 @@
 
 /* A picture of a reading direction (an indent, a list, undo) turns round with
    the shell. */
-[dir="rtl"] .nge-icon--mirror {
+.nge-icon--mirror:dir(rtl) {
     transform: scaleX(-1);
 }
 

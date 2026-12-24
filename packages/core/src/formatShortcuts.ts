@@ -1,6 +1,6 @@
 /**
- * Issue #848 — Word's formatting shortcuts, and the breaks (issues #871 /
- * #1041), as ONE table. The host's key
+ * Issue #848 — Word's formatting shortcuts, the breaks (issues #871 / #1041)
+ * and the new comment (issue #1280), as ONE table. The host's key
  * handler asks {@link formatShortcut} what a press does; a toolbar button
  * writes its key into its tooltip with {@link withShortcut}, so the two
  * never disagree. The table with its sources is UX_BEHAVIOR_SPEC §IX.
@@ -16,6 +16,7 @@
  * position, so the engine acts on its LIVE selection and a key pressed
  * right after typing needs no state of the shell's.
  */
+import { t } from './i18n';
 import { shortcutChord, shortcutCode, typesAltGrCharacter, type ChordKeyEvent } from './keyChord';
 import type { Command, FormattingToggle, SelectionFormat } from './types';
 
@@ -32,7 +33,7 @@ type Mods = 'ctrl' | 'ctrl-shift' | 'ctrl-alt' | 'cmd-shift' | 'alt' | 'alt-shif
 interface Row {
     /** The first chord a platform has is the one the tooltip shows. */
     readonly keys: readonly (readonly [Mods, string])[];
-    readonly run: Command | 'font-dialog';
+    readonly run: Command | 'font-dialog' | 'new-comment';
 }
 
 const op = (what: SelectionFormat): Command => ({ type: 'FORMAT_SELECTION', op: what });
@@ -100,6 +101,7 @@ const TABLE = {
         run: type('\u2011'),
     },
     'optional-hyphen': { keys: [['ctrl-alt', 'Minus']], run: type('\u00ad') },
+    'new-comment': { keys: [['ctrl-alt', 'KeyM']], run: 'new-comment' },
     'page-break': {
         keys: [
             ['ctrl', 'Enter'],
@@ -118,7 +120,7 @@ const TABLE = {
 } as const satisfies Readonly<Record<string, Row>>;
 
 export type FormatShortcutId = keyof typeof TABLE;
-/** What a formatting key does: post this command, or open a dialog. */
+/** What a key does: post this command, or open a dialog or box. */
 export type FormatShortcutAction = Row['run'];
 
 const ROWS: Readonly<Record<FormatShortcutId, Row>> = TABLE;
@@ -217,5 +219,5 @@ export function formatShortcutLabel(id: FormatShortcutId, apple = onApple()): st
 /** `title` with the shortcut behind it: `Bold (Ctrl+B)`. */
 export function withShortcut(title: string, id: FormatShortcutId, apple = onApple()): string {
     const label = formatShortcutLabel(id, apple);
-    return label ? `${title} (${label})` : title;
+    return label ? t('{what} ({keys})', { what: title, keys: label }) : title;
 }

@@ -9,6 +9,7 @@ import type { EngineHandle } from './EngineProvider';
 
 export type UiRequest =
     | 'font-dialog'
+    | 'new-comment'
     /* The card of the link at the caret (issue #891). */
     | 'link-card'
     | 'page-setup'
