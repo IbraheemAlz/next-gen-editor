@@ -20,7 +20,7 @@ use crate::parts::endnotes::parse_endnotes_xml;
 use crate::parts::footer::parse_footer_xml;
 use crate::parts::footnotes::parse_footnotes_xml;
 use crate::parts::header::parse_header_xml;
-use crate::parts::numbering::parse_numbering_xml;
+use crate::parts::numbering::{link_list_styles, parse_numbering_xml};
 use crate::parts::rels::{parse_rels_xml, resolve_target};
 use crate::parts::styles::{StyleTable, parse_styles_xml};
 use crate::style_resolver::StyleResolver;
@@ -511,13 +511,13 @@ fn read_docx_scoped(
     the ONE rule that counts the items and renders their markers (issue
     #803): a second pass over the parsed paragraphs stamps each list
     paragraph's `resolved_marker`. */
-    let numbering = Arc::new(
-        other_entries
-            .iter()
-            .find(|(n, _)| *n == part_names.numbering)
-            .and_then(|(_, b)| parse_numbering_xml(b).ok())
-            .unwrap_or_default(),
-    );
+    let mut numbering = other_entries
+        .iter()
+        .find(|(n, _)| *n == part_names.numbering)
+        .and_then(|(_, b)| parse_numbering_xml(b).ok())
+        .unwrap_or_default();
+    link_list_styles(&mut numbering, &style_table);
+    let numbering = Arc::new(numbering);
     if !numbering.num_instances.is_empty() {
         /* `im::Vector` clones cheaply; we collect into a Vec to mutate
         in-place. `resolve_story_markers` only writes the derived
@@ -797,6 +797,7 @@ fn read_docx_scoped(
     let undefined: Vec<u32> = document
         .referenced_num_ids()
         .into_iter()
+        .chain(numbering.style_nums.values().copied())
         .filter(|id| !numbering.num_instances.contains_key(id))
         .collect();
     if !undefined.is_empty() {

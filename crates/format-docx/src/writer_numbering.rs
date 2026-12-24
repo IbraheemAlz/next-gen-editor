@@ -30,7 +30,9 @@ use super::{emit_ppr, mint_root, ppr_children, push_escaped_attr, rpr_children};
 use crate::parts::numbering::parse_numbering_xml;
 use crate::schema::ct_rpr::{attr_val, rpr_child_rank};
 use crate::schema::grab_bag::{NamespaceScope, bound_by_root};
-use engine::numbering::{AbstractNum, LvlDef, LvlOverride, NumInstance, NumberingDefinitions};
+use engine::numbering::{
+    AbstractNum, LevelPlace, LvlDef, LvlOverride, NumInstance, NumberingDefinitions,
+};
 use engine::{DocumentTree, ParaProperties};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
@@ -43,19 +45,20 @@ pub(super) fn saved_part(source: Option<&[u8]>, doc: &DocumentTree) -> Option<Ve
     let live = &doc.numbering;
     let Some(source) = source else {
         let saved = live.for_save(None, &doc.referenced_num_ids());
-        return (!saved.num_instances.is_empty()).then(|| built_part(&saved));
+        return (!saved.num_instances.is_empty()).then(|| built_part(live, &saved));
     };
     if !live.dirty {
         return None;
     }
-    let recorded = parse_numbering_xml(source).unwrap_or_default();
+    let mut recorded = parse_numbering_xml(source).unwrap_or_default();
+    recorded.style_nums.clone_from(&live.style_nums);
     let saved = live.for_save(Some(&recorded), &doc.referenced_num_ids());
     if saved.abstract_nums == recorded.abstract_nums
         && saved.num_instances == recorded.num_instances
     {
         return None;
     }
-    Some(patched_part(source, &recorded, &saved).unwrap_or_else(|| built_part(&saved)))
+    Some(patched_part(source, &recorded, &saved).unwrap_or_else(|| built_part(live, &saved)))
 }
 
 /// `xml` with what `saved` adds to `recorded` (what the part reads as) or
@@ -121,8 +124,9 @@ fn insertion(layout: &PartLayout, own: &[u8], after: &[&[u8]], text: String) -> 
 }
 
 /// The part from the model alone, every abstract definition in front of the
-/// nums that name it.
-fn built_part(saved: &NumberingDefinitions) -> Vec<u8> {
+/// nums that name it. A definition holds its levels itself (`live` knows
+/// them): there may be no list style to refer to (issue #887).
+fn built_part(live: &NumberingDefinitions, saved: &NumberingDefinitions) -> Vec<u8> {
     let nothing = NumberingDefinitions::default();
     let source = Source::none(&nothing);
     let mut out = String::from(
@@ -130,7 +134,7 @@ fn built_part(saved: &NumberingDefinitions) -> Vec<u8> {
          <w:numbering xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">",
     );
     for (_, abs) in sorted(&saved.abstract_nums) {
-        out.push_str(&source.abstract_num(abs));
+        out.push_str(&source.abstract_num(&live.standalone(abs)));
     }
     for (_, num) in sorted(&saved.num_instances) {
         out.push_str(&source.num(num));
@@ -270,8 +274,9 @@ impl<'a> Source<'a> {
 
     /// The source `<w:lvl>` the level of `o`, one of `num`'s overrides, was
     /// made from, and what it reads as: the num's own, the one of the num a
-    /// restart copied, else the abstract definition's. A copy may only use
-    /// the prefixes the root binds: its new place has other ancestors.
+    /// restart copied, else the abstract definition's, which may be a list
+    /// style's (issue #887). A copy may only use the prefixes the root binds:
+    /// its new place has other ancestors.
     fn level_source(&self, num: &NumInstance, o: &LvlOverride) -> Option<(&'a str, &'a LvlDef)> {
         let of_num = |id: u32| {
             let overriding = level_key("w:lvlOverride", o.ilvl);
@@ -288,7 +293,12 @@ impl<'a> Source<'a> {
         of_num(num.num_id).or_else(|| {
             o.lvl_from
                 .and_then(of_num)
-                .or_else(|| of_abstract(num.abstract_num_id))
+                .or_else(
+                    || match self.recorded.level_place(num.abstract_num_id, o.ilvl)? {
+                        LevelPlace::Num(id) => of_num(id),
+                        LevelPlace::Definition(id) => of_abstract(id),
+                    },
+                )
                 .filter(|(xml, _)| bound_by_root(xml.as_bytes(), &self.scope))
         })
     }
@@ -505,6 +515,9 @@ fn number_attr(xml: &str, name: &[u8]) -> Option<u32> {
     attr_val(&e, name)?.trim().parse().ok()
 }
 
+#[cfg(test)]
+#[path = "writer_list_style_link_tests.rs"]
+mod list_style_link_tests;
 #[cfg(test)]
 #[path = "writer_numbering_tests.rs"]
 mod tests;

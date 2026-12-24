@@ -31,9 +31,10 @@ pub use crate::list_count::{
     resolve_story_markers,
 };
 pub use crate::list_look::{LvlAlign, LvlSuffix};
+pub use crate::list_style_link::LevelPlace;
 use crate::{DocumentTree, Indent, ParaProperties, SpanStyle, TabStop, counter_format};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 /// `<w:numFmt w:val>` — a level's number / marker format. The ones the
@@ -175,9 +176,25 @@ impl LvlDef {
 pub struct AbstractNum {
     pub id: u32,
     pub levels: Vec<LvlDef>,
+    /// Issue #887 — `<w:styleLink>`: the numbering style (Word's "list
+    /// style") these are the levels of.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub style_link: Option<String>,
+    /// Issue #887 — `<w:numStyleLink>`: the numbering style whose levels this
+    /// definition shows; it has none of its own (`list_style_link`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub num_style_link: Option<String>,
 }
 
 impl AbstractNum {
+    pub fn new(id: u32, levels: Vec<LvlDef>) -> Self {
+        Self {
+            id,
+            levels,
+            ..Self::default()
+        }
+    }
+
     pub fn level(&self, ilvl: u8) -> Option<&LvlDef> {
         self.levels.iter().find(|l| l.ilvl == ilvl)
     }
@@ -185,7 +202,7 @@ impl AbstractNum {
 
 /// The deepest list level. A `<w:lvlOverride>` for another one is not
 /// written: Word refuses the part (MS-OI29500 §17.9.6).
-const MAX_LEVEL: u8 = 8;
+pub(crate) const MAX_LEVEL: u8 = 8;
 
 /// `<w:lvlOverride>` — what one num changes about one level of its
 /// abstract definition.
@@ -272,6 +289,11 @@ pub struct NumberingDefinitions {
     /// id: [`Self::next_num_id`] skips them.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub undefined_nums: BTreeSet<u32>,
+    /// Issue #887 — the num each numbering style of the document names
+    /// (`<w:style w:type="numbering">`, its `<w:numPr>`), by style id: where
+    /// a [`AbstractNum::num_style_link`] leads.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub style_nums: BTreeMap<String, u32>,
     /// Sprint 13 (#12) — `true` once an edit added or changed a definition
     /// ([`Self::start_new_list`], [`Self::restart_list`],
     /// [`Self::shift_list_indent`]). While `false` the writer keeps the
@@ -333,13 +355,9 @@ impl NumberingDefinitions {
     /// over the abstract definition.
     pub fn level_for(&self, num_id: u32, ilvl: u8) -> Option<&LvlDef> {
         let num = self.num_instances.get(&num_id)?;
-        if let Some(ovr) = num.lvl_override(ilvl)
-            && let Some(lvl) = &ovr.lvl
-        {
-            return Some(lvl);
-        }
-        let abs = self.abstract_nums.get(&num.abstract_num_id)?;
-        abs.level(ilvl)
+        num.lvl_override(ilvl)
+            .and_then(|o| o.lvl.as_ref())
+            .or_else(|| self.definition_level(num.abstract_num_id, ilvl))
     }
 
     /// Issue #803 — the definition level `ilvl` of `num_id` COUNTS by: the
@@ -348,16 +366,18 @@ impl NumberingDefinitions {
     /// §17.9.10 b), which only stands in for a level the abstract lacks.
     fn counting_level(&self, num_id: u32, ilvl: u8) -> Option<&LvlDef> {
         let num = self.num_instances.get(&num_id)?;
-        self.abstract_nums
-            .get(&num.abstract_num_id)
-            .and_then(|abs| abs.level(ilvl))
+        self.definition_counts_by(num.abstract_num_id, ilvl)
             .or_else(|| self.level_for(num_id, ilvl))
     }
 
     /// Issue #803 — where level `ilvl` of `num_id`'s list starts when no
-    /// start override says otherwise (1 for a level nothing defines).
+    /// start override of its own says otherwise (1 for a level nothing
+    /// defines); a list style's num may (#887).
     pub fn level_start(&self, num_id: u32, ilvl: u8) -> i32 {
-        self.counting_level(num_id, ilvl).map_or(1, |l| l.start)
+        let num = self.num_instances.get(&num_id);
+        num.and_then(|n| self.style_start(n.abstract_num_id, ilvl))
+            .or_else(|| Some(self.counting_level(num_id, ilvl)?.start))
+            .unwrap_or(1)
     }
 
     /// Issue #803 — does level `ilvl` of `num_id`'s list start anew after an
@@ -407,14 +427,13 @@ impl NumberingDefinitions {
             ListSynthesisKind::Bullet => self
                 .abstract_nums
                 .iter()
-                .filter(|(_, a)| a.levels == stock)
+                .filter(|(_, a)| a.levels == stock && !a.is_of_a_style())
                 .map(|(id, _)| *id)
                 .min(),
         };
         let abstract_num_id = borrowed.unwrap_or_else(|| {
             let id = self.next_abstract_id();
-            self.abstract_nums
-                .insert(id, AbstractNum { id, levels: stock });
+            self.abstract_nums.insert(id, AbstractNum::new(id, stock));
             id
         });
         self.add_num(abstract_num_id, Vec::new())
@@ -466,15 +485,11 @@ impl NumberingDefinitions {
     pub fn restart_list(&mut self, num_id: u32, ilvl: u8) -> Option<u32> {
         let source = self.num_instances.get(&num_id)?;
         let abs = self.abstract_nums.get(&source.abstract_num_id)?;
-        let levels: BTreeSet<u8> = abs
-            .levels
-            .iter()
-            .map(|l| l.ilvl)
-            .chain(source.overrides.iter().map(|o| o.ilvl))
-            .filter(|&level| level <= MAX_LEVEL)
-            .collect();
-        let overrides = levels
-            .into_iter()
+        let overrides = (0..=MAX_LEVEL)
+            .filter(|&level| {
+                source.lvl_override(level).is_some()
+                    || self.definition_level(abs.id, level).is_some()
+            })
             .map(|level| {
                 let own = source.lvl_override(level).filter(|o| o.lvl.is_some());
                 LvlOverride {
@@ -516,9 +531,11 @@ impl NumberingDefinitions {
     /// would cross the margin; every indent stays inside Word's 22 in.
     ///
     /// Issue #803 — only that list moves, and it keeps counting where it
-    /// did: when another num shares its abstract definition the moved
-    /// levels become the num's own (`<w:lvlOverride><w:lvl>`); an abstract
-    /// definition of its own would take the num out of the shared count.
+    /// did: when another num shares its abstract definition, or the levels
+    /// are a numbering style's (#887), the moved levels become the num's own
+    /// (`<w:lvlOverride><w:lvl>`); an abstract definition of its own would
+    /// take the num out of the shared count. (The num a list style itself
+    /// names takes the lists of the style along.)
     /// `false` when nothing moves. Sets `self.dirty` when something does.
     pub fn shift_list_indent(&mut self, num_id: u32, ilvl: u8, delta: i8) -> bool {
         let max = crate::point_bounds::MAX_POINT_FIELD_TWIPS;
@@ -526,12 +543,8 @@ impl NumberingDefinitions {
             return false;
         };
         let abs_id = num.abstract_num_id;
-        let Some(abs) = self.abstract_nums.get(&abs_id) else {
-            return false;
-        };
-        let levels: Vec<Indent> = abs
-            .levels
-            .iter()
+        let levels: Vec<Indent> = self
+            .definition_levels(abs_id)
             .map(|l| l.indent)
             .chain(
                 num.overrides
@@ -562,10 +575,13 @@ impl NumberingDefinitions {
         if shift == 0 {
             return false;
         }
-        let shared = self
-            .num_instances
-            .values()
-            .any(|n| n.num_id != num_id && n.abstract_num_id == abs_id);
+        let definition = self.abstract_nums.get(&abs_id);
+        let shared = definition.is_some_and(AbstractNum::is_of_a_style)
+            || self
+                .num_instances
+                .values()
+                .any(|n| n.num_id != num_id && n.abstract_num_id == abs_id);
+        let shown: Vec<LvlDef> = self.definition_levels(abs_id).cloned().collect();
         let (Some(abs), Some(num)) = (
             self.abstract_nums.get_mut(&abs_id),
             self.num_instances.get_mut(&num_id),
@@ -573,10 +589,8 @@ impl NumberingDefinitions {
             return false;
         };
         if shared {
-            for level in abs.levels.iter().filter(|l| l.ilvl <= MAX_LEVEL) {
-                num.override_entry(level.ilvl)
-                    .lvl
-                    .get_or_insert_with(|| level.clone());
+            for level in shown {
+                num.override_entry(level.ilvl).lvl.get_or_insert(level);
             }
         }
         let own = num.overrides.iter_mut().filter_map(|o| o.lvl.as_mut());
@@ -635,6 +649,7 @@ impl NumberingDefinitions {
             abstract_nums,
             num_instances,
             undefined_nums: self.undefined_nums.clone(),
+            style_nums: self.style_nums.clone(),
             dirty: self.dirty,
         }
     }
@@ -821,7 +836,7 @@ mod tests {
             (3, stock_bullet_levels()),
             (7, stock_bullet_levels()),
         ] {
-            defs.abstract_nums.insert(id, AbstractNum { id, levels });
+            defs.abstract_nums.insert(id, AbstractNum::new(id, levels));
         }
         let number = defs.start_new_list(ListSynthesisKind::Number);
         let abs = defs.num_instances[&number].abstract_num_id;
@@ -853,13 +868,9 @@ mod tests {
     fn a_save_writes_the_source_and_what_the_document_uses() {
         let mut source = NumberingDefinitions::default();
         let unused = source.start_new_list(ListSynthesisKind::Number);
-        source.abstract_nums.insert(
-            40,
-            AbstractNum {
-                id: 40,
-                levels: Vec::new(),
-            },
-        );
+        source
+            .abstract_nums
+            .insert(40, AbstractNum::new(40, Vec::new()));
         let mut live = source.clone();
         let kept = live.start_new_list(ListSynthesisKind::Number);
         let dropped = live.start_new_list(ListSynthesisKind::Number);

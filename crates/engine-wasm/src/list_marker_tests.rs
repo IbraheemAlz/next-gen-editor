@@ -7,8 +7,8 @@ use super::super::story_tab_tests::{apply, engine_with};
 use super::super::*;
 use engine::numbering::{LvlAlign, LvlDef, LvlSuffix};
 use format_docx::test_fixtures::{
-    LIST_LOOK_TEXTS, LIST_NUMBER_ITEMS, LIST_NUMBER_TEXT, list_numbers_docx,
-    lists_and_headings_docx,
+    LIST_LOOK_TEXTS, LIST_NUMBER_ITEMS, LIST_NUMBER_TEXT, LIST_STYLE_LINK_ITEMS, list_numbers_docx,
+    list_style_link_docx, lists_and_headings_docx,
 };
 use layout::MarkerBox;
 
@@ -169,6 +169,41 @@ fn a_number_looks_like_its_mark_and_its_level() {
     starts out in the gutter. */
     let hidden = at("a hidden mark");
     assert_eq!(extent(hidden, &hidden.lines[0]).0, 18.0);
+}
+
+/// Issue #887 — a list made with a Word list style has its number, its place
+/// and its look from the style's definition, before and after an edit.
+#[test]
+fn a_list_in_a_list_style_shows_the_styles_numbers() {
+    let mut e = engine_with(read(&list_style_link_docx()));
+    let expected = LIST_STYLE_LINK_ITEMS.map(|(_, _, marker)| marker.map(String::from));
+    let shown = |e: &Engine| -> Vec<Option<String>> {
+        let pages = pages_of(e);
+        let markers = body(&pages).into_iter().map(|p| p.marker.as_ref());
+        markers.map(|m| m.map(|m| m.text.clone())).collect()
+    };
+    assert_eq!(shown(&e), expected);
+    let pages = pages_of(&e);
+    let section = body(&pages)[1].marker.clone().expect("a number");
+    assert_eq!(look(&section), (RED, 10.0, true, false, false));
+
+    /* Enter at the start of the first item: an "Article I." of its own. */
+    apply(&mut e, Command::SplitParagraph { at: None });
+    let mut after = shown(&e);
+    assert_eq!(after.len(), expected.len() + 1);
+    after.truncate(6);
+    let after: Vec<&str> = after.iter().flatten().map(String::as_str).collect();
+    assert_eq!(
+        after,
+        [
+            "Article I.",
+            "Article II.",
+            "Section 2.01",
+            "Section 2.02",
+            "Article III.",
+            "Article I."
+        ]
+    );
 }
 
 /// Issue #916 — whoever tells the numbers gives the ones the page shows: the

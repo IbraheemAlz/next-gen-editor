@@ -40,7 +40,7 @@ use std::collections::{HashMap, HashSet};
 use text_pipeline::SymbolFont;
 
 use crate::numbering::{NumFmt, NumberingDefinitions};
-use crate::{Block, Indent, ListItem, Paragraph};
+use crate::{Block, DocumentTree, Indent, ListItem, Paragraph};
 
 /// The running counts of one story (module docs).
 #[derive(Debug, Default)]
@@ -212,6 +212,29 @@ pub fn resolve_markers_in_place(paragraphs: &mut [&mut Paragraph], defs: &Number
     for (para, (marker, indent)) in paragraphs.iter_mut().zip(stamps) {
         para.resolved_marker = marker;
         para.resolved_list_indent = indent;
+    }
+}
+
+impl DocumentTree {
+    /// Stamp the items of every story again, text boxes included: the
+    /// definitions changed under them (a session recovered by a build that
+    /// reads more of the file, issue #887).
+    pub fn restamp_lists(&mut self) {
+        let defs = self.numbering.clone();
+        if defs.num_instances.is_empty() {
+            return;
+        }
+        let mut body: Vec<Block> = self.blocks.iter().cloned().collect();
+        let bands = self.headers.values_mut().chain(self.footers.values_mut());
+        let notes = self
+            .footnote_stories
+            .values_mut()
+            .chain(self.endnote_stories.values_mut())
+            .map(|note| &mut note.body);
+        for story in bands.chain(notes).chain([&mut body]) {
+            resolve_story_markers(story, &defs);
+        }
+        self.blocks = body.into_iter().collect();
     }
 }
 

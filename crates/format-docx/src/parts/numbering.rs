@@ -14,6 +14,9 @@
 //!   definition, plus the `<w:lvlOverride>`s that restart or replace some of
 //!   its levels.
 //!
+//! A list made with a Word list style takes a detour through `styles.xml`
+//! (`<w:numStyleLink>`, issue #887): [`link_list_styles`].
+//!
 //! What a level says beyond the model (`<w:pStyle>`, a picture bullet, the
 //! run properties nothing shows, …) stays in the part: a save splices the
 //! editor's own changes into the source bytes (`writer_numbering.rs`, issue
@@ -21,6 +24,7 @@
 
 use crate::error::DocxError;
 use crate::parts::document::parse_tab_stop;
+use crate::parts::styles::{StyleKind, StyleTable};
 use crate::schema::ct_ppr::apply_ind;
 use crate::schema::ct_rpr::{apply_rpr, attr_val, toggle_on};
 use engine::numbering::{
@@ -56,6 +60,18 @@ pub fn parse_numbering_xml(xml: &[u8]) -> Result<NumberingDefinitions, DocxError
         buf.clear();
     }
     Ok(walk.out)
+}
+
+/// Give `lists` the nums the numbering styles of `styles.xml` name: where a
+/// `<w:numStyleLink>` leads (`engine`'s `list_style_link`).
+pub fn link_list_styles(lists: &mut NumberingDefinitions, styles: &StyleTable) {
+    let numbering = styles
+        .by_id
+        .values()
+        .filter(|style| style.kind == StyleKind::Numbering);
+    lists.style_nums = numbering
+        .filter_map(|style| Some((style.id.clone(), style.para.list_item?.num_id?)))
+        .collect();
 }
 
 /// The definitions read so far, and the elements the walk stands in.
@@ -154,8 +170,17 @@ impl Walk {
             b"w:abstractNum" => {
                 self.abstract_num = number(e, b"w:abstractNumId").map(|id| AbstractNum {
                     id,
-                    levels: Vec::new(),
+                    ..AbstractNum::default()
                 });
+            }
+            b"w:styleLink" | b"w:numStyleLink" => {
+                if let Some(definition) = self.abstract_num.as_mut() {
+                    let style = attr_val(e, b"w:val").filter(|id| !id.is_empty());
+                    match name {
+                        b"w:styleLink" => definition.style_link = style,
+                        _ => definition.num_style_link = style,
+                    }
+                }
             }
             b"w:num" => {
                 self.bound = false;

@@ -3,9 +3,11 @@
 
 use super::{assert_document_xml_well_formed, entry_bytes, extract_doc_xml, read_docx};
 use anyhow::{Context, Result, bail};
+use engine::numbering::ListSynthesisKind;
 use engine::{BlockPath, DocumentTree, LogicalPos, SpanStyle};
 use format_docx::test_fixtures::{
-    LIST_LOOK_TEXTS, LIST_NUMBER_ITEMS, list_numbers_docx, list_numbers_numbering_xml,
+    LIST_LOOK_TEXTS, LIST_NUMBER_ITEMS, LIST_STYLE_LINK_ITEMS, LIST_STYLE_LINK_NUMBERING_XML,
+    list_numbers_docx, list_numbers_numbering_xml, list_style_link_docx,
 };
 use format_docx::{DocxArchive, save_docx, write_docx};
 
@@ -120,5 +122,74 @@ pub(super) fn run_list_look_roundtrip() -> Result<()> {
         }
     }
     println!("[roundtrip] step 260 OK — the look and the place of a list's numbers survive edits");
+    Ok(())
+}
+
+/// The numbers `doc` shows, one per paragraph of its body.
+fn markers(doc: &DocumentTree) -> Vec<Option<String>> {
+    let paragraphs = doc.blocks.iter().filter_map(|b| b.as_paragraph());
+    paragraphs.map(|p| p.resolved_marker.clone()).collect()
+}
+
+/// [`saved_numbering`], and the re-read document shows the same numbers.
+fn saved_with_its_numbers(archive: &DocxArchive, doc: &DocumentTree) -> Result<String> {
+    let part = saved_numbering(archive, doc)?;
+    let back = read_docx(&write_docx(archive, doc)?)?;
+    let (was, now) = (markers(doc), markers(&back.document));
+    if was != now {
+        bail!("the numbers changed on the way: {was:?} {now:?}");
+    }
+    Ok(part)
+}
+
+/// Step 261 — issue #887: a list made with a Word list style
+/// (`<w:numStyleLink>`) shows the style's numbers.
+///
+/// a. They are there when the file is opened; a save without an edit is the
+///    source, byte for byte.
+/// b. Enter in the list, and a list toggled beside it, leave both definitions
+///    of the style alone.
+/// c. Restarting the list and moving it write into nums, never into a
+///    definition.
+pub(super) fn run_list_style_link_roundtrip() -> Result<()> {
+    let package = list_style_link_docx();
+    let source = LIST_STYLE_LINK_NUMBERING_XML;
+    let archive = read_docx(&package).context("step 261")?;
+    let doc = &archive.document;
+    let shown = LIST_STYLE_LINK_ITEMS.map(|(_, _, marker)| marker.map(String::from));
+    if markers(doc) != shown {
+        bail!("step 261a: {:?}", markers(doc));
+    }
+    untouched_save_is_the_source(&package).context("step 261a")?;
+
+    let at = |i: u32| LogicalPos::new(BlockPath::top(i), 0);
+    let split = doc.split_paragraph(at(1)).with_list_markers_refreshed();
+    if saved_with_its_numbers(&archive, &split).context("step 261b: Enter")? != source {
+        bail!("step 261b: Enter changed the lists");
+    }
+    let bullet = ListSynthesisKind::Bullet;
+    let toggled = doc.toggle_list_on_range(at(7), at(7), bullet);
+    let restarted = doc
+        .restart_numbering_at(&BlockPath::top(3))
+        .context("step 261c: no restart")?;
+    let moved = doc
+        .shift_list_indent_at(&BlockPath::top(0), 1)
+        .context("step 261c: no move")?;
+    for (what, edited) in [
+        ("a toggle", toggled),
+        ("a restart", restarted),
+        ("a move", moved),
+    ] {
+        let part = saved_with_its_numbers(&archive, &edited).with_context(|| what)?;
+        let definitions = |xml: &str| -> Vec<String> {
+            let nums = xml.find("<w:num ").unwrap_or(xml.len());
+            let all = xml[..nums].split("<w:abstractNum ").map(String::from);
+            all.take(6).collect()
+        };
+        if part == source || definitions(&part) != definitions(source) {
+            bail!("step 261: {what} changed a definition\n{part}");
+        }
+    }
+    println!("[roundtrip] step 261 OK — a list made with a Word list style keeps its numbers");
     Ok(())
 }

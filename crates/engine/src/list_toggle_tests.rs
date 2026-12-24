@@ -125,13 +125,9 @@ fn the_list_a_toggle_binds_to_does_not_depend_on_hash_order() {
             .levels
             .clone();
         for (abs, num) in [(4u32, 9u32), (2, 3)] {
-            d.numbering_mut().abstract_nums.insert(
-                abs,
-                AbstractNum {
-                    id: abs,
-                    levels: levels.clone(),
-                },
-            );
+            d.numbering_mut()
+                .abstract_nums
+                .insert(abs, AbstractNum::new(abs, levels.clone()));
             d.numbering_mut().num_instances.insert(
                 num,
                 NumInstance {

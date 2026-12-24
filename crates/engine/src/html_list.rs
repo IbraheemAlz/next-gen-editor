@@ -120,7 +120,8 @@ fn hash(text: &str) -> u32 {
 
 fn definition(defs: &NumberingDefinitions, num_id: u32) -> Option<u32> {
     let num = defs.num_instances.get(&num_id)?;
-    let levels = &defs.abstract_nums.get(&num.abstract_num_id)?.levels;
+    defs.abstract_nums.get(&num.abstract_num_id)?;
+    let levels: Vec<_> = defs.definition_levels(num.abstract_num_id).collect();
     Some(hash(&format!("{levels:?}{:?}", num.overrides)))
 }
 

@@ -22,13 +22,8 @@ fn list(level: LvlDef, marks: &[Option<SpanStyle>]) -> DocumentTree {
     });
     let mut doc = DocumentTree::from_blocks(items);
     let defs = doc.numbering_mut();
-    defs.abstract_nums.insert(
-        1,
-        AbstractNum {
-            id: 1,
-            levels: vec![level],
-        },
-    );
+    defs.abstract_nums
+        .insert(1, AbstractNum::new(1, vec![level]));
     defs.num_instances.insert(
         1,
         NumInstance {

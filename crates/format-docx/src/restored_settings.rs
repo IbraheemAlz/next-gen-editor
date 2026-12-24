@@ -16,9 +16,10 @@
 
 use crate::opc::part_names::PartNames;
 use crate::page_background;
-use crate::parts::numbering::parse_numbering_xml;
+use crate::parts::numbering::{link_list_styles, parse_numbering_xml};
 use crate::parts::settings::{SettingsPart, parse_settings_xml};
-use engine::numbering::{LvlDef, NumberingDefinitions};
+use crate::parts::styles::parse_styles_xml;
+use engine::numbering::{AbstractNum, LvlDef, NumberingDefinitions};
 use engine::{DocumentSettings, DocumentTree};
 use std::sync::Arc;
 
@@ -37,7 +38,15 @@ pub fn complete_restored_settings(history: &mut [DocumentTree], format: u8) {
     });
     let lists = package.as_deref().and_then(|package| {
         let get = |name: &str| package.entry(name);
-        parse_numbering_xml(get(&PartNames::numbering_name(&get))?).ok()
+        let mut lists = parse_numbering_xml(get(&PartNames::numbering_name(&get))?).ok()?;
+        let mut definitions = lists.abstract_nums.values();
+        if definitions.any(|definition| definition.num_style_link.is_some())
+            && let Some(styles) = get(&PartNames::styles_name(&get))
+            && let Ok(styles) = parse_styles_xml(styles)
+        {
+            link_list_styles(&mut lists, &styles);
+        }
+        Some(lists)
     });
     if let Some(lists) = &lists {
         complete_lists(history, lists);
@@ -101,9 +110,9 @@ fn fill_absent(settings: &mut DocumentSettings, part: &SettingsPart) {
     }
 }
 
-/// What no command changes in a list level, taken from the file's `lists`
-/// where a level of the history has none. The entries that shared one set of
-/// definitions share one again.
+/// What no command changes in a list definition and its levels, taken from
+/// the file's `lists` where the history has none. The entries that shared one
+/// set of definitions share one again.
 fn complete_lists(history: &mut [DocumentTree], lists: &NumberingDefinitions) {
     let mut done: Vec<(Arc<NumberingDefinitions>, Arc<NumberingDefinitions>)> = Vec::new();
     for doc in history {
@@ -113,7 +122,7 @@ fn complete_lists(history: &mut [DocumentTree], lists: &NumberingDefinitions) {
         let completed = known.map_or_else(
             || {
                 let mut own = NumberingDefinitions::clone(&doc.numbering);
-                complete_levels(&mut own, lists);
+                complete_definitions(&mut own, lists);
                 Arc::new(own)
             },
             |(_, completed)| completed.clone(),
@@ -121,15 +130,34 @@ fn complete_lists(history: &mut [DocumentTree], lists: &NumberingDefinitions) {
         if known.is_none() {
             done.push((doc.numbering.clone(), completed.clone()));
         }
+        let changed = doc.numbering != completed;
         doc.numbering = completed;
+        if changed {
+            doc.restamp_lists();
+        }
     }
 }
 
-fn complete_levels(own: &mut NumberingDefinitions, lists: &NumberingDefinitions) {
+fn complete_definitions(own: &mut NumberingDefinitions, lists: &NumberingDefinitions) {
+    if own.style_nums.is_empty() {
+        own.style_nums.clone_from(&lists.style_nums);
+    }
     for (id, abs) in &mut own.abstract_nums {
         let Some(source) = lists.abstract_nums.get(id) else {
             continue;
         };
+        let AbstractNum {
+            id: _,
+            levels: _,
+            style_link,
+            num_style_link,
+        } = source;
+        if abs.style_link.is_none() {
+            abs.style_link.clone_from(style_link);
+        }
+        if abs.num_style_link.is_none() {
+            abs.num_style_link.clone_from(num_style_link);
+        }
         for level in &mut abs.levels {
             if let Some(source) = source.level(level.ilvl) {
                 fill_level(level, source);

@@ -975,13 +975,7 @@ mod tests {
             },
         );
         doc.numbering = NumberingDefinitions {
-            abstract_nums: HashMap::from([(
-                0,
-                AbstractNum {
-                    id: 0,
-                    levels: vec![LvlDef::default()],
-                },
-            )]),
+            abstract_nums: HashMap::from([(0, AbstractNum::new(0, vec![LvlDef::default()]))]),
             num_instances: HashMap::from([(
                 1,
                 NumInstance {

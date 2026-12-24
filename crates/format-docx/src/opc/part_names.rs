@@ -215,6 +215,11 @@ impl PartNames {
         Self::of_retained(get, "numbering", |names| names.numbering)
     }
 
+    /// Issue #887: just the styles part's name, as [`Self::settings_name`].
+    pub fn styles_name<'d>(get: &dyn Fn(&str) -> Option<&'d [u8]>) -> String {
+        Self::of_retained(get, "styles", |names| names.styles)
+    }
+
     /// The part the main part's `rel_type` relationship names, else the one at
     /// its fixed place. The main part is not in a retained package, but its
     /// relationships are: they say which it is.

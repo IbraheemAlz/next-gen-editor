@@ -11,15 +11,15 @@ use engine::numbering::ListSynthesisKind::{self, Bullet, Number};
 use engine::numbering::{LvlAlign, LvlSuffix, NumFmt};
 use engine::{BlockPath, LogicalPos};
 
-fn at(paragraph: u32) -> LogicalPos {
+pub(super) fn at(paragraph: u32) -> LogicalPos {
     LogicalPos::new(BlockPath::top(paragraph), 0)
 }
 
-fn toggled(doc: &DocumentTree, paragraph: u32, kind: ListSynthesisKind) -> DocumentTree {
+pub(super) fn toggled(doc: &DocumentTree, paragraph: u32, kind: ListSynthesisKind) -> DocumentTree {
     doc.toggle_list_on_range(at(paragraph), at(paragraph), kind)
 }
 
-fn markers(doc: &DocumentTree) -> String {
+pub(super) fn markers(doc: &DocumentTree) -> String {
     let marker = |b: &engine::Block| Some(b.as_paragraph()?.resolved_marker.clone());
     let all: Vec<_> = doc.blocks.iter().filter_map(marker).collect();
     all.iter()
@@ -38,7 +38,7 @@ fn part_of(archive: &DocxArchive) -> Option<String> {
 
 /// The numbering part a save of `doc` writes. Both save paths write the
 /// same package, and it re-reads with the markers the editor showed.
-fn saved(archive: &DocxArchive, doc: &DocumentTree) -> String {
+pub(super) fn saved(archive: &DocxArchive, doc: &DocumentTree) -> String {
     let bytes = write_docx(archive, doc).expect("write");
     assert_eq!(save_docx(doc).expect("UI save"), bytes);
     let again = read_docx(&bytes).expect("re-read");

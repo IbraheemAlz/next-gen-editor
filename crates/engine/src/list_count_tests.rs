@@ -29,7 +29,7 @@ fn outline(ilvl: u8) -> LvlDef {
 /// those `(ilvl, startOverride)`s.
 fn defs(levels: Vec<LvlDef>, nums: &[(u32, &[(u8, i32)])]) -> NumberingDefinitions {
     let mut out = NumberingDefinitions::default();
-    out.abstract_nums.insert(5, AbstractNum { id: 5, levels });
+    out.abstract_nums.insert(5, AbstractNum::new(5, levels));
     for (num_id, starts) in nums {
         out.num_instances.insert(
             *num_id,
@@ -441,13 +441,7 @@ fn hostile_and_damaged_definitions_are_counted_safely() {
 #[test]
 fn abstracts_count_apart() {
     let mut d = defs(nine(), &[(1, &[])]);
-    d.abstract_nums.insert(
-        6,
-        AbstractNum {
-            id: 6,
-            levels: nine(),
-        },
-    );
+    d.abstract_nums.insert(6, AbstractNum::new(6, nine()));
     d.num_instances.insert(
         2,
         NumInstance {

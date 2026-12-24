@@ -1141,13 +1141,9 @@ mod tests {
             ..Default::default()
         }];
         level.marker_style = Some(Box::new(sized(0.0)));
-        doc.numbering_mut().abstract_nums.insert(
-            1,
-            crate::numbering::AbstractNum {
-                id: 1,
-                levels: vec![level],
-            },
-        );
+        doc.numbering_mut()
+            .abstract_nums
+            .insert(1, crate::numbering::AbstractNum::new(1, vec![level]));
         assert!(crate::first_image_beyond_bound(&doc).is_some());
         assert!(crate::first_point_field_beyond_bound(&doc).is_some());
         assert!(crate::first_font_size_beyond_bound(&doc).is_some());
