@@ -67,7 +67,11 @@ export const ColumnsMenu: Component<ColumnsMenuProps> = (props) => {
             <button
                 class="nge-btn"
                 type="button"
-                title={gate.title(`Lay ${sectionWords(state.sectionGeometry())} out in columns`)}
+                title={gate.title(
+                    t('Lay {sections} out in columns', {
+                        sections: sectionWords(state.sectionGeometry()),
+                    }),
+                )}
                 disabled={columns() === undefined || gate.locked()}
                 {...menu.trigger}
             >

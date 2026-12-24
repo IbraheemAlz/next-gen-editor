@@ -10,6 +10,7 @@
  */
 import { Show, type Component } from 'solid-js';
 import { Dialog } from './Dialog';
+import { t } from './language';
 import { LEAVE_TITLE, leaveQuestion, type LeaveReason } from './leaveDocument';
 import './UnsavedChangesDialog.css';
 
@@ -33,12 +34,12 @@ export interface UnsavedChangesDialogProps {
 export const UnsavedChangesDialog: Component<UnsavedChangesDialogProps> = (props) => (
     <Dialog
         open={props.reason !== undefined}
-        title={LEAVE_TITLE}
+        title={t(LEAVE_TITLE)}
         onClose={props.onCancel}
         footer={
             <>
                 <button class="nge-btn" type="button" onClick={props.onCancel}>
-                    Cancel
+                    {t('Cancel')}
                 </button>
                 <button
                     class="nge-btn"
@@ -46,7 +47,7 @@ export const UnsavedChangesDialog: Component<UnsavedChangesDialogProps> = (props
                     disabled={props.saving}
                     onClick={props.onDiscard}
                 >
-                    Don’t save
+                    {t('Don’t save')}
                 </button>
                 <Show when={props.onSaveAs}>
                     <button
@@ -55,7 +56,7 @@ export const UnsavedChangesDialog: Component<UnsavedChangesDialogProps> = (props
                         disabled={props.saving}
                         onClick={() => props.onSaveAs?.()}
                     >
-                        Save as…
+                        {t('Save as…')}
                     </button>
                 </Show>
                 <button
@@ -65,7 +66,7 @@ export const UnsavedChangesDialog: Component<UnsavedChangesDialogProps> = (props
                     disabled={props.saving}
                     onClick={props.onSave}
                 >
-                    {props.saving ? 'Saving…' : 'Save'}
+                    {t(props.saving ? 'Saving…' : 'Save')}
                 </button>
             </>
         }

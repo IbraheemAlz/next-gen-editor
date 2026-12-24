@@ -88,7 +88,7 @@ export const ParagraphBordersDialog: Component<ParagraphBordersDialogProps> = (
         >
             <form class="nge-form" onSubmit={(e) => e.preventDefault()}>
                 <div class="nge-form__row nge-form__row--block">
-                    <span class="nge-form__label">Borders</span>
+                    <span class="nge-form__label">{t('Borders')}</span>
                     <BorderEditor
                         value={borders()}
                         onChange={setBorders}

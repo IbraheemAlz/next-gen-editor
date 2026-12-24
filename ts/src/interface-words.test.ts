@@ -66,12 +66,8 @@ const said = files.flatMap((file) =>
     wordsOf(file, readFileSync(`${ROOT}${file}`, 'utf8')).map((word) => ({ file, ...word })),
 );
 
-/** Files that are being rewritten elsewhere: their turn comes after that. */
-const NOT_YET =
-    /\/(?:BorderEditor|CellPropertiesDialog|ColorPickers|ColumnsMenu|FileMenu|FontEffectsSection|HiddenInput|LayoutControls|LineNumbersMenu|LinkTip|MarginsMenu|NoteButtons|OrientationMenu|PageBordersMenu|ParagraphBordersDialog|SizeMenu|StyleEditDialog|TextBoxButton|UnsavedChangesDialog|fileAccess|fontEffects|saveFlow)\.tsx?$/;
-
 const staysAsItIs = (word: { file: string; text: string }): boolean =>
-    NOT_YET.test(word.file) || AS_THEY_ARE[word.file]?.includes(word.text) === true;
+    AS_THEY_ARE[word.file]?.includes(word.text) === true;
 
 const formsOf = (entry: string | ArabicPlural): string[] =>
     typeof entry === 'string' ? [entry] : Object.values(entry);

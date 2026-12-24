@@ -40,7 +40,9 @@ export const OrientationMenu: Component = () => {
             <button
                 class="nge-btn"
                 type="button"
-                title={gate.title(`Turn the page of ${sectionWords(section())}`)}
+                title={gate.title(
+                    t('Turn the page of {sections}', { sections: sectionWords(section()) }),
+                )}
                 disabled={section() === undefined || gate.locked()}
                 {...menu.trigger}
             >

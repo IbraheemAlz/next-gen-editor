@@ -139,7 +139,7 @@ const SpacingField: Component<{
 };
 
 const triLabel = (v: boolean | undefined): string =>
-    v === undefined ? 'Leave unchanged' : v ? 'On' : 'Off';
+    t(v === undefined ? 'Leave unchanged' : v ? 'On' : 'Off');
 
 export interface StyleEditDialogProps {
     open: boolean;
@@ -315,7 +315,7 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
 
                 <div class="nge-form__row">
                     <label class="nge-form__label" for="nge-style-edit-bold">
-                        Bold
+                        {t('Bold')}
                     </label>
                     <div class="nge-form__inline">
                         <TriCheckbox
@@ -326,7 +326,7 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                         <span class="nge-style-edit__state">{triLabel(bold())}</span>
                         <ResetButton
                             when={bold() !== undefined}
-                            field="bold"
+                            field={t('bold')}
                             onReset={() => setBold(undefined)}
                         />
                     </div>
@@ -334,7 +334,7 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
 
                 <div class="nge-form__row">
                     <label class="nge-form__label" for="nge-style-edit-italic">
-                        Italic
+                        {t('Italic')}
                     </label>
                     <div class="nge-form__inline">
                         <TriCheckbox
@@ -345,7 +345,7 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                         <span class="nge-style-edit__state">{triLabel(italic())}</span>
                         <ResetButton
                             when={italic() !== undefined}
-                            field="italic"
+                            field={t('italic')}
                             onReset={() => setItalic(undefined)}
                         />
                     </div>
@@ -407,7 +407,7 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                         </Show>
                         <ResetButton
                             when={colorHex() !== undefined}
-                            field="text colour"
+                            field={t('text colour')}
                             onReset={() => setColorHex(undefined)}
                         />
                     </div>

@@ -886,8 +886,9 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                         </p>
                     </Show>
                     <p class="nge-fm__pw-note">
-                        The password is not stored. Saving writes this document without a
-                        password.
+                        {t(
+                            'The password is not stored. Saving writes this document without a password.',
+                        )}
                     </p>
                 </form>
             </Dialog>

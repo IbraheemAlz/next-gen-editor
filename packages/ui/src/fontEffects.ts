@@ -96,12 +96,12 @@ export function effectsProblem(draft: EffectsDraft): string | null {
             max: MAX_SCALE_PCT,
         });
     }
-    for (const [name, o] of [
-        ['Spacing', spacing],
-        ['Position', position],
+    for (const [problem, o] of [
+        ['Spacing must be between 0 and {max} pt.', spacing],
+        ['Position must be between 0 and {max} pt.', position],
     ] as const) {
         if (!Number.isFinite(o.by) || o.by < 0 || o.by > MAX_OFFSET_PT) {
-            return `${name} must be between 0 and ${MAX_OFFSET_PT} pt.`;
+            return t(problem, { max: MAX_OFFSET_PT });
         }
     }
     return null;

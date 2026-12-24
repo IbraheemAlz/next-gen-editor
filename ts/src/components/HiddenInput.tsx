@@ -596,8 +596,9 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
     const pasteByButton = (forcePlain: boolean): void => {
         pasteHere({ forcePlain }).catch(() => {
             props.store.setUiError(
-                'Paste failed — the browser did not let the page read the clipboard. ' +
-                    'Allow it, or press Ctrl+V in the document.',
+                t(
+                    'Paste failed — the browser did not let the page read the clipboard. Allow it, or press Ctrl+V in the document.',
+                ),
             );
         });
     };

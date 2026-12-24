@@ -23,7 +23,7 @@ import {
     MIN_BORDER_EIGHTH_PT,
     penWidth,
 } from './borderPen';
-import { t } from './language';
+import { interfaceLanguage, t } from './language';
 import { NumberField } from './NumberField';
 import { fromHex } from './pagePalette';
 import './BorderEditor.css';
@@ -37,6 +37,12 @@ const BORDER_STYLES: BridgeBorderStyle[] = [
 
 type Edge = 'top' | 'right' | 'bottom' | 'left';
 const EDGES: Edge[] = ['top', 'right', 'bottom', 'left'];
+const EDGE_NAMES: Record<Edge, string> = {
+    top: 'Top border',
+    right: 'Right border',
+    bottom: 'Bottom border',
+    left: 'Left border',
+};
 
 export interface BorderEditorProps {
     value: BridgeCellBorders;
@@ -202,11 +208,14 @@ export const BorderEditor: Component<BorderEditorProps> = (props) => {
                             }`}
                             type="button"
                             aria-pressed={edgeOn(edge)}
-                            aria-label={`${edgeLabel(edge)} border`}
-                            title={`${edgeLabel(edge)} border`}
+                            aria-label={t(EDGE_NAMES[edge])}
+                            title={t(EDGE_NAMES[edge])}
                             onClick={() => toggleEdge(edge)}
                         >
-                            {edgeLabel(edge).charAt(0)}
+                            {/* In Arabic two sides begin with the same letter. */}
+                            {interfaceLanguage() === 'ar'
+                                ? t(edgeLabel(edge))
+                                : edgeLabel(edge).charAt(0)}
                         </button>
                     ))}
                     <span class="nge-borders__center" aria-hidden="true" />

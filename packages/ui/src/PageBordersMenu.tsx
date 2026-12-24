@@ -101,7 +101,7 @@ export const PageBordersMenu: Component = () => {
             <button
                 class="nge-btn"
                 type="button"
-                title={gate.title('Page Borders: draw a border around the page')}
+                title={gate.title(t('Page Borders: draw a border around the page'))}
                 disabled={view() === undefined || gate.locked()}
                 {...menu.trigger}
             >

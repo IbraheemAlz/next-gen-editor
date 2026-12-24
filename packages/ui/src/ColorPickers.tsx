@@ -196,7 +196,7 @@ export const ColorPickers: Component = () => {
                 icon="text-color"
                 swatches={TEXT_SWATCHES}
                 color={text()}
-                clearLabel="Reset"
+                clearLabel={t('Reset')}
                 gate={gate}
                 onPick={([r, g, b]) => void cmd.setColor(r, g, b)}
                 onClear={() => void cmd.setColor(0, 0, 0)}

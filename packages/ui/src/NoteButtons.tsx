@@ -46,7 +46,7 @@ export const NoteButtons: Component = () => {
         if (refusal !== undefined) return refusal.title;
         if (story()?.area === 'TextBox') return t('Close the text box first');
         if (story() !== undefined) return t('Close the header or footer first');
-        if (inCell()) return 'Notes inside table cells aren’t supported yet';
+        if (inCell()) return t('Notes inside table cells aren’t supported yet');
         return undefined;
     };
 
@@ -99,7 +99,7 @@ export const NoteButtons: Component = () => {
                     aria-label={t(
                         area() === 'Endnote' ? 'Close endnote editing' : 'Close footnote editing',
                     )}
-                    title={`Return to the document body (Esc)`}
+                    title={t('Return to the document body (Esc)')}
                     onClick={() => void close()}
                 >
                     <Icon name="close" />

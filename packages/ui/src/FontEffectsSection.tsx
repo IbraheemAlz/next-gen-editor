@@ -54,7 +54,7 @@ export const FontEffectsSection: Component<{
             <div class="nge-font-dialog__offsets">
                 <div class="nge-font-dialog__field">
                     <label class="nge-form__label" for="nge-font-dialog-scale">
-                        Scale (%)
+                        {t('Scale (%)')}
                     </label>
                     <NumberField
                         id="nge-font-dialog-scale"
@@ -71,7 +71,8 @@ export const FontEffectsSection: Component<{
                 <OffsetField
                     id="nge-font-dialog-spacing"
                     field="spacing"
-                    label="Spacing"
+                    label={t('Spacing')}
+                    by={t('Spacing: by (pt)')}
                     ways={{ normal: 'Normal', more: 'Expanded', less: 'Condensed' }}
                     first={FIRST_SPACING_PT}
                     value={props.draft.spacing}
@@ -80,7 +81,8 @@ export const FontEffectsSection: Component<{
                 <OffsetField
                     id="nge-font-dialog-position"
                     field="position"
-                    label="Position"
+                    label={t('Position')}
+                    by={t('Position: by (pt)')}
                     ways={{ normal: 'Normal', more: 'Raised', less: 'Lowered' }}
                     first={FIRST_POSITION_PT}
                     value={props.draft.position}
@@ -96,6 +98,8 @@ const OffsetField: Component<{
     id: string;
     field: string;
     label: string;
+    /** The name of the number beside it. */
+    by: string;
     ways: Record<Way, string>;
     first: number;
     value: Offset;
@@ -120,7 +124,7 @@ const OffsetField: Component<{
                 <For each={['normal', 'more', 'less'] as const}>
                     {(way) => (
                         <option value={way} selected={props.value.way === way}>
-                            {props.ways[way]}
+                            {t(props.ways[way])}
                         </option>
                     )}
                 </For>
@@ -132,7 +136,7 @@ const OffsetField: Component<{
                     max={MAX_OFFSET_PT}
                     step="0.1"
                     value={props.value.by}
-                    aria-label={`${props.label}: by (pt)`}
+                    aria-label={props.by}
                     data-nge-command="APPLY_FORMATTING"
                     data-nge-field={`${props.field}-by`}
                     onNumber={(by) => props.onChange({ ...props.value, by })}

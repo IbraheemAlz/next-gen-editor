@@ -75,7 +75,7 @@ export const TextBoxButton: Component = () => {
                 class="nge-btn"
                 type="button"
                 aria-label={t('Close text box editing')}
-                title="Return to the document body (Esc)"
+                title={t('Return to the document body (Esc)')}
                 onClick={() => void close()}
             >
                 <Icon name="close" />

@@ -70,6 +70,12 @@ const SECTION_BREAKS: readonly {
     },
 ];
 
+const NOT_IN_TABLE = {
+    Page: 'Page breaks cannot be inserted inside a table',
+    Column: 'Column breaks cannot be inserted inside a table',
+    Section: 'Section breaks cannot be inserted inside a table',
+} as const;
+
 /** Where a break can go: the body, outside its tables (the engine rejects a
  *  cell-anchored one: Word never paginates it). */
 function createBreaks() {
@@ -92,8 +98,8 @@ function createBreaks() {
         inBody,
         inTable,
         /** What a button for a `kind` break says of itself. */
-        title: (kind: string, what: string) =>
-            inTable() ? `${kind} breaks cannot be inserted inside a table` : what,
+        title: (kind: keyof typeof NOT_IN_TABLE, what: string) =>
+            inTable() ? t(NOT_IN_TABLE[kind]) : what,
         page: () => insert(() => cmd.insertPageBreak()),
         column: () => insert(() => cmd.insertColumnBreak()),
         section: (kind: SectionBreakKind) => insert(() => cmd.insertSectionBreak(kind)),
@@ -163,7 +169,7 @@ export const BreaksMenu: Component = () => {
                 class="nge-btn"
                 type="button"
                 aria-label={t('Insert break')}
-                title={breaks.gate.title('Insert a page, column or section break')}
+                title={breaks.gate.title(t('Insert a page, column or section break'))}
                 disabled={!breaks.inBody() || breaks.gate.locked()}
                 {...menu.trigger}
             >
@@ -225,7 +231,7 @@ export const ParagraphBordersButton: Component = () => {
                 aria-haspopup="dialog"
                 aria-pressed={hasBorders()}
                 data-active={hasBorders()}
-                title={gate.title('Paragraph borders…')}
+                title={gate.title(t('Paragraph borders…'))}
                 disabled={
                     state.selection() === undefined ||
                     state.editingStory() !== undefined ||
@@ -270,7 +276,9 @@ export const PageSetupButton: Component = () => {
             type="button"
             aria-label={t('Page setup')}
             aria-haspopup="dialog"
-            title={gate.title('Page setup (paper size, orientation, section direction, margins)')}
+            title={gate.title(
+                t('Page setup (paper size, orientation, section direction, margins)'),
+            )}
             disabled={
                 state.selection() === undefined ||
                 state.editingStory() !== undefined ||
