@@ -52,8 +52,8 @@ use crate::link_style::LINK_COLOR;
 use crate::style_gallery::{StyleGallery, builtin_character_gallery, style_display_name};
 use crate::theme::ThemeColorRef;
 use crate::{
-    DocumentTree, MAX_STYLE_CHAIN, Paragraph, RangeTarget, SpanStyle, UnderlineStyle, VertAlign,
-    for_each_paragraph_nested,
+    DocumentTree, LetterLook, MAX_STYLE_CHAIN, Paragraph, RangeTarget, SpanStyle, UnderlineStyle,
+    VertAlign, for_each_paragraph_nested,
 };
 
 /// One `<w:style w:type="character">` (module docs).
@@ -210,7 +210,15 @@ type Toggle = fn(&SpanStyle) -> Option<bool>;
 
 /// `style` with every toggle property (module docs) read from `value`.
 fn with_toggles(style: SpanStyle, value: impl Fn(Toggle) -> Option<bool>) -> SpanStyle {
+    let letters = LetterLook {
+        outline: value(|s| s.letters.outline),
+        shadow: value(|s| s.letters.shadow),
+        emboss: value(|s| s.letters.emboss),
+        imprint: value(|s| s.letters.imprint),
+        ..style.letters.clone()
+    };
     SpanStyle {
+        letters,
         bold: value(|s| s.bold),
         bold_cs: value(|s| s.bold_cs),
         italic: value(|s| s.italic),

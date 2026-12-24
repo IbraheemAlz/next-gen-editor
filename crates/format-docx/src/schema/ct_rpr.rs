@@ -10,7 +10,7 @@ use crate::error::{DocxWarning, warn};
 use crate::schema::ct_shd::read_shd;
 use crate::schema::measure::describe;
 use engine::text_ground::{AUTOMATIC, highlight_color};
-use engine::{FontFamily, SpanStyle, UnderlineStyle, VertAlign};
+use engine::{EmphasisMark, FontFamily, SpanStyle, UnderlineStyle, VertAlign};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
 
@@ -30,6 +30,13 @@ pub fn rpr_child_is_modeled(name: &[u8]) -> bool {
             | b"w:caps"
             | b"w:smallCaps"
             | b"w:strike"
+            | b"w:dstrike"
+            | b"w:outline"
+            | b"w:shadow"
+            | b"w:emboss"
+            | b"w:imprint"
+            | b"w:bdr"
+            | b"w:em"
             | b"w:vanish"
             | b"w:color"
             | b"w:spacing"
@@ -46,10 +53,44 @@ pub fn rpr_child_is_modeled(name: &[u8]) -> bool {
 }
 
 /// The unmodeled children that are read too: [`apply_rpr`] keeps a copy for
-/// layout (hyphenation, issue #326; kerning and ligatures, issue #912), the
-/// bytes ride the grab bag and are the writer's only source.
+/// layout (hyphenation, issue #326; what a run asks of its font, issue #912),
+/// the bytes ride the grab bag. They are the writer's only source, but for
+/// kerning and ligatures a person set.
 pub fn rpr_child_is_read(name: &[u8]) -> bool {
-    matches!(name, b"w:lang" | b"w:kern" | b"w14:ligatures")
+    matches!(
+        name,
+        b"w:lang"
+            | b"w:kern"
+            | b"w14:ligatures"
+            | b"w14:numForm"
+            | b"w14:numSpacing"
+            | b"w14:stylisticSets"
+            | b"w14:cntxtAlts"
+    )
+}
+
+/// The sets a whole `<w14:stylisticSets>` names, whose children switch them on.
+pub(crate) fn stylistic_sets(element: &[u8]) -> u32 {
+    let mut reader = quick_xml::reader::Reader::from_reader(element);
+    let mut buf = Vec::new();
+    let mut ids: Vec<u32> = Vec::new();
+    while let Ok(event) = reader.read_event_into(&mut buf) {
+        use quick_xml::events::Event;
+        match event {
+            Event::Eof => break,
+            Event::Empty(e) | Event::Start(e) if e.name().as_ref() == b"w14:styleSet" => {
+                let id = attr_val(&e, b"w14:id");
+                let id: Option<u32> = id.and_then(|v| v.trim().parse().ok());
+                let off = attr_val(&e, b"w14:val");
+                let on = !matches!(off.as_deref(), Some("0" | "false" | "off"));
+                let room = ids.len() < 64;
+                ids.extend(id.filter(|_| on && room));
+            }
+            _ => {}
+        }
+        buf.clear();
+    }
+    engine::Typography::sets_of(ids.into_iter())
 }
 
 /// Issue #84 — rank of a `<w:rPr>` child in the `EG_RPrBase` listing
@@ -326,6 +367,19 @@ pub fn apply_rpr(name: &[u8], e: &BytesStart, style: &mut SpanStyle) {
         b"w:i" => style.italic = Some(toggle_on(e)),
         b"w:iCs" => style.italic_cs = Some(toggle_on(e)),
         b"w:strike" => style.strike = Some(toggle_on(e)),
+        /* Issues #1208 / #912 — what is drawn at the letters. */
+        b"w:dstrike" => style.letters.double_strike = Some(toggle_on(e)),
+        b"w:outline" => style.letters.outline = Some(toggle_on(e)),
+        b"w:shadow" => style.letters.shadow = Some(toggle_on(e)),
+        b"w:emboss" => style.letters.emboss = Some(toggle_on(e)),
+        b"w:imprint" => style.letters.imprint = Some(toggle_on(e)),
+        b"w:bdr" => {
+            style.letters.border = crate::schema::ct_pbdr::parse_pbdr_stroke(e).map(Box::new);
+        }
+        b"w:em" => {
+            let mark = attr_val(e, b"w:val").and_then(|v| EmphasisMark::from_token(&v));
+            style.letters.emphasis = mark;
+        }
         b"w:caps" => style.caps = Some(toggle_on(e)),
         b"w:smallCaps" => style.small_caps = Some(toggle_on(e)),
         /* Issue #857 — hidden text. `<w:webHidden/>` (hidden in the web
@@ -367,31 +421,15 @@ pub fn apply_rpr(name: &[u8], e: &BytesStart, style: &mut SpanStyle) {
         }
         b"w:u" => {
             /* `<w:u/>` (no `w:val`) → single. `<w:u w:val="none"/>` → none,
-            preserved so it can override an inherited underline.
-            Everything else maps to the closest variant the engine
-            represents; unknown values collapse to single. The spec
-            catalogues `single`, `words`, `double`, `thick`, `dotted`,
-            `dottedHeavy`, `dash`, `dashedHeavy`, `dashLong`,
-            `dashLongHeavy`, `dotDash`, `dashDotHeavy`, `dotDotDash`,
-            `dashDotDotHeavy`, `wave`, `wavyHeavy`, `wavyDouble` — most
-            collapse to `Dotted` / `Dashed` / `Wavy` for the renderer. */
-            let variant = match attr_val(e, b"w:val").as_deref().map(str::trim) {
-                None | Some("single") | Some("words") | Some("thick") => UnderlineStyle::Single,
-                Some("double") | Some("wavyDouble") => UnderlineStyle::Double,
-                Some("dotted") | Some("dottedHeavy") => UnderlineStyle::Dotted,
-                Some("dash")
-                | Some("dashedHeavy")
-                | Some("dashLong")
-                | Some("dashLongHeavy")
-                | Some("dotDash")
-                | Some("dashDotHeavy")
-                | Some("dotDotDash")
-                | Some("dashDotDotHeavy") => UnderlineStyle::Dashed,
-                Some("wave") | Some("wavyHeavy") => UnderlineStyle::Wavy,
-                Some(v) if v.eq_ignore_ascii_case("none") => UnderlineStyle::None,
-                Some(_) => UnderlineStyle::Single,
-            };
-            style.underline = Some(variant);
+            preserved so it can override an inherited underline. A kind
+            nobody knows is a single line. */
+            let kind = attr_val(e, b"w:val").map(|v| UnderlineStyle::from_token(&v));
+            style.underline = Some(kind.unwrap_or(UnderlineStyle::Single));
+            /* Issue #1208 — its own colour. */
+            if let Some(color) = attr_val(e, b"w:color") {
+                style.letters.line_color = text_color(&color);
+            }
+            style.letters.line_color_theme = crate::parts::theme::theme_color_ref(e);
         }
         b"w:color" => {
             style.color = attr_val(e, b"w:val").and_then(|v| text_color(&v));
@@ -482,7 +520,26 @@ pub fn apply_rpr(name: &[u8], e: &BytesStart, style: &mut SpanStyle) {
         }
         b"w14:ligatures" => {
             let kinds = attr_val(e, b"w14:val").unwrap_or_default();
-            style.typography.ligatures = Some(engine::Typography::ligatures_of(kinds.trim()));
+            style.typography.ligatures = Some(engine::Ligatures::from_token(&kinds));
+        }
+        b"w14:numForm" => {
+            style.typography.lining_digits = match attr_val(e, b"w14:val").as_deref() {
+                Some("lining") => Some(true),
+                Some("oldStyle") => Some(false),
+                _ => None,
+            };
+        }
+        b"w14:numSpacing" => {
+            style.typography.tabular_digits = match attr_val(e, b"w14:val").as_deref() {
+                Some("tabular") => Some(true),
+                Some("proportional") => Some(false),
+                _ => None,
+            };
+        }
+        b"w14:cntxtAlts" => {
+            let off = attr_val(e, b"w14:val");
+            let on = !matches!(off.as_deref(), Some("0" | "false" | "off"));
+            style.typography.contextual_shapes = Some(on);
         }
         _ => {}
     }

@@ -88,6 +88,25 @@ pub(super) fn complete(tag: &[u8], body: &str, needs_wps: bool, known: &[&RootAt
     tag
 }
 
+/// How the writer spells the ligatures of a run (issue #912): with a binding of
+/// its own, for not every part's root has it.
+pub(super) const OWN_LIGATURES: &str =
+    "<w14:ligatures xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\"";
+
+/// `tag`, the start tag of the root around `body`, binding `w14` for the
+/// [`OWN_LIGATURES`] in it, which leave it out then: that is how Word has it,
+/// and there a program that does not know them is told to pass over them.
+/// Nothing changes when the root means something else by the name.
+pub(super) fn share_ligatures(tag: &str, body: &mut String) -> String {
+    let elsewhere = value_span(tag, "xmlns:w14")
+        .is_some_and(|(from, to)| !OWN_LIGATURES.contains(&format!("\"{}\"", &tag[from..to])));
+    if elsewhere || !body.contains(OWN_LIGATURES) {
+        return tag.to_string();
+    }
+    *body = body.replace(OWN_LIGATURES, "<w14:ligatures");
+    complete(tag.as_bytes(), "<w14:ligatures/>", false, &[])
+}
+
 /// The namespace of a `prefix` the writer does not use itself, and whether a
 /// reader that does not know it may leave its elements out.
 fn namespace(prefix: &str, known: &[&RootAttrs], family: NsFamily) -> (String, bool) {
@@ -154,6 +173,27 @@ mod tests {
         let used = "<w:p w14:paraId=\"1\"><r:x/></w:p>";
         let tag = format!("<w:hdr {W14} xmlns:r='urn:r' {W}>");
         assert_eq!(completed(&tag, used, &[]), tag);
+    }
+
+    /// Issue #912
+    #[test]
+    fn ligatures_are_bound_and_excused_by_the_root() {
+        let own = format!("<w:r><w:rPr>{OWN_LIGATURES} w14:val=\"all\"/></w:rPr></w:r>");
+        let shared = "<w:r><w:rPr><w14:ligatures w14:val=\"all\"/></w:rPr></w:r>";
+        let bound = format!("<w:hdr {W} {W14} {MC} mc:Ignorable=\"w14\">");
+        for tag in [format!("<w:hdr {W}>"), bound.clone()] {
+            let mut body = own.clone();
+            let root = share_ligatures(&tag, &mut body);
+            assert_eq!(root, bound);
+            assert_eq!(body, shared);
+        }
+        /* A root that means something else by the name, and a text without. */
+        let other = format!("<w:hdr {W} xmlns:w14=\"urn:other\">");
+        let mut body = own.clone();
+        assert_eq!(share_ligatures(&other, &mut body), other);
+        assert_eq!(body, own);
+        let bare = format!("<w:hdr {W}>");
+        assert_eq!(share_ligatures(&bare, &mut "<w:p/>".to_string()), bare);
     }
 
     #[test]

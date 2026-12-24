@@ -14,8 +14,9 @@
 //! sets: size, bold, italic (each with its complex-script twin, one
 //! property for Latin and Arabic text alike), underline, strikethrough,
 //! colour (with its theme binding), the font (every slot: name, theme
-//! binding, complex-script name), caps, small caps, super / subscript and
-//! the character spacing, scale and position (issue #855).
+//! binding, complex-script name), caps, small caps, super / subscript, the
+//! character spacing, scale and position (issue #855), what is drawn at the
+//! letters (issue #1208), kerning and ligatures (issue #912).
 //! Never touched: the colours behind the text (Word keeps a highlight), the
 //! language, the grab bag (`<w:rtl/>`, `<w:cs/>`, unmodeled children) and
 //! the CHARACTER STYLE a run names: what that gives the text is no direct
@@ -60,6 +61,56 @@ const PROPERTIES: &[Property] = &[
     Property {
         carried: |s| s.strike.is_some(),
         clear: |s| s.strike = None,
+    },
+    /* Issues #1208 / #912 — what is drawn at the letters. */
+    Property {
+        carried: |s| s.letters.double_strike.is_some(),
+        clear: |s| s.letters.double_strike = None,
+    },
+    Property {
+        carried: |s| s.letters.says_line_color(),
+        clear: |s| {
+            s.letters.line_color = None;
+            s.letters.line_color_theme = None;
+        },
+    },
+    Property {
+        carried: |s| s.letters.border.is_some(),
+        clear: |s| s.letters.border = None,
+    },
+    Property {
+        carried: |s| s.letters.emphasis.is_some(),
+        clear: |s| s.letters.emphasis = None,
+    },
+    Property {
+        carried: |s| s.letters.outline.is_some(),
+        clear: |s| s.letters.outline = None,
+    },
+    Property {
+        carried: |s| s.letters.shadow.is_some(),
+        clear: |s| s.letters.shadow = None,
+    },
+    Property {
+        carried: |s| s.letters.emboss.is_some(),
+        clear: |s| s.letters.emboss = None,
+    },
+    Property {
+        carried: |s| s.letters.imprint.is_some(),
+        clear: |s| s.letters.imprint = None,
+    },
+    Property {
+        carried: |s| s.typography.kern_from_half_pt.is_some(),
+        clear: |s| {
+            s.typography.kern_from_half_pt = None;
+            s.drop_stale_typography();
+        },
+    },
+    Property {
+        carried: |s| s.typography.ligatures.is_some(),
+        clear: |s| {
+            s.typography.ligatures = None;
+            s.drop_stale_typography();
+        },
     },
     Property {
         carried: |s| s.advanced.spacing_twips.is_some(),

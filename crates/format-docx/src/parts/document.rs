@@ -22,7 +22,7 @@ use crate::schema::change_tag;
 use crate::schema::ct_pbdr::{PbdrLogical, apply_pbdr_edge};
 use crate::schema::ct_ppr::{apply_ppr, ppr_child_is_modeled, ppr_child_is_read_only};
 use crate::schema::ct_rpr::{
-    apply_rpr, attr_val, mark_rpr_style, rpr_child_is_modeled, rpr_child_is_read,
+    apply_rpr, attr_val, mark_rpr_style, rpr_child_is_modeled, rpr_child_is_read, stylistic_sets,
 };
 use crate::schema::ct_tabs::TabsReader;
 use crate::schema::drawing::scan_drawing;
@@ -3051,6 +3051,10 @@ fn walk_document_xml(
                             }
                             if rpr_child_is_read(n) {
                                 apply_rpr(n, &e, &mut direct_rpr);
+                            }
+                            if n == b"w14:stylisticSets" {
+                                let sets = stylistic_sets(&frag);
+                                direct_rpr.typography.stylistic_sets = Some(sets);
                             }
                             stash(&mut direct_rpr.grab_bag, frag, &ns);
                         }

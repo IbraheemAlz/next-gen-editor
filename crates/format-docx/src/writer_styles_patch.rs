@@ -332,5 +332,10 @@ pub(super) fn patch_styles_xml(source: &[u8], doc: &DocumentTree) -> Option<Vec<
     emit_builtin_table_styles(doc, |id| last_of(id).is_some(), &mut appended);
     replace(&mut out, &mut copied, layout.close, layout.close, &appended);
     out.push_str(&text[copied..]);
+    /* The root is as it was up to here. */
+    let mut styles = out.split_off(layout.root_open_end);
+    let tag = out.split_off(out.rfind('<')?);
+    out.push_str(&super::roots::share_ligatures(&tag, &mut styles));
+    out.push_str(&styles);
     Some(out.into_bytes())
 }

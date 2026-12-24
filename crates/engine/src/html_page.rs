@@ -556,6 +556,7 @@ impl<'d> PageLook<'d> {
         s.bg_color = s.bg_color.filter(|c| *c != NO_COLOR);
         s.advanced.position_half_pt = s.advanced.position_half_pt.filter(|half| *half != 0);
         s.advanced.scale_pct = s.advanced.scale_pct.filter(|pct| *pct != 100);
+        s.letters = look.letters.clone().drawn(theme);
         s
     }
 }
@@ -607,6 +608,7 @@ fn said_by_element(mut s: SpanStyle) -> SpanStyle {
     (s.underline, s.strike, s.vert_align) = (None, None, None);
     (s.bg_color, s.bg_pattern, s.highlight) = (None, None, None);
     (s.advanced.position_half_pt, s.advanced.scale_pct) = (None, None);
+    s.letters = Default::default();
     s
 }
 

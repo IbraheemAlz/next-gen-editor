@@ -10,8 +10,7 @@
 //! only text that shows a set is asked about it), of the paragraph everything
 //! it says itself, its list and its tab stops included. What is no look stays
 //! with the text: language, script direction, hidden text; and the highlight,
-//! which is a marker drawn over text. So do kerning and ligatures: they are
-//! read, never written ([`crate::Typography`]), so no definition could say them.
+//! which is a marker drawn over text.
 //!
 //! # What the text keeps
 //!
@@ -139,6 +138,16 @@ static UNITS: &[Unit] = &[
     unit!(Any: advanced.spacing_twips),
     unit!(Any: advanced.scale_pct),
     unit!(Any: advanced.position_half_pt),
+    unit!(Any: letters.line_color, letters.line_color_theme),
+    unit!(Any: letters.double_strike),
+    unit!(Any: letters.border),
+    unit!(Any: letters.emphasis),
+    unit!(Any: letters.outline),
+    unit!(Any: letters.shadow),
+    unit!(Any: letters.emboss),
+    unit!(Any: letters.imprint),
+    unit!(Any: typography.kern_from_half_pt),
+    unit!(Any: typography.ligatures),
     Unit {
         slot: Slot::Latin,
         same: |a, b| {

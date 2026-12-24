@@ -1637,6 +1637,8 @@ fn gen_measure_command(u: &mut Unstructured) -> Option<Command> {
                 spacing_pt: some(u).then(|| points_or_hostile(u, 20)),
                 scale_pct: some(u).then(|| points_or_hostile(u, 600)),
                 position_pt: some(u).then(|| points_or_hostile(u, 20)),
+                kerning_from_pt: some(u).then(|| points_or_hostile(u, 40)),
+                ..u.arbitrary().unwrap_or_default()
             });
             Command::ModifyStyle {
                 style_id: "Normal".to_string(),

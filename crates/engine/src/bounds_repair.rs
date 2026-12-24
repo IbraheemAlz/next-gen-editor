@@ -106,9 +106,11 @@ fn repair_size(size: &mut Option<f32>) -> u32 {
 /// A run / mark / style size pair pulled into Word's `0.5..=1638` pt; the
 /// number of values moved.
 pub fn repair_span_style_sizes(style: &mut SpanStyle) -> u32 {
-    /* Issue #852 — no repair, so not counted: an older snapshot holds the
-    run's direction in the grab bag. */
+    /* Issues #852 / #1208 — no repair, so not counted: an older snapshot
+    holds the run's direction and what is drawn at its letters in the grab
+    bag. */
     style.lift_rtl();
+    style.lift_letters();
     /* Issue #679 — exhaustive: a new run property does not compile until
     it is classified here. The two sizes and the spacing / scale /
     position are measures. */
@@ -133,6 +135,7 @@ pub fn repair_span_style_sizes(style: &mut SpanStyle) -> u32 {
         vert_align: _,
         vanish: _,
         advanced,
+        letters,
         typography: _,
         rtl: _,
         raw_font_family: _,
@@ -144,7 +147,11 @@ pub fn repair_span_style_sizes(style: &mut SpanStyle) -> u32 {
     } = style;
     let bounded = advanced.clamped();
     let moved = u32::from(std::mem::replace(advanced, bounded) != bounded);
-    repair_size(font_size) + repair_size(font_size_cs) + moved
+    let boxed = letters
+        .border
+        .as_deref_mut()
+        .map_or(0, crate::border_bounds::repair_text_box_line);
+    repair_size(font_size) + repair_size(font_size_cs) + moved + boxed
 }
 
 fn repair_tab_stops(stops: &mut Vec<TabStop>) -> u32 {

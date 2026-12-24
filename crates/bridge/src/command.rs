@@ -5,9 +5,10 @@ use tsify_next::Tsify;
 
 use crate::common::{
     Alignment, BlockPath, BridgeColumn, BridgePageMargins, BridgeWatermark, ChartData, Color,
-    ControlValue, Direction, DocFormat, FontPriority, FormattingMarkNames, ImageWrapMode,
-    LogicalPos, LogicalRange, PaperSize, PictureFraming, PictureOffset, PictureSize, Point, Rect,
-    RendererDowngrade, StyleKind, TextBoxHop, ThemeColor, UnderlineStyle, VerticalScript,
+    ControlValue, Direction, DocFormat, EmphasisMark, FontPriority, FormattingMarkNames,
+    ImageWrapMode, Ligatures, LogicalPos, LogicalRange, PaperSize, PictureFraming, PictureOffset,
+    PictureSize, Point, Rect, RendererDowngrade, StyleKind, TextBoxHop, ThemeColor, UnderlineStyle,
+    VerticalScript,
 };
 use crate::event::ProtectionMode;
 use crate::paragraph::ParagraphPropertiesPatch;
@@ -2881,7 +2882,7 @@ pub struct BorderEdges {
 /// Wire shape for `engine::BorderStroke` — one edge. `size_eighth_pt`
 /// is `<w:sz>` (eighths of a point, OOXML unit). `color: None` is the
 /// automatic colour.
-#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq)]
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub struct BridgeBorderStroke {
     pub style: BridgeBorderStyle,
@@ -3687,6 +3688,31 @@ pub struct TextEffectsPatch {
     pub scale_pct: Option<f32>,
     #[tsify(optional)]
     pub position_pt: Option<f32>,
+    /// Issue #1208 — a double line through the text and a single one
+    /// (`strike`) take each other's place.
+    #[tsify(optional)]
+    pub double_strike: Option<bool>,
+    /// A transparent colour is "Automatic": that of the text.
+    #[tsify(optional)]
+    pub underline_color: Option<Color>,
+    #[tsify(optional)]
+    pub outline: Option<bool>,
+    #[tsify(optional)]
+    pub shadow: Option<bool>,
+    #[tsify(optional)]
+    pub emboss: Option<bool>,
+    #[tsify(optional)]
+    pub imprint: Option<bool>,
+    /// The style `None` takes the box away.
+    #[tsify(optional)]
+    pub border: Option<BridgeBorderStroke>,
+    /// Issue #912.
+    #[tsify(optional)]
+    pub emphasis: Option<EmphasisMark>,
+    #[tsify(optional)]
+    pub kerning_from_pt: Option<f32>,
+    #[tsify(optional)]
+    pub ligatures: Option<Ligatures>,
 }
 
 /// Stable identifier for a paragraph in the document model.
