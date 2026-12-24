@@ -51,6 +51,7 @@ import {
     ColorPickers,
     AlignmentButtons,
     InsertTableButton,
+    SymbolPicker,
     HeaderFooterButtons,
     FieldButtons,
     NoteButtons,
@@ -126,6 +127,7 @@ export const SdkShelf: Component<SdkShelfProps> = (props) => {
                         <ParagraphControls />
                         <InsertImageButton />
                         <InsertTableButton />
+                        <SymbolPicker />
                         <HeaderFooterButtons />
                         <FieldButtons />
                         <NoteButtons />
