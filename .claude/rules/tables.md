@@ -93,6 +93,10 @@ paths:
   (#660, `review.md`). e2e: `table-tools.spec.ts`, `tracked-table-format.spec.ts`.
 - **Selected cells are highlighted whole (#1130):** `CellBoxes` gives each cell's box once per page, in whole device
   pixels, for a cell rectangle and for a table the selection crosses alike. Never a union of its lines.
+- **A split and a sort end in `Engine::reshape_table` (#1249)**, in every story: the ends of the selection travel with
+  their letters like the ends of a comment (`DocumentTree::with_places_aboard`), so the next letter replaces nothing that
+  was not selected. A command that adds, joins or takes cells names the caret's place (#1104, below); one that only
+  formats ends in `apply_table_edit`. Proof: `table_selection_tests` types a letter after every command.
 - **Rows and columns go by the selection (#1064):** `DeleteTableSelection` takes
   every row or column the live selection touches, in one step; the shell passes
   no index. **Cells pasted over cells take their places** (#833,

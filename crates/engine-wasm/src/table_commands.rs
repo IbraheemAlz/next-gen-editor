@@ -14,6 +14,7 @@
 //! alignment of the nine-button grid is recorded like any other.
 
 use super::*;
+use crate::table_selection::Reshape;
 use bridge::{TableAxis, TableStyleSection as Section};
 use engine::builtin_table_styles as builtin;
 
@@ -382,31 +383,35 @@ impl Engine {
                 },
             ));
         }
-        let (table, at) = self.cell_region_at(&sel.caret.path)?;
-        let rect = match self.region_in(&table, &sel.anchor.path) {
-            Some(from) => engine::GridRect {
-                top: at.top.min(from.top),
-                left: at.left.min(from.left),
-                bottom: at.bottom.max(from.bottom),
-                right: at.right.max(from.right),
-            },
-            /* Issue #615 — a selection that comes in from outside holds whole
-            rows, from the table's edge on that side. */
-            None => {
-                let (rows, columns) = self.with_selection_doc(|d| {
-                    let t = d.table_at_path(&bridge_to_engine_path(table.clone()))?;
-                    Some((t.rows.len() as u32, t.grid_width() as u32))
-                })?;
-                let below = ordered(sel.anchor.clone(), sel.caret.clone()).0 == sel.anchor;
-                engine::GridRect {
-                    top: if below { 0 } else { at.top },
-                    left: 0,
-                    bottom: if below { at.bottom } else { rows.max(1) - 1 },
-                    right: columns.max(1) - 1,
-                }
-            }
-        };
+        let (table, _) = self.cell_region_at(&sel.caret.path)?;
+        let rect = self.selected_in(&table)?;
         Some((table, rect))
+    }
+
+    /// The grid rectangle of the table at `table` the selection runs through;
+    /// `None` when neither end is in it.
+    pub(crate) fn selected_in(&self, table: &BridgeBlockPath) -> Option<engine::GridRect> {
+        let sel = self.selection.as_ref()?;
+        let [anchor, caret] = [&sel.anchor, &sel.caret].map(|p| self.region_in(table, &p.path));
+        let at = match (anchor, caret) {
+            (Some(anchor), Some(caret)) => return Some(anchor.union(caret)),
+            (None, None) => return None,
+            (Some(at), None) | (None, Some(at)) => at,
+        };
+        /* Issue #615 — a selection that comes in from outside holds whole
+        rows, from the table's edge on that side. */
+        let (rows, columns) = self.with_selection_doc(|d| {
+            let t = d.table_at_path(&bridge_to_engine_path(table.clone()))?;
+            Some((t.rows.len() as u32, t.grid_width() as u32))
+        })?;
+        let anchor_first = ordered(sel.anchor.clone(), sel.caret.clone()).0 == sel.anchor;
+        let below = anchor_first == anchor.is_none();
+        Some(engine::GridRect {
+            top: if below { 0 } else { at.top },
+            left: 0,
+            bottom: if below { at.bottom } else { rows.max(1) - 1 },
+            right: columns.max(1) - 1,
+        })
     }
 
     /// Whether nothing but text of one cell is selected, or nothing at all.
@@ -437,7 +442,7 @@ impl Engine {
 
     /// The cell of the table at `table` that holds `path`, at whatever depth
     /// below it; `None` for a path outside the table.
-    fn region_in(
+    pub(crate) fn region_in(
         &self,
         table: &bridge::BlockPath,
         path: &BridgeBlockPath,
@@ -1046,7 +1051,7 @@ impl Engine {
         {
             return *e;
         }
-        let epath = bridge_to_engine_path(path);
+        let epath = bridge_to_engine_path(path.clone());
         let keys: Vec<engine::SortKey> = keys
             .into_iter()
             .map(|k| engine::SortKey {
@@ -1056,30 +1061,56 @@ impl Engine {
             })
             .collect();
         let date = self.tracking_changes.then(|| self.current_review_date());
-        let review = self.review_stamp(date.as_deref());
-        let sorted = self.with_selection_doc(|d| match review {
-            Some(review) => d.tracked_sort_rows(&epath, (from, to), &keys, header, review),
-            None => d.try_sort_rows(&epath, (from, to), &keys, header),
-        });
-        match sorted {
-            Ok(sorted) => self.apply_table_edit(move |_| sorted, "Table sorted", true),
-            Err(engine::SortRefusal::VerticalMerge) => Event::error_kind(
-                bridge::ErrorKind::UnsupportedHere,
-                "SortTable: a table with cells merged across rows cannot be sorted",
-            ),
-            Err(engine::SortRefusal::BadKeys) => Event::error_kind(
-                bridge::ErrorKind::InvalidArgument,
-                "SortTable: one to three columns of the table are needed to sort by",
-            ),
-            Err(engine::SortRefusal::Untrackable) => Event::error_kind(
-                bridge::ErrorKind::CannotTrackChange,
-                "SortTable: a row with a comment, a bookmark, a note or a content control would \
-                 have to change its place, which cannot be tracked; turn off Track Changes to sort",
-            ),
-            Err(engine::SortRefusal::NoTable) => Event::error_kind(
-                bridge::ErrorKind::NoSuchTarget,
-                "SortTable: no table at that position",
-            ),
+        if let Some(review) = self.review_stamp(date.as_deref()) {
+            /* The rows are struck where they stood and put in anew where they
+            go: no place of the text travels. */
+            let sorted = self.with_selection_doc(|d| {
+                d.tracked_sort_rows(&epath, (from, to), &keys, header, review)
+            });
+            return match sorted {
+                Ok(sorted) => self.apply_table_edit(move |_| sorted, "Table sorted", true),
+                Err(why) => sort_refused(why),
+            };
+        }
+        let mut refusal = None;
+        let evt = self.reshape_table(
+            &path,
+            Reshape::Sorts(from.min(to), from.max(to)),
+            |d| {
+                let sorted = d.try_sort_rows(&epath, (from, to), &keys, header);
+                sorted.unwrap_or_else(|why| {
+                    refusal = Some(why);
+                    None
+                })
+            },
+            "Table sorted",
+        );
+        match refusal {
+            None => evt,
+            Some(why) => sort_refused(why),
         }
     }
+}
+
+fn sort_refused(why: engine::SortRefusal) -> Event {
+    let (kind, text) = match why {
+        engine::SortRefusal::VerticalMerge => (
+            bridge::ErrorKind::UnsupportedHere,
+            "SortTable: a table with cells merged across rows cannot be sorted",
+        ),
+        engine::SortRefusal::BadKeys => (
+            bridge::ErrorKind::InvalidArgument,
+            "SortTable: one to three columns of the table are needed to sort by",
+        ),
+        engine::SortRefusal::Untrackable => (
+            bridge::ErrorKind::CannotTrackChange,
+            "SortTable: a row with a comment, a bookmark, a note or a content control would \
+             have to change its place, which cannot be tracked; turn off Track Changes to sort",
+        ),
+        engine::SortRefusal::NoTable => (
+            bridge::ErrorKind::NoSuchTarget,
+            "SortTable: no table at that position",
+        ),
+    };
+    Event::error_kind(kind, text)
 }

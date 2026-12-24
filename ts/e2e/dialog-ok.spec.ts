@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, openTab, ribbonTool, settle } from './helpers/editor';
+import { boot, openTab, ribbonTool, settle, styleTool } from './helpers/editor';
 import {
     documentState,
     expectBackInText,
@@ -56,8 +56,7 @@ async function layoutDialog(page: Page, menu: string, line: string): Promise<voi
 }
 
 async function styleDialog(page: Page, name: string): Promise<void> {
-    await page.locator('.nge-styles__trigger').click();
-    await page.getByRole('menuitem', { name: `Edit style ${name}`, exact: true }).click();
+    await (await styleTool(page, name, 'Edit style…')).click();
     await expect(modal(page)).toBeVisible();
 }
 

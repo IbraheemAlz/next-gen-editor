@@ -861,6 +861,11 @@ pub enum Event {
         rtl: bool,
         /// The labels the document's captions use, in document order.
         labels: Vec<CaptionLabel>,
+        /// Issue #1035 — the chapter such a caption is in, when the question
+        /// named a heading level and the document has such a heading.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        chapter: Option<ChapterNumber>,
     },
 
     /// Issue #866 — reply to [`crate::Command::GetReferenceTargets`].
@@ -1299,6 +1304,16 @@ pub struct CaptionLabel {
     pub above: Vec<String>,
     /// The number of one made below.
     pub below: Vec<String>,
+}
+
+/// Issue #1035 — the number of the chapter a caption is in; "0" where its
+/// heading has none.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+pub struct ChapterNumber {
+    /// Of a caption made above.
+    pub above: String,
+    /// Of one made below.
+    pub below: String,
 }
 
 /// Issue #133 — what a pointer resting on a note's reference is shown.

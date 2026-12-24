@@ -176,6 +176,19 @@ export const ARABIC: Words = {
     Numbers: 'الأرقام',
     Place: 'الموضع',
     'Number only, without the label': 'الرقم فقط، بدون التسمية',
+    'Include chapter number': 'تضمين رقم الفصل',
+    'Chapter starts with': 'يبدأ الفصل بالنمط',
+    'Heading {n}': 'عنوان {n}',
+    Separator: 'الفاصل',
+    '- (hyphen)': '- (واصلة)',
+    '. (period)': '. (نقطة)',
+    ': (colon)': ': (نقطتان)',
+    '\u2014 (em dash)': '\u2014 (شرطة طويلة)',
+    '\u2013 (en dash)': '\u2013 (شرطة قصيرة)',
+    'There is no Heading {n} in the text to count from.':
+        'لا يوجد في النص نمط «عنوان {n}» ليبدأ منه الترقيم.',
+    'Heading {n} has no number here, so the chapter reads 0. Number the headings first.':
+        'لا يحمل «عنوان {n}» رقمًا هنا، لذلك يظهر رقم الفصل 0. رقّم العناوين أولًا.',
     'No captions yet. Add one with References > Caption.':
         'لا توجد تسميات توضيحية بعد. أضف واحدة من مراجع > تسمية توضيحية.',
     'Table of figures': 'جدول الأشكال',
@@ -1485,6 +1498,9 @@ export const ARABIC: Words = {
         'رقم الصفحة نفسها، ويتحدّث كلما تغيّر توزيع الصفحات',
     'Page Count': 'عدد الصفحات',
     'Total pages in the document': 'إجمالي صفحات المستند',
+    'Chapter Title': 'عنوان الفصل',
+    'The Heading 1 this place is under; in a header or footer every page shows its own chapter':
+        'نص «عنوان 1» الذي يقع تحته هذا الموضع؛ وفي رأس الصفحة أو تذييلها تعرض كل صفحة فصلها',
     'Today’s date (updates with F9, on save and on PDF export)':
         'تاريخ اليوم (يتحدّث عند الضغط على F9 وعند الحفظ والتصدير إلى PDF)',
     Time: 'الوقت',
