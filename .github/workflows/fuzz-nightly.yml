@@ -93,6 +93,9 @@ jobs:
           # (format-doc): generated seeds in fuzz/corpus/doc_reader/.
           - target: doc_reader
             corpus_dir: doc_reader
+          # Issue #1145 — pasted HTML and `.html` files (engine::html).
+          - target: html_reader
+            corpus_dir: html_reader
     steps:
       - uses: actions/checkout@v6
 

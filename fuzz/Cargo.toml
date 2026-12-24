@@ -8,7 +8,7 @@
 # Run (nightly, see .github/workflows/fuzz-nightly.yml):
 #   cargo +nightly fuzz run <target> -- -max_total_time=1800
 #
-# Six structure-aware targets (`src/lib.rs` holds the generators + the
+# Structure-aware targets (`src/lib.rs` holds the generators + the
 # `run_*` bodies each `fuzz_targets/*.rs` wraps in a `fuzz_target!`):
 #   - docx_reader:      schema-shaped WML in a minimal OPC package -> read_docx
 #   - docx_roundtrip:   read -> write -> read must be stable, never panic
@@ -25,6 +25,8 @@
 #                       every input also as a splice over a built image (NOT
 #                       structure-aware yet); an import holds the model's
 #                       bounds / text / span rules and saves as a clean .docx
+#   - html_reader (issue #1145): pasted HTML / a `.html` file, piece by piece
+#                       with repeats that reach the readers' bounds
 #   - format_pdf_image_decode (issue #227): raw bytes -> format_pdf::
 #                       prepare_image for every enabled decoder (PNG/JPEG/
 #                       GIF/WebP/BMP/TIFF, sniffing decides); asserts the
@@ -118,6 +120,13 @@ bench = false
 [[bin]]
 name = "doc_reader"
 path = "fuzz_targets/doc_reader.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "html_reader"
+path = "fuzz_targets/html_reader.rs"
 test = false
 doc = false
 bench = false
