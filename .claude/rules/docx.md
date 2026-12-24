@@ -1105,10 +1105,10 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   paragraph and written where they stand (no plan there).
   `engine/src/comment_stories.rs` reads them (`story_comments`,
   `comment_place`: ask this one where ANY comment is) and gives a reply marks of
-  its own. A comment goes with the text it was on, a deleted note's or that of a
-  box in a header, and its answers go along (#1286, `with_their_text`): the SAVE
-  sees that a part it writes anew had the marks and has them no more. Not so for
-  a text box in the body yet: what `document.xml` said is not kept.
+  its own. A comment goes with the text it was on, that of a deleted note or text
+  box, and its answers go along (#1286, #1431): the reader writes down which
+  comments stand somewhere (`CommentDef::placed`), the SAVE leaves out one that
+  did and is marked nowhere now (`with_their_text`).
 - **The comments parts are edited, never rebuilt (issues #1181 / #386 / #385 /
   #1141 / #1180; `writer_comments.rs::plan`, `parts/comments.rs`).** The plan
   reads the source parts as the reader does and changes only what differs from

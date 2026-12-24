@@ -188,9 +188,11 @@ fn without_object(doc: &DocumentTree, block: u32, nth: usize) -> DocumentTree {
     doc.delete_range(place(at), place(at + 3))
 }
 
-/// Issue #1286 — a comment on the text of a deleted note, or of a box that
-/// went from the header, is not in the saved file, nor is an answer to it. The
-/// document keeps both, for Undo. One that the file marks nowhere stays.
+/// Issues #1286 / #1431 — a comment on the text of a deleted note, or of a box
+/// that went from the body or the header, is not in the saved file, nor is an
+/// answer to it. The document keeps both, for Undo. One that the file marks
+/// nowhere stays, and so does any of a document that does not say where its
+/// comments were: one restored from a snapshot of before.
 #[test]
 fn a_comment_goes_with_the_note_or_the_box_it_is_on() {
     const PARTS: [&str; 2] = ["word/comments.xml", "word/commentsExtended.xml"];
@@ -203,7 +205,7 @@ fn a_comment_goes_with_the_note_or_the_box_it_is_on() {
     let opened = &archive.document;
     assert_eq!(opened.comment_place(9), None);
     let (header, ..) = opened.comment_place(1).unwrap();
-    for id in [4, 5, 7] {
+    for id in [4, 5, 6, 7] {
         let row = comments.find(&format!("<w:comment w:id=\"{id}\"")).unwrap();
         let (before, rest) = comments.split_at(row);
         let left = format!("{before}{}", rest.split_once("</w:comment>").unwrap().1);
@@ -216,6 +218,7 @@ fn a_comment_goes_with_the_note_or_the_box_it_is_on() {
             let less = match id {
                 4 => without_object(doc, 0, 0),
                 5 => without_object(doc, 0, 1),
+                6 => without_object(doc, 1, 0),
                 _ => {
                     let tree = without_object(&doc.story_tree(&header).unwrap(), 2, 0);
                     doc.with_story_edit(&header, &tree).unwrap()
@@ -227,6 +230,13 @@ fn a_comment_goes_with_the_note_or_the_box_it_is_on() {
             let [listed, extended] = PARTS.map(|name| part(&saved, name).unwrap());
             assert_eq!(listed, left, "comment {id}");
             assert_eq!(extended, part(&source, PARTS[1]).unwrap(), "comment {id}");
+
+            let mut unsaid = less.clone();
+            for def in unsaid.comment_defs.values_mut() {
+                def.placed = false;
+            }
+            let kept = part(&save(&archive, &unsaid), PARTS[0]).unwrap();
+            assert!(kept.contains(&format!("<w:comment w:id=\"{id}\"")));
         }
         let undone = part(&save(&archive, &answered), PARTS[0]).unwrap();
         assert!(undone.contains("comment ") && undone.contains("answer"));

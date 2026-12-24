@@ -129,6 +129,20 @@ impl DocumentTree {
         out
     }
 
+    /// Issue #1431 — writes down which comments stand somewhere
+    /// ([`crate::CommentDef::placed`]). For a reader, once all stories are
+    /// there; no edit changes it.
+    pub fn note_placed_comments(&mut self) {
+        if self.comment_defs.is_empty() {
+            return;
+        }
+        let mut placed: HashSet<u32> = self.comment_ranges.iter().map(|r| r.id).collect();
+        placed.extend(self.story_comments().iter().map(|c| c.id));
+        for (id, def) in self.comment_defs.iter_mut() {
+            def.placed = placed.contains(id);
+        }
+    }
+
     /// Where comment `id` is: its story and the text it is on there.
     pub fn comment_place(&self, id: u32) -> Option<(StoryRef, LogicalPos, LogicalPos)> {
         if let Some(r) = self.comment_ranges.iter().find(|r| r.id == id) {

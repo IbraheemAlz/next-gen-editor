@@ -1270,6 +1270,11 @@ pub struct CommentDef {
     /// byte for byte.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub edited: bool,
+    /// Issue #1431 — the opened file has a text with this comment
+    /// ([`DocumentTree::note_placed_comments`]). A save leaves such a comment
+    /// out once no text has it any more; without this, never for that.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub placed: bool,
 }
 
 /// Phase 8a — one `<w:commentRangeStart>` / `<w:commentRangeEnd>` overlay
@@ -11044,6 +11049,7 @@ impl DocumentTree {
                 comments.xml writer learns to mint paraIds. */
                 parent_id: None,
                 edited: false,
+                placed: false,
             },
         );
         let mut comment_ranges = self.comment_ranges.clone();
@@ -11099,6 +11105,7 @@ impl DocumentTree {
                 comments.xml writer mints one at save time. */
                 parent_id: Some(parent_id),
                 edited: false,
+                placed: false,
             },
         );
         match self.comment_ranges.iter().find(|r| r.id == parent_id) {
