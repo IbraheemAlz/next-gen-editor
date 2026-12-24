@@ -6,7 +6,7 @@ use super::shared_page_tests::{INCH, LETTER, apply, at_scale_1, sect};
 use super::*;
 use format_docx::test_fixtures::settings_docx;
 
-fn paragraph(style: &str, text: &str) -> String {
+pub(super) fn paragraph(style: &str, text: &str) -> String {
     let style = match style {
         "" => String::new(),
         s => format!("<w:pPr><w:pStyle w:val=\"{s}\"/></w:pPr>"),
@@ -14,14 +14,14 @@ fn paragraph(style: &str, text: &str) -> String {
     format!("<w:p>{style}<w:r><w:t>{text}</w:t></w:r></w:p>")
 }
 
-const BREAK: &str = "<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>";
+pub(super) const BREAK: &str = "<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>";
 
 fn end(kind: &str) -> String {
     format!("<w:r><w:fldChar w:fldCharType=\"{kind}\"/></w:r>")
 }
 
 /// A list that says `old`, as Word writes it, `Behind` behind it.
-fn list(old: &str) -> String {
+pub(super) fn list(old: &str) -> String {
     let code =
         r#"<w:r><w:instrText xml:space="preserve"> TOC \o "1-3" \h \z \u </w:instrText></w:r>"#;
     format!(
@@ -32,7 +32,7 @@ fn list(old: &str) -> String {
     )
 }
 
-fn cell(inner: &str) -> String {
+pub(super) fn cell(inner: &str) -> String {
     format!(
         "<w:tbl><w:tblPr><w:tblW w:w=\"9000\" w:type=\"dxa\"/></w:tblPr><w:tblGrid><w:gridCol \
          w:w=\"9000\"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w=\"9000\" w:type=\"dxa\"/></w:tcPr>\

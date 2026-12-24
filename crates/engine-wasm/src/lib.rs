@@ -38116,6 +38116,10 @@ mod toc_page_tests;
 #[cfg(test)]
 mod toc_home_tests;
 
+/// Issue #1147 — one in every kind of story, from a file and back into one.
+#[cfg(test)]
+mod toc_story_tests;
+
 /// Issues #1171 / #1218 — a second list, behind or right at the first one.
 #[cfg(test)]
 mod second_list_tests;
