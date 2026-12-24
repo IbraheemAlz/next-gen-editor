@@ -35,4 +35,4 @@ A table is ONE block of the body, and a key in it still costs its own row: a let
 - **The rows behind the page being filled wait outside the flow** (`paginate/table_rest.rs`): cutting off a page costs that page.
 - **The screen reader gets the rows that changed** (`A11yPatch::Rows`). Its table is laid out as blocks (`a11y.css`): Chrome lays a real one out as a whole for every changed row.
 - **A recovery snapshot writes the whole document down.** Its undo window is weighed by the blocks at every depth, one that cannot be stored is tried again on its clock, never behind every key (`snapshotDue`), and its bytes are counted before they are written: nine copies of that table were 228 MB, and the store refused them.
-- **Still whole:** a table in a cell, a note, a text box, a header or a footer; in a section with balanced columns the rows do not wait.
+- **Still whole:** a table in a cell, a note, a text box, a header or a footer; in text in columns the rows do not wait.

@@ -59,9 +59,10 @@ impl Paginator<'_> {
     pub(super) fn table_comes(&mut self, block: &mut LayoutBlock) -> TableRest {
         let before = std::mem::take(&mut self.rest);
         /* Columns that are filled again need their blocks whole. */
+        let filled_again = self.keeps_cut_blocks && self.columns.is_multi();
         if let LayoutBlock::Table(t) = block
             && t.rows.len() > LONG
-            && !self.keeps_cut_blocks
+            && !filled_again
             && !stays_whole()
         {
             let mut rows = std::mem::take(&mut t.rows);
