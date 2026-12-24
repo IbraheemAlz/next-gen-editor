@@ -16,6 +16,8 @@ use bridge::{
     BlockPath, BridgeDropCap, Command, DropCapKind, DropCapMeasure, ErrorKind, Event, LogicalPos,
 };
 use engine::{DropCapSettings, DropCapSite, DropCapSize, Paragraph};
+use layout::LineBox;
+use text_pipeline::FontStack;
 
 /// Word's "Lines to drop" of a new drop cap.
 const DEFAULT_LINES: u32 = 3;
@@ -75,70 +77,91 @@ fn settings_to_engine(want: &BridgeDropCap, has: &DropCapSite) -> Option<DropCap
     })
 }
 
-/// The first line of a text, in points.
-struct FirstLine {
-    height: f32,
-    /// From the line's top.
-    baseline: f32,
-    /// How tall a capital is in the first run, and that run's size.
-    capital: f32,
-    size: f32,
+/// How tall a capital of `line`'s first run is, and that run's size.
+pub(crate) fn capital(fonts: &FontStack, line: &LineBox) -> Option<(f32, f32)> {
+    let run = line.runs.iter().find(|r| !r.glyphs.is_empty())?;
+    let size = run.attrs.px_size;
+    let capital = fonts.face(&run.font)?.metrics(size).cap_height;
+    /* A face that does not say. */
+    Some((if capital > 0.0 { capital } else { 0.7 * size }, size))
 }
 
-impl FirstLine {
+/// The lines a drop cap stands beside, in points.
+struct Lines {
+    /// All of them.
+    height: f32,
+    /// From the top of the first down to the baseline of the last.
+    baseline: f32,
+    /// ... and from the top of the first one's capitals.
+    letter: f32,
+}
+
+impl Lines {
     /// 12 pt Times, for text no loaded face draws.
-    const NOMINAL: FirstLine = FirstLine {
-        height: 13.8,
-        baseline: 11.2,
-        capital: 7.9,
-        size: 12.0,
-    };
+    fn nominal(n: u8) -> Lines {
+        let above = f32::from(n - 1) * 13.8;
+        Lines {
+            height: above + 13.8,
+            baseline: above + 11.2,
+            letter: above + 7.9,
+        }
+    }
 }
 
 impl Engine {
-    fn first_line(&self, p: &Paragraph) -> FirstLine {
-        let measured = self.layout_cfg.as_ref().and_then(|cfg| {
-            let fonts = self.font_stack(&cfg.font_id);
-            let sctx = StyleContext::of(self.undo.current());
-            let boxed = layout_paragraph_wrapped_uncached(
-                p,
-                &fonts,
-                cfg,
-                1.0,
-                engine::MAX_POINT_FIELD_PT,
-                sctx,
-                &[],
-            );
-            let line = boxed.lines.first()?;
-            let run = line.runs.iter().find(|r| !r.glyphs.is_empty())?;
-            let size = run.attrs.px_size;
-            let capital = fonts.face(&run.font)?.metrics(size).cap_height;
-            Some(FirstLine {
-                height: line.height,
-                baseline: line.baseline,
-                /* A face that does not say. */
-                capital: if capital > 0.0 { capital } else { 0.7 * size },
-                size,
-            })
-        });
-        measured
-            .filter(|l| l.height > 0.0 && l.size > 0.0)
-            .unwrap_or(FirstLine::NOMINAL)
+    /// The lines of `p` in a column `width` points wide, and the faces they
+    /// are set in. The paragraph's mark, which can make the line it ends
+    /// taller (in a right-to-left paragraph it is in the Arabic face), gets a
+    /// line of its own and is left out.
+    fn lines_of(&self, p: &Paragraph, width: f32) -> Option<(Vec<LineBox>, FontStack)> {
+        let cfg = self.layout_cfg.as_ref()?;
+        let fonts = self.font_stack(&cfg.font_id);
+        let sctx = StyleContext::of(self.undo.current());
+        let mut p = p.clone();
+        p.text.push('\u{2028}');
+        let mut boxed = layout_paragraph_wrapped_uncached(&p, &fonts, cfg, 1.0, width, sctx, &[]);
+        boxed.lines.pop();
+        Some((boxed.lines, fonts))
     }
 
-    /// The letter that stands `lines` lines tall in front of `text`: from
-    /// the top of the first line's capitals down to the last line's baseline,
-    /// in a line of exactly that many lines. Word puts the text of an exact
-    /// line at four fifths of it, so the letter is lowered by the rest.
-    fn drop_cap_size(&self, text: &Paragraph, letter: &Paragraph, lines: u8) -> DropCapSize {
-        let (line, cap) = (self.first_line(text), self.first_line(letter));
-        let above = f32::from(lines.saturating_sub(1)) * line.height;
-        let height = above + line.height;
-        let size = (above + line.capital) * cap.size / cap.capital;
+    /// The first `n` lines of `text`; a shorter one goes on in lines like its
+    /// last.
+    fn first_lines(&self, text: &Paragraph, n: u8, width: f32) -> Option<Lines> {
+        let (lines, fonts) = self.lines_of(text, width)?;
+        let first = lines.first()?;
+        let last = lines.get(usize::from(n) - 1).or(lines.last())?;
+        let missing = usize::from(n).saturating_sub(lines.len()) as f32 * last.height;
+        let top = last.origin.y - first.origin.y + missing;
+        let baseline = top + last.baseline;
+        Some(Lines {
+            height: top + last.height,
+            baseline,
+            letter: baseline - first.baseline + capital(&fonts, first)?.0,
+        })
+    }
+
+    /// The letter that stands `n` lines tall in front of `text`: from the top
+    /// of the first line's capitals down to the last line's baseline, in a
+    /// line of exactly that many lines. Word puts the text of an exact line at
+    /// four fifths of it, so the letter is lowered by the rest.
+    fn drop_cap_size(
+        &self,
+        text: &Paragraph,
+        letter: &Paragraph,
+        n: u8,
+        width: f32,
+    ) -> DropCapSize {
+        let lines = self
+            .first_lines(text, n, width)
+            .unwrap_or_else(|| Lines::nominal(n));
+        let (capital, size) = self
+            .lines_of(letter, width)
+            .and_then(|(l, fonts)| capital(&fonts, l.first()?))
+            .unwrap_or((7.9, 12.0));
         DropCapSize {
-            height_twips: (height * 20.0).round() as i32,
-            half_points: (size * 2.0).round() as u32,
-            lowered: ((above + line.baseline - 0.8 * height) * 2.0).round() as i32,
+            height_twips: (lines.height * 20.0).round() as i32,
+            half_points: (lines.letter * size / capital * 2.0).round() as u32,
+            lowered: ((lines.baseline - 0.8 * lines.height) * 2.0).round() as i32,
         }
     }
 
@@ -171,11 +194,12 @@ impl Engine {
             return refused;
         }
         let wanted = settings_to_engine(&want, &site);
+        let width = doc.section_for_block(site.block).column_width_pt();
         let changed = doc.try_set_drop_cap(&site, wanted.as_ref(), |text, letter| {
             let s = measured.map_or_else(
                 || {
                     let lines = wanted.as_ref().map_or(1, |w| w.cap.lines);
-                    self.drop_cap_size(text, letter, lines)
+                    self.drop_cap_size(text, letter, lines, width)
                 },
                 |m| DropCapSize {
                     height_twips: m.height_twips,

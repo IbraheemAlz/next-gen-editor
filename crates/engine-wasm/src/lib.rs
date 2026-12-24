@@ -4881,21 +4881,35 @@ impl DropCapCarry {
         }
     }
 
-    /// The anchor line the cap's baseline sits on: line `w:lines` (or
-    /// the anchor's last line when it is shorter).
-    fn anchor_line<'a>(&self, anchor: &'a ParagraphBox) -> Option<&'a layout::LineBox> {
-        let n = usize::from(self.cap.lines.max(1));
-        anchor.lines.get(n - 1).or(anchor.lines.last())
+    /// The letter's baseline and the bottom of its frame, from the top of
+    /// `anchor`: those of line `w:lines`. A text of fewer lines has none:
+    /// there the letter hangs from the top of the first line's capitals, and
+    /// the line it stands on ends like that one (issue #865).
+    fn place(&self, anchor: &ParagraphBox, fonts: &FontStack) -> Option<(f32, f32)> {
+        if let Some(line) = anchor.lines.get(usize::from(self.cap.lines.max(1)) - 1) {
+            return Some((line.origin.y + line.baseline, line.origin.y + line.height));
+        }
+        let (first, letter) = (anchor.lines.first()?, self.frame.lines.first()?);
+        let capital = |line| drop_cap_commands::capital(fonts, line).map_or(0.0, |(c, _)| c);
+        let baseline = first.origin.y + first.baseline - capital(first) + capital(letter);
+        let bottom = baseline + first.height - first.baseline;
+        let frame = first.origin.y + self.frame.text_height();
+        Some((baseline, bottom.max(frame)))
+    }
+
+    /// The bottom of a letter the text goes around, from the top of `anchor`.
+    fn bottom_in_text(&self, anchor: &ParagraphBox, fonts: &FontStack) -> Option<f32> {
+        (self.cap.kind == engine::DropCapKind::Drop)
+            .then(|| self.place(anchor, fonts))
+            .flatten()
+            .map(|(_, bottom)| bottom)
     }
 
     /// The cutout of the anchor paragraph (`drop` only): from the column's
     /// leading edge to the cap's far edge plus `w:hSpace`, down to the
-    /// bottom of the anchor line (`anchor` = the anchor's uncut layout).
-    fn cutout(&self, anchor: &ParagraphBox) -> Option<layout::WrapCutout> {
-        if self.cap.kind != engine::DropCapKind::Drop {
-            return None;
-        }
-        let line = self.anchor_line(anchor)?;
+    /// bottom of the letter's frame (`anchor` = the anchor's uncut layout).
+    fn cutout(&self, anchor: &ParagraphBox, fonts: &FontStack) -> Option<layout::WrapCutout> {
+        let bottom = self.bottom_in_text(anchor, fonts)?;
         let x = self.cap_x();
         let (x0, x1) = if self.rtl() {
             (x - self.h_space, self.frame.size.width)
@@ -4907,18 +4921,17 @@ impl DropCapCarry {
             x1,
             y0: 0.0,
             /* Just above the next band, so exactly `w:lines` bands cut. */
-            y1: (line.origin.y + line.height - 0.5).max(0.5),
+            y1: (bottom - 0.5).max(0.5),
         })
     }
 
     /// The frame as it is pushed: zero flow height, its line moved to the
-    /// cap's place and so that its baseline meets the anchor line's, kept
-    /// with the anchor. `anchor` is stamped: its lines
+    /// cap's place, kept with the anchor. `anchor` is stamped: its lines
     /// already sit below its border room. The frame itself has no height,
     /// so it paints no border box (issue #648).
-    fn into_frame(mut self, anchor: &ParagraphBox) -> ParagraphBox {
+    fn into_frame(mut self, anchor: &ParagraphBox, fonts: &FontStack) -> ParagraphBox {
         self.frame.set_borders(None);
-        let target = self.anchor_line(anchor).map(|l| l.origin.y + l.baseline);
+        let target = self.place(anchor, fonts).map(|(baseline, _)| baseline);
         let x = self.cap_x();
         if let (Some(target), Some(first)) = (target, self.frame.lines.first()) {
             let dy = target - (first.origin.y + first.baseline);
@@ -13991,7 +14004,7 @@ impl Engine {
                             )
                         });
                         if let (Some(c), Some(probe)) = (carry.as_ref(), drop_probe.as_ref())
-                            && let Some(cut) = c.cutout(probe)
+                            && let Some(cut) = c.cutout(probe, &font_stack)
                         {
                             owned_cuts.push(cut);
                         }
@@ -14076,6 +14089,7 @@ impl Engine {
                             sctx,
                         );
                         let mut para_box = para_box;
+                        let mut cap_bottom = None;
                         /* Issue #328 — push the waiting drop cap first,
                         zero-height, at this paragraph's top (it takes
                         the spacing above), baseline-aligned with line N. */
@@ -14086,7 +14100,8 @@ impl Engine {
                             paragraph_decor::stamp_paragraph_decor(&mut probe, para, scale);
                             let prev_pages_in_pag = pag.page_count_emitted();
                             let cap_path = c.path.clone();
-                            let mut frame = c.into_frame(&probe);
+                            cap_bottom = c.bottom_in_text(&probe, &font_stack);
+                            let mut frame = c.into_frame(&probe, &font_stack);
                             frame.flow.auto_before = paragraph_gap::automatic_before(para, sctx);
                             pag.push_block(LayoutBlock::Paragraph(frame), before_px, 0.0);
                             attach_block_paths(
@@ -14177,8 +14192,15 @@ impl Engine {
                         if comp.is_none() && cuts.is_empty() && drop_probe.is_none() {
                             column_reflow.register(para_box.source_paragraph_id, block_idx);
                         }
+                        /* Issue #865 — a letter taller than its text: what
+                        follows begins below it. */
+                        let room = cap_bottom.map_or(0.0, |b| b - para_box.size.height);
                         let prev_pages_in_pag = pag.page_count_emitted();
-                        pag.push_block(LayoutBlock::Paragraph(para_box), before_px, after_px);
+                        pag.push_block(
+                            LayoutBlock::Paragraph(para_box),
+                            before_px,
+                            after_px.max(room),
+                        );
                         attach_block_paths(
                             pag,
                             prev_pages_in_pag,

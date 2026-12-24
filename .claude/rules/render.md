@@ -205,9 +205,13 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   from the column's leading edge (the right one for right-to-left text) with
   the text's cutout beside it, `margin` outside that edge. An alignment moves
   only the text; the letter's baseline is that of line `w:lines`; the
-  paragraph's page break and automatic gap are the frame's. A command makes
-  the letter as large as reaches from the first line's capitals to that
-  baseline (`Engine::drop_cap_size`), measured in the cap's own face.
+  paragraph's page break and automatic gap are the frame's. Beside a text of
+  fewer lines the letter hangs from the first line's capitals and what follows
+  begins below it (`DropCapCarry::place`; Word sets the next lines beside it:
+  #983). A command makes the letter as large as reaches from the first line's
+  capitals to the last baseline (`Engine::drop_cap_size`): the column's real
+  lines, without the paragraph mark, which is in the taller Arabic face in a
+  right-to-left paragraph.
 
 ## Font substitution and line pitch (issue #329)
 

@@ -494,8 +494,8 @@ test('Track Changes closes what cannot be recorded and records the paragraph (#8
 
 /** The tallest unbroken vertical stroke at the top of page 1, in the columns
  *  from `x` on: a letter of the text is at most 15 px tall. */
-async function tallest(page: Page, x: number, width = 56): Promise<number> {
-    const [top, rows] = [MARGIN - 4, 64];
+async function tallest(page: Page, x: number, width = 56, rows = 64): Promise<number> {
+    const top = MARGIN - 4;
     const got = await painted(
         page,
         0,
@@ -651,6 +651,27 @@ test('A right-to-left paragraph has its drop cap on the right (#865)', async ({ 
     await choose(page, dropCapButton(page), 'None');
     expect(await documentText(page)).toContain(arabic.trim());
 });
+
+/* The mark of the right-to-left line is in the taller Arabic face: the letter
+ * is as tall as the lines of the text all the same. */
+for (const [where, pPr, x] of [
+    ['one line', '', MARGIN],
+    ['one right-to-left line', '<w:bidi/>', PAGE_W - MARGIN - 56],
+] as const) {
+    test(`A drop cap on ${where} hangs beside it, what follows begins below (#865)`, async ({
+        page,
+    }) => {
+        await openLetter(page, letter(), p('Hello world', pPr) + p(SENTENCE.repeat(5)));
+        await choose(page, dropCapButton(page), 'Dropped');
+        const tall = await tallest(page, x, 56, 100);
+        expect(Math.abs(tall - lettersHeight(3)), `${tall} px`).toBeLessThanOrEqual(2);
+        const next = await caretRectAt(page, block(2));
+        expect(next.y).toBeGreaterThan(MARGIN + 3 * LINE - 1);
+        expect(next.y).toBeLessThan(MARGIN + 6 * LINE);
+        await undo(page);
+        expect(await documentText(page)).toMatch(/^Hello world\nHere is/);
+    });
+}
 
 test('Drop Cap says where there can be none (#865)', async ({ page }) => {
     await openLetter(

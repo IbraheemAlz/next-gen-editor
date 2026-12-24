@@ -39,13 +39,23 @@ fn engine(text: &str, shape: impl FnOnce(&mut engine::Paragraph)) -> Engine {
     let amiri = include_bytes!("../../../ts/fonts/Amiri-Regular.ttf");
     let amiri = LoadedFont::parse("amiri".to_owned(), amiri.to_vec()).expect("Amiri");
     e.fonts.insert("amiri".to_owned(), Arc::new(amiri));
+    /* As the editor declares them: Latin text is not in the Arabic face. */
+    let face = |script, id: &str| bridge::FontPriority {
+        script,
+        ids: vec![id.to_owned()],
+    };
+    let priorities = vec![
+        face(bridge::Script::Latin, "test-latin"),
+        face(bridge::Script::Common, "test-latin"),
+        face(bridge::Script::Arabic, "amiri"),
+    ];
+    apply(&mut e, Command::SetFontPriority { priorities });
     let mut doc = DocumentTree::from_text("before");
     let mut p = doc.blocks[0].clone();
     let para = p.as_paragraph_mut().expect("a paragraph");
     para.text = text.to_owned();
     if text == ARABIC {
-        let rtl = Some(engine::TextDirection::Rtl);
-        (para.props.direction, para.direct_overrides.direction) = (rtl, rtl);
+        right_to_left(para);
     }
     shape(para);
     doc.blocks.push_back(p);
@@ -55,6 +65,11 @@ fn engine(text: &str, shape: impl FnOnce(&mut engine::Paragraph)) -> Engine {
     e.undo = UndoStack::new(doc, 100);
     select(&mut e, bpos_top(1, 7), bpos_top(1, 7));
     e
+}
+
+fn right_to_left(p: &mut engine::Paragraph) {
+    let rtl = Some(engine::TextDirection::Rtl);
+    (p.props.direction, p.direct_overrides.direction) = (rtl, rtl);
 }
 
 fn select(e: &mut Engine, anchor: BridgeLogicalPos, caret: BridgeLogicalPos) {
@@ -126,9 +141,14 @@ fn capital(e: &Engine, line: &LineBox) -> f32 {
 
 #[test]
 fn the_letter_fills_its_lines_and_the_text_goes_around_it() {
-    for text in [LATIN, ARABIC] {
-        let rtl = text == ARABIC;
-        let mut e = engine(text, |_| {});
+    /* The mark of a right-to-left paragraph is in the taller Arabic face:
+    that sizes its last line, not the letter. */
+    for (text, rtl) in [(LATIN, false), (ARABIC, true), (LATIN, true)] {
+        let mut e = engine(text, |p| {
+            if rtl {
+                right_to_left(p);
+            }
+        });
         let first = text.chars().next().expect("a letter").len_utf8() as u32;
         let depth = e.undo.depth();
         assert_eq!(shown(&e).map(|c| c.kind), Some(DropCapKind::None));
@@ -180,6 +200,65 @@ fn the_letter_fills_its_lines_and_the_text_goes_around_it() {
         block_on(e.apply(Command::Undo));
         assert_eq!(e.undo.current().blocks.len(), 3);
         assert_eq!(ends(&e).1, bpos_top(1, 7));
+    }
+}
+
+/// A text of fewer lines than its letter: the letter is no smaller, hangs from
+/// the first line's capitals and pushes what follows below itself.
+#[test]
+fn a_text_shorter_than_its_letter_makes_room_for_it() {
+    let size = |e: &Engine, letter: &LineBox| capital(e, letter);
+    let mut long = engine(LATIN, |_| {});
+    apply(&mut long, set(1, cap(DropCapKind::Dropped)));
+    let long_page = pages_of(&long).remove(0);
+    let long_blocks = paragraphs(&long_page);
+    let tall = size(&long, &long_blocks[1].lines[0]);
+    let three_lines = 3.0 * long_blocks[2].lines[0].height;
+
+    for (text, rtl) in [
+        ("One line", false),
+        ("One line", true),
+        (&LATIN[..100], false),
+    ] {
+        let mut e = engine(text, |p| {
+            if rtl {
+                right_to_left(p);
+            }
+        });
+        apply(&mut e, set(1, cap(DropCapKind::Dropped)));
+        let pages = pages_of(&e);
+        let blocks = paragraphs(&pages[0]);
+        let [before, frame, body, after] = blocks[..] else {
+            panic!("{} paragraphs", blocks.len());
+        };
+        assert!(body.lines.len() < 3, "{} lines", body.lines.len());
+        let (letter, first) = (&frame.lines[0], &body.lines[0]);
+        assert!(
+            (size(&e, letter) - tall).abs() < 0.3,
+            "{text}: another size"
+        );
+
+        let baseline = frame.origin.y + letter.origin.y + letter.baseline;
+        let top = baseline - capital(&e, letter);
+        let capitals = body.origin.y + first.origin.y + first.baseline - capital(&e, first);
+        assert!((top - capitals).abs() < 0.6, "{top} beside {capitals}");
+        assert!(top > before.origin.y + before.size.height);
+        /* What follows begins where the letter's last line ends. */
+        let room = after.origin.y - body.origin.y;
+        let below = after.origin.y - baseline;
+        assert!(room > three_lines - 0.1, "{room}, not {three_lines}");
+        assert!(room < three_lines + first.height, "{room}");
+        assert!(
+            (below - (first.height - first.baseline)).abs() < 0.5,
+            "{below}"
+        );
+
+        /* In the margin it is in nobody's way. */
+        apply(&mut e, set(2, cap(DropCapKind::InMargin)));
+        let pages = pages_of(&e);
+        let blocks = paragraphs(&pages[0]);
+        let gap = blocks[3].origin.y - blocks[2].origin.y - blocks[2].size.height;
+        assert!(gap.abs() < 0.01, "{gap} below the text");
     }
 }
 
