@@ -7,7 +7,15 @@
  *
  * Its openers name the gated command (`protectionGate`).
  */
-import { createComputed, createSignal, For, Show, type Component, type JSX } from 'solid-js';
+import {
+    createComputed,
+    createSignal,
+    createUniqueId,
+    For,
+    Show,
+    type Component,
+    type JSX,
+} from 'solid-js';
 import {
     createEditorCommands,
     type TableAlignment,
@@ -15,7 +23,7 @@ import {
     type TablePropertiesReport,
 } from '@nge/core';
 import { Dialog } from './Dialog';
-import { refusalText } from './ErrorToast';
+import { createAnswer } from './dialogAnswer';
 import { Flag, NumberBox } from './FormFields';
 import { t } from './language';
 import {
@@ -48,7 +56,8 @@ const span = (one: string, more: string, from: number, to: number) =>
 export const TablePropertiesDialog: Component<TablePropertiesDialogProps> = (props) => {
     const cmd = createEditorCommands();
     const [form, setForm] = createSignal<TablePropertiesForm>();
-    const [error, setError] = createSignal<string>();
+    const formId = createUniqueId();
+    const answer = createAnswer(() => props.onClose());
     let opened: TablePropertiesForm | undefined;
 
     /* Not an effect: the boxes have to be there when the dialog looks for
@@ -57,28 +66,22 @@ export const TablePropertiesDialog: Component<TablePropertiesDialogProps> = (pro
         const t = props.table;
         opened = t && openForm(t);
         setForm(opened);
-        setError(undefined);
+        answer.say('');
     });
 
     const set = (change: Partial<TablePropertiesForm>) =>
         setForm((f) => (f ? { ...f, ...change } : f));
 
-    const apply = async () => {
-        const [t, f] = [props.table, form()];
-        if (!t || !f || !opened) return;
-        const answer = patchFrom(opened, f, t);
-        if ('error' in answer) {
-            setError(answer.error);
+    const apply = () => {
+        const [table, f] = [props.table, form()];
+        if (!table || !f || !opened) return;
+        const change = patchFrom(opened, f, table);
+        if ('error' in change) {
+            answer.say(change.error);
             return;
         }
-        if (answer.patch) {
-            const evt = await cmd.setTableProperties(t.table_path, answer.patch);
-            if (evt.type === 'ERROR') {
-                setError(refusalText(evt));
-                return;
-            }
-        }
-        props.onClose();
+        const { patch } = change;
+        void answer.send(() => patch && cmd.setTableProperties(table.table_path, patch));
     };
 
     /** The four margins, named by the sides they are on on the page. */
@@ -119,8 +122,9 @@ export const TablePropertiesDialog: Component<TablePropertiesDialogProps> = (pro
                     </button>
                     <button
                         class="nge-btn nge-btn--primary"
-                        type="button"
-                        onClick={() => void apply()}
+                        type="submit"
+                        form={formId}
+                        disabled={answer.busy()}
                     >
                         {t('OK')}
                     </button>
@@ -130,10 +134,12 @@ export const TablePropertiesDialog: Component<TablePropertiesDialogProps> = (pro
             <Show when={props.table && form() ? { t: props.table, f: form()! } : undefined}>
                 {(open) => (
                     <form
+                        id={formId}
                         class="nge-form"
+                        noValidate
                         onSubmit={(e) => {
                             e.preventDefault();
-                            void apply();
+                            apply();
                         }}
                     >
                         <fieldset class="nge-tprops__section">
@@ -349,13 +355,11 @@ export const TablePropertiesDialog: Component<TablePropertiesDialogProps> = (pro
                                 }
                             />
                         </fieldset>
-                        <Show when={error()}>
+                        <Show when={answer.problem()}>
                             <div class="nge-tprops__error" role="alert">
-                                {error()}
+                                {answer.problem()}
                             </div>
                         </Show>
-                        {/* Enter in a box is OK. */}
-                        <button type="submit" hidden aria-hidden="true" tabIndex={-1} />
                     </form>
                 )}
             </Show>

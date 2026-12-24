@@ -28,6 +28,8 @@ mod media_plan;
 pub mod new_shape;
 #[cfg(test)]
 mod new_shape_tests;
+#[cfg(test)]
+mod odd_files_tests;
 pub mod opc;
 mod page_background;
 /// Issue #860 — page colour, watermarks and horizontal lines through read,
@@ -94,12 +96,12 @@ mod word_look_tests;
 pub mod writer;
 
 pub use clipboard::{ObjectCopier, ObjectPaster};
-pub use error::{DocxError, DocxWarning, WriteNote};
+pub use error::{DamagedPart, DocxError, DocxWarning, WriteNote};
 pub use media_plan::{StoryPart, saved_media_bytes};
 pub use opc::archive::{
     DOC_XML, DocxArchive, check_document_xml_well_formed, check_part_xml_well_formed,
-    first_forbidden_character, read_docx, read_docx_with_limits, read_docx_with_password,
-    read_docx_with_settings,
+    first_forbidden_character, read_docx, read_docx_repaired, read_docx_with_limits,
+    read_docx_with_password, read_docx_with_settings,
 };
 pub use opc::cfb::{CompoundFileKind, sniff_compound_file};
 pub use opc::encrypt::encrypt_package;
@@ -110,8 +112,8 @@ pub use parts::omml::{
 };
 pub use restored_settings::complete_restored_settings;
 pub use writer::{
-    build_minimal_docx, save_as_signed, save_docx, save_docx_with_notes, save_unsigned,
-    save_word_file_with_notes, write_docx, write_docx_with_notes,
+    build_minimal_docx, run_properties_xml, save_as_signed, save_docx, save_docx_with_notes,
+    save_unsigned, save_word_file_with_notes, write_docx, write_docx_with_notes,
 };
 
 /// What the drawings of a legacy `.doc` (`format-doc`, issue #581) share with
@@ -120,6 +122,7 @@ pub mod shapes {
     pub use crate::parts::shape::{Space, is_plain_box};
     pub use crate::parts::shape_color::{capped, preset_dash};
     pub use crate::parts::shape_vml::{gradient_along, gradient_around, preset_by_number};
+    pub use crate::parts::vml_path::{MAX_FORMULAS, PathSource};
 }
 
 /// Issue #213 — build a clipboard `.docx` fragment for `doc`, and — when

@@ -843,6 +843,7 @@ pub fn capture(engine: &mut engine_wasm::Engine, detach: bool) -> Option<Capture
         seq: Some(1),
         detach_package: Some(detach),
         known_package_hash: None,
+        detach_parts: None,
     }) {
         bridge::Event::Snapshot {
             bytes,

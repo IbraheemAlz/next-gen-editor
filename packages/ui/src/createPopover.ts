@@ -4,7 +4,7 @@
  * modal, the way `createMenu` is the one menu and `Dialog` the one modal.
  *
  *   - the trigger carries `aria-haspopup="dialog"` / `aria-expanded`;
- *   - the box stays inside the window (`keepInWindow`), also while that changes;
+ *   - the box stays inside the window (`staysInWindow`), also while that changes;
  *   - Escape closes it wherever the focus is: opened with the mouse, the
  *     document kept it, and there Escape would leave the header instead. What
  *     is open inside the box closes first;
@@ -21,7 +21,7 @@
  */
 import { createEffect, createSignal, onCleanup, untrack, type Accessor } from 'solid-js';
 import { focusEditorInput } from './focus';
-import { keepInWindow } from './keepInWindow';
+import { staysInWindow } from './keepInWindow';
 import { closeWithHost } from './popupHost';
 
 /** Who has the focus once the box is gone; `leave`: whoever has it. */
@@ -70,8 +70,7 @@ export function createPopover(options: PopoverOptions = {}): PopoverController {
     createEffect(() => {
         if (!open() || !box) return;
         const shown = box;
-        const place = () => keepInWindow(shown);
-        place();
+        onCleanup(staysInWindow(shown));
         untrack(() => options.onOpen?.(shown));
         const onPointerDown = (e: PointerEvent) => {
             const at = e.target;
@@ -91,11 +90,9 @@ export function createPopover(options: PopoverOptions = {}): PopoverController {
         document.addEventListener('pointerdown', onPointerDown, true);
         /* On the window: before the "…" box of the ribbon this one may be in. */
         window.addEventListener('keydown', onKey, true);
-        window.addEventListener('resize', place);
         onCleanup(() => {
             document.removeEventListener('pointerdown', onPointerDown, true);
             window.removeEventListener('keydown', onKey, true);
-            window.removeEventListener('resize', place);
         });
     });
 

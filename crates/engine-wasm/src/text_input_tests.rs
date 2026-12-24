@@ -427,6 +427,7 @@ fn a_restored_snapshot_with_a_control_character_saves_with_a_note() {
             seq: None,
             detach_package: None,
             known_package_hash: None,
+            detach_parts: None,
         },
     ) else {
         panic!("Snapshot must answer Snapshot");

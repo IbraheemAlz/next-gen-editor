@@ -179,6 +179,30 @@ fn a_new_picture_is_not_the_one_whose_old_id_it_has() {
     assert_eq!(shown, [PASTED, BODY]);
 }
 
+/// Issue #1179 - a photo is a packed file: a save does not pack it again.
+#[test]
+fn a_photo_is_stored_as_it_is() {
+    let photo = ImageBlob {
+        content_type: "image/jpeg".into(),
+        data: vec![7; 5_000].into(),
+    };
+    let at = engine::LogicalPos {
+        path: engine::BlockPath::top(0),
+        offset: 1,
+    };
+    let doc = DocumentTree::from_text("ab").insert_inline_image_at(at, photo, 914_400, 914_400);
+    let new = build_minimal_docx(&doc).unwrap();
+    let archive = read_docx(&new).unwrap();
+    for file in [&new, &write_docx(&archive, &archive.document).unwrap()] {
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(file)).unwrap();
+        for i in 0..zip.len() {
+            let entry = zip.by_index(i).unwrap();
+            let stored = entry.compression() == zip::CompressionMethod::Stored;
+            assert_eq!(stored, entry.name().contains("/media/"), "{}", entry.name());
+        }
+    }
+}
+
 /// An object says the NAME of a part where it has an id otherwise.
 fn object_naming(xml: &str) -> InlineObject {
     InlineObject {

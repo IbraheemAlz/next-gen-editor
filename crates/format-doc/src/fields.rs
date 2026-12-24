@@ -12,6 +12,7 @@
 use engine::{Field, FieldInstruction, FieldSource, FieldSpan, Hyperlink};
 use format_docx::parts::document::MAX_FIELD_NESTING;
 
+use crate::forms::{self, Form};
 use crate::reader::ParaOut;
 
 /// A field that has begun.
@@ -21,16 +22,27 @@ struct Open {
     /// Where its result starts: the paragraph of the story, the byte in it.
     /// `None` while its instruction is being read.
     result: Option<(usize, u32)>,
+    /// The form field it is.
+    form: Option<Form>,
 }
 
 /// A field that has ended, its result `from` .. byte `end` of the paragraph
 /// it ended in.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Closed {
-    instruction: String,
+    pub(crate) instruction: String,
     from: (usize, u32),
     end: u32,
-    locked: bool,
+    pub(crate) locked: bool,
+    pub(crate) form: Option<Form>,
+}
+
+impl Closed {
+    /// `true` when it ended, in paragraph `para` of the story, without having
+    /// shown anything.
+    pub(crate) fn is_empty(&self, para: usize) -> bool {
+        self.from == (para, self.end)
+    }
 }
 
 /// The fields open at one place of a story.
@@ -60,9 +72,23 @@ impl OpenFields {
         }
     }
 
-    /// The innermost field ends at byte `end`, `locked` or not: what it was,
-    /// when it stands in the text and has a result.
-    pub(crate) fn end(&mut self, end: u32, locked: bool) -> Option<Closed> {
+    /// The instruction of the innermost field, while it is being read.
+    pub(crate) fn code(&self) -> Option<&str> {
+        let top = self.stack.last().filter(|_| self.deeper == 0)?;
+        top.result.is_none().then_some(&top.instruction)
+    }
+
+    /// The innermost field is `form`.
+    pub(crate) fn is_form(&mut self, form: Option<Form>) {
+        if let Some(top) = self.stack.last_mut() {
+            top.form = form.or(top.form.take());
+        }
+    }
+
+    /// The innermost field ends at byte `end` of paragraph `para`, `locked` or
+    /// not: what it was, when it stands in the text and has a result or is a
+    /// form field.
+    pub(crate) fn end(&mut self, (para, end): (usize, u32), locked: bool) -> Option<Closed> {
         if self.deeper > 0 {
             self.deeper -= 1;
             return None;
@@ -78,11 +104,13 @@ impl OpenFields {
         if self.hides_text() {
             return None;
         }
+        let is_form = field.form.is_some() || forms::needs_data(instruction);
         Some(Closed {
             instruction: instruction.to_owned(),
-            from: field.result?,
+            from: field.result.or(is_form.then_some((para, end)))?,
             end,
             locked,
+            form: field.form,
         })
     }
 
@@ -128,12 +156,14 @@ fn overlay(start: u32, end: u32, instruction: String, span: Option<FieldSpan>) -
     }
 }
 
-/// `field`, which keeps the result it has when it is `locked` (issue #1205).
-fn with_lock(field: Field, locked: bool) -> Field {
-    Field {
-        source: FieldSource::of_lock(locked),
-        ..field
-    }
+/// `field`, which is `form` and keeps the result it has when it is `locked`
+/// (issue #1205).
+fn sourced(field: Field, form: Option<&Form>, locked: bool) -> Field {
+    let source = match form {
+        Some(form) => Some(Box::new(form.source(&field.instruction, locked))),
+        None => FieldSource::of_lock(locked),
+    };
+    Field { source, ..field }
 }
 
 /// The model of the fields that ended in the paragraph that comes after
@@ -146,6 +176,7 @@ pub(crate) fn overlays(closed: Vec<Closed>, in_table: bool, before: &mut [ParaOu
         from: (para, start),
         end,
         locked,
+        form,
     } in closed
     {
         if instruction.is_empty() {
@@ -158,7 +189,8 @@ pub(crate) fn overlays(closed: Vec<Closed>, in_table: bool, before: &mut [ParaOu
             if !in_table && head.mark.depth == 0 {
                 let len = head.paragraph.text.len() as u32;
                 let first = overlay(start.min(len), len, instruction, Some(FieldSpan::Head));
-                head.paragraph.add_outer_head(with_lock(first, locked));
+                let first = sourced(first, form.as_ref(), locked);
+                head.paragraph.add_outer_head(first);
                 let tail = overlay(0, end, String::new(), Some(FieldSpan::Tail));
                 out.fields.push(tail);
             }
@@ -169,7 +201,7 @@ pub(crate) fn overlays(closed: Vec<Closed>, in_table: bool, before: &mut [ParaOu
             /* A table of contents is a region, even in one paragraph. */
             let head = overlay(start, end.max(start), instruction, Some(FieldSpan::Head));
             let tail = overlay(0, end, String::new(), Some(FieldSpan::Tail));
-            out.fields.extend([with_lock(head, locked), tail]);
+            out.fields.extend([sourced(head, None, locked), tail]);
             continue;
         }
         if end <= start || matches!(keyword.as_str(), "EMBED" | "SHAPE") {
@@ -177,7 +209,8 @@ pub(crate) fn overlays(closed: Vec<Closed>, in_table: bool, before: &mut [ParaOu
             that is in the text. */
             continue;
         }
-        let field = with_lock(overlay(start, end, instruction, None), locked);
+        let field = overlay(start, end, instruction, None);
+        let field = sourced(field, form.as_ref(), locked);
         match field.as_hyperlink() {
             Some(link) => out.hyperlinks.push(link),
             None => out.fields.push(field),
@@ -204,11 +237,11 @@ mod tests {
         f.separate(0, 0);
         assert!(f.hides_text());
         code(&mut f, "7");
-        assert_eq!(f.end(0, false), None);
+        assert_eq!(f.end((0, 0), false), None);
         code(&mut f, " = 1 \"a\" ");
         f.separate(0, 0);
         assert!(!f.hides_text());
-        let closed = f.end(1, false).expect("the outer field");
+        let closed = f.end((0, 1), false).expect("the outer field");
         assert_eq!(closed.instruction, "IF { PAGE } = 1 \"a\"");
         assert_eq!((closed.from, closed.end), ((0, 0), 1));
     }
@@ -217,20 +250,20 @@ mod tests {
     fn fields_past_the_cap_pair_with_themselves_and_stray_characters_do_nothing() {
         let mut f = OpenFields::default();
         f.separate(0, 0);
-        assert_eq!(f.end(0, false), None);
+        assert_eq!(f.end((0, 0), false), None);
         for _ in 0..MAX_FIELD_NESTING + 3 {
             f.begin();
             f.separate(0, 0);
         }
         assert!(f.hides_text());
         for _ in 0..3 {
-            assert_eq!(f.end(0, false), None);
+            assert_eq!(f.end((0, 0), false), None);
         }
         assert!(!f.hides_text());
         for _ in 0..MAX_FIELD_NESTING {
-            assert!(f.end(0, false).is_some());
+            assert!(f.end((0, 0), false).is_some());
         }
-        assert_eq!(f.end(0, false), None);
+        assert_eq!(f.end((0, 0), false), None);
     }
 
     #[test]
@@ -242,6 +275,6 @@ mod tests {
         code(&mut f, " never closed");
         f.paragraph_ends();
         assert!(!f.hides_text());
-        assert!(f.end(2, false).is_some_and(|c| c.from == (0, 3)));
+        assert!(f.end((0, 2), false).is_some_and(|c| c.from == (0, 3)));
     }
 }

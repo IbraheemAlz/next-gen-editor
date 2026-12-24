@@ -438,6 +438,16 @@ fn needs_no_result(instruction: &str) -> bool {
     matches!(code.keyword.as_str(), "PAGE" | "NUMPAGES")
 }
 
+/// The words of a `<w:t>` join the open run. Issue #619 — without a U+FFFC
+/// among them: it says that something stood there which is not in the file,
+/// and in the model it would be the mark of an object nobody has
+/// (`engine::text_input`, the rule of every door for text).
+fn push_run_text(text: &str, run_text: &mut String) {
+    for piece in text.split(engine::text_input::OBJECT_SENTINEL) {
+        run_text.push_str(piece);
+    }
+}
+
 /// Whether `instruction` is that of a table of contents.
 fn is_toc(instruction: &str) -> bool {
     engine::FieldInstruction::parse(instruction).keyword == "TOC"
@@ -1102,22 +1112,39 @@ pub(crate) fn misplaced_run(at: usize, in_sect_pr: bool) -> DocxError {
 
 /// Issue #112 — `true` when `tail` is exactly what may follow the last
 /// body child of a `word/document.xml`: `</w:body>`, `</w:document>` and
-/// whitespace around them, to EOF. Anything else means the reader's
-/// picture of the part's end is off and the writer synthesizes the tail
-/// instead of splicing bytes it does not understand.
+/// whitespace, comments and processing instructions around them, to EOF.
+/// Anything else means the reader's picture of the part's end is off and the
+/// writer synthesizes the tail instead of splicing bytes it does not
+/// understand.
 pub(crate) fn valid_document_tail(tail: &[u8]) -> bool {
     fn skip_ws(s: &[u8]) -> &[u8] {
         let n = s.iter().take_while(|b| b.is_ascii_whitespace()).count();
         &s[n..]
     }
+    fn skip_misc(mut s: &[u8]) -> &[u8] {
+        loop {
+            s = skip_ws(s);
+            let (inner, end) = if let Some(inner) = s.strip_prefix(b"<!--") {
+                (inner, b"-->".as_slice())
+            } else if let Some(inner) = s.strip_prefix(b"<?") {
+                (inner, b"?>".as_slice())
+            } else {
+                return s;
+            };
+            let Some(at) = inner.windows(end.len()).position(|w| w == end) else {
+                return s;
+            };
+            s = &inner[at + end.len()..];
+        }
+    }
     fn expect<'a>(s: &'a [u8], lit: &[u8]) -> Option<&'a [u8]> {
         s.strip_prefix(lit)
     }
-    let s = skip_ws(tail);
+    let s = skip_misc(tail);
     let s = expect(s, b"</w:body").map(skip_ws);
-    let s = s.and_then(|s| expect(s, b">")).map(skip_ws);
+    let s = s.and_then(|s| expect(s, b">")).map(skip_misc);
     let s = s.and_then(|s| expect(s, b"</w:document")).map(skip_ws);
-    let s = s.and_then(|s| expect(s, b">")).map(skip_ws);
+    let s = s.and_then(|s| expect(s, b">")).map(skip_misc);
     matches!(s, Some(rest) if rest.is_empty())
 }
 
@@ -1681,8 +1708,33 @@ pub fn parse_document_xml_with_warnings(
     /* Issues #349 / #350 — the deep helpers' diagnostics (measures, the
     field machinery) reach `warnings` through the read's sink. */
     crate::error::collect_read_warnings(warnings, |warnings| {
-        parse_document_xml_inner(xml, resolver, warnings, default_page_geometry)
+        let walked = walk_document_xml(xml, resolver, warnings, default_page_geometry)?;
+        let mut tree = walked.tree;
+        if let Some(last) = walked.empty_last_section {
+            end_section_at_last_paragraph(&mut tree, *last);
+        }
+        Ok(tree)
     })
+}
+
+/// Issue #1278 — the last paragraph ends a section with a `<w:sectPr>` of its
+/// own, and nothing stands behind it: `last` is the body's section, without
+/// content. (A story has no sections; its last paragraph takes no mark.)
+fn end_section_at_last_paragraph(tree: &mut DocumentTree, last: engine::SectionProps) {
+    let at = tree.blocks.len().saturating_sub(1);
+    if let Some(Block::Paragraph(p)) = tree.blocks.get(at) {
+        let mut p = p.clone();
+        p.section_end = Some(Box::new(std::mem::replace(&mut tree.body_section, last)));
+        tree.blocks.set(at, Block::Paragraph(p));
+    }
+}
+
+/// What [`walk_document_xml`] finds.
+struct Walked {
+    tree: DocumentTree,
+    comments: Vec<CommentEvent>,
+    /// See [`end_section_at_last_paragraph`].
+    empty_last_section: Option<Box<engine::SectionProps>>,
 }
 
 /// [`parse_document_xml_with_warnings`] without opening a warnings scope:
@@ -1832,6 +1884,16 @@ pub(crate) fn parse_document_xml_with_events(
     warnings: &mut Vec<DocxWarning>,
     default_page_geometry: PageGeometry,
 ) -> Result<(DocumentTree, Vec<CommentEvent>), DocxError> {
+    walk_document_xml(xml, resolver, warnings, default_page_geometry)
+        .map(|walked| (walked.tree, walked.comments))
+}
+
+fn walk_document_xml(
+    xml: &[u8],
+    resolver: &StyleResolver<'_>,
+    warnings: &mut Vec<DocxWarning>,
+    default_page_geometry: PageGeometry,
+) -> Result<Walked, DocxError> {
     /* Issue #110 — see `strip_utf8_bom`: `reader.buffer_position()` and
     every `xml[..]` slice below must share one byte space. */
     let xml_raw = xml;
@@ -1983,9 +2045,9 @@ pub(crate) fn parse_document_xml_with_events(
     let mut root_is_document = false;
     let mut root_end: usize = 0;
     let mut envelope = DocumentEnvelope::default();
-    /* A part with two `<w:body>` elements (Apache POI's `MultipleBodyBug`)
-    has no single envelope to reproduce; the writer synthesizes. */
-    let mut envelope_invalid = false;
+    /* Issue #200 — how many blocks the bodies held that another `<w:body>`
+    follows. */
+    let mut joined_bodies: Vec<usize> = Vec::new();
     let mut tail_start: Option<usize> = None;
     /* The block-level containers open, by name. */
     let mut wrappers: Vec<Vec<u8>> = Vec::new();
@@ -2026,6 +2088,9 @@ pub(crate) fn parse_document_xml_with_events(
     let mut pending_paragraph_sect: Option<SectPrAccum> = None;
     let mut out_sections: Vec<Section> = Vec::new();
     let mut sect_start_block: u32 = 0;
+    /* Issue #1278 — the last `<w:sectPr>` that ended a section was a
+    paragraph's. */
+    let mut paragraph_ended_section = false;
 
     /* Per-run parser state. */
     let mut in_run = false;
@@ -2392,7 +2457,11 @@ pub(crate) fn parse_document_xml_with_events(
                         if in_run && !in_rpr =>
                     {
                         let start = prev_pos;
-                        if let Some(frag) = capture_subtree(xml, start, &mut reader, &e)? {
+                        /* Issue #408 — in field code it is the code's: the
+                        field's own bytes. */
+                        if let Some(frag) = capture_subtree(xml, start, &mut reader, &e)?
+                            && !field_code_hidden(&field_stack, &field_cap)
+                        {
                             let end = reader.buffer_position() as usize;
                             let scan = scan_drawing(&frag);
                             /* Issue #351 — an `mc:AlternateContent` is lowered
@@ -2551,11 +2620,12 @@ pub(crate) fn parse_document_xml_with_events(
                     /* Issue #112 — the block container opens. */
                     b"w:body" if root_is_document && !in_block_container && in_tbl == 0 => {
                         let pos = reader.buffer_position() as usize;
-                        if !envelope.body_tag.is_empty() {
-                            envelope_invalid = true;
+                        if envelope.body_tag.is_empty() {
+                            envelope.root_to_body = xml[root_end..prev_pos].to_vec();
+                            envelope.body_tag = xml[prev_pos..pos].to_vec();
+                        } else {
+                            joined_bodies.push(out_blocks.len());
                         }
-                        envelope.root_to_body = xml[root_end..prev_pos].to_vec();
-                        envelope.body_tag = xml[prev_pos..pos].to_vec();
                         in_block_container = true;
                         prev_pos = pos;
                         buf.clear();
@@ -3207,6 +3277,7 @@ pub(crate) fn parse_document_xml_with_events(
                                     default_page_geometry,
                                 ));
                                 sect_start_block = block_end;
+                                paragraph_ended_section = false;
                             } else {
                                 trailing_sect_without_blocks = Some(taken);
                             }
@@ -3250,8 +3321,17 @@ pub(crate) fn parse_document_xml_with_events(
                     as text too doubled it on every save. */
                     b"w:tab" | b"w:br" if in_rpr => {}
                     /* Issue #350 — inside field code: not visible. */
-                    b"w:tab" | b"w:br" | b"w:softHyphen" | b"w:noBreakHyphen" | b"w:cr"
-                    | b"w:sym" | b"w:ptab"
+                    b"w:tab"
+                    | b"w:br"
+                    | b"w:softHyphen"
+                    | b"w:noBreakHyphen"
+                    | b"w:cr"
+                    | b"w:sym"
+                    | b"w:ptab"
+                    | b"w:footnoteReference"
+                    | b"w:endnoteReference"
+                    | b"w:footnoteRef"
+                    | b"w:endnoteRef"
                         if in_run && field_code_hidden(&field_stack, &field_cap) => {}
                     /* Issue #357 — `<w:cr/>` (§17.3.3.4) is a line break:
                     U+000D, laid out like `<w:br/>`, written back as itself. */
@@ -3701,12 +3781,15 @@ pub(crate) fn parse_document_xml_with_events(
             /* Issue #350 — field code (an instruction part, a nested
             field's result inside one) is never visible text; its runs
             ride the source markup / the field's source prologue. */
-            Event::Text(_)
+            Event::Text(_) | Event::CData(_)
                 if (in_text_elt || in_del_text_elt)
                     && in_tbl == 0
                     && field_code_hidden(&field_stack, &field_cap) => {}
             Event::Text(t) if (in_text_elt || in_del_text_elt) && in_tbl == 0 => {
-                run_text.push_str(&t.unescape()?);
+                push_run_text(&t.unescape()?, &mut run_text);
+            }
+            Event::CData(t) if (in_text_elt || in_del_text_elt) && in_tbl == 0 => {
+                push_run_text(&String::from_utf8_lossy(&t), &mut run_text);
             }
             Event::Text(t)
                 if in_block_container
@@ -4112,6 +4195,7 @@ pub(crate) fn parse_document_xml_with_events(
                                     default_page_geometry,
                                 ));
                                 sect_start_block = end;
+                                paragraph_ended_section = false;
                             } else {
                                 trailing_sect_without_blocks = Some(taken);
                             }
@@ -4378,6 +4462,7 @@ pub(crate) fn parse_document_xml_with_events(
                                     default_page_geometry,
                                 ));
                                 sect_start_block = end;
+                                paragraph_ended_section = true;
                             }
                         }
                     }
@@ -4420,21 +4505,59 @@ pub(crate) fn parse_document_xml_with_events(
 
     let no_sections = out_sections.is_empty();
     let mut tree = DocumentTree::from_blocks_with_sections(out_blocks, out_sections);
+    let empty_last_section = (total > 0 && total == sect_start_block && paragraph_ended_section)
+        .then(|| {
+            let last = trailing_sect_without_blocks.take().unwrap_or_default();
+            let last = last.into_section(0, 0, default_page_geometry);
+            Box::new(engine::SectionProps::from(&last))
+        });
     if no_sections && let Some(acc) = trailing_sect_without_blocks {
         tree.body_section =
             engine::SectionProps::from(&acc.into_section(0, 0, default_page_geometry));
     }
+    join_bodies(&mut tree, &joined_bodies);
     tree.comment_ranges = pair_comment_events(&comment_events).into();
     tree.stand_comments_in_paragraphs();
     /* Issue #112 — only a complete envelope (root tag, `<w:body>` tag and
     a validated tail) is worth re-emitting; anything less means the
     writer synthesizes the stock header + footer as before. */
-    if envelope.is_captured() && !envelope_invalid {
+    if envelope.is_captured() {
         /* Issue #860 — the page colour stands before the body. */
         tree.settings.page_color = crate::page_background::read_color(&envelope.root_to_body);
         tree.document_envelope = envelope.into();
     }
-    Ok((tree, comment_events))
+    Ok(Walked {
+        tree,
+        comments: comment_events,
+        empty_last_section,
+    })
+}
+
+/// Issue #200 — a part with several `<w:body>` elements (one of Apache POI's
+/// test files) reads as one body, which is what a save writes: `ends` says how
+/// many blocks stood in front of each later one. Where a body ended with a
+/// `<w:sectPr>`, its last paragraph carries it now, and is written anew. The
+/// caller names the part.
+fn join_bodies(tree: &mut DocumentTree, ends: &[usize]) {
+    let mut from = 0;
+    for &end in ends {
+        let paragraph = |i: &usize| matches!(tree.blocks.get(*i), Some(Block::Paragraph(p)) if p.section_end.is_some());
+        if let Some(at) = (from..end).rev().find(paragraph)
+            && let Some(Block::Paragraph(p)) = tree.blocks.get(at)
+        {
+            let mut p = p.clone();
+            p.source_xml = None;
+            tree.blocks.set(at, Block::Paragraph(p));
+        }
+        from = end;
+    }
+    if !ends.is_empty() {
+        crate::error::warn(DocxWarning::MalformedPart {
+            part: String::new(),
+            detail: format!("{} <w:body> elements, read as one", ends.len() + 1),
+            repaired: true,
+        });
+    }
 }
 
 #[cfg(test)]
@@ -5138,7 +5261,13 @@ mod tests {
         /* A tail that is not `</w:body></w:document>` is refused. */
         assert!(valid_document_tail(b"\n</w:body >\n</w:document>\n"));
         assert!(!valid_document_tail(b"<w:p/></w:body></w:document>"));
-        assert!(!valid_document_tail(b"</w:body></w:document><!-- x -->"));
+        assert!(!valid_document_tail(b"</w:body></w:document><!-- x"));
+        assert!(!valid_document_tail(b"</w:body></w:document><!-->"));
+        /* A comment or a processing instruction says nothing the save would
+        have to know: it stays where it is. */
+        assert!(valid_document_tail(
+            b"<!-- a --> <!---->\n</w:body><?b?><!-- </w:body> --></w:document>\n<!-- c -->"
+        ));
     }
 
     /// Issue #119 — a text box (root-bound `wps`) is an object with its

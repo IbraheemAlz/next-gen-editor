@@ -19,7 +19,8 @@ fn blob(content_type: &str, data: Vec<u8>) -> ImageBlob {
 
 /// What the browser gets for `file` as the picture `p` of a document.
 fn for_the_browser(file: &ImageBlob) -> Option<(String, Vec<u8>)> {
-    browser_file(&Media::from([("p".to_string(), file.clone())]), "p")
+    let media = Media::from([("p".to_string(), file.clone())]);
+    browser_file(&media, "p").map(|(mime, bytes)| (mime, bytes.into_owned()))
 }
 
 /// A Macintosh picture: 512 empty bytes, then the picture.

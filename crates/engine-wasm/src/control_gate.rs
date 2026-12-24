@@ -209,7 +209,7 @@ impl Engine {
         let row = self.appended_row(cmd);
         let reach = if row.is_some() {
             Reach::Table
-        } else if self.characters_only(cmd) {
+        } else if self.characters_only(cmd) || self.styles_characters(cmd) {
             Reach::Characters
         } else {
             cmd.meta().reach
@@ -329,6 +329,9 @@ impl Engine {
                 parts.extend(site.current.is_some().then(|| part(site.block + 1, 0)));
                 engine::sort::by(&mut parts, |a, b| a.path.cmp_doc_order(&b.path));
                 parts
+            }
+            Command::NewStyle { .. } | Command::UpdateStyle { .. } => {
+                self.styled_targets(&doc, cmd)?
             }
             /* Nothing is selected: the look of what is typed next. */
             _ if !paragraphs && start == end => {

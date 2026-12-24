@@ -128,10 +128,11 @@ impl Paginator<'_> {
     }
 
     /// What comes next stands below the text of the active section, which ends
-    /// here.
+    /// here, and below a letter that reaches further down (issue #983).
     fn leave_columns(&mut self) {
         self.even_out_columns();
         self.cur_column_index = 0;
+        self.go_below_letters();
     }
 
     /// The last thing on the page being filled is an endnote: the next one

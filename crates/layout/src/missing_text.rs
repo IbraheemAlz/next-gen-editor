@@ -118,6 +118,17 @@ pub(crate) fn note_style(fonts: &FontStack, face: &Resolved, bold: bool, italic:
     MISSING.with_borrow_mut(|m| m.styles.insert(style));
 }
 
+/// Name the family of `face`, which lacks a letter of its text, when it came
+/// with the document: what comes with one is often a part of the font.
+pub(crate) fn note_partial(face: &LoadedFont) {
+    if !text_pipeline::serves_its_name(face.id()) {
+        return;
+    }
+    if let Some(family) = face.family_name() {
+        MISSING.with_borrow_mut(|m| m.families.insert(family.to_string()));
+    }
+}
+
 /// Name the characters of `text` that are meant to be seen and `drawn`
 /// denies.
 pub(crate) fn note_text(text: &str, drawn: impl Fn(char) -> bool) {
@@ -131,6 +142,12 @@ pub(crate) fn note_text(text: &str, drawn: impl Fn(char) -> bool) {
 /// not draw as a text face does.
 pub(crate) fn note_undrawn(text: &str, face: &LoadedFont) {
     note_text(text, |c| face.covers(c) && !face.is_last_resort());
+}
+
+/// `text` instead of what has been named: a layout nobody sees (a PDF without
+/// some of the fonts) names what the page does not lack.
+pub fn put_missing_text(text: MissingText) {
+    MISSING.with_borrow_mut(|m| *m = text);
 }
 
 /// Name the characters of `cluster`, an emoji no loaded colour face has. The

@@ -473,6 +473,12 @@ mod nearest_place;
 mod next_style;
 #[cfg(test)]
 mod next_style_tests;
+/// Issues #1298 / #1299 — a style made from formatted text, or brought to
+/// match it.
+mod own_styles;
+#[cfg(test)]
+mod own_styles_tests;
+pub use own_styles::{NewStyle, StyleKind, StyleRefusal};
 mod style_reset;
 #[cfg(test)]
 mod style_reset_tests;
@@ -500,12 +506,12 @@ pub use outline::{OutlineHeading, is_hidden_bookmark};
 mod table_delete;
 pub(crate) use table_delete::RowGone;
 pub use table_delete::TableLines;
+#[cfg(test)]
+mod table_bookmark_tests;
 /// Issue #920 — text becomes a table and a table becomes text.
 mod table_convert;
 #[cfg(test)]
 mod table_convert_tests;
-#[cfg(test)]
-mod table_bookmark_tests;
 #[cfg(test)]
 mod table_delete_tests;
 pub use table_convert::{ConvertRefusal, Converted};
@@ -607,7 +613,7 @@ pub use tracked::{TrackedDeletion, TrackedEditError};
 /// offset tables (spans, inline objects, revisions, hyperlinks, fields)
 /// and the tree's comment anchors.
 mod offset_repair;
-pub use offset_repair::check_text_offsets;
+pub use offset_repair::{check_object_marks, check_text_offsets};
 /// Issue #579 — the ONE base64 codec (clipboard `data:` URIs, the HTML
 /// export, MS-OFFCRYPTO key material).
 pub mod base64;
@@ -723,6 +729,7 @@ pub use page_decor::{
 pub mod protection;
 pub mod run_content;
 pub mod snapshot;
+pub mod snapshot_parts;
 pub mod sort;
 /// Issue #398 — the encoding of a text file.
 pub mod text_encoding;

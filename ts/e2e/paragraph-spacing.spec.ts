@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { boot, documentText, openTab, settle } from './helpers/editor';
+import { boot, documentText, openTab, settle, styleTool } from './helpers/editor';
 import { docxPackage, NS, REL, type Rel, sectPr, XML } from './helpers/picture-docx';
 import { block, caretRectAt, client, drag, inCell, openDocx, selectionBoxes } from './helpers/tables';
 
@@ -438,21 +438,20 @@ test('the style dialog sets the space before / after of a style', async ({ page 
     await openDocx(page, 'paragraph_spacing.docx', FIXTURE);
     await expect.poll(() => documentText(page), { timeout: 15_000 }).toContain('Web cell');
     await clickParagraph(page, 1);
-    await page.locator('.nge-styles__trigger').click();
-    await page.getByRole('menuitem', { name: 'Edit style Heading 1' }).click();
+    await (await styleTool(page, 'Heading 1', 'Edit style…')).click();
     const dialog = page.getByRole('dialog');
     /* Typed key by key: a number box reads "42." as no value at all, and the
        field must not take the 42 away for it. */
     await dialog.getByLabel('Spacing before (pt)').click();
     await page.keyboard.type('42.5');
     await expect(dialog.getByLabel('Spacing before (pt)')).toHaveValue('42.5');
-    /* Past Word's 1584 pt: left alone while typed, held to it on leaving. */
+    /* Past Word's 1584 pt: refused in words, never another number. */
     const below = dialog.getByLabel('Spacing after (pt)');
     await below.click();
     await page.keyboard.type('2000');
+    await dialog.getByRole('button', { name: 'Apply' }).click();
+    await expect(dialog.getByRole('alert')).toHaveText('Spacing must be between 0 and 1584 pt.');
     await expect(below).toHaveValue('2000');
-    await dialog.getByLabel('Display name').click();
-    await expect(below).toHaveValue('1584');
     await below.click({ clickCount: 3 });
     await page.keyboard.type('0');
     await dialog.getByRole('button', { name: 'Apply' }).click();

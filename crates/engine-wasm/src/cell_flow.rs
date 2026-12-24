@@ -63,18 +63,28 @@ impl<'a> CellSpot<'a> {
         tl.sctx = tl.sctx.on(shading.and_then(|f| f.shading));
         let blocks = if self.text().fits() && !self.holds_a_table() {
             self.fitted(tl, width)
+        } else if self.turn().is_none() && story_wrap::holds_objects(&self.cell.blocks, false) {
+            let blocks = &self.cell.blocks;
+            story_wrap::lay_out_cell(tl, blocks, width, self.depth + 1, self.layer())
         } else {
-            layout_cell_blocks(tl, &self.cell.blocks, width, self.depth + 1, self.layer())
+            self.flow(tl, width)
         };
         tl.sctx.ground = around;
         blocks
+    }
+
+    /// Its blocks, nothing beside their lines.
+    fn flow(&self, tl: &mut TableLayout<'_, '_>, width: f32) -> Vec<LayoutBlock> {
+        let nothing = layout::WrapPlan::new();
+        let (blocks, depth) = (&self.cell.blocks, self.depth + 1);
+        layout_cell_blocks(tl, blocks, width, depth, self.layer(), &nothing)
     }
 
     /// `<w:tcFitText/>`: a line per paragraph, from indent to indent.
     fn fitted(&self, tl: &mut TableLayout<'_, '_>, width: f32) -> Vec<LayoutBlock> {
         let endless = twips_to_layout_px(UNWRAPPED_TWIPS, tl.scale);
         let blocks = &self.cell.blocks;
-        let mut out = layout_cell_blocks(tl, blocks, endless, self.depth + 1, self.layer());
+        let mut out = self.flow(tl, endless);
         for (laid, block) in out.iter_mut().zip(blocks) {
             let (LayoutBlock::Paragraph(pb), engine::Block::Paragraph(p)) = (laid, block) else {
                 continue;

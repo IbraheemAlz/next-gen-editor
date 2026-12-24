@@ -8,7 +8,7 @@
  * user says something, and then any value is a change, the one of the first
  * character too.
  */
-import type { BridgeSlotFormat, SlotFormatPatch } from '@nge/core';
+import type { BridgeSlotFormat, FontSlot, SlotFormatPatch } from '@nge/core';
 import { t } from './language';
 
 export interface SlotDraft {
@@ -51,6 +51,23 @@ export function slotPatch(seed: SlotDraft, draft: SlotDraft): SlotFormatPatch {
     if (draft.bold !== undefined && draft.bold !== seed.bold) patch.bold = draft.bold;
     if (draft.italic !== undefined && draft.italic !== seed.italic) patch.italic = draft.italic;
     return patch;
+}
+
+/** What OK sends: each set's changes, or the one change both are given, so that
+ *  one Undo takes it back. The effects are for every script and stand with the
+ *  Latin set. */
+export function slotCommands(
+    latin: SlotFormatPatch,
+    complex: SlotFormatPatch,
+): [FontSlot, SlotFormatPatch][] {
+    const alike = (['fontFamily', 'fontSize', 'bold', 'italic'] as const).every(
+        (key) => latin[key] === complex[key],
+    );
+    if (alike) return [['Both', latin]];
+    return [
+        ['Latin', latin],
+        ['ComplexScript', complex],
+    ];
 }
 
 /** Why `draft` cannot be applied, or `null`. */

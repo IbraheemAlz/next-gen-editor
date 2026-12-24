@@ -60,7 +60,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::builtin_styles::BUILTIN_PARAGRAPH_STYLES;
-use crate::char_styles::{DEFAULT_CHARACTER_STYLE, OFFERED_CHARACTER_STYLES};
+use crate::char_styles::{CharacterStyle, DEFAULT_CHARACTER_STYLE, OFFERED_CHARACTER_STYLES};
 use crate::{DocumentTree, ParagraphStyle, SpanStyle};
 
 /// Word's `w:defUIPriority` (every Word template's `<w:latentStyles>`): the
@@ -254,6 +254,76 @@ fn builtin_ui_name(name: &str) -> Option<String> {
     Some(shown.to_owned())
 }
 
+/// Word's names of paragraph, character and list styles beside the ones above
+/// (`<w:latentStyles>` of its templates, and what its menu calls some), in lower
+/// case, with the highest number one of them ends in: `List Bullet 5`.
+const OTHER_NAMES: &[(&str, u8)] = &[
+    ("balloon text", 1),
+    ("block text", 1),
+    ("body text", 3),
+    ("body text first indent", 2),
+    ("body text indent", 3),
+    ("closing", 1),
+    ("comment reference", 1),
+    ("comment subject", 1),
+    ("comment text", 1),
+    ("date", 1),
+    ("document map", 1),
+    ("e-mail signature", 1),
+    ("followedhyperlink", 1),
+    ("hashtag", 1),
+    ("html acronym", 1),
+    ("html address", 1),
+    ("html bottom of form", 1),
+    ("html cite", 1),
+    ("html code", 1),
+    ("html definition", 1),
+    ("html keyboard", 1),
+    ("html preformatted", 1),
+    ("html sample", 1),
+    ("html top of form", 1),
+    ("html typewriter", 1),
+    ("html variable", 1),
+    ("hyperlink", 1),
+    ("list", 5),
+    ("list bullet", 5),
+    ("list continue", 5),
+    ("list number", 5),
+    ("macro text", 1),
+    ("mention", 1),
+    ("message header", 1),
+    ("no list", 1),
+    ("normal (web)", 1),
+    ("note heading", 1),
+    ("outline list 1", 1),
+    ("outline list", 3),
+    ("placeholder text", 1),
+    ("plain text", 1),
+    ("revision", 1),
+    ("salutation", 1),
+    ("signature", 1),
+    ("smart hyperlink", 1),
+    ("smart link", 1),
+    ("unresolved mention", 1),
+];
+
+/// Issue #1298 — whether Word has a paragraph, character or list style of its
+/// own by the name `name`, as a file or as a menu spells it.
+pub fn is_builtin_name(name: &str) -> bool {
+    let name = name.trim();
+    let lower = name.to_ascii_lowercase();
+    let numbered = lower
+        .rsplit_once(' ')
+        .and_then(|(stem, n)| Some((stem, n.parse::<u8>().ok()?)));
+    let is = |&(word, last): &(&str, u8)| {
+        word == lower || numbered.is_some_and(|(stem, n)| stem == word && (2..=last).contains(&n))
+    };
+    builtin_entry(name).is_some()
+        || builtin_character_entry(name).is_some()
+        || builtin_ui_name(name).is_some()
+        || OTHER_NAMES.iter().any(is)
+}
+
 /// The name a style menu shows for the style `id` whose `<w:name>` is
 /// `name` (empty when it has none): a lowercase Word built-in name in
 /// Word's UI spelling (`heading 1` → `Heading 1`, `annotation text` →
@@ -299,7 +369,7 @@ pub struct GalleryEntry {
 impl DocumentTree {
     /// Every paragraph-style id some paragraph of the document names,
     /// whatever story it stands in.
-    fn used_paragraph_styles(&self) -> std::collections::HashSet<&str> {
+    pub(crate) fn used_paragraph_styles(&self) -> std::collections::HashSet<&str> {
         let mut used = std::collections::HashSet::new();
         self.for_each_paragraph_anywhere(&mut |p| used.extend(p.style_id.as_deref()));
         used
@@ -311,7 +381,10 @@ impl DocumentTree {
         let used = self.used_paragraph_styles();
         let cascade = self.style_cascade();
         let default_id = cascade.default_style().map(|s| s.id.as_str());
-        let any_quick = self.styles.values().any(|s| s.gallery.q_format);
+        /* A style of one's own in a document that marks none (issue #1298)
+        says nothing of Word's. */
+        let marked = |s: &ParagraphStyle| s.gallery.q_format && builtin_entry(&s.name).is_some();
+        let any_quick = self.styles.values().any(marked);
         let level_in_use = |level: u8| {
             let name = format!("heading {level}");
             used.contains(format!("Heading{level}").as_str())
@@ -332,11 +405,7 @@ impl DocumentTree {
                 continue;
             }
             let builtin = builtin_entry(&style.name);
-            let quick = if any_quick {
-                g.q_format
-            } else {
-                builtin.is_some_and(|(_, quick)| quick)
-            };
+            let quick = g.q_format || !any_quick && builtin.is_some_and(|(_, quick)| quick);
             let priority = g
                 .ui_priority
                 .or(builtin.map(|(priority, _)| priority))
@@ -422,7 +491,9 @@ impl DocumentTree {
             doc = doc.with_char_style_for(id).0;
         }
         let used = self.named_character_styles();
-        let any_quick = self.char_styles.values().any(|s| s.gallery.q_format);
+        let marked =
+            |s: &CharacterStyle| s.gallery.q_format && builtin_character_entry(&s.name).is_some();
+        let any_quick = self.char_styles.values().any(marked);
         let cascade = doc.style_cascade();
         let body = cascade.run(&doc.style_run_defaults, None);
         let mut rows: Vec<(i32, GalleryEntry)> = Vec::new();
@@ -442,11 +513,7 @@ impl DocumentTree {
                 GalleryEntry {
                     id: style.id.clone(),
                     name: style_display_name(&style.id, &style.name),
-                    quick: if any_quick {
-                        g.q_format
-                    } else {
-                        builtin.is_some_and(|(_, quick)| quick)
-                    },
+                    quick: g.q_format || !any_quick && builtin.is_some_and(|(_, quick)| quick),
                     latent: !self.char_styles.contains_key(&style.id),
                     is_default: style.is_default,
                     character_half: None,

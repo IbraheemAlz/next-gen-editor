@@ -755,6 +755,10 @@ mod copied;
 #[path = "form_field_look_tests.rs"]
 mod form_field_look;
 
+/// Issue #1083 — those of a Word 97-2003 `.doc`.
+#[path = "doc_form_tests.rs"]
+mod old_doc_forms;
+
 fn query(text: &str) -> bridge::FindQuery {
     bridge::FindQuery {
         text: text.into(),

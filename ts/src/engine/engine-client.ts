@@ -473,6 +473,15 @@ type Resolver = (v: WorkerReply) => void;
  *  set (which had drifted from the worker's log filter on GET_IMAGE_RECTS). */
 const isWrite = (cmd: Command): boolean => !commandMeta(cmd.type).read_only;
 
+/** What the worker answers when the browser is done with something, not in its
+ *  turn. */
+const OUT_OF_TURN: ReadonlySet<unknown> = new Set([
+    'KEEP_PICTURES',
+    'PICTURES_PAINTED',
+    'PROBE_PAGE_INK',
+    'PROBE_PAGE_PIXELS',
+]);
+
 /** Whether a recovery from `log` has anything to start from. */
 const bringsBack = (log: RecoveryLog): boolean =>
     log.commands.length > 0 || log.candidates.some((c) => c.snapshot.length > 0);
@@ -493,8 +502,7 @@ export class EngineClient {
     /** Issue #98 - the rows of the event log that may not be stored yet: what
      *  a crash would take with it. */
     private readonly tail = new LogTail();
-    /** Issue #837 - the requests the worker answers when the browser is done, not
-     *  in their turn. */
+    /** Issue #837 - the requests of `OUT_OF_TURN` that wait for their answer. */
     private outOfTurn = new Set<number>();
     private pendingWrites = 0;
     /** Issue #260 — request ids of in-flight write commands (`isWrite`). */
@@ -1737,6 +1745,7 @@ export class EngineClient {
                 ...(stored ? {} : { log: this.newLog() }),
                 ...(stored?.session ? { session: stored.session } : {}),
                 candidates: recoveryLog.candidates,
+                ...(recoveryLog.parts ? { parts: recoveryLog.parts } : {}),
                 commands: tail.commands,
                 lastSeq: tail.lastSeq,
                 logComplete,
@@ -1753,11 +1762,12 @@ export class EngineClient {
                 /* Issue #212 — candidates naming one package share its
                    bytes: each buffer is transferred once. */
                 ...new Set(
-                    recoveryLog.candidates.flatMap((c) =>
-                        [c.snapshot, c.package]
-                            .filter((b): b is Uint8Array => b !== undefined)
-                            .map((b) => b.buffer as ArrayBuffer),
-                    ),
+                    [
+                        ...recoveryLog.candidates.flatMap((c) => [c.snapshot, c.package]),
+                        ...(recoveryLog.parts?.values() ?? []),
+                    ]
+                        .filter((b): b is Uint8Array => b !== undefined)
+                        .map((b) => b.buffer as ArrayBuffer),
                 ),
             ],
             /* Issue #260 — RECOVER rebuilds the whole engine: a write. */
@@ -1858,6 +1868,13 @@ export class EngineClient {
             after_commands: afterCommands,
             ...(inside ? { inside } : {}),
         });
+        if (!r.ok) throw new Error(r.error);
+    }
+
+    /** Issue #1179 - resolves once the pages with a canvas show the pictures of
+     *  every command sent so far: they are decoded between the commands. */
+    async picturesPainted(): Promise<void> {
+        const r = await this.send({ type: 'PICTURES_PAINTED' });
         if (!r.ok) throw new Error(r.error);
     }
 
@@ -2249,7 +2266,7 @@ export class EngineClient {
                 const id = this.nextId++;
                 this.pending.set(id, resolve);
                 if (write) this.writeIds.add(id);
-                if (payload.type === 'KEEP_PICTURES') this.outOfTurn.add(id);
+                if (OUT_OF_TURN.has(payload.type)) this.outOfTurn.add(id);
                 if (payload.cmd !== undefined) {
                     this.inflightCommands.set(id, {
                         cmd: payload.cmd,

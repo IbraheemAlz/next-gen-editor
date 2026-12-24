@@ -7,7 +7,7 @@ use crate::common::{
     Alignment, BlockPath, BridgeColumn, BridgePageMargins, BridgeWatermark, Color, ControlValue,
     Direction, DocFormat, FontPriority, FormattingMarkNames, ImageWrapMode, LogicalPos,
     LogicalRange, PaperSize, PictureFraming, PictureOffset, PictureSize, Point, Rect,
-    RendererDowngrade, TextBoxHop, ThemeColor, UnderlineStyle, VerticalScript,
+    RendererDowngrade, StyleKind, TextBoxHop, ThemeColor, UnderlineStyle, VerticalScript,
 };
 use crate::paragraph::ParagraphPropertiesPatch;
 use crate::password::Password;
@@ -43,7 +43,8 @@ pub enum Command {
     /// Liveness probe; engine replies with `Event::Pong`.
     Ping,
 
-    /// Parse and register a TTF/OTF font buffer under `id`.
+    /// Parse and register a TTF/OTF font buffer under `id`. No bytes: the font
+    /// `id` is taken away (issue #1307).
     LoadFont {
         id: String,
         #[serde(with = "serde_bytes")]
@@ -172,6 +173,15 @@ pub enum Command {
         #[serde(default)]
         #[tsify(optional)]
         known_package_hash: Option<String>,
+        /// Issue #1150 — leave the pictures and the package's larger parts
+        /// OUT of `bytes` (and out of the detached package) too: the reply
+        /// names them (`Event::Snapshot.parts`), and the caller stores each
+        /// once, by its name (`Engine::part_to_store`), and hands them back
+        /// before `Command::Recover` (`Engine::hand_over_part`).
+        /// `false`/absent: they are in `bytes`, each once.
+        #[serde(default)]
+        #[tsify(optional)]
+        detach_parts: Option<bool>,
     },
     /// Tear down the engine and release resources.
     Dispose,
@@ -240,6 +250,14 @@ pub enum Command {
     },
     ExportPdf {
         conformance: PdfConformance,
+        /// Issue #937 — whether the page colour goes into the file. `None` (a
+        /// caller that does not say) is yes: an exported document looks as on
+        /// the screen. File > Print says no unless the user wants it on paper;
+        /// text without a colour of its own is black there then, whatever the
+        /// page's colour is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        page_background: Option<bool>,
     },
     /// Issues #338 / #399 — leave the open document for a new blank one
     /// (File > New and File > Close are the same command): one empty
@@ -2214,6 +2232,35 @@ pub enum Command {
         width_emu: i64,
         height_emu: i64,
     },
+    /// Issue #1298 — a style of the user's own, made from the formatting of
+    /// the engine's LIVE selection (a bare caret: its paragraph) and put on it:
+    /// the text looks as before and has that formatting from the style. One
+    /// undo step; review mode records the change of the text. Replies
+    /// [`crate::Event::SelectionChanged`]; `StyleNameInvalid` or
+    /// `StyleNameTaken` for a name it cannot have, `NoSuchTarget` when
+    /// `based_on` or `next` names no style.
+    NewStyle {
+        name: String,
+        kind: StyleKind,
+        /// An id of [`crate::Event::StyleGallery`]; absent: the style the text
+        /// is in.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        based_on: Option<String>,
+        /// The style of the paragraph Enter makes after one in this style;
+        /// absent: the style itself.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        next: Option<String>,
+    },
+    /// Issue #1299 — "Update <style> to match selection": the paragraph or
+    /// character style `style_id` takes the look of the live selection, all
+    /// text in it follows, and the selection is put into it. One undo step,
+    /// none when it matches already. Replies
+    /// [`crate::Event::SelectionChanged`]; `NoSuchTarget` for an unknown id.
+    UpdateStyle {
+        style_id: String,
+    },
     /// Issue #1175 — the tables on page `page` (0-based) of the text that is
     /// being edited, for the pointer: its lines and its rows and columns.
     /// Answers [`crate::Event::TableFrames`].
@@ -3132,6 +3179,14 @@ pub struct PackageLimitsOverride {
     #[serde(default)]
     #[tsify(optional)]
     pub max_xml_elements: Option<u64>,
+    /// Issue #496 — "Open what can be read": a `.docx` the reader refuses as
+    /// damaged is read as far as it goes, and
+    /// [`crate::Event::DocumentLoaded`]'s `warnings` say what is lost. Only
+    /// when the user asked for it, and under a new name: the shell never
+    /// writes over the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub repair: Option<bool>,
 }
 
 /// A sparse patch of inline text attributes — `None` fields are left
@@ -3601,7 +3656,22 @@ mod tests {
         assert!(matches!(
             print,
             Command::ExportPdf {
-                conformance: PdfConformance::Plain
+                conformance: PdfConformance::Plain,
+                page_background: None,
+            }
+        ));
+        /* Issue #937 — a print without the page colour. */
+        let white: Command = serde_json::from_value(serde_json::json!({
+            "type": "EXPORT_PDF",
+            "conformance": "Plain",
+            "page_background": false,
+        }))
+        .expect("decodes");
+        assert!(matches!(
+            white,
+            Command::ExportPdf {
+                page_background: Some(false),
+                ..
             }
         ));
         let go: Command =

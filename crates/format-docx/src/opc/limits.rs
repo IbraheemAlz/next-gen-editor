@@ -97,7 +97,7 @@ impl std::fmt::Display for PackageLimit {
     }
 }
 
-fn too_large(limit: PackageLimit, max: u64, part: Option<&str>) -> DocxError {
+pub(crate) fn too_large(limit: PackageLimit, max: u64, part: Option<&str>) -> DocxError {
     DocxError::PackageTooLarge {
         limit,
         max,

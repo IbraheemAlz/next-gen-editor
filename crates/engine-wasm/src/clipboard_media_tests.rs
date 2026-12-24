@@ -176,8 +176,12 @@ fn a_picture_copied_in_one_document_pastes_with_its_bytes_into_another() {
         Some("\u{FFFC}xyab\u{FFFC}cd"),
         "the pasted paragraph, picture in place"
     );
-    /* The worker's #506 decode pass picks the new blob up. */
-    assert!(media_registry::pending_keys(&b.undo.current().media, |_| None).contains(new_key));
+    /* A page that shows it asks for its bitmap under the new key. */
+    let media = &b.undo.current().media;
+    assert_eq!(
+        foreign_pictures::bitmaps(new_key, &media[new_key]),
+        std::slice::from_ref(new_key)
+    );
 
     /* The picture is a real picture of B's: it saves with its bytes. */
     let Event::DocumentSaved { bytes: docx, .. } = ok(

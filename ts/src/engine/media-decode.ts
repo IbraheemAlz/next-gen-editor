@@ -1,143 +1,142 @@
-/* Issue #506 - the worker's picture-decode decisions, kept out of
- * `engine.worker.ts` (which imports the wasm engine and cannot be loaded by
- * vitest) so the "which command needs a decode" rule and the decode loop are
- * unit-tested.
+/* Issues #506 / #1179 - the pictures of the pages, decoded by the browser
+ * between the commands of the worker. Kept out of `engine.worker.ts` (which
+ * imports the wasm engine and cannot be loaded by vitest), so that the order of
+ * things is unit-tested.
  *
- * Background. The Canvas2D backend paints a picture from a decoded
- * `ImageBitmap` the worker installed with `Engine.register_image`, and a grey
- * placeholder when it has none. The worker decoded only after
- * `OPEN_DOCUMENT` and a recovery, so a picture the engine minted itself
- * (`INSERT_IMAGE`, the toolbar's Insert -> Image) stayed the placeholder for
- * the rest of the session. The engine now answers
- * `pending_media_entries()` - the blobs with no (or a stale) bitmap, empty on
- * the common path - and the worker asks after every command that can change
- * the document, decodes what it is given and repaints.
+ * The Canvas2D backend paints a picture from a decoded `ImageBitmap` and a grey
+ * placeholder while there is none. Which pictures are wanted, how large, and
+ * which bitmap goes when there is no room, the engine says
+ * (`engine-wasm/src/page_pictures.rs`): only what the pages with a canvas show.
+ * A document of fifty photos used to be decoded whole, inside the turn of the
+ * command that opened it: for seconds no key was answered.
  *
- * Issue #574 - the repaint follows EVERY decode that registered a bitmap, a
- * new document's included. The open used to skip it on the theory that its
- * page canvases are (re)registered next and paint then; they are only when
- * the open changes the page count, so a one-page document opened over the
- * one-page boot document kept its grey placeholders until the next edit:
- * the open's own auto-repaint ran before the decode, and `register_image`
- * only forgets what each canvas shows - it does not paint. */
+ * So each step here is a turn of its own in the worker's queue, the decoding
+ * itself is none, and after every picture the engine is asked anew: by then
+ * another page may be in view, or the picture gone. */
 
-/** The two `CommandMeta` flags the decision reads (`commandMeta(type)`). */
-export interface MediaDecodeMeta {
-    mutates_doc: boolean;
-    new_document: boolean;
-}
-
-/** What the worker does about pictures after one answered command. */
-export interface MediaDecodePlan {
-    /** Ask the engine for pending blobs, decode them and repaint when one
-     *  was registered (`runMediaPass`). */
-    decode: boolean;
-    /** Forget past decode failures first: a new document has different
-     *  blobs. */
-    reset: boolean;
-}
-
-/** Whether the command can have put a picture blob the engine has no bitmap
- *  for into the document: any command that may change the document
- *  (`INSERT_IMAGE`, a paste, an undo / redo that restores a picture, ...) or
- *  starts a new one (`OPEN_DOCUMENT`). A refused command (`ERROR`) changed
- *  nothing; one that failed behind its edit did (`changed`, issue #674).
- *  Read-only commands - the per-pointermove `HIT_TEST` among them -
- *  never reach the engine's media map, so they cost nothing here. */
-export function mediaDecodePlan(
-    meta: MediaDecodeMeta,
-    replyType: string,
-    changed: boolean,
-): MediaDecodePlan {
-    const decode =
-        (meta.mutates_doc || meta.new_document) && (replyType !== 'ERROR' || changed);
-    return { decode, reset: decode && meta.new_document };
-}
-
-/** The worker side of one decode pass. */
-export interface MediaPassIo {
-    /** `Engine.pending_media_entries()`. */
-    pending(): readonly MediaEntry[];
-    /** Repaint every registered page canvas (`REQUEST_PAINT`) and broadcast
-     *  the `Painted`. */
-    repaint(): Promise<void>;
-}
-
-/** Carry out `plan` after one answered command: decode what the engine
- *  lists as pending and, when at least one bitmap was registered, repaint
- *  ONCE - the command's own paint (an open's first paint included, #574)
- *  already ran with the placeholder. Runs inside the command's queue task
- *  (the callers hold it), so every later command - the shell's
- *  `GET_IMAGE_RECTS` among them - sees the painted picture. Resolves with
- *  how many bitmaps were registered. */
-export async function runMediaPass<Bitmap>(
-    plan: MediaDecodePlan,
-    decoder: MediaDecoder<Bitmap>,
-    io: MediaPassIo,
-): Promise<number> {
-    if (!plan.decode) return 0;
-    if (plan.reset) decoder.reset();
-    const registered = await decoder.run(io.pending());
-    if (registered > 0) await io.repaint();
-    return registered;
-}
-
-/** One entry of `Engine.pending_media_entries()` / `media_entries()`. */
+/** A picture file of the document (`Engine.media_entries()`). */
 export interface MediaEntry {
     rel_id: string;
     mime: string;
     bytes: Uint8Array;
 }
 
-/** The side effects the decoder needs (the worker wires the real ones). */
-export interface MediaDecoderIo<Bitmap> {
-    decode(blob: Blob): Promise<Bitmap>;
-    register(relId: string, bitmap: Bitmap): void;
+/** A picture a page shows and the engine has no sharp bitmap for
+ *  (`Engine.wanted_pictures()`). */
+export interface WantedPicture {
+    name: string;
+    /** Which file the name means: a name is given again (issue #674). */
+    sign: string;
+    width: number;
+    height: number;
+}
+
+/** What the browser decodes, and at which size; 0: as it is. */
+export interface PictureFile {
+    mime: string;
+    bytes: Uint8Array;
+    width: number;
+    height: number;
+}
+
+export interface PictureLoaderIo<Bitmap> {
+    /** Run `step` in its turn among the commands. */
+    turn<T>(step: () => T | Promise<T>): Promise<T>;
+    /** The pictures the pages want, the most urgent first. In a turn. */
+    wanted(): readonly WantedPicture[];
+    /** In a turn, like the two behind it. */
+    file(picture: WantedPicture): PictureFile | undefined;
+    register(picture: WantedPicture, file: PictureFile, bitmap: Bitmap): void;
+    /** Bring the pages up to date. */
+    paint(): Promise<void>;
+    decode(file: PictureFile): Promise<Bitmap>;
+    now(): number;
     warn(message: string, error: unknown): void;
 }
 
-/** Which picture `entry` is: its key, its length and a thousand or two of its
- *  bytes. After an undone insert the engine gives the key to another picture,
- *  which may be as long (issue #674). */
-function signOf({ rel_id, bytes }: MediaEntry): string {
-    const step = Math.max(1, Math.floor(bytes.length / 1024));
-    let hash = 0;
-    for (let i = 0; i < bytes.length; i += step) hash = (Math.imul(hash, 31) + bytes[i]!) | 0;
-    return `${rel_id}:${bytes.length}:${hash}`;
-}
+/** The first picture is on the page at once, more of them at most this often: a
+ *  page of small ones is not painted anew for each. */
+const PAINT_EVERY_MS = 80;
 
-/** Decodes pending media entries one by one. A blob the browser cannot
- *  decode is reported ONCE and then left alone (the engine keeps listing it
- *  as pending - it has no bitmap - so without the memo every later command
- *  would retry the decode and repeat the warning); the renderer keeps the
- *  placeholder for it. */
-export class MediaDecoder<Bitmap> {
+/** Decodes what the pages want, one picture after the other. */
+export class PictureLoader<Bitmap> {
+    /** What the browser cannot decode: the engine goes on wanting it. */
     private readonly failed = new Set<string>();
+    private running: Promise<void> | undefined;
 
-    constructor(private readonly io: MediaDecoderIo<Bitmap>) {}
+    constructor(private readonly io: PictureLoaderIo<Bitmap>) {}
 
-    /** Forget past failures (a new document has different blobs). */
+    /** Another document has other pictures. */
     reset(): void {
         this.failed.clear();
     }
 
-    /** Decode and register `entries`; resolves with how many were
-     *  registered. Never throws: a failing blob is skipped. */
-    async run(entries: readonly MediaEntry[]): Promise<number> {
-        let registered = 0;
-        for (const entry of entries) {
-            const memo = signOf(entry);
-            if (this.failed.has(memo)) continue;
+    /** The pages may show other pictures now, or the same at another size. In a
+     *  turn, behind the paint; returns at once. */
+    look(): void {
+        if (this.running || !this.next()) return;
+        const run = this.run()
+            .catch((e: unknown) => this.io.warn('[worker] the pictures stopped:', e))
+            .finally(() => this.ended(run));
+        this.running = run;
+    }
+
+    /** Once everything the pages show is painted, as far as it can be. Never
+     *  wait for it inside a turn. */
+    async settled(): Promise<void> {
+        while (this.running) await this.running;
+    }
+
+    private ended(run = this.running): void {
+        if (this.running === run) this.running = undefined;
+    }
+
+    private next(): WantedPicture | undefined {
+        return this.io.wanted().find((p) => !this.failed.has(signOf(p)));
+    }
+
+    private async run(): Promise<void> {
+        const { io } = this;
+        let painted = -Infinity;
+        let unseen = false;
+        for (;;) {
+            const job = await io.turn(async () => {
+                if (unseen && (!this.next() || io.now() - painted >= PAINT_EVERY_MS)) {
+                    unseen = false;
+                    await io.paint();
+                    painted = io.now();
+                }
+                const picture = this.next();
+                /* Still in the turn: the next command that looks starts anew. */
+                if (!picture) this.ended();
+                return picture && { picture, file: this.fileOf(picture) };
+            });
+            if (!job) return;
+            const { picture, file } = job;
+            if (!file) continue;
+            let bitmap: Bitmap;
             try {
-                const blob = new Blob([entry.bytes as BlobPart], { type: entry.mime });
-                const bitmap = await this.io.decode(blob);
-                this.io.register(entry.rel_id, bitmap);
-                registered++;
+                bitmap = await io.decode(file);
             } catch (e: unknown) {
-                this.failed.add(memo);
-                this.io.warn(`[worker] image decode failed (${entry.rel_id}):`, e);
+                this.giveUp(picture, e);
+                continue;
             }
+            await io.turn(() => io.register(picture, file, bitmap));
+            unseen = true;
         }
-        return registered;
+    }
+
+    private fileOf(picture: WantedPicture): PictureFile | undefined {
+        const file = this.io.file(picture);
+        if (!file) this.giveUp(picture, 'no browser reads this file');
+        return file;
+    }
+
+    /** Said once; the renderer keeps the placeholder for it. */
+    private giveUp(picture: WantedPicture, why: unknown): void {
+        this.failed.add(signOf(picture));
+        this.io.warn(`[worker] image decode failed (${picture.name}):`, why);
     }
 }
+
+const signOf = ({ name, sign }: WantedPicture): string => `${sign} ${name}`;

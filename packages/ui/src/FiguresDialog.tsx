@@ -3,13 +3,12 @@
  * of one label with their pages, at the caret. It is a `TOC` field: F9
  * rebuilds it.
  */
-import { createEffect, createSignal, createUniqueId, For, on, type Component } from 'solid-js';
+import { createSignal, createUniqueId, For, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState } from '@nge/core';
 import { Dialog } from './Dialog';
-import { refusalText } from './ErrorToast';
+import { createAnswer, createQuestion } from './dialogAnswer';
 import { focusEditorInput } from './focus';
 import { t } from './language';
-import { oneAtATime } from './oneAtATime';
 import { protectionGate } from './protectionGate';
 import './References.css';
 
@@ -26,42 +25,32 @@ export const FiguresDialog: Component<FiguresDialogProps> = (props) => {
     const [labels, setLabels] = createSignal<string[]>([]);
     const [label, setLabel] = createSignal('');
     const [withNumber, setWithNumber] = createSignal(true);
-    const [message, setMessage] = createSignal('');
+
+    const close = () => {
+        props.onClose();
+        focusEditorInput();
+    };
+    const answer = createAnswer(close);
 
     const read = async () => {
         const evt = await cmd.getCaptionContext();
         const used = evt.type === 'CAPTION_CONTEXT' ? evt.labels.map((l) => l.label) : [];
         setLabels(used);
         setLabel(used[0] ?? '');
-        setMessage(
+        answer.say(
             used.length === 0
                 ? t('No captions yet. Add one with References > Caption.')
                 : '',
         );
     };
-    createEffect(
-        on(
-            () => props.open,
-            (open) => {
-                if (open) void read();
-            },
-        ),
-    );
+    const told = createQuestion(() => props.open, read);
 
-    const close = () => {
-        props.onClose();
-        focusEditorInput();
-    };
-
-    const insert = oneAtATime(async () => {
-        if (gate.locked() || label() === '') return;
-        const evt = await cmd.insertTableOfFigures(label(), withNumber());
-        if (evt.type === 'ERROR') {
-            setMessage(refusalText(evt));
-            return;
-        }
-        close();
-    });
+    const insert = () =>
+        answer.send(async () => {
+            await told();
+            if (gate.locked() || label() === '') return false;
+            return cmd.insertTableOfFigures(label(), withNumber());
+        });
 
     return (
         <Dialog
@@ -100,7 +89,6 @@ export const FiguresDialog: Component<FiguresDialogProps> = (props) => {
                     <select
                         class="nge-form__input"
                         autofocus
-                        disabled={labels().length === 0}
                         aria-describedby={`${id}-message`}
                         onChange={(e) => setLabel(e.currentTarget.value)}
                     >
@@ -122,7 +110,7 @@ export const FiguresDialog: Component<FiguresDialogProps> = (props) => {
                     {t('Include label and number')}
                 </label>
                 <p class="nge-form__message" id={`${id}-message`} role="status">
-                    {message()}
+                    {answer.problem()}
                 </p>
             </form>
         </Dialog>
