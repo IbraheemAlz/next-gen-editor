@@ -37164,6 +37164,10 @@ mod note_label_tests;
 #[cfg(test)]
 mod note_order_tests;
 
+/// Issue #1208 — the line through text goes through its letters.
+#[cfg(test)]
+mod strike_line_tests;
+
 /// Issue #133 — between a reference and its note.
 #[cfg(test)]
 mod note_nav_tests;

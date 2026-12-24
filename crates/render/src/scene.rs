@@ -1055,7 +1055,8 @@ fn paint_line(
         /* Decoration strokes — thin `FillRect`s drawn over the glyphs.
         Y positions are px-size-relative approximations (Backlog #1):
         the underline sits just below the baseline, the strikethrough
-        is centred ~one quarter em above it (≈ x-height / 2). */
+        is centred ~one quarter em above the run's own (≈ x-height / 2),
+        so it goes through raised letters too (issue #1208). */
         let underline_visible = run.attrs.underline.is_visible();
         if (underline_visible || run.attrs.strike) && run_x1 > run_x0 {
             let px = run.attrs.px_size as f64;
@@ -1073,7 +1074,7 @@ fn paint_line(
                 );
             }
             if run.attrs.strike {
-                let mid = baseline - px * 0.25;
+                let mid = run_baseline - px * 0.25;
                 cmds.push(DisplayCmd::FillRect {
                     rect: Rect::new(run_x0, mid - thickness / 2.0, run_x1, mid + thickness / 2.0),
                     paint: Paint::solid(text_color),
