@@ -59,7 +59,7 @@ export const WatermarkMenu: Component = () => {
     const cmd = createEditorCommands();
     const state = createEditorState();
     const menu = createMenu();
-    const gate = protectionGate(state, 'setWatermark');
+    const gate = protectionGate(state, 'setWatermark', 'setPictureWatermark');
     const ready = () => state.selection() !== undefined && !gate.locked();
     const current = () => state.pageMarks()?.watermark;
     /** A text or a picture (Word's "Picture watermark"). */
