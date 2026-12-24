@@ -1508,6 +1508,9 @@ async function handleInit(msg: InitMsg): Promise<void> {
             break;
     }
     self.postMessage({ type: 'PAINT_RESULT', event: paintEvt });
+    /* Issue #958 — the picture leaves the worker at the end of its next
+       frame; in the frame after that it is out. */
+    for (let i = 0; i < 2; i++) await new Promise((r) => self.requestAnimationFrame(r));
     self.postMessage({ type: 'IDLE' });
 }
 
