@@ -657,8 +657,9 @@ pub enum Command {
     },
     /// Phase 5 PR 3b — set the per-edge border strokes of the cell that
     /// visually owns grid position `(row, col)` (issue #484). Any unset
-    /// edge clears that edge; the cell-level enum has no `inside_h` /
-    /// `inside_v` (those apply only at table level).
+    /// edge clears that edge, one the table or its style draws included
+    /// (issue #864); the cell-level enum has no `inside_h` / `inside_v`
+    /// (those apply only at table level).
     SetCellBorders {
         table_path: BlockPath,
         row: u32,

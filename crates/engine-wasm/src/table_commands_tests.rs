@@ -419,3 +419,97 @@ fn stated_widths_decide_an_autofit_table() {
     let half = report(&mut e).width_shown_pt.unwrap();
     assert!((half - wide / 2.0).abs() < 0.5, "{half}");
 }
+
+/// Issue #625 — a table inserted into a cell it fits moves no outer column.
+/// An inserted table states the width of every column, and a save keeps
+/// them.
+#[test]
+fn a_nested_table_that_fits_moves_no_outer_column() {
+    let columns = |e: &Engine| {
+        let doc = e.undo.current();
+        e.measure_table(doc, &EngineBlockPath::top(0))
+            .expect("laid out")
+            .1
+    };
+    let widths = |e: &Engine| -> Vec<Option<engine::CellWidth>> {
+        let rows = table(e).rows;
+        rows.iter()
+            .flat_map(|r| r.cells.iter().map(|c| c.props.width))
+            .collect()
+    };
+    let mut e = engine(["a1", "a2", "a3"]);
+    let before = columns(&e);
+    select(&mut e, in_cell(1, 1, 0), in_cell(1, 1, 0));
+    run(&mut e, Command::InsertTableAtCaret { rows: 3, cols: 3 });
+    assert!(
+        table(&e).rows[1].cells[1]
+            .blocks
+            .iter()
+            .any(|b| b.as_table().is_some()),
+        "the second table is in the cell"
+    );
+    assert_eq!(columns(&e), before);
+    assert!(
+        widths(&e)
+            .iter()
+            .all(|w| matches!(w, Some(engine::CellWidth::Dxa(_))))
+    );
+    let bytes = format_docx::save_docx(e.undo.current()).expect("save");
+    let reopened = decor_engine(&bytes);
+    assert_eq!(widths(&reopened), widths(&e));
+    assert_eq!(columns(&reopened), before);
+}
+
+/// The lines of a table the editor inserts come from "Table Grid": the
+/// cell dialog shows them, and taking one off takes it off the cell.
+#[test]
+fn the_cell_borders_read_back_are_the_ones_the_cell_shows() {
+    let mut e = engine(["a", "b", "c"]);
+    let shown = |e: &mut Engine| {
+        select(e, in_cell(0, 0, 0), in_cell(0, 0, 0));
+        match e.selection_changed() {
+            Event::SelectionChanged {
+                cell_properties: Some(p),
+                ..
+            } => p.borders,
+            other => panic!("{other:?}"),
+        }
+    };
+    let text = |b: &bridge::BridgeCellBorders| format!("{b:?}");
+    let lines = shown(&mut e);
+    for edge in [&lines.top, &lines.left, &lines.bottom, &lines.right] {
+        assert_eq!(edge.as_ref().unwrap().size_eighth_pt, 4);
+    }
+    let set = |borders: &bridge::BridgeCellBorders| Command::SetCellBorders {
+        table_path: path(),
+        row: 0,
+        col: 0,
+        borders: borders.clone(),
+    };
+    let before = depth(&e);
+    run(&mut e, set(&lines));
+    assert_eq!(depth(&e), before, "applied as it looks: no step");
+
+    let no_left = bridge::BridgeCellBorders {
+        left: None,
+        ..lines.clone()
+    };
+    run(&mut e, set(&no_left));
+    assert_eq!(depth(&e), before + 1);
+    assert_eq!(text(&shown(&mut e)), text(&no_left));
+    let doc = e.undo.current();
+    let format = doc.table_format(&table(&e));
+    let painted = &format.cell(0, 0).unwrap().borders;
+    let drawn = |s: &Option<engine::BorderStroke>| {
+        s.as_ref()
+            .is_some_and(|s| s.style != engine::BorderStyle::None)
+    };
+    assert!(!drawn(&painted.left) && drawn(&painted.top) && drawn(&painted.right));
+
+    /* The file says so too. */
+    let bytes = format_docx::save_docx(e.undo.current()).expect("save");
+    let mut again = decor_engine(&bytes);
+    assert_eq!(text(&shown(&mut again)), text(&no_left));
+    run(&mut e, Command::Undo);
+    assert_eq!(text(&shown(&mut e)), text(&lines));
+}

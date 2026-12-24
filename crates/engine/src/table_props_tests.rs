@@ -159,3 +159,57 @@ fn autofit_spells_what_word_does() {
     assert_eq!(t.grid, vec![500, 700, 800]);
     assert_in_step(t);
 }
+
+#[test]
+fn a_cells_borders_say_what_it_shows_over_the_tables_own_lines() {
+    let (doc, path) = doc();
+    let own = |d: &DocumentTree| table(d, &path).rows[1].cells[1].props.borders.clone();
+    let shown = |d: &DocumentTree| {
+        resolve_cell_borders(table(d, &path), 1, 1, &d.table_styles)
+            .unwrap()
+            .0
+    };
+    let set =
+        |d: &DocumentTree, b: &CellBorders| d.try_set_cell_borders(path.clone(), 1, 1, b.clone());
+    /* The lines come from the table's style, the cell has none of its own. */
+    assert_eq!(own(&doc), None);
+    let lines = shown(&doc);
+    for edge in [&lines.top, &lines.left, &lines.bottom, &lines.right] {
+        assert_eq!(edge.as_ref().unwrap().style, BorderStyle::Single);
+    }
+    assert!(set(&doc, &lines).is_none(), "as it looks: nothing to do");
+
+    /* One edge off is an explicit removal; the others stay the style's. */
+    let no_left = CellBorders {
+        left: None,
+        ..lines.clone()
+    };
+    let out = set(&doc, &no_left).unwrap();
+    let direct = own(&out).unwrap();
+    assert_eq!(direct.left.unwrap().style, BorderStyle::None);
+    assert_eq!(
+        (direct.top, direct.bottom, direct.right),
+        (None, None, None)
+    );
+    assert_eq!(shown(&out).left.unwrap().style, BorderStyle::None);
+    assert!(set(&out, &no_left).is_none());
+
+    /* A restyled edge is the cell's own; the way back leaves nothing. */
+    let mut thick = lines.clone();
+    thick.top.as_mut().unwrap().size_eighth_pt = 24;
+    let out = set(&out, &thick).unwrap();
+    let direct = own(&out).unwrap();
+    assert_eq!(direct.top.unwrap().size_eighth_pt, 24);
+    assert_eq!(direct.left, None);
+    assert_eq!(own(&set(&out, &lines).unwrap()), None);
+
+    /* A table without lines: a drawn edge is stored, a cleared one is none. */
+    let bare = doc.try_apply_table_style(&path, None).unwrap();
+    let top = CellBorders {
+        top: lines.top.clone(),
+        ..CellBorders::default()
+    };
+    let out = set(&bare, &top).unwrap();
+    assert_eq!(own(&out), Some(top));
+    assert_eq!(own(&set(&out, &CellBorders::default()).unwrap()), None);
+}

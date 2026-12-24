@@ -612,6 +612,15 @@ impl TableStyleScope {
         self.style.as_ref().map(|s| &s.parts)
     }
 
+    /// The table's own `<w:tblBorders>` over its style's.
+    fn table_borders(&self, table: &Table) -> CellBorders {
+        merged_borders(
+            self.style.as_ref().and_then(|s| s.table_borders.clone()),
+            table.props.borders.clone(),
+        )
+        .unwrap_or_default()
+    }
+
     /// The paragraph / run layer of a cell in `regions`.
     fn layer(&self, regions: RegionSet) -> TableCellLayer {
         let Some(parts) = self.parts() else {
@@ -660,6 +669,44 @@ pub fn resolve_cell_layer(
     };
     let layer = scope.layer(cell_regions(&scope.grid, &scope.look, pos));
     (!layer.is_empty()).then_some(layer)
+}
+
+/// Issue #864 — the edges of ONE cell, `table.rows[row].cells[cell]`, by
+/// the rules of [`resolve_table_format`]: as the cell shows them, and as it
+/// would without its own `<w:tcBorders>`. An edge on which a neighbour's
+/// border wins is still reported as this cell's.
+pub fn resolve_cell_borders(
+    table: &Table,
+    row: usize,
+    cell: usize,
+    styles: &HashMap<String, TableStyle>,
+) -> Option<(CellBorders, CellBorders)> {
+    let own = table.rows.get(row)?.cells.get(cell)?.props.borders.as_ref();
+    let region = table.cell_region(row as u32, cell as u32)?;
+    let pos = CellPos {
+        row: region.top as usize,
+        last_row: region.bottom as usize,
+        col: region.left as usize,
+        span: (region.right - region.left) as usize + 1,
+    };
+    let scope = TableStyleScope::new(table, styles);
+    let regions = cell_regions(&scope.grid, &scope.look, pos);
+    let table_borders = scope.table_borders(table);
+    let empty = BTreeMap::new();
+    let parts = scope.parts().unwrap_or(&empty);
+    let edges = |own: Option<&CellBorders>| {
+        let [top, left, bottom, right] =
+            cell_edges(&scope.grid, pos, regions, parts, &table_borders, own);
+        CellBorders {
+            top: top.stroke,
+            left: left.stroke,
+            bottom: bottom.stroke,
+            right: right.stroke,
+            inside_h: None,
+            inside_v: None,
+        }
+    };
+    Some((edges(own), edges(None)))
 }
 
 /// Issue #356 — [`resolve_table_format`] without its paint half (every
@@ -741,11 +788,7 @@ pub fn resolve_table_format(table: &Table, styles: &HashMap<String, TableStyle>)
         positions.push(out);
     }
 
-    let table_borders = merged_borders(
-        scope.style.as_ref().and_then(|s| s.table_borders.clone()),
-        table.props.borders.clone(),
-    )
-    .unwrap_or_default();
+    let table_borders = scope.table_borders(table);
     let empty = BTreeMap::new();
     let parts = scope.parts().unwrap_or(&empty);
 

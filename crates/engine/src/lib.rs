@@ -236,8 +236,8 @@ mod table_style;
 mod table_style_tests;
 pub use table_style::{
     CellFormat, FoldedTableStyle, RegionSet, TableCellLayer, TableFormat, TableLook, TableRegion,
-    TableStyle, TableStylePart, applied_table_style, fold_table_style, resolve_cell_layer,
-    resolve_table_format, resolve_table_layers,
+    TableStyle, TableStylePart, applied_table_style, fold_table_style, resolve_cell_borders,
+    resolve_cell_layer, resolve_table_format, resolve_table_layers,
 };
 mod text_remap;
 mod tracked;
@@ -13473,7 +13473,9 @@ impl DocumentTree {
     }
 
     /// Set the per-edge borders of the cell that visually owns GRID
-    /// position `(row, col)` (issue #484, [`Table::owner_at_grid`]).
+    /// position `(row, col)` (issue #484, [`Table::owner_at_grid`]): the
+    /// cell shows exactly these edges, whatever its table and table style
+    /// draw (issue #864, `direct_borders::cell_borders_showing`).
     pub fn set_cell_borders(
         &self,
         table_path: BlockPath,
@@ -13486,7 +13488,7 @@ impl DocumentTree {
     }
 
     /// Issue #642 — [`Self::set_cell_borders`], `None` when the cell
-    /// already has those borders (or no cell covers the position).
+    /// already shows those borders (or no cell covers the position).
     pub fn try_set_cell_borders(
         &self,
         table_path: BlockPath,
@@ -13494,8 +13496,17 @@ impl DocumentTree {
         col: u32,
         borders: CellBorders,
     ) -> Option<Self> {
+        let table = self.table_at_path(&table_path)?;
+        let (r, i) = table.owner_at_grid(row, col)?;
+        let (shown, inherited) =
+            table_style::resolve_cell_borders(table, r as usize, i, &self.table_styles)?;
         self.try_mutate_owner_cell(table_path, row, col, |cell| {
-            cell.props.borders = Some(borders)
+            cell.props.borders = direct_borders::cell_borders_showing(
+                &borders,
+                cell.props.borders.as_ref(),
+                &shown,
+                &inherited,
+            );
         })
     }
 

@@ -1431,6 +1431,8 @@ pub struct BridgeSectionGeometry {
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default)]
 pub struct BridgeCellProperties {
     pub shading: Option<Color>,
+    /// The edges the cell shows (issue #864): its own, else what its table
+    /// and table style draw there.
     pub borders: BridgeCellBorders,
     /// Issue #79 — `<w:bidiVisual>` of the table the caret is in (the
     /// table `Command::SetTableProperties` / the table context menu

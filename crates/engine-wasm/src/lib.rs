@@ -17601,9 +17601,13 @@ impl Engine {
             let table = d.table_at_path(&bridge_to_engine_path(table_path.clone()))?;
             let cell = table.rows.get(row as usize)?.cells.get(col as usize)?;
             let region = table.cell_region(row, col)?;
+            /* Issue #864 — the edges the cell shows, the ones its table and
+            table style draw included: `SetCellBorders` takes them back. */
+            let (shown, _) =
+                engine::resolve_cell_borders(table, row as usize, col as usize, &d.table_styles)?;
             Some(BridgeCellProperties {
                 shading: cell.props.shading.map(rgba_to_bridge_color),
-                borders: engine_borders_to_bridge(cell.props.borders.as_ref()),
+                borders: engine_borders_to_bridge(Some(&painted_borders(&shown))),
                 table_bidi_visual: d.table_is_bidi_visual(table),
                 address: Some(bridge::TableCellAddress {
                     table_path,
@@ -17627,18 +17631,10 @@ impl Engine {
         let engine_path = bridge_path_to_engine(path);
         self.with_selection_doc(|d| {
             let para = d.paragraph_at_path(&engine_path)?;
-            let painted = |e: &Option<engine::BorderStroke>| {
-                e.clone().filter(|s| s.style != engine::BorderStyle::None)
-            };
-            para.props.borders.as_ref().map(|b| {
-                engine_borders_to_bridge(Some(&engine::CellBorders {
-                    top: painted(&b.top),
-                    left: painted(&b.left),
-                    bottom: painted(&b.bottom),
-                    right: painted(&b.right),
-                    ..b.clone()
-                }))
-            })
+            para.props
+                .borders
+                .as_ref()
+                .map(|b| engine_borders_to_bridge(Some(&painted_borders(b))))
         })
     }
 
@@ -24779,6 +24775,21 @@ fn rgba_to_bridge_color(c: [u8; 4]) -> bridge::Color {
 /// Sprint 10 — engine `CellBorders` (option-of-strokes) → bridge wire
 /// shape. `None` collapses to an all-`None` `BridgeCellBorders` (a
 /// `Default` value) so the dialog sees "no overrides".
+/// The outer edges of `b` that paint: an explicit `none` edge (a removal)
+/// is no border to a border picker.
+fn painted_borders(b: &engine::CellBorders) -> engine::CellBorders {
+    let painted = |e: &Option<engine::BorderStroke>| {
+        e.clone().filter(|s| s.style != engine::BorderStyle::None)
+    };
+    engine::CellBorders {
+        top: painted(&b.top),
+        left: painted(&b.left),
+        bottom: painted(&b.bottom),
+        right: painted(&b.right),
+        ..b.clone()
+    }
+}
+
 fn engine_borders_to_bridge(b: Option<&engine::CellBorders>) -> bridge::BridgeCellBorders {
     let Some(b) = b else {
         return bridge::BridgeCellBorders::default();
