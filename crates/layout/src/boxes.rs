@@ -845,8 +845,9 @@ pub struct LayoutField {
 }
 
 impl LayoutField {
-    /// What the field says under `env`, names in its own language (issue
-    /// #782). `None`: nothing `env` knows, the stored result stands.
+    /// What the field says under `env`: the names of a date in its own language
+    /// (issue #782), a number in that of the text (#1123, `\* Ordinal`).
+    /// `None`: nothing `env` knows, the stored result stands.
     pub fn value(&self, env: &engine::FieldEnv) -> Option<String> {
         /* The field codes are the model's to read. */
         let field = engine::Field {
@@ -856,7 +857,12 @@ impl LayoutField {
             span: None,
             source: None,
         };
-        field.evaluate_in(&env.with_language(self.language))
+        match field.typed() {
+            typed @ (engine::TypedField::Date { .. } | engine::TypedField::Time { .. }) => {
+                typed.evaluate_in(&env.with_language(self.language))
+            }
+            typed => typed.evaluate_in(env),
+        }
     }
 }
 
