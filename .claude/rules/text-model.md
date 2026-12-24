@@ -119,6 +119,9 @@ paths:
     level of a list, `basedOn`, `next`; each takes the style it was based on, the text keeps what it says itself, and the writer
     cuts out a style the document has no more. Both halves of a linked style go. Word's own stay (`is_own_style`). Every change
     of a definition passes `settled_change`: no style is based on itself or on one of its heirs, no name is taken twice.
+    A recorded change read from a file stands in the model AND as bytes in the bag of its paragraph or run: whoever changes the
+    record takes the bytes away (`without_change_fragment`, `drop_format_change_records`), and the writer spells it. The bytes
+    of fields, runs without text and controls still name the style (#1378).
   - In the menu each row has a list of its own (`StyleRow`: "…", right click, forward arrow), opened UNDER the row: the menu
     scrolls and would cut off one beside it. A new thing to do with a style is an item there.
 
