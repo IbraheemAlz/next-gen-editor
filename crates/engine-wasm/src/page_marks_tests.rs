@@ -14,6 +14,13 @@ fn open() -> Engine {
     let amiri = include_bytes!("../../../ts/fonts/Amiri-Regular.ttf").to_vec();
     let amiri = LoadedFont::parse("amiri".into(), amiri).expect("an Arabic face");
     e.fonts.insert("amiri".into(), Arc::new(amiri));
+    /* The shell's declared defaults (`fonts.json`). */
+    for script in [
+        text_pipeline::Script::Latin,
+        text_pipeline::Script::Common,
+    ] {
+        e.font_priority.insert(script, vec!["test-latin".into()]);
+    }
     e
 }
 
