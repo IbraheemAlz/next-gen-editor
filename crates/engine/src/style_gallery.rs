@@ -60,7 +60,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::builtin_styles::{BUILTIN_PARAGRAPH_STYLES, builtin_paragraph_style};
 use crate::char_styles::{DEFAULT_CHARACTER_STYLE, OFFERED_CHARACTER_STYLES};
-use crate::{Block, DocumentTree, Paragraph, SpanStyle, for_each_paragraph_nested};
+use crate::{DocumentTree, SpanStyle};
 
 /// Word's `w:defUIPriority` (every Word template's `<w:latentStyles>`): the
 /// priority of a style that names none and has no built-in exception.
@@ -290,34 +290,12 @@ pub struct GalleryEntry {
     pub preview: Option<SpanStyle>,
 }
 
-/// Add the style id of every paragraph of `blocks` (cells at any depth).
-fn collect_used<'a>(
-    blocks: impl IntoIterator<Item = &'a Block>,
-    used: &mut std::collections::HashSet<&'a str>,
-) {
-    for_each_paragraph_nested(blocks, &mut |_, p: &'a Paragraph| {
-        if let Some(id) = p.style_id.as_deref() {
-            used.insert(id);
-        }
-    });
-}
-
 impl DocumentTree {
-    /// Every paragraph-style id some paragraph of the document names: the
-    /// body (table cells at any depth), headers, footers and notes.
+    /// Every paragraph-style id some paragraph of the document names,
+    /// whatever story it stands in.
     fn used_paragraph_styles(&self) -> std::collections::HashSet<&str> {
         let mut used = std::collections::HashSet::new();
-        collect_used(self.blocks.iter(), &mut used);
-        for blocks in self.headers.values().chain(self.footers.values()) {
-            collect_used(blocks.iter(), &mut used);
-        }
-        for story in self
-            .footnote_stories
-            .values()
-            .chain(self.endnote_stories.values())
-        {
-            collect_used(story.body.iter(), &mut used);
-        }
+        self.for_each_paragraph_anywhere(&mut |p| used.extend(p.style_id.as_deref()));
         used
     }
 

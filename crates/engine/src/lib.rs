@@ -351,6 +351,8 @@ pub use style_gallery::{GalleryEntry, StyleGallery, style_display_name};
 mod style_reset;
 #[cfg(test)]
 mod style_reset_tests;
+#[cfg(test)]
+mod style_stories_tests;
 /* Issue #846 - links: finding, making, changing, removing; their look. */
 mod link_style;
 #[cfg(test)]
@@ -11059,16 +11061,22 @@ impl DocumentTree {
         Some(next.with_styles_applied())
     }
 
-    /// Every paragraph of the body, the headers and the footers resolved
-    /// again against the style table and the document defaults (the run half
-    /// folds at span-materialize time, so it re-cascades for free).
-    /// Recomputing unstyled paragraphs too is a harmless idempotent fold —
-    /// cheaper than chain-membership bookkeeping and immune to basedOn
-    /// re-parenting edge cases.
+    /// Every paragraph of every story resolved again against the style table
+    /// and the document defaults (the run half folds at span-materialize
+    /// time, so it re-cascades for free). Recomputing unstyled paragraphs too
+    /// is a harmless idempotent fold — cheaper than chain-membership
+    /// bookkeeping and immune to basedOn re-parenting edge cases.
     pub(crate) fn with_styles_applied(mut self) -> Self {
         fn recompute_block(b: &mut Block, cascade: &StyleCascade<'_>, defaults: &ParaProperties) {
             match b {
-                Block::Paragraph(p) => cascade.recompute(p, defaults),
+                Block::Paragraph(p) => {
+                    cascade.recompute(p, defaults);
+                    let objects = p.inline_objects.iter_mut();
+                    let boxes = objects.flat_map(|o| o.stories_mut());
+                    for block in boxes.filter(|s| !s.unstyled).flat_map(|s| &mut s.body) {
+                        recompute_block(block, cascade, defaults);
+                    }
+                }
                 Block::Table(t) => {
                     for row in &mut t.rows {
                         for cell in &mut row.cells {
@@ -11088,16 +11096,15 @@ impl DocumentTree {
             recompute_block(&mut b, &cascade, &self.style_defaults);
             self.blocks.set(i, b);
         }
-        /* Design review B5 — header/footer paragraphs carry the SAME
-        baked cascade; skipping them left band paragraphs styled with
-        the pre-mutation look until an unrelated part edit. Recompute
-        every part; dirty tracking is untouched (a pure cascade
-        recompute does not change the part's serialized styling —
-        `pStyle` stays; the writer re-resolves at emission). */
-        for part in self.headers.values_mut().chain(self.footers.values_mut()) {
-            for b in part.iter_mut() {
-                recompute_block(b, &cascade, &self.style_defaults);
-            }
+        /* Design review B5 / issue #966 — headers, footers and notes carry
+        the SAME baked cascade. No part gets dirty: a pure cascade recompute
+        does not change its serialized styling (`pStyle` stays; the writer
+        re-resolves at emission). */
+        let bands = self.headers.values_mut().chain(self.footers.values_mut());
+        let notes = self.footnote_stories.values_mut();
+        let notes = notes.chain(self.endnote_stories.values_mut());
+        for b in bands.flatten().chain(notes.flat_map(|n| &mut n.body)) {
+            recompute_block(b, &cascade, &self.style_defaults);
         }
         /* Issue #630 — a re-cascade can bind / unbind lists (a style's
         `<w:numPr>`): re-stamp the markers. */

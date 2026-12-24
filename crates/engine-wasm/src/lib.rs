@@ -37522,6 +37522,8 @@ mod char_style;
 #[cfg(test)]
 mod char_style_tests;
 
+#[cfg(test)]
+mod style_edit_tests;
 /// Issue #658 — `Command::GetStyleGallery` (the style menu's list).
 mod style_gallery;
 /// Issue #658 — the gallery reply through `Engine::apply`.

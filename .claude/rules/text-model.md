@@ -43,6 +43,9 @@ paths:
 - **"Automatic" is a value of its own (#1070):** `w:color auto` and the first row of the colour menu are
   `SpanStyle::color = AUTOMATIC` (transparent, on the wire too), which switches off the colour of every style below it.
   Whoever wants to know the text's colour asks `SpanStyle::{named_color, resolve_color}`, never the field.
+- **An edited style is on the page at once, in every story (#966):** `with_styles_applied` folds the new table into body,
+  bands, notes and the text of objects (not DrawingML text, `TextBoxStory::unstyled`); a new home of paragraphs joins it. No
+  part is marked as changed: only `styles.xml` is written.
 - **Two colours lie behind text (#1026):** `SpanStyle::highlight` (`<w:highlight>`) over `bg_color` (`<w:shd>`), each with a
   "none" (`NO_COLOR`) that switches off what a style gives. Painters, clipboard and exports read `shading()`; a tool sets
   both through `with_color_behind` (Word's 16 colours are a highlight, any other a shading).
