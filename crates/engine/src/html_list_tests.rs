@@ -149,3 +149,11 @@ fn a_nested_number_starts_at_its_own_level() {
     let html = to_clipboard_html(&blocks(&d, 2, 3), &d).html;
     assert!(html.contains(" start=\"2\""), "{marker}: {html}");
 }
+
+/// Issue #977 — a text file shows the numbers the page shows.
+#[test]
+fn a_text_file_has_the_numbers_of_its_lists() {
+    let d = numbered(&["a", "b", "text"]).clear_list_item_on_range(at(2), at(2));
+    assert_eq!(d.to_plain_text_file(), "1.\ta\n2.\tb\ntext");
+    assert_eq!(d.to_plain_text(), "a\nb\ntext", "the text itself has none");
+}

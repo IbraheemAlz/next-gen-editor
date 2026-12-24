@@ -484,6 +484,26 @@ fn a_page_break_in_the_body_still_opens_a_page() {
     assert_eq!(build(&e).len(), 2);
 }
 
+/// Issue #992 — a drop cap and the text beside it open a page together,
+/// whichever of the two asks for the page.
+#[test]
+fn a_drop_cap_opens_the_page_with_its_text() {
+    let flag = |on: bool| if on { "<w:pageBreakBefore/>" } else { "" };
+    for (cap, text) in [(false, true), (true, false), (true, true)] {
+        let body = format!(
+            "<w:p><w:r><w:t>one</w:t></w:r></w:p>\
+             <w:p><w:pPr>{}<w:framePr w:dropCap=\"drop\" w:lines=\"2\" w:wrap=\"around\" \
+             w:vAnchor=\"text\" w:hAnchor=\"text\"/></w:pPr><w:r><w:t>T</w:t></w:r></w:p>\
+             <w:p><w:pPr>{}</w:pPr><w:r><w:t>wo</w:t></w:r></w:p>",
+            flag(cap),
+            flag(text),
+        );
+        let pages = build(&open(settings_docx(&body, &sect_pr(), "", "")));
+        let blocks: Vec<usize> = pages.iter().map(|p| p.blocks.len()).collect();
+        assert_eq!(blocks, [1, 2], "cap {cap}, text {text}");
+    }
+}
+
 /// Issue #879 — `w:compatSetting compatibilityMode` decides whether a
 /// `<w:pageBreakBefore/>` paragraph keeps its space-before on top of the page:
 /// Word's own page has it in the modes 14 and 12 (the mode of a document that

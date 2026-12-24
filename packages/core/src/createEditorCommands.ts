@@ -25,6 +25,7 @@ import { useEngine, useDocumentDefaults, type EngineHandle } from './EngineProvi
 import { revealCaretPage } from './createCaretReveal';
 import { clearOpenWarnings, createEditorState, type EditorState } from './createEditorState';
 import { beginZoomAnchor } from './createZoomAnchor';
+import { formatPainterFor } from './formatPainter';
 import type {
     Command,
     Event,
@@ -1360,8 +1361,12 @@ function build(
                 type: 'CLOSE_DOCUMENT',
                 ...(defaults !== undefined ? { defaults } : {}),
             });
-            /* Issue #406 - the closed document's reader warnings go with it. */
-            if (evt.type !== 'ERROR') clearOpenWarnings(engine);
+            /* The closed document's reader warnings (issue #406) go with it,
+               and so does the formatting that was copied in it (#995). */
+            if (evt.type !== 'ERROR') {
+                clearOpenWarnings(engine);
+                formatPainterFor(engine).cancel();
+            }
             return evt;
         },
         goToPage: async (page) => {

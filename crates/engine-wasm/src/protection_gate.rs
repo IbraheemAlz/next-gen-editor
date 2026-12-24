@@ -199,6 +199,23 @@ impl Engine {
                 return (!self.current_match_is_form_content(query, replacement))
                     .then(|| self.protection_refusal(mode, cmd, refuse_why));
             }
+            /* Issue #994 — so does a letter that changes case. */
+            Command::ChangeCase { .. } => {
+                let doc = self.undo.current();
+                let edit = FormEdit::Text { inserts: true };
+                let inside = |t: &engine::RangeTarget| {
+                    let at = |offset| EnginePos {
+                        path: t.path.clone(),
+                        offset,
+                    };
+                    doc.form_region_for_edit(&at(t.lo), &at(t.hi), edit)
+                        .is_some()
+                };
+                let allowed = self
+                    .case_targets(doc)
+                    .is_none_or(|targets| targets.iter().all(inside));
+                return (!allowed).then(|| self.protection_refusal(mode, cmd, refuse_why));
+            }
             _ => {}
         }
         let target = match self.text_intent(cmd) {

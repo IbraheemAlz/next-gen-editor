@@ -27,6 +27,84 @@ use crate::{Block, DocumentTree, ListItem, Paragraph, visit_rendered_paragraphs}
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
+/// `ul` for a bullet level of list `num_id`, else `ol` (a numbered level,
+/// or a list `doc` does not define).
+pub fn list_tag(doc: Option<&DocumentTree>, num_id: u32, ilvl: u8) -> &'static str {
+    let bullet = doc
+        .and_then(|d| d.numbering.level_for(num_id, ilvl))
+        .is_none_or(|lvl| lvl.num_fmt == NumFmt::Bullet);
+    if bullet { "ul" } else { "ol" }
+}
+
+struct OpenList {
+    tag: &'static str,
+    num_id: u32,
+    ilvl: u8,
+}
+
+/// The list elements open while paragraphs are written in order, for the
+/// clipboard (issue #714) and the HTML export (issue #977): one element per
+/// level, so the NESTING depth is the level (a level skipped on the way
+/// down opens an unmarked `<li>` holding the deeper list). Every open list
+/// holds exactly one open `<li>`.
+#[derive(Default)]
+pub struct OpenLists(Vec<OpenList>);
+
+impl OpenLists {
+    /// Everything up to and with the `<li` of `item`, an item of a `tag`
+    /// ([`list_tag`]). `attributes` adds to each list element it opens,
+    /// told whether that is the item's own.
+    pub fn next_item(
+        &mut self,
+        item: ListItem,
+        tag: &'static str,
+        attributes: &mut dyn FnMut(bool, &mut String),
+        out: &mut String,
+    ) {
+        let ilvl = item.ilvl.min(8);
+        while self.0.last().is_some_and(|top| {
+            top.ilvl > ilvl || (top.ilvl == ilvl && (top.num_id != item.num_id || top.tag != tag))
+        }) {
+            self.close_one(out);
+        }
+        if self.0.last().is_some_and(|top| top.ilvl == ilvl) {
+            out.push_str("</li>");
+        } else {
+            let from = self.0.last().map_or(0, |top| top.ilvl + 1);
+            for lvl in from..=ilvl {
+                out.push('<');
+                out.push_str(tag);
+                attributes(lvl == ilvl, out);
+                out.push('>');
+                self.0.push(OpenList {
+                    tag,
+                    num_id: item.num_id,
+                    ilvl: lvl,
+                });
+                if lvl < ilvl {
+                    out.push_str("<li style=\"list-style-type:none\">");
+                }
+            }
+        }
+        out.push_str("<li");
+    }
+
+    /// The list is over: anything but an item follows, or nothing.
+    pub fn close(&mut self, out: &mut String) {
+        while !self.0.is_empty() {
+            self.close_one(out);
+        }
+    }
+
+    fn close_one(&mut self, out: &mut String) {
+        if let Some(l) = self.0.pop() {
+            out.push_str("</li></");
+            out.push_str(l.tag);
+            out.push('>');
+        }
+    }
+}
+
 /// Items named per list. One that is still there is enough.
 const MAX_WITNESSES: usize = 16;
 
@@ -106,7 +184,7 @@ pub(crate) fn is_same_list(doc: &DocumentTree, num_id: u32, id: &str) -> bool {
 }
 
 /// ` start="3" type="a"` for the `<ol>` that `p`, `item` of `doc`, opens.
-pub(crate) fn number_attributes(doc: &DocumentTree, p: &Paragraph, item: ListItem) -> String {
+pub fn number_attributes(doc: &DocumentTree, p: &Paragraph, item: ListItem) -> String {
     let mut out = String::new();
     let Some(level) = doc.numbering.level_for(item.num_id, item.ilvl) else {
         return out;

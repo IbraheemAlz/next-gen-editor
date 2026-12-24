@@ -354,6 +354,16 @@ impl Engine {
     }
 }
 
+/// `true` when what `im` frames in `story` is letters set as a drawing (a
+/// watermark or a WordArt of the header).
+pub(crate) fn is_text_mark(story: &DocumentTree, im: &bridge::ImageRect) -> bool {
+    let para = story.paragraph_at_path(&crate::bridge_path_to_engine(&im.path));
+    para.is_some_and(|p| {
+        let mut objects = p.inline_objects.iter();
+        objects.any(|o| o.at == im.at && matches!(o.kind, engine::InlineKind::Watermark(_)))
+    })
+}
+
 /// Where the position `pos` of a header is in `after`, the same header with
 /// another watermark (or none). A new one stands in front of the first
 /// paragraph's text.

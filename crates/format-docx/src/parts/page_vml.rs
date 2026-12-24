@@ -17,11 +17,12 @@
 
 use crate::parts::textbox::vml_color;
 use crate::schema::drawing::vml_length_emu;
-use crate::schema::measure::vml_angle;
+use crate::schema::measure::{EMU_COORD, css_length_emu, vml_angle};
 use engine::horizontal_line::{HorizontalLine, HorizontalLineAlign, HorizontalLineWidth};
 use engine::watermark::{MAX_WATERMARK_CHARS, TEXT_WATERMARK_NAME, Watermark};
 use engine::{
-    FloatAlign, FloatAnchor, FloatOffset, HRelativeFrom, InlineKind, InlineObject, VRelativeFrom,
+    EMU_PER_PT, FloatAlign, FloatAnchor, FloatOffset, HRelativeFrom, InlineKind, InlineObject,
+    VRelativeFrom,
 };
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
@@ -67,6 +68,15 @@ fn get<'a>(style: &'a [(String, String)], key: &str) -> Option<&'a str> {
 
 fn emu(style: &[(String, String)], key: &str) -> Option<i64> {
     vml_length_emu(get(style, key)?, || format!("v:shape/@style {key}"))
+}
+
+/// A `margin-left` / `margin-top`. Unlike a size it may be negative: a
+/// letterhead starts in the page's corner, left of and above the text.
+fn offset(style: &[(String, String)], key: &str) -> i64 {
+    let name = || format!("v:shape/@style {key}");
+    get(style, key)
+        .and_then(|v| css_length_emu(v, EMU_PER_PT as f64, EMU_COORD, name))
+        .unwrap_or(0)
 }
 
 /// `.5`, `50%` or `32768f` (65 536ths) as an alpha.
@@ -186,7 +196,7 @@ fn anchor(style: &[(String, String)]) -> FloatAnchor {
         Some("right") => FloatOffset::Align(FloatAlign::Right),
         Some("inside") => FloatOffset::Align(FloatAlign::Inside),
         Some("outside") => FloatOffset::Align(FloatAlign::Outside),
-        _ => FloatOffset::Emu(emu(style, "margin-left").unwrap_or(0)),
+        _ => FloatOffset::Emu(offset(style, "margin-left")),
     };
     a.position_v.relative_from = match get(style, "mso-position-vertical-relative") {
         Some("margin") => VRelativeFrom::Margin,
@@ -200,7 +210,7 @@ fn anchor(style: &[(String, String)]) -> FloatAnchor {
         Some("bottom") => FloatOffset::Align(FloatAlign::Bottom),
         Some("inside") => FloatOffset::Align(FloatAlign::Inside),
         Some("outside") => FloatOffset::Align(FloatAlign::Outside),
-        _ => FloatOffset::Emu(emu(style, "margin-top").unwrap_or(0)),
+        _ => FloatOffset::Emu(offset(style, "margin-top")),
     };
     /* A shape in front of the text says so with a positive z-index. */
     a.behind_doc =

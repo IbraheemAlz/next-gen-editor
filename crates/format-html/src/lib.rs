@@ -39,6 +39,7 @@
 //!   bespoke plain-text join that silently dropped a box's own
 //!   formatting, images and nested boxes).
 
+use engine::html::{OpenLists, list_tag, number_attributes};
 use engine::{
     Block, BorderStyle, CellBorders, CellProperties, DocumentTree, FontFamily, InlineKind,
     InlineObject, Paragraph, SpanStyle, StyleRun, Table, TextDirection, UnderlineStyle,
@@ -127,6 +128,8 @@ fn emit_document_body(
 /// default, or a caller's painted-label override (see
 /// [`to_html_with_note_markers`]).
 struct Media<'a> {
+    doc: &'a DocumentTree,
+    headings: engine::toc::HeadingLevels<'a>,
     blobs: &'a HashMap<String, engine::ImageBlob>,
     markers: &'a HashMap<engine::NoteAnchor, String>,
     /// Issue #786 — a table's direction may come from its table style.
@@ -136,6 +139,8 @@ struct Media<'a> {
 impl<'a> Media<'a> {
     fn new(doc: &'a DocumentTree, markers: &'a HashMap<engine::NoteAnchor, String>) -> Self {
         Self {
+            doc,
+            headings: engine::toc::HeadingLevels::of(doc),
             blobs: &doc.media,
             markers,
             table_styles: &doc.table_styles,
@@ -263,12 +268,17 @@ fn push_note_marker(marker: &str, out: &mut String) {
 }
 
 fn emit_blocks(blocks: &[Block], media: &Media<'_>, out: &mut String) {
+    let mut lists = OpenLists::default();
     for b in blocks {
         match b {
-            Block::Paragraph(p) => emit_paragraph(p, media, out),
-            Block::Table(t) => emit_table(t, media, out),
+            Block::Paragraph(p) => emit_paragraph(p, &mut lists, media, out),
+            Block::Table(t) => {
+                lists.close(out);
+                emit_table(t, media, out);
+            }
         }
     }
+    lists.close(out);
 }
 
 /* --------------------------------------------------------------------- */
@@ -283,10 +293,61 @@ fn dir_attr(dir: Option<TextDirection>) -> &'static str {
     }
 }
 
-fn emit_paragraph(p: &Paragraph, media: &Media<'_>, out: &mut String) {
-    out.push_str("<p");
+/// A list item shows the marker the page shows: the `<ol>` says where it
+/// starts for a reader that counts by itself, and the item its exact
+/// marker (`2.1`, `(أ)`), which no counter style of CSS spells.
+fn push_marker_style(marker: &str, out: &mut String) {
+    if marker.is_empty() {
+        out.push_str(" style=\"list-style-type:none\"");
+        return;
+    }
+    let mut css = String::from("list-style-type:'");
+    for c in marker.chars().filter(|c| !c.is_control()) {
+        if matches!(c, '\'' | '\\') {
+            css.push('\\');
+        }
+        css.push(c);
+    }
+    css.push_str(" '");
+    out.push_str(" style=\"");
+    escape_attr_into(&css, out);
+    out.push('"');
+}
+
+/// Issue #977 — a heading is `<h1>`…`<h6>`, its number (as Word's own HTML
+/// has it) the first of its text; a list item is an `<li>` of nested lists.
+fn emit_paragraph(p: &Paragraph, lists: &mut OpenLists, media: &Media<'_>, out: &mut String) {
+    const HEADINGS: [&str; 6] = ["h1", "h2", "h3", "h4", "h5", "h6"];
+    let heading = media
+        .headings
+        .level(p)
+        .and_then(|l| HEADINGS.get(usize::from(l).checked_sub(1)?).copied());
+    let marker = p.resolved_marker.as_deref().unwrap_or_default();
+    let item = p.list_item.filter(|_| heading.is_none());
+    let mut element = heading.unwrap_or("p");
+    if let Some(item) = item {
+        let tag = list_tag(Some(media.doc), item.num_id, item.ilvl.min(8));
+        let mut attributes = |own: bool, out: &mut String| {
+            if own && tag == "ol" {
+                out.push_str(&number_attributes(media.doc, p, item));
+            }
+        };
+        lists.next_item(item, tag, &mut attributes, out);
+        element = "";
+    } else {
+        lists.close(out);
+        out.push('<');
+        out.push_str(element);
+    }
     out.push_str(dir_attr(p.props.direction));
+    if item.is_some() {
+        push_marker_style(marker, out);
+    }
     out.push('>');
+    if heading.is_some() && !marker.is_empty() {
+        escape_text_into(marker, out);
+        out.push(' ');
+    }
     /* Walk paragraph spans + inline-object anchors in document order.
     Each inline object owns one OBJECT REPLACEMENT CHARACTER in `text`
     (UTF-8 3 bytes); we skip those bytes and emit the object instead. */
@@ -322,7 +383,12 @@ fn emit_paragraph(p: &Paragraph, media: &Media<'_>, out: &mut String) {
             out,
         );
     }
-    out.push_str("</p>");
+    /* `OpenLists` closes an item: a deeper list goes inside it. */
+    if !element.is_empty() {
+        out.push_str("</");
+        out.push_str(element);
+        out.push('>');
+    }
 }
 
 /// Emit `p.text[lo..hi]` styled by `style`, interleaving any inline
@@ -766,6 +832,57 @@ mod tests {
     #[test]
     fn empty_fragment_is_empty_string() {
         assert_eq!(to_html_fragment(&DocumentTree::default()), "");
+    }
+
+    /* ---- lists and headings (issue #977) ------------------------------- */
+
+    fn numbered(lines: &[&str]) -> DocumentTree {
+        let at = |i: usize| engine::LogicalPos::new(engine::BlockPath::top(i as u32), 0);
+        DocumentTree::from_text(&lines.join("\n")).toggle_list_on_range(
+            at(0),
+            at(lines.len() - 1),
+            engine::numbering::ListSynthesisKind::Number,
+        )
+    }
+
+    #[test]
+    fn a_nested_list_is_a_list_with_the_numbers_of_the_page() {
+        let at = |i: u32| engine::LogicalPos::new(engine::BlockPath::top(i), 0);
+        let d = numbered(&["one", "two", "three"]).change_list_level_on_range(at(1), at(1), 1);
+        let li = |marker: &str, text: &str| {
+            format!("<li style=\"list-style-type:&#39;{marker} &#39;\">{text}")
+        };
+        let html = to_html_fragment(&d).replace("dir=\"ltr\" ", "");
+        assert_eq!(
+            html,
+            format!(
+                "<ol>{}<ol type=\"a\">{}</li></ol></li>{}</li></ol>",
+                li("1.", "one"),
+                li("a.", "two"),
+                li("2.", "three")
+            )
+        );
+        /* And it is a list again where the file is opened. */
+        let target = DocumentTree::default();
+        let mut adopt = engine::html::HtmlTarget::new(&target);
+        let back = engine::html::from_html_blocks_into(&to_html(&d), &mut adopt);
+        let levels: Vec<_> = back
+            .iter()
+            .filter_map(|b| b.as_paragraph()?.list_item.map(|li| li.ilvl))
+            .collect();
+        assert_eq!(levels, [0, 1, 0]);
+    }
+
+    #[test]
+    fn a_heading_is_a_heading_with_its_number() {
+        let mut d = numbered(&["Aim", "text"]);
+        let at = |i: u32| engine::LogicalPos::new(engine::BlockPath::top(i), 0);
+        d = d.clear_list_item_on_range(at(1), at(1));
+        if let Some(Block::Paragraph(p)) = d.blocks.get_mut(0) {
+            p.style_id = Some("Heading2".into());
+        }
+        let html = to_html_fragment(&d);
+        assert!(html.starts_with("<h2>1. Aim</h2><p"), "{html}");
     }
 
     /* ---- mixed-style paragraph ----------------------------------------- */

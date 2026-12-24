@@ -248,3 +248,54 @@ fn deleted_text_does_not_count() {
         .unwrap();
     assert_eq!(column(&out, &path, 0), ["57", "8", "9"]);
 }
+
+/// A content control around the second and the third row holds the second
+/// and the third row afterwards; one around a single row goes with it.
+#[test]
+fn a_control_around_several_rows_stays_in_place() {
+    let (doc, path) = table_of(&[&["d"], &["c"], &["b"], &["a"]]);
+    let open = |id| BodyFragment::Open {
+        id,
+        open_xml: b"<w:sdt><w:sdtContent>".to_vec(),
+        close_xml: b"</w:sdtContent></w:sdt>".to_vec(),
+    };
+    let close = |id| BodyFragment::Close { id };
+    let around = |before, after| {
+        Some(Box::new(RowSourceMarkup {
+            body_xml: Some(Box::new(BodyPassthrough { before, after })),
+            ..RowSourceMarkup::default()
+        }))
+    };
+    let doc = doc
+        .try_mutate_table(path.clone(), |t| {
+            t.rows[1].source_markup = around(vec![open(1), open(2)], vec![close(2)]);
+            t.rows[2].source_markup = around(vec![], vec![close(1)]);
+            true
+        })
+        .unwrap();
+    let sorted = doc
+        .try_sort_rows(&path, (0, 3), &[key(0, SortKind::Text)], false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(column(&sorted, &path, 0), ["a", "b", "c", "d"]);
+    let markup: Vec<BodyPassthrough> = sorted
+        .table_at_path(&path)
+        .unwrap()
+        .rows
+        .iter()
+        .map(|r| {
+            let around = r.source_markup.as_deref().and_then(|m| m.body_xml.clone());
+            *around.unwrap_or_default()
+        })
+        .collect();
+    let of = |before, after| BodyPassthrough { before, after };
+    assert_eq!(
+        markup,
+        [
+            of(vec![], vec![]),
+            of(vec![open(1)], vec![]),
+            of(vec![open(2)], vec![close(2), close(1)]),
+            of(vec![], vec![]),
+        ]
+    );
+}

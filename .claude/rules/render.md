@@ -295,21 +295,6 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   face of the id-sorted tail (primary face first); a glyph only one face
   has comes from that face whatever the order. Never reintroduce a second
   hand-rolled walk over `fallback_chain` / `by_script`.
-- **A character the run's face lacks is drawn by another face (issue
-  #790).** `layout::shape_stretch` shapes as resolved, then looks at the
-  glyph ids: a `.notdef` whose character some loaded face has
-  (`FontStack::draws`, memoized; `needs_glyph` leaves out white space,
-  controls, default-ignorables and U+FFFC) moves with its whole
-  user-perceived character to `FontStack::resolve_fallback`'s face — the
-  `walk_order` of the CHARACTER's script, then the closest weight / slant of
-  that family, faux synthesis for the rest — as a piece of its own
-  (`cover_missing`), shaped with its neighbours as context, so an Arabic
-  letter from another face still joins. Neighbours that fall back to one face
-  stay one run; one round, only for a stretch that has a missing glyph; text
-  its face covers is untouched, and a character no loaded face has stays
-  `.notdef` in its run. Because it lives in `shape_stretch`, the width probe
-  and the painted line agree. Never resolve per character before shaping:
-  a ligature or a mark positioned by the run's own face would be lost.
 - **A bold / italic run resolves its FAMILY first (issue #707).** Word's
   order, for every branch of `FontStack::resolve_detailed`: the family (the
   run's own when it resolves — an exact id names its face's family, a name
@@ -388,15 +373,21 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   checks it, `NGE_UPDATE_FONT_RANGES=1` rewrites it). Every place that paints
   the stand-in names the characters (`layout::missing_text`, a thread-local
   set like the degradation notes); an opened document is read whole once
-  (`Engine::read_document_glyphs`), so far pages and a PDF export do not wait
-  for a scroll. The worker drains them BEFORE each reply
+  (`Engine::read_document_glyphs`: every story and text box a reader sees),
+  so far pages and a PDF export do not wait for a scroll. A formula is read
+  by its own rule: with no math face loaded it asks for that face and names
+  nothing, with it only what neither it nor a text face has. The worker
+  drains them BEFORE each reply
   (`Event::MissingGlyphs`, each character once per document and set of
   loaded faces: `LoadFont` starts over) and `createFontRegistry` fetches the
   first face left to ask that declares each (`planOnDemand`), then sends one
   `REQUEST_PAINT`; the worker re-broadcasts the selection after it. A face is
   asked for once per engine (`reset()` on recovery), so nothing loops; one
   that cannot be fetched passes its characters on to the next.
-  `registry.settled()` is what an export awaits. What no face has is
+  `registry.settled()` is what an export awaits (the face for formulas is one
+  of its loads). While faces for text are still arriving (boot, a recovery)
+  no other face is fetched: the next one to arrive may have the character, and
+  its arrival voids the reports before it. What no face has is
   `registry.unavailable()`, told by the `missing-font` notice of
   `RecoveryBanner`, which names the script (`missingFontNotice.ts`). The
   report of a new document or face comes right before that reply and is
@@ -967,11 +958,13 @@ hard failure so CI catches a new loop instead of a silent recovery.
   is Word's picture (reading view, 2026-12-24).
 - **The face for formulas is no text face.** A face with a `MATH` table is out
   of the per-script tables and of every fallback walk
-  (`FontStack::math_face`); `fonts.json` names it under `math`. It loads when
-  the first formula shows: the engine sets the formula in the text faces and
-  notes it (`Engine::take_math_font_wanted`), the worker posts
-  `MATH_FONT_WANTED`, the shell calls `FontRegistry.loadMathFont`, and the
-  worker paints again after the `LOAD_FONT` (`settleMathFont`).
+  (`FontStack::math_face`); `fonts.json` names it under `math`. It loads for
+  the first formula of a document, on whatever page it stands: opening the
+  document notes it (`formula::want_face`, `Engine::take_math_font_wanted`),
+  and so does laying one out in the text faces. The worker posts
+  `MATH_FONT_WANTED` BEFORE the reply, right after the missing glyphs
+  (`broadcastWantedFaces`), and the font registry loads it and repaints like
+  any other face the document needs, so an export waits for it.
 - **Glyphs of a formula stand inside each other's boxes** (a root's degree, a
   limit), and `put_image_data` replaces every pixel of a glyph's box: a formula
   run has `GlyphRun::overlaps`, and Canvas2D fills its outlines. Ordinary text
@@ -1030,7 +1023,14 @@ hard failure so CI catches a new loop instead of a silent recovery.
 - **A drawing is painted at the size of `<wp:extent>`** (`layout::fitted`
   scales the shapes, never their line widths), THEN turned about its centre;
   the line is as high as the extent, and a turned shape may lie over its
-  neighbours. Outlines are centred on the edge.
+  neighbours. Outlines are centred on the edge. The shell learns the turn of
+  an object that is one shape from `shape_layout::turn_degrees`
+  (`ImageRect::rotation_deg`, as for a picture; a group answers 0). A text box
+  WITH text is drawn upright, shape and text, until its story can turn (#166):
+  `shape_layout::shown`, the one place.
+- **A PDF shading pattern stands on the page, not under the current `cm`.**
+  Whoever turns a drawing's surroundings (the text of a turned shape) also
+  sets `DrawingResources::outer`, or its gradients stay unturned.
 - **Text in a shape.** The one text of an object is a text box's story
   (`InlineKind::TextBox`, `Shape::own_story`): `shape_layout::fit_text_box`
   sets it into the shape's text rectangle and the drawing paints fill and
@@ -1064,6 +1064,11 @@ hard failure so CI catches a new loop instead of a silent recovery.
   45 then 90 degrees, else every n-th one shows: they never overlap
   (`category_row`, the one place). Data labels are collected (`note`) and
   painted over the whole plot, held inside the chart's box.
+- **The first plot WITH a series decides the kind** (`Painter::chart` hands it
+  down). A file may name a group and put nothing into it: never index
+  `spec.plots[0]` or its series, a panic there is a crash on open that the
+  recovery repeats. The same goes for a number format, which is the file's own
+  text (`format_number`; add an odd one to its list of hostile formats).
 - **Built once per key.** `ChartSpec::key` hashes everything the spec holds and
   is part of the paragraph / table layout keys (`chart_key`); the drawing memo
   adds size, scale and `FontStack::fingerprint`. A new `ChartSpec` field that

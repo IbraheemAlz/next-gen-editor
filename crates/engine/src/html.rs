@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::html_hidden::{Hiding, displayed, style_hides, tag_hides};
+pub use crate::html_list::{OpenLists, list_tag, number_attributes};
 use crate::html_table;
 use crate::media::{
     DataUriRefusal, MAX_CLIPBOARD_MEDIA_BYTES, check_image_data_uri, embeddable_image_type,
@@ -934,85 +935,41 @@ pub fn to_html_blocks(blocks: &[Block]) -> String {
     out
 }
 
-/// One list open while [`emit_blocks_into`] writes a run of list
-/// paragraphs: its element, its `numId` and the level it holds.
-struct OpenList {
-    tag: &'static str,
-    num_id: u32,
-    ilvl: u8,
-}
-
 /// Issue #714 — paragraphs and tables in order, consecutive list
-/// paragraphs as nested lists: `<ul>` / `<ol>` (the level's number format
-/// — a bullet level is `ul`) carrying `data-nge-list="<numId>"`, one `<li>`
-/// per paragraph, one list element per level, so the NESTING depth is the
-/// level (a level skipped on the way down opens an unmarked `<li>`
-/// holding the deeper list). Every open list holds exactly one open `<li>`.
+/// paragraphs as nested lists ([`OpenLists`]): `<ul>` / `<ol>` carrying
+/// `data-nge-list="<numId>"`, one `<li>` per paragraph.
 fn emit_blocks_into(blocks: &[Block], w: &mut Writer<'_>, out: &mut String) {
-    let mut lists: Vec<OpenList> = Vec::new();
-    let close = |lists: &mut Vec<OpenList>, out: &mut String| {
-        if let Some(l) = lists.pop() {
-            out.push_str("</li></");
-            out.push_str(l.tag);
-            out.push('>');
-        }
-    };
+    let mut lists = OpenLists::default();
     for b in blocks {
         let item = match b {
             Block::Paragraph(p) => p.list_item.map(|it| (p, it)),
             Block::Table(_) => None,
         };
         let Some((p, item)) = item else {
-            while !lists.is_empty() {
-                close(&mut lists, out);
-            }
+            lists.close(out);
             match b {
                 Block::Paragraph(p) => emit_paragraph(p, w, out),
                 Block::Table(t) => emit_table(t, w, out),
             }
             continue;
         };
-        let ilvl = item.ilvl.min(8);
-        let tag = w.list_tag(item.num_id, ilvl);
-        while lists.last().is_some_and(|top| {
-            top.ilvl > ilvl || (top.ilvl == ilvl && (top.num_id != item.num_id || top.tag != tag))
-        }) {
-            close(&mut lists, out);
-        }
-        if lists.last().is_some_and(|top| top.ilvl == ilvl) {
-            out.push_str("</li>");
-        } else {
-            let from = lists.last().map_or(0, |top| top.ilvl + 1);
-            for lvl in from..=ilvl {
-                out.push('<');
-                out.push_str(tag);
-                out.push_str(&format!(" data-nge-list=\"{}\"", item.num_id));
-                w.push_list_id(item.num_id, out);
-                if lvl == ilvl
-                    && tag == "ol"
-                    && let Some(doc) = w.source
-                {
-                    out.push_str(&crate::html_list::number_attributes(doc, p, item));
-                }
-                out.push('>');
-                lists.push(OpenList {
-                    tag,
-                    num_id: item.num_id,
-                    ilvl: lvl,
-                });
-                if lvl < ilvl {
-                    out.push_str("<li style=\"list-style-type:none\">");
-                }
+        let tag = list_tag(w.source, item.num_id, item.ilvl.min(8));
+        let mut attributes = |own: bool, out: &mut String| {
+            out.push_str(&format!(" data-nge-list=\"{}\"", item.num_id));
+            w.push_list_id(item.num_id, out);
+            if own
+                && tag == "ol"
+                && let Some(doc) = w.source
+            {
+                out.push_str(&number_attributes(doc, p, item));
             }
-        }
-        out.push_str("<li");
+        };
+        lists.next_item(item, tag, &mut attributes, out);
         push_paragraph_attrs(p, w, out);
         out.push('>');
         emit_paragraph_content(p, w, out);
     }
-    while !lists.is_empty() {
-        close(&mut lists, out);
-    }
+    lists.close(out);
 }
 
 /// Issue #579 — the clipboard's HTML flavour plus the picture blobs it
@@ -1118,16 +1075,6 @@ impl Writer<'_> {
         {
             push_attr(out, "data-nge-list-id", &id);
         }
-    }
-
-    /// `ul` for a bullet level of list `num_id`, else `ol` (a numbered
-    /// level, or a list the source does not define).
-    fn list_tag(&self, num_id: u32, ilvl: u8) -> &'static str {
-        let bullet = self
-            .source
-            .and_then(|d| d.numbering.level_for(num_id, ilvl))
-            .is_none_or(|lvl| matches!(lvl.num_fmt, crate::numbering::NumFmt::Bullet));
-        if bullet { "ul" } else { "ol" }
     }
 
     /// Write the `src` value for the picture `key` names.

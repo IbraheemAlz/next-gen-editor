@@ -491,6 +491,27 @@ fn distributed_columns_and_rows_look_even_and_replay_the_same() {
     }
 }
 
+/// The `a3` of an Arabic Word IS the gallery's Table Grid: one tile, drawn
+/// as the document has it, that the table's own style matches.
+#[test]
+fn the_gallery_shows_the_documents_own_builtins() {
+    let mut e = decor_engine(&format_docx::test_fixtures::localized_table_grid_docx());
+    let mut cell = in_cell(0, 0, 0);
+    cell.path.steps[0] = BridgePathStep::Block { idx: 1 };
+    select(&mut e, cell.clone(), cell);
+    let style = report(&mut e).style_id;
+    assert_eq!(style.as_deref(), Some("a3"));
+    let Event::TableStyleGallery { tiles, .. } =
+        run(&mut e, Command::GetTableStyleGallery { accent: None })
+    else {
+        panic!("no gallery")
+    };
+    let grids: Vec<_> = tiles.iter().filter(|t| t.name == "Table Grid").collect();
+    assert_eq!(grids.len(), 1);
+    assert_eq!(grids[0].id, "a3");
+    assert!(grids[0].cells[0].top.is_some(), "with its lines");
+}
+
 /// `<w:trHeight>` counts a row without its top border: measured with it, the
 /// rows grew by the border on every press.
 #[test]

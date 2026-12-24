@@ -516,6 +516,20 @@ paths:
   `packageMarkers` (`ts/e2e/helpers/lists.ts`) is an INDEPENDENT reader of a
   saved package by the same rule: compare what the editor shows with it, and
   never make it call the engine.
+- **Whose list is it (issues #970 / #972 / #1004).** A numId means something
+  only in the document that minted it: the clipboard writes
+  `data-nge-list-id` beside it (`engine/src/html_list.rs`: hashes of the
+  definition and of items that stayed behind), and a paste takes the numId
+  only where that evidence fits, else the list the item's STYLE binds here,
+  else a new list. The numbers of the HEADINGS are no list a text paragraph
+  continues (`list_to_join`, `continue_numbering_at`). A kind toggle keeps
+  each item's level.
+- **A number leaves the document with its text (issues #973 / #977 / #993).**
+  `DocumentTree::heading_number` (never a bullet) for the table of contents
+  (number, tab, text) and the PDF outline; `engine::html::OpenLists` +
+  `number_attributes` (`start`, `type`) for the clipboard and the HTML
+  export, which also writes each marker as a CSS string and a numbered
+  heading as `<hN>` with its number; `to_plain_text_file` for `.txt`.
 - **Lists the editor makes (issues #803 / #744 / #768 / #746).** A new
   numbered list (`start_new_list`) gets an `<w:abstractNum>` of its OWN (stock
   levels), as Word for the web writes one, never a start override over a

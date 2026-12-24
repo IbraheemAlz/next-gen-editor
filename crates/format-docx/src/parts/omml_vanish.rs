@@ -14,7 +14,7 @@ use quick_xml::events::Event;
 use quick_xml::reader::Reader;
 use std::borrow::Cow;
 
-/// What the runs of a formula say about hidden text, the ones that hold any.
+/// What the runs of a formula say about hidden text, those that show any.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Said {
     hidden: bool,
@@ -31,12 +31,12 @@ impl Said {
         }
     }
 
-    /// Some of the formula is hidden, some of it shows.
+    /// Some of the formula is hidden, some of it is not.
     pub(super) fn in_part(self) -> bool {
         self.hidden && (self.shown || self.nothing)
     }
 
-    /// The word they all have, `None` when they have none or not the same.
+    /// The word they all have; `None` when that is none, or not the same one.
     fn whole(self) -> Option<bool> {
         match (self.hidden, self.shown, self.nothing) {
             (true, false, false) => Some(true),
@@ -47,7 +47,7 @@ impl Said {
 }
 
 fn said(xml: &[u8]) -> Said {
-    /* Almost no formula has the element; those are not read again. */
+    /* Almost no formula has the element: the others are not read again. */
     if xml.windows(8).any(|w| w == b"w:vanish") {
         Walk::over(xml, false).said
     } else {
@@ -68,92 +68,114 @@ pub(crate) fn vanish_span(formula: &InlineObject) -> Option<StyleRun> {
     })
 }
 
-/// The bytes of a formula under a span that says `want`. They stay what they
-/// are while they say the same, and while a formula hidden only in part is not
-/// to be hidden whole: the page leaves out what they hide.
+/// The bytes of a formula under a span that says `want`. They stay as they
+/// are while they say the same, and while a formula hidden only in part is
+/// not to be hidden as a whole: the page leaves out what they hide.
 pub(super) fn with_vanish(xml: Cow<'_, [u8]>, want: Option<bool>) -> Cow<'_, [u8]> {
     let said = said(&xml);
     if said.whole() == want || (said.in_part() && want != Some(true)) {
         return xml;
     }
-    let mark = match want {
+    let word = match want {
         Some(true) => "<w:vanish/>",
         Some(false) => "<w:vanish w:val=\"0\"/>",
         None => "",
     };
-    marked(&xml, mark).map_or(xml, Cow::Owned)
+    saying(&xml, word).map_or(xml, |new| Cow::Owned(new.into_bytes()))
 }
 
-/// `xml` with `mark` as the word of every run and of every object. Only
-/// `<w:vanish>` elements and what one needs around it change.
-fn marked(xml: &[u8], mark: &str) -> Option<Vec<u8>> {
+/// `xml` with `word` in the formatting of every run and every object. Only
+/// `<w:vanish>` elements change, and what one needs around it is added.
+fn saying(xml: &[u8], word: &str) -> Option<String> {
     let within = |name: &str, inner: &str| match inner {
         "" => String::new(),
         _ => format!("<{name}>{inner}</{name}>"),
     };
-    let run_format = within("w:rPr", mark);
-    let control = within("m:ctrlPr", &run_format);
-    let vanish_rank = rpr_child_rank(b"w:vanish");
-    let mut out = Vec::with_capacity(xml.len() + 64);
-    /* An element was opened that should begin with the one named here; what
-    to write in front of its content when it does not. */
-    let mut due: Option<(String, String)> = None;
-    /* The object's properties being read, while they have no `<m:ctrlPr>`:
-    it is their last child. */
-    let mut properties: Option<String> = None;
-    /* In a `<w:rPr>` that has not got the mark yet. */
-    let mut unmarked = false;
-    let mut reader = Reader::from_reader(xml);
+    let format = within("w:rPr", word);
+    let control = within("m:ctrlPr", &format);
+    let rank = |name: &str| rpr_child_rank(name.as_bytes());
+    let xml = std::str::from_utf8(xml).ok()?;
+    let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(false);
-    let mut buf = Vec::new();
+    let mut out = String::with_capacity(xml.len() * 2);
+    /* The element just opened should begin with the one named here; the text
+    goes in front of its content when it does not. */
+    let mut due: Option<(String, String)> = None;
+    /* What the open element named here has not got yet, and gets before its
+    end. */
+    let mut owed: Option<(String, &str)> = None;
     loop {
         let start = reader.buffer_position() as usize;
-        let event = reader.read_event_into(&mut buf).ok()?;
-        let empty = matches!(event, Event::Empty(_));
-        match event {
+        let event = reader.read_event().ok()?;
+        match &event {
             Event::Start(e) | Event::Empty(e) => {
-                let name = std::str::from_utf8(e.name().0).ok()?.to_owned();
-                /* Taken whole: they hold nothing that is to be marked. */
-                if !empty && matches!(name.as_str(), "w:vanish" | "w:rPrChange" | "m:rPr") {
-                    let end = e.to_end().into_owned();
-                    reader.read_to_end_into(end.name(), &mut Vec::new()).ok()?;
+                let empty = matches!(event, Event::Empty(_));
+                let name = std::str::from_utf8(e.name().0).ok()?;
+                /* Taken whole: nothing in them is formatting in force. */
+                if !empty && matches!(name, "w:vanish" | "w:rPrChange" | "m:rPr") {
+                    reader.read_to_end(e.to_end().name()).ok()?;
                 }
-                let bytes = xml.get(start..reader.buffer_position() as usize)?;
-                if unmarked && rpr_child_rank(name.as_bytes()) > vanish_rank {
-                    out.extend_from_slice(mark.as_bytes());
-                    unmarked = false;
+                if name == "w:vanish" {
+                    continue;
                 }
-                let mut opened = None;
-                match due.take() {
-                    /* `<m:rPr>` stands in front of a run's `<w:rPr>`, a
-                    tracked change of an object around it. */
-                    waiting if matches!(name.as_str(), "m:rPr" | "w:ins" | "w:del") => {
-                        due = waiting;
-                    }
-                    Some((first, _)) if first == name => opened = Some(()),
-                    Some((_, missing)) => out.extend_from_slice(missing.as_bytes()),
-                    None => {}
+                if let Some((_, word)) =
+                    owed.take_if(|(of, _)| of == "w:rPr" && rank(name) > rank("w:vanish"))
+                {
+                    out.push_str(word);
                 }
-                match name.as_str() {
-                    "w:vanish" => {}
-                    "w:rPr" | "m:ctrlPr" if empty => {
-                        let filled = if name == "w:rPr" { &run_format } else { &control };
-                        out.extend_from_slice(if filled.is_empty() {
-                            bytes
-                        } else {
-                            filled.as_bytes()
-                        });
-                        properties = None;
-                    }
-                    _ => {
-                        out.extend_from_slice(bytes);
+                /* `<m:rPr>` stands in front of a run's `<w:rPr>`, a tracked
+                change of an object around the object's. */
+                let mut expected = false;
+                if !matches!(name, "m:rPr" | "w:ins" | "w:del")
+                    && let Some((first, missing)) = due.take()
+                {
+                    expected = first == name;
+                    if !expected {
+                        out.push_str(&missing);
                     }
                 }
-                let _ = opened;
+                let inner = match name {
+                    "w:rPr" => word,
+                    "m:ctrlPr" => &format,
+                    /* An object's properties, `<m:ctrlPr>` last. */
+                    _ if expected => &control,
+                    _ => "",
+                };
+                if empty && !inner.is_empty() {
+                    out.push_str(&within(name, inner));
+                } else {
+                    out.push_str(xml.get(start..reader.buffer_position() as usize)?);
+                }
+                if name == "m:ctrlPr" {
+                    owed = None;
+                }
+                if empty {
+                    continue;
+                }
+                match name {
+                    "m:r" | "w:r" | "m:ctrlPr" => due = Some(("w:rPr".into(), format.clone())),
+                    _ if !inner.is_empty() => owed = Some((name.into(), inner)),
+                    "m:mr" => {}
+                    _ if object(name.as_bytes()).is_some() => {
+                        let properties = format!("{name}Pr");
+                        let missing = within(&properties, &control);
+                        due = Some((properties, missing));
+                    }
+                    _ => {}
+                }
             }
             Event::Eof => return Some(out),
-            _ => {}
+            _ => {
+                if let Event::End(e) = &event {
+                    if let Some((_, missing)) = due.take() {
+                        out.push_str(&missing);
+                    }
+                    if let Some((_, text)) = owed.take_if(|(of, _)| of.as_bytes() == e.name().0) {
+                        out.push_str(text);
+                    }
+                }
+                out.push_str(xml.get(start..reader.buffer_position() as usize)?);
+            }
         }
-        buf.clear();
     }
 }

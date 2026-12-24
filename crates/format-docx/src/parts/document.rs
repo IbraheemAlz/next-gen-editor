@@ -2077,6 +2077,8 @@ pub(crate) fn parse_document_xml_with_events(
                                     run_text.push('\u{FFFC}');
                                 } else {
                                     para_text.push('\u{FFFC}');
+                                    /* Issue #857 — hidden by its own runs. */
+                                    spans.extend(omml::vanish_span(&formula));
                                 }
                                 para_inline_objects.push(formula);
                             } else {

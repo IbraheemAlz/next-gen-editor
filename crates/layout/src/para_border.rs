@@ -386,9 +386,14 @@ pub(crate) fn detach(block: &mut LayoutBlock) {
 /// Issue #823 — `next` opens the column, page or row part after the one
 /// `prev` ends: is it the next member of `prev`'s box? Then that box stays
 /// open above it. ([`cut_below`] is `prev`'s half, once `next` is placed.)
+/// The lower half of a cut paragraph is no member and is open already: a
+/// note's paragraphs have no source id for [`border_join`] to tell it by.
 pub(crate) fn cut_above(prev: &LayoutBlock, next: &mut LayoutBlock) {
     if border_join(prev, next) == BorderJoin::Member
         && let LayoutBlock::Paragraph(p) = next
+        && p.borders
+            .as_ref()
+            .is_some_and(|b| b.cut[0] == BorderJoin::None)
     {
         p.set_cut(0, BorderJoin::Member);
     }
@@ -534,8 +539,14 @@ pub(crate) fn join_below(prev: &mut LayoutBlock, join: BorderJoin) {
 /// their boxes when they do, and returns where `next`'s top lands. The
 /// caller sets the origin.
 pub fn join_stacked(prev: Option<&mut LayoutBlock>, next: &mut LayoutBlock, y: f32) -> f32 {
+    let (_, [cut, _]) = state_of(next);
     detach(next);
     let Some(prev) = prev else {
+        /* The rest of a note that is cut once more: its first part opens
+        inside the box it opened in before. */
+        if let LayoutBlock::Paragraph(p) = next {
+            p.set_cut(0, cut);
+        }
         return y;
     };
     let join = border_join(prev, next);

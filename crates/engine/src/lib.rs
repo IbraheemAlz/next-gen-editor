@@ -5370,6 +5370,21 @@ impl Paragraph {
             .map_or_else(SpanStyle::default, |i| self.spans[i].style.for_typing())
     }
 
+    /// The formatting the mark of this empty paragraph takes from the first
+    /// text put into it ([`DocumentTree::mark_follows_text`]): that text's
+    /// (`typed`), modeled fields only, but for being hidden.
+    pub fn mark_of_first_text(&self, typed: SpanStyle) -> SpanStyle {
+        let vanish = match typed.vanish {
+            Some(true) => self.mark_style.as_deref().and_then(|m| m.vanish),
+            shown => shown,
+        };
+        SpanStyle {
+            grab_bag: None,
+            vanish,
+            ..typed
+        }
+    }
+
     /// Issue #293 — the mark a NEW paragraph mark gets where typing
     /// produces `typed`: that formatting, modeled fields only — a run's
     /// grab bag never moves onto a mark. Equal formatting keeps the current
@@ -9236,14 +9251,25 @@ impl DocumentTree {
     /// Issue #857 — the text a reader sees: hidden text never leaves the
     /// document this way ([`Self::without_hidden_text`]).
     pub fn to_plain_text(&self) -> String {
+        self.plain_text(false)
+    }
+
+    /// Issue #977 — [`Self::to_plain_text`] for a text FILE: a list item
+    /// starts with its number or bullet and a tab, as Word saves it.
+    pub fn to_plain_text_file(&self) -> String {
+        self.plain_text(true)
+    }
+
+    fn plain_text(&self, markers: bool) -> String {
         let mut out = String::new();
         for block in self.without_hidden_text().blocks.iter() {
             match block {
                 Block::Paragraph(p) => {
+                    push_marker_plain(p, markers, &mut out);
                     push_paragraph_plain(p, &mut out);
                     out.push('\n');
                 }
-                Block::Table(t) => push_table_plain(t, &mut out),
+                Block::Table(t) => push_table_plain(t, markers, &mut out),
             }
         }
         /* Drop the trailing newline so single-paragraph docs are not
@@ -9503,13 +9529,7 @@ impl DocumentTree {
             if p.text.is_empty() {
                 return;
             }
-            let mut style = SpanStyle {
-                grab_bag: None,
-                ..p.unlinked_style_at(0, &self.link_styles)
-            };
-            if style.vanish == Some(true) {
-                style.vanish = p.mark_style.as_deref().and_then(|m| m.vanish);
-            }
+            let style = p.mark_of_first_text(p.unlinked_style_at(0, &self.link_styles));
             if style != p.mark_style.as_deref().cloned().unwrap_or_default() {
                 p.mark_style = Some(Box::new(style));
                 p.dirty = true;
@@ -14029,7 +14049,16 @@ fn push_paragraph_plain(p: &Paragraph, out: &mut String) {
 /// leading + trailing blank line so the surrounding paragraphs do not
 /// glue against the table. `VMergeRole::Continue` cells emit an empty
 /// column so the row width matches the document grid.
-fn push_table_plain(t: &Table, out: &mut String) {
+/// The number or bullet of a list item and a tab, where `markers` are asked
+/// for.
+fn push_marker_plain(p: &Paragraph, markers: bool, out: &mut String) {
+    if markers && let Some(marker) = p.resolved_marker.as_deref().filter(|m| !m.is_empty()) {
+        out.push_str(marker);
+        out.push('\t');
+    }
+}
+
+fn push_table_plain(t: &Table, markers: bool, out: &mut String) {
     if !out.is_empty() && !out.ends_with('\n') {
         out.push('\n');
     }
@@ -14043,7 +14072,7 @@ fn push_table_plain(t: &Table, out: &mut String) {
             if cell.props.v_merge == VMergeRole::Continue {
                 continue;
             }
-            let cell_text = flatten_blocks_plain(&cell.blocks);
+            let cell_text = flatten_blocks_plain(&cell.blocks, markers);
             /* Within a cell, newlines + tabs would break the row layout —
             collapse them to spaces. */
             for ch in cell_text.chars() {
@@ -14057,7 +14086,7 @@ fn push_table_plain(t: &Table, out: &mut String) {
     }
 }
 
-fn flatten_blocks_plain(blocks: &[Block]) -> String {
+fn flatten_blocks_plain(blocks: &[Block], markers: bool) -> String {
     let mut s = String::new();
     for (i, b) in blocks.iter().enumerate() {
         match b {
@@ -14065,9 +14094,10 @@ fn flatten_blocks_plain(blocks: &[Block]) -> String {
                 if i > 0 {
                     s.push('\n');
                 }
+                push_marker_plain(p, markers, &mut s);
                 push_paragraph_plain(p, &mut s);
             }
-            Block::Table(inner) => push_table_plain(inner, &mut s),
+            Block::Table(inner) => push_table_plain(inner, markers, &mut s),
         }
     }
     s

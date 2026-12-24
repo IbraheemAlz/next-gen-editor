@@ -32,6 +32,10 @@ use quick_xml::writer::Writer;
 use std::borrow::Cow;
 use std::sync::Arc;
 
+#[path = "omml_vanish.rs"]
+mod vanish;
+pub(crate) use vanish::vanish_span;
+
 /// The namespace of Office Math (Transitional).
 pub(crate) const NS_MATH: &str = "http://schemas.openxmlformats.org/officeDocument/2006/math";
 
@@ -59,15 +63,24 @@ pub(crate) fn formula_object(at: u32, xml: &[u8], ns: &NamespaceScope) -> Option
 
 /// Issue #858 — the bytes a formula is written with: its source element.
 /// One without (no reader makes one, but a restored snapshot may hold it)
-/// becomes a formula of its linear text rather than nothing.
-pub(crate) fn formula_xml<'a>(source: Option<&'a [u8]>, formula: &MathFormula) -> Cow<'a, [u8]> {
-    if let Some(xml) = source {
-        return Cow::Borrowed(xml);
-    }
-    let mut xml = format!("<m:oMath xmlns:m=\"{NS_MATH}\"><m:r><m:t xml:space=\"preserve\">");
-    crate::writer::push_escaped(&formula.linear_text(), &mut xml);
-    xml.push_str("</m:t></m:r></m:oMath>");
-    Cow::Owned(xml.into_bytes())
+/// becomes a formula of its linear text rather than nothing. `vanish`: what
+/// the span over it says about hidden text ([`vanish`]).
+pub(crate) fn formula_xml<'a>(
+    source: Option<&'a [u8]>,
+    formula: &MathFormula,
+    vanish: Option<bool>,
+) -> Cow<'a, [u8]> {
+    let xml = source.map_or_else(
+        || {
+            let mut xml =
+                format!("<m:oMath xmlns:m=\"{NS_MATH}\"><m:r><m:t xml:space=\"preserve\">");
+            crate::writer::push_escaped(&formula.linear_text(), &mut xml);
+            xml.push_str("</m:t></m:r></m:oMath>");
+            Cow::Owned(xml.into_bytes())
+        },
+        Cow::Borrowed,
+    );
+    vanish::with_vanish(xml, vanish)
 }
 
 /// The comment anchors inside a formula's bytes. A formula is one object in
@@ -235,12 +248,14 @@ fn transplanted(xml: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
-/// Read one formula element.
+/// Read one formula element. Issue #857 — runs that are hidden text are left
+/// out while others show; a formula hidden as a whole keeps them, for it is
+/// the span over it that hides it ([`vanish_span`]) and can be taken away.
 pub fn read_formula(xml: &[u8]) -> MathFormula {
-    let mut walk = Walk::default();
-    /* A part's bytes were parsed before the formula was cut out of them; if
-    they do not read after all, what was read stands. */
-    let _ = walk.read(xml);
+    let mut walk = Walk::over(xml, false);
+    if walk.said.in_part() {
+        walk = Walk::over(xml, true);
+    }
     walk.tree.finish(walk.display, walk.justify)
 }
 
@@ -344,9 +359,24 @@ struct Walk {
     /// closed by what follows, so a break in front of the next `<m:oMath>` —
     /// a line of its own already — is not a second one.
     broken: bool,
+    /// What the runs say about hidden text.
+    said: vanish::Said,
+    /// Leave the hidden ones out.
+    only_shown: bool,
 }
 
 impl Walk {
+    fn over(xml: &[u8], only_shown: bool) -> Self {
+        let mut walk = Walk {
+            only_shown,
+            ..Walk::default()
+        };
+        /* A part's bytes were parsed before the formula was cut out of them;
+        if they do not read after all, what was read stands. */
+        let _ = walk.read(xml);
+        walk
+    }
+
     fn read(&mut self, xml: &[u8]) -> Result<(), DocxError> {
         let mut reader = Reader::from_reader(xml);
         reader.config_mut().trim_text(false);
@@ -583,6 +613,13 @@ impl Walk {
 
     /// Hand the text the run holds so far to the tree.
     fn flush_run(&mut self) {
+        if !self.run.text.is_empty() {
+            let vanish = self.run.format.vanish;
+            self.said.note(vanish);
+            if self.only_shown && vanish == Some(true) {
+                self.run.text.clear();
+            }
+        }
         if self.run.text.is_empty() && !self.run.align {
             return;
         }

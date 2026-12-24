@@ -203,6 +203,26 @@ impl PartNames {
         core_props_target(root_rels.as_ref(), &|name: &str| get(name).is_some())
             .unwrap_or_else(|| CORE_PROPS_XML.to_string())
     }
+
+    /// Issue #860 — just the settings part's name, for a caller that holds a
+    /// retained package, as [`Self::core_props_name`]. The main part is not
+    /// in such a package, but its relationships are: they say which it is.
+    pub fn settings_name<'d>(get: &dyn Fn(&str) -> Option<&'d [u8]>) -> String {
+        let target = |source: &str, rel_type: &str, found: &dyn Fn(&str) -> bool| {
+            let rels = parse_relationships(get(&rels_entry_name(source))?).ok()?;
+            rels.by_type(&format!("{REL_BASE}{rel_type}"))
+                .filter(|r| r.target_mode == TargetMode::Internal)
+                .filter_map(|r| target_candidates(source, &r.target).ok())
+                .flatten()
+                .find(|c| found(c))
+        };
+        let main = target("", "officeDocument", &|c| {
+            get(&rels_entry_name(c)).is_some()
+        })
+        .unwrap_or_else(|| DOC_XML.to_string());
+        target(&main, "settings", &|c| get(c).is_some())
+            .unwrap_or_else(|| Self::for_main(&main).settings)
+    }
 }
 
 /// The first internal core-properties relationship target of the package

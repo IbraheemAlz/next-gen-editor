@@ -860,3 +860,31 @@ fn forms_ime_commit_in_a_form_field_ends_the_composition() {
     assert_eq!((s.anchor, s.caret), (bpos_top(1, 7), bpos_top(1, 7)));
     assert_eq!(laid_out_glyphs(&e, 2), clean_glyphs(&mut e, 2));
 }
+
+/// Issue #994 — Change Case goes where typing goes: into a content control
+/// and a form field, never into the text around them.
+#[test]
+fn forms_protection_lets_form_content_change_case() {
+    let mut e = forms_engine();
+    select(&mut e, (2, 6), (2, 21));
+    type_text(&mut e, "Cairo");
+    let upper = |e: &mut Engine, start: (u32, u32), end: (u32, u32)| {
+        select(e, start, end);
+        let to = bridge::LetterCaseChange::Upper;
+        !is_protected(&apply(e, Command::ChangeCase { to }))
+    };
+    assert!(!upper(&mut e, (0, 0), (0, 6)), "the form's own text");
+    assert!(!upper(&mut e, (0, 3), (0, 3)), "the word at a caret there");
+    assert!(!upper(&mut e, (1, 0), (1, 10)), "across the control's start");
+    assert!(!upper(&mut e, (1, 6), (2, 11)), "two controls and a label");
+    assert!(upper(&mut e, (1, 6), (1, 20)), "a content control");
+    assert!(upper(&mut e, (2, 6), (2, 11)), "a text form field");
+    assert!(upper(&mut e, (3, 1), (3, 1)), "the word in a block control");
+    let texts: Vec<String> = (0..4).map(|i| text_of(&e, i)).collect();
+    assert_eq!(texts[0], "Please fill in the form below.");
+    assert_eq!(texts[1], "Name: YOUR NAME HERE.");
+    assert_eq!(texts[2], "City: CAIRO");
+    assert_eq!(texts[3], "NOTES go here.");
+    let p = e.undo.current().nth_paragraph(2).expect("paragraph");
+    assert_eq!((p.fields[0].start, p.fields[0].end), (6, 11));
+}

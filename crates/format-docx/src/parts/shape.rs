@@ -17,16 +17,38 @@ use super::shape_tree::{Node, parse};
 use super::shape_vml::{self, VmlTypes};
 use super::textbox;
 use crate::schema::grab_bag::NamespaceScope;
-use crate::schema::measure::{EMU_COORD, EMU_EXTENT, attr_angle, attr_emu};
+use crate::schema::measure::{EMU_EXTENT, MeasureSpec, attr_angle, attr_emu};
 use crate::style_resolver::StyleResolver;
 use engine::drawing::{
-    Drawing, MAX_SHAPES, Shape, ShapeFill, ShapeFrame, ShapeGeometry, ShapeLine, ShapeText,
-    UnsupportedDrawing,
+    Drawing, MAX_SHAPES, OnResize, Shape, ShapeFill, ShapeFrame, ShapeGeometry, ShapeLine,
+    ShapeText, UnsupportedDrawing,
 };
 use engine::numbering::{NumberingDefinitions, resolve_story_markers};
 use engine::{Block, InlineKind, InlineObject, TextBoxStory};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::Arc;
+
+/// The largest `ST_Coordinate`.
+const MAX_COORDINATE: f64 = 27_273_042_316_900.0;
+
+/// `ST_Coordinate` and `ST_PositiveCoordinate` among the children of a group:
+/// its own units, any number of them to the EMU. Only what comes out in the
+/// drawing's space has to fit a page ([`Drawing::repair_bounds`]).
+const GROUP_COORD: MeasureSpec = MeasureSpec {
+    signed: true,
+    min: -MAX_COORDINATE,
+    max: MAX_COORDINATE,
+};
+const GROUP_EXTENT: MeasureSpec = MeasureSpec {
+    signed: false,
+    min: 0.0,
+    max: MAX_COORDINATE,
+};
+
+/// See [`PartScope::again`]: what a document may read again beyond the size
+/// of its package.
+pub(crate) const MAX_READ_AGAIN: usize = 32 << 20;
 
 /// What the shapes of one part are read with.
 pub(crate) struct PartScope<'a> {
@@ -38,6 +60,10 @@ pub(crate) struct PartScope<'a> {
     /// Relationship id → the bytes of a SmartArt drawing part with its own
     /// media keys.
     pub diagram: &'a dyn Fn(&str) -> Option<DiagramPart>,
+    /// The bytes the DOCUMENT may still read of what it wrote once: a VML
+    /// shape type is read for every shape that names it, a SmartArt part for
+    /// every object that shows it. A small file could ask for gigabytes.
+    pub again: &'a Cell<usize>,
 }
 
 /// The `dsp:` drawing Word saved beside a SmartArt object.
@@ -54,10 +80,16 @@ pub(crate) fn diagram_drawing(data: &[u8]) -> Option<String> {
         .find_map(|m| m.child("extLst")?.find("dataModelExt")?.attr("relId"))
 }
 
-/// Fill the drawings of `blocks`, stories inside them included.
-pub(crate) fn lower_part(blocks: &mut [Block], scope: &PartScope<'_>) {
+/// Fill the drawings of a part's stories, those inside them included. In the
+/// order of the part: a VML shape type is defined where it is first used.
+pub(crate) fn lower_part<'b>(
+    stories: impl IntoIterator<Item = &'b mut [Block]>,
+    scope: &PartScope<'_>,
+) {
     let mut types = VmlTypes::default();
-    lower_blocks(blocks, scope, &mut types);
+    for blocks in stories {
+        lower_blocks(blocks, scope, &mut types);
+    }
 }
 
 fn lower_blocks(blocks: &mut [Block], scope: &PartScope<'_>, types: &mut VmlTypes) {
@@ -66,9 +98,14 @@ fn lower_blocks(blocks: &mut [Block], scope: &PartScope<'_>, types: &mut VmlType
             Block::Paragraph(p) => {
                 for io in &mut p.inline_objects {
                     lower_object(io, scope, types);
-                    for story in io.stories_mut() {
-                        lower_blocks(&mut story.body, scope, types);
-                    }
+                    /* As deep as the reader of the text itself goes: what is
+                    nested deeper has no text, or no snapshot of the document
+                    could be restored (`nesting_excess`). */
+                    textbox::inside_a_story(|| {
+                        for story in io.stories_mut() {
+                            lower_blocks(&mut story.body, scope, types);
+                        }
+                    });
                 }
             }
             Block::Table(t) => {
@@ -138,11 +175,21 @@ fn lower_object(io: &mut InlineObject, scope: &PartScope<'_>, types: &mut VmlTyp
             (story.inset_left_emu, story.inset_top_emu) = (inset_left_emu, inset_top_emu);
             (story.inset_right_emu, story.inset_bottom_emu) = (inset_right_emu, inset_bottom_emu);
             story.v_align = v_align;
-            if let Some(b) = stories.first().and_then(|sp| sp.child("bodyPr")) {
-                textbox::apply_body_pr(&b.start, story);
+            if let Some(shape) = stories.first() {
+                match shape.child("bodyPr") {
+                    Some(b) => textbox::apply_body_pr(&b.start, story),
+                    None => shape_vml::apply_text_place(shape, story),
+                }
             }
         }
     }
+    let plain = matches!(
+        &io.kind,
+        InlineKind::TextBox { story, .. } if is_plain_box(&lowered.drawing, story)
+    );
+    /* The scan of a VML element's bytes took the size and the place of the
+    first shape that has them: inside a group, those of a member (#990). */
+    let whole = lowered.extent;
     match &mut io.kind {
         InlineKind::Image {
             rel_id,
@@ -162,17 +209,33 @@ fn lower_object(io: &mut InlineObject, scope: &PartScope<'_>, types: &mut VmlTyp
                 rel_id.clear();
                 *media_key = None;
             }
-            if let Some((w, h)) = lowered.extent {
+            if let Some((w, h)) = whole {
                 (*width_emu, *height_emu) = (w, h);
             }
-            if io.anchor.is_none() {
-                io.anchor = lowered.anchor.take();
+        }
+        InlineKind::TextBox {
+            width_emu,
+            height_emu,
+            ..
+        } => {
+            /* A side the style does not name keeps the scan's default. */
+            let (w, h) = whole.unwrap_or_default();
+            if w > 0 {
+                *width_emu = w;
+            }
+            if h > 0 {
+                *height_emu = h;
             }
         }
-        InlineKind::TextBox { story, .. } if is_plain_box(&lowered.drawing, story) => return,
         _ => {}
     }
-    io.drawing = Some(Arc::new(lowered.drawing));
+    if whole.is_some() {
+        io.anchor = lowered.anchor.take();
+    }
+    if !plain {
+        lowered.drawing.repair_bounds();
+        io.drawing = Some(Arc::new(lowered.drawing));
+    }
 }
 
 /// The shapes that carry a `<w:txbxContent>`.
@@ -205,11 +268,17 @@ fn may_hold_a_shape(source: &[u8]) -> bool {
 }
 
 /// `true` when a text box looks exactly like the rectangle the text-box
-/// painter draws on its own.
+/// painter draws on its own, as large as the object.
 fn is_plain_box(drawing: &Drawing, story: &TextBoxStory) -> bool {
     let [shape] = drawing.shapes.as_slice() else {
         return false;
     };
+    let f = &shape.frame;
+    if (f.x_emu, f.y_emu, f.width_emu, f.height_emu)
+        != (0, 0, drawing.width_emu, drawing.height_emu)
+    {
+        return false;
+    }
     let fill = match &shape.fill {
         ShapeFill::None => None,
         ShapeFill::Solid(c) => Some(*c),
@@ -235,10 +304,11 @@ fn is_plain_box(drawing: &Drawing, story: &TextBoxStory) -> bool {
 /// A drawing with what its object did not know yet.
 pub(crate) struct Lowered {
     pub drawing: Drawing,
-    /// The object's extent, when the scan of its bytes could not tell it (a
-    /// VML line).
+    /// What only the element as a whole can tell of a VML object: its
+    /// extent, and [`Self::anchor`]. `None` for DrawingML, whose
+    /// `<wp:inline>` / `<wp:anchor>` the scan of the bytes reads.
     pub extent: Option<(i64, i64)>,
-    /// Where a VML shape floats.
+    /// Where a VML object floats.
     pub anchor: Option<Box<engine::FloatAnchor>>,
 }
 
@@ -343,6 +413,7 @@ impl Reader<'_> {
         let content = place.at(&["graphic", "graphicData"])?.children.first()?;
         let whole = Space::whole(w, h);
         let mut shapes = Vec::new();
+        let mut on_resize = OnResize::Stretch;
         if content.is("pic") {
             return None;
         } else if content.is("wsp") {
@@ -367,14 +438,14 @@ impl Reader<'_> {
             let line = content
                 .at(&["whole", "ln"])
                 .and_then(|l| self.scope.theme.line(Some(l), None, self.scope.media));
-            if fill != ShapeFill::None || line.is_some() {
-                shapes.push(Shape {
-                    frame: whole.frame,
-                    fill,
-                    line,
-                    ..Default::default()
-                });
-            }
+            /* The canvas itself, painted or not. */
+            on_resize = OnResize::Canvas;
+            shapes.push(Shape {
+                frame: whole.frame,
+                fill,
+                line,
+                ..Default::default()
+            });
             self.members(content, &whole, None, &mut shapes);
         } else if content.is("relIds") {
             return Some(self.diagram(content, w, h).into());
@@ -393,6 +464,7 @@ impl Reader<'_> {
                 width_emu: w,
                 height_emu: h,
                 shapes,
+                on_resize,
                 ..Default::default()
             }
             .into(),
@@ -419,8 +491,8 @@ impl Reader<'_> {
         let point = |name: &str, x: &[u8], y: &[u8]| {
             let e = xfrm?.child(name)?;
             Some((
-                attr_emu(&e.start, x, EMU_COORD)?,
-                attr_emu(&e.start, y, EMU_COORD)?,
+                attr_emu(&e.start, x, GROUP_COORD)?,
+                attr_emu(&e.start, y, GROUP_COORD)?,
             ))
         };
         let extent = point("chExt", b"cx", b"cy").filter(|(w, h)| *w > 0 || *h > 0);
@@ -503,6 +575,9 @@ impl Reader<'_> {
 
     /// The text of a shape that is a part of its drawing.
     fn text(&self, sp: &Node) -> Option<Box<ShapeText>> {
+        if !textbox::may_nest() {
+            return None;
+        }
         let mut story = TextBoxStory::default();
         let body = match (sp.at(&["txbx", "txbxContent"]), sp.child("txBody")) {
             (Some(content), _) => {
@@ -539,9 +614,13 @@ impl Reader<'_> {
     /// SmartArt: Word stores the picture of the diagram as shapes in a part
     /// of their own.
     fn diagram(&self, ids: &Node, w: i64, h: i64) -> Drawing {
-        let part = ids.attr("r:dm").and_then(|rid| (self.scope.diagram)(&rid));
         let unknown = || Drawing::unsupported(UnsupportedDrawing::SmartArt, w, h);
+        let part = ids
+            .attr("r:dm")
+            .filter(|_| self.scope.may_read_again())
+            .and_then(|rid| (self.scope.diagram)(&rid));
         let Some(part) = part else { return unknown() };
+        self.scope.read_again(part.xml.len());
         let top = parse(&part.xml);
         let Some(tree) = top.iter().find_map(|d| d.child("spTree")) else {
             return unknown();
@@ -565,12 +644,22 @@ impl Reader<'_> {
             width_emu: w,
             height_emu: h,
             shapes,
+            on_resize: OnResize::Keep,
             ..Default::default()
         }
     }
 }
 
 impl PartScope<'_> {
+    pub fn may_read_again(&self) -> bool {
+        self.again.get() > 0
+    }
+
+    /// Count `bytes` against [`Self::again`].
+    pub fn read_again(&self, bytes: usize) {
+        self.again.set(self.again.get().saturating_sub(bytes));
+    }
+
     /// The blocks of a `<w:txbxContent>` that is only painted: with its list
     /// markers and picture keys, no source ties.
     pub fn story(&self, content: &[u8]) -> Vec<Block> {
@@ -604,10 +693,10 @@ fn frame(x: &Node) -> ShapeFrame {
             .unwrap_or(0)
     };
     ShapeFrame {
-        x_emu: of("off", b"x", EMU_COORD),
-        y_emu: of("off", b"y", EMU_COORD),
-        width_emu: of("ext", b"cx", EMU_EXTENT),
-        height_emu: of("ext", b"cy", EMU_EXTENT),
+        x_emu: of("off", b"x", GROUP_COORD),
+        y_emu: of("off", b"y", GROUP_COORD),
+        width_emu: of("ext", b"cx", GROUP_EXTENT),
+        height_emu: of("ext", b"cy", GROUP_EXTENT),
         rotation: attr_angle(&x.start, b"rot"),
         flip_h: x.on("flipH"),
         flip_v: x.on("flipV"),

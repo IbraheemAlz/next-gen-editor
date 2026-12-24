@@ -97,11 +97,11 @@ impl TableRowBox {
         }
     }
 
-    /// The row opens a page part of its table under `above`, a repeated
-    /// header row, or under nothing — not under the row it was laid out
-    /// under: give it the room of the line that is drawn there. An `exact`
-    /// height holds its border, so only the text moves, unless `vAlign` put
-    /// it that much lower already.
+    /// A page break put the row under `above`, a repeated header row, or
+    /// under nothing: give it the room of the line that is drawn there, not
+    /// of the one it was laid out with. An `exact` height holds its border,
+    /// so only the text moves, unless `vAlign` put it that much lower
+    /// already.
     pub(crate) fn stand_under(&mut self, above: Option<&TableRowBox>, scale: f32) {
         let line = self
             .cells

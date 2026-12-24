@@ -1160,7 +1160,10 @@ fn lower_shapes(
     resolver: &StyleResolver<'_>,
     numbering: &engine::numbering::NumberingDefinitions,
 ) {
-    use crate::parts::shape::{DiagramPart, PartScope, lower_part};
+    use crate::parts::shape::{DiagramPart, MAX_READ_AGAIN, PartScope, lower_part};
+    /* What each part is read for the first time, and as much again. */
+    let package: usize = entries.iter().map(|(_, b)| b.len()).sum();
+    let again = std::cell::Cell::new(MAX_READ_AGAIN + package);
     let bytes_of = |name: &str| {
         entries
             .iter()
@@ -1176,7 +1179,10 @@ fn lower_shapes(
         bytes_of(&part_names.theme),
     );
     let mut media = std::mem::take(&mut document.media);
-    let mut lower = |blocks: &mut [engine::Block], part: &str, rels: &HashMap<String, String>| {
+    /* Every story of one part at a time: its pictures are looked up once,
+    and a VML shape type is known to the stories after the one it is in. */
+    type Stories<'b> = Vec<&'b mut [engine::Block]>;
+    let mut lower = |stories: Stories<'_>, part: &str, rels: &HashMap<String, String>| {
         let keys = register_part_media(entries, part, rels, &mut media);
         let extra = std::cell::RefCell::new(&mut media);
         /* The data model of a diagram names the drawing Word saved for it
@@ -1190,18 +1196,19 @@ fn lower_shapes(
             Some(DiagramPart { xml, media })
         };
         lower_part(
-            blocks,
+            stories,
             &PartScope {
                 resolver,
                 theme: &theme,
                 numbering,
                 media: &keys,
                 diagram: &diagram,
+                again: &again,
             },
         );
     };
     let mut blocks: Vec<engine::Block> = document.blocks.iter().cloned().collect();
-    lower(&mut blocks, &part_names.main, rels);
+    lower(vec![blocks.as_mut_slice()], &part_names.main, rels);
     document.blocks = blocks.into_iter().collect();
     let (mut headers, mut footers) = (
         std::mem::take(&mut document.headers),
@@ -1210,7 +1217,7 @@ fn lower_shapes(
     for (rid, blocks) in headers.iter_mut().chain(footers.iter_mut()) {
         if let Some(target) = rels.get(rid.as_str()) {
             let part = resolve_in_package(entries, &part_names.main, target);
-            lower(blocks, &part, &rels_of(&part));
+            lower(vec![blocks.as_mut_slice()], &part, &rels_of(&part));
         }
     }
     (document.headers, document.footers) = (headers, footers);
@@ -1221,10 +1228,10 @@ fn lower_shapes(
         if stories.is_empty() {
             continue;
         }
-        let rels = rels_of(part);
-        for story in stories.values_mut() {
-            lower(&mut story.body, part, &rels);
-        }
+        let mut stories: Vec<_> = stories.iter_mut().collect();
+        stories.sort_by_key(|(id, _)| **id);
+        let bodies = stories.into_iter().map(|(_, s)| s.body.as_mut_slice());
+        lower(bodies.collect(), part, &rels_of(part));
     }
     document.media = media;
 }

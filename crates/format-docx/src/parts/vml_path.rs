@@ -16,6 +16,19 @@ const MAX_NUMBERS: usize = 100_000;
 /// A quarter of an ellipse as one cubic: how far the controls reach.
 const QUADRANT: f64 = 0.552_284_75;
 
+/// The largest number an outline is written with. Two letters (`@1`) can
+/// stand for a formula's 1e300, which is 300 digits long.
+const MAX_WRITTEN: f64 = 1e9;
+
+/// `v` as an outline writes it, to a ten-thousandth of a path unit: far
+/// below what is drawn, and no rounding noise stands in the text.
+fn written(v: f64) -> f64 {
+    if v.is_nan() {
+        return 0.0;
+    }
+    (v.clamp(-MAX_WRITTEN, MAX_WRITTEN) * 10_000.0).round() / 10_000.0
+}
+
 /// The outline of `shape`, whose `<v:shapetype>` is `kind`; `None` without
 /// a path.
 pub(crate) fn outline(shape: &Node, kind: Option<&Node>) -> Option<String> {
@@ -30,11 +43,15 @@ pub(crate) fn outline(shape: &Node, kind: Option<&Node>) -> Option<String> {
     let path = attr("path").or_else(|| detail("v"))?;
     let pair = |k: &str, d: (f64, f64)| {
         attr(k).map_or(d, |v| {
-            let mut n = v
-                .split([',', ' '])
-                .filter(|p| !p.is_empty())
-                .map(|p| number(p).unwrap_or(0.0));
-            (n.next().unwrap_or(d.0), n.next().unwrap_or(d.1))
+            let (x, y) = super::shape_vml::places(&v);
+            let of = |v: &str, d: f64| {
+                if v.is_empty() {
+                    d
+                } else {
+                    number(v).unwrap_or(0.0)
+                }
+            };
+            (of(x, d.0), of(y, d.1))
         })
     };
     let size = pair("coordsize", (1_000.0, 1_000.0));
@@ -232,8 +249,8 @@ impl Outline {
             let _ = writeln!(
                 self.text,
                 "p w={} h={}{}{}",
-                self.size.0,
-                self.size.1,
+                written(self.size.0),
+                written(self.size.1),
                 if self.no_fill { " fill=none" } else { "" },
                 if self.no_line { " stroke=false" } else { "" },
             );
@@ -247,17 +264,14 @@ impl Outline {
     fn put(&mut self, letter: char, points: &[(f64, f64)]) {
         self.body.push(letter);
         for (x, y) in points {
-            /* A ten-thousandth of a path unit: far below what is drawn, and
-            it leaves no rounding noise in the text. */
-            let at = |v: f64, origin: f64| ((v - origin) * 10_000.0).round() / 10_000.0;
-            let (x, y) = (at(*x, self.origin.0), at(*y, self.origin.1));
+            let (x, y) = (written(x - self.origin.0), written(y - self.origin.1));
             let _ = write!(self.body, " {x} {y}");
         }
         self.body.push('\n');
-        if let Some(p) = points.last() {
-            self.pen = *p;
+        if let Some((x, y)) = points.last() {
+            self.pen = (written(*x), written(*y));
             if letter == 'M' {
-                self.start = *p;
+                self.start = self.pen;
             }
         }
     }
@@ -420,6 +434,7 @@ impl Outline {
         };
         self.put(start, &[on(from)]);
         let unit = 180.0 / PI * 60_000.0;
+        let (rx, ry) = (written(rx), written(ry));
         let _ = writeln!(
             self.body,
             "A {rx} {ry} {} {}",

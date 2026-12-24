@@ -410,8 +410,9 @@ impl EngineSnapshotV1 {
     /// decoder already filled absent fields with their `Default`; this
     /// hook is where a field whose *implicit* historical value differs
     /// from `Default` gets that value back, keyed on the version the
-    /// snapshot was written with. When `FORMAT_VERSION` becomes 2, the
-    /// rules that only apply to v1 payloads go under `if version < 2`.
+    /// snapshot was written with. What only the source package can say is
+    /// filled in once that is attached ([`Engine::restore_snapshot`]:
+    /// `format_docx::complete_restored_settings`).
     fn apply_version_defaults(&mut self, version: u8) {
         debug_assert!(
             (engine::snapshot::MIN_SUPPORTED_VERSION..=engine::snapshot::FORMAT_VERSION)
@@ -4348,26 +4349,27 @@ fn composition_overlay_ranges(
     )
 }
 
-/// Style spans for a paragraph with an IME composition spliced in at `off`.
+/// Style spans for a paragraph with the IME composition `composed` spliced
+/// in at `off`.
 ///
 /// The committed spans are shifted — and split where one straddles `off` — to
-/// make room for the `comp_len` inserted bytes, and the composition itself
-/// gets an `underline` span, the on-canvas preview marker (Backlog #8). The
-/// composition inherits the resolved style at `off`, so its size / font match
-/// the text it is being typed into.
+/// make room for the composed bytes. The composed text has the spans it will
+/// have once committed (issue #1008: through the same fold, styles and
+/// document defaults included), and an underline, the on-canvas preview
+/// marker (Backlog #8). It shows even where the commit hides it: nobody can
+/// compose what they do not see.
 ///
-/// Issue #571 — `st` is the style the composition commits with: the style
-/// at `off` of the paragraph BEFORE a replaced selection was taken out of
-/// it (the first replaced character's, #276), which the caller reads.
+/// `st` is the own formatting it commits with ([`composition_style`]).
 fn composition_layout_spans(
     para: &engine::Paragraph,
     sctx: StyleContext,
     off: u32,
-    comp_len: u32,
+    composed: &str,
     st: &engine::SpanStyle,
     default_size: f32,
     scale: f32,
 ) -> Vec<StyleSpan> {
+    let comp_len = composed.len() as u32;
     let base = build_style_spans(para, sctx, default_size, [0, 0, 0, 255], scale);
     let mut out: Vec<StyleSpan> = Vec::with_capacity(base.len() + 2);
     for s in base {
@@ -4398,42 +4400,62 @@ fn composition_layout_spans(
     if comp_len == 0 {
         return out;
     }
-    /* Issue #355 — the preview shapes in the face the committed text
-    around it resolves to (cascade + theme). */
-    let (font_family, font_family_cs) = sctx.run_font_ids(
-        &sctx.text_style(&sctx.run_base(para.style_id.as_deref()), Some(st)),
-        /* The preview's own text is not in `para.text`. */
-        "",
+    let style = sctx.text_style(&sctx.run_base(para.style_id.as_deref()), Some(st));
+    let (template, base_px) = materialize_span(
+        composed,
+        &style,
+        0,
+        comp_len,
+        sctx,
+        default_size,
+        [0, 0, 0, 255],
+        scale,
     );
-    let comp = StyleSpan {
-        start: off,
-        end: off + comp_len,
-        px_size: st.font_size.unwrap_or(default_size) * scale,
-        color: st.resolve_color(sctx.theme).unwrap_or([0, 0, 0, 255]),
-        bold: st.bold.unwrap_or(false),
-        italic: st.italic.unwrap_or(false),
+    let mut own = Vec::new();
+    push_caps_spans(composed, &style, &template, base_px, &mut own);
+    out.extend(own.into_iter().map(|s| StyleSpan {
+        start: s.start + off,
+        end: s.end + off,
         underline: engine::UnderlineStyle::Single,
-        strike: st.strike.unwrap_or(false),
-        bg_color: st.bg_color,
-        font_family,
-        caps_transform: false,
-        baseline_shift_px: 0.0,
-        cs: None,
-        fx: Default::default(),
-    };
-    /* Issue #359 — an Arabic composition previews at the complex-script
-    size (and, #355, in the complex-script face) it will commit with. */
-    let cs = ComplexScriptAttrs {
-        px_size: st.font_size_cs.unwrap_or(default_size) * scale,
-        baseline_shift_px: 0.0,
-        bold: st.bold_cs.unwrap_or(false),
-        italic: st.italic_cs.unwrap_or(false),
-        font_family: font_family_cs,
-        whole_span: st.forces_complex_script(),
-    };
-    out.push(comp.with_cs(cs));
+        fx: layout::SpanFx {
+            hidden: false,
+            ..s.fx
+        },
+        ..s
+    }));
     out.sort_by_key(|s| s.start);
     out
+}
+
+/// The own formatting the commit of the composition `c` gives its text
+/// (`do_insert_text_interactive` and its story twin do the same steps on the
+/// document): at `off` of `base`, `para` with the replaced text `[off, end)`
+/// taken out, that text's (#276, #571), else what typing there produces;
+/// outside a link neither has the link's look (#846), beside hidden text
+/// neither is hidden (#857), and formatting armed for typing goes over it.
+fn composition_style(
+    para: &engine::Paragraph,
+    base: &engine::Paragraph,
+    c: &CompositionState,
+    off: u32,
+    end: Option<u32>,
+    sctx: StyleContext,
+) -> engine::SpanStyle {
+    let style = match end {
+        None => para.typing_style_beside_links(off, sctx.link_styles),
+        Some(_) if base.typing_joins_link(off) => para.style_at(off),
+        Some(_) => para.unlinked_style_at(off, sctx.link_styles),
+    };
+    let folded = sctx.text_style(&sctx.run_base(para.style_id.as_deref()), Some(&style));
+    let shown = if sctx.hidden.hides(&folded) {
+        sctx.hidden.typing_style(base, off, sctx.link_styles)
+    } else {
+        style
+    };
+    match &c.origin.pending {
+        Some(armed) => shown.merged_with(armed.clone()),
+        None => shown,
+    }
 }
 
 /// Issue #571 — what a paragraph lays out while the live IME composition
@@ -4441,8 +4463,9 @@ fn composition_layout_spans(
 struct CompositionPreview<'a> {
     /// The paragraph the preview is spliced into: the source paragraph, or
     /// a layout-only copy without (review mode: with a deletion mark over)
-    /// the selection the composition replaces. Inline objects, field ranges
-    /// and the like are read from here.
+    /// the selection the composition replaces, and with the mark the commit
+    /// gives an empty one. Inline objects, field ranges, the line pitch and
+    /// the like are read from here.
     base: std::borrow::Cow<'a, engine::Paragraph>,
     /// `base`'s text with the composed text at the anchor.
     text: String,
@@ -4458,9 +4481,8 @@ struct CompositionPreview<'a> {
 /// (`Paragraph::delete_text` remaps spans, fields, inline objects,
 /// revisions and hyperlinks) — or, in review mode, where the commit marks
 /// the range deleted, struck through behind the composed text instead. The
-/// composed text takes the style the commit gives it: the replaced text's
-/// (#276), else what typing at the anchor produces; outside a link neither
-/// has the link's look (#846). Layout-only, never stored.
+/// composed text takes the style the commit gives it ([`composition_style`]).
+/// Layout-only, never stored.
 /// `replaced_end` is a DISPLAY offset (the body maps it into the field-code
 /// view); an end that is not a char boundary past `off` is ignored.
 fn composition_preview<'a>(
@@ -4483,7 +4505,7 @@ fn composition_preview<'a>(
         })
         .filter(|&e| e > off);
     let tracked = c.replaces.is_some_and(|r| r.tracked);
-    let base: Cow<'a, engine::Paragraph> = match end {
+    let mut base: Cow<'a, engine::Paragraph> = match end {
         Some(e) if tracked => {
             let mut p = para.clone();
             p.revisions.push(engine::Revision {
@@ -4502,12 +4524,12 @@ fn composition_preview<'a>(
         None => Cow::Borrowed(para),
     };
     let ins = c.text.len() as u32;
+    let style = composition_style(para, &base, c, off, end, sctx);
+    if ins > 0 && base.text.is_empty() {
+        let mark = base.mark_of_first_text(style.clone());
+        base.to_mut().mark_style = Some(Box::new(mark));
+    }
     let b = base.as_ref();
-    let style = match end {
-        None => para.typing_style_beside_links(off, sctx.link_styles),
-        Some(_) if b.typing_joins_link(off) => para.style_at(off),
-        Some(_) => para.unlinked_style_at(off, sctx.link_styles),
-    };
     let at = (off as usize).min(b.text.len());
     let mut text = String::with_capacity(b.text.len() + c.text.len());
     text.push_str(&b.text[..at]);
@@ -4517,7 +4539,7 @@ fn composition_preview<'a>(
     let (links, revs) = composition_overlay_ranges(b, off, ins);
     let spans = apply_revision_overlay(
         apply_hyperlink_overlay(
-            composition_layout_spans(b, sctx, off, ins, &style, default_size, scale),
+            composition_layout_spans(b, sctx, off, &c.text, &style, default_size, scale),
             &links,
             [0, 0, 0, 255],
         ),
@@ -4874,7 +4896,7 @@ fn layout_note_paragraph_with_composition(
     paragraph it lands in (the replaced selection taken out). */
     let base_direction = composition_base_direction(&preview.base, &c.text, cfg, sctx);
     let (lh_px, lh_exact, font_line) =
-        paragraph_line_rule(para, cfg, scale, sctx, fonts, base_direction);
+        paragraph_line_rule(&preview.base, cfg, scale, sctx, fonts, base_direction);
     layout_paragraph(ParagraphConfig {
         text: &text,
         fonts,
@@ -5536,8 +5558,9 @@ fn lay_out_header_footer_box(
                     _ => resolve_base_direction(para, cfg, sctx),
                 };
                 let (ind_s, ind_e, ind_fl, ind_h) = effective_layout_indents(para, scale);
+                let shown: &engine::Paragraph = preview.as_ref().map_or(para, |p| &p.base);
                 let (mut lh_px, lh_exact, font_line) =
-                    paragraph_line_rule(para, cfg, scale, sctx, fonts, base_direction);
+                    paragraph_line_rule(shown, cfg, scale, sctx, fonts, base_direction);
                 let (text, spans) = if let Some(p) = &preview {
                     (p.text.clone(), p.spans.clone())
                 } else {
@@ -5564,7 +5587,7 @@ fn lay_out_header_footer_box(
                 keys were resolved against the part's own rels at read
                 time. A composition preview shifts the anchors after it. */
                 let mut inline_infos = build_inline_object_infos(
-                    preview.as_ref().map_or(para, |p| &p.base),
+                    shown,
                     fonts,
                     cfg,
                     scale,
@@ -13136,7 +13159,7 @@ impl Engine {
             return Err(SnapshotError::NestingTooDeep(excess));
         }
         state.apply_version_defaults(decoded.version);
-        let report = self.restore_snapshot(state, package);
+        let report = self.restore_snapshot(state, package, decoded.version);
         Ok((decoded.version, report))
     }
 
@@ -13203,6 +13226,7 @@ impl Engine {
         &mut self,
         mut s: EngineSnapshotV1,
         detached: Option<&[u8]>,
+        version: u8,
     ) -> RestoreReport {
         let named_package = s.source_package.is_some() || s.package_hash.is_some();
         /* Issue #687 (items 4-5) — the entry the rebuilt stack installs as
@@ -13277,6 +13301,8 @@ impl Engine {
                 }
             }
         }
+        /* Issue #860 — the settings the snapshot's build did not read yet. */
+        format_docx::complete_restored_settings(&mut s.doc_history, version);
         /* Issue #859 — the charts are derived from the package: read them
         back for every part any step of the history shows. */
         restore_charts(&mut s.doc_history);
@@ -14486,7 +14512,7 @@ impl Engine {
                                 effective_layout_indents(para, scale);
                             let tab_stops_px = tab_stops_to_layout_px(&para.props.tab_stops, scale);
                             let (lh_px, lh_exact, font_line) = paragraph_line_rule(
-                                para,
+                                &preview_base,
                                 &cfg,
                                 scale,
                                 sctx,
@@ -14551,6 +14577,7 @@ impl Engine {
                             sctx,
                         );
                         let mut para_box = para_box;
+                        let mut opens_page = para.props.page_break_before;
                         /* Issue #328 — push the waiting drop cap first,
                         zero-height, at this paragraph's top (it takes
                         the spacing above), baseline-aligned with line N. */
@@ -14560,6 +14587,10 @@ impl Engine {
                             let cap_path = c.path.clone();
                             let mut frame = c.into_frame(&probe);
                             frame.flow.auto_before = paragraph_gap::automatic_before(para, sctx);
+                            /* Issue #992 — the letter opens the page either
+                            of the two asks for. */
+                            frame.flow.page_break_before |= opens_page;
+                            opens_page = false;
                             pag.push_block(LayoutBlock::Paragraph(frame), before_px, 0.0);
                             attach_block_paths(
                                 pag,
@@ -14609,7 +14640,7 @@ impl Engine {
                         this body-story loop stamps it: cell, header /
                         footer, note and text-box paragraphs are laid
                         out elsewhere and ignore it, as Word does. */
-                        para_box.flow.page_break_before = para.props.page_break_before;
+                        para_box.flow.page_break_before = opens_page;
                         para_box.flow.auto_before = paragraph_gap::automatic_before(para, sctx);
                         /* Issue #328 — a drop-cap frame (`<w:framePr
                         w:dropCap>`) followed by a paragraph of the same
@@ -16849,6 +16880,11 @@ impl Engine {
         picture's in the part being edited. */
         let mut story_trees: HashMap<String, Option<DocumentTree>> = HashMap::new();
         let band_tree = band_story.and_then(|_| self.story_doc());
+        if let Some(tree) = &band_tree {
+            /* Issue #860 — the text watermark of the header being edited is
+            changed from its menu: no command sizes or moves it. */
+            out.retain(|im| im.story_area.is_none() || !page_marks::is_text_mark(tree, im));
+        }
         for im in &mut out {
             let epath = bridge_path_to_engine(&im.path);
             let in_band = matches!(
@@ -21589,7 +21625,14 @@ impl Engine {
             return self.selection_changed();
         }
         let (at, replaces, origin) = match self.composition.take() {
-            Some(c) => (c.at, c.replaces, c.origin),
+            Some(mut c) => {
+                /* Formatting switched on while composing goes on the text
+                the commit inserts, so on its preview too. */
+                if !self.composition_moved(&c) {
+                    c.origin.pending = self.pending_format.clone();
+                }
+                (c.at, c.replaces, c.origin)
+            }
             None => {
                 let (at, replaces) = self.composition_anchor();
                 (at, replaces, self.composition_origin())
@@ -23630,9 +23673,9 @@ impl Engine {
     }
 
     /// Sprint 9 — flatten the current document to plain text via
-    /// `DocumentTree::to_plain_text`.
+    /// `DocumentTree::to_plain_text_file`.
     fn save_plain_text_bytes(&self) -> Event {
-        let text = self.undo.current().to_plain_text();
+        let text = self.undo.current().to_plain_text_file();
         let bytes = text.into_bytes();
         let size = bytes.len() as u32;
         Event::DocumentSaved {
@@ -23916,7 +23959,15 @@ impl Engine {
             d.paragraph_at_path(path).and_then(|p| {
                 p.inline_objects
                     .iter()
-                    .find(|io| io.at == at && matches!(io.kind, engine::InlineKind::Image { .. }))
+                    .find(|io| {
+                        /* Issue #860 — a horizontal line has handles too. */
+                        io.at == at
+                            && matches!(
+                                io.kind,
+                                engine::InlineKind::Image { .. }
+                                    | engine::InlineKind::HorizontalLine(_)
+                            )
+                    })
                     .cloned()
             })
         };
@@ -26203,7 +26254,7 @@ mod tests {
             mark_style: None,
         };
         /* Compose 3 bytes at offset 3 — splits the one committed span. */
-        let spans = composition_layout_spans(&p, empty_sctx(), 3, 3, &p.style_at(3), 16.0, 1.0);
+        let spans = composition_layout_spans(&p, empty_sctx(), 3, "ime", &p.style_at(3), 16.0, 1.0);
         assert_eq!(spans.len(), 3, "split + composition span");
         assert_eq!((spans[0].start, spans[0].end), (0, 3));
         assert!(!spans[0].underline.is_visible());
@@ -26242,7 +26293,7 @@ mod tests {
             mark_revisions: Vec::new(),
             mark_style: None,
         };
-        let spans = composition_layout_spans(&p, empty_sctx(), 3, 2, &p.style_at(3), 16.0, 1.0);
+        let spans = composition_layout_spans(&p, empty_sctx(), 3, "im", &p.style_at(3), 16.0, 1.0);
         assert_eq!(spans.len(), 2);
         assert_eq!((spans[0].start, spans[0].end), (0, 3));
         assert_eq!((spans[1].start, spans[1].end), (3, 5));
@@ -36808,6 +36859,9 @@ mod pbdr_style_cascade_tests;
 /// mirrorMargins (per-page margins), end to end.
 #[cfg(test)]
 mod settings_toggle_tests;
+/// Issue #860 — what a snapshot of an earlier build restores to.
+#[cfg(test)]
+mod snapshot_version_tests;
 /// Issue #731 — paragraph direction is a property, decided when text is
 /// typed into an empty paragraph, never inferred from text at read /
 /// layout time (`fuzz-native`).

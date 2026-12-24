@@ -617,7 +617,8 @@ enum Tok {
     /// `E+` / `E-` (does a positive exponent show its sign?).
     Exp(bool),
     Text(String),
-    /// A date letter and how often it repeats.
+    /// A date letter and how often it repeats; `a` is the half of the day,
+    /// 2 for `A/P` and 4 for `AM/PM`.
     Date(char, usize),
 }
 
@@ -673,6 +674,19 @@ fn tokenize(section: &str) -> Vec<Tok> {
             'E' | 'e' if matches!(it.peek(), Some('+' | '-')) => {
                 out.push(Tok::Exp(it.next() == Some('+')));
             }
+            'A' | 'a' => {
+                let rest: String = it.clone().take(4).collect();
+                let more = if rest.eq_ignore_ascii_case("M/PM") {
+                    4
+                } else if rest.get(..2).is_some_and(|r| r.eq_ignore_ascii_case("/P")) {
+                    2
+                } else {
+                    text(&c.to_string(), &mut out);
+                    continue;
+                };
+                it.nth(more - 1);
+                out.push(Tok::Date('a', more));
+            }
             'y' | 'Y' | 'm' | 'M' | 'd' | 'D' | 'h' | 'H' | 's' | 'S' => {
                 let l = c.to_ascii_lowercase();
                 match out.last_mut() {
@@ -701,8 +715,9 @@ fn number_text(tokens: &[Tok], value: f64) -> Option<String> {
         return Some(s);
     };
     let exp = tokens.iter().position(|t| matches!(t, Tok::Exp(_)));
-    let point = tokens.iter().position(|t| *t == Tok::Point);
     let mantissa_end = exp.unwrap_or(tokens.len());
+    /* A point behind the exponent is not the number's. */
+    let point = tokens[..mantissa_end].iter().position(|t| *t == Tok::Point);
     let is_digit = |t: &Tok| matches!(t, Tok::Digit(_));
     let int_end = point.unwrap_or(mantissa_end);
     let min_int = tokens[..int_end]
@@ -858,6 +873,12 @@ fn date_text(tokens: &[Tok], serial: f64) -> Option<String> {
     ];
     let name = MONTHS[(month as usize - 1).min(11)];
     let weekday = DAYS[days.rem_euclid(7) as usize];
+    let half = if secs / 3_600 % 24 < 12 { "AM" } else { "PM" };
+    let hour = if tokens.iter().any(|t| matches!(t, Tok::Date('a', _))) {
+        (secs / 3_600 + 11) % 12 + 1
+    } else {
+        secs / 3_600
+    };
     let mut out = String::new();
     let mut after_hour = false;
     for t in tokens {
@@ -878,8 +899,10 @@ fn date_text(tokens: &[Tok], serial: f64) -> Option<String> {
                     ('d', 2) => out.push_str(&format!("{day:02}")),
                     ('d', 3) => out.push_str(&weekday[..3]),
                     ('d', _) => out.push_str(weekday),
-                    ('h', 1) => out.push_str(&(secs / 3_600).to_string()),
-                    ('h', _) => out.push_str(&format!("{:02}", secs / 3_600)),
+                    ('h', 1) => out.push_str(&hour.to_string()),
+                    ('h', _) => out.push_str(&format!("{hour:02}")),
+                    ('a', 4) => out.push_str(half),
+                    ('a', _) => out.push_str(&half[..1]),
                     ('s', 1) => out.push_str(&(secs % 60).to_string()),
                     ('s', _) => out.push_str(&format!("{:02}", secs % 60)),
                     _ => {}
@@ -927,6 +950,10 @@ mod tests {
             ("mmm yy", 45_000.0, "Mar 23"),
             ("d-mmm", 1.0, "31-Dec"),
             ("h:mm", 0.5, "12:00"),
+            ("[$-409]h:mm AM/PM;@", 0.5625, "1:30 PM"),
+            ("hh:mm am/pm", 0.0, "12:00 AM"),
+            ("h A/P", 0.5, "12 P"),
+            ("d mmm h:mm AM/PM", 45_000.375, "15 Mar 9:00 AM"),
         ] {
             assert_eq!(format_number(format, value), want, "{format} of {value}");
         }
@@ -934,7 +961,8 @@ mod tests {
         assert_eq!(format_number("m/d/yyyy", -5.0), "-5");
         /* A hostile format ends in some text, never in a panic. */
         for f in [
-            "\\", "\"", "[", "_", "*", ";;;;", "E+", "0E+", ".", ",,,", "%%%%%",
+            "\\", "\"", "[", "_", "*", ";;;;", "E+", "0E+", ".", ",,,", "%%%%%", "0E+0.0", "E-.",
+            "A", "A/", "AM/P",
         ] {
             let _ = format_number(f, 12.5);
         }

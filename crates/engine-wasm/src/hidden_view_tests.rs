@@ -502,6 +502,40 @@ fn a_formatted_paste_under_a_hiding_style_shows() {
     assert_eq!(p.style_at(two).bold, Some(true));
 }
 
+/// Issue #981 — text the source of a paste hides (Word's `mso-hide:all`)
+/// comes in hidden, also where the style it lands under hides text: the rest
+/// of the paste shows.
+#[test]
+fn text_hidden_in_the_source_of_a_paste_stays_hidden() {
+    let html = format!(
+        "<p>one<span style='display:none;mso-hide:all'> {SECRET}</span> two</p><p>three</p>"
+    );
+    for style in [None, Some("Notes")] {
+        let mut p = runs(&[("a b", false)]);
+        p.style_id = style.map(str::to_string);
+        p.spans.push(engine::StyleRun {
+            start: 0,
+            end: p.text.len() as u32,
+            style: off(false),
+        });
+        let mut doc = DocumentTree::from_blocks(vec![engine::Block::Paragraph(p)]);
+        let notes = engine::ParagraphStyle {
+            id: "Notes".into(),
+            name: "Notes".into(),
+            run: off(true),
+            ..Default::default()
+        };
+        doc.styles.insert("Notes".into(), notes);
+        let mut e = tests::test_engine_with_doc(doc);
+        park(&mut e, bpos_top(0, 1));
+        apply(&mut e, Command::PasteHtml { html: html.clone() });
+        let doc = e.undo.current();
+        let seen = doc.without_hidden_text().to_plain_text();
+        assert_eq!(seen.trim_end(), "aone two\nthree b", "{style:?}");
+        assert!(stored(&e)[0].contains(SECRET), "{style:?}");
+    }
+}
+
 /// The text of an IME composition shows while it is composed.
 #[test]
 fn a_composition_beside_hidden_text_shows() {

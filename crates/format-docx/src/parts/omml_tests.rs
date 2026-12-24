@@ -732,7 +732,7 @@ fn a_pasted_formula_is_taken_without_its_document() {
 #[test]
 fn a_formula_without_bytes_is_written_as_its_text() {
     let formula = read(&r("a&lt;b"));
-    let xml = formula_xml(None, &formula);
+    let xml = formula_xml(None, &formula, None);
     assert_eq!(read_formula(&xml).linear_text(), "a<b");
     assert!(well_formed::defects(&xml).is_none());
 }

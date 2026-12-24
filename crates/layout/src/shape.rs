@@ -11,7 +11,7 @@ use crate::vector::{
     VectorStroke, normalized_stops,
 };
 use engine::drawing::{
-    ArrowHead, ArrowKind, ArrowSize, Drawing, FULL_SCALE, GradientRun, Shape, ShapeFill,
+    ArrowHead, ArrowKind, ArrowSize, Drawing, FULL_SCALE, GradientRun, OnResize, Shape, ShapeFill,
     ShapeFrame, ShapeLine, ShapeLineCap, ShapeLineJoin,
 };
 use std::borrow::Cow;

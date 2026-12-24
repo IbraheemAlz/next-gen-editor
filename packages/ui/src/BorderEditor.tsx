@@ -50,7 +50,7 @@ export const BorderEditor: Component<BorderEditorProps> = (props) => {
        styles (pick pen → click top; change pen → click bottom). */
     const [penStyle, setPenStyle] = createSignal<BridgeBorderStyle>('Single');
     /** As typed; `penWidth` is what it draws. */
-    const [penWidthEighth, setPenWidthEighth] = createSignal(DEFAULT_BORDER_EIGHTH_PT);
+    const [penWidthEighth, setPenWidthEighth] = createSignal<number>(DEFAULT_BORDER_EIGHTH_PT);
     const [penColorHex, setPenColorHex] = createSignal('#000000');
 
     const pen = (): BridgeBorderStroke => ({

@@ -186,20 +186,26 @@ impl Engine {
             .is_some_and(CopiedFormat::has_paragraph)
     }
 
+    /// The text of `doc` (the story being edited) `Command::ChangeCase` is
+    /// about: what is selected, else the word at the caret.
+    pub(crate) fn case_targets(&self, doc: &DocumentTree) -> Option<Vec<RangeTarget>> {
+        let (start, end) = self.live_span()?;
+        Some(if start == end {
+            word_at_caret(doc, &start).into_iter().collect()
+        } else {
+            self.format_targets_in(doc, &start, &end)
+        })
+    }
+
     /// `Command::ChangeCase`. The selection stays on the same letters,
     /// whatever length they changed to.
     pub(crate) fn do_change_case(&mut self, to: bridge::LetterCaseChange) -> Event {
         use bridge::LetterCaseChange as L;
-        let Some((start, end)) = self.live_span() else {
-            return no_selection("ChangeCase");
-        };
         let Some(doc) = self.format_doc() else {
             return self.story_vanished();
         };
-        let targets = if start == end {
-            word_at_caret(&doc, &start).into_iter().collect()
-        } else {
-            self.format_targets_in(&doc, &start, &end)
+        let Some(targets) = self.case_targets(&doc) else {
+            return no_selection("ChangeCase");
         };
         let case = match to {
             L::Cycle => doc.next_letter_case(&targets),

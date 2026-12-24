@@ -2,7 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { boot, burst, documentText, scrollViewportTo, settle, viewportScroll } from './helpers/editor';
-import { answerWith } from './helpers/print';
+import { answerWith, holdReplies, releaseReplies } from './helpers/print';
 
 /* Issue #399 - File > New and File > Close leave a blank document in the
  * window, and never throw unsaved work away without asking: Save, Don't save
@@ -130,6 +130,32 @@ test('New, Save: the changes are saved first, then the page is blank', async ({ 
     const second = page.waitForEvent('download');
     await fileMenu(page, /^Save/);
     expect((await second).suggestedFilename()).toBe('document.docx');
+});
+
+test('New, Save, Cancel, then New again: the slow save answers the first question only', async ({
+    page,
+}) => {
+    await boot(page);
+    await typeInto(page, 'First draft');
+    await holdReplies(page, 'SAVE_DOCUMENT');
+    await fileMenu(page, /^New/);
+    await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('button', { name: 'Saving…' })).toBeVisible();
+    await page.getByRole('button', { name: 'Cancel' }).click();
+    await expect(dialog(page)).toHaveCount(0);
+
+    await typeInto(page, 'Written after that save');
+    await fileMenu(page, /^New/);
+    await expect(dialog(page)).toBeVisible();
+    await releaseReplies(page);
+    await settle(page);
+    await expect(dialog(page), 'the second question is still open').toBeVisible();
+    expect(await documentText(page)).toBe('Written after that save');
+
+    await page.getByRole('button', { name: 'Don’t save' }).click();
+    await expect(dialog(page)).toHaveCount(0);
+    expect(await documentText(page)).toBe('');
 });
 
 test('a save that fails keeps the document and says why; Close asks in its own words', async ({

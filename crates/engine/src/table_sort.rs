@@ -18,8 +18,10 @@
 //! rule fall back to their exact spelling. Empty cells come first, last in
 //! a descending sort.
 
-use crate::{BlockPath, CellMove, DocumentTree, Table, VMergeRole};
+use crate::{BlockPath, BodyFragment, BodyPassthrough, CellMove, DocumentTree};
+use crate::{Table, TableRow, VMergeRole};
 use std::cmp::Ordering;
+use std::collections::HashSet;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SortKind {
@@ -331,6 +333,57 @@ fn cell_text(table: &Table, row: usize, col: u32) -> String {
     out
 }
 
+fn markup_around(row: &TableRow) -> Option<&BodyPassthrough> {
+    row.source_markup.as_deref()?.body_xml.as_deref()
+}
+
+/// The envelopes around SEVERAL rows (a content control that holds rows two
+/// to five): they stay around those places while the rows in them move.
+fn shared_envelopes(rows: &[TableRow]) -> HashSet<u32> {
+    let around = |r| markup_around(r).map(|b| (&b.before, &b.after));
+    let mut opened = HashSet::new();
+    for (before, after) in rows.iter().filter_map(around) {
+        let own: HashSet<u32> = before.iter().filter_map(opens).collect();
+        let closed: HashSet<u32> = after.iter().filter_map(closes).collect();
+        opened.extend(own.difference(&closed).copied());
+    }
+    opened
+}
+
+fn opens(f: &BodyFragment) -> Option<u32> {
+    match f {
+        BodyFragment::Open { id, .. } => Some(*id),
+        _ => None,
+    }
+}
+
+fn closes(f: &BodyFragment) -> Option<u32> {
+    match f {
+        BodyFragment::Close { id } => Some(*id),
+        _ => None,
+    }
+}
+
+/// `row`, which moved to where `was` stood, gets the ends of the `shared`
+/// envelopes that `was` had, instead of its own.
+fn take_envelopes(row: &mut TableRow, was: &TableRow, shared: &HashSet<u32>) {
+    let part = |list: &[BodyFragment], wanted: bool| -> Vec<BodyFragment> {
+        let is_shared = |f| opens(f).or(closes(f)).is_some_and(|id| shared.contains(&id));
+        let part = list.iter().filter(|f| is_shared(f) == wanted);
+        part.cloned().collect()
+    };
+    let place = markup_around(was).cloned().unwrap_or_default();
+    let own = markup_around(row).cloned().unwrap_or_default();
+    let around = BodyPassthrough {
+        before: [part(&place.before, true), part(&own.before, false)].concat(),
+        after: [part(&own.after, false), part(&place.after, true)].concat(),
+    };
+    if row.source_markup.is_some() || !around.is_empty() {
+        let markup = row.source_markup.get_or_insert_default();
+        markup.body_xml = (!around.is_empty()).then(|| Box::new(around));
+    }
+}
+
 impl DocumentTree {
     /// Issue #864 — sort rows `from ..= to` of the table at `table_path`
     /// (module docs). `Ok(None)` when they are in that order already.
@@ -389,7 +442,13 @@ impl DocumentTree {
             moved[*was] = (first + i) as u32;
         }
         let Some(mut out) = self.try_mutate_table(table_path.clone(), |t| {
-            let sorted: Vec<_> = rows.iter().map(|(r, _)| t.rows[*r].clone()).collect();
+            let mut sorted: Vec<_> = rows.iter().map(|(r, _)| t.rows[*r].clone()).collect();
+            let shared = shared_envelopes(&t.rows);
+            if !shared.is_empty() {
+                for (row, was) in sorted.iter_mut().zip(&t.rows[first..=last]) {
+                    take_envelopes(row, was, &shared);
+                }
+            }
             t.rows.splice(first..=last, sorted);
             true
         }) else {

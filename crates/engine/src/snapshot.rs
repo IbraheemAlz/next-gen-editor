@@ -46,9 +46,17 @@
 //!   is no per-version default: the v1 forms are recognised by SHAPE (the
 //!   `pkg-` prefix, a `MediaRef` without `sha256`) and verified with the
 //!   legacy FNV check, which is what keeps a snapshot persisted by the
-//!   previous build recoverable. **One release only:** the next bump
+//!   previous build recoverable. **One release only:** a later bump
 //!   raises [`MIN_SUPPORTED_VERSION`] to 2 and deletes the FNV path
 //!   (`package::legacy_*`, `MediaRef::hash`).
+//! * **v3** (issue #860) — the page colour became part of the model
+//!   (`DocumentSettings::page_color` / `display_background`) and the writer
+//!   compares it with the source. A v1 / v2 snapshot has neither field, but
+//!   its build carried both elements through byte for byte: absent meant "as
+//!   the file says", never "none". The restore reads them back from the
+//!   source (`format_docx::complete_restored_settings`), else the next save
+//!   deletes the page colour. A setting NO command changes needs no version:
+//!   that function fills it in at every restore.
 //!
 //! ## Untrusted input — declared lengths are checked first (issue #422)
 //!
@@ -92,7 +100,7 @@ use serde::{Serialize, Serializer};
 /// MessagePack decoder as if it were a document.
 pub const MAGIC: [u8; 4] = *b"NGES";
 /// Format version this build writes.
-pub const FORMAT_VERSION: u8 = 2;
+pub const FORMAT_VERSION: u8 = 3;
 /// Oldest format version this build can still read.
 pub const MIN_SUPPORTED_VERSION: u8 = 1;
 /// Bytes preceding the payload: `MAGIC` + the version byte.

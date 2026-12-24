@@ -3271,7 +3271,8 @@ fn emit_inline_object(
         /* Issue #858 — a formula stands between the runs, and is always
         written from its own bytes. */
         InlineKind::Math { formula } => {
-            push_utf8(&omml::formula_xml(obj.source_xml.as_deref(), formula), out);
+            let xml = omml::formula_xml(obj.source_xml.as_deref(), formula, style.vanish);
+            push_utf8(&xml, out);
         }
         /* Issue #357 — run-content leaves (the window walk normally
         writes them inside their source run, see `object_leaf_xml`). */
