@@ -386,17 +386,26 @@ impl DocumentTree {
             .values()
             .chain(self.endnote_stories.values())
             .flat_map(|n| &n.body);
-        let mut work: Vec<&'a Block> = self.blocks.iter().chain(parts).chain(notes).collect();
-        while let Some(block) = work.pop() {
-            match block {
-                Block::Paragraph(p) => {
-                    f(p);
-                    work.extend(text_box_stories(p).flatten());
-                }
-                Block::Table(t) => {
-                    let cells = t.rows.iter().flat_map(|r| &r.cells);
-                    work.extend(cells.flat_map(|c| &c.blocks));
-                }
+        for_each_paragraph_within(self.blocks.iter().chain(parts).chain(notes), f);
+    }
+}
+
+/// Every paragraph in `blocks`, in no particular order, with the table cells
+/// and the text boxes they hold.
+pub(crate) fn for_each_paragraph_within<'a>(
+    blocks: impl IntoIterator<Item = &'a Block>,
+    f: &mut impl FnMut(&'a Paragraph),
+) {
+    let mut work: Vec<&'a Block> = blocks.into_iter().collect();
+    while let Some(block) = work.pop() {
+        match block {
+            Block::Paragraph(p) => {
+                f(p);
+                work.extend(text_box_stories(p).flatten());
+            }
+            Block::Table(t) => {
+                let cells = t.rows.iter().flat_map(|r| &r.cells);
+                work.extend(cells.flat_map(|c| &c.blocks));
             }
         }
     }
