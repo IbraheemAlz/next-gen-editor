@@ -24,7 +24,8 @@ fn line(id: u32, label: &str, content: &str, behind: &str) -> String {
     let (flag, style) = match content == PROMPT {
         true => (
             "<w:showingPlcHdr/>",
-            "<w:rPr><w:rStyle w:val=\"PlaceholderText\"/></w:rPr>",
+            /* The editor spells the style's colour beside its name. */
+            "<w:rPr><w:rStyle w:val=\"PlaceholderText\"/><w:color w:val=\"666666\"/></w:rPr>",
         ),
         false => ("", ""),
     };
@@ -104,7 +105,7 @@ fn shown(e: &Engine) -> Vec<(String, bool)> {
 /// stays at its text.
 #[test]
 fn every_emptied_control_gets_its_prompt_and_the_caret_stays_where_it_is() {
-    let two = format!(
+    let three = format!(
         "<w:p>{}</w:p>",
         [11, 12, 13]
             .map(|id| {
@@ -112,12 +113,12 @@ fn every_emptied_control_gets_its_prompt_and_the_caret_stays_where_it_is() {
                 let end = line.len() - "</w:p>".len();
                 line["<w:p>".len()..end].to_owned()
             })
-            .concat()
+            .join(&run(" "))
     );
-    let source = docx_with_styles(&(two + &line(14, "", "old", "")), STYLES);
+    let source = docx_with_styles(&(three + &line(14, "", "old", "")), STYLES);
     let mut e = open(&source);
     track(&mut e, true);
-    for (from, to) in [(0, 3), (3, 6)] {
+    for (from, to) in [(0, 3), (4, 7)] {
         let range = BridgeLogicalRange {
             start: bpos_top(0, from),
             end: bpos_top(0, to),
@@ -127,10 +128,10 @@ fn every_emptied_control_gets_its_prompt_and_the_caret_stays_where_it_is() {
         delete(&mut e);
     }
     /* The caret behind the first letter of the third. */
-    caret(&mut e, 0, 7);
+    caret(&mut e, 0, 9);
     let recorded = save(&mut e);
     for mut e in [e, open(&recorded)] {
-        caret(&mut e, 0, 7);
+        caret(&mut e, 0, 9);
         let steps = e.undo.depth();
         done(apply(&mut e, Command::AcceptAllRevisions));
         let prompt = (PROMPT.to_owned(), true);
@@ -139,7 +140,7 @@ fn every_emptied_control_gets_its_prompt_and_the_caret_stays_where_it_is() {
         assert_eq!(shown(&e), all);
         assert_eq!(e.undo.depth(), steps + 1, "one step");
         let at = e.selection.clone().expect("a caret").caret;
-        assert_eq!(at, bpos_top(0, 2 * PROMPT.len() as u32 + 1));
+        assert_eq!(at, bpos_top(0, 2 * (PROMPT.len() as u32 + 1) + 1));
         /* What is saved shows its prompts too. */
         assert_eq!(shown(&open(&save(&mut e))), all);
         done(apply(&mut e, Command::Undo));
