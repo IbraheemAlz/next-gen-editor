@@ -594,6 +594,7 @@ mod tests {
             default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
             font_line: None,
             hyphenation: None,
+            breaks: Default::default(),
         });
         para.source_paragraph_id = 0;
         let page = PageBox {

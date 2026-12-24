@@ -71,6 +71,7 @@ fn lay(
         tab_stops_px: &[],
         default_tab_px: crate::tabs::DEFAULT_TAB_GRID_PT,
         hyphenation: None,
+        breaks: Default::default(),
         font_line: None,
     })
 }

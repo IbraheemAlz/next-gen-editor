@@ -14,6 +14,7 @@ use crate::boxes::{
     LineBox, LineSegment, MarkerBox, ParagraphBox, Point, PositionedGlyph, Size, SpanFace,
     StyleSpan, TextAttrs, VisualRun,
 };
+use crate::break_rules::{BreakRules, is_justify_space};
 use crate::glyph_fallback::{GapContext, ShapedText, fill_gaps, needs_filling};
 use crate::line_fill::{ComposedLine, LineFiller, LineFit};
 use crate::tabs::{LineFrame, PlacedTab};
@@ -332,6 +333,8 @@ pub struct ParagraphConfig<'a> {
     /// in a language with patterns). Off is byte-identical to the
     /// pre-#326 composer.
     pub hyphenation: Option<&'a crate::hyphen::AutoHyphenation<'a>>,
+    /// Issue #603 — what the text's break characters do to the lines.
+    pub breaks: BreakRules,
 }
 
 /// Issue #329 — Word's line pitch for a paragraph of a `.docx` document
@@ -417,22 +420,17 @@ fn layout_paragraph_in(
         Some(range) => compose_fragment(&cfg, widths, range.clone()),
     };
 
-    /* Justify every line except the last and any hard-broken (overflow) line. */
+    /* Justify every line except the last and any hard-broken (overflow)
+    line — a soft break stretches its line too (issue #603). */
     if cfg.alignment == Alignment::Justify {
         let last = composed.len().saturating_sub(1);
         for (i, line) in composed.iter_mut().enumerate() {
             /* Issue #460 — a fragment's last line is the paragraph's last
             only when the fragment ends the paragraph. */
-            if (i == last && ends_paragraph) || !line.broke {
+            if i == last && ends_paragraph {
                 continue;
             }
-            justify_line(
-                &mut line.line,
-                line.width,
-                cfg.text,
-                cfg.fonts,
-                line.last_tab,
-            );
+            justify_ended_line(&mut line.line, line.broke, line.width, &cfg, line.last_tab);
         }
     }
 
@@ -924,8 +922,8 @@ fn compose_band(
             last_tab,
         } = composed;
         let paragraph_last = ended_paragraph && k == last_in_band;
-        if cfg.alignment == Alignment::Justify && broke && !paragraph_last {
-            justify_line(&mut line, width, cfg.text, cfg.fonts, last_tab);
+        if cfg.alignment == Alignment::Justify && !paragraph_last {
+            justify_ended_line(&mut line, broke, width, cfg, last_tab);
         }
         let (a, d) = line_extents(
             &line,
@@ -2101,7 +2099,7 @@ fn shape_group(
         post: &stretch[g_end..],
         mark_clusters: seam_in_grapheme,
     };
-    let shaped = text_pipeline::shape_text_in_context(face, &text, direction, px_size, context);
+    let mut shaped = text_pipeline::shape_text_in_context(face, &text, direction, px_size, context);
     /* Source cluster of every glyph, relative to the group start. */
     let src_cluster = |g: &text_pipeline::ShapedGlyph| -> u32 {
         match map.as_deref() {
@@ -2112,6 +2110,7 @@ fn shape_group(
             None => g.cluster,
         }
     };
+    crate::break_rules::drop_inert_advances(&mut shaped.glyphs, raw, src_cluster);
     let mut starts: Vec<u32> = shaped.glyphs.iter().map(src_cluster).collect();
     starts.sort_unstable();
     starts.dedup();
@@ -2842,8 +2841,30 @@ fn line_glyph_slots(line: &LineBox, source_text: &str) -> Vec<JustifySlot> {
     slots
 }
 
+/// Justify a line of the middle of the paragraph by how it ended: it wrapped
+/// (`broke`), or — issue #603 — a soft break ends it, which stretches it like
+/// Word unless the document says otherwise ([`BreakRules`]). A soft break may
+/// leave most of the line empty, so only its spaces take the room: a Kashida
+/// that long is no letter any more, and a line of one word stays as it is.
+/// Text a center / right / decimal tab placed did not wrap here, so it stays
+/// at its stop (issue #808).
+fn justify_ended_line(
+    line: &mut LineBox,
+    broke: bool,
+    width: f32,
+    cfg: &ParagraphConfig<'_>,
+    last_tab: Option<PlacedTab>,
+) {
+    if broke {
+        justify_line(line, width, cfg.text, Some(cfg.fonts), last_tab);
+    } else if cfg.breaks.stretches(line, cfg.text) && !last_tab.is_some_and(|t| t.is_aligned()) {
+        justify_line(line, width, cfg.text, None, last_tab);
+    }
+}
+
 /// Pick a justify strategy for the line — Kashida for Arabic, spaces for Latin,
-/// a weighted split for mixed — and stretch the line to `target_width`.
+/// a weighted split for mixed — and stretch the line to `target_width`. Without
+/// `kashida` (the faces its strokes are drawn from) only spaces stretch.
 ///
 /// Issue #808 — only the text behind the line's last tab stretches, as in
 /// Word: what stands in front of a tab keeps its place, and a tab is never
@@ -2853,7 +2874,7 @@ fn justify_line(
     line: &mut LineBox,
     target_width: f32,
     source_text: &str,
-    fonts: &FontStack,
+    kashida: Option<&FontStack>,
     last_tab: Option<PlacedTab>,
 ) {
     /* Issue #702 — the white space the line ends with hangs past the
@@ -2867,7 +2888,7 @@ fn justify_line(
     });
     if let Some(tab) = last_tab
         && tab.is_aligned()
-        && slots.iter().any(|s| s.ch.is_whitespace())
+        && slots.iter().any(|s| is_justify_space(s.ch))
     {
         crate::tabs::collapse(line, &tab);
     }
@@ -2880,7 +2901,7 @@ fn justify_line(
     }
 
     let arabic_count = slots.iter().filter(|s| s.arabic).count();
-    let mode = if arabic_count == 0 {
+    let mode = if arabic_count == 0 || kashida.is_none() {
         JustifyMode::Space
     } else if arabic_count == slots.len() {
         JustifyMode::Kashida
@@ -2892,13 +2913,12 @@ fn justify_line(
         JustifyMode::None => {}
         JustifyMode::Space => distribute_to_spaces(line, &slots, extra),
         JustifyMode::Kashida => {
-            distribute_to_kashida_points(line, source_text, from, extra, fonts);
+            if let Some(fonts) = kashida {
+                distribute_to_kashida_points(line, source_text, from, extra, fonts);
+            }
         }
         JustifyMode::Mixed => {
-            let space_count = slots
-                .iter()
-                .filter(|s| !s.arabic && s.ch.is_whitespace())
-                .count();
+            let space_count = slots.iter().filter(|s| is_justify_space(s.ch)).count();
             let arabic_share = if space_count == 0 {
                 extra
             } else {
@@ -2907,19 +2927,23 @@ fn justify_line(
             /* Spaces first: `distribute_to_kashida_points` inserts Tatweel
             glyphs, which would shift the space slots' glyph indices. */
             distribute_to_spaces(line, &slots, extra - arabic_share);
-            distribute_to_kashida_points(line, source_text, from, arabic_share, fonts);
+            if let Some(fonts) = kashida {
+                distribute_to_kashida_points(line, source_text, from, arabic_share, fonts);
+            }
         }
     }
 
     line.width = line_advance(&line.runs);
 }
 
-/// Distribute `extra` width evenly across the line's inter-word spaces.
+/// Distribute `extra` width evenly across the line's inter-word spaces: the
+/// U+0020s ([`is_justify_space`], issue #603). A line without one keeps its
+/// width.
 fn distribute_to_spaces(line: &mut LineBox, slots: &[JustifySlot], extra: f32) {
     let targets: Vec<usize> = slots
         .iter()
         .enumerate()
-        .filter(|(_, s)| !s.arabic && s.ch.is_whitespace())
+        .filter(|(_, s)| is_justify_space(s.ch))
         .map(|(i, _)| i)
         .collect();
     if targets.is_empty() {
@@ -3813,6 +3837,7 @@ mod tests {
             default_tab_px: crate::tabs::DEFAULT_TAB_GRID_PT,
             font_line: None,
             hyphenation: None,
+            breaks: Default::default(),
         })
     }
 
@@ -3918,6 +3943,7 @@ mod tests {
             default_tab_px: crate::tabs::DEFAULT_TAB_GRID_PT,
             font_line: None,
             hyphenation: None,
+            breaks: Default::default(),
         });
         assert!(para.lines.len() > 2, "{} lines", para.lines.len());
         for line in &para.lines {
@@ -4009,6 +4035,7 @@ mod tests {
             default_tab_px: crate::tabs::DEFAULT_TAB_GRID_PT,
             font_line,
             hyphenation: None,
+            breaks: Default::default(),
         })
     }
 

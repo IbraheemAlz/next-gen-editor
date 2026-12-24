@@ -360,3 +360,13 @@ pub fn gutter_docx(mirror: bool, at_top: bool) -> Vec<u8> {
     }
     package_with_settings(&body, &sect_pr, &word_settings(&toggles, "", 720))
 }
+
+/// Issues #603 / #256 / #876 — `body` (block content) and the trailing
+/// `sect_pr` under Word's settings part with `toggles` (whole elements that
+/// belong right after `<w:zoom>`, e.g. `<w:mirrorMargins/>`) and `compat`
+/// (`<w:compat>` children).
+pub fn settings_docx(body: &str, sect_pr: &str, toggles: &str, compat: &str) -> Vec<u8> {
+    let settings =
+        word_settings(toggles, "", 720).replace("<w:compat>", &format!("<w:compat>{compat}"));
+    package_with_settings(body, sect_pr, &settings)
+}

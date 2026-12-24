@@ -115,7 +115,17 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   segment's ink takes the whole segment (the picture overflows alone, its
   space hangs). (6) Automatic hyphenation offers the WHOLE word's points
   (#761): the word starts where its letters do — before `seg_from` when an
-  earlier line hyphenated it — and only points past `seg_from` qualify.
+  earlier line hyphenated it — and only points past `seg_from` qualify. (7)
+  Justification stretches U+0020 and nothing else (#603,
+  `break_rules::is_justify_space`, the ONE predicate for the shares of a
+  Latin and of a mixed line): a no-break, em or ideographic space keeps its
+  width, and a Latin line without a U+0020 is not stretched. A soft break
+  (U+2028, `<w:cr/>`) stretches the line it ends like a wrapped one, at its
+  spaces only (no Kashida), unless `<w:doNotExpandShiftReturn/>`
+  (`DocumentSettings::do_not_expand_shift_return`); what a break character
+  does to the lines around it is `ParagraphConfig::breaks`
+  (`layout::BreakRules`), built by `StyleContext::break_rules` and part of
+  the paragraph key.
 - **Tab stops have ONE model, `layout::tabs` (issues #639 / #807 / #808).**
   The filler resolves each tab WHILE it fills the line (`TabRules::reach`,
   from the line's own frame `LineWidths::frame(i)`) and records it
@@ -206,6 +216,17 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   on a call site; flag off is geometry-identical. The formatted number
   itself is `engine::PageNumType::number` (issue #732: saturating), for the
   stamp and the PAGE fields alike.
+- **Which side of a sheet a section opens on is ONE rule (issues #74 /
+  #876).** `section_start::SheetSides::blank_sheet_before` (engine-wasm)
+  puts an EMPTY sheet in front of an `evenPage` / `oddPage` section on the
+  wrong side and, in a two-sided document (`<w:mirrorMargins/>` or
+  `<w:evenAndOddHeaders/>`), of any section whose first number has the
+  parity of the page in front (a restart). The sheet takes the number it
+  skips, has no bands, text or page decoration (`blank_sheets`), and
+  counts: NUMPAGES is stamped over the whole document
+  (`layout::stamp_page_count`), not per section. A section without a
+  restart goes on from the NUMBER of the page in front, never from the
+  sheet count.
 - **A section's columns have ONE resolution (issue #460).**
   `engine::ColumnLayout::resolve(spec, text_width, scale, rtl)` turns the
   `<w:cols>` model (`ColumnSpec`: `count` / `gutter_pt`, and with
@@ -634,8 +655,8 @@ hard failure so CI catches a new loop instead of a silent recovery.
   each styled cell's paragraphs AS LAID OUT under the layer. Never paint
   a cell from `CellProperties::{shading, borders}` directly.
 - **The gap between two paragraphs has ONE rule, in every flow (issues
-  #826 / #623 / #816 / #818 / #821 / #842).** Word leaves the LARGER of the space after
-  the first and the space before the second (measured in Word for the web):
+  #826 / #623 / #816 / #818 / #821 / #842 / #879).** Word leaves the LARGER of
+  the space after the first and the space before the second (measured in Word for the web):
   `layout::GapRule`, asked by the paginator (`Paginator::with_gap_rule`:
   body, column balance, keep chains, a cut note's slices) and by
   `layout::StackCursor`, the stacker of everything that does not paginate
@@ -648,12 +669,13 @@ hard failure so CI catches a new loop instead of a silent recovery.
   `paragraph_gap::gaps_px`: its cascaded `<w:spacing>`, an automatic gap as
   14 pt, and `<w:contextualSpacing/>` dropping the paragraph's OWN gap
   towards a neighbour of the same applied style (`StyleCascade::same_style`;
-  a drop-cap frame is stepped over). An automatic gap stands between two
-  paragraphs only (measured on the page Word prints): none at the top and
-  bottom of a cell, note, text box or band, none between two items of one
-  list (same `numId`, any level), none where the paragraph opens a page or a
-  column (`ParaFlow::auto_before`, the paginator's part) - and under the
-  setting there are none at all, the numbers beside the switches count.
+  a drop-cap frame is stepped over). An automatic gap needs something above
+  it (measured on the page Word prints): none on top of a cell, note, text box
+  or band, none between two items of one list (same `numId`, any level), none
+  where the paragraph opens a page or a column (`ParaFlow::auto_before`, the
+  paginator's part). Under the LAST paragraph of a flow it counts, but for a
+  table cell's (`Place::in_cell`). Under the setting there are none at all, the
+  numbers beside the switches count.
   A cell passes the paragraph AS IT LAYS OUT
   (`StyleContext::cell_paragraph`: "Table Grid"'s after = 0 decides).
   The boxes carry each paragraph's own gaps (`ParaFlow::space_before /
@@ -664,14 +686,23 @@ hard failure so CI catches a new loop instead of a silent recovery.
   cell's / band's top, the last one's space-after above a cell's bottom
   padding and in a band's height (`layout::stacked_height`, never a sum of
   block heights). A block that MOVED to a fresh page or column opens it
-  without its space-before. A table row cut BETWEEN two paragraphs shares
-  their gap instead (Word's page: 10 after, 20 before): the space-after stays
-  above the break (`RowSplit::keep_space_after`, as far as the page has room:
-  the text alone decides where the row is cut and which notes come along) and
-  the continued cell opens with the rest, `GapRule::added_before`. A row whose
-  text fits and whose last space-after does not moves whole. #879 lists the
-  edges Word has not been measured at. The #379 table key hashes the resolved
-  gaps and the rule, and the verified hit checks them.
+  without its space-before, and so does one a page break puts there: behind a
+  page break character always (`Paginator::cur_follows_break`), behind
+  `<w:pageBreakBefore/>` since compatibility mode 15
+  (`DocumentSettings::page_break_before_keeps_space`; a document that names no
+  mode is one of the older ones). The first paragraph of the document or of a
+  section keeps it, and where a continuous section starts in the middle of a
+  page the two gaps ADD (`set_section_cursor`).
+  A table row cut BETWEEN two paragraphs shares their gap instead (Word's
+  page: 10 after, 20 before): the space-after stays above the break and the
+  continued cell opens with the rest, `GapRule::added_before`. So a paragraph
+  ends above the break only where its space-after has room too: when it has
+  not, the last line goes on together with the space, two lines under widow
+  control (`table_split::lines_above_without_space`; in the body the line stays
+  and the space is cut at the page's end). On a page of the row's own the space
+  gives way, or the cut would never land. The #379 table key hashes the
+  resolved gaps, the rule and the widow switch, and the verified hit checks
+  them.
 - **A list marker never prints over its text (issue #819).** A list item
   with no room in front of it (`<w:ind w:left="0" w:firstLine="0"/>`) starts
   its first line behind the marker (`paragraph::with_marker_room`: a first-line
@@ -681,6 +712,15 @@ hard failure so CI catches a new loop instead of a silent recovery.
   `<w:ind>` part by part, then the numbering level (when the paragraph names
   the list itself; a list its STYLE binds ranks below the style's indent),
   then the style.
+- **A page break inside a cell does nothing (issue #256).** Word prints
+  `before`, a page break, `after` as `beforeafter`: no page, no line. The
+  text keeps the U+000C (it saves back); whatever SHOWS a cell paragraph
+  reads it through engine-wasm `cell_breaks`: layout by
+  `StyleContext::cell_paragraph` (so both caches key it), where the break is
+  `layout::INERT_BREAK`, one byte like the break (every offset holds, the
+  caret stops on both sides), with no width, no ink and no line break
+  opportunity; the column widths and the a11y mirror without it. Never lay a
+  cell paragraph out from the model's text.
 - **A nested table stays inside its host cell (issue #607).** A
   `<w:tblGrid>` width is a preference, never content (`GridRole`): a cell
   is at least as wide as its longest word and its nested tables' words

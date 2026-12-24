@@ -28,7 +28,9 @@
 
 use std::borrow::Cow;
 
-use crate::boxes::{GapRule, LayoutBlock, Point, TableCellBox, TableRowBox, stacked_height};
+use crate::boxes::{
+    GapRule, LayoutBlock, ParagraphBox, Point, TableCellBox, TableRowBox, stacked_height,
+};
 use crate::para_border;
 
 /// Index of the cell in `row` that starts at grid column `col`, if any
@@ -91,13 +93,22 @@ pub(crate) fn row_units(rows: &[TableRowBox]) -> Vec<(usize, usize)> {
 
 /// Deepest bottom edge of a cell's stacked content — where its text ends,
 /// the last paragraph's space-after left out ([`stacked_height`] counts
-/// it): what the part of a row above a page break has to hold, so what
-/// decides where the row is cut.
+/// it).
 fn content_bottom(blocks: &[LayoutBlock]) -> f32 {
     blocks
         .iter()
         .map(|b| b.origin().y + b.size().height)
         .fold(0.0_f32, f32::max)
+}
+
+/// Issue #879 — how many lines of `p` stay above the break when all of them
+/// have room there and the space after the last one has not: that line goes
+/// on together with its space, under widow control the one above it too, and
+/// a paragraph that would leave less behind goes whole (`0`).
+fn lines_above_without_space(p: &ParagraphBox) -> usize {
+    let least = if p.flow.widow_control { 2 } else { 1 };
+    let above = p.lines.len().saturating_sub(least);
+    if above < least { 0 } else { above }
 }
 
 /// Cut one cell's content at the deepest line boundary within `budget`
@@ -111,10 +122,15 @@ fn content_bottom(blocks: &[LayoutBlock]) -> f32 {
 ///
 /// Issue #821 — a cut BETWEEN two blocks shares their gap, as on Word's
 /// page (10 pt after, 20 before: 10 above the break and 10 below it): the
-/// upper one's space-after stays above ([`RowSplit::keep_space_after`]) and
-/// the tail opens with what the lower one asks for beyond it (`gap`). A
-/// first block that places nothing takes its whole space-before along; a cut
-/// inside a paragraph opens the tail at `y = 0`.
+/// upper one's space-after stays above and the tail opens with what the
+/// lower one asks for beyond it (`gap`). A first block that places nothing
+/// takes its whole space-before along; a cut inside a paragraph opens the
+/// tail at `y = 0`.
+///
+/// Issue #879 — so a paragraph ends above the break only where its
+/// space-after has room too ([`lines_above_without_space`]). `text_only`
+/// waives that: the space is then cut at the page's end, as it is outside a
+/// table.
 ///
 /// Issue #648 — a border box the cut runs through closes in the head (its
 /// closing room counts against the budget) and opens again in the tail.
@@ -122,6 +138,7 @@ fn split_cell_blocks(
     blocks: &[LayoutBlock],
     budget: f32,
     gap: GapRule,
+    text_only: bool,
 ) -> (Vec<LayoutBlock>, Vec<LayoutBlock>, usize) {
     /* Where block `j` stands when it opens the tail whole. Issue #857 — the
     block above it is the last one that shows. */
@@ -134,9 +151,11 @@ fn split_cell_blocks(
     for (i, b) in blocks.iter().enumerate() {
         let origin = b.origin();
         let h = b.size().height;
+        let after = if text_only { 0.0 } else { b.flow_spacing().1 };
+        let bottom = origin.y + h + para_border::closing_delta(b).max(0.0) + after;
         /* Issue #857 — a hidden paragraph takes no room: it never opens
         the tail. */
-        if b.is_collapsed() || origin.y + h + para_border::closing_delta(b).max(0.0) <= budget {
+        if b.is_collapsed() || bottom <= budget {
             head.push(b.clone());
             continue;
         }
@@ -144,7 +163,14 @@ fn split_cell_blocks(
         /* The cut block: what of it lands in the tail. */
         let cut_tail = match b {
             LayoutBlock::Paragraph(p) => {
-                let (hd, tl) = crate::paginate::split_paragraph_at_line(p, budget - origin.y);
+                let (mut hd, mut tl) =
+                    crate::paginate::split_paragraph_at_line(p, budget - origin.y);
+                if tl.is_none() && after > 0.0 {
+                    (hd, tl) = crate::paginate::split_paragraph_at_line_index(
+                        p,
+                        lines_above_without_space(p),
+                    );
+                }
                 let y = if hd.is_some() { 0.0 } else { lead(i) };
                 head.extend(hd.map(LayoutBlock::Paragraph));
                 /* No tail: every line fit (the box only overran by trailing
@@ -202,36 +228,14 @@ fn split_cell_blocks(
 
 /// The outcome of cutting one oversize row inside its cells.
 pub(crate) struct RowSplit {
-    /// As tall as its tallest cell's text.
+    /// As tall as its tallest cell: down to the space after the last
+    /// paragraph that ends above the break (issue #821), never past the room
+    /// the page has.
     pub head: TableRowBox,
     /// `None` when every cell's content fit and only the row's minimum
     /// height overran (the remainder of a `<w:trHeight>` floor is empty
     /// space and is dropped rather than carried as a blank row).
     pub tail: Option<TableRowBox>,
-    /// The head's height with the space after the last paragraph of each
-    /// cell counted.
-    spaced_height: f32,
-}
-
-impl RowSplit {
-    /// Issue #821 — the space after the paragraph a cell ends with above the
-    /// break stays there: the head grows to hold it, cut short at `room`, the
-    /// height the page has for the row (not measured in Word, issue #879).
-    /// Called once the cut and the notes under it are settled: the text
-    /// decides those, this space never does.
-    pub fn keep_space_after(&mut self, room: f32) {
-        let h = self.spaced_height.min(room);
-        if h > self.head.size.height {
-            set_row_height(&mut self.head, h);
-        }
-    }
-}
-
-fn set_row_height(row: &mut TableRowBox, h: f32) {
-    row.size.height = h;
-    for c in row.cells.iter_mut() {
-        c.size.height = h;
-    }
 }
 
 /// Which cells must place something for a row cut to be acceptable.
@@ -286,11 +290,9 @@ fn raised(blocks: &[LayoutBlock], lead: f32) -> Cow<'_, [LayoutBlock]> {
 
 /// Issue #91 / #155 — continue a row inside its cells. Each
 /// non-`Continue` cell's content is cut at the deepest line boundary that
-/// fits `avail` minus the cell's vertical padding; the head row is as
-/// tall as its tallest head cell's text (plus, where the page has room, the
-/// space after it: [`RowSplit::keep_space_after`]), the tail row as its
-/// tallest tail cell (the last paragraph's space-after included, issue
-/// #623). `gap` says how two paragraphs' spacing combines.
+/// fits `avail` minus the cell's vertical padding; either row is as tall as
+/// its tallest cell, the last paragraph's space-after included (issues
+/// #623 / #821). `gap` says how two paragraphs' spacing combines.
 /// Returns `None` when `rule` is not met — no cell ([`SplitRule::AnyCell`])
 /// or not every cell with content ([`SplitRule::EveryCell`]) placed
 /// anything — the caller then moves the row whole or falls back to
@@ -298,8 +300,10 @@ fn raised(blocks: &[LayoutBlock], lead: f32) -> Cow<'_, [LayoutBlock]> {
 /// `vAlign` offset does not survive the cut — issue #158).
 ///
 /// [`SplitRule::AnyCell`] is the last resort, on a page of the row's own. A
-/// first paragraph whose space-before alone fills that page would meet the
-/// same page again and never land, so it goes without its space-before.
+/// first paragraph that has no room there for its text AND its spacing would
+/// meet the same page again and never land, so its spacing gives way: the
+/// space below it is cut at the page's end, and one above it that alone fills
+/// the page is left out.
 pub(crate) fn split_row_in_cells(
     row: &TableRowBox,
     avail: f32,
@@ -311,7 +315,6 @@ pub(crate) fn split_row_in_cells(
     let mut progressed = false;
     let mut any_tail = false;
     let mut head_h = 0.0_f32;
-    let mut spaced_height = 0.0_f32;
     let mut tail_h = 0.0_f32;
     for cell in &row.cells {
         if matches!(cell.v_merge, engine::VMergeRole::Continue) {
@@ -323,13 +326,15 @@ pub(crate) fn split_row_in_cells(
         let inner = avail - pads;
         let content = top_aligned(&cell.content);
         let (head, tail, tail_first) = if inner > 0.0 {
-            let cut = split_cell_blocks(&content, inner, gap);
-            let lead = content.first().map_or(0.0, |b| b.origin().y);
-            if rule == SplitRule::AnyCell && cut.0.is_empty() && lead > 0.0 {
-                split_cell_blocks(&raised(&content, lead), inner, gap)
-            } else {
-                cut
+            let mut cut = split_cell_blocks(&content, inner, gap, false);
+            if rule == SplitRule::AnyCell && cut.0.is_empty() {
+                cut = split_cell_blocks(&content, inner, gap, true);
+                let lead = content.first().map_or(0.0, |b| b.origin().y);
+                if cut.0.is_empty() && lead > 0.0 {
+                    cut = split_cell_blocks(&raised(&content, lead), inner, gap, true);
+                }
             }
+            cut
         } else {
             (Vec::new(), content.to_vec(), 0)
         };
@@ -340,8 +345,7 @@ pub(crate) fn split_row_in_cells(
         }
         if shows(&head) {
             progressed = true;
-            head_h = head_h.max(content_bottom(&head) + pads);
-            spaced_height = spaced_height.max(stacked_height(&head) + pads);
+            head_h = head_h.max(stacked_height(&head).min(inner) + pads);
         }
         if !tail.is_empty() {
             any_tail = true;
@@ -361,7 +365,10 @@ pub(crate) fn split_row_in_cells(
     let build = |cells: Vec<TableCellBox>, h: f32| {
         let mut r = row.clone();
         r.cells = cells;
-        set_row_height(&mut r, h);
+        r.size.height = h;
+        for c in r.cells.iter_mut() {
+            c.size.height = h;
+        }
         r
     };
     if !any_tail {
@@ -378,13 +385,11 @@ pub(crate) fn split_row_in_cells(
         return Some(RowSplit {
             head: build(head_cells, h),
             tail: None,
-            spaced_height: h,
         });
     }
     Some(RowSplit {
         head: build(head_cells, head_h),
         tail: Some(build(tail_cells, tail_h)),
-        spaced_height,
     })
 }
 

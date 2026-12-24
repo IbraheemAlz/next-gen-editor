@@ -314,6 +314,12 @@ pub struct Paginator<'r> {
     cur_column_start_idx: usize,
     /// Issue #826 — how neighbouring paragraphs' spacing combines.
     gap_rule: GapRule,
+    /// Issue #879 — a page break character opened the page being filled, and
+    /// nothing stands on it yet: what lands on top goes without its
+    /// space-before.
+    cur_follows_break: bool,
+    /// See [`Self::with_page_break_before_gap`].
+    page_break_before_gap: bool,
     /// Finished pages.
     pages: Vec<PageBox>,
     /// Issue #80 — pre-laid-out note bodies keyed by `(kind, w:id)`.
@@ -422,6 +428,8 @@ impl<'r> Paginator<'r> {
             cur_below: 0.0,
             cur_column_start_idx: 0,
             gap_rule: GapRule::default(),
+            cur_follows_break: false,
+            page_break_before_gap: true,
             pages: Vec::new(),
             note_bodies: HashMap::new(),
             continuation_notice: None,
@@ -463,6 +471,15 @@ impl<'r> Paginator<'r> {
     /// larger of the two).
     pub fn with_gap_rule(mut self, rule: GapRule) -> Self {
         self.gap_rule = rule;
+        self
+    }
+
+    /// Issue #879 — whether a `<w:pageBreakBefore/>` paragraph keeps its
+    /// space-before on top of the page it opens: Word does in the
+    /// compatibility modes before 15 (a document that names none is one of
+    /// them, hence the default), and leaves it out since.
+    pub fn with_page_break_before_gap(mut self, kept: bool) -> Self {
+        self.page_break_before_gap = kept;
         self
     }
 
@@ -573,7 +590,14 @@ impl<'r> Paginator<'r> {
     /// the new section's first block flows directly below the previous
     /// section on the SAME page. `false` (NextPage default) is handled
     /// by the engine-wasm flush path instead.
+    ///
+    /// Issue #879 — the new section's first paragraph does not weigh its
+    /// space-before against the space after the paragraph above, as two
+    /// paragraphs of one section do: the two add up (Word's page: 10 after
+    /// and 30 before are 40).
     pub fn set_section_cursor(&mut self, geometry: PageGeometry) {
+        self.cur_below = 0.0;
+        self.cur_follows_break = false;
         self.geometry = geometry;
         /* Issue #460 — the columns are a function of the text area. */
         self.columns = self.resolve_columns();
@@ -1111,6 +1135,7 @@ impl<'r> Paginator<'r> {
     fn open_column(&mut self) {
         self.cur_y = self.opening_cur_y();
         self.cur_below = 0.0;
+        self.cur_follows_break = false;
         self.cur_column_start_idx = self.cur_blocks.len();
     }
 
@@ -1344,12 +1369,14 @@ impl<'r> Paginator<'r> {
         Bounded by construction: one flush per top-level block, and the
         flushed page held content, so no empty page is ever minted. Past
         the watchdog's page cap (stage c) nothing breaks pages. */
+        let mut opens_page = false;
         if let LayoutBlock::Paragraph(p) = &block
             && p.flow.page_break_before
             && !self.capped
             && !self.cur_blocks.is_empty()
         {
             self.force_page_break();
+            opens_page = !self.page_break_before_gap;
         }
         /* Issue #87 — one top-level block is the watchdog's window:
         churn counters and the escalation stage restart here. */
@@ -1362,9 +1389,13 @@ impl<'r> Paginator<'r> {
             p.flow.space_after = after;
         }
         /* Issue #842 — an automatic space-before stands under another
-        block: the first one of a page or a column opens it without. */
+        block: the first one of a page or a column opens it without. Issue
+        #879 — so does any paragraph a page break puts on top of its page,
+        like one that moved there; the first of the document or of a
+        section keeps its space. */
         let automatic = matches!(&block, LayoutBlock::Paragraph(p) if p.flow.auto_before);
-        let before = if automatic && self.at_column_top() {
+        let before = if self.at_column_top() && (automatic || opens_page || self.cur_follows_break)
+        {
             0.0
         } else {
             before
@@ -2410,6 +2441,7 @@ impl<'r> Paginator<'r> {
             the very first line — produces a blank "current page"
             then the tail starts fresh; matches Word's behaviour). */
             self.flush_page();
+            self.cur_follows_break = true;
             return tail_opt.map(|tail| Repush {
                 block: LayoutBlock::Paragraph(tail),
                 before: 0.0,
@@ -2608,12 +2640,10 @@ impl<'r> Paginator<'r> {
         let by_height = items.iter().take_while(|it| it.bottom <= budget).count();
         let first_out = plan.count.min(by_height);
         if first_out < units.len()
-            && let Some((s, mut split, cut_plan)) =
+            && let Some((s, split, cut_plan)) =
                 self.negotiate_row_split(&table, &units, &items, &plan, first_out, budget, fresh)
         {
             self.commit_plan(cut_plan);
-            let above: f32 = table.rows[..s].iter().map(|r| r.size.height).sum();
-            split.keep_space_after(self.body_budget() - above);
             let repeat = table.rows[..lead_headers].to_vec();
             return self.emit_table_fragments(
                 table,
@@ -2833,8 +2863,7 @@ impl<'r> Paginator<'r> {
         rows: continue it inside its cells. */
         let row = &table.rows[s];
         if !row.cant_split
-            && let Some(mut split) =
-                split_row_in_cells(row, avail, SplitRule::AnyCell, self.gap_rule)
+            && let Some(split) = split_row_in_cells(row, avail, SplitRule::AnyCell, self.gap_rule)
         {
             let above: f32 = table.rows[..s].iter().map(|r| r.size.height).sum();
             self.commit_forced_rows(
@@ -2842,7 +2871,6 @@ impl<'r> Paginator<'r> {
                 above + split.head.size.height,
                 budget,
             );
-            split.keep_space_after(self.body_budget() - above);
             return self.emit_table_fragments(
                 table,
                 s + 1,
@@ -3344,47 +3372,48 @@ impl<'r> Paginator<'r> {
         while !self.cur_notes.is_empty() || !self.footnote_carry.is_empty() {
             self.flush_page();
         }
-        /* Phase 2 audit (gap D.1) — NUMPAGES second pass. The first
-        pass (in `flush_page`) only knows `pages.len() + 1`; the total
-        is only fixed once every page has flushed. Walk every emitted
-        page and stamp NUMPAGES on any field that hadn't already been
-        evaluated as PAGE. */
-        let total_pages = self.pages.len() as u32;
-        let total_env = engine::FieldEnv::default().with_page(None, Some(total_pages));
         /* Issue #77 — frozen fields (field-code view) skip the pass. */
-        let pages_to_stamp: &mut [PageBox] = if self.fields_frozen {
-            &mut []
-        } else {
-            &mut self.pages
-        };
-        for page in pages_to_stamp.iter_mut() {
-            let mut stamp = |para: &mut ParagraphBox| {
-                for f in para.fields.iter_mut() {
-                    let synthetic = engine::Field {
-                        start: f.byte_range.start,
-                        end: f.byte_range.end,
-                        instruction: f.instruction.clone(),
-                        span: None,
-                        source: None,
-                    };
-                    if synthetic.typed() == engine::TypedField::NumPages {
-                        f.evaluated_text = synthetic.evaluate_in(&total_env);
-                    }
-                }
-            };
-            for block in page.blocks.iter_mut() {
-                Self::for_each_paragraph_in_block(block, &mut stamp);
-            }
-            if let Some(hf) = page.header.as_mut() {
-                hf.for_each_paragraph_mut(&mut stamp);
-            }
-            if let Some(hf) = page.footer.as_mut() {
-                hf.for_each_paragraph_mut(&mut stamp);
-            }
-            page.footnotes.for_each_paragraph_mut(&mut stamp);
-            page.endnotes.for_each_paragraph_mut(&mut stamp);
+        if !self.fields_frozen {
+            let total = self.pages.len() as u32;
+            stamp_page_count(&mut self.pages, total);
         }
         std::mem::take(&mut self.pages)
+    }
+}
+
+/// Phase 2 audit (gap D.1) — the NUMPAGES pass: every field of `pages` that
+/// asks for the page count shows `total`, which is only fixed once every page
+/// has flushed. One paginator knows the pages of its own sections; a caller
+/// that puts a document together from several (issue #876) stamps the whole
+/// again, blank sheets included.
+pub fn stamp_page_count(pages: &mut [PageBox], total: u32) {
+    let env = engine::FieldEnv::default().with_page(None, Some(total));
+    let mut stamp = |para: &mut ParagraphBox| {
+        for f in para.fields.iter_mut() {
+            let synthetic = engine::Field {
+                start: f.byte_range.start,
+                end: f.byte_range.end,
+                instruction: f.instruction.clone(),
+                span: None,
+                source: None,
+            };
+            if synthetic.typed() == engine::TypedField::NumPages {
+                f.evaluated_text = synthetic.evaluate_in(&env);
+            }
+        }
+    };
+    for page in pages {
+        for block in page.blocks.iter_mut() {
+            Paginator::for_each_paragraph_in_block(block, &mut stamp);
+        }
+        for hf in [page.header.as_mut(), page.footer.as_mut()]
+            .into_iter()
+            .flatten()
+        {
+            hf.for_each_paragraph_mut(&mut stamp);
+        }
+        page.footnotes.for_each_paragraph_mut(&mut stamp);
+        page.endnotes.for_each_paragraph_mut(&mut stamp);
     }
 }
 

@@ -157,6 +157,7 @@ impl Knobs {
             tab_stops_px: &self.stops,
             default_tab_px: self.grid,
             hyphenation: None,
+            breaks: Default::default(),
             font_line: None,
         }
     }

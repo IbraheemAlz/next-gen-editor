@@ -150,6 +150,7 @@ fn image_page(stack: &FontStack) -> PageBox {
         default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
         font_line: None,
         hyphenation: None,
+        breaks: Default::default(),
     });
     para.source_paragraph_id = 0;
     PageBox {
@@ -619,6 +620,7 @@ fn image_free_documents_are_byte_identical() {
             default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
             font_line: None,
             hyphenation: None,
+            breaks: Default::default(),
         });
         p.blocks = vec![LayoutBlock::Paragraph(para)];
         p

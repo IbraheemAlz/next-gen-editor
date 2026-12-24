@@ -841,6 +841,8 @@ fn read_docx_scoped(
         a save writes the live mode back) and mirrored margins (layout). */
         document.settings.track_revisions = settings.track_revisions;
         document.settings.mirror_margins = settings.mirror_margins;
+        /* Issue #603 — a compatibility switch of the line composer. */
+        document.settings.do_not_expand_shift_return = settings.do_not_expand_shift_return;
         /* Issue #826 — how neighbouring paragraphs' spacing combines
         (read-only: the part passes through). */
         document.settings.no_html_auto_spacing = settings.no_html_auto_spacing;
@@ -849,6 +851,8 @@ fn read_docx_scoped(
         /* Issue #860 — whether the page colour shows (the colour itself
         was read with `document.xml`). */
         document.settings.display_background = settings.display_background;
+        /* Issue #879 — the Word version whose layout is asked for. */
+        document.settings.compatibility_mode = settings.compatibility_mode;
         /* Issue #326 — hyphenation (read-only: the part passes through). */
         document.settings.auto_hyphenation = settings.auto_hyphenation;
         document.settings.hyphenation_zone = settings.hyphenation_zone;

@@ -53,6 +53,8 @@ use web_sys::OffscreenCanvasRenderingContext2d;
 /// Issue #758 — the accessibility mirror's list items and the diff behind
 /// its deltas.
 mod a11y_delta;
+/// Issue #256 — a page break in a table cell does nothing.
+mod cell_breaks;
 mod error_reply;
 /// Issue #190 — what a PDF export left out, on the wire.
 mod export_report;
@@ -85,6 +87,7 @@ mod read_report;
 /// outcome of each tail command).
 mod replay_journal;
 mod save_report;
+mod section_start;
 mod text_effects;
 pub(crate) use paragraph_cache_key::paragraph_layout_key;
 /// Issue #503 (residue) - the command-boundary border stroke width guard
@@ -3886,6 +3889,13 @@ impl<'a> StyleContext<'a> {
         }
     }
 
+    /// Issues #95 / #179 — whether a page break may leave one line of `para`
+    /// alone (`false`) or keeps two together.
+    fn widow_control(&self, para: &engine::Paragraph) -> bool {
+        let default_on = self.settings.is_none_or(|s| s.widow_control_default);
+        para.props.widow_control_on(default_on)
+    }
+
     /// `<w:doNotUseHTMLParagraphAutoSpacing/>`
     /// ([`engine::DocumentSettings::no_html_auto_spacing`]).
     fn no_html_auto_spacing(&self) -> bool {
@@ -3949,6 +3959,15 @@ impl<'a> StyleContext<'a> {
         )
     }
 
+    /// Issue #603 — how this document's break characters shape the lines
+    /// around them (`<w:compat>` switches; a layout outside a document
+    /// takes Word's defaults).
+    fn break_rules(&self) -> layout::BreakRules {
+        layout::BreakRules {
+            expand_soft_break: !self.settings.is_some_and(|s| s.do_not_expand_shift_return),
+        }
+    }
+
     /// The run baseline of a `style_id` paragraph (`docDefaults → pStyle
     /// chain <w:rPr>`), before any character style. Text formatting goes
     /// through [`Self::text_style`] over it.
@@ -3985,20 +4004,27 @@ impl<'a> StyleContext<'a> {
         }
     }
 
-    /// Issue #356 — `para` as it lays out under this context's cell
-    /// layer: its properties with what the table style changes
-    /// (`StyleCascade::cell_props`); borrowed when it changes nothing.
+    /// Issue #356 — `para` as it lays out in this context's cell: its
+    /// properties with what the table style changes
+    /// (`StyleCascade::cell_props`), and without its page breaks (issue
+    /// #256, [`cell_breaks`]); borrowed when neither changes anything.
     fn cell_paragraph<'p>(
         &self,
         para: &'p engine::Paragraph,
     ) -> std::borrow::Cow<'p, engine::Paragraph> {
-        match self.cascade.cell_props(para, self.para_defaults) {
-            Some(props) => std::borrow::Cow::Owned(engine::Paragraph {
-                props,
-                ..para.clone()
-            }),
-            None => std::borrow::Cow::Borrowed(para),
+        let props = self.cascade.cell_props(para, self.para_defaults);
+        let text = cell_breaks::laid_out(&para.text);
+        if props.is_none() && text.is_none() {
+            return std::borrow::Cow::Borrowed(para);
         }
+        let mut laid = para.clone();
+        if let Some(props) = props {
+            laid.props = props;
+        }
+        if let Some(text) = text {
+            laid.text = text;
+        }
+        std::borrow::Cow::Owned(laid)
     }
 
     /// Issue #80 — thread the paint's resolved note markers.
@@ -4797,6 +4823,7 @@ fn layout_note_paragraph_with_composition(
         default_tab_px: sctx.default_tab_px(scale),
         font_line,
         hyphenation: None,
+        breaks: sctx.break_rules(),
     })
 }
 
@@ -5039,7 +5066,8 @@ impl DropCapCarry {
 /// Issue #328 — fill every page's [`layout::PageDecor`]: the section's
 /// `<w:pgBorders>` box (per `w:display`) and its `<w:lnNumType>` line
 /// numbers. A page belongs to the section of its first block (a blank
-/// page to the previous page's); a block's lines are numbered under its
+/// page to the previous page's; one of the `blank_sheets` to none, issue
+/// #876); a block's lines are numbered under its
 /// own section, so a continuous section break mid-page switches
 /// numbering there. Tables, paragraphs with `w:suppressLineNumbers` and
 /// drop-cap frames are neither counted nor numbered (Word's rule);
@@ -5047,6 +5075,7 @@ impl DropCapCarry {
 #[allow(clippy::too_many_arguments)]
 fn apply_page_decor(
     pages: &mut [PageBox],
+    blank_sheets: &[usize],
     page_paths: &[Vec<EngineBlockPath>],
     sections: &[engine::Section],
     doc: &DocumentTree,
@@ -5094,6 +5123,9 @@ fn apply_page_decor(
     let mut counter: Option<u32> = None;
     let mut counted_sect: Option<usize> = None;
     for (pi, page) in pages.iter_mut().enumerate() {
+        if blank_sheets.contains(&pi) {
+            continue;
+        }
         let paths = page_paths.get(pi).map(Vec::as_slice).unwrap_or(&[]);
         let block_sects: Vec<Option<usize>> = (0..page.blocks.len())
             .map(|j| paths.get(j).and_then(top_block).and_then(section_of))
@@ -5493,6 +5525,7 @@ fn lay_out_header_footer_box(
                     default_tab_px: sctx.default_tab_px(scale),
                     font_line,
                     hyphenation: None,
+                    breaks: sctx.break_rules(),
                 });
                 /* Phase 2 audit (gap D.1) — propagate field overlays so
                 the paginator can re-evaluate PAGE / NUMPAGES per page.
@@ -6831,10 +6864,11 @@ fn paragraph_min_max_advance(
     scale: f32,
 ) -> (f32, f32) {
     use text_pipeline::break_opportunities;
+    let text = cell_breaks::read(text);
     if text.is_empty() {
         return (0.0, 0.0);
     }
-    let breaks = break_opportunities(text);
+    let breaks = break_opportunities(&text);
     let mut longest = 0.0_f32;
     let mut total = 0.0_f32;
     for window in breaks.windows(2) {
@@ -6843,7 +6877,8 @@ fn paragraph_min_max_advance(
         if a >= b {
             continue;
         }
-        let seg_w = measure_segment_advance(&text[a..b], fonts, cfg, scale);
+        let seg = &text[a..b];
+        let seg_w = measure_segment_advance(seg, fonts, cfg, scale);
         if seg_w > longest {
             longest = seg_w;
         }
@@ -7313,6 +7348,7 @@ fn with_paragraph_config<R>(
         default_tab_px: sctx.default_tab_px(scale),
         font_line,
         hyphenation: hyphenation.as_ref(),
+        breaks: sctx.break_rules(),
     };
     lay_out(para_cfg)
 }
@@ -7503,6 +7539,7 @@ fn layout_cell_blocks(
         paragraph_decor::stamp_paragraph_decor(&mut pb, &p, tl.scale);
         /* Issue #126 — a cell's fields resolve per page like the body's. */
         pb.fields = field_layout::layout_fields(&p, sctx);
+        pb.flow.widow_control = sctx.widow_control(&p);
         (
             LayoutBlock::Paragraph(pb),
             paragraph_gap::gaps_px(&p, place, tl.scale, sctx),
@@ -7513,7 +7550,7 @@ fn layout_cell_blocks(
         match b {
             engine::Block::Paragraph(p) => {
                 let gone = collapsed.get(i) == Some(&true);
-                let (lb, spacing) = cell_paragraph(tl, p, Place::in_flow(&at, i), layer, gone);
+                let (lb, spacing) = cell_paragraph(tl, p, Place::in_cell(&at, i), layer, gone);
                 stack(lb, spacing, &mut out);
             }
             engine::Block::Table(t) if depth >= MAX_TABLE_LAYOUT_DEPTH => {
@@ -10812,6 +10849,7 @@ fn build_a11y_table(
                     push_a11y_paragraph(&mut nodes, p, cell_dirs, cell_scope, &cell_path);
                 }
             }
+            cell_breaks::read_nodes(&mut nodes);
             out_cells.push(A11yCell {
                 row: r as u32,
                 col: region.map_or(c as u32, |g| g.left),
@@ -13775,6 +13813,8 @@ impl Engine {
         by `push_block` (paginator may emit prior pages first). */
         let mut emitted_pages: Vec<PageBox> = Vec::new();
         let mut emitted_paths: Vec<Vec<EngineBlockPath>> = Vec::new();
+        /* Issue #876 — the pages that are only the empty side of a sheet. */
+        let mut blank_sheets: Vec<usize> = Vec::new();
         /* Audit gap C.H1 — viewport-cull bookkeeping. `processed_blocks`
         is the running count of top-level blocks fully consumed by the
         paginator (paragraph or table). `total_blocks` is the doc-wide
@@ -13875,23 +13915,18 @@ impl Engine {
                 paths_taken.resize_with(consume, Vec::new);
                 emitted_paths.append(&mut paths_taken);
             }
-            /* Issue #74 — Even/OddPage section start: when the incoming
-            page's FORMATTED number has the wrong parity (and no
-            pgNumType restart forces a number), emit ONE blank filler
-            page. The filler consumes a page number — PAGE fields
-            count it — and paints as an empty sheet (issue contract:
-            no bands, no body). A restart with mismatched parity is
-            left as-is: a filler cannot fix a forced number. */
-            if sect_idx > 0
-                && matches!(
-                    section.section_type,
-                    engine::SectionType::EvenPage | engine::SectionType::OddPage
-                )
-                && section.page_num.start.is_none()
-            {
-                let incoming = emitted_pages.len() as u32 + 1;
-                let want_even = matches!(section.section_type, engine::SectionType::EvenPage);
-                if (incoming % 2 == 0) != want_even {
+            /* Issues #74 / #876 — an even / odd page section on the wrong
+            side, or (in a two-sided document) a restarted number of the
+            parity of the page in front: ONE blank sheet in between
+            (`SheetSides`). It consumes a page number — PAGE fields count
+            it — and paints as an empty sheet: no bands, no body, no page
+            decoration. */
+            if sect_idx > 0 && !is_continuous {
+                let previous = emitted_pages.last().map_or(0, |p| p.page_number);
+                if section_start::SheetSides::of(&doc.settings)
+                    .blank_sheet_before(section, previous)
+                {
+                    let incoming = previous.saturating_add(1);
                     let filler_geom = emitted_pages
                         .last()
                         .map(|p| (p.size, p.header_offset, p.footer_offset))
@@ -13926,6 +13961,7 @@ impl Engine {
                         floats: Vec::new(),
                         decor: Default::default(),
                     });
+                    blank_sheets.push(emitted_paths.len());
                     emitted_paths.push(Vec::new());
                 }
             }
@@ -14060,6 +14096,7 @@ impl Engine {
                 outside margins under `<w:mirrorMargins/>`. */
                 .with_mirror_margins(doc.settings.mirror_margins)
                 .with_gap_rule(sctx.gap_rule())
+                .with_page_break_before_gap(doc.settings.page_break_before_keeps_space())
                 /* Issue #647 — the pages carry the layout scale: border
                 widths and separator rules follow the zoom / DPR. */
                 .with_scale(scale)
@@ -14084,10 +14121,10 @@ impl Engine {
                 if section.columns.is_multi() {
                     pag.set_section_columns(&section.columns, scale, section.bidi);
                 }
-                /* Audit gap A.M11 — install pgNumType + doc-offset so
-                PAGE fields in this section render as section-relative
-                / formatted numbers. */
-                let doc_offset = emitted_pages.len() as u32;
+                /* Audit gap A.M11 — install pgNumType + the number of the
+                page in front: a section without a restart goes on from it
+                (§17.6.12), whatever restarted before. */
+                let doc_offset = emitted_pages.last().map_or(0, |p| p.page_number);
                 pag.set_page_numbering(section.page_num, doc_offset);
                 /* Issue #80 — `<w:footnotePr><w:pos>` for this section. */
                 pag.set_footnote_position(
@@ -14322,6 +14359,7 @@ impl Engine {
                                     default_tab_px: sctx.default_tab_px(scale),
                                     font_line,
                                     hyphenation: None,
+                                    breaks: sctx.break_rules(),
                                 },
                                 cuts,
                             )
@@ -14406,9 +14444,7 @@ impl Engine {
                         Word's own default is ON). */
                         para_box.keep_next = para.props.keep_next_on();
                         para_box.flow.keep_lines = para.props.keep_lines_on();
-                        para_box.flow.widow_control = para
-                            .props
-                            .widow_control_on(doc.settings.widow_control_default);
+                        para_box.flow.widow_control = sctx.widow_control(para);
                         after_keep_next = para.props.keep_next_on();
                         /* Issue #75 — `<w:pageBreakBefore/>` (resolved
                         through the style cascade like keepNext). Only
@@ -14527,6 +14563,12 @@ impl Engine {
             emitted_paths.append(&mut paths_taken);
         }
 
+        /* Issue #876 — each section's paginator counted its own pages;
+        NUMPAGES is the document's, the blank sheets included. */
+        if mode != FieldMode::Codes {
+            let total = emitted_pages.len() as u32;
+            layout::stamp_page_count(&mut emitted_pages, total);
+        }
         /* Issue #43 — the paginator stamped every field's resolved
         value into `LayoutField::evaluated_text`, but painted glyphs
         come from the text shaped BEFORE pagination — without this
@@ -14557,6 +14599,7 @@ impl Engine {
         the placed pages, never fed back into the flow. */
         apply_page_decor(
             &mut emitted_pages,
+            &blank_sheets,
             &emitted_paths,
             &sections,
             &doc,
@@ -26836,6 +26879,7 @@ mod tests {
                 default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
                 font_line: None,
                 hyphenation: None,
+                breaks: Default::default(),
             })
             .size
             .height
@@ -26904,6 +26948,7 @@ mod tests {
             default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
             font_line: None,
             hyphenation: None,
+            breaks: Default::default(),
         });
         let marker = para.marker.as_ref().expect("marker box");
         assert!(
@@ -26951,6 +26996,7 @@ mod tests {
             default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
             font_line: None,
             hyphenation: None,
+            breaks: Default::default(),
         });
         let marker = para.marker.as_ref().expect("marker box");
         assert!(
@@ -27000,6 +27046,7 @@ mod tests {
             default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
             font_line: None,
             hyphenation: None,
+            breaks: Default::default(),
         });
         let marker = para.marker.as_ref().expect("marker box");
         let trailing_edge = marker.origin.x + marker.width;
@@ -27084,6 +27131,7 @@ mod tests {
                 default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
                 font_line: None,
                 hyphenation: None,
+                breaks: Default::default(),
             });
             let marker = para.marker.as_ref().expect("marker box");
             assert!(
@@ -27148,6 +27196,7 @@ mod tests {
             default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
             font_line: None,
             hyphenation: None,
+            breaks: Default::default(),
         });
         let marker = para.marker.as_ref().expect("marker box");
         assert_eq!(
@@ -36581,6 +36630,10 @@ mod settings_toggle_tests;
 /// layout time (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod typed_direction_tests;
+/// Issue #603 — layout facts measured in Word's page rendering, end to end
+/// from a `.docx`.
+#[cfg(test)]
+mod word_layout_tests;
 
 /// Issue #455 — decorations on paragraphs inside table cells.
 #[cfg(test)]

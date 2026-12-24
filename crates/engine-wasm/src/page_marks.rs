@@ -113,6 +113,7 @@ fn letters(w: &Watermark, fonts: &FontStack, key: &mut impl Hasher) -> Option<(V
         px_size_for_marker: LAYOUT_PX,
         tab_stops_px: &[],
         default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
+        breaks: Default::default(),
         font_line: None,
         hyphenation: None,
     });

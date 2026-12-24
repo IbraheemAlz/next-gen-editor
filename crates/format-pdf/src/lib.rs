@@ -3562,6 +3562,7 @@ mod tests {
             default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
             font_line: None,
             hyphenation: None,
+            breaks: Default::default(),
         });
         /* Phase 6 — `source_paragraph_id` is engine-wasm's job in
         production; the test stamps it manually so `/ToUnicode` lookups
@@ -3694,6 +3695,7 @@ mod tests {
             default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
             font_line: None,
             hyphenation: None,
+            breaks: Default::default(),
         });
         let cell_borders = engine::default_word_borders();
         let cell = layout::TableCellBox {
@@ -3810,6 +3812,7 @@ mod tests {
                 default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
                 font_line: None,
                 hyphenation: None,
+                breaks: Default::default(),
             });
             let cell = layout::TableCellBox {
                 origin: layout::Point { x: 0.0, y: 0.0 },
@@ -3912,6 +3915,7 @@ mod tests {
                 default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
                 font_line: None,
                 hyphenation: None,
+                breaks: Default::default(),
             });
             assert_eq!(para.lines.len(), 3, "one word per line");
             let h = if exact { 30.0 } else { para.size.height };
@@ -4033,6 +4037,7 @@ mod tests {
                     default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
                     font_line: None,
                     hyphenation: None,
+                    breaks: Default::default(),
                 });
                 layout::TableCellBox {
                     origin: layout::Point { x, y: 0.0 },
@@ -5029,6 +5034,7 @@ mod tests {
             default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
             font_line: None,
             hyphenation: None,
+            breaks: Default::default(),
         });
         para.source_paragraph_id = 0;
         PageBox {
@@ -5609,6 +5615,7 @@ mod tests {
             default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
             font_line: None,
             hyphenation: None,
+            breaks: Default::default(),
         });
         let glyphs_per_row: usize = para
             .lines
@@ -5727,6 +5734,7 @@ mod tests {
             default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
             font_line: None,
             hyphenation: None,
+            breaks: Default::default(),
         });
         let glyphs: usize = para
             .lines

@@ -403,6 +403,7 @@ fn build_paragraph_box(
         default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
         font_line,
         hyphenation: None,
+        breaks: Default::default(),
     };
 
     let mut pbox = layout_paragraph(cfg);

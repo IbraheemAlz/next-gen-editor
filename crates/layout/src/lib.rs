@@ -6,6 +6,7 @@
 
 pub mod border_paint;
 pub mod boxes;
+mod break_rules;
 mod char_fx;
 pub mod column_flow;
 #[cfg(test)]
@@ -18,6 +19,8 @@ mod fragment_layout_tests;
 mod glyph_fallback;
 mod hidden;
 pub mod hyphen;
+#[cfg(test)]
+mod justify_space_tests;
 #[cfg(test)]
 mod line_compose_tests;
 mod line_fill;
@@ -59,6 +62,7 @@ pub use boxes::{
     TableCellBox, TableRowBox, TextAttrs, TextBoxFrame, TextBoxGlyph, VisualRun, WrapSide,
     stacked_height,
 };
+pub use break_rules::{BreakRules, INERT_BREAK};
 pub use column_flow::{ColumnReflow, refit_fragment};
 pub use drawing::{
     DrawingBox, DrawingImage, DrawingItem, DrawingText, FramedPicture, InlinePicture,
@@ -71,7 +75,7 @@ pub use page::{A4Page, Margins};
 pub use paginate::{
     FOOTNOTE_SEPARATOR_HEIGHT_PT, HeaderBands, HeaderRole, NoteBody,
     PageGeometry as PaginatePageGeometry, Paginator, collect_note_anchors, page_note_ordinals,
-    split_paragraph_at_line,
+    split_paragraph_at_line, stamp_page_count,
 };
 pub use para_border::{
     BorderJoin, DecorEdge, ParagraphBorders, ParagraphDecor, join_stacked, paragraph_decor,

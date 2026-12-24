@@ -72,6 +72,7 @@ fn lay_out(parts: &[(&str, SpanFx)], max_width: f32, alignment: Alignment) -> Pa
         px_size_for_marker: PX,
         tab_stops_px: &[],
         default_tab_px: crate::tabs::DEFAULT_TAB_GRID_PT,
+        breaks: Default::default(),
         font_line: Some(FontLinePitch {
             multiple: 1.5,
             at_least: 0.0,

@@ -294,6 +294,9 @@ fn layered_paragraph_key(
     neighbours' styles (`<w:contextualSpacing/>`). */
     let (before, after) = paragraph_gap::gaps_px(para, place, scale, sctx);
     (before.to_bits(), after.to_bits()).hash(&mut h);
+    /* Issue #879 — a cut row keeps two lines together where widow control
+    is on. */
+    sctx.widow_control(para).hash(&mut h);
     /* Issue #126 — the cell box carries the field overlays the paginator
     evaluates per page as well: another field code over the same cached
     text is another box. */
@@ -461,7 +464,7 @@ pub(crate) fn table_content_key(
                 for (i, b) in blocks.iter().enumerate() {
                     if let engine::Block::Paragraph(p) = b {
                         let laid = sctx.cell_paragraph(p);
-                        let place = Place::in_flow(&at, i);
+                        let place = Place::in_cell(&at, i);
                         layered_paragraph_key(tl.cfg, tl.scale, sctx, &laid, place).hash(&mut h);
                     }
                 }
@@ -494,7 +497,7 @@ pub(crate) fn cell_blocks_key(
         match block {
             engine::Block::Paragraph(p) => {
                 0u8.hash(&mut h);
-                paragraph_content_key(tl, p, Place::in_flow(&at, i)).hash(&mut h);
+                paragraph_content_key(tl, p, Place::in_cell(&at, i)).hash(&mut h);
             }
             engine::Block::Table(t) if depth >= MAX_TABLE_LAYOUT_DEPTH => {
                 capped = true;
@@ -774,13 +777,14 @@ fn cell_content_is_consistent(
             if cached_paragraph_is_consistent(pb, &p, paragraph_width)
                 && paragraph_decor::decor_matches(pb, &p, scale)
                 && field_layout::fields_match(pb, &p)
-                && (pb.flow.space_before, pb.flow.space_after) == paragraph_gap::gaps_px(&p, place, scale, sctx))
+                && (pb.flow.space_before, pb.flow.space_after) == paragraph_gap::gaps_px(&p, place, scale, sctx)
+                && pb.flow.widow_control == sctx.widow_control(&p))
     };
     let at = |i: usize| blocks.get(i);
     for (i, block) in blocks.iter().enumerate() {
         match block {
             engine::Block::Paragraph(p) => {
-                if !paragraph_ok(p, Place::in_flow(&at, i), layer, boxes.next()) {
+                if !paragraph_ok(p, Place::in_cell(&at, i), layer, boxes.next()) {
                     return false;
                 }
             }

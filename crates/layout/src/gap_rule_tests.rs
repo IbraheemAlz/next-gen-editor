@@ -115,6 +115,69 @@ fn a_page_top_and_a_table_have_no_space_after_to_weigh() {
     );
 }
 
+/// Issue #879 (Word's page) — a page break character drops the space-before of
+/// what stands on top of the new page; `pageBreakBefore` too, but not in the
+/// compatibility modes before 15. A section's first paragraph keeps it.
+#[test]
+fn a_page_break_drops_the_space_before_on_top_of_the_new_page() {
+    let breaks_after = || {
+        let mut p = fake_paragraph(1, 16.0);
+        p.page_break_after_line = vec![0];
+        LayoutBlock::Paragraph(p)
+    };
+    let breaks_before = || {
+        let mut p = fake_paragraph(1, 16.0);
+        p.flow.page_break_before = true;
+        LayoutBlock::Paragraph(p)
+    };
+    let plain = || LayoutBlock::Paragraph(fake_paragraph(1, 16.0));
+    let second_page = |pag: Paginator<'_>| {
+        let pages = pag.finish();
+        assert_eq!(pages.len(), 2);
+        tops(&pages[1].blocks)
+    };
+
+    let mut pag = paginator(GapRule::Larger);
+    pag.push_block(breaks_after(), 0.0, 8.0);
+    pag.push_block(plain(), 30.0, 10.0);
+    pag.push_block(plain(), 30.0, 0.0);
+    assert_eq!(second_page(pag), vec![0.0, 16.0 + 30.0]);
+
+    for (kept, top) in [(false, 0.0), (true, 30.0)] {
+        let mut pag = paginator(GapRule::Larger).with_page_break_before_gap(kept);
+        pag.push_block(plain(), 0.0, 8.0);
+        pag.push_block(breaks_before(), 30.0, 0.0);
+        assert_eq!(second_page(pag), vec![top]);
+        /* On top of the document it breaks nothing. */
+        let mut pag = paginator(GapRule::Larger).with_page_break_before_gap(kept);
+        pag.push_block(breaks_before(), 30.0, 0.0);
+        assert_eq!(tops(&pag.finish()[0].blocks), vec![30.0]);
+    }
+
+    let mut pag = paginator(GapRule::Larger);
+    pag.push_block(breaks_after(), 0.0, 8.0);
+    pag.set_section_cursor(a4_geometry());
+    pag.push_block(plain(), 30.0, 0.0);
+    assert_eq!(second_page(pag), vec![30.0]);
+}
+
+/// Issue #879 (Word's page) — a continuous section in the middle of a page:
+/// the space after the section above and the space before its own first
+/// paragraph add up, 10 + 30.
+#[test]
+fn a_continuous_section_adds_the_two_gaps() {
+    let plain = || LayoutBlock::Paragraph(fake_paragraph(1, 16.0));
+    let mut pag = paginator(GapRule::Larger);
+    pag.push_block(plain(), 0.0, 10.0);
+    pag.set_section_cursor(a4_geometry());
+    pag.push_block(plain(), 30.0, 10.0);
+    pag.push_block(plain(), 30.0, 0.0);
+    assert_eq!(
+        tops(&pag.finish()[0].blocks),
+        vec![0.0, 16.0 + 40.0, 72.0 + 30.0]
+    );
+}
+
 /// Issue #842 — an automatic space-before (`ParaFlow::auto_before`) stands
 /// only under another block: none at the top of a page or a column, however
 /// it was opened, and whole under a table or a paragraph.

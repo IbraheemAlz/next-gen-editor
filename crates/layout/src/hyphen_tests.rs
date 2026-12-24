@@ -72,6 +72,7 @@ fn lay(fonts: &FontStack, text: &str, max_width: f32, dir: ShapingDirection) -> 
         tab_stops_px: &[],
         default_tab_px: crate::tabs::DEFAULT_TAB_GRID_PT,
         hyphenation: None,
+        breaks: Default::default(),
         font_line: None,
     })
 }
@@ -252,6 +253,7 @@ fn lay_auto(
         tab_stops_px: &[],
         default_tab_px: crate::tabs::DEFAULT_TAB_GRID_PT,
         hyphenation: hy,
+        breaks: Default::default(),
         font_line: None,
     })
 }
@@ -416,6 +418,7 @@ fn last_words_capitals_and_arabic_stay_whole() {
         tab_stops_px: &[],
         default_tab_px: crate::tabs::DEFAULT_TAB_GRID_PT,
         hyphenation: Some(&hy),
+        breaks: Default::default(),
         font_line: None,
     });
     assert!(para.lines.iter().all(|l| l.hyphen.is_none()), "Arabic");

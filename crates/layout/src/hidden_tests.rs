@@ -115,6 +115,7 @@ fn config<'a>(
         px_size_for_marker: PX,
         tab_stops_px: &[],
         default_tab_px: crate::tabs::DEFAULT_TAB_GRID_PT,
+        breaks: Default::default(),
         font_line: Some(FontLinePitch {
             multiple: 1.0,
             at_least: 0.0,
