@@ -5467,6 +5467,7 @@ mod tests {
             margins: Margins::uniform(72.0),
             header_offset: 36.0,
             footer_offset: 36.0,
+            exact: Default::default(),
         };
         let mut pag = layout::Paginator::with_default_bands(geom, None, None);
         pag.push_block(LayoutBlock::Table(table), 0.0, 0.0);
@@ -5593,6 +5594,7 @@ mod tests {
             margins: Margins::uniform(72.0),
             header_offset: 36.0,
             footer_offset: 36.0,
+            exact: Default::default(),
         };
         let mut pag = layout::Paginator::with_default_bands(geom, None, None);
         pag.push_block(LayoutBlock::Table(table), 0.0, 0.0);

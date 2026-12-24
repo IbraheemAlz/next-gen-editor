@@ -482,6 +482,9 @@ fn run_default() -> Result<()> {
     is read and kept. */
     own_format::run_style_edit_roundtrip()?;
     own_format::run_widow_control_roundtrip()?;
+    /* Step 242 — issue #872: exact margins keep their sign beside another
+    page-setup change. */
+    page_setup::run_exact_margins_roundtrip()?;
 
     println!("\nPASS");
     Ok(())

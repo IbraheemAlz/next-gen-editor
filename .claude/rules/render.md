@@ -201,6 +201,14 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   on a call site; flag off is geometry-identical. The formatted number
   itself is `engine::PageNumType::number` (issue #732: saturating), for the
   stamp and the PAGE fields alike.
+- **An exact margin does not move (issue #872).** `<w:pgMar w:top>` /
+  `w:bottom` below zero is Word's "Exactly": `Section::page_geometry()` gives
+  the distance, `Section::exact_margins()` says which edges are exact, and
+  the paginator's `header_intrusion` / `footer_intrusion` are 0 there, so a
+  taller band prints over the text instead of moving it. Where a page's body
+  starts and ends is `PageBox::body_top()` / `body_bottom()` (the edges are
+  stamped on `PageDecor::exact_margins`): the header / footer click zones
+  read it too. Never add a band's height to `margins` on a call site.
 - **A section's columns have ONE resolution (issue #460).**
   `engine::ColumnLayout::resolve(spec, text_width, scale, rtl)` turns the
   `<w:cols>` model (`ColumnSpec`: `count` / `gutter_pt`, and with

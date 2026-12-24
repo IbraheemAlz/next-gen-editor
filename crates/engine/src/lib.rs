@@ -747,6 +747,17 @@ fn is_zero_pt(v: &f32) -> bool {
     v.to_bits() == 0.0_f32.to_bits()
 }
 
+/// Issue #872 — the page edges whose margin is EXACT: `<w:pgMar w:top>` /
+/// `w:bottom` below zero, what Word's Page Setup writes for "Exactly". The
+/// margin is the magnitude, and the body keeps that distance from the edge
+/// of the page whatever the header or the footer needs: a taller band prints
+/// over the text instead of moving it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ExactMargins {
+    pub top: bool,
+    pub bottom: bool,
+}
+
 /// Issue #610 — the margin a section's binding gutter widens, on an ODD
 /// page. Under `<w:mirrorMargins/>` an even page swaps its left and right
 /// margins (`layout::Margins::for_page`) and the gutter with them: a left
@@ -814,6 +825,23 @@ impl PageGeometry {
             gutter: 0.0,
             rtl_gutter: false,
         }
+    }
+
+    /// Issue #872 — the exact margins among these.
+    pub fn exact_margins(&self) -> ExactMargins {
+        ExactMargins {
+            top: self.margin_top < 0.0,
+            bottom: self.margin_bottom < 0.0,
+        }
+    }
+
+    /// Issue #872 — this geometry with an exact margin as the distance it
+    /// is ([`Self::exact_margins`] says which are): what page setup shows
+    /// and the page lays out with. The sign stays in the document.
+    pub fn with_margin_distances(mut self) -> Self {
+        self.margin_top = self.margin_top.abs();
+        self.margin_bottom = self.margin_bottom.abs();
+        self
     }
 
     /// Width between the left and right margins. Of a section's text area
@@ -1188,9 +1216,18 @@ impl Section {
     /// [`Self::geometry`] is what the document says and what page setup
     /// shows. An even page of a mirrored document swaps the left and right
     /// margins of this (`layout::Margins::for_page`), so the gutter follows
-    /// the binding edge without a second rule.
+    /// the binding edge without a second rule. An exact top / bottom margin
+    /// is its distance here; [`Self::exact_margins`] is the other half of it.
     pub fn page_geometry(&self) -> PageGeometry {
-        self.geometry.with_gutter_on(self.gutter_side())
+        self.geometry
+            .with_margin_distances()
+            .with_gutter_on(self.gutter_side())
+    }
+
+    /// Issue #872 — the edges at which the body does not make room for a
+    /// header or footer taller than the margin.
+    pub fn exact_margins(&self) -> ExactMargins {
+        self.geometry.exact_margins()
     }
 
     /// Issue #460 — this section's columns resolved against its own text
@@ -11030,10 +11067,21 @@ impl DocumentTree {
         bottom_pt: f32,
         left_pt: f32,
     ) -> Option<Self> {
+        /* Issue #872 — page setup shows an exact margin as the distance it
+        is and sends all four back: the same distance leaves it exact,
+        another one is an ordinary margin. */
+        let edge = |from: f32, to: f32| {
+            let to = to.max(0.0);
+            if from < 0.0 && (from + to).abs() < 0.05 {
+                from
+            } else {
+                to
+            }
+        };
         self.try_set_section_page_at(pos, |g| {
-            g.margin_top = top_pt.max(0.0);
+            g.margin_top = edge(g.margin_top, top_pt);
             g.margin_right = right_pt.max(0.0);
-            g.margin_bottom = bottom_pt.max(0.0);
+            g.margin_bottom = edge(g.margin_bottom, bottom_pt);
             g.margin_left = left_pt.max(0.0);
         })
     }

@@ -356,6 +356,7 @@ fn paginator() -> Paginator<'static> {
         },
         header_offset: 10.0,
         footer_offset: 10.0,
+        exact: Default::default(),
     };
     Paginator::new(
         geometry,

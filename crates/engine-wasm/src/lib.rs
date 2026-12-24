@@ -5442,9 +5442,11 @@ fn assign_source_ids_blocks(blocks: &mut [LayoutBlock], next_id: &mut u32) {
 /// type. `engine::PageGeometry` carries pt values directly (the OOXML twips
 /// → pt conversion happened at parse time); the paginator operates in
 /// layout pixels, so every coordinate multiplies by `scale`. Issue #610 —
-/// `geom` is a section's [`engine::Section::page_geometry`] (the gutter
-/// already spent), never its raw `geometry`.
-fn scaled_paginator_geometry(geom: engine::PageGeometry, scale: f32) -> PaginatorGeometry {
+/// it is the section's [`engine::Section::page_geometry`] (the gutter
+/// already spent, an exact margin as its distance, issue #872), never its raw
+/// `geometry`.
+fn scaled_paginator_geometry(section: &engine::Section, scale: f32) -> PaginatorGeometry {
+    let geom = section.page_geometry();
     PaginatorGeometry {
         width: geom.width * scale,
         height: geom.height * scale,
@@ -5456,6 +5458,7 @@ fn scaled_paginator_geometry(geom: engine::PageGeometry, scale: f32) -> Paginato
         },
         header_offset: geom.header_offset * scale,
         footer_offset: geom.footer_offset * scale,
+        exact: section.exact_margins(),
     }
 }
 
@@ -13570,7 +13573,7 @@ impl Engine {
         'outer: for (sect_idx, section) in sections.iter().enumerate() {
             /* Issue #610 — the section's page as it lays out: its binding
             gutter folded into the margin it widens. */
-            let geom = scaled_paginator_geometry(section.page_geometry(), scale);
+            let geom = scaled_paginator_geometry(section, scale);
             /* Audit gap A.M12 — `Continuous` section break swaps
             geometry / columns / page-numbering in place on the SAME
             paginator without flushing the page. The new section's
@@ -13625,7 +13628,7 @@ impl Engine {
                     through the one per-page helper (the last page's
                     margins are mirrored for that page's parity). */
                     let nominal = sections.get(sect_idx - 1).map_or(geom.margins, |s| {
-                        scaled_paginator_geometry(s.page_geometry(), scale).margins
+                        scaled_paginator_geometry(s, scale).margins
                     });
                     emitted_pages.push(PageBox {
                         size: filler_geom.0,
@@ -14266,7 +14269,7 @@ impl Engine {
         );
         /* Always at least one page so downstream consumers can index `[0]`. */
         if emitted_pages.is_empty() {
-            let default_geom = scaled_paginator_geometry(engine::PageGeometry::a4(), scale);
+            let default_geom = scaled_paginator_geometry(&engine::Section::default(), scale);
             emitted_pages.push(PageBox {
                 size: Size {
                     width: default_geom.width,
@@ -14426,22 +14429,11 @@ impl Engine {
             page_margin_tops.push(page.margins.top);
             page_margin_bottoms.push(page.margins.bottom);
             /* Issue #71 — EFFECTIVE body extents: a band spilling past
-            its margin pushes the body edge (the paginator opened
-            cur_y at the intrusion); the zone gate must cover the
-            whole painted band, so mirror the same max() here. */
-            let header_h = page
-                .header
-                .as_ref()
-                .map_or(0.0, layout::HeaderFooterBox::content_height);
-            let footer_h = page
-                .footer
-                .as_ref()
-                .map_or(0.0, layout::HeaderFooterBox::content_height);
-            page_content_tops.push(page.margins.top.max(page.header_offset + header_h));
-            page_content_bottoms.push(
-                (page.size.height - page.margins.bottom)
-                    .min(page.size.height - page.footer_offset - footer_h),
-            );
+            its margin pushes the body edge, so the zone gate covers the
+            whole painted band; issue #872 — under an exact margin the
+            text the band prints over stays the body's. */
+            page_content_tops.push(page.body_top());
+            page_content_bottoms.push(page.body_bottom());
             top_acc += page.size.height + gap;
         }
         let stats = RenderStats {
@@ -17524,9 +17516,10 @@ impl Engine {
                 sections.len() as u32,
             )
         });
-        let geo = section.geometry;
         /* Issue #610 — the margins are the document's; the text area is
-        what the gutter leaves of them. */
+        what the gutter leaves of them. Issue #872 — an exact margin shows
+        as the distance it is. */
+        let geo = section.geometry.with_margin_distances();
         let page = section.page_geometry();
         let orientation = if geo.width > geo.height {
             BridgePageOrientation::Landscape
@@ -37392,6 +37385,7 @@ is cut behind it, against Word's print rendering. */
 #[cfg(test)]
 mod tab_detail_tests;
 
-/* Issue #840 - a paragraph's own widow control, from the file to the page. */
+/* Issues #840 / #872 - a paragraph's own widow control and a section's exact
+top / bottom margins, from the file to the page. */
 #[cfg(test)]
 mod page_margin_tests;

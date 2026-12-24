@@ -258,6 +258,12 @@ paths:
   (`fit_margins_to_text_area`, `DocxWarning::MeasureClamped` naming
   `w:pgMar/@w:…` with a "margins leave" note; the source bytes stay, so the
   verified `<w:sectPr>` passthrough re-derives the same repaired model).
+  A top / bottom margin below zero is an EXACT one (issue #872, `render.md`):
+  `PageGeometry` keeps the sign (`.docx` and `.doc`, reader and writer), the
+  bounds count its magnitude, everything outside the model gets the distance
+  (`Section::page_geometry`, the section-geometry reply), and
+  `SetPageMargins` with that same distance leaves it exact (harness:
+  `tools/roundtrip` step 242).
   HTML paste imports none of these properties. `engine-wasm` `point_guard`
   REFUSES (`OutOfRange`, field named) `SetPageMargins` (0..=1584 each),
   `SetColumns.gutter_pt` (0..=1584), `SetParagraphIndent` (±1584),

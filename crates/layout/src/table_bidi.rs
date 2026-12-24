@@ -224,6 +224,7 @@ mod tests {
             margins: page.margin,
             header_offset: 36.0,
             footer_offset: 36.0,
+            exact: Default::default(),
         };
         let mut rows: Vec<TableRowBox> = (0..80).map(|_| row(THREE, 1, 20.0)).collect();
         /* One row taller than a page → split inside its cells. */

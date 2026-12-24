@@ -29,6 +29,7 @@ fn a4() -> PageGeometry {
         margins: page.margin,
         header_offset: 36.0,
         footer_offset: 36.0,
+        exact: Default::default(),
     }
 }
 
