@@ -60,7 +60,9 @@
     display: flex;
     align-items: center;
     gap: 4px;
-    overflow: hidden;
+    min-inline-size: 0;
+    /* Not below: there the tail of a ج stands. */
+    overflow-x: clip;
     white-space: pre;
 }
 
