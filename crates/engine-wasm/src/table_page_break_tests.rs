@@ -261,7 +261,10 @@ fn tables_in_tables_lose_nothing_at_a_page_end() {
 /// `rows` from the top of the page, then `below`, a paragraph. Of each page the
 /// rows by their number and the lines of text.
 fn rows_and_text(rows: &[String], below: &str) -> Vec<(Vec<u32>, usize)> {
-    let body = format!("{}{below}", body(0, rows));
+    let table = body(0, rows);
+    /* Without the empty paragraph `look_table` puts behind it. */
+    let table = table.strip_suffix("<w:p/>").expect("a paragraph");
+    let body = format!("{table}{below}");
     let laid = pages_at(&open(&table_look_docx(&body, "", 15)), 1.0);
     laid.iter()
         .map(|page| {
