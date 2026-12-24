@@ -37,9 +37,13 @@ export type RecoveryNoticeKind =
        (`SELECTION_CHANGED.pictures_not_pasted`). */
     | 'paste-notes'
     | 'missing-font'
+    /* Issue #1135 - a font of the start that is still asked for. */
+    | 'awaited-font'
     /* Issue #190 - a PDF export or a print that left something out
        (`PDF_EXPORTED.notes`). */
-    | 'export-notes';
+    | 'export-notes'
+    /* Issue #1058 - another tab has the document's file open. */
+    | 'open-elsewhere';
 
 export interface RecoveryNotice {
     kind: RecoveryNoticeKind;
@@ -291,6 +295,21 @@ export function previousSessionNotice(
                 `The page was closed or reloaded with unsaved changes (last edit around ${when}). ` +
                 'They have been kept aside; this new session starts from a blank document.',
             action: 'Recover them to carry on where you left off, or discard them.',
+        },
+    ];
+}
+
+/** Issue #1058 - the document's file (`name`) is open in another tab too. */
+export function openElsewhereNotice(name: string | undefined): RecoveryNotice[] {
+    if (name === undefined) return [];
+    return [
+        {
+            kind: 'open-elsewhere',
+            title: `“${name}” is also open in another tab.`,
+            detail: 'What you change there does not appear here, nor the other way round.',
+            action:
+                'Work in one of the two. If you save in both, you are asked before one ' +
+                'replaces the other.',
         },
     ];
 }
