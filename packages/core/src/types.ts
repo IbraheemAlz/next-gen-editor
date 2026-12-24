@@ -232,9 +232,10 @@ export interface EngineClientLike {
      * Issue #330 - optional in-place engine restart for the crash overlay:
      * `restartInPlace` re-spawns the engine from the event log (joining a
      * recovery already under way), `prepareCarryOver` makes the next page
-     * reload carry the document. A page reload without it starts a new
-     * session and clears the log, so the overlay offers these buttons
-     * only when the client supplies them.
+     * reload carry the document (where the browser stores nothing it prepares
+     * nothing, and the browser asks before the page goes). A page reload
+     * without it starts a new session and clears the log, so the overlay
+     * offers these buttons only when the client supplies them.
      */
     /**
      * Issue #333 - optional checkpoint health: whether the worker's

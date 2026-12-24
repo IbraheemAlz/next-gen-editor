@@ -204,6 +204,11 @@ export class LogTail {
         return [...this.rows].flatMap(([seq, cmd]) => (cmd === undefined ? [] : { seq, cmd }));
     }
 
+    /** Whether these are all: a row the page cannot spell is one it cannot store. */
+    get spelled(): boolean {
+        return [...this.rows.values()].every((cmd) => cmd !== undefined && !namesPictures(cmd));
+    }
+
     /** `sent` was answered, and its last row has the number `row`. */
     answered(sent: SentCommand, row: number): void {
         /* One row, or two: the clock the engine took goes in front. */

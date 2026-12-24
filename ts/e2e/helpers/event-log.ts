@@ -96,6 +96,23 @@ export async function beforeWorker(page: Page, code: string): Promise<void> {
     });
 }
 
+/** The engine that is started after the next crash does not come until the answer
+ *  is called: what a test does meanwhile does not depend on a machine's speed. */
+export async function holdNextEngine(page: Page): Promise<() => Promise<void>> {
+    await page.evaluate(() => {
+        const w = window as any;
+        const client = w.__engineClient;
+        const recover = client.recover.bind(client);
+        const engine = new Promise<void>((resolve) => (w.__letTheEngineCome = resolve));
+        client.recover = (canvas: OffscreenCanvas) => engine.then(() => recover(canvas));
+        w.__recovered = false;
+    });
+    return async () => {
+        await page.evaluate(() => (window as any).__letTheEngineCome());
+        await page.waitForFunction(() => (window as any).__recovered === true);
+    };
+}
+
 /** The worker the engine runs in. */
 export async function engineWorker(page: Page): Promise<Worker> {
     const isEngine = (w: Worker): boolean => w.url().includes('engine.worker');
