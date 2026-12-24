@@ -155,15 +155,15 @@ impl Engine {
             return self.selection_changed();
         };
         let evt = match line {
-            TableLine::BehindColumn { col } => self.apply_table_edit(
+            TableLine::BehindColumn { col } => self.apply_table_format(
+                &path,
                 |d| d.try_move_column_line(&path, col, by, &from),
                 "Column width changed",
-                true,
             ),
-            TableLine::UnderRow { row } => self.apply_table_edit(
+            TableLine::UnderRow { row } => self.apply_table_format(
+                &path,
                 |d| d.try_set_row_height(&path, row, from.first()?.saturating_add(by)),
                 "Row height changed",
-                true,
             ),
         };
         self.dragged_line = Some((by, from));

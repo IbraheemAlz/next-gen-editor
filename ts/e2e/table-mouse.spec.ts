@@ -111,8 +111,7 @@ test('a line between two columns moves with the mouse, in one undo step', async 
     const line = await behind(page, 0);
     await pointerAt(page, { x: line.x + 40, y: line.y }, 'text');
     await drag(page, line, { x: 40 });
-    near((await saved(page)).columns, [2400, 1200, 1800]);
-    /* The pointer is on the line still, and takes it back at once. */
+    /* The pointer is on the line still, and takes it on at once. */
     await page.mouse.down();
     await page.mouse.move(line.x + 60, line.y, { steps: 4 });
     await page.mouse.up();
@@ -120,6 +119,7 @@ test('a line between two columns moves with the mouse, in one undo step', async 
     near((await saved(page)).columns, [2700, 900, 1800]);
 
     await press(page, 'Control+z');
+    near((await saved(page)).columns, [2400, 1200, 1800]);
     await press(page, 'Control+z');
     expect((await saved(page)).columns).toEqual(THREE);
 
@@ -189,15 +189,13 @@ test('the line under a row makes it higher, and never lower than its text', asyn
 test('a right-to-left table, at another zoom', async ({ page }) => {
     const rows = [three(0), three(1)];
     await open(page, `${p('before')}${table(THREE, rows, '<w:bidiVisual/>')}${p('after')}`);
-    await page.locator('.nge-zoom').getByRole('button', { name: 'Zoom in' }).click();
+    const width = async (): Promise<number> =>
+        (await page.locator('.editor-page canvas').first().boundingBox())!.width;
+    const plain = await width();
+    await page.locator('.nge-zoom__select').first().selectOption('1.25');
     await settle(page);
-    const { zoom } = await page.evaluate(() =>
-        (window as any).__dispatch({ type: 'PING' }).then(() => ({
-            zoom:
-                document.querySelector('.editor-page canvas')!.getBoundingClientRect().width / 794,
-        })),
-    );
-    expect(zoom).toBeGreaterThan(1.05);
+    await expect.poll(width).toBeGreaterThan(plain * 1.2);
+    const zoom = (await width()) / plain;
     /* The first column is the rightmost: the line at its left goes left. */
     await drag(page, await behind(page, 0), { x: -40 * zoom });
     near((await saved(page)).columns, [2400, 1200, 1800]);
@@ -331,7 +329,10 @@ test('in a right-to-left table the first column is the right one, and the rows a
 test('rows are picked on over the next page', async ({ page }) => {
     const rows = Array.from({ length: 60 }, (_, r) => row(THREE.map((w) => cell(w, p(`${r}`)))));
     await open(page, `${table(THREE, rows)}${p('after')}`);
-    await page.locator('.editor-page[data-page-index="1"] canvas').scrollIntoViewIfNeeded();
+    /* The end of the first page and the start of the second. */
+    await page.mouse.move(640, 700);
+    await page.mouse.wheel(0, 300);
+    await expect(page.locator('.editor-page[data-page-index="1"] canvas')).toHaveCount(1);
     await settle(page);
     const last = (await frames(page, 0))[0]!.rows.length - 1;
     const [from, to] = [await beside(page, last), await beside(page, 1, { n: 1 })];

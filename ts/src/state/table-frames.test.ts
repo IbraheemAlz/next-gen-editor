@@ -53,7 +53,7 @@ describe('the tables of a page', () => {
         };
         expect(fixed({})).toBe(false);
         expect(fixed({ protection: 'readOnly' })).toBe(true);
-        expect(fixed({ protection: 'trackedChanges' })).toBe(true);
+        expect(fixed({ protection: 'trackedChanges' })).toBe(false);
         expect(fixed({ markup_view: 'ORIGINAL' })).toBe(true);
         expect(fixed({ markup_view: 'ALL_MARKUP' })).toBe(false);
     });

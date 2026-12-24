@@ -282,7 +282,7 @@ export const COMMAND_META: { readonly [K in CommandType]: CommandMeta } = {
     SET_CHART: { variant: 'SetChart', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reach: 'object', reads_clock: false },
     SET_NOTE_NUMBERING: { variant: 'SetNoteNumbering', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'recorded', reach: 'outside', reads_clock: false },
     GET_TABLE_FRAMES: { variant: 'GetTableFrames', mutates_doc: false, moves_selection: false, logged: false, journal: 'as_sent', read_only: true, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt', reach: 'outside', reads_clock: false },
-    MOVE_TABLE_LINE: { variant: 'MoveTableLine', mutates_doc: true, moves_selection: false, logged: true, journal: 'resolved', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reach: 'table', reads_clock: false },
+    MOVE_TABLE_LINE: { variant: 'MoveTableLine', mutates_doc: true, moves_selection: false, logged: true, journal: 'resolved', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'recorded', reach: 'table', reads_clock: false },
     SELECT_TABLE_LINES: { variant: 'SelectTableLines', mutates_doc: false, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt', reach: 'outside', reads_clock: false },
 };
 

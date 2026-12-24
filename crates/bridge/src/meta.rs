@@ -927,7 +927,7 @@ command_meta! {
     // Issue #1339 - from an open note too, like the other section commands.
     SetNoteNumbering { .. } => M::FORMAT.protection(P::Recorded) ; (numbering: T::Nested),
     GetTableFrames { .. } => M::QUERY ; (),
-    MoveTableLine { .. } => M::FORMAT.journal_resolved().reach(R::Table) ; (),
+    MoveTableLine { .. } => M::FORMAT.journal_resolved().protection(P::Recorded).reach(R::Table) ; (),
     SelectTableLines { .. } => M::SELECT.no_reveal().stored() ; (),
 }
 
