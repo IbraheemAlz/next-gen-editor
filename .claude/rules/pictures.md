@@ -35,6 +35,6 @@ paths:
   paste and drop differ only in where the caret goes first. Read first, then post caret and insert in one task.
 - **A drop** goes to `<FileMenu onDropPictures>`: a document among the files opens, else pictures go in at the
   pointer (`picture-drop.ts` `wayTo`: a header being edited gives way to the text that was dropped on).
-- **Crop mode is a layer of the shell** (`picture-crop-mode.ts`, `CropOverlay`): the engine hears of it once, at its
-  end (Enter, Escape, a click outside).
+- **Crop mode is the shell's** (`picture-crop-mode.ts`, `CropOverlay`): the engine hears of it once, when it ends.
+- **The arrows move a floating picture** (`image-keys.ts` `nudge`); a held key is one undo step (`undo_burst.rs`).
 - Roundtrip steps 265 (framing), 267 (description). e2e: `picture-{tools,places,alt-text,drop}`.
