@@ -23,6 +23,7 @@ const slot = (font_size: number, bold: boolean): BridgeSlotFormat =>
 const heading = {
     id: 'Heading1',
     name: 'Heading 1',
+    own: false,
     attrs: {
         color: { r: 0x2f, g: 0x54, b: 0x96, a: 255 },
         color_automatic: false,

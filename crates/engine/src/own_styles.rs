@@ -78,6 +78,9 @@ pub enum StyleRefusal {
     Circle,
     /// Issue #1300 — Word's own styles stay in every document.
     BuiltIn,
+    /// Issue #1400 — and keep their names: by the name `heading 1` alone Word
+    /// knows a heading, whatever its id is.
+    KeepsItsName,
 }
 
 /// The longest name Word takes, and what it takes in none: a comma divides a

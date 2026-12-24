@@ -89,12 +89,12 @@ fn ppr_change_and_rename_touch_one_child_each() {
 
     let doc = archive
         .document
-        .modify_style("Heading1", None, None, None, Some("Chapter".into()));
+        .modify_style("Quote2", None, None, None, Some("Chapter".into()));
     let (_, out) = save_styles(&archive, &doc);
     assert_eq!(
         out,
         STYLES_PATCH_XML.replacen(
-            r#"<w:name w:val="heading 1"/>"#,
+            r#"<w:name w:val="Zitat &amp; Quelle"/>"#,
             r#"<w:name w:val="Chapter"/>"#,
             1
         )

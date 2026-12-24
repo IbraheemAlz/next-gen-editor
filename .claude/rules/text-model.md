@@ -119,7 +119,8 @@ paths:
     are about the selected text alone.
   - A style goes (`DeleteStyle`, `style_family.rs`, #1300) with everything that names it: text, marks, recorded changes, the
     level of a list, `basedOn`, `next`; each takes the style it was based on, the text keeps what it says itself, and the writer
-    cuts out a style the document has no more. Both halves of a linked style go. Word's own stay (`is_own_style`). Every change
+    cuts out a style the document has no more. Both halves of a linked style go. Word's own stay (`is_own_style`)
+    and keep their names, by which Word knows them (`KeepsItsName`, #1400; no `<w:aliases>` yet). Every change
     of a definition passes `settled_change`: no style is based on itself or on one of its heirs, no name is taken twice.
     A recorded change read from a file stands in the model AND as bytes in the bag of its paragraph or run: whoever changes the
     record takes the bytes away (`without_change_fragment`, `drop_format_change_records`), and the writer spells it. Bytes that
