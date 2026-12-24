@@ -25,6 +25,7 @@ import {
     type StyleKind,
 } from '@nge/core';
 import { Dialog } from './Dialog';
+import { restarted } from './dialogAnswer';
 import { refusalText } from './ErrorToast';
 import { focusEditorInput } from './focus';
 import { t } from './language';
@@ -78,7 +79,8 @@ export const NewStyleDialog: Component<NewStyleDialogProps> = (props) => {
         on(
             () => props.open,
             (open) => {
-                if (open) begun = begin();
+                /* An engine that stops does not answer: the name is typed. */
+                if (open) begun = begin().catch(() => undefined);
             },
         ),
     );
@@ -101,11 +103,19 @@ export const NewStyleDialog: Component<NewStyleDialogProps> = (props) => {
     const create = async () => {
         if (asked) return;
         asked = true;
-        const evt = await ask().finally(() => (asked = false));
-        if (evt.type === 'ERROR') {
+        try {
+            const evt = await ask();
+            if (evt.type !== 'ERROR') {
+                close();
+                return;
+            }
             setMessage(refusalText(evt));
-            nameBox?.focus();
-        } else close();
+        } catch {
+            setMessage(restarted());
+        } finally {
+            asked = false;
+        }
+        nameBox?.focus();
     };
 
     const Styles = (list: { usual: string; styles: readonly StyleGalleryEntry[] }) => (

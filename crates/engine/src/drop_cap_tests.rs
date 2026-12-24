@@ -270,3 +270,43 @@ fn positions_follow_their_characters() {
         assert_eq!(site_of_capped.moved(&from, false), to, "{from:?}");
     }
 }
+
+/// Issue #1268 — what is selected of the first word is dropped together: the
+/// letters of an Arabic word are joined.
+#[test]
+fn the_selected_letters_of_the_first_word_go_together() {
+    let taken = |text: &str, selected: std::ops::Range<usize>| -> String {
+        let doc = doc([para(text), para("next")]);
+        let selected = selected.start as u32..selected.end as u32;
+        let site = doc
+            .drop_cap_site_of(&BlockPath::top(0), Some(selected))
+            .expect("a site");
+        let capped = doc
+            .try_set_drop_cap(&site, Some(&dropped(3)), |_, _| SIZE)
+            .expect("a change");
+        let back = set(&capped, 0, None).expect("the way back");
+        assert_eq!(texts(&back), texts(&doc), "and back");
+        let [cap, rest, _] = texts(&capped)[..] else {
+            panic!("a frame of its own");
+        };
+        assert_eq!(format!("{cap}{rest}"), text);
+        cap.to_owned()
+    };
+    let text = "هذه فقرة طويلة";
+    let word = "هذه".len();
+    assert_eq!(taken(text, 0..word), "هذه");
+    assert_eq!(taken(text, 0..word + 1), "هذه", "not the space behind it");
+    assert_eq!(taken(text, 0..4), "هذ", "a part of it");
+    assert_eq!(taken(text, 0..word + 5), "هذه", "no second word");
+    assert_eq!(taken("«هذه» فقرة", 0.."«هذه»".len()), "«هذه»");
+    assert_eq!(taken("كَتَبَ درسا", 0..2), "كَ", "a letter with its haraka");
+    /* The whole paragraph, or a place in it that is not its start: as without
+    a selection. */
+    for all in [0..text.len(), 0..0, 2..word, word..text.len()] {
+        assert_eq!(taken(text, all.clone()), "ه", "{all:?}");
+    }
+    assert_eq!(taken("هذه ", 0..word), "ه", "a paragraph of one word");
+    /* Wider than any column in that size. */
+    let long = format!("{} و", "ab".repeat(40));
+    assert_eq!(taken(&long, 0..80), "a");
+}

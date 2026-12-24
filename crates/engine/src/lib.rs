@@ -103,7 +103,9 @@ pub use bookmarks::{
 };
 /// Issue #866 — captions and the `SEQ` fields that number them.
 mod captions;
-pub use captions::{Caption, CaptionLabel, NumberLook};
+/// Issue #1249 — where places stand after an edit that moved blocks or cells.
+mod carried_places;
+pub use captions::{Caption, CaptionChapter, CaptionLabel, ChapterSeparator, NumberLook};
 /// Issue #1077 — the "Text Wrapping" break.
 mod clearing_break;
 pub use clearing_break::BreakClear;
@@ -179,6 +181,8 @@ pub use columns::{
 mod paragraph_run;
 /// Issues #1094 / #309 — plain text of several lines, pasted.
 mod paste_lines;
+/// Issue #1244 — items pasted into another list of the document.
+mod paste_list;
 /// Issues #1114 / #373 — where pasted text meets the paragraph it goes into.
 mod paste_seam;
 use paste_seam::Pasted;
@@ -367,6 +371,9 @@ mod list_format_tests;
 pub use heading_numbers::{HeadingNumbering, HeadingNumbers};
 #[cfg(test)]
 mod heading_numbers_tests;
+/// Issue #1250 — a level key where the list has no further level.
+mod list_levels;
+use list_levels::LevelStep;
 /// Issues #885 / #886 / #916 — how an item's number looks, where it stands
 /// and whether it shows.
 mod list_look;
@@ -616,6 +623,8 @@ mod tracked_table_tests;
 #[cfg(test)]
 mod tracked_tests;
 mod tracked_toc;
+#[cfg(test)]
+mod typing_beside_objects_tests;
 mod typing_format;
 #[cfg(test)]
 mod typing_format_tests;
@@ -676,6 +685,7 @@ pub use formula_doc::FORMULA_LEN;
 pub mod horizontal_line;
 pub mod html;
 /// Issue #836 — what a table's style makes of the text in its cells, in HTML.
+mod html_bookmark;
 mod html_cell_text;
 /// Issue #801 — a run's character style across the HTML clipboard.
 mod html_char_style;
@@ -767,6 +777,8 @@ pub mod run_content;
 pub mod snapshot;
 pub mod snapshot_parts;
 pub mod sort;
+/// Issue #1317 — `STYLEREF`: the chapter a page is in.
+pub mod style_ref;
 /// Issue #398 — the encoding of a text file.
 pub mod text_encoding;
 #[cfg(test)]
@@ -794,7 +806,7 @@ pub mod word_defaults;
 pub mod words;
 pub use fields::{
     FieldCodeRefusal, FieldEnv, FieldInstruction, FieldSite, FieldStory, FieldSwitch, PageContext,
-    TocCaptions, TocMarked, TocSwitches, TypedField, render_date_time_picture,
+    PageTexts, TocCaptions, TocMarked, TocSwitches, TypedField, render_date_time_picture,
 };
 pub use package::{MediaRef, PackageEntry, SourcePackage};
 pub use page_labels::PageLabels;
@@ -2375,6 +2387,14 @@ impl BlockPath {
         let mut steps = self.steps.clone();
         steps.pop();
         Self { steps }
+    }
+
+    /// The top-level block the path is in; `u32::MAX` for no path at all.
+    pub fn top_block_index(&self) -> u32 {
+        match self.steps.first() {
+            Some(PathStep::Block(n)) => *n,
+            _ => u32::MAX,
+        }
     }
 
     /// The path's final `Block`-step index, when one terminates the
@@ -6178,8 +6198,8 @@ impl Paragraph {
     }
 
     /// Issue #276 — the style typing at byte `at` produces (before any
-    /// sticky formatting): the character before `at`, or at the
-    /// paragraph start the character after it, never an inline-object anchor.
+    /// sticky formatting): that of [`Self::typing_donor`], without one the
+    /// paragraph mark's.
     pub fn typing_style_at(&self, at: u32) -> SpanStyle {
         /* Issue #293 — an empty paragraph has no neighbouring character:
         Word types with the paragraph MARK's run properties. */
@@ -6244,18 +6264,34 @@ impl Paragraph {
         }
     }
 
+    /// The character whose formatting text put at byte `off` goes on (issue
+    /// #276): the one in front of it, at the start of the paragraph the one
+    /// behind it.
+    ///
+    /// Issue #1238 — an object (picture, note reference, text box, formula —
+    /// its U+FFFC sentinel) is passed over: the text goes on behind it as in
+    /// front of it, and never takes the object's own look. What is typed
+    /// behind a footnote's number is not raised, and behind a picture it has
+    /// no `noProof`. `None` when there are only objects, or nothing: the
+    /// paragraph mark says how text looks here.
+    pub(crate) fn typing_donor(&self, off: u32) -> Option<u32> {
+        let (before, behind) = self.text.split_at(off as usize);
+        let before = before.char_indices().rev().map(|(i, _)| i as u32);
+        let behind = behind.char_indices().map(|(i, _)| off + i as u32);
+        before.chain(behind).find(|&at| !self.is_object(at))
+    }
+
+    /// Is the character at byte `at` an object, not text?
+    pub fn is_object(&self, at: u32) -> bool {
+        self.inline_objects
+            .binary_search_by_key(&at, |o| o.at)
+            .is_ok()
+    }
+
     /// Issue #276 — index of the style span text continues whose donor
     /// ([`Self::typing_donor`]) is the character at byte `donor`. `None` ⇒
     /// that character is unstyled, so the inserted text is too.
-    ///
-    /// An inline-object anchor (image, note reference, text box — its
-    /// U+FFFC sentinel) never passes its run formatting on: typing after
-    /// a footnote reference must not come out superscript, nor text after
-    /// a picture inherit its `noProof` / language tagging.
     fn span_to_continue(&self, donor: u32) -> Option<usize> {
-        if self.inline_objects.iter().any(|o| o.at == donor) {
-            return None;
-        }
         self.spans
             .iter()
             .position(|s| s.start <= donor && donor < s.end)
@@ -6279,8 +6315,8 @@ impl Paragraph {
             .filter(|&donor| self.is_beside(donor, at));
         let grow = donor.and_then(|donor| self.span_to_continue(donor));
         /* Issue #293 — an empty paragraph has no character to continue:
-        the typed text takes the paragraph mark's run properties. Issue
-        #898 — nor can a span grow over the formula it is typed behind. */
+        the typed text takes the paragraph mark's run properties. Issues
+        #898 / #1238 — nor can a span grow over the object it is typed behind. */
         let given = donor
             .is_none()
             .then(|| self.typing_style_at(at))
@@ -6306,9 +6342,9 @@ impl Paragraph {
         let len = text.len() as u32;
         let donor = grow.map(|i| self.spans[i].style.clone());
         /* Issues #477 / #481 — a span that STRADDLES the insertion
-        point without continuing over it (the character before is an
-        inline-object anchor, which never passes its formatting on —
-        see `span_to_continue`) splits around the unstyled new text.
+        point without continuing over it (it begins with the object in
+        front, which never passes its formatting on, see `typing_donor`)
+        splits around the new text.
         Leaving it alone kept its old `end`: the span then ended
         inside the inserted text (possibly mid-character, which
         panicked the layout's span slicing) and the text after the
@@ -7153,7 +7189,9 @@ impl Paragraph {
     /// This is the field-resolution splice primitive: the per-page
     /// reshape and the body substitution pass both run it on CLONES
     /// destined for layout — it deliberately does NOT set `dirty` or
-    /// clear `source_xml` (the model text is not being edited).
+    /// clear `source_xml` (the model text is not being edited). The source
+    /// markup goes along ([`SourceMarkup::note_replace`]): what is laid out
+    /// is read like any other text.
     pub fn with_spliced_range(&self, start: u32, end: u32, replacement: &str) -> Paragraph {
         let start = self.snap_offset(start);
         let end = self.snap_offset(end).max(start);
@@ -7181,6 +7219,13 @@ impl Paragraph {
         };
         let mut out = self.clone();
         out.text = text;
+        SourceMarkup::note_replace(
+            &mut out.source_markup,
+            self.text.len() as u32,
+            start,
+            end,
+            rep_len,
+        );
         out.spans = self
             .spans
             .iter()
@@ -11709,10 +11754,8 @@ impl DocumentTree {
 
     /// Issue #42 — demote (`delta > 0`) or promote (`delta < 0`) the
     /// outline level of every list paragraph the range spans. Clamped to
-    /// `0..=8` — Word's nine stock outline levels, all synthesized up
-    /// front by [`numbering::stock_bullet_levels`] /
-    /// [`numbering::stock_number_levels`], so a bumped `ilvl` always
-    /// resolves against a real level definition. Paragraphs with no
+    /// `0..=8`, Word's nine outline levels; where the list has fewer, the key
+    /// leads elsewhere ([`Self::level_step`]). Paragraphs with no
     /// `list_item` (not in a list) are left untouched — this is a no-op
     /// on plain body text, matching the Tab-key contract in the shell.
     pub fn change_list_level_on_range(
@@ -11736,7 +11779,16 @@ impl DocumentTree {
         delta: i8,
     ) -> Option<Self> {
         let (start, end) = order_positions(start, end);
-        let mut blocks = self.blocks.clone();
+        /* Issue #1250 — an item on the last level of its list moves itself. */
+        let indented =
+            self.try_change_settings(start.clone(), end.clone(), &mut |para, _| ParagraphPatch {
+                start: match self.level_step(para, delta) {
+                    LevelStep::Indent(start) => Ask::Is(start),
+                    _ => Ask::Leave,
+                },
+                ..ParagraphPatch::default()
+            });
+        let mut blocks = indented.as_ref().unwrap_or(self).blocks.clone();
         /* Issue #630 — a level change is direct formatting (Word writes
         the paragraph's own `<w:numPr>` for it), whether the list came
         from the paragraph or from its style. */
@@ -11746,10 +11798,20 @@ impl DocumentTree {
             let Some(item) = para.list_item else {
                 return false;
             };
-            let ilvl = (i16::from(item.ilvl) + i16::from(delta)).clamp(0, 8) as u8;
-            if ilvl == item.ilvl {
-                return false;
-            }
+            /* One step a key: the item as it was says which, not the one that
+            has just moved. */
+            let was = self.paragraph_at_path(&paths[k]);
+            let ilvl = match was.map_or(LevelStep::Stays, |p| self.level_step(p, delta)) {
+                LevelStep::Stays | LevelStep::Indent(_) => return false,
+                LevelStep::Style(id) => {
+                    para.style_id = Some(id.to_owned());
+                    para.direct_overrides.list_item = None;
+                    cascade.recompute(para, &self.style_defaults);
+                    para.resolved_marker = None;
+                    return true;
+                }
+                LevelStep::Level(ilvl) => ilvl,
+            };
             /* Issue #1224 — a heading's level is its style's: a Heading 1 one
             level deeper is a Heading 2 (Word for the web). */
             if let Some(style) = self.style_of_level(para, ilvl) {
@@ -11772,7 +11834,7 @@ impl DocumentTree {
             true
         });
         if !changed {
-            return None;
+            return indented;
         }
         /* Document-wide marker refresh — counters reset at the top
         because the changed range might appear in the middle. */
@@ -12970,7 +13032,7 @@ impl DocumentTree {
         let blocks_in = roomy.as_deref().unwrap_or(blocks_in);
         let fitted = crate::nesting::fit_fragment_at(blocks_in, &target);
         let new_text = |b: &Block| match b {
-            Block::Paragraph(p) => Block::Paragraph(strip_section_marker(p.clone())),
+            Block::Paragraph(p) => Block::Paragraph(p.clone().pasted()),
             table => table.clone(),
         };
         let pasted = fitted.iter().map(new_text).collect();
@@ -17449,15 +17511,15 @@ mod tests {
         assert_eq!(p.style_at(9), SpanStyle::default());
     }
 
-    /// Issues #477 / #481 (nightly `snapshot_decode`) — typing right after
-    /// an inline anchor that sits INSIDE a styled span (an endnote
-    /// reference inserted mid-word) splits that span around the unstyled
-    /// new text. The span used to keep its old end: it ended inside the
-    /// inserted text — mid-character after a combining mark, which
-    /// panicked the layout's span slicing — and the text after the
+    /// Issues #477 / #481 (nightly `snapshot_decode`) — typing right after an
+    /// inline anchor that BEGINS a styled span (an endnote reference and the
+    /// italic text behind it, plain text in front, issue #1238) splits that
+    /// span around the plain new text. The span used to keep its old end: it
+    /// ended inside the inserted text — mid-character after a combining mark,
+    /// which panicked the layout's span slicing — and the text after the
     /// insertion lost its formatting.
     #[test]
-    fn typing_after_an_anchor_inside_a_span_splits_the_span() {
+    fn typing_after_an_anchor_that_begins_a_span_splits_the_span() {
         let mut d = DocumentTree::from_text("ab\u{FFFC}cd");
         let italic = SpanStyle {
             italic: Some(true),
@@ -17476,7 +17538,7 @@ mod tests {
                 drawing: None,
             }];
             p.spans = vec![StyleRun {
-                start: 0,
+                start: 2,
                 end: 7,
                 style: italic.clone(),
             }];
@@ -17493,7 +17555,7 @@ mod tests {
         assert_eq!(p.text, "ab\u{FFFC}x \u{301}ycd");
         let len = typed.len() as u32;
         let edges: Vec<(u32, u32)> = p.spans.iter().map(|s| (s.start, s.end)).collect();
-        assert_eq!(edges, vec![(0, 5), (5 + len, 7 + len)]);
+        assert_eq!(edges, vec![(2, 5), (5 + len, 7 + len)]);
         for s in &p.spans {
             assert!(p.text.is_char_boundary(s.start as usize));
             assert!(p.text.is_char_boundary(s.end as usize));

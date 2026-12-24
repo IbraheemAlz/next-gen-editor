@@ -65,7 +65,7 @@ export const TextToTableDialog: Component<TextToTableDialogProps> = (props) => {
         <ConvertDialog
             open={props.fields !== undefined}
             title={t('Convert Text to Table')}
-            command="CONVERT_TEXT_TO_TABLE"
+            data-nge-command="CONVERT_TEXT_TO_TABLE"
             onClose={props.onClose}
             apply={apply}
             input={() => [kind(), other(), columns()]}

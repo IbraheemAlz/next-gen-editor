@@ -101,8 +101,10 @@ export function runVisualDiffHarness(testCase: string): void {
     canvas.id = 'doc';
     canvas.width = w;
     canvas.height = h;
-    canvas.style.cssText =
-        `display:block;width:${w}px;height:${h}px;background:#fff;image-rendering:pixelated;`;
+    /* No size in the style: the engine makes the canvas as large as the page
+       (A4 is 595.3 pt wide, so 596 px), and shown in 595 px every picture lost
+       the column in its middle, a letter's stem or a line of a table. */
+    canvas.style.cssText = 'display:block;background:#fff;image-rendering:pixelated;';
     /* Prepend so the canvas sits at the viewport origin regardless of the
        (hidden) #root that precedes it in the document. */
     document.body.prepend(canvas);

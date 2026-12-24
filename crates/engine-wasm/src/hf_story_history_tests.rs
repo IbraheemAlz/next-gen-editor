@@ -217,6 +217,9 @@ fn redo_of_a_section_break_in_front_follows_the_section() {
         },
     );
     assert_eq!(story(&entered), ("hdr1".into(), 1, 1));
+    /* With its place recorded the step leads out of the header (issue #1259);
+    a session from before that keeps the header open. */
+    e.undo_carets.clear();
     let redone = apply(&mut e, Command::Redo);
     assert_eq!(e.undo.current().effective_sections().len(), 3);
     assert_eq!(

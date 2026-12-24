@@ -178,12 +178,13 @@ test('an Arabic report: its numbers first, right of the text', async ({ page }) 
     await page.getByRole('menuitemradio', { name: '١, ١.١, ١.١.١' }).first().click();
     expect(await markers(page)).toEqual(['١', '١.١', '٢']);
 
-    /* The number at the margin, the text left of it, both levels. */
+    /* The number at the margin, the text left of it, both levels; the bar ends
+     * where the text does (#1233). */
     const pt = (await page.evaluate(() => (window.devicePixelRatio || 1) * 96)) / 72;
     const right = (595.3 - 72) * pt;
     for (const [at, room] of [[0, 21.6], [1, 28.8]] as const) {
         const text = await caretRectAt(page, block(at));
-        expect((right - text.x) / pt).toBeCloseTo(room, 0);
+        expect((right - text.x - text.w) / pt).toBeCloseTo(room, 0);
     }
 
     await choose(page, 'الفصل ١, ١.١, ١.١.١');

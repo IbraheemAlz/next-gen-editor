@@ -1488,8 +1488,8 @@ pub enum Command {
     ///   { delta: 1 }` over the selection, or, for a caret on the FIRST
     ///   item of its list, `ShiftListIndent { delta: 1 }` (the whole list
     ///   moves); Shift+Tab → `ChangeListLevel { delta: -1 }`. Inside a
-    ///   table cell too (a level-0 item's Shift+Tab, which moves no level,
-    ///   goes to the previous cell);
+    ///   table cell too (an item with no level and no step to give back,
+    ///   issue #1250, leaves Shift+Tab to the table: the previous cell);
     /// - otherwise, caret in a table cell → `MoveCaret { NextCell |
     ///   PrevCell }` (Tab past the last cell appends a row);
     /// - otherwise, caret in a list item: Tab → `InsertText "\t"` (Word
@@ -1676,6 +1676,10 @@ pub enum Command {
         /// Beside the picture at this place instead of what is selected.
         #[serde(default)]
         picture: Option<LogicalPos>,
+        /// Issue #1035 — count in chapters that begin with a heading of this
+        /// level, 1 to 9: the reply says the chapter's number too.
+        #[serde(default)]
+        chapter: Option<u8>,
     },
     /// Issue #866 — Word's Insert Caption: a paragraph in the `Caption`
     /// style with the label, its next number (a `SEQ` field) and `text`,
@@ -1692,6 +1696,9 @@ pub enum Command {
         without_label: bool,
         #[serde(default)]
         picture: Option<LogicalPos>,
+        /// Issue #1035 — count in its chapter: "2-1".
+        #[serde(default)]
+        chapter: Option<CaptionChapter>,
     },
     /// Issue #866 — a table of figures at the caret: a `TOC` field that
     /// lists the captions of one label with their pages (Word's
@@ -2345,6 +2352,21 @@ pub enum Command {
         numbering: NoteNumbering,
         whole_document: bool,
     },
+    /// Issue #1322 — whether the engine says what the caret meets (letters,
+    /// words, lines, what was selected, headings, cells, links, tracked
+    /// changes) in [`crate::Event::Announcement`]s with `spoken` parts, one
+    /// per command. Off until it is sent, again after a recovery: a choice of
+    /// this browser, no part of the document. Replies
+    /// [`crate::Event::SelectionChanged`].
+    SetCaretReading {
+        on: bool,
+        /// Forward, the letter or word the caret went over is said, as
+        /// VoiceOver does on a Mac; absent: the one it stands in front of
+        /// now, as every screen reader on Windows and Linux does.
+        #[serde(default)]
+        #[tsify(optional)]
+        passed: bool,
+    },
 }
 
 /// Issue #1339 — how the footnotes or the endnotes are numbered: what
@@ -2396,6 +2418,33 @@ pub enum ReferenceContent {
     NoteNumber,
     /// A note's number, set like a note mark.
     NoteMark,
+}
+
+/// Issue #1035 — the number of the chapter in front of a caption's own.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub struct CaptionChapter {
+    /// The heading a chapter begins with: 1 is Heading 1, 9 the last.
+    pub level: u8,
+    pub separator: ChapterSeparator,
+}
+
+/// Issue #1035 — what stands between a chapter's number and the one counted
+/// in it (Word's five).
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum ChapterSeparator {
+    /// 2-1
+    #[default]
+    Hyphen,
+    /// 2.1
+    Period,
+    /// 2:1
+    Colon,
+    /// 2—1
+    EmDash,
+    /// 2–1
+    EnDash,
 }
 
 /// Issue #866 — how a caption writes its number: the `\*` switch of its
@@ -3013,7 +3062,9 @@ pub enum HeaderFooterArea {
 /// shell-injected clock (`h:mm am/pm`), `FileName` the document name
 /// the shell opened / will save (`OpenDocument.name`), `Author` the
 /// `docProps/core.xml` creator. Issue #827 — `LongDate` today's date with the
-/// month's name, `HijriDate` the same in the Umm al-Qura calendar.
+/// month's name, `HijriDate` the same in the Umm al-Qura calendar. Issue #1317
+/// — `ChapterTitle` the text of the Heading 1 the place is under, in a header
+/// or a footer the one of each page.
 #[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub enum FieldKind {
@@ -3026,6 +3077,7 @@ pub enum FieldKind {
     Author,
     LongDate,
     HijriDate,
+    ChapterTitle,
 }
 
 /// Issue #81 — the `TOC` field switches [`Command::InsertToc`] authors.

@@ -59,7 +59,7 @@ test('the first Arabic letter sends every empty place to the right', async ({ pa
     await goesRight('a text box', 'ص');
 });
 
-test.fixme('#1245: a line that begins with a bracket, a quotation mark or a number goes to the right with its first Arabic letter', async ({
+test('#1245: a line that begins with a bracket, a quotation mark or a number goes to the right with its first Arabic letter', async ({
     page,
 }) => {
     for (const line of ['(ملاحظة) نص', '«اقتباس» نص', '1. بند', '24/12/2026 تاريخ', '٢٥ ريالا']) {
@@ -117,6 +117,29 @@ test('the sign that ends a line is drawn, left of the last letter (#508)', async
         const word = await place(page, i, line, line.slice(0, 3));
         expect(end.right, `«${sign}» of «${line}» stands left of its words`).toBeLessThan(word.left);
         expect((await ink(page, end)).length, `«${sign}» of «${line}» is drawn`).toBeGreaterThan(0);
+    }
+});
+
+/* Issue #1314: a picture of the page had the words behind an equation thinner. */
+test('the words on both sides of an equation are equally black', async ({ page }) => {
+    await blank(page);
+    const words = ['اب', 'ab'];
+    for (const word of words) {
+        await type(page, `${word} `);
+        await keys(page, 'Alt+Equal');
+        await page.keyboard.type('x+y');
+        await keys(page, 'Escape');
+        await type(page, ` ${word}\n`);
+    }
+    for (const [n, word] of words.entries()) {
+        const text = `${word} \uFFFC ${word}`;
+        const black = async (from: number): Promise<number> => {
+            const shapes = await ink(page, await place(page, n, text, word, from));
+            return shapes.reduce((sum, shape) => sum + shape.black, 0);
+        };
+        const first = await black(0);
+        expect(first, word).toBeGreaterThan(20);
+        expect(await black(word.length + 1), word).toBe(first);
     }
 });
 
