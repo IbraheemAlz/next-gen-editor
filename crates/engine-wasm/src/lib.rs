@@ -12539,9 +12539,9 @@ impl Engine {
                 /* Issue #53 — `None` resolves to the engine's LIVE
                 caret, which the serialized queue guarantees reflects
                 any `PlaceCaretAtPoint`/`SetSelection` posted before
-                this insert. An explicit `at` stays honoured for the
-                harness / API callers, and `None` with no selection at
-                all keeps the Phase-1 contract (append at end of
+                this insert. An explicit `at` says where only while
+                there is no selection (`put_over_selection`), and `None`
+                without one keeps the Phase-1 contract (append at end of
                 document, emits TextInserted). */
                 match self.resolve_interactive_insert_at(at) {
                     Some(p) => self.do_insert_text_interactive(p, text),
