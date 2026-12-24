@@ -346,9 +346,8 @@ fn a_text_form_field_keeps_what_is_set_for_it_but_its_macros() {
         <w:r><w:fldChar w:fldCharType=\"end\"/></w:r>";
     let source = doc_of(field);
     let p = source.blocks[0].as_paragraph().unwrap();
-    let field = p.fields[0].source.as_deref().expect("its source");
     let copier = ObjectCopier::new(&source, &StoryPart::Body);
-    let bytes = copier.form(field).expect("it travels");
+    let bytes = copier.form(&p.fields[0]).expect("it travels");
     let target = DocumentTree::default();
     let pasted = ObjectPaster::new(&target).form(&bytes).expect("pasted");
     assert!(pasted.is_current(&p.fields[0].instruction));

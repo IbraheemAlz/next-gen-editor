@@ -1409,10 +1409,18 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   + `</w:fldSimple>`, or a complex field's source prologue (begin run —
   `<w:ffData>` included — through the separate run; the markers captured
   inside it are dropped, the bytes carry them) + its end run. The writer
-  (`open_field` / `close_field`) re-emits them while the live instruction
-  equals `FieldSource::instruction` and outside a `<w:del>`; a
-  `<w:fldSimple>` only while its element nests with every regenerated
+  (`open_field` / `close_field`) re-emits them; a `<w:fldSimple>` only
+  outside a `<w:del>` and while its element nests with every regenerated
   wrapper (`simple_field_nests`), else the complex form.
+  **An edited code changes its own letters in those bytes (issue #274):
+  `writer::field_code`.** `ffData`, the name bookmark, `fldLock` / `dirty`,
+  rsids, run looks, the spaces around the code and the runs of a field nested
+  in it stay; the patched bytes are read back and written only when they say
+  exactly the new code, else the standard form is built (a nested field that
+  comes or goes). Never drop a `Field::source` because the code changed: its
+  `instruction` says what the BYTES say. In right-to-left text the engine
+  marks its runs (`fields::marked_right_to_left`, #827). Harness:
+  `tools/roundtrip` step 221.
 - **Field results are replaced, never their neighbours (issues #695 /
   #696 / #697).** DATE / TIME pictures render through ONE renderer,
   `fields::render_date_time_picture` (ECMA-376 §17.16.4.1: `d`…`dddd`,

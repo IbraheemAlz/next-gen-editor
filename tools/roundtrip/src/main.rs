@@ -38,6 +38,7 @@ mod complex_script;
 mod content_controls;
 mod default_char_style;
 mod default_style;
+mod field_codes;
 mod field_updates;
 mod formulas;
 mod inline_spans;
@@ -586,6 +587,8 @@ fn run_default() -> Result<()> {
     page_numbers::run_page_numbers_roundtrip()?;
     /* Step 220 — issue #862: content controls and their values. */
     content_controls::run_content_controls_roundtrip()?;
+    /* Step 221 — issue #274: the edited code of a field. */
+    field_codes::run_field_codes_roundtrip()?;
 
     println!("\nPASS");
     Ok(())

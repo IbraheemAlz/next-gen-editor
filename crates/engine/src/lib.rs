@@ -4266,10 +4266,9 @@ pub struct Field {
 /// `<w:ffData>` (a `FORMTEXT` with a result), rsids, the instruction runs
 /// with their spacing — and its end run.
 ///
-/// Verified: the writer uses the bytes only while the field's live
-/// `instruction` still equals the one they produced; an edited
-/// instruction regenerates the standard complex form. The result runs in
-/// between always regenerate from the text.
+/// `instruction` is what the bytes say, the field's own one what they have to
+/// say: the writer puts the letters that differ into them (issue #274). The
+/// result runs in between always regenerate from the text.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
 #[serde(default)]
 pub struct FieldSource {

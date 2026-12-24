@@ -33,8 +33,8 @@ const MAX_FORM: usize = 64 << 10;
 pub trait ObjectWriter {
     fn object(&self, object: &InlineObject) -> Option<Vec<u8>>;
 
-    /// What `field`, a text form field, was read from.
-    fn form(&self, field: &FieldSource) -> Option<Vec<u8>>;
+    /// What `field`, a text form field, was read from, its code as it is now.
+    fn form(&self, field: &Field) -> Option<Vec<u8>>;
 }
 
 /// Reads what an [`ObjectWriter`] wrote. Its input is as untrusted as all
@@ -107,9 +107,10 @@ impl<'a> Objects<'a> {
     pub(crate) fn form(&self, field: &Field) -> String {
         let mut out = String::new();
         if field.keyword() == "FORMTEXT"
-            && let (Some(write), Some(source)) = (self.write, field.source.as_deref())
+            && field.source.is_some()
+            && let Some(write) = self.write
             && self.one_more()
-            && let Some(bytes) = write.form(source).filter(|bytes| bytes.len() <= MAX_FORM)
+            && let Some(bytes) = write.form(field).filter(|bytes| bytes.len() <= MAX_FORM)
         {
             push_attr(&mut out, FORM, &crate::base64::encode(&bytes));
         }

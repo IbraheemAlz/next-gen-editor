@@ -16,6 +16,7 @@ use quick_xml::events::Event;
 use quick_xml::reader::Reader;
 use std::ops::Range;
 
+use super::field_code::in_place;
 use super::ppr_splice::splice_rpr;
 use super::rpr_children;
 use crate::schema::ct_rpr::{mark_rpr_style, unmodeled_rpr_children};
@@ -36,15 +37,7 @@ pub(super) fn form_field_xml(
     if let Some(style) = style {
         runs = formatted(runs, style);
     }
-    let (from, to) = if in_del {
-        ("w:instrText", "w:delInstrText")
-    } else {
-        ("w:delInstrText", "w:instrText")
-    };
-    Some(
-        runs.replace(&format!("<{from}"), &format!("<{to}"))
-            .replace(&format!("</{from}>"), &format!("</{to}>")),
-    )
+    Some(in_place(runs.into(), in_del).into_owned())
 }
 
 /// `runs` with every difference between `style` and what their last run says

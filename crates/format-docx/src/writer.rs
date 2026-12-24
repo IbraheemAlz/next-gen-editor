@@ -88,6 +88,9 @@ mod drawing;
 #[path = "writer_links.rs"]
 mod links;
 
+/// Issues #246 / #274 — a field's opening from its source, an edited code in it.
+#[path = "writer_field_code.rs"]
+mod field_code;
 /// Issues #275 / #1014 — the runs of a legacy check box or list.
 #[path = "writer_form_field.rs"]
 mod form_field;
@@ -2991,43 +2994,33 @@ fn run_collecting_notes<T>(
     })
 }
 
-/// Issue #246 — open a local field in its source form when the source
-/// bytes still spell its instruction ([`engine::FieldSource`]): a
-/// `<w:fldSimple>` start tag (only when the element nests with every
-/// wrapper the writer emits around it, see [`simple_field_nests`]) or
-/// the complex field's source prologue. Otherwise, and inside a
-/// `<w:del>` (the prologue would need `w:delInstrText`), the standard
-/// complex prologue. Returns the closing bytes to pair with it.
+/// Issue #246 — open a local field in its source form
+/// ([`engine::FieldSource`]), its code as it is now ([`field_code`]): a
+/// `<w:fldSimple>` start tag, only when the element nests with every wrapper
+/// the writer emits around it (see [`simple_field_nests`]), or the complex
+/// field's source prologue. Else the standard complex prologue. Returns the
+/// closing bytes to pair with it.
 fn open_field<'a>(
     f: &'a Field,
     para: &Paragraph,
     in_del: bool,
     out: &mut String,
 ) -> Option<&'a [u8]> {
-    /* Issue #384 — a prologue read inside a `<w:del>` spells its code
-    `<w:delInstrText>`: usable exactly where it was read. */
-    let src = f.source.as_deref().filter(|s| {
-        const DEL: &[u8] = b"<w:delInstrText";
-        let del_form = s.open.windows(DEL.len()).any(|w| w == DEL);
-        in_del == del_form && s.is_current(&f.instruction) && !s.open.is_empty()
-    });
-    let simple = |s: &engine::FieldSource| s.open.starts_with(b"<w:fldSimple");
-    match src {
-        Some(s) if simple(s) && simple_field_nests(f, para) => {
-            push_utf8(&s.open, out);
-            Some(s.close.as_slice())
-        }
-        Some(s) if !simple(s) => {
-            push_utf8(&s.open, out);
-            (!s.close.is_empty()).then_some(s.close.as_slice())
-        }
-        /* No source form, a changed instruction, or a simple field that
-        would cross a wrapper: the standard complex form. */
-        _ => {
-            emit_field_prologue(&f.instruction, in_del, out);
-            None
-        }
+    if let Some(s) = f.source.as_deref()
+        && (!field_code::is_simple(s) || simple_field_nests(f, para))
+        && let Some(open) = field_code::opening(s, &f.instruction, in_del)
+    {
+        out.push_str(&open);
+        return (!s.close.is_empty()).then_some(s.close.as_slice());
     }
+    emit_field_prologue(&f.instruction, in_del, out);
+    None
+}
+
+/// The opening of the field `f` from its source, outside a tracked deletion,
+/// its code as it is now ([`field_code`]).
+pub(crate) fn field_opening(f: &Field) -> Option<Cow<'_, str>> {
+    field_code::opening(f.source.as_deref()?, &f.instruction, false)
 }
 
 /// Issue #246 — close a field opened by [`open_field`].
@@ -3065,16 +3058,14 @@ fn simple_field_nests(f: &Field, para: &Paragraph) -> bool {
 }
 
 /// Issue #81 — one end of a multi-paragraph field. Issue #384 — in its
-/// source form when it has one: a Head's verbatim prologue while the
-/// instruction is unchanged, a Tail's end run.
+/// source form when it has one: a Head's prologue ([`field_code`]), a
+/// Tail's end run.
 fn emit_span_event(f: &Field, out: &mut String) {
     let src = f.source.as_deref();
     match f.span {
-        Some(engine::FieldSpan::Head) => match src {
-            Some(s) if s.is_current(&f.instruction) && !s.open.is_empty() => {
-                push_utf8(&s.open, out)
-            }
-            _ => emit_field_prologue(&f.instruction, false, out),
+        Some(engine::FieldSpan::Head) => match field_opening(f) {
+            Some(open) => out.push_str(&open),
+            None => emit_field_prologue(&f.instruction, false, out),
         },
         Some(engine::FieldSpan::Tail) => match src {
             Some(s) if !s.close.is_empty() => push_utf8(&s.close, out),

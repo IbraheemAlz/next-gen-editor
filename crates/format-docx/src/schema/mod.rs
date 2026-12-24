@@ -18,7 +18,7 @@ pub mod drawing;
 pub(crate) mod drawing_patch;
 #[cfg(test)]
 mod drawing_patch_tests;
-mod drawing_places;
+pub(crate) mod drawing_places;
 pub mod family;
 pub mod grab_bag;
 pub(crate) mod mce;

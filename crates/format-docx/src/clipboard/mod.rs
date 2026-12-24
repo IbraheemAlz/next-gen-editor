@@ -24,7 +24,7 @@ use crate::schema::family::NsFamily;
 use crate::writer::{self, push_escaped_attr};
 use engine::html_object::ObjectWriter;
 use engine::media::MAX_CLIPBOARD_MEDIA_BYTES;
-use engine::{DocumentTree, FieldSource, InlineKind, InlineObject};
+use engine::{DocumentTree, Field, InlineKind, InlineObject};
 use filter::{Markup, Place, filtered};
 use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap};
@@ -220,10 +220,10 @@ impl ObjectWriter for ObjectCopier<'_> {
     }
 
     /// The field around a character that stands for its text.
-    fn form(&self, field: &FieldSource) -> Option<Vec<u8>> {
-        let open = std::str::from_utf8(&field.open).ok()?;
-        let close = std::str::from_utf8(&field.close).ok()?;
-        let runs = [open, "<w:r><w:t>x</w:t></w:r>", close].concat();
+    fn form(&self, field: &Field) -> Option<Vec<u8>> {
+        let open = writer::field_opening(field)?;
+        let close = std::str::from_utf8(&field.source.as_deref()?.close).ok()?;
+        let runs = [&open, "<w:r><w:t>x</w:t></w:r>", close].concat();
         Some(self.leaving(&runs, Vec::new())?.0)
     }
 }

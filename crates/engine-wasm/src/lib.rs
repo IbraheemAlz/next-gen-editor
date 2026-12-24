@@ -16855,6 +16855,9 @@ impl Engine {
                 return Event::error_kind(kind, format!("SetFieldInstruction: {refusal}"));
             }
         };
+        if instruction == field.instruction {
+            return self.selection_changed();
+        }
         if self.story_active() {
             let Some(temp) = self.story_doc() else {
                 return self.story_vanished();

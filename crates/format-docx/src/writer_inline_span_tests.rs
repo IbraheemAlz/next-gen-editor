@@ -721,11 +721,11 @@ fn restamped_simple_field_keeps_its_form_and_the_bookmark_after_it() {
     );
 }
 
-/// A changed instruction regenerates the standard complex form (the
-/// source bytes spell the old one).
+/// Issue #274 — a changed instruction stands in the element that spelled the
+/// old one.
 #[test]
-fn simple_field_with_a_new_instruction_regenerates() {
-    let (_, archive) = open(FLD_SIMPLE_P);
+fn simple_field_with_a_new_instruction_stays_simple() {
+    let (xml, archive) = open(FLD_SIMPLE_P);
     let mut doc = archive.document.clone();
     let Some(engine::Block::Paragraph(mut p)) = doc.blocks.get(0).cloned() else {
         panic!("paragraph");
@@ -734,13 +734,8 @@ fn simple_field_with_a_new_instruction_regenerates() {
     p.dirty = true;
     p.source_xml = None;
     doc.blocks.set(0, engine::Block::Paragraph(p));
-    let out = save(&archive, &doc);
-    assert!(!out.contains("<w:fldSimple"), "{out}");
-    assert!(
-        out.contains(r#"<w:fldChar w:fldCharType="begin"/>"#),
-        "{out}"
-    );
-    assert!(out.contains(r#"w:name="_GoBack""#), "{out}");
+    let want = xml.replacen(r"FILENAME   \* MERGEFORMAT", "PAGE", 1);
+    assert_eq!(save(&archive, &doc), want);
 }
 
 /// A `<w:fldSimple>` that would cross a regenerated wrapper (a hyperlink
