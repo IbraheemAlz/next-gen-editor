@@ -4,9 +4,9 @@ use serde::{Deserialize, Serialize};
 use tsify_next::Tsify;
 
 use crate::common::{
-    Alignment, BlockPath, BridgeColumn, Color, Direction, DocFormat, FontPriority, ImageWrapMode,
-    LogicalPos, LogicalRange, Point, Rect, RendererDowngrade, TextBoxHop, UnderlineStyle,
-    VerticalScript,
+    Alignment, BlockPath, BridgeColumn, BridgeWatermark, Color, Direction, DocFormat, FontPriority,
+    ImageWrapMode, LogicalPos, LogicalRange, Point, Rect, RendererDowngrade, TextBoxHop,
+    UnderlineStyle, VerticalScript,
 };
 
 /// A command issued to the engine. Serialized internally-tagged
@@ -226,7 +226,20 @@ pub enum Command {
     ExportPdf {
         conformance: PdfConformance,
     },
-    CloseDocument,
+    /// Issues #338 / #399 — leave the open document for a new blank one
+    /// (File > New and File > Close are the same command): one empty
+    /// paragraph, a fresh undo stack, no retained package, no name.
+    ///
+    /// `defaults` is the host's page setup for the blank page (the same
+    /// [`DocumentDefaults`] it hands to [`Command::OpenDocument`]), so a
+    /// host that works on US Letter gets a Letter page. Additive: a
+    /// journal row or a caller that says only `{ "type":
+    /// "CLOSE_DOCUMENT" }` decodes with `None` = the engine default (A4).
+    CloseDocument {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        defaults: Option<DocumentDefaults>,
+    },
 
     /* Editing */
     DeleteRange {
@@ -976,6 +989,16 @@ pub enum Command {
         range: LogicalRange,
         multiplier: f32,
     },
+    /// Issue #815 — set the space above (`<w:spacing w:before>`) and / or
+    /// below (`w:after`) every paragraph the range reaches, in points
+    /// (0 ..= 1584). `None` leaves that gap as it is; `0` is a value (it
+    /// holds the style's gap off). A command that changes nothing takes no
+    /// undo step.
+    SetParagraphSpacing {
+        range: LogicalRange,
+        before_pt: Option<f32>,
+        after_pt: Option<f32>,
+    },
     /// Sprint 6 (UI Edition) — set `<w:pPr><w:shd w:fill>` paragraph
     /// background colour. `None` clears the shading.
     SetParagraphShading {
@@ -1218,6 +1241,296 @@ pub enum Command {
         rows: u32,
         cols: u32,
     },
+    /// Issue #847 — Word's three ways back to plain formatting, on the
+    /// engine's LIVE selection: Clear All Formatting (the toolbar), Ctrl+Space
+    /// (characters) and Ctrl+Q (paragraphs). The rules (what goes, what
+    /// stays, when a paragraph is included) are `engine::ClearScope`'s. A
+    /// bare caret: `All` / `Paragraph` act on its paragraph, `Character`
+    /// arms the next text typed. One undo step; nothing changed, none.
+    /// Replies `SelectionChanged`; no selection is a typed `Event::Error`.
+    ClearFormatting {
+        scope: ClearFormattingScope,
+    },
+    /// Issue #847 — the Format Painter's pick-up (Ctrl+Alt+C): remember the
+    /// formatting of the live selection, or of the text a bare caret would
+    /// type (`engine::CopiedFormat`). Changes no document. Kept by the
+    /// engine (logged, and in every snapshot, so a recovery still has it)
+    /// until the next one or a new document. Replies `SelectionChanged`.
+    CopyFormatting,
+    /// Issue #847 — paint the copied formatting onto the live selection
+    /// (the painter's drop, Ctrl+Alt+V); a bare caret paints the word it
+    /// stands in or touches. One undo step; nothing copied, or nothing
+    /// changed: none. Replies `SelectionChanged`.
+    PasteFormatting,
+    /// Issue #847 — Change Case on the live selection, or on the word a bare
+    /// caret stands in (`engine::LetterCase`). One undo step; formatting,
+    /// links and comments follow their letters, and review mode records a
+    /// replacement. Replies `SelectionChanged`.
+    ChangeCase {
+        to: LetterCaseChange,
+    },
+    /// Issue #848 — what a formatting key does to the engine's LIVE
+    /// selection (body, story, cell rectangle): one command per key, so a
+    /// key pressed right after typing never acts on the shell's lagging
+    /// mirror. One undo step; nothing changed, none. A bare caret's size
+    /// step arms the next text typed. Replies `SelectionChanged`.
+    FormatSelection {
+        op: SelectionFormat,
+    },
+    /// Issue #850 — Go to page: put the caret at the start of page `page`'s
+    /// first body line. `page` is the 1-based PHYSICAL page, the number
+    /// the status bar counts ("Page 3 of 12"), not the formatted number a
+    /// restarted section prints.
+    ///
+    /// A page the viewport cull has not laid out yet is laid out first
+    /// (the engine's one lazy expansion routine). An open header / footer,
+    /// note or text box is left, exactly as a click in the body does. A
+    /// page the document does not have answers `Event::Error { kind:
+    /// OutOfRange }` naming the page count and changes nothing. Replies
+    /// `SelectionChanged` (revealed).
+    GoToPage {
+        page: u32,
+    },
+
+    /// Issues #850 / #846 — the document's outline: every heading of the
+    /// body in document order (path, level, text, number) and every
+    /// bookmark a list shows. The one query behind the navigation pane and
+    /// the link dialog's "Headings and Bookmarks" tab. A pure read; replies
+    /// [`crate::Event::DocumentOutline`].
+    GetDocumentOutline,
+
+    /// Issue #845 — the live selection as text for the search box: a short
+    /// stretch of one paragraph that a search finds again. A pure read;
+    /// replies [`crate::Event::FindSeed`].
+    GetFindSeed,
+
+    /// Issue #845 — search the whole document (table cells, text boxes,
+    /// headers and footers, footnotes and endnotes): how many matches
+    /// `query` has, which one is selected, and `rows` rows of the results
+    /// list from `first_row` on (at most 500 in one reply; the count is
+    /// always exact). A pure read of the model, so it is complete before the
+    /// document is laid out. Replies [`crate::Event::FindResults`]; ask
+    /// again when `SelectionChanged.document_revision` moves.
+    Find {
+        query: FindQuery,
+        first_row: u32,
+        rows: u32,
+    },
+
+    /// Issue #845 — where the matches on the pages `first_page` ..=
+    /// `last_page` (0-based) stand. Reads those pages only, so it costs
+    /// nothing extra on a long document. A page past the laid-out ones has
+    /// none yet. Replies [`crate::Event::FindHighlights`].
+    GetFindHighlights {
+        query: FindQuery,
+        first_page: u32,
+        last_page: u32,
+    },
+
+    /// Issue #845 — select one match and reveal it: past the laid-out pages,
+    /// in a table cell, or in another story, which is then the one being
+    /// edited (`SelectionChanged.editing_story`; a match in the body leaves
+    /// a header). Replies `SelectionChanged`, with the selection where it
+    /// was when there is no match to go to.
+    GoToMatch {
+        query: FindQuery,
+        to: MatchTarget,
+    },
+
+    /// Issue #845 — replace the match the selection covers exactly; the
+    /// caret is then behind the new text, so `GoToMatch { to: Next }` goes
+    /// on from it. Changes nothing when the selection is no match. The new
+    /// text takes the formatting of the first character it replaces and,
+    /// unless `query.match_case`, its capitals; review mode records it.
+    /// One undo step of its own. Replies `SelectionChanged` with `replaced`.
+    ReplaceMatch {
+        query: FindQuery,
+        replacement: String,
+    },
+
+    /// Issue #845 — replace every match, in every story, as ONE undo step.
+    /// A match the document's protection does not let the user change is
+    /// left alone and counted. Replies `SelectionChanged` with `replaced`.
+    ReplaceAllMatches {
+        query: FindQuery,
+        replacement: String,
+    },
+    /// Issue #846 — make the live selection a link, or change the link the
+    /// caret touches or the selection lies in (its text keeps the formatting
+    /// it had). With a collapsed caret outside a link a new one is inserted
+    /// there. The caret goes to the link's end; one undo step. Refused with
+    /// `InvalidArgument` for an address no editor may open.
+    SetLink {
+        /// Where the link goes; absent keeps the edited link's address (only
+        /// the text changes).
+        #[serde(default)]
+        #[tsify(optional)]
+        target: Option<LinkAddress>,
+        /// The text it shows; absent (or empty) keeps the text there is, and
+        /// a new link at the caret shows its address, a heading its text.
+        #[serde(default)]
+        #[tsify(optional)]
+        text: Option<String>,
+    },
+    /// Issue #846 — the link the caret touches, or every link the selection
+    /// reaches, becomes plain text; the text stays.
+    RemoveLink,
+    /// Issue #846 — what [`Command::SetLink`] would act on, for the link
+    /// dialog. A pure read; replies [`crate::Event::LinkContext`].
+    GetLinkContext,
+    /// Issue #149 — the link under a point of page `page` (page-local device
+    /// px), in the story a click there would reach, without moving the caret.
+    /// A pure read; replies [`crate::Event::LinkTarget`].
+    ResolveLinkAtPoint {
+        page: u32,
+        at: Point,
+    },
+    /// Issues #149 / #850 — put the caret at a place of the document and
+    /// reveal it: a followed link, an entry of the navigation pane. Leaves a
+    /// header, note or text box; lays the document out as far as needed. A
+    /// place that is gone is `NoSuchTarget`.
+    GoToPlace {
+        place: DocumentPlace,
+    },
+    /// Issue #860 — the colour of every page (`<w:background w:color>` with
+    /// `<w:displayBackgroundShape/>`); absent takes it away. One undo step,
+    /// none when the pages already look like that. Never tracked, as in
+    /// Word. Replies `SelectionChanged` (`page_marks`).
+    SetPageColor {
+        color: Option<Color>,
+    },
+    /// Issue #860 — the text watermark of every section, as Word writes it:
+    /// a shape in each header the pages use (a section without one gets an
+    /// empty header for it; the text of a header stays). It replaces the
+    /// watermark there is; absent only takes that away. Replies
+    /// `SelectionChanged` (`page_marks`).
+    SetWatermark {
+        watermark: Option<BridgeWatermark>,
+    },
+    /// Issue #860 — Word's horizontal line (full width, 1.5 pt, grey) at
+    /// the caret, in place of the selection. The caret stands after it.
+    InsertHorizontalLine,
+}
+
+/// Issue #847 — which formatting a [`Command::ClearFormatting`] clears.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum ClearFormattingScope {
+    /// The toolbar's Clear All Formatting.
+    All,
+    /// Ctrl+Space.
+    Character,
+    /// Ctrl+Q.
+    Paragraph,
+}
+
+/// Issue #847 — what a [`Command::ChangeCase`] makes of the letters.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum LetterCaseChange {
+    /// Shift+F3: the next of lowercase, capitalized, UPPERCASE.
+    Cycle,
+    Sentence,
+    Lower,
+    Upper,
+    EachWord,
+    Toggle,
+}
+
+/// Issue #848 — what a [`Command::FormatSelection`] does.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum SelectionFormat {
+    /// Sides of the PAGE: each paragraph's direction decides whether that
+    /// is its start or its end. The alignment keys toggle, as in Word for
+    /// the web: when every paragraph is aligned so already they go back to
+    /// their start side, and that side's own key makes them justified.
+    /// `SetParagraphAlign`, the toolbar's command, never toggles.
+    AlignLeft,
+    AlignCenter,
+    AlignRight,
+    AlignJustify,
+    /// The next / previous half-inch stop; a list item's level.
+    IndentMore,
+    IndentLess,
+    SpacingSingle,
+    SpacingOneAndHalf,
+    SpacingDouble,
+    /// On; off when every paragraph already shows that kind of list.
+    BulletList,
+    NumberedList,
+    /// The next / previous size of the size list, each run from its own.
+    FontLarger,
+    FontSmaller,
+    /// One point up / down.
+    FontPointUp,
+    FontPointDown,
+}
+
+/// Issue #845 — what to look for, and how strictly. The matching rules are
+/// the engine's (`engine::find`): letters compare without regard to case,
+/// the kashida never counts, accents always do.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub struct FindQuery {
+    pub text: String,
+    /// Capitals count.
+    #[serde(default)]
+    #[tsify(optional)]
+    pub match_case: bool,
+    /// Neither end of a match lies inside a word.
+    #[serde(default)]
+    #[tsify(optional)]
+    pub whole_words: bool,
+    /// Arabic vowel marks (harakat, tanween, shadda, the small alef) and
+    /// Hebrew points count.
+    #[serde(default)]
+    #[tsify(optional)]
+    pub match_harakat: bool,
+    /// ا أ إ آ are one letter, so are ي ى and ة ه.
+    #[serde(default)]
+    #[tsify(optional)]
+    pub same_letters: bool,
+}
+
+/// Issue #845 — which match [`Command::GoToMatch`] goes to.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum MatchTarget {
+    /// The first one that starts at or after the start of the selection,
+    /// from the document's start when none does: what typing in the search
+    /// box does, so a longer query stays on the match it was on.
+    #[default]
+    FromSelection,
+    /// The next one after the selection, the first after the last.
+    Next,
+    /// The one before the selection, the last before the first.
+    Previous,
+    /// The one with this place in the results list.
+    Index { index: u32 },
+}
+
+/// Issues #846 / #149 — a place inside the document.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum DocumentPlace {
+    /// A bookmark; `_top` is the start of the document.
+    Bookmark { name: String },
+    /// A heading ([`crate::OutlineHeading::path`]).
+    Heading { path: BlockPath },
+}
+
+/// Issue #846 — where a link goes ([`Command::SetLink`]).
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum LinkAddress {
+    /// An absolute address with its scheme (`https://…`, `mailto:…`).
+    Url { url: String },
+    /// A heading gets a hidden `_Hlk…` bookmark when it has none.
+    Place { place: DocumentPlace },
 }
 
 /// Issue #708 — the band a [`Command::EnterHeaderFooter`] resolved to:
@@ -1493,9 +1806,14 @@ pub struct ClientCapabilities {
 }
 
 /// Target PDF/A (or PDF/X, PDF/UA) conformance level for `ExportPdf`.
-#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug)]
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub enum PdfConformance {
+    /// Issue #849 — no conformance target: an ordinary PDF, what File >
+    /// Print hands to the browser's print dialog. A conforming profile
+    /// refuses what its colour rules forbid (a CMYK JPEG is left out of
+    /// every one of them); a page that is only printed must not lose it.
+    Plain,
     A1b,
     A2u,
     X3,
@@ -1582,6 +1900,11 @@ pub struct BridgeParaPropertiesPatch {
     pub indent_end_pt: Option<f32>,
     /// Positive = first-line indent, negative = hanging.
     pub first_line_pt: Option<f32>,
+    /// Issue #815 — the space above / below the style's paragraphs.
+    #[serde(default)]
+    pub space_before_pt: Option<f32>,
+    #[serde(default)]
+    pub space_after_pt: Option<f32>,
     pub shading: Option<Color>,
 }
 
@@ -1656,7 +1979,7 @@ pub enum FontSlot {
 }
 
 /// unchanged. The resolved counterpart is [`crate::TextAttrs`].
-#[derive(Serialize, Deserialize, Tsify, Clone, Debug)]
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub struct TextAttrsPatch {
     pub bold: Option<bool>,
@@ -1682,6 +2005,28 @@ pub struct TextAttrsPatch {
     #[serde(default)]
     #[tsify(optional)]
     pub font_slot: Option<FontSlot>,
+    /// Issues #857 / #855 — hidden text, character spacing, scale and
+    /// position; they apply to text of every script, whatever `font_slot`
+    /// says. Additive: absent = unchanged.
+    #[serde(default)]
+    #[tsify(optional)]
+    pub effects: Option<TextEffectsPatch>,
+}
+
+/// Issues #857 / #855 — a sparse patch of [`crate::TextEffects`]; values
+/// outside Word's range are held inside it.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Default)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(default)]
+pub struct TextEffectsPatch {
+    #[tsify(optional)]
+    pub hidden: Option<bool>,
+    #[tsify(optional)]
+    pub spacing_pt: Option<f32>,
+    #[tsify(optional)]
+    pub scale_pct: Option<f32>,
+    #[tsify(optional)]
+    pub position_pt: Option<f32>,
 }
 
 /// Stable identifier for a paragraph in the document model.
@@ -1860,6 +2205,42 @@ mod tests {
         assert_eq!(evt["priorities"][1]["script"], "Arabic");
     }
 
+    /// Issue #845 — a query is its text; every option is off until it is
+    /// named. The targets are tagged like every bridge enum.
+    #[test]
+    fn find_wire_shapes() {
+        let find: Command = serde_json::from_value(serde_json::json!({
+            "type": "FIND",
+            "query": { "text": "cat" },
+            "first_row": 0,
+            "rows": 50,
+        }))
+        .expect("decodes");
+        let Command::Find { query, .. } = find else {
+            panic!("expected Find");
+        };
+        assert_eq!(
+            query,
+            FindQuery {
+                text: "cat".into(),
+                ..FindQuery::default()
+            }
+        );
+        for (to, wire) in [
+            (
+                MatchTarget::FromSelection,
+                serde_json::json!({ "type": "FROM_SELECTION" }),
+            ),
+            (MatchTarget::Next, serde_json::json!({ "type": "NEXT" })),
+            (
+                MatchTarget::Index { index: 3 },
+                serde_json::json!({ "type": "INDEX", "index": 3 }),
+            ),
+        ] {
+            assert_eq!(serde_json::to_value(to).expect("encodes"), wire);
+        }
+    }
+
     /// Issue #221 — `OpenDocument` grew `defaults`; the pre-#221 wire
     /// shape (no `defaults` key at all) must still decode, as `None`
     /// (⇒ `format_docx::read_docx` behaviour, unchanged).
@@ -1902,5 +2283,56 @@ mod tests {
                 ..
             } if n == "report.docx"
         ));
+    }
+
+    /// Issue #399 — `CLOSE_DOCUMENT` gained the host's page setup. The
+    /// shape every journal and client wrote before (`{ type }` alone) keeps
+    /// decoding, and a close without defaults keeps writing it.
+    #[test]
+    fn close_document_accepts_the_legacy_unit_shape() {
+        let legacy: Command =
+            serde_json::from_value(serde_json::json!({ "type": "CLOSE_DOCUMENT" }))
+                .expect("legacy shape decodes");
+        assert!(matches!(legacy, Command::CloseDocument { defaults: None }));
+        assert_eq!(
+            serde_json::to_value(&legacy).unwrap(),
+            serde_json::json!({ "type": "CLOSE_DOCUMENT" })
+        );
+
+        let letter: Command = serde_json::from_value(serde_json::json!({
+            "type": "CLOSE_DOCUMENT",
+            "defaults": { "page_size": "Letter" },
+        }))
+        .expect("issue #399 shape decodes");
+        assert!(matches!(
+            letter,
+            Command::CloseDocument {
+                defaults: Some(DocumentDefaults {
+                    page_size: Some(DefaultPageSize::Letter),
+                    widow_control: None,
+                }),
+            }
+        ));
+    }
+
+    /// Issue #849 / #850 — the wire shapes the shell sends for Print and
+    /// Go to page.
+    #[test]
+    fn print_and_go_to_page_wire_shapes() {
+        let print: Command = serde_json::from_value(serde_json::json!({
+            "type": "EXPORT_PDF",
+            "conformance": "Plain",
+        }))
+        .expect("decodes");
+        assert!(matches!(
+            print,
+            Command::ExportPdf {
+                conformance: PdfConformance::Plain
+            }
+        ));
+        let go: Command =
+            serde_json::from_value(serde_json::json!({ "type": "GO_TO_PAGE", "page": 40 }))
+                .expect("decodes");
+        assert!(matches!(go, Command::GoToPage { page: 40 }));
     }
 }

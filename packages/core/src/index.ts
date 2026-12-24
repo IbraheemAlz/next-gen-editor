@@ -49,6 +49,20 @@ export { createEditorState } from './createEditorState';
 /* Issue #748 — Ctrl+Alt+1 / 2 / 3: the heading shortcut table. */
 export { headingShortcut, styleShortcutLabel } from './styleShortcuts';
 export type { StyleKeyEvent } from './styleShortcuts';
+/* Issue #848 - the formatting shortcuts, and the keys that open a dialog. */
+export {
+    FORMAT_SHORTCUT_IDS,
+    formatShortcut,
+    formatShortcutLabel,
+    onApple,
+    withShortcut,
+} from './formatShortcuts';
+export type { FormatKeyEvent, FormatShortcutAction, FormatShortcutId } from './formatShortcuts';
+export { onUiRequest, requestUi } from './uiRequests';
+export type { UiRequest } from './uiRequests';
+/* Issue #847 - the Format Painter's state. */
+export { createFormatPainter, formatPainterFor } from './formatPainter';
+export type { FormatPainter, PainterMode } from './formatPainter';
 export { errorCommand } from './errorCommand';
 export type { ErrorEventLike } from './errorCommand';
 export type {
@@ -73,13 +87,21 @@ export {
 export type { ScrollView, ViewBox } from './caretReveal';
 
 /* Issue #678 - a shortcut chord, or AltGr typing a character? */
+export { openExternalLink, normalizeLinkAddress, shownAddress } from './linkAddress';
+export type { TypedLinkAddress } from './linkAddress';
 export { shortcutChord, typesAltGrCharacter } from './keyChord';
 export type { ChordKeyEvent, ShortcutChord } from './keyChord';
+
+/* Issue #850 - the pages the document has (`pageCount()`), and which page a
+ * point is on. */
+export { pageIndexAt } from './pageStack';
+export type { PageCount, PageStack } from './pageStack';
 
 /* Issue #737 - page 0's width at 100 % zoom, from the engine's page size. */
 export { pageWidthAt100Css } from './pageWidth';
 
 export { createFontRegistry, normalizeScriptDefaults, SCRIPT_KEYS } from './createFontRegistry';
+export type { OnDemandFont } from './onDemandFonts';
 export type {
     FontRegistry,
     FontDescriptor,
@@ -151,6 +173,9 @@ export type { RecoveryNotice, RecoveryNoticeKind, RecoveryNoticeOptions } from '
 /* Issue #485 - the writer's save report (`lastSaveNotes()`), worded. */
 export { describeSaveNote, saveNoteCount, saveNoteKind, saveNotices } from './saveNotes';
 
+/* Issue #190 - what a PDF export or a print left out (`lastExportNotes()`), worded. */
+export { describeExportNote, exportNotices, isMissingFromExport } from './exportNotes';
+
 /* Issue #616 - the pictures a paste left behind (`lastPasteNotes()`), worded. */
 export {
     MAX_CLIPBOARD_MEDIA_BYTES,
@@ -158,6 +183,9 @@ export {
     pasteNotices,
     pictureNotPastedCount,
 } from './pasteNotes';
+
+/* Issue #861 - text no font here has (`FontRegistry.unavailable()`), worded. */
+export { describeMissingText, missingFontNotice } from './missingFontNotice';
 
 /* Issue #500 - the engine's layout caches (`layoutCacheStats()`), worded. */
 export {
@@ -188,14 +216,20 @@ export type {
     ReadWarningKind,
     SaveNote,
     SaveNoteKind,
+    ExportNote,
+    ExportNoteKind,
     PictureNotPasted,
     PictureSkipReason,
     ProtectionMode,
     PackageLimitsOverride,
     TextAttrsPatch,
+    TextEffectsPatch,
     UnderlineStyle,
     VerticalScript,
     FormattingToggle,
+    ClearFormattingScope,
+    LetterCaseChange,
+    SelectionFormat,
     FontSlot,
     Alignment,
     Direction,
@@ -233,6 +267,7 @@ export type {
     Color,
     Script,
     TextAttrs,
+    TextEffects,
     AttrsMixed,
     FontSource,
     FontSubstitution,
@@ -251,14 +286,17 @@ export type {
     A11yObjectKind,
     A11yObjectRef,
     AnnouncementPriority,
+    BridgePageMarks,
     BridgeSectionGeometry,
     BridgeColumn,
+    BridgeWatermark,
     BridgeCellProperties,
     TableCellAddress,
     BridgeTabStop,
     BridgeTabKind,
     BridgeTabLeader,
     BridgeIndent,
+    BridgeParagraphSpacing,
     BridgeStyleProperties,
     BridgeSpanStylePatch,
     BridgeParaPropertiesPatch,
@@ -267,6 +305,17 @@ export type {
     CommentHighlight,
     StyleGalleryEntry,
     StylePreview,
+    OutlineHeading,
+    FindQuery,
+    FindRow,
+    FindPageHighlights,
+    MatchTarget,
+    ReplaceReport,
+    OutlineBookmark,
+    DocumentPlace,
+    LinkAddress,
+    LinkDestination,
+    LinkInfo,
 } from './types';
 
 /* Issue #312 - a zoom keeps the caret (or the viewport centre) where it is:

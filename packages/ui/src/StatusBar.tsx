@@ -3,6 +3,8 @@
  * affordances. Sprint 8 (UI Edition) consolidates several pieces
  * that previously lived in disparate toolbar slots:
  *
+ *   - Issue #850 — "Page 3 of 12", and the box behind it that goes to a
+ *     page (`PageCounter`).
  *   - Live paragraph / word / character counts from `state.stats()`.
  *     EngineStats was extended this sprint to carry these fields.
  *   - BCP-47 language tag picker (`en-US`, `ar-EG`, …) dispatching
@@ -19,8 +21,9 @@
  * Component is purely visual; mutations all go through the SDK
  * commands or the embedded `ZoomControls` / `SettingsMenu`.
  */
-import { createEffect, createSignal, onCleanup, type Component } from 'solid-js';
+import { createEffect, createSignal, onCleanup, type Accessor, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState } from '@nge/core';
+import { PageCounter } from './PageCounter';
 import { ZoomControls } from './ZoomControls';
 import { SettingsMenu } from './SettingsMenu';
 import { ProtectionBadge } from './ProtectionBadge';
@@ -43,6 +46,9 @@ const LANGUAGES: { value: string; label: string }[] = [
 export interface StatusBarProps {
     /** Stats polling cadence in ms. Default 1500. */
     pollMs?: number;
+    /** Issue #850 — the page the user is looking at, 1-based (the host owns
+     *  the scrolling). Default: the caret's page. */
+    pageInView?: Accessor<number | undefined> | undefined;
 }
 
 export const StatusBar: Component<StatusBarProps> = (props) => {
@@ -83,6 +89,7 @@ export const StatusBar: Component<StatusBarProps> = (props) => {
     return (
         <div class="nge-statusbar" role="status">
             <div class="nge-statusbar__group">
+                <PageCounter pageInView={props.pageInView} />
                 {/* Phase 3 (#40) — 1-based "Sec i/n" from the caret's
                     SelectionChanged.section_geometry read-back. */}
                 <span class="nge-statusbar__stat" title="Section (caret) / total sections">
@@ -128,7 +135,7 @@ export const StatusBar: Component<StatusBarProps> = (props) => {
                     {state.renderer() === 'vello' ? '⚡ Vello' : '🎨 Canvas2D'}
                 </span>
 
-                <ZoomControls bindShortcuts={false} />
+                <ZoomControls />
 
                 <SettingsMenu />
             </div>

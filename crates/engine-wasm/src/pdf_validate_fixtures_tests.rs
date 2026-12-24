@@ -92,7 +92,9 @@ fn assert_exports_cleanly(engine: &Engine, label: &str) {
         format_pdf::PdfProfile::A2u,
     ] {
         match engine.do_export_pdf(profile) {
-            Event::PdfExported { bytes, pages: n } => {
+            Event::PdfExported {
+                bytes, pages: n, ..
+            } => {
                 assert!(
                     bytes.starts_with(b"%PDF"),
                     "{label} {profile:?}: missing %PDF header"

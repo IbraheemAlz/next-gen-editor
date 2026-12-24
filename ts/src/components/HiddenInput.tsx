@@ -6,9 +6,16 @@
  * (pointer-events:none). `beforeinput` is captured and mapped to engine
  * commands; the textarea itself never accumulates text. */
 import { createEffect, onCleanup, onMount } from 'solid-js';
-import { headingShortcut, shortcutChord } from '@nge/core';
+import {
+    formatPainterFor,
+    headingShortcut,
+    requestUi,
+    shortcutChord,
+    type EngineHandle,
+} from '@nge/core';
+import { linkDialogFor } from '@nge/ui';
 import type { EngineClient } from '../engine/engine-client';
-import type { Command, Event, FormattingToggle, MoveDirection } from '../engine/types';
+import type { Command, Event, MoveDirection } from '../engine/types';
 import type { EngineStore } from '../state/engine-store';
 import {
     activeStoryForKeys,
@@ -22,6 +29,7 @@ import {
 } from '../state/engine-store';
 import { editShortcut } from '../input/edit-shortcuts';
 import {
+    caretAtEdge,
     isModifierOnly,
     pictureSelection,
     planImageKey,
@@ -77,6 +85,17 @@ function mapInputEventToCommand(e: InputEvent): Command | null {
 export function HiddenInput(props: { client: EngineClient; store: EngineStore }) {
     let ref: HTMLTextAreaElement | undefined;
 
+    /* Issue #846 — a selected picture is the shell's; the link dialog asks
+       the engine about its selection. */
+    const linkDialog = linkDialogFor(props.client as unknown as EngineHandle);
+    linkDialog.beforeShow = () => {
+        const img = selectedImageForKeys();
+        if (!img || !storyMatches(img, activeStoryForKeys())) return;
+        void props.client.dispatch(pictureSelection(img)).catch((err: unknown) => {
+            console.error('select the picture failed', err);
+        });
+    };
+
     /* Track the textarea to the caret so OS IME popups anchor at the caret. */
     createEffect(() => {
         const c = props.store.caret();
@@ -111,7 +130,9 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
        [role="dialog"] ancestor test. */
     const FOCUS_SINK =
         'input, textarea, select, option, label, ' +
-        '[contenteditable="true"], [role="dialog"], .nge-dialog-overlay';
+        '[contenteditable="true"], [role="dialog"], .nge-dialog-overlay, ' +
+        /* Issue #845 — a click in the Navigation pane keeps the focus there. */
+        '.nge-navigation';
     const onPointerUp = (e: PointerEvent): void => {
         const t = e.target;
         if (t instanceof Element && t.closest(FOCUS_SINK)) return;
@@ -189,6 +210,13 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
     const onKeyDown = (e: KeyboardEvent): void => {
         if (e.isComposing) return;
 
+        /* Issue #847 — Escape puts an armed Format Painter down, before it
+           means anything else (leave the picture, leave the header). */
+        if (e.key === 'Escape' && formatPainterFor(props.client).cancel()) {
+            e.preventDefault();
+            return;
+        }
+
         /* Issue #44 — any real keyboard interaction (typing, navigation,
            deletion) means the user is working with the text caret, so
            deselect any inline image whose resize handles are showing.
@@ -209,8 +237,21 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
            keeps the caret overlay hidden until the engine placed the caret,
            so the stale caret never flashes. The story is the one the next
            command runs in: a click that is still entering the picture's
-           story counts as entered. */
-        if (!isModifierOnly(e.key)) {
+           story counts as entered.
+
+           Issue #848 — a formatting key formats the picture's own paragraph
+           and keeps the object selection (`postFormatting`).
+
+           Issue #846 — Ctrl+K before the picture's own keys: a selected
+           picture stays selected and is what the link goes on. */
+        const shortcut = editShortcut(e);
+        if (shortcut === 'link') {
+            e.preventDefault();
+            linkDialog.show();
+            return;
+        }
+        const formats = headingShortcut(e) !== undefined || typeof shortcut === 'object';
+        if (!isModifierOnly(e.key) && !formats) {
             const img = selectedImageForKeys();
             const res = img
                 ? runImageKey(
@@ -377,25 +418,23 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
         }
 
         /* Issue #748 — Ctrl+Alt+1 / 2 / 3 (Cmd+Option on a Mac) apply
-           Heading 1 / 2 / 3 (Word for the web; Google Docs agrees). Posted
-           synchronously with no range: the engine styles the paragraph of
-           its LIVE caret, never the mirror's. */
+           Heading 1 / 2 / 3 (Word for the web; Google Docs agrees), and
+           Ctrl+Alt+0 Normal. Posted synchronously with no range: the engine
+           styles the paragraph of its LIVE caret, never the mirror's. */
         const heading = headingShortcut(e);
         if (heading) {
             e.preventDefault();
-            void props.client.dispatch({
-                type: 'APPLY_STYLE',
-                range: undefined,
-                style_id: heading,
-            });
+            postFormatting({ type: 'APPLY_STYLE', range: undefined, style_id: heading });
             return;
         }
         /* The Ctrl / Cmd shortcuts (one table, `input/edit-shortcuts.ts`).
-           A press that is none of them - an AltGr character above all
-           (issue #678) - is left alone: the textarea types it and
+           Issue #848 — many are the browser's too (Ctrl+L the address bar,
+           Ctrl+D a bookmark, Ctrl+R a reload), so the default is prevented
+           for every row, also when the command will do nothing (a protected
+           document). A press that is none of them - an AltGr character above
+           all (issue #678) - is left alone: the textarea types it and
            `beforeinput` delivers it. The default Ctrl+V is handled by the
            `onPaste` handler below via the native `paste` event. */
-        const shortcut = editShortcut(e);
         if (!shortcut) return;
         e.preventDefault();
         switch (shortcut) {
@@ -416,18 +455,33 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
                     caret: props.store.caretLogical,
                 });
                 break;
+            case 'font-dialog':
+                requestUi(props.client, shortcut);
+                break;
             default:
-                toggleFormat(shortcut);
+                /* A formatting key — issue #286: posted synchronously with
+                   NO state read. The engine resolves it against its own live
+                   selection and style; the mirror lags the reply at typing
+                   speed, so toggling against it lost the second Ctrl+B of
+                   "Ctrl+B, type, Ctrl+B, type". */
+                postFormatting(shortcut);
         }
     };
 
-    /* Ctrl/Cmd+B/I/U — issue #286: posted synchronously with NO state
-       read. The engine derives the target from its own style at the live
-       caret (+ any armed pending style); the mirrored `attrsAtCaret()`
-       lags the reply at typing speed, so toggling against it lost the
-       second Ctrl+B of "Ctrl+B, type, Ctrl+B, type". */
-    const toggleFormat = (attr: FormattingToggle): void => {
-        void props.client.dispatch({ type: 'TOGGLE_FORMATTING', attr });
+    /* A formatting key with a picture object-selected means the paragraph
+       the picture stands in, while the engine's caret is wherever it was
+       before the click (issue #554): the picture becomes the engine's
+       selection first, and stays selected. A key that types (a no-break
+       space) types behind it, like a letter (issue #780). */
+    const postFormatting = (cmd: Command): void => {
+        const picture = selectedImageForKeys();
+        if (picture && cmd.type === 'INSERT_TEXT') {
+            if (!storyMatches(picture, activeStoryForKeys())) return;
+            leaveImageSelection(props.client.dispatch(caretAtEdge(picture, 'after')));
+        } else if (picture && !selectPictureInEngine(picture)) {
+            return;
+        }
+        void props.client.dispatch(cmd);
     };
 
     /* §12 — clipboard. The native copy/cut/paste events fire inside a
@@ -460,7 +514,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
        `null` when the picture cannot be addressed (a text-box picture outside
        the active story): then nothing is copied - never the stale text
        selection. */
-    const selectPictureForClipboard = (picture: SelectedImageForKeys): Promise<Event> | null => {
+    const selectPictureInEngine = (picture: SelectedImageForKeys): Promise<Event> | null => {
         if (!storyMatches(picture, activeStoryForKeys())) return null;
         return props.client.dispatch(pictureSelection(picture));
     };
@@ -468,7 +522,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
     const onCopy = (e: ClipboardEvent): void => {
         e.preventDefault();
         const picture = selectedImageForKeys();
-        if (picture && !selectPictureForClipboard(picture)) return;
+        if (picture && !selectPictureInEngine(picture)) return;
         /* Issue #57 — cache hit: setData synchronously, no await, no
            focus dependency. A miss falls through to the #48 async path
            unchanged. */
@@ -512,7 +566,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
            the delete's reply. */
         const picture = selectedImageForKeys();
         if (picture) {
-            const selected = selectPictureForClipboard(picture);
+            const selected = selectPictureInEngine(picture);
             if (!selected) return;
             selected
                 .then(async (evt) => {

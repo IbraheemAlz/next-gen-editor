@@ -296,8 +296,8 @@ fn the_balance_never_runs_a_column_past_the_page() {
 }
 
 /// The balance re-stacks blocks with the gaps the flow placed them with:
-/// `space_after` of a block + `space_before` of the next in one column; a
-/// block opening a column takes no `space_before` (as in the flow).
+/// the larger of `space_after` of a block and `space_before` of the next in
+/// one column (issue #826); a block opening a column takes no `space_before` (as in the flow).
 #[test]
 fn the_balance_keeps_paragraph_spacing() {
     let geom = a4_geometry();
@@ -313,16 +313,16 @@ fn the_balance_keeps_paragraph_spacing() {
     assert_eq!(b.len(), 4);
     let top = b[0].origin().y;
     assert_eq!(top, 6.0, "the section's first block keeps its space before");
-    /* Two blocks per column: 50 + (10 + 6) + 50 each. */
+    /* Two blocks per column: 50 + max(10, 6) + 50 each. */
     assert_eq!(b[0].origin().x, b[1].origin().x);
     assert_eq!(b[2].origin().x, b[3].origin().x);
     assert!(b[2].origin().x > b[0].origin().x);
-    assert_eq!(b[1].origin().y, top + 50.0 + 16.0, "column 1 keeps the gap");
+    assert_eq!(b[1].origin().y, top + 50.0 + 10.0, "column 1 keeps the gap");
     assert_eq!(b[2].origin().y, top, "column 2 opens at the section top");
-    assert_eq!(b[3].origin().y, top + 50.0 + 16.0, "column 2 keeps the gap");
+    assert_eq!(b[3].origin().y, top + 50.0 + 10.0, "column 2 keeps the gap");
     assert_eq!(
         cursor,
-        top + 116.0 + 10.0,
+        top + 110.0 + 10.0,
         "the next section opens below the deepest column and its space after"
     );
 }

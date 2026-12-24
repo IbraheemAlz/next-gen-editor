@@ -192,12 +192,22 @@ pub fn render_canvas2d(
                 let Some(font) = resolve_font(&run.font) else {
                     continue;
                 };
+                if font.is_color() {
+                    crate::color_canvas::paint_run(ctx, &font, run)?;
+                    continue;
+                }
                 let rgb = paint_rgb(&run.paint);
                 let crop = push_clips.last().copied();
                 /* Issue #436 — past the mask rasterizer's cap the glyph is
-                filled from its outline instead of being skipped. Issue #856
-                — so is turned / scaled text, which a blit cannot follow. */
-                if crate::outline::use_outline(run.px_size) || !transforms.is_empty() {
+                filled from its outline instead of being skipped. So is one
+                a mask cannot show: one that stands in another's box (issue
+                #858), a horizontally scaled one (#855: a mask has the
+                glyph's own width), turned / scaled text (#856). */
+                if run.overlaps
+                    || crate::outline::use_outline(run.px_size)
+                    || run.x_scale != 1.0
+                    || !transforms.is_empty()
+                {
                     for g in &run.glyphs {
                         match crate::outline::glyph_path(
                             &font,
@@ -205,6 +215,7 @@ pub fn render_canvas2d(
                             run.px_size,
                             (g.x, g.y),
                             run.faux_italic,
+                            run.x_scale,
                         ) {
                             Ok(path) => fill_outline(
                                 ctx,
@@ -238,7 +249,7 @@ pub fn render_canvas2d(
                     }
                 }
             }
-            DisplayCmd::DrawPageCard { rect } => {
+            DisplayCmd::DrawPageCard { rect, color } => {
                 /* Phase 6c multi-canvas — the page card's white fill +
                 drop shadow are now drawn by the wrapping
                 `.editor-page` CSS element (each page is its own DOM
@@ -248,8 +259,15 @@ pub fn render_canvas2d(
                 shadow — Canvas2D's `shadow*` would blur outside the
                 canvas bounds (which are sized exactly to the page)
                 and clip invisibly. */
-                ctx.set_fill_style_str("#ffffff");
+                let paper = Paint::solid(*color);
+                ctx.set_fill_style_str(&css_color(&paper));
                 ctx.fill_rect(rect.x0, rect.y0, rect.width(), rect.height());
+                /* Issue #860 — the element's white shows through the clear
+                box a glyph blit leaves: on coloured paper every run is
+                composited instead. */
+                if paint_rgb(&paper) != [0xff; 3] {
+                    painted.add(*rect);
+                }
             }
             DisplayCmd::DrawImage {
                 rect,
@@ -398,7 +416,14 @@ fn run_bbox(run: &GlyphRun) -> Option<Rect> {
         y1 = y1.max(g.y);
     }
     let pad = f64::from(run.px_size);
-    Some(Rect::new(x0 - pad, y0 - 2.0 * pad, x1 + pad, y1 + pad))
+    let wide = pad * f64::from(run.x_scale.max(1.0));
+    /* To the right the last glyph itself: an emoji is 1.25 em wide. */
+    Some(Rect::new(
+        x0 - wide,
+        y0 - 2.0 * pad,
+        x1 + 1.5 * wide,
+        y1 + pad,
+    ))
 }
 
 /// Solid-paint channels as `[r, g, b, a]` u8. Non-solid brushes fall back to

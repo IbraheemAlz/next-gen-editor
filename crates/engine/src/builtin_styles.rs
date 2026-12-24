@@ -14,12 +14,12 @@
 //! read Heading 1 at 20 pt, issue #747), headings in the accent colour
 //! `#0F4761` (6–7 `#595959`, 8–9 `#272727`; 4, 6 and 8 italic), each kept
 //! with the next paragraph and on one page, with its outline level;
-//! `Title` 28 pt; `Subtitle` 14 pt `#595959`. The theme fonts and the
+//! `Title` 28 pt, condensed by 0.5 pt; `Subtitle` 14 pt `#595959`. The theme fonts and the
 //! theme-colour bindings of Word's definitions are not reproduced (an
 //! engine-authored document has no theme): the headings take the body
 //! font. A style the table already defines is never touched.
 
-use crate::{DocumentTree, ParaProperties, ParagraphStyle, Spacing, SpanStyle, StyleCascade};
+use crate::{DocumentTree, ParaProperties, ParagraphStyle, SpanStyle, StyleCascade};
 
 /// Word's built-in paragraph-style ids this module knows.
 pub const BUILTIN_PARAGRAPH_STYLES: [&str; 12] = [
@@ -42,11 +42,16 @@ fn run(size_pt: Option<f32>, color: Option<[u8; 4]>, italic: bool) -> SpanStyle 
     }
 }
 
-fn spacing(before_twips: i32, after_twips: i32) -> Spacing {
-    Spacing {
-        before_twips,
-        after_twips,
+/// `<w:spacing>` as Word's definition spells it: the space after always (a
+/// `w:after="0"` holds the template's 8 pt off, #623), the space before
+/// only where there is one.
+fn spaced(before_twips: i32, after_twips: i32) -> ParaProperties {
+    let mut p = ParaProperties::default();
+    if before_twips != 0 {
+        p.set_space_before(before_twips);
     }
+    p.set_space_after(after_twips);
+    p
 }
 
 /// Word's built-in definition of the paragraph style `id`, based on and
@@ -69,11 +74,10 @@ pub fn builtin_paragraph_style(id: &str, normal: &str) -> Option<ParagraphStyle>
         (
             format!("heading {level}"),
             ParaProperties {
-                spacing: spacing(before, after),
                 keep_next: Some(true),
                 keep_lines: Some(true),
                 outline_level: Some(level - 1),
-                ..Default::default()
+                ..spaced(before, after)
             },
             run(size, Some(color), italic),
         )
@@ -89,18 +93,19 @@ pub fn builtin_paragraph_style(id: &str, normal: &str) -> Option<ParagraphStyle>
         }
         "Title" => (
             "Title".to_owned(),
-            ParaProperties {
-                spacing: spacing(0, 80),
-                ..Default::default()
+            spaced(0, 80),
+            SpanStyle {
+                /* Issue #855 — condensed by half a point, as Word's. */
+                advanced: crate::CharAdvanced {
+                    spacing_twips: Some(-10),
+                    ..Default::default()
+                },
+                ..run(Some(28.0), None, false)
             },
-            run(Some(28.0), None, false),
         ),
         "Subtitle" => (
             "Subtitle".to_owned(),
-            ParaProperties {
-                spacing: spacing(0, 160),
-                ..Default::default()
-            },
+            spaced(0, 160),
             run(Some(14.0), Some(GREY_MID), false),
         ),
         _ => {

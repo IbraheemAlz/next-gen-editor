@@ -16,17 +16,23 @@ import { StoryModeOverlay } from './components/StoryModeOverlay';
 import { HiddenInput } from './components/HiddenInput';
 import { CaretReveal } from './components/CaretReveal';
 import { ZoomAnchor } from './components/ZoomAnchor';
-import { CommentHighlights } from '@nge/ui';
+import { CommentHighlights, FindHighlights } from '@nge/ui';
 import { SdkShelf } from './sdk-bridge';
 import { AccessibilityTree } from './components/AccessibilityTree';
 import { Announcements } from './components/Announcements';
 import { EngineClient } from './engine/engine-client';
+import { onDocumentSwap } from './state/document-swap';
 import { createEngineStore, SCREEN_DPI_SCALE, type EngineStore } from './state/engine-store';
+import { createPageInView } from './state/page-in-view';
 import { startTelemetry } from './state/telemetry';
 import { attachUnloadGuard } from './state/unload-guard';
 import { devHooksEnabled, installDevHook, resolveTelemetryEndpoint } from './dev-hooks';
-import { attachDragDrop } from './input/dnd';
-import { createFontRegistry, createTelemetryConfig, type FontRegistry } from '@nge/core';
+import {
+    createFontRegistry,
+    createTelemetryConfig,
+    formatPainterFor,
+    type FontRegistry,
+} from '@nge/core';
 import type { Command, Event } from './engine/types';
 import { topPos } from './engine/types';
 import './styles/editor.css';
@@ -210,21 +216,27 @@ export function App() {
     /* Issue #51 — the engine restarts its lazy-layout band at the top on
        a document swap; mirror it DOM-side, or the first SET_VIEWPORT
        after open would re-bump the band straight back to the OLD
-       document's scroll depth and lay all of that out again. */
-    createEffect(() => {
-        const unsub = client.subscribe((evt) => {
-            if (evt.type === 'DOCUMENT_LOADED' && viewportEl) {
-                viewportEl.scrollTop = 0;
-            }
-        });
-        onCleanup(unsub);
-    });
+       document's scroll depth and lay all of that out again. (Issue #399 —
+       File > New / Close swap it too.) */
+    onCleanup(
+        onDocumentSwap(client, () => {
+            if (viewportEl) viewportEl.scrollTop = 0;
+        }),
+    );
 
     /* Data-driven font registry — single instance shared by the boot
        sequence (loadDefaults) and the toolbar (JIT ensureFont) so a font
        loaded by either path is cached once. Manifest: public/fonts.json. */
     const fontRegistry = createFontRegistry(client);
     installDevHook('__fontRegistry', fontRegistry);
+    /* Issue #858 — the face for formulas loads when the first one shows. */
+    onMount(() =>
+        onCleanup(
+            client.subscribe((evt) => {
+                if (evt.type === 'MATH_FONT_WANTED') void fontRegistry.loadMathFont();
+            }),
+        ),
+    );
 
     /* Issue #86 — D5.7 telemetry opt-in flag, shared with `SettingsMenu`
        (via `TelemetryProvider`, wired in `SdkShelf`) and the collector
@@ -239,6 +251,9 @@ export function App() {
     /* §9 store — mirrors engine SELECTION_CHANGED events into signals the
        caret + selection overlays render from. */
     const store = createEngineStore(client);
+
+    /* Issue #850 — the status bar's page counter follows the view. */
+    const pageInView = createPageInView(store, () => viewportEl);
 
     /* Issue #254 — the comments rail selected a comment's text: bring the
        caret into view. The caret overlay is mounted on the page holding
@@ -256,9 +271,6 @@ export function App() {
             }
         });
     };
-
-    /* §10 D4.10 — drop a .docx anywhere on the page to load it. */
-    onMount(() => onCleanup(attachDragDrop(client)));
 
     /* Issue #388 - a reload / tab close with unsaved edits raises the
        browser's prompt (off via VITE_NGE_UNLOAD_GUARD=0 for hosts that
@@ -374,8 +386,15 @@ export function App() {
                 telemetryEndpoint={telemetryEndpoint}
                 engineReady={() => !booting()}
                 onRevealCaret={revealCaret}
+                pageInView={pageInView}
             >
-                <div class="editor-viewport" ref={viewportEl}>
+                <div
+                    class="editor-viewport"
+                    classList={{
+                        'editor-viewport--painting': formatPainterFor(client).mode() !== 'off',
+                    }}
+                    ref={viewportEl}
+                >
                     {/* Issue #387 — keyboard-driven caret moves scroll the
                         caret into view (pointer clicks never do). */}
                     <CaretReveal store={store} viewport={() => viewportEl} />
@@ -436,6 +455,7 @@ export function App() {
                             </For>
                             {/* Issue #387 — commented text, tinted. */}
                             <CommentHighlights pageIdx={0} />
+                            <FindHighlights pageIdx={0} />
                             <PageSelectionOverlay store={store} pageIdx={0} />
                             <CaretOverlay store={store} pageIdx={0} />
                             <ImageHandlesOverlay

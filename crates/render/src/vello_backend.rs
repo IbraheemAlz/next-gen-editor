@@ -53,10 +53,15 @@ pub fn render_vello(
                 synthesis matches what the Canvas2D backend does via
                 `render::synth` (Sprint 6): a per-glyph skew for italic + a
                 second offset pass for bold. */
-                let glyph_xform = if run.faux_italic {
-                    Some(Affine::skew(FAUX_ITALIC_SHEAR, 0.0))
+                let slant = run
+                    .faux_italic
+                    .then(|| Affine::skew(FAUX_ITALIC_SHEAR, 0.0));
+                /* Issue #855 — `<w:w>` stretches the glyph, not its place. */
+                let glyph_xform = if run.x_scale == 1.0 {
+                    slant
                 } else {
-                    None
+                    let stretch = Affine::scale_non_uniform(f64::from(run.x_scale), 1.0);
+                    Some(stretch * slant.unwrap_or(Affine::IDENTITY))
                 };
                 scene
                     .draw_glyphs(&font)
@@ -90,13 +95,13 @@ pub fn render_vello(
                         );
                 }
             }
-            DisplayCmd::DrawPageCard { rect } => {
+            DisplayCmd::DrawPageCard { rect, color } => {
                 /* UI polish — Vello has no built-in CSS-style shadow
                 primitive; paint the white page only. The full shadow
                 ships with the Vello activation (BACKLOG #4); Canvas2D
                 is the active renderer until then. */
-                let white = peniko::Brush::Solid(peniko::Color::from_rgba8(0xff, 0xff, 0xff, 0xff));
-                scene.fill(Fill::NonZero, transform, &white, None, rect);
+                let paper = peniko::Brush::Solid(*color);
+                scene.fill(Fill::NonZero, transform, &paper, None, rect);
             }
             DisplayCmd::DrawImage {
                 rect,

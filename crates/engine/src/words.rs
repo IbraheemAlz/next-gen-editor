@@ -169,6 +169,20 @@ pub fn word_at(text: &str, off: usize) -> (usize, usize) {
         .unwrap_or((0, 0))
 }
 
+/// Issue #847 — the word a caret at byte `off` of `text` stands in or
+/// touches, WITHOUT the separators after it: what Shift+F3 and a click with
+/// the Format Painter act on. The word the character after the caret
+/// belongs to, else (a caret at a word's end) the one before it; `None`
+/// when neither character is part of a [`WordClass::Text`] unit.
+pub fn bare_word_at(text: &str, off: usize) -> Option<(usize, usize)> {
+    let units = word_units(text);
+    let text_units = || units.iter().filter(|u| u.class == WordClass::Text);
+    text_units()
+        .find(|u| u.start <= off && off < u.end)
+        .or_else(|| text_units().find(|u| u.end == off))
+        .map(|u| (u.start, u.end))
+}
+
 /// Where Ctrl+Right (logical forward) stops from byte `off` of `text`: the
 /// end of the word holding `off` — the start of the next word, punctuation
 /// run or object, else the end of the text. Also the far end of a

@@ -1,5 +1,7 @@
 //! Issue #856 — the model of a drawing that is no picture: a shape, a line,
-//! a group, a drawing canvas, SmartArt, a VML shape, Word's horizontal line.
+//! a group, a drawing canvas, SmartArt, a VML shape. (Word's horizontal line and
+//! a text watermark are objects of their own: [`crate::horizontal_line`],
+//! [`crate::watermark`].)
 //!
 //! The `.docx` reader lowers the object's source element to this
 //! (`format_docx::parts::shape`) and `layout::shape` turns it into paths.
@@ -23,7 +25,7 @@ use std::sync::Arc;
 /// has a few hundred.)
 pub const MAX_SHAPES: usize = 10_000;
 
-/// 100 % in the unit of gradient positions and rule widths.
+/// 100 % in the unit of gradient positions.
 pub const FULL_SCALE: i64 = 100_000;
 
 /// See the module docs.
@@ -35,10 +37,6 @@ pub struct Drawing {
     pub height_emu: i64,
     /// In paint order: a later shape covers an earlier one.
     pub shapes: Vec<Shape>,
-    /// Word's horizontal line (`<v:rect o:hr="t">`): as wide as the text
-    /// around it, whatever [`Self::width_emu`] says.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub rule: Option<HorizontalRule>,
     /// What the object is, when the reader does not understand it: layout
     /// draws a labelled box instead of [`Self::shapes`].
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -51,6 +49,7 @@ pub enum UnsupportedDrawing {
     Chart,
     SmartArt,
     Ink,
+    WordArt,
     EmbeddedObject,
     Other,
 }
@@ -62,33 +61,11 @@ impl UnsupportedDrawing {
             UnsupportedDrawing::Chart => "Chart",
             UnsupportedDrawing::SmartArt => "SmartArt",
             UnsupportedDrawing::Ink => "Ink drawing",
+            UnsupportedDrawing::WordArt => "WordArt",
             UnsupportedDrawing::EmbeddedObject => "Embedded object",
             UnsupportedDrawing::Other => "Drawing",
         }
     }
-}
-
-/// The width and place of a horizontal line in its line of text. Its height,
-/// fill and outline are the drawing's one shape.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct HorizontalRule {
-    pub width: RuleWidth,
-    pub align: RuleAlign,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RuleWidth {
-    Emu(i64),
-    /// Of the text width, [`FULL_SCALE`] = all of it (`o:hrpct`).
-    Share(i64),
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum RuleAlign {
-    Left,
-    #[default]
-    Center,
-    Right,
 }
 
 /// One outline with its paint, and the text inside it.
@@ -378,7 +355,6 @@ impl Drawing {
             width_emu,
             height_emu,
             shapes,
-            rule,
             unsupported: _,
         } = self;
         let mut n =
@@ -386,12 +362,6 @@ impl Drawing {
         if shapes.len() > MAX_SHAPES {
             shapes.truncate(MAX_SHAPES);
             n += 1;
-        }
-        if let Some(HorizontalRule { width, align: _ }) = rule {
-            n += match width {
-                RuleWidth::Emu(w) => into_bound(w, 0, MAX_DRAWING_EMU),
-                RuleWidth::Share(s) => into_bound(s, 0, FULL_SCALE),
-            };
         }
         for shape in shapes {
             let Shape {
@@ -561,14 +531,10 @@ mod tests {
             width_emu: i64::MAX,
             height_emu: 5,
             shapes: vec![shape; MAX_SHAPES + 1],
-            rule: Some(HorizontalRule {
-                width: RuleWidth::Share(-1),
-                align: RuleAlign::Left,
-            }),
             unsupported: None,
         };
         assert!(d.first_beyond_bound().is_some());
-        assert_eq!(d.repair_bounds(), 3 + 5 * MAX_SHAPES as u32);
+        assert_eq!(d.repair_bounds(), 2 + 5 * MAX_SHAPES as u32);
         assert_eq!(d.first_beyond_bound(), None);
         assert_eq!(d.repair_bounds(), 0);
         assert_eq!(d.shapes[0].frame.x_emu, -MAX_DRAWING_EMU);

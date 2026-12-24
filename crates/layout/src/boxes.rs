@@ -114,6 +114,10 @@ pub struct TextAttrs {
     /// this from each glyph's pen Y when emitting paint commands.
     /// `0.0` for the baseline (the default — no per-glyph offset).
     pub baseline_shift_px: f32,
+    /// Issue #855 — the run's scale and position
+    /// ([`SpanFx::x_scale`], [`SpanFx::raise_px`]; the raise is part of
+    /// [`Self::baseline_shift_px`] already).
+    pub fx: SpanFx,
 }
 
 /// A resolved rich-text style span — a paragraph byte range `[start, end)` with
@@ -164,6 +168,51 @@ pub struct StyleSpan {
     /// formats exactly like the rest of the span (the engine leaves it
     /// `None` whenever the twins equal the Latin attributes).
     pub cs: Option<ComplexScriptAttrs>,
+    /// Issue #857 — what the run does to its text besides its face and
+    /// colour. `Default` is an ordinary run.
+    pub fx: SpanFx,
+}
+
+/// Issues #857 / #855 — see [`StyleSpan::fx`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpanFx {
+    /// `<w:vanish/>`: the span's bytes are hidden and never composed
+    /// ([`crate::hidden`]).
+    pub hidden: bool,
+    /// Set by [`crate::hidden`] only: hidden bytes were taken out right in
+    /// front of this span, so no glyph may stand for text on both sides.
+    pub seam: bool,
+    /// `<w:spacing>`: the advance added after every character
+    /// ([`crate::char_fx`]).
+    pub spacing_px: f32,
+    /// `<w:w>`: the horizontal scale of the glyphs and their advances.
+    pub x_scale: f32,
+    /// `<w:position>`: how far the run stands above the baseline; its line
+    /// grows by it.
+    pub raise_px: f32,
+}
+
+impl SpanFx {
+    /// What of it reaches a picture, a note marker or a symbol: they move
+    /// with their run, but are neither spaced nor scaled.
+    pub(crate) fn only_raised(&self) -> Self {
+        Self {
+            raise_px: self.raise_px,
+            ..Self::default()
+        }
+    }
+}
+
+impl Default for SpanFx {
+    fn default() -> Self {
+        Self {
+            hidden: false,
+            seam: false,
+            spacing_px: 0.0,
+            x_scale: 1.0,
+            raise_px: 0.0,
+        }
+    }
 }
 
 /// Issues #359 / #104 / #249 — a [`StyleSpan`]'s complex-script attribute
@@ -630,6 +679,10 @@ pub struct VisualRun {
     /// `ParagraphBox` (whose marker holds a whole run inline) under the
     /// `large_enum_variant` threshold of `LayoutBlock`.
     pub reads_as: Option<char>,
+    /// Issue #858 — the formula the run is: one glyph that draws nothing and
+    /// is as wide as the box, whose own glyphs and rules stand around the
+    /// run's baseline.
+    pub math: Option<std::sync::Arc<crate::math::MathBox>>,
 }
 
 /// One laid-out line. `origin` is relative to the parent [`ParagraphBox`];
@@ -813,6 +866,11 @@ pub struct ParaFlow {
     /// Resolved `<w:spacing w:after>` in layout units. A split head
     /// carries `0.0` (its tail owns the gap below the paragraph).
     pub space_after: f32,
+    /// Issue #842 — the space-before is Word's automatic gap
+    /// (`w:beforeAutospacing`), which stands between two paragraphs only:
+    /// [`crate::paginate::Paginator::push_block`] gives a block that opens
+    /// a page or a column none (a plain space-before stays there).
+    pub auto_before: bool,
     /// `<w:keepLines/>` — do not split this paragraph across pages /
     /// columns when it can move to the next one whole.
     pub keep_lines: bool,
@@ -836,6 +894,34 @@ pub struct ParaFlow {
 impl ParagraphBox {
     /// Sentinel for a paragraph not associated with a source-doc text.
     pub const NO_SOURCE_ID: u32 = u32::MAX;
+
+    /// Issue #857 — the box of a hidden paragraph: no line, no height. It
+    /// only keeps a container's boxes parallel to its model blocks; whoever
+    /// stacks it gives it no spacing, and the next block stands under the
+    /// one before it ([`LayoutBlock::last_shown`]).
+    pub fn collapsed(width: f32, direction: ShapingDirection) -> Self {
+        ParagraphBox {
+            origin: Point::default(),
+            size: Size { width, height: 0.0 },
+            lines: Vec::new(),
+            direction,
+            marker: None,
+            source_paragraph_id: Self::NO_SOURCE_ID,
+            fields: Vec::new(),
+            page_break_after_line: Vec::new(),
+            borders: None,
+            shading: None,
+            keep_next: false,
+            flow: ParaFlow::default(),
+            review_mark: None,
+        }
+    }
+
+    /// Issue #857 — whether this is a hidden paragraph's box
+    /// ([`Self::collapsed`]).
+    pub fn is_collapsed(&self) -> bool {
+        self.lines.is_empty() && self.size.height == 0.0
+    }
 }
 
 /// A shaped list marker living in the paragraph's leading-edge gutter.
@@ -931,33 +1017,20 @@ impl LayoutBlock {
             LayoutBlock::Table(_) => (0.0, 0.0),
         }
     }
-    /// Issue #623 — place this block at the cursor `y` of a container that
-    /// stacks its blocks without paginating them (a table cell, a note or
-    /// text-box story): the space-before above it, its box, the space-after
-    /// below it — the body's rule ([`crate::paginate::Paginator::push_block`]:
-    /// the two gaps between neighbours add up, and the first / last block
-    /// keeps its outer gap). The spacing is stamped on the box like the
-    /// paginator stamps it, so the hit bands and a row cut at a page
-    /// boundary see it. `origin.x` is the caller's. Issue #648 — `above` is
-    /// the block stacked right before this one: identically bordered
-    /// neighbours are one box ([`crate::join_stacked`]).
-    pub fn stack_at(
-        &mut self,
-        above: Option<&mut LayoutBlock>,
-        y: &mut f32,
-        before: f32,
-        after: f32,
-    ) {
-        if let LayoutBlock::Paragraph(p) = self {
-            p.flow.space_before = before;
-            p.flow.space_after = after;
-        }
-        *y = crate::join_stacked(above, self, *y + before);
-        let mut o = self.origin();
-        o.y = *y;
-        self.set_origin(o);
-        *y += self.size().height + after;
+
+    /// Issue #857 — whether this block is a hidden paragraph's
+    /// ([`ParagraphBox::collapsed`]).
+    pub fn is_collapsed(&self) -> bool {
+        self.as_paragraph().is_some_and(ParagraphBox::is_collapsed)
     }
+
+    /// Issue #857 — the last of `stacked` that shows: what the next block
+    /// stands under. A hidden paragraph between two others does not
+    /// separate them.
+    pub fn last_shown(stacked: &mut [LayoutBlock]) -> Option<&mut LayoutBlock> {
+        stacked.iter_mut().rev().find(|b| !b.is_collapsed())
+    }
+
     pub fn as_paragraph(&self) -> Option<&ParagraphBox> {
         match self {
             LayoutBlock::Paragraph(p) => Some(p),
@@ -972,9 +1045,119 @@ impl LayoutBlock {
     }
 }
 
-/// Issue #623 — the height a cell's stacked `blocks` take up
-/// ([`LayoutBlock::stack_at`]): down to the last block's bottom edge plus
-/// its space-after. Without spacing, the sum of the block heights.
+/// Issue #826 — THE rule for the gap between two neighbouring blocks of one
+/// flow: how the space after the upper one and the space before the lower
+/// one combine. Every flow asks it — the paginator (body, a balanced
+/// column, a relocated keep chain) and, through [`StackCursor`], a table
+/// cell, a note, a text box and a header / footer band.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum GapRule {
+    /// Word's rule (measured in Word for the web): the LARGER of the two.
+    #[default]
+    Larger,
+    /// `<w:doNotUseHTMLParagraphAutoSpacing/>` (Word's "Don't use HTML
+    /// paragraph auto spacing" option): the two add up.
+    Sum,
+}
+
+impl GapRule {
+    /// The gap between a block with `after` below it and the next one,
+    /// which asks for `before` above itself.
+    pub fn between(self, after: f32, before: f32) -> f32 {
+        after + self.added_before(after, before)
+    }
+
+    /// What `before` still adds to a cursor that already stands `after`
+    /// below the block above (`0.0` at the top of a column or container,
+    /// where `before` counts whole).
+    pub fn added_before(self, after: f32, before: f32) -> f32 {
+        match self {
+            GapRule::Larger => (before - after).max(0.0),
+            GapRule::Sum => before,
+        }
+    }
+}
+
+/// Issues #623 / #826 — the vertical cursor of a container that stacks its
+/// blocks without paginating them: a table cell, a note or text-box story,
+/// a header / footer band. The first block keeps its space-before under the
+/// container's top, the last one its space-after ([`stacked_height`]
+/// counts it); between two neighbours the [`GapRule`] decides, as in the
+/// body ([`crate::paginate::Paginator::push_block`]).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StackCursor {
+    y: f32,
+    /// The space-after of the last block placed, already part of `y`.
+    below: f32,
+    rule: GapRule,
+}
+
+impl StackCursor {
+    pub fn new(rule: GapRule) -> Self {
+        Self {
+            rule,
+            ..Self::default()
+        }
+    }
+
+    /// Where a block asking for `before` above itself would start.
+    pub fn top_for(&self, before: f32) -> f32 {
+        self.y + self.rule.added_before(self.below, before)
+    }
+
+    /// Place `block` right under `above` (the last block that shows,
+    /// [`LayoutBlock::last_shown`]; `None` for the first one) and move past
+    /// it. The gap rule says how far apart the
+    /// two stand; when they share a border box (issue #648,
+    /// [`crate::join_stacked`]) the lower one then moves up by the room the
+    /// line between them no longer takes. The spacing is stamped on the box
+    /// ([`ParaFlow`]) like the paginator stamps it, so the hit bands and a
+    /// row cut at a page boundary see it. `origin.x` is the caller's.
+    pub fn place(
+        &mut self,
+        above: Option<&mut LayoutBlock>,
+        block: &mut LayoutBlock,
+        before: f32,
+        after: f32,
+    ) {
+        if let LayoutBlock::Paragraph(p) = block {
+            p.flow.space_before = before;
+            p.flow.space_after = after;
+        }
+        let y = self.join(above, block, before);
+        self.settle(block, y, after);
+    }
+
+    /// The first half of [`Self::place`]: join `block` to the border box of
+    /// `above` and return where its top lands. For a caller that has to see
+    /// whether it fits there before it is placed.
+    pub(crate) fn join(
+        &self,
+        above: Option<&mut LayoutBlock>,
+        block: &mut LayoutBlock,
+        before: f32,
+    ) -> f32 {
+        crate::join_stacked(above, block, self.top_for(before))
+    }
+
+    /// The second half of [`Self::place`]: put `block` at `y` and move past
+    /// it and the space `after` it. Issue #857 — a hidden paragraph takes
+    /// nothing: the gap around it is its neighbours' alone.
+    pub(crate) fn settle(&mut self, block: &mut LayoutBlock, y: f32, after: f32) {
+        let mut o = block.origin();
+        o.y = y;
+        block.set_origin(o);
+        if block.is_collapsed() {
+            return;
+        }
+        self.y = y + block.size().height + after;
+        self.below = after;
+    }
+}
+
+/// Issue #623 — the height a container's stacked `blocks` take up
+/// ([`StackCursor`]): down to the last block's bottom edge plus its
+/// space-after. Without spacing, the sum of the block heights.
 pub fn stacked_height(blocks: &[LayoutBlock]) -> f32 {
     blocks
         .iter()
@@ -1166,6 +1349,9 @@ pub struct PageBox {
 /// content).
 #[derive(Debug, Clone, Default)]
 pub struct PageDecor {
+    /// Issue #860 — the page's colour, over the whole page and under
+    /// everything on it. `None`: white paper.
+    pub background: Option<[u8; 3]>,
     pub borders: Option<PageBorderBox>,
     /// One shaped number per numbered line, page-relative (`origin` is
     /// the number's left edge at the line's top; `baseline` below it).
@@ -1430,16 +1616,12 @@ pub struct HeaderFooterBox {
 
 impl HeaderFooterBox {
     /// Phase 3 (#39) — the band content's laid-out height: the deepest
-    /// block bottom edge, band-relative. Feeds
-    /// [`PageBox::footer_band_top`]'s bottom-anchoring.
+    /// block bottom edge, band-relative, plus the last paragraph's
+    /// space-after (issue #816, like a cell's content). Feeds
+    /// [`PageBox::footer_band_top`]'s bottom-anchoring and the room a tall
+    /// band takes from the body.
     pub fn content_height(&self) -> f32 {
-        self.blocks
-            .iter()
-            .map(|b| match b {
-                LayoutBlock::Paragraph(p) => p.origin.y + p.size.height,
-                LayoutBlock::Table(t) => t.origin.y + t.size.height,
-            })
-            .fold(0.0, f32::max)
+        stacked_height(&self.blocks)
     }
 
     /// Every paragraph box in the band, recursing through table cells —

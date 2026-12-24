@@ -13,12 +13,14 @@
 //! the well-formed HTML Google Docs / Word place on the clipboard.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::html_table;
 use crate::media::{
     DataUriRefusal, MAX_CLIPBOARD_MEDIA_BYTES, check_image_data_uri, embeddable_image_type,
     media_fingerprint, mint_media_key,
 };
+use crate::numbering::NumberingDefinitions;
 use crate::{
     Alignment, Block, BorderStroke, BorderStyle, CellBorders, CellProperties, FontFamily,
     Hyperlink, ImageBlob, InlineKind, InlineObject, ListItem, ParaProperties, Paragraph, SpanStyle,
@@ -549,10 +551,13 @@ fn emit_paragraph(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
 fn emit_paragraph_content(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
     let len = p.text.len();
     let snap = |o: u32| p.snap_offset(o) as usize;
-    let links: Vec<(usize, usize, &str)> = p
-        .hyperlinks
+    let links: Vec<(usize, usize, String)> = p
+        .links()
         .iter()
-        .filter_map(|h| Some((snap(h.start), snap(h.end), safe_link_target(&h.target)?)))
+        .filter_map(|l| {
+            let to = safe_link_target(&l.address)?.to_owned();
+            Some((snap(l.start), snap(l.end), to))
+        })
         .filter(|(s, e, _)| s < e)
         .collect();
     let mut cuts: Vec<usize> = vec![0, len];
@@ -583,14 +588,14 @@ fn emit_paragraph_content(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
             .get(run_idx)
             .filter(|r| snap(r.start) <= lo)
             .map_or(&default, |r| &r.style);
-        let link = links.iter().position(|&(s, e, _)| s <= lo && lo < e);
+        let link = links.iter().position(|(s, e, _)| *s <= lo && lo < *e);
         if link != open {
             if open.is_some() {
                 out.push_str("</a>");
             }
             if let Some(i) = link {
                 out.push_str("<a");
-                push_attr(out, "href", links[i].2);
+                push_attr(out, "href", &links[i].2);
                 out.push('>');
             }
             open = link;
@@ -781,6 +786,13 @@ fn emit_inline_object(obj: &InlineObject, w: &mut Writer<'_>, out: &mut String) 
         }
         /* Issue #357 — a positional tab copies as a tab. */
         InlineKind::PositionalTab { .. } => out.push('\t'),
+        InlineKind::Math { formula } => {
+            crate::html_math::formula_html(formula, obj.source_xml.as_deref(), out);
+        }
+        /* Issue #860 — a horizontal line is HTML's own; a watermark
+        belongs to the pages, not to the text that is copied. */
+        InlineKind::HorizontalLine(l) => out.push_str(&l.to_html()),
+        InlineKind::Watermark(_) => {}
     }
 }
 
@@ -1867,10 +1879,13 @@ fn picture_skip(body: &str, src: Option<&str>, refusal: Option<DataUriRefusal>) 
 /// name).
 pub struct HtmlTarget<'a> {
     media: HtmlMedia<'a>,
+    /// Issue #858 — what reads a formula our own copy carries; `None`: its
+    /// linear text is pasted.
+    formulas: Option<crate::html_math::FormulaReader>,
     /// The document adopted into: its styles cascade the parsed paragraphs.
     doc: Option<&'a crate::DocumentTree>,
     /// The target's numbering, as list adoption grows it; `None`: no lists.
-    numbering: Option<crate::numbering::NumberingDefinitions>,
+    numbering: Option<Arc<NumberingDefinitions>>,
     /// `(fragment list, ordered) -> target numId`, one per fragment list.
     lists: Vec<((FragmentList, bool), u32)>,
     /// A list adoption added a definition to `numbering`.
@@ -1928,7 +1943,7 @@ pub struct HtmlAdoption {
     pub media: Vec<(String, ImageBlob)>,
     /// The target's numbering with the lists the fragment needed — `None`
     /// when it needed none the target lacked.
-    pub numbering: Option<crate::numbering::NumberingDefinitions>,
+    pub numbering: Option<Arc<NumberingDefinitions>>,
     /// Issue #616 — the pictures the fragment carried that did not come
     /// across, counted per reason (in [`PictureSkip`] order; no entry for a
     /// reason with none).
@@ -1944,12 +1959,20 @@ impl<'a> HtmlTarget<'a> {
                 added: Vec::new(),
                 skipped: Vec::new(),
             },
+            formulas: None,
             doc: Some(doc),
             numbering: Some(doc.numbering.clone()),
             lists: Vec::new(),
             numbering_grew: false,
             mso_lists: HashMap::new(),
         }
+    }
+
+    /// Read the formulas a copy of ours carries through `reader` (issue
+    /// #858).
+    pub fn with_formula_reader(mut self, reader: crate::html_math::FormulaReader) -> Self {
+        self.formulas = Some(reader);
+        self
     }
 
     /// Adopt pictures only, into a document whose media map is `existing`
@@ -1961,6 +1984,7 @@ impl<'a> HtmlTarget<'a> {
                 added: Vec::new(),
                 skipped: Vec::new(),
             },
+            formulas: None,
             doc: None,
             numbering: None,
             lists: Vec::new(),
@@ -1977,6 +2001,7 @@ impl<'a> HtmlTarget<'a> {
                 added: Vec::new(),
                 skipped: Vec::new(),
             },
+            formulas: None,
             doc: None,
             numbering: None,
             lists: Vec::new(),
@@ -2033,7 +2058,7 @@ impl<'a> HtmlTarget<'a> {
                     Some(id) => id,
                     None => {
                         let before = numbering.num_instances.len();
-                        let id = numbering.start_new_list(if ordered {
+                        let id = Arc::make_mut(numbering).start_new_list(if ordered {
                             crate::numbering::ListSynthesisKind::Number
                         } else {
                             crate::numbering::ListSynthesisKind::Bullet
@@ -3019,7 +3044,43 @@ fn from_html_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Paragraph> {
                     }
                     continue;
                 }
+                /* Issue #860 — a line of ours stands where it was in its
+                paragraph; any other `<hr>` is a paragraph of its own. */
+                if name == "hr" && ignoring == 0 {
+                    let (line, own) = crate::horizontal_line::HorizontalLine::from_html(|a| {
+                        extract_attr(tag_body, a)
+                    });
+                    if !own && let Some(p) = finish_paragraph(&mut cur, &frames, target) {
+                        paras.push(p);
+                    }
+                    cur.push_object(InlineObject {
+                        at: 0,
+                        kind: InlineKind::HorizontalLine(line),
+                        anchor: None,
+                        source_xml: None,
+                        drawing: None,
+                    });
+                    if !own && let Some(p) = finish_paragraph(&mut cur, &frames, target) {
+                        paras.push(p);
+                    }
+                    continue;
+                }
                 if VOID_TAGS.contains(&name.as_str()) {
+                    continue;
+                }
+                /* Issue #858 — a formula of our own copy: the object, and
+                none of the text that stands for it. */
+                if let Some(obj) = target
+                    .formulas
+                    .filter(|_| ignoring == 0 && !raw.ends_with('/'))
+                    .and_then(|read| {
+                        let payload = extract_attr_raw(tag_body, crate::html_math::PAYLOAD)?;
+                        crate::html_math::pasted_formula(payload, read)
+                    })
+                    && let Some(next) = skip_past_close(html, i, &name)
+                {
+                    cur.push_object(obj);
+                    i = next;
                     continue;
                 }
                 if name == "a" && !raw.ends_with('/') {
@@ -3108,7 +3169,7 @@ pub struct HtmlDocument {
     /// Issue #714 — the list definitions the file's `<ul>` / `<ol>` items
     /// name (minted for an empty numbering): the opened document's
     /// [`crate::DocumentTree::numbering`].
-    pub numbering: crate::numbering::NumberingDefinitions,
+    pub numbering: Arc<NumberingDefinitions>,
 }
 
 /// Issue #339 — parse a complete `.html` file: the `<body>` content when
@@ -4421,10 +4482,10 @@ mod tests {
     fn the_clipboard_writes_what_a_paragraph_is() {
         let mut source = crate::DocumentTree::from_blocks(Vec::new());
         let bullets = source
-            .numbering
+            .numbering_mut()
             .start_new_list(crate::numbering::ListSynthesisKind::Bullet);
         let numbers = source
-            .numbering
+            .numbering_mut()
             .start_new_list(crate::numbering::ListSynthesisKind::Number);
         let mut heading = plain_para("Title");
         heading.style_id = Some("Heading2".into());
@@ -4492,7 +4553,7 @@ mod tests {
     fn a_pasted_fragment_keeps_what_its_paragraphs_are() {
         let mut source = crate::DocumentTree::from_blocks(Vec::new());
         let bullets = source
-            .numbering
+            .numbering_mut()
             .start_new_list(crate::numbering::ListSynthesisKind::Bullet);
         let mut one = plain_para("one");
         one.list_item = Some(ListItem {
@@ -4587,7 +4648,7 @@ mod tests {
     fn a_pasted_paragraph_is_a_list_item_only_when_the_markup_says_so() {
         let mut target = crate::DocumentTree::from_blocks(Vec::new());
         let numbered = target
-            .numbering
+            .numbering_mut()
             .start_new_list(crate::numbering::ListSynthesisKind::Number);
         target.styles.insert(
             "ListNumber".into(),

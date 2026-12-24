@@ -498,7 +498,7 @@ command_meta! {
     SaveDocument { .. } => M::QUERY.reads_clock() ; (),
     ExportPdf { .. } => M::QUERY.reads_clock() ; (),
     // Issue #338 — back to the seeded empty document.
-    CloseDocument => M::EDIT.new_document().exits_story() ; (),
+    CloseDocument { .. } => M::EDIT.new_document().exits_story() ; (),
     DeleteRange { .. } => M::EDIT.body_only().protection(P::Text) ; (),
     ReplaceRange { .. } => M::EDIT.body_only().protection(P::Text) ; (text: T::Body),
     ApplyFormatting { .. } => M::FORMAT.protection(P::Formatting) ; (attrs: T::Nested),
@@ -614,6 +614,7 @@ command_meta! {
     SetListNumbering { .. } => M::FORMAT ; (),
     SetParagraphIndent { .. } => M::FORMAT ; (),
     SetLineSpacing { .. } => M::FORMAT ; (),
+    SetParagraphSpacing { .. } => M::FORMAT ; (),
     SetParagraphShading { .. } => M::FORMAT ; (),
     // Issue #368 - review mode covers every story: a header, footer, note
     // or text box records like the body, and a decision reaches any story
@@ -650,6 +651,44 @@ command_meta! {
     GetStyleGallery => M::QUERY ; (),
     // Issue #600 - InsertTable at the engine's live caret (the toolbar's).
     InsertTableAtCaret { .. } => M::EDIT ; (),
+    // Issue #847 - the engine refines the class of these two: what touches
+    // characters only is `Formatting` (`protection_gate`).
+    ClearFormatting { .. } => M::FORMAT ; (),
+    // Session state a later command reads: logged, no document change.
+    CopyFormatting => M::VIEW ; (),
+    PasteFormatting => M::FORMAT ; (),
+    ChangeCase { .. } => M::FORMAT.protection(P::Text) ; (),
+    // Issue #848 - a font-size step is `Formatting`, refined like the above.
+    FormatSelection { .. } => M::FORMAT ; (),
+    // Issue #850 - Go to page. Which position starts page N is a fact of the
+    // laid-out document, so the journal keeps the resolved selection; a
+    // refused page leaves the story open (the command exits it, not the gate).
+    GoToPage { .. } => M::SELECT.exits_story().journal_resolved() ; (),
+    // Issues #850 / #846 - headings + bookmarks, in document order.
+    GetDocumentOutline => M::QUERY ; (),
+
+    /* Issue #845 — find and replace. A match is reached through the layout
+    (the page a header is shown on), so the journal keeps the selection it
+    left; a replacement reads only the document and the selection. */
+    GetFindSeed => M::QUERY ; (),
+    Find { .. } => M::QUERY ; (query: T::Exempt("compared with the document, never stored")),
+    GetFindHighlights { .. } => M::QUERY ; (query: T::Exempt("compared with the document, never stored")),
+    GoToMatch { .. } => M::SELECT.journal_resolved() ; (query: T::Exempt("compared with the document, never stored")),
+    ReplaceMatch { .. } => M::EDIT.protection(P::Text) ; (query: T::Exempt("compared with the document, never stored"), replacement: T::Body),
+    ReplaceAllMatches { .. } => M::EDIT.protection(P::Text) ; (query: T::Exempt("compared with the document, never stored"), replacement: T::Body),
+    // Issue #846 - a link is formatting to the document's protection:
+    // recorded under `trackedChanges`, refused under every other mode.
+    SetLink { .. } => M::EDIT.protection(P::Formatting) ; (target: T::Nested, text: T::Line),
+    RemoveLink => M::EDIT.protection(P::Formatting) ; (),
+    GetLinkContext => M::QUERY ; (),
+    ResolveLinkAtPoint { .. } => M::QUERY ; (),
+    // Issues #149 / #850 - resolved against the model, not the layout: the
+    // journal keeps it as sent.
+    GoToPlace { .. } => M::SELECT ; (place: T::Exempt("compared with the document's bookmarks, never stored")),
+    // Issue #860 - the page decorations of the whole document.
+    SetPageColor { .. } => M::FORMAT ; (),
+    SetWatermark { .. } => M::FORMAT ; (watermark: T::Nested),
+    InsertHorizontalLine => M::EDIT ; (),
 }
 
 impl CommandKind {
@@ -928,7 +967,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 116;
+    const EXPECTED_VARIANT_COUNT: usize = 138;
 
     #[test]
     fn command_meta_is_exhaustive() {
@@ -967,6 +1006,9 @@ mod tests {
             K::EndComposition,
             K::SetSelection,
             K::EnterHeaderFooter,
+            K::GoToPage,
+            K::GoToMatch,
+            K::ReplaceMatch,
         ] {
             assert!(k.meta().reveals_caret, "{k:?} reveals the caret");
         }
@@ -1131,6 +1173,8 @@ mod tests {
                 K::SelectCellAt,
                 K::EnterHeaderFooter,
                 K::SelectUnitsInPage,
+                K::GoToPage,
+                K::GoToMatch,
             ],
             "a new layout-dependent command is journalled resolved (and the engine's \
              `journal_entry` knows its resolved form)"

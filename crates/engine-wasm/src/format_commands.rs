@@ -1,0 +1,385 @@
+//! Issues #847 / #848 — Word's everyday formatting tools: Clear All
+//! Formatting, the Format Painter, Change Case, and what the formatting
+//! keys do ([`bridge::SelectionFormat`]).
+//!
+//! Every one acts on the engine's LIVE selection (a key pressed right after
+//! typing never reads the shell's lagging mirror), resolves it once — a
+//! linear range or a cell rectangle, in the body or the edited story — and
+//! ends in [`Engine::commit_format`]: one undo step, or none when the model
+//! answers that nothing changed. The rules are the model's
+//! (`engine::{clear_format, format_painter, change_case, format_steps}`).
+
+use engine::{AlignTo, CopiedFormat, FontSizeStep, FormatReview, LetterCase, RangeTarget};
+
+use super::*;
+
+type Span = (BridgeLogicalPos, BridgeLogicalPos);
+
+fn no_selection(command: &str) -> Event {
+    Event::error_kind(
+        bridge::ErrorKind::NoSelection,
+        format!("{command}: no active selection"),
+    )
+}
+
+impl Engine {
+    /// The live selection's ends, in document order.
+    fn live_span(&self) -> Option<Span> {
+        let sel = self.selection.as_ref()?;
+        Some(ordered(sel.anchor.clone(), sel.caret.clone()))
+    }
+
+    /// The tree the selection addresses, owned: the body or the edited
+    /// story's. `None` when that story is gone.
+    fn format_doc(&self) -> Option<DocumentTree> {
+        if self.story_active() {
+            self.story_doc()
+        } else {
+            Some(self.undo.current().clone())
+        }
+    }
+
+    /// Run `edit` with who records what it changes: runs everywhere,
+    /// paragraph properties in the body only (a story's are not recorded,
+    /// issue #368).
+    fn with_review<R>(&self, edit: impl FnOnce(FormatReview<'_>) -> R) -> R {
+        let date = self.tracking_changes.then(|| self.current_review_date());
+        let runs = self.review_stamp(date.as_deref());
+        edit(FormatReview {
+            runs,
+            paragraphs: runs.filter(|_| !self.story_active()),
+        })
+    }
+
+    /// What layout falls back to for text no level sizes or names a font
+    /// for. During a recovery's replay there is no layout config: the
+    /// shell's own, which is what it boots with.
+    fn default_text_look(&self) -> SpanStyle {
+        let (id, size) = match &self.layout_cfg {
+            Some(cfg) => (cfg.font_id.as_str(), cfg.px_size),
+            None => (SHELL_SEED_FONT_ID, SHELL_PX_SIZE),
+        };
+        let font = engine::FontFamily::from_id(id);
+        SpanStyle {
+            font_size: Some(size),
+            font_size_cs: Some(size),
+            font_family: font.clone(),
+            font_family_cs: font,
+            ..SpanStyle::default()
+        }
+    }
+
+    /// Commit `changed` (over [`Self::format_doc`]) as one undo step, the
+    /// selection kept; `None`: nothing changed, nothing happens.
+    fn commit_format(&mut self, changed: Option<DocumentTree>, announcement: &str) -> Event {
+        if self.story_active() {
+            let Some(caret) = self.selection.as_ref().map(|s| s.caret.clone()) else {
+                return no_selection("format");
+            };
+            return self.story_mutate_changed(move |_| changed, caret, true);
+        }
+        if !self.undo.push_if_changed(changed) {
+            return self.selection_changed();
+        }
+        self.layout_cache.get_mut().clear();
+        self.dirty.invalidate(full_page_rect(self.scale()));
+        if let Err(e) = self.maybe_repaint_result() {
+            return *e;
+        }
+        self.announce(AnnouncementPriority::Polite, announcement);
+        self.selection_changed()
+    }
+
+    /// Arm `patch` for the text typed next at the bare caret.
+    fn arm_format(&mut self, patch: SpanStyle) -> Event {
+        let armed = self.pending_format.clone().unwrap_or_default();
+        self.pending_format = Some(armed.merged_with(patch));
+        self.selection_changed()
+    }
+
+    /// `Command::ClearFormatting`. A bare caret: its whole paragraph for the
+    /// button and Ctrl+Q; Ctrl+Space arms the paragraph style's look.
+    pub(crate) fn do_clear_formatting(&mut self, scope: bridge::ClearFormattingScope) -> Event {
+        use bridge::ClearFormattingScope as S;
+        let Some((start, end)) = self.live_span() else {
+            return no_selection("ClearFormatting");
+        };
+        let Some(doc) = self.format_doc() else {
+            return self.story_vanished();
+        };
+        let collapsed = start == end;
+        if collapsed && scope == S::Character {
+            let own = self.caret_style(&start, true).direct;
+            let patch =
+                doc.plain_typing_patch(&to_engine_pos(start), &own, &self.default_text_look());
+            return match patch {
+                Some(patch) => self.arm_format(patch),
+                None => self.selection_changed(),
+            };
+        }
+        let targets = if collapsed {
+            whole_paragraph(&doc, &start)
+        } else {
+            self.format_targets_in(&doc, &start, &end)
+        };
+        let (scope, said) = match scope {
+            S::All => (engine::ClearScope::All, "Formatting cleared"),
+            S::Character => (
+                engine::ClearScope::Character,
+                "Character formatting cleared",
+            ),
+            S::Paragraph => (engine::ClearScope::Paragraph, "Paragraph formatting reset"),
+        };
+        let changed = self.with_review(|review| doc.try_clear_formatting(&targets, scope, review));
+        self.commit_format(changed, said)
+    }
+
+    /// `Command::CopyFormatting`.
+    pub(crate) fn do_copy_formatting(&mut self) -> Event {
+        let Some((start, end)) = self.live_span() else {
+            return no_selection("CopyFormatting");
+        };
+        let Some(doc) = self.format_doc() else {
+            return self.story_vanished();
+        };
+        let defaults = self.default_text_look();
+        let copied = if start == end {
+            let own = self.caret_style(&start, true).direct;
+            doc.copy_caret_formatting(&to_engine_pos(start), own, &defaults)
+        } else {
+            doc.copy_formatting(&self.format_targets_in(&doc, &start, &end), &defaults)
+        };
+        if copied.is_some() {
+            self.copied_format = copied;
+            self.announce(AnnouncementPriority::Polite, "Formatting copied");
+        }
+        self.selection_changed()
+    }
+
+    /// `Command::PasteFormatting`.
+    pub(crate) fn do_paste_formatting(&mut self) -> Event {
+        let Some((start, end)) = self.live_span() else {
+            return no_selection("PasteFormatting");
+        };
+        let Some(copied) = self.copied_format.clone() else {
+            return self.selection_changed();
+        };
+        let Some(doc) = self.format_doc() else {
+            return self.story_vanished();
+        };
+        let targets = if start == end {
+            painted_at_caret(&doc, &start, &copied)
+        } else {
+            self.format_targets_in(&doc, &start, &end)
+        };
+        let defaults = self.default_text_look();
+        let changed = self
+            .with_review(|review| doc.try_paste_formatting(&targets, &copied, &defaults, review));
+        self.commit_format(changed, "Formatting applied")
+    }
+
+    /// Does painting change paragraphs (the copied format has a paragraph's
+    /// half)? The protection gate's question.
+    pub(crate) fn paints_paragraphs(&self) -> bool {
+        self.copied_format
+            .as_ref()
+            .is_some_and(CopiedFormat::has_paragraph)
+    }
+
+    /// `Command::ChangeCase`. The selection stays on the same letters,
+    /// whatever length they changed to.
+    pub(crate) fn do_change_case(&mut self, to: bridge::LetterCaseChange) -> Event {
+        use bridge::LetterCaseChange as L;
+        let Some((start, end)) = self.live_span() else {
+            return no_selection("ChangeCase");
+        };
+        let Some(doc) = self.format_doc() else {
+            return self.story_vanished();
+        };
+        let targets = if start == end {
+            word_at_caret(&doc, &start).into_iter().collect()
+        } else {
+            self.format_targets_in(&doc, &start, &end)
+        };
+        let case = match to {
+            L::Cycle => doc.next_letter_case(&targets),
+            L::Sentence => Some(LetterCase::Sentence),
+            L::Lower => Some(LetterCase::Lower),
+            L::Upper => Some(LetterCase::Upper),
+            L::EachWord => Some(LetterCase::EachWord),
+            L::Toggle => Some(LetterCase::Toggle),
+        };
+        let changed = case.and_then(|case| {
+            self.with_review(|review| doc.try_change_case(&targets, case, review.runs))
+        });
+        let (Some(change), Some(sel)) = (changed, self.selection.clone()) else {
+            return self.selection_changed();
+        };
+        let moved = |p: BridgeLogicalPos| to_bridge_pos(change.map(&to_engine_pos(p)));
+        let marked = self.live_mark_selection().is_some();
+        self.selection = Some(SelectionState {
+            anchor: moved(sel.anchor),
+            caret: moved(sel.caret),
+            ..sel
+        });
+        if marked {
+            self.note_selection_includes_its_mark();
+        }
+        self.commit_format(Some(change.doc), "Case changed")
+    }
+
+    /// `Command::FormatSelection`.
+    pub(crate) fn do_format_selection(&mut self, op: bridge::SelectionFormat) -> Event {
+        use bridge::SelectionFormat as F;
+        use engine::numbering::ListSynthesisKind as Kind;
+        let Some(span) = self.live_span() else {
+            return no_selection("FormatSelection");
+        };
+        let space = |lines: f32| move |d: &DocumentTree, s, e| d.try_space_lines(s, e, lines);
+        match op {
+            F::AlignLeft => self.key_align(span, AlignTo::Left, "Aligned left"),
+            F::AlignCenter => self.key_align(span, AlignTo::Center, "Centered"),
+            F::AlignRight => self.key_align(span, AlignTo::Right, "Aligned right"),
+            F::AlignJustify => self.key_align(span, AlignTo::Justify, "Justified"),
+            F::IndentMore => self.format_paragraphs(span, "Indent increased", |d, s, e| {
+                d.try_step_indent(s, e, true)
+            }),
+            F::IndentLess => self.format_paragraphs(span, "Indent decreased", |d, s, e| {
+                d.try_step_indent(s, e, false)
+            }),
+            F::SpacingSingle => self.format_paragraphs(span, "Single spacing", space(1.0)),
+            F::SpacingOneAndHalf => self.format_paragraphs(span, "1.5 line spacing", space(1.5)),
+            F::SpacingDouble => self.format_paragraphs(span, "Double spacing", space(2.0)),
+            F::BulletList => self.key_list(span, Kind::Bullet, "Bullet list"),
+            F::NumberedList => self.key_list(span, Kind::Number, "Numbered list"),
+            F::FontLarger => self.step_font_size(span, FontSizeStep::Larger),
+            F::FontSmaller => self.step_font_size(span, FontSizeStep::Smaller),
+            F::FontPointUp => self.step_font_size(span, FontSizeStep::PointUp),
+            F::FontPointDown => self.step_font_size(span, FontSizeStep::PointDown),
+        }
+    }
+
+    /// Fold the paragraph command `f` over the pieces of `span` (a cell
+    /// rectangle's cells, else the range) and commit it.
+    fn format_paragraphs(
+        &mut self,
+        (start, end): Span,
+        said: &str,
+        f: impl FnMut(&DocumentTree, EnginePos, EnginePos) -> Option<DocumentTree>,
+    ) -> Event {
+        let Some(doc) = self.format_doc() else {
+            return self.story_vanished();
+        };
+        let changed = self.fold_pieces_in(&doc, &start, &end, !self.story_active(), f);
+        self.commit_format(changed, said)
+    }
+
+    /// An alignment key: aligned to `to`, or — every paragraph is already —
+    /// back (`DocumentTree::align_key_back`). Asked once for the whole
+    /// selection, so the cells of a rectangle change together.
+    fn key_align(&mut self, span: Span, to: AlignTo, said: &str) -> Event {
+        let back = self.with_selection_doc(|d| {
+            d.align_key_back(&self.format_targets_in(d, &span.0, &span.1), to)
+        });
+        let Some(align) = back else {
+            return self.format_paragraphs(span, said, |d, s, e| d.try_align_to(s, e, to));
+        };
+        let said = match align {
+            engine::Alignment::Justify => "Justified",
+            _ => "Aligned start",
+        };
+        self.format_paragraphs(span, said, |d, s, e| d.try_set_alignment(s, e, align))
+    }
+
+    /// A list key: the list on, or — every paragraph shows it already — off.
+    /// A rectangle's cells make one list (issue #689).
+    fn key_list(
+        &mut self,
+        span: Span,
+        kind: engine::numbering::ListSynthesisKind,
+        said: &str,
+    ) -> Event {
+        let on = self.with_selection_doc(|d| {
+            d.shows_list(&self.format_targets_in(d, &span.0, &span.1), kind)
+        });
+        if on {
+            return self.format_paragraphs(span, "List cleared", |d, s, e| {
+                d.try_clear_list_item_on_range(s, e)
+            });
+        }
+        let mut list = None;
+        self.format_paragraphs(span, said, |d, s, e| {
+            let (doc, num) = d.toggle_list_on_range_joining(s, e, kind, list);
+            list = list.or(num);
+            doc
+        })
+    }
+
+    /// One size step; at a bare caret it is armed for the text typed next.
+    fn step_font_size(&mut self, (start, end): Span, step: FontSizeStep) -> Event {
+        let defaults = self.default_text_look();
+        if start == end {
+            let look = self.caret_style(&start, true).full;
+            let patch = step.apply(SpanStyle::default(), &look, &defaults);
+            return if patch == SpanStyle::default() {
+                self.selection_changed()
+            } else {
+                self.arm_format(patch)
+            };
+        }
+        let Some(doc) = self.format_doc() else {
+            return self.story_vanished();
+        };
+        let targets = self.format_targets_in(&doc, &start, &end);
+        let changed =
+            self.with_review(|review| doc.try_step_font_size(&targets, step, &defaults, review));
+        self.commit_format(changed, "Font size changed")
+    }
+}
+
+/// The paragraph `at` stands in, whole.
+fn whole_paragraph(doc: &DocumentTree, at: &BridgeLogicalPos) -> Vec<RangeTarget> {
+    let path = bridge_to_engine_path(at.path.clone());
+    doc.paragraph_at_path(&path)
+        .map(|p| p.text.len() as u32)
+        .map(|hi| RangeTarget {
+            path,
+            lo: 0,
+            hi,
+            mark: true,
+        })
+        .into_iter()
+        .collect()
+}
+
+/// The word a bare caret at `at` stands in or touches.
+fn word_at_caret(doc: &DocumentTree, at: &BridgeLogicalPos) -> Option<RangeTarget> {
+    let path = bridge_to_engine_path(at.path.clone());
+    let para = doc.paragraph_at_path(&path)?;
+    let (lo, hi) = engine::words::bare_word_at(&para.text, at.offset as usize)?;
+    Some(RangeTarget {
+        path,
+        lo: lo as u32,
+        hi: hi as u32,
+        mark: false,
+    })
+}
+
+/// What a bare caret paints: its word; between words the paragraph, when
+/// one was copied; an empty paragraph through its mark.
+fn painted_at_caret(
+    doc: &DocumentTree,
+    at: &BridgeLogicalPos,
+    copied: &CopiedFormat,
+) -> Vec<RangeTarget> {
+    if let Some(word) = word_at_caret(doc, at) {
+        return vec![word];
+    }
+    let mut whole = whole_paragraph(doc, at);
+    whole.retain_mut(|t| {
+        let empty = t.hi == 0;
+        (t.lo, t.hi, t.mark) = (at.offset, at.offset, empty);
+        empty || copied.has_paragraph()
+    });
+    whole
+}

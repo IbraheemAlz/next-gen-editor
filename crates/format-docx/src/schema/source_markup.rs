@@ -619,6 +619,15 @@ impl MarkupCapture {
         }
     }
 
+    /// Issue #858 — an object standing between the runs (a formula) is the
+    /// text at `at`: like a run with content, it ends the boundary stretch.
+    pub fn object(&mut self, at: u32) {
+        if self.open && self.run.is_none() {
+            self.content(at);
+            self.boundary_barrier();
+        }
+    }
+
     /// Issue #246 — how many markers the paragraph captured so far.
     pub fn markers_len(&self) -> usize {
         self.markers.len()
@@ -1252,6 +1261,11 @@ fn top_level_children(xml: &[u8]) -> Vec<Child> {
     out
 }
 
+/// Whether the `<w:pPr>` / `<w:rPr>` fragment `xml` has a child `name`.
+pub fn has_top_level_child(xml: &[u8], name: &[u8]) -> bool {
+    top_level_children(xml).iter().any(|c| c.0 == name)
+}
+
 fn attrs_of(e: &BytesStart) -> RawAttrs {
     e.attributes()
         .with_checks(false)
@@ -1608,8 +1622,7 @@ mod tests {
 
     /// Issue #668 — a twin whose extra attribute is a value the model owns
     /// (the one the user cleared) does not read as the regenerated child:
-    /// refused. An extra that restates the default or that the model does
-    /// not read still adopts.
+    /// refused. An extra the model does not read still adopts.
     #[test]
     fn adopt_refuses_a_twin_that_reads_otherwise() {
         let ppr = crate::schema::ct_ppr::fold_ppr_child;
@@ -1630,9 +1643,16 @@ mod tests {
         adopt_source_children(&mut ch, kept_ppr.as_bytes(), ppr);
         assert_eq!(ch[0].1, kept, "reads the same");
         let kept = r#"<w:ind w:start="0" w:end="120" w:endChars="5"/>"#;
-        let mut ch = children(&[r#"<w:ind w:end="120"/>"#]);
+        let regen = r#"<w:ind w:end="120"/>"#;
+        let mut ch = children(&[regen]);
         adopt_source_children(&mut ch, format!("<w:pPr>{kept}</w:pPr>").as_bytes(), ppr);
-        assert_eq!(ch[0].1, kept, "an extra that restates the default");
+        assert_eq!(
+            ch[0].1, regen,
+            "issue #819: an indent's zero is a value too"
+        );
+        let mut ch = children(&[r#"<w:ind w:start="0" w:end="120"/>"#]);
+        adopt_source_children(&mut ch, format!("<w:pPr>{kept}</w:pPr>").as_bytes(), ppr);
+        assert_eq!(ch[0].1, kept, "reads the same");
 
         /* The table containers go through the walk's own reader. */
         let tr = |xml: &[u8]| crate::parts::table::fold_property_child(b"w:trPr", xml);

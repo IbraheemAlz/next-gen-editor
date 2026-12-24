@@ -283,6 +283,9 @@ fn block_bytes(b: &LayoutBlock) -> usize {
 fn run_heap_bytes(run: &layout::VisualRun) -> usize {
     alloc_bytes::<layout::PositionedGlyph>(run.glyphs.len())
         + run.glyphs.iter().map(glyph_heap_bytes).sum::<usize>()
+        + run.math.as_ref().map_or(0, |m| {
+            alloc_bytes::<layout::math::MathBox>(1) + m.heap_bytes()
+        })
 }
 
 /// Estimated heap + inline bytes of a laid-out paragraph: the box, its

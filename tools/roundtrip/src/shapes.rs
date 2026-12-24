@@ -1,4 +1,4 @@
-//! Step 165 — issue #856: shapes, groups, lines, VML and the horizontal line.
+//! Step 165 — issue #856: shapes, groups, lines and VML.
 //!
 //! They are read into a model that is painted (`engine::Drawing`) and are
 //! always written from their source bytes: a zero-edit save is byte-identical,
@@ -7,7 +7,7 @@
 
 use super::{assert_document_xml_well_formed, extract_doc_xml, read_docx};
 use anyhow::{Context, Result, bail};
-use engine::{Block, BlockPath, DocumentTree, LogicalPos, StoryRef};
+use engine::{Block, BlockPath, DocumentTree, InlineKind, LogicalPos, StoryRef};
 use format_docx::test_fixtures::{SHAPES_DOCUMENT_XML, shapes_docx};
 
 /// `doc` saved on both paths, the main part of each.
@@ -58,6 +58,8 @@ pub(crate) fn run_shapes_roundtrip() -> Result<()> {
         .iter()
         .filter_map(Block::as_paragraph)
         .flat_map(|p| &p.inline_objects)
+        /* The page's horizontal line is no shape (step 213). */
+        .filter(|o| !matches!(o.kind, InlineKind::HorizontalLine(_)))
         .collect();
     let unread = objects.iter().filter(|o| {
         o.drawing
@@ -65,7 +67,7 @@ pub(crate) fn run_shapes_roundtrip() -> Result<()> {
             .is_none_or(|d| d.shapes.is_empty() || d.unsupported.is_some())
     });
     let unread = unread.count();
-    if objects.len() != 23 || unread > 0 {
+    if objects.len() != 22 || unread > 0 {
         bail!(
             "step 165a: {} objects, {unread} not understood",
             objects.len()
@@ -76,7 +78,7 @@ pub(crate) fn run_shapes_roundtrip() -> Result<()> {
             bail!("step 165a: a zero-edit save changed the part");
         }
     }
-    println!("[roundtrip] step 165a OK — 23 drawings read; a zero-edit save is byte-identical");
+    println!("[roundtrip] step 165a OK — 22 drawings read; a zero-edit save is byte-identical");
 
     for (i, p) in doc.blocks.iter().enumerate() {
         let Some(p) = p.as_paragraph() else { continue };

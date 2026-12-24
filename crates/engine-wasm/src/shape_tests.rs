@@ -10,7 +10,6 @@ use render::scene::DisplayCmd;
 
 /// The page's text area, pt: 1 200 twips at each side of A4.
 const LEFT: f64 = 60.0;
-const TEXT_WIDTH: f64 = 595.3 - 120.0;
 /// 1 080 000 EMU in pt.
 const SHAPE_WIDTH: f64 = 85.04;
 
@@ -118,32 +117,6 @@ fn the_shapes_of_a_page_are_painted_in_their_places() {
         near(r.center().x, LEFT + 2.0 * SHAPE_WIDTH + w / 2.0),
         "{r:?}"
     );
-}
-
-/// Word's horizontal line: the text width, its height, on its own line.
-#[test]
-fn a_horizontal_line_spans_the_text() {
-    let e = open(&shapes_docx());
-    let rule = |e: &Engine| {
-        painted(&scene(e))
-            .into_iter()
-            .find(|(i, _)| solid(i) == Some([0xA0, 0xA0, 0xA0, 255]))
-            .expect("the line")
-            .1
-    };
-    let r = rule(&e);
-    assert!(near(r.x0, LEFT) && near(r.width(), TEXT_WIDTH), "{r:?}");
-    assert!(near(r.height(), 1.5), "{r:?}");
-    /* Half of an indented paragraph's text, at its right edge. */
-    let hr = "<w:p><w:pPr><w:ind w:left=\"1440\"/></w:pPr><w:r><w:pict><v:rect \
-        style=\"width:100pt;height:3pt\" o:hrpct=\"500\" o:hralign=\"right\" o:hr=\"t\" \
-        fillcolor=\"#a0a0a0\" stroked=\"f\"/></w:pict></w:r></w:p>\
-        <w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1000\" w:right=\"1200\" \
-        w:bottom=\"1000\" w:left=\"1200\" w:header=\"500\" w:footer=\"500\" w:gutter=\"0\"/></w:sectPr>";
-    let r = rule(&open(&docx_of(&document(hr), &[], &[])));
-    let room = TEXT_WIDTH - 72.0;
-    assert!(near(r.width(), room / 2.0), "{r:?}");
-    assert!(near(r.x1, LEFT + TEXT_WIDTH), "{r:?}");
 }
 
 /// Text stands inside its shape, in the colour of the shape's style: in a

@@ -23,8 +23,8 @@ use std::fmt;
 use crate::text_remap::TextEdit;
 use crate::{
     Block, BlockPath, DocumentTree, ImageBlob, LogicalPos, Paragraph, PathStep, ReviewStamp,
-    Revision, RevisionKind, RowDelete, bump_last_block_index, mutate_paragraph_in_top,
-    order_positions,
+    Revision, RevisionKind, RowDelete, SourceMarkup, SpanStyle, bump_last_block_index,
+    mutate_paragraph_in_top, order_positions,
 };
 
 /// Issue #298 — why a tracked deletion could not be recorded. The editor
@@ -167,6 +167,61 @@ pub(crate) fn record_insertion(
         }
     }
     para.dirty = true;
+}
+
+/// Issue #847 — record that `stamp`'s author replaced bytes `[a, b)` of
+/// `para` by `text` (Change Case): the old text is marked deleted and the
+/// new one inserted behind it, formatted per `parts` (the offset in `text`
+/// each part starts at, and its formatting). The new text belongs to what
+/// the replaced text's last character belongs to — its source run, its
+/// link, its comment — but to no other tracked change. Nothing in `[a, b)`
+/// may be deleted already or the author's own insertion (that is edited,
+/// not recorded). Returns the edit for the caller's comment-anchor remap.
+pub(crate) fn record_replacement(
+    para: &mut Paragraph,
+    (a, b): (u32, u32),
+    text: &str,
+    parts: &[(u32, SpanStyle)],
+    stamp: ReviewStamp<'_>,
+) -> TextEdit {
+    /* The insertion is spelled as a replacement of the last character by
+    itself plus the new text, so every overlay on it reaches over the new
+    text too ([`Paragraph::with_spliced_range`]). */
+    let last = para.text[a as usize..b as usize]
+        .char_indices()
+        .next_back()
+        .map_or(a, |(i, _)| a + i as u32);
+    let grown = format!("{}{text}", &para.text[last as usize..b as usize]);
+    let old_len = para.text.len() as u32;
+    let edit = TextEdit {
+        at: last,
+        removed: b - last,
+        inserted: grown.len() as u32,
+    };
+    *para = para.with_spliced_range(last, b, &grown);
+    SourceMarkup::note_replace(&mut para.source_markup, old_len, last, b, edit.inserted);
+    let end = b + text.len() as u32;
+    for (i, (from, style)) in parts.iter().enumerate() {
+        let to = parts.get(i + 1).map_or(end, |(next, _)| b + next);
+        *para = para.set_style(b + from, to, style.clone());
+    }
+    /* No older change covers the new text. */
+    let (mut revisions, after) = split_revisions(&para.revisions, end);
+    revisions = split_revisions(&revisions, b).0;
+    revisions.extend(after.into_iter().map(|r| Revision {
+        start: r.start + end,
+        end: r.end + end,
+        ..r
+    }));
+    para.revisions = revisions;
+    mark_deleted(para, a, b, stamp.author, stamp.date);
+    para.revisions.push(Revision {
+        start: b,
+        end,
+        ..mark_change(RevisionKind::Insert, stamp.author, stamp.date)
+    });
+    para.dirty = true;
+    edit
 }
 
 impl DocumentTree {
@@ -701,7 +756,7 @@ impl DocumentTree {
     /// Record the tracked deletion of bytes `[from, to)` of the paragraph
     /// at `path` (see [`tracked_delete_span`]); the comment anchors and
     /// source markup follow every edit. Returns the edits performed.
-    fn tracked_delete_text(
+    pub(crate) fn tracked_delete_text(
         &mut self,
         path: &BlockPath,
         from: u32,
@@ -1274,7 +1329,7 @@ fn child(container: &[PathStep], i: u32) -> BlockPath {
 /// Record the tracked deletion of bytes `[s, e)` of `para` by `author`
 /// (see [`DocumentTree::try_tracked_delete_range`]); returns the text
 /// edits performed, in order, for the caller's comment-anchor remap.
-fn tracked_delete_span(
+pub(crate) fn tracked_delete_span(
     para: &mut Paragraph,
     s: u32,
     e: u32,
@@ -1317,7 +1372,7 @@ fn tracked_delete_span(
 }
 
 /// Sorted union of the non-empty intervals `it`.
-fn union(it: impl Iterator<Item = (u32, u32)>) -> Vec<(u32, u32)> {
+pub(crate) fn union(it: impl Iterator<Item = (u32, u32)>) -> Vec<(u32, u32)> {
     let mut v: Vec<(u32, u32)> = it.filter(|(a, b)| a < b).collect();
     v.sort_unstable();
     let mut out: Vec<(u32, u32)> = Vec::with_capacity(v.len());
@@ -1331,7 +1386,7 @@ fn union(it: impl Iterator<Item = (u32, u32)>) -> Vec<(u32, u32)> {
 }
 
 /// `segments` minus the sorted, disjoint `cuts`.
-fn subtract(segments: &[(u32, u32)], cuts: &[(u32, u32)]) -> Vec<(u32, u32)> {
+pub(crate) fn subtract(segments: &[(u32, u32)], cuts: &[(u32, u32)]) -> Vec<(u32, u32)> {
     let mut out = Vec::new();
     for &(mut a, b) in segments {
         for &(c, d) in cuts {

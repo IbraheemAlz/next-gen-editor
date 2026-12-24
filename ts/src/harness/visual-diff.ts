@@ -43,6 +43,8 @@ function canvasSizeForCase(testCase: string): { w: number; h: number } {
         testCase === 'cell-paragraph-decor' ||
         testCase === 'border-styles' ||
         testCase === 'picture-framing' ||
+        testCase === 'visible-text' ||
+        testCase === 'page-marks' ||
         testCase === 'shapes' ||
         testCase === 'drop-cap'
     ) {
@@ -57,7 +59,8 @@ function canvasSizeForCase(testCase: string): { w: number; h: number } {
         testCase === 'run-content' ||
         testCase === 'hyphenation' ||
         testCase === 'hyphenation-off' ||
-        testCase === 'font-substitution'
+        testCase === 'font-substitution' ||
+        testCase === 'formulas'
     ) {
         return { w: 1190, h: 1684 };
     }

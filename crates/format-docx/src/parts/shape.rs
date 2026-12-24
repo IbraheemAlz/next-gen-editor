@@ -1,5 +1,5 @@
 //! Issue #856 — drawings that are no picture (shapes, lines, groups,
-//! canvases, SmartArt, VML shapes, Word's horizontal line) lowered from
+//! canvases, SmartArt, VML shapes) lowered from
 //! their source bytes to [`engine::drawing::Drawing`].
 //!
 //! One pass over the finished document ([`lower_part`], once per part that
@@ -16,8 +16,6 @@ use super::shape_color::{ShapeTheme, percent};
 use super::shape_tree::{Node, parse};
 use super::shape_vml::{self, VmlTypes};
 use super::textbox;
-use crate::numbering_resolver::resolve_markers_blocks;
-use crate::parts::numbering::NumberingDefinitions;
 use crate::schema::grab_bag::NamespaceScope;
 use crate::schema::measure::{EMU_COORD, EMU_EXTENT, attr_angle, attr_emu};
 use crate::style_resolver::StyleResolver;
@@ -25,6 +23,7 @@ use engine::drawing::{
     Drawing, MAX_SHAPES, Shape, ShapeFill, ShapeFrame, ShapeGeometry, ShapeLine, ShapeText,
     UnsupportedDrawing,
 };
+use engine::numbering::{NumberingDefinitions, resolve_story_markers};
 use engine::{Block, InlineKind, InlineObject, TextBoxStory};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -85,6 +84,8 @@ fn lower_object(io: &mut InlineObject, scope: &PartScope<'_>, types: &mut VmlTyp
     let source = match &io.kind {
         InlineKind::TextBox { story, .. } => story.source_xml.as_deref().map(str::as_bytes),
         InlineKind::Image { .. } => io.source_xml.as_deref(),
+        /* Word's horizontal line and a watermark too: objects of their own
+        (issue #860). */
         _ => None,
     };
     let Some(source) = source.filter(|s| may_hold_a_shape(s)) else {
@@ -576,7 +577,7 @@ impl PartScope<'_> {
         let mut blocks = textbox::parse_story(content, self.resolver, &NamespaceScope::default())
             .unwrap_or_default();
         if !self.numbering.num_instances.is_empty() {
-            resolve_markers_blocks(&mut blocks, self.numbering);
+            resolve_story_markers(&mut blocks, self.numbering);
         }
         engine::for_each_image_mut(&mut blocks, &mut |kind| {
             if let InlineKind::Image {

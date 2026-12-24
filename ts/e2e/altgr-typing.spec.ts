@@ -176,16 +176,15 @@ test('Ctrl+Alt with a letter that has no AltGr character is no Ctrl shortcut', a
     expect(await documentText(page)).toBe('base ');
 });
 
-test('an AltGr character that is also a zoom key is typed, not a zoom', async ({ page }) => {
-    /* French BÉPO: AltGr+Space is `_`, the shifted Ctrl+- of the zoom. */
+test('an AltGr character on a shortcut key is typed (AltGr+Space on BÉPO)', async ({ page }) => {
+    /* French BÉPO: AltGr+Space is `_`. Ctrl+Space clears the character
+       formatting, Ctrl+Alt+C copies it (issues #847 / #848): not here. */
     await openWithText(page);
-    const zoom = page.locator('.nge-zoom__select').first();
-    const before = await zoom.inputValue();
     await burst(page, [
+        { key: 'b', code: 'KeyB', ctrl: true },
         { key: '_', code: 'Space', altGraph: true, ctrl: true, alt: true, types: '_' },
+        { key: 'ć', code: 'KeyC', ctrl: true, alt: true, types: 'ć' },
     ]);
-    expect(await documentText(page)).toBe('base _');
-    expect(await zoom.inputValue()).toBe(before);
-    await burst(page, [{ key: '-', code: 'Minus', ctrl: true }]);
-    await expect.poll(() => zoom.inputValue()).not.toBe(before);
+    expect((await seen(page)).bold).toBe(true);
+    expect(await documentText(page)).toBe('base _ć');
 });

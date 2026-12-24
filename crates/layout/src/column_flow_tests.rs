@@ -86,9 +86,11 @@ fn word_paragraph(id: u32, range: Range<usize>, width: f32) -> ParagraphBox {
                     strike: false,
                     bg_color: None,
                     baseline_shift_px: 0.0,
+                    fx: Default::default(),
                 },
                 metrics_font: None,
                 reads_as: None,
+                math: None,
             }],
             alignment: text_pipeline::Alignment::Start,
             source_start: at as u32,
@@ -421,9 +423,9 @@ fn approx(a: f32, b: f32) -> bool {
 }
 
 /// Issue #669 — the balance over uneven columns re-stacks each column with
-/// the spacing the flow placed its paragraphs with (12 pt after + 6 pt
-/// before between two paragraphs of one column, nothing above a column's
-/// first), and keeps every column on the page.
+/// the spacing the flow placed its paragraphs with (the larger of 12 pt
+/// after and 6 pt before between two paragraphs of one column, nothing
+/// above a column's first), and keeps every column on the page.
 #[test]
 fn uneven_balance_keeps_paragraph_spacing_and_stays_on_the_page() {
     let spec = left_preset();
@@ -462,7 +464,7 @@ fn uneven_balance_keeps_paragraph_spacing_and_stays_on_the_page() {
                 let gap = if id == p.source_paragraph_id {
                     0.0
                 } else {
-                    18.0
+                    12.0
                 };
                 assert!(
                     approx(p.origin.y, bottom + gap),

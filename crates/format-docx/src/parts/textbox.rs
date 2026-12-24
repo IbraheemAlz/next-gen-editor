@@ -315,7 +315,7 @@ fn vml_len_emu(v: &str, spec: MeasureSpec, attr: impl FnOnce() -> String) -> Opt
 }
 
 /// VML colour (`#rrggbb`, `#rgb`, `black`, `white`, `red [10]`, …).
-fn vml_color(v: &str) -> Option<[u8; 4]> {
+pub(crate) fn vml_color(v: &str) -> Option<[u8; 4]> {
     let v = v.trim();
     let v = v.split_whitespace().next().unwrap_or(v);
     if v.starts_with('#') {
@@ -329,6 +329,17 @@ fn vml_color(v: &str) -> Option<[u8; 4]> {
         "blue" => Some([0, 0, 255, 255]),
         "yellow" => Some([255, 255, 0, 255]),
         "gray" | "grey" => Some([128, 128, 128, 255]),
+        /* Issue #860 — the rest of HTML's sixteen names, which VML takes
+        (Word's own watermarks are `silver`). */
+        "silver" => Some([192, 192, 192, 255]),
+        "maroon" => Some([128, 0, 0, 255]),
+        "olive" => Some([128, 128, 0, 255]),
+        "lime" => Some([0, 255, 0, 255]),
+        "aqua" => Some([0, 255, 255, 255]),
+        "teal" => Some([0, 128, 128, 255]),
+        "navy" => Some([0, 0, 128, 255]),
+        "fuchsia" => Some([255, 0, 255, 255]),
+        "purple" => Some([128, 0, 128, 255]),
         _ => None,
     }
 }

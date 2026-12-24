@@ -1,7 +1,7 @@
 //! Issue #856 — a drawing of the model (`engine::drawing`) laid out: its
 //! shapes lowered to paths (`layout::shape`), the text of grouped shapes set
-//! by the story pipeline, a horizontal line fitted to its line of text, and
-//! the labelled box that stands in for what the reader does not understand.
+//! by the story pipeline, and the labelled box that stands in for what the
+//! reader does not understand.
 //!
 //! It runs while the host paragraph is laid out, so the result lives in the
 //! paragraph cache; the paragraph's key hashes the drawing
@@ -12,8 +12,7 @@ use crate::{
     walk_block_texts,
 };
 use engine::drawing::{
-    Drawing, FULL_SCALE, HorizontalRule, RuleAlign, RuleWidth, Shape, ShapeFill, ShapeFrame,
-    ShapeLine, ShapeText, UnsupportedDrawing,
+    Drawing, Shape, ShapeFill, ShapeFrame, ShapeLine, ShapeText, UnsupportedDrawing,
 };
 use layout::shape::{ShapePaint, TextPlace, fitted, paint_shape};
 use layout::{DrawingBox, DrawingItem, DrawingText, Size};
@@ -25,8 +24,6 @@ pub(crate) struct ShapeContext<'a> {
     pub cfg: &'a RenderConfig,
     pub scale: f32,
     pub sctx: StyleContext<'a>,
-    /// The text width of the paragraph: how wide a horizontal line is.
-    pub line_width: f32,
 }
 
 impl ShapeContext<'_> {
@@ -49,11 +46,7 @@ impl ShapeContext<'_> {
             items: Vec::new(),
             key: 0,
         };
-        if let Some(rule) = drawing.rule {
-            self.line_width.to_bits().hash(&mut h);
-            out.size.width = self.line_width.max(0.0);
-            self.rule(&rule, drawing, height_emu, &mut out.items);
-        } else if let Some(what) = drawing.unsupported {
+        if let Some(what) = drawing.unsupported {
             self.placeholder(what, width_emu, height_emu, &mut out.items);
         } else {
             for shape in fitted(drawing, width_emu, height_emu).iter() {
@@ -134,42 +127,6 @@ impl ShapeContext<'_> {
             texts,
             transform: place.transform,
         })
-    }
-
-    /// Word's horizontal line: the bar inside the full width its glyph takes.
-    fn rule(
-        &self,
-        rule: &HorizontalRule,
-        drawing: &Drawing,
-        height_emu: i64,
-        items: &mut Vec<DrawingItem>,
-    ) {
-        let whole = (f64::from(self.line_width.max(0.0)) / self.px()) as i64;
-        let width = match rule.width {
-            RuleWidth::Emu(w) => w.min(whole),
-            RuleWidth::Share(s) => (whole as f64 * s as f64 / FULL_SCALE as f64) as i64,
-        };
-        let x = match rule.align {
-            RuleAlign::Left => 0,
-            RuleAlign::Center => (whole - width) / 2,
-            RuleAlign::Right => whole - width,
-        };
-        for shape in &drawing.shapes {
-            let frame = ShapeFrame {
-                x_emu: x,
-                y_emu: 0,
-                width_emu: width,
-                height_emu,
-                ..Default::default()
-            };
-            self.shape(
-                &Shape {
-                    frame,
-                    ..shape.clone()
-                },
-                items,
-            );
-        }
     }
 
     /// A light box that says what stands here.

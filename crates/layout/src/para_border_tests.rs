@@ -88,7 +88,7 @@ fn stack(paras: Vec<ParagraphBox>, gap: f32) -> Vec<LayoutBlock> {
     let mut y = 0.0;
     for p in paras {
         let mut b = block(p);
-        y = join_stacked(out.last_mut(), &mut b, y);
+        y = join_stacked(LayoutBlock::last_shown(&mut out), &mut b, y);
         b.set_origin(Point { x: 0.0, y });
         y += b.size().height + gap;
         out.push(b);

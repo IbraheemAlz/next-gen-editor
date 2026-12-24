@@ -9,3 +9,7 @@ description = "Paragraph + table + page box layout engine."
 [dependencies]
 engine = { path = "../engine" }
 text-pipeline = { path = "../text-pipeline" }
+
+[dev-dependencies]
+# Issue #858 — formulas are written as OMML in the tests.
+format-docx = { path = "../format-docx" }

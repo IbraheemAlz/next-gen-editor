@@ -236,7 +236,7 @@ fn selection_changed_reports_the_enforced_mode() {
         selection_protection(&mut e),
         Some(bridge::ProtectionMode::Forms)
     );
-    let evt = apply(&mut e, Command::CloseDocument);
+    let evt = apply(&mut e, Command::CloseDocument { defaults: None });
     assert!(
         matches!(
             evt,
@@ -384,6 +384,23 @@ fn read_only_refuses_every_change() {
         },
         Command::ToggleTrackChanges { enabled: true },
         Command::InsertPageBreak { at: bpos_top(0, 0) },
+        /* Issues #847 / #848. */
+        Command::ClearFormatting {
+            scope: bridge::ClearFormattingScope::All,
+        },
+        Command::ClearFormatting {
+            scope: bridge::ClearFormattingScope::Character,
+        },
+        Command::PasteFormatting,
+        Command::ChangeCase {
+            to: bridge::LetterCaseChange::Upper,
+        },
+        Command::FormatSelection {
+            op: bridge::SelectionFormat::AlignCenter,
+        },
+        Command::FormatSelection {
+            op: bridge::SelectionFormat::FontLarger,
+        },
     ] {
         let name = cmd.kind().name();
         let evt = apply(&mut e, cmd);
@@ -405,6 +422,10 @@ fn read_only_refuses_every_change() {
         "the refusal is announced"
     );
     /* Exempt commands. */
+    assert!(matches!(
+        apply(&mut e, Command::CopyFormatting),
+        Event::SelectionChanged { .. }
+    ));
     assert!(matches!(
         apply(&mut e, Command::Undo),
         Event::SelectionChanged { .. } | Event::UndoStateChanged { .. }
@@ -589,7 +610,7 @@ fn tracked_changes_protection_forces_review_mode() {
     );
     assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
     /* Leaving the document releases the forced review mode. */
-    apply(&mut e, Command::CloseDocument);
+    apply(&mut e, Command::CloseDocument { defaults: None });
     assert!(!e.tracking_changes);
 }
 

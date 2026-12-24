@@ -1,0 +1,667 @@
+//! Issue #857 — hidden text (`<w:vanish/>`, ECMA-376 §17.3.2.41): text the
+//! author took out of the printed page without deleting it (a contractor's
+//! comment, an exam's answer key).
+//!
+//! `SpanStyle::vanish` folds through the ONE text-style cascade
+//! ([`StyleCascade::text_style`]: `docDefaults → table style → paragraph
+//! style chain → character style → the run`), so a style can hide text and a
+//! run can show itself again (`<w:vanish w:val="0"/>`). This module is the
+//! ONE place that says WHICH bytes of a paragraph are hidden and how a
+//! position in the text a reader sees maps to a position in the stored text
+//! and back. Everything that shows, counts or hands out text goes through
+//! it:
+//!
+//! - [`HiddenText`] — the document's rules, built once per sweep
+//!   ([`DocumentTree::hidden_text`]): the hidden byte ranges of a paragraph,
+//!   whether its mark is hidden, whether nothing of it shows at all;
+//! - [`VisibleText`] — one paragraph's text without its hidden bytes, with
+//!   both offset maps. Caret stepping, Backspace / Delete, the word model,
+//!   and the layout composer (`layout::hidden`) work on it;
+//! - [`DocumentTree::without_hidden_text`] — the tree a reader sees, for
+//!   whoever hands the document to someone else (clipboard, HTML / plain
+//!   text export, the word count).
+//!
+//! What Word prints (its reading view, 2026-12-24): a hidden run leaves no
+//! gap (`AB[secret]CD` reads `ABCD`), and a paragraph hidden together with
+//! its mark takes no line and no spacing. `<w:webHidden/>` (web layout only)
+//! and `<w:specVanish/>` (a style separator's mark, always next to
+//! `<w:vanish/>`) are transported and hide nothing by themselves.
+
+use std::borrow::Cow;
+use std::collections::HashMap;
+
+use crate::{
+    Block, BlockPath, DocumentTree, InlineKind, LinkStyle, Paragraph, PathStep, RangeTarget,
+    SpanStyle, StyleCascade, Table, TableCellLayer, TableFormat, TableStyle,
+    mutate_paragraph_in_top, resolve_table_layers,
+};
+
+/// Which side of a hidden range a position at its seam means: the byte
+/// before the hidden bytes, or the one after them. Both are drawn at the
+/// same place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeamSide {
+    Before,
+    After,
+}
+
+/// One paragraph's text as a reader sees it, and the maps between its
+/// offsets and the stored ones. Borrowed, with identity maps, for a
+/// paragraph that hides nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VisibleText<'p> {
+    /// The text without the hidden bytes.
+    pub text: Cow<'p, str>,
+    /// The hidden byte ranges of the stored text: ascending, disjoint,
+    /// never adjacent.
+    hidden: Vec<(u32, u32)>,
+}
+
+impl<'p> VisibleText<'p> {
+    /// `text` without the byte ranges `hidden` (ascending, disjoint, on
+    /// char boundaries).
+    pub fn new(text: &'p str, hidden: Vec<(u32, u32)>) -> Self {
+        if hidden.is_empty() {
+            return VisibleText {
+                text: Cow::Borrowed(text),
+                hidden,
+            };
+        }
+        let mut shown = String::with_capacity(text.len());
+        let mut at = 0usize;
+        for &(lo, hi) in &hidden {
+            shown.push_str(text.get(at..lo as usize).unwrap_or(""));
+            at = hi as usize;
+        }
+        shown.push_str(text.get(at..).unwrap_or(""));
+        VisibleText {
+            text: Cow::Owned(shown),
+            hidden,
+        }
+    }
+
+    /// The hidden byte ranges of the stored text.
+    pub fn hidden(&self) -> &[(u32, u32)] {
+        &self.hidden
+    }
+
+    /// `true` when nothing is hidden: both maps are the identity.
+    pub fn is_whole(&self) -> bool {
+        self.hidden.is_empty()
+    }
+
+    /// The visible offset of the stored offset `at` (an offset inside a
+    /// hidden range is its seam).
+    pub fn to_visible(&self, at: u32) -> u32 {
+        let mut cut = 0;
+        for &(lo, hi) in &self.hidden {
+            if at <= lo {
+                break;
+            }
+            cut += at.min(hi) - lo;
+        }
+        at - cut
+    }
+
+    /// The stored offset of the visible offset `v`; at a seam `side` picks
+    /// the end of the hidden range it means.
+    pub fn to_stored(&self, v: u32, side: SeamSide) -> u32 {
+        let mut at = v;
+        for &(lo, hi) in &self.hidden {
+            if at < lo || (at == lo && side == SeamSide::Before) {
+                break;
+            }
+            at += hi - lo;
+        }
+        at
+    }
+
+    /// The stored bytes of the visible range `[lo, hi)`, the hidden ones
+    /// inside it left out: ascending, never empty pieces.
+    pub fn stored_pieces(&self, lo: u32, hi: u32) -> Vec<(u32, u32)> {
+        if lo >= hi {
+            return Vec::new();
+        }
+        let start = self.to_stored(lo, SeamSide::After);
+        let end = self.to_stored(hi, SeamSide::Before);
+        visible_pieces(&self.hidden, start, end)
+    }
+
+    /// `p`, the paragraph this text is of, as a reader sees it.
+    pub fn paragraph<'q>(&self, p: &'q Paragraph) -> Cow<'q, Paragraph> {
+        if self.is_whole() {
+            Cow::Borrowed(p)
+        } else {
+            Cow::Owned(without_ranges(p, &self.hidden))
+        }
+    }
+
+    /// `at` moved out of the hidden range it lies strictly inside of (to
+    /// the end `side` names); an offset at a seam or in visible text is
+    /// kept.
+    pub fn out_of_hidden(&self, at: u32, side: SeamSide) -> u32 {
+        match self.hidden.iter().find(|&&(lo, hi)| lo < at && at < hi) {
+            Some(&(lo, _)) if side == SeamSide::Before => lo,
+            Some(&(_, hi)) => hi,
+            None => at,
+        }
+    }
+}
+
+/// The parts of `[lo, hi)` no range of `hidden` (ascending, disjoint)
+/// covers.
+pub fn visible_pieces(hidden: &[(u32, u32)], lo: u32, hi: u32) -> Vec<(u32, u32)> {
+    let mut out = Vec::new();
+    let mut at = lo;
+    for &(a, b) in hidden {
+        if b <= at {
+            continue;
+        }
+        if a >= hi {
+            break;
+        }
+        if a > at {
+            out.push((at, a));
+        }
+        at = b;
+    }
+    if at < hi {
+        out.push((at, hi));
+    }
+    out
+}
+
+/// What the document hides (module docs), built once per sweep.
+#[derive(Clone, Copy)]
+pub struct HiddenText<'a> {
+    cascade: StyleCascade<'a>,
+    run_defaults: &'a SpanStyle,
+    table_styles: &'a HashMap<String, TableStyle>,
+    /// Some paragraph / character style or the document defaults hide
+    /// text: a paragraph with no hidden run of its own may still hide some.
+    styles_hide: bool,
+    /// A table style does: a cell's paragraphs need its layer.
+    tables_hide: bool,
+    /// The "show hidden text" view: nothing counts as hidden.
+    shown: bool,
+}
+
+impl DocumentTree {
+    /// Issue #857 — what this document hides.
+    pub fn hidden_text(&self) -> HiddenText<'_> {
+        HiddenText::new(
+            self.style_cascade(),
+            &self.style_run_defaults,
+            &self.table_styles,
+        )
+    }
+
+    /// Issue #857 — this tree with the mark of the paragraph at `path`
+    /// shown: a paragraph the user has just made must have a line for the
+    /// caret, whatever text its mark took its formatting from.
+    pub fn with_shown_mark(&self, path: &BlockPath) -> DocumentTree {
+        let hidden = self.hidden_text();
+        let layer = self.table_layer_at(path);
+        let hidden = hidden.in_table_cell(layer.as_ref());
+        let Some(p) = self.paragraph_at_path(path).filter(|p| hidden.mark(p)) else {
+            return self.clone();
+        };
+        let mark = hidden.unhidden(p, p.mark_style.as_deref().cloned().unwrap_or_default());
+        let mark = (mark != SpanStyle::default()).then(|| Box::new(mark));
+        let mut out = self.clone();
+        let _ = mutate_paragraph_in_top(&mut out.blocks, path, |p| {
+            p.mark_style = mark;
+            p.dirty = true;
+        });
+        out
+    }
+
+    /// Issue #857 — the document a reader sees: this tree without its
+    /// hidden text and without the paragraphs nothing of which shows, in
+    /// every story (body, headers, footers, notes, text boxes, table
+    /// cells). For whoever hands the text on — the clipboard, the HTML and
+    /// plain-text exports, the word count; never for a `.docx` save, which
+    /// keeps everything. Borrowed when nothing is hidden.
+    ///
+    /// A container keeps at least one paragraph, and a hidden paragraph
+    /// that ends a section stays as an empty one: the break is structure,
+    /// not text.
+    pub fn without_hidden_text(&self) -> Cow<'_, DocumentTree> {
+        let hidden = self.hidden_text();
+        if !hidden.any_in_document(self) {
+            return Cow::Borrowed(self);
+        }
+        let mut out = self.clone();
+        let body: Vec<Block> = self.blocks.iter().cloned().collect();
+        out.blocks = hidden.strip_blocks(&body, 0).into_iter().collect();
+        for part in out.headers.values_mut().chain(out.footers.values_mut()) {
+            *part = hidden.strip_blocks(part, 0);
+        }
+        for story in out
+            .footnote_stories
+            .values_mut()
+            .chain(out.endnote_stories.values_mut())
+        {
+            story.body = hidden.strip_blocks(&story.body, 0);
+        }
+        Cow::Owned(out)
+    }
+}
+
+impl<'a> HiddenText<'a> {
+    /// What the run cascade `cascade` over `run_defaults` hides, in a
+    /// document with `table_styles`.
+    pub fn new(
+        cascade: StyleCascade<'a>,
+        run_defaults: &'a SpanStyle,
+        table_styles: &'a HashMap<String, TableStyle>,
+    ) -> Self {
+        let hides = |s: &SpanStyle| s.vanish == Some(true);
+        HiddenText {
+            styles_hide: hides(run_defaults)
+                || cascade.default_character().is_some_and(hides)
+                || cascade.styles.values().any(|s| hides(&s.run)),
+            tables_hide: table_styles
+                .values()
+                .any(|t| t.parts.values().any(|p| hides(&p.run))),
+            cascade,
+            run_defaults,
+            table_styles,
+            shown: false,
+        }
+    }
+
+    /// These rules under the "show hidden text" view (`on`): nothing is
+    /// hidden while it is on.
+    pub fn shown(mut self, on: bool) -> Self {
+        self.shown = on;
+        self
+    }
+
+    /// Whether the "show hidden text" view is on ([`Self::shown`]).
+    pub fn is_shown(&self) -> bool {
+        self.shown
+    }
+
+    /// Whether text with the effective formatting `style`
+    /// ([`StyleCascade::text_style`]) is hidden.
+    pub fn hides(&self, style: &SpanStyle) -> bool {
+        !self.shown && style.vanish == Some(true)
+    }
+
+    /// Which of a container's `blocks` (a section of the body, a header, a
+    /// note, a text box, a table cell) take no room: its hidden paragraphs
+    /// ([`Self::paragraph`]) — but a container nothing else of which shows
+    /// keeps its last one, as one empty line, so there is always a place
+    /// for the caret. Empty when none does, the answer of every ordinary
+    /// container.
+    pub fn collapsed<'b>(&self, blocks: impl IntoIterator<Item = &'b Block>) -> Vec<bool> {
+        let mut any = false;
+        let mut out: Vec<bool> = blocks
+            .into_iter()
+            .map(|b| {
+                let gone = b.as_paragraph().is_some_and(|p| self.paragraph(p));
+                any |= gone;
+                gone
+            })
+            .collect();
+        if !any {
+            return Vec::new();
+        }
+        if out.iter().all(|&gone| gone)
+            && let Some(last) = out.last_mut()
+        {
+            *last = false;
+        }
+        out
+    }
+
+    /// These rules for a paragraph of a table cell whose table style gives
+    /// its text `layer` (`StyleCascade::in_table_cell`).
+    pub fn in_table_cell(mut self, layer: Option<&'a TableCellLayer>) -> Self {
+        self.cascade = self.cascade.in_table_cell(layer);
+        self
+    }
+
+    /// The layers of `table`'s cells when a table style of the document
+    /// hides text ([`Self::in_table_cell`] needs them); `None` otherwise.
+    pub fn table_layers(&self, table: &Table) -> Option<TableFormat> {
+        self.tables_hide
+            .then(|| resolve_table_layers(table, self.table_styles))
+    }
+
+    /// These rules for the paragraph at `path` of `doc` — the tree they
+    /// were built from — handed to `f`: a table cell's paragraph reads its
+    /// table style's layer too.
+    fn at<R>(
+        &self,
+        doc: &DocumentTree,
+        path: &BlockPath,
+        f: impl FnOnce(&HiddenText<'_>) -> R,
+    ) -> R {
+        if !self.tables_hide {
+            return f(self);
+        }
+        let layer = doc.table_layer_at(path);
+        f(&(*self).in_table_cell(layer.as_ref()))
+    }
+
+    /// [`Self::visible`] for the paragraph `p` at `path` of `doc`.
+    pub fn visible_at<'p>(
+        &self,
+        doc: &DocumentTree,
+        path: &BlockPath,
+        p: &'p Paragraph,
+    ) -> VisibleText<'p> {
+        self.at(doc, path, |h| h.visible(p))
+    }
+
+    /// [`Self::paragraph`] for the paragraph `p` at `path` of `doc`.
+    pub fn paragraph_at(&self, doc: &DocumentTree, path: &BlockPath, p: &Paragraph) -> bool {
+        self.at(doc, path, |h| h.paragraph(p))
+    }
+
+    /// Whether the paragraph `p` at `path` of `doc` takes a line of the
+    /// page: something of it shows, or it is the one empty line that a
+    /// container nothing of which shows keeps ([`Self::collapsed`]). The
+    /// caret rests only in such paragraphs.
+    pub fn takes_a_line(&self, doc: &DocumentTree, path: &BlockPath, p: &Paragraph) -> bool {
+        if !self.paragraph_at(doc, path, p) {
+            return true;
+        }
+        let gone = |h: &HiddenText<'_>, b: &Block| b.as_paragraph().is_some_and(|p| h.paragraph(p));
+        self.at(doc, path, |h| match path.steps.as_slice() {
+            [PathStep::Block(at)] => {
+                /* The container is the paragraph's section. */
+                let ends = |b: &Block| b.as_paragraph().is_some_and(|p| p.section_end.is_some());
+                let at = *at as usize;
+                (p.section_end.is_some() || at + 1 >= doc.blocks.len())
+                    && (0..at)
+                        .rev()
+                        .filter_map(|i| doc.blocks.get(i))
+                        .take_while(|b| !ends(b))
+                        .all(|b| gone(h, b))
+            }
+            [table @ .., PathStep::Cell { row, col }, PathStep::Block(at)] => {
+                let table = BlockPath {
+                    steps: table.to_vec(),
+                };
+                doc.table_at_path(&table)
+                    .and_then(|t| t.rows.get(*row as usize)?.cells.get(*col as usize))
+                    .is_some_and(|c| {
+                        *at as usize + 1 >= c.blocks.len() && c.blocks.iter().all(|b| gone(h, b))
+                    })
+            }
+            _ => false,
+        })
+    }
+
+    /// The formatting of text typed at byte `at` of `p`, where hidden text
+    /// does not show ([`Paragraph::typing_style_at`] of what a reader sees
+    /// there: the visible character before `at`, at the visible start the
+    /// one after it, the paragraph mark's when no text shows) — and the
+    /// typed text shows, whatever hides the text around it. At either end
+    /// of a link it does not look like one (issue #846, `link_styles`:
+    /// [`Paragraph::typing_style_beside_links`]).
+    pub fn typing_style(&self, p: &Paragraph, at: u32, link_styles: &[LinkStyle]) -> SpanStyle {
+        let seen = self.visible(p);
+        let style = if seen.is_whole() {
+            p.typing_style_beside_links(at, link_styles)
+        } else {
+            without_ranges(p, seen.hidden())
+                .typing_style_beside_links(seen.to_visible(at), link_styles)
+        };
+        self.unhidden(p, style)
+    }
+
+    /// The own formatting `style` of a run of `p`, changed only as far as
+    /// it takes for the run to show: its own `vanish` goes; where a style
+    /// would hide it then (its character style is folded into it), it says
+    /// that it is not hidden.
+    fn unhidden(&self, p: &Paragraph, style: SpanStyle) -> SpanStyle {
+        let base = self.cascade.run(self.run_defaults, p.style_id.as_deref());
+        let hides = |own: &SpanStyle| self.hides(&self.cascade.text_style(&base, Some(own)));
+        if !hides(&style) {
+            return style;
+        }
+        let bare = SpanStyle {
+            vanish: None,
+            ..style
+        };
+        if bare.char_style.is_none() && !hides(&bare) {
+            return bare;
+        }
+        SpanStyle {
+            vanish: Some(false),
+            ..bare
+        }
+    }
+
+    /// `true` when no paragraph can hide anything through a style: only a
+    /// run that says so itself does.
+    fn runs_only(&self) -> bool {
+        !self.styles_hide
+            && self
+                .cascade
+                .table_layer()
+                .is_none_or(|l| l.run.vanish != Some(true))
+    }
+
+    /// The hidden byte ranges of `p`: ascending, disjoint, never adjacent.
+    /// Empty — and cheap — for a paragraph that hides nothing.
+    pub fn ranges(&self, p: &Paragraph) -> Vec<(u32, u32)> {
+        if self.shown || p.text.is_empty() {
+            return Vec::new();
+        }
+        if self.runs_only() && !p.spans.iter().any(|r| r.style.vanish == Some(true)) {
+            return Vec::new();
+        }
+        let base = self.cascade.run(self.run_defaults, p.style_id.as_deref());
+        let hides = |own: Option<&SpanStyle>| self.hides(&self.cascade.text_style(&base, own));
+        let gap_hides = hides(None);
+        let mut out: Vec<(u32, u32)> = Vec::new();
+        let mut push = |lo: u32, hi: u32| {
+            if lo >= hi {
+                return;
+            }
+            match out.last_mut() {
+                Some(last) if last.1 >= lo => last.1 = last.1.max(hi),
+                _ => out.push((lo, hi)),
+            }
+        };
+        let mut at = 0u32;
+        for run in &p.spans {
+            let (lo, hi) = (p.snap_offset(run.start).max(at), p.snap_offset(run.end));
+            if gap_hides {
+                push(at, lo);
+            }
+            if hides(Some(&run.style)) {
+                push(lo, hi);
+            }
+            at = at.max(hi);
+        }
+        if gap_hides {
+            push(at, p.text.len() as u32);
+        }
+        out
+    }
+
+    /// `p`'s text as a reader sees it.
+    pub fn visible<'p>(&self, p: &'p Paragraph) -> VisibleText<'p> {
+        VisibleText::new(&p.text, self.ranges(p))
+    }
+
+    /// Whether `p`'s paragraph MARK is hidden.
+    pub fn mark(&self, p: &Paragraph) -> bool {
+        if self.shown
+            || (self.runs_only()
+                && p.mark_style
+                    .as_deref()
+                    .is_none_or(|m| m.vanish != Some(true)))
+        {
+            return false;
+        }
+        let base = self.cascade.run(self.run_defaults, p.style_id.as_deref());
+        self.hides(&self.cascade.text_style(&base, p.mark_style.as_deref()))
+    }
+
+    /// Whether nothing of `p` shows: its mark is hidden and so is all of
+    /// its text (an empty paragraph has none). Such a paragraph takes no
+    /// line and no spacing.
+    pub fn paragraph(&self, p: &Paragraph) -> bool {
+        self.mark(p)
+            && match self.ranges(p).as_slice() {
+                [] => p.text.is_empty(),
+                [(0, end)] => *end as usize == p.text.len(),
+                _ => false,
+            }
+    }
+
+    /// Whether anything in `blocks` may be hidden: a style that hides text
+    /// may apply to any of them.
+    fn any_in<'b>(&self, blocks: impl IntoIterator<Item = &'b Block>) -> bool {
+        self.styles_hide || self.tables_hide || blocks.into_iter().any(block_hides)
+    }
+
+    /// [`Self::any_in`] for every story of `doc`, the tree these rules were
+    /// built from: `false` is the fast answer of every ordinary document.
+    fn any_in_document(&self, doc: &DocumentTree) -> bool {
+        self.any_in(&doc.blocks)
+            || self.any_in(doc.headers.values().chain(doc.footers.values()).flatten())
+            || doc
+                .footnote_stories
+                .values()
+                .chain(doc.endnote_stories.values())
+                .any(|s| self.any_in(&s.body))
+    }
+
+    /// The part of the paragraph `p` that `target` covers, as a reader sees
+    /// it — for a copy. `None`: nothing in `p` is hidden, take it as it is;
+    /// `Some(None)`: nothing of `p` shows.
+    pub(crate) fn clip(
+        &self,
+        doc: &DocumentTree,
+        target: &RangeTarget,
+        p: &Paragraph,
+    ) -> Option<Option<Paragraph>> {
+        self.at(doc, &target.path, |h| {
+            let ranges = h.ranges(p);
+            let in_a_box = p.inline_objects.iter().any(
+                |io| matches!(&io.kind, InlineKind::TextBox { story, .. } if h.any_in(&story.body)),
+            );
+            if ranges.is_empty() && !h.mark(p) && !in_a_box {
+                return None;
+            }
+            if h.paragraph(p) {
+                return Some(None);
+            }
+            let (lo, hi) = (p.snap_offset(target.lo), p.snap_offset(target.hi));
+            let mut clip = without_ranges(p, &ranges);
+            let shown = VisibleText::new(&p.text, ranges);
+            let (lo, hi) = (shown.to_visible(lo), shown.to_visible(hi));
+            if (hi as usize) < clip.text.len() {
+                clip = clip.split_at(hi).0;
+            }
+            if lo > 0 {
+                clip = clip.split_at(lo).1;
+            }
+            Some(Some(h.strip_boxes(clip, 0)))
+        })
+    }
+
+    /// `blocks` — one container's — without what they hide (see
+    /// [`DocumentTree::without_hidden_text`]).
+    fn strip_blocks(&self, blocks: &[Block], depth: u32) -> Vec<Block> {
+        let collapsed = self.collapsed(blocks);
+        let gone = |i: usize, b: &Block| {
+            collapsed.get(i) == Some(&true)
+                && b.as_paragraph().is_none_or(|p| p.section_end.is_none())
+        };
+        blocks
+            .iter()
+            .enumerate()
+            .filter(|&(i, b)| !gone(i, b))
+            .map(|(_, b)| match b {
+                Block::Paragraph(p) => Block::Paragraph(self.strip_paragraph(p, depth)),
+                Block::Table(t) => Block::Table(self.strip_table(t, depth)),
+            })
+            .collect()
+    }
+
+    fn strip_paragraph(&self, p: &Paragraph, depth: u32) -> Paragraph {
+        let mut out = without_ranges(p, &self.ranges(p));
+        if self.paragraph(p) {
+            out.resolved_marker = None;
+        }
+        self.strip_boxes(out, depth)
+    }
+
+    /// `p` with the stories of its text boxes stripped. A box that hid
+    /// something is written from the model from now on: its verbatim
+    /// source — and its host paragraph's — still holds the hidden words.
+    fn strip_boxes(&self, mut p: Paragraph, depth: u32) -> Paragraph {
+        /* The model nests at most `MAX_TEXT_BOX_NESTING` text boxes. */
+        if depth >= crate::MAX_TEXT_BOX_NESTING {
+            return p;
+        }
+        for io in &mut p.inline_objects {
+            if let InlineKind::TextBox { story, .. } = &mut io.kind
+                && self.any_in(&story.body)
+            {
+                story.body = self.strip_blocks(&story.body, depth + 1);
+                story.dirty = true;
+                p.dirty = true;
+                p.source_xml = None;
+            }
+        }
+        p
+    }
+
+    fn strip_table(&self, t: &Table, depth: u32) -> Table {
+        let layers = self.table_layers(t);
+        let mut out = t.clone();
+        for (r, row) in out.rows.iter_mut().enumerate() {
+            for (c, cell) in row.cells.iter_mut().enumerate() {
+                let layer = layers.as_ref().and_then(|f| f.layer(r, c));
+                cell.blocks = (*self)
+                    .in_table_cell(layer)
+                    .strip_blocks(&cell.blocks, depth);
+            }
+        }
+        out
+    }
+}
+
+/// `p` without the byte `ranges` (ascending, disjoint).
+fn without_ranges(p: &Paragraph, ranges: &[(u32, u32)]) -> Paragraph {
+    let mut out = p.clone();
+    for &(lo, hi) in ranges.iter().rev() {
+        out = out.delete_text(lo, hi);
+    }
+    out
+}
+
+/// Whether a run or a paragraph mark somewhere in `b` says it is hidden.
+fn block_hides(b: &Block) -> bool {
+    match b {
+        Block::Paragraph(p) => {
+            p.spans.iter().any(|r| r.style.vanish == Some(true))
+                || p.mark_style
+                    .as_deref()
+                    .is_some_and(|m| m.vanish == Some(true))
+                || p.inline_objects.iter().any(|io| match &io.kind {
+                    InlineKind::TextBox { story, .. } => story.body.iter().any(block_hides),
+                    _ => false,
+                })
+        }
+        Block::Table(t) => t
+            .rows
+            .iter()
+            .flat_map(|r| &r.cells)
+            .any(|c| c.blocks.iter().any(block_hides)),
+    }
+}
+
+#[cfg(test)]
+#[path = "hidden_text_tests.rs"]
+mod tests;

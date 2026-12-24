@@ -464,6 +464,7 @@ mod tests {
             strike: false,
             bg_color: None,
             baseline_shift_px: 0.0,
+            fx: Default::default(),
         }
     }
 
@@ -528,6 +529,7 @@ mod tests {
                 attrs: attrs(),
                 metrics_font: None,
                 reads_as: None,
+                math: None,
             }],
             alignment: Alignment::Start,
             source_start: 0,

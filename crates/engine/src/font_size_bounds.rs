@@ -65,6 +65,9 @@ pub fn first_font_size_beyond_bound(doc: &crate::DocumentTree) -> Option<String>
     if let Some(why) = doc.default_char_style.as_ref().and_then(scan_style) {
         return Some(format!("default character style: {why}"));
     }
+    if let Some(why) = doc.link_styles.iter().find_map(|s| scan_style(&s.run)) {
+        return Some(format!("link style: {why}"));
+    }
     let mut style_ids: Vec<&String> = doc.styles.keys().collect();
     style_ids.sort();
     for id in style_ids {

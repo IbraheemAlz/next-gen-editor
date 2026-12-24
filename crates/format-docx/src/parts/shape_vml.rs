@@ -1,6 +1,7 @@
 //! Issue #856 — VML (ECMA-376 part 4, 14): the shapes of older documents and
-//! of the fallback branch, and Word's horizontal line (`o:hr`, issue #860),
-//! lowered to the model DrawingML uses.
+//! of the fallback branch, lowered to the model DrawingML uses. Word's
+//! horizontal line and its text watermark never come here: `page_vml` reads
+//! them as objects of their own (issue #860).
 //!
 //! A `<v:shape>` draws its `path` — its own or its `<v:shapetype>`'s, which a
 //! document writes once, at the first use: [`VmlTypes`] keeps them for the
@@ -14,9 +15,9 @@ use super::vml_path;
 use crate::schema::measure::{EMU_COORD, EMU_EXTENT, css_length_emu};
 use engine::TextBoxStory;
 use engine::drawing::{
-    ArrowHead, ArrowKind, ArrowSize, Drawing, FULL_SCALE, GradientRun, HorizontalRule, MAX_SHAPES,
-    RuleAlign, RuleWidth, Shape, ShapeFill, ShapeFrame, ShapeGeometry, ShapeGradient, ShapeLine,
-    ShapeLineCap, ShapeLineJoin, ShapeText, UnsupportedDrawing,
+    ArrowHead, ArrowKind, ArrowSize, Drawing, FULL_SCALE, GradientRun, MAX_SHAPES, Shape,
+    ShapeFill, ShapeFrame, ShapeGeometry, ShapeGradient, ShapeLine, ShapeLineCap, ShapeLineJoin,
+    ShapeText, UnsupportedDrawing,
 };
 use std::collections::HashMap;
 
@@ -80,19 +81,25 @@ pub(crate) fn lower(
         return None;
     }
     let style = VmlStyle::parse(shape.attr("style").unwrap_or_default(), &element(shape));
-    if shape.on_vml("o:hr", false) {
-        return Some(vml.rule(shape, &style).into());
-    }
     let anchor = style.anchor(shape.child("wrap").and_then(|w| w.attr("type")).as_deref());
+    let side = |k: &str| style.len(k, EMU_EXTENT).unwrap_or(0);
+    let (w, h) = (side("width"), side("height"));
     if shape
         .child("textpath")
         .is_some_and(|t| t.on_vml("on", true))
     {
-        /* WordArt; a text watermark is issue #860. It paints nothing rather
-        than a box across the page. */
+        /* WordArt in the text (issue #944). One that floats is a watermark,
+        so what floats here has no letters: it paints nothing rather than
+        a box across the page. */
+        let drawing = if anchor.is_some() {
+            Drawing::default()
+        } else {
+            Drawing::unsupported(UnsupportedDrawing::WordArt, w, h)
+        };
         return Some(Lowered {
+            drawing,
+            extent: Some((w, h)),
             anchor,
-            ..Drawing::default().into()
         });
     }
     let mut shapes = Vec::new();
@@ -106,8 +113,6 @@ pub(crate) fn lower(
         shapes.push(vml.shape(shape, at_zero, geometry));
         (frame.width_emu, frame.height_emu)
     } else {
-        let side = |k: &str| style.len(k, EMU_EXTENT).unwrap_or(0);
-        let (w, h) = (side("width"), side("height"));
         let frame = turned(
             ShapeFrame {
                 width_emu: w,
@@ -171,47 +176,6 @@ impl Vml<'_> {
     fn shape_type(&self, shape: &Node) -> Option<&Node> {
         let id = shape.attr("type")?;
         self.types.0.get(id.trim().trim_start_matches('#'))
-    }
-
-    /// Word's horizontal line: `Insert > Horizontal Line`, or three dashes
-    /// and Enter in older versions.
-    fn rule(&self, shape: &Node, style: &VmlStyle) -> Drawing {
-        let height = style.len("height", EMU_EXTENT).unwrap_or(19_050).max(1);
-        /* Tenths of a percent; without one, the width of the style, where 0
-        means "as wide as the text". */
-        let share = shape.number("o:hrpct").filter(|p| *p > 0);
-        let width = match (share, style.len("width", EMU_EXTENT)) {
-            (Some(p), _) => RuleWidth::Share((p.min(1_000) * FULL_SCALE / 1_000).max(1)),
-            (None, Some(w)) if w > 0 => RuleWidth::Emu(w),
-            _ => RuleWidth::Share(FULL_SCALE),
-        };
-        let own = match width {
-            RuleWidth::Emu(w) => w,
-            RuleWidth::Share(_) => 0,
-        };
-        Drawing {
-            width_emu: own,
-            height_emu: height,
-            shapes: vec![Shape {
-                frame: ShapeFrame {
-                    width_emu: own,
-                    height_emu: height,
-                    ..Default::default()
-                },
-                fill: self.fill(shape, None),
-                line: None,
-                ..Default::default()
-            }],
-            rule: Some(HorizontalRule {
-                width,
-                align: match shape.attr("o:hralign").as_deref() {
-                    Some("center") => RuleAlign::Center,
-                    Some("right") => RuleAlign::Right,
-                    _ => RuleAlign::Left,
-                },
-            }),
-            unsupported: None,
-        }
     }
 
     fn group(&self, g: &Node, frame: ShapeFrame, out: &mut Vec<Shape>) {

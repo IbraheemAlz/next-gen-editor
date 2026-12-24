@@ -1587,7 +1587,17 @@ pub use columns::*;
 /* Issues #630 / #451 / #432 — styles that bind lists and draw borders. */
 #[path = "test_fixtures_list_style.rs"]
 mod list_style;
+use list_style::list_package;
 pub use list_style::*;
+
+/* Issues #803 / #765 / #746 — lists that count together, rich levels. */
+#[path = "test_fixtures_numbering.rs"]
+mod numbering;
+pub use numbering::*;
+
+#[path = "test_fixtures_paragraph_spacing.rs"]
+mod paragraph_spacing;
+pub use paragraph_spacing::*;
 
 /* Issue #191 — cropped, padded, turned and mirrored pictures. */
 #[path = "test_fixtures_pictures.rs"]
@@ -1609,3 +1619,13 @@ mirror describes. */
 #[path = "test_fixtures_lists_headings.rs"]
 mod lists_headings;
 pub use lists_headings::*;
+
+/// Issue #858 — Office Math.
+#[path = "test_fixtures_formulas.rs"]
+pub mod formulas;
+
+/* Issue #860 — a page colour, a watermark in every kind of header and
+Word's horizontal lines. */
+#[path = "test_fixtures_page_marks.rs"]
+mod page_marks;
+pub use page_marks::*;

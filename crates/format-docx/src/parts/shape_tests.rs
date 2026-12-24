@@ -1,8 +1,8 @@
 use crate::read_docx;
 use crate::test_fixtures::{SHAPES_DOCUMENT_XML, docx_of, shapes_docx};
 use engine::drawing::{
-    ArrowKind, Drawing, FULL_SCALE, GradientRun, HorizontalRule, RuleAlign, RuleWidth, Shape,
-    ShapeFill, ShapeGeometry, UnsupportedDrawing,
+    ArrowKind, Drawing, FULL_SCALE, GradientRun, Shape, ShapeFill, ShapeGeometry,
+    UnsupportedDrawing,
 };
 use engine::{Block, DocumentTree, InlineKind, InlineObject};
 
@@ -15,10 +15,12 @@ fn objects(doc: &DocumentTree) -> Vec<InlineObject> {
         .collect()
 }
 
+/// The drawings of the body, in order. (Word's horizontal line is no shape.)
 fn drawings(docx: &[u8]) -> Vec<Drawing> {
     let doc = read_docx(docx).expect("read").document;
     objects(&doc)
         .iter()
+        .filter(|o| !matches!(o.kind, InlineKind::HorizontalLine(_)))
         .map(|o| o.drawing.as_deref().cloned().expect("a drawing"))
         .collect()
 }
@@ -154,7 +156,7 @@ fn a_group_places_its_children_through_its_child_space() {
         Some(12_700)
     );
     /* A group inside a group: scaled by 10 000, turned by a quarter. */
-    let nested = &all[20];
+    let nested = &all[19];
     assert_eq!(boxes(nested)[0], [0, 90_000, 900_000, 540_000]);
     let arrow = &nested.shapes[1].frame;
     assert_eq!(arrow.rotation, 5_400_000);
@@ -183,7 +185,7 @@ fn a_mirrored_group_mirrors_its_children() {
 }
 
 #[test]
-fn vml_shapes_and_the_horizontal_line() {
+fn vml_shapes() {
     let all = drawings(&shapes_docx());
     let oval = &all[15].shapes[0];
     assert_eq!(oval.fill, ShapeFill::Solid([0x92, 0xD0, 0x50, 255]));
@@ -200,45 +202,6 @@ fn vml_shapes_and_the_horizontal_line() {
         panic!()
     };
     assert_eq!(adjust[0], ("adj".to_string(), 16_667));
-    let rule = &all[17];
-    assert_eq!(
-        rule.rule,
-        Some(HorizontalRule {
-            width: RuleWidth::Share(FULL_SCALE),
-            align: RuleAlign::Center
-        })
-    );
-    assert_eq!(rule.height_emu, 19_050);
-    assert_eq!(rule.shapes[0].line, None);
-    assert_eq!(
-        rule.shapes[0].fill,
-        ShapeFill::Solid([0xA0, 0xA0, 0xA0, 255])
-    );
-}
-
-/// A part of the width, a fixed width, the other colours and alignments.
-#[test]
-fn a_horizontal_line_takes_its_width_and_place() {
-    let hr = |attrs: &str| {
-        let xml = body(&format!(
-            "<w:p><w:r><w:pict><v:rect o:hr=\"t\" {attrs}/></w:pict></w:r></w:p>"
-        ));
-        drawings(&docx_of(&xml, &[], &[]))[0].clone()
-    };
-    let half = hr(
-        "style=\"width:234pt;height:3pt\" o:hrpct=\"500\" o:hralign=\"right\" fillcolor=\"red\"",
-    );
-    let rule = half.rule.expect("a rule");
-    assert_eq!(rule.width, RuleWidth::Share(FULL_SCALE / 2));
-    assert_eq!(rule.align, RuleAlign::Right);
-    assert_eq!(half.height_emu, 38_100);
-    assert_eq!(half.shapes[0].fill, ShapeFill::Solid([255, 0, 0, 255]));
-    let fixed = hr("style=\"width:100pt;height:1pt\" fillcolor=\"#4472c4 [3204]\"");
-    assert_eq!(fixed.rule.map(|r| r.width), Some(RuleWidth::Emu(1_270_000)));
-    assert_eq!(
-        fixed.shapes[0].fill,
-        ShapeFill::Solid([0x44, 0x72, 0xC4, 255])
-    );
 }
 
 /// The document's own theme decides what a style reference looks like; a
@@ -246,7 +209,7 @@ fn a_horizontal_line_takes_its_width_and_place() {
 #[test]
 fn a_style_reference_without_a_theme_is_offices() {
     let all = drawings(&shapes_docx());
-    let blue = &all[18].shapes[0];
+    let blue = &all[17].shapes[0];
     assert_eq!(preset(blue), "ellipse");
     assert_eq!(blue.fill, ShapeFill::Solid([0x44, 0x72, 0xC4, 255]));
     let line = blue.line.as_ref().expect("a line");
@@ -421,18 +384,40 @@ fn smart_art_is_painted_from_its_drawing_part() {
     assert_eq!(bare.unsupported, Some(UnsupportedDrawing::SmartArt));
 }
 
-/// What the reader cannot draw says what it is; a watermark paints nothing
-/// yet (issue #860) rather than a box over the page.
+/// What the reader cannot draw says what it is.
 #[test]
 fn what_is_not_understood_says_so() {
     let chart = inline("<c:chart xmlns:c=\"c\" r:id=\"rId1\"/>", "chart");
     let word_art = "<w:p><w:r><w:pict><v:shape type=\"#_x0000_t136\" \
-        style=\"position:absolute;width:400pt;height:100pt\"><v:textpath string=\"DRAFT\"/>\
+        style=\"width:400pt;height:100pt\"><v:textpath string=\"DRAFT\"/>\
         </v:shape></w:pict></w:r></w:p>";
     let all = drawings(&docx_of(&body(&format!("{chart}{word_art}")), &[], &[]));
     assert_eq!(all[0].unsupported, Some(UnsupportedDrawing::Chart));
     assert_eq!((all[0].width_emu, all[0].height_emu), (1_000_000, 500_000));
-    assert!(all[1].shapes.is_empty() && all[1].unsupported.is_none());
+    assert_eq!(all[1].unsupported, Some(UnsupportedDrawing::WordArt));
+    assert_eq!(
+        (all[1].width_emu, all[1].height_emu),
+        (5_080_000, 1_270_000)
+    );
+}
+
+/// Word's horizontal line and a text watermark are objects of their own
+/// (issue #860): nothing makes a drawing of them.
+#[test]
+fn a_horizontal_line_and_a_watermark_are_no_shapes() {
+    let pict = |inner: &str| format!("<w:p><w:r><w:pict>{inner}</w:pict></w:r></w:p>");
+    let xml = [
+        "<v:rect style=\"width:0;height:1.5pt\" o:hr=\"t\" fillcolor=\"#a0a0a0\"/>",
+        "<v:shape type=\"#_x0000_t136\" style=\"position:absolute;width:400pt;height:100pt\">\
+         <v:textpath string=\"DRAFT\"/></v:shape>",
+    ]
+    .map(pict)
+    .concat();
+    let doc = read_docx(&docx_of(&body(&xml), &[], &[]));
+    let all = objects(&doc.expect("read").document);
+    assert!(matches!(all[0].kind, InlineKind::HorizontalLine(_)));
+    assert!(matches!(all[1].kind, InlineKind::Watermark(_)));
+    assert!(all.iter().all(|o| o.drawing.is_none()));
 }
 
 /// A VML shape draws its type's path; the type is written once per document.

@@ -14,6 +14,7 @@ use crate::boxes::{
     LineBox, LineSegment, MarkerBox, ParagraphBox, Point, PositionedGlyph, Size, SpanFace,
     StyleSpan, TextAttrs, VisualRun,
 };
+use crate::glyph_fallback::{GapContext, ShapedText, fill_gaps, needs_filling};
 use crate::line_fill::{ComposedLine, LineFiller, LineFit};
 use crate::tabs::{LineFrame, PlacedTab};
 use crate::watchdog::DegradeReason;
@@ -100,6 +101,8 @@ pub enum InlineObjectInfoKind {
         relative_to: engine::run_content::PTabRelativeTo,
         leader: engine::run_content::PTabLeader,
     },
+    /// Issue #858 — a formula, already set ([`crate::math::layout_formula`]).
+    Math(std::sync::Arc<crate::math::MathBox>),
 }
 
 /// Issue #80 — note markers shape at this fraction of the span size…
@@ -111,13 +114,15 @@ pub const NOTE_MARK_RAISE: f32 = 0.33;
 pub(crate) const SENTINEL_LEN: u32 = 3;
 
 /// `true` for the objects whose sentinel shapes as a piece of its own:
-/// note markers (issue #80), symbols and positional tabs (issue #357).
+/// note markers (issue #80), symbols and positional tabs (issue #357),
+/// formulas (issue #858).
 fn is_own_piece(kind: &InlineObjectInfoKind) -> bool {
     matches!(
         kind,
         InlineObjectInfoKind::NoteMarker { .. }
             | InlineObjectInfoKind::Symbol { .. }
             | InlineObjectInfoKind::PositionalTab { .. }
+            | InlineObjectInfoKind::Math(_)
     )
 }
 
@@ -178,11 +183,12 @@ fn text_glyph_advance(object: Option<&InlineObjectInfo>, shaped: f32) -> f32 {
     }
 }
 
-/// Issue #357 — the face a symbol draws in (the span's own face when it
-/// covers the character, else the first loaded face that does) and its
-/// font id, with the text it draws: a character no loaded face has draws
-/// [`engine::run_content::UNKNOWN_SYMBOL`] instead (a visible stand-in,
-/// never an invisible missing glyph).
+/// Issues #357 / #790 — the face a short piece that stands for an object (a
+/// symbol, a note mark) draws in: the span's own face when it maps all of
+/// `text`, else the first loaded face that does
+/// ([`FontStack::resolve_cluster`]), with the text it draws. Text no loaded
+/// face has draws [`engine::run_content::UNKNOWN_SYMBOL`] instead (a visible
+/// stand-in, never an invisible missing glyph).
 fn symbol_face<'f>(
     fonts: &'f FontStack,
     text: &str,
@@ -192,22 +198,36 @@ fn symbol_face<'f>(
     &'f text_pipeline::LoadedFont,
     Cow<'static, str>,
 ) {
-    let covering = |ch: char| {
-        if run_face.1.covers(ch) {
+    let covering = |text: &str| {
+        let own = text
+            .chars()
+            .all(|c| !text_pipeline::needs_glyph(c) || run_face.1.covers(c));
+        if own {
             Some(run_face)
         } else {
-            fonts.resolve_covering(ch)
+            fonts
+                .resolve_cluster(text, false, false)
+                .map(|r| (r.id, r.face))
         }
     };
-    let Some(ch) = text.chars().next() else {
-        return (run_face.0, run_face.1, Cow::Borrowed(""));
-    };
-    if let Some((id, face)) = covering(ch) {
+    if let Some((id, face)) = covering(text) {
         return (id, face, Cow::Owned(text.to_string()));
     }
-    let stand_in = engine::run_content::UNKNOWN_SYMBOL;
-    let (id, face) = covering(stand_in).unwrap_or(run_face);
-    (id, face, Cow::Owned(stand_in.to_string()))
+    crate::missing_text::note_text(text, |c| run_face.1.covers(c));
+    let stand_in = engine::run_content::UNKNOWN_SYMBOL.to_string();
+    let (id, face) = covering(&stand_in).unwrap_or(run_face);
+    (id, face, Cow::Owned(stand_in))
+}
+
+/// Issues #763 / #790 — the face whose metrics a symbol or note mark drawn
+/// in `drawn` takes (`VisualRun::metrics_font`): the run's own, so a glyph
+/// borrowed from another face never moves a line. `None` when it draws in
+/// the run's own face.
+fn borrowed_metrics(
+    own: &text_pipeline::Resolved<'_>,
+    drawn: &text_pipeline::FontId,
+) -> Option<text_pipeline::FontId> {
+    (own.id != drawn).then(|| own.metrics_id.unwrap_or(own.id).clone())
 }
 
 /// Issue #730 — the symbol font (Symbol, Wingdings, Wingdings 2 / 3) a
@@ -369,11 +389,19 @@ fn layout_paragraph_in(
     cfg: ParagraphConfig<'_>,
     fragment: Option<std::ops::Range<usize>>,
 ) -> ParagraphBox {
+    /* Issue #857 — hidden text is not composed. */
+    if let Some(shown) = crate::hidden::Shown::of(&cfg) {
+        let fragment = fragment.map(|r| shown.range(r));
+        return shown.restore(shown.compose(cfg, |cfg| layout_paragraph_in(cfg, fragment)));
+    }
     /* `<w:ind w:start|end>` shrinks the available content width. First-line
     indent is applied per-line below. The remaining alignment math operates
     in the shrunken content space — alignment_origin_x positions inside it
     — and the leading-edge shift drops onto the line origin. */
     let content_width = (cfg.max_width - cfg.indent_start_px - cfg.indent_end_px).max(0.0);
+    /* Issue #819 — a list item with no room in front of its text starts
+    its first line behind the marker; the line's width below follows. */
+    let (cfg, shaped_marker) = with_marker_room(cfg);
     /* Issue #460 — where the fragment sits in its paragraph (a whole
     paragraph is both). */
     let starts_paragraph = fragment.as_ref().is_none_or(|r| r.start == 0);
@@ -552,7 +580,9 @@ fn layout_paragraph_in(
     line layout — purely a side-car run. Issue #460 — only the fragment
     that starts the paragraph carries it. */
     let marker = if starts_paragraph {
-        build_marker(&cfg, lines.first())
+        shaped_marker
+            .zip(lines.first())
+            .map(|(m, first)| place_marker(&cfg, first, m))
     } else {
         None
     };
@@ -651,6 +681,15 @@ pub fn layout_paragraph_wrapped_with_cap(
     cutouts: &[crate::wrap::WrapCutout],
     band_cap: usize,
 ) -> WrappedParagraph {
+    if let Some(shown) = crate::hidden::Shown::of(&cfg) {
+        let wrapped = shown.compose(cfg, |cfg| {
+            layout_paragraph_wrapped_with_cap(cfg, cutouts, band_cap)
+        });
+        return WrappedParagraph {
+            paragraph: shown.restore(wrapped.paragraph),
+            ..wrapped
+        };
+    }
     if cutouts.is_empty() || cfg.text.is_empty() {
         return WrappedParagraph {
             paragraph: layout_paragraph(cfg),
@@ -659,6 +698,7 @@ pub fn layout_paragraph_wrapped_with_cap(
     }
     use crate::wrap::{MIN_SEGMENT_LINE_HEIGHTS, next_band_edge, segments_for_band};
 
+    let (cfg, shaped_marker) = with_marker_room(cfg);
     let rtl = matches!(cfg.base_direction, ShapingDirection::Rtl);
     let content_width = (cfg.max_width - cfg.indent_start_px - cfg.indent_end_px).max(0.0);
     let leading_off = if rtl {
@@ -754,7 +794,9 @@ pub fn layout_paragraph_wrapped_with_cap(
         lines.extend(band.lines);
     }
 
-    let marker = build_marker(&cfg, lines.first());
+    let marker = shaped_marker
+        .zip(lines.first())
+        .map(|(m, first)| place_marker(&cfg, first, m));
     let paragraph = ParagraphBox {
         origin: Point::default(),
         size: Size {
@@ -921,20 +963,44 @@ fn compose_band(
     })
 }
 
-/// Issue #778 — the marker sits in the LEADING gutter, measured from the
-/// leading edge by the logical start indent (`indent_start_px`) in both
-/// directions: an LTR text column starts `start` from the left edge, an
-/// RTL one ends `start` from the right edge (the line placement above),
-/// so an RTL marker is mirrored into the right-hand hanging gutter. (The
-/// RTL path used to take the END indent — the physical-left inset — so
-/// the marker landed inside the text of a list item.)
-fn build_marker(cfg: &ParagraphConfig<'_>, first_line: Option<&LineBox>) -> Option<MarkerBox> {
-    let leading_off = cfg.indent_start_px;
+/// Issue #819 — how far the first line has to start in from the leading
+/// indent so its text clears the marker of `width`: 0 while the marker fits
+/// in front of the text ([`place_marker`]), else the marker's overrun. A
+/// list item flush at the margin (`<w:ind w:left="0" w:firstLine="0"/>`) has
+/// no room at all: Word sets the marker at the margin and the text after
+/// it, it never prints one over the other.
+fn marker_overrun(cfg: &ParagraphConfig<'_>, width: f32) -> f32 {
+    let (gap, min_gap) = marker_gaps(cfg);
+    let gap = if cfg.hanging_indent_px > 0.0 {
+        min_gap
+    } else {
+        gap
+    };
+    (width + gap - cfg.indent_start_px).max(0.0)
+}
+
+/// `(gap, min_gap)` between a marker and the text: without a hanging gutter
+/// / inside one ([`place_marker`]).
+fn marker_gaps(cfg: &ParagraphConfig<'_>) -> (f32, f32) {
+    (cfg.px_size_for_marker * 0.5, cfg.px_size_for_marker * 0.125)
+}
+
+/// The paragraph's shaped marker, and `cfg` with its first line clear of it
+/// ([`marker_overrun`]).
+fn with_marker_room(mut cfg: ParagraphConfig<'_>) -> (ParagraphConfig<'_>, Option<MarkerBox>) {
+    let marker = shape_marker(&cfg);
+    if let Some(m) = &marker {
+        cfg.first_line_indent_px = cfg.first_line_indent_px.max(marker_overrun(&cfg, m.width));
+    }
+    (cfg, marker)
+}
+
+/// The paragraph's list marker, shaped; [`place_marker`] positions it.
+fn shape_marker(cfg: &ParagraphConfig<'_>) -> Option<MarkerBox> {
     let text = cfg.marker_text.as_deref()?;
     if text.is_empty() {
         return None;
     }
-    let first = first_line?;
     let direction = cfg.base_direction;
     let script = match direction {
         ShapingDirection::Rtl => Script::Arabic,
@@ -958,13 +1024,14 @@ fn build_marker(cfg: &ParagraphConfig<'_>, first_line: Option<&LineBox>) -> Opti
         face = fb_face;
     }
     /* Issue #730 — a marker character no loaded face draws (a Wingdings
-    check mark mapped to U+2714 while the editor ships no Dingbats face)
+    check mark mapped to U+2714 before the symbols face is loaded, #763)
     paints the visible stand-in instead of vanishing; the marker's TEXT
     (`MarkerBox::text`, what the PDF structure tree reads) stays the
     character itself. */
     let draw_text: Cow<'_, str> = if text.chars().all(|c| face.covers(c)) {
         Cow::Borrowed(text)
     } else {
+        crate::missing_text::note_text(text, |c| face.covers(c));
         let stand_in = engine::run_content::UNKNOWN_SYMBOL;
         Cow::Owned(
             text.chars()
@@ -999,47 +1066,9 @@ fn build_marker(cfg: &ParagraphConfig<'_>, first_line: Option<&LineBox>) -> Opti
         })
         .collect();
     let width = glyphs.iter().map(|g| g.x_advance).sum::<f32>();
-    /* Small visual gap between the marker and the body text — the OOXML
-    `<w:suff>` element controls this in Word; Phase 4 ships a fixed
-    em-fraction so the marker doesn't kiss the first glyph. */
-    let gap = cfg.px_size_for_marker * 0.5;
-    let rtl = matches!(direction, ShapingDirection::Rtl);
-    /* Issue #50 — when the paragraph carries a hanging gutter, the marker's
-    LEADING edge sits at `start − hanging` (Word's inline-marker position);
-    the text lines all sit at the start indent, so marker and body cannot
-    collide. Without a gutter, fall back to hugging the first line's leading
-    edge with a fixed em-fraction gap (the pre-#50 behaviour: LTR trailing
-    edge at `leading_off − gap`; RTL leading edge at
-    `max_width − leading_off + gap`). */
-    let gutter = cfg.hanging_indent_px;
-    /* Overflow guard — a marker wider than the gutter ("viii.", "100.")
-    would bleed past the text's leading edge; text lines cannot move (they
-    are pinned at the start indent), so the marker shifts AWAY from the
-    text instead, keeping a small air gap. `min_gap` is an eighth of an em
-    so the common stock case (18 pt gutter, "1." at body size) keeps its
-    Word-exact `start − hanging` position untouched. */
-    let min_gap = cfg.px_size_for_marker * 0.125;
-    let origin_x = if rtl {
-        if gutter > 0.0 {
-            (cfg.max_width - leading_off + gutter - width)
-                .max(cfg.max_width - leading_off + min_gap)
-        } else {
-            cfg.max_width - leading_off + gap
-        }
-    } else if gutter > 0.0 {
-        (leading_off - gutter)
-            .min(leading_off - width - min_gap)
-            .max(0.0)
-    } else {
-        (leading_off - gap - width).max(0.0)
-    };
-    let origin_y = first.origin.y;
     Some(MarkerBox {
-        origin: Point {
-            x: origin_x,
-            y: origin_y,
-        },
-        baseline: first.baseline,
+        origin: Point::default(),
+        baseline: 0.0,
         run: VisualRun {
             glyphs,
             font: font_id.clone(),
@@ -1054,13 +1083,72 @@ fn build_marker(cfg: &ParagraphConfig<'_>, first_line: Option<&LineBox>) -> Opti
                 faux_bold: false,
                 faux_italic: false,
                 baseline_shift_px: 0.0,
+                fx: Default::default(),
             },
             metrics_font: None,
             reads_as: None,
+            math: None,
         },
         width,
         text: text.to_string(),
     })
+}
+
+/// Position a shaped `marker` in front of the paragraph's `first` line.
+///
+/// Issue #778 — the marker sits in the LEADING gutter, measured from the
+/// leading edge by the logical start indent (`indent_start_px`) in both
+/// directions: an LTR text column starts `start` from the left edge, an
+/// RTL one ends `start` from the right edge ([`layout_paragraph_in`]'s line
+/// placement), so an RTL marker is mirrored into the right-hand hanging
+/// gutter. (The RTL path used to take the END indent — the physical-left
+/// inset — so the marker landed inside the text of a list item.)
+fn place_marker(cfg: &ParagraphConfig<'_>, first: &LineBox, mut marker: MarkerBox) -> MarkerBox {
+    let leading_off = cfg.indent_start_px;
+    let width = marker.width;
+    /* Small visual gap between the marker and the body text — the OOXML
+    `<w:suff>` element controls this in Word; Phase 4 ships a fixed
+    em-fraction so the marker doesn't kiss the first glyph. */
+    let (gap, min_gap) = marker_gaps(cfg);
+    let rtl = matches!(cfg.base_direction, ShapingDirection::Rtl);
+    /* Issue #50 — when the paragraph carries a hanging gutter, the marker's
+    LEADING edge sits at `start − hanging` (Word's inline-marker position);
+    the text lines all sit at the start indent, so marker and body cannot
+    collide. Without a gutter, fall back to hugging the first line's leading
+    edge with a fixed em-fraction gap (the pre-#50 behaviour: LTR trailing
+    edge at `leading_off − gap`; RTL leading edge at
+    `max_width − leading_off + gap`). */
+    let gutter = cfg.hanging_indent_px;
+    /* Overflow guard — a marker wider than the gutter ("viii.", "100.")
+    would bleed past the text's leading edge; text lines cannot move (they
+    are pinned at the start indent), so the marker shifts AWAY from the
+    text instead, keeping a small air gap. `min_gap` is an eighth of an em
+    so the common stock case (18 pt gutter, "1." at body size) keeps its
+    Word-exact `start − hanging` position untouched. */
+    let origin_x = if rtl {
+        /* Issue #819 — never past the paragraph's leading edge (the LTR
+        `max(0.0)`): a marker with no room keeps to the edge and the first
+        line clears it ([`marker_overrun`]). */
+        (if gutter > 0.0 {
+            (cfg.max_width - leading_off + gutter - width)
+                .max(cfg.max_width - leading_off + min_gap)
+        } else {
+            cfg.max_width - leading_off + gap
+        })
+        .min(cfg.max_width - width)
+    } else if gutter > 0.0 {
+        (leading_off - gutter)
+            .min(leading_off - width - min_gap)
+            .max(0.0)
+    } else {
+        (leading_off - gap - width).max(0.0)
+    };
+    marker.origin = Point {
+        x: origin_x,
+        y: first.origin.y,
+    };
+    marker.baseline = first.baseline;
+    marker
 }
 
 /// Issue #460 — [`compose_lines`] over the fragment `range`
@@ -1160,6 +1248,10 @@ fn line_extents(
             font_ascent = font_ascent.max(m.ascent);
             font_descent = font_descent.max(m.descent.abs());
         }
+        if let Some(math) = &run.math {
+            font_ascent = font_ascent.max(math.ascent);
+            font_descent = font_descent.max(math.descent);
+        }
         /* Phase 7 — inline images can grow the line beyond `line_height`. */
         for g in &run.glyphs {
             if g.inline_picture.is_some() {
@@ -1234,6 +1326,7 @@ fn font_line_extents(
     let mut descent = 0.0_f32;
     let mut measured = false;
     let mut inline_image_h = 0.0_f32;
+    let mut raised: Vec<(f32, f32, f32)> = Vec::new();
     for run in &line.runs {
         let face = run
             .metrics_font
@@ -1247,6 +1340,14 @@ fn font_line_extents(
             ascent = ascent.max(a);
             descent = descent.max(d);
             measured = true;
+            if run.attrs.fx.raise_px != 0.0 {
+                raised.push((a, d, run.attrs.fx.raise_px));
+            }
+        }
+        /* Issue #858 — a formula stands on the baseline like one letter. */
+        if let Some(math) = &run.math {
+            ascent = ascent.max(math.ascent);
+            descent = descent.max(math.descent);
         }
         for g in &run.glyphs {
             if g.inline_picture.is_some() {
@@ -1262,8 +1363,12 @@ fn font_line_extents(
     }
     let ascent = ascent.max(inline_image_h);
     let single = ascent + descent;
-    let total = (single * pitch.multiple).max(pitch.at_least).max(0.0);
-    let line_ascent = (total - descent).max(0.0);
+    /* Issue #855 — a raised or lowered run makes room on top of that. */
+    let (above, below) = crate::char_fx::growth(&raised, (ascent, descent));
+    let total = (single * pitch.multiple + above + below)
+        .max(pitch.at_least)
+        .max(0.0);
+    let line_ascent = (total - descent - below).max(0.0);
     (line_ascent, total - line_ascent)
 }
 
@@ -1315,7 +1420,7 @@ impl LineWidths {
         /* Issue #50 — a list paragraph's `<w:hanging>` is the MARKER's
         gutter, not a first-text-line outdent: Word renders the marker
         inline at `start − hanging` and tabs the body text to `start`. Our
-        marker is a side-car box (`build_marker`), so every text line must
+        marker is a side-car box (`place_marker`), so every text line must
         sit at the start indent — outdenting the first line would slide it
         underneath the marker glyph. Non-list paragraphs keep the classic
         hanging behaviour. */
@@ -1802,7 +1907,10 @@ enum ShapedPiece<'f, 'o> {
 /// or the size really changes, each buffer is shaped with the stretch
 /// around it as context (`ShapeContext`), so the Arabic letters on both
 /// sides of the seam still take their joining forms. Pieces whose face
-/// does not resolve are dropped, as before.
+/// does not resolve are dropped, as before. Issues #861 / #790 — a
+/// character the piece's face does not map comes from another loaded face,
+/// else paints the visible stand-in; it never stays an empty gap
+/// ([`crate::glyph_fallback`]).
 fn shape_stretch<'f, 'o>(
     fonts: &'f FontStack,
     stretch: &str,
@@ -1847,32 +1955,85 @@ fn shape_stretch<'f, 'o>(
         while j < pieces.len() && key(j) == Some(group_key) {
             j += 1;
         }
-        shaped.extend(
-            shape_group(first.face, stretch, abs, &pieces[i..j], px_size, direction)
-                .into_iter()
-                .map(Some),
-        );
+        let shape =
+            |j: usize| shape_group(first.face, stretch, abs, &pieces[i..j], px_size, direction);
+        let mut group = shape(j);
+        /* Issue #857 — a glyph over the place hidden text was taken out of
+        would stand for text on both sides of it: the piece behind the seam
+        then opens a buffer of its own. */
+        while let Some(k) = pieces[i..j].iter().zip(&group).position(|(p, (range, _))| {
+            let behind_seam = p.span.fx.seam && p.range.start == p.span.start;
+            behind_seam && range.start != p.range.start
+        }) {
+            j = i + k;
+            group = shape(j);
+        }
+        shaped.extend(group.into_iter().map(Some));
         i = j;
     }
-    pieces
-        .into_iter()
-        .zip(resolved)
-        .zip(shaped)
-        .filter_map(|((piece, resolved), shaped)| {
-            let (resolved, _) = resolved?;
-            match shaped {
-                None => (piece.marker.is_some() || piece.symbol.is_some())
-                    .then_some(ShapedPiece::Object { piece, resolved }),
-                Some((range, _)) if range.is_empty() => None,
-                Some((range, glyphs)) => Some(ShapedPiece::Text {
-                    piece,
+    let mut out: Vec<ShapedPiece<'f, 'o>> = Vec::with_capacity(pieces.len());
+    for ((piece, resolved), shaped) in pieces.into_iter().zip(resolved).zip(shaped) {
+        let Some((resolved, px_size)) = resolved else {
+            continue;
+        };
+        match shaped {
+            None if piece.marker.is_some() || piece.symbol.is_some() => {
+                out.push(ShapedPiece::Object { piece, resolved });
+            }
+            None => {}
+            Some((range, _)) if range.is_empty() => {}
+            /* Issues #861 / #790 — characters the face does not map, and
+            emoji: the piece is cut there and every cluster gets a visible
+            glyph. */
+            Some((range, glyphs))
+                if needs_filling(
+                    &stretch[(range.start - abs) as usize..(range.end - abs) as usize],
+                    &glyphs,
+                ) =>
+            {
+                let sf = piece.span.face_for(piece.complex);
+                let ctx = GapContext {
+                    fonts,
+                    stretch,
+                    abs,
+                    px_size,
+                    direction,
+                    bold: sf.bold,
+                    italic: sf.italic,
+                    caps: piece.span.caps_transform,
+                };
+                let text = ShapedText {
                     resolved,
                     range,
                     glyphs,
-                }),
+                };
+                out.extend(
+                    fill_gaps(&ctx, text)
+                        .into_iter()
+                        .map(|part| ShapedPiece::Text {
+                            piece: piece.clone(),
+                            resolved: part.resolved,
+                            range: part.range,
+                            glyphs: part.glyphs,
+                        }),
+                );
             }
-        })
-        .collect()
+            Some((range, glyphs)) => out.push(ShapedPiece::Text {
+                piece,
+                resolved,
+                range,
+                glyphs,
+            }),
+        }
+    }
+    /* Issue #855 — character spacing and scale, over the glyphs of every
+    face the text ended up in. */
+    for shaped in &mut out {
+        if let ShapedPiece::Text { piece, glyphs, .. } = shaped {
+            crate::char_fx::space_and_scale(glyphs, &piece.span.fx, direction);
+        }
+    }
+    out
 }
 
 /// Issue #701 — shape `members` (consecutive text pieces of `stretch`
@@ -2052,68 +2213,85 @@ pub(crate) fn build_line(
                 let reads_as = mapped.to_string();
                 let (sym_id, sym_face, sym_text) =
                     symbol_face(cfg.fonts, &reads_as, (font_id, face));
-                runs.push(shape_symbol(
-                    sym_face,
-                    sym_id.clone(),
-                    &sym_text,
-                    brun.direction,
-                    span,
-                    sf,
-                    synth.faux_bold,
-                    synth.faux_italic,
-                    piece_range,
-                    mapped,
-                ));
+                runs.push(VisualRun {
+                    metrics_font: borrowed_metrics(&resolved, sym_id),
+                    ..shape_symbol(
+                        sym_face,
+                        sym_id.clone(),
+                        &sym_text,
+                        brun.direction,
+                        span,
+                        sf,
+                        synth.faux_bold,
+                        synth.faux_italic,
+                        piece_range,
+                        mapped,
+                    )
+                });
                 continue;
             }
             if let Some(info) = marker
                 && let InlineObjectInfoKind::NoteMarker { text, anchor } = &info.kind
             {
-                runs.push(shape_note_marker(
-                    face,
-                    font_id.clone(),
-                    text,
-                    *anchor,
-                    brun.direction,
-                    span,
-                    sf,
-                    synth.faux_bold,
-                    synth.faux_italic,
-                    piece_range,
-                ));
+                let (mark_id, mark_face, drawn) = symbol_face(cfg.fonts, text, (font_id, face));
+                runs.push(VisualRun {
+                    metrics_font: borrowed_metrics(&resolved, mark_id),
+                    ..shape_note_marker(
+                        mark_face,
+                        mark_id.clone(),
+                        text,
+                        &drawn,
+                        *anchor,
+                        brun.direction,
+                        span,
+                        sf,
+                        synth.faux_bold,
+                        synth.faux_italic,
+                        piece_range,
+                    )
+                });
                 continue;
             }
             if let Some(info) = marker
                 && let InlineObjectInfoKind::Symbol { text } = &info.kind
             {
                 let (sym_id, sym_face, sym_text) = symbol_face(cfg.fonts, text, (font_id, face));
-                runs.push(shape_symbol(
-                    sym_face,
-                    sym_id.clone(),
-                    &sym_text,
-                    brun.direction,
-                    span,
-                    sf,
-                    synth.faux_bold,
-                    synth.faux_italic,
-                    piece_range,
-                    text.chars()
-                        .next()
-                        .unwrap_or(engine::run_content::UNKNOWN_SYMBOL),
-                ));
+                runs.push(VisualRun {
+                    metrics_font: borrowed_metrics(&resolved, sym_id),
+                    ..shape_symbol(
+                        sym_face,
+                        sym_id.clone(),
+                        &sym_text,
+                        brun.direction,
+                        span,
+                        sf,
+                        synth.faux_bold,
+                        synth.faux_italic,
+                        piece_range,
+                        text.chars()
+                            .next()
+                            .unwrap_or(engine::run_content::UNKNOWN_SYMBOL),
+                    )
+                });
                 continue;
             }
+            let math = match marker.map(|m| &m.kind) {
+                Some(InlineObjectInfoKind::Math(math)) => Some(math),
+                _ => None,
+            };
             if let Some(info) = marker
-                && matches!(info.kind, InlineObjectInfoKind::PositionalTab { .. })
+                && (math.is_some()
+                    || matches!(info.kind, InlineObjectInfoKind::PositionalTab { .. }))
             {
                 /* Issue #357 — a positional tab: one glyph that draws
                 nothing (id 0 is never painted) and takes its advance
-                (and leader) from the tab pass (`crate::tabs`). */
+                (and leader) from the tab pass (`crate::tabs`). Issue #858 — a
+                formula: the same, as wide as its box. */
                 runs.push(VisualRun {
                     glyphs: vec![PositionedGlyph {
                         id: 0,
                         cluster: 0,
-                        x_advance: 0.0,
+                        x_advance: math.map_or(0.0, |m| m.width),
                         y_advance: 0.0,
                         x_offset: 0.0,
                         y_offset: 0.0,
@@ -2136,10 +2314,12 @@ pub(crate) fn build_line(
                         underline: span.underline,
                         strike: span.strike,
                         bg_color: span.bg_color,
-                        baseline_shift_px: sf.baseline_shift_px,
+                        baseline_shift_px: sf.baseline_shift_px + span.fx.raise_px,
+                        fx: span.fx.only_raised(),
                     },
                     metrics_font: metrics_font.clone(),
                     reads_as: None,
+                    math: math.cloned(),
                 });
                 continue;
             }
@@ -2248,10 +2428,12 @@ pub(crate) fn build_line(
                     underline: span.underline,
                     strike: span.strike,
                     bg_color: span.bg_color,
-                    baseline_shift_px: sf.baseline_shift_px,
+                    baseline_shift_px: sf.baseline_shift_px + span.fx.raise_px,
+                    fx: span.fx,
                 },
                 metrics_font: metrics_font.clone(),
                 reads_as: None,
+                math: None,
             });
         }
     }
@@ -2278,12 +2460,14 @@ pub(crate) fn build_line(
 /// and the rest are `synthetic` so caret / hit-test slot emission sees
 /// ONE stop for the whole mark (exactly the Kashida rule). An empty
 /// marker (custom mark follows) still yields one zero-advance carrier
-/// glyph so the paginator can find the anchor.
+/// glyph so the paginator can find the anchor. `drawn` is what the face
+/// shapes for `text` ([`symbol_face`]).
 #[allow(clippy::too_many_arguments)]
 fn shape_note_marker(
     face: &text_pipeline::LoadedFont,
     font_id: String,
     text: &str,
+    drawn: &str,
     anchor: Option<engine::NoteAnchor>,
     direction: ShapingDirection,
     span: &StyleSpan,
@@ -2295,10 +2479,10 @@ fn shape_note_marker(
     let px_size = (sf.px_size * NOTE_MARK_SCALE).max(1.0);
     let raise = sf.px_size * NOTE_MARK_RAISE;
     let mut glyphs: Vec<PositionedGlyph> = Vec::new();
-    if !text.is_empty() {
+    if !drawn.is_empty() {
         /* Digits and letters are direction-neutral; shape them LTR so
         "12" never comes out as "21" inside an RTL run. */
-        let shaped = shape_text(face, text, ShapingDirection::Ltr, px_size);
+        let shaped = shape_text(face, drawn, ShapingDirection::Ltr, px_size);
         for g in &shaped.glyphs {
             glyphs.push(PositionedGlyph {
                 id: g.glyph_id as u16,
@@ -2351,10 +2535,12 @@ fn shape_note_marker(
             underline: span.underline,
             strike: span.strike,
             bg_color: span.bg_color,
-            baseline_shift_px: sf.baseline_shift_px + raise,
+            baseline_shift_px: sf.baseline_shift_px + raise + span.fx.raise_px,
+            fx: span.fx.only_raised(),
         },
         metrics_font: None,
         reads_as: None,
+        math: None,
     }
 }
 
@@ -2429,10 +2615,12 @@ fn shape_symbol(
             underline: span.underline,
             strike: span.strike,
             bg_color: span.bg_color,
-            baseline_shift_px: sf.baseline_shift_px,
+            baseline_shift_px: sf.baseline_shift_px + span.fx.raise_px,
+            fx: span.fx.only_raised(),
         },
         metrics_font: None,
         reads_as: Some(reads_as),
+        math: None,
     }
 }
 
@@ -2471,7 +2659,7 @@ pub(crate) fn line_advance(runs: &[VisualRun]) -> f32 {
 ///
 /// Returns `(Cow::Borrowed(src), None)` for the no-op case to avoid
 /// allocation on the 99% path.
-fn transform_for_shape(
+pub(crate) fn transform_for_shape(
     src: &str,
     caps: bool,
     tabs_to_space: bool,
@@ -2542,7 +2730,9 @@ pub(crate) fn measure_text(
                 }
                 total += match piece.marker.map(|m| &m.kind) {
                     Some(InlineObjectInfoKind::NoteMarker { text: mark, .. }) => {
-                        measure_note_marker(resolved.face, mark, sf.px_size)
+                        let (_, mark_face, drawn) =
+                            symbol_face(fonts, mark, (resolved.id, resolved.face));
+                        measure_note_marker(mark_face, &drawn, sf.px_size)
                     }
                     Some(InlineObjectInfoKind::Symbol { text: sym }) => {
                         let (_, sym_face, sym_text) =
@@ -2550,6 +2740,7 @@ pub(crate) fn measure_text(
                         shape_text(sym_face, &sym_text, ShapingDirection::Ltr, sf.px_size)
                             .total_advance
                     }
+                    Some(InlineObjectInfoKind::Math(math)) => math.width,
                     _ => 0.0,
                 };
             }
@@ -2976,7 +3167,8 @@ fn inject_kashida(run: &mut VisualRun, gap: usize, extra: f32, fonts: &FontStack
         let adv = face
             .glyph_metrics('\u{0640}', run.attrs.px_size)
             .ok()?
-            .advance_width;
+            .advance_width
+            * run.attrs.fx.x_scale;
         (adv > 0.0).then_some((gid, adv))
     });
     let Some((tw_gid, tw_adv)) = tatweel else {
@@ -3176,6 +3368,7 @@ mod tests {
             strike: false,
             bg_color: None,
             baseline_shift_px: 0.0,
+            fx: Default::default(),
         }
     }
 
@@ -3196,6 +3389,7 @@ mod tests {
             attrs: test_attrs(),
             metrics_font: None,
             reads_as: None,
+            math: None,
         }];
         LineBox {
             origin: Point::default(),
@@ -3585,6 +3779,7 @@ mod tests {
             caps_transform: false,
             baseline_shift_px: 0.0,
             cs: None,
+            fx: Default::default(),
         }
         .with_cs(crate::boxes::ComplexScriptAttrs {
             px_size: 20.0,
@@ -3700,6 +3895,7 @@ mod tests {
             caps_transform: false,
             baseline_shift_px: 0.0,
             cs: None,
+            fx: Default::default(),
         };
         let max_width = 300.0;
         let para = layout_paragraph(ParagraphConfig {

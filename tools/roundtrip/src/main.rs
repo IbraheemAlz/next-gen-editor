@@ -29,19 +29,25 @@
 //!
 //! Exit 0 on PASS, non-zero on FAIL.
 
+mod char_effects;
 mod comments;
 mod complex_script;
 mod default_char_style;
 mod default_style;
 mod field_updates;
+mod formulas;
 mod inline_spans;
+mod links;
 mod list_style;
 mod malformed;
 mod note_containers;
+mod numbering_part;
 mod package_families;
 mod package_rows;
+mod page_marks;
 mod page_setup;
 mod paragraph_format;
+mod paragraph_spacing;
 mod picture_framing;
 mod ppr_splice;
 mod protection;
@@ -451,6 +457,8 @@ fn run_default() -> Result<()> {
     /* Step 76 — issue #732: a page-number restart at the top of its range
     survives every save. */
     reader_hardening::run_page_number_range_roundtrip()?;
+    /* Step 155 — issue #858: formulas keep their bytes. */
+    formulas::run_formulas_roundtrip()?;
     /* Step 80 — issue #782: DATE / TIME results saved in the language of
     their run (72 .. 79 belong to other branches). */
     field_updates::run_field_language_roundtrip()?;
@@ -462,6 +470,11 @@ fn run_default() -> Result<()> {
     tracked_stories::run_tracked_stories_roundtrip()?;
     tracked_stories::run_tracked_rectangle_roundtrip()?;
     tracked_stories::run_tracked_picture_roundtrip()?;
+    /* Steps 90 - 92 — issues #818 / #819 / #815: contextual and automatic
+    spacing survive an edit beside them byte for byte, indents are written
+    part by part with their explicit zeros, the spacing command writes only
+    the gap it sets. */
+    paragraph_spacing::run_paragraph_spacing_roundtrip()?;
     /* Step 95 — issue #191: cropped / padded / turned / mirrored pictures;
     a resize or a drag changes its own numbers only. */
     picture_framing::run_picture_framing_roundtrip()?;
@@ -471,8 +484,24 @@ fn run_default() -> Result<()> {
     page_setup::run_gutter_roundtrip()?;
     page_setup::run_section_columns_roundtrip()?;
     page_setup::run_column_bound_roundtrip()?;
-    /* Step 165 — issue #856: shapes, groups, VML and the horizontal line are
-    written from their bytes; typing in one changes its text only. */
+    /* Steps 105-109 — issues #803 / #765 / #746 / #825: lists count per
+    abstract definition, a list edit patches `numbering.xml`, what nothing
+    uses is not saved, one spelling of every counter. */
+    numbering_part::run_two_new_lists_roundtrip()?;
+    numbering_part::run_shared_abstract_roundtrip()?;
+    numbering_part::run_numbering_patch_roundtrip()?;
+    numbering_part::run_unused_nums_roundtrip()?;
+    numbering_part::run_counter_formats_roundtrip()?;
+    /* Step 115 — issues #846 / #285 / #164: links in every kind of story. */
+    links::run_story_links_roundtrip()?;
+    /* Steps 145 / 146 — issues #857 / #855: hidden text and character
+    spacing / scale / position are written from the model. */
+    char_effects::run_hidden_text_roundtrip()?;
+    char_effects::run_character_spacing_roundtrip()?;
+    /* Steps 210-213 — issue #860: page colour, watermarks, horizontal lines. */
+    page_marks::run_page_marks_roundtrip()?;
+    /* Step 165 — issue #856: shapes, groups and VML are written from their
+    bytes; typing in one changes its text only. */
     shapes::run_shapes_roundtrip()?;
 
     println!("\nPASS");
@@ -5569,6 +5598,15 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
                     .collect(),
             ),
         },
+        /* Issue #860 — a page colour, a watermark in each kind of header,
+        five horizontal lines (the visual-diff `page-marks` golden and the
+        e2e `page-marks.spec.ts` load it; steps 210-212 edit it). Zero-edit
+        drift 0. */
+        PrebuiltFixture {
+            name: "page_marks.docx",
+            bytes: format_docx::test_fixtures::page_marks_docx(),
+            entry: page_decor_fixture_entry(format_docx::test_fixtures::page_marks_texts()),
+        },
         /* Issues #630 / #451 / #432 — `Heading1` / `ListBullet` bind
         lists through their `<w:numPr>`, a paragraph's own `<w:numPr>`
         carries a tracked numbering change, `Boxed` draws a top border
@@ -5579,6 +5617,21 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
             bytes: format_docx::test_fixtures::list_style_numbering_docx(),
             entry: page_decor_fixture_entry(
                 format_docx::test_fixtures::LIST_STYLE_TEXTS
+                    .iter()
+                    .map(|t| t.to_string())
+                    .collect(),
+            ),
+        },
+        /* Issues #826 / #816 / #818 / #819 / #815 — paragraph spacing and
+        indents on Word's default template: contextual and automatic gaps, a
+        spaced header, explicit zeros (the e2e `paragraph-spacing.spec.ts`
+        opens it; steps 90 - 92 edit it). Zero-edit drift 0. */
+        PrebuiltFixture {
+            name: "paragraph_spacing.docx",
+            bytes: format_docx::test_fixtures::paragraph_spacing_docx(),
+            entry: page_decor_fixture_entry(
+                /* The last text sits in the table's cell. */
+                format_docx::test_fixtures::PARAGRAPH_SPACING_TEXTS[..12]
                     .iter()
                     .map(|t| t.to_string())
                     .collect(),
@@ -5597,6 +5650,32 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
                     .map(|t| t.to_string())
                     .collect(),
             ),
+        },
+        /* Issue #803 — nums over one definition, with and without start
+        overrides, a legal level, a level that never restarts, letters past
+        z: the markers are the ones Word drew (step 106; the e2e
+        `list-numbering-word.spec.ts` opens it). Zero-edit drift 0. */
+        PrebuiltFixture {
+            name: "shared_abstract_numbering.docx",
+            bytes: format_docx::test_fixtures::shared_abstract_docx(),
+            entry: page_decor_fixture_entry(
+                (1..=format_docx::test_fixtures::SHARED_ABSTRACT_ITEMS.len())
+                    .map(|i| format!("item {i}"))
+                    .chain(["Plain end".to_owned()])
+                    .collect(),
+            ),
+        },
+        /* Issue #765 — a numbering part with everything a level can hold,
+        as desktop Word and as Word for the web spell one (step 107). */
+        PrebuiltFixture {
+            name: "rich_numbering.docx",
+            bytes: format_docx::test_fixtures::rich_numbering_docx(),
+            entry: page_decor_fixture_entry(rich_list_texts()),
+        },
+        PrebuiltFixture {
+            name: "web_numbering.docx",
+            bytes: format_docx::test_fixtures::web_numbering_docx(),
+            entry: page_decor_fixture_entry(rich_list_texts()),
         },
         /* Issue #328 — drop caps (`<w:framePr w:dropCap>` rides the
         pPr grab bag; the visual-diff `drop-cap` golden loads it). */
@@ -5687,6 +5766,13 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
 
 /// Issue #326 — the manifest entry both hyphenation fixtures share.
 /// Issue #328 — the manifest entry of a page-decoration fixture.
+fn rich_list_texts() -> Vec<String> {
+    format_docx::test_fixtures::RICH_LIST_PARAGRAPHS
+        .iter()
+        .map(|(_, text)| (*text).to_owned())
+        .collect()
+}
+
 fn page_decor_fixture_entry(texts: Vec<String>) -> FixtureEntry {
     FixtureEntry {
         generator: "handcrafted".into(),

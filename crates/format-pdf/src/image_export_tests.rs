@@ -128,6 +128,7 @@ fn image_page(stack: &FontStack) -> PageBox {
         caps_transform: false,
         baseline_shift_px: 0.0,
         cs: None,
+        fx: Default::default(),
     };
     let mut para = layout_paragraph(ParagraphConfig {
         text: TEXT,
@@ -600,6 +601,7 @@ fn image_free_documents_are_byte_identical() {
                 caps_transform: false,
                 baseline_shift_px: 0.0,
                 cs: None,
+                fx: Default::default(),
             }],
             base_direction: ShapingDirection::Ltr,
             max_width: 451.0,

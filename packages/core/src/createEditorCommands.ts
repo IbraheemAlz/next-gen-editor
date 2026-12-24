@@ -22,6 +22,7 @@
  * Pass an explicit `range` to override.
  */
 import { useEngine, useDocumentDefaults, type EngineHandle } from './EngineProvider';
+import { revealCaretPage } from './createCaretReveal';
 import { clearOpenWarnings, createEditorState, type EditorState } from './createEditorState';
 import { beginZoomAnchor } from './createZoomAnchor';
 import type {
@@ -30,9 +31,13 @@ import type {
     DocFormat,
     DocumentDefaults,
     TextAttrsPatch,
+    TextEffectsPatch,
     UnderlineStyle,
     VerticalScript,
     FormattingToggle,
+    ClearFormattingScope,
+    LetterCaseChange,
+    SelectionFormat,
     FontSlot,
     Alignment,
     Direction,
@@ -46,6 +51,7 @@ import type {
     LogicalRange,
     Rect,
     BlockPath,
+    BridgeWatermark,
     Color,
     BridgeCellBorders,
     TablePropertiesPatch,
@@ -60,6 +66,11 @@ import type {
     ListNumbering,
     BridgeStyleProperties,
     BridgeColumn,
+    FindQuery,
+    MatchTarget,
+    DocumentPlace,
+    LinkAddress,
+    Point,
 } from './types';
 import type { LiveCommand } from './facadeMap';
 
@@ -159,6 +170,9 @@ export interface SlotFormatPatch {
     fontSize?: number;
     bold?: boolean;
     italic?: boolean;
+    /** Issues #857 / #855 — hidden text, character spacing, scale and
+     *  position: for text of every script, whichever slot they ride on. */
+    effects?: TextEffectsPatch;
 }
 
 export interface EditorCommands {
@@ -263,6 +277,26 @@ export interface EditorCommands {
      */
     toggleFormatting(attr: FormattingToggle, underlineStyle?: UnderlineStyle): Promise<Event>;
 
+    /* Issues #847 / #848 — all on the engine's LIVE selection (a cell
+       rectangle's cells; a bare caret as each describes), one undo step
+       each, none when nothing changes. */
+    /** `All` (Word's Clear All Formatting: the characters, and Normal for
+     *  every paragraph the selection holds whole), `Character` (Ctrl+Space)
+     *  or `Paragraph` (Ctrl+Q: back to what the style says). Links,
+     *  comments, fields, notes, pictures, language and highlight stay. */
+    clearFormatting(scope: ClearFormattingScope): Promise<Event>;
+    /** Take up the formatting at the selection's start, a whole
+     *  paragraph's own too when the selection holds one. */
+    copyFormatting(): Promise<Event>;
+    /** Apply what `copyFormatting` took up; at a bare caret, to its word. */
+    pasteFormatting(): Promise<Event>;
+    /** Change the letters' case; `Cycle` is Shift+F3's next one. */
+    changeCase(to: LetterCaseChange): Promise<Event>;
+    /** What a formatting key does: align to a side of the page (pressed
+     *  again: back; `setParagraphAlign` never toggles), one indent or size
+     *  step, line spacing, a list on or off. */
+    formatSelection(op: SelectionFormat): Promise<Event>;
+
     /* Paragraph — `range` defaults to current selection. */
     setParagraphAlign(align: Alignment, range?: LogicalRange): Promise<Event>;
     setParagraphDirection(direction: Direction, range?: LogicalRange): Promise<Event>;
@@ -315,6 +349,56 @@ export interface EditorCommands {
      *  part): their `story` is empty, and so is the address they take. */
     getImageRects(): Promise<Event>;
 
+    /** Issues #850 / #846 — every heading of the document in order (path,
+     *  level, text, number) and every bookmark Word would list. Resolve the
+     *  `Event` and read `headings` / `bookmarks` when it is a
+     *  `DOCUMENT_OUTLINE` reply; `setSelection` to a heading's
+     *  `{ path, offset: 0 }` goes to it. A pure read that does not need the
+     *  document laid out: ask again when
+     *  `SELECTION_CHANGED.document_revision` moves. */
+    getDocumentOutline(): Promise<Event>;
+
+    /* Find and replace (issue #845). Every one takes the query and reads the
+     * document as it is when it arrives; the current match is the one the
+     * selection covers. */
+    /** The selected words, when they are a few and in one paragraph: what a
+     *  search box starts with (`FIND_SEED`). */
+    getFindSeed(): Promise<Event>;
+    /** How many matches there are in the whole document, which one is
+     *  current, and `rows` of them from `firstRow` on (`FIND_RESULTS`). */
+    find(query: FindQuery, firstRow: number, rows: number): Promise<Event>;
+    /** Where the matches are on the pages `firstPage..=lastPage`
+     *  (`FIND_HIGHLIGHTS`); only pages laid out already. */
+    getFindHighlights(query: FindQuery, firstPage: number, lastPage: number): Promise<Event>;
+    /** Select a match and bring it into view: in whatever story it is, laid
+     *  out or not. */
+    goToMatch(query: FindQuery, to: MatchTarget): Promise<Event>;
+    /** Replace the current match; `SELECTION_CHANGED.replaced` says how many
+     *  were (none when the selection is no match). The caret is then behind
+     *  the new text, so `goToMatch(…, { type: 'NEXT' })` goes on. */
+    replaceMatch(query: FindQuery, replacement: string): Promise<Event>;
+    /** Replace every match, as one undo step. */
+    replaceAllMatches(query: FindQuery, replacement: string): Promise<Event>;
+
+    /** Issue #846 — make the selection a link to `target`, or change the
+     *  link the caret touches or the selection lies in: its address when
+     *  `target` is given, its display text when `text` is. A collapsed caret
+     *  outside a link inserts a new one. One undo step; the caret goes to
+     *  the link's end. `normalizeLinkAddress` turns what a person typed
+     *  into a `target`; an address no editor opens is refused. */
+    setLink(target?: LinkAddress, text?: string): Promise<Event>;
+    /** Issue #846 — the link the caret touches, or every link the selection
+     *  reaches, becomes plain text. */
+    removeLink(): Promise<Event>;
+    /** Issue #846 — what `setLink` would act on (`LINK_CONTEXT`). */
+    getLinkContext(): Promise<Event>;
+    /** Issue #149 — the link under a page-local device-px point, without
+     *  moving the caret (`LINK_TARGET`). */
+    resolveLinkAtPoint(page: number, at: Point): Promise<Event>;
+    /** Issues #149 / #850 — put the caret at a bookmark or heading and
+     *  reveal it, also on a page that is not laid out yet. */
+    goToPlace(place: DocumentPlace): Promise<Event>;
+
     /* Tables — every method maps 1:1 onto a `Command` variant in
      * `crates/bridge/src/command.rs`. Issue #175 — `tablePath` addresses a
      * table at any depth (a nested table by its own path). Issue #484 —
@@ -332,6 +416,14 @@ export interface EditorCommands {
      *  right-to-left table (#779). No shell mirror is read, so a click
      *  followed at once by the toolbar inserts at the clicked caret. */
     insertTableAtCaret(rows: number, cols: number): Promise<Event>;
+    /** Issue #860 — the colour of every page; `undefined` takes it away. */
+    setPageColor(color: Color | undefined): Promise<Event>;
+    /** Issue #860 — the text watermark behind every page, in place of the
+     *  one there is; `undefined` only takes that away. */
+    setWatermark(watermark: BridgeWatermark | undefined): Promise<Event>;
+    /** Issue #860 — Word's horizontal line at the caret, in place of the
+     *  selection. */
+    insertHorizontalLine(): Promise<Event>;
     deleteTable(path: BlockPath): Promise<Event>;
     /** Insert a row at `row` on the named `side` (Before | After).
      *  Sprint 2 (UI Edition) hotfix: the previous `(tablePath,
@@ -492,6 +584,15 @@ export interface EditorCommands {
     increaseIndent(stepPt?: number, range?: LogicalRange): Promise<Event>;
     decreaseIndent(stepPt?: number, range?: LogicalRange): Promise<Event>;
     setLineSpacing(multiplier: number, range?: LogicalRange): Promise<Event>;
+    /**
+     * Issue #815 — the space before / after every paragraph the range
+     * reaches, in pt (0 to 1584). An omitted side stays as it is; `0` is a
+     * value (it holds the style's gap off).
+     */
+    setParagraphSpacing(
+        spacing: { beforePt?: number; afterPt?: number },
+        range?: LogicalRange,
+    ): Promise<Event>;
     setParagraphShading(color: Color | undefined, range?: LogicalRange): Promise<Event>;
     /**
      * Sprint 11 (#13) — replace `<w:pPr><w:tabs>` on every paragraph
@@ -641,7 +742,11 @@ export interface EditorCommands {
     saveDocx(): Promise<Event>;
     /** `A1b` / `A2u` / `X3`, or `Ua1` — issue #360: the tagged,
      *  accessible PDF/UA-1 export (on a PDF/A-2u base; `A2u` itself stays
-     *  untagged). */
+     *  untagged). Issue #849 — `Plain` promises no conformance: what a print
+     *  uses, because it leaves the least out (an archival or a print-shop
+     *  profile cannot carry a CMYK picture, a printed page must). What an
+     *  export did leave out is `createEditorState().lastExportNotes()`
+     *  (issue #190). */
     exportPdf(conformance: PdfConformance): Promise<Event>;
     /** `SaveDocument { format: 'html' }` — `crates/format-html` (Sprint 9). */
     exportHtml(): Promise<Event>;
@@ -652,8 +757,24 @@ export interface EditorCommands {
      *  package and the document name are cleared (fonts, zoom and the
      *  review identity survive). Answers `SELECTION_CHANGED`; the worker
      *  then broadcasts the accessibility delta + `PAINTED` and pins the
-     *  next event-log snapshot as the new document's base. */
-    closeDocument(): Promise<Event>;
+     *  next event-log snapshot as the new document's base.
+     *  Issue #399 — File > New is this call: `opts.defaults` (else the
+     *  host's `<EngineProvider documentDefaults={...}>`) sets the new
+     *  document's page size and widow control, as it does for a file that
+     *  names neither; without both it is A4, as always. It asks nothing:
+     *  the caller decides about unsaved changes first
+     *  (`EngineClientLike.hasUnsavedChanges`). */
+    closeDocument(opts?: { defaults?: DocumentDefaults }): Promise<Event>;
+
+    /* Go to page */
+    /** Issue #850 — the caret to the first line of page `page` (1-based, the
+     *  page's position in the document, whatever number is printed on it),
+     *  and that page scrolled into view from its top. A page not laid out
+     *  yet is laid out first. A page the document does not have answers
+     *  `ERROR { kind: 'OutOfRange' }` and moves nothing; the document is laid
+     *  out completely then, so `createEditorState().pageCount()` says how many
+     *  pages there are. */
+    goToPage(page: number): Promise<Event>;
 
     /* Clipboard */
     /** Issue #57 — `{ includeDocx: false }` skips the engine's `.docx`
@@ -777,6 +898,7 @@ function build(
             if (format.fontSize !== undefined) patch.font_size = format.fontSize;
             if (format.bold !== undefined) patch.bold = format.bold;
             if (format.italic !== undefined) patch.italic = format.italic;
+            if (format.effects !== undefined) patch.effects = format.effects;
             return fmt(patch, range);
         },
         setColor: (r, g, b, a = 255, range) => fmt({ color: { r, g, b, a } }, range),
@@ -790,6 +912,11 @@ function build(
                     ? { type: 'TOGGLE_FORMATTING', attr }
                     : { type: 'TOGGLE_FORMATTING', attr, underline_style: underlineStyle },
             ),
+        clearFormatting: (scope) => dispatch({ type: 'CLEAR_FORMATTING', scope }),
+        copyFormatting: () => dispatch({ type: 'COPY_FORMATTING' }),
+        pasteFormatting: () => dispatch({ type: 'PASTE_FORMATTING' }),
+        changeCase: (to) => dispatch({ type: 'CHANGE_CASE', to }),
+        formatSelection: (op) => dispatch({ type: 'FORMAT_SELECTION', op }),
 
         setParagraphAlign: (align, range) =>
             dispatch({
@@ -833,11 +960,36 @@ function build(
         setImageWrap: (path, at, wrap, story) =>
             dispatch({ type: 'SET_IMAGE_WRAP', path, at, wrap, story: story ?? [] }),
         getImageRects: () => dispatch({ type: 'GET_IMAGE_RECTS' }),
+        getDocumentOutline: () => dispatch({ type: 'GET_DOCUMENT_OUTLINE' }),
+        setLink: (target, text) =>
+            dispatch({
+                type: 'SET_LINK',
+                ...(target === undefined ? {} : { target }),
+                ...(text === undefined ? {} : { text }),
+            }),
+        removeLink: () => dispatch({ type: 'REMOVE_LINK' }),
+        getLinkContext: () => dispatch({ type: 'GET_LINK_CONTEXT' }),
+        resolveLinkAtPoint: (page, at) => dispatch({ type: 'RESOLVE_LINK_AT_POINT', page, at }),
+        goToPlace: (place) => dispatch({ type: 'GO_TO_PLACE', place }),
+
+        getFindSeed: () => dispatch({ type: 'GET_FIND_SEED' }),
+        find: (query, first_row, rows) => dispatch({ type: 'FIND', query, first_row, rows }),
+        getFindHighlights: (query, first_page, last_page) =>
+            dispatch({ type: 'GET_FIND_HIGHLIGHTS', query, first_page, last_page }),
+        goToMatch: (query, to) => dispatch({ type: 'GO_TO_MATCH', query, to }),
+        replaceMatch: (query, replacement) =>
+            dispatch({ type: 'REPLACE_MATCH', query, replacement }),
+        replaceAllMatches: (query, replacement) =>
+            dispatch({ type: 'REPLACE_ALL_MATCHES', query, replacement }),
 
         insertTable: (at, rows, cols) =>
             dispatch({ type: 'INSERT_TABLE', at, rows, cols }),
         insertTableAtCaret: (rows, cols) =>
             dispatch({ type: 'INSERT_TABLE_AT_CARET', rows, cols }),
+        setPageColor: (color) => dispatch({ type: 'SET_PAGE_COLOR', color }),
+        setWatermark: (watermark) =>
+            dispatch({ type: 'SET_WATERMARK', watermark }),
+        insertHorizontalLine: () => dispatch({ type: 'INSERT_HORIZONTAL_LINE' }),
         deleteTable: (path) => dispatch({ type: 'DELETE_TABLE', path }),
         insertRow: (table_path, row, side) =>
             dispatch({ type: 'INSERT_ROW', table_path, row, side }),
@@ -1000,6 +1152,13 @@ function build(
                 range: currentRange(range),
                 multiplier,
             }),
+        setParagraphSpacing: ({ beforePt, afterPt }, range) =>
+            dispatch({
+                type: 'SET_PARAGRAPH_SPACING',
+                range: currentRange(range),
+                before_pt: beforePt,
+                after_pt: afterPt,
+            }),
         setParagraphShading: (color, range) =>
             dispatch({
                 type: 'SET_PARAGRAPH_SHADING',
@@ -1147,10 +1306,22 @@ function build(
         exportHtml: () => dispatch({ type: 'SAVE_DOCUMENT', format: 'html' }),
         exportPlainText: () =>
             dispatch({ type: 'SAVE_DOCUMENT', format: 'plain_text' }),
-        closeDocument: async () => {
-            const evt = await dispatch({ type: 'CLOSE_DOCUMENT' });
+        closeDocument: async (opts) => {
+            /* Issue #399 — the same precedence, and the same omitted key, as
+               `openDocument`'s `defaults`. */
+            const defaults = opts?.defaults ?? documentDefaults;
+            const evt = await dispatch({
+                type: 'CLOSE_DOCUMENT',
+                ...(defaults !== undefined ? { defaults } : {}),
+            });
             /* Issue #406 - the closed document's reader warnings go with it. */
             if (evt.type !== 'ERROR') clearOpenWarnings(engine);
+            return evt;
+        },
+        goToPage: async (page) => {
+            const sentAt = performance.now();
+            const evt = await dispatch({ type: 'GO_TO_PAGE', page });
+            if (evt.type !== 'ERROR') revealCaretPage(engine, sentAt);
             return evt;
         },
 

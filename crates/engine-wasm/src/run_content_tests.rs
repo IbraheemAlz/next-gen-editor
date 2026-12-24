@@ -456,6 +456,8 @@ fn without_auto_hyphenation_nothing_moves() {
 /// words. Every line break is unchanged by both. Were `0x5f0d16b8482d3d05`
 /// / `0x0aa783da639ea241` (#702 alone: `0x61690fab8d0c34e6` /
 /// `0xf688dd12543f8461`; #700 alone: `0xe69bdfee6c193a07` /
-/// `0x639724a73d29dacb`).
-const PINNED_HYPHENATION_ON: u64 = 0x7ac200dabe9125eb;
-const PINNED_HYPHENATION_OFF: u64 = 0xe8fab4a20862b03c;
+/// `0x639724a73d29dacb`). Issue #861 — the Arabic paragraph has no face in
+/// this engine: its letters take the visible stand-in's advance instead of
+/// the empty `.notdef`'s; were `0x7ac200dabe9125eb` / `0xe8fab4a20862b03c`.
+const PINNED_HYPHENATION_ON: u64 = 0xa4d6d9410e223996;
+const PINNED_HYPHENATION_OFF: u64 = 0x38932f45f158f3ea;

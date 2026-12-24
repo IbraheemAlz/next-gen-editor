@@ -71,6 +71,7 @@ fn font_size_patch(size: f32) -> TextAttrsPatch {
         caps: None,
         small_caps: None,
         font_slot: None,
+        effects: None,
     }
 }
 
@@ -123,6 +124,14 @@ fn poisoned(bad: f32) -> Vec<(Command, &'static str)> {
                 multiplier: bad,
             },
             "SetLineSpacing: multiplier is ",
+        ),
+        (
+            Command::SetParagraphSpacing {
+                range: range(0, 0),
+                before_pt: None,
+                after_pt: Some(bad),
+            },
+            "SetParagraphSpacing: after_pt is ",
         ),
         (
             Command::SetColumns {

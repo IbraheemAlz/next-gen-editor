@@ -47,6 +47,8 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
         caps,
         small_caps,
         vert_align,
+        vanish,
+        advanced,
         raw_font_family,
         font_theme,
         // The only layout read of the grab bag is `forces_complex_script()`
@@ -73,6 +75,8 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
     caps.hash(h);
     small_caps.hash(h);
     vert_align.as_ref().map(std::mem::discriminant).hash(h);
+    vanish.hash(h);
+    advanced.hash(h);
     raw_font_family.hash(h);
     font_theme.hash(h);
     font_bindings.hash(h);
@@ -86,11 +90,20 @@ fn hash_indent<H: Hasher>(indent: &engine::Indent, h: &mut H) {
         end_twips,
         first_line_twips,
         hanging_twips,
+        // Issue #819 — an explicit zero holds a list level's indent off
+        // (`Paragraph::shown_indent`).
+        zero:
+            engine::IndentZero {
+                start: zero_start,
+                end: zero_end,
+                first_line: zero_first_line,
+            },
     } = indent;
     start_twips.hash(h);
     end_twips.hash(h);
     first_line_twips.hash(h);
     hanging_twips.hash(h);
+    (zero_start, zero_end, zero_first_line).hash(h);
 }
 
 fn hash_float_anchor<H: Hasher>(anchor: &engine::FloatAnchor, h: &mut H) {
@@ -216,6 +229,20 @@ fn hash_inline_object<H: Hasher>(io: &engine::InlineObject, h: &mut H) {
             relative_to.hash(h);
             leader.hash(h);
         }
+        /* Issue #858 — what it is set from, and nothing else. */
+        engine::InlineKind::Math { formula } => {
+            8u8.hash(h);
+            formula.hash(h);
+        }
+        /* Issue #860 — both derive `Hash` over every field. */
+        engine::InlineKind::Watermark(w) => {
+            9u8.hash(h);
+            w.hash(h);
+        }
+        engine::InlineKind::HorizontalLine(l) => {
+            10u8.hash(h);
+            l.hash(h);
+        }
     }
     match anchor.as_deref() {
         None => 0u8.hash(h),
@@ -283,6 +310,8 @@ pub(crate) fn paragraph_layout_key(
         // Stacked around the box by `build_pages` / the cell stacker.
         spacing: _,
         spacing_zero: _,
+        auto_spacing: _,
+        contextual_spacing: _,
         direction,
         line_height,
         // Pagination (keep chains, page breaks, widow control).
@@ -386,6 +415,9 @@ pub(crate) fn paragraph_layout_key(
         // marker texts hashed below (issue #356: a table cell's style
         // layer rides the cascade, so `run_base` folds it).
         cascade: _,
+        // Issue #857 — what the paragraph hides follows from its spans,
+        // its mark and the run base hashed above.
+        hidden: _,
         run_defaults: _,
         note_markers: _,
         theme: _,
@@ -400,6 +432,8 @@ pub(crate) fn paragraph_layout_key(
         // paragraph's `props`.
         table_styles: _,
         para_defaults: _,
+        /* Issue #846 — read by the IME preview only, never cached. */
+        link_styles: _,
     } = sctx;
     theme_key.hash(&mut h);
     /* Issue #639 — the document's automatic tab grid (`scale` is hashed
@@ -529,7 +563,10 @@ pub(crate) fn paragraph_layout_key(
             }
             engine::InlineKind::Image { .. }
             | engine::InlineKind::Symbol { .. }
-            | engine::InlineKind::PositionalTab { .. } => {}
+            | engine::InlineKind::PositionalTab { .. }
+            | engine::InlineKind::Math { .. }
+            | engine::InlineKind::Watermark(_)
+            | engine::InlineKind::HorizontalLine(_) => {}
         }
     }
 

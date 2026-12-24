@@ -5,11 +5,6 @@
  * blob into a Uint8Array, probes the image's intrinsic dimensions via an
  * off-DOM Image, then dispatches Command::InsertImage with the ImageBlob
  * + an ImageFit mode.
- *
- * Before this component, the only way to land an image in the document
- * was via the drag-drop handler in `ts/src/input/dnd.ts` — which only
- * accepts `.docx` files. This unblocks the entire INSERT_IMAGE +
- * ImageFit matrix for manual QA.
  */
 import { createSignal, type Component } from 'solid-js';
 import {

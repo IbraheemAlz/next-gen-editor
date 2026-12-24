@@ -420,6 +420,46 @@ describe('DOC_SAVE (#485)', () => {
     });
 });
 
+describe('DOC_EXPORT (#190)', () => {
+    const exported = (notes?: unknown): Record<string, unknown> => ({
+        type: 'PDF_EXPORTED',
+        bytes: new Uint8Array(2048),
+        pages: 4,
+        notes,
+    });
+
+    it('samples an INCOMPLETE export: counts per kind, no format name', async () => {
+        start();
+        client.emit(
+            exported([
+                { kind: 'PictureFormatUnsupported', count: 2, formats: ['EMF', 'SVG'] },
+                { kind: 'TextNotDrawable', count: 7 },
+            ]),
+        );
+        await tick();
+        const samples = ofType('DOC_EXPORT');
+        expect(samples).toEqual([
+            {
+                type: 'DOC_EXPORT',
+                size_bytes: 2048,
+                pages: 4,
+                export_notes: [
+                    { kind: 'PictureFormatUnsupported', count: 2 },
+                    { kind: 'TextNotDrawable', count: 7 },
+                ],
+            },
+        ]);
+    });
+
+    it('a complete export samples nothing', async () => {
+        start();
+        client.emit(exported(undefined));
+        client.emit(exported([]));
+        await tick();
+        expect(ofType('DOC_EXPORT')).toEqual([]);
+    });
+});
+
 describe('breadcrumbs never carry a payload (#86)', () => {
     it('CRASH.recent_commands lists command TYPES only, bounded to the last 20', async () => {
         start();

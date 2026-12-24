@@ -155,3 +155,20 @@ fn inline_text_box_object_id_matches_its_region_id() {
     };
     assert_eq!(obj.id, region.id, "object ref addresses the SAME region");
 }
+
+/// Issue #860 — a horizontal line is an object of its own kind, so the
+/// mirror can say "separator"; no placeholder character is read.
+#[test]
+fn a_horizontal_line_is_a_separator() {
+    let doc = doc_with_object(
+        "a\u{FFFC}b",
+        1,
+        engine::InlineKind::HorizontalLine(Default::default()),
+    );
+    let engine = crate::tests::test_engine_with_doc(doc);
+    let nodes = engine.build_a11y_nodes();
+    assert_eq!(run_texts(&nodes[0]), vec!["a", "", "b"]);
+    let obj = object_of(&nodes[0]);
+    assert_eq!(obj.kind, bridge::A11yObjectKind::HorizontalLine);
+    assert_eq!((obj.id.as_str(), obj.alt.as_deref()), ("", None));
+}

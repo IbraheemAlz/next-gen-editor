@@ -26,6 +26,7 @@ import type {
     TextAttrs,
 } from '../engine/types';
 import { topPos } from '../engine/types';
+import { isShownByItsControl } from '@nge/ui/error-owners';
 import {
     pictureHittable,
     storyMatches,
@@ -678,6 +679,12 @@ export function createEngineStore(client: EngineClient) {
         });
     });
 
+    /* Issue #845 — the match a search goes to is selected, not the picture
+       that was; before the reply fans out, so its rects are drawn. */
+    client.onCommandReply((cmd, evt) => {
+        if (cmd.type === 'GO_TO_MATCH' && evt.type === 'SELECTION_CHANGED') clearSelectedImage();
+    });
+
     client.onCommandReply((cmd, evt) => {
         verticalMoveReply =
             cmd.type === 'MOVE_CARET' &&
@@ -846,11 +853,12 @@ export function createEngineStore(client: EngineClient) {
                 setAnnouncement('');
                 queueMicrotask(() => setAnnouncement(ev.message));
             }
-        } else if (ev.type === 'ERROR') {
+        } else if (ev.type === 'ERROR' && !isShownByItsControl(ev)) {
             /* Sprint 10 — errors interrupt; the engine doesn't emit an
                explicit Assertive announcement for these (Event::Error
                is the primary reply, not a broadcast), so we synthesise
-               one client-side. */
+               one client-side. A control that shows the refusal itself (the
+               page box, a print) announces it in its own words. */
             setAssertiveAnnouncement('');
             queueMicrotask(() => setAssertiveAnnouncement(`Error: ${ev.message}`));
         }

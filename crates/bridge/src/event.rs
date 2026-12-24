@@ -7,8 +7,8 @@ use crate::command::{
     BridgeCellBorders, BridgeTabStop, FontSlot, HeaderFooterArea, PageOrientation,
 };
 use crate::common::{
-    Alignment, BlockPath, BridgeColumn, Color, Direction, DocFormat, FontPriority, ImageRect,
-    LogicalPos, LogicalRange, Rect, RendererDowngrade, Script, SelectionKind, TextAttrs,
+    Alignment, BlockPath, BridgeColumn, BridgePageMarks, Color, Direction, DocFormat, FontPriority,
+    ImageRect, LogicalPos, LogicalRange, Rect, RendererDowngrade, Script, SelectionKind, TextAttrs,
 };
 
 /// `serde(default)` for the user-zoom fields: an absent value means the
@@ -282,6 +282,18 @@ pub enum Event {
         #[tsify(type = "Uint8Array")]
         bytes: Vec<u8>,
         pages: u32,
+        /// Issue #190 - what the exporter left out of the PDF
+        /// (`format_pdf::PdfWarning`, coalesced to one entry per kind):
+        /// pictures whose place stays blank, characters no font draws,
+        /// pictures a PDF/UA reader learns nothing about. Non-empty means
+        /// the PDF does NOT show the whole document and the shell must say
+        /// so (`@nge/core` `lastExportNotes()`), for an export and a print
+        /// alike. Additive: skipped on the wire when empty (every complete
+        /// export keeps the pre-#190 `{ type, bytes, pages }` shape), and a
+        /// pre-#190 payload decodes with no notes.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[tsify(optional)]
+        notes: Vec<ExportNote>,
     },
 
     /* Rendering */
@@ -443,6 +455,10 @@ pub enum Event {
         /// addressable paragraph (defensive — same contract as
         /// `tab_stops` being empty).
         paragraph_indent: BridgeIndent,
+        /// Issue #815 — the space before / after of the paragraphs the
+        /// selection reaches (what the Spacing boxes show).
+        #[serde(default)]
+        paragraph_spacing: BridgeParagraphSpacing,
         /// Sprint 14 (#14) — current engine track-changes recording
         /// state. The UI binds `ReviewControls`'s Track-Changes
         /// toggle to this field instead of carrying local Solid
@@ -550,6 +566,11 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         protection: Option<ProtectionMode>,
+        /// Issue #860 — the page colour and the watermark; absent when the
+        /// pages have neither.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        page_marks: Option<BridgePageMarks>,
         /// Issue #387 — the command this event answers moved the caret
         /// by keyboard or programmatically (navigation, typing, an edit,
         /// undo / redo — `bridge::CommandMeta::reveals_caret`), so the
@@ -572,6 +593,16 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[tsify(optional)]
         pictures_not_pasted: Vec<PictureNotPasted>,
+        /// Issue #845 — what `ReplaceMatch` / `ReplaceAllMatches` did;
+        /// `None` (skipped on the wire) on every other reply.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        replaced: Option<ReplaceReport>,
+        /// Issue #846 — the link the collapsed caret touches (its text or
+        /// either end). Additive: skipped on the wire when there is none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        link_at_caret: Option<LinkInfo>,
     },
     /// Issue #239 — reply to `SetZoom` / `SetDeviceScale` when no
     /// `RenderPage` has run yet: there is no layout config to fold the
@@ -678,6 +709,73 @@ pub enum Event {
     /// order and names; the UI only renders the list.
     StyleGallery {
         paragraph_styles: Vec<StyleGalleryEntry>,
+    },
+
+    /// Issues #850 / #846 — reply to
+    /// [`crate::Command::GetDocumentOutline`].
+    DocumentOutline {
+        /// Every heading of the body that has text, in document order.
+        headings: Vec<OutlineHeading>,
+        /// Every bookmark that starts in the body, in document order. Word's
+        /// hidden ones (a name starting with `_`: `_Toc…`, `_Ref…`,
+        /// `_GoBack`) are left out, as in its own lists.
+        bookmarks: Vec<OutlineBookmark>,
+    },
+
+    /// Issue #845 — reply to [`crate::Command::GetFindSeed`].
+    FindSeed {
+        /// `None` when the selection is nothing to search for: collapsed,
+        /// longer than a search, over several paragraphs, a picture.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        text: Option<String>,
+    },
+
+    /// Issue #846 — reply to [`crate::Command::GetLinkContext`].
+    LinkContext {
+        /// The link an edit would change; absent when it would make one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        link: Option<LinkInfo>,
+        /// The text the link shows or would show (empty at a bare caret).
+        /// Absent when it is not one line of text to edit: several
+        /// paragraphs, a picture, a field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        text: Option<String>,
+    },
+
+    /// Issue #149 — reply to [`crate::Command::ResolveLinkAtPoint`]; no
+    /// `link` when the point is on none.
+    LinkTarget {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        link: Option<LinkInfo>,
+    },
+
+    /// Issue #845 — reply to [`crate::Command::Find`].
+    FindResults {
+        /// Every match in the document, whatever `rows` holds.
+        count: u32,
+        /// The place (0-based) of the match the live selection covers
+        /// exactly; `None` when it covers none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        current: Option<u32>,
+        /// The place of `rows[0]`.
+        first_row: u32,
+        rows: Vec<FindRow>,
+        /// `SelectionChanged.document_revision` of the document searched.
+        document_revision: u64,
+    },
+
+    /// Issue #845 — reply to [`crate::Command::GetFindHighlights`].
+    FindHighlights {
+        first_page: u32,
+        last_page: u32,
+        /// The asked pages that show a match, in page order.
+        pages: Vec<FindPageHighlights>,
+        document_revision: u64,
     },
 
     /// Reply to `Command::GetSelectionAsClipboard` — the selection as
@@ -797,6 +895,27 @@ pub enum Event {
         #[serde(default)]
         restores: u32,
     },
+
+    /// Issues #861 / #763 - characters of the document that no loaded face
+    /// draws (they are painted as a visible box), broadcast unsolicited on
+    /// `subscribe()` right BEFORE the reply of the command that laid them
+    /// out; never a reply itself. The shell loads a face that has them and
+    /// repaints. Each character is named once per document and per set of
+    /// loaded faces. Additive: no `Command` carries it.
+    MissingGlyphs {
+        /// Any face that has them will do.
+        text: String,
+        /// Meant as colour emoji: a colour face is wanted.
+        emoji: String,
+    },
+
+    /// Issue #858 — the page holds a formula and no loaded face is made for
+    /// formulas (none has a `MATH` table), so it is set in the text faces:
+    /// the shell loads its math face (`fonts.json` `math`). Broadcast
+    /// unsolicited on `subscribe()` (like `CanvasContext`; never a reply,
+    /// never produced by `Engine::apply`); once the face has loaded the
+    /// worker paints the page again.
+    MathFontWanted,
 }
 
 /// Defines [`ErrorKind`], `ErrorKind::ALL` and `ErrorKind::name()` from ONE
@@ -824,6 +943,49 @@ macro_rules! error_kinds {
             }
         }
     };
+}
+
+/// Issues #846 / #149 — one link of the document.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq)]
+pub struct LinkInfo {
+    /// Its paragraph, in the story the link is in.
+    pub path: BlockPath,
+    pub start: u32,
+    pub end: u32,
+    /// The full address as the document has it (a URL, or `#name`).
+    /// Untrusted: show it as text, follow [`LinkInfo::destination`].
+    pub address: String,
+    pub destination: LinkDestination,
+    /// The document's own tip for the link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub tooltip: Option<String>,
+    /// The part of the link on the line of the caret or the pointer, in
+    /// absolute document device px (as `SelectionChanged.rects`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub rect: Option<Rect>,
+}
+
+/// Issue #149 — what following a link does.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum LinkDestination {
+    /// Opens `url` (http, https, mailto, ftp or tel) outside the editor.
+    Url { url: String },
+    /// Goes to the bookmark `name` ([`crate::Command::GoToPlace`]); `title`
+    /// is the text of its paragraph.
+    Place {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        title: Option<String>,
+    },
+    /// A place this document does not have.
+    Missing,
+    /// An address an editor does not open: a script, a local file, a path
+    /// relative to nowhere.
+    Blocked,
 }
 
 /// Issue #658 — one row of [`Event::StyleGallery`].
@@ -868,6 +1030,71 @@ pub struct StylePreview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub color: Option<Color>,
+}
+
+/// Issues #850 / #846 — one heading ([`Event::DocumentOutline`]).
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+pub struct OutlineHeading {
+    /// The heading paragraph: `SetSelection` to `{ path, offset: 0 }` goes
+    /// to it. More than one step = a heading inside a table cell (Word's
+    /// navigation pane leaves those out, its link dialog lists them).
+    pub path: BlockPath,
+    /// 1-based outline level (`Heading 1` = 1), at most 9.
+    pub level: u8,
+    /// The heading's text on one line, never empty.
+    pub text: String,
+    /// The number a numbered heading shows (`2.1`), without its text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub number: Option<String>,
+}
+
+/// Issue #846 — one bookmark ([`Event::DocumentOutline`]).
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+pub struct OutlineBookmark {
+    pub name: String,
+    /// Where the bookmark starts.
+    pub at: LogicalPos,
+}
+
+/// Issue #845 — one row of the results list ([`Event::FindResults`]): the
+/// match with the text around it, on one line.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+pub struct FindRow {
+    pub before: String,
+    /// The match as the document spells it.
+    pub found: String,
+    pub after: String,
+    /// The direction of its paragraph.
+    pub direction: Direction,
+    /// The kind of story it is in; `None` for the body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub area: Option<crate::HeaderFooterArea>,
+    /// `false`: found, but the caret cannot be put there (a text box inside
+    /// a header, a footer or a note). `GoToMatch` steps over it.
+    pub reachable: bool,
+}
+
+/// Issue #845 — the matches one page shows ([`Event::FindHighlights`]).
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug)]
+pub struct FindPageHighlights {
+    /// 0-based page.
+    pub page: u32,
+    /// One rect per line and direction run a match covers, in device px from
+    /// the PAGE's top left corner.
+    pub rects: Vec<Rect>,
+}
+
+/// Issue #845 — what a replacement did
+/// ([`Event::SelectionChanged::replaced`]).
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReplaceReport {
+    /// Matches that got the new text. `0` from `ReplaceMatch` when the
+    /// selection was no match.
+    pub replaced: u32,
+    /// Matches left alone because the document is protected there.
+    pub skipped: u32,
 }
 
 /// Issue #387 — one top-level comment's on-canvas highlight
@@ -1209,6 +1436,70 @@ impl SaveNote {
     }
 }
 
+/// Issue #190 - what one [`ExportNote`] is about: the bridge mirror of
+/// `format_pdf::PdfWarning` (a picture's `ImageSkipReason` is a kind of its
+/// own: each asks something else of the user). A stable code, PascalCase on
+/// the wire like [`SaveNoteKind`]; the telemetry `DOC_EXPORT` sample counts
+/// by it. Never rename a variant, only add.
+#[derive(
+    Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord,
+)]
+pub enum ExportNoteKind {
+    /// A picture whose data the document does not hold.
+    PictureDataMissing,
+    /// A picture in a format a PDF cannot carry and the exporter does not
+    /// convert (EMF, WMF, SVG, unrecognised bytes):
+    /// [`ExportNote::formats`] names them.
+    PictureFormatUnsupported,
+    /// A picture in a known format, stored in a way this kind of PDF cannot
+    /// carry: CMYK colours under PDF/A, PDF/X or PDF/UA (their output
+    /// intent is sRGB), a lossless / arithmetic / 12-bit JPEG, a 16-bit
+    /// BMP, a palette TIFF.
+    PictureEncodingUnsupported,
+    /// A picture whose data is truncated or corrupt.
+    PictureDamaged,
+    /// A picture with more pixels than one picture of a PDF may have.
+    PictureTooLarge,
+    /// A picture past what all pictures of one export may take together
+    /// (issue #710).
+    PictureBudgetSpent,
+    /// Characters set in a font the export could not embed (issue #681).
+    TextFontMissing,
+    /// Characters no loaded font draws (issue #681).
+    TextNotDrawable,
+    /// Glyphs without a usable position or size (issue #681).
+    TextNotPlaceable,
+    /// See-through fills or lines of drawings (issue #856), written opaque
+    /// because this kind of PDF allows no transparency (PDF/A-1b, PDF/X-3):
+    /// what lies under them does not show.
+    TransparencyFlattened,
+    /// PDF/UA: a picture without alternative text in the document - the
+    /// file says only "Image" there (issue #711).
+    PictureWithoutAltText,
+    /// The tagged file is written without object streams (issue #711): it
+    /// shows everything and is only larger. Telemetry-grade: `@nge/core`
+    /// words no notice for it.
+    WrittenUnpacked,
+}
+
+/// Issue #190 - one coalesced thing a PDF export (or a print, which is a PDF
+/// export) left out of the file: [`Event::PdfExported::notes`], one entry
+/// per kind, the engine sums the repeats.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+pub struct ExportNote {
+    pub kind: ExportNoteKind,
+    /// How many pictures (a picture the document shows in several places
+    /// counts once) or characters it stands for.
+    pub count: u32,
+    /// The names of the formats a [`ExportNoteKind::PictureFormatUnsupported`]
+    /// entry covers (`"EMF"`, `"SVG"`, ...), each once, in the order the
+    /// document shows them; an unrecognised one is not named. Skipped when
+    /// empty (every other kind).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[tsify(optional)]
+    pub formats: Vec<String>,
+}
+
 impl Event {
     /// An [`Event::Error`] carrying its [`ErrorKind`] (issue #427).
     pub fn error_kind(kind: ErrorKind, message: impl Into<String>) -> Self {
@@ -1280,6 +1571,16 @@ pub struct BridgeIndent {
     pub end_pt: f32,
     /// Signed first-line offset: `> 0` → `<w:firstLine>`, `< 0` → `<w:hanging>`.
     pub first_line_pt: f32,
+}
+
+/// Issue #815 — the space before / after of the selected paragraphs, in
+/// points: each one's own (its style, its table's style and automatic gaps
+/// resolved; what a neighbour makes of it is not counted). `None`: the
+/// selection holds paragraphs that differ.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq)]
+pub struct BridgeParagraphSpacing {
+    pub before_pt: Option<f32>,
+    pub after_pt: Option<f32>,
 }
 
 /// Issue #70 — which band SLOT a story edits, mirroring the page role
@@ -1454,6 +1755,11 @@ pub struct AttrsMixed {
     /// family each character resolves to): the family box shows blank.
     #[serde(default)]
     pub font_family: bool,
+    /// Issue #857 — part of the selection is hidden text: the Font
+    /// dialog's "Hidden" box is neither on nor off.
+    #[serde(default)]
+    #[tsify(optional)]
+    pub hidden: Option<bool>,
 }
 
 /// Issue #423 — where a script slot's resolved family came from (the
@@ -1805,6 +2111,12 @@ pub struct A11yNoteRef {
 pub enum A11yObjectKind {
     Image,
     TextBox,
+    /// Issue #858 — a formula: `alt` is what it reads as in one line
+    /// (`x=(-b±√(b^2-4ac))/2a`), `id` is empty.
+    Math,
+    /// Issue #860 — a horizontal line, mirrored as a `role="separator"`
+    /// (no `id`, no `alt`).
+    HorizontalLine,
 }
 
 /// Issue #215 — the inline image / text box a run's `U+FFFC` placeholder
@@ -2251,6 +2563,51 @@ mod a11y_note_wire_tests {
         assert_eq!(notes.len(), 3);
         assert_eq!(notes[0].kind(), SaveNoteKind::ForbiddenCharactersReplaced);
         assert_eq!(notes[1].count(), 1);
+    }
+
+    /// Issue #190 - an export that left something out says so on the reply;
+    /// a complete one keeps the pre-#190 shape, and an old payload decodes
+    /// with no notes.
+    #[test]
+    fn pdf_exported_notes_are_additive_on_the_wire() {
+        let complete = serde_json::to_value(Event::PdfExported {
+            bytes: vec![1, 2],
+            pages: 3,
+            notes: vec![],
+        })
+        .unwrap();
+        assert_eq!(
+            complete,
+            serde_json::json!({ "type": "PDF_EXPORTED", "bytes": [1, 2], "pages": 3 })
+        );
+        let old: Event = serde_json::from_value(complete).unwrap();
+        assert!(matches!(old, Event::PdfExported { notes, pages: 3, .. } if notes.is_empty()));
+        let partial = serde_json::to_value(Event::PdfExported {
+            bytes: vec![],
+            pages: 1,
+            notes: vec![
+                ExportNote {
+                    kind: ExportNoteKind::PictureFormatUnsupported,
+                    count: 2,
+                    formats: vec!["EMF".into(), "SVG".into()],
+                },
+                ExportNote {
+                    kind: ExportNoteKind::TextNotDrawable,
+                    count: 7,
+                    formats: vec![],
+                },
+            ],
+        })
+        .unwrap();
+        assert_eq!(
+            partial["notes"],
+            serde_json::json!([
+                { "kind": "PictureFormatUnsupported", "count": 2, "formats": ["EMF", "SVG"] },
+                { "kind": "TextNotDrawable", "count": 7 },
+            ])
+        );
+        let back: Event = serde_json::from_value(partial).unwrap();
+        assert!(matches!(back, Event::PdfExported { notes, .. } if notes.len() == 2));
     }
 
     /// Issue #579 - `ClipboardPayload.media` is additive: a text-only copy

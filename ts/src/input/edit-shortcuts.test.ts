@@ -26,16 +26,22 @@ const TABLE = [
     ['KeyZ', 'Z', true, 'redo'],
     ['KeyY', 'y', false, 'redo'],
     ['KeyV', 'V', true, 'paste-plain'],
-    ['KeyB', 'b', false, 'Bold'],
-    ['KeyI', 'i', false, 'Italic'],
-    ['KeyU', 'u', false, 'Underline'],
+    ['KeyK', 'k', false, 'link'],
+    ['KeyB', 'b', false, { type: 'TOGGLE_FORMATTING', attr: 'Bold' }],
+    ['KeyI', 'i', false, { type: 'TOGGLE_FORMATTING', attr: 'Italic' }],
+    ['KeyU', 'u', false, { type: 'TOGGLE_FORMATTING', attr: 'Underline' }],
+    /* Issue #848 - the formatting table is behind the same question. */
+    ['KeyD', 'd', false, 'font-dialog'],
+    ['KeyE', 'e', false, { type: 'FORMAT_SELECTION', op: 'AlignCenter' }],
+    ['KeyA', 'A', true, { type: 'TOGGLE_FORMATTING', attr: 'Caps' }],
 ] as const;
 
 describe('editShortcut', () => {
     for (const [code, key, shiftKey, what] of TABLE) {
-        it(`${shiftKey ? 'Shift+' : ''}${code}: ${what}, with Ctrl or Cmd only`, () => {
-            expect(editShortcut(press(code, key, { ctrlKey: true, shiftKey }))).toBe(what);
-            expect(editShortcut(press(code, key, { metaKey: true, shiftKey }))).toBe(what);
+        const name = typeof what === 'string' ? what : JSON.stringify(what);
+        it(`${shiftKey ? 'Shift+' : ''}${code}: ${name}, with Ctrl or Cmd only`, () => {
+            expect(editShortcut(press(code, key, { ctrlKey: true, shiftKey }))).toEqual(what);
+            expect(editShortcut(press(code, key, { metaKey: true, shiftKey }))).toEqual(what);
             expect(editShortcut(press(code, key, { shiftKey }))).toBeUndefined();
         });
 
@@ -57,14 +63,17 @@ describe('editShortcut', () => {
 
     it('matches the physical key: an Arabic layout has another letter there', () => {
         expect(editShortcut(press('KeyZ', 'ئ', { ctrlKey: true }))).toBe('undo');
-        expect(editShortcut(press('KeyB', 'لا', { ctrlKey: true }))).toBe('Bold');
+        expect(editShortcut(press('KeyB', 'لا', { ctrlKey: true }))).toEqual({
+            type: 'TOGGLE_FORMATTING',
+            attr: 'Bold',
+        });
     });
 
     it('leaves the native clipboard keys and other chords alone', () => {
-        for (const code of ['KeyC', 'KeyX', 'KeyV', 'KeyS', 'Digit1']) {
+        for (const code of ['KeyC', 'KeyX', 'KeyV', 'KeyS', 'KeyF', 'KeyH', 'KeyP']) {
             expect(editShortcut(press(code, 'c', { ctrlKey: true })), code).toBeUndefined();
         }
-        for (const code of ['KeyA', 'KeyB', 'KeyI', 'KeyU']) {
+        for (const code of ['KeyB', 'KeyI', 'KeyU', 'KeyE']) {
             expect(
                 editShortcut(press(code, 'A', { ctrlKey: true, shiftKey: true })),
                 code,

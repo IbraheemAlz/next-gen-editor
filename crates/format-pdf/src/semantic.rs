@@ -55,6 +55,10 @@ pub struct ParagraphSemantics {
     /// Tagging — the pictures anchored in this paragraph (inline and
     /// floating), by sentinel offset — each one's `Figure /Alt`.
     pub objects: Vec<ObjectSemantics>,
+    /// Issue #857 — the byte ranges of the paragraph's source text that are
+    /// hidden (`<w:vanish/>`): no glyph stands for them, and a link's
+    /// description leaves them out.
+    pub hidden: Vec<(u32, u32)>,
 }
 
 /// Issue #360 — a list paragraph (tagging).
@@ -472,11 +476,10 @@ impl Collected<'_> {
     pub fn plan_links(&self, alloc: &mut impl FnMut() -> Ref) -> Vec<AnnotPlan> {
         let mut out = Vec::new();
         for hit in &self.links {
-            let Some(span) = self
-                .sem
-                .paragraph(hit.para)
-                .and_then(|m| m.links.get(hit.link))
-            else {
+            let Some(meta) = self.sem.paragraph(hit.para) else {
+                continue;
+            };
+            let Some(span) = meta.links.get(hit.link) else {
                 continue;
             };
             let action = match &span.target {
@@ -489,13 +492,11 @@ impl Collected<'_> {
                     None => continue,
                 },
             };
-            let text = self
-                .texts
-                .get(hit.para as usize)
-                .and_then(|t| t.get(span.start as usize..span.end as usize))
-                .unwrap_or("");
-            let text: String = text
-                .chars()
+            let source = self.texts.get(hit.para as usize).copied().unwrap_or("");
+            let text: String = engine::visible_pieces(&meta.hidden, span.start, span.end)
+                .into_iter()
+                .filter_map(|(lo, hi)| source.get(lo as usize..hi as usize))
+                .flat_map(str::chars)
                 .map(|c| if c.is_control() { ' ' } else { c })
                 .filter(|&c| c != '\u{FFFC}')
                 .collect();

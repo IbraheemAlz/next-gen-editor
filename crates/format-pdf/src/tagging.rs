@@ -73,10 +73,12 @@ impl Kid {
 }
 
 /// A recorded figure: its alternate description (its parent paragraph
-/// already lists it as a [`Kid::Child`]).
+/// already lists it as a [`Kid::Child`]), and whether it is a picture or a
+/// formula.
 #[derive(Debug, Clone)]
 struct FigureMeta {
     alt: String,
+    role: Role,
 }
 
 /// What an artifact sequence marks.
@@ -128,6 +130,12 @@ impl TagState {
     pub(crate) fn alt_missing(&self) -> &[String] {
         &self.alt_missing
     }
+
+    fn figure_role(&self, n: u32) -> Role {
+        self.figures
+            .get(n as usize)
+            .map_or(Role::Figure, |f| f.role)
+    }
 }
 
 /// Structure types this exporter writes (all standard PDF 1.7 types, so
@@ -146,6 +154,7 @@ enum Role {
     TH,
     TD,
     Figure,
+    Formula,
     Link,
     Span,
 }
@@ -170,6 +179,7 @@ impl Role {
             Role::TH => b"TH",
             Role::TD => b"TD",
             Role::Figure => b"Figure",
+            Role::Formula => b"Formula",
             Role::Link => b"Link",
             Role::Span => b"Span",
         }
@@ -292,7 +302,7 @@ impl SemCtx<'_> {
             Owner::Para(id) => self.para_role(id),
             Owner::Label(_) => Role::Lbl,
             Owner::Link(..) => Role::Link,
-            Owner::Figure(_) => Role::Figure,
+            Owner::Figure(n) => self.st.borrow().tag.figure_role(n),
         }
     }
 
@@ -441,7 +451,10 @@ impl SemCtx<'_> {
                 st.tag.alt_missing.push(rel_id.to_string());
             }
             let n = st.tag.figures.len() as u32;
-            st.tag.figures.push(FigureMeta { alt });
+            st.tag.figures.push(FigureMeta {
+                alt,
+                role: Role::Figure,
+            });
             let owner = Owner::Figure(n);
             if let Some(pid) = parent {
                 st.tag
@@ -454,6 +467,37 @@ impl SemCtx<'_> {
         };
         self.open_mc(c, owner, at);
         FigureMark::Figure
+    }
+
+    /// Issue #858 — the glyphs of a formula of paragraph `para`, which
+    /// reads as `text`, are about to show at source byte `at` (inside the
+    /// paragraph's text object). `true` when a sequence was opened (close it
+    /// with [`Self::formula_end`]).
+    pub(crate) fn formula_begin(&self, c: &mut Content, para: u32, at: u32, text: &str) -> bool {
+        if !self.tagging() {
+            return false;
+        }
+        self.close_mc(c);
+        let owner = {
+            let tag = &mut self.st.borrow_mut().tag;
+            let owner = Owner::Figure(tag.figures.len() as u32);
+            tag.figures.push(FigureMeta {
+                alt: text.to_string(),
+                role: Role::Formula,
+            });
+            tag.kids
+                .entry(Owner::Para(para))
+                .or_default()
+                .push(Kid::Child { owner, byte: at });
+            owner
+        };
+        self.open_mc(c, owner, at);
+        true
+    }
+
+    /// Close the formula's sequence.
+    pub(crate) fn formula_end(&self, c: &mut Content) {
+        self.close_mc(c);
     }
 
     /// Close what [`Self::figure_begin`] opened.
@@ -685,7 +729,7 @@ impl Builder<'_, '_> {
         if self.owner_node.contains_key(&owner) {
             return;
         }
-        let node = self.add(Role::Figure, parent, Attr::None);
+        let node = self.add(self.col.tag.figure_role(n), parent, Attr::None);
         self.nodes[node].alt = self.col.tag.figures.get(n as usize).map(|f| f.alt.clone());
         self.attach_mcrs(node, owner);
     }

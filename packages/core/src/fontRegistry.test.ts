@@ -3,7 +3,7 @@
  * names and sent as ONE `SET_FONT_PRIORITY`; the engine's effective answer
  * comes back, and a refusal never rejects. A stubbed `fetch` serves the
  * manifest, a scripted engine answers - no DOM, no worker. */
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createFontRegistry, normalizeScriptDefaults, type FontManifest } from './createFontRegistry';
 import type { Command, Event } from './types';
 
@@ -34,6 +34,66 @@ function registryFor(m: FontManifest, answer: (cmd: Command) => Event | Promise<
 afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+});
+
+describe('FontRegistry.loadMathFont (#858)', () => {
+    const math = { id: 'math', label: 'Math', url: 'math.ttf' };
+    /* What the manifest's URLs are relative to. */
+    beforeEach(() => vi.stubGlobal('document', { baseURI: 'http://localhost/' }));
+    const serve = (fontStatus: number) =>
+        vi.fn(async (url: string) =>
+            url.endsWith('.json')
+                ? { ok: true, status: 200, json: async () => manifest({ math }) }
+                : {
+                      ok: fontStatus === 200,
+                      status: fontStatus,
+                      arrayBuffer: async () => new ArrayBuffer(4),
+                  },
+        );
+    const loaded: Event = {
+        type: 'FONT_LOADED',
+        id: 'math',
+        metrics: {
+            units_per_em: 1,
+            ascent: 1,
+            descent: 0,
+            leading: 0,
+            cap_height: 1,
+            x_height: 1,
+        },
+    };
+
+    it('loads the face once, lists it nowhere, and again after a reset', async () => {
+        const { registry, sent } = registryFor(manifest({ math }), () => loaded);
+        vi.stubGlobal('fetch', serve(200));
+        await registry.loadManifest();
+        await Promise.all([registry.loadMathFont(), registry.loadMathFont()]);
+        await registry.loadMathFont();
+        expect(sent.map((c) => c.type)).toEqual(['LOAD_FONT']);
+        expect(registry.isLoaded('math')).toBe(true);
+        expect(registry.fonts()).toEqual([]);
+        registry.reset();
+        await registry.loadMathFont();
+        expect(sent).toHaveLength(2);
+    });
+
+    it('asks once for a face that cannot be had, and never rejects', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const { registry, sent } = registryFor(manifest({ math }), () => loaded);
+        const fetching = serve(404);
+        vi.stubGlobal('fetch', fetching);
+        await registry.loadMathFont();
+        await registry.loadMathFont();
+        expect(sent).toEqual([]);
+        expect(fetching.mock.calls.filter(([url]) => url.endsWith(math.url))).toHaveLength(1);
+        expect(warn).toHaveBeenCalledTimes(1);
+    });
+
+    it('is nothing where the manifest names no math face', async () => {
+        const { registry, sent } = registryFor(manifest({}), () => loaded);
+        await registry.loadMathFont();
+        expect(sent).toEqual([]);
+    });
 });
 
 describe('normalizeScriptDefaults (#472)', () => {

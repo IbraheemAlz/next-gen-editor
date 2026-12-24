@@ -506,7 +506,7 @@ fn apply_vml_style(e: &BytesStart, out: &mut DrawingScan, absolute: &mut bool) {
 /// A CSS-style VML size to EMU (a bare number is points), reported to
 /// the reader as `attr` when unusable or clamped — issue #407: the old
 /// `as i64` cast turned `NaN` into 0 and `inf` into `i64::MAX`.
-fn vml_length_emu(value: &str, attr: impl FnOnce() -> String) -> Option<i64> {
+pub(crate) fn vml_length_emu(value: &str, attr: impl FnOnce() -> String) -> Option<i64> {
     css_length_emu(value, EMU_PER_PT, EMU_EXTENT, attr)
 }
 

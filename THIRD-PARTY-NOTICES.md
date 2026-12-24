@@ -154,6 +154,32 @@ authorization of the copyright holder.
 SPDX-License-Identifier: Unicode-3.0
 ```
 
+## Symbols fonts
+
+`ts/public/fonts/NotoSansSymbols2-Regular.ttf` (version 2.003, copyright 2017
+Google Inc.) and `ts/public/fonts/NotoSansSymbols-Regular.ttf` (version 2.001,
+copyright 2016 Google LLC) are unmodified files of the Noto project,
+<https://github.com/notofonts/symbols>, under the SIL Open Font License 1.1.
+The license text ships beside them:
+`ts/public/fonts/licenses/NotoSansSymbols-OFL.txt`.
+
+## Emoji font
+
+`ts/public/fonts/NotoColorEmoji.ttf` (version 2.051, copyright 2022 Google Inc.)
+is an unmodified file of the Noto project,
+<https://github.com/googlefonts/noto-emoji>, under the SIL Open Font License 1.1.
+The license text ships beside it:
+`ts/public/fonts/licenses/NotoColorEmoji-OFL.txt`.
+
+## DejaVu Math TeX Gyre (font)
+
+`ts/public/fonts/DejaVuMathTeXGyre.ttf` (version 2.37, unmodified) is the face
+formulas are set in (issue #858). Copyright (c) 2003 by Bitstream, Inc. All
+Rights Reserved. Bitstream Vera is a trademark of Bitstream, Inc. The DejaVu
+changes and the math extensions are in the public domain. The license, which
+asks for this notice in every copy and forbids selling the font by itself, is
+in `ts/public/fonts/licenses/DejaVuMath-LICENSE.txt`.
+
 ## ECMA-376: preset shape definitions
 
 `crates/layout/src/preset_shapes.txt` (issue #856) holds the geometry of the

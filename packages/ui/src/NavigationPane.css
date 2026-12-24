@@ -1,0 +1,256 @@
+/* The Navigation pane (issue #845): Headings | Find | Replace. */
+.nge-navigation {
+    flex: 0 0 var(--nge-sidebar-width);
+    display: flex;
+    flex-direction: column;
+    /* One width on every tab: the page beside it must not move. */
+    min-width: 0;
+    min-height: 0;
+    background: var(--nge-color-bg);
+    border-inline-end: 1px solid var(--nge-color-border);
+    color: var(--nge-color-text);
+    font: 400 var(--nge-font-size-md)/1.4 var(--nge-font-ui);
+}
+
+.nge-navigation__head {
+    display: flex;
+    align-items: center;
+    gap: var(--nge-space-2);
+    padding: var(--nge-space-2) var(--nge-space-3) 0;
+}
+
+.nge-navigation__title {
+    margin: 0;
+    font-size: var(--nge-font-size-lg);
+    font-weight: 600;
+}
+
+/* "Back" points to the start of the line. */
+.nge-navigation__arrow:dir(rtl) {
+    transform: scaleX(-1);
+}
+
+.nge-navigation__tabs {
+    display: flex;
+    gap: var(--nge-space-1);
+    padding: var(--nge-space-2) var(--nge-space-3) 0;
+    border-bottom: 1px solid var(--nge-color-border);
+}
+
+.nge-navigation__tab {
+    padding: var(--nge-space-1) var(--nge-space-2);
+    border: 0;
+    border-bottom: 2px solid transparent;
+    background: transparent;
+    color: var(--nge-color-text-muted);
+    font: 500 var(--nge-font-size-md)/1.4 var(--nge-font-ui);
+    cursor: pointer;
+}
+
+.nge-navigation__tab[aria-selected="true"] {
+    border-bottom-color: var(--nge-color-primary);
+    color: var(--nge-color-text);
+}
+
+.nge-navigation__panel {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+}
+
+.nge-navigation__search {
+    display: flex;
+    flex-direction: column;
+    gap: var(--nge-space-2);
+    padding: var(--nge-space-3);
+}
+
+.nge-navigation__box {
+    position: relative;
+    display: flex;
+    gap: var(--nge-space-1);
+}
+
+.nge-navigation__input {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 28px;
+    box-sizing: border-box;
+    padding: 0 var(--nge-space-2);
+    border: 1px solid var(--nge-color-border-strong);
+    border-radius: var(--nge-radius-md);
+    background: var(--nge-color-bg);
+    color: var(--nge-color-text);
+    font: 400 var(--nge-font-size-md)/1 var(--nge-font-ui);
+}
+
+.nge-navigation__input::placeholder {
+    color: var(--nge-color-text-muted);
+}
+
+.nge-navigation__clear {
+    flex: 0 0 auto;
+    width: 22px;
+    border: 0;
+    border-radius: var(--nge-radius-sm);
+    background: transparent;
+    color: var(--nge-color-text-muted);
+    font-size: var(--nge-font-size-sm);
+    cursor: pointer;
+}
+
+.nge-navigation__filter {
+    position: relative;
+    flex: 0 0 auto;
+}
+
+.nge-navigation__menu {
+    position: absolute;
+    top: calc(100% + var(--nge-space-1));
+    inset-inline-end: 0;
+    z-index: var(--nge-z-popover);
+    width: max-content;
+    max-width: 260px;
+    margin: 0;
+    padding: var(--nge-space-1);
+    list-style: none;
+    background: var(--nge-color-bg);
+    border: 1px solid var(--nge-color-border);
+    border-radius: var(--nge-radius-md);
+    box-shadow: var(--nge-shadow-md);
+}
+
+.nge-navigation__option {
+    display: flex;
+    align-items: baseline;
+    gap: var(--nge-space-1);
+    width: 100%;
+    padding: var(--nge-space-1) var(--nge-space-2);
+    border: 0;
+    border-radius: var(--nge-radius-sm);
+    background: transparent;
+    color: var(--nge-color-text);
+    font: 400 var(--nge-font-size-md)/1.4 var(--nge-font-ui);
+    text-align: start;
+    cursor: pointer;
+}
+
+.nge-navigation__check {
+    flex: 0 0 14px;
+}
+
+.nge-navigation__option:hover,
+.nge-navigation__option:focus-visible,
+.nge-navigation__clear:hover,
+.nge-navigation__tab:hover {
+    background: var(--nge-color-surface-alt);
+}
+
+.nge-navigation__options {
+    margin: 0;
+    color: var(--nge-color-text-muted);
+    font-size: var(--nge-font-size-sm);
+}
+
+.nge-navigation__actions {
+    display: flex;
+    gap: var(--nge-space-2);
+}
+
+.nge-navigation__count {
+    display: flex;
+    align-items: center;
+    gap: var(--nge-space-1);
+    min-height: 28px;
+}
+
+.nge-navigation__count > p {
+    flex: 1 1 auto;
+    margin: 0;
+}
+
+.nge-navigation__done:not(:empty) {
+    padding: 0 var(--nge-space-3) var(--nge-space-3);
+}
+
+.nge-navigation__done > p {
+    margin: var(--nge-space-1) 0 0;
+    overflow-wrap: anywhere;
+}
+
+.nge-navigation__empty {
+    margin: 0;
+    padding: 0 var(--nge-space-3);
+    color: var(--nge-color-text-muted);
+}
+
+.nge-navigation__list {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+}
+
+.nge-navigation__rows {
+    margin: 0;
+    padding: 0 var(--nge-space-2) var(--nge-space-3);
+    list-style: none;
+}
+
+.nge-navigation__row {
+    display: block;
+    width: 100%;
+    padding: var(--nge-space-2);
+    border: 1px solid transparent;
+    border-bottom-color: var(--nge-color-border);
+    background: transparent;
+    color: var(--nge-color-text);
+    font: 400 var(--nge-font-size-md)/1.4 var(--nge-font-ui);
+    text-align: start;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+}
+
+.nge-navigation__row:hover:not(:disabled) {
+    background: var(--nge-color-surface-alt);
+}
+
+.nge-navigation__row[aria-current] {
+    border-color: var(--nge-color-primary);
+    border-radius: var(--nge-radius-sm);
+}
+
+.nge-navigation__row:disabled {
+    color: var(--nge-color-text-muted);
+    cursor: not-allowed;
+}
+
+.nge-navigation__area,
+.nge-navigation__note {
+    display: block;
+    color: var(--nge-color-text-muted);
+    font-size: var(--nge-font-size-xs);
+}
+
+/* Each level stands one step further in. */
+.nge-navigation__heading {
+    border-bottom-color: transparent;
+    padding-block: var(--nge-space-1);
+    padding-inline-start: calc(var(--nge-heading-level) * var(--nge-space-3));
+}
+
+.nge-navigation__more {
+    display: block;
+    width: 100%;
+    padding: var(--nge-space-2);
+    border: 0;
+    background: transparent;
+    color: var(--nge-color-primary);
+    font: 500 var(--nge-font-size-md)/1.4 var(--nge-font-ui);
+    cursor: pointer;
+}
+
+.nge-navigation :is(button, input):focus-visible {
+    outline: 2px solid var(--nge-color-primary);
+    outline-offset: -1px;
+}

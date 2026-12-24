@@ -6,6 +6,7 @@
 
 pub mod border_paint;
 pub mod boxes;
+mod char_fx;
 pub mod column_flow;
 #[cfg(test)]
 mod column_flow_tests;
@@ -14,6 +15,8 @@ pub mod drawing;
 pub mod floats;
 #[cfg(test)]
 mod fragment_layout_tests;
+mod glyph_fallback;
+mod hidden;
 pub mod hyphen;
 #[cfg(test)]
 mod line_compose_tests;
@@ -21,6 +24,8 @@ mod line_fill;
 #[cfg(test)]
 mod line_width_tests;
 pub mod mark;
+pub mod math;
+mod missing_text;
 #[cfg(test)]
 mod nbsp_tests;
 pub mod page;
@@ -49,11 +54,12 @@ pub use border_paint::{
 };
 pub use boxes::{
     COLUMN_RULE_WIDTH, CellAnchorRef, ColumnRegion, ComplexScriptAttrs, FloatAnchorRef, FloatBox,
-    FloatGlyph, FloatOffsetPx, FloatSpec, FloatWrap, FontId, FootnoteEntry, HeaderFooterBox,
-    LayoutBlock, LayoutField, LineBox, LineHyphen, LineSegment, MarkerBox, NoteBand, PageBorderBox,
-    PageBox, PageDecor, ParaFlow, ParagraphBox, PictureFrame, Point, PositionedGlyph, Size,
-    SpanFace, StyleSpan, TabLeaderKind, TableBox, TableCellBox, TableRowBox, TextAttrs,
-    TextBoxFrame, TextBoxGlyph, VisualRun, WrapSide, stacked_height,
+    FloatGlyph, FloatOffsetPx, FloatSpec, FloatWrap, FontId, FootnoteEntry, GapRule,
+    HeaderFooterBox, LayoutBlock, LayoutField, LineBox, LineHyphen, LineSegment, MarkerBox,
+    NoteBand, PageBorderBox, PageBox, PageDecor, ParaFlow, ParagraphBox, PictureFrame, Point,
+    PositionedGlyph, Size, SpanFace, SpanFx, StackCursor, StyleSpan, TabLeaderKind, TableBox,
+    TableCellBox, TableRowBox, TextAttrs, TextBoxFrame, TextBoxGlyph, VisualRun, WrapSide,
+    stacked_height,
 };
 pub use column_flow::{ColumnReflow, refit_fragment};
 pub use drawing::{
@@ -62,6 +68,7 @@ pub use drawing::{
 pub use engine::{ColumnBand, ColumnLayout};
 pub use floats::{resolve_page_floats, story_frame_page};
 pub use mark::{empty_line_extents, empty_mark_pitch, mark_line_ratio};
+pub use missing_text::{MissingText, note_unseen_text, take_missing_text};
 pub use page::{A4Page, Margins};
 pub use paginate::{
     FOOTNOTE_SEPARATOR_HEIGHT_PT, HeaderBands, HeaderRole, NoteBody,

@@ -351,7 +351,9 @@ mod tests {
                 .collect(),
             faux_bold: false,
             faux_italic: false,
+            x_scale: 1.0,
             bg_color: None,
+            overlaps: false,
         }
     }
 

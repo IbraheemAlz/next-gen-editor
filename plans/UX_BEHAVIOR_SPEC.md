@@ -30,6 +30,8 @@ The caret is the engine's primary navigational state. Every motion command mutat
 
 **Grapheme caret stops** `[DONE]` (epic #555 row 2, cursor memo §1 / §3) — the logical fallback steps (`step_left` / `step_right`) walk `grapheme_indices`, and the line geometry every spatial motion and hit-test reads (`Engine::document_geometry`) carries caret stops on grapheme boundaries only (`engine-wasm/src/grapheme_slots.rs`): a base and its marks are one stop, a ligature over several clusters (Amiri's `تب`, a Latin `fi`) is split evenly across its advance, and a run boundary inside a cluster (an emoji ZWJ sequence split across faces) offers no stop. A click can therefore never land inside a cluster either.
 
+**Hidden text is stepped over** `[DONE]` (issue #857; Word's print and desktop default, 2026-12-24) — text formatted Hidden is not on the page, and no key stops in it: Left / Right cross it together with the visible character beside it, a paragraph hidden with its mark is no line and no stop, Backspace / Delete take the next VISIBLE character and leave the hidden text where it is. Hidden text between two selected visible characters is deleted with them (as in Word); at the edge of the selection it stays. What is typed or pasted beside hidden text is visible. Copying never takes hidden text along. To bring it back: select across it and clear the Hidden box of the Font dialog. One rule: `engine::HiddenText`, walked by `hidden_view::CaretWalk`.
+
 **Backspace is finer than the caret** `[DONE]` (issue #776, oracle row J4: Word for the web and Google Docs, 2026-12-23) — a collapsed Backspace right after a letter and its combining marks (Unicode `Mn` / `Me`) deletes the LAST mark alone, one code point per press, then the bare letter: `كَتَبَ` → `كَتَب` → `كَتَ`; after shadda + fatha the fatha goes, then the shadda; the same for Hebrew points and decomposed Latin accents. The arrows, a forward Delete and Ctrl+Backspace are unchanged (whole clusters / words). What a reader sees as ONE symbol still goes in one press: an emoji with its ZWJ parts, skin tone, variation selector or keycap, a flag, a letter with an invisible mark (a variation selector goes with it), Hangul jamo, an inline object. A lam-alef is two letters: the alef goes. One rule (`engine::Paragraph::backspace_offset`, module `backspace`), read by the one planner (`Engine::collapsed_delete_plan`), so the body, table cells, headers / footers, notes, text boxes and review mode (the mark alone is recorded as deleted) agree. Open: a Backspace right after a ZWNJ still takes its letter too (#811).
 
 **Cross-paragraph wrap** `[DONE]` — `step_left` / `step_right` already descend into table cells via `doc_paragraph_neighbor`. Cell-paragraph at offset 0 + Left → end of preceding cell-paragraph (or out of the cell to the body paragraph above, if at row 0 col 0). Symmetric for Right.
@@ -305,7 +307,65 @@ Caret lands AFTER the pasted content. Selection collapses (anchor = caret). The 
 
 ---
 
-## VI. Roadmap (consume in this order)
+## VI. Find and Replace; the Navigation Pane
+
+Issue #845 (and the Headings half of #850), measured in Word for the web on 2026-12-24. `[DONE]` unless a line says otherwise.
+
+### VI.1 — The pane
+
+One pane at the start of the document, "Navigation", with three tabs (Headings | Find | Replace) over one search box, and a back arrow that closes it. `Ctrl+F` / `Cmd+F` opens Find, `Ctrl+H` Replace, and neither ever reaches the browser's own find. The box takes the focus and starts with the selected words (one paragraph, at most 255 characters); the last search stays when nothing is selected.
+
+| Key | Does |
+|---|---|
+| typing in the box | selects the first match from where the selection is; the focus stays in the box |
+| `Enter`, `F3`, down arrow button | next match, round to the first |
+| `Shift+Enter`, `Shift+F3`, up arrow button | previous match, round to the last |
+| `Escape` | closes the pane; the match stays selected and the document has the focus |
+
+`F3` / `Shift+F3` work from the document too, with the pane closed as well (it opens on the last search).
+
+Under the box: "Result 2 of 5", then one row per match with its line and the match in bold, the current one outlined; a row in a header, footer, note or text box says so. A click goes there. In the document every match is highlighted and the current one is the real selection. After an edit, an undo or a replace the count, the rows and the highlights are those of the document as it is.
+
+**Fast typing ends where slow typing does** `[INVARIANT]`: a step first sends the text that is still waiting, and only the newest text is searched for while a search is on its way.
+
+### VI.2 — What matches
+
+A match lies in one paragraph, across its formatting runs. Body first (a text box where its anchor stands, a table's cells row by row), then headers, footers, footnotes, endnotes; a header shown on many pages is one result.
+
+| | By default | Option |
+|---|---|---|
+| Capitals | ignored (Unicode: `straße` = `STRASSE`) | Match case |
+| Parts of words | found (`zcat` in `conzcat`) | Whole words only (the word rule of II) |
+| Accents | count: `cafe` does not find `café`; composed = decomposed | |
+| Kashida (U+0640) | ignored on both sides | |
+| Harakat, tanween, shadda, superscript alef | ignored on both sides | Match Arabic harakat |
+| `ا أ إ آ`, `ي ى`, `ة ه` | different letters | Treat … as the same |
+| No-break and other spaces, curly quotes, hyphens | equal to the plain one | |
+
+A line break inside a paragraph equals a space. A picture, a page break and a live field (a page number) are never inside a match; text deleted under Track Changes is not there. A match never holds half a letter (a letter without its marks, one letter of a lam-alef).
+
+*Our decision where the two differ:* Word for the web lets harakat count and offers no Arabic option. Our users write Arabic, desktop Word has these options, and Google Docs ignores harakat too.
+
+### VI.3 — Replacing
+
+**Replace** replaces the current match, if one is selected, and goes to the next; one undo step each. **Replace All** is ONE undo step over the whole document, every story included; then "All done!" and "'zcat' was replaced with 'zdog' in 2 places.", and nothing is highlighted any more.
+
+1. The new text takes the formatting of the first character it replaces. A link, a comment and a form field around the text stay.
+2. With Match case off it follows the match: `zcat` → `zdog`, `ZCAT` → `ZDOG`, `Zcat` → `Zdog`.
+3. The new text is never searched again (`a` → `aa` ends), and replacing a text with itself is no edit.
+4. In review mode each replacement is recorded as a typed one is: a deletion and an insertion.
+5. A read-only or comments-only document can be searched; the buttons are off and say why. In a protected form only the form's own controls are replaced in, and the pane says how many places stayed as before.
+6. Arabic text that is all a paragraph holds after the replacement makes it right-to-left, as when it is typed there.
+
+A match in a text box inside a header, a footer, a note or a nested table is listed, highlighted and replaced by Replace All, but cannot be gone to: its row is off and says so, and next / previous pass over it. `[TODO]` #162.
+
+### VI.4 — Headings
+
+The document's headings by the one outline rule (the TOC's), one step further in per level, the one the caret is under marked. A click puts the caret at the heading's start and shows it. The search box filters the list while this tab is open. Headings inside tables are not listed (Word). "Go to page" is `[TODO]` (#850).
+
+---
+
+## VII. Roadmap (consume in this order)
 
 Each section is its own commit / sprint. Sections III and IV cross-cut — III should land first so cross-container selections in BiDi paragraphs are correct.
 
@@ -321,7 +381,7 @@ Each section is its own commit / sprint. Sections III and IV cross-cut — III s
 
 ---
 
-## VII. Invariants (never regress)
+## VIII. Invariants (never regress)
 
 The bullet items tagged `[INVARIANT]` above, restated in one place:
 
@@ -333,7 +393,7 @@ The bullet items tagged `[INVARIANT]` above, restated in one place:
 
 ---
 
-## VIII. Out of scope (deliberately)
+## IX. Out of scope (deliberately)
 
 Don't implement these without an explicit user request:
 
@@ -342,6 +402,130 @@ Don't implement these without an explicit user request:
 - **Track-changes redline view** during editing (the data model exists; the rendering / accept-reject UI does not).
 - **Caret prediction / IME composition window styling** beyond the existing inline underline (Backlog #8).
 - **Multi-caret editing** (Sublime / VS Code style).
-- **Bookmark / anchor jumps** (Word's `<w:bookmarkStart>` is read but not navigable).
 
 Document them here so they aren't lost; pick them up when a user requests them.
+
+---
+
+## IX. Formatting tools and shortcuts (issues #847 / #848)
+
+### IX.1 — The keys
+
+`[DONE]` ONE table, `@nge/core` `formatShortcuts.ts`: the key handler asks it (`ts/src/input/edit-shortcuts.ts`), the toolbar's tooltips are written from it. "Source": **web** = Word for the web's published list, **Win** = the Windows list of the same page (the web list has nothing for that command), **Docs** = Google Docs.
+
+| Key | Command | Source |
+|---|---|---|
+| Ctrl+B / I / U | bold / italic / underline | web |
+| Alt+Shift+5 (Mac: Cmd+Shift+X) | strikethrough | Docs (macOS Word) |
+| Ctrl+= / Ctrl+Shift+= | subscript / superscript | Win (until 2024, see below) |
+| Ctrl+Shift+A / Ctrl+Shift+K | all caps / small caps | Win |
+| Ctrl+] / Ctrl+[ | font size + / - 1 pt | web, Win |
+| Ctrl+Shift+> / Ctrl+Shift+< | next / previous size of the size list | Win |
+| Ctrl+D | Font dialog | Win |
+| Shift+F3 | next letter case | Win |
+| Ctrl+L / E / R / J | align left / centre / right / justify; again: back (see below) | web |
+| Ctrl+M / Ctrl+Shift+M | indent more / less (a list item: its level) | Win |
+| Ctrl+1 / 2 / 5 | line spacing 1 / 2 / 1.5 | Win |
+| Ctrl+. (also Ctrl+Shift+L) | bulleted list on / off | web (Win) |
+| Ctrl+/ | numbered list on / off | web |
+| Ctrl+Alt+0 (also Ctrl+Shift+N) | Normal | Docs (Win) |
+| Ctrl+Alt+1 / 2 / 3 | Heading 1 / 2 / 3 | web |
+| Ctrl+Space / Ctrl+Q | reset character / paragraph formatting | Win |
+| Ctrl+Alt+C / Ctrl+Alt+V | copy / paste formatting | Win |
+| Ctrl+Shift+Space | non-breaking space | Win |
+| Ctrl+Shift+- (also Alt+Shift+-) | non-breaking hyphen | Win |
+| Ctrl+Alt+- | optional hyphen | Win |
+
+- Keys are matched on the physical key, so they work on an Arabic layout; an AltGr character is always typed (#678).
+- **The browser's own action is prevented for every row** while the document has the focus, also when the command does nothing (a protected document) - Ctrl+L, Ctrl+D, Ctrl+R, Ctrl+J, Ctrl+E and Ctrl+1 / 2 / 5 are all browser shortcuts. A text box of the page keeps its keys.
+- **The alignment keys toggle, the buttons do not** (Word for the web, read from its saved files, 2026-12-24). When every selected paragraph is aligned so already, the key takes it back: Ctrl+E on centred, Ctrl+J on justified and Ctrl+R on right-aligned text go to the paragraph's start side; Ctrl+L makes left-aligned text justified and justified text left-aligned. Ctrl+L / Ctrl+R are the sides of the PAGE, so a right-to-left paragraph is the mirror image: Ctrl+R is its start side. Ctrl+R and the right-to-left half are by analogy, not observed yet (#905).
+- **Ctrl+Shift+N opens a private window in Chrome** before the page sees the key (an installed app's window delivers it): Ctrl+Alt+0 is the key that always works, and the one the style menu shows.
+- **Zoom has no key of ours.** Word for the web leaves Ctrl+Plus / Ctrl+Minus / Ctrl+0 to the browser's own zoom; so do we (the zoom buttons and Fit width stay). Ctrl+= and Ctrl+Shift+= are the exception: Word's subscript and superscript. Windows Word moved subscript to Ctrl+Shift+- in 2024 only to free Ctrl+= for a zoom it does not have on the web. A layout with `+` / `-` on other physical keys (German) keeps them for the browser too.
+- Not bound here: Ctrl+F / H / K / P (find, replace, link, print), Ctrl+Shift+D (the Dev HUD).
+
+### IX.2 — Clear All Formatting, Ctrl+Space, Ctrl+Q
+
+`[DONE]`
+- **Ctrl+Space**: the selected characters lose their formatting and character style. At a bare caret the text typed next is plain.
+- **Ctrl+Q**: every paragraph the selection touches loses its direct paragraph formatting; its style and its characters stay.
+- **The button**: both, and the paragraph goes back to Normal. **Which paragraphs**: Word keeps paragraph formatting in the paragraph MARK, so a paragraph is reset when the selection holds its mark or its whole text; a partly selected paragraph loses only the characters' formatting. A bare caret clears its whole paragraph.
+- Kept: links (without the blue underline), fields, comments, notes, pictures, bookmarks, the language, the highlight (Microsoft: "The Clear Formatting command will not remove highlighting"), the paragraph's direction, section breaks and drop-cap frames.
+
+### IX.3 — Format Painter
+
+`[DONE]`
+- **What is copied**: the formatting of the selection's first character; with a whole paragraph selected (its mark or all its text), also that paragraph's style, properties and list. A bare caret copies what typing there would produce.
+- **What painting does**: the target ends up looking like the source, whatever style either is in; the target's links, fields, language and direction stay. When a paragraph was copied, every paragraph the target touches takes it.
+- A plain click paints the word under it; between words only the paragraph, when one was copied. A drag paints the dragged range, a cell selection its cells.
+- **The button**: a click arms one paint, a double click keeps the brush until Escape or the next click on the button. The pointer shows a brush while it is armed. The double click that enters a header does not use it up.
+- Ctrl+Alt+C / Ctrl+Alt+V copy and paste the same formatting without the brush. A new document drops it.
+
+### IX.4 — Change Case
+
+`[DONE]` Word for the web has none; the Windows rules:
+- **Shift+F3** goes lowercase → capitalized → UPPERCASE. "Capitalized" is Sentence case when the selection holds the end of a sentence, else Capitalize Each Word. The "Aa" menu sets one of the five cases. A bare caret changes its word.
+- Unicode's full mapping: `ß` → `SS`, a word-final sigma is `ς`, Turkish and Azerbaijani text (by its language) pairs `i` / `İ` and `ı` / `I`; formatting, links and comments keep their extents when a letter changes length, and the selection stays on the same letters. Scripts without case (Arabic) are never touched. A field's result and text recorded as deleted stay.
+
+Every command of this section is one undo step (none when nothing changes), works on a range, a cell rectangle and in every story, is recorded in review mode, and is refused where the document's protection says so.
+
+---
+
+## X. File menu, printing, Go to page, symbols
+
+### X.1 — New, Close, Open: unsaved changes (issue #399)
+
+- File > New gives a blank document on the host's page (A4 or Letter). File > Close closes the document; the window then shows a blank one, there is no empty state. Neither can be undone: one Ctrl+Z does not bring the old document back. `[DONE]`
+- With unsaved changes New, Close and Open ask **Save your changes?** with **Save**, **Don't save**, **Cancel**. Escape is Cancel. Without changes they do not ask. A document file dropped on the page is an Open. `[INVARIANT]`
+- Save writes the `.docx` first and goes on only when it was written. A failed save says why in the box and stays; a save that had to repair the document stays too, so the repair notice can be read.
+- After New or Close a reload does not offer the old document and the browser does not warn: the blank document is a new, clean session.
+- Ctrl+N opens a browser window and stays the browser's.
+
+### X.2 — Print (issue #849)
+
+- File > Print and Ctrl+P (Cmd+P) open the browser's print dialog on a PDF of the WHOLE document as it was at that moment, as Word for the web does. The web page itself is never printed. `[INVARIANT]`
+- The document stays editable meanwhile; what is typed after Ctrl+P is not in the print.
+- A print that takes longer than a moment says "Preparing the document for printing…". A second Ctrl+P while one is under way does nothing.
+- When the browser blocks the print window, one click opens it; when it shows no PDFs, the file is downloaded and a message says so. A failed print says why.
+
+### X.3 — What an export left out (issue #190)
+
+- A PDF (exported or printed) that lacks something the page shows says so in a notice, one line per kind ("1 picture could not be included …"), until it is dismissed or the next export replaces it. A complete export says nothing. `[INVARIANT]`
+
+### X.4 — Page counter and Go to page (issue #850)
+
+- The status bar shows the page in view: "Page 3 of 12", or "Page 3 of 14+" while the rest of a long document is not laid out yet.
+- A click opens a small box with that number selected. Enter puts the caret on the first line of the page typed and shows it from its top; focus goes back to the document. Arabic and Persian digits are read too.
+- Pages are counted from the start of the document, whatever number a section prints.
+- What is no page number, or a page the document does not have, is refused in the box and moves nothing. `[INVARIANT]`
+
+### X.5 — Insert > Symbol (issue #851)
+
+- The symbols used last (one row, kept across sessions) come first, then the groups; the row does not change while the picker is open.
+- A click, or Enter on the focused symbol, inserts it as if it had been typed: at the caret, in the caret's formatting, over a selection. The picker stays open. Escape closes it and typing goes on in the document.
+- The search takes the start of any word of the name, a code point (`20C1`, `U+20C1`), the character itself, or the Arabic words of an honorific; Enter inserts the first match.
+- Only characters the editor draws are offered. `[INVARIANT]`
+
+---
+
+## XI. Links
+
+Reference: Word for the web, measured 2026-12-24 (issues #846 / #149).
+
+### XI.1 — Making and changing one
+
+- Ctrl/Cmd+K or Insert > Link opens the dialog **Link** with the address box focused: display text, then the tabs *Enter Link* and *Headings and Bookmarks*. Enter inserts, Escape closes; both give the keyboard back to the document.
+- What it is about: the link the caret touches or the selection lies in; else the selected text (white space at its ends stays out); else a new link at the caret. A selection over several paragraphs, or one with a picture, has no display text to edit. A selected picture gets the link itself.
+- `example.com` is stored as `https://example.com`, `name@example.com` as `mailto:…`, `#Name` as a link to that bookmark. Another scheme than http, https, mailto, ftp or tel is refused with a message and the dialog stays open. A new link without a display text shows the address as it was typed.
+- The text takes the document's `Hyperlink` style and keeps the rest of its formatting. The caret goes to the link's end. One undo step. In review mode the old text is marked deleted and the new link stands beside it as an insertion.
+- A link to a heading puts a bookmark at the heading when it has none.
+
+### XI.2 — Typing at its ends
+
+`[INVARIANT]` Text typed at the start or the end of a link is **outside** it and does not look like one, also right after Insert; text typed inside is part of it. Word joins text typed at the END to the link. This difference is deliberate: Google Docs does what this editor always did.
+
+### XI.3 — The card and following it
+
+- A plain click on a link places the caret and shows a card under it: where it leads, the full stored address, Copy, Edit, Remove. A character that reorders the text around it is spelled out in the address (`%E2%80%AE`), so one address cannot be drawn as another. Escape, typing or a click elsewhere hides it. Nothing is fetched for it, not even the page's title.
+- Ctrl/Cmd+click follows the link. An address opens in a new tab (`noopener,noreferrer`), never in the editor's own. A place in the document takes the caret there and scrolls to it, also on a page that is not laid out yet. While the key is held the pointer over a link that can be followed is a hand.
+- An address from a file that no editor opens (`javascript:`, `file:`, a relative path) is shown in full and stays closed.
+- Remove keeps the text and takes the link's look off.

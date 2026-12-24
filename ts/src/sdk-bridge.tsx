@@ -34,6 +34,9 @@ import {
     CommentConnectors,
     TableContextMenu,
     LayoutControls,
+    PageColorMenu,
+    WatermarkMenu,
+    HorizontalLineButton,
     FileMenu,
     StylesDropdown,
     ListButtons,
@@ -51,12 +54,17 @@ import {
     ColorPickers,
     AlignmentButtons,
     InsertTableButton,
+    SymbolPicker,
     HeaderFooterButtons,
     FieldButtons,
+    LinkButton,
+    LinkCard,
     NoteButtons,
     TextBoxButton,
     HistoryButtons,
     CapsButtons,
+    NavigationPane,
+    FindButton,
 } from '@nge/ui';
 import type { EngineClient } from './engine/engine-client';
 import { devHooksEnabled } from './dev-hooks';
@@ -85,6 +93,9 @@ export interface SdkShelfProps {
      *  just moved the selection onto a comment's text). The host owns the
      *  scrolling viewport. */
     onRevealCaret?: () => void;
+    /** Issue #850 — the page the user is looking at, 1-based, for the
+     *  status bar's page counter (the host owns the scrolling viewport). */
+    pageInView?: () => number | undefined;
 }
 
 export const SdkShelf: Component<SdkShelfProps> = (props) => {
@@ -105,9 +116,10 @@ export const SdkShelf: Component<SdkShelfProps> = (props) => {
             <div class="nge-root nge-shell">
                 <header class="nge-shell__topbar">
                     <div class="nge-shell__toolbar-row">
-                        <FileMenu />
+                        <FileMenu acceptDrops />
                         <StylesDropdown />
                         <HistoryButtons />
+                        <FindButton />
                     </div>
                     <div class="nge-shell__toolbar-row">
                         <FontPickers />
@@ -123,11 +135,16 @@ export const SdkShelf: Component<SdkShelfProps> = (props) => {
                         <ParagraphControls />
                         <InsertImageButton />
                         <InsertTableButton />
+                        <SymbolPicker />
+                        <HorizontalLineButton />
                         <HeaderFooterButtons />
                         <FieldButtons />
+                        <LinkButton />
                         <NoteButtons />
                         <TextBoxButton />
                         <LayoutControls />
+                        <PageColorMenu />
+                        <WatermarkMenu />
                         <ReviewControls />
                     </div>
                 </header>
@@ -135,6 +152,8 @@ export const SdkShelf: Component<SdkShelfProps> = (props) => {
                     <Ruler />
                 </div>
                 <main class="nge-shell__main">
+                    {/* Issue #845 - headings, find and replace. */}
+                    <NavigationPane onReveal={() => props.onRevealCaret?.()} />
                     <div class="nge-shell__canvas">{props.children}</div>
                 </main>
                 <aside class="nge-shell__rails">
@@ -148,10 +167,12 @@ export const SdkShelf: Component<SdkShelfProps> = (props) => {
                     <CommentConnectors />
                 </Show>
                 <footer class="nge-shell__statusbar">
-                    <StatusBar />
+                    <StatusBar pageInView={props.pageInView} />
                     <ZoomControls />
                 </footer>
                 <TableContextMenu />
+                {/* Issue #846 - what a clicked link leads to. */}
+                <LinkCard />
                 <DevHud pollMs={1000} />
                 <TrapOverlay />
                 {/* Issue #315 — a degraded crash recovery says what was

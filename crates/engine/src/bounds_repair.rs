@@ -106,7 +106,8 @@ fn repair_size(size: &mut Option<f32>) -> u32 {
 /// number of values moved.
 pub fn repair_span_style_sizes(style: &mut SpanStyle) -> u32 {
     /* Issue #679 — exhaustive: a new run property does not compile until
-    it is classified here. Only the two sizes are measures. */
+    it is classified here. The two sizes and the spacing / scale /
+    position are measures. */
     let SpanStyle {
         font_size,
         font_size_cs,
@@ -124,6 +125,8 @@ pub fn repair_span_style_sizes(style: &mut SpanStyle) -> u32 {
         caps: _,
         small_caps: _,
         vert_align: _,
+        vanish: _,
+        advanced,
         raw_font_family: _,
         font_theme: _,
         grab_bag: _,
@@ -131,7 +134,9 @@ pub fn repair_span_style_sizes(style: &mut SpanStyle) -> u32 {
         color_theme: _,
         lang: _,
     } = style;
-    repair_size(font_size) + repair_size(font_size_cs)
+    let bounded = advanced.clamped();
+    let moved = u32::from(std::mem::replace(advanced, bounded) != bounded);
+    repair_size(font_size) + repair_size(font_size_cs) + moved
 }
 
 fn repair_tab_stops(stops: &mut Vec<TabStop>) -> u32 {
@@ -161,6 +166,8 @@ fn repair_indent(i: &mut Indent) -> u32 {
         end_twips,
         first_line_twips,
         hanging_twips,
+        /* Issue #819 — flags beside a value; any combination is valid. */
+        zero: _,
     } = i;
     clamp_i32(start_twips, -MAX_TWIPS, MAX_TWIPS)
         + clamp_i32(end_twips, -MAX_TWIPS, MAX_TWIPS)
@@ -179,6 +186,9 @@ fn repair_para_props(p: &mut ParaProperties) -> u32 {
         },
         /* Issue #623 — flags beside a value; any combination is valid. */
         spacing_zero: _,
+        /* Issue #818 — switches, not measures. */
+        auto_spacing: _,
+        contextual_spacing: _,
         direction: _,
         line_height,
         keep_next: _,
@@ -501,8 +511,37 @@ fn repair_object<'a>(io: &'a mut InlineObject, children: &mut Vec<&'a mut Block>
             n += repair_text_box_story(story);
             children.extend(story.body.iter_mut());
         }
+        /* Issue #860. */
+        InlineKind::Watermark(w) => {
+            let crate::watermark::Watermark {
+                text: _,
+                font: _,
+                bold: _,
+                italic: _,
+                color: _,
+                width_emu,
+                height_emu,
+                /* An angle in 60 000ths of a degree: every value is one. */
+                rotation: _,
+            } = w.as_mut();
+            n += clamp_i64(width_emu, 0, MAX_EMU) + clamp_i64(height_emu, 0, MAX_EMU);
+        }
+        InlineKind::HorizontalLine(l) => {
+            let crate::horizontal_line::HorizontalLine {
+                width,
+                height_emu,
+                align: _,
+                color: _,
+            } = l;
+            n += clamp_i64(height_emu, 0, MAX_EMU);
+            /* A part of the text line is clamped where it is drawn. */
+            if let crate::horizontal_line::HorizontalLineWidth::Emu(w) = width {
+                n += clamp_i64(w, 0, MAX_EMU);
+            }
+        }
         /* Note ids key the note stories (a dangling one paints no
-        number); a symbol / positional tab carries no measure. */
+        number); a symbol / positional tab carries no measure. A formula
+        checks itself as it is read (issue #858, `math::MathFormula`). */
         InlineKind::FootnoteRef {
             id: _,
             custom_mark_follows: _,
@@ -517,7 +556,8 @@ fn repair_object<'a>(io: &'a mut InlineObject, children: &mut Vec<&'a mut Block>
             alignment: _,
             relative_to: _,
             leader: _,
-        } => {}
+        }
+        | InlineKind::Math { formula: _ } => {}
     }
     n
 }
@@ -777,13 +817,16 @@ impl DocumentTree {
         if let Some(style) = self.default_char_style.as_mut() {
             n += repair_span_style_sizes(style);
         }
+        for style in &mut self.link_styles {
+            n += repair_span_style_sizes(&mut style.run);
+        }
         for style in self.styles.values_mut() {
             n += repair_para_props(&mut style.para);
             n += repair_span_style_sizes(&mut style.run);
         }
         /* Issue #679 — a list level's `<w:ind>` is what the marker
         resolver stamps on its paragraphs (`resolved_list_indent`). */
-        for level in self.numbering.levels_mut() {
+        for level in self.numbering_mut().levels_mut() {
             n += repair_indent(&mut level.indent);
         }
         /* Issue #356 — table styles: every part's paragraph / run
@@ -1066,7 +1109,7 @@ mod tests {
         });
         let mut level = crate::numbering::LvlDef::default();
         level.indent.end_twips = i32::MAX;
-        doc.numbering.abstract_nums.insert(
+        doc.numbering_mut().abstract_nums.insert(
             1,
             crate::numbering::AbstractNum {
                 id: 1,
