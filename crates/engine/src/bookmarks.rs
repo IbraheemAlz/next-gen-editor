@@ -110,6 +110,27 @@ impl Tag {
             Self::Start { id, .. } | Self::End { id } => id,
         }
     }
+
+    fn is_start(&self) -> bool {
+        matches!(self, Self::Start { .. })
+    }
+
+    /// The element that says it.
+    fn element(&self) -> Vec<u8> {
+        let (id, name) = match self {
+            Self::Start { id, name } => (id, Some(name)),
+            Self::End { id } => (id, None),
+        };
+        let what = if name.is_some() { "Start" } else { "End" };
+        let mut xml = format!("<w:bookmark{what} w:id=\"");
+        escape_attr_into(id, &mut xml);
+        if let Some(name) = name {
+            xml.push_str("\" w:name=\"");
+            escape_attr_into(name, &mut xml);
+        }
+        xml.push_str("\"/>");
+        xml.into_bytes()
+    }
 }
 
 const START: &[u8] = b"<w:bookmarkStart";
@@ -283,6 +304,15 @@ struct Mark {
     tag: Tag,
     at: LogicalPos,
     owned: bool,
+}
+
+/// One end of a bookmark taken out of a cell
+/// ([`DocumentTree::lift_cell_bookmarks`]).
+pub(crate) struct CellBookmarkEnd {
+    /// As the caller numbered them.
+    pub(crate) place: u32,
+    pub(crate) is_start: bool,
+    element: Vec<u8>,
 }
 
 /// Collects the marks of a block list in document order. An element
@@ -674,41 +704,84 @@ impl DocumentTree {
                 !stays && !whole.contains(m.tag.id())
             })
             .collect();
+        let elements = kept.iter().map(|m| m.tag.element()).collect();
+        Some((self.without_ends(from..=to, &whole, &kept)?, elements))
+    }
+
+    /// The tree without the bookmarks `whole` and without the ends `kept`, all
+    /// of them in `blocks` of the body; `None` when there is none.
+    fn without_ends(
+        &self,
+        blocks: std::ops::RangeInclusive<u32>,
+        whole: &HashSet<&str>,
+        kept: &[&Mark],
+    ) -> Option<Self> {
         if whole.is_empty() && kept.is_empty() {
             return None;
         }
-        let elements = kept
-            .iter()
-            .map(|m| match &m.tag {
-                Tag::Start { id, name } => {
-                    let mut xml = String::from("<w:bookmarkStart w:id=\"");
-                    escape_attr_into(id, &mut xml);
-                    xml.push_str("\" w:name=\"");
-                    escape_attr_into(name, &mut xml);
-                    xml.push_str("\"/>");
-                    xml.into_bytes()
-                }
-                Tag::End { id } => {
-                    let mut xml = String::from("<w:bookmarkEnd w:id=\"");
-                    escape_attr_into(id, &mut xml);
-                    xml.push_str("\"/>");
-                    xml.into_bytes()
-                }
-            })
-            .collect();
-        let moved: HashSet<(bool, &str)> = kept
-            .iter()
-            .map(|m| (matches!(m.tag, Tag::Start { .. }), m.tag.id()))
-            .collect();
-        let gone = |tag: &Tag| {
-            whole.contains(tag.id())
-                || moved.contains(&(matches!(tag, Tag::Start { .. }), tag.id()))
-        };
+        let ends = kept.iter().map(|m| (m.tag.is_start(), m.tag.id()));
+        let ends: HashSet<(bool, &str)> = ends.collect();
+        let gone =
+            |tag: &Tag| whole.contains(tag.id()) || ends.contains(&(tag.is_start(), tag.id()));
+        let blocks = *blocks.start() as usize..=*blocks.end() as usize;
         let mut out = self.clone();
-        strip(&mut out.blocks, from as usize..=to as usize, &gone, &|_| {
-            false
+        strip(&mut out.blocks, blocks, &gone, &|_| false);
+        Some(out)
+    }
+
+    /// Before cells of the table at `table` lose what they hold: the tree
+    /// without the ends of bookmarks in them, and those of the bookmarks that
+    /// mark something else too, for [`Self::set_down_cell_bookmarks`].
+    /// `places` says of each cell, row by row, where an end in it goes: `None`
+    /// for a cell that keeps its text. A bookmark with both ends in one place
+    /// marks nothing else.
+    pub(crate) fn lift_cell_bookmarks(
+        &self,
+        table: &BlockPath,
+        places: &[Vec<Option<u32>>],
+    ) -> Option<(Self, Vec<CellBookmarkEnd>)> {
+        let Some(PathStep::Block(top)) = table.steps.first() else {
+            return None;
+        };
+        let marks = Walk::over(self.blocks.get(*top as usize), *top);
+        let place = |m: &Mark| {
+            let steps = m.at.path.steps.strip_prefix(&table.steps[..])?;
+            let Some(PathStep::Cell { row, col }) = steps.first() else {
+                return None;
+            };
+            *places.get(*row as usize)?.get(*col as usize)?
+        };
+        let inside = marks.iter().filter(|m| !m.owned);
+        let inside: Vec<(&Mark, u32)> = inside.filter_map(|m| Some((m, place(m)?))).collect();
+        let starts = inside.iter().filter(|(m, _)| m.tag.is_start());
+        let starts: HashMap<&str, u32> = starts.map(|(m, at)| (m.tag.id(), *at)).collect();
+        let whole = inside
+            .iter()
+            .filter(|(m, at)| !m.tag.is_start() && starts.get(m.tag.id()) == Some(at));
+        let whole: HashSet<&str> = whole.map(|(m, _)| m.tag.id()).collect();
+        let kept = inside.iter().filter(|(m, _)| !whole.contains(m.tag.id()));
+        let (kept, places): (Vec<&Mark>, Vec<u32>) = kept.copied().unzip();
+        let out = self.without_ends(*top..=*top, &whole, &kept)?;
+        let ends = kept.iter().zip(places).map(|(m, place)| CellBookmarkEnd {
+            place,
+            is_start: m.tag.is_start(),
+            element: m.tag.element(),
         });
-        Some((out, elements))
+        Some((out, ends.collect()))
+    }
+
+    /// Put the `ends` [`Self::lift_cell_bookmarks`] took out where `to` says
+    /// their place is now.
+    pub(crate) fn set_down_cell_bookmarks(
+        self,
+        ends: Vec<CellBookmarkEnd>,
+        to: impl Fn(&Self, &CellBookmarkEnd) -> Option<LogicalPos>,
+    ) -> Self {
+        ends.into_iter()
+            .fold(self, |doc, end| match to(&doc, &end) {
+                Some(at) => doc.set_down_bookmarks(&at, vec![end.element]),
+                None => doc,
+            })
     }
 
     /// Put the ends [`Self::lift_bookmarks`] took out back at `at`.

@@ -25,6 +25,11 @@ export async function savedXml(page: Page): Promise<string> {
     return readZipEntry(new Uint8Array(bytes), 'word/document.xml');
 }
 
+const drawnAs = (drawn: string): string => {
+    if (drawn.includes('txbxContent')) return 'text box';
+    return drawn.includes('<wps:wsp') ? 'shape' : 'picture';
+};
+
 /** One line per body paragraph, in document order: its text, with the objects
  *  in it named where they stand. A table is the line `[table]` (its cells left
  *  out), an object drawn by Word is `[picture]`, `[text box]`, `[line]` or
@@ -36,8 +41,8 @@ export function outline(xml: string): string[] {
         .replace(/<w:sectPr\b(?:(?!<w:sectPr\b)[\s\S])*$/, '')
         .replace(/<w:tbl>[\s\S]*?<\/w:tbl>/g, '<w:p><w:t>[table]</w:t></w:p>')
         .replace(
-            /<mc:AlternateContent>[\s\S]*?<\/mc:AlternateContent>|<w:drawing>[\s\S]*?<\/w:drawing>/g,
-            (drawn) => `<w:t>[${drawn.includes('txbxContent') ? 'text box' : 'picture'}]</w:t>`,
+            /<mc:AlternateContent>[\s\S]*?<\/mc:AlternateContent>|<w:drawing\b[^>]*>[\s\S]*?<\/w:drawing>/g,
+            (drawn) => `<w:t>[${drawnAs(drawn)}]</w:t>`,
         )
         .replace(/<w:pict\b[\s\S]*?<\/w:pict>/g, '<w:t>[line]</w:t>')
         .replace(/<m:(oMathPara|oMath)(?=[\s>])[\s\S]*?<\/m:\1>/g, '<w:t>[equation]</w:t>');

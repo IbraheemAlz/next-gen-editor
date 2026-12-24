@@ -210,9 +210,12 @@ pub(crate) fn reachable_line_at_depth(
     ideal: f32,
     down: bool,
 ) -> Option<&LineGeom> {
-    let mut among = reachable_at_x(geom, |_| ideal);
-    let in_column = line_columns::in_column_at(geom, ideal);
-    among.iter_mut().zip(in_column).for_each(|(a, c)| *a &= c);
+    let under = line_columns::ColumnsUnder::new(ideal, geom);
+    let mut among = reachable_at_x(geom, |l| under.x_in(l));
+    among
+        .iter_mut()
+        .zip(geom)
+        .for_each(|(a, l)| *a &= under.hold(l));
     nearest_at_depth(geom, &among, y, from, ideal, down)
 }
 
@@ -380,6 +383,20 @@ impl Engine {
             return Ok(false);
         };
         self.lay_out_to_block(block)
+    }
+
+    /// The caret in the text of the pages, where the page it stands on is laid
+    /// out.
+    pub(crate) fn laid_out_caret(&self) -> Option<BridgeLogicalPos> {
+        if self.story_active() {
+            return None;
+        }
+        let caret = &self.selection.as_ref()?.caret;
+        let Some(BridgePathStep::Block { idx }) = caret.path.steps.first() else {
+            return None;
+        };
+        last_page_of_block(self.layout_snapshot.borrow().as_ref()?, *idx)?;
+        Some(caret.clone())
     }
 
     /// [`Self::lazy_nav_reach_pos`] for a body block, whichever story is
@@ -596,7 +613,7 @@ impl Engine {
                 .ideal_x
                 .filter(|_| cur.turn.is_none())
                 .unwrap_or_else(|| {
-                    cur.page_x(slot_x_for_byte(cur, cut_lines::drawn_at(cur, caret)))
+                    cur.page_x(self.caret_x_on(cur, cut_lines::drawn_at(cur, caret)))
                 });
             (cur.top(), cur.height, ideal, cur.column)
         };
@@ -677,7 +694,7 @@ impl Engine {
                 Some(cur) => (
                     geom.iter().position(|l| core::ptr::eq(l, cur)),
                     sel.ideal_x
-                        .unwrap_or_else(|| slot_x_for_byte(cur, cut_lines::drawn_at(cur, caret))),
+                        .unwrap_or_else(|| self.caret_x_on(cur, cut_lines::drawn_at(cur, caret))),
                 ),
                 None => (None, sel.ideal_x.unwrap_or(0.0)),
             }

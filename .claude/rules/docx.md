@@ -459,17 +459,19 @@ paths:
   paragraph's DIRECT `<w:pBdr>` (`direct_overrides.borders`,
   `engine::StyleCascade::set_direct_borders`): an edge left as shown keeps
   what the paragraph had (its stroke with `w:space` / `w:shadow` /
-  `w:frame`, or inheritance), an edge set to the style's inherits, a
+  `w:frame`, or inheritance; a command that says `shadow` sets it and ends
+  `w:frame`, #1170), an edge set to the style's inherits, a
   cleared style edge is Word's explicit `w:val="none"`; `props.borders` is
   the cascade's answer. So `ApplyStyle` / `ModifyStyle` keep them and the
   writer has them; the picker's read-back reports painted edges only.
 - **What a paragraph says itself is decided in the model (issues #217 /
   #431):** `direct_overrides`; `writer::own_props` writes it. A command that
   sets what shows under the paragraph anyway leaves it to the style, as Word
-  stores a difference: it goes through `DocumentTree::try_format_paragraphs`,
-  never `mutate_format_in_top`. "None" over a style's value is said out loud
-  (`BorderStyle::None`; `NO_COLOR`, read through `ParaProperties::fill()`;
-  `page_break_before_off`). Harness: step 338.
+  stores a difference. The one rule, with the table of all properties, is
+  `engine/src/direct_format.rs` (`.claude/rules/text-model.md`). "None" over a
+  style's value is said out loud (`BorderStyle::None`; `NO_COLOR`, read
+  through `ParaProperties::shade`; `page_break_before: Some(false)`).
+  Harness: step 338.
 - **A border tool never writes what the user did not set (issue #657).** The
   command names its edges (`edges`); the others stay every paragraph's own.
   `BridgeBorderStyle` has every line style of `ST_Border`, a variant's name IS
@@ -667,7 +669,7 @@ paths:
   writer never spells it. Every consumer folds it through ONE
   rule, `StyleCascade::text_style` (`DocumentTree::resolve_text_style`):
   span materialization, the paragraph mark / empty line, the caret and
-  toolbar read-back, hyphenation, the IME preview, the paragraph cache
+  toolbar read-back, hyphenation, the paragraph cache
   key. Harness: `tools/roundtrip` step 67 (`default_char_style.docx`);
   `tools/corpus-native`'s `unstyled_runs` / `default_char_style_formats`
   columns; e2e `default-character-style.spec.ts`.
@@ -875,7 +877,8 @@ the writer replays:
   every envelope balanced whatever an edit did to its ends (a closer whose
   opener was deleted is skipped; an unclosed envelope closes at the
   container end). Travel rules: split keeps `before` left and `after`
-  right, merge keeps both blocks' markup, clipboard fragments carry none.
+  right, merge keeps both blocks' markup, a clipboard fragment keeps the
+  content controls it holds whole (`control_copy`) and nothing else.
   Never re-add an index-keyed side table for these.
 - **Self-closing `<w:p …/>`** is one `Empty` event: both walkers
   (`parts::document`, `parts::table`) must handle it, or the paragraph
@@ -949,7 +952,7 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
 - `<w:p>` / `<w:r>` / `<w:t>` attributes (rsids, `w14:paraId` /
   `w14:textId`, `xml:space`) re-emit verbatim; a split gives the paragraph
   identity (`w14:paraId` / `w14:textId`) to the LEFT half only; clipboard
-  fragments carry no markup.
+  fragments carry no markup but content controls (#1088).
 - Source run boundaries are writer cut points, so equally formatted
   source runs come back as their own `<w:r>`; consecutive tab / break /
   text segments of one source run share one `<w:r>`. A run's range grows
@@ -1132,7 +1135,10 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   `InlineObject::source_xml`, written back as they are (no `<w:r>` around
   them), and comment anchors in them count as carried
   (`comment_anchors.rs`). `engine::form_field` reads and patches the bytes:
-  a tick writes `<w:checked>`, a choice `<w:result>`, nothing else. They
+  a tick writes `<w:checked>`, a choice `<w:result>`, nothing else.
+  Formatting given to one goes into the `<w:rPr>` of EVERY run of it, child
+  by child (`writer_form_field.rs`, #1014); the reader takes its look, and
+  the tracked change of it, from the last run. They
   take values only under `forms` protection
   (`Engine::form_fields_live`), where they answer as a control without a
   frame; `DocumentTree::form_stops` is the Tab order of a protected form.
@@ -1146,9 +1152,23 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   verbatim. Never keep a second copy of a control's properties in the
   model. The placeholder's text comes from the glossary part
   (`parts/glossary.rs`), else from what the control showed when it was
-  opened. `control_refusal` is the ONE rule for locks and for controls that
-  take no typing. `tools/roundtrip` step 220, fixture
-  `content_controls.docx`.
+  opened. `tools/roundtrip` step 220, fixture `content_controls.docx`.
+- **Locks (issues #862 / #1045).** `DocumentTree::control_refusal` is the ONE
+  rule for text that goes or comes in, `lock_refusal(Touch)`
+  (`control_locks.rs`) for everything a command changes without typing. A
+  control inside a line holds its characters (its paragraph may be aligned
+  from outside it), one around blocks, rows or cells its paragraphs; around a
+  table it holds everything about the table, around some rows or cells what
+  touches those. Locked content may go WHOLE with its row, column or table
+  (`contentLocked` says "not changed", `sdtLocked` "stays"). The line between
+  two cells is both cells': a locked one keeps its side
+  (`Table::fixed_cells`). WHAT a command
+  changes is its `.reach(..)` in `bridge::meta` (no wildcard): the engine's
+  `control_gate` and the shell's `commandRefusal` read the same row, so a new
+  command is refused in locked content the day it is classified
+  (`control_lock_tests::every_command_that_changes_something_is_tried` wants a
+  test of it). Not judged: accepting and rejecting changes, updating fields,
+  comments, bookmarks.
 - **A bound control follows its data, and the data follows it (issue #1190).**
   `<w:dataBinding>` names a value in another part, and Word shows THAT, whatever
   the control says. So every edit passes `Engine::follow_bound_data` on its way
@@ -1199,6 +1219,18 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   constructed order, noted as
   `WriteNote::InlineWrapperWidened`. Row / cell-level `sdt` inside a
   regenerated table ride the table markup (#248, below).
+- **Enter in a control (issue #273, `engine/src/control_split.rs`).** Both
+  halves have a whole control. One that is all of the line stands around the
+  two paragraphs from then on (LIFTED: its marker pair becomes a block-level
+  envelope; `Paragraph::back_into_line` gives the source bytes back when they
+  are one paragraph again: Backspace, Reject All); one beside other text is
+  cut in two, the second with a `w:id` of its own and no data binding, and
+  `concat` makes one of the two again. The new id is a hash of what the opener
+  says without its id and binding (`as_another`), never drawn: a replay finds
+  the same, and two halves know each other after a save and reopen
+  (`is_half_of`). Whoever cuts a paragraph for another reason says with a
+  `ControlCut` what becomes of the ends. A control of one line (plain text,
+  combo box, date) takes no paragraph at any level.
 - **Tracked moves (issue #247).** `<w:moveFrom>` / `<w:moveTo>` are
   run-wrapping revisions (`RevisionKind::MoveFrom` / `MoveTo`, text
   semantics of a deletion / insertion; `Revision::move_name` = the
@@ -1214,7 +1246,7 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   anchors see): `insert_text`, the inline-object splice (an object at a
   revision's END stays outside it), `revisions::remove_text`,
   `delete_text` / `split_at` / `concat` (`remap_range_overlays`) and the
-  field-result splice; layout-only clones (the IME preview, body / band /
+  field-result splice; layout-only clones (body / band /
   note) use `engine::revisions_through_edit`. Never hand-roll a revision
   shift loop. `engine::check_revision_ranges` (in-paragraph, non-empty,
   char boundaries; body, cells at every depth, headers / footers, notes)
@@ -1506,10 +1538,18 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   + `</w:fldSimple>`, or a complex field's source prologue (begin run —
   `<w:ffData>` included — through the separate run; the markers captured
   inside it are dropped, the bytes carry them) + its end run. The writer
-  (`open_field` / `close_field`) re-emits them while the live instruction
-  equals `FieldSource::instruction` and outside a `<w:del>`; a
-  `<w:fldSimple>` only while its element nests with every regenerated
+  (`open_field` / `close_field`) re-emits them; a `<w:fldSimple>` only
+  outside a `<w:del>` and while its element nests with every regenerated
   wrapper (`simple_field_nests`), else the complex form.
+  **An edited code changes its own letters in those bytes (issue #274):
+  `writer::field_code`.** `ffData`, the name bookmark, `fldLock` / `dirty`,
+  rsids, run looks, the spaces around the code and the runs of a field nested
+  in it stay; the patched bytes are read back and written only when they say
+  exactly the new code, else the standard form is built (a nested field that
+  comes or goes). Never drop a `Field::source` because the code changed: its
+  `instruction` says what the BYTES say. In right-to-left text the engine
+  marks its runs (`fields::marked_right_to_left`, #827). Harness:
+  `tools/roundtrip` step 221.
 - **A locked field (`w:fldLock`, Ctrl+F11 in Word) shows what it has (#1205).**
   Whoever works fields out (page, save, F9, Find) walks
   `Paragraph::live_fields`, never `p.fields`: it leaves out a locked one and
@@ -1591,7 +1631,7 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   class (`proofErr-order` / `whitespace` / `instrText-space` / `smartTag` /
   `mixed` / `other`, the same shapes `classify_rewrite` now tags). The
   classes it found are fixed by construction:
-  - **Marker slots.** Every unpaired marker records where it sat among
+  - **Marker slots.** Every marker records where it sat among
     the wrapper boundaries at its offset (`SourceMarker::closes_after` /
     `opens_before`, counted by `MarkupCapture` from `wrapper_open` /
     `wrapper_close` / the field `separate` / `end` — a run holding a field
@@ -1625,9 +1665,9 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
 ## `settings.xml` toggles are patched only when they change (issue #354)
 
 `settings.xml` rides the passthrough; `parts::settings::parse_settings_xml`
-is its ONE parse. The writer owns four toggles (`writer_settings_patch.rs`:
+is its ONE parse. The writer owns five toggles (`writer_settings_patch.rs`:
 `evenAndOddHeaders`, `trackRevisions`, `mirrorMargins`,
-`displayBackgroundShape` (#860)) and compares each
+`displayBackgroundShape` (#860), `autoHyphenation` (#1215)) and compares each
 live value with what that parse reads from the SOURCE part — not
 `settings_dirty`: equal → bytes kept (any spelling); on → every
 occurrence removed and the bare element inserted at its CT_Settings rank

@@ -100,6 +100,7 @@ const DOUBLE: bridge::BridgeBorderStroke = bridge::BridgeBorderStroke {
     size_eighth_pt: 12,
     color: Some(BLUE),
     space_pt: None,
+    shadow: None,
 };
 
 fn borders(table: &[BridgePathStep], row: u32, col: u32) -> Command {

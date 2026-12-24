@@ -9,8 +9,10 @@ use crate::common::{
     LogicalRange, PaperSize, PictureFraming, PictureOffset, PictureSize, Point, Rect,
     RendererDowngrade, TextBoxHop, ThemeColor, UnderlineStyle, VerticalScript,
 };
+use crate::paragraph::ParagraphPropertiesPatch;
 use crate::password::Password;
 use crate::review::{ChangeTarget, MarkupView};
+use crate::shape::{ShapeLookPatch, ShapePreset};
 use crate::table::{
     CellMarginSides, ParagraphSortKey, TableAlignment, TableAutoFit, TableAxis, TableCellsPatch,
     TableColumnsPatch, TableRowsPatch, TableSortKey, TableStyleOptions, TableWidth, TextSeparator,
@@ -810,7 +812,8 @@ pub enum Command {
     /// a resolved part (own or inherited) is edited IN PLACE — edits
     /// appear on every page that resolves to it, Word's linked-editing
     /// semantics; only when NO section in the chain has a part does
-    /// the engine materialize an empty one on the edited section.
+    /// the engine materialize an empty one, in the section the chain
+    /// begins with (issue #1220).
     /// [`Command::SetHeaderFooterLink`] forks/relinks explicitly.
     /// `SelectionChanged.editing_story` reports the active story
     /// (rid + role + linked state).
@@ -1118,7 +1121,10 @@ pub enum Command {
     ///
     /// Issue #998 — which sections every page setup command changes: with
     /// `at` the one containing it, else every one the live selection touches
-    /// (a caret: its own), in one undo step.
+    /// (a caret: its own), in one undo step. While a header or footer is
+    /// open it is the section of its page (issue #1113). `apply_to` can name a
+    /// part of the document instead (issue #1076): it gets the section breaks
+    /// it needs in the same step, tracked in review mode.
     SetPageSetup {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
@@ -2068,6 +2074,26 @@ pub enum Command {
         id: u32,
         text: String,
     },
+    /// Issue #1214 — what the paragraphs the live selection reaches show of
+    /// their settings, for the Paragraph dialog. A pure read; replies
+    /// [`crate::Event::ParagraphProperties`].
+    GetParagraphProperties,
+    /// Issue #1214 — change those settings: what the patch names and nothing
+    /// else, where a paragraph does not show it already. One undo step for
+    /// all of it, none when nothing changes; recorded in review mode.
+    SetParagraphProperties {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        range: Option<LogicalRange>,
+        patch: ParagraphPropertiesPatch,
+    },
+    /// Issue #1215 — divide words at the ends of the lines, in the whole
+    /// document (`<w:autoHyphenation/>`), or not. One undo step, none when it
+    /// is so already. Never tracked, as in Word. Replies `SelectionChanged`
+    /// (`auto_hyphenation`).
+    SetAutoHyphenation {
+        on: bool,
+    },
     /// Issue #445 — Word's "Encrypt with Password": the next save writes the
     /// file with this password, with none (or an empty one) a file everybody
     /// can read. The document has unsaved changes until then; no undo step.
@@ -2138,6 +2164,60 @@ pub enum Command {
         /// What the page calls the breaks, in the language of the shell.
         #[serde(default)]
         names: FormattingMarkNames,
+    },
+    /// Issue #920 — Word's Convert Text to Table: the paragraphs the live
+    /// selection reaches become the table Insert Table makes, with `columns`
+    /// columns. The fields of a paragraph, cut at `separator`, are the cells of
+    /// a row; short ones are filled up, what is too long goes on in the next
+    /// row; with `PARAGRAPH` the paragraphs themselves fill the cells row by
+    /// row. The separators go, everything else stays with its text, and the
+    /// table is selected. One undo step. Refused with `UnsupportedHere` when a
+    /// table, a section break, a field over several paragraphs, a tracked
+    /// paragraph mark or a part of a content control is among them,
+    /// `OutOfRange` when the table would be too large or nested too deep, and
+    /// in review mode (`CannotTrackChange`).
+    ConvertTextToTable {
+        separator: TextSeparator,
+        columns: u32,
+    },
+    /// Issue #920 — the way back: the rows the live selection touches, or the
+    /// whole table with only the caret in it, become paragraphs, a row's cells
+    /// with `separator` between them. The other rows stay a table, and so does
+    /// a table in a cell. The text is selected. One undo step. Refused with
+    /// `NoSuchTarget` outside a table, `UnsupportedHere` when rows are tracked
+    /// changes or a content control would be cut, and in review mode.
+    ConvertTableToText {
+        separator: TextSeparator,
+    },
+    /// Issue #1304 — paint the shape or the text box anchored at `(path, at)`:
+    /// its area, its outline, the space between its edge and its text, and
+    /// (#1254) whether it is as high as its text. What `look` leaves out stays
+    /// as the file has it. One undo step, none when it looks like that
+    /// already. Refused with `UnsupportedHere` for a group and for what the
+    /// shape has no place for (a line has no area), with `NoSuchTarget` where
+    /// no shape stands. [`crate::ImageRect::look`] reads it back.
+    SetShapeLook {
+        path: BlockPath,
+        at: u32,
+        look: ShapeLookPatch,
+        /// The story `path` is rooted in (`ImageRect.story`).
+        #[serde(default)]
+        story: Vec<TextBoxHop>,
+    },
+    /// Issue #1305 — Insert > Shapes: a new shape in Word's look (the theme's
+    /// first accent), in front of the text, held by the paragraph at `at`; the
+    /// caret's when absent, behind what is selected. It is selected then:
+    /// `SetShapeLook`, `SetImageWrap`, `ResizeImage` … take over, and Enter
+    /// (`SplitParagraph` without a place) gives it a text, all but a line. In
+    /// the body, a table cell, a header or a footer; refused with `InStory` in
+    /// a note and in a text box, with `InTableCell` in a table inside a table.
+    InsertShape {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        at: Option<LogicalPos>,
+        shape: ShapePreset,
+        width_emu: i64,
+        height_emu: i64,
     },
 }
 
@@ -2440,6 +2520,14 @@ pub struct BridgeBorderStroke {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub space_pt: Option<u16>,
+    /// Issue #1170 — a paragraph's or a page's box has a shadow
+    /// (`w:shadow`). Absent in a command: the edge keeps what it has; said,
+    /// it is Word's "Box" or "Shadow", so not its "3-D" (`w:frame`). Absent
+    /// in an answer: the edge is 3-D, the selected paragraphs differ, or it
+    /// is a cell's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub shadow: Option<bool>,
 }
 
 /// Issue #998 — Word's "Apply to" in Page Setup
@@ -2452,6 +2540,13 @@ pub enum PageSetupScope {
     #[default]
     Selection,
     WholeDocument,
+    /// Issue #1076 — from `at`, else from the caret or the start of the
+    /// selection, to the end of the document. Refused in a table cell
+    /// (`ErrorKind::InTableCell`): no section begins there.
+    ThisPointForward,
+    /// Issue #1076 — the selected text; a table it reaches goes along whole.
+    /// Refused without one (`ErrorKind::NoSelection`).
+    SelectedText,
 }
 
 impl PageSetupScope {
@@ -2479,6 +2574,9 @@ pub struct PageBordersPatch {
     pub size_eighth_pt: Option<u16>,
     #[tsify(optional)]
     pub color: Option<BorderColor>,
+    /// Issue #1170 — Word's settings "Shadow" and "Box".
+    #[tsify(optional)]
+    pub shadow: Option<bool>,
 }
 
 /// Issue #865 — the sides of a page. Physical: Word's page borders do not

@@ -1,0 +1,259 @@
+//! Issues #156 / #159 / #168 — where a table breaks at the end of a page: rows
+//! that keep with the next one go on together, rows that a merged cell ties
+//! together do not have to, and a table in a cell goes on like any other.
+//! Lines are 12 pt high and a page has 58 of them.
+
+use crate::table_geometry_tests::{open, pages_at, tables};
+use crate::*;
+use format_docx::test_fixtures::*;
+
+const DOWN: &str = "<w:vMerge/>";
+
+/// Rows of one line, the first cell of each saying which one it is; those
+/// `keep`ing say "Keep with next" on their first paragraph.
+fn rows(n: usize, keep: impl Fn(usize) -> bool) -> Vec<String> {
+    (0..n)
+        .map(|r| {
+            let first = look_cell("", &format!("r{r}"));
+            let first = match keep(r) {
+                true => first.replacen("<w:p>", "<w:p><w:pPr><w:keepNext/></w:pPr>", 1),
+                false => first,
+            };
+            look_row("", &[first, look_cell("", "b")])
+        })
+        .collect()
+}
+
+/// `lines` paragraphs and then a table of `rows`.
+fn body(lines: usize, rows: &[String]) -> String {
+    let above: String = (0..lines)
+        .map(|i| look_para(&format!("line {i}")))
+        .collect();
+    let fixed = "<w:tblLayout w:type=\"fixed\"/>";
+    format!("{above}{}", look_table(fixed, &[2000, 3000], rows))
+}
+
+/// How many glyphs the cell shows.
+fn glyphs(cell: &TableCellBox) -> usize {
+    let shown = cell.content.iter().filter_map(LayoutBlock::as_paragraph);
+    let runs = shown.flat_map(|p| p.lines.iter().flat_map(|l| &l.runs));
+    runs.map(|r| r.glyphs.len()).sum()
+}
+
+/// The rows of the table on each page, by their number in the model.
+fn rows_of_pages(body: &str) -> Vec<Vec<u32>> {
+    let laid = pages_at(&open(&table_look_docx(body, "", 15)), 1.0);
+    laid.iter()
+        .map(|page| {
+            let tables = page.blocks.iter().filter_map(LayoutBlock::as_table);
+            let rows = tables.flat_map(|t| &t.rows).filter(|r| !r.repeated);
+            rows.map(|r| r.source_row).collect()
+        })
+        .collect()
+}
+
+/// The usual way to keep a small table on one page: "Keep with next" on all of
+/// its rows but the last.
+#[test]
+fn a_table_whose_rows_keep_with_the_next_goes_on_whole() {
+    let loose = rows_of_pages(&body(56, &rows(4, |_| false)));
+    assert_eq!(loose, [vec![0, 1], vec![2, 3]]);
+    let kept = rows_of_pages(&body(56, &rows(4, |r| r < 3)));
+    assert_eq!(kept, [vec![], vec![0, 1, 2, 3]]);
+}
+
+/// The rows in front of the break that keep with the next one go along, the
+/// others stay.
+#[test]
+fn the_last_rows_of_a_page_go_on_with_the_one_they_keep_with() {
+    /* Rows 0 to 57 fit the first page. */
+    let kept = rows_of_pages(&body(0, &rows(80, |r| (55..60).contains(&r))));
+    assert_eq!(kept, [Vec::from_iter(0..55), Vec::from_iter(55..80)]);
+    let heading = rows_of_pages(&body(0, &rows(80, |r| r == 57)));
+    assert_eq!(heading, [Vec::from_iter(0..57), Vec::from_iter(57..80)]);
+    /* The one that ends the page keeps with nobody. */
+    let above = rows_of_pages(&body(0, &rows(80, |r| r == 56)));
+    assert_eq!(above, [Vec::from_iter(0..58), Vec::from_iter(58..80)]);
+}
+
+/// More rows than a page holds cannot stay together: they break like others,
+/// also where they wait outside the flow (issue #796).
+#[test]
+fn more_kept_rows_than_a_page_holds_break_like_others() {
+    for n in [70, 200] {
+        let loose = rows_of_pages(&body(3, &rows(n, |_| false)));
+        assert_eq!(rows_of_pages(&body(3, &rows(n, |_| true))), loose, "{n}");
+        assert_eq!(rows_of_pages(&body(3, &rows(n, |r| r > 2))), loose, "{n}");
+    }
+}
+
+/// `n` rows of one line in groups of `tied`, the first cell of a group merged
+/// over all its rows; `look` are its further properties.
+fn groups(n: usize, tied: usize, look: &str) -> Vec<String> {
+    (0..n)
+        .map(|r| {
+            let first = match r % tied {
+                0 => look_cell(
+                    &format!("<w:vMerge w:val=\"restart\"/>{look}"),
+                    &format!("group {}", r / tied),
+                ),
+                _ => look_cell(DOWN, ""),
+            };
+            look_row("", &[first, look_cell("", &format!("r{r}"))])
+        })
+        .collect()
+}
+
+/// Word breaks between the rows of a merged cell as between any others: the
+/// page is filled, the cell goes on on the next one.
+#[test]
+fn a_page_break_goes_between_the_rows_of_a_merged_cell() {
+    let body = body(0, &groups(80, 10, ""));
+    assert_eq!(
+        rows_of_pages(&body),
+        [Vec::from_iter(0..58), Vec::from_iter(58..80)]
+    );
+    let laid = pages_at(&open(&table_look_docx(&body, "", 15)), 1.0);
+    let parts = tables(&laid);
+    /* Rows 50 to 57 and 58, 59 of the group: its name stands once, above. */
+    let above = &parts[0].rows[50].cells[0];
+    let below = &parts[1].rows[0].cells[0];
+    assert_eq!((above.size.height, below.size.height), (96.0, 24.0));
+    assert!(glyphs(above) > 0);
+    assert_eq!(glyphs(below), 0);
+    assert_eq!(below.content_of, Some((50, 0)));
+}
+
+/// A group whose name has no line above the break goes on whole, and so does
+/// one whose rows keep with the next ones.
+#[test]
+fn a_group_goes_on_whole_where_it_cannot_begin() {
+    /* One row of the group of rows 57 to 59 would fit. */
+    let name = |high: u32| {
+        let mut rows = groups(60, 3, "");
+        let line = format!("<w:spacing w:line=\"{high}\" w:lineRule=\"exact\"/>");
+        rows[57] = rows[57].replacen("<w:p>", &format!("<w:p><w:pPr>{line}</w:pPr>"), 1);
+        rows_of_pages(&body(0, &rows))
+    };
+    assert_eq!(name(240)[0], Vec::from_iter(0..58));
+    assert_eq!(name(480)[0], Vec::from_iter(0..57));
+    let mut rows = groups(60, 3, "");
+    for row in &mut rows[57..59] {
+        *row = row.replace("<w:p>", "<w:p><w:pPr><w:keepNext/></w:pPr>");
+    }
+    assert_eq!(rows_of_pages(&body(0, &rows))[0], Vec::from_iter(0..57));
+}
+
+/// Each line of a table stands on one page, whatever is merged and whatever
+/// keeps with the next row.
+#[test]
+fn no_line_is_lost_or_doubled() {
+    for tied in [2, 7, 30, 75] {
+        for lines in [0, 20, 57] {
+            let mut rows = groups(150, tied, "");
+            for (r, row) in rows.iter_mut().enumerate() {
+                if r % 5 < 2 {
+                    *row = row.replace("<w:p>", "<w:p><w:pPr><w:keepNext/></w:pPr>");
+                }
+            }
+            let pages = rows_of_pages(&body(lines, &rows));
+            let all: Vec<u32> = pages.concat();
+            assert_eq!(all, Vec::from_iter(0..150), "{tied} {lines}");
+        }
+    }
+}
+
+/// How many glyphs of `t`, which stands at `y`, end above `bottom`.
+pub(super) fn glyphs_above(t: &TableBox, y: f32, bottom: f32) -> usize {
+    let mut n = 0;
+    for row in &t.rows {
+        for cell in &row.cells {
+            let top = y + row.origin.y + cell.origin.y + cell.padding_top;
+            for block in &cell.content {
+                let top = top + block.origin().y;
+                n += match block {
+                    LayoutBlock::Paragraph(p) => {
+                        let lines = p.lines.iter();
+                        lines
+                            .filter(|l| top + l.origin.y + l.height <= bottom + 0.5)
+                            .flat_map(|l| &l.runs)
+                            .map(|r| r.glyphs.len())
+                            .sum()
+                    }
+                    LayoutBlock::Table(t) => glyphs_above(t, top, bottom),
+                };
+            }
+        }
+    }
+    n
+}
+
+/// A table of `rows` rows, `depth` levels deep: at the innermost one a cell
+/// has `lines` paragraphs of one letter. Its letters are counted in `total`.
+fn deep_table(depth: usize, rows: usize, lines: usize, total: &mut usize) -> String {
+    let rows: Vec<String> = (0..rows)
+        .map(|_| {
+            let content = match depth {
+                0 => {
+                    *total += lines;
+                    look_para("n").repeat(lines)
+                }
+                _ => deep_table(depth - 1, 3, lines, total),
+            };
+            look_row("", &[format!("<w:tc><w:tcPr/>{content}</w:tc>")])
+        })
+        .collect();
+    look_table("", &[4000], &rows)
+}
+
+/// Issue #159 — a table inside a cell goes on on the next page like any other
+/// one; what had no room on its page was cut off.
+#[test]
+fn a_table_inside_a_cell_goes_on_on_the_next_page() {
+    let inner = look_table("", &[2000, 2000], &rows(100, |_| false));
+    let cell = format!("<w:tc><w:tcPr/>{inner}</w:tc>");
+    let outer = look_table("", &[9000], &[look_row("", &[cell])]);
+    let laid = pages_at(&open(&table_look_docx(&outer, "", 15)), 1.0);
+    let parts: Vec<Vec<u32>> = tables(&laid)
+        .iter()
+        .map(|t| {
+            let cell = &t.rows[0].cells[0];
+            let nested = cell.content.iter().filter_map(LayoutBlock::as_table);
+            nested.flat_map(|t| &t.rows).map(|r| r.source_row).collect()
+        })
+        .collect();
+    assert_eq!(parts, [Vec::from_iter(0..58), Vec::from_iter(58..100)]);
+}
+
+/// Every letter of tables in tables stands between the margins of some page,
+/// once.
+#[test]
+fn tables_in_tables_lose_nothing_at_a_page_end() {
+    for (depth, rows, lines) in [
+        (1, 1, 30),
+        (1, 40, 1),
+        (1, 7, 25),
+        (2, 1, 40),
+        (2, 12, 3),
+        (3, 2, 20),
+    ] {
+        let mut letters = 0;
+        let table = deep_table(depth, rows, lines, &mut letters);
+        for above in [0, 31, 57] {
+            let body = format!("{}{table}", look_para("line").repeat(above));
+            let laid = pages_at(&open(&table_look_docx(&body, "", 15)), 1.0);
+            let shown = laid.iter().map(|page| {
+                let tables = page.blocks.iter().filter_map(LayoutBlock::as_table);
+                let at = |t: &TableBox| page.margins.top + t.origin.y;
+                tables
+                    .map(|t| glyphs_above(t, at(t), page.body_bottom()))
+                    .sum::<usize>()
+            });
+            assert_eq!(
+                shown.sum::<usize>(),
+                letters,
+                "{depth} {rows} {lines} {above}"
+            );
+        }
+    }
+}

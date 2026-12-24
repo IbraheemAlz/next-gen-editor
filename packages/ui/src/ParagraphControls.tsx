@@ -10,6 +10,8 @@ import {
     createEditorCommands,
     createEditorState,
     formatShortcutLabel,
+    requestUi,
+    useEngine,
     withShortcut,
     type FormatShortcutId,
 } from '@nge/core';
@@ -71,6 +73,7 @@ const LINE_SPACINGS: readonly { lines: number; key?: FormatShortcutId }[] = [
 const ADDED_SPACE_PT = 12;
 
 export const LineSpacingMenu: Component = () => {
+    const engine = useEngine();
     const cmd = createEditorCommands();
     const state = createEditorState();
     const menu = createMenu();
@@ -154,6 +157,20 @@ export const LineSpacingMenu: Component = () => {
                     <li role="separator" class="nge-menu__separator" />
                     <Space side="before" />
                     <Space side="after" />
+                    <li role="separator" class="nge-menu__separator" />
+                    <li role="none">
+                        <button
+                            class="nge-menu__item"
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                                menu.close();
+                                requestUi(engine, 'paragraph-dialog');
+                            }}
+                        >
+                            {t('Line spacing options…')}
+                        </button>
+                    </li>
                 </ul>
             </Show>
         </div>
@@ -188,47 +205,49 @@ export const ParagraphShadingButton: Component = () => {
 const MAX_INDENT_PT = 22 * PT_PER_INCH;
 
 /** The indents from the left and the right margin. The document counts them
- *  from the side its text starts on; the boxes are named after the page. */
+ *  from the side its text starts on, the boxes from the sides of the page
+ *  (issue #1200): the engine turns each paragraph's around by its own
+ *  direction. */
 export const IndentBoxes: Component = () => {
     const cmd = createEditorCommands();
     const state = createEditorState();
-    const gate = protectionGate(state, 'setParagraphIndent');
-    const Box: Component<{ side: 'left' | 'right' }> = (props) => {
-        const leading = () =>
-            (props.side === 'left') === (state.paragraphDirection() !== 'Rtl');
-        return (
-            <ToolbarNumber
-                face={
-                    <>
-                        <Icon name={props.side === 'left' ? 'indent-left' : 'indent-right'} />
-                        <span class="nge-btn__word">
-                            {t(props.side === 'left' ? 'Left' : 'Right')}
-                        </span>
-                    </>
-                }
-                label={t(props.side === 'left' ? 'Indent left (in)' : 'Indent right (in)')}
-                title={gate.title(
-                    t(
-                        props.side === 'left'
-                            ? 'Indent from the left margin, in inches'
-                            : 'Indent from the right margin, in inches',
-                    ),
-                )}
-                value={
-                    leading() ? state.paragraphSpacing().start_pt : state.paragraphSpacing().end_pt
-                }
-                unit="in"
-                step={0.1}
-                min={-MAX_INDENT_PT}
-                max={MAX_INDENT_PT}
-                disabled={state.selection() === undefined || gate.locked()}
-                data-nge-command="SET_PARAGRAPH_INDENT"
-                onCommit={(pt) =>
-                    cmd.setParagraphIndent(leading() ? { startPt: pt } : { endPt: pt })
-                }
-            />
-        );
-    };
+    const gate = protectionGate(state, 'setParagraphProperties');
+    const Box: Component<{ side: 'left' | 'right' }> = (props) => (
+        <ToolbarNumber
+            face={
+                <>
+                    <Icon name={props.side === 'left' ? 'indent-left' : 'indent-right'} />
+                    <span class="nge-btn__word">
+                        {t(props.side === 'left' ? 'Left' : 'Right')}
+                    </span>
+                </>
+            }
+            label={t(props.side === 'left' ? 'Indent left (in)' : 'Indent right (in)')}
+            title={gate.title(
+                t(
+                    props.side === 'left'
+                        ? 'Indent from the left margin, in inches'
+                        : 'Indent from the right margin, in inches',
+                ),
+            )}
+            value={
+                props.side === 'left'
+                    ? state.paragraphSpacing().left_pt
+                    : state.paragraphSpacing().right_pt
+            }
+            unit="in"
+            step={0.1}
+            min={-MAX_INDENT_PT}
+            max={MAX_INDENT_PT}
+            disabled={state.selection() === undefined || gate.locked()}
+            data-nge-command="SET_PARAGRAPH_PROPERTIES"
+            onCommit={(pt) =>
+                cmd.setParagraphProperties({
+                    set: props.side === 'left' ? { left_pt: pt } : { right_pt: pt },
+                })
+            }
+        />
+    );
     return (
         <>
             <Box side="left" />

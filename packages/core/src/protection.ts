@@ -44,10 +44,12 @@ import type { ProtectionMode } from './types';
 export interface ProtectionContext {
     readonly mode: ProtectionMode | undefined;
     readonly inStory: boolean;
-    /** Issue #862 - the selection is in a content control whose content is
-     *  locked: the engine's control gate refuses run formatting there,
-     *  whatever the document's protection. */
+    /** Issues #862 / #1045 - the selection is in a content control whose
+     *  content is locked: the engine's control gate refuses every change of
+     *  it, whatever the document's protection. */
     readonly contentLocked?: boolean;
+    /** ... and that control is around the table the selection is in. */
+    readonly tableLocked?: boolean;
     readonly original?: boolean;
 }
 
@@ -83,13 +85,20 @@ export const PROTECTION_MODE_PHRASE: Readonly<Record<ProtectionMode, string>> = 
     forms: 'filling in forms',
 };
 
-/** Commands that change characters without being of the `formatting` class:
- *  the control gate refuses them in locked content too (`control_gate`). */
-const CHANGES_CHARACTERS: ReadonlySet<string> = new Set([
-    'CLEAR_FORMATTING',
-    'PASTE_FORMATTING',
-    'CHANGE_CASE',
-]);
+/** Why a content control is in the way of command `type`. What a command
+ *  changes of the document is its `reach` in the command table, as in the
+ *  engine's `control_gate`: one about a table meets the lock of the table, one
+ *  about what a search found says so itself where it may not replace. */
+function lockedContent(context: ProtectionContext, type: string): string | undefined {
+    const { reach } = commandMeta(type);
+    if (context.contentLocked !== true || reach === 'outside' || reach === 'matches') {
+        return undefined;
+    }
+    if (reach !== 'table') return t('Not available: the content of this control is locked');
+    return context.tableLocked === true
+        ? t('Not available: this table is in a control whose content is locked')
+        : undefined;
+}
 
 /** Would the engine refuse command `type` in this context? `undefined`
  *  when it would not (or when the answer depends on the caret / payload,
@@ -108,16 +117,9 @@ export function commandRefusal(
             title: t('Not available in the Original view: choose another markup view to edit'),
         };
     }
-    if (
-        context.contentLocked === true &&
-        (protection === 'formatting' || CHANGES_CHARACTERS.has(type))
-    ) {
-        return {
-            kind: 'control',
-            mode: undefined,
-            command: type,
-            title: t('Not available: the content of this control is locked'),
-        };
+    const locked = lockedContent(context, type);
+    if (locked !== undefined) {
+        return { kind: 'control', mode: undefined, command: type, title: locked };
     }
     if (mode === undefined) return undefined;
     if (protection === 'exempt') return undefined;

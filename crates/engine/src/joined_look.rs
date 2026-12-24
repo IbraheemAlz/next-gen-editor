@@ -16,9 +16,11 @@
 //! tell afterwards: a heading typed over and then joined with the next line
 //! reads the same, and stays a heading.
 
+use crate::control_split::{self, ControlCut};
 use crate::hidden_text::HiddenText;
 use crate::revisions::{holds_only_new_text, resolve_text_revisions};
-use crate::tracked_format::Look;
+use crate::section_change::all_inserted;
+use crate::tracked_format::{Look, Looks};
 use crate::{
     BlockPath, DocumentTree, LogicalPos, Paragraph, PathStep, ReviewStamp, Revision, RevisionKind,
     bump_last_block_index, envelope, mutate_paragraph_in_top,
@@ -201,7 +203,8 @@ impl DocumentTree {
             return None;
         }
         let cascade = self.style_cascade();
-        let look = Look::new(&cascade, &self.style_run_defaults, like.style_id.as_deref());
+        let mut looks = Looks::of(self);
+        let look = looks.at(path, like.style_id.as_deref());
         let mut blocks = self.blocks.clone();
         mutate_paragraph_in_top(&mut blocks, path, |p| {
             p.be_set_like(like, stamp, &look);
@@ -291,8 +294,10 @@ impl DocumentTree {
     /// style" rule: Enter at the very END of a paragraph begins the new one in
     /// its style's `<w:next>` (Heading 1 → Normal), without the formatting of
     /// the old one (issue #294, `next_style`); a split anywhere else keeps the
-    /// style on both halves (`split_at`). `recorded`: the caller records it, so
-    /// nothing goes that no record could bring back.
+    /// style on both halves (`split_at`). Issue #273 — the content controls of
+    /// the line it goes through are in both or stand around both
+    /// (`control_split`). `recorded`: the caller records it, so nothing goes
+    /// that no record could bring back.
     pub(crate) fn enter_halves(
         &self,
         p: &Paragraph,
@@ -303,10 +308,21 @@ impl DocumentTree {
         let typed = hidden.typing_style(p, offset, &self.char_styles);
         let seen = hidden.visible(p);
         let offset = seen.past_hidden_tail(offset);
-        let (left, mut right) = p.split_typing(offset, typed);
-        if let Some(next) = self.next_style_in(p, &seen, offset) {
-            /* Of an empty paragraph a rejection leaves this mark alone. */
-            let unmodeled = !(recorded && p.text.is_empty());
+        let next = self.next_style_in(p, &seen, offset);
+        let ready = control_split::ready_for_enter(p, p.snap_offset(offset));
+        let (p, lifted) = match &ready {
+            Some((p, lifted)) => (p, Some(lifted)),
+            None => (p, None),
+        };
+        let (mut left, mut right) = p.split_typing(offset, typed, ControlCut::Enter);
+        self.name_halves(&left, &mut right);
+        if let Some(lifted) = lifted {
+            lifted.stand_around(&mut left, &mut right);
+        }
+        if let Some(next) = next {
+            /* Of an empty paragraph, and of one that is all new, a rejection
+            leaves this mark alone. */
+            let unmodeled = !(recorded && all_inserted(p));
             let cascade = self.style_cascade();
             right.begin_in_style(next, &cascade, &self.style_defaults, unmodeled);
         }

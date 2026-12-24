@@ -39,7 +39,8 @@
 //!    entry text.
 
 use crate::Vector;
-use crate::captions::sequence_name;
+use crate::captions::{NumberLook, sequence_name};
+use crate::content_control::Head;
 use crate::date_language::MonthForm;
 use crate::nesting::for_each_paragraph_nested;
 use crate::tc_fields::CONTENTS_LIST;
@@ -251,8 +252,13 @@ fn tokenize(text: &str) -> Vec<Token> {
 /// them verbatim; #81 adds `Toc` here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TypedField {
-    Page,
-    NumPages,
+    /// Issue #1123 — `look`: how its switches want the number written.
+    Page {
+        look: NumberLook,
+    },
+    NumPages {
+        look: NumberLook,
+    },
     Date {
         picture: Option<String>,
         /// Issue #827 — the calendar its switch asks for.
@@ -499,8 +505,14 @@ impl Field {
     pub fn typed(&self) -> TypedField {
         let ins = self.instruction_parsed();
         match ins.keyword.as_str() {
-            "PAGE" => TypedField::Page,
-            "NUMPAGES" => TypedField::NumPages,
+            "PAGE" | "NUMPAGES" => match NumberLook::of(&ins) {
+                Some(look) if ins.keyword == "PAGE" => TypedField::Page { look },
+                Some(look) => TypedField::NumPages { look },
+                /* In a way we do not have: the cached result stands. */
+                None => TypedField::Other {
+                    keyword: ins.keyword,
+                },
+            },
             /* Issue #827 — a calendar switch belongs to DATE, one of them
             to one field. What another combination shows is not known: the
             cached result stands, as for any unknown kind. */
@@ -585,12 +597,17 @@ impl TypedField {
     /// dispatches on the kind does not tokenize the instruction twice.
     pub fn evaluate_in(&self, env: &FieldEnv) -> Option<String> {
         match self {
-            TypedField::Page => env.page.as_ref().and_then(|p| p.current.clone()),
-            TypedField::NumPages => env
-                .page
-                .as_ref()
-                .and_then(|p| p.total)
-                .map(|t| t.to_string()),
+            TypedField::Page { look } => {
+                let (number, shown) = env.page.as_ref()?.current.as_ref()?;
+                Some(match look {
+                    NumberLook::Unsaid => shown.clone(),
+                    look => look.write(*number, env.language),
+                })
+            }
+            TypedField::NumPages { look } => {
+                let total = env.page.as_ref()?.total?;
+                Some(look.write(total, env.language))
+            }
             /* Issue #695 — `None` when the picture needs an input the
             environment lacks (a DATE picture with seconds and no clock):
             the cached result stands rather than a half-rendered one. */
@@ -641,6 +658,71 @@ fn right_to_left_code(instruction: &str, locked: bool) -> crate::FieldSource {
         close: mark("end").into_bytes(),
         locked,
     }
+}
+
+/// The runs `xml`, each of them saying `<w:rtl/>` (§17.3.2.30) or whatever
+/// else it says about its direction.
+fn marked_right_to_left(xml: &[u8]) -> Vec<u8> {
+    /* What stands behind it in a `<w:rPr>` (§17.3.2.28). */
+    const BEHIND: [&[u8]; 7] = [
+        b"cs",
+        b"em",
+        b"lang",
+        b"eastAsianLayout",
+        b"specVanish",
+        b"oMath",
+        b"rPrChange",
+    ];
+    const MARK: &str = "<w:rtl/>";
+    struct Run {
+        node: usize,
+        properties: Option<usize>,
+        says: bool,
+        next: Option<usize>,
+    }
+    let h = Head::of_field(xml);
+    let mut runs: Vec<Run> = Vec::new();
+    for (i, node) in h.nodes.iter().enumerate() {
+        match (h.name(i), runs.last_mut()) {
+            (b"r", _) if h.prefix(i) == b"w:" && !node.empty => runs.push(Run {
+                node: i,
+                properties: None,
+                says: false,
+                next: None,
+            }),
+            (b"rPr", Some(run)) if node.parent == Some(run.node) => run.properties = Some(i),
+            (name, Some(run)) if node.parent.is_some() && node.parent == run.properties => {
+                run.says |= name == b"rtl";
+                if BEHIND.contains(&name) {
+                    run.next.get_or_insert(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::with_capacity(xml.len() + 32 * runs.len());
+    let mut done = 0;
+    for run in runs.iter().filter(|run| !run.says) {
+        let whole = format!("<w:rPr>{MARK}</w:rPr>");
+        let (at, mark) = match run.properties.map(|i| &h.nodes[i]) {
+            None => {
+                let at = h.nodes[run.node].tag.end;
+                (at..at, whole)
+            }
+            Some(own) if own.empty => (own.tag.clone(), whole),
+            Some(own) => {
+                let end_tag = xml[..own.end].iter().rposition(|&b| b == b'<');
+                let at = run.next.map(|i| h.nodes[i].tag.start).or(end_tag);
+                let at = at.unwrap_or(own.end);
+                (at..at, MARK.to_owned())
+            }
+        };
+        out.extend_from_slice(&xml[done..at.start]);
+        out.extend_from_slice(mark.as_bytes());
+        done = at.end;
+    }
+    out.extend_from_slice(&xml[done..]);
+    out
 }
 
 /// Issue #697 — why [`Field::normalized_code`] refuses a field code.
@@ -699,9 +781,9 @@ fn unwrap_code_view_braces(text: &str) -> &str {
 /// Page context the paginator supplies while flushing a page.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PageContext {
-    /// The page's FORMATTED number (`pgNumType` applied) — `None`
-    /// outside a page flush.
-    pub current: Option<String>,
+    /// The page's number, and how its section writes it (`pgNumType`) —
+    /// `None` outside a page flush.
+    pub current: Option<(u32, String)>,
     /// Total page count — only known after the whole document has
     /// paginated (`Paginator::finish`).
     pub total: Option<u32>,
@@ -735,7 +817,7 @@ pub struct FieldEnv {
 
 impl FieldEnv {
     /// Copy of `self` with the page context replaced.
-    pub fn with_page(&self, current: Option<String>, total: Option<u32>) -> FieldEnv {
+    pub fn with_page(&self, current: Option<(u32, String)>, total: Option<u32>) -> FieldEnv {
         let mut env = self.clone();
         env.page = Some(PageContext { current, total });
         env
@@ -1149,6 +1231,18 @@ pub enum FieldStory<'a> {
     TextBox(&'a StoryRef),
 }
 
+impl FieldStory<'_> {
+    /// Whether this is a header or footer no edit has reached: a save leaves
+    /// its part as the file has it.
+    pub fn is_untouched_part(&self, doc: &DocumentTree) -> bool {
+        match self {
+            Self::Header(rid) => !doc.hf_dirty.headers.contains(*rid),
+            Self::Footer(rid) => !doc.hf_dirty.footers.contains(*rid),
+            Self::Body | Self::TextBox(_) => false,
+        }
+    }
+}
+
 /// One field visited by [`DocumentTree::with_field_results`].
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct StoryField<'a> {
@@ -1233,23 +1327,31 @@ impl DocumentTree {
     /// Issue #827 — the code of a field made or changed here is saved as Word
     /// writes one: in right-to-left text its runs say `<w:rtl/>`. A result
     /// Word updates takes the formatting of the code, and that is what makes
-    /// the names of a date come from `w:lang w:bidi`.
+    /// the names of a date come from `w:lang w:bidi`. Issue #274 — a field with
+    /// a source keeps it, its runs marked: the writer puts the code into them.
     pub(crate) fn with_field_code_spelled(mut self, path: &BlockPath, index: usize) -> Self {
         let right_to_left = self.paragraph_at_path(path).is_some_and(|p| {
             p.fields.get(index).is_some_and(|f| {
+                let current = |s: &crate::FieldSource| s.is_current(&f.instruction);
                 f.span.is_none()
-                    && !f
-                        .source
-                        .as_ref()
-                        .is_some_and(|s| s.is_current(&f.instruction))
+                    && !f.source.as_deref().is_some_and(current)
                     && self.field_language(p, f).is_right_to_left()
             })
         });
         if right_to_left {
             crate::mutate_paragraph_in_top(&mut self.blocks, path, |p| {
                 if let Some(f) = p.fields.get_mut(index) {
-                    let code = right_to_left_code(&f.instruction, f.is_locked());
-                    f.source = Some(Box::new(code));
+                    let locked = f.is_locked();
+                    match f.source.as_deref_mut().filter(|s| !s.open.is_empty()) {
+                        Some(source) => {
+                            for runs in [&mut source.open, &mut source.close] {
+                                *runs = marked_right_to_left(runs);
+                            }
+                        }
+                        None => {
+                            f.source = Some(Box::new(right_to_left_code(&f.instruction, locked)))
+                        }
+                    }
                 }
             });
         }
@@ -1809,6 +1911,10 @@ fn map_block(block: &Block, f: &impl Fn(&Paragraph) -> Paragraph, depth: u32) ->
 }
 
 #[cfg(test)]
+#[path = "field_code_tests.rs"]
+mod field_code_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1860,10 +1966,13 @@ mod tests {
 
     #[test]
     fn typed_dispatch_and_code_text() {
-        assert_eq!(field(0, 1, "PAGE").typed(), TypedField::Page);
+        let look = NumberLook::Unsaid;
+        assert_eq!(field(0, 1, "PAGE").typed(), TypedField::Page { look });
         assert_eq!(
             field(0, 1, "NUMPAGES \\* Arabic").typed(),
-            TypedField::NumPages
+            TypedField::NumPages {
+                look: NumberLook::Format(crate::PageNumFormat::Decimal)
+            }
         );
         assert_eq!(
             field(0, 1, "DATE \\@ \"yyyy\"").typed(),
@@ -1903,7 +2012,7 @@ mod tests {
     fn evaluate_in_resolves_every_kind_from_the_environment() {
         let env = FieldEnv {
             page: Some(PageContext {
-                current: Some("iv".into()),
+                current: Some((4, "iv".into())),
                 total: Some(12),
             }),
             date: Some((2026, 9, 1)),

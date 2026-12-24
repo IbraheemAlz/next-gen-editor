@@ -45,26 +45,33 @@ use crate::parts::shape_vml::Turn;
 use crate::parts::textbox::VML_BOX;
 
 /// The replacements to make in the source, and the source.
-struct Edits<'a> {
+pub(crate) struct Edits<'a> {
     text: &'a str,
     /// Bytes `range` become `text`; an empty range inserts.
     list: Vec<(Range<usize>, String)>,
 }
 
-impl Edits<'_> {
+impl<'a> Edits<'a> {
+    pub fn of(text: &'a str) -> Self {
+        Edits {
+            text,
+            list: Vec::new(),
+        }
+    }
+
     /// The bytes at `at` become `new`, when that is a change.
-    fn set(&mut self, at: &Range<usize>, new: String) {
+    pub fn set(&mut self, at: &Range<usize>, new: String) {
         if self.text.get(at.clone()) != Some(new.as_str()) {
             self.list.push((at.clone(), new));
         }
     }
 
-    fn insert(&mut self, at: usize, new: String) {
+    pub fn insert(&mut self, at: usize, new: String) {
         self.list.push((at..at, new));
     }
 
     /// The source with every edit made; `None` when two of them overlap.
-    fn apply(mut self) -> Option<String> {
+    pub fn apply(mut self) -> Option<String> {
         /* Stable: two insertions at one place stay in the order made. */
         engine::sort::by_key(&mut self.list, |(at, _)| (at.start, at.end));
         let mut out = String::with_capacity(self.text.len() + 64);
@@ -81,7 +88,7 @@ impl Edits<'_> {
 
 /// The bytes a reader takes of an object: the selected branch of an
 /// `<mc:AlternateContent>`, else all of them.
-fn taken(src: &[u8]) -> Option<Range<usize>> {
+pub(crate) fn taken(src: &[u8]) -> Option<Range<usize>> {
     if !src.starts_with(b"<mc:AlternateContent") {
         return Some(0..src.len());
     }
@@ -90,7 +97,7 @@ fn taken(src: &[u8]) -> Option<Range<usize>> {
 }
 
 /// `at` without the white space at its two ends.
-fn trimmed(src: &[u8], at: Range<usize>) -> Range<usize> {
+pub(crate) fn trimmed(src: &[u8], at: Range<usize>) -> Range<usize> {
     let whole = src.get(at.clone()).unwrap_or_default();
     let front = whole.len() - whole.trim_ascii_start().len();
     let from = at.start + front;
@@ -244,10 +251,7 @@ pub fn patch_drawing(obj: &InlineObject, src: &[u8]) -> Option<String> {
     if whole {
         return Some(patched);
     }
-    let mut edits = Edits {
-        text,
-        list: Vec::new(),
-    };
+    let mut edits = Edits::of(text);
     /* The twin says what the drawing says. One that cannot keeps its bytes:
     only Word 2007 reads them. */
     if !is_vml(inner) {
@@ -312,10 +316,7 @@ fn patch_element(obj: &InlineObject, src: &[u8]) -> Option<String> {
         new,
         at: &at,
     };
-    let mut edits = Edits {
-        text,
-        list: Vec::new(),
-    };
+    let mut edits = Edits::of(text);
     plan.size(&mut edits);
     plan.framing(&mut edits);
     match (scan.anchor.as_deref(), obj.anchor.as_deref()) {

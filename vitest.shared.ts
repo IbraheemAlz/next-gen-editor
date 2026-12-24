@@ -11,6 +11,11 @@ export const sharedTestConfig = {
     restoreMocks: true,
     unstubEnvs: true,
     unstubGlobals: true,
+    /* Many tests and hooks import the module under test themselves and so wait
+     * until Vite has compiled it. On a busy machine that took longer than the
+     * defaults (5 and 10 s), and the first test of a file failed. */
+    testTimeout: 60_000,
+    hookTimeout: 60_000,
 } as const;
 
 /* Issue #438 - Solid ships a no-op SERVER build (`createEffect` never runs)

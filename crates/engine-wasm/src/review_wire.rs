@@ -124,12 +124,9 @@ impl Engine {
             Event::CompositionUpdated { at, replaces, .. } => {
                 if let Some(c) = &self.composition {
                     *at = c.at.clone();
-                    if let (Some(replaces), Some(r)) = (replaces, &c.replaces) {
+                    if let (Some(replaces), Some(end)) = (replaces, &c.replaces) {
                         replaces.start = c.at.clone();
-                        replaces.end = BridgeLogicalPos {
-                            path: c.at.path.clone(),
-                            offset: r.end,
-                        };
+                        replaces.end = end.clone();
                     }
                 }
             }
@@ -206,6 +203,7 @@ impl Engine {
             | Event::TableStyleGallery { .. }
             | Event::TextFields { .. }
             | Event::ThemeColors { .. }
+            | Event::ParagraphProperties { .. }
             | Event::Numbering { .. }
             | Event::Announcement { .. }
             | Event::CommentHighlights { .. }

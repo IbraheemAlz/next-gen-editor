@@ -145,7 +145,7 @@ impl DocumentTree {
                     /* The last mark of a text stays: the one in front goes. */
                     let mark = n - u32::from(last && *n > 0);
                     if can_go
-                        && ((new && self.remove_emptied_before_table(container, mark))
+                        && ((new && self.remove_emptied_before_table(container, mark, false))
                             || self.delete_mark(container, mark, review.author, review.date))
                     {
                         follow_block(carets, &path);

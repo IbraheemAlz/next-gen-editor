@@ -551,6 +551,9 @@ Every command of this section is one undo step (none when nothing changes), work
 |---|---|
 | The six places | Header or footer, left / center / right of the PAPER, in a right-to-left document too. A line of its own at the top of the header (footer) |
 | Which pages | The kind of page the caret stands on (first, even, other), in every section that shows that kind; a section linked to the one before is not given a second number |
+| While a header or footer is being edited | Every page shows its own number, the page it was opened on too, and so does a PDF made meanwhile (issue #1106) `[INVARIANT]` |
+| A field that says how | `\* roman`, `\* Ordinal` (in the language of the text) and `\# "000"` go before the section's format; what we cannot write keeps its stored number (issue #1123) |
+| Saving | A header or footer nobody edited keeps the number stored in it: Word works it out when it opens the file (issue #1119) `[INVARIANT]` |
 | A number is there already | Another place or count replaces it, text beside it stays; the same choice again changes nothing. Word leaves an empty line behind, we do not `[INVARIANT]` |
 | Include Page Count | "3 of 12"; "3 من 12" where the text reads from right to left. Unticked again the next time |
 | Page Number Settings | The caret's section: the format, and "Continue from previous section" or "Start at" (0 to 32767) |
@@ -564,6 +567,10 @@ python-docx write those) shows its number and is saved as it came. (issue #1051)
 ### X.4b — Different first page, different odd and even pages (issue #1118) `[DONE]`
 
 Switched in an open header or footer, the page shows the header of its new kind at once, an empty one when it has none, with the caret in it. That is one step: one Ctrl+Z gives back the header, the switch and the caret, one Ctrl+Y brings them again.
+
+Layout > Margins, Size, Orientation, Columns and the rest of the page setup work while a header or footer is open: for
+the section of its page, and the header stays open (issue #1113, as in Word for the web). A document's first header
+belongs to every section linked to it, whichever page it is typed on (issue #1220).
 
 ### X.5 — Insert > Symbol (issue #851)
 

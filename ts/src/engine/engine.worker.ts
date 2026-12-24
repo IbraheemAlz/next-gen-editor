@@ -3,6 +3,7 @@
 import init, { Engine, detect_backend } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
 import type {
     A11yPatch,
+    BandDrawing,
     Command,
     Event,
     FilePasswordState,
@@ -2357,6 +2358,7 @@ function broadcastPaintDims(): void {
             page_margin_bottoms: number[];
             page_content_tops: number[];
             page_content_bottoms: number[];
+            band_drawings: BandDrawing[];
             layout_degraded: { reason: string; page: number | undefined }[];
             /** Issue #86 — real cost (ms) of the last actual paint, replayed
              *  here since this side-channel doesn't repaint. */
@@ -2391,6 +2393,7 @@ function broadcastPaintDims(): void {
                 truth once a band intrudes past its margin. */
                 page_content_tops: dims.page_content_tops,
                 page_content_bottoms: dims.page_content_bottoms,
+                band_drawings: dims.band_drawings,
                 /* Issue #87 — the last real paint's degradation notes
                 ride the synthetic side-channel too, so a consumer never
                 sees a degraded paint "heal" on the next mutation. */

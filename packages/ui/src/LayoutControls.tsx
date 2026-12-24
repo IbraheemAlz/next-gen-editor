@@ -269,11 +269,7 @@ export const PageSetupButton: Component = () => {
             title={gate.title(
                 t('Page setup (paper size, orientation, section direction, margins)'),
             )}
-            disabled={
-                state.selection() === undefined ||
-                state.editingStory() !== undefined ||
-                gate.locked()
-            }
+            disabled={state.selection() === undefined || gate.closed() || gate.locked()}
             onClick={() => requestUi(engine, 'page-setup')}
         >
             <Icon name="page-setup" />

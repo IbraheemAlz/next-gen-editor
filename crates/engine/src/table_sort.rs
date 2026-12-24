@@ -460,7 +460,9 @@ impl DocumentTree {
             return Ok(None);
         };
         let moved = places_after(t.rows.len(), *range.start(), order.iter().copied());
-        let Some(mut out) = self.try_mutate_table(table_path.clone(), |t| {
+        let container = &table_path.steps;
+        let (free, marks) = self.take_up_bookmarks(container, &moved);
+        let Some(mut out) = free.try_mutate_table(table_path.clone(), |t| {
             let mut sorted: Vec<_> = order.iter().map(|r| t.rows[*r].clone()).collect();
             let shared = shared_envelopes(t.rows.iter());
             if !shared.is_empty() {
@@ -474,6 +476,9 @@ impl DocumentTree {
             return Ok(None);
         };
         out.move_comments_with_rows(table_path, &moved);
+        out = out.set_down_moved_bookmarks(container, &moved, marks, |doc, row, at_end| {
+            doc.row_edge(table_path, row, at_end)
+        });
         /* List items renumber in the new order. */
         Ok(Some(out.with_list_markers_refreshed()))
     }
@@ -566,13 +571,7 @@ impl DocumentTree {
         let count = self.run_container(run).map_or(0, |blocks| blocks.len());
         let first = run.from as usize + skipped;
         let moved = places_after(count, first, order.iter().map(|was| first + was));
-        /* A bookmark over several of them is taken up and set down again:
-        its two elements would change their order. */
-        let marks = self.bookmarks_over(run, &moved);
-        let mut out = self.clone();
-        for b in &marks {
-            out = out.without_bookmark(&b.name).unwrap_or(out);
-        }
+        let (mut out, marks) = self.take_up_bookmarks(&run.container, &moved);
         let Some(blocks) = out.run_container(run) else {
             return Ok(None);
         };
@@ -598,25 +597,47 @@ impl DocumentTree {
             })
         };
         out.move_comments(&run.container, &moved, edge);
-        for b in marks {
-            let (start, end) =
-                Units::of(&run.container, &moved).range(&out, (&b.start, &b.end), edge);
-            out = out
-                .with_bookmark(&StoryRef::body(), &b.name, &start, &end)
-                .unwrap_or(out);
-        }
+        out = out.set_down_moved_bookmarks(&run.container, &moved, marks, edge);
         Ok(Some(out.with_list_markers_refreshed()))
     }
 
-    /// The bookmarks that begin in one paragraph and end in another, when
-    /// either of them moves.
-    fn bookmarks_over(&self, run: &ParagraphRun, moved: &[u32]) -> Vec<crate::BookmarkRange> {
-        let units = Units::of(&run.container, moved);
-        let moves = |p: &LogicalPos| units.at(p).is_some_and(|n| moved[n] != n as u32);
-        self.bookmarks()
-            .into_iter()
-            .filter(|b| b.start.path != b.end.path && (moves(&b.start) || moves(&b.end)))
-            .collect()
+    /// The tree without the bookmarks that begin in one unit (as
+    /// [`Self::move_comments`] has it) and end in another, when either of
+    /// them moves, and those: moved along with their units, their two
+    /// elements would change their order.
+    fn take_up_bookmarks(
+        &self,
+        container: &[PathStep],
+        moved: &[u32],
+    ) -> (Self, Vec<crate::BookmarkRange>) {
+        let units = Units::of(container, moved);
+        let moves = |unit: Option<usize>| unit.is_some_and(|n| moved[n] != n as u32);
+        let mut marks = self.bookmarks();
+        marks.retain(|b| {
+            let (from, to) = (units.at(&b.start), units.at(&b.end));
+            from != to && (moves(from) || moves(to))
+        });
+        let out = marks.iter().fold(self.clone(), |doc, b| {
+            doc.without_bookmark(&b.name).unwrap_or(doc)
+        });
+        (out, marks)
+    }
+
+    /// [`Self::take_up_bookmarks`]' bookmarks around the same units again,
+    /// from the first to the last of them.
+    fn set_down_moved_bookmarks(
+        self,
+        container: &[PathStep],
+        moved: &[u32],
+        marks: Vec<crate::BookmarkRange>,
+        edge: impl Fn(&Self, u32, bool) -> Option<LogicalPos> + Copy,
+    ) -> Self {
+        let units = Units::of(container, moved);
+        marks.into_iter().fold(self, |doc, b| {
+            let (start, end) = units.range(&doc, (&b.start, &b.end), edge);
+            doc.with_bookmark(&StoryRef::body(), &b.name, &start, &end)
+                .unwrap_or(doc)
+        })
     }
 
     /// Comments follow the units (rows of a table, blocks of a container)

@@ -245,7 +245,7 @@ fn the_toolbar_reads_the_paragraph_the_tools_format() {
     );
     /* It is centred already, so the key takes it back. */
     apply(&mut e, Command::FormatSelection { op: F::AlignCenter });
-    assert_eq!(alignments(&e), [Some(Align::Start), None]);
+    assert_eq!(alignments(&e), [None; 2]);
 
     /* One character further and both are read, and formatted. */
     select(&mut e, (0, 0), (1, 1));

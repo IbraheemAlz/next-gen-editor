@@ -163,6 +163,39 @@ fn review_mode_records_a_paste_over_cells_and_refuses_new_columns() {
     assert_eq!(e.undo.depth(), depth);
 }
 
+/// Issue #1134 — a comment on one's own new text: the paste takes the text
+/// away, the comment stays in the file at its place.
+#[test]
+fn review_mode_keeps_the_comments_of_a_cell_it_pastes_over() {
+    let mut e = open(&source());
+    track(&mut e, true);
+    select(&mut e, at(1, 0, 0), at(1, 0, 0));
+    let typed = |text: &str| Command::InsertText {
+        at: None,
+        text: text.to_owned(),
+    };
+    apply(&mut e, typed("one"));
+    apply(&mut e, Command::SplitParagraph { at: None });
+    apply(&mut e, typed("two"));
+    let end = e.selection.clone().expect("a caret").caret;
+    let mut start = end.clone();
+    start.offset = 0;
+    let comment = Command::InsertComment {
+        range: Some(BridgeLogicalRange { start, end }),
+        text: "why two?".to_owned(),
+        author: "Ada".to_owned(),
+    };
+    assert!(!matches!(apply(&mut e, comment), Event::Error { .. }));
+    select(&mut e, at(1, 0, 0), at(1, 0, 0));
+    paste(&mut e, "<table><tr><td>new</td></tr></table>");
+    assert_eq!(rows(&e)[1][0], "r1c0new");
+    let saved = parts(&save(&mut e));
+    let body = &saved["word/document.xml"];
+    for element in ["commentRangeStart", "commentRangeEnd", "commentReference"] {
+        assert_eq!(body.matches(&format!("<w:{element} ")).count(), 1, "{body}");
+    }
+}
+
 #[test]
 fn a_locked_control_in_a_cell_keeps_its_text() {
     let locked = "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"3000\"/><w:gridCol w:w=\"3000\"/>\

@@ -93,7 +93,10 @@ describe('slowPage', () => {
         vi.useFakeTimers({ toFake: ['setTimeout'] });
         try {
             worker.postMessage('hello', []);
-            await new Promise((resolve) => realWait(resolve, 80));
+            const until = performance.now() + 10_000;
+            while (heard.mock.calls.length === 0 && performance.now() < until) {
+                await new Promise((resolve) => realWait(resolve, 5));
+            }
         } finally {
             vi.useRealTimers();
         }

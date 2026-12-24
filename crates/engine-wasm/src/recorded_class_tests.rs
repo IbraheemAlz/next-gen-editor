@@ -51,6 +51,10 @@ const SAMPLES: &[(At, &str)] = &[
         r#""SET_TAB_STOPS","stops":[{"position_pt":72.0,"kind":"Right"}]"#,
     ),
     (INTRO, r#""SUPPRESS_LINE_NUMBERS","suppress":true"#),
+    (
+        INTRO,
+        r#""SET_PARAGRAPH_PROPERTIES","patch":{"set":{"before_pt":18.0,"keep_next":true}}"#,
+    ),
     (INTRO, r#""APPLY_STYLE","style_id":"Heading2""#),
     (INTRO, r#""FORMAT_SELECTION","op":"SpacingOneAndHalf""#),
     (HEADING, r#""CLEAR_FORMATTING","scope":"All""#),
@@ -77,6 +81,10 @@ const SAMPLES: &[(At, &str)] = &[
     (
         INTRO,
         r#""INSERT_TEXT_BOX","width_emu":1828800,"height_emu":914400"#,
+    ),
+    (
+        INTRO,
+        r#""INSERT_SHAPE","shape":"rectangle","width_emu":1828800,"height_emu":914400"#,
     ),
     (INTRO, r#""INSERT_HORIZONTAL_LINE""#),
     (

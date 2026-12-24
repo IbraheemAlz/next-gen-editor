@@ -15,7 +15,9 @@ paths:
   document with everything accepted, Original with everything rejected: the ONE
   resolver makes that tree and a position map (`Engine::in_view`), layout is
   told nothing. The page shows the resolved tree; the wire, the session, the
-  save, the snapshot and the undo stack are the STORED one.
+  save, the snapshot and the undo stack are the STORED one. Two views may show
+  the same text (No Markup and Simple Markup) and still are two pages: the bars
+  beside changed lines belong to one of them (#1126).
 - A command that reads the page (`CommandMeta::reads_page`: clicks, arrows,
   find, copy) runs whole inside the view; an edit runs on the stored document
   (`decide_on_page`). Caches ask `Engine::page_revision()`, never
@@ -44,6 +46,11 @@ paths:
   are set `Engine::apply_table_format` (`table_change.rs`, #660), a field's code
   and its results `tracked_fields.rs` / `tracked_toc.rs`, sorted rows
   `tracked_sort.rs` (#1095), page numbers `tracked_page_numbers.rs` (#1054).
+- **The look of a paragraph's mark is on the record too** where the first text
+  typed or pasted gives it one (`mark_follows_text`), and where an Enter at the
+  end of a line that is empty (#294) or all new (#1158) takes it away: a
+  rejection leaves nothing but that mark. Backspace over one's own Enter takes
+  it back (`delete_own_mark`, #1110).
 - What cannot be recorded is refused (`refuse_untracked`) and its control closed
   (`untrackedReason`): a drop cap, columns, merged and split cells (#488), the
   code of a table of contents, a row that moves with something that exists once,

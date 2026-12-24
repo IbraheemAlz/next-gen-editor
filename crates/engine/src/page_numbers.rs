@@ -404,11 +404,6 @@ impl DocumentTree {
         review: Option<ReviewStamp<'_>>,
     ) -> Option<Self> {
         let sections = self.effective_sections();
-        let has_such_pages = |s: &Section| match new.role {
-            HeaderFooterRole::Default => true,
-            HeaderFooterRole::First => s.title_pg,
-            HeaderFooterRole::Even => self.settings.even_and_odd_headers,
-        };
         let (mut next, style) = self.with_style_for(if new.header { "Header" } else { "Footer" });
         let line = next.page_number_line(new, style);
         let mut open = open.filter(|o| o.header == new.header);
@@ -416,7 +411,7 @@ impl DocumentTree {
         let mut seen = BTreeSet::new();
         let mut changed = false;
         for (i, section) in sections.iter().enumerate() {
-            if !has_such_pages(section) {
+            if !self.has_pages_of(section, new.role) {
                 continue;
             }
             let shown = refs.get(i).and_then(|(header, footer)| {

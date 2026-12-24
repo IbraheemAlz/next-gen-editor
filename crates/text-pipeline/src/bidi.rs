@@ -480,11 +480,26 @@ pub fn analyze_bidi(text: &str, base: ShapingDirection) -> BidiAnalysis {
 /// LTR; the first of class `R` or `AL` (Arabic letter) resolves to RTL.
 /// Returns `None` when the text holds no strong character — digits, symbols
 /// or whitespace only — so the caller can fall back to the document direction
-/// (Backlog #6).
+/// (Backlog #6). Isolated text does not count (P2, issue #709): from an
+/// isolate initiator to its PDI, or to the end where none closes it.
 pub fn first_strong_direction(text: &str) -> Option<ShapingDirection> {
     let bidi_class = CodePointMapData::<BidiClass>::new();
+    let mut isolates = 0_usize;
     for c in text.chars() {
         let class = bidi_class.get(c);
+        if class == BidiClass::LeftToRightIsolate
+            || class == BidiClass::RightToLeftIsolate
+            || class == BidiClass::FirstStrongIsolate
+        {
+            isolates += 1;
+            continue;
+        }
+        if class == BidiClass::PopDirectionalIsolate {
+            isolates = isolates.saturating_sub(1);
+        }
+        if isolates > 0 {
+            continue;
+        }
         if class == BidiClass::LeftToRight {
             return Some(ShapingDirection::Ltr);
         }
@@ -546,6 +561,23 @@ mod tests {
     fn no_strong_character_is_none() {
         assert_eq!(first_strong_direction("123 .,!"), None);
         assert_eq!(first_strong_direction(""), None);
+    }
+
+    #[test]
+    fn isolated_text_decides_no_direction() {
+        let rtl = Some(ShapingDirection::Rtl);
+        let ltr = Some(ShapingDirection::Ltr);
+        for (text, direction) in [
+            ("\u{2066}abc\u{2069} \u{639}\u{631}\u{628}", rtl),
+            ("\u{2068}abc \u{2067}\u{639}\u{2069} d\u{2069} \u{639}", rtl),
+            ("\u{2067}\u{639}\u{631}\u{628}\u{2069} abc", ltr),
+            // One that nothing closes reaches to the end.
+            ("12 \u{2066}abc \u{639}", None),
+            // A closing one alone opens nothing.
+            ("\u{2069}abc", ltr),
+        ] {
+            assert_eq!(first_strong_direction(text), direction, "{text:?}");
+        }
     }
 
     /// UAX #9 / Phase 9c — explicit LTR base must drive neutral
