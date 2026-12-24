@@ -120,6 +120,29 @@ test('the sign that ends a line is drawn, left of the last letter (#508)', async
     }
 });
 
+/* Issue #1314: a picture of the page had the words behind an equation thinner. */
+test('the words on both sides of an equation are equally black', async ({ page }) => {
+    await blank(page);
+    const words = ['اب', 'ab'];
+    for (const word of words) {
+        await type(page, `${word} `);
+        await keys(page, 'Alt+Equal');
+        await page.keyboard.type('x+y');
+        await keys(page, 'Escape');
+        await type(page, ` ${word}\n`);
+    }
+    for (const [n, word] of words.entries()) {
+        const text = `${word} \uFFFC ${word}`;
+        const black = async (from: number): Promise<number> => {
+            const shapes = await ink(page, await place(page, n, text, word, from));
+            return shapes.reduce((sum, shape) => sum + shape.black, 0);
+        };
+        const first = await black(0);
+        expect(first, word).toBeGreaterThan(20);
+        expect(await black(word.length + 1), word).toBe(first);
+    }
+});
+
 test('an English paragraph between two Arabic ones: joined at either end, and taken back', async ({
     page,
 }) => {
