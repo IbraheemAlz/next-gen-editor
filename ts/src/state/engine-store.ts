@@ -374,14 +374,14 @@ export function imageAtPoint(
 
 /** Select `im` as an object, for the next command and on the page (handles, no
  *  caret). Its story is the one being edited, or the caller has just sent the
- *  engine there. */
-export function selectImage(
+ *  engine there. Resolves when the engine has answered. */
+export async function selectImage(
     client: Pick<EngineClient, 'dispatch'>,
     im: Omit<SelectedImageForKeys, 'rtl'>,
-): void {
+): Promise<void> {
     const story = storyOfImage(im);
     const { path, at } = im;
-    client
+    await client
         .dispatch({
             type: 'SELECT_OBJECT',
             path,
@@ -703,8 +703,10 @@ export function createEngineStore(client: EngineClient) {
             if (documentHeight() <= laidOut) break;
         }
         if (!next) return;
-        selectImage(client, next);
-        onSelected();
+        await selectImage(client, next);
+        /* Its page is mounted with the caret (issue #922), the handles too. */
+        const sel = selectedImageSig();
+        if (sel && sameImageAddr(sel, next)) onSelected();
     };
 
     client.onCommandReply((cmd, evt) => {

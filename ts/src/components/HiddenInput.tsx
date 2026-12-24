@@ -569,7 +569,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
         });
         /* Refused (a protected document), and nothing was done since. */
         if (replaced && reply?.type === 'ERROR' && props.client.writesInFlight === 0) {
-            selectImage(props.client, replaced);
+            void selectImage(props.client, replaced);
         }
     };
     const onPaste = (e: ClipboardEvent): void => {
