@@ -38,7 +38,12 @@
  * (`outgoing`), where the paste in another tab finds them. */
 import type { EngineClient, SentWrites } from '../engine/engine-client';
 import { nameCopy } from '../engine/large-copy';
-import { insertPictures, readPicture, readPictures } from '@nge/core/picture-files';
+import {
+    insertPictures,
+    MAX_PICTURE_BYTES,
+    readPicture,
+    readPictures,
+} from '@nge/core/picture-files';
 import type { ClipboardMedia, Event, LogicalRange } from '../engine/types';
 import { keepBack, wholeCopy } from './own-copy';
 import { planPaste, type PasteFlavours } from './paste-plan';
@@ -480,10 +485,16 @@ export async function paste(
                 flavours.files.filter((file) => file instanceof File),
                 opts,
             );
-        case 'refuse-image':
-            /* Issue #616 — said, never silently nothing. */
-            client.reportPasteNotes?.([{ reason: plan.reason, count: 1 }]);
+        case 'refuse-image': {
+            /* Issue #616 — said, never silently nothing. What is too large is
+               named: its bound is that of a file, not that of a picture in a
+               text. */
+            const large = flavours.files.find((file) => file.size > MAX_PICTURE_BYTES);
+            const name = large instanceof File ? large.name : 'image.png';
+            const files = plan.reason === 'TOO_LARGE' ? { files: [name] } : {};
+            client.reportPasteNotes?.([{ reason: plan.reason, count: 1, ...files }]);
             return undefined;
+        }
         case 'none':
             return undefined;
     }
