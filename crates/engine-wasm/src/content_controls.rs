@@ -622,7 +622,8 @@ impl Engine {
         let at = match cmd {
             Command::InsertHorizontalLine
             | Command::InsertReference { .. }
-            | Command::InsertColumnBreak => return selected(),
+            | Command::InsertColumnBreak
+            | Command::InsertEquation { .. } => return selected(),
             Command::InsertPageBreak { at } => match (selected()?, at) {
                 ((start, end), Some(at)) if start == end => at.clone(),
                 (range, _) => return Some(range),

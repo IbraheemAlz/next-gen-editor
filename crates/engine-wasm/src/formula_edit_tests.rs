@@ -13,6 +13,11 @@ fn ok(e: &mut Engine, cmd: Command) -> Event {
     evt
 }
 
+/// A paragraph of a file with the formula `content` in it.
+fn line(content: &str) -> String {
+    format!("<w:p>{}</w:p>", omml::inline(content))
+}
+
 fn blank(text: &str) -> Engine {
     with_fonts(engine_with(DocumentTree::from_text(text)))
 }
@@ -85,7 +90,8 @@ fn caret_rect(e: &mut Engine) -> BridgeRect {
     }
 }
 
-/// The caret stands inside the frame of the formula it is in.
+/// The caret stands in the frame of the formula it is in: with its middle, for
+/// it is taller than a line without tall letters.
 fn caret_is_inside(e: &mut Engine) {
     assert!(e.in_equation(), "{:?}", e.selection);
     let frame = state(e).expect("an equation").rects[0].clone();
@@ -93,8 +99,7 @@ fn caret_is_inside(e: &mut Engine) {
     let near = |v: f32, lo: f32, hi: f32| lo - 1.0 <= v && v <= hi + 1.0;
     assert!(
         near(caret.x, frame.x, frame.x + frame.w)
-            && near(caret.y, frame.y, frame.y + frame.h)
-            && near(caret.y + caret.h, frame.y, frame.y + frame.h),
+            && near(caret.y + caret.h / 2.0, frame.y, frame.y + frame.h),
         "{caret:?} in {frame:?}"
     );
 }
@@ -269,9 +274,8 @@ fn in_arabic_text_the_arrows_point_the_same_way() {
 
 #[test]
 fn up_and_down_go_between_the_parts() {
-    let mut e = blank("line one");
-    ok(&mut e, Command::SplitParagraph { at: None });
-    let mut e = blank("first\nsecond");
+    let lines = ["first", "second"].map(str::to_owned);
+    let mut e = with_fonts(engine_with(DocumentTree::from_paragraphs(lines)));
     caret_at(&mut e, 0, 5);
     ok(&mut e, equation("a/b"));
     press(&mut e, MoveDirection::Left);
@@ -300,9 +304,9 @@ fn tab_fills_in_one_part_after_the_other() {
     ok(&mut e, Command::TabKey { shift: true });
     type_keys(&mut e, "c");
     assert!(says(&e)[0].contains('c'), "{:?}", says(&e));
-    for _ in 0..4 {
-        ok(&mut e, Command::TabKey { shift: false });
-    }
+    ok(&mut e, Command::TabKey { shift: false });
+    caret_is_inside(&mut e);
+    ok(&mut e, Command::TabKey { shift: false });
     assert!(
         !e.in_equation(),
         "behind the last one is behind the formula"
@@ -338,36 +342,66 @@ fn click(e: &mut Engine, x: f32, y: f32) -> Event {
     )
 }
 
+/// The first formula of the story in front as it is set: its box, its left
+/// edge, its baseline.
+fn as_set(e: &Engine) -> (Arc<layout::math::MathBox>, f32, f32) {
+    let geom = e.document_geometry().expect("layout");
+    let set = geom.iter().find_map(|line| {
+        let run = line.runs.iter().find(|r| r.formula.is_some())?;
+        let (math, x) = run.formula.clone()?;
+        Some((math, x, line.baseline))
+    });
+    set.expect("a formula")
+}
+
+/// The point in front of item `item` of the part `path` leads to, in the
+/// formula the first paragraph begins with.
+fn stop(e: &Engine, path: &[u32], item: u32) -> BridgePoint {
+    let (math, x, baseline) = as_set(e);
+    let doc = e.undo.current();
+    let object = doc.formula_at(&EngineBlockPath::top(0), 0);
+    let Some(engine::InlineKind::Math { formula }) = object.map(|o| &o.kind) else {
+        panic!("a formula");
+    };
+    let node = formula.row_node(path).expect("a part");
+    let at = math.place(node, item).expect("a place");
+    BridgePoint {
+        x: x + at.x,
+        y: baseline + at.y - 2.0,
+    }
+}
+
+fn drag(e: &mut Engine, at: BridgePoint) -> Event {
+    ok(e, Command::ExtendSelectionToPoint { page: 0, at })
+}
+
+/// A file with `ab/c`, and the points of the numerator's three stops.
+fn a_fraction() -> (Engine, [BridgePoint; 3]) {
+    let fraction = omml::fraction("", &omml::run("ab"), &omml::run("c"));
+    let mut e = open(&line(&fraction));
+    caret_at(&mut e, 0, 0);
+    let points = [0, 1, 2].map(|i| stop(&e, &[0, 0, 0], i));
+    (e, points)
+}
+
 #[test]
 fn a_click_goes_into_the_formula_and_a_drag_selects_in_it() {
-    let mut e = open(&omml::inline(&omml::fraction("", "ab", "c")));
+    let (mut e, [first, _, last]) = a_fraction();
     let bytes_before = bytes(&e, 0);
-    caret_at(&mut e, 0, 0);
-    let clicked = e.document_geometry().expect("layout");
-    let line = &clicked[0];
-    let run = line.runs.iter().find(|r| r.formula.is_some()).unwrap();
-    let (math, x) = run.formula.clone().unwrap();
-    let (top, bottom) = (line.baseline - math.ascent, line.baseline + math.descent);
-    click(&mut e, x + math.width - 1.0, top + 2.0);
+    let (math, x, baseline) = as_set(&e);
+    click(&mut e, last.x, last.y);
     caret_is_inside(&mut e);
     let numerator = caret_rect(&mut e);
-    click(&mut e, x + math.width / 2.0, bottom - 2.0);
+    click(&mut e, x + math.width / 2.0, baseline + math.descent - 2.0);
+    caret_is_inside(&mut e);
     assert!(caret_rect(&mut e).y > numerator.y);
-    click(&mut e, x, top + 2.0);
-    let drag = |e: &mut Engine, x: f32, y: f32| {
-        let at = BridgePoint { x, y };
-        ok(e, Command::ExtendSelectionToPoint { page: 0, at })
-    };
-    let Event::SelectionChanged { rects, .. } = drag(&mut e, x + math.width, top + 2.0) else {
+    click(&mut e, first.x, first.y);
+    let Event::SelectionChanged { rects, .. } = drag(&mut e, last) else {
         panic!("a selection");
     };
     assert_eq!(rects.len(), 1, "a part of the formula is selected");
-    let copied = ok(
-        &mut e,
-        Command::GetSelectionAsClipboard {
-            include_docx: Some(true),
-        },
-    );
+    let include_docx = Some(true);
+    let copied = ok(&mut e, Command::GetSelectionAsClipboard { include_docx });
     let Event::ClipboardPayload {
         plain,
         html,
@@ -382,10 +416,31 @@ fn a_click_goes_into_the_formula_and_a_drag_selects_in_it() {
     assert!(html.contains("data-nge-omml"), "{html}");
     assert!(!docx_fragment.is_empty());
     /* Past the formula: all of it and the text on the way. */
-    drag(&mut e, x + math.width + 200.0, line.baseline);
+    let beyond = BridgePoint {
+        x: x + math.width + 200.0,
+        y: baseline,
+    };
+    drag(&mut e, beyond);
     let sel = e.selection.clone().unwrap();
     assert_eq!(sel.kind, SelectionKind::Linear);
+    assert_eq!((sel.anchor.offset, sel.caret.offset), (0, 3));
     assert_eq!(bytes(&e, 0), bytes_before, "looking changes nothing");
+}
+
+/// A double click takes the name or number under it; what is typed then takes
+/// its place.
+#[test]
+fn a_double_click_selects_a_word_of_the_formula() {
+    let (mut e, [_, middle, _]) = a_fraction();
+    let select = Command::SelectUnitsInPage {
+        page: 0,
+        from: middle.clone(),
+        to: middle,
+        unit: SelectionUnit::Word,
+    };
+    ok(&mut e, select);
+    type_keys(&mut e, "z");
+    assert_eq!(says(&e), ["[z/c]"]);
 }
 
 /// What a caret in a formula copies: nothing, as in the text.
@@ -427,43 +482,11 @@ fn text_and_formulas_are_pasted_into_a_formula() {
 /// own.
 #[test]
 fn a_key_changes_only_what_it_is_about() {
-    let old = omml::fraction("", "a", "b");
-    let body = format!(
-        "{}{}",
-        omml::display("left", &old),
-        omml::inline(&omml::run("z"))
-    );
-    let mut e = open(&body);
+    let old = omml::fraction("", &omml::run("a"), &omml::run("b"));
+    let first = format!("<w:p>{}</w:p>", omml::display("left", &old));
+    let mut e = open(&(first + &line(&omml::run("z"))));
     let before = [bytes(&e, 0), bytes(&e, 1)];
-    let at = |e: &Engine| {
-        let mut found = None;
-        engine::fields::for_each_paragraph_deep(&e.undo.current().blocks, &mut |path, p| {
-            let math = p
-                .inline_objects
-                .iter()
-                .find(|o| matches!(o.kind, engine::InlineKind::Math { .. }));
-            if let (None, Some(o)) = (&found, math) {
-                found = Some((path, o.at));
-            }
-        });
-        found.unwrap()
-    };
-    let (path, offset) = at(&e);
-    let place = BridgeLogicalPos {
-        path: engine_to_bridge_path(path),
-        offset,
-    };
-    let range = BridgeLogicalRange {
-        start: place.clone(),
-        end: place.clone(),
-    };
-    ok(
-        &mut e,
-        Command::SetSelection {
-            range,
-            caret: place,
-        },
-    );
+    caret_at(&mut e, 0, 0);
     press(&mut e, MoveDirection::Right);
     press(&mut e, MoveDirection::LineEnd);
     type_keys(&mut e, "c");
@@ -499,7 +522,7 @@ fn enter_ends_the_formula_and_shift_enter_gives_it_a_line() {
 /// one is the old one deleted and the new one inserted.
 #[test]
 fn review_mode_records_a_formula_as_one_change() {
-    let mut e = open(&omml::inline(&omml::run("x")));
+    let mut e = open(&line(&omml::run("x")));
     let before = bytes(&e, 0);
     ok(&mut e, Command::ToggleTrackChanges { enabled: true });
     caret_at(&mut e, 0, 0);
@@ -608,75 +631,40 @@ fn an_equation_stands_where_it_is_put() {
     );
 }
 
-/// What is no text goes behind the formula, and formatting is the formula's.
+/// What is no text goes behind the formula.
 #[test]
-fn other_commands_see_the_formula_selected() {
+fn a_line_goes_behind_the_formula() {
     let mut e = blank("a");
     caret_at(&mut e, 0, 1);
     ok(&mut e, equation("x"));
     ok(&mut e, Command::InsertHorizontalLine);
     assert!(says(&e)[0].starts_with("a[x]\u{FFFC}"), "{:?}", says(&e));
     ok(&mut e, Command::Undo);
-    caret_is_inside(&mut e);
+    assert_eq!(says(&e), ["a[x]"]);
+    assert_eq!(e.selection.as_ref().unwrap().caret, bpos_top(0, 4));
 }
 
 #[test]
 fn a_replay_gives_the_same_formula_and_the_same_place() {
     let live = session(blank("ab"), |e, key| {
+        let types = |c: &str| Command::InsertText {
+            at: None,
+            text: c.into(),
+        };
+        let moves = |direction, extend| Command::MoveCaret { direction, extend };
         key(e, equation("⬚/⬚"));
-        for c in "x^2 ".chars() {
-            key(
-                e,
-                Command::InsertText {
-                    at: None,
-                    text: c.to_string(),
-                },
-            );
+        for c in ["x", "^", "2", " "] {
+            key(e, types(c));
         }
         key(e, Command::TabKey { shift: false });
-        key(
-            e,
-            Command::InsertText {
-                at: None,
-                text: "y".into(),
-            },
-        );
-        key(
-            e,
-            Command::MoveCaret {
-                direction: MoveDirection::Up,
-                extend: false,
-            },
-        );
-        key(
-            e,
-            Command::DeleteAtCaret {
-                forward: false,
-                by_word: false,
-            },
-        );
+        key(e, types("y"));
+        key(e, moves(MoveDirection::Up, false));
+        let (forward, by_word) = (false, false);
+        key(e, Command::DeleteAtCaret { forward, by_word });
         key(e, Command::Undo);
-        key(
-            e,
-            Command::InsertText {
-                at: None,
-                text: "z".into(),
-            },
-        );
-        key(
-            e,
-            Command::MoveCaret {
-                direction: MoveDirection::Left,
-                extend: true,
-            },
-        );
-        key(
-            e,
-            Command::MoveCaret {
-                direction: MoveDirection::Right,
-                extend: false,
-            },
-        );
+        key(e, types("z"));
+        key(e, moves(MoveDirection::Left, true));
+        key(e, moves(MoveDirection::Right, false));
     });
     assert!(live.in_equation());
 }
@@ -702,4 +690,114 @@ fn what_is_composed_goes_into_the_formula() {
     compose(&mut e, "\u{4F60}");
     assert!(says(&e)[0].contains('\u{4F60}'));
     caret_is_inside(&mut e);
+}
+
+/// Typing goes on in one undo step until the caret is moved, as in the text.
+#[test]
+fn typing_is_one_step_until_the_caret_moves() {
+    let mut e = blank("");
+    ok(&mut e, equation(""));
+    let steps = e.undo.depth();
+    type_keys(&mut e, "abc");
+    assert_eq!(e.undo.depth(), steps + 1);
+    press(&mut e, MoveDirection::Left);
+    type_keys(&mut e, "d");
+    assert_eq!(says(&e), ["[abdc]"]);
+    assert_eq!(e.undo.depth(), steps + 2);
+    ok(&mut e, Command::Undo);
+    assert_eq!(says(&e), ["[abc]"]);
+    caret_is_inside(&mut e);
+}
+
+/// What the reader does not know stays where it is.
+#[test]
+fn something_unknown_in_a_formula_stays_in_it() {
+    let unknown = format!("{}<m:unheardOf/>{}", omml::run("x"), omml::run("y"));
+    let mut e = open(&line(&unknown));
+    caret_at(&mut e, 0, 0);
+    press(&mut e, MoveDirection::Right);
+    type_keys(&mut e, "a");
+    assert_eq!(says(&e), ["[axy]"]);
+    assert!(bytes(&e, 0).contains("</m:r><m:unheardOf/><m:r>"));
+}
+
+/// A formula the tree does not hold whole is shown and never changed.
+#[test]
+fn a_formula_that_is_not_read_whole_is_not_changed() {
+    let stray = format!("{}<m:t>y</m:t>", omml::run("x"));
+    let mut e = open(&line(&stray));
+    let before = bytes(&e, 0);
+    caret_at(&mut e, 0, 0);
+    press(&mut e, MoveDirection::Right);
+    caret_is_inside(&mut e);
+    let place = e.selection.clone().map(|s| s.kind);
+    let depth = e.undo.depth();
+    let text = "y".to_owned();
+    let refused = apply(&mut e, Command::InsertText { at: None, text });
+    assert!(
+        matches!(
+            refused,
+            Event::Error {
+                kind: Some(ErrorKind::EquationReadOnly),
+                ..
+            }
+        ),
+        "{refused:?}"
+    );
+    assert_eq!((bytes(&e, 0), e.undo.depth()), (before, depth));
+    assert_eq!(e.selection.clone().map(|s| s.kind), place);
+}
+
+#[test]
+fn a_protected_document_keeps_its_formulas() {
+    let (mut e, _) = a_fraction();
+    let before = bytes(&e, 0);
+    let mut doc = e.undo.current().clone();
+    doc.settings.protection = Some(engine::DocumentProtection {
+        enforcement: true,
+        edit: Some(engine::ProtectionEdit::ReadOnly),
+        ..Default::default()
+    });
+    e.undo = UndoStack::new(doc, 100);
+    press(&mut e, MoveDirection::Right);
+    assert!(e.in_equation(), "one may look");
+    let text = "y".to_owned();
+    for cmd in [
+        Command::InsertText { at: None, text },
+        equation("y"),
+        Command::SetEquationLayout {
+            display: true,
+            align: EquationAlign::Center,
+        },
+        Command::DeleteAtCaret {
+            forward: true,
+            by_word: false,
+        },
+    ] {
+        let evt = apply(&mut e, cmd);
+        assert!(matches!(evt, Event::Error { .. }), "{evt:?}");
+        assert_eq!(bytes(&e, 0), before);
+    }
+}
+
+/// A deleted formula is not gone in review mode, and no place to write in.
+#[test]
+fn a_deleted_formula_is_passed_over() {
+    let (mut e, _) = a_fraction();
+    ok(&mut e, Command::ToggleTrackChanges { enabled: true });
+    let range = BridgeLogicalRange {
+        start: bpos_top(0, 0),
+        end: bpos_top(0, 3),
+    };
+    let caret = range.end.clone();
+    ok(&mut e, Command::SetSelection { range, caret });
+    delete(&mut e, false);
+    assert_eq!(e.undo.current().revision_entries().len(), 1);
+    caret_at(&mut e, 0, 0);
+    press(&mut e, MoveDirection::Right);
+    assert!(!e.in_equation());
+    ok(&mut e, Command::RejectAllRevisions);
+    caret_at(&mut e, 0, 0);
+    press(&mut e, MoveDirection::Right);
+    assert!(e.in_equation());
 }

@@ -1792,8 +1792,9 @@ pub struct Engine {
     /// ([`review_view`]). A view: no history, nothing a save writes.
     review: review_view::ReviewPage,
     /// Issue #898 — what was just typed into a formula and completes a
-    /// structure there ([`formula_edit`]): built up in the next step.
-    equation_builds: Option<String>,
+    /// structure there ([`formula_edit`]), and how many characters of it are in
+    /// the formula: built up in the next step.
+    equation_builds: Option<(String, usize)>,
 }
 
 /// Issue #615 — see [`Engine::placed_ends`].
@@ -11485,8 +11486,8 @@ impl Engine {
         let evt = self.apply_one(cmd).await;
         /* Issue #898 — so does the structure that typing in a formula
         completes. */
-        if let Some(text) = self.equation_builds.take() {
-            return self.build_up_typed(&text, evt);
+        if let Some(typed) = self.equation_builds.take() {
+            return self.build_up_typed(typed, evt);
         }
         match address {
             Some(address) if self.undo.revision() != revision => {

@@ -328,34 +328,31 @@ impl Engine {
         }
         let edited = self.edited_equation("InsertText", place, |e| {
             let mut built = e.clone();
-            let builds = built.type_text(text)?;
-            match builds {
-                true => {
-                    e.type_plain(text);
-                }
-                false => *e = built,
+            if built.type_text(text)? {
+                return Ok(Some((text.to_owned(), e.type_plain(text))));
             }
-            Ok(builds)
+            *e = built;
+            Ok(None)
         });
         match edited {
             Ok(e) => {
-                self.equation_builds = e.outcome.then(|| text.to_owned());
+                self.equation_builds = e.outcome;
                 self.store_equation(e.object, e.place)
             }
             Err(e) => *e,
         }
     }
 
-    /// The structure `text`, just typed, completes: an undo step of its own
-    /// behind the typing that was answered with `typed`.
-    pub(super) fn build_up_typed(&mut self, text: &str, typed: Event) -> Event {
+    /// The structure that `text`, just typed as `count` characters, completes:
+    /// an undo step of its own behind the typing that was answered with
+    /// `typed`.
+    pub(super) fn build_up_typed(&mut self, (text, count): (String, usize), typed: Event) -> Event {
         let Some(place) = self.equation_caret() else {
             return typed;
         };
         let edited = self.edited_equation("InsertText", place, |e| {
-            let count = text.chars().filter(|c| !c.is_control()).count();
             e.select_before(count);
-            e.type_text(text)
+            e.type_text(&text)
         });
         let Ok(e) = edited else {
             return typed;

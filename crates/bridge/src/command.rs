@@ -1920,7 +1920,7 @@ pub enum Command {
     },
     /// Issue #898 — Word's Insert > Equation. `linear` is the equation in
     /// UnicodeMath, the linear form of Word (Unicode Technical Note #28), built
-    /// up at once: `(a+b)/c`, `\\sqrt(x)`; `⬚` is an argument still to be
+    /// up at once: `(a+b)/c`, `\sqrt(x)`; `⬚` is an argument still to be
     /// written; empty = an equation to type into. It takes the place of the
     /// selection, on a line of its own when its paragraph holds nothing else,
     /// and the caret stands in it. With the caret already in an equation
