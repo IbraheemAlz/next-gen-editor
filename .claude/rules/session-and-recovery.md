@@ -65,7 +65,7 @@ paths:
 
 ## What a crash may cost (issues #98, #909)
 
-- **At most the key the engine died in.** The page keeps every logged command, bounded, until the worker says "stored up to row n" (`log-tail.ts`); that note rides on the next ordinary reply, never in a message of its own. A dying worker's last message brings what it had not stored. `recover()` hands both to the next engine: the rows no storage has, then the commands nobody answered, up to the first one that needs the layout. The command the engine died in is never run again. What is lost is counted (`lostCommands`, the `change-lost` notice).
+- **At most the key the engine died in.** The page keeps every logged command, bounded, until the worker says "stored up to row n" (`log-tail.ts`); that note rides on the next ordinary reply, never in a message of its own. A dying worker's last message brings what it had not stored. `recover()` hands both to the next engine: the rows no storage has, then the commands nobody answered; what needs the pages waits for them (#1386, below). The command the engine died in is never run again. What is lost is counted (`lostCommands`, the `change-lost` notice).
 - Worker and page number the rows on their own, so they must agree on which commands get one and how many: `isJournalled`, `journalEntry` (`journal-safe.ts`) and `journalRows` are the only places that say so. When a command recorded its tracked changes stands in its row (`recordedAt`, #831), never in one of its own. No row for a font: the page gives every engine its fonts anew. A paste whose HTML only names its pictures (#837) is several rows, which the page cannot spell (`namesPictures`): until they are stored nothing behind it can be handed over.
 - **A real engine dies outside every `try`:** wasm-bindgen runs its futures from a microtask of its own, so the trap is an uncaught error of the worker (`watchForDeath`) and the command is never answered. `armTrap(n, { inside: true })` dies like that, with nothing flushed; `crash()` of the specs flushes the log first.
 - **Only a log that has the whole document carries it.** `storeTail()` says whether it does. Whoever gives up the page or the document on the strength of the log asks it first (`prepareCarryOver`, `recoverPreviousSession`): otherwise the browser asks before the page goes (whoever leaves gets what is stored and is told of the gap, #390), and Recover refuses. Keys that wait for the next engine are in no log either (`typedAhead`): a page that goes leaves them to the next one (#1273, below).
@@ -83,13 +83,25 @@ paths:
 - **Whoever reads the log of a page that is gone reads its note with it** (`notedBeside` in `event-log.ts`): the log may
   say that all is saved. Nothing is written for that at the start, which may get no answer from the storage. Set aside,
   the note is the `meta` row `page-tail` of the archived log.
-- Two engines at most get what never ran; then it counts as lost. What stands behind a click cannot be replayed, and of
-  what was typed for another document (behind an open) only the number is noted.
+- Two engines at most get what never ran; then it counts as lost. Of what was typed for another document (behind an open)
+  only the number is noted.
 - The note about a document with a password is encrypted without waiting (`sealNow`): with a strip of the key stream made
   beforehand, no byte of it used twice. Where none is ready only the number is noted.
 - `changesUnderWay` makes the browser ask, too. The offer says that the last words may be missing (`lastWordsMissing`),
   the bar how many changes are (`change-lost`). Unit tests: `page-note`, `page-goes`, `page-tail-row`; e2e:
   `typed-while-busy.spec.ts` (`Atomics.wait` in the worker is an engine that is busy).
+
+## What was typed behind a click (issue #1386)
+
+- **A replay has no pages, so it ends in front of the first command nobody answered that needs them** (a click, an arrow
+  key; a paste that only names its pictures, too). That one and all behind it wait (`LogTail`, `later`) until the shell
+  says that the pages stand, with their fonts (`EngineClient.pagesStand` in `onReady`). They are posted then like anything
+  else somebody does, in front of the keys pressed meanwhile. A second way to bring up an engine must say it as well.
+- **Text in a wrong place is worse than a sentence that it is lost.** So it is given up and counted where the pages are
+  not those one clicked on (a font is missing, the tail or a picture is lost), where another document comes first, and
+  where the engine died in the click itself: up to the next click then (`without`).
+- What turns out to be lost only after the report is told through `onMoreLost`. Never call the `onRecovery` listeners a
+  second time: some of them empty what they show.
 
 ## The renderer somebody chose (issues #444, #331, #271)
 

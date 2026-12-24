@@ -91,19 +91,53 @@ test('the very first letter: the document is unsaved although nobody answered it
     expect(await page.evaluate(() => (window as any).__engineClient.hasUnsavedChanges)).toBe(true);
 });
 
-test('what was typed behind a click is not put in front of it', async ({ page }) => {
+const clickAt = (x: number, y: number): BurstStep[] => [
+    { pointerdown: { x, y } },
+    { pointerup: true },
+];
+
+/** The document once `steps` have run, which are taken back: the caret is at its
+ *  start again. */
+async function textWith(page: Page, steps: BurstStep[]): Promise<string> {
+    await burst(page, steps);
+    const text = await documentText(page);
+    await page.keyboard.press('ControlOrMeta+z');
+    await page.keyboard.press('ControlOrMeta+Home');
+    await settle(page);
+    return text;
+}
+
+/* Issue #1386 - a replay has no pages: the click waits for them. */
+test('what was typed behind a click stands where one clicked', async ({ page }) => {
     await boot(page);
+    const there = await textWith(page, [...clickAt(300, 400), ...'4567']);
     await snapshotted(page);
-    const report = await typeAndDieIn(page, 2, [
-        ...['1', '2', '3'],
-        { pointerdown: { x: 300, y: 400 } },
-        { pointerup: true },
+    await dieIn(page, 2);
+    await burst(page, ['1', '2', '3', ...clickAt(300, 400), '4', '5']);
+    /* The keys that are pressed while the next engine starts come behind them. */
+    await page.keyboard.type('67');
+    expect(await recovery(page)).toMatchObject({ lostCommands: 1 });
+    await settle(page);
+    expect(await documentText(page)).toBe(`13${there}`);
+    await expect(page.locator(BANNER)).toContainText('Your last change was lost');
+});
+
+test('what was typed behind a click the engine died in is not put somewhere else', async ({
+    page,
+}) => {
+    await boot(page);
+    const there = await textWith(page, [...clickAt(300, 400), '6']);
+    await snapshotted(page);
+    const report = await typeAndDieIn(page, 3, [
+        ...['1', '2'],
+        ...clickAt(120, 120),
         ...['4', '5'],
+        ...clickAt(300, 400),
+        '6',
     ]);
-    /* The replay has no pages: nobody knows where the click went. */
-    expect(await documentText(page)).toMatch(/^13Hello[^45]*$/);
-    expect(report).toMatchObject({ lostCommands: 3 });
-    await expect(page.locator(BANNER)).toContainText('Your last 3 changes were lost');
+    expect(await documentText(page)).toBe(`12${there}`);
+    expect(report).toMatchObject({ lostCommands: 2 });
+    await expect(page.locator(BANNER)).toContainText('Your last 2 changes were lost');
 });
 
 test('a second crash while the first is being repaired keeps the letters', async ({ page }) => {

@@ -20,7 +20,7 @@
  *
  * After a crash `recover()` hands over what the storage does not have
  * (`handOver`): the rows, and behind them the commands the engine never came
- * to. Only the one it died in is not run again.
+ * to. Only the one it died in is not run again, and what hangs on it (`without`).
  *
  * Issue #1370 - a page that goes away takes the same along. It leaves its tail to
  * the next page (`leave`, `page-note.ts`), which goes on with it as if its own
@@ -228,10 +228,22 @@ const PRESSES: ReadonlySet<Command['type']> = new Set([
     'SELECT_UNITS_IN_PAGE',
 ]);
 
+/** They stay in the text that is open. Behind any other move it may be a header or a
+ *  note, and there a click goes to another place. */
+const STAYS_IN_TEXT: ReadonlySet<Command['type']> = new Set([
+    ...PRESSES,
+    'MOVE_CARET',
+    'EXTEND_SELECTION',
+    'EXTEND_SELECTION_TO_POINT',
+    'SELECT_ALL',
+    'BEGIN_COMPOSITION',
+    'UPDATE_COMPOSITION',
+]);
+
 /** What is left of `queue` when `gone`, the command in front of it, is not run
- *  again, and how many changes are lost with that one. Without the click nobody
- *  knows where the words behind it belong, up to the next click; without the
- *  document that was opened, none of what is behind it. */
+ *  again, and how many changes are lost with that one. Without the document that was
+ *  opened it is nothing. Without the click nobody knows where the words behind it
+ *  belong, or from where a drag selects: both go, up to the next click. */
 function without(
     gone: SentCommand,
     queue: readonly SentCommand[],
@@ -241,13 +253,21 @@ function without(
     if (mutates_doc || !moves_selection || STAYS_PUT.has(gone.cmd.type)) {
         return { queue: [...queue], lost: mutates_doc ? 1 : 0 };
     }
-    const end = queue.findIndex(
-        ({ cmd }) =>
-            commandMeta(cmd.type).new_document ||
-            (PRESSES.has(gone.cmd.type) && PRESSES.has(cmd.type)),
-    );
-    const astray = new Set((end < 0 ? queue : queue.slice(0, end)).filter(changesDocument));
-    return { queue: queue.filter((sent) => !astray.has(sent)), lost: astray.size };
+    const left: SentCommand[] = [];
+    let lost = 0;
+    let sameText = STAYS_IN_TEXT.has(gone.cmd.type);
+    for (const [i, sent] of queue.entries()) {
+        const { type } = sent.cmd;
+        const { mutates_doc, moves_selection, new_document } = commandMeta(type);
+        if (new_document || (sameText && PRESSES.has(type))) {
+            left.push(...queue.slice(i));
+            break;
+        }
+        if (mutates_doc) lost += 1;
+        else if (moves_selection) sameText &&= STAYS_IN_TEXT.has(type);
+        else left.push(sent);
+    }
+    return { queue: left, lost };
 }
 
 /** Issue #1370 - a page's tail, as the next page gets it. */

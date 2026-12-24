@@ -354,8 +354,15 @@ describe('the tail the page keeps', () => {
 /* Issue #1386 - a replay has no pages, and what is typed behind a click belongs where
  * the click went. */
 describe('what was typed behind a click', () => {
-    const elsewhere = { ...click, y: 9 } as unknown as Command;
-    const arrow = { type: 'MOVE_CARET', direction: 'Left' } as unknown as Command;
+    const as = (cmd: object): Command => cmd as Command;
+    const elsewhere = as({ ...click, y: 9 });
+    const arrow = as({ type: 'MOVE_CARET', direction: 'Left' });
+    const composition = [
+        as({ type: 'BEGIN_COMPOSITION' }),
+        as({ type: 'UPDATE_COMPOSITION', text: 'n' }),
+        as({ type: 'UPDATE_COMPOSITION', text: 'ni' }),
+        as({ type: 'END_COMPOSITION', commit: true }),
+    ];
     /** A page in which "a" is stored, and what the next engine is given of `waiting`
      *  when the last one died in `fatal`. */
     const next = (fatal: SentCommand | 'first' | undefined, ...waiting: Command[]) => {
@@ -392,8 +399,39 @@ describe('what was typed behind a click', () => {
     });
 
     it('is lost with an arrow key: who knows from where the next one went', () => {
-        const { first, then, lost } = next({ cmd: arrow }, type('b'), arrow, type('c'));
-        expect([first, then, lost]).toEqual(['a', [arrow], 2]);
+        expect(next({ cmd: arrow }, type('b'), arrow, type('c'), click, type('d'))).toMatchObject({
+            first: 'a',
+            then: [click, type('d')],
+            lost: 2,
+        });
+    });
+
+    it('takes a drag along, which would select from another place', () => {
+        const drag = as({ type: 'EXTEND_SELECTION_TO_POINT', page: 0, at: { x: 5, y: 2 } });
+        const zoom = as({ type: 'SET_ZOOM', scale: 2 });
+        expect(next({ cmd: click }, drag, zoom, type('b'), drag)).toMatchObject({
+            first: 'a<SET_ZOOM>',
+            then: [],
+            lost: 1,
+        });
+    });
+
+    it('takes a composition along, and nothing of it stays open', () => {
+        expect(next({ cmd: click }, ...composition, elsewhere, type('b'))).toMatchObject({
+            first: 'a',
+            then: [elsewhere, type('b')],
+            lost: 1,
+        });
+    });
+
+    it('is lost up to the end where a header may have been opened', () => {
+        const header = as({ type: 'ENTER_HEADER_FOOTER', page: 0, area: 'Header' });
+        for (const [gone, ...behind] of [
+            [header, type('b'), click, type('c')],
+            [click, type('b'), header, click, type('c')],
+        ]) {
+            expect(next({ cmd: gone! }, ...behind)).toMatchObject({ then: [], lost: 2 });
+        }
     });
 
     it('is not lost with a letter in front of the click, or a composed one', () => {
@@ -401,10 +439,9 @@ describe('what was typed behind a click', () => {
             then: [click, type('b')],
             lost: 1,
         });
-        const composing = { type: 'UPDATE_COMPOSITION', text: 'n' } as unknown as Command;
-        const composed = { type: 'END_COMPOSITION', text: 'ni' } as unknown as Command;
-        expect(next({ cmd: composing }, composed)).toMatchObject({
-            first: 'a<END_COMPOSITION>',
+        const [, composing, ...rest] = composition;
+        expect(next({ cmd: composing! }, ...rest)).toMatchObject({
+            first: 'a<UPDATE_COMPOSITION><END_COMPOSITION>',
             lost: 0,
         });
     });
