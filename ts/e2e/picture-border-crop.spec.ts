@@ -53,15 +53,17 @@ const DOCUMENT = ((): string => {
 })();
 
 /** The same with the paragraph of the cropped flag in a cell whose text runs
- *  up. */
+ *  up. Its margins of 10 pt hold the border, which has no room in the line
+ *  (issue #1276). */
+const MARGINS = ['top', 'left', 'bottom', 'right'].map((s) => `<w:${s} w:w="200" w:type="dxa"/>`);
 const IN_TURNED_TEXT = DOCUMENT.replace(
     /<w:p><w:r><w:t xml:space="preserve">Cropped .*?<\/w:p>/s,
     (paragraph) =>
         '<w:tbl><w:tblPr><w:tblLayout w:type="fixed"/></w:tblPr>' +
-        '<w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid>' +
-        '<w:tr><w:trPr><w:trHeight w:val="3400"/></w:trPr><w:tc><w:tcPr>' +
-        '<w:tcW w:w="4000" w:type="dxa"/><w:textDirection w:val="btLr"/></w:tcPr>' +
-        `${paragraph}</w:tc></w:tr></w:tbl>`,
+        '<w:tblGrid><w:gridCol w:w="5000"/></w:tblGrid>' +
+        '<w:tr><w:trPr><w:trHeight w:val="3800"/></w:trPr><w:tc><w:tcPr>' +
+        `<w:tcW w:w="5000" w:type="dxa"/><w:tcMar>${MARGINS.join('')}</w:tcMar>` +
+        `<w:textDirection w:val="btLr"/></w:tcPr>${paragraph}</w:tc></w:tr></w:tbl>`,
 );
 
 async function opened(page: Page, xml: string): Promise<Framed[]> {
