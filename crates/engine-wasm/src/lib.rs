@@ -81,7 +81,6 @@ mod missing_glyphs;
 mod open_error;
 /// Issue #860 — the drawings of a text watermark and a horizontal line.
 mod page_marks;
-mod page_numbers;
 /// Issue #379 — the content-keyed table layout cache that survives
 /// between paints.
 mod paragraph_cache;
@@ -12208,7 +12207,6 @@ impl Engine {
             Command::SetPageColor { color } => self.do_set_page_color(color),
             Command::SetWatermark { watermark } => self.do_set_watermark(watermark),
             Command::InsertHorizontalLine => self.do_insert_horizontal_line(),
-            Command::SetPageNumbers { numbers } => self.do_set_page_numbers(numbers),
             Command::InsertField { at, kind } => self.do_insert_field(at, kind),
             Command::InsertToc { at, switches } => self.do_insert_toc(at, switches),
             Command::InsertFootnote { at } => self.do_insert_note(at, engine::NoteKind::Footnote),

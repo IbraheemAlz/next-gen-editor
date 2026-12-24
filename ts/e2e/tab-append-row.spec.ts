@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, burst, settle } from './helpers/editor';
+import { boot, burst, ribbonTool, settle } from './helpers/editor';
 import { documentXml, protectionSettingsXml, readZipEntry, storedDocx } from './helpers/docx';
 
 /* Issues #745 / #601 - the real Tab key in a table's LAST cell appends a row
@@ -105,7 +105,7 @@ async function savedXml(page: Page): Promise<string> {
 }
 
 async function trackChangesOn(page: Page): Promise<void> {
-    const track = page.getByRole('button', { name: 'Track changes' });
+    const track = await ribbonTool(page, 'Review', 'Track changes');
     await track.click();
     await expect(track).toHaveAttribute('aria-pressed', 'true');
 }
@@ -168,7 +168,7 @@ test('review mode: the row Tab appends is listed, saved as inserted, and rejecte
 
     /* Typing goes into the new row; Reject takes both away. */
     await page.keyboard.type('new');
-    await page.getByRole('button', { name: 'Reject all revisions' }).click();
+    await (await ribbonTool(page, 'Review', 'Reject all revisions')).click();
     await expect(tableRows(page)).toHaveCount(1);
     await expect(await reviewRows(page)).toHaveCount(0);
     const xml = await savedXml(page);
@@ -196,6 +196,6 @@ test('review mode: the appended row survives a crash as an inserted row', async 
     const xml = await savedXml(page);
     expect(xml).toMatch(/<w:trPr>\s*<w:ins [^>]*\/>\s*<\/w:trPr>/);
     expect(xml.indexOf('crash')).toBeGreaterThan(xml.indexOf('right'));
-    await page.getByRole('button', { name: 'Reject all revisions' }).click();
+    await (await ribbonTool(page, 'Review', 'Reject all revisions')).click();
     await expect(tableRows(page)).toHaveCount(1);
 });

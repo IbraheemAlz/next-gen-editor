@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { test, expect, type Page } from '@playwright/test';
-import { boot, settle } from './helpers/editor';
+import { boot, ribbonTool, settle } from './helpers/editor';
 import { documentXml, readZipEntry, storedDocx } from './helpers/docx';
 
 /* Issues #662 / #677 / #755 — paragraph formatting and structure made with
@@ -54,7 +54,7 @@ async function openThroughFileMenu(page: Page, bytes: Uint8Array): Promise<void>
 }
 
 async function trackChangesOn(page: Page): Promise<void> {
-    const track = page.getByRole('button', { name: 'Track changes' });
+    const track = await ribbonTool(page, 'Review', 'Track changes');
     await track.click();
     await expect(track).toHaveAttribute('aria-pressed', 'true');
 }
@@ -182,7 +182,7 @@ test('Enter in an empty Heading 1 with Track changes on, then Reject all, leaves
     await refresh.click();
     await expect(rows).toHaveCount(2);
 
-    await page.getByRole('button', { name: 'Reject all revisions' }).click();
+    await (await ribbonTool(page, 'Review', 'Reject all revisions')).click();
     await expect(paragraphs).toHaveCount(2);
     xml = await savedDocumentXml(page);
     paras = paragraphsOf(xml);
@@ -317,7 +317,7 @@ for (const [key, accepted] of [
         /* Tracked: nothing is removed yet. */
         expect((await mirror(page)).body).toEqual(['Before', 'After']);
 
-        await page.getByRole('button', { name: 'Accept all revisions' }).click();
+        await (await ribbonTool(page, 'Review', 'Accept all revisions')).click();
         await expect.poll(async () => (await mirror(page)).body).toEqual([...accepted.body]);
         expect((await mirror(page)).rows).toEqual(accepted.rows.map((r) => [...r]));
     });

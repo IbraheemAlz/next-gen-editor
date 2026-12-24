@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { bandBox, box, dblclickFooterAtBottom, pageCard, type Box } from './helpers/bands';
-import { boot, scrollViewportTo, settle, viewportScroll } from './helpers/editor';
+import { boot, ribbonTool, scrollViewportTo, settle, viewportScroll } from './helpers/editor';
 
 /* Issues #505 / #510 — entering a header / footer through the REAL UI.
  *
@@ -92,7 +92,7 @@ test('the Footer button puts the caret inside the footer band and scrolls it int
     const viewport = (await box(page, '.editor-viewport'))!;
     expect(card.bottom).toBeGreaterThan(viewport.bottom);
 
-    await page.getByRole('button', { name: 'Edit footer' }).click();
+    await (await ribbonTool(page, 'Insert', 'Edit footer')).click();
     const band = await bandBox(page, 0, true);
     const caret = await caretBox(page);
     expectInside(caret, band, 'entry caret vs footer band');
@@ -118,7 +118,7 @@ test('the Footer button puts the caret inside the footer band and scrolls it int
 });
 
 test('the Header button puts the caret inside the header band (#505)', async ({ page }) => {
-    await page.getByRole('button', { name: 'Edit header' }).click();
+    await (await ribbonTool(page, 'Insert', 'Edit header')).click();
     const band = await bandBox(page, 0, false);
     const caret = await caretInPage(page, 0);
     expectInside(await caretBox(page), band, 'entry caret vs header band');
@@ -203,7 +203,7 @@ test('leaving a band by double-clicking the body does not scroll to the stashed 
     /* The body caret sits at the document start (page 0); the Footer
        button enters page 0's footer; then the user scrolls to page 1 and
        double-clicks its body. */
-    await page.getByRole('button', { name: 'Edit footer' }).click();
+    await (await ribbonTool(page, 'Insert', 'Edit footer')).click();
     await bandBox(page, 0, true);
     await expect(page.locator('.editor-page[data-page-index="1"]')).toHaveCount(1);
     const p1 = await pageCard(page, 1);
@@ -226,7 +226,7 @@ test('leaving a band by double-clicking the body does not scroll to the stashed 
 test('a double-click in the body exits the story and places the caret at the click', async ({
     page,
 }) => {
-    await page.getByRole('button', { name: 'Edit footer' }).click();
+    await (await ribbonTool(page, 'Insert', 'Edit footer')).click();
     await bandBox(page, 0, true);
     await scrollViewportTo(page, 0);
     /* A single click on the dimmed body is ignored while a story is open. */

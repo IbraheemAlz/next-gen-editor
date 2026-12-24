@@ -1,4 +1,5 @@
 import { test, expect, type Page, type Locator } from '@playwright/test';
+import { ribbonTool } from './helpers/editor';
 
 /* Issue #266 — comments end to end through the REAL worker + WASM engine
  * and the `@nge/ui` comments rail:
@@ -127,7 +128,7 @@ test('insert on a selection, reply, resolve; typing before the anchor; save / re
         range: { start: top(0, 6), end: top(0, 10) },
         caret: top(0, 10),
     });
-    await page.getByRole('button', { name: 'New comment' }).click();
+    await (await ribbonTool(page, 'Review', 'New comment')).click();
     await page.getByPlaceholder('Comment text…').fill('Check this word');
     await page.getByRole('button', { name: 'Comment', exact: true }).click();
 

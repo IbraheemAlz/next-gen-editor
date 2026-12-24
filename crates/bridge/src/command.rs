@@ -1693,42 +1693,6 @@ pub enum Command {
     /// Issue #860 — Word's horizontal line (full width, 1.5 pt, grey) at
     /// the caret, in place of the selection. The caret stands after it.
     InsertHorizontalLine,
-    /// Issue #863 — page numbers in the header or footer of the caret's
-    /// section, in place of the ones that band has; absent takes them out of
-    /// both. Sections linked to it change with it, the page a title page has
-    /// for itself gets none. One undo step, none when nothing changes.
-    /// Refused in review mode (`ErrorKind::CannotTrackChange`).
-    SetPageNumbers {
-        numbers: Option<BridgePageNumbers>,
-    },
-}
-
-/// Issue #863 — where page numbers stand and what they say.
-#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
-pub struct BridgePageNumbers {
-    pub edge: PageEdge,
-    pub side: PageSide,
-    /// "Page 1 of 5" instead of "1".
-    pub total: bool,
-}
-
-#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
-pub enum PageEdge {
-    /// The header.
-    Top,
-    /// The footer.
-    Bottom,
-}
-
-/// A side of the PAGE, whatever way its text reads.
-#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
-pub enum PageSide {
-    Left,
-    Center,
-    Right,
 }
 
 /// Issue #866 — what a cross-reference repeats of its target.

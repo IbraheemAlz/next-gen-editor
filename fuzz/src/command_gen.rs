@@ -2349,7 +2349,6 @@ classify_variants! {
     SetPageColor { .. } => false,
     SetWatermark { .. } => false,
     InsertHorizontalLine => false,
-    SetPageNumbers { .. } => false, // no wire data but unit enums and a switch
 }
 
 thread_local! {

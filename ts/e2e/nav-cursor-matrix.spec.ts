@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, scrollViewportTo, settle } from './helpers/editor';
+import { boot, ribbonTool, scrollViewportTo, settle } from './helpers/editor';
 
 /* Epic #555 — the NAVIGATION / STORY rows of the cursor-behaviour matrix,
  * one `test()` per row, each driving the REAL UI: keys go to the hidden
@@ -183,7 +183,7 @@ test('row 08: while editing a header, a body click is ignored, a band click swit
     await openText(page, lines(60));
     await expect(page.locator('.editor-page[data-page-index="1"]')).toHaveCount(1);
 
-    await page.getByRole('button', { name: 'Edit header' }).click();
+    await (await ribbonTool(page, 'Insert', 'Edit header')).click();
     await expect(page.locator('.editor-page[data-page-index="0"] .story-band')).toHaveCount(1);
     await page.keyboard.type('HDR');
     expect((await sel(page)).editing_story).toMatchObject({ area: 'Header', page: 0 });
@@ -231,7 +231,7 @@ test('row 08: while editing a header, a body click is ignored, a band click swit
     expect(Math.abs(at.localX - localX)).toBeLessThan(20);
 
     /* Esc exits a story too. */
-    await page.getByRole('button', { name: 'Edit header' }).click();
+    await (await ribbonTool(page, 'Insert', 'Edit header')).click();
     await expect(page.locator('.story-band')).toHaveCount(1);
     await page.keyboard.press('Escape');
     await expect(page.locator('.story-band')).toHaveCount(0);
@@ -258,7 +258,7 @@ test('row 10: Up / Down never cross between a header or footer and the body', as
 
     /* Header: two lines; Up from the first and Down from the last stay in
        the part (typing proves where the caret is). */
-    await page.getByRole('button', { name: 'Edit header' }).click();
+    await (await ribbonTool(page, 'Insert', 'Edit header')).click();
     await expect(page.locator('.story-band')).toHaveCount(1);
     await page.keyboard.type('H1');
     await page.keyboard.press('Enter');
@@ -277,7 +277,7 @@ test('row 10: Up / Down never cross between a header or footer and the body', as
     await page.keyboard.press('Escape');
 
     /* Footer: Up from its first line stays in it. */
-    await page.getByRole('button', { name: 'Edit footer' }).click();
+    await (await ribbonTool(page, 'Insert', 'Edit footer')).click();
     await expect(page.locator('.story-band--footer')).toHaveCount(1);
     await page.keyboard.type('F1');
     for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowUp');
@@ -336,7 +336,7 @@ test('row 17: Up / Down inside a header story go line by line and never leave it
     page,
 }) => {
     await openText(page, lines(3));
-    await page.getByRole('button', { name: 'Edit header' }).click();
+    await (await ribbonTool(page, 'Insert', 'Edit header')).click();
     await expect(page.locator('.story-band')).toHaveCount(1);
     await page.keyboard.type('alpha');
     await page.keyboard.press('Enter');
@@ -421,7 +421,7 @@ test('row 19: Home / End go to the logical line-segment edges (RTL Home = right 
     expect(await caretPos(page)).toMatchObject({ block: 0, offset: 0 });
 
     /* In a header: the part's own edges, never the body's. */
-    await page.getByRole('button', { name: 'Edit header' }).click();
+    await (await ribbonTool(page, 'Insert', 'Edit header')).click();
     await expect(page.locator('.story-band')).toHaveCount(1);
     await page.keyboard.type('top');
     await page.keyboard.press('Enter');
@@ -626,7 +626,7 @@ test('row 21 residue: PageDown / PageUp in a header walk the part from page to p
 }) => {
     await openText(page, lines(150));
     await expect(page.locator('.editor-page[data-page-index="2"]')).toHaveCount(1);
-    await page.getByRole('button', { name: 'Edit header' }).click();
+    await (await ribbonTool(page, 'Insert', 'Edit header')).click();
     await expect(page.locator('.editor-page[data-page-index="0"] .story-band')).toHaveCount(1);
     await page.keyboard.type('Header text');
     await page.keyboard.press('Home');

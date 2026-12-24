@@ -1,5 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { boot, settle } from './helpers/editor';
+import { boot, ribbonTool, settle } from './helpers/editor';
 import { dispatch } from './helpers/images';
 
 /* Issue #788 — the status bar counts words as Word for the web does: the
@@ -44,7 +44,7 @@ test('a footnote counts; a header and a tracked deletion do not', async ({ page 
     await page.keyboard.type('one two three');
     await expect(words(page)).toHaveText('3 words');
 
-    await page.getByRole('button', { name: 'Insert footnote' }).click();
+    await (await ribbonTool(page, 'References', 'Insert footnote')).click();
     await expect(page.getByRole('button', { name: 'Close footnote editing' })).toBeVisible();
     await page.keyboard.type('note text');
     await expect(words(page)).toHaveText('5 words');

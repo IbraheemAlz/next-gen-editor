@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { expect, type Locator, type Page } from '@playwright/test';
 import { readZipEntry } from '../zip-append';
+import { ribbonTool } from './editor';
 
 /* The review shelf as a user drives it (issues #618 / #804 / #368): the
  * Track changes toggle, the review pane's rows and their buttons, and
@@ -8,7 +9,7 @@ import { readZipEntry } from '../zip-append';
 
 /** Press the Track changes toggle and wait for the engine's answer. */
 export async function setTracking(page: Page, on: boolean): Promise<void> {
-    const toggle = page.getByRole('button', { name: 'Track changes', exact: true });
+    const toggle = await ribbonTool(page, 'Review', 'Track changes');
     await expect(toggle).toHaveAttribute('aria-pressed', String(!on));
     await toggle.click();
     await expect(toggle).toHaveAttribute('aria-pressed', String(on));
@@ -25,7 +26,7 @@ export async function decide(row: Locator, what: 'Accept' | 'Reject'): Promise<v
 
 /** The toolbar's Accept all / Reject all. */
 export async function decideAll(page: Page, what: 'Accept' | 'Reject'): Promise<void> {
-    await page.getByRole('button', { name: `${what} all revisions` }).click();
+    await (await ribbonTool(page, 'Review', `${what} all revisions`)).click();
     await expect(reviewRows(page)).toHaveCount(0);
 }
 

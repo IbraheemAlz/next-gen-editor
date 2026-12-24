@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, settle } from './helpers/editor';
+import { boot, ribbonTool, settle } from './helpers/editor';
 import { documentXml, storedDocx } from './helpers/docx';
 
 /* Epic #555 — the TABLE rows of the cursor-behaviour matrix (rows 18, 24,
@@ -258,7 +258,7 @@ test('row 24: Select All follows the active story: the whole body from a cell, t
     for (const word of ['Intro', 'Outro']) expect(all).toContain(word);
 
     /* In a header: the part only. */
-    await page.getByRole('button', { name: 'Edit header' }).click();
+    await (await ribbonTool(page, 'Insert', 'Edit header')).click();
     await expect(page.locator('.story-band')).toHaveCount(1);
     await page.locator(INPUT).focus();
     await page.keyboard.type('Header words');

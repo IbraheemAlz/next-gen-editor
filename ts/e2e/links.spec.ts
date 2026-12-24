@@ -2,7 +2,7 @@
  * them: the real keyboard, the real mouse, File -> Save. `__dispatch` only
  * places the caret and reads back. No test loads a real site. */
 import { test, expect, type Page } from '@playwright/test';
-import { boot, burst, documentText, settle } from './helpers/editor';
+import { boot, burst, documentText, ribbonTool, settle } from './helpers/editor';
 import { documentXml, protectionSettingsXml, storedDocx, stylesXml } from './helpers/docx';
 import { partXml, saveThroughFileMenu } from './helpers/review';
 import { RED, clickRect, insertPng, waitForImages } from './helpers/images';
@@ -330,7 +330,7 @@ test('a link to a heading of the document (#846)', async ({ page }) => {
     );
     await select(page, 0, 5, 10);
     /* The toolbar opens the same dialog. */
-    await page.getByRole('button', { name: 'Link', exact: true }).click();
+    await (await ribbonTool(page, 'Insert', 'Link')).click();
     await modal(page).getByRole('tab', { name: 'Headings and Bookmarks' }).click();
     await expect(modal(page).getByRole('button', { name: 'Insert' })).toBeDisabled();
     await modal(page).getByRole('button', { name: 'Costs' }).click();
@@ -381,7 +381,7 @@ test('a link in a header is written into the header part (#846, #285)', async ({
 test('a protected document opens no link dialog and says why (#846)', async ({ page }) => {
     await open(page, p('Locked'), 'Locked', protectionSettingsXml('readOnly'));
     await select(page, 0, 0, 3);
-    await expect(page.getByRole('button', { name: 'Link', exact: true })).toBeDisabled();
+    await expect(await ribbonTool(page, 'Insert', 'Link')).toBeDisabled();
     await page.keyboard.press('Control+k');
     await expect(page.locator('.nge-toast__message')).toBeVisible();
     await expect(dialog(page)).toHaveCount(0);

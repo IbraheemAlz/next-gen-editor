@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, burst, settle } from './helpers/editor';
+import { boot, burst, ribbonTool, settle } from './helpers/editor';
 
 /* Issue #442 — a structural edit made through the UI with review mode on
  * is tracked: "Insert row below" from the table context menu records an
@@ -74,7 +74,7 @@ test('review mode: Insert row below from the table menu is tracked, listed, and 
     await expect(tableRows).toHaveCount(2);
 
     /* Review mode on through the toolbar toggle. */
-    const track = page.getByRole('button', { name: 'Track changes' });
+    const track = await ribbonTool(page, 'Review', 'Track changes');
     await track.click();
     await expect(track).toHaveAttribute('aria-pressed', 'true');
 
@@ -98,7 +98,7 @@ test('review mode: Insert row below from the table menu is tracked, listed, and 
     await expect(rows.first()).toContainText('row 2');
     await expect(rows.first()).toHaveAttribute('data-depth', '1');
 
-    await page.getByRole('button', { name: 'Accept all revisions' }).click();
+    await (await ribbonTool(page, 'Review', 'Accept all revisions')).click();
     await settle(page);
     await sidebar.getByRole('button', { name: 'Refresh' }).click();
     await expect(rows).toHaveCount(0);
@@ -123,7 +123,7 @@ test('review mode: Reject all removes a row inserted from the table menu', async
     });
     await page.getByRole('menuitem', { name: 'Insert row above' }).click();
     await expect(tableRows).toHaveCount(3);
-    await page.getByRole('button', { name: 'Reject all revisions' }).click();
+    await (await ribbonTool(page, 'Review', 'Reject all revisions')).click();
     await expect(tableRows).toHaveCount(2);
 });
 
@@ -166,6 +166,6 @@ test('typing before a tracked insertion keeps the revision on the inserted text'
     expect(covered).toBe('NEW ');
 
     /* Reject removes exactly the inserted bytes. */
-    await page.getByRole('button', { name: 'Reject all revisions' }).click();
+    await (await ribbonTool(page, 'Review', 'Reject all revisions')).click();
     await expect.poll(() => plain(page)).toBe('xyéalpha omega');
 });

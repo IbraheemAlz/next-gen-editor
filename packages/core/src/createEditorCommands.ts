@@ -53,7 +53,6 @@ import type {
     LogicalRange,
     Rect,
     BlockPath,
-    BridgePageNumbers,
     BridgeWatermark,
     Color,
     BridgeCellBorders,
@@ -491,9 +490,6 @@ export interface EditorCommands {
     /** Issue #860 — Word's horizontal line at the caret, in place of the
      *  selection. */
     insertHorizontalLine(): Promise<Event>;
-    /** Issue #863 — page numbers in the header or footer of the caret's
-     *  section, in place of the ones there; `undefined` takes them away. */
-    setPageNumbers(numbers: BridgePageNumbers | undefined): Promise<Event>;
     deleteTable(path: BlockPath): Promise<Event>;
     /** Insert a row at `row` on the named `side` (Before | After).
      *  Sprint 2 (UI Edition) hotfix: the previous `(tablePath,
@@ -1157,7 +1153,6 @@ function build(
         setWatermark: (watermark) =>
             dispatch({ type: 'SET_WATERMARK', watermark }),
         insertHorizontalLine: () => dispatch({ type: 'INSERT_HORIZONTAL_LINE' }),
-        setPageNumbers: (numbers) => dispatch({ type: 'SET_PAGE_NUMBERS', numbers }),
         deleteTable: (path) => dispatch({ type: 'DELETE_TABLE', path }),
         insertRow: (table_path, row, side) =>
             dispatch({ type: 'INSERT_ROW', table_path, row, side }),

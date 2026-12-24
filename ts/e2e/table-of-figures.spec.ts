@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, documentText, settle } from './helpers/editor';
+import { boot, documentText, ribbonTool, settle } from './helpers/editor';
 
 /* Issue #866 — References > Table of figures: the captions of a label with
  * their pages, brought up to date by F9. `__dispatch` only sets the document
@@ -29,14 +29,13 @@ async function caret(page: Page, block: number, offset: number): Promise<void> {
 const dialog = (page: Page, name: string) => page.getByRole('dialog', { name, exact: true });
 
 async function openDialog(page: Page, item: string, name: string): Promise<void> {
-    await page.getByRole('button', { name: 'References', exact: true }).click();
-    await page.getByRole('menuitem', { name: item }).click();
+    await (await ribbonTool(page, 'References', item)).click();
     await expect(dialog(page, name)).toBeVisible();
 }
 
 async function caption(page: Page, block: number, text: string): Promise<void> {
     await caret(page, block, 0);
-    await openDialog(page, 'Caption…', 'Caption');
+    await openDialog(page, 'Caption', 'Caption');
     await page.keyboard.type(text);
     await page.keyboard.press('Enter');
     await expect(dialog(page, 'Caption')).toBeHidden();
@@ -56,7 +55,7 @@ test('a table of figures lists the captions with their pages, and F9 updates it'
     await caption(page, last, 'Two');
 
     await caret(page, 0, 8);
-    await openDialog(page, 'Table of figures…', 'Table of figures');
+    await openDialog(page, 'Table of Figures', 'Table of figures');
     const figures = dialog(page, 'Table of figures');
     await expect(figures.getByRole('combobox', { name: 'Captions' })).toHaveValue('Figure');
     await figures.getByRole('button', { name: 'Insert' }).click();
@@ -85,7 +84,7 @@ test('without captions the dialog says so, and a table cell takes none', async (
     await boot(page);
     await openText(page, 'text');
     await caret(page, 0, 4);
-    await openDialog(page, 'Table of figures…', 'Table of figures');
+    await openDialog(page, 'Table of Figures', 'Table of figures');
     const figures = dialog(page, 'Table of figures');
     await expect(figures.getByText('No captions yet')).toBeVisible();
     await expect(figures.getByRole('button', { name: 'Insert' })).toBeDisabled();
@@ -94,8 +93,7 @@ test('without captions the dialog says so, and a table cell takes none', async (
 
     await dispatch(page, { type: 'INSERT_TABLE_AT_CARET', rows: 1, cols: 1 });
     await settle(page);
-    await page.getByRole('button', { name: 'References', exact: true }).click();
-    const item = page.getByRole('menuitem', { name: 'Table of figures…' });
+    const item = await ribbonTool(page, 'References', 'Table of Figures');
     await expect(item).toBeDisabled();
     await expect(item).toHaveAttribute('title', /outside other tables/);
 });

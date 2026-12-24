@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, documentText, settle } from './helpers/editor';
+import { boot, documentText, openTab, ribbonTool, settle } from './helpers/editor';
 import { RED, clickRect, insertPng, waitForImages } from './helpers/images';
 
 /* Issue #866 — captions through References > Caption: the label, its number
@@ -42,8 +42,7 @@ const label = (page: Page) => dialog(page).getByRole('combobox', { name: 'Label'
 const preview = (page: Page) => dialog(page).locator('output');
 
 async function openDialog(page: Page): Promise<void> {
-    await page.getByRole('button', { name: 'References', exact: true }).click();
-    await page.getByRole('menuitem', { name: 'Caption…' }).click();
+    await (await ribbonTool(page, 'References', 'Caption')).click();
     await expect(dialog(page)).toBeVisible();
 }
 
@@ -150,27 +149,26 @@ test('Arabic text is offered the Arabic labels and gets a right-to-left caption'
     await page.keyboard.press('Escape');
 });
 
-test('a header takes no caption, and the menu says so', async ({ page }) => {
+test('a header takes no caption, and the button says so', async ({ page }) => {
     await boot(page);
     await openText(page, 'body');
     await dispatch(page, { type: 'ENTER_HEADER_FOOTER', page: 0, area: 'Header' });
     await settle(page);
-    await page.getByRole('button', { name: 'References', exact: true }).click();
-    const item = page.getByRole('menuitem', { name: 'Caption…' });
-    await expect(item).toBeDisabled();
-    await expect(item).toHaveAttribute('title', /body of the document/);
-    await expect(page.getByRole('menuitem', { name: 'Bookmark…' })).toBeEnabled();
+    const caption = await ribbonTool(page, 'References', 'Caption');
+    await expect(caption).toBeDisabled();
+    await expect(caption).toHaveAttribute('title', /body of the document/);
+    await expect(await ribbonTool(page, 'Insert', 'Bookmark')).toBeEnabled();
 });
 
 test('submitted twice before the dialog knows its label, one caption goes in', async ({ page }) => {
     await boot(page);
     await openText(page, 'text');
     await caret(page, 0, 4);
-    await page.getByRole('button', { name: 'References', exact: true }).click();
+    await openTab(page, 'References');
     /* In one task: no answer of the engine can come between. */
     await page.evaluate(() => {
-        const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
-        items.find((i) => i.textContent?.trim() === 'Caption…')?.click();
+        const buttons = [...document.querySelectorAll<HTMLElement>('.nge-ribbon button')];
+        buttons.find((b) => b.textContent?.trim() === 'Caption')?.click();
         const form = document.querySelector<HTMLFormElement>('.nge-dialog form');
         if (!form) throw new Error('the dialog did not open');
         form.requestSubmit();
@@ -185,10 +183,10 @@ test('a choice made before the engine answers is kept', async ({ page }) => {
     await boot(page);
     await openText(page, 'text');
     await caret(page, 0, 4);
-    await page.getByRole('button', { name: 'References', exact: true }).click();
+    await openTab(page, 'References');
     await page.evaluate(() => {
-        const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
-        items.find((i) => i.textContent?.trim() === 'Caption…')?.click();
+        const buttons = [...document.querySelectorAll<HTMLElement>('.nge-ribbon button')];
+        buttons.find((b) => b.textContent?.trim() === 'Caption')?.click();
         const select = document.querySelector<HTMLSelectElement>('.nge-dialog form select');
         if (!select) throw new Error('the dialog did not open');
         select.value = 'Table';

@@ -198,7 +198,13 @@ export {
     HeaderFooterTools,
 } from './HeaderFooterButtons';
 export { PageNumbersMenu } from './PageNumbersMenu';
-export { FieldButtons, FieldCodesButton, TocButton, UpdateFieldsButton } from './FieldButtons';
+export {
+    FieldAtCaret,
+    FieldButtons,
+    FieldCodesButton,
+    TocButton,
+    UpdateFieldsButton,
+} from './FieldButtons';
 export {
     BookmarkButton,
     CaptionButton,

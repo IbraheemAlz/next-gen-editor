@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { test, expect, type Page } from '@playwright/test';
-import { boot, burst, settle } from './helpers/editor';
+import { boot, burst, ribbonTool, settle } from './helpers/editor';
 import { readZipEntry } from './zip-append';
 
 /* Issue #381 — a formatting change made with Track Changes on survives a
@@ -56,7 +56,7 @@ test('a tracked Ctrl+B is saved as a formatting revision that reopens, accepts a
     await boot(page);
     await seed(page);
 
-    const track = page.getByRole('button', { name: 'Track changes' });
+    const track = await ribbonTool(page, 'Review', 'Track changes');
     await track.click();
     await expect(track).toHaveAttribute('aria-pressed', 'true');
 

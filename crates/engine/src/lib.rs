@@ -242,8 +242,6 @@ mod page_setup_tests;
 pub use page_setup::{NoTextArea, PageMargins, PageSetupChange, Paper};
 #[cfg(test)]
 mod indent_sides_tests;
-mod page_numbers;
-pub use page_numbers::{PageNumbers, PageSide};
 #[cfg(test)]
 mod paper_size_tests;
 #[cfg(test)]

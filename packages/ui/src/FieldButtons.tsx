@@ -1,8 +1,8 @@
 /**
- * Dynamic fields (issues #43 / #77 / #81 / #863). `FieldButtons` — Insert >
- * Field:
+ * Dynamic fields (issues #43 / #77 / #81 / #863).
  *
- *   1. **Insert** — a menu of every field kind the engine resolves live:
+ *   1. `FieldButtons` — Insert > Field, a menu of every field kind the engine
+ *      resolves live:
  *        Page Number → `PAGE`      (the page's formatted number)
  *        Page Count  → `NUMPAGES`  (total pages; forces full pagination)
  *        Date        → `DATE`      (the injected render date; names in
@@ -16,9 +16,10 @@
  *      paragraphs only; **Update fields (F9)**: every field of the document,
  *      one undo step; **Field codes (Alt+F9)**: the canvas paints
  *      `{ INSTRUCTION }` in place of the results.
- *   2. **The field the selection is in** (`state.fieldAtCaret()`: selected
- *      whole, or a caret inside its result or at its edge, issue #570): a chip
- *      names its keyword and opens the **field-code editor**. Apply dispatches
+ *   2. `FieldAtCaret` — the field the selection is in, on the References tab
+ *      beside Update Fields (`state.fieldAtCaret()`: selected whole, or a
+ *      caret inside its result or at its edge, issue #570): a chip names its
+ *      keyword and opens the **field-code editor**. Apply dispatches
  *      `Command::SetFieldInstruction` against the field's own position; the
  *      result stays until the next update, as in Word.
  *
@@ -128,92 +129,89 @@ export const FieldButtons: Component = () => {
     };
 
     return (
-        <>
-            <div class="nge-menu-button">
-                <button
-                    class="nge-btn"
-                    type="button"
-                    disabled={!actions.ready()}
-                    title="Insert a dynamic field, update fields (F9), or show field codes (Alt+F9)"
-                    {...menu.trigger}
-                >
-                    <Icon name="field" />
-                    <span class="nge-btn__word">Field</span>
-                    <Chevron />
-                </button>
-                <Show when={menu.open()}>
-                    <ul class="nge-menu" {...menu.list}>
-                        <For each={FIELDS}>
-                            {(f) => (
-                                <li role="none">
-                                    <button
-                                        role="menuitem"
-                                        class="nge-menu__item"
-                                        type="button"
-                                        disabled={!actions.canInsert()}
-                                        title={actions.insertTitle(f.hint)}
-                                        onClick={() => run(() => actions.insert(f.kind))}
-                                    >
-                                        <Tick on={false} />
-                                        {f.label}
-                                    </button>
-                                </li>
+        <div class="nge-menu-button">
+            <button
+                class="nge-btn"
+                type="button"
+                disabled={!actions.ready()}
+                title="Insert a dynamic field, update fields (F9), or show field codes (Alt+F9)"
+                {...menu.trigger}
+            >
+                <Icon name="field" />
+                <span class="nge-btn__word">Field</span>
+                <Chevron />
+            </button>
+            <Show when={menu.open()}>
+                <ul class="nge-menu" {...menu.list}>
+                    <For each={FIELDS}>
+                        {(f) => (
+                            <li role="none">
+                                <button
+                                    role="menuitem"
+                                    class="nge-menu__item"
+                                    type="button"
+                                    disabled={!actions.canInsert()}
+                                    title={actions.insertTitle(f.hint)}
+                                    onClick={() => run(() => actions.insert(f.kind))}
+                                >
+                                    <Tick on={false} />
+                                    {f.label}
+                                </button>
+                            </li>
+                        )}
+                    </For>
+                    <li role="separator" class="nge-menu__separator" />
+                    <li role="none">
+                        <button
+                            role="menuitem"
+                            class="nge-menu__item"
+                            type="button"
+                            disabled={!actions.canInsertToc()}
+                            title={actions.tocTitle()}
+                            onClick={() => run(actions.insertToc)}
+                        >
+                            <Tick on={false} />
+                            Table of Contents
+                        </button>
+                    </li>
+                    <li role="separator" class="nge-menu__separator" />
+                    <li role="none">
+                        <button
+                            role="menuitem"
+                            class="nge-menu__item"
+                            type="button"
+                            disabled={!actions.canUpdate()}
+                            title={actions.updateTitle(
+                                'Bring every field of the document up to date (F9)',
                             )}
-                        </For>
-                        <li role="separator" class="nge-menu__separator" />
-                        <li role="none">
-                            <button
-                                role="menuitem"
-                                class="nge-menu__item"
-                                type="button"
-                                disabled={!actions.canInsertToc()}
-                                title={actions.tocTitle()}
-                                onClick={() => run(actions.insertToc)}
-                            >
-                                <Tick on={false} />
-                                Table of Contents
-                            </button>
-                        </li>
-                        <li role="separator" class="nge-menu__separator" />
-                        <li role="none">
-                            <button
-                                role="menuitem"
-                                class="nge-menu__item"
-                                type="button"
-                                disabled={!actions.canUpdate()}
-                                title={actions.updateTitle(
-                                    'Bring every field of the document up to date (F9)',
-                                )}
-                                onClick={() => run(actions.update)}
-                            >
-                                <Tick on={false} />
-                                Update fields
-                                <kbd class="nge-menu__aside">F9</kbd>
-                            </button>
-                        </li>
-                        <li role="none">
-                            <button
-                                role="menuitemcheckbox"
-                                aria-checked={actions.codes()}
-                                class="nge-menu__item"
-                                type="button"
-                                title={CODES_TITLE}
-                                onClick={() => run(actions.toggleCodes)}
-                            >
-                                <Tick on={actions.codes()} />
-                                Show field codes
-                                <kbd class="nge-menu__aside">Alt+F9</kbd>
-                            </button>
-                        </li>
-                    </ul>
-                </Show>
-            </div>
-            <FieldAtCaret />
-        </>
+                            onClick={() => run(actions.update)}
+                        >
+                            <Tick on={false} />
+                            Update fields
+                            <kbd class="nge-menu__aside">F9</kbd>
+                        </button>
+                    </li>
+                    <li role="none">
+                        <button
+                            role="menuitemcheckbox"
+                            aria-checked={actions.codes()}
+                            class="nge-menu__item"
+                            type="button"
+                            title={CODES_TITLE}
+                            onClick={() => run(actions.toggleCodes)}
+                        >
+                            <Tick on={actions.codes()} />
+                            Show field codes
+                            <kbd class="nge-menu__aside">Alt+F9</kbd>
+                        </button>
+                    </li>
+                </ul>
+            </Show>
+        </div>
     );
 };
 
-const FieldAtCaret: Component = () => {
+export const FieldAtCaret: Component = () => {
     const cmd = createEditorCommands();
     const state = createEditorState();
     const actions = createFieldActions();

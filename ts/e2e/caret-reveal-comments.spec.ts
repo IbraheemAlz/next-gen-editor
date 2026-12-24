@@ -1,5 +1,5 @@
 import { test, expect, type Page, type Locator } from '@playwright/test';
-import { boot, settle, viewportScroll } from './helpers/editor';
+import { boot, ribbonTool, settle, viewportScroll } from './helpers/editor';
 
 /* Issue #387 — through the REAL worker + WASM engine and the shell:
  *
@@ -141,7 +141,7 @@ test('a comment highlight appears on insert, follows typing before the anchor, s
 
     /* Insert on the selection "beta" from the toolbar. */
     await dispatch(page, select([0, 6], [0, 10]));
-    await page.getByRole('button', { name: 'New comment' }).click();
+    await (await ribbonTool(page, 'Review', 'New comment')).click();
     await page.getByPlaceholder('Comment text…').fill('Check this word');
     await page.getByRole('button', { name: 'Comment', exact: true }).click();
 

@@ -29,6 +29,7 @@ import {
     editedBand,
     EditingModeMenu,
     EmojiPicker,
+    FieldAtCaret,
     FieldButtons,
     FieldCodesButton,
     FiguresButton,
@@ -277,6 +278,7 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                 <RibbonGroup label="Fields" icon={<Icon name="field" />}>
                     <UpdateFieldsButton />
                     <FieldCodesButton />
+                    <FieldAtCaret />
                 </RibbonGroup>
             </RibbonTab>
 

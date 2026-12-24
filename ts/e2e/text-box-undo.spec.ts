@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, scrollViewportTo, settle } from './helpers/editor';
+import { boot, ribbonTool, scrollViewportTo, settle } from './helpers/editor';
 
 /* Issue #787 — Undo / Redo inside an open text box keep editing THAT box.
  *
@@ -48,7 +48,7 @@ const isOpen = (page: Page) => page.getByRole('button', { name: 'Close text box 
  *  of, so the keys that placed it must have been answered. */
 async function addBox(page: Page, text: string): Promise<At> {
     await settle(page);
-    await page.getByRole('button', { name: 'Insert text box' }).click();
+    await (await ribbonTool(page, 'Insert', 'Insert text box')).click();
     await expect(isOpen(page)).toBeVisible();
     await settle(page);
     const start = await caret(page);

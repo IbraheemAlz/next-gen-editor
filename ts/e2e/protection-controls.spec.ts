@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { boot, settle } from './helpers/editor';
+import { boot, ribbonTool, settle } from './helpers/editor';
 
 /* Issue #449 - the shelf disables, with the reason, every control the open
  * document's enforced protection would refuse; the engine's typed
@@ -57,15 +57,24 @@ async function openProtected(page: Page, name: string, badge: string): Promise<v
     await expect(page.locator('.nge-protection')).toContainText(badge);
 }
 
-/* The four controls the issue names. */
-const bold = (page: Page) => page.getByRole('button', { name: 'Bold', exact: true });
-const sizeBox = (page: Page) => page.getByLabel('Font size (pt)');
-const insertTable = (page: Page) => page.getByRole('button', { name: /^Insert \d+×\d+ table$/ });
-const insertImage = (page: Page) => page.getByRole('button', { name: 'Insert image', exact: true });
-const newComment = (page: Page) => page.getByRole('button', { name: 'New comment', exact: true });
+/** A button of the ribbon, whichever tab is open: a closed tab keeps its
+ *  controls, and their state. */
+const button = (page: Page, name: string) =>
+    page
+        .locator('.nge-ribbon')
+        .getByRole('button', { name, exact: true, includeHidden: true })
+        .first();
 
-/** Every enabled control of the toolbar rows and the status bar, by its
- *  accessible name (aria-label, else its text). */
+/* The four controls the issue names. */
+const bold = (page: Page) => button(page, 'Bold');
+const sizeBox = (page: Page) => page.getByLabel('Font size (pt)');
+const insertTable = (page: Page) => button(page, 'Insert table');
+const insertImage = (page: Page) => button(page, 'Insert image');
+const newComment = (page: Page) => button(page, 'New comment');
+
+/** Every enabled control of the ribbon (all its tabs) and the status bar, by
+ *  its accessible name (aria-label, else its text). The tabs themselves and
+ *  the buttons that open the rest of a group only show controls. */
 async function enabledControls(page: Page): Promise<string[]> {
     return page.evaluate(() => {
         const roots = document.querySelectorAll<HTMLElement>(
@@ -78,6 +87,8 @@ async function enabledControls(page: Page): Promise<string[]> {
             )) {
                 if ((el as HTMLButtonElement).disabled) continue;
                 if (el.getAttribute('aria-disabled') === 'true') continue;
+                if (el.matches('[role="tab"], .nge-ribbon__others > button')) continue;
+                if (el.matches('.nge-ribbon__dots, .nge-ribbon__fold')) continue;
                 const name =
                     el.getAttribute('aria-label') ||
                     (el.textContent ?? '').trim() ||
@@ -163,13 +174,11 @@ test('read-only: no control is left enabled that only produces a refusal', async
     await expect(box).toBeHidden();
     await expect(page.locator('.nge-toast__message')).toHaveCount(0);
 
-    await page.getByRole('button', { name: 'References', exact: true }).click();
-    for (const name of ['Caption…', 'Table of figures…', 'Cross-reference…']) {
-        const item = page.getByRole('menuitem', { name });
-        await expect(item).toBeDisabled();
-        await expect(item).toHaveAttribute('title', REASON_READ_ONLY);
+    for (const name of ['Caption', 'Table of Figures', 'Cross-reference']) {
+        await expect(button(page, name)).toBeDisabled();
+        await expect(button(page, name)).toHaveAttribute('title', REASON_READ_ONLY);
     }
-    await expect(page.getByRole('menuitem', { name: 'Bookmark…' })).toBeEnabled();
+    await expect(button(page, 'Bookmark')).toBeEnabled();
 });
 
 test('comments-only: the comment button stays enabled and takes a comment; the rest is locked', async ({
@@ -190,7 +199,7 @@ test('comments-only: the comment button stays enabled and takes a comment; the r
     await expect(newComment(page)).toHaveAttribute('title', 'New comment on selected range');
 
     /* A real comment goes through the real controls. */
-    await newComment(page).click();
+    await (await ribbonTool(page, 'Review', 'New comment')).click();
     const draft = page.getByRole('dialog', { name: 'New comment' });
     await draft.getByPlaceholder('Comment text…').fill('Looks good');
     await draft.getByRole('button', { name: 'Comment', exact: true }).click();
@@ -219,8 +228,8 @@ test('tracked-changes: formatting and comments stay enabled, structure is locked
     );
     await expect(insertImage(page)).toBeDisabled();
     /* Review mode is forced on: the Track toggle is locked, with its own reason. */
-    await expect(page.getByRole('button', { name: 'Track changes' })).toBeDisabled();
-    await expect(page.getByRole('button', { name: 'Track changes' })).toHaveAttribute(
+    await expect(button(page, 'Track changes')).toBeDisabled();
+    await expect(button(page, 'Track changes')).toHaveAttribute(
         'title',
         /required by this document/,
     );
@@ -234,8 +243,9 @@ test('tracked-changes: inside a header formatting and typing are recorded, comme
     await expect(bold(page)).toBeEnabled();
 
     /* Entering a band is exempt from protection (looking is allowed). */
-    await page.getByRole('button', { name: 'Edit header', exact: true }).click();
-    await expect(page.getByRole('button', { name: 'Close header/footer editing' })).toBeVisible();
+    await (await ribbonTool(page, 'Insert', 'Edit header')).click();
+    const close = await ribbonTool(page, 'Header & Footer', 'Close header/footer editing');
+    await expect(close).toBeVisible();
 
     await expect(bold(page)).toBeEnabled();
     await expect(sizeBox(page)).toBeEnabled();
@@ -255,7 +265,7 @@ test('tracked-changes: inside a header formatting and typing are recorded, comme
     await expect(rows).toContainText('Inserted');
 
     /* Closing the band hands the controls back. */
-    await page.getByRole('button', { name: 'Close header/footer editing' }).click();
+    await close.click();
     await expect(bold(page)).toBeEnabled();
     await expect(page.locator('.nge-toast__message')).toHaveCount(0);
 });

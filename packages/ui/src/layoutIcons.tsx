@@ -5,7 +5,7 @@
  * (`aria-hidden`): the label beside them names the choice.
  */
 import { For, type Component, type ParentComponent } from 'solid-js';
-import type { PageBorderSides, PageEdge, PageSide } from '@nge/core';
+import type { PageBorderSides } from '@nge/core';
 import type { ColumnPreset } from './columnsModel';
 import type { Margins } from './marginPresets';
 
@@ -96,19 +96,6 @@ export const ColumnsIcon: Component<{ columns: ColumnPreset | 'more'; size?: num
         </Sheet>
     );
 };
-
-const NUMBER_X: Record<PageSide, number> = { Left: 8, Center: 12, Right: 16 };
-
-/** A sheet with a "1" where its number stands. */
-export const PageNumberIcon: Component<{ edge: PageEdge; side: PageSide }> = (props) => (
-    <Sheet>
-        <path d={props.edge === 'Top' ? 'M7 12h10M7 15h10M7 18h10' : 'M7 6h10M7 9h10M7 12h10'} />
-        <path
-            d={`M${NUMBER_X[props.side] - 1} ${props.edge === 'Top' ? 6 : 16}l1.2-.9v4`}
-            stroke-width="1.6"
-        />
-    </Sheet>
-);
 
 /** The border of a page, one side after the other. */
 const BORDER_LINES: Record<keyof PageBorderSides, string> = {

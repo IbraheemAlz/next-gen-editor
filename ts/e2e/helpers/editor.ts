@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 
 /* Shared e2e helpers (issue #310).
  *
@@ -63,9 +63,44 @@ export type RibbonTab =
 /** Opens the ribbon tab a toolbar control lives on, before a spec clicks the
  *  control. Does nothing in a shell without tabs, or when the tab is open. */
 export async function openTab(page: Page, name: RibbonTab): Promise<void> {
-    const tab = page.locator('.nge-ribbon').getByRole('tab', { name, exact: true });
+    const tab = page
+        .locator('.nge-ribbon')
+        .getByRole('tab', { name, exact: true, includeHidden: true });
     if ((await tab.count()) === 0) return;
-    if ((await tab.getAttribute('aria-selected')) !== 'true') await tab.click();
+    if ((await tab.getAttribute('aria-selected')) === 'true') return;
+    if (await tab.isVisible()) {
+        await tab.click();
+    } else {
+        /* A narrow window: the tabs that do not fit are in a menu. */
+        await page.getByRole('button', { name: 'More tabs' }).click();
+        await page.getByRole('menuitem', { name, exact: true }).click();
+    }
+}
+
+/** A control of the ribbon, within reach: its tab is open, and so is what
+ *  holds it where the window has no room for it (the "…" of its group, or the
+ *  one button the group became). `name` is the whole accessible name, or a
+ *  pattern. The answer still names the control when another tab is open. */
+export async function ribbonTool(
+    page: Page,
+    tab: RibbonTab,
+    name: string | RegExp,
+    role: 'button' | 'combobox' | 'spinbutton' | 'textbox' = 'button',
+): Promise<Locator> {
+    await openTab(page, tab);
+    const by = { name, exact: true, includeHidden: true };
+    const groups = page
+        .getByRole('tabpanel', { name: tab, exact: true, includeHidden: true })
+        .locator('.nge-ribbon__group');
+    const tool = groups.getByRole(role, by).first();
+    if (!(await tool.isVisible())) {
+        await groups
+            .filter({ has: page.getByRole(role, by) })
+            .locator('.nge-ribbon__dots, .nge-ribbon__fold')
+            .filter({ visible: true })
+            .click();
+    }
+    return tool;
 }
 
 /** Read `.editor-viewport`'s scroll metrics without touching them. */

@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
-import { boot, settle } from './helpers/editor';
+import { boot, ribbonTool, settle } from './helpers/editor';
 import { documentXml, readZipEntry, storedDocx } from './helpers/docx';
 
 /* Issues #735 / #736 — a table's row flags and its style id survive a save.
@@ -107,7 +107,7 @@ test('a row that says "do not repeat / may split" keeps both OFF after an edit a
        table menu: the row is recorded as deleted, which regenerates its
        `<w:trPr>` (the model said ON before #735). (A Backspace over a cell
        selection records the cells' text and leaves the rows alone, #618.) */
-    const track = page.getByRole('button', { name: 'Track changes', exact: true });
+    const track = await ribbonTool(page, 'Review', 'Track changes');
     await track.click();
     await expect(track).toHaveAttribute('aria-pressed', 'true');
     await input.focus();
