@@ -635,6 +635,7 @@ fn plans_differ_from(a: &layout::WrapPlan, b: &layout::WrapPlan) -> u32 {
 
 impl Reuse {
     fn new(inputs: Inputs, last: Option<LayoutMemory>) -> Self {
+        let kept_tables = KeptTables::default().next_layout(&inputs.doc);
         let mut reuse = Self {
             inputs,
             old: Vec::new(),
@@ -645,7 +646,7 @@ impl Reuse {
             stale_notes: Vec::new(),
             stale_parts: Vec::new(),
             was: None,
-            kept_tables: KeptTables::default(),
+            kept_tables,
             passes: Vec::new(),
             run: Run::default(),
             lost: None,
@@ -665,7 +666,7 @@ impl Reuse {
             reuse.stale_notes = changed.notes;
             reuse.stale_parts = changed.parts;
             reuse.was = Some(last.inputs.doc);
-            reuse.kept_tables = last.kept_tables.next_layout();
+            reuse.kept_tables = last.kept_tables.next_layout(&reuse.inputs.doc);
             reuse.old = last.passes.into_iter().map(Some).collect();
         }
         reuse
