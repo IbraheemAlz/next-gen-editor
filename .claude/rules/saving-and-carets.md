@@ -164,7 +164,8 @@ paths:
 - **A drop IS a cut and a paste** (`engine-wasm/src/drop_selection.rs`): the copy's HTML, the delete rule of a cut and the paste handler, one undo step. A new rule of any of them holds here by itself; never write one of its own. The locks are asked at the place FIRST, then at the source, and a paste that puts nothing in gives the source back (`UndoStack::go_back_to`): text is never lost.
 - `DropSelection` names a point of a page; the engine finds the place in its turn and the journal says it (`to`), for a replay without a page. What the shell asks on the way is `HitTestInPage`, whose answer says where a caret would stand (`HitResult.caret`), one question at a time.
 - **A press on the selection decides nothing** (`ts/src/input/text-drag.ts`, pure; `text-drag-pointer.ts`): whatever acts on a press in `pointer.ts` waits behind it, for the release (a click) or for the `mousedown` that says it was a double press (`giveBack`: the commands are those of an ordinary press then). While the text is on its way no key means anything to it but Escape and Ctrl / Option.
-- Native: `drop_selection_tests.rs`; e2e: `drag-text.spec.ts`.
+- **Only text is held.** What the engine does not move (`dragged_text`) the page does not take hold of (`isText`): the first words and the box of a content control. A press for the menu holds nothing either: `forMenu` (`@nge/core`) says which one that is, on a Mac Control + click too; never compare `e.button === 2`.
+- Native: `drop_selection_tests.rs`; what the browser's events become: `pointer-on-selection.test.ts` (no browser needed); e2e: `drag-text.spec.ts`.
 
 # A finger on the page (issue #1137)
 
