@@ -172,9 +172,12 @@ fn a_selection_is_drawn_from_its_pages_as_from_all() {
                 };
                 assert_eq!(cells(&near), cells(&all), "seed {seed}: {sel:?}");
             }
-            let drawn = e
-                .lines_of_comment(&start.path, &end.path, &mut comment_lines)
-                .expect("lines");
+            let pages = {
+                let snap = e.layout_snapshot.borrow();
+                let snap = snap.as_ref().expect("laid out");
+                snap.whole(snap.pages_of(&start.path, &end.path).unwrap_or(0..0))
+            };
+            let drawn = e.lines_on(pages, &mut comment_lines).expect("lines");
             assert_eq!(
                 selection_rects_geom(drawn, &start, &end).len(),
                 selection_rects_geom(&all, &start, &end).len(),
@@ -253,4 +256,53 @@ fn a_caret_in_a_long_document_reads_few_lines() {
         .geometry_beside_caret(&bpos_top(800, 3), None, false)
         .expect("lines");
     assert!(below.len() < 240, "{} lines for one Down", below.len());
+}
+
+/// Issue #1144 — so do a press and every step of a drag, however many pages
+/// are laid out.
+#[test]
+fn a_press_and_a_drag_read_the_pages_around_the_point() {
+    let read = |pages: u32| {
+        let text = |i: u32| {
+            engine::Block::Paragraph(engine::Paragraph {
+                text: format!("Page {i} of a long document"),
+                props: engine::ParaProperties {
+                    page_break_before: i > 0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+        };
+        let mut e = test_engine_with_doc(DocumentTree {
+            blocks: (0..pages).map(text).collect(),
+            ..Default::default()
+        });
+        e.lazy_layout.min_target_y = 1.0e9;
+        e.document_geometry().expect("every page laid out");
+        let page = pages * 4 / 5;
+        let at = |x| BridgePoint { x, y: 170.0 };
+        [
+            Command::PlaceCaretAtPoint {
+                page,
+                at: at(200.0),
+            },
+            Command::ExtendSelectionToPoint {
+                page,
+                at: at(400.0),
+            },
+            Command::ExtendSelectionToPoint {
+                page: page + 1,
+                at: at(300.0),
+            },
+        ]
+        .map(|cmd| {
+            geometry_window::PAGES_READ.set(0);
+            let reply = shared_page_tests::apply(&mut e, cmd);
+            assert!(matches!(reply, Event::SelectionChanged { .. }), "{reply:?}");
+            geometry_window::PAGES_READ.get()
+        })
+    };
+    let long = read(100);
+    assert_eq!(long, read(20));
+    assert!(long.iter().all(|&n| n <= 8), "{long:?}");
 }

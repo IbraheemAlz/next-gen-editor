@@ -431,41 +431,55 @@ impl Engine {
     /// `pos` takes as a whole: a check box or a placeholder. Behind the
     /// text of a paragraph that ends with a placeholder the click means
     /// the placeholder too.
+    ///
+    /// Issue #1144 — the text says whether there is one at all, and only then
+    /// the lines around `point` are read.
     pub(crate) fn clicked_object(
         &self,
-        geom: &[LineGeom],
         pos: &BridgeLogicalPos,
         point: BridgePoint,
     ) -> Option<(BridgeLogicalPos, BridgeLogicalPos)> {
         let at = to_engine_pos(pos.clone());
-        let hit = |s: &EnginePos, e: &EnginePos| {
-            selection_rects_geom(geom, &to_bridge_pos(s.clone()), &to_bridge_pos(e.clone()))
-                .iter()
-                .any(|r| contains(r, point))
-        };
         /* Issue #448 — an old check box or list of a protected form. */
-        let field = self
-            .with_selection_doc(|d| d.form_fields_beside(&at))
+        let fields = self.with_selection_doc(|d| d.form_fields_beside(&at));
+        let fields = fields
             .into_iter()
-            .find(|f| hit(&f.start, &f.end) && self.form_fields_live(&f.start));
-        if let Some(f) = field {
-            return Some((to_bridge_pos(f.start), to_bridge_pos(f.end)));
-        }
-        self.with_selection_doc(|d| {
-            d.content_controls_at(&at, &at).into_iter().find(|c| {
+            .filter(|f| self.form_fields_live(&f.start))
+            .map(|f| (f.start, f.end, false));
+        let controls = self.with_selection_doc(|d| {
+            let len = d.paragraph_at_path(&at.path).map(|p| p.text.len() as u32);
+            let mut found = d.content_controls_at(&at, &at);
+            found.retain(|c| {
                 let object =
                     c.control.placeholder || matches!(c.control.kind, ControlKind::CheckBox { .. });
-                if !object || c.is_empty() || !c.is_inline() {
-                    return false;
-                }
-                let ends_paragraph = c.control.placeholder
-                    && c.end == at
-                    && d.paragraph_at_path(&at.path)
-                        .is_some_and(|p| p.text.len() as u32 == at.offset);
-                ends_paragraph || hit(&c.start, &c.end)
+                object && !c.is_empty() && c.is_inline()
+            });
+            found
+                .into_iter()
+                .map(|c| {
+                    let ends_paragraph =
+                        c.control.placeholder && c.end == at && len == Some(at.offset);
+                    (c.start, c.end, ends_paragraph)
+                })
+                .collect::<Vec<_>>()
+        });
+        let objects: Vec<_> = fields
+            .chain(controls)
+            .map(|(start, end, sure)| (to_bridge_pos(start), to_bridge_pos(end), sure))
+            .collect();
+        if objects.is_empty() {
+            return None;
+        }
+        let geom = self.geometry_at_point(point).ok()?;
+        objects
+            .into_iter()
+            .find(|(start, end, sure)| {
+                *sure
+                    || selection_rects_geom(&geom, start, end)
+                        .iter()
+                        .any(|r| contains(r, point))
             })
-        })
-        .map(|c| (to_bridge_pos(c.start), to_bridge_pos(c.end)))
+            .map(|(start, end, _)| (start, end))
     }
 
     /// Whether a drag that selected a check box or a placeholder with its
@@ -479,15 +493,9 @@ impl Engine {
         let Ok(point) = self.page_point_to_document(page_idx, at) else {
             return false;
         };
-        let Ok(geom) = self.document_geometry() else {
-            return false;
-        };
-        let Some(object) = self.clicked_object(&geom, pos, point) else {
-            return false;
-        };
-        self.selection
-            .as_ref()
-            .is_some_and(|s| ordered(s.anchor.clone(), s.caret.clone()) == object)
+        let object = self.clicked_object(pos, point);
+        let selected = self.selection.as_ref();
+        object.is_some() && object == selected.map(|s| ordered(s.anchor.clone(), s.caret.clone()))
     }
 
     /// Say in the reply to a click whether it hit the control's content.

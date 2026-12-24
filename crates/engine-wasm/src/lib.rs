@@ -17959,10 +17959,7 @@ impl Engine {
             Ok(p) => p,
             Err(e) => return *e,
         };
-        let object = match self.document_geometry() {
-            Ok(geom) => self.clicked_object(&geom, &pos, point),
-            Err(e) => return *e,
-        };
+        let object = self.clicked_object(&pos, point);
         let (start, end) = object.unwrap_or_else(|| (pos.clone(), pos));
         let reply = self.do_set_selection(
             BridgeLogicalRange {
