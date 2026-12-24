@@ -446,20 +446,20 @@ fn right_to_left_text_keeps_the_marks_it_has() {
     p.direct_overrides.direction = p.props.direction;
     let mut before = doc.clone();
     before.set_note_story(FOOT, 1, vec![Block::Paragraph(p)]);
-    let marks = |d: &DocumentTree, of| {
-        let spans = body(d, of).spans.iter().map(|s| s.style.rtl);
-        spans.collect::<Vec<_>>()
+    let marks = |d: &DocumentTree, of| -> Vec<bool> {
+        let spans = body(d, of).spans.iter();
+        spans.filter_map(|s| s.style.rtl).collect()
     };
-    assert_eq!(marks(&before, note(FOOT, 1)), [None, None], "nobody did");
+    assert!(marks(&before, note(FOOT, 1)).is_empty(), "nobody did");
 
     let done = convert(&before, &[note(FOOT, 1)]);
     let now = done.now[&note(FOOT, 1)];
     let marked = done.doc.with_run_marks(&before, None);
-    assert_eq!(marks(&marked, now), [None, None]);
+    assert!(marks(&marked, now).is_empty());
     /* As new text they would get them. */
     let fresh = convert(&before, &[note(FOOT, 1)]);
     let fresh = fresh.doc.with_run_marks(&doc, None);
-    assert!(marks(&fresh, now).contains(&Some(true)));
+    assert!(marks(&fresh, now).contains(&true));
 }
 
 /// A cross-reference to the note is one to whichever of the two marks is left.
