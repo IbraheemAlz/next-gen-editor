@@ -309,7 +309,7 @@ pub enum DocFormat {
 }
 
 /// 8-bit-per-channel RGBA color.
-#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug)]
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub struct Color {
     pub r: u8,

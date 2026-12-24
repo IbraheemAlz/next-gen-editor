@@ -8188,7 +8188,7 @@ impl Table {
 
 /// Issue #484 - an inclusive rectangle of a table's logical grid: rows
 /// `top..=bottom` by grid columns `left..=right` (0-based).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct GridRect {
     pub top: u32,
     pub left: u32,
@@ -14243,7 +14243,7 @@ impl DocumentTree {
         col: u32,
         color: Option<[u8; 4]>,
     ) -> Option<Self> {
-        self.try_mutate_owner_cell(table_path, row, col, |cell| cell.props.shading = color)
+        self.try_edit_cell(&table_path, (row, col), |edit| edit.fill = Some(color))
     }
 
     /// Set the per-edge borders of the cell that visually owns GRID
@@ -14270,46 +14270,31 @@ impl DocumentTree {
         col: u32,
         borders: CellBorders,
     ) -> Option<Self> {
-        let table = self.table_at_path(&table_path)?;
-        let (r, i) = table.owner_at_grid(row, col)?;
-        let (shown, inherited) =
-            table_style::resolve_cell_borders(table, r as usize, i, &self.table_styles)?;
-        self.try_mutate_owner_cell(table_path, row, col, |cell| {
-            cell.props.borders = direct_borders::cell_borders_showing(
-                &borders,
-                cell.props.borders.as_ref(),
-                &shown,
-                &inherited,
-            );
-        })
+        self.try_edit_cell(&table_path, (row, col), |edit| edit.borders = Some(borders))
     }
 
-    /// Issue #484 — run `f` on the cell that visually owns GRID position
-    /// `(row, col)` of the table at `table_path` (any depth). Issue #642 —
-    /// `None` when no cell covers the position or `f` left the cell's
-    /// properties as they were (the table is then not dirtied).
-    fn try_mutate_owner_cell(
+    /// One change of the cell that visually owns GRID position `(row, col)`.
+    fn try_edit_cell(
         &self,
-        table_path: BlockPath,
-        row: u32,
-        col: u32,
-        f: impl FnOnce(&mut TableCell),
+        table_path: &BlockPath,
+        (row, col): (u32, u32),
+        change: impl FnOnce(&mut CellPropsEdit),
     ) -> Option<Self> {
-        let (row, cell) = self
-            .table_at_path(&table_path)
-            .and_then(|t| t.owner_at_grid(row, col))?;
-        self.try_mutate_table(table_path, |t| {
-            let Some(c) = t
-                .rows
-                .get_mut(row as usize)
-                .and_then(|r| r.cells.get_mut(cell))
-            else {
-                return false;
-            };
-            let before = c.props.clone();
-            f(c);
-            c.props != before
-        })
+        let mut cells = CellPropsEdit {
+            rect: GridRect {
+                top: row,
+                left: col,
+                bottom: row,
+                right: col,
+            },
+            ..CellPropsEdit::default()
+        };
+        change(&mut cells);
+        let edit = TablePropsEdit {
+            cells: Some(cells),
+            ..TablePropsEdit::default()
+        };
+        self.try_edit_table_props(table_path, &edit)
     }
 
     /// Issue #79 — set the table's `<w:bidiVisual>` flag (visual

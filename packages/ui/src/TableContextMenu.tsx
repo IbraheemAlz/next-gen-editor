@@ -81,8 +81,6 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
         'splitCell',
         'setTableBidiVisual',
         'deleteTable',
-        'setCellShading',
-        'setCellBorders',
         'setTableProperties',
         'distributeTable',
         'sortTable',

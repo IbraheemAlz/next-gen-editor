@@ -576,7 +576,9 @@ impl Engine {
             (None, None, Some(_), None, None) => "Table style options changed",
             (None, None, None, Some(r), None) if r.header == Some(true) => "Header rows set",
             (None, None, None, Some(r), None) if r.header == Some(false) => "Header rows removed",
-            (None, None, None, None, Some(_)) => "Cells aligned",
+            (None, None, None, None, Some(c)) if c.fill.is_none() && c.borders.is_none() => {
+                "Cells aligned"
+            }
             _ => "Table properties changed",
         };
         let rect = cells.as_ref().map(|c| engine::GridRect {
@@ -615,6 +617,11 @@ impl Engine {
                     bridge::CellVerticalAlignment::Center => engine::VerticalAlign::Center,
                     bridge::CellVerticalAlignment::Bottom => engine::VerticalAlign::Bottom,
                 }),
+                fill: c.fill.map(|f| match f {
+                    bridge::CellFill::None => None,
+                    bridge::CellFill::Color { color } => Some([color.r, color.g, color.b, color.a]),
+                }),
+                borders: c.borders.map(bridge_to_engine_borders),
             }),
         };
         let epath = bridge_to_engine_path(path);

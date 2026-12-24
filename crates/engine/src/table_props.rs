@@ -20,11 +20,12 @@
 //! document of ours, a pasted table) states its grid from its first width
 //! edit on, so the columns nobody touched stay where they are.
 
-use crate::table_style::{cell_style_v_align, row_style};
+use crate::direct_borders::cell_borders_showing;
+use crate::table_style::{cell_style_v_align, resolve_cell_borders, row_style};
 use crate::{
-    Alignment, BlockPath, CellWidth, DocumentTree, GridRect, MAX_POINT_FIELD_TWIPS, RowFormat,
-    RowHeight, RowProperties, StyledRowProps, Table, TableFormat, TableLayout, TableLook, TableRow,
-    VMergeRole, VerticalAlign, row_extents,
+    Alignment, BlockPath, CellBorders, CellWidth, DocumentTree, GridRect, MAX_POINT_FIELD_TWIPS,
+    RowFormat, RowHeight, RowProperties, StyledRowProps, Table, TableFormat, TableLayout,
+    TableLook, TableRow, VMergeRole, VerticalAlign, row_extents,
 };
 
 /// One change of a table's properties; `None` leaves a property alone.
@@ -65,10 +66,15 @@ pub struct ColumnPropsEdit {
 }
 
 /// The cells of `rect`, merged cells through their visible one.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct CellPropsEdit {
     pub rect: GridRect,
     pub v_align: Option<VerticalAlign>,
+    /// `<w:shd>`; `Some(None)` takes the cells' own fill off.
+    pub fill: Option<Option<[u8; 4]>>,
+    /// The four outer lines the cells show from now on, whatever their table
+    /// and table style draw (issue #864).
+    pub borders: Option<CellBorders>,
 }
 
 /// What the rows, columns and cells of a rectangle have in common; `None`
@@ -490,21 +496,45 @@ impl DocumentTree {
                 }
             }
             if let Some(cells) = &edit.cells {
-                for (r, i) in t.owners_in_rect(cells.rect) {
-                    if let Some(v_align) = cells.v_align
-                        && shown.cell(r, i).is_none_or(|c| c.v_align != v_align)
-                    {
-                        let styled = cell_style_v_align(t, r, i, &self.table_styles);
-                        let props = &mut t.rows[r].cells[i].props;
-                        set(&mut props.v_align, v_align, &mut changed);
-                        props.v_align_top =
-                            v_align == VerticalAlign::Top && styled.is_some_and(|s| s != v_align);
-                        changed = true;
-                    }
+                for at in t.owners_in_rect(cells.rect) {
+                    changed |= self.edit_cell_of(t, at, cells, &shown);
                 }
             }
             changed
         })
+    }
+
+    /// What `edit` changes on cell `rows[r].cells[i]` of `t`, which shows
+    /// `shown`; `true` when that changed anything.
+    fn edit_cell_of(
+        &self,
+        t: &mut Table,
+        (r, i): (usize, usize),
+        edit: &CellPropsEdit,
+        shown: &TableFormat,
+    ) -> bool {
+        let mut changed = false;
+        if let Some(v_align) = edit.v_align
+            && shown.cell(r, i).is_none_or(|c| c.v_align != v_align)
+        {
+            let styled = cell_style_v_align(t, r, i, &self.table_styles);
+            let props = &mut t.rows[r].cells[i].props;
+            set(&mut props.v_align, v_align, &mut changed);
+            props.v_align_top =
+                v_align == VerticalAlign::Top && styled.is_some_and(|s| s != v_align);
+            changed = true;
+        }
+        if let Some(borders) = &edit.borders
+            && let Some((shown, inherited)) = resolve_cell_borders(t, r, i, &self.table_styles)
+        {
+            let own = &mut t.rows[r].cells[i].props.borders;
+            let next = cell_borders_showing(borders, own.as_ref(), &shown, &inherited);
+            set(own, next, &mut changed);
+        }
+        if let Some(fill) = edit.fill {
+            set(&mut t.rows[r].cells[i].props.shading, fill, &mut changed);
+        }
+        changed
     }
 
     /// `<w:bidiVisual>` of `t`: `true` when that changed how the table

@@ -37359,6 +37359,9 @@ mod link_tests;
 /// Issue #833 — cells pasted over a table's cells.
 #[cfg(test)]
 mod cell_paste_tests;
+/// Issue #1023 — Cell Properties over several cells.
+#[cfg(test)]
+mod cell_patch_tests;
 /// Issue #864 — the table tools through `Engine::apply`.
 #[cfg(test)]
 mod table_commands_tests;

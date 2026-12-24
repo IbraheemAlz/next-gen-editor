@@ -381,6 +381,7 @@ fn the_dialog_reads_the_selection_and_one_ok_is_one_step() {
                     to_col: 2,
                     vertical: Some(bridge::CellVerticalAlignment::Center),
                     horizontal: Some(BridgeAlignment::End),
+                    ..Default::default()
                 }),
                 ..Default::default()
             },

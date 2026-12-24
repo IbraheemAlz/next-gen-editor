@@ -2105,7 +2105,7 @@ pub struct TablePropertiesPatch {
 /// Wire shape for `engine::CellBorders` — per-edge strokes for one
 /// cell. Phase 5 PR 3b: cell-level only; the `inside_*` edges apply
 /// only at table level and have no wire path yet.
-#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default)]
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub struct BridgeCellBorders {
     pub top: Option<BridgeBorderStroke>,
@@ -2117,7 +2117,7 @@ pub struct BridgeCellBorders {
 /// Wire shape for `engine::BorderStroke` — one edge. `size_eighth_pt`
 /// is `<w:sz>` (eighths of a point, OOXML unit). `color: None` →
 /// inherit from style.
-#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default)]
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub struct BridgeBorderStroke {
     pub style: BridgeBorderStyle,
@@ -2481,7 +2481,7 @@ pub enum InsertSide {
 
 /// Wire shape for `engine::BorderStyle`. PR 3b ships the common
 /// subset; round-tripped exotic styles stay engine-side.
-#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default)]
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub enum BridgeBorderStyle {
     #[default]

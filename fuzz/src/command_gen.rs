@@ -1627,9 +1627,9 @@ fn gen_measure_command(u: &mut Unstructured) -> Option<Command> {
 /// `measured` lists of the wrong length and with hostile entries.
 fn gen_table_command(u: &mut Unstructured) -> Option<Command> {
     use bridge::{
-        Alignment, CellVerticalAlignment, TableAlignment, TableAutoFit, TableAxis, TableCellsPatch,
-        TableColumnsPatch, TableRowHeight, TableRowsPatch, TableSortKey, TableSortKind,
-        TableStyleOptions, TableWidth,
+        Alignment, CellFill, CellVerticalAlignment, TableAlignment, TableAutoFit, TableAxis,
+        TableCellsPatch, TableColumnsPatch, TableRowHeight, TableRowsPatch, TableSortKey,
+        TableSortKind, TableStyleOptions, TableWidth,
     };
     let table_path = BlockPath::top(small(u, 3));
     let (from, to) = (small(u, 4), small(u, 4));
@@ -1753,6 +1753,11 @@ fn gen_table_command(u: &mut Unstructured) -> Option<Command> {
                     to_col: small(u, 4),
                     vertical: some(u).then_some(CellVerticalAlignment::Bottom),
                     horizontal: some(u).then_some(Alignment::Center),
+                    fill: some(u).then(|| match some(u) {
+                        true => u.arbitrary().unwrap_or_default(),
+                        false => CellFill::None,
+                    }),
+                    borders: some(u).then(|| hostile_borders(u)),
                 }),
             },
         },

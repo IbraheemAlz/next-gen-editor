@@ -271,7 +271,7 @@ Issue #864, after Word for the web (measured 2026-12-24; what it does not have i
 4. **AutoFit** Contents clears every preferred width, Window makes the table 100 % of the text width, Fixed keeps the columns as they are.
 5. **Repeat Header Rows** makes the rows from the first down to the selected one repeat on every page; again: none.
 6. **Sort** orders rows by up to three columns as text, number or date; equal rows keep their order; repeating header rows, and the first row when it is said to be a heading, stay. A table with cells merged across rows is refused with a message. Order of text: `engine/src/table_sort.rs`.
-7. **Cell Properties** shows the lines the cell draws, its own or its table style's. Switched off is off, whatever the style says. Over several cells only what was touched is applied. The line between two cells also belongs to the other one (#954). `[DONE]`
+7. **Cell Properties** shows the lines the cell draws, its own or its table style's. Switched off is off, whatever the style says. Over several cells only what was touched is applied, all of it one undo step (issue #1023). The line between two cells also belongs to the other one (#954). `[DONE]`
 
 ---
 

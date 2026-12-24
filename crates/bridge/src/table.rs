@@ -14,7 +14,8 @@
 use serde::{Deserialize, Serialize};
 use tsify_next::Tsify;
 
-use crate::common::{Alignment, BlockPath};
+use crate::command::BridgeCellBorders;
+use crate::common::{Alignment, BlockPath, Color};
 
 /// `<w:tblPr><w:jc>` — where a table stands between the margins, in reading
 /// direction (`Start` is the right margin of a right-to-left table).
@@ -70,6 +71,18 @@ pub enum CellVerticalAlignment {
     Top,
     Center,
     Bottom,
+}
+
+/// What fills a cell of its own (`<w:tcPr><w:shd>`).
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum CellFill {
+    #[default]
+    None,
+    Color {
+        color: Color,
+    },
 }
 
 /// `<w:tblLook>` — the six "Table Style Options" of Word: which parts of
@@ -227,6 +240,15 @@ pub struct TableCellsPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub horizontal: Option<Alignment>,
+    /// Issue #1023 — as [`crate::Command::SetCellShading`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub fill: Option<CellFill>,
+    /// Issue #1023 — the four lines each cell shows, all at once, as
+    /// [`crate::Command::SetCellBorders`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub borders: Option<BridgeCellBorders>,
 }
 
 /// Issue #864 — the table the selection is in, as the Table Properties
