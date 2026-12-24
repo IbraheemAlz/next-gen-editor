@@ -22,7 +22,12 @@ import { AccessibilityTree } from './components/AccessibilityTree';
 import { Announcements } from './components/Announcements';
 import { EngineClient } from './engine/engine-client';
 import { onDocumentSwap } from './state/document-swap';
-import { createEngineStore, SCREEN_DPI_SCALE, type EngineStore } from './state/engine-store';
+import {
+    createEngineStore,
+    SCREEN_DPI_SCALE,
+    selectedPictureRange,
+    type EngineStore,
+} from './state/engine-store';
 import { createPageInView } from './state/page-in-view';
 import { startTelemetry } from './state/telemetry';
 import { attachUnloadGuard } from './state/unload-guard';
@@ -390,6 +395,7 @@ export function App() {
                 telemetryEndpoint={telemetryEndpoint}
                 engineReady={() => !booting()}
                 onRevealCaret={revealCaret}
+                selectedPicture={selectedPictureRange}
                 pageInView={pageInView}
             >
                 <div

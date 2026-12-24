@@ -28,16 +28,24 @@
 //! 4. **Insertion** — [`DocumentTree::insert_toc_at`] drops an empty TOC
 //!    stub at the caret for the caller to regenerate.
 //!
+//! A table of figures (`TOC \h \z \c "Figure"`, issue #866) is the same
+//! field listing captions instead of headings, in table cells too.
+//!
 //! Page numbers are addressed by *content ordinal*: the index of a
-//! top-level block in [`DocumentTree::toc_content_blocks`] (every body
-//! block outside a TOC region). Regeneration only rewrites regions, so
-//! a heading's ordinal is identical before and after — which is what
-//! lets the layout post-pass compare page vectors across rounds.
+//! paragraph or block in [`DocumentTree::toc_content_paths`] (every body
+//! block outside a TOC region, then every caption in a table).
+//! Regeneration only rewrites regions, so a heading's ordinal is identical
+//! before and after — which is what lets the layout post-pass compare page
+//! vectors across rounds.
 
+use crate::captions::caption_field;
+use crate::nesting::for_each_paragraph_nested;
+use crate::para_change::ReviewStamp;
+use crate::tracked::{mark_change, stamp_inserted};
 use crate::{
     Block, BlockPath, DocumentTree, Field, FieldSpan, HiddenText, Hyperlink, Indent, LogicalPos,
-    ParaProperties, Paragraph, PathStep, Spacing, TabKind, TabLeader, TabStop, TocSwitches,
-    TypedField, VisibleText,
+    ParaProperties, Paragraph, PathStep, RevisionKind, Spacing, TabKind, TabLeader, TabStop,
+    TextDirection, TocSwitches, TypedField, VisibleText,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -73,13 +81,13 @@ pub struct TocRegion {
     pub tail_kept: bool,
 }
 
-/// One heading a TOC collects.
+/// One heading (or caption) a TOC collects.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TocHeading {
-    /// Index into [`DocumentTree::toc_content_blocks`].
+    /// Index into [`DocumentTree::toc_content_paths`].
     pub content_ordinal: usize,
-    /// Top-level block index in the tree it was collected from.
-    pub block: u32,
+    /// Its paragraph in the tree it was collected from.
+    pub path: BlockPath,
     /// 1-based TOC level.
     pub level: u8,
     /// Entry text (tabs / breaks folded to spaces, objects dropped).
@@ -88,6 +96,8 @@ pub struct TocHeading {
     pub number: Option<String>,
     /// The heading's existing `_Toc*` bookmark, if any.
     pub bookmark: Option<String>,
+    /// It reads right to left, and so does its entry.
+    pub rtl: bool,
 }
 
 /// One synthesized entry.
@@ -102,10 +112,13 @@ pub struct TocEntry {
     pub page: Option<String>,
     /// `_Toc*` bookmark the entry links to (`\h`).
     pub anchor: Option<String>,
+    pub rtl: bool,
 }
 
 /// Word's placeholder when a TOC collects nothing.
 pub const NO_ENTRIES_TEXT: &str = "No table of contents entries found.";
+/// Word's placeholder when a table of figures does.
+pub const NO_FIGURES_TEXT: &str = "No table of figures entries found.";
 
 /// Word's `TOC N` style indent step: 11 pt (220 twips) per level.
 const TOC_LEVEL_INDENT_TWIPS: i32 = 220;
@@ -305,6 +318,39 @@ impl DocumentTree {
             .collect()
     }
 
+    /// What a [`TocHeading::content_ordinal`] indexes: the content blocks,
+    /// then every numbered caption in a table cell (issue #866), whose page
+    /// is its own row's.
+    pub fn toc_content_paths(&self) -> Vec<BlockPath> {
+        let mut out: Vec<BlockPath> = self
+            .toc_content_blocks()
+            .into_iter()
+            .map(BlockPath::top)
+            .collect();
+        out.extend(self.cell_captions().into_iter().map(|(path, _)| path));
+        out
+    }
+
+    /// The paragraphs in table cells that hold a `SEQ` field.
+    fn cell_captions(&self) -> Vec<(BlockPath, &Paragraph)> {
+        let mut out = Vec::new();
+        for_each_paragraph_nested(self.blocks.iter(), &mut |path, p| {
+            if path.steps.len() > 1 && p.fields.iter().any(|f| f.keyword() == "SEQ") {
+                out.push((path, p));
+            }
+        });
+        out
+    }
+
+    /// Whether `p` reads right to left: its own direction, else its style's.
+    fn reads_rtl(&self, p: &Paragraph) -> bool {
+        let direction = p
+            .props
+            .direction
+            .or_else(|| self.style_cascade().direction(p.style_id.as_deref()));
+        direction == Some(TextDirection::Rtl)
+    }
+
     /// [`Self::toc_content_blocks`] with the byte offset each block's
     /// content starts at (`0`, or a kept Tail paragraph's
     /// [`TocRegion::tail_end`]).
@@ -394,26 +440,33 @@ impl DocumentTree {
 
     /// Headings a TOC with `switches` collects, in document order.
     /// Paragraphs inside any TOC region never contribute; empty headings
-    /// are skipped (Word parity). Table-cell headings are not collected.
+    /// are skipped (Word parity). Table-cell headings are not collected,
+    /// captions are: a picture often stands in a table with its caption.
     pub fn toc_headings(&self, switches: &TocSwitches) -> Vec<TocHeading> {
         let mut out = Vec::new();
         let hidden = self.hidden_text();
-        for (ord, (b, from)) in self.toc_content_spans().into_iter().enumerate() {
-            let Some(Block::Paragraph(p)) = self.blocks.get(b as usize) else {
-                continue;
-            };
-            let Some(level) = self.toc_level_of(p, switches) else {
-                continue;
+        let mut collect = |content_ordinal: usize, path: BlockPath, p: &Paragraph, from: u32| {
+            let (level, from) = match &switches.captions {
+                Some(c) => {
+                    let Some(number) = caption_field(p, &c.label).filter(|f| f.end > from) else {
+                        return;
+                    };
+                    (1, if c.with_number { from } else { number.end })
+                }
+                None => match self.toc_level_of(p, switches) {
+                    Some(level) => (level, from),
+                    None => return,
+                },
             };
             let shown = hidden.visible(p);
             let from = shown.to_visible(p.snap_offset(from));
             let text = entry_text_of(p, &shown, from);
             if text.is_empty() {
-                continue;
+                return;
             }
             out.push(TocHeading {
-                content_ordinal: ord,
-                block: b,
+                content_ordinal,
+                path,
                 level,
                 text,
                 number: self.heading_number(p),
@@ -422,7 +475,20 @@ impl DocumentTree {
                     .iter()
                     .find(|b| is_toc_bookmark(&b.name))
                     .map(|b| b.name.clone()),
+                rtl: self.reads_rtl(p),
             });
+        };
+        let spans = self.toc_content_spans();
+        for (ord, (b, from)) in spans.iter().copied().enumerate() {
+            if let Some(Block::Paragraph(p)) = self.blocks.get(b as usize) {
+                collect(ord, BlockPath::top(b), p, from);
+            }
+        }
+        if switches.captions.is_some() {
+            for (i, (path, p)) in self.cell_captions().into_iter().enumerate() {
+                collect(spans.len() + i, path, p, 0);
+            }
+            out.sort_by(|a, b| a.path.cmp_doc_order(&b.path));
         }
         out
     }
@@ -476,12 +542,11 @@ impl DocumentTree {
                     }
                 };
                 taken.insert(name.clone());
-                if let Some(Block::Paragraph(p)) = doc.blocks.get(h.block as usize) {
-                    let mut np = p.clone();
-                    np.bookmarks.push(crate::Bookmark { name, id: None });
-                    np.dirty = true;
-                    np.source_xml = None;
-                    doc.blocks.set(h.block as usize, Block::Paragraph(np));
+                let stamped = doc.with_paragraph(&h.path, |p| {
+                    p.bookmarks.push(crate::Bookmark { name, id: None });
+                });
+                if let Some(stamped) = stamped {
+                    doc = stamped;
                     changed = true;
                 }
             }
@@ -503,6 +568,7 @@ impl DocumentTree {
                     anchor: if sw.hyperlinks { h.bookmark } else { None },
                     text: h.text,
                     number: h.number,
+                    rtl: h.rtl,
                 })
                 .collect();
             /* Text after the `end` in its paragraph becomes a paragraph of
@@ -520,7 +586,15 @@ impl DocumentTree {
             /* The result's last paragraph: the one before a kept Tail
             paragraph, else the Tail paragraph itself. */
             let result_last = if r.tail_kept { r.last - 1 } else { r.last };
-            let fresh = doc.toc_result_paragraphs(&r, &sw, &entries, result_last);
+            let (styled, style) = match &sw.captions {
+                Some(_) => {
+                    let (styled, id) = doc.with_style_for("TableofFigures");
+                    (styled, Some(id))
+                }
+                None => (doc.clone(), None),
+            };
+            let mut fresh =
+                styled.toc_result_paragraphs(&r, &sw, &entries, result_last, style.as_deref());
             let old: Vec<&Paragraph> = (r.first..=result_last)
                 .filter_map(|b| match doc.blocks.get(b as usize) {
                     Some(Block::Paragraph(p)) => Some(p),
@@ -530,6 +604,13 @@ impl DocumentTree {
             if !split && same_result(&old, &fresh) {
                 continue;
             }
+            /* A table inserted in review mode stays recorded. */
+            if let Some((author, date)) = inserted_by(&old) {
+                for p in fresh.iter_mut() {
+                    record_inserted(p, &author, &date, true);
+                }
+            }
+            doc = styled;
             let removed = result_last - r.first + 1;
             let inserted = fresh.len() as u32;
             let mut blocks = doc.blocks.clone();
@@ -643,6 +724,7 @@ impl DocumentTree {
         sw: &TocSwitches,
         entries: &[TocEntry],
         result_last: u32,
+        style: Option<&str>,
     ) -> Vec<Paragraph> {
         let para = |b: u32| match self.blocks.get(b as usize) {
             Some(Block::Paragraph(p)) => p.clone(),
@@ -695,13 +777,16 @@ impl DocumentTree {
         let tab_pos = self.section_for_block(r.first).column_width_pt();
         let mut paras: Vec<Paragraph> = if entries.is_empty() {
             let mut p = self.new_paragraph();
-            p.text = NO_ENTRIES_TEXT.to_string();
+            p.text = match sw.captions {
+                Some(_) => NO_FIGURES_TEXT.to_string(),
+                None => NO_ENTRIES_TEXT.to_string(),
+            };
             p.dirty = true;
             vec![p]
         } else {
             entries
                 .iter()
-                .map(|e| self.toc_entry_paragraph(e, sw, tab_pos))
+                .map(|e| self.toc_entry_paragraph(e, sw, tab_pos, style))
                 .collect()
         };
         /* The first paragraph: the kept prefix, then the first entry. */
@@ -759,9 +844,15 @@ impl DocumentTree {
         paras
     }
 
-    /// One `TOC N` entry paragraph.
-    fn toc_entry_paragraph(&self, e: &TocEntry, sw: &TocSwitches, tab_pos_pt: f32) -> Paragraph {
-        let style_id = format!("TOC{}", e.level);
+    /// One entry paragraph, in `style` or the level's `TOC N`.
+    fn toc_entry_paragraph(
+        &self,
+        e: &TocEntry,
+        sw: &TocSwitches,
+        tab_pos_pt: f32,
+        style: Option<&str>,
+    ) -> Paragraph {
+        let style_id = style.map_or_else(|| format!("TOC{}", e.level), str::to_owned);
         let style_defined = self.styles.contains_key(&style_id);
         let mut direct = ParaProperties {
             tab_stops: vec![TabStop {
@@ -782,6 +873,9 @@ impl DocumentTree {
                 after_twips: TOC_SPACING_AFTER_TWIPS,
                 ..Default::default()
             };
+        }
+        if e.rtl && self.style_cascade().direction(Some(&style_id)) != Some(TextDirection::Rtl) {
+            direct.direction = Some(TextDirection::Rtl);
         }
         let mut text = String::new();
         if let Some(number) = &e.number {
@@ -910,6 +1004,40 @@ impl DocumentTree {
         Some((doc, at_idx as u32))
     }
 
+    /// Issue #866 — the TOC that starts at block `first`, just inserted, as
+    /// recorded by `review`; `split` when the insertion parted a paragraph.
+    pub fn toc_recorded(&self, first: u32, split: bool, review: ReviewStamp<'_>) -> Self {
+        let Some(r) = self.toc_regions().into_iter().find(|r| r.first == first) else {
+            return self.clone();
+        };
+        /* Rejecting takes a mark away with each paragraph: its own, or the
+        one in front of it when nothing it could join follows. */
+        let joins = matches!(
+            self.blocks.get(r.last as usize + 1),
+            Some(Block::Paragraph(_))
+        );
+        let mut doc = self.clone();
+        for b in r.first..=r.last {
+            let mark = joins || b < r.last;
+            doc = doc
+                .with_paragraph(&BlockPath::top(b), |p| {
+                    record_inserted(p, review.author, review.date, mark);
+                })
+                .unwrap_or(doc);
+        }
+        if (split || !joins)
+            && let Some(before) = first.checked_sub(1)
+        {
+            doc = doc
+                .with_paragraph(&BlockPath::top(before), |p| {
+                    let kind = RevisionKind::Insert;
+                    p.mark_revisions = vec![mark_change(kind, review.author, review.date)];
+                })
+                .unwrap_or(doc);
+        }
+        doc
+    }
+
     /// The TOC field of region `r` typed (convenience for callers that
     /// hold a region).
     pub fn toc_switches_of(r: &TocRegion) -> TocSwitches {
@@ -926,6 +1054,28 @@ impl DocumentTree {
             _ => TocSwitches::from_instruction(&crate::FieldInstruction::parse(&r.instruction)),
         }
     }
+}
+
+/// `p`'s whole text, and its mark with `mark`, as inserted by `author`.
+fn record_inserted(p: &mut Paragraph, author: &str, date: &str, mark: bool) {
+    if let Block::Paragraph(stamped) = stamp_inserted(&Block::Paragraph(p.clone()), author, date) {
+        *p = stamped;
+    }
+    if mark {
+        p.mark_revisions = vec![mark_change(RevisionKind::Insert, author, date)];
+    }
+}
+
+/// Who inserted a whole TOC result in review mode, and when.
+fn inserted_by(result: &[&Paragraph]) -> Option<(String, String)> {
+    let mut by = None;
+    for p in result {
+        let whole = p.revisions.iter().find(|r| {
+            r.kind == RevisionKind::Insert && r.start == 0 && r.end == p.text.len() as u32
+        })?;
+        by.get_or_insert_with(|| (whole.author.clone(), whole.date.clone()));
+    }
+    by
 }
 
 /// Index of the Tail overlay ending a region in `p`: the one with the
@@ -1054,8 +1204,10 @@ fn same_result(old: &[&Paragraph], fresh: &[Paragraph]) -> bool {
         v
     }
     old.iter().zip(fresh).all(|(a, b)| {
+        let rtl = |p: &Paragraph| p.props.direction == Some(TextDirection::Rtl);
         a.text == b.text
             && a.style_id == b.style_id
+            && (rtl(a) || !rtl(b))
             && canon(a) == canon(b)
             && a.hyperlinks
                 .iter()
@@ -1065,9 +1217,13 @@ fn same_result(old: &[&Paragraph], fresh: &[Paragraph]) -> bool {
 }
 
 #[cfg(test)]
+#[path = "figures_tests.rs"]
+mod figures_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{BlockPath, ParagraphStyle};
+    use crate::ParagraphStyle;
 
     fn heading(text: &str, level: u8) -> Paragraph {
         Paragraph {

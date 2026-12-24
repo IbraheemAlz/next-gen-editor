@@ -146,6 +146,12 @@ export type {
     TableWidth,
     CellVerticalAlignment,
     StylePreview,
+    CaptionLabel,
+    CaptionNumber,
+    ReferenceContent,
+    ReferenceKind,
+    ReferenceTarget,
+    CaptionSubject,
     PictureNotPasted,
     PictureSkipReason,
 } from '../../../crates/engine-wasm/pkg/engine_wasm.js';

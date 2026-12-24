@@ -14,6 +14,7 @@ import type {
     AttrsMixed,
     BlockPath,
     BridgeStoryRef,
+    Command,
     Direction,
     Event,
     HeaderFooterArea,
@@ -410,6 +411,15 @@ export function selectedImageForKeys(): SelectedImageForKeys | undefined {
         };
     }
     return undefined;
+}
+
+/** Issue #866 — the selected picture's place in the text, while the engine
+ *  edits the story the picture is in. */
+export function selectedPictureRange(): LogicalRange | undefined {
+    const img = selectedImageForKeys();
+    if (!img || !storyMatches(img, editingStoryForKeys())) return undefined;
+    const at = (offset: number): LogicalPos => ({ path: img.path, offset });
+    return { start: at(img.at), end: at(img.at + SENTINEL_LEN) };
 }
 
 /** Issue #789 — whether the selected picture is selected only because it was

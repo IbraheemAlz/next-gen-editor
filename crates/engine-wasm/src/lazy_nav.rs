@@ -257,6 +257,12 @@ impl Engine {
         let Some(BridgePathStep::Block { idx: block }) = pos.path.steps.first().cloned() else {
             return Ok(false);
         };
+        self.lay_out_to_block(block)
+    }
+
+    /// [`Self::lazy_nav_reach_pos`] for a body block, whichever story is
+    /// being edited: the page a story hangs on (issue #866).
+    pub(crate) fn lay_out_to_block(&mut self, block: u32) -> Result<bool, Box<Event>> {
         let scale = self.scale().max(f32::MIN_POSITIVE);
         let gap = render::scene::PAGE_GAP_PT * scale;
         self.ensure_layout_snapshot(scale, false, Some(self.lazy_layout.min_target_y * scale))?;
@@ -297,6 +303,11 @@ impl Engine {
         if !self.lazy_nav_active() {
             return Ok(false);
         }
+        self.lay_out_to_end()
+    }
+
+    /// Lay out the whole document, whichever story is being edited.
+    pub(crate) fn lay_out_to_end(&mut self) -> Result<bool, Box<Event>> {
         self.lazy_nav_expand_until(None, |_| false)
     }
 

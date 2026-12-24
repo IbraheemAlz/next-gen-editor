@@ -53,6 +53,9 @@ use web_sys::OffscreenCanvasRenderingContext2d;
 /// Issue #758 — the accessibility mirror's list items and the diff behind
 /// its deltas.
 mod a11y_delta;
+/// Issue #866 — bookmarks: adding and deleting.
+mod bookmarks;
+mod captions;
 /// Issue #256 — a page break in a table cell does nothing.
 mod cell_breaks;
 mod chart;
@@ -85,6 +88,7 @@ mod paragraph_decor;
 mod paragraph_gap;
 mod pdf_semantics;
 mod read_report;
+mod references;
 /// Issues #708 / #712 — a crash-recovery journal that replays without
 /// layout (the resolved selection session, the layout audit, the replay
 /// outcome of each tail command).
@@ -759,6 +763,7 @@ fn toc_switches_from_bridge(s: &bridge::TocSwitches) -> engine::TocSwitches {
         use_outline_levels: s.use_outline_levels,
         no_page_numbers: (!s.page_numbers).then_some((1, 9)),
         custom_styles: Vec::new(),
+        captions: None,
     }
 }
 
@@ -11953,7 +11958,7 @@ impl Engine {
             Command::RemoveLink => self.do_remove_link(),
             Command::GetLinkContext => self.do_get_link_context(),
             Command::ResolveLinkAtPoint { page, at } => self.do_resolve_link_at_point(page, at),
-            Command::GoToPlace { place } => self.do_go_to_place(place),
+            Command::GoToPlace { place, select } => self.do_go_to_place(place, select),
             Command::GetTableProperties => self.do_get_table_properties(),
             Command::GetTableStyleGallery { accent } => self.do_get_table_style_gallery(accent),
             Command::ApplyTableStyle {
@@ -12026,6 +12031,31 @@ impl Engine {
             Command::PasteFormatting => self.do_paste_formatting(),
             Command::ChangeCase { to } => self.do_change_case(to),
             Command::FormatSelection { op } => self.do_format_selection(op),
+            Command::InsertTableOfFigures { label, with_number } => {
+                self.do_insert_table_of_figures(label, with_number)
+            }
+            Command::GetReferenceTargets => self.do_get_reference_targets(),
+            Command::InsertReference {
+                bookmark,
+                at,
+                content,
+                link,
+            } => self.do_insert_reference(bookmark, at, content, link),
+            Command::GetCaptionContext { picture } => self.do_get_caption_context(picture),
+            Command::InsertCaption {
+                label,
+                text,
+                number,
+                above,
+                without_label,
+                picture,
+            } => {
+                let caption =
+                    captions::caption_from_wire(label, text, number, above, without_label);
+                self.do_insert_caption(caption, picture)
+            }
+            Command::AddBookmark { name } => self.do_add_bookmark(&name),
+            Command::DeleteBookmark { name } => self.do_delete_bookmark(&name),
             Command::GoToPage { page } => self.do_go_to_page(page),
             Command::DeleteTable { path } => self.do_delete_table(path),
             Command::InsertRow {
@@ -16555,7 +16585,7 @@ impl Engine {
     /// ([`Self::regenerate_tocs_converged`]).
     fn restamped_document(&self, regenerate_tocs: bool) -> (DocumentTree, bool) {
         let (toc_doc, toc_changed) = if regenerate_tocs {
-            self.regenerate_tocs_converged(self.undo.current())
+            self.updated_references_and_tocs()
         } else {
             (self.undo.current().clone(), false)
         };
@@ -20807,6 +20837,25 @@ impl Engine {
         }
     }
 
+    /// The page every paragraph of the body starts on, from a full layout of
+    /// `doc`; `None` before there can be one (no fonts yet).
+    pub(crate) fn first_pages(
+        &self,
+        doc: &DocumentTree,
+    ) -> Option<HashMap<EngineBlockPath, String>> {
+        let (pages, _fonts, page_paths, _info) = self
+            .build_pages_of(
+                doc.clone(),
+                self.scale(),
+                false,
+                None,
+                FieldMode::Probe,
+                BandScope::Saved,
+            )
+            .ok()?;
+        Some(field_layout::first_page_labels(doc, &pages, &page_paths))
+    }
+
     /// Issue #81 — every TOC regenerated with live page numbers. The
     /// numbers come from a real pagination ([`FieldMode::Probe`]) of the
     /// regenerated tree, and stamping them can move the headings (a TOC
@@ -20830,32 +20879,11 @@ impl Engine {
             }
         };
         let measure = |d: &DocumentTree| -> Refs {
-            let (pages, _fonts, page_paths, _info) = self
-                .build_pages_of(
-                    d.clone(),
-                    self.scale(),
-                    false,
-                    None,
-                    FieldMode::Probe,
-                    BandScope::Saved,
-                )
-                .ok()?;
-            let mut first_page: HashMap<u32, usize> = HashMap::new();
-            for (pi, paths) in page_paths.iter().enumerate() {
-                for path in paths {
-                    if let [engine::PathStep::Block(b)] = path.steps.as_slice() {
-                        first_page.entry(*b).or_insert(pi);
-                    }
-                }
-            }
+            let labels = self.first_pages(d)?;
             Some(
-                d.toc_content_blocks()
-                    .into_iter()
-                    .map(|b| {
-                        let pi = *first_page.get(&b)?;
-                        let n = pages.get(pi)?.page_number;
-                        Some(d.section_for_block(b).page_num.format.render(n))
-                    })
+                d.toc_content_paths()
+                    .iter()
+                    .map(|path| labels.get(path).cloned())
                     .collect(),
             )
         };
@@ -20881,18 +20909,34 @@ impl Engine {
             );
         }
         let sw = toc_switches_from_bridge(&switches);
-        let Some((stub_doc, first)) = self
-            .undo
-            .current()
-            .insert_toc_at(&to_engine_pos(at.clone()), &sw)
-        else {
-            return Event::error_kind(
-                bridge::ErrorKind::UnsupportedHere,
-                "InsertToc: place the caret in a body paragraph outside tables and \
-                          other tables of contents",
-            );
-        };
-        let (new_doc, _) = self.regenerate_tocs_converged(&stub_doc);
+        self.insert_toc(&to_engine_pos(at), &sw, "Table of contents inserted")
+            .unwrap_or_else(|| {
+                Event::error_kind(
+                    bridge::ErrorKind::UnsupportedHere,
+                    "InsertToc: place the caret in a body paragraph outside tables and \
+                              other tables of contents",
+                )
+            })
+    }
+
+    /// Insert the TOC `sw` at `at` and build it; `None` where none can go.
+    pub(crate) fn insert_toc(
+        &mut self,
+        at: &EnginePos,
+        sw: &engine::TocSwitches,
+        said: &str,
+    ) -> Option<Event> {
+        let (stub_doc, first) = self.undo.current().insert_toc_at(at, sw)?;
+        let (mut new_doc, _) = self.regenerate_tocs_converged(&stub_doc);
+        if self.tracking_changes {
+            let len = self.undo.current().paragraph_at_path(&at.path)?.text.len() as u32;
+            let date = self.current_review_date();
+            let review = engine::ReviewStamp {
+                author: &self.review_author,
+                date: &date,
+            };
+            new_doc = new_doc.toc_recorded(first, 0 < at.offset && at.offset < len, review);
+        }
         let after = new_doc
             .toc_regions()
             .into_iter()
@@ -20916,8 +20960,8 @@ impl Engine {
             }
         };
         self.invalidate_layout_snapshot();
-        self.announce(AnnouncementPriority::Polite, "Table of contents inserted");
-        self.commit_edit(new_doc, caret)
+        self.announce(AnnouncementPriority::Polite, said);
+        Some(self.commit_edit(new_doc, caret))
     }
 
     /// `Command::InsertField` (issue #43) — author a PAGE / NUMPAGES /
@@ -35038,7 +35082,7 @@ mod tests {
             let want = format!(
                 "{}\t{}",
                 h.text,
-                page_of(h.block).expect("heading laid out")
+                page_of(h.path.last_block_index().unwrap()).expect("heading laid out")
             );
             assert_eq!(e, &want, "entry for `{}`", h.text);
         }
