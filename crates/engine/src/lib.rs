@@ -644,6 +644,8 @@ pub mod protection;
 pub mod run_content;
 pub mod snapshot;
 pub mod sort;
+/// Issue #1317 — `STYLEREF`: the chapter a page is in.
+pub mod style_ref;
 /// Issues #1019 / #1026 — the colours behind text, and that of text without one.
 pub mod text_ground;
 /// Issue #467 — the input boundary's text normalisation (one table for
@@ -667,7 +669,7 @@ pub mod word_defaults;
 pub mod words;
 pub use fields::{
     FieldCodeRefusal, FieldEnv, FieldInstruction, FieldSite, FieldStory, FieldSwitch, PageContext,
-    TocCaptions, TocMarked, TocSwitches, TypedField, render_date_time_picture,
+    PageTexts, TocCaptions, TocMarked, TocSwitches, TypedField, render_date_time_picture,
 };
 pub use package::{MediaRef, PackageEntry, SourcePackage};
 pub use page_labels::PageLabels;
@@ -2202,6 +2204,14 @@ impl BlockPath {
         let mut steps = self.steps.clone();
         steps.pop();
         Self { steps }
+    }
+
+    /// The top-level block the path is in; `u32::MAX` for no path at all.
+    pub fn top_block_index(&self) -> u32 {
+        match self.steps.first() {
+            Some(PathStep::Block(n)) => *n,
+            _ => u32::MAX,
+        }
     }
 
     /// The path's final `Block`-step index, when one terminates the

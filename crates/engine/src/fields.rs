@@ -38,10 +38,13 @@
 //!    update is the same pass with a resolver that regenerates the
 //!    entry text.
 
+use std::sync::Arc;
+
 use crate::Vector;
 use crate::captions::{NumberLook, sequence_name};
 use crate::date_language::MonthForm;
 use crate::nesting::for_each_paragraph_nested;
+use crate::style_ref::StyleRef;
 use crate::tc_fields::CONTENTS_LIST;
 use crate::{
     Block, BlockPath, DateCalendar, DateLanguage, DocumentTree, Field, InlineKind, InlineObject,
@@ -181,6 +184,7 @@ fn switch_argument(keyword: &str, name: &str) -> SwitchArgument {
         "HYPERLINK" => matches!(name, "m" | "n"),
         "DATE" | "TIME" => matches!(name, "h" | "l" | "s" | "u"),
         "SEQ" => matches!(name, "c" | "h" | "n"),
+        "STYLEREF" => matches!(name, "l" | "n" | "p" | "r" | "s" | "t" | "w"),
         "TC" => name == "n",
         _ => false,
     };
@@ -256,6 +260,17 @@ pub enum TypedField {
     },
     NumPages {
         look: NumberLook,
+    },
+    /// Issue #1317 — the number of the section, from 1, and its pages.
+    Section {
+        look: NumberLook,
+    },
+    SectionPages {
+        look: NumberLook,
+    },
+    /// Issue #1317 — `STYLEREF`: a chapter's title or number.
+    StyleRef {
+        code: StyleRef,
     },
     Date {
         picture: Option<String>,
@@ -503,10 +518,20 @@ impl Field {
     pub fn typed(&self) -> TypedField {
         let ins = self.instruction_parsed();
         match ins.keyword.as_str() {
-            "PAGE" | "NUMPAGES" => match NumberLook::of(&ins) {
-                Some(look) if ins.keyword == "PAGE" => TypedField::Page { look },
-                Some(look) => TypedField::NumPages { look },
+            "PAGE" | "NUMPAGES" | "SECTION" | "SECTIONPAGES" => match NumberLook::of(&ins) {
+                Some(look) => match ins.keyword.as_str() {
+                    "PAGE" => TypedField::Page { look },
+                    "NUMPAGES" => TypedField::NumPages { look },
+                    "SECTION" => TypedField::Section { look },
+                    _ => TypedField::SectionPages { look },
+                },
                 /* In a way we do not have: the cached result stands. */
+                None => TypedField::Other {
+                    keyword: ins.keyword,
+                },
+            },
+            "STYLEREF" => match StyleRef::of(&ins) {
+                Some(code) => TypedField::StyleRef { code },
                 None => TypedField::Other {
                     keyword: ins.keyword,
                 },
@@ -591,6 +616,19 @@ impl Field {
 }
 
 impl TypedField {
+    /// Whether it says something else on every page: a number, or the chapter
+    /// the page is in.
+    pub fn is_of_the_page(&self) -> bool {
+        matches!(
+            self,
+            Self::Page { .. }
+                | Self::NumPages { .. }
+                | Self::Section { .. }
+                | Self::SectionPages { .. }
+                | Self::StyleRef { .. }
+        )
+    }
+
     /// [`Field::evaluate_in`] for an already-typed field, so a caller that
     /// dispatches on the kind does not tokenize the instruction twice.
     pub fn evaluate_in(&self, env: &FieldEnv) -> Option<String> {
@@ -605,6 +643,19 @@ impl TypedField {
             TypedField::NumPages { look } => {
                 let total = env.page.as_ref()?.total?;
                 Some(look.write(total, env.language))
+            }
+            TypedField::Section { look } => {
+                let (section, _) = env.page.as_ref()?.texts.section?;
+                Some(look.write(section, env.language))
+            }
+            TypedField::SectionPages { look } => {
+                let (_, pages) = env.page.as_ref()?.texts.section?;
+                Some(look.write(pages, env.language))
+            }
+            TypedField::StyleRef { code } => {
+                let styled = &env.page.as_ref()?.texts.styled;
+                let own = styled.iter().find(|(asked, _)| **asked == *code);
+                own.map(|(_, text)| text.to_string())
             }
             /* Issue #695 — `None` when the picture needs an input the
             environment lacks (a DATE picture with seconds and no clock):
@@ -720,6 +771,32 @@ pub struct PageContext {
     /// Total page count — only known after the whole document has
     /// paginated (`Paginator::finish`).
     pub total: Option<u32>,
+    pub texts: PageTexts,
+}
+
+/// Issue #1317 — what a page can say of itself only once the pages around it
+/// are laid out.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PageTexts {
+    /// The section the page is in, from 1, and how many pages that has.
+    pub section: Option<(u32, u32)>,
+    /// What the `STYLEREF` codes of the headers and footers show on it.
+    pub styled: Vec<(Arc<StyleRef>, Arc<str>)>,
+}
+
+impl PageTexts {
+    pub fn is_empty(&self) -> bool {
+        self.section.is_none() && self.styled.is_empty()
+    }
+
+    /// Those that a field in the text shows too: the title of a page belongs to
+    /// its header and its footer.
+    pub fn of_the_text(&self) -> Self {
+        Self {
+            section: self.section,
+            styled: Vec::new(),
+        }
+    }
 }
 
 /// Everything a field evaluation can depend on. Fully owned so it can
@@ -752,7 +829,18 @@ impl FieldEnv {
     /// Copy of `self` with the page context replaced.
     pub fn with_page(&self, current: Option<(u32, String)>, total: Option<u32>) -> FieldEnv {
         let mut env = self.clone();
-        env.page = Some(PageContext { current, total });
+        env.page = Some(PageContext {
+            current,
+            total,
+            texts: PageTexts::default(),
+        });
+        env
+    }
+
+    /// Issue #1317 — copy of `self` for a page that has these texts.
+    pub fn with_texts(&self, texts: PageTexts) -> FieldEnv {
+        let mut env = self.clone();
+        env.page.get_or_insert_default().texts = texts;
         env
     }
 
@@ -1166,6 +1254,16 @@ pub enum FieldStory<'a> {
 }
 
 impl FieldStory<'_> {
+    /// Whether this is a header or a footer, or a text box in one.
+    pub fn is_in_band(&self) -> bool {
+        use crate::StoryRoot;
+        match self {
+            Self::Header(_) | Self::Footer(_) => true,
+            Self::Body => false,
+            Self::TextBox(at) => matches!(at.root, StoryRoot::Header(_) | StoryRoot::Footer(_)),
+        }
+    }
+
     /// Whether this is a header or footer no edit has reached: a save leaves
     /// its part as the file has it.
     pub fn is_untouched_part(&self, doc: &DocumentTree) -> bool {
@@ -1910,6 +2008,7 @@ mod tests {
             page: Some(PageContext {
                 current: Some((4, "iv".into())),
                 total: Some(12),
+                texts: PageTexts::default(),
             }),
             date: Some((2026, 9, 1)),
             clock: Some((14, 5)),

@@ -218,8 +218,13 @@ pub(crate) fn live(
 }
 
 /// Issue #1006 — let the drawings of `page` say the values `shapes` knows of
-/// it: in the text and beside it, in the bands and in text boxes.
-pub(crate) fn show_values(page: &mut layout::PageBox, shapes: &ShapeContext<'_>) {
+/// it: in the text and beside it and in text boxes; those of a header or a
+/// footer what `of_bands` knows (issue #1317).
+pub(crate) fn show_values(
+    page: &mut layout::PageBox,
+    shapes: &ShapeContext<'_>,
+    of_bands: &ShapeContext<'_>,
+) {
     fn again(drawing: &mut Arc<DrawingBox>, shapes: &ShapeContext<'_>) {
         if let Some(live) = drawing.live.clone() {
             let (width, height) = (live.width_emu, live.height_emu);
@@ -236,27 +241,34 @@ pub(crate) fn show_values(page: &mut layout::PageBox, shapes: &ShapeContext<'_>)
             }
         }
     }
-    fn beside(floats: &mut [layout::FloatBox], shapes: &ShapeContext<'_>) {
-        for float in floats {
-            if let Some(drawing) = &mut float.drawing {
-                again(drawing, shapes);
-            }
-            if let Some(frame) = float.text_box.as_deref_mut() {
-                let mut text = |p: &mut layout::ParagraphBox| in_text(p, shapes);
-                layout::boxes::for_each_paragraph_in_blocks_mut(&mut frame.blocks, &mut text);
-                beside(&mut frame.floats, shapes);
+    fn beside(float: &mut layout::FloatBox, shapes: &ShapeContext<'_>) {
+        if let Some(drawing) = &mut float.drawing {
+            again(drawing, shapes);
+        }
+        if let Some(frame) = float.text_box.as_deref_mut() {
+            let mut text = |p: &mut layout::ParagraphBox| in_text(p, shapes);
+            layout::boxes::for_each_paragraph_in_blocks_mut(&mut frame.blocks, &mut text);
+            for inner in &mut frame.floats {
+                beside(inner, shapes);
             }
         }
     }
     let mut text = |p: &mut layout::ParagraphBox| in_text(p, shapes);
     layout::boxes::for_each_paragraph_in_blocks_mut(&mut page.blocks, &mut text);
-    for band in [&mut page.header, &mut page.footer].into_iter().flatten() {
-        band.for_each_paragraph_mut(&mut text);
-    }
     for notes in [&mut page.footnotes, &mut page.endnotes] {
         notes.for_each_paragraph_mut(&mut text);
     }
-    beside(&mut page.floats, shapes);
+    let mut text = |p: &mut layout::ParagraphBox| in_text(p, of_bands);
+    for band in [&mut page.header, &mut page.footer].into_iter().flatten() {
+        band.for_each_paragraph_mut(&mut text);
+    }
+    for float in &mut page.floats {
+        let shapes = match float.anchor {
+            layout::FloatAnchorRef::Body { .. } => shapes,
+            _ => of_bands,
+        };
+        beside(float, shapes);
+    }
 }
 
 /// The drawing of an object as it is shown. The story of a text box is laid

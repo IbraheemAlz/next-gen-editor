@@ -167,9 +167,13 @@ impl Writer<'_> {
             out.push_str(&run(look, &format!("{text} ")));
         }
         if self.with.fields && self.rng.chance(12) {
-            let kind = *self
+            let kind = match *self
                 .rng
-                .pick(&["PAGE", "NUMPAGES", "SECTIONPAGES", "AUTHOR"]);
+                .pick(&["PAGE", "NUMPAGES", "SECTIONPAGES", "AUTHOR"])
+            {
+                "AUTHOR" if out.len().is_multiple_of(2) => "SECTION",
+                kind => kind,
+            };
             out.push_str(&field(kind, "1"));
         }
         if deep {
@@ -452,9 +456,18 @@ pub(crate) fn varied_document(rng: &mut Rng, blocks: usize, with: With) -> Docum
             r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{rows}</Relationships>"#
         )
     };
-    let band = |what: &str, text: &str| {
+    /* Issue #1317 — and what a page says of the pages around it. */
+    let mut apart = Rng::new(w.rng.0);
+    let mut said = || match apart.below(4) {
+        0 => field("STYLEREF 1", "a title"),
+        1 => field("STYLEREF 1 \\l", "a title") + &field("STYLEREF Quote", "a quote"),
+        2 => field("STYLEREF 1 \\n", "0") + &field("SECTION", "1"),
+        _ => String::new(),
+    };
+    let (in_header, in_footer) = (said(), said());
+    let band = |what: &str, text: &str, more: &str| {
         format!(
-            "<w:{what} {ns}><w:p>{}{}{}{}</w:p></w:{what}>",
+            "<w:{what} {ns}><w:p>{}{}{}{}{more}</w:p></w:{what}>",
             run("", text),
             field("PAGE", "1"),
             run("", " / "),
@@ -490,8 +503,8 @@ pub(crate) fn varied_document(rng: &mut Rng, blocks: usize, with: With) -> Docum
         ("word/numbering.xml", numbering),
         ("word/footnotes.xml", footnotes),
         ("word/endnotes.xml", endnotes),
-        ("word/header1.xml", band("hdr", "Page ")),
-        ("word/footer1.xml", band("ftr", "Sheet ")),
+        ("word/header1.xml", band("hdr", "Page ", &in_header)),
+        ("word/footer1.xml", band("ftr", "Sheet ", &in_footer)),
     ];
     let png = format_docx::test_fixtures::flag_png();
     let mut entries: Vec<(&str, &[u8])> = parts

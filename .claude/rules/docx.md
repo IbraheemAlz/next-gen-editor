@@ -1957,7 +1957,8 @@ Moved to `.claude/rules/doc-import.md`.
   the field. ONE rule says what a reference shows, at the insertion and at F9:
   `reference_value`. What it cannot tell keeps the cached text (text over
   several paragraphs, `\d`, `\* Upper`, `PAGEREF \p`, no layout yet); a
-  target that is gone shows Word's error text. A paragraph number in context
+  target that is gone shows Word's error text. A `STYLEREF` in the text is
+  one of them (`Places::styled`, #1317). A paragraph number in context
   joins the levels above it unless its `lvlText` spells them (`%1.%2`).
 - F9 order, `Engine::updated_references_and_tocs`: `SEQ`, `REF` / `NOTEREF`,
   the tables, then `PAGEREF`. A save updates none of them.

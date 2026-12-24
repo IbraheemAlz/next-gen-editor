@@ -1256,7 +1256,9 @@ fn shows_another_text(doc: &DocumentTree, p: &Paragraph, f: &Field, view: &FindV
     let stored = p.text.get(f.start as usize..f.end as usize);
     let differs = |shown: Option<String>| shown.is_some_and(|s| stored != Some(s.as_str()));
     match f.typed() {
-        TypedField::Page { .. } | TypedField::NumPages { .. } => true,
+        /* The chapter a page is in is a text to look for all the same. */
+        TypedField::StyleRef { .. } => false,
+        typed if typed.is_of_the_page() => true,
         typed @ (TypedField::Date { .. } | TypedField::Time { .. }) => {
             let language = doc.field_language(p, f);
             differs(typed.evaluate_in(&view.env.with_language(language)))

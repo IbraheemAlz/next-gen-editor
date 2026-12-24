@@ -1883,6 +1883,7 @@ fn gen_field_command(u: &mut Unstructured) -> Option<Command> {
                     FieldKind::Date,
                     FieldKind::LongDate,
                     FieldKind::HijriDate,
+                    FieldKind::ChapterTitle,
                 ])
                 .ok()?,
         },

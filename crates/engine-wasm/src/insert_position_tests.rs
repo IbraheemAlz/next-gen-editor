@@ -36,7 +36,7 @@ use bridge::{
 
 const MAX: u32 = u32::MAX;
 
-const KINDS: [FieldKind; 8] = [
+const KINDS: [FieldKind; 9] = [
     FieldKind::Page,
     FieldKind::NumPages,
     FieldKind::Date,
@@ -45,6 +45,7 @@ const KINDS: [FieldKind; 8] = [
     FieldKind::Author,
     FieldKind::LongDate,
     FieldKind::HijriDate,
+    FieldKind::ChapterTitle,
 ];
 
 fn engine_over(text: &str) -> Engine {

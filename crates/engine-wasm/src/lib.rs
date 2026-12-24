@@ -117,6 +117,8 @@ mod open_error;
 mod page_facts;
 /// Issue #860 — the drawings of a text watermark and a horizontal line.
 mod page_marks;
+/// Issue #1317 — the chapter and the section a page is in.
+mod page_texts;
 /// Issue #379 — the content-keyed table layout cache that survives
 /// between paints.
 mod paragraph_cache;
@@ -15057,10 +15059,13 @@ impl Engine {
         /* Issue #83 — the boxes are final: lay every text box's story
         into its content rect. */
         let total = built.0.len();
-        let unframed = reuse.as_ref().map_or(0..total, |r| r.unframed(total));
+        let unframed = match &reuse {
+            Some(r) => r.unframed(total),
+            None => (0..total).collect(),
+        };
         let mut nested_notes = self.attach_text_box_frames(
             &mut built.0,
-            unframed,
+            &unframed,
             &built.1,
             &built.2,
             doc,
@@ -15114,7 +15119,7 @@ impl Engine {
     fn attach_text_box_frames(
         &self,
         pages: &mut [PageBox],
-        unframed: std::ops::Range<usize>,
+        unframed: &[usize],
         fonts: &FontStack,
         paths: &[Vec<EngineBlockPath>],
         doc: &DocumentTree,
@@ -15132,14 +15137,19 @@ impl Engine {
         let band = self.active_story.band().map(|band| band.part);
         let mut notes: Vec<layout::LayoutDegradation> = Vec::new();
         let (env, total) = (self.field_env(), pages.len() as u32);
-        for pi in unframed {
+        for &pi in unframed {
             let page = &mut pages[pi];
             /* Issue #162 — a header's box shows what is composed on every
             page that shows the header. */
             let edited_here = band.as_ref().is_none_or(|part| part.is_on(page));
             let page_number = page.page_number;
             let shown = page.decor.number.clone();
-            let fields = shown.map(|s| env.with_page(Some((page_number, s)), Some(total)));
+            let texts = page.decor.texts.clone();
+            let fields = shown.map(|s| {
+                let env = env.with_page(Some((page_number, s)), Some(total));
+                let of_text = env.with_texts(texts.of_the_text());
+                (of_text, env.with_texts(texts))
+            });
             let page_paths = paths.get(pi).map(Vec::as_slice).unwrap_or(&[]);
             for f in page.floats.iter_mut() {
                 if f.text_box.is_none() {
@@ -15161,6 +15171,10 @@ impl Engine {
                     (Some((_, _, Some((ih, ia)))), Some(c)) => (None, Some((ih, *ia, c))),
                     _ => (None, None),
                 };
+                let fields = fields.as_ref().map(|(of_text, of_bands)| match f.anchor {
+                    layout::FloatAnchorRef::Body { .. } => of_text,
+                    _ => of_bands,
+                });
                 let mut frame_notes = Vec::new();
                 lay_text_box_frame(
                     f,
@@ -15170,7 +15184,7 @@ impl Engine {
                         scale,
                         sctx,
                         page_number,
-                        fields: fields.as_ref(),
+                        fields,
                     },
                     &mut cache,
                     comp,
@@ -15184,15 +15198,15 @@ impl Engine {
                     n
                 }));
             }
-            if let Some(fields) = &fields {
-                let shapes = shape_layout::ShapeContext {
+            if let Some((of_text, of_bands)) = &fields {
+                let shapes = |fields| shape_layout::ShapeContext {
                     fonts,
                     cfg: &cfg,
                     scale,
                     sctx,
                     fields: Some(fields),
                 };
-                shape_layout::show_values(page, &shapes);
+                shape_layout::show_values(page, &shapes(of_text), &shapes(of_bands));
             }
         }
         notes
@@ -15341,14 +15355,11 @@ impl Engine {
         needs the FINAL page total; a culled build would resolve it
         against a partial count. Force full layout for such documents
         (Word paginates fully for its page counts too). */
-        let has_numpages = field_layout::needs_page_total(&doc.blocks) || {
-            let mut found = false;
-            doc.for_each_referenced_story(&mut |_, _, blocks| {
-                found = found || field_layout::needs_page_total(blocks);
-            });
-            found
+        let asked = match &reuse {
+            Some(r) => r.asked(),
+            None => page_texts::Asked::of(&doc, None),
         };
-        let cull_budget = if has_numpages {
+        let cull_budget = if asked.needs_every_page() {
             None
         } else {
             target_y.map(|y| y + runway)
@@ -16154,6 +16165,14 @@ impl Engine {
         /* Issue #922 — what is left to do is done for the pages laid out
         just now; the others have it behind them. */
         let total = emitted_pages.len();
+        /* Issue #1317 — and what they say of the pages around them. */
+        let texts = match mode {
+            FieldMode::Codes => Vec::new(),
+            _ => asked.texts_of(&doc, &sections, &emitted_pages, &emitted_paths),
+        };
+        if let Some(r) = reuse.as_mut() {
+            r.retitle(&asked, &emitted_pages, &texts);
+        }
         if reuse.as_mut().is_some_and(|r| !r.settle(total)) {
             let info = LazyLayoutInfo {
                 is_full_layout: false,
@@ -16164,7 +16183,11 @@ impl Engine {
             };
             return Ok((Vec::new(), font_stack, Vec::new(), info));
         }
+        for (page, texts) in emitted_pages.iter_mut().zip(texts) {
+            page.decor.texts = texts;
+        }
         let fresh = reuse.as_ref().map_or(0..total, |r| r.fresh(total));
+        let retitled = reuse.as_ref().map_or(Vec::new(), |r| r.retitled());
         let mut notes = incremental_layout::PassNotes {
             flow: degradations,
             sink: drain_layout_notes(),
@@ -16173,8 +16196,14 @@ impl Engine {
         /* Issue #876 — each section's paginator counted its own pages;
         NUMPAGES is the document's, the blank sheets included. */
         if mode != FieldMode::Codes {
-            let fresh = &mut emitted_pages[fresh.clone()];
-            layout::stamp_page_count(fresh, total as u32, doc.text_language());
+            let language = doc.text_language();
+            let mut stamp = |pages: std::ops::Range<usize>| {
+                layout::stamp_page_count(&mut emitted_pages[pages], total as u32, language);
+            };
+            stamp(fresh.clone());
+            for &page in &retitled {
+                stamp(page..page + 1);
+            }
         }
         /* Issue #43 — the paginator stamped every field's resolved
         value into `LayoutField::evaluated_text`, but painted glyphs
@@ -16208,6 +16237,11 @@ impl Engine {
             reshape_body_fields(emitted, paths, sctx, &mut relay);
             let said = drain_layout_notes().into_iter();
             notes.pages.extend(said.map(|note| (page, note)));
+        }
+        /* Their notes are the last layout's. */
+        for page in retitled {
+            reshape_band_fields(&mut emitted_pages[page], sctx, &mut relay, composed);
+            let _ = drain_layout_notes();
         }
         let wanted = relay.wanted;
         drop(cache);
@@ -17691,17 +17725,19 @@ impl Engine {
                 /* Issue #1119 — one result for a number that is another one on
                 every page: Word works it out when it opens the file, so a
                 save writes none into a part nobody edited. */
-                engine::TypedField::Page { .. } | engine::TypedField::NumPages { .. }
-                    if !regenerate_tocs && site.story.is_untouched_part(doc) =>
+                _ if typed.is_of_the_page()
+                    && !regenerate_tocs
+                    && site.story.is_untouched_part(doc) =>
                 {
                     None
                 }
-                engine::TypedField::Page { .. } | engine::TypedField::NumPages { .. } => {
-                    page_values
-                        .get_or_insert_with(|| self.page_field_values_of(doc))
-                        .get(&(story_key(&site.story), site.path.clone(), site.index))
-                        .cloned()
-                }
+                /* Issue #1317 — in the text it is a reference, and updated
+                like one. */
+                engine::TypedField::StyleRef { .. } if !site.story.is_in_band() => None,
+                _ if typed.is_of_the_page() => page_values
+                    .get_or_insert_with(|| self.page_field_values_of(doc))
+                    .get(&(story_key(&site.story), site.path.clone(), site.index))
+                    .cloned(),
                 /* Issue #782 — names in the language of the result's run. */
                 engine::TypedField::Date { .. } | engine::TypedField::Time { .. } => typed
                     .evaluate_in(
@@ -21975,11 +22011,19 @@ impl Engine {
             bridge::FieldKind::Author => ("AUTHOR", self.review_author.as_str()),
             bridge::FieldKind::LongDate => ("DATE \\@ \"d MMMM yyyy\"", "1/1/2026"),
             bridge::FieldKind::HijriDate => ("DATE \\u \\@ \"d MMMM yyyy\"", "1/1/1448"),
+            /* Issue #1317 — by its number: the style's name is another one
+            in every language of Word. */
+            bridge::FieldKind::ChapterTitle => ("STYLEREF 1", "1"),
         };
         let cached = story
             .as_ref()
             .unwrap_or_else(|| self.undo.current())
             .inserted_field_value(&to_engine_pos(at.clone()), instruction, &self.field_env())
+            .or_else(|| {
+                let (home, at) = (self.live_story(), to_engine_pos(at.clone()));
+                let doc = self.undo.current();
+                doc.inserted_style_ref_value(&home, &at, instruction)
+            })
             .unwrap_or_else(|| placeholder.to_string());
         /* `at.offset` is the snapped offset (<= the paragraph's byte
         length), so the sums below are bounded by memory that exists and
