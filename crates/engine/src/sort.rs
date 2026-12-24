@@ -77,7 +77,7 @@ mod tests {
                 let mut sorted = items.clone();
                 by(&mut sorted, |a, b| b.0.cmp(&a.0));
                 expected = items.clone();
-                expected.sort_by(|a, b| b.0.cmp(&a.0));
+                expected.sort_by_key(|(key, _)| std::cmp::Reverse(*key));
                 assert_eq!(sorted, expected);
                 let mut sorted = items.clone();
                 natural(&mut sorted);
