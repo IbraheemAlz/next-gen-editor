@@ -416,6 +416,12 @@ pub mod style_gallery;
 #[cfg(test)]
 mod style_gallery_tests;
 pub use style_gallery::{GalleryEntry, StyleGallery, style_display_name};
+/// Issues #1298 / #1299 — a style made from formatted text, or brought to
+/// match it.
+mod own_styles;
+#[cfg(test)]
+mod own_styles_tests;
+pub use own_styles::{NewStyle, StyleKind, StyleRefusal};
 mod style_reset;
 #[cfg(test)]
 mod style_reset_tests;

@@ -461,7 +461,11 @@ impl DocumentTree {
         }
         let mut out = self.with_story_blocks(at, blocks)?;
         out.take_shared(edited);
-        Some(out)
+        /* Issue #1299 — a style changed in the story is on every page. */
+        Some(match self.styles.same(&edited.styles) {
+            true => out,
+            false => out.with_styles_applied(),
+        })
     }
 
     /// The story at `at` as a tree of its own ([`Self::rooted_in`]); `None`

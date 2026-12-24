@@ -59,8 +59,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::builtin_styles::BUILTIN_PARAGRAPH_STYLES;
-use crate::char_styles::{DEFAULT_CHARACTER_STYLE, OFFERED_CHARACTER_STYLES};
-use crate::{DocumentTree, SpanStyle};
+use crate::char_styles::{CharacterStyle, DEFAULT_CHARACTER_STYLE, OFFERED_CHARACTER_STYLES};
+use crate::{DocumentTree, ParagraphStyle, SpanStyle};
 
 /// Word's `w:defUIPriority` (every Word template's `<w:latentStyles>`): the
 /// priority of a style that names none and has no built-in exception.
@@ -253,6 +253,23 @@ fn builtin_ui_name(name: &str) -> Option<String> {
     Some(shown.to_owned())
 }
 
+/// Issue #1298 — whether Word has a style of its own by the name `name`, as a
+/// file or as a menu spells it. The ones neither table lists are of no
+/// consequence: a style of one's own is then what Word shows under the name.
+pub fn is_builtin_name(name: &str) -> bool {
+    let shown = [
+        "no list",
+        "comment text",
+        "comment subject",
+        "comment reference",
+        "macro text",
+    ];
+    builtin_entry(name.trim()).is_some()
+        || builtin_character_entry(name.trim()).is_some()
+        || builtin_ui_name(name).is_some()
+        || shown.contains(&name.trim().to_ascii_lowercase().as_str())
+}
+
 /// The name a style menu shows for the style `id` whose `<w:name>` is
 /// `name` (empty when it has none): a lowercase Word built-in name in
 /// Word's UI spelling (`heading 1` → `Heading 1`, `annotation text` →
@@ -298,7 +315,7 @@ pub struct GalleryEntry {
 impl DocumentTree {
     /// Every paragraph-style id some paragraph of the document names,
     /// whatever story it stands in.
-    fn used_paragraph_styles(&self) -> std::collections::HashSet<&str> {
+    pub(crate) fn used_paragraph_styles(&self) -> std::collections::HashSet<&str> {
         let mut used = std::collections::HashSet::new();
         self.for_each_paragraph_anywhere(&mut |p| used.extend(p.style_id.as_deref()));
         used
@@ -310,7 +327,10 @@ impl DocumentTree {
         let used = self.used_paragraph_styles();
         let cascade = self.style_cascade();
         let default_id = cascade.default_style().map(|s| s.id.as_str());
-        let any_quick = self.styles.values().any(|s| s.gallery.q_format);
+        /* A style of one's own in a document that marks none (issue #1298)
+        says nothing of Word's. */
+        let marked = |s: &ParagraphStyle| s.gallery.q_format && builtin_entry(&s.name).is_some();
+        let any_quick = self.styles.values().any(marked);
         let mut rows: Vec<(i32, GalleryEntry)> = Vec::new();
         for style in self.styles.values() {
             let g = style.gallery;
@@ -318,11 +338,7 @@ impl DocumentTree {
                 continue;
             }
             let builtin = builtin_entry(&style.name);
-            let quick = if any_quick {
-                g.q_format
-            } else {
-                builtin.is_some_and(|(_, quick)| quick)
-            };
+            let quick = g.q_format || !any_quick && builtin.is_some_and(|(_, quick)| quick);
             let priority = g
                 .ui_priority
                 .or(builtin.map(|(priority, _)| priority))
@@ -416,7 +432,9 @@ impl DocumentTree {
             doc = doc.with_char_style_for(id).0;
         }
         let used = self.named_character_styles();
-        let any_quick = self.char_styles.values().any(|s| s.gallery.q_format);
+        let marked =
+            |s: &CharacterStyle| s.gallery.q_format && builtin_character_entry(&s.name).is_some();
+        let any_quick = self.char_styles.values().any(marked);
         let cascade = doc.style_cascade();
         let body = cascade.run(&doc.style_run_defaults, None);
         let mut rows: Vec<(i32, GalleryEntry)> = Vec::new();
@@ -436,11 +454,7 @@ impl DocumentTree {
                 GalleryEntry {
                     id: style.id.clone(),
                     name: style_display_name(&style.id, &style.name),
-                    quick: if any_quick {
-                        g.q_format
-                    } else {
-                        builtin.is_some_and(|(_, quick)| quick)
-                    },
+                    quick: g.q_format || !any_quick && builtin.is_some_and(|(_, quick)| quick),
                     latent: !self.char_styles.contains_key(&style.id),
                     is_default: style.is_default,
                     character_half: None,

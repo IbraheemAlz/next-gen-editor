@@ -1,0 +1,393 @@
+//! Issues #1298 / #1299 — a style made from the selection, and one brought to
+//! match it: through the dispatcher, in every story, in the file, in review
+//! mode and in a replay after a crash.
+
+use super::*;
+use crate::review_record_tests::{caret, check, done, letter, open, p, parts, save, track};
+use crate::story_tab_tests::apply;
+use bridge::{ErrorKind, HeaderFooterArea, StyleKind};
+
+const RED: Color = Color {
+    r: 255,
+    g: 0,
+    b: 0,
+    a: 255,
+};
+
+fn select(e: &mut Engine, from: (u32, u32), to: (u32, u32)) {
+    let (start, end) = (bpos_top(from.0, from.1), bpos_top(to.0, to.1));
+    let range = BridgeLogicalRange {
+        start,
+        end: end.clone(),
+    };
+    done(apply(e, Command::SetSelection { range, caret: end }));
+}
+
+/// The selection red and 20 pt.
+fn paint_red(e: &mut Engine) {
+    let attrs = TextAttrsPatch {
+        color: Some(RED),
+        font_size: Some(20.0),
+        ..Default::default()
+    };
+    done(apply(e, Command::ApplyFormatting { range: None, attrs }));
+}
+
+fn new_style(name: &str, kind: StyleKind) -> Command {
+    Command::NewStyle {
+        name: name.into(),
+        kind,
+        based_on: None,
+        next: None,
+    }
+}
+
+fn update(style_id: &str) -> Command {
+    Command::UpdateStyle {
+        style_id: style_id.into(),
+    }
+}
+
+fn shape(e: &Engine) -> u64 {
+    let (pages, ..) = e.build_pages(1.0, false, None).expect("layout");
+    layout::geometry_fingerprint(&pages)
+}
+
+/// The names the style menu lists, and what it says of the selection.
+fn gallery(e: &mut Engine) -> (Vec<String>, bool) {
+    match apply(e, Command::GetStyleGallery) {
+        Event::StyleGallery {
+            paragraph_styles,
+            character_styles,
+            part_of_paragraph,
+        } => {
+            let rows = paragraph_styles.into_iter().chain(character_styles);
+            (rows.map(|r| r.name).collect(), part_of_paragraph)
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+fn paragraph(e: &Engine, block: u32) -> engine::Paragraph {
+    e.undo
+        .current()
+        .nth_paragraph(block)
+        .expect("a paragraph")
+        .clone()
+}
+
+fn kind_of(evt: Event) -> Option<ErrorKind> {
+    match evt {
+        Event::Error { kind, .. } => kind,
+        other => panic!("no refusal: {other:?}"),
+    }
+}
+
+/// The document has no `styles.xml`.
+#[test]
+fn a_style_made_from_a_paragraph_is_in_the_gallery_and_in_the_file() {
+    let mut e = open(&letter());
+    select(&mut e, (0, 0), (0, 20));
+    paint_red(&mut e);
+    let align = Command::SetParagraphAlign {
+        range: None,
+        align: BridgeAlignment::Center,
+    };
+    done(apply(&mut e, align));
+    let (look, steps) = (shape(&e), e.undo.current_step());
+    done(apply(
+        &mut e,
+        new_style(" Lead text ", StyleKind::Paragraph),
+    ));
+    let made = paragraph(&e, 0);
+    assert_eq!(made.style_id.as_deref(), Some("Leadtext"));
+    assert!(made.spans.is_empty());
+    assert_eq!(made.direct_overrides, engine::ParaProperties::default());
+    assert_eq!(shape(&e), look, "nothing moves");
+    let listed = gallery(&mut e).0;
+    assert!(listed.contains(&"Lead text".to_owned()), "{listed:?}");
+
+    let saved = save(&mut e);
+    let styles = &parts(&saved)["word/styles.xml"];
+    let style = "<w:style w:type=\"paragraph\" w:customStyle=\"1\" w:styleId=\"Leadtext\">\
+                 <w:name w:val=\"Lead text\"/><w:basedOn w:val=\"Normal\"/>\
+                 <w:link w:val=\"LeadtextChar\"/><w:uiPriority w:val=\"1\"/><w:qFormat/>";
+    assert!(styles.contains(style), "{styles}");
+    let mut again = open(&saved);
+    assert_eq!(shape(&again), look);
+    assert_eq!(gallery(&mut again).0, listed);
+    assert_eq!(parts(&save(&mut again)), parts(&saved));
+
+    apply(&mut e, Command::Undo);
+    assert_eq!(e.undo.current_step(), steps, "one step");
+    assert!(e.undo.current().styles.get("Leadtext").is_none());
+    apply(&mut e, Command::Redo);
+    assert_eq!(paragraph(&e, 0).style_id.as_deref(), Some("Leadtext"));
+}
+
+#[test]
+fn a_bare_caret_is_its_word_its_paragraph_and_what_is_typed_there() {
+    let mut e = open(&letter());
+    /* What is armed for typing is a part of the look. */
+    caret(&mut e, 0, 6);
+    paint_red(&mut e);
+    done(apply(&mut e, new_style("Armed", StyleKind::Paragraph)));
+    assert_eq!(paragraph(&e, 0).style_id.as_deref(), Some("Armed"));
+    let run = e.undo.current().styles["Armed"].run.clone();
+    assert_eq!(
+        run.font_size, None,
+        "the paragraph has text: it says the look"
+    );
+    /* The word at the caret takes a character style. */
+    caret(&mut e, 0, 6);
+    done(apply(&mut e, new_style("Word", StyleKind::Character)));
+    let made = paragraph(&e, 0);
+    let named = |at: u32| made.style_at(at).char_style;
+    assert_eq!(
+        [named(3), named(4), named(8), named(9)],
+        [None, Some("Word".to_owned()), Some("Word".to_owned()), None]
+    );
+    assert!(!gallery(&mut e).1, "a caret is no part of a text");
+    select(&mut e, (0, 4), (0, 9));
+    assert!(gallery(&mut e).1);
+    select(&mut e, (0, 0), (0, 20));
+    assert!(!gallery(&mut e).1, "all of it");
+}
+
+#[test]
+fn a_name_no_style_can_have_changes_nothing() {
+    let mut e = open(&letter());
+    select(&mut e, (1, 0), (1, 4));
+    done(apply(&mut e, new_style("Mine", StyleKind::Character)));
+    let (steps, before) = (e.undo.current_step(), parts(&save(&mut e)));
+    for (name, why) in [
+        ("", ErrorKind::StyleNameInvalid),
+        ("one, two", ErrorKind::StyleNameInvalid),
+        ("MINE", ErrorKind::StyleNameTaken),
+        ("heading 2", ErrorKind::StyleNameTaken),
+        ("Table Grid", ErrorKind::StyleNameTaken),
+    ] {
+        for kind in [StyleKind::Paragraph, StyleKind::Character] {
+            assert_eq!(
+                kind_of(apply(&mut e, new_style(name, kind))),
+                Some(why),
+                "{name}"
+            );
+        }
+    }
+    let unknown = Command::NewStyle {
+        name: "Other".into(),
+        kind: StyleKind::Paragraph,
+        based_on: Some("Nowhere".into()),
+        next: None,
+    };
+    assert_eq!(
+        kind_of(apply(&mut e, unknown)),
+        Some(ErrorKind::NoSuchTarget)
+    );
+    assert_eq!(
+        kind_of(apply(&mut e, update("Nowhere"))),
+        Some(ErrorKind::NoSuchTarget)
+    );
+    assert_eq!(
+        (e.undo.current_step(), parts(&save(&mut e))),
+        (steps, before)
+    );
+}
+
+/// Two hundred styles of a file from Word, a header and a footnote.
+fn long_table_of_styles() -> Vec<u8> {
+    let mut styles = String::from("<w:latentStyles w:count=\"376\"/>");
+    for n in 0..200 {
+        styles += &format!(
+            "<w:style w:type=\"paragraph\" w:customStyle=\"1\" w:styleId=\"S{n}\">\
+             <w:name w:val=\"House {n}\"/><w:rsid w:val=\"00AB{n:04}\"/>\
+             <w:pPr><w:spacing w:after=\"{n}\"/></w:pPr></w:style>\n"
+        );
+    }
+    let styled = |id: &str, text: &str| {
+        let ppr = format!("<w:pPr><w:pStyle w:val=\"{id}\"/></w:pPr>");
+        format!("<w:p>{ppr}<w:r><w:t>{text}</w:t></w:r></w:p>")
+    };
+    let body = styled("S7", "seven") + &p("plain") + &styled("S7", "seven again");
+    format_docx::test_fixtures::package_with_styles(&body, "", &styles)
+}
+
+#[test]
+fn a_long_table_of_styles_changes_only_where_the_new_one_stands() {
+    const STYLES: &str = "word/styles.xml";
+    let source = long_table_of_styles();
+    let before = parts(&source);
+    let mut e = open(&source);
+    select(&mut e, (1, 0), (1, 5));
+    paint_red(&mut e);
+    done(apply(&mut e, new_style("خط أحمر", StyleKind::Paragraph)));
+    assert_eq!(paragraph(&e, 1).style_id.as_deref(), Some("Style1"));
+    let saved = parts(&save(&mut e));
+    let head = before[STYLES].strip_suffix("</w:styles>").expect("the end");
+    let added = saved[STYLES].strip_prefix(head).expect("the source stays");
+    assert_eq!(
+        added.matches("<w:style ").count(),
+        4,
+        "Normal, the style, its half, its parent"
+    );
+    /* One of them brought to match: its own bytes, nothing else. */
+    let mut e = open(&source);
+    select(&mut e, (0, 0), (0, 5));
+    paint_red(&mut e);
+    done(apply(&mut e, update("S7")));
+    let (first, last) = (paragraph(&e, 0), paragraph(&e, 2));
+    assert_eq!((first.spans.len(), last.spans.len()), (0, 0));
+    let saved = parts(&save(&mut e));
+    assert_eq!(saved["word/document.xml"], before["word/document.xml"]);
+    let changed = saved[STYLES].split_inclusive("</w:style>");
+    let changed: Vec<&str> = changed.filter(|s| !before[STYLES].contains(s)).collect();
+    assert_eq!(changed.len(), 1, "{changed:?}");
+    let kept = "<w:name w:val=\"House 7\"/><w:rsid w:val=\"00AB0007\"/>";
+    assert!(
+        changed[0].contains(kept) && changed[0].contains("FF0000"),
+        "{changed:?}"
+    );
+}
+
+#[test]
+fn a_style_updated_in_a_header_reaches_the_body() {
+    let mut e = open(&long_table_of_styles());
+    let area = HeaderFooterArea::Header;
+    let enter = Command::EnterHeaderFooter {
+        page: 0,
+        area,
+        slot: None,
+    };
+    done(apply(&mut e, enter.clone()));
+    done(apply(
+        &mut e,
+        Command::InsertText {
+            at: None,
+            text: "head".into(),
+        },
+    ));
+    select(&mut e, (0, 0), (0, 4));
+    paint_red(&mut e);
+    done(apply(&mut e, new_style("Head", StyleKind::Paragraph)));
+    done(apply(&mut e, update("S7")));
+    assert!(e.story_active());
+    let leave = Command::ExitHeaderFooter;
+    done(apply(&mut e, leave));
+    let body = paragraph(&e, 0);
+    let run = e
+        .undo
+        .current()
+        .resolve_text_style(body.style_id.as_deref(), None);
+    assert_eq!(run.color, Some([255, 0, 0, 255]));
+    let look = shape(&e);
+    let saved = save(&mut e);
+    assert_eq!(shape(&open(&saved)), look);
+    assert!(gallery(&mut e).0.contains(&"Head".to_owned()));
+}
+
+#[test]
+fn an_update_is_one_step_and_the_same_again_is_none() {
+    let mut e = open(&long_table_of_styles());
+    select(&mut e, (0, 0), (0, 5));
+    paint_red(&mut e);
+    let steps = e.undo.current_step();
+    done(apply(&mut e, update("S7")));
+    let updated = e.undo.current_step();
+    assert_ne!(updated, steps);
+    done(apply(&mut e, update("S7")));
+    assert_eq!(e.undo.current_step(), updated, "nothing left to change");
+    apply(&mut e, Command::Undo);
+    assert_eq!(e.undo.current_step(), steps);
+    /* A built-in style nobody has used is made so. */
+    done(apply(&mut e, update("Heading3")));
+    let made = paragraph(&e, 0);
+    assert_eq!(made.style_id.as_deref(), Some("Heading3"));
+    let style = &e.undo.current().styles["Heading3"];
+    assert_eq!(style.run.color, Some([255, 0, 0, 255]));
+}
+
+/// The text's change of style is recorded, the definition is not.
+#[test]
+fn a_new_style_is_recorded_as_a_change_of_the_text() {
+    let whole = |e: &mut Engine| select(e, (1, 0), (1, 19));
+    check(&letter(), &|e| {
+        whole(e);
+        done(apply(e, new_style("Own", StyleKind::Paragraph)));
+    });
+    check(&letter(), &|e| {
+        select(e, (1, 0), (1, 4));
+        done(apply(e, new_style("Own", StyleKind::Character)));
+    });
+    check(&letter(), &|e| {
+        select(e, (0, 0), (2, 5));
+        done(apply(e, new_style("Own", StyleKind::Paragraph)));
+    });
+}
+
+#[test]
+fn an_updated_style_leaves_no_record_where_the_text_was_in_it() {
+    let mut e = open(&long_table_of_styles());
+    track(&mut e, true);
+    select(&mut e, (1, 0), (1, 5));
+    done(apply(&mut e, update("S7")));
+    let records = e.undo.stored().revision_entries().len();
+    assert!(records > 0, "the paragraph has another style now");
+    done(apply(&mut e, Command::RejectAllRevisions));
+    assert_eq!(paragraph(&e, 1).style_id, None);
+}
+
+/// `Command::Recover` replays without layout and without fonts.
+#[test]
+fn a_replay_makes_the_same_styles() {
+    let run = |e: &mut Engine| {
+        select(e, (0, 0), (0, 20));
+        let attrs = TextAttrsPatch {
+            color: Some(RED),
+            ..Default::default()
+        };
+        for cmd in [
+            Command::ApplyFormatting { range: None, attrs },
+            new_style("Lead", StyleKind::Paragraph),
+            Command::SetSelection {
+                range: BridgeLogicalRange {
+                    start: bpos_top(1, 0),
+                    end: bpos_top(1, 4),
+                },
+                caret: bpos_top(1, 4),
+            },
+            new_style("Key", StyleKind::Character),
+            update("Lead"),
+        ] {
+            apply(e, cmd);
+        }
+    };
+    let mut e = open(&letter());
+    run(&mut e);
+    let mut replayed = open(&letter());
+    replayed.layout_cfg = None;
+    replayed.fonts.clear();
+    run(&mut replayed);
+    let (a, b) = (e.undo.current(), replayed.undo.current());
+    assert_eq!(format!("{a:?}"), format!("{b:?}"));
+    assert!(a.styles.contains_key("Lead") && a.char_styles.contains_key("Key"));
+}
+
+/// Text whose control locks its content gives nothing into a style.
+#[test]
+fn locked_text_stays_as_it_is() {
+    let locked = "<w:sdt><w:sdtPr><w:id w:val=\"7\"/><w:lock w:val=\"contentLocked\"/><w:text/>\
+                  </w:sdtPr><w:sdtContent><w:r><w:rPr><w:b/></w:rPr><w:t>fixed</w:t></w:r>\
+                  </w:sdtContent></w:sdt>";
+    let body = format!("<w:p><w:r><w:t>Name: </w:t></w:r>{locked}</w:p>");
+    let source = format_docx::test_fixtures::package_with_styles(&body, "", "");
+    let mut e = open(&source);
+    select(&mut e, (0, 7), (0, 10));
+    let steps = e.undo.current_step();
+    let refused = Some(ErrorKind::ControlContentLocked);
+    for kind in [StyleKind::Paragraph, StyleKind::Character] {
+        assert_eq!(kind_of(apply(&mut e, new_style("Own", kind))), refused);
+    }
+    assert_eq!(kind_of(apply(&mut e, update("Heading1"))), refused);
+    assert_eq!(e.undo.current_step(), steps);
+}

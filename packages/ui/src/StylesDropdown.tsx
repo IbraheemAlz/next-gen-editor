@@ -36,13 +36,10 @@
  * snappy UX, which lasts until the engine's reply is in: the read-back it
  * carries is the truth (a refusal changed nothing).
  *
- * **Issue #21** — each row of a style the document defines carries a
- * hover/focus-revealed ✎ edit button that opens `StyleEditDialog` for
- * that id instead of applying it; the dialog dispatches
- * `Command::ModifyStyle` to mutate the style DEFINITION (the engine
- * re-cascades every dependent paragraph and regenerates styles.xml on
- * save). A latent built-in has no definition to edit until applying
- * it materializes one (#785).
+ * **Issues #21 / #1299** — each row has a menu of its own (`StyleRow`):
+ * the style takes the look of the selected text, or `StyleEditDialog` opens
+ * for it. **Issue #1298** — "Create a style" at the end of the list makes one
+ * from the selected text (`NewStyleDialog`).
  */
 import {
     createEffect,
@@ -65,8 +62,10 @@ import {
 } from '@nge/core';
 import { createMenu } from './createMenu';
 import { Chevron, Icon } from './icons';
+import { NewStyleDialog } from './NewStyleDialog';
 import { protectionGate } from './protectionGate';
 import { StyleEditDialog } from './StyleEditDialog';
+import { StyleRow } from './StyleRow';
 import { previewCss, styleMenuModel } from './styleMenuModel';
 import './StylesDropdown.css';
 
@@ -91,12 +90,15 @@ export const StylesDropdown: Component = () => {
         { entry: StyleGalleryEntry; character: boolean } | undefined
     >(undefined);
 
+    const [creating, setCreating] = createSignal(false);
+
     const ready = () => state.selection() !== undefined;
     /* Issue #449 - APPLY_STYLE / MODIFY_STYLE are refused by every
        protection mode; a character style is run formatting, which a
        "tracked changes only" document admits. */
     const gate = protectionGate(state, 'applyStyle', 'modifyStyle');
     const characterGate = protectionGate(state, 'applyCharacterStyle');
+    const newGate = protectionGate(state, 'newStyle');
     const locked = () => gate.locked() && characterGate.locked();
 
     const atCaret = (): AtCaret => ({
@@ -169,22 +171,6 @@ export const StylesDropdown: Component = () => {
         return mac ? `Meta+Alt+${digit}` : `Control+Alt+${digit}`;
     };
 
-    const EditButton = (props: { entry: StyleGalleryEntry; character: boolean }) => (
-        <button
-            class="nge-styles__edit"
-            type="button"
-            role="menuitem"
-            aria-label={`Edit style ${props.entry.name}`}
-            disabled={gate.locked()}
-            title={gate.title(`Edit the "${props.entry.name}" style definition`)}
-            onClick={() => {
-                menu.close();
-                setEditTarget({ entry: props.entry, character: props.character });
-            }}
-        >
-            <Icon name="edit" size={16} />
-        </button>
-    );
     const builtInTitle = (entry: StyleGalleryEntry) =>
         entry.latent ? `${entry.name} (Word built-in)` : '';
     /* Rows are keyed by POSITION (`<Index>`): opening the menu re-asks the
@@ -192,7 +178,11 @@ export const StylesDropdown: Component = () => {
        since) updates the rows in place instead of re-creating them, so the
        item the menu focused on open keeps the focus. */
     const Row = (props: { entry: Accessor<StyleGalleryEntry> }) => (
-        <li role="none" class="nge-styles__row">
+        <StyleRow
+            menu={menu}
+            entry={props.entry()}
+            onEdit={() => setEditTarget({ entry: props.entry(), character: false })}
+        >
             <button
                 class="nge-styles__item"
                 type="button"
@@ -215,13 +205,15 @@ export const StylesDropdown: Component = () => {
                     )}
                 </Show>
             </button>
-            <Show when={!props.entry().latent}>
-                <EditButton entry={props.entry()} character={false} />
-            </Show>
-        </li>
+        </StyleRow>
     );
     const CharacterRow = (props: { entry: Accessor<StyleGalleryEntry> }) => (
-        <li role="none" class="nge-styles__row">
+        <StyleRow
+            menu={menu}
+            entry={props.entry()}
+            character
+            onEdit={() => setEditTarget({ entry: props.entry(), character: true })}
+        >
             <button
                 class="nge-styles__item"
                 type="button"
@@ -240,10 +232,7 @@ export const StylesDropdown: Component = () => {
                     {props.entry().name}
                 </span>
             </button>
-            <Show when={!props.entry().latent && !props.entry().is_default}>
-                <EditButton entry={props.entry()} character={true} />
-            </Show>
-        </li>
+        </StyleRow>
     );
 
     return (
@@ -295,8 +284,34 @@ export const StylesDropdown: Component = () => {
                     <li role="none" class="nge-styles__note">
                         A character style formats the selected text, the others whole paragraphs.
                     </li>
+                    <li role="none" class="nge-styles__create">
+                        <button
+                            class="nge-menu__item"
+                            type="button"
+                            role="menuitem"
+                            data-nge-command="NEW_STYLE"
+                            disabled={newGate.locked()}
+                            title={newGate.title('A new style with the look of the selected text')}
+                            onClick={() => {
+                                menu.close();
+                                setCreating(true);
+                            }}
+                        >
+                            <Icon name="plus" size={16} />
+                            Create a style…
+                        </button>
+                    </li>
                 </ul>
             </Show>
+            <NewStyleDialog
+                open={creating()}
+                paragraphStyle={model().paragraphLabel}
+                characterStyle={model().characterLabel}
+                onClose={() => {
+                    setCreating(false);
+                    refresh();
+                }}
+            />
             <Show when={editTarget()}>
                 {(t) => (
                     <StyleEditDialog

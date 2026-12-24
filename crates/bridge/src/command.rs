@@ -6,8 +6,8 @@ use tsify_next::Tsify;
 use crate::common::{
     Alignment, BlockPath, BridgeColumn, BridgePageMargins, BridgeWatermark, Color, ControlValue,
     Direction, DocFormat, FontPriority, ImageWrapMode, LogicalPos, LogicalRange, PaperSize,
-    PictureFraming, PictureOffset, PictureSize, Point, Rect, RendererDowngrade, TextBoxHop,
-    ThemeColor, UnderlineStyle, VerticalScript,
+    PictureFraming, PictureOffset, PictureSize, Point, Rect, RendererDowngrade, StyleKind,
+    TextBoxHop, ThemeColor, UnderlineStyle, VerticalScript,
 };
 use crate::password::Password;
 use crate::review::{ChangeTarget, MarkupView};
@@ -2071,6 +2071,35 @@ pub enum Command {
         scale: Option<f32>,
         /// Pale, so that the text on it can be read.
         washout: bool,
+    },
+    /// Issue #1298 — a style of the user's own, made from the formatting of
+    /// the engine's LIVE selection (a bare caret: its paragraph) and put on it:
+    /// the text looks as before and has that formatting from the style. One
+    /// undo step; review mode records the change of the text. Replies
+    /// [`crate::Event::SelectionChanged`]; `StyleNameInvalid` or
+    /// `StyleNameTaken` for a name it cannot have, `NoSuchTarget` when
+    /// `based_on` or `next` names no style.
+    NewStyle {
+        name: String,
+        kind: StyleKind,
+        /// An id of [`crate::Event::StyleGallery`]; absent: the style the text
+        /// is in.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        based_on: Option<String>,
+        /// The style of the paragraph Enter makes after one in this style;
+        /// absent: the style itself.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        next: Option<String>,
+    },
+    /// Issue #1299 — "Update <style> to match selection": the paragraph or
+    /// character style `style_id` takes the look of the live selection, all
+    /// text in it follows, and the selection is put into it. One undo step,
+    /// none when it matches already. Replies
+    /// [`crate::Event::SelectionChanged`]; `NoSuchTarget` for an unknown id.
+    UpdateStyle {
+        style_id: String,
     },
 }
 

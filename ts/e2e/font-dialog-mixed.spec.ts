@@ -1,5 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { boot, burst, ribbonTool, settle } from './helpers/editor';
+import { boot, burst, ribbonTool, settle, styleTool } from './helpers/editor';
 import { documentXml, readZipEntry, storedDocx, stylesXml } from './helpers/docx';
 import { openFile, saveFile } from './helpers/files';
 
@@ -102,8 +102,7 @@ test('the Font dialog shows what the selected words agree on and leaves the rest
 test('a style gets another size for the complex scripts alone', async ({ page }) => {
     test.setTimeout(60_000);
     await open(page);
-    await page.locator('.nge-styles__trigger').click();
-    await page.getByRole('menuitem', { name: 'Edit style Heading 1' }).click();
+    await (await styleTool(page, 'Heading 1', 'Edit style…')).click();
     await page.locator('#nge-style-edit-size').fill('22');
     await page.locator('#nge-style-edit-italic').click();
     await page.getByLabel('For text in').selectOption('Complex scripts (Arabic, Hebrew, …)');

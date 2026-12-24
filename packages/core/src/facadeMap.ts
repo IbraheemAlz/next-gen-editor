@@ -421,4 +421,6 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         pasteHtml: ['PASTE_HTML'],
         raw: 'raw',
         goToNote: ['GO_TO_NOTE'],
+        newStyle: ['NEW_STYLE'],
+        updateStyle: ['UPDATE_STYLE'],
     };

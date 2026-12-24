@@ -146,7 +146,7 @@ test('the style menu lists the document styles Word-like and applies a custom Qu
     expect(await styleOf(page, 0)).toBeUndefined();
 });
 
-test('keyboard: the rows are style, edit button, next style; a "More styles" entry applies', async ({
+test('keyboard: the rows are style, its menu, next style; a "More styles" entry applies', async ({
     page,
 }) => {
     test.setTimeout(60_000);
@@ -164,21 +164,23 @@ test('keyboard: the rows are style, edit button, next style; a "More styles" ent
     const button = page.getByRole('button', { name: 'Paragraph style' });
     await button.focus();
     await page.keyboard.press('Enter');
-    /* Opens on the checked style; a defined style is followed by its edit
-       button, a latent built-in has none. */
+    /* Opens on the checked style; each is followed by the button of its menu. */
     await expect(page.getByRole('menuitemradio', { name: 'Normal' })).toBeFocused();
     await page.keyboard.press('ArrowDown');
-    await expect(page.getByRole('menuitem', { name: 'Edit style Normal' })).toBeFocused();
+    await expect(page.getByRole('menuitem', { name: 'More for Normal' })).toBeFocused();
     await page.keyboard.press('ArrowDown');
     await expect(page.getByRole('menuitemradio', { name: 'No Spacing' })).toBeFocused();
+    await page.keyboard.press('ArrowDown');
     await page.keyboard.press('ArrowDown');
     await expect(page.getByRole('menuitemradio', { name: 'Heading 1' })).toBeFocused();
     await page.keyboard.press('ArrowDown');
     await page.keyboard.press('ArrowDown');
     await expect(page.getByRole('menuitemradio', { name: 'Heading 2' })).toBeFocused();
-    /* End: the last row's edit button, in "More styles"; Up: its style. */
+    /* End: "Create a style…"; Up: the last row, in "More styles". */
     await page.keyboard.press('End');
-    await expect(page.getByRole('menuitem', { name: 'Edit style Fancy Custom' })).toBeFocused();
+    await expect(page.getByRole('menuitem', { name: 'Create a style…' })).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect(page.getByRole('menuitem', { name: 'More for Fancy Custom' })).toBeFocused();
     await page.keyboard.press('ArrowUp');
     const fancy = page.locator('.nge-styles__group .nge-styles__item[data-nge-style="FancyCustom"]');
     await expect(fancy).toBeFocused();

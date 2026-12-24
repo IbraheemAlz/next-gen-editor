@@ -410,11 +410,16 @@ impl DocumentTree {
         }
         let based_on = self.default_char_style_id();
         let half = self.free_style_id(&format!("{id}Char"));
+        let plain = format!("{name} Char");
+        let name = std::iter::once(plain.clone())
+            .chain((1u32..).map(|n| format!("{plain}{n}")))
+            .find(|name| !self.style_named(name))
+            .unwrap_or(plain);
         self.char_styles.insert(
             half.clone(),
             CharacterStyle {
                 id: half.clone(),
-                name: format!("{name} Char"),
+                name,
                 based_on,
                 run,
                 link: Some(id.to_owned()),

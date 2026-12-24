@@ -371,6 +371,7 @@ export type {
     BridgeIndent,
     BridgeParagraphSpacing,
     BridgeStyleProperties,
+    StyleKind,
     BridgeSpanStylePatch,
     BridgeParaPropertiesPatch,
     RendererDowngrade,

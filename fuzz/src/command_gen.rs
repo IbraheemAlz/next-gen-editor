@@ -1856,6 +1856,44 @@ fn gen_selection_command(u: &mut Unstructured) -> Option<Command> {
     })
 }
 
+/// Issues #1298 / #1299 - styles of the user's own: names that are fine, that
+/// are taken (by the command before, or by Word) and that nothing can have, over
+/// parents that are there, latent or unknown.
+fn gen_style_command(u: &mut Unstructured) -> Option<Command> {
+    const NAMES: [&str; 9] = [
+        "Own",
+        "own ",
+        "Own 2",
+        "\u{646}\u{645}\u{637}",
+        "Own Char",
+        "Heading 1",
+        "a,b",
+        "",
+        "Normal",
+    ];
+    const IDS: [&str; 9] = [
+        "Normal", "Own", "Own2", "Style1", "OwnChar", "Heading1", "Emphasis", "Nowhere", "",
+    ];
+    fn id(u: &mut Unstructured) -> Option<String> {
+        u.choose(&IDS).ok().map(|id| (*id).to_owned())
+    }
+    fn maybe_id(u: &mut Unstructured) -> Option<String> {
+        u.ratio(1, 2).unwrap_or(false).then(|| id(u)).flatten()
+    }
+    Some(match small(u, 2) {
+        0 => Command::UpdateStyle { style_id: id(u)? },
+        _ => Command::NewStyle {
+            name: (*u.choose(&NAMES).ok()?).to_owned(),
+            kind: match u.ratio(1, 3).unwrap_or(false) {
+                true => bridge::StyleKind::Character,
+                false => bridge::StyleKind::Paragraph,
+            },
+            based_on: maybe_id(u),
+            next: maybe_id(u),
+        },
+    })
+}
+
 /// Field authoring — small, separate category (not "format" or "table")
 /// that still exercises real document mutation + layout re-resolution.
 fn gen_field_command(u: &mut Unstructured) -> Option<Command> {
@@ -2250,7 +2288,8 @@ fn story_chain(u: &mut Unstructured) -> Vec<TextBoxHop> {
 ///   #503): margins, tab stops, style paragraph patches at Word's bound.
 /// - ~4% bookmarks and references (`gen_reference_command`, issue #866).
 /// - ~4% equations and the keys in them (`gen_equation_command`, issue #898).
-/// - ~24% blind `Command::arbitrary` — full wire-schema breadth, including
+/// - ~3% styles of the user's own (`gen_style_command`, issue #1298).
+/// - ~21% blind `Command::arbitrary` — full wire-schema breadth, including
 ///   variants the curated generator never touches (`LoadDocx`, `Recover`,
 ///   `SaveDocument`, viewport / zoom / IME commands, …) and out-of-range
 ///   addresses that stress the reject paths.
@@ -2294,6 +2333,7 @@ pub fn gen_command_sequence(u: &mut Unstructured, max_len: usize) -> Vec<Command
             72..=76 => gen_table_command(u),
             77..=80 => gen_reference_command(u),
             81..=84 => gen_equation_command(u),
+            85..=87 => gen_style_command(u),
             // Blind, full-schema coverage — `Arbitrary::arbitrary` only
             // consumes what it needs from `u`, so the byte stream still has
             // entropy left for further loop iterations afterward.
@@ -2642,6 +2682,8 @@ classify_variants! {
     EditComment { .. } => false,
     SetDocumentPassword { .. } => false,
     SetPictureWatermark { .. } => true, // gen_image_command (#934)
+    NewStyle { .. } => true, // gen_style_command (#1298)
+    UpdateStyle { .. } => true, // gen_style_command (#1299)
 }
 
 thread_local! {
@@ -3444,7 +3486,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 183;
+        const EXPECTED_VARIANT_COUNT: usize = 185;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

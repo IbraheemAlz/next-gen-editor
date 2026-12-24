@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { boot, settle } from './helpers/editor';
+import { boot, settle, styleTool } from './helpers/editor';
 import { openThroughFileMenu, partXml, saveThroughFileMenu } from './helpers/review';
 import { block, caretRectAt } from './helpers/tables';
 
@@ -30,8 +30,7 @@ async function editStyle(
     name: string,
     change: (dialog: Locator) => Promise<void>,
 ): Promise<void> {
-    await page.locator('.nge-styles__trigger').click();
-    await page.getByRole('menuitem', { name: `Edit style ${name}`, exact: true }).click();
+    await (await styleTool(page, name, 'Edit style…')).click();
     const dialog = page.getByRole('dialog', { name: /Edit style/ });
     await change(dialog);
     await dialog.getByRole('button', { name: 'Apply' }).click();

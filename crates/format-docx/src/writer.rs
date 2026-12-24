@@ -955,6 +955,10 @@ fn emit_style_open(head: &StyleHead<'_>, out: &mut String) {
     if head.is_default {
         out.push_str(" w:default=\"1\"");
     }
+    /* Issue #1298 — a style Word has no name of its own for. */
+    if !head.name.is_empty() && !engine::style_gallery::is_builtin_name(head.name) {
+        out.push_str(" w:customStyle=\"1\"");
+    }
     out.push_str(" w:styleId=\"");
     push_escaped_attr(head.id, out);
     out.push_str("\">");

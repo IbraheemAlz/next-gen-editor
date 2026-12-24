@@ -13,9 +13,9 @@ use engine::{AlignTo, CopiedFormat, FontSizeStep, LetterCase, RangeTarget, Revie
 
 use super::*;
 
-type Span = (BridgeLogicalPos, BridgeLogicalPos);
+pub(crate) type Span = (BridgeLogicalPos, BridgeLogicalPos);
 
-fn no_selection(command: &str) -> Event {
+pub(crate) fn no_selection(command: &str) -> Event {
     Event::error_kind(
         bridge::ErrorKind::NoSelection,
         format!("{command}: no active selection"),
@@ -24,7 +24,7 @@ fn no_selection(command: &str) -> Event {
 
 impl Engine {
     /// The live selection's ends, in document order.
-    fn live_span(&self) -> Option<Span> {
+    pub(crate) fn live_span(&self) -> Option<Span> {
         let sel = self.selection.as_ref()?;
         Some(ordered(sel.anchor.clone(), sel.caret.clone()))
     }
@@ -49,7 +49,7 @@ impl Engine {
     /// What layout falls back to for text no level sizes or names a font
     /// for. During a recovery's replay there is no layout config: the
     /// shell's own, which is what it boots with.
-    fn default_text_look(&self) -> SpanStyle {
+    pub(crate) fn default_text_look(&self) -> SpanStyle {
         let (id, size) = match &self.layout_cfg {
             Some(cfg) => (cfg.font_id.as_str(), cfg.px_size),
             None => (SHELL_SEED_FONT_ID, SHELL_PX_SIZE),
@@ -66,7 +66,11 @@ impl Engine {
 
     /// Commit `changed` (over [`Self::format_doc`]) as one undo step, the
     /// selection kept; `None`: nothing changed, nothing happens.
-    fn commit_format(&mut self, changed: Option<DocumentTree>, announcement: &str) -> Event {
+    pub(crate) fn commit_format(
+        &mut self,
+        changed: Option<DocumentTree>,
+        announcement: &str,
+    ) -> Event {
         if self.story_active() {
             let Some(caret) = self.selection.as_ref().map(|s| s.caret.clone()) else {
                 return no_selection("format");
@@ -345,7 +349,7 @@ impl Engine {
 }
 
 /// The paragraph `at` stands in, whole.
-fn whole_paragraph(doc: &DocumentTree, at: &BridgeLogicalPos) -> Vec<RangeTarget> {
+pub(crate) fn whole_paragraph(doc: &DocumentTree, at: &BridgeLogicalPos) -> Vec<RangeTarget> {
     let path = bridge_to_engine_path(at.path.clone());
     doc.paragraph_at_path(&path)
         .map(|p| p.text.len() as u32)
@@ -360,7 +364,7 @@ fn whole_paragraph(doc: &DocumentTree, at: &BridgeLogicalPos) -> Vec<RangeTarget
 }
 
 /// The word a bare caret at `at` stands in or touches.
-fn word_at_caret(doc: &DocumentTree, at: &BridgeLogicalPos) -> Option<RangeTarget> {
+pub(crate) fn word_at_caret(doc: &DocumentTree, at: &BridgeLogicalPos) -> Option<RangeTarget> {
     let path = bridge_to_engine_path(at.path.clone());
     let para = doc.paragraph_at_path(&path)?;
     let (lo, hi) = engine::words::bare_word_at(&para.text, at.offset as usize)?;

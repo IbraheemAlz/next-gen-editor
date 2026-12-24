@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, documentText, ribbonTool, settle } from './helpers/editor';
+import { boot, documentText, ribbonTool, settle, styleTool } from './helpers/editor';
 import { bandBox, pageCard } from './helpers/bands';
 import { documentXml, readZipEntry, storedDocx, stylesXml } from './helpers/docx';
 import { saveThroughFileMenu } from './helpers/review';
@@ -94,8 +94,7 @@ test('#841: a letter typed after a style edit is all the saved paragraph gains',
     await page.keyboard.press('ControlOrMeta+Home');
 
     /* Heading 1: 42.5 pt before, centred. */
-    await page.locator('.nge-styles__trigger').click();
-    await page.getByRole('menuitem', { name: 'Edit style Heading 1' }).click();
+    await (await styleTool(page, 'Heading 1', 'Edit style…')).click();
     const dialog = page.getByRole('dialog');
     await dialog.getByLabel('Spacing before (pt)').click();
     await page.keyboard.type('42.5');

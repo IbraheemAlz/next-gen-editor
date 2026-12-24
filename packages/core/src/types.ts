@@ -137,6 +137,7 @@ export type {
     BridgeParaPropertiesPatch,
     BridgeSpanStylePatch,
     BridgeStyleProperties,
+    StyleKind,
     BridgeTabStop,
     BridgeTabKind,
     BridgeTabLeader,

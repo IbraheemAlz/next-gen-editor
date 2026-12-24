@@ -582,7 +582,10 @@ impl Engine {
     pub(crate) fn control_gate(&mut self, cmd: &Command) -> Option<Event> {
         /* Character formatting by another name. */
         let changes_characters = match cmd {
-            Command::ChangeCase { .. } | Command::PasteFormatting => true,
+            Command::ChangeCase { .. }
+            | Command::PasteFormatting
+            | Command::NewStyle { .. }
+            | Command::UpdateStyle { .. } => true,
             Command::ClearFormatting { scope } => *scope != bridge::ClearFormattingScope::Paragraph,
             _ => false,
         };

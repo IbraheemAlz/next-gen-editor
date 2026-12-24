@@ -171,6 +171,9 @@ mod foreign_pictures;
 /// the formatting keys.
 mod format_commands;
 mod formula;
+mod own_style_commands;
+#[cfg(test)]
+mod own_style_commands_tests;
 /// Issue #865 — page borders and line numbers by command.
 mod page_decor_commands;
 /// Issue #1050 — Insert > Page Numbers.
@@ -12525,6 +12528,13 @@ impl Engine {
             Command::ApplyCharacterStyle { range, style_id } => {
                 self.do_apply_character_style(range, style_id)
             }
+            Command::NewStyle {
+                name,
+                kind,
+                based_on,
+                next,
+            } => self.do_new_style(&name, kind, based_on.as_deref(), next.as_deref()),
+            Command::UpdateStyle { style_id } => self.do_update_style(&style_id),
             Command::ToggleFormatting {
                 attr,
                 underline_style,

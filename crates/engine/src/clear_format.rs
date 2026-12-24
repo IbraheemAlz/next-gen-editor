@@ -108,7 +108,7 @@ const KEPT_PARAGRAPH_CHILDREN: &[&[u8]] = &[
 ];
 
 /// The qualified name of the element `fragment` starts with.
-fn element_name(fragment: &[u8]) -> &[u8] {
+pub(crate) fn element_name(fragment: &[u8]) -> &[u8] {
     let rest = fragment.trim_ascii_start();
     let rest = rest.strip_prefix(b"<").unwrap_or(rest);
     let end = rest
