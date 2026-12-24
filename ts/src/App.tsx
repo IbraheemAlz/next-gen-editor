@@ -19,14 +19,14 @@ import { HiddenInput } from './components/HiddenInput';
 import { CaretReveal } from './components/CaretReveal';
 import { ZoomAnchor } from './components/ZoomAnchor';
 import {
-    breakNames,
     ChangeBars,
     CommentHighlights,
     ContentControls,
     EquationFrame,
     FindHighlights,
     focusEditorInput,
-    formattingMarksShown,
+    hiddenTextShown,
+    marksToTell,
 } from '@nge/ui';
 import { SdkShelf } from './sdk-bridge';
 import { AccessibilityTree } from './components/AccessibilityTree';
@@ -150,14 +150,9 @@ async function setupEngine(client: EngineClient, fonts: FontRegistry): Promise<s
        `liberation`) won Latin text. Recovery wipes the engine's font setup
        along with its font map, so this runs on every (re)boot. */
     await fonts.applyScriptDefaults();
-    /* Issue #1261 — the browser keeps the switch, no engine does. */
-    if (formattingMarksShown()) {
-        await client.dispatch({
-            type: 'SET_FORMATTING_MARKS',
-            enabled: true,
-            names: breakNames(),
-        });
-    }
+    /* Issues #1261 / #910 — the browser keeps the switches. A restored engine
+       shows what the lost one did; another tab may have turned one since. */
+    if (hiddenTextShown() || client.lastRecovery) await client.dispatch(marksToTell());
     if (client.lastRecovery?.layoutRestored) {
         const repaint = await client.dispatch({
             type: 'SET_DEVICE_SCALE',

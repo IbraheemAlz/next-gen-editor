@@ -373,6 +373,7 @@ pub(super) fn same_rules(a: &DocumentTree, b: &DocumentTree) -> bool {
         line_number_style,
         default_char_style,
         char_styles,
+        hidden_shown,
         /* Nothing of it is on a page. */
         notes_dirty: _,
         comment_defs: _,
@@ -402,6 +403,9 @@ pub(super) fn same_rules(a: &DocumentTree, b: &DocumentTree) -> bool {
         && *style_run_defaults == b.style_run_defaults
         && *line_number_style == b.line_number_style
         && *default_char_style == b.default_char_style
+        /* Issue #910 — which only says something where text is hidden: that
+        is read when the view was turned, never for a key. */
+        && (*hidden_shown == b.hidden_shown || !a.hides_text() && !b.hides_text())
 }
 
 /// Whether two documents' settings lay a page out alike: all but the data

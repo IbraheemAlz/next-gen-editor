@@ -699,6 +699,7 @@ fn query_cases() -> Vec<Case> {
             Command::SetFormattingMarks {
                 enabled: true,
                 names: Default::default(),
+                hidden_text: false,
             },
         ),
         case("save: docx", text_doc, vec![], Command::SaveDocx),

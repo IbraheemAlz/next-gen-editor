@@ -927,8 +927,10 @@ fn paint_line(
     let mut pen = 0.0_f32;
     /* Where the line's next highlight goes: under all of the line. */
     let mut behind = cmds.len();
-    /* The underline that ends at the pen: its look, its end, its beginning. */
+    /* The underline that ends at the pen: its look, its end, its beginning.
+    The dots of hidden text: their end and their beginning. */
     let mut underlined = None;
+    let mut hidden: Option<(f64, f64)> = None;
     for run in &line.runs {
         let [r, g, b, a] = run.attrs.color;
         let text_color = Color::from_rgba8(r, g, b, a);
@@ -1054,6 +1056,16 @@ fn paint_line(
         so it goes through raised letters too (issue #1208). */
         let underline = run.attrs.underline;
         let under = underline.is_visible();
+        /* Issue #910 — hidden text that this screen shows. */
+        if run.attrs.fx.hidden_shown && run_x1 > run_x0 {
+            let from = match hidden {
+                Some((end, from)) if end == run_x0 => from,
+                _ => run_x0,
+            };
+            hidden = Some((run_x1, from));
+            let px = run.attrs.px_size as f64;
+            lines.under_hidden(cmds, (run_x0, run_x1), from, under, px);
+        }
         if (under || run.attrs.strike) && run_x1 > run_x0 {
             let own = TextLines { foot, ..lines };
             /* Issue #899 — those of a formula follow its lines and parts. */

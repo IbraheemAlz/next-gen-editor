@@ -2207,6 +2207,12 @@ pub enum Command {
         /// What the page calls the breaks, in the language of the shell.
         #[serde(default)]
         names: FormattingMarkNames,
+        /// Issue #910 — hidden text shows without the marks too, with a dotted
+        /// line under it; with them it always does, as in Word. It is laid out
+        /// and edited like all other text, and printed, exported and copied as
+        /// if it were off.
+        #[serde(default)]
+        hidden_text: bool,
     },
     /// Issue #920 — Word's Convert Text to Table: the paragraphs the live
     /// selection reaches become the table Insert Table makes, with `columns`

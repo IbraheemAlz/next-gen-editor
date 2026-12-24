@@ -839,9 +839,14 @@ export interface EditorCommands {
     setFieldCodeView(enabled: boolean): Promise<Event>;
     /** Issue #1261 — paint the formatting marks (spaces, tabs, paragraph ends,
      *  breaks) on the pages, or stop. `names` is what the lines of the breaks
-     *  say. The screen's alone: no document, copy or export has them, and a new
-     *  engine has to be told again. */
-    setFormattingMarks(enabled: boolean, names: FormattingMarkNames): Promise<Event>;
+     *  say. Issue #910 — hidden text shows with them, over a dotted line, and
+     *  with `hiddenText` without them. The screen's alone: no document, copy or
+     *  export has any of it, and a new engine has to be told again. */
+    setFormattingMarks(
+        enabled: boolean,
+        names: FormattingMarkNames,
+        hiddenText?: boolean,
+    ): Promise<Event>;
     /** Issue #77 — replace the code of the field the caret addresses
      *  (`state.fieldAtCaret()`); the cached result stays until the next
      *  update (Word parity). `at` defaults to the live caret; pass
@@ -1706,8 +1711,13 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
         updateFields: () => dispatch({ type: 'UPDATE_FIELDS' }),
         setFieldCodeView: (enabled) =>
             dispatch({ type: 'SET_FIELD_CODE_VIEW', enabled }),
-        setFormattingMarks: (enabled, names) =>
-            dispatch({ type: 'SET_FORMATTING_MARKS', enabled, names }),
+        setFormattingMarks: (enabled, names, hiddenText = false) =>
+            dispatch({
+                type: 'SET_FORMATTING_MARKS',
+                enabled,
+                names,
+                hidden_text: hiddenText,
+            }),
         setFieldInstruction: (instruction, at) =>
             dispatch({
                 type: 'SET_FIELD_INSTRUCTION',

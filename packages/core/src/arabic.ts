@@ -679,8 +679,12 @@ export const ARABIC: Words = {
     Ruler: 'المسطرة',
     'Formatting Marks': 'علامات التنسيق',
     'Show or hide the formatting marks': 'إظهار علامات التنسيق أو إخفاؤها',
-    'Breaks, spaces, tabs and paragraph ends on the page; never printed':
-        'الفواصل والمسافات وعلامات الجدولة ونهايات الفقرات على الصفحة؛ ولا تُطبع أبدًا',
+    'Breaks, spaces, tabs, paragraph ends and hidden text on the page; never printed':
+        'الفواصل والمسافات وعلامات الجدولة ونهايات الفقرات والنص المخفي على الصفحة؛ ولا تُطبع أبدًا',
+    'Hidden Text': 'النص المخفي',
+    'Hidden text on the page, over a dotted line; never printed':
+        'النص المخفي على الصفحة فوق خط منقّط؛ ولا يُطبع أبدًا',
+    'Hidden text shows with the formatting marks': 'يظهر النص المخفي مع علامات التنسيق',
     Light: 'فاتح',
     Dark: 'داكن',
     'Same as system': 'مثل النظام',
@@ -2306,8 +2310,8 @@ export const ARABIC: Words = {
 
     /* The Font dialog: effects */
     'Effects and character spacing': 'التأثيرات وتباعد الأحرف',
-    'Hidden text stays in the document but is not shown, printed or copied. To bring it back, select the text around it and clear this box.':
-        'يبقى النص المخفي في المستند، لكنه لا يُعرض ولا يُطبع ولا يُنسخ. لإظهاره من جديد حدد النص المحيط به وألغِ تحديد هذه الخانة.',
+    'Hidden text stays in the document but is not shown, printed or copied. View > Hidden Text shows it on the page: select it there and clear this box to bring it back.':
+        'يبقى النص المخفي في المستند، لكنه لا يُعرض ولا يُطبع ولا يُنسخ. يُظهره «عرض > النص المخفي» على الصفحة: حدده هناك وألغِ تحديد هذه الخانة ليعود كما كان.',
     'Hidden text stays in the document but is not shown, printed or copied.':
         'يبقى النص المخفي في المستند، لكنه لا يُعرض ولا يُطبع ولا يُنسخ.',
     'Scale (%)': 'المقياس (%)',
@@ -2980,6 +2984,8 @@ export const ENGINE_ARABIC: Words = {
     'Field results shown': 'تظهر الآن نتائج الحقول',
     'Formatting marks shown': 'تظهر الآن علامات التنسيق',
     'Formatting marks hidden': 'لا تظهر الآن علامات التنسيق',
+    'Hidden text shown': 'يظهر الآن النص المخفي',
+    'Hidden text not shown': 'لا يظهر الآن النص المخفي',
     'Field code updated': 'تم تحديث رمز الحقل',
     'Fields are up to date': 'الحقول محدّثة',
     'Fields updated': 'تم تحديث الحقول',

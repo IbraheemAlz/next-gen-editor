@@ -1152,6 +1152,13 @@ pub struct DocumentTree {
     /// restored snapshot rebuilds it from the package it re-attaches.
     #[serde(skip)]
     pub charts: Option<std::sync::Arc<chart::ChartTable>>,
+    /// Issue #910 — the screen shows hidden text: a word of the view, not of
+    /// the document. No file, snapshot, comparison or undo step has it
+    /// ([`UndoStack::show_hidden_text`] tells every step), and only who draws
+    /// the screen or edits on it asks ([`Self::hidden_on_screen`]): what
+    /// leaves the program goes by [`Self::hidden_text`], which does not know.
+    #[serde(skip)]
+    pub hidden_shown: bool,
     /// Issue #487 — the run formatting of the document's `LineNumber`
     /// CHARACTER style (`<w:style w:type="character">` named
     /// `line number`, id `LineNumber` in Word's own files), its `basedOn`
@@ -9225,6 +9232,7 @@ impl DocumentTree {
             source_package: None,
             theme: None,
             charts: None,
+            hidden_shown: false,
         }
     }
 
@@ -9288,6 +9296,7 @@ impl DocumentTree {
             source_package: None,
             theme: None,
             charts: None,
+            hidden_shown: false,
         }
     }
 
@@ -9353,6 +9362,7 @@ impl DocumentTree {
             source_package: None,
             theme: None,
             charts: None,
+            hidden_shown: false,
         }
     }
 
@@ -9397,6 +9407,7 @@ impl DocumentTree {
             source_package: None,
             theme: None,
             charts: None,
+            hidden_shown: false,
         }
     }
 
@@ -9441,6 +9452,7 @@ impl DocumentTree {
             source_package: None,
             theme: None,
             charts: None,
+            hidden_shown: false,
         }
     }
 
@@ -9538,6 +9550,7 @@ impl DocumentTree {
             source_package: None,
             theme: None,
             charts: None,
+            hidden_shown: false,
         }
     }
 
@@ -9676,11 +9689,11 @@ impl DocumentTree {
         out
     }
 
-    /// The notes body block `block` refers to, as [`Self::note_references`]
-    /// lists them (`top_block` is 0).
+    /// The notes body block `block` refers to on the screen, as
+    /// [`Self::note_references_under`] lists them (`top_block` is 0).
     pub fn note_references_in(&self, block: &Block) -> Vec<NoteReference> {
         let mut out = Vec::new();
-        let hidden = Some(self.hidden_text());
+        let hidden = Some(self.hidden_on_screen());
         walk_block_note_refs(block, 0, NoteContainer::Body, hidden, &mut out);
         out
     }
@@ -10463,6 +10476,7 @@ impl DocumentTree {
                 source_package: self.source_package.clone(),
                 theme: self.theme.clone(),
                 charts: self.charts.clone(),
+                hidden_shown: self.hidden_shown,
             };
             return out.with_minted_list_markers(Some(&minted));
         }
@@ -10516,6 +10530,7 @@ impl DocumentTree {
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
             charts: self.charts.clone(),
+            hidden_shown: self.hidden_shown,
         };
         if let Some(e) = edit {
             out.remap_text_edit_record(&target, e);
@@ -11221,6 +11236,7 @@ impl DocumentTree {
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
             charts: self.charts.clone(),
+            hidden_shown: self.hidden_shown,
         }
     }
 
@@ -11266,6 +11282,7 @@ impl DocumentTree {
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
             charts: self.charts.clone(),
+            hidden_shown: self.hidden_shown,
         }
     }
 
@@ -11833,6 +11850,7 @@ impl DocumentTree {
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
             charts: self.charts.clone(),
+            hidden_shown: self.hidden_shown,
         })
     }
 
@@ -11960,6 +11978,7 @@ impl DocumentTree {
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
             charts: self.charts.clone(),
+            hidden_shown: self.hidden_shown,
         })
     }
 
@@ -12034,6 +12053,7 @@ impl DocumentTree {
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
             charts: self.charts.clone(),
+            hidden_shown: self.hidden_shown,
         };
         Some(cleared.with_list_markers_refreshed())
     }
@@ -12234,6 +12254,7 @@ impl DocumentTree {
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
             charts: self.charts.clone(),
+            hidden_shown: self.hidden_shown,
         };
         if let Some(e) = edit {
             out.remap_text_edit_record(&target, e);
@@ -12690,6 +12711,7 @@ impl DocumentTree {
                 source_package: self.source_package.clone(),
                 theme: self.theme.clone(),
                 charts: self.charts.clone(),
+                hidden_shown: self.hidden_shown,
             };
             if let Some(e) = edit {
                 out.remap_text_edit_record(&start.path, e);
@@ -12857,6 +12879,7 @@ impl DocumentTree {
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
             charts: self.charts.clone(),
+            hidden_shown: self.hidden_shown,
         };
         /* Issue #252 — the merge removed blocks `sp+1..=ep` and spliced
         `ep`'s tail onto `sp`: anchors follow their text. */
@@ -12985,6 +13008,7 @@ impl DocumentTree {
                 source_package: self.source_package.clone(),
                 theme: self.theme.clone(),
                 charts: self.charts.clone(),
+                hidden_shown: self.hidden_shown,
             };
         }
         let Some(p) = self.paragraph_at_path(&at.path) else {
@@ -12995,7 +13019,7 @@ impl DocumentTree {
         pending insertion used to turn the typed text into plain,
         unreviewable text. */
         let layer = self.table_layer_at(&at.path);
-        let hidden = self.hidden_text();
+        let hidden = self.hidden_on_screen();
         let hidden = hidden.in_table_cell(layer.as_ref());
         let ((left, right), offset) = self.enter_halves(p, at.offset, &hidden, recorded);
         let at = LogicalPos { offset, ..at };
@@ -13035,6 +13059,7 @@ impl DocumentTree {
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
             charts: self.charts.clone(),
+            hidden_shown: self.hidden_shown,
         };
         /* Issue #152 — the right half is a new block: comment anchors
         behind the split point (and in every later block) follow it. */
@@ -13542,6 +13567,7 @@ impl DocumentTree {
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
             charts: self.charts.clone(),
+            hidden_shown: self.hidden_shown,
         };
         /* Issue #152 — later blocks slid up by one. */
         if removed {
@@ -16215,7 +16241,7 @@ impl DocumentTree {
         let ends_at_start = !last.mark
             && first.path.steps.starts_with(container)
             && self.paragraph_at_path(&last.path).is_some_and(|p| {
-                let shown = self.hidden_text().visible_at(self, &last.path, p);
+                let shown = self.hidden_on_screen().visible_at(self, &last.path, p);
                 shown.at_start(last.hi)
             });
         &targets[..targets.len() - usize::from(ends_at_start)]
@@ -16638,8 +16664,18 @@ impl UndoStack {
             return;
         }
         text_remap::debug_assert_tree_in_step(&doc);
+        let doc = self.seen_as_now(doc);
         self.snapshots[self.cursor] = doc;
         self.revision += 1;
+    }
+
+    /// Issue #910 — `doc`, wherever it was made, on the screen as it is.
+    fn seen_as_now(&self, doc: DocumentTree) -> DocumentTree {
+        let hidden_shown = self.stored().hidden_shown;
+        DocumentTree {
+            hidden_shown,
+            ..doc
+        }
     }
 
     /// Issue #774 — make the next [`Self::push`] (within the same
@@ -16680,6 +16716,7 @@ impl UndoStack {
         /* Issue #250 — test builds: no committed mutation may leave a
         paragraph's source markup out of step with its text. */
         text_remap::debug_assert_tree_in_step(&doc);
+        let doc = self.seen_as_now(doc);
         /* Issue #774 — a continued burst amends its step: the id (and the
         engine's caret-before keyed on it) stays, the redo branch goes. */
         if std::mem::take(&mut self.coalesce) && self.cursor > 0 {
@@ -16720,6 +16757,19 @@ impl UndoStack {
         }
         self.snapshots.iter_mut().for_each(change);
         self.revision += 1;
+    }
+
+    /// Issue #910 — the screen shows hidden text or does not
+    /// ([`DocumentTree::hidden_shown`]), in every step Undo and Redo can reach.
+    /// The document is the one it was, and so is its revision: what was made
+    /// of the page is for the caller to throw away.
+    pub fn show_hidden_text(&mut self, on: bool) {
+        if self.refuses_edits() {
+            return;
+        }
+        for doc in &mut self.snapshots {
+            doc.hidden_shown = on;
+        }
     }
 
     /// Issue #1343 — the history begins anew with the document as it is.
@@ -20823,6 +20873,7 @@ mod tests {
             source_package: None,
             theme: None,
             charts: None,
+            hidden_shown: false,
         };
         let d = d.set_cell_shading(BlockPath::top(1), 0, 0, Some([0xFF, 0, 0, 0xFF]));
         let t = d.blocks[1].as_table().unwrap();

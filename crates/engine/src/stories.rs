@@ -396,6 +396,7 @@ impl DocumentTree {
             charts,
             settings,
             media,
+            hidden_shown,
             /* The document's own; a story edit does not touch it. */
             blocks: _,
             body_section: _,
@@ -431,6 +432,7 @@ impl DocumentTree {
         self.charts = charts.clone();
         self.settings = settings.clone();
         self.media = media.clone();
+        self.hidden_shown = *hidden_shown;
     }
 
     /// "Link to Previous" off: this document with a header (or footer) of its

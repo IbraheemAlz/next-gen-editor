@@ -59,7 +59,7 @@ impl Engine {
         let primary = self.layout_cfg.as_ref().map_or("", |c| c.font_id.as_str());
         let stack = self.font_stack(primary);
         let mut seen = HashSet::new();
-        let doc = self.undo.current().without_hidden_text();
+        let doc = self.undo.current().seen_on_screen();
         doc.for_each_paragraph_anywhere(&mut |para| note_paragraph(para, &stack, &mut seen));
         /* Issues #474 / #1196 — its bold and italic text, and its fonts. */
         let mut families: HashSet<String> = HashSet::new();

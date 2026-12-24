@@ -362,7 +362,7 @@ impl DocumentTree {
     pub(crate) fn halves_when_accepted(&self, at: &LogicalPos) -> Option<(Paragraph, Paragraph)> {
         let (p, offset) = self.paragraph_when_accepted(at)?;
         let layer = self.table_layer_at(&at.path);
-        let hidden = self.hidden_text();
+        let hidden = self.hidden_on_screen();
         let hidden = hidden.in_table_cell(layer.as_ref());
         Some(self.enter_halves(&p, offset, &hidden, false).0)
     }

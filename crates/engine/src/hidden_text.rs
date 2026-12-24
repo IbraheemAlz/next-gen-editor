@@ -280,7 +280,9 @@ pub struct HiddenText<'a> {
 }
 
 impl DocumentTree {
-    /// Issue #857 — what this document hides.
+    /// Issue #857 — what this document hides from its readers: the rules of
+    /// whatever leaves the program (a PDF, a copy, an export). They stay the
+    /// same while the screen shows hidden text.
     pub fn hidden_text(&self) -> HiddenText<'_> {
         HiddenText::new(
             self.style_cascade(),
@@ -290,13 +292,48 @@ impl DocumentTree {
         .with_lists(&self.numbering)
     }
 
+    /// Issue #910 — what it hides from the one who works on it: nothing while
+    /// the screen shows hidden text ([`Self::hidden_shown`]). The rules of
+    /// the page on the screen, of the caret and of every edit, so that these
+    /// see one and the same text.
+    pub fn hidden_on_screen(&self) -> HiddenText<'_> {
+        self.hidden_text().shown(self.hidden_shown)
+    }
+
+    /// This document as it leaves the program, whatever the screen shows of
+    /// it (issue #910).
+    pub fn as_printed(self) -> Self {
+        DocumentTree {
+            hidden_shown: false,
+            ..self
+        }
+    }
+
+    /// The document the one who works on it sees
+    /// ([`Self::hidden_on_screen`]): all of it, or
+    /// [`Self::without_hidden_text`].
+    pub fn seen_on_screen(&self) -> Cow<'_, DocumentTree> {
+        match self.hidden_shown {
+            true => Cow::Borrowed(self),
+            false => self.without_hidden_text(),
+        }
+    }
+
+    /// Whether anything in this document may be hidden. This reads every
+    /// paragraph: a question for a switch, never for a key.
+    pub fn hides_text(&self) -> bool {
+        self.hidden_text().any_in_document(self)
+    }
+
     /// Text just put at `at` (`len` bytes) shows, also where the text beside
     /// it is hidden: it takes the formatting of the visible text there
     /// ([`HiddenText::typing_style`]). Every door that puts text in asks it.
+    /// While hidden text shows (issue #910) it is text like any other, and
+    /// what is typed in it is hidden with it.
     pub fn with_shown_text(self, at: &LogicalPos, len: usize) -> DocumentTree {
         let end = at.offset.saturating_add(len as u32);
         let style = self.paragraph_at_path(&at.path).and_then(|p| {
-            let hidden = self.hidden_text();
+            let hidden = self.hidden_on_screen();
             let hides = hidden
                 .visible_at(&self, &at.path, p)
                 .hidden()
@@ -321,7 +358,7 @@ impl DocumentTree {
     /// shown: a paragraph the user has just made must have a line for the
     /// caret, whatever text its mark took its formatting from.
     pub fn with_shown_mark(&self, path: &BlockPath) -> DocumentTree {
-        let hidden = self.hidden_text();
+        let hidden = self.hidden_on_screen();
         let layer = self.table_layer_at(path);
         let hidden = hidden.in_table_cell(layer.as_ref());
         let Some(p) = self.paragraph_at_path(path).filter(|p| hidden.mark(p)) else {
@@ -408,7 +445,8 @@ impl<'a> HiddenText<'a> {
     }
 
     /// These rules under the "show hidden text" view (`on`): nothing is
-    /// hidden while it is on.
+    /// hidden while it is on. The screen's come from
+    /// [`DocumentTree::hidden_on_screen`].
     pub fn shown(mut self, on: bool) -> Self {
         self.shown = on;
         self
@@ -417,6 +455,12 @@ impl<'a> HiddenText<'a> {
     /// Whether the "show hidden text" view is on ([`Self::shown`]).
     pub fn is_shown(&self) -> bool {
         self.shown
+    }
+
+    /// Issue #910 — whether text with the effective formatting `style` shows
+    /// only because the view does: a dotted line stands under it.
+    pub fn shows_hidden(&self, style: &SpanStyle) -> bool {
+        self.shown && style.vanish == Some(true)
     }
 
     /// Whether text with the effective formatting `style`

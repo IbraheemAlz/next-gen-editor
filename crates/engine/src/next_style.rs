@@ -30,7 +30,7 @@ impl DocumentTree {
     /// this document defines. `None`: the formatting goes on.
     pub fn next_style_at(&self, at: &LogicalPos) -> Option<String> {
         let p = self.paragraph_at_path(&at.path)?;
-        let seen = self.hidden_text().visible_at(self, &at.path, p);
+        let seen = self.hidden_on_screen().visible_at(self, &at.path, p);
         self.next_style_in(p, &seen, at.offset)
     }
 

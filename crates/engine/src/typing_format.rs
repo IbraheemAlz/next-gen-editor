@@ -91,7 +91,7 @@ impl DocumentTree {
         let mut doc = self.clone();
         if armed.plain {
             let layer = self.table_layer_at(&at.path);
-            let hidden = self.hidden_text().in_table_cell(layer.as_ref());
+            let hidden = self.hidden_on_screen().in_table_cell(layer.as_ref());
             let _ = mutate_paragraph_in_top(&mut doc.blocks, &at.path, |p| {
                 *p = p.restyle_with(at.offset, end, |own| hidden.plain_typing_style(p, &own));
             });

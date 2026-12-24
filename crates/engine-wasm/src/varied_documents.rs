@@ -145,6 +145,20 @@ impl With {
     };
 }
 
+/// `doc` with nothing hidden: the same runs, each of them shown.
+pub(crate) fn nothing_hidden(doc: &DocumentTree) -> DocumentTree {
+    doc.map_paragraphs(&|p| {
+        let mut p = p.clone();
+        let mark = p.mark_style.iter_mut().map(|m| &mut **m);
+        for style in p.spans.iter_mut().map(|s| &mut s.style).chain(mark) {
+            if style.vanish == Some(true) {
+                style.vanish = Some(false);
+            }
+        }
+        p
+    })
+}
+
 struct Writer<'r> {
     rng: &'r mut Rng,
     with: With,

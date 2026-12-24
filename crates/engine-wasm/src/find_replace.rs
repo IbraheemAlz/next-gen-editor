@@ -34,6 +34,8 @@ pub(crate) struct FindMemo {
     env: engine::FieldEnv,
     revision: u64,
     mutation_seq: u64,
+    /// Issue #910 — the screen showed hidden text: no revision says so.
+    hidden_shown: bool,
     results: Rc<FindResults>,
 }
 
@@ -170,6 +172,7 @@ impl Engine {
             && m.env == view.env
             && m.revision == self.undo.revision()
             && m.mutation_seq == self.mutation_seq
+            && m.hidden_shown == self.undo.stored().hidden_shown
         {
             return m.results.clone();
         }
@@ -180,6 +183,7 @@ impl Engine {
             env: view.env,
             revision: self.undo.revision(),
             mutation_seq: self.mutation_seq,
+            hidden_shown: self.undo.stored().hidden_shown,
             results: results.clone(),
         });
         results

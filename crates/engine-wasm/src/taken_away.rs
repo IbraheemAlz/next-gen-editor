@@ -98,19 +98,21 @@ impl Engine {
     /// was left out, and it reads as the page does.
     pub(crate) fn taken_whole(&self) -> (DocumentTree, bool) {
         let doc = self.undo.current();
-        match self.taken_along(doc, None) {
+        let (taken, whole) = match self.taken_along(doc, None) {
             Some(lens) => (DocumentTree::clone(lens.shown()), false),
-            None => (doc.clone(), true),
-        }
+            None => (doc.clone(), !doc.hidden_shown),
+        };
+        (taken.as_printed(), whole)
     }
 
     /// The number of every note of [`Self::taken_whole`]: as the page shows it,
-    /// or, where a struck note is left out, as the rest are counted then.
+    /// or, where a struck note or one of hidden text is left out, as the rest
+    /// are counted then.
     pub(super) fn taken_note_numbers(&self) -> Rc<NoteNumbers> {
         let (doc, as_on_page) = self.taken_whole();
         let here = self.undo.current();
         let counted = NoteNumbers::of_text(&doc);
-        if as_on_page || counted.markers == here.note_markers() {
+        if as_on_page || counted.markers == NoteNumbers::of_text(here).markers {
             return self.painted_note_numbers(here);
         }
         Rc::new(counted)

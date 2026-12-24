@@ -1,13 +1,19 @@
 /**
- * The View tab's own switches (issue #863): the ruler, the formatting marks and
- * the colours of the controls around the document. The zoom is `ZoomControls`,
- * the headings are `NavigationPane`.
+ * The View tab's own switches (issue #863): the ruler, the formatting marks,
+ * hidden text and the colours of the controls around the document. The zoom is
+ * `ZoomControls`, the headings are `NavigationPane`.
  */
 import { createEffect, createSignal, For, on, onCleanup, Show, type Component } from 'solid-js';
 import { createEditorCommands, onUiRequest, useEngine, withShortcut } from '@nge/core';
 import { keep, kept } from './browserStore';
 import { createMenu } from './createMenu';
-import { formattingMarksShown, nameBreaksAgain, turnFormattingMarks } from './formattingMarks';
+import {
+    formattingMarksShown,
+    hiddenTextShown,
+    nameBreaksAgain,
+    turnFormattingMarks,
+    turnHiddenText,
+} from './formattingMarks';
 import { Chevron, Icon, Tick, type IconName } from './icons';
 import { interfaceLanguage, t } from './language';
 import { chooseTheme, themeChoice, type ThemeChoice } from './theme';
@@ -52,7 +58,7 @@ export const FormattingMarksButton: Component = () => {
             class="nge-btn"
             type="button"
             title={withShortcut(
-                t('Breaks, spaces, tabs and paragraph ends on the page; never printed'),
+                t('Breaks, spaces, tabs, paragraph ends and hidden text on the page; never printed'),
                 'formatting-marks',
             )}
             aria-pressed={formattingMarksShown()}
@@ -61,6 +67,30 @@ export const FormattingMarksButton: Component = () => {
         >
             <Icon name="formatting-marks" />
             <span class="nge-btn__word">{t('Formatting Marks')}</span>
+        </button>
+    );
+};
+
+/** Issue #910 — hidden text without the marks. With them it shows anyway, and
+ *  the button says so. */
+export const HiddenTextButton: Component = () => {
+    const cmd = createEditorCommands();
+    return (
+        <button
+            class="nge-btn"
+            type="button"
+            title={
+                formattingMarksShown()
+                    ? t('Hidden text shows with the formatting marks')
+                    : t('Hidden text on the page, over a dotted line; never printed')
+            }
+            aria-pressed={hiddenTextShown()}
+            data-active={hiddenTextShown()}
+            disabled={formattingMarksShown()}
+            onClick={() => void turnHiddenText(cmd)}
+        >
+            <Icon name="hidden-text" />
+            <span class="nge-btn__word">{t('Hidden Text')}</span>
         </button>
     );
 };

@@ -159,7 +159,7 @@ impl DocumentTree {
         Otherwise split (mid-text, or the end of a section's last
         paragraph: its mark — the break — goes after the table). */
         /* Issue #857 — by what shows: no empty line for hidden words. */
-        let seen = self.hidden_text().visible_at(self, &caret.path, para);
+        let seen = self.hidden_on_screen().visible_at(self, &caret.path, para);
         let above = if seen.text.is_empty() {
             ends_section
         } else {
