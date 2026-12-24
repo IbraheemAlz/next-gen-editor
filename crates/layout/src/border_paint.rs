@@ -354,7 +354,7 @@ impl Profile {
     }
 
     /// The `k`-th line counted from the outside of `side`.
-    fn from_outside(&self, side: BorderSide, k: usize) -> (f64, f64) {
+    fn outside_in(&self, side: BorderSide, k: usize) -> (f64, f64) {
         let k = k.min(self.count - 1);
         self.line(if side.first_is_outside() {
             k
@@ -536,10 +536,10 @@ pub fn border_pieces(edge: BorderEdge<'_>, units: BorderUnits, emit: &mut dyn Fn
         };
         let a = meets[0]
             .as_ref()
-            .map_or(lo, |m| lo - m.total / 2.0 + m.from_outside(before, k).0);
+            .map_or(lo, |m| lo - m.total / 2.0 + m.outside_in(before, k).0);
         let b = meets[1]
             .as_ref()
-            .map_or(hi, |m| hi - m.total / 2.0 + m.from_outside(after, k).1);
+            .map_or(hi, |m| hi - m.total / 2.0 + m.outside_in(after, k).1);
         p.emit_line(i, horizontal, at - p.total / 2.0, (a, b), units, emit);
     }
 }

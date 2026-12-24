@@ -13,7 +13,8 @@
 //!   sections, and custom `<w:tabs>` stops.
 //! - table cell vertical alignment (always top) and vertical-merge height
 //!   synchronization across rows (a `Restart` cell's height comes only from
-//!   its own row; `Continue` cells render no content).
+//!   its own row; `Continue` cells render no content), and the room a
+//!   table's borders take (issue #875).
 //!
 //! None of this is copied from or informed by `/data/code/reference/` — it
 //! re-derives the same public `layout` / `text-pipeline` APIs `engine-wasm`
@@ -413,20 +414,23 @@ fn build_paragraph_box(
     // reader's `<w:br w:type="page"/>` mapping) forces a page flush after
     // its containing line, same as engine-wasm's `compute_page_break_lines`.
     pbox.page_break_after_line = compute_page_break_lines(&p.text, &pbox);
-    pbox.set_borders(props.borders.as_ref().and_then(|b| {
-        layout::ParagraphBorders::around_indents(
-            b,
-            direction,
-            [
-                twips_to_pt(indent.start_twips),
-                twips_to_pt(indent.end_twips),
-                twips_to_pt(indent.first_line_twips),
-                twips_to_pt(indent.hanging_twips),
-            ],
-            1.0,
-        )
-    }));
-    pbox.shading = props.shading;
+    let indents = [
+        twips_to_pt(indent.start_twips),
+        twips_to_pt(indent.end_twips),
+        twips_to_pt(indent.first_line_twips),
+        twips_to_pt(indent.hanging_twips),
+    ];
+    pbox.set_borders(
+        props
+            .borders
+            .as_ref()
+            .and_then(|b| layout::ParagraphBorders::around_indents(b, direction, indents, 1.0)),
+    );
+    pbox.shading = props.shading.map(|rgba| layout::ParagraphFill {
+        rgba,
+        inset: layout::text_inset(direction, indents),
+        scale: 1.0,
+    });
     pbox
 }
 
@@ -681,6 +685,9 @@ fn build_table_box(
         twips_to_pt(t.props.indent_twips),
         t.props.bidi_visual,
         avail_width,
+        /* This mirror gives table borders no room (issue #875 is
+        engine-wasm's `TableRooms`). */
+        [0.0; 2],
     );
     table_box
 }
