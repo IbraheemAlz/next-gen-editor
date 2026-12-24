@@ -243,7 +243,7 @@ impl NewBands<'_> {
             if !shows_one {
                 continue;
             }
-            page.decor.change_bars = None;
+            page.decor.change_bars = Default::default();
             if let Some(facts) = pass.facts.get_mut(i) {
                 facts.rename();
             }
