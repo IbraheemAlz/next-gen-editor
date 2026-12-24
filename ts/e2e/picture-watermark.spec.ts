@@ -98,6 +98,7 @@ test('a picture from this device stands pale behind the text', async ({ page }) 
     await page.getByRole('button', { name: 'Watermark', exact: true }).click();
     await page.getByRole('menuitem', { name: 'Custom Watermark…' }).click();
     await expect(dialog.getByLabel('Picture watermark')).toBeChecked();
+    await expect(dialog.getByLabel('Picture watermark')).toBeFocused();
 
     /* Issue #1347 - and how it stands, which changes without the file. */
     const size = dialog.getByLabel('Scale').locator('option:checked');
