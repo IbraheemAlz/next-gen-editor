@@ -17218,6 +17218,7 @@ impl Engine {
             second: self.render_clock.and_then(|(_, _, s)| s),
             document_name: self.document_name.clone(),
             author: self.document_author(),
+            file: self.file_times(),
             /* The document's, for a page number in words (issue #889); a
             date field has its own: `FieldEnv::with_language` (#782). */
             language: self.undo.current().text_language(),
@@ -17738,6 +17739,15 @@ impl Engine {
                     .get(&(story_key(&site.story), site.path.clone(), site.index))
                     .cloned(),
                 /* Issue #782 — names in the language of the result's run. */
+                /* Issue #1068 — a save that has nothing new in it leaves the
+                file's own dates as somebody else wrote them. */
+                engine::TypedField::Date { of, .. }
+                    if of != engine::DateOf::Now
+                        && !regenerate_tocs
+                        && self.file_says.to_write().is_none() =>
+                {
+                    None
+                }
                 engine::TypedField::Date { .. } | engine::TypedField::Time { .. } => typed
                     .evaluate_in(
                         &env.with_language(doc.field_language(site.paragraph, site.field)),

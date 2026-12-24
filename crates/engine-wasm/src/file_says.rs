@@ -107,6 +107,21 @@ impl Engine {
         reply
     }
 
+    /// Issue #1068 — when the file was made, saved and printed last, as the
+    /// clock in force shows it. Its distance from UTC is today's: a time of
+    /// the other half of the year can be an hour off where the clock changes.
+    pub(crate) fn file_times(&self) -> engine::FileTimes {
+        let FileSays {
+            record, utc_offset, ..
+        } = &self.file_says;
+        let shown = |m: Option<Moment>| Some(m?.on_clock((*utc_offset)?));
+        engine::FileTimes {
+            created: shown(record.created),
+            saved: shown(record.saved),
+            printed: shown(record.printed),
+        }
+    }
+
     /// The time the command brought.
     fn now(&self) -> Option<Moment> {
         let (hour, minute, second) = self.render_clock?;
@@ -139,6 +154,13 @@ impl Engine {
         let reply = save(self);
         if matches!(reply, Event::Error { .. }) {
             self.file_says = before;
+        } else if self.file_says.record != before.record && self.undo.current().has_any_fields() {
+            /* Issue #1068 — SAVEDATE on the page is this save's now. */
+            self.invalidate_layout_snapshot();
+            self.dirty.invalidate(full_page_rect(self.scale()));
+            if let Err(e) = self.maybe_repaint_result() {
+                return *e;
+            }
         }
         reply
     }

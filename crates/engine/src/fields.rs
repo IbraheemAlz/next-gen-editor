@@ -38,12 +38,14 @@
 //!    update is the same pass with a resolver that regenerates the
 //!    entry text.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use crate::Vector;
 use crate::captions::{NumberLook, sequence_name};
 use crate::content_control::Head;
 use crate::date_language::MonthForm;
+use crate::file_record::WallClock;
 use crate::nesting::for_each_paragraph_nested;
 use crate::style_ref::StyleRef;
 use crate::tc_fields::CONTENTS_LIST;
@@ -275,6 +277,8 @@ pub enum TypedField {
         code: StyleRef,
     },
     Date {
+        /// Issue #1068 — the clock's, or one the file says of itself.
+        of: DateOf,
         picture: Option<String>,
         /// Issue #827 — the calendar its switch asks for.
         calendar: DateCalendar,
@@ -541,18 +545,24 @@ impl Field {
             /* Issue #827 — a calendar switch belongs to DATE, one of them
             to one field. What another combination shows is not known: the
             cached result stands, as for any unknown kind. */
-            "DATE" | "TIME"
+            "DATE" | "TIME" | "CREATEDATE" | "SAVEDATE" | "PRINTDATE"
                 if DateCalendar::BY_SWITCH
                     .iter()
                     .filter(|(s, _)| ins.has_switch(s))
                     .count()
-                    > usize::from(ins.keyword == "DATE") =>
+                    > usize::from(ins.keyword != "TIME") =>
             {
                 TypedField::Other {
                     keyword: ins.keyword,
                 }
             }
-            "DATE" => TypedField::Date {
+            "DATE" | "CREATEDATE" | "SAVEDATE" | "PRINTDATE" => TypedField::Date {
+                of: match ins.keyword.as_str() {
+                    "CREATEDATE" => DateOf::Created,
+                    "SAVEDATE" => DateOf::Saved,
+                    "PRINTDATE" => DateOf::Printed,
+                    _ => DateOf::Now,
+                },
                 picture: ins.switch_arg("@").map(str::to_string),
                 calendar: DateCalendar::BY_SWITCH
                     .iter()
@@ -664,8 +674,18 @@ impl TypedField {
             /* Issue #695 — `None` when the picture needs an input the
             environment lacks (a DATE picture with seconds and no clock):
             the cached result stands rather than a half-rendered one. */
-            TypedField::Date { picture, calendar } => {
-                let picture = picture.as_deref().unwrap_or("M/d/yyyy");
+            TypedField::Date {
+                of,
+                picture,
+                calendar,
+            } => {
+                let env = &*env.at(*of)?;
+                /* Issue #1068 — a date of the file has its time with it. */
+                let usual = match of {
+                    DateOf::Now => "M/d/yyyy",
+                    _ => "M/d/yyyy h:mm:ss am/pm",
+                };
+                let picture = picture.as_deref().unwrap_or(usual);
                 let unknown = match env.language.tag() {
                     /* In Hebrew text `\h` is the Hebrew calendar (ECMA-376
                     §17.16.5.13). */
@@ -897,6 +917,8 @@ pub struct FieldEnv {
     pub document_name: Option<String>,
     /// `docProps/core.xml` `dc:creator` (`AUTHOR`).
     pub author: Option<String>,
+    /// Issue #1068 — when the file was made, saved and printed last.
+    pub file: FileTimes,
     /// Issue #782 — the language DATE / TIME write their names in. A
     /// property of the FIELD, not of the document: every caller sets it
     /// per field ([`Self::with_language`], from
@@ -905,7 +927,47 @@ pub struct FieldEnv {
     pub language: DateLanguage,
 }
 
+/// Whose time a date field shows (issue #1068).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum DateOf {
+    /// `DATE`: the clock's.
+    #[default]
+    Now,
+    /// `CREATEDATE`: when the file was made.
+    Created,
+    /// `SAVEDATE`: when it was saved last.
+    Saved,
+    /// `PRINTDATE`: when it was printed last.
+    Printed,
+}
+
+/// The times a file says of itself, on the user's clock. `None`: not known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FileTimes {
+    pub created: Option<WallClock>,
+    pub saved: Option<WallClock>,
+    pub printed: Option<WallClock>,
+}
+
 impl FieldEnv {
+    /// `self` at the time `of` tells. `None` when that is not known: the
+    /// cached result stands.
+    fn at(&self, of: DateOf) -> Option<Cow<'_, FieldEnv>> {
+        let time = match of {
+            DateOf::Now => return Some(Cow::Borrowed(self)),
+            DateOf::Created => self.file.created,
+            DateOf::Saved => self.file.saved,
+            DateOf::Printed => self.file.printed,
+        };
+        let (day, [hour, minute, second]) = time?;
+        Some(Cow::Owned(FieldEnv {
+            date: Some(day),
+            clock: Some((hour, minute)),
+            second: Some(second),
+            ..self.clone()
+        }))
+    }
+
     /// Copy of `self` with the page context replaced.
     pub fn with_page(&self, current: Option<(u32, String)>, total: Option<u32>) -> FieldEnv {
         let mut env = self.clone();
@@ -2089,6 +2151,36 @@ mod tests {
         assert!(ins.has_switch("p"));
     }
 
+    /// Issue #1068 — each in the picture and the calendar it asks for; what
+    /// the file does not say leaves the cached result alone.
+    #[test]
+    fn a_date_of_the_file_shows_the_time_the_file_says() {
+        let env = FieldEnv {
+            date: Some((2027, 1, 1)),
+            clock: Some((8, 0)),
+            second: Some(0),
+            file: FileTimes {
+                created: Some(((2026, 12, 24), [19, 30, 5])),
+                saved: Some(((2026, 12, 25), [0, 4, 9])),
+                printed: None,
+            },
+            ..FieldEnv::default()
+        };
+        let shown = |code: &str| field(0, 1, code).typed().evaluate_in(&env);
+        let some = |text: &str| Some(text.to_owned());
+        assert_eq!(shown("CREATEDATE"), some("12/24/2026 7:30:05 PM"));
+        assert_eq!(
+            shown("CREATEDATE \\@ \"d MMMM yyyy, HH:mm\" \\* MERGEFORMAT"),
+            some("24 December 2026, 19:30")
+        );
+        assert_eq!(shown("SAVEDATE \\@ \"dd/MM/yyyy\""), some("25/12/2026"));
+        assert_eq!(shown("savedate \\h \\@ \"dd/MM/yyyy\""), some("16/07/1448"));
+        assert_eq!(shown("PRINTDATE \\@ \"yyyy\""), None);
+        assert_eq!(shown("DATE \\@ \"yyyy\""), some("2027"), "the clock's");
+        let two = field(0, 1, "CREATEDATE \\h \\u").typed();
+        assert!(matches!(two, TypedField::Other { .. }), "{two:?}");
+    }
+
     #[test]
     fn typed_dispatch_and_code_text() {
         let look = NumberLook::Unsaid;
@@ -2102,6 +2194,7 @@ mod tests {
         assert_eq!(
             field(0, 1, "DATE \\@ \"yyyy\"").typed(),
             TypedField::Date {
+                of: DateOf::Now,
                 picture: Some("yyyy".into()),
                 calendar: DateCalendar::Gregorian,
             }
@@ -2147,6 +2240,7 @@ mod tests {
             document_name: Some("report.docx".into()),
             author: Some("Ibrahim".into()),
             language: DateLanguage::English,
+            file: Default::default(),
         };
         assert_eq!(field(0, 1, "PAGE").evaluate_in(&env).as_deref(), Some("iv"));
         assert_eq!(

@@ -840,8 +840,9 @@ pub mod word_defaults;
 /// drag by words, Ctrl+arrows, Ctrl+Backspace / Delete).
 pub mod words;
 pub use fields::{
-    FieldCodeRefusal, FieldEnv, FieldInstruction, FieldSite, FieldStory, FieldSwitch, PageContext,
-    PageTexts, TocCaptions, TocMarked, TocSwitches, TypedField, render_date_time_picture,
+    DateOf, FieldCodeRefusal, FieldEnv, FieldInstruction, FieldSite, FieldStory, FieldSwitch,
+    FileTimes, PageContext, PageTexts, TocCaptions, TocMarked, TocSwitches, TypedField,
+    render_date_time_picture,
 };
 pub use package::{MediaRef, PackageEntry, SourcePackage};
 pub use page_labels::PageLabels;
