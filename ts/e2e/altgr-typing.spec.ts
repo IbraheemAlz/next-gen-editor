@@ -1,5 +1,6 @@
 import { test, expect, type CDPSession, type Page } from '@playwright/test';
 import { boot, burst, documentText, settle } from './helpers/editor';
+import { expectNoSelectionTold, toldSelection, watchSelection } from './helpers/selection';
 
 /* Issue #678 - AltGr types a character, it is never a Ctrl shortcut.
  *
@@ -49,26 +50,20 @@ interface Seen {
 /** The last `SELECTION_CHANGED` the shell got. */
 async function seen(page: Page): Promise<Seen> {
     await settle(page);
-    return page.evaluate(() => {
-        const e = (window as any).__lastSel;
-        return {
-            revision: e.document_revision,
-            collapsed: JSON.stringify(e.range.start) === JSON.stringify(e.range.end),
-            bold: e.attrs_at_caret.bold,
-            italic: e.attrs_at_caret.italic,
-            underlined: e.attrs_at_caret.underline !== 'None',
-        };
-    });
+    const e = await toldSelection(page);
+    return {
+        revision: e.document_revision,
+        collapsed: JSON.stringify(e.range.start) === JSON.stringify(e.range.end),
+        bold: e.attrs_at_caret.bold,
+        italic: e.attrs_at_caret.italic,
+        underlined: e.attrs_at_caret.underline !== 'None',
+    };
 }
 
 /** Boot, replace the seed with `base ` and leave the caret after it. */
 async function openWithText(page: Page): Promise<Seen> {
     await boot(page);
-    await page.evaluate(() => {
-        (window as any).__engineClient.subscribe((e: any) => {
-            if (e.type === 'SELECTION_CHANGED') (window as any).__lastSel = e;
-        });
-    });
+    await watchSelection(page);
     await insertLikeWindows(page);
     await page.locator('textarea[data-nge-hidden-input]').focus();
     await page.keyboard.press('Control+a');
@@ -171,7 +166,10 @@ test('Ctrl+Alt with a letter that has no AltGr character is no Ctrl shortcut', a
     const cdp = await context.newCDPSession(page);
     for (const k of KEYS) {
         await pressCdp(cdp, k, CTRL_ALT, k.code.slice(3).toLowerCase());
-        expect(await seen(page), k.code).toEqual(before);
+        /* Ctrl+Alt+V has a meaning of its own (issue #848): it pastes the
+           formatting that was copied, and none was. */
+        if (k.code === 'KeyV') expect(await seen(page), k.code).toEqual(before);
+        else await expectNoSelectionTold(page, k.code);
     }
     expect(await documentText(page)).toBe('base ');
 });
