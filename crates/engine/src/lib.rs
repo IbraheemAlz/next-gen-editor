@@ -215,6 +215,8 @@ mod field_audit_tests;
 #[cfg(test)]
 mod html_paste_tests;
 #[cfg(test)]
+mod html_field_tests;
+#[cfg(test)]
 mod html_sources_tests;
 #[cfg(test)]
 mod html_table_tests;
@@ -390,7 +392,7 @@ mod html_char_style;
 /// Issue #1042 — the class rules of a page's style sheets.
 mod html_css;
 /// Issue #1002 — a field across the HTML clipboard.
-mod html_field;
+pub mod html_field;
 /// Issue #716 — a pasted table on its grid.
 mod html_grid;
 mod html_hidden;
@@ -6089,6 +6091,20 @@ impl Paragraph {
                     fields.push(nf);
                 }
             }
+        }
+        /* Issue #1002 — unless both ends are here and nothing is left
+        between them: the whole field was deleted, and one nobody sees would
+        come back with the next update. */
+        let point = |fields: &[Field], span| {
+            let f = fields.iter().find(|f| f.span == Some(span))?;
+            Some(if span == FieldSpan::Head { f.start } else { f.end })
+        };
+        let room = |fields: &[Field]| {
+            let head = point(fields, FieldSpan::Head)?;
+            point(fields, FieldSpan::Tail)?.checked_sub(head)
+        };
+        if room(&fields) == Some(0) && room(&self.fields) != Some(0) {
+            fields.retain(Field::is_local);
         }
         /* Issue #69 — INLINE OBJECTS are remapped like fields: an anchor
         strictly before the gap is unchanged, one at/after the gap's end

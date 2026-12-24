@@ -84,7 +84,7 @@ const PASTED: [&str; 54] = [
 ];
 
 /// Whether a paste may bring a field with the instruction `code`.
-fn may_be_pasted(code: &str) -> bool {
+pub fn may_be_pasted(code: &str) -> bool {
     let word = code.split_ascii_whitespace().next().unwrap_or_default();
     let word = if word.starts_with('=') { "=" } else { word };
     code.len() <= MAX_CODE && PASTED.iter().any(|kind| kind.eq_ignore_ascii_case(word))
@@ -193,7 +193,7 @@ pub(crate) fn field_parts(body: &str) -> Option<Vec<FieldPart>> {
     let mut parts = Vec::new();
     let mut from = 0;
     let push_text = |raw: &str, parts: &mut Vec<FieldPart>| {
-        if !raw.trim().is_empty() {
+        if !raw.is_empty() {
             parts.push(FieldPart::Code(decode_entities(raw).into_owned()));
         }
     };

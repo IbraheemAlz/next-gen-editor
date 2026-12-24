@@ -37183,6 +37183,10 @@ mod paste_html_tests;
 /// headless engine, pasted into another (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod clipboard_fidelity_tests;
+
+/// Issue #1002 — a copied or moved field stays one (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod clipboard_field_tests;
 /// Issue #579 - a picture crosses the clipboard by its bytes: copy in one
 /// headless engine, paste into another under a NEW key (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]

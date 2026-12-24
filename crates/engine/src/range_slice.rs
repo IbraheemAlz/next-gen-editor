@@ -21,14 +21,16 @@
 //! - A merged cell counts once, by its first cell. A merge the cut
 //!   shortens spans the rows that are left; a covered cell whose merge
 //!   starts above the cut is an empty cell of its own.
+//! - A field over several paragraphs (a table of contents) is one when all
+//!   of it is covered, else its text (issue #1002).
 //!
 //! The fragment is new content wherever it lands: no section break, block
 //! envelope, source markup or structural revision travels
 //! ([`strip_section_marker`]).
 
 use crate::{
-    Block, BlockPath, CellWidth, DocumentTree, HiddenText, LogicalPos, Paragraph, PathStep,
-    RangeTarget, Table, TableCell, TableRow, VMergeRole, for_each_image_mut, row_extents,
+    Block, BlockPath, CellWidth, DocumentTree, FieldSpan, HiddenText, LogicalPos, Paragraph,
+    PathStep, RangeTarget, Table, TableCell, TableRow, VMergeRole, for_each_image_mut, row_extents,
     strip_section_marker,
 };
 use std::collections::HashMap;
@@ -61,6 +63,40 @@ fn push_clipped(
         clip = clip.split_at(target.lo).1;
     }
     out.push(Block::Paragraph(strip_section_marker(clip)));
+}
+
+/// A field over several of `blocks` of which the cut left one end is text.
+fn drop_half_fields(blocks: &mut [Block]) {
+    let ends = |b: &Block| match b {
+        Block::Paragraph(p) => p.fields.iter().filter_map(|f| f.span).collect(),
+        Block::Table(_) => Vec::new(),
+    };
+    let mut heads = Vec::new();
+    let mut whole = Vec::new();
+    for (i, block) in blocks.iter().enumerate() {
+        for (n, end) in ends(block).into_iter().enumerate() {
+            match end {
+                FieldSpan::Head => heads.push((i, n)),
+                FieldSpan::Tail => {
+                    if let Some(head) = heads.pop() {
+                        whole.extend([head, (i, n)]);
+                    }
+                }
+            }
+        }
+    }
+    for (i, block) in blocks.iter_mut().enumerate() {
+        if let Block::Paragraph(p) = block {
+            let mut n = 0;
+            p.fields.retain(|f| {
+                if f.span.is_none() {
+                    return true;
+                }
+                n += 1;
+                whole.contains(&(i, n - 1))
+            });
+        }
+    }
 }
 
 /// The part of a table a range reaches: rows `r0..=r1` by grid columns
@@ -226,6 +262,7 @@ impl DocumentTree {
             None => {
                 let block = |i: usize| self.blocks.get(i);
                 self.slice_into(&hidden, &block, targets, 0, inside_table, &mut out);
+                drop_half_fields(&mut out);
             }
             Some((PathStep::Cell { row, col }, table)) => {
                 let table = BlockPath {
