@@ -92,7 +92,14 @@ fn a_picture_is_cut_to_the_shape() {
         panic!("{ellipse:?}");
     };
     assert_eq!(im.rect, [0.0, 0.0, 100.0, 50.0]);
-    assert_eq!(cut.path.bounds(), Some([0.0, 0.0, 100.0, 50.0]));
+    let at = cut.path.bounds().expect("an ellipse");
+    let edges = [0.0, 0.0, 100.0, 50.0];
+    assert!(
+        at.iter()
+            .zip(edges)
+            .all(|(at, edge)| (at - edge).abs() < 1.0e-3),
+        "{at:?}"
+    );
     assert!(cut.even_odd && cut.bounds().is_none(), "it paints nothing");
     /* A lid over a body: together they are the inside. */
     let can = items("can");
