@@ -1,7 +1,7 @@
 //! `TC` fields (ECMA-376 §17.16.5): entries for a table of contents that are
 //! marked in the text, `{ TC "Appendix A" \f C \l 2 }`. Such a field shows
-//! nothing, so the model keeps it as source markup ([`crate::MarkerRole::
-//! Content`]) and this module reads its code from there.
+//! nothing, so the model keeps it as source markup ([`MarkerRole::Content`])
+//! and this module reads its code from there.
 
 use crate::content_control::Head;
 use crate::{FieldInstruction, MarkerRole, Paragraph};

@@ -83,8 +83,8 @@ mod incremental_layout;
 /// Issues #846 / #149 / #850 - links, and the places they point to.
 mod links;
 mod list_marker;
-/// Issue #964 — where a command that names no place acts.
 mod live_fields;
+/// Issue #964 — where a command that names no place acts.
 mod live_place;
 /// Issue #506 - which media blobs still need a decoded bitmap (content
 /// fingerprints, so a re-minted key is decoded again).
@@ -10317,12 +10317,12 @@ fn pasted_blocks_tail(blocks: &[engine::Block]) -> &str {
     }
 }
 
-/// Issue #77 — owned key for a `FieldStory` (body / header rid / footer
-/// rid) so page-field lookups can be collected before the restamp walk.
 /// What the page fields of a document say: by story, paragraph and the
 /// field's place in it.
 type PageFieldValues = HashMap<(engine::StoryRef, EngineBlockPath, usize), String>;
 
+/// Issue #77 — owned key for a `FieldStory`, so page-field lookups can be
+/// collected before the restamp walk.
 fn story_key(story: &engine::FieldStory<'_>) -> engine::StoryRef {
     let part = |root| engine::StoryRef::of(root);
     match story {
@@ -17122,12 +17122,11 @@ impl Engine {
 
     /// Issue #77 — `(story, paragraph path, field index) → live value`
     /// for every PAGE / NUMPAGES field, those in text boxes included (issue
-    /// #1006), from a full pagination of the
-    /// SOURCE document. A body field takes the page it stands on; a band
-    /// field takes the FIRST page that renders its part
-    /// (the model holds one cached value per field, and Word likewise
-    /// stamps the first rendering). Empty when no layout is possible yet
-    /// (no fonts / config) — page kinds then keep their cached text.
+    /// #1006), from a full pagination of the SOURCE document. A body field
+    /// takes the page it stands on; a band field takes the FIRST page that
+    /// renders its part (the model holds one cached value per field, and Word
+    /// likewise stamps the first rendering). Empty when no layout is possible
+    /// yet (no fonts / config) — page kinds then keep their cached text.
     /// Issue #126 — a field in a table cell (any depth; body, header or
     /// footer table) is addressed by its cell path, and takes the page the
     /// cell's paragraph first lands on; a repeated header row's is the
