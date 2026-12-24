@@ -98,7 +98,7 @@ impl DocumentTree {
             .filter(|e| e.at.story.is_body() && e.revision.author == author)
             .filter(|e| match e.at.path.steps.as_slice() {
                 [PathStep::Block(b)] => {
-                    (r.first..=r.last).contains(b) && inside(*b, e.at.slot, &e.revision)
+                    (r.first..=r.last).contains(b) && inside(*b, e.at.slot, e.revision)
                 }
                 _ => false,
             })

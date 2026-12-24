@@ -2175,8 +2175,8 @@ impl Engine {
     }
 
     /// Issue #831 — the time the command that just ran recorded its changes
-    /// at, `undefined` when it recorded none by the clock. The worker writes it
-    /// in front of the command's journal row.
+    /// at, `undefined` when it recorded none by the clock. The worker keeps it
+    /// in the command's journal row.
     pub fn review_clock(&self) -> Option<String> {
         self.review.clock.read()
     }
@@ -7044,7 +7044,7 @@ impl<'t> TablePlan<'t> {
             closed: false,
             spaced: format.is_spaced(),
             changed: !row.props.revisions.is_empty()
-                || table.props.change.is_some()
+                || self.table.props.change.is_some()
                 || row.has_props_change(),
             repeated: false,
         }
