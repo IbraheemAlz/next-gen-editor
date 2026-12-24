@@ -1022,6 +1022,13 @@ impl Reuse {
         self.run.kept..self.run.joined.unwrap_or(total)
     }
 
+    /// The numbers the text gives the notes, and those several places ask for:
+    /// read once for the layout, not by each of its passes.
+    pub(super) fn notes(&self) -> (NoteNumbers, Arc<HashSet<engine::NoteAnchor>>) {
+        let numbers = NoteNumbers::in_order_of_the_text(self.inputs.markers.clone());
+        (numbers, Arc::clone(&self.inputs.notes_once))
+    }
+
     /// What the fields of the document ask of its pages.
     pub(super) fn asked(&self) -> page_texts::Asked {
         self.inputs.asked.clone()
@@ -1387,11 +1394,12 @@ impl Engine {
             let last = last.map(|last| (&last.doc, &last.asked));
             page_texts::Asked::of(&doc, &sections, last)
         };
+        let notes = note_numbers::read_notes(&doc);
         Some(Inputs {
             bands: engine::resolve_hf_inheritance(&sections),
-            markers: doc.note_markers(),
-            notes: doc.note_references_under(doc.hidden_text()),
-            notes_once: Arc::new(doc.notes_asked_for_again(doc.hidden_text())),
+            markers: notes.markers,
+            notes: notes.references,
+            notes_once: Arc::new(notes.asked_again),
             scale: scale.to_bits(),
             fonts: self.font_stack(&cfg.font_id).fingerprint(),
             fields: self.field_env(),

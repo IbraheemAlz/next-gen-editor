@@ -17,7 +17,58 @@ use crate::{
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
+/// What a layout asks of the notes, out of one walk
+/// ([`DocumentTree::read_notes`]).
+#[derive(Debug, Clone, Default)]
+pub struct NotesRead {
+    /// [`DocumentTree::note_references_under`]
+    pub references: Vec<NoteReference>,
+    /// [`DocumentTree::note_markers_under`]
+    pub markers: HashMap<NoteAnchor, String>,
+    /// [`DocumentTree::notes_asked_for_again`]
+    pub asked_again: HashSet<NoteAnchor>,
+}
+
+/// The first of `references` to each note: those of `shown` in its order,
+/// behind them the others as they stand.
+fn firsts_of(references: &[NoteReference], shown: &[NoteAnchor]) -> Vec<NoteReference> {
+    let mut firsts: HashMap<NoteAnchor, NoteReference> = HashMap::new();
+    let mut order: Vec<NoteAnchor> = shown.to_vec();
+    for r in references {
+        if let Entry::Vacant(first) = firsts.entry(r.anchor) {
+            first.insert(*r);
+            order.push(r.anchor);
+        }
+    }
+    let first = |note| firsts.remove(&note);
+    order.into_iter().filter_map(first).collect()
+}
+
+fn asked_again(references: &[NoteReference]) -> HashSet<NoteAnchor> {
+    let mut seen = HashSet::new();
+    let mut again = HashSet::new();
+    for r in references {
+        let in_band = matches!(r.container, NoteContainer::Header | NoteContainer::Footer);
+        if !seen.insert(r.anchor) || in_band {
+            again.insert(r.anchor);
+        }
+    }
+    again
+}
+
 impl DocumentTree {
+    /// The references to the notes, their marks, and the notes asked for more
+    /// than once. Each of them goes through every paragraph and cell when it is
+    /// asked for alone; a layout, which every key makes, asks for all.
+    pub fn read_notes(&self, hidden: HiddenText<'_>) -> NotesRead {
+        let references = self.note_references_under(hidden);
+        NotesRead {
+            markers: self.number_notes(&firsts_of(&references, &[])),
+            asked_again: asked_again(&references),
+            references,
+        }
+    }
+
     /// Every note a reader sees, by its first reference: the ones of `shown`
     /// in its order, behind them the others in that of the document.
     pub fn notes_in_order(
@@ -25,16 +76,7 @@ impl DocumentTree {
         hidden: HiddenText<'_>,
         shown: &[NoteAnchor],
     ) -> Vec<NoteReference> {
-        let mut firsts: HashMap<NoteAnchor, NoteReference> = HashMap::new();
-        let mut order: Vec<NoteAnchor> = shown.to_vec();
-        for r in self.note_references_under(hidden) {
-            if let Entry::Vacant(first) = firsts.entry(r.anchor) {
-                first.insert(r);
-                order.push(r.anchor);
-            }
-        }
-        let first = |note| firsts.remove(&note);
-        order.into_iter().filter_map(first).collect()
+        firsts_of(&self.note_references_under(hidden), shown)
     }
 
     /// The marks of `notes`, which count in this order: each kind on its own
@@ -94,14 +136,6 @@ impl DocumentTree {
     /// a header or a footer, which stand on many pages. They stand on the page
     /// that asks first, and on no other.
     pub fn notes_asked_for_again(&self, hidden: HiddenText<'_>) -> HashSet<NoteAnchor> {
-        let mut seen = HashSet::new();
-        let mut again = HashSet::new();
-        for r in self.note_references_under(hidden) {
-            let in_band = matches!(r.container, NoteContainer::Header | NoteContainer::Footer);
-            if !seen.insert(r.anchor) || in_band {
-                again.insert(r.anchor);
-            }
-        }
-        again
+        asked_again(&self.note_references_under(hidden))
     }
 }

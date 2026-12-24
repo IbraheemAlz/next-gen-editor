@@ -15122,7 +15122,10 @@ impl Engine {
         /* Issue #278 — a reference mark inside a text box story shapes the
         number its band entry shows. */
         let painted = built.3.note_numbers.clone();
-        let painted = painted.unwrap_or_else(|| Rc::new(NoteNumbers::of_text(doc)));
+        let painted = painted.unwrap_or_else(|| {
+            let read = reuse.as_ref().map(|r| r.notes().0);
+            Rc::new(read.unwrap_or_else(|| NoteNumbers::of_text(doc)))
+        });
         /* Issue #83 — the boxes are final: lay every text box's story
         into its content rect. */
         let total = built.0.len();
@@ -15283,14 +15286,15 @@ impl Engine {
         let font_stack = self.font_stack(&cfg.font_id);
         /* Issue #80 — the numbers of the notes are a layout input (shaped
         into every reference and self-mark). */
-        let of_text;
-        let note_numbers = match numbers {
-            Some(n) => n,
+        let (of_text, notes_once) = match reuse.as_ref() {
+            Some(r) => r.notes(),
             None => {
-                of_text = NoteNumbers::of_text(&doc);
-                &of_text
+                let notes = note_numbers::read_notes(&doc);
+                let of_text = NoteNumbers::in_order_of_the_text(notes.markers);
+                (of_text, Arc::new(notes.asked_again))
             }
         };
+        let note_numbers = numbers.unwrap_or(&of_text);
         let note_markers = &note_numbers.markers;
         let sctx = StyleContext::of(&doc).with_note_markers(note_markers);
         let mut cache = self.layout_cache.borrow_mut();
@@ -15313,7 +15317,6 @@ impl Engine {
         exactly one table at the first section's width, as before.
         Endnotes reuse the table of the section they trail. */
         let mut note_tables: HashMap<u32, NoteTable> = HashMap::new();
-        let notes_once = Arc::new(doc.notes_asked_for_again(sctx.hidden));
         let separators =
             note_separators::of_document(&doc, &font_stack, &cfg, scale, sctx, &mut cache);
         let mut endnotes_placed: std::collections::HashSet<engine::NoteAnchor> =

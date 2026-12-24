@@ -16,6 +16,17 @@ use layout::DegradeReason::NoteRestartCap;
 thread_local! {
     /// The layouts this thread made for documents numbered by their pages.
     pub(super) static LAYOUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How often it read the notes of a whole document ([`read_notes`]).
+    pub(super) static WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// What the text of `doc` says of its notes. This reads every paragraph and
+/// cell: one layout does it once, for all its passes
+/// ([`incremental_layout::Reuse::notes`]).
+pub(super) fn read_notes(doc: &DocumentTree) -> engine::NotesRead {
+    #[cfg(test)]
+    WALKS.with(|n| n.set(n.get() + 1));
+    doc.read_notes(doc.hidden_text())
 }
 
 /// The numbers one layout is made with.
@@ -42,12 +53,17 @@ pub(super) struct NumberedByPage<'d> {
 }
 
 impl NoteNumbers {
-    /// The numbers the text alone says.
-    pub fn of_text(doc: &DocumentTree) -> Self {
+    /// Those of notes that count as they stand in the text.
+    pub fn in_order_of_the_text(markers: HashMap<engine::NoteAnchor, String>) -> Self {
         Self {
             order: Vec::new(),
-            markers: doc.note_markers(),
+            markers,
         }
+    }
+
+    /// The numbers the text alone says.
+    pub fn of_text(doc: &DocumentTree) -> Self {
+        Self::in_order_of_the_text(read_notes(doc).markers)
     }
 }
 

@@ -1094,3 +1094,28 @@ fn boxes_of_borders_are_laid_out_as_in_full() {
         twins.apply(&cmd, what);
     });
 }
+
+/// The notes of a document are read off every paragraph and cell of it. A
+/// layout does that once, and hands it to each of its passes and to the boxes
+/// behind them.
+#[test]
+fn a_layout_reads_the_notes_of_the_document_once() {
+    use crate::note_numbers::WALKS;
+    let mut e = test_engine_with_doc(pages_with_notes());
+    e.lazy_layout.min_target_y = 1.0e9;
+    let lay_out = |e: &Engine| {
+        let target = e.band_target();
+        let laid = e.ensure_layout_snapshot(e.scale(), true, target);
+        laid.expect("layout");
+    };
+    lay_out(&e);
+    for letter in ["a", "b"] {
+        let evt = block_on(e.apply(type_text(letter)));
+        assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
+        e.retire_layout_snapshot();
+        let (before, layouts) = (WALKS.with(std::cell::Cell::get), tally().layouts);
+        lay_out(&e);
+        assert_eq!(tally().layouts, layouts + 1, "it is laid out again");
+        assert_eq!(WALKS.with(std::cell::Cell::get), before + 1);
+    }
+}

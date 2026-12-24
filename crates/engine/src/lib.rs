@@ -73,6 +73,7 @@ mod parts;
 pub use parts::Parts;
 mod block_tally;
 pub use block_tally::{BlockTally, ChangeTally};
+pub use note_numbers::NotesRead;
 /// Issue #776 — a Backspace takes one combining mark, not its letter.
 mod backspace;
 #[cfg(test)]
