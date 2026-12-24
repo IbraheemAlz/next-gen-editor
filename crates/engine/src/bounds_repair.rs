@@ -778,7 +778,7 @@ impl DocumentTree {
         }
         /* Issue #679 — a list level's `<w:ind>` is what the marker
         resolver stamps on its paragraphs (`resolved_list_indent`). */
-        for level in self.numbering.levels_mut() {
+        for level in self.numbering_mut().levels_mut() {
             n += repair_indent(&mut level.indent);
         }
         /* Issue #356 — table styles: every part's paragraph / run
@@ -1059,7 +1059,7 @@ mod tests {
         });
         let mut level = crate::numbering::LvlDef::default();
         level.indent.end_twips = i32::MAX;
-        doc.numbering.abstract_nums.insert(
+        doc.numbering_mut().abstract_nums.insert(
             1,
             crate::numbering::AbstractNum {
                 id: 1,

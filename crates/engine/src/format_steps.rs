@@ -224,6 +224,7 @@ impl DocumentTree {
             return self.shift_list_indent_at(&start.path, delta);
         }
         let listed = self.try_change_list_level_on_range(start.clone(), end.clone(), delta);
+        let cascade = self.style_cascade();
         let indented =
             listed
                 .as_ref()
@@ -232,11 +233,16 @@ impl DocumentTree {
                     if para.list_item.is_some() {
                         return;
                     }
-                    let indent = Indent {
-                        start_twips: indent_stop(&shown.indent, more),
-                        ..shown.indent
-                    };
-                    if indent != shown.indent {
+                    let to = indent_stop(&shown.indent, more);
+                    if to != shown.indent.start_twips {
+                        let mut indent = shown.indent;
+                        indent.set_start(to);
+                        /* Issue #819 — a zero is spelled out where it holds
+                        an inherited indent off, and only there. */
+                        let style = cascade
+                            .para(&self.style_defaults, para.style_id.as_deref())
+                            .indent;
+                        let indent = indent.zeros_over(&para.indent_beneath(style));
                         para.props.indent = indent;
                         para.direct_overrides.indent = indent;
                     }

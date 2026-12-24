@@ -198,6 +198,36 @@ fn an_indent_step_moves_to_the_next_stop() {
     assert!(floor.try_step_indent(pos(0, 0), pos(1, 1), false).is_none());
 }
 
+/// Issue #819 — the step back to the margin says so where the style would
+/// push the text in again, and writes no zero over nothing.
+#[test]
+fn an_indent_step_back_to_the_margin_holds_the_styles_indent_off() {
+    let mut style = ParagraphStyle {
+        id: "Quote".into(),
+        ..ParagraphStyle::default()
+    };
+    style.para.indent.set_start(720);
+    let mut d = doc(&["quoted", "plain"]);
+    d.styles.insert("Quote".into(), style);
+    let d = d.set_paragraph_style(pos(0, 0), pos(0, 0), Some("Quote".into()));
+    assert_eq!(para(&d, 0).props.indent.start_twips, 720);
+    let back = d
+        .try_step_indent(pos(0, 0), pos(0, 0), false)
+        .expect("outdented");
+    let own = para(&back, 0).direct_overrides.indent;
+    assert_eq!((own.start_twips, own.zero.start), (0, true));
+    let mut again = para(&back, 0).clone();
+    back.style_cascade()
+        .recompute(&mut again, &back.style_defaults);
+    assert_eq!(again.props.indent.start_twips, 0);
+
+    let plain = d
+        .try_step_indent(pos(1, 0), pos(1, 0), true)
+        .and_then(|d| d.try_step_indent(pos(1, 0), pos(1, 0), false))
+        .expect("in and out");
+    assert_eq!(para(&plain, 1).direct_overrides.indent, Indent::default());
+}
+
 /// A list item changes its level; a caret in the first one moves the list.
 #[test]
 fn an_indent_step_in_a_list_is_a_level() {
