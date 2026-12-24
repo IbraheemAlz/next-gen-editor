@@ -172,9 +172,11 @@ const rowsOf = ({ cmd, clock, passwordId }: SentCommand, recorded?: string): Row
         row === clock || passwordId === undefined ? { cmd: row } : { cmd: row, passwordId },
     );
 
-/** Issue #1370 - what is left of a command that a note cannot take: its place. */
-export const withoutContent = ({ cmd }: SentCommand): SentCommand => ({
+/** Issue #1370 - what is left of a command that a note cannot take: its place, and
+ *  the clock that makes it two rows (`countRan`). */
+export const withoutContent = ({ cmd, clock }: SentCommand): SentCommand => ({
     cmd: { type: cmd.type } as Command,
+    ...(clock === undefined ? {} : { clock }),
     moved: true,
 });
 
