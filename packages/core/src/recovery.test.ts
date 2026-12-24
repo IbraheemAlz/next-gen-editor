@@ -114,7 +114,7 @@ describe('recoveryNotices (#315)', () => {
     });
 
     it('change-lost (#1370): a page that went is no crash', () => {
-        const detail = (cause: RecoveryReport['cause']) =>
+        const detail = (cause: NonNullable<RecoveryReport['cause']>) =>
             recoveryNotices(report({ lostCommands: 1, cause })).find((n) => n.kind === 'change-lost')
                 ?.detail;
         for (const cause of ['page-reload', 'session-restore', 'session-kept'] as const) {
