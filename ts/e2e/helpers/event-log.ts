@@ -83,6 +83,15 @@ export async function crash(page: Page): Promise<Recovery> {
     return page.evaluate(() => (window as any).__engineClient.lastRecovery);
 }
 
+/** Runs `code` in every worker of the engine before its own script: what the
+ *  browser is to be like. Before the page is opened. */
+export async function beforeWorker(page: Page, code: string): Promise<void> {
+    await page.route('**/*engine.worker*', async (route) => {
+        const response = await route.fetch();
+        await route.fulfill({ response, body: `${code}\n${await response.text()}` });
+    });
+}
+
 /** The worker the engine runs in. */
 export async function engineWorker(page: Page): Promise<Worker> {
     const isEngine = (w: Worker): boolean => w.url().includes('engine.worker');

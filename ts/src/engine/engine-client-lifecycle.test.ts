@@ -85,6 +85,7 @@ beforeEach(async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     /* A pristine primary log + streak + choice for each test. */
+    eventLog.setActiveLogDb(eventLog.PRIMARY_DB);
     await eventLog.openEventLog('doc');
     await eventLog.clearRendererStreak();
     await eventLog.saveRendererPref(undefined);
@@ -449,6 +450,36 @@ describe('recover', () => {
         worker().reply(recover.id, { restored: false, logComplete: false }, recoveredEvt({ snapshot_restored: false }));
         await p;
         expect(client.lastRecovery?.logTruncated).toBe(true);
+    });
+
+    it('without a log the page’s own rows are the document, and no reload claims to carry it (#98)', async () => {
+        const carried = new Map<string, string>();
+        vi.stubGlobal('sessionStorage', {
+            getItem: (key: string) => carried.get(key) ?? null,
+            setItem: (key: string, value: string) => void carried.set(key, value),
+            removeItem: (key: string) => void carried.delete(key),
+        });
+        await seedLog(); // Another session's: it could not be cleared.
+        vi.spyOn(eventLog, 'inspectActiveLog').mockResolvedValue({ clean: true, hasContent: false, at: undefined });
+        const started = client.init(canvas());
+        const init = await posted('INIT');
+        worker().reply(init.id, { renderer: 'canvas2d', unlogged: true });
+        await started;
+
+        const typed = client.dispatch({ type: 'INSERT_TEXT', text: 'x' } as Command);
+        const { id } = await vi.waitFor(() => worker().sent.find((m) => m.cmd) ?? Promise.reject());
+        worker().reply(id, { row: 1, documentChanged: true }, { type: 'PONG' } as Event);
+        await typed;
+        await client.prepareCarryOver();
+        expect(carried.size).toBe(0);
+        expect(worker().byType('RETIRE')).toBeUndefined();
+        expect(client.hasUnsavedChanges, 'the browser asks').toBe(true);
+
+        const { p, recover } = await trapAndRecover();
+        expect(recover).toMatchObject({ logDb: eventLog.NO_LOG, logComplete: true });
+        expect(recover.commands).toMatchObject([{ seq: 1, cmd: { type: 'INSERT_TEXT', text: 'x' } }]);
+        worker().reply(recover.id, { restored: false }, recoveredEvt());
+        await p;
     });
 
     it('a failed RECOVER reply rejects', async () => {

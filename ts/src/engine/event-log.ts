@@ -63,6 +63,10 @@ const DB_VERSION = 3;
  *  page chose (`tab-session.ts`) before touching the log. */
 let activeDbName = PRIMARY_DB;
 
+/** Issue #98 - the active log of a session that has none, because the storage is
+ *  blocked or full: every read and write of it fails. */
+export const NO_LOG = '';
+
 export function setActiveLogDb(name: string): void {
     activeDbName = name;
 }
@@ -254,6 +258,7 @@ function openDb(name: string): Promise<IDBDatabase> {
 const dbPromises = new Map<string, Promise<IDBDatabase>>();
 
 function getDb(name: string = activeDbName): Promise<IDBDatabase> {
+    if (name === NO_LOG) return Promise.reject(new Error('this session has no event log'));
     const existing = dbPromises.get(name);
     if (existing) return existing;
     const fresh = openDb(name);
