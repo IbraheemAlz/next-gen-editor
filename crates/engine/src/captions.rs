@@ -6,12 +6,19 @@
 //! follow the order of its fields in the body (a text box counts where it is
 //! anchored), so a caption put in between renumbers the ones behind it
 //! ([`DocumentTree::renumber_sequences`], which every field update runs too).
+//!
+//! "Figure 2-1" counts in its chapter (issue #1035): the number of the heading
+//! above it, a `STYLEREF`, stands in front, and the `SEQ` starts over behind
+//! every heading of that level ([`CaptionChapter`]).
 
 use std::collections::HashMap;
 
 use crate::nesting::{MAX_TEXT_BOX_NESTING, for_each_paragraph_nested};
+use crate::references::Places;
+use crate::style_ref::StyleRef;
 use crate::toc::HeadingLevels;
 use crate::tracked::{mark_change, stamp_inserted};
+use crate::tracked_fields::NewResult;
 use crate::{
     Block, BlockList, BlockPath, DateLanguage, DocumentTree, Field, FieldInstruction, InlineKind,
     LogicalPos, PageNumFormat, Paragraph, PathStep, ReviewStamp, RevisionKind, StoryRef,
@@ -31,6 +38,47 @@ pub struct Caption {
     /// The number without the label in front of it. It still counts in the
     /// label's sequence.
     pub without_label: bool,
+    /// Counted in its chapter: "2-1".
+    pub chapter: Option<CaptionChapter>,
+}
+
+/// The number of the chapter in front of a number that is counted in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CaptionChapter {
+    /// The heading a chapter begins with: 1 is Heading 1.
+    pub level: u8,
+    pub separator: ChapterSeparator,
+}
+
+impl CaptionChapter {
+    /// The code of the chapter's number.
+    fn code(level: u8) -> String {
+        format!("STYLEREF {} \\s", level.clamp(1, 9))
+    }
+}
+
+/// What stands between the number of a chapter and one that is counted in it
+/// (ECMA-376 §17.18.6).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ChapterSeparator {
+    #[default]
+    Hyphen,
+    Period,
+    Colon,
+    EmDash,
+    EnDash,
+}
+
+impl ChapterSeparator {
+    pub fn sign(self) -> char {
+        match self {
+            Self::Hyphen => '-',
+            Self::Period => '.',
+            Self::Colon => ':',
+            Self::EmDash => '\u{2014}',
+            Self::EnDash => '\u{2013}',
+        }
+    }
 }
 
 /// A label the document's captions use.
@@ -191,13 +239,15 @@ fn format_switch(format: PageNumFormat) -> &'static str {
     }
 }
 
-#[derive(Default)]
+/// Headings met so far, by level.
+type Headings = [u32; 10];
+
+#[derive(Clone, Default)]
 struct Counter {
-    /// Per sequence: its number, and how many headings had ended its `\s`
-    /// range when it was last counted.
-    at: HashMap<String, (u32, u32)>,
-    /// Headings met so far, by level.
-    headings: [u32; 10],
+    /// Per sequence: its number, and the headings in front of it when it was
+    /// last counted.
+    at: HashMap<String, (u32, Headings)>,
+    headings: Headings,
 }
 
 impl Counter {
@@ -207,18 +257,17 @@ impl Counter {
         }
     }
 
+    /// The number a `SEQ` takes here. One with `\s` starts over when a
+    /// heading came since the last one of its sequence, whatever that one
+    /// said.
     fn count(&mut self, seq: &Sequence) -> u32 {
-        let passed = seq.restart.map_or(0, |level| {
-            self.headings
-                .iter()
-                .take(usize::from(level) + 1)
-                .fold(0, |sum: u32, n| sum.saturating_add(*n))
-        });
-        let (number, last) = self.at.entry(seq.name.clone()).or_insert((0, passed));
-        if *last != passed {
+        let headings = self.headings;
+        let (number, last) = self.at.entry(seq.name.clone()).or_insert((0, headings));
+        let passed = seq.restart.map(|level| usize::from(level).min(9));
+        if passed.is_some_and(|level| last[..=level] != headings[..=level]) {
             *number = 0;
-            *last = passed;
         }
+        *last = headings;
         match seq.step {
             Step::Next => *number = number.saturating_add(1),
             Step::Repeat => {}
@@ -237,21 +286,47 @@ struct Counted {
     number: u32,
 }
 
+/// How far the counting is where a caption beside the block `beside` would
+/// stand.
+struct Beside<'a> {
+    beside: &'a BlockPath,
+    above: Option<Counter>,
+    below: Option<Counter>,
+}
+
+impl Beside<'_> {
+    /// The paragraph at `path` of the body comes next.
+    fn pass(&mut self, path: &BlockPath, counter: &Counter) {
+        if path.cmp_doc_order(self.beside).is_lt() {
+            return;
+        }
+        self.above.get_or_insert_with(|| counter.clone());
+        if !path.steps.starts_with(&self.beside.steps) {
+            self.below.get_or_insert_with(|| counter.clone());
+        }
+    }
+}
+
 fn count_in(
     story: &StoryRef,
     blocks: Vec<&Block>,
     levels: &HeadingLevels<'_>,
     counter: &mut Counter,
+    place: &mut Option<Beside<'_>>,
     out: &mut Vec<Counted>,
 ) {
     for_each_paragraph_nested(blocks, &mut |path, p| {
+        if let Some(place) = place.as_mut().filter(|_| story.is_body()) {
+            place.pass(&path, counter);
+        }
         counter.heading(levels.level(p));
         if (story.boxes.len() as u32) < MAX_TEXT_BOX_NESTING {
             for io in &p.inline_objects {
                 if let InlineKind::TextBox { story: boxed, .. } = &io.kind {
                     let mut inner = story.clone();
                     inner.boxes.push((path.clone(), io.at));
-                    count_in(&inner, boxed.body.iter().collect(), levels, counter, out);
+                    let body = boxed.body.iter().collect();
+                    count_in(&inner, body, levels, counter, place, out);
                 }
             }
         }
@@ -271,11 +346,16 @@ fn count_in(
 }
 
 /// The label in front of the `SEQ` field `f`, when it is one: the
-/// identifier's own words.
+/// identifier's own words. The chapter's number is no part of it.
 fn label_before(p: &Paragraph, f: &Field) -> String {
     let words = f.instruction_parsed().args.into_iter().next();
     let name = words.unwrap_or_default();
-    let before = p.text.get(..f.start as usize).unwrap_or("").trim();
+    let chapter = p.fields.iter().find(|c| {
+        let between = p.text.get(c.end as usize..f.start as usize);
+        c.keyword() == "STYLEREF" && between.is_some_and(|sign| sign.chars().count() <= 1)
+    });
+    let start = chapter.map_or(f.start, |c| c.start);
+    let before = p.text.get(..start as usize).unwrap_or("").trim();
     if sequence_name(before).eq_ignore_ascii_case(&name) {
         before.to_owned()
     } else {
@@ -305,19 +385,27 @@ pub(crate) fn caption_number(p: &Paragraph) -> Option<(&Field, String)> {
 
 impl DocumentTree {
     fn counted_sequences(&self) -> Vec<Counted> {
+        self.sequences_counted(&mut None).0
+    }
+
+    /// Every `SEQ` field with its number, and the counting behind the last.
+    fn sequences_counted(&self, place: &mut Option<Beside<'_>>) -> (Vec<Counted>, Counter) {
         let mut out = Vec::new();
+        let mut counter = Counter::default();
         count_in(
             &StoryRef::body(),
             self.blocks.iter().collect(),
             &HeadingLevels::of(self),
-            &mut Counter::default(),
+            &mut counter,
+            place,
             &mut out,
         );
-        out
+        (out, counter)
     }
 
-    /// Every `SEQ` field shows the number it has now; `None` when all do.
-    pub fn renumber_sequences(&self) -> Option<Self> {
+    /// Every `SEQ` field shows the number it has now, recorded with
+    /// `review`; `None` when all do.
+    pub fn renumber_sequences(&self, review: Option<ReviewStamp<'_>>) -> Option<Self> {
         let mut numbers: HashMap<StoryRef, HashMap<(BlockPath, usize), String>> = HashMap::new();
         let language = self.text_language();
         for c in self.counted_sequences() {
@@ -331,7 +419,7 @@ impl DocumentTree {
         if numbers.is_empty() {
             return None;
         }
-        self.with_field_results(|site| {
+        self.with_field_results(NewResult::asked(review), |site| {
             numbers
                 .get(site.story)?
                 .get(&(site.path.clone(), site.index))
@@ -340,39 +428,54 @@ impl DocumentTree {
     }
 
     /// The labels the captions of the body use, in document order, each with
-    /// the numbers a caption beside the block `beside` takes.
-    pub fn caption_labels(&self, beside: &BlockPath) -> Vec<CaptionLabel> {
+    /// the numbers a caption beside the block `beside` takes: counted in its
+    /// chapter, one behind a heading of level `chapter`.
+    pub fn caption_labels(&self, beside: &BlockPath, chapter: Option<u8>) -> Vec<CaptionLabel> {
+        let mut place = Some(Beside {
+            beside,
+            above: None,
+            below: None,
+        });
+        let (counted, end) = self.sequences_counted(&mut place);
+        let place = place.map(|p| (p.above, p.below)).unwrap_or_default();
+        let mut above = place.0.unwrap_or_else(|| end.clone());
+        let mut below = place.1.unwrap_or(end);
         let mut out: Vec<(String, CaptionLabel)> = Vec::new();
-        for c in self.counted_sequences() {
-            let place = c.story.boxes.first().map_or(&c.path, |(host, _)| host);
-            let in_front = place.cmp_doc_order(beside).is_lt();
-            let inside = place.steps.starts_with(&beside.steps);
-            let at = match out.iter().position(|(n, _)| *n == c.sequence.name) {
-                Some(at) => at,
-                None => {
-                    let label = self
-                        .story_paragraph(&c.story, &c.path)
-                        .and_then(|p| p.fields.get(c.index).map(|f| label_before(&p, f)))
-                        .unwrap_or_default();
-                    let first = CaptionLabel {
-                        label,
-                        above: 1,
-                        below: 1,
-                    };
-                    out.push((c.sequence.name.clone(), first));
-                    out.len() - 1
-                }
+        for c in counted {
+            if out.iter().any(|(name, _)| *name == c.sequence.name) {
+                continue;
+            }
+            let label = self
+                .story_paragraph(&c.story, &c.path)
+                .and_then(|p| p.fields.get(c.index).map(|f| label_before(&p, f)))
+                .unwrap_or_default();
+            let next = Sequence {
+                name: c.sequence.name,
+                step: Step::Next,
+                restart: chapter,
+                look: None,
             };
-            let next = c.number.saturating_add(1);
-            let label = &mut out[at].1;
-            if in_front && !inside {
-                label.above = next;
-            }
-            if in_front || inside {
-                label.below = next;
-            }
+            let numbers = CaptionLabel {
+                label,
+                above: above.count(&next),
+                below: below.count(&next),
+            };
+            out.push((next.name, numbers));
         }
         out.into_iter().map(|(_, l)| l).collect()
+    }
+
+    /// The number of the chapter a caption above (or below) the block
+    /// `beside` is in, where chapters begin with a heading of `level`: "0"
+    /// when that has none. `None`: the document has no such heading.
+    pub fn caption_chapter(&self, beside: &BlockPath, above: bool, level: u8) -> Option<String> {
+        let mut at = beside.clone();
+        if let Some(PathStep::Block(i)) = at.steps.last_mut().filter(|_| !above) {
+            *i += 1;
+        }
+        let code = StyleRef::of(&FieldInstruction::parse(&CaptionChapter::code(level)))?;
+        let shown = Places::of(self).styled(self, &code, (&at, 0), false)?;
+        (shown != crate::style_ref::NO_TEXT).then_some(shown)
     }
 
     pub(crate) fn story_paragraph(&self, story: &StoryRef, path: &BlockPath) -> Option<Paragraph> {
@@ -387,7 +490,8 @@ impl DocumentTree {
     /// paragraph itself when that is empty. Kept on one page with what it
     /// names, right-to-left with `rtl`, recorded with `review`; the captions
     /// behind it are renumbered. Answers the end of the caption's text;
-    /// `None` when `beside` is no block or the label says nothing.
+    /// `None` when `beside` is no block, the label says nothing or there is no
+    /// chapter to count in.
     pub fn insert_caption(
         &self,
         beside: &BlockPath,
@@ -408,15 +512,26 @@ impl DocumentTree {
         if !caption.without_label {
             line.text = format!("{} ", caption.label.trim());
         }
-        let start = line.text.len() as u32;
-        line.text.push('1');
-        let field = Field {
-            start,
-            end: line.text.len() as u32,
-            instruction: format!("SEQ {name} \\* {}", format_switch(caption.format)),
-            span: None,
-            source: None,
+        let mut fields = Vec::new();
+        let mut number = |line: &mut Paragraph, shown: &str, instruction: String| {
+            let start = line.text.len() as u32;
+            line.text.push_str(shown);
+            fields.push(Field {
+                start,
+                end: line.text.len() as u32,
+                instruction,
+                span: None,
+                source: None,
+            });
         };
+        let mut code = format!("SEQ {name} \\* {}", format_switch(caption.format));
+        if let Some(CaptionChapter { level, separator }) = caption.chapter {
+            let shown = self.caption_chapter(beside, caption.above, level)?;
+            number(&mut line, &shown, CaptionChapter::code(level));
+            line.text.push(separator.sign());
+            code.push_str(&format!(" \\s {}", level.clamp(1, 9)));
+        }
+        number(&mut line, "1", code);
         if caption.text.starts_with(char::is_alphanumeric) {
             line.text.push(' ');
         }
@@ -426,9 +541,9 @@ impl DocumentTree {
         if let Block::Paragraph(p) = subject
             && p.text.is_empty()
         {
-            return doc.captioned_in_place(beside, line, field, style, rtl, review);
+            return doc.captioned_in_place(beside, line, fields, style, rtl, review);
         }
-        line.fields.push(field);
+        line.fields = fields;
         if rtl {
             make_rtl(&mut line);
         }
@@ -464,15 +579,15 @@ impl DocumentTree {
                 line = stamped;
             }
             /* The mark that a rejection takes away is the new line's, or the
-            one in front of it when nothing it could join follows. */
-            let inserted = vec![mark_change(RevisionKind::Insert, stamp.author, stamp.date)];
+            one in front of it when nothing it could join follows, or a
+            section ends there (issue #1216). */
             let next = doc.block_at(&block_path_in(container, slot));
-            if caption.above || matches!(next, Some(Block::Paragraph(_))) || !is_paragraph {
-                line.mark_revisions = inserted;
+            let joins = matches!(next, Some(Block::Paragraph(_))) && line.section_end.is_none();
+            if caption.above || joins || !is_paragraph {
+                let new = mark_change(RevisionKind::Insert, stamp.author, stamp.date);
+                line.mark_revisions = vec![new];
             } else {
-                doc = doc
-                    .with_paragraph(beside, |p| p.mark_revisions = inserted)
-                    .unwrap_or(doc);
+                doc = doc.with_paragraph(beside, |p| line.take_over_mark(p, stamp))?;
             }
         }
         let caret = LogicalPos::new(block_path_in(container, slot), line.text.len() as u32);
@@ -486,7 +601,7 @@ impl DocumentTree {
         }
         let mut out = doc.with_blocks(blocks);
         out.remap_block_splice(container, slot, 0, 1);
-        Some(out.captions_settled(caret))
+        Some(out.captions_settled(caret, review))
     }
 
     /// The empty paragraph at `at` becomes the caption `line`.
@@ -494,7 +609,7 @@ impl DocumentTree {
         &self,
         at: &BlockPath,
         line: Paragraph,
-        field: Field,
+        fields: Vec<Field>,
         style: String,
         rtl: bool,
         review: Option<ReviewStamp<'_>>,
@@ -517,14 +632,18 @@ impl DocumentTree {
             None => styled.insert_text(start, &line.text),
         };
         let caret = LogicalPos::new(at.clone(), line.text.len() as u32);
-        let out = filled.with_paragraph(at, |p| p.fields.push(field))?;
-        Some(out.captions_settled(caret))
+        let out = filled.with_paragraph(at, |p| p.fields.extend(fields))?;
+        Some(out.captions_settled(caret, review))
     }
 
     /// `self` with its captions renumbered; `caret`, the end of one of them,
     /// follows the length of its number.
-    fn captions_settled(self, caret: LogicalPos) -> (Self, LogicalPos) {
-        let out = self.renumber_sequences().unwrap_or(self);
+    fn captions_settled(
+        self,
+        caret: LogicalPos,
+        review: Option<ReviewStamp<'_>>,
+    ) -> (Self, LogicalPos) {
+        let out = self.renumber_sequences(review).unwrap_or(self);
         let len = out
             .paragraph_at_path(&caret.path)
             .map_or(0, |p| p.text.len() as u32);
@@ -574,3 +693,7 @@ fn keep_with_next(p: &mut Paragraph) {
 #[cfg(test)]
 #[path = "captions_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "caption_chapter_tests.rs"]
+mod chapter_tests;

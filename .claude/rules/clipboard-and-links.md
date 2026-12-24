@@ -25,7 +25,7 @@ paths:
 
 - **One writer, one reader, one module per matter** (`engine/src/html*.rs`): `html_css` (the ONE answer to what
   CSS an element gets), `html_text` (white space, `<br>`), `html_run`, `html_para`, `html_list`, `html_table` +
-  `html_grid`, `html_field`, `html_object`, `html_note`, `html_hidden`. Whoever adds a property adds it to both directions.
+  `html_grid`, `html_field`, `html_bookmark`, `html_object`, `html_note`, `html_hidden`. Whoever adds a property adds it to both directions.
 - **HTML that comes in is untrusted.** Every reader has its bounds beside it (sheet, nesting, spans, a field's code
   2048 bytes, objects 500 and 64 MiB of them unpacked) and looks at a byte a fixed number of times. Addresses go
   through `safe_link_target`, a field code through the allow-list `html_field::PASTED`: nothing that reads a file,
@@ -39,8 +39,12 @@ paths:
   comments and empty spans on all four clipboard paths; the async ones turn `href="#x"` into an address of the
   page, so a place in the document is also in `data-nge-href`.
 - **Hidden text is on no flavour.** The copy that has it (`CLIPBOARD_PAYLOAD.own_html`) stays in the page
-  (`own-copy.ts`) and only the paste of that very copy, in that page, gets it. Deleted text is on none. A cut of
-  whole paragraphs keeps `cut_html` there instead (`asCut`, #1195): it ends with the mark the cut took.
+  (`own-copy.ts`) and only the paste of that very copy, in that page, gets it. A cut of whole paragraphs keeps
+  `cut_html` there instead (`asCut`, #1195): it ends with the mark the cut took.
+- **What leaves the document holds no struck text (#1102, `engine-wasm/src/taken_away.rs`).** A copy on every flavour,
+  the Word fragment included, a cut, a web page and a text file are made of the document with every change accepted, so
+  the resolver says what that means for a row, a paragraph mark, a note or a move. A new way out asks `taken_from` or
+  `taken_whole`. Original goes along as it is shown; a selection of nothing but struck text leaves the clipboard alone.
 - **A field** is `data-nge-field` (and Word's `mso-field-code`, `mso-field-lock`) around its result; one over several
   paragraphs is written as Word's `supportFields` comments; a `HYPERLINK` is a link. A text form field also has its
   settings.
@@ -116,6 +120,24 @@ paths:
   `<w:hyperlink>` around the picture wins, and is what a NEW link on one becomes. A floating picture is found at its
   turned frame, before the text under it, one behind the text after it (`links.rs` `link_under`); its card and its
   mirror are the picture's. In review mode the link changes in place: no text does.
+
+## An exported page (issues #1173 / #279)
+
+- **Its look is `engine::html::PageLook` (`html_page.rs`), not the clipboard's writer:** only browsers read it, so a
+  paragraph has no `mso-*`, and nothing in the file is a `data-nge-*`. The sheet says how the default paragraph looks,
+  for every element one can be; an element says what differs there, the text of its style and its table's style
+  included; a run what differs from its element (`WrittenText`). Lines under and through text, a colour behind it and
+  raised text are the runs' alone: nothing inside an element takes them back.
+- It keeps the page's rules: the larger of two gaps (a browser's margins do that), contextual spacing, one box for equal
+  neighbours, lines and shading outside the text. `format-html` hands in the neighbours (`PagePlace::around`).
+- **A paragraph with a block in it** (a text box, a shape with text, a line) is `<div role="paragraph" class="p">`: a
+  browser ends a `<p>` there. A bookmark is a `<span id>`: an `<a>` would end the link around it.
+- **Headers and footers: `DocumentTree::banded_sections`,** by the pages' own rule. What none of them parts goes to
+  `emit_blocks` in one piece, or lists start again and boxes fall apart.
+- **A picture's place and border have one writer for a copy and a file, `engine::html::picture_place`.** Only a paste of
+  ours gets the rest: `data-nge-object` on the `<img>` (#1089) is the picture's markup without the picture. A note with
+  its fingerprint stands in for it (`shown_picture`), and `ObjectReader::picture` dresses the bytes the `<img>` brought
+  if they are the ones. A link of its own (#894) is not in that markup: it is the `<a>` around the `<img>`.
 
 ## Rules that stood in CLAUDE.md until 2026-12-24
 

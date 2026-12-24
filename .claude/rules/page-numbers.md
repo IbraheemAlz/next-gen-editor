@@ -1,11 +1,14 @@
 ---
-description: Insert > Page Numbers, and the values PAGE / NUMPAGES fields show.
+description: Insert > Page Numbers, and the values PAGE / NUMPAGES / STYLEREF / SECTION fields show.
 paths:
   - "crates/engine/src/page_numbers*.rs"
   - "crates/engine-wasm/src/page_number_commands*.rs"
   - "crates/engine-wasm/src/field_layout.rs"
   - "crates/engine-wasm/src/live_field*.rs"
   - "crates/engine-wasm/src/box_field_tests.rs"
+  - "crates/engine-wasm/src/page_texts*.rs"
+  - "crates/engine/src/style_ref*.rs"
+  - "ts/e2e/chapter-headers.spec.ts"
   - "packages/ui/src/PageNumb*"
   - "packages/ui/src/pageNumbersModel*"
   - "ts/e2e/page-number*.spec.ts"
@@ -18,6 +21,11 @@ paths:
   `page_number_commands.rs` only finds the kind of page and keeps the caret of
   a header being edited. `InsertPageNumbers` is journalled with that kind of
   page (`role`): a replay lays nothing out.
+- **In review mode the same rules leave a record** (`engine/src/
+  tracked_page_numbers.rs`, issue #1054): what they would take out is marked
+  deleted, the line they put in is an insertion, and a line that took the place
+  of an empty one gives it back when it is rejected. A deleted number is no
+  number any more: whoever looks for one asks `numbers_of`, never the fields.
 - **Where the caret's section is** comes from `Engine::caret_top_block()`,
   never from the last block index of its path: inside a table cell that is the
   cell's own.
@@ -57,3 +65,26 @@ paths:
   `live_field_tests.rs`, `box_field_tests.rs`, `open_band_number_tests.rs`,
   roundtrip step 317,
   `page-numbers.spec.ts`, `page-number-places.spec.ts`.
+
+## What a page says of its text (STYLEREF, SECTION, SECTIONPAGES, issue #1317)
+
+- **The finished pages tell it.** `engine/src/style_ref.rs` says what a code
+  asks for and which texts of the body are in that style (`StyledTexts`);
+  engine-wasm `page_texts.rs` finds what of it stands on which page and puts
+  the answers into `PageDecor::texts`; `stamp_page_count` gives them to the
+  fields of the page like the page count.
+- **In a header or footer** a STYLEREF shows the first text in the style on the
+  page (`\l`: the last one), else the last one in front of the page, else the
+  first one behind it. In the text it is a reference (`reference_value`: the
+  nearest one above), stored, updated by F9 alone. In a note its mark counts,
+  in a text box its anchor. Microsoft's words, not measured.
+- **A letter costs its own page.** The texts of a style are read again only
+  where the blocks changed, and a page that is the last layout's has its
+  headers laid out again only where they say something else now
+  (`Asked::moves_text`). A header's longer title moves no text of the body.
+- A style with no text in it shows Word's error text; a style the document does
+  not have leaves the stored text.
+- Insert > Field > Chapter Title writes `STYLEREF 1`: a heading by its number,
+  because its name is another one in every language of Word.
+- F9 stores the first page's text, a save stores nothing.
+- Specs: `style_ref_tests.rs`, `page_texts_tests.rs`, `chapter-headers.spec.ts`.

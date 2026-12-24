@@ -16,7 +16,10 @@
 //! - deleting part of the marked text leaves the bookmark on the rest;
 //!   deleting all of it deletes the bookmark ([`drop_emptied`] inside one
 //!   paragraph, [`DocumentTree::lift_bookmarks`] across several);
-//! - a bookmark that only marks a place goes when the text around it does.
+//! - a bookmark that only marks a place goes when the text around it does;
+//! - text that is cut takes its bookmarks along to where it is pasted, a copy
+//!   leaves them with the original ([`Covered`],
+//!   [`DocumentTree::settle_pasted_bookmarks`]).
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -24,10 +27,11 @@ use std::ops::Range;
 use crate::Vector;
 
 use crate::html::escape_attr_into;
+use crate::html_object::for_each_paragraph_mut;
 use crate::{
-    Block, BlockPath, BodyFragment, BodyPassthrough, DocumentTree, LogicalPos, MAX_TABLE_NESTING,
-    Paragraph, PathStep, SourceMarker, SourceMarkup, StoryRef, VMergeRole, order_positions,
-    xml_attr,
+    Block, BlockPath, BodyFragment, BodyPassthrough, Bookmark, DocumentTree, LogicalPos,
+    MAX_TABLE_NESTING, Paragraph, PathStep, RangeTarget, SourceMarker, SourceMarkup, StoryRef,
+    VMergeRole, order_positions, strip_section_marker, xml_attr,
 };
 
 /// The longest name Word accepts.
@@ -144,6 +148,39 @@ impl SourceMarker {
     }
 }
 
+/// Word's mark of the last edit.
+const LAST_EDIT: &str = "_GoBack";
+
+impl SourceMarkup {
+    /// Another paragraph has the attributes that name ONE from now on.
+    pub(crate) fn forget_identity(&mut self) {
+        self.attrs
+            .retain(|a| !crate::PARAGRAPH_IDENTITY_ATTRS.contains(&a.name.as_str()));
+    }
+
+    /// Issue #1095 — the markup of a copy of the paragraph that stands
+    /// beside it in the same file: without the attributes that name ONE
+    /// paragraph, and without `_GoBack`.
+    pub(crate) fn of_copy(&self) -> Self {
+        let mut copy = self.clone();
+        copy.forget_identity();
+        let tags_of = |m: &SourceMarker| tags(&m.xml).into_iter().map(|(_, tag)| tag);
+        let last_edit = copy.markers.iter().flat_map(tags_of).find_map(|tag| {
+            matches!(&tag, Tag::Start { name, .. } if name == LAST_EDIT)
+                .then(|| tag.id().to_owned())
+        });
+        if let Some(id) = last_edit {
+            for m in &mut copy.markers {
+                if let Some(xml) = without_tags(&m.xml, &|tag| tag.id() == id) {
+                    m.xml = xml;
+                }
+            }
+            copy.markers.retain(|m| !m.xml.is_empty());
+        }
+        copy
+    }
+}
+
 /// `len` bytes were typed at `off`: what stands behind them moves on. Of
 /// what stands exactly there, the ends of bookmarks stay in front of the
 /// new text, so it is inside a bookmark it was typed at the start of and
@@ -160,7 +197,7 @@ pub(crate) fn make_room(markers: &mut [SourceMarker], stay: usize, off: u32, len
         .then(|| {
             markers.iter().find_map(|m| {
                 tags(&m.xml).into_iter().find_map(|(_, tag)| match tag {
-                    Tag::Start { id, name } if name == "_GoBack" => Some(id),
+                    Tag::Start { id, name } if name == LAST_EDIT => Some(id),
                     _ => None,
                 })
             })
@@ -649,6 +686,20 @@ impl DocumentTree {
             .iter()
             .filter(|m| !m.owned && !before(&m.at, start) && !before(end, &m.at))
             .collect();
+        /* One that wraps a heading for a table of contents goes with all of
+        the heading's text, or the paragraph behind it would have it. */
+        let owned = |m: &&Mark| m.owned && !before(&m.at, start) && !before(end, &m.at);
+        let ends = marks.iter().filter(owned).filter_map(|m| match &m.tag {
+            Tag::End { id } => Some((id.as_str(), &m.at)),
+            Tag::Start { .. } => None,
+        });
+        let ends: HashMap<&str, &LogicalPos> = ends.collect();
+        let starts = marks.iter().filter(owned).filter_map(|m| match &m.tag {
+            Tag::Start { id, name } => Some((ends.get(id.as_str())?, &m.at, name.as_str())),
+            Tag::End { .. } => None,
+        });
+        let wrapped = starts.filter(|(end, start, _)| *end != start);
+        let wrapped: HashSet<&str> = wrapped.map(|(.., name)| name).collect();
         let mut whole: HashSet<&str> = HashSet::new();
         for m in &inside {
             let Tag::Start { id, .. } = &m.tag else {
@@ -672,18 +723,21 @@ impl DocumentTree {
             })
             .collect();
         let elements = kept.iter().map(|m| m.tag.element()).collect();
-        Some((self.without_ends(from..=to, &whole, &kept)?, elements))
+        let out = self.without_ends(from..=to, &whole, &kept, &wrapped)?;
+        Some((out, elements))
     }
 
-    /// The tree without the bookmarks `whole` and without the ends `kept`, all
-    /// of them in `blocks` of the body; `None` when there is none.
+    /// The tree without the bookmarks `whole`, without the ends `kept` and
+    /// without the `_Toc…` ones called `wrapped`, all of them in `blocks` of
+    /// the body; `None` when there is none.
     fn without_ends(
         &self,
         blocks: std::ops::RangeInclusive<u32>,
         whole: &HashSet<&str>,
         kept: &[&Mark],
+        wrapped: &HashSet<&str>,
     ) -> Option<Self> {
-        if whole.is_empty() && kept.is_empty() {
+        if whole.is_empty() && kept.is_empty() && wrapped.is_empty() {
             return None;
         }
         let ends = kept.iter().map(|m| (m.tag.is_start(), m.tag.id()));
@@ -692,7 +746,9 @@ impl DocumentTree {
             |tag: &Tag| whole.contains(tag.id()) || ends.contains(&(tag.is_start(), tag.id()));
         let blocks = *blocks.start() as usize..=*blocks.end() as usize;
         let mut out = self.clone();
-        strip(&mut out.blocks, blocks, &gone, &|_| false);
+        strip(&mut out.blocks, blocks, &gone, &|name| {
+            wrapped.contains(name)
+        });
         Some(out)
     }
 
@@ -728,7 +784,7 @@ impl DocumentTree {
         let whole: HashSet<&str> = whole.map(|(m, _)| m.tag.id()).collect();
         let kept = inside.iter().filter(|(m, _)| !whole.contains(m.tag.id()));
         let (kept, places): (Vec<&Mark>, Vec<u32>) = kept.copied().unzip();
-        let out = self.without_ends(*top..=*top, &whole, &kept)?;
+        let out = self.without_ends(*top..=*top, &whole, &kept, &HashSet::new())?;
         let ends = kept.iter().zip(places).map(|(m, place)| CellBookmarkEnd {
             place,
             is_start: m.tag.is_start(),
@@ -928,7 +984,13 @@ impl Paragraph {
     /// Put `xml` among the paragraph's markup at byte `at`, after whatever
     /// already stands there.
     fn push_marker(&mut self, at: u32, xml: Vec<u8>) {
-        let at = self.snap_offset(at);
+        self.add_marker(SourceMarker::verbatim(at, xml));
+    }
+
+    /// The same for a `marker` of any role.
+    pub(crate) fn add_marker(&mut self, mut marker: SourceMarker) {
+        let at = self.snap_offset(marker.at);
+        marker.at = at;
         let len = self.text.len() as u32;
         let markup = self.source_markup.get_or_insert_with(|| {
             Box::new(SourceMarkup {
@@ -948,7 +1010,230 @@ impl Paragraph {
         }
         let i = markup.markers.iter().rposition(|m| m.at <= at);
         let i = i.map_or(0, |i| i + 1);
-        markup.markers.insert(i, SourceMarker::verbatim(at, xml));
+        markup.markers.insert(i, marker);
+    }
+}
+
+/* ---- on the clipboard ------------------------------------------------- */
+
+/// Issue #1035 — one end of a bookmark in copied text
+/// ([`crate::html_bookmark`]), with the number the bookmark has there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BookmarkEnd {
+    Start(u32, String),
+    End(u32),
+    /// A `_Toc…` one, which wraps its paragraph.
+    Whole(String),
+}
+
+/// The bookmarks a range covers whole: the elements at their ends. One that
+/// only marks a place has to have text of the range on both sides, as in a
+/// deletion ([`DocumentTree::lift_bookmarks`]).
+#[derive(Default)]
+pub(crate) struct Covered {
+    names: Vec<String>,
+    ends: Vec<(LogicalPos, Vec<u8>)>,
+}
+
+impl Covered {
+    /// By `targets`, in the order of the document.
+    pub(crate) fn by(doc: &DocumentTree, targets: &[RangeTarget]) -> Self {
+        let mut out = Self::default();
+        let (Some(first), Some(last)) = (targets.first(), targets.last()) else {
+            return out;
+        };
+        let (from, to) = (first.path.top_block_index(), last.path.top_block_index());
+        /* The end of a bookmark over whole paragraphs stands in front of the
+        next one. */
+        let count = to.saturating_sub(from) as usize + 2;
+        let mut marks = Walk::over(doc.blocks.iter().skip(from as usize).take(count), from);
+        marks.retain(|m| !m.owned);
+        if marks.is_empty() {
+            return out;
+        }
+        let behind = (last.mark && last.path.steps.len() == 1).then(|| BlockPath::top(to + 1));
+        /* What is copied up to the start of a paragraph has nothing of that:
+        what ends there ends with the text in front of it. */
+        let upto = match targets {
+            [.., before, last] if last.hi == 0 => before,
+            _ => last,
+        };
+        let place = |at: &LogicalPos| {
+            if at.offset == 0 && (at.path == last.path || behind.as_ref() == Some(&at.path)) {
+                return Some(LogicalPos::new(upto.path.clone(), upto.hi));
+            }
+            let i = targets.partition_point(|t| t.path.cmp_doc_order(&at.path).is_lt());
+            let t = targets.get(i).filter(|t| t.path == at.path)?;
+            (t.lo..=t.hi).contains(&at.offset).then(|| at.clone())
+        };
+        let edges = [(first, first.lo), (last, last.hi)];
+        let edges = edges.map(|(t, offset)| LogicalPos::new(t.path.clone(), offset));
+        for (id, b) in (1..).zip(pair(marks)) {
+            let edge = b.start == b.end && edges.contains(&b.start);
+            /* Word's mark of the last edit. */
+            if edge || b.name == "_GoBack" {
+                continue;
+            }
+            if let (Some(start), Some(end)) = (place(&b.start), place(&b.end)) {
+                out.ends.push((start, start_element(id, &b.name)));
+                out.ends.push((end, end_element(id)));
+                out.names.push(b.name);
+            }
+        }
+        crate::sort::by(&mut out.ends, |(a, _), (b, _)| {
+            a.path.cmp_doc_order(&b.path)
+        });
+        out
+    }
+
+    /// Those that stand in the paragraph at `path`.
+    fn of(&self, path: &BlockPath) -> &[(LogicalPos, Vec<u8>)] {
+        let in_front = |(at, _): &(LogicalPos, Vec<u8>)| at.path.cmp_doc_order(path).is_lt();
+        let from = &self.ends[self.ends.partition_point(in_front)..];
+        &from[..from.iter().take_while(|(at, _)| at.path == *path).count()]
+    }
+
+    pub(crate) fn any_in(&self, path: &BlockPath) -> bool {
+        !self.of(path).is_empty()
+    }
+
+    /// Put those of the paragraph of `target` into `clip`, what is copied of
+    /// it; `shown` says where a byte of it stands without its hidden text.
+    pub(crate) fn put_into(
+        &self,
+        clip: &mut Paragraph,
+        target: &RangeTarget,
+        shown: &dyn Fn(u32) -> u32,
+    ) {
+        let from = shown(target.lo);
+        for (at, xml) in self.of(&target.path) {
+            clip.push_marker(shown(at.offset).saturating_sub(from), xml.clone());
+        }
+    }
+}
+
+impl Paragraph {
+    /// The ends of bookmarks among its markup, in order.
+    pub(crate) fn bookmark_ends(&self) -> Vec<(u32, BookmarkEnd)> {
+        let markup = self.source_markup.as_deref();
+        let markup = markup.filter(|m| m.offsets_valid(self.text.len()));
+        let markers = markup.into_iter().flat_map(|m| &m.markers);
+        let ends = markers.filter(|m| m.is_bookmark_end()).flat_map(|m| {
+            let end = |tag| match tag {
+                Tag::Start { id, name } => Some(BookmarkEnd::Start(id.parse().ok()?, name)),
+                Tag::End { id } => Some(BookmarkEnd::End(id.parse().ok()?)),
+            };
+            let of = tags(&m.xml).into_iter();
+            of.filter_map(move |(_, tag)| Some((m.at, end(tag)?)))
+        });
+        ends.collect()
+    }
+
+    /// [`Self::bookmark_ends`], and none of them is left in it.
+    fn take_out_bookmark_ends(&mut self) -> Vec<(u32, BookmarkEnd)> {
+        let ends = self.bookmark_ends();
+        if let Some(markup) = self
+            .source_markup
+            .as_deref_mut()
+            .filter(|_| !ends.is_empty())
+        {
+            markup.markers.retain(|m| !m.is_bookmark_end());
+            if markup.markers.is_empty() {
+                self.source_markup = None;
+            }
+        }
+        ends
+    }
+
+    pub(crate) fn push_bookmark_end(&mut self, at: u32, end: BookmarkEnd) {
+        match end {
+            BookmarkEnd::Start(id, name) => self.push_marker(at, start_element(id, &name)),
+            BookmarkEnd::End(id) => self.push_marker(at, end_element(id)),
+            BookmarkEnd::Whole(name) => {
+                if self.bookmarks.iter().all(|b| b.name != name) {
+                    self.bookmarks.push(Bookmark { name, id: None });
+                }
+            }
+        }
+    }
+
+    /// As new content ([`strip_section_marker`]), its bookmarks with it.
+    pub(crate) fn pasted(self) -> Self {
+        let ends = self.bookmark_ends();
+        let mut out = strip_section_marker(self);
+        for (at, end) in ends {
+            out.push_bookmark_end(at, end);
+        }
+        out
+    }
+}
+
+impl DocumentTree {
+    /// The names a paste over `targets` sets free.
+    pub fn bookmarks_covered_by(&self, targets: &[RangeTarget]) -> Vec<String> {
+        Covered::by(self, targets).names
+    }
+
+    /// Issue #1035 — before `parts` are pasted into this document: their
+    /// bookmarks get ids of their own here, and those go whose name a bookmark
+    /// of the document has that is not among `replaced`. So a copy leaves its
+    /// bookmark with the original, and what was cut brings it along.
+    pub fn settle_pasted_bookmarks(&self, parts: &mut [&mut Vec<Block>], replaced: &[String]) {
+        let mut any = false;
+        for part in parts.iter_mut() {
+            for_each_paragraph_mut(part, &mut |p| {
+                any |= !p.bookmarks.is_empty() || !p.bookmark_ends().is_empty();
+            });
+        }
+        if !any {
+            return;
+        }
+        let there = self.all_bookmarks().into_iter().map(|(_, b)| b.name);
+        let mut taken: HashSet<String> = there
+            .filter(|name| !replaced.contains(name))
+            .map(|name| name.to_lowercase())
+            .collect();
+        let mut next = self.fresh_bookmark_id();
+        for part in parts.iter_mut() {
+            /* The id of each end in order, `None` for one that goes. */
+            let mut ids: Vec<Option<u32>> = Vec::new();
+            let mut open: HashMap<u32, (usize, String)> = HashMap::new();
+            for_each_paragraph_mut(part, &mut |p| {
+                for (_, end) in p.bookmark_ends() {
+                    match end {
+                        BookmarkEnd::Start(id, name) => {
+                            open.insert(id, (ids.len(), name));
+                        }
+                        BookmarkEnd::End(id) => {
+                            if let Some((start, name)) = open.remove(&id)
+                                && taken.insert(name.to_lowercase())
+                            {
+                                ids[start] = Some(next);
+                                ids.push(Some(next));
+                                next += 1;
+                                continue;
+                            }
+                        }
+                        BookmarkEnd::Whole(_) => {}
+                    }
+                    ids.push(None);
+                }
+            });
+            let mut ids = ids.into_iter();
+            for_each_paragraph_mut(part, &mut |p| {
+                for (at, end) in p.take_out_bookmark_ends() {
+                    let Some(id) = ids.next().flatten() else {
+                        continue;
+                    };
+                    let end = match end {
+                        BookmarkEnd::Start(_, name) => BookmarkEnd::Start(id, name),
+                        _ => BookmarkEnd::End(id),
+                    };
+                    p.push_bookmark_end(at, end);
+                }
+                p.bookmarks.retain(|b| taken.insert(b.name.to_lowercase()));
+            });
+        }
     }
 }
 

@@ -38,15 +38,19 @@
 //!    update is the same pass with a resolver that regenerates the
 //!    entry text.
 
+use std::sync::Arc;
+
 use crate::Vector;
 use crate::captions::{NumberLook, sequence_name};
 use crate::content_control::Head;
 use crate::date_language::MonthForm;
 use crate::nesting::for_each_paragraph_nested;
+use crate::style_ref::StyleRef;
 use crate::tc_fields::CONTENTS_LIST;
+use crate::tracked_fields::NewResult;
 use crate::{
     Block, BlockPath, DateCalendar, DateLanguage, DocumentTree, Field, InlineKind, InlineObject,
-    LogicalPos, Paragraph, PathStep, SourceMarkup, StoryRef, TextEdit,
+    LogicalPos, Paragraph, PathStep, StoryRef, TextEdit,
 };
 
 /* ================================================================
@@ -182,6 +186,7 @@ fn switch_argument(keyword: &str, name: &str) -> SwitchArgument {
         "HYPERLINK" => matches!(name, "m" | "n"),
         "DATE" | "TIME" => matches!(name, "h" | "l" | "s" | "u"),
         "SEQ" => matches!(name, "c" | "h" | "n"),
+        "STYLEREF" => matches!(name, "l" | "n" | "p" | "r" | "s" | "t" | "w"),
         "TC" => name == "n",
         _ => false,
     };
@@ -257,6 +262,17 @@ pub enum TypedField {
     },
     NumPages {
         look: NumberLook,
+    },
+    /// Issue #1317 — the number of the section, from 1, and its pages.
+    Section {
+        look: NumberLook,
+    },
+    SectionPages {
+        look: NumberLook,
+    },
+    /// Issue #1317 — `STYLEREF`: a chapter's title or number.
+    StyleRef {
+        code: StyleRef,
     },
     Date {
         picture: Option<String>,
@@ -504,10 +520,20 @@ impl Field {
     pub fn typed(&self) -> TypedField {
         let ins = self.instruction_parsed();
         match ins.keyword.as_str() {
-            "PAGE" | "NUMPAGES" => match NumberLook::of(&ins) {
-                Some(look) if ins.keyword == "PAGE" => TypedField::Page { look },
-                Some(look) => TypedField::NumPages { look },
+            "PAGE" | "NUMPAGES" | "SECTION" | "SECTIONPAGES" => match NumberLook::of(&ins) {
+                Some(look) => match ins.keyword.as_str() {
+                    "PAGE" => TypedField::Page { look },
+                    "NUMPAGES" => TypedField::NumPages { look },
+                    "SECTION" => TypedField::Section { look },
+                    _ => TypedField::SectionPages { look },
+                },
                 /* In a way we do not have: the cached result stands. */
+                None => TypedField::Other {
+                    keyword: ins.keyword,
+                },
+            },
+            "STYLEREF" => match StyleRef::of(&ins) {
+                Some(code) => TypedField::StyleRef { code },
                 None => TypedField::Other {
                     keyword: ins.keyword,
                 },
@@ -592,6 +618,19 @@ impl Field {
 }
 
 impl TypedField {
+    /// Whether it says something else on every page: a number, or the chapter
+    /// the page is in.
+    pub fn is_of_the_page(&self) -> bool {
+        matches!(
+            self,
+            Self::Page { .. }
+                | Self::NumPages { .. }
+                | Self::Section { .. }
+                | Self::SectionPages { .. }
+                | Self::StyleRef { .. }
+        )
+    }
+
     /// [`Field::evaluate_in`] for an already-typed field, so a caller that
     /// dispatches on the kind does not tokenize the instruction twice.
     pub fn evaluate_in(&self, env: &FieldEnv) -> Option<String> {
@@ -606,6 +645,19 @@ impl TypedField {
             TypedField::NumPages { look } => {
                 let total = env.page.as_ref()?.total?;
                 Some(look.write(total, env.language))
+            }
+            TypedField::Section { look } => {
+                let (section, _) = env.page.as_ref()?.texts.section?;
+                Some(look.write(section, env.language))
+            }
+            TypedField::SectionPages { look } => {
+                let (_, pages) = env.page.as_ref()?.texts.section?;
+                Some(look.write(pages, env.language))
+            }
+            TypedField::StyleRef { code } => {
+                let styled = &env.page.as_ref()?.texts.styled;
+                let own = styled.iter().find(|(asked, _)| **asked == *code);
+                own.map(|(_, text)| text.to_string())
             }
             /* Issue #695 — `None` when the picture needs an input the
             environment lacks (a DATE picture with seconds and no clock):
@@ -656,6 +708,7 @@ fn right_to_left_code(instruction: &str, locked: bool) -> crate::FieldSource {
         open: [begin, run(&code), mark("separate")].concat().into_bytes(),
         close: mark("end").into_bytes(),
         locked,
+        by_hand: false,
     }
 }
 
@@ -786,6 +839,32 @@ pub struct PageContext {
     /// Total page count — only known after the whole document has
     /// paginated (`Paginator::finish`).
     pub total: Option<u32>,
+    pub texts: PageTexts,
+}
+
+/// Issue #1317 — what a page can say of itself only once the pages around it
+/// are laid out.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PageTexts {
+    /// The section the page is in, from 1, and how many pages that has.
+    pub section: Option<(u32, u32)>,
+    /// What the `STYLEREF` codes of the headers and footers show on it.
+    pub styled: Vec<(Arc<StyleRef>, Arc<str>)>,
+}
+
+impl PageTexts {
+    pub fn is_empty(&self) -> bool {
+        self.section.is_none() && self.styled.is_empty()
+    }
+
+    /// Those that a field in the text shows too: the title of a page belongs to
+    /// its header and its footer.
+    pub fn of_the_text(&self) -> Self {
+        Self {
+            section: self.section,
+            styled: Vec::new(),
+        }
+    }
 }
 
 /// Everything a field evaluation can depend on. Fully owned so it can
@@ -818,7 +897,18 @@ impl FieldEnv {
     /// Copy of `self` with the page context replaced.
     pub fn with_page(&self, current: Option<(u32, String)>, total: Option<u32>) -> FieldEnv {
         let mut env = self.clone();
-        env.page = Some(PageContext { current, total });
+        env.page = Some(PageContext {
+            current,
+            total,
+            texts: PageTexts::default(),
+        });
+        env
+    }
+
+    /// Issue #1317 — copy of `self` for a page that has these texts.
+    pub fn with_texts(&self, texts: PageTexts) -> FieldEnv {
+        let mut env = self.clone();
+        env.page.get_or_insert_default().texts = texts;
         env
     }
 
@@ -1061,21 +1151,20 @@ impl Paragraph {
 
     /// Index of the field a caret at `off` addresses: strictly inside
     /// wins, then the field ending exactly at `off` (caret just after
-    /// it), then the field starting at `off`.
+    /// it), then the field starting at `off`. One that is deleted in review
+    /// mode is no field any more (issue #1095).
     pub fn field_index_at(&self, off: u32) -> Option<usize> {
-        self.fields
-            .iter()
-            .position(|f| f.is_local() && f.start < off && off < f.end)
-            .or_else(|| {
-                self.fields
-                    .iter()
-                    .position(|f| f.is_local() && f.end == off && f.start < f.end)
+        let at = |is_there: &dyn Fn(&Field) -> bool| {
+            self.fields.iter().position(|f| {
+                f.is_local()
+                    && f.start < f.end
+                    && is_there(f)
+                    && !self.live_ranges(f.start, f.end).is_empty()
             })
-            .or_else(|| {
-                self.fields
-                    .iter()
-                    .position(|f| f.is_local() && f.start == off && f.start < f.end)
-            })
+        };
+        at(&|f| f.start < off && off < f.end)
+            .or_else(|| at(&|f| f.end == off))
+            .or_else(|| at(&|f| f.start == off))
             /* Issue #81 — a caret anywhere in a TOC's first paragraph
             addresses the TOC (Update TOC / edit switches). */
             .or_else(|| {
@@ -1232,6 +1321,16 @@ pub enum FieldStory<'a> {
 }
 
 impl FieldStory<'_> {
+    /// Whether this is a header or a footer, or a text box in one.
+    pub fn is_in_band(&self) -> bool {
+        use crate::StoryRoot;
+        match self {
+            Self::Header(_) | Self::Footer(_) => true,
+            Self::Body => false,
+            Self::TextBox(at) => matches!(at.root, StoryRoot::Header(_) | StoryRoot::Footer(_)),
+        }
+    }
+
     /// Whether this is a header or footer no edit has reached: a save leaves
     /// its part as the file has it.
     pub fn is_untouched_part(&self, doc: &DocumentTree) -> bool {
@@ -1395,7 +1494,7 @@ impl DocumentTree {
     ) -> DocumentTree {
         /* Issue #1006 — the text boxes first: a result in one moves nothing
         outside it, one in the paragraph it hangs on moves its anchor. */
-        let boxes = self.with_field_results(|site| {
+        let boxes = self.with_field_results(NewResult::Unasked, |site| {
             if site.story.boxes.is_empty() {
                 return None;
             }
@@ -1431,6 +1530,7 @@ impl DocumentTree {
                     paragraph: para,
                 })
             },
+            NewResult::Unasked,
             &mut body_edits,
         );
         if let Some(body) = body {
@@ -1458,6 +1558,7 @@ impl DocumentTree {
                         paragraph: para,
                     })
                 },
+                NewResult::Unasked,
                 &mut Vec::new(),
             );
             if let Some(changed) = changed {
@@ -1481,6 +1582,7 @@ impl DocumentTree {
                         paragraph: para,
                     })
                 },
+                NewResult::Unasked,
                 &mut Vec::new(),
             );
             if let Some(changed) = changed {
@@ -1493,9 +1595,11 @@ impl DocumentTree {
     /// Issue #866 — the results `value` gives to the local fields of every
     /// story, notes and text boxes included; `None` when each field already
     /// shows its own. The fields that refer to each other (`SEQ`, `REF`)
-    /// update through it: a reference stands in a footnote as well.
+    /// update through it: a reference stands in a footnote as well. `how`
+    /// they get them: issue #1095.
     pub(crate) fn with_field_results(
         &self,
+        how: NewResult<'_>,
         mut value: impl FnMut(StoryField<'_>) -> Option<String>,
     ) -> Option<DocumentTree> {
         let mut out: Option<DocumentTree> = None;
@@ -1534,6 +1638,7 @@ impl DocumentTree {
                         paragraph,
                     })
                 },
+                how,
                 &mut edits,
             ) else {
                 continue;
@@ -1573,9 +1678,10 @@ impl DocumentTree {
 fn restamp_blocks(
     blocks: &Vector<Block>,
     resolve: &mut impl FnMut(&BlockPath, usize, &Field, &Paragraph) -> Option<String>,
+    how: NewResult<'_>,
     edits: &mut Vec<(BlockPath, TextEdit)>,
 ) -> Option<Vector<Block>> {
-    let changed = restamp_block_list(blocks.iter(), &mut Vec::new(), 0, resolve, edits);
+    let changed = restamp_block_list(blocks.iter(), &mut Vec::new(), 0, resolve, how, edits);
     if changed.is_empty() {
         return None;
     }
@@ -1594,6 +1700,7 @@ fn restamp_block_list<'a>(
     steps: &mut Vec<PathStep>,
     depth: u32,
     resolve: &mut impl FnMut(&BlockPath, usize, &Field, &Paragraph) -> Option<String>,
+    how: NewResult<'_>,
     edits: &mut Vec<(BlockPath, TextEdit)>,
 ) -> Vec<(usize, Block)> {
     let mut out = Vec::new();
@@ -1604,10 +1711,10 @@ fn restamp_block_list<'a>(
                 let path = BlockPath {
                     steps: steps.clone(),
                 };
-                restamp_paragraph(p, &path, resolve, edits).map(Block::Paragraph)
+                restamp_paragraph(p, &path, resolve, how, edits).map(Block::Paragraph)
             }
             Block::Table(t) if depth < crate::MAX_TABLE_NESTING => {
-                restamp_table(t, steps, depth, resolve, edits).map(Block::Table)
+                restamp_table(t, steps, depth, resolve, how, edits).map(Block::Table)
             }
             Block::Table(_) => None,
         };
@@ -1624,6 +1731,7 @@ fn restamp_table(
     steps: &mut Vec<PathStep>,
     depth: u32,
     resolve: &mut impl FnMut(&BlockPath, usize, &Field, &Paragraph) -> Option<String>,
+    how: NewResult<'_>,
     edits: &mut Vec<(BlockPath, TextEdit)>,
 ) -> Option<crate::Table> {
     let mut table: Option<crate::Table> = None;
@@ -1633,7 +1741,8 @@ fn restamp_table(
                 row: ri as u32,
                 col: ci as u32,
             });
-            let changed = restamp_block_list(cell.blocks.iter(), steps, depth + 1, resolve, edits);
+            let changed =
+                restamp_block_list(cell.blocks.iter(), steps, depth + 1, resolve, how, edits);
             steps.pop();
             for (at, block) in changed {
                 table.get_or_insert_with(|| t.clone()).rows[ri].cells[ci].blocks[at] = block;
@@ -1672,6 +1781,7 @@ fn restamp_paragraph(
     p: &Paragraph,
     path: &BlockPath,
     resolve: &mut impl FnMut(&BlockPath, usize, &Field, &Paragraph) -> Option<String>,
+    how: NewResult<'_>,
     edits: &mut Vec<(BlockPath, TextEdit)>,
 ) -> Option<Paragraph> {
     if p.fields.is_empty() {
@@ -1685,8 +1795,11 @@ fn restamp_paragraph(
         if f.start >= f.end {
             continue;
         }
+        let Some(shown) = how.shown(p, f) else {
+            continue;
+        };
         if let Some(v) = resolve(path, i, f, p)
-            && p.text.get(f.start as usize..f.end as usize) != Some(v.as_str())
+            && shown != v
         {
             subs.push((f.start, f.end, v));
         }
@@ -1701,36 +1814,21 @@ fn restamp_paragraph(
     let keep = field_splice_order(subs);
     let outers: Vec<(u32, u32)> = keep.iter().map(|(s, e, _)| (*s, *e)).collect();
     let mut para = p.clone();
-    para.fields = p
-        .fields
-        .iter()
-        .filter(|f| {
+    if !matches!(how, NewResult::Recorded(_)) {
+        para.fields.retain(|f| {
             !(f.is_local()
                 && outers
                     .iter()
                     .any(|&(s, e)| s <= f.start && f.end <= e && (s, e) != (f.start, f.end)))
-        })
-        .cloned()
-        .collect();
+        });
+    }
     for (start, end, v) in keep {
-        /* Issues #250 / #252 — `with_spliced_range` is the layout-clone
-        primitive and leaves the source markup alone; this splice is a
-        MODEL edit, so the markup and (via `edits`) the comment anchors
-        follow the same snapped replacement. Issue #697 — ONE snapped
-        range feeds all three. */
-        let old_len = para.text.len() as u32;
+        /* Issues #250 / #252 / #697 — the text, the source markup and (via
+        `edits`) the comment anchors follow ONE snapped replacement. */
         let s = para.snap_offset(start);
         let e = para.snap_offset(end).max(s);
-        para = para.with_spliced_range(s, e, &v);
-        SourceMarkup::note_replace(&mut para.source_markup, old_len, s, e, v.len() as u32);
-        edits.push((
-            path.clone(),
-            TextEdit {
-                at: s,
-                removed: e - s,
-                inserted: v.len() as u32,
-            },
-        ));
+        let done = how.put(&mut para, s, e, &v);
+        edits.extend(done.into_iter().map(|edit| (path.clone(), edit)));
     }
     para.dirty = true;
     para.source_xml = None;
@@ -1799,7 +1897,8 @@ impl Paragraph {
         begin.unwrap_or(self.fields.len())
     }
 
-    /// `len` bytes, text or an object, went in at `at`: the fields follow.
+    /// `len` bytes, text or an object, went in at `at`: the fields follow, and
+    /// a result it went into is by hand from now on (#1132).
     pub(crate) fn make_room_in_fields(&mut self, at: u32, len: u32) {
         let slot = self.slot_for_text(at);
         for (i, f) in self.fields.iter_mut().enumerate() {
@@ -1815,6 +1914,9 @@ impl Paragraph {
                 f.end += len;
             } else if f.end > at {
                 f.end += len;
+                if f.is_local() {
+                    f.note_by_hand();
+                }
             }
         }
     }
@@ -2015,6 +2117,7 @@ mod tests {
             page: Some(PageContext {
                 current: Some((4, "iv".into())),
                 total: Some(12),
+                texts: PageTexts::default(),
             }),
             date: Some((2026, 9, 1)),
             clock: Some((14, 5)),

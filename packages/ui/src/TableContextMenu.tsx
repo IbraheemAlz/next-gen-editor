@@ -46,22 +46,23 @@ export function createTableMenu() {
 
     const ctx = tools.cells;
 
-    /* Issue #449 - every table edit is refused by every protection mode
-     * (tables are not tracked changes, forms or comments), so all these
-     * rows lock with the reason instead of toasting per click. */
+    /* Issue #449 - what the protection refuses is closed with the reason
+     * instead of toasting per click. A document for tracked changes takes
+     * these: each is recorded (issue #814). */
     const gate = protectionGate(
         state,
         'insertRow',
-        'insertColumn',
         'deleteTableSelection',
-        'mergeCells',
-        'splitCell',
         'setTableBidiVisual',
         'deleteTable',
         'setTableProperties',
         'distributeTable',
         'sortTable',
     );
+
+    /* Issue #488 — columns, merged and split cells cannot be tracked. */
+    const shapeGate = protectionGate(state, 'insertColumn', 'mergeCells', 'splitCell');
+    const shapeClosed = () => shapeGate.refusal()?.title ?? untrackedReason(state);
     const locked = () => gate.refusal()?.title;
 
     /* Issue #79 — `<w:bidiVisual>`: the engine reports the caret
@@ -84,12 +85,12 @@ export function createTableMenu() {
             { label: 'Delete row', danger: true, why: locked, run: tools.deleteRow },
         ],
         [
-            { label: 'Insert column left', icon: 'column-left', why: locked, run: () => tools.insertColumn('Left') },
-            { label: 'Insert column right', icon: 'column-right', why: locked, run: () => tools.insertColumn('Right') },
+            { label: 'Insert column left', icon: 'column-left', why: shapeClosed, run: () => tools.insertColumn('Left') },
+            { label: 'Insert column right', icon: 'column-right', why: shapeClosed, run: () => tools.insertColumn('Right') },
             {
                 label: 'Delete column',
                 danger: true,
-                why: () => locked() ?? untrackedReason(state),
+                why: shapeClosed,
                 run: tools.deleteColumn,
             },
         ],
@@ -99,7 +100,7 @@ export function createTableMenu() {
                 icon: 'merge-cells',
                 hint: 'Merge the selected cells',
                 why: () =>
-                    locked() ??
+                    shapeClosed() ??
                     (tools.canMerge() ? undefined : t('Select several cells to merge')),
                 run: tools.merge,
             },
@@ -108,7 +109,7 @@ export function createTableMenu() {
                 icon: 'split-cell',
                 hint: 'Split the merged cell',
                 why: () =>
-                    locked() ??
+                    shapeClosed() ??
                     (tools.canSplit() ? undefined : t('Only a merged cell can be split')),
                 run: tools.split,
             },
@@ -131,7 +132,7 @@ export function createTableMenu() {
                     locked() ??
                     (table()?.sortable === false
                         ? t('A table with cells merged across rows cannot be sorted')
-                        : untrackedReason(state)),
+                        : undefined),
                 run: () => openWith((of) => setSorting(of && { of: 'rows', table: of })),
             },
             { label: 'Table Properties…', why: locked, run: () => openWith(setTableProps) },

@@ -2,6 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { firePaste } from './helpers/clipboard';
 import {
     arabic,
+    describe,
     everyWay,
     field,
     FOOTNOTE,
@@ -22,6 +23,7 @@ import { readZipEntry } from './helpers/docx';
 import { boot, documentText, settle } from './helpers/editor';
 import { shownMarkers } from './helpers/lists';
 import { decideAll, setTracking } from './helpers/review';
+import { openDocx } from './helpers/tables';
 
 /* Several of them open their document more than once and save it in between. */
 test.describe.configure({ timeout: 300_000 });
@@ -97,7 +99,7 @@ test('Reject All after a paste gives a heading, an item or a right-to-left line 
     }
 });
 
-test.fixme('text typed over the whole document: Accept All leaves what it is without review mode (#1110)', async ({
+test('text typed over the whole document: Accept All leaves what it is without review mode (#1110)', async ({
     page,
 }) => {
     await boot(page);
@@ -142,7 +144,7 @@ test('a changed indent and line spacing, saved and rejected, leave nothing of th
     expect(await said(page)).toEqual(before);
 });
 
-test.fixme('Ctrl+Enter in front of a heading, then Backspace, rejected: it is a heading again (#1219)', async ({
+test('Ctrl+Enter in front of a heading, then Backspace, rejected: it is a heading again (#1219)', async ({
     page,
 }) => {
     await boot(page);
@@ -195,7 +197,7 @@ async function openDate(page: Page): Promise<Record<string, string[]>> {
     return before;
 }
 
-test.fixme('a letter typed into a date in review mode, saved and rejected: the date is there (#1131)', async ({
+test('a letter typed into a date in review mode, saved and rejected: the date is there (#1131)', async ({
     page,
 }) => {
     await boot(page);
@@ -206,7 +208,7 @@ test.fixme('a letter typed into a date in review mode, saved and rejected: the d
     expect(await said(page)).toEqual(before);
 });
 
-test.fixme('Enter inside a date, rejected: it is a date again (#1133)', async ({ page }) => {
+test('Enter inside a date, rejected: it is a date again (#1133)', async ({ page }) => {
     await boot(page);
     const before = await openDate(page);
     await page.keyboard.press('Enter');
@@ -215,7 +217,7 @@ test.fixme('Enter inside a date, rejected: it is a date again (#1133)', async ({
     expect(await said(page)).toEqual(before);
 });
 
-test.fixme('the first number of an inserted date corrected by hand is not doubled by the save (#1132)', async ({
+test('the first number of an inserted date corrected by hand is not doubled by the save (#1132)', async ({
     page,
 }) => {
     await boot(page);
@@ -223,11 +225,20 @@ test.fixme('the first number of an inserted date corrected by hand is not double
     await keys('End', 'Control+ArrowLeft')(page);
     await keys('Home', 'Control+ArrowRight', 'Control+ArrowRight', 'ArrowRight', 'ArrowRight')(page);
     await keys('Backspace', 'Backspace', '"23')(page);
-    await reopens(page);
-    expect(await documentText(page)).toMatch(/^Riyadh, \d\d\/\d\d\/\d{4}$/);
+    await settle(page);
+    const shown = await documentText(page);
+    expect(shown).toMatch(/^Riyadh, 23\/\d\d\/\d{4}$/);
+    const zip = await savedPackage(page);
+    const date = shown.slice('Riyadh, '.length);
+    expect(describe(zip).document).toEqual([`P: "Riyadh, {DATE \\@ "dd/MM/yyyy"|${date}}"`]);
+    /* Opened again it says today's date like every date, and once. */
+    await openDocx(page, 'saved.docx', zip);
+    expect((await said(page)).document).toEqual([
+        expect.stringMatching(/^P: "Riyadh, \{DATE \\@ "dd\/MM\/yyyy"\|\d\d\/\d\d\/\d{4}\}"$/),
+    ]);
 });
 
-test.fixme('a selection made backwards in the header goes on after Ctrl+B, as in the body (#1138)', async ({
+test('a selection made backwards in the header goes on after Ctrl+B, as in the body (#1138)', async ({
     page,
 }) => {
     await boot(page);

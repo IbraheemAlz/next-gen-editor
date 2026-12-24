@@ -106,6 +106,8 @@ struct SectPrAccum {
     line_numbering: Option<engine::LineNumbering>,
     /// Issue #1080 — `<w:vAlign>`.
     v_align: engine::PageVAlign,
+    /// Issue #929 — `<w15:footnoteColumns>`.
+    note_columns: u8,
     /// Issue #967 — `<w:sectPrChange>`.
     change: Option<Box<engine::SectionChange>>,
     /// Issue #112 — the raw `<w:sectPr>…</w:sectPr>` bytes, for the
@@ -272,6 +274,7 @@ impl FieldSourceTracker {
             open: open.to_vec(),
             close: Vec::new(),
             locked: b.locked,
+            by_hand: false,
         }));
         /* The markers captured inside the prologue (a form field's name
         bookmark, text-less runs) ride its bytes now. */
@@ -341,6 +344,7 @@ impl FieldSourceTracker {
                 open: open.to_vec(),
                 close: Vec::new(),
                 locked: b.locked,
+                by_hand: false,
             }))
         };
         if one_paragraph {
@@ -1491,6 +1495,15 @@ impl SectPrAccum {
                 let token = attr_val(e, b"w:val").unwrap_or_default();
                 self.v_align = engine::PageVAlign::from_token(&token);
             }
+            /* Issue #929 — 0, or a value that is none: the text's. */
+            b"w15:footnoteColumns" => {
+                let count = attr_val(e, b"w:val").or_else(|| attr_val(e, b"w15:val"));
+                let count = count.and_then(|v| v.trim().parse::<u64>().ok());
+                self.note_columns = match count.unwrap_or(0) {
+                    0 => 0,
+                    n => engine::clamp_column_count(n),
+                };
+            }
             /* Audit gap A.M12 — `<w:sectPr><w:type w:val>`. */
             b"w:type" => {
                 self.section_type = match attr_val(e, b"w:val").as_deref().map(str::trim) {
@@ -1569,11 +1582,12 @@ impl SectPrAccum {
             bidi: self.bidi,
             page_num: self.page_num.unwrap_or_default(),
             section_type: self.section_type,
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
+            footnote_props: self.footnote_props.clone(),
+            endnote_props: self.endnote_props.clone(),
             page_borders: self.page_borders.clone(),
             line_numbering: self.line_numbering,
             v_align: self.v_align,
+            note_columns: self.note_columns,
             change: self.change.take(),
             source_xml: self.source_xml.clone(),
             start_block,
@@ -3199,6 +3213,7 @@ fn walk_document_xml(
                                     open: [t, b">"].concat(),
                                     close: b"</w:fldSimple>".to_vec(),
                                     locked: false,
+                                    by_hand: false,
                                 })
                             });
                         para_fields.push(engine::Field {
@@ -4128,6 +4143,7 @@ fn walk_document_xml(
                                         open,
                                         close,
                                         locked,
+                                        by_hand: false,
                                     })
                                 });
                                 let source =

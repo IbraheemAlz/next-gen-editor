@@ -312,6 +312,9 @@ test('what opens from the page, and what the editor answers, is Arabic too', asy
     await told(page);
     await expect(page.locator('.nge-tc__row')).toHaveCount(2);
     await walk.look('changes');
+    await button(page, ar('Restrict Editing')).click();
+    await walk.look('restrict editing');
+    await page.keyboard.press('Escape');
 
     await page.keyboard.press('ControlOrMeta+End');
     await page.keyboard.press('ControlOrMeta+k');
@@ -367,7 +370,9 @@ test('what opens from the page, and what the editor answers, is Arabic too', asy
     await locked.getByRole('button', { name: ar('Cancel') }).click();
     await openFile(page, fixture('forms_protected.docx'));
     await expect(page.locator('.nge-protection')).toBeVisible();
+    await page.locator('.nge-protection').click();
     await walk.look('protected');
+    await page.keyboard.press('Escape');
     await text.focus();
     await page.keyboard.press('ControlOrMeta+Home');
     await page.keyboard.type('x');

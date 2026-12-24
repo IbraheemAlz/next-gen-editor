@@ -2,8 +2,10 @@
 //! and the form-region predicates the engine's protection gate consults.
 //!
 //! The source `settings.xml` rides the OPC passthrough byte-identical, so
-//! the element — hash and salt included — survives every save untouched;
-//! [`DocumentProtection`] is a read-only lift of it. The engine enforces
+//! the element — hash and salt included — survives every save untouched
+//! until the document gets another protection or none (issue #447:
+//! `Command::{ProtectDocument, StopProtection}`, engine-wasm
+//! `protection_commands`). The engine enforces
 //! [`DocumentProtection::enforced_mode`] (engine-wasm `protection_gate`,
 //! classified by `bridge::CommandMeta::protection`).
 //!
@@ -30,7 +32,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Block, BlockPath, BodyFragment, BodyPassthrough, DocumentTree, LogicalPos, MarkerRole,
-    Paragraph, PathStep, SectionProps, SourceMarkup, TextEdit,
+    Paragraph, PathStep, SectionProps, TextEdit,
 };
 
 /// `w:edit` — the editing restriction a document asks for (ECMA-376
@@ -76,8 +78,9 @@ impl ProtectionEdit {
 }
 
 /// Issue #345 — `<w:documentProtection>`, lifted from `word/settings.xml`.
-/// Read-only: the part's bytes pass through verbatim, nothing writes this
-/// back. Both attribute families are read — the transitional
+/// The part's bytes pass through verbatim while this is what they say (issue
+/// #447: `format-docx` `writer_settings_patch`). Both attribute families are
+/// read — the transitional
 /// `w:hash` / `w:salt` / `w:cryptSpinCount` / `w:cryptAlgorithmSid` Word
 /// writes and the strict `w:hashValue` / `w:saltValue` / `w:spinCount` /
 /// `w:algorithmName`.
@@ -111,8 +114,8 @@ impl DocumentProtection {
         }
     }
 
-    /// `true` when a password hash is recorded (lifting the protection
-    /// needs the password — not offered by the engine).
+    /// `true` when a password hash is recorded: ending the protection
+    /// takes the password (`format_docx::opens_protection`).
     pub fn has_password(&self) -> bool {
         self.hash.as_deref().is_some_and(|h| !h.is_empty())
     }
@@ -135,6 +138,14 @@ pub fn crypt_algorithm_sid_name(sid: &str) -> String {
         "14" => "SHA-512".into(),
         other => format!("sid:{other}"),
     }
+}
+
+/// The number of a hash this editor knows, the way back of
+/// [`crypt_algorithm_sid_name`].
+pub fn crypt_algorithm_sid(name: &str) -> Option<u32> {
+    let sids = [4, 12, 13, 14];
+    sids.into_iter()
+        .find(|sid| crypt_algorithm_sid_name(&sid.to_string()) == name)
 }
 
 /// The shape of an edit a forms-protection check is about.
@@ -562,9 +573,7 @@ impl DocumentTree {
         let mut out = self.clone();
         let rep_len = new_result.len() as u32;
         crate::mutate_paragraph_in_top(&mut out.blocks, path, |para| {
-            let old_len = para.text.len() as u32;
             *para = para.with_spliced_range(fs, fe, &new_result);
-            SourceMarkup::note_replace(&mut para.source_markup, old_len, fs, fe, rep_len);
         })?;
         out.remap_text_edit_record(
             path,

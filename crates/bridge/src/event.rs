@@ -5,13 +5,13 @@ use tsify_next::Tsify;
 
 use crate::command::{
     BorderEdges, BridgeCellBorders, BridgeDropCap, BridgeTabStop, FontSlot, HeaderFooterArea,
-    LineNumberRestart, ListFormat, ListKind, ListScheme, PageBorderPages, PageOrientation,
-    PageVerticalAlignment,
+    LineNumberRestart, ListFormat, ListKind, ListScheme, NoteNumbering, PageBorderPages,
+    PageOrientation, PageVerticalAlignment,
 };
 use crate::common::{
-    Alignment, BlockPath, BridgeColumn, BridgePageMarks, Color, ControlState, Direction, DocFormat,
-    FontPriority, ImageRect, LogicalPos, LogicalRange, PictureDetails, Rect, RendererDowngrade,
-    Script, SelectionKind, TextAttrs,
+    Alignment, BlockPath, BridgeColumn, BridgePageMarks, ChartData, Color, ControlState, Direction,
+    DocFormat, FontPriority, ImageRect, LogicalPos, LogicalRange, PictureDetails, Rect,
+    RendererDowngrade, Script, SelectionKind, TextAttrs,
 };
 use crate::password::FilePasswordState;
 use crate::review::{ChangeBar, MarkupView};
@@ -825,6 +825,16 @@ pub enum Event {
         details: Option<PictureDetails>,
     },
 
+    /// Issue #947 — reply to [`crate::Command::GetChart`]. No `data`: a chart
+    /// whose numbers this editor does not change (points with x values of
+    /// their own, a kind it does not draw). `locked`: only its looks can be
+    /// changed, its numbers belong to cells it cannot write.
+    ChartData {
+        #[tsify(optional)]
+        data: Option<ChartData>,
+        locked: bool,
+    },
+
     /// Issue #658 — reply to [`crate::Command::GetStyleGallery`]: the
     /// paragraph styles a style menu lists, in display order (quick styles
     /// first). `engine::DocumentTree::style_gallery` decides membership,
@@ -851,6 +861,11 @@ pub enum Event {
         rtl: bool,
         /// The labels the document's captions use, in document order.
         labels: Vec<CaptionLabel>,
+        /// Issue #1035 — the chapter such a caption is in, when the question
+        /// named a heading level and the document has such a heading.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        chapter: Option<ChapterNumber>,
     },
 
     /// Issue #866 — reply to [`crate::Command::GetReferenceTargets`].
@@ -1284,6 +1299,16 @@ pub struct CaptionLabel {
     pub below: Vec<String>,
 }
 
+/// Issue #1035 — the number of the chapter a caption is in; "0" where its
+/// heading has none.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+pub struct ChapterNumber {
+    /// Of a caption made above.
+    pub above: String,
+    /// Of one made below.
+    pub below: String,
+}
+
 /// Issue #133 — what a pointer resting on a note's reference is shown.
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq)]
 pub struct NoteTip {
@@ -1637,6 +1662,7 @@ error_kinds! {
 /// Issue #345 — an enforced editing restriction (`w:documentProtection`
 /// `w:edit`, spelled as in OOXML on the wire).
 #[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[serde(rename_all = "camelCase")]
 pub enum ProtectionMode {
     /// No edits at all.
@@ -2223,6 +2249,15 @@ pub struct BridgeSectionGeometry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub page_number_start: Option<u32>,
+    /// Issue #1339 — how the section's notes are numbered; absent when as Word
+    /// does it by itself (footnotes 1, 2, 3, endnotes i, ii, iii, through the
+    /// whole document). Additive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub footnote_numbering: Option<NoteNumbering>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub endnote_numbering: Option<NoteNumbering>,
     /// Issue #610 — the DOCUMENT-wide `<w:mirrorMargins/>` state:
     /// `margin_left_pt` / `margin_right_pt` are the inside / outside
     /// margins, and an even page has them the other way round. Additive.
@@ -2243,6 +2278,19 @@ pub struct BridgeSectionGeometry {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[tsify(optional)]
     pub mixed: Vec<SectionPart>,
+    /// Issue #1142 — the text area the caret stands in: what the ruler shows.
+    #[serde(default)]
+    #[tsify(optional)]
+    pub caret_area: Option<BridgeTextArea>,
+}
+
+/// A text area on its page: a column, the inside of a table cell, of a note or
+/// of a text box.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq)]
+pub struct BridgeTextArea {
+    /// From the left edge of the paper.
+    pub left_pt: f32,
+    pub width_pt: f32,
 }
 
 /// A part of a section's page setup the selected sections can differ in
@@ -2362,6 +2410,11 @@ pub struct AttrsMixed {
     #[serde(default)]
     #[tsify(optional)]
     pub small_caps: Option<bool>,
+    /// Issue #1154 — the selection holds text in more than one language of
+    /// one script: the language list shows blank.
+    #[serde(default)]
+    #[tsify(optional)]
+    pub language: Option<bool>,
 }
 
 /// Issue #423 — where a script slot's resolved family came from (the

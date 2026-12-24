@@ -18,6 +18,7 @@ import { createDraftInput } from './createDraftInput';
 import { focusEditorInput } from './focus';
 import { leaveOnPress } from './leaveOnPress';
 import { measureText, PT_PER, typedPoints, type MeasureUnit } from './measure';
+import { showNumber } from './numberKeys';
 
 export interface ToolbarNumberProps {
     /** In front of the box. */
@@ -51,7 +52,7 @@ export const ToolbarNumber: Component<ToolbarNumberProps> = (props) => {
     });
     createEffect(() => {
         const engine = shown();
-        if (!draft.editing() && el) el.value = engine;
+        if (!draft.editing() && el) showNumber(el, engine);
     });
     leaveOnPress(() => el, draft.editing);
     /* Enter and Escape give the focus back themselves: the `change` their
@@ -70,6 +71,7 @@ export const ToolbarNumber: Component<ToolbarNumberProps> = (props) => {
                 ref={el}
                 class="nge-ribbon__number"
                 type="number"
+                data-nge-typed=""
                 min={props.min / PT_PER[props.unit]}
                 max={props.max / PT_PER[props.unit]}
                 step={props.step}

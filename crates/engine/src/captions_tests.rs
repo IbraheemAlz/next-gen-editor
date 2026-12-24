@@ -12,6 +12,7 @@ fn caption(label: &str, text: &str) -> Caption {
         format: PageNumFormat::Decimal,
         above: false,
         without_label: false,
+        chapter: None,
     }
 }
 
@@ -60,7 +61,7 @@ fn renumbered(instructions: &[&str]) -> Vec<String> {
             .map(|i| with_field("?", 0..1, i))
             .collect::<Vec<_>>(),
     );
-    texts(&doc.renumber_sequences().unwrap_or(doc))
+    texts(&doc.renumber_sequences(None).unwrap_or(doc))
 }
 
 #[test]
@@ -100,7 +101,7 @@ fn a_new_caption_copies_the_captions_behind_it_and_no_more() {
     for block in [50, 30] {
         doc = below(&doc, block, &caption("Figure", "old"));
     }
-    let doc = doc.renumber_sequences().unwrap_or(doc);
+    let doc = doc.renumber_sequences(None).unwrap_or(doc);
     let out = below(&doc, 10, &caption("Figure", "new"));
     let there = |b: &&std::sync::Arc<Block>| {
         let mut before = doc.blocks.iter_shared();
@@ -162,7 +163,10 @@ fn a_new_caption_renumbers_only_the_ones_behind_it() {
         .map(|b| b.as_paragraph().is_some_and(|p| p.dirty))
         .collect();
     assert_eq!(dirty, [false, false, false, false, true, false, true]);
-    assert!(doc.renumber_sequences().is_none(), "nothing left to number");
+    assert!(
+        doc.renumber_sequences(None).is_none(),
+        "nothing left to number"
+    );
 }
 
 #[test]
@@ -208,7 +212,7 @@ fn a_heading_of_the_named_level_starts_the_numbers_over() {
         heading(1),
         figure(),
     ]);
-    let numbers: Vec<String> = texts(&doc.renumber_sequences().expect("numbers"))
+    let numbers: Vec<String> = texts(&doc.renumber_sequences(None).expect("numbers"))
         .into_iter()
         .filter(|t| t != "heading")
         .collect();
@@ -296,7 +300,7 @@ fn an_arabic_caption_is_right_to_left_and_counts_by_its_own_label() {
     assert_eq!(p.fields[0].instruction, "SEQ شكل \\* ARABIC");
     assert_eq!(p.direct_overrides.direction, Some(TextDirection::Rtl));
     assert_eq!(
-        doc.caption_labels(&BlockPath::top(2)),
+        doc.caption_labels(&BlockPath::top(2), None),
         [CaptionLabel {
             label: "شكل".into(),
             above: 2,
@@ -316,7 +320,7 @@ fn the_labels_in_use_say_which_number_comes_next() {
         above,
         below,
     };
-    let beside = |block| doc.caption_labels(&BlockPath::top(block));
+    let beside = |block| doc.caption_labels(&BlockPath::top(block), None);
     assert_eq!(beside(0)[0], label("Figure", 1, 1));
     assert_eq!(beside(1)[0], label("Figure", 1, 2), "beside the caption");
     assert_eq!(beside(2), [label("Figure", 2, 2), label("My Label", 1, 1)]);
@@ -346,7 +350,7 @@ fn a_text_box_counts_where_it_is_anchored() {
         host,
         with_field("Figure 9", 7..8, "SEQ Figure"),
     ]);
-    let doc = doc.renumber_sequences().expect("numbers");
+    let doc = doc.renumber_sequences(None).expect("numbers");
     assert_eq!(texts(&doc), ["Figure 1", "Figure 3\u{FFFC}", "Figure 4"]);
     let in_box = StoryRef {
         boxes: vec![(BlockPath::top(1), 8)],
@@ -417,8 +421,8 @@ fn fields_that_are_no_captions_are_left_alone() {
     };
     assert!(Sequence::of(&head).is_none(), "not a local field");
     let doc = DocumentTree::from_rich_paragraphs(vec![with_field("7", 0..1, "PAGE")]);
-    assert!(doc.renumber_sequences().is_none());
-    assert!(doc.caption_labels(&BlockPath::top(0)).is_empty());
+    assert!(doc.renumber_sequences(None).is_none());
+    assert!(doc.caption_labels(&BlockPath::top(0), None).is_empty());
     assert!(caption_field(&with_field("7", 0..1, "SEQ my_label"), "My Label").is_some());
     assert!(caption_field(&with_field("7", 0..1, "SEQ Table"), "Figure").is_none());
 }
@@ -437,5 +441,5 @@ fn arabic_letters_number_captions_and_keep_their_switch() {
         para(&doc, 1).fields[0].instruction,
         "SEQ شكل \\* ArabicAbjad"
     );
-    assert!(doc.renumber_sequences().is_none());
+    assert!(doc.renumber_sequences(None).is_none());
 }

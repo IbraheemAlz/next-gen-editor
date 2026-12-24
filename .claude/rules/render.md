@@ -234,8 +234,9 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   2026-12-23: Google Docs' behaviour for Arabic typists — Word for the
   web leaves such a paragraph LTR — stored as `<w:bidi/>` so Word shows
   the same paragraph).** Text that
-  lands in a paragraph holding no text (only whitespace / inline objects —
-  a note body's self-mark) with no direction of its own makes it
+  lands in a paragraph holding no letter (white space, signs, digits and
+  inline objects decide nothing: `(ملاحظة)`, `1. بند`, #1245) with no
+  direction of its own makes it
   EXPLICITLY RTL (a direct override, the toolbar's `set_direction`, same
   undo step) when the text's first strong character is RTL — ONE rule,
   `typed_text_direction`, at every door: `InsertText` (body, stories, the
@@ -244,7 +245,7 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   (`multiline_typed_direction`), `PasteHtml`'s landing paragraph, the
   `RenderPage` seed (`seeded_document`). The
   saved `.docx` carries `<w:bidi/>`, so it reopens — in Word too —
-  identically. A paragraph that holds text or has a direction (read from
+  identically. A paragraph that holds a letter or has a direction (read from
   a file, set on the toolbar, copied by Enter) is never flipped; Latin
   text decides nothing. `.txt` / `.html` opens stamp every paragraph
   (`stamp_auto_directions`, #339); a `.doc` never (its paragraphs say
@@ -354,9 +355,7 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   next one with its text (#1192, measured). A command makes the letter as large as reaches from the first line's
   capitals to the last baseline (`Engine::drop_cap_size`): the column's real
   lines, without the paragraph mark, which is in the taller Arabic face in a
-  right-to-left paragraph. A letter without room for ALL the lines it stands
-  beside begins the next page or column, and its paragraph with it (#1192,
-  measured; `place_step` asks the letter's line, its box has no height).
+  right-to-left paragraph.
 
 ## Font substitution and line pitch (issue #329)
 
@@ -1326,8 +1325,9 @@ hard failure so CI catches a new loop instead of a silent recovery.
 - **A chart is an `InlineKind::Image` without a picture whose `media_key` names
   the chart part** (`InlineKind::chart_part`); what the part says is
   `engine::chart::ChartSpec` in the ONE derived table `DocumentTree::charts`
-  (never serialized, never written back; a recovery rebuilds it from the
-  retained package, `chart::restore_charts`). No spec, no plot, an unread kind
+  (never serialized; `chart_commands.rs` changes it with the part it was read
+  from, a recovery rebuilds it from the retained package and the media of each
+  step, `chart::restore_charts`). No spec, no plot, an unread kind
   or too many points = the chart's own frame with "Chart: <title>" in it, never
   a grey box.
 - **ONE drawing module, `engine-wasm/src/chart/`.** `draw.rs` turns a spec into
@@ -1341,6 +1341,18 @@ hard failure so CI catches a new loop instead of a silent recovery.
   45 then 90 degrees, else every n-th one shows: they never overlap
   (`category_row`, the one place). Data labels are collected (`note`) and
   painted over the whole plot, held inside the chart's box.
+- **Two pairs of axes are two `Pair`s over ONE `Plane`** (`draw/axes.rs`, issue
+  #948): each has a scale of its own from its own plots, `Room` says what every
+  side of the plane needs and is the only place that takes room away, for an
+  axis, its title, a data table (`draw/table.rs`) alike. A plot asks its own
+  pair where a value is, never the first one. A trend line (`draw/trend.rs`)
+  counts for the scale of its pair, a forecast adds empty categories.
+- **A place given by hand (`ChartPlace`) changes what it names and nothing
+  else**: a title or legend that was moved leaves the plot as wide as it was, a
+  plot at a place takes its labels with it (`outer`) or has them outside
+  (`inner`). Single labels, the words of a label and a slice pulled out are of a
+  POINT (`ChartLabels::at`, `ChartSeries::explosion`): never read them off the
+  series.
 - **The first plot WITH a series decides the kind** (`Painter::chart` hands it
   down). A file may name a group and put nothing into it: never index
   `spec.plots[0]` or its series, a panic there is a crash on open that the
@@ -1403,7 +1415,7 @@ hard failure so CI catches a new loop instead of a silent recovery.
   from SHOWN glyphs only (a single-glyph cluster's text, first seen wins;
   else the character the face's cmap draws with it; else the cluster's
   leftover text); a cluster whose shown glyphs that map cannot spell
-  (letter + harakah, a glyph shared by different text, Kashida tatweels)
+  (a glyph shared by different text; right to left see #797 below)
   is wrapped in `/Span << /ActualText >>` — after `SemCtx::glyph`, so it
   nests inside a tagged export's sequence. A U+FFFC segment keeps its
   glyph decodes (a note reference uses its marker text). What a run shows
@@ -1420,10 +1432,15 @@ hard failure so CI catches a new loop instead of a silent recovery.
   baseline: what is drawn beside it (a vowel sign, a lifted letter, the alef of
   لا) is a composite glyph with the way in it (`moved_glyphs.rs`, TrueType only),
   with a thousandth of an em of room (pdf.js) and one point down among the letters
-  (PDFium in a heading); (3) an `/ActualText` is turned round with its line too, so
-  a letter and its signs must do without: the harvest gives signs to the glyphs
-  without room, and the order of the signs of one letter does not count
-  (`text_map::same_text`). (1) and (2) change the copy of the face that is subset,
+  (PDFium in a heading); (3) an `/ActualText` is turned round with its line too, and
+  pdf.js cuts the line there, so right-to-left text must do without: the harvest
+  gives signs to the glyphs without room, the order of the signs of one letter does
+  not count (`text_map::same_text`), and what several glyphs draw for ONE letter (the
+  lam of لك in Amiri, a Kashida) is one composite that reads as it
+  (`moved_glyphs::joined`; a joiner, a no-break space too); (4) a letter whose room
+  on the line is far from its own (a twentieth of an em more, a sixth less: spaced
+  text, زي and ذك in Amiri) is a composite with that advance. All of it changes the
+  copy of the face that is subset,
   `/W` and the program alike. Look at a change here with PDFium, pdf.js, poppler
   and MuPDF.
 - Text below the frame of a box is not in the file (`shown_above`), as on the

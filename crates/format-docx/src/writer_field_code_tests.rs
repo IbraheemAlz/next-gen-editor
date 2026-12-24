@@ -9,6 +9,7 @@ fn source(open: &str, instruction: &str) -> FieldSource {
         open: open.as_bytes().to_vec(),
         close: b"<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>".to_vec(),
         locked: false,
+        by_hand: false,
     }
 }
 
@@ -221,6 +222,7 @@ fn a_deleted_field_keeps_its_settings() {
         open: b"<w:fldSimple w:instr=\"PAGE\">".to_vec(),
         close: b"</w:fldSimple>".to_vec(),
         locked: false,
+        by_hand: false,
     };
     assert!(
         opening(&simple, "PAGE", true).is_none(),

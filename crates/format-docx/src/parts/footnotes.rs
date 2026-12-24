@@ -33,8 +33,10 @@
 use crate::error::DocxError;
 use crate::opc::archive::root_attributes;
 use crate::parts::document::parse_document_xml;
+use crate::parts::numbering::custom_pattern;
 use crate::schema::grab_bag::capture_subtree;
 use crate::style_resolver::StyleResolver;
+use crate::writer::numbering::pattern_format_xml;
 use engine::{Block, NoteKind, NoteNumRestart, NotePosition, NoteProps, NoteStory, NoteType};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
@@ -252,8 +254,11 @@ pub fn apply_note_pr_child(name: &[u8], e: &BytesStart<'_>, props: &mut NoteProp
             true
         }
         b"w:numFmt" => {
-            let token = val().unwrap_or_default();
+            let pattern = custom_pattern(e);
+            /* Behind a pattern: the format to fall back to. */
+            let token = val().filter(|_| pattern.is_none()).unwrap_or_default();
             props.num_format = Some(engine::PageNumFormat::from_token(&token));
+            props.num_pattern = pattern.or(props.num_pattern.take());
             true
         }
         b"w:numStart" => {
@@ -273,41 +278,41 @@ pub fn apply_note_pr_child(name: &[u8], e: &BytesStart<'_>, props: &mut NoteProp
 }
 
 /// Serialize `<w:footnotePr>` / `<w:endnotePr>` for `props`; emits
-/// nothing when every field is unset. Child order follows the schema
-/// sequence: pos, numFmt, numStart, numRestart.
+/// nothing when every field is unset.
 pub fn emit_note_pr(elem: &str, props: &NoteProps, out: &mut String) {
-    if props.is_empty() {
-        return;
+    if !props.is_empty() {
+        let children = note_pr_children(props).concat();
+        out.push_str(&format!("<{elem}>{children}</{elem}>"));
     }
-    out.push('<');
-    out.push_str(elem);
-    out.push('>');
-    if let Some(pos) = props.position {
-        let v = match pos {
-            NotePosition::PageBottom => "pageBottom",
-            NotePosition::BeneathText => "beneathText",
-            NotePosition::SectEnd => "sectEnd",
-            NotePosition::DocEnd => "docEnd",
-        };
-        out.push_str(&format!("<w:pos w:val=\"{v}\"/>"));
-    }
-    if let Some(fmt) = props.num_format {
-        out.push_str(&format!("<w:numFmt w:val=\"{}\"/>", fmt.token()));
-    }
-    if let Some(start) = props.num_start {
-        out.push_str(&format!("<w:numStart w:val=\"{start}\"/>"));
-    }
-    if let Some(restart) = props.num_restart {
-        let v = match restart {
-            NoteNumRestart::Continuous => "continuous",
-            NoteNumRestart::EachSect => "eachSect",
-            NoteNumRestart::EachPage => "eachPage",
-        };
-        out.push_str(&format!("<w:numRestart w:val=\"{v}\"/>"));
-    }
-    out.push_str("</");
-    out.push_str(elem);
-    out.push('>');
+}
+
+/// What `props` says, an empty text for what it does not, in the order of the
+/// schema: pos, numFmt, numStart, numRestart.
+pub(crate) fn note_pr_children(props: &NoteProps) -> [String; 4] {
+    let child = |name: &str, val: Option<String>| {
+        val.map_or_else(String::new, |v| format!("<w:{name} w:val=\"{v}\"/>"))
+    };
+    let position = props.position.map(|pos| match pos {
+        NotePosition::PageBottom => "pageBottom",
+        NotePosition::BeneathText => "beneathText",
+        NotePosition::SectEnd => "sectEnd",
+        NotePosition::DocEnd => "docEnd",
+    });
+    let restart = props.num_restart.map(|restart| match restart {
+        NoteNumRestart::Continuous => "continuous",
+        NoteNumRestart::EachSect => "eachSect",
+        NoteNumRestart::EachPage => "eachPage",
+    });
+    let format = props.num_format.unwrap_or_default().token();
+    [
+        child("pos", position.map(str::to_owned)),
+        match &props.num_pattern {
+            Some(pattern) => pattern_format_xml(pattern, format),
+            None => child("numFmt", props.num_format.map(|_| format.to_owned())),
+        },
+        child("numStart", props.num_start.map(|start| start.to_string())),
+        child("numRestart", restart.map(str::to_owned)),
+    ]
 }
 
 #[cfg(test)]

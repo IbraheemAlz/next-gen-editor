@@ -30,9 +30,9 @@
 use std::ops::ControlFlow;
 
 use crate::{
-    BridgeDropCap, BridgeSpanStylePatch, BridgeStyleProperties, BridgeWatermark, Command,
-    DocumentPlace, FindQuery, FormattingMarkNames, HeadingNumbers, ImageBlob, LinkAddress,
-    ListFormat, TextAttrsPatch,
+    BridgeDropCap, BridgeSpanStylePatch, BridgeStyleProperties, BridgeWatermark, ChartData,
+    ChartSeriesData, Command, DocumentPlace, FindQuery, FormattingMarkNames, HeadingNumbers,
+    ImageBlob, LinkAddress, ListFormat, NoteNumbering, TextAttrsPatch,
 };
 
 /// How a text-bearing field is treated at the input boundary.
@@ -156,6 +156,42 @@ impl TextSlots for Vec<crate::FontPriority> {
         _: &mut TextVisitor<'_>,
     ) -> ControlFlow<()> {
         ControlFlow::Continue(())
+    }
+}
+
+/// `SetChart.data` (issue #947): every text of a chart is one line.
+impl TextSlots for ChartData {
+    fn visit_text(
+        &mut self,
+        path: &'static str,
+        class: TextClass,
+        f: &mut TextVisitor<'_>,
+    ) -> ControlFlow<()> {
+        let ChartData {
+            kind: _,
+            title,
+            legend: _,
+            labels: _,
+            categories,
+            series,
+        } = self;
+        title.visit_text("data.title", TextClass::Line, f)?;
+        categories.visit_text("data.categories", TextClass::Line, f)?;
+        for s in series {
+            s.visit_text(path, class, f)?;
+        }
+        ControlFlow::Continue(())
+    }
+}
+
+impl TextSlots for ChartSeriesData {
+    fn visit_text(
+        &mut self,
+        _: &'static str,
+        _: TextClass,
+        f: &mut TextVisitor<'_>,
+    ) -> ControlFlow<()> {
+        self.name.visit_text("data.series.name", TextClass::Line, f)
     }
 }
 
@@ -388,6 +424,25 @@ impl TextSlots for ListFormat {
             }
             ListFormat::Levels { scheme: _ } => ControlFlow::Continue(()),
         }
+    }
+}
+
+/// `SetNoteNumbering.numbering` (issue #1339): what stands in `<w:numFmt>`.
+impl TextSlots for NoteNumbering {
+    fn visit_text(
+        &mut self,
+        _: &'static str,
+        _: TextClass,
+        f: &mut TextVisitor<'_>,
+    ) -> ControlFlow<()> {
+        let NoteNumbering {
+            format,
+            pattern,
+            start_at: _,
+            restart: _,
+        } = self;
+        format.visit_text("numbering.format", TextClass::Line, f)?;
+        pattern.visit_text("numbering.pattern", TextClass::Line, f)
     }
 }
 

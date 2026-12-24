@@ -1334,6 +1334,29 @@ fn hidden_text_and_character_spacing_come_across() {
     );
 }
 
+/// Issue #1039 — a width or a size out of range as in a `.docx`: 0 and 601 %
+/// are the letters' own width, a size of 0 is half a point.
+#[test]
+fn odd_widths_and_sizes_read_as_word_shows_them() {
+    let mut spec = styled_sample();
+    let widths = [(0, None), (1, Some(1)), (600, Some(600)), (601, None)];
+    let sizes = [(0, 0.5), (1, 0.5), (2, 1.0), (3276, 1638.0), (4000, 1638.0)];
+    let wide = widths.map(|(v, _)| run("w", sprm::char_scale(v)));
+    let tall = sizes.map(|(v, _)| run("s", sprm::size_half_points(v)));
+    spec.paragraphs = vec![
+        Para::new(wide.into(), Vec::new()),
+        Para::new(tall.into(), Vec::new()),
+    ];
+    let doc = import(&spec).document;
+    let ps = paragraphs(&doc);
+    for (i, (v, want)) in (0..).zip(widths) {
+        assert_eq!(style_at(ps[0], i).advanced.scale_pct, want, "width {v}");
+    }
+    for (i, (v, want)) in (0..).zip(sizes) {
+        assert_eq!(style_at(ps[1], i).font_size, Some(want), "size {v}");
+    }
+}
+
 /// Direct fonts name the font table's faces; an index past the table is
 /// ignored; the mark's own formatting becomes `mark_style`.
 #[test]

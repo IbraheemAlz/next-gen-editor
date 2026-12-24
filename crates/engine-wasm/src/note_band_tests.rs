@@ -104,7 +104,7 @@ fn long_footnote_doc(before: usize, after: usize) -> (DocumentTree, u32) {
     ));
     blocks.extend((before + 1..=before + after).map(prose));
     d.blocks = blocks.into();
-    let long_note = (0..70)
+    let long_note = (0..140)
         .map(|i| format!("Note sentence {i} keeps the footnote running across the page."))
         .collect::<Vec<_>>()
         .join(" ");
@@ -127,8 +127,8 @@ fn page_of_block(paths: &[Vec<EngineBlockPath>], block: u32) -> Option<usize> {
 
 /// Acceptance (#181): a band culled right after a paragraph whose
 /// footnote continues across several pages flags the cull page
-/// provisional — its drain pages (notes only) are what a longer band
-/// fills with body text, which a plain prefix check rejects — and
+/// provisional — the last of its drain pages is one a longer band fills
+/// with body text — and
 /// expanding through it never demotes. The final geometry equals a full
 /// layout, and the document-end endnote the band never placed appears
 /// exactly once.
@@ -202,9 +202,10 @@ fn a_band_culled_mid_footnote_continuation_expands_without_demotion() {
             s.pages[p_ref + 1..].iter().all(|p| p.blocks.is_empty()),
             "pages past the cull carry only the continuation"
         );
-        assert!(
-            layout::verify_prefix(&s.pages, &full).is_err(),
-            "without the provisional flag the drain pages would demote"
+        assert_eq!(
+            layout::verify_prefix(&s.pages, &full),
+            Ok(()),
+            "issue #1079 - they are the note's in the full layout too"
         );
         assert_eq!(
             layout::verify_prefix_open(&s.pages, &full, Some(p_ref)),
@@ -246,9 +247,9 @@ fn a_band_culled_mid_footnote_continuation_expands_without_demotion() {
     assert_eq!(fp, PINNED_LONG_FOOTNOTE, "long-footnote fixture moved");
 }
 
-/// Issue #928 — moved with the separator, which is one line of the document's
-/// text high, not 12 pt; was `0x07887c22cda1645a`.
-const PINNED_LONG_FOOTNOTE: u64 = 0x49dbcf3bcb3f21f4;
+/// Issue #1079 — moved with the pages between, which are the note's alone (and
+/// it is twice as long); was `0x49dbcf3bcb3f21f4`.
+const PINNED_LONG_FOOTNOTE: u64 = 0xac33d1aa73b34463;
 
 /// Issue #181 (a) — document-end endnotes alone never make a band
 /// provisional: the band simply ends before them, verifies as a prefix

@@ -2721,6 +2721,18 @@ fn emit_paragraph_text(
     if decorations {
         artifact_end(content, res);
     }
+    /* Issue #307 — the tracked mark of the paragraph, as on the page. */
+    if let Some((bars, color)) =
+        layout::review_pilcrow::pilcrow_bars(para, (para_x, para_y), BorderUnits::PDF)
+    {
+        decoration_pass(content, res, |c| {
+            let [r, g, b] = [0, 1, 2].map(|i| f32::from(color[i]) / 255.0);
+            c.set_fill_rgb(r, g, b);
+            for [x0, y0, x1, y1] in bars.map(|bar| bar.map(|v| v as f32)) {
+                fill_decoration_rect(c, page_h, x0, x1, y0, y1 - y0);
+            }
+        });
+    }
 }
 
 /// The letters of a list item's number or a line's, whose place is relative to
@@ -2823,17 +2835,27 @@ fn show_run(
     let stand_in = face.and_then(|f| f.glyph_id(engine::run_content::UNKNOWN_SYMBOL));
     let mut pen = 0.0_f32;
     for cluster in text_map::run_clusters(run, src) {
-        let joined = letter_slots::of(run, &cluster, res.slots.get(&run.font), decodes);
-        let (own, actual) = match joined {
-            Some(_) => (&[][..], None),
-            None => (
-                &run.glyphs[cluster.glyphs.clone()],
-                text_map::actual_text(run, &cluster, decodes),
-            ),
+        let cut_up = letter_slots::of(run, &cluster, res.slots.get(&run.font), decodes);
+        let mut actual = None;
+        if cut_up.is_none() {
+            actual = text_map::actual_text(run, &cluster, decodes);
+        }
+        let pieces = cut_up.or_else(|| {
+            let face = face.filter(|_| actual.is_some())?;
+            moved_glyphs::joined(run, &cluster, face, fo, decodes)
+        });
+        let own = match pieces {
+            Some(_) => &[][..],
+            None => &run.glyphs[cluster.glyphs.clone()],
         };
+        let actual = actual.filter(|_| pieces.is_none());
         let mut span_open = false;
-        let cut_up = joined.iter().flatten().map(|(g, narrow)| (g, *narrow));
-        for (glyph, narrow) in own.iter().map(|g| (g, None)).chain(cut_up) {
+        let pieces = pieces.iter().flatten();
+        let all = own
+            .iter()
+            .map(|g| (g, None))
+            .chain(pieces.map(|p| (&p.glyph, Some(p))));
+        for (glyph, piece) in all {
             /* Issue #69 — a floating object's sentinel glyph reserves no
             width and shows nothing in the line (the object is positioned
             from `PageBox::floats`); issue #121 — an INLINE image's
@@ -2878,14 +2900,17 @@ fn show_run(
             }
             /* Issue #797 — a glyph drawn beside the pen is shown at the pen, as
             one that has the way there in it. */
-            let moved = face
-                .filter(|_| joined.is_none() || glyph.x_advance == 0.0)
-                .and_then(|face| moved_glyphs::code(run, glyph, face, fo));
+            let whole = piece.is_none() || glyph.x_advance == 0.0;
+            let moved = piece.and_then(|p| p.code).or_else(|| {
+                let face = face.filter(|_| whole)?;
+                moved_glyphs::code(run, glyph, face, fo)
+            });
             if moved.is_some() {
                 gx = start;
                 gy = page_h - (baseline - run.attrs.baseline_shift_px);
             }
             /* Issue #855 — `<w:w>` stretches the glyph horizontally. */
+            let narrow = piece.and_then(|p| p.narrow);
             let wide = run.attrs.fx.x_scale * narrow.unwrap_or(1.0);
             content.set_text_matrix([wide, 0.0, shear * wide, 1.0, gx, gy]);
             /* Issue #327 — the subset's renumbered id, not the shaped one. */
@@ -5745,6 +5770,28 @@ mod tests {
             find(&content[et..], b"\nS").is_some(),
             "paragraph borders must stroke after the text"
         );
+    }
+
+    /// Issue #307 — the tracked mark of a paragraph is on the page of a PDF
+    /// too: four bars in its colour, behind the text.
+    #[test]
+    fn a_tracked_paragraph_mark_is_drawn() {
+        let stack = liberation_stack();
+        let mut page = page_with(&stack, "Hello world", &[plain_span(11)], None);
+        let plain = build_content(&page, &test_font_objs(&["liberation"]), &stack);
+        let LayoutBlock::Paragraph(para) = &mut page.blocks[0] else {
+            unreachable!("fixture emits one paragraph block");
+        };
+        para.review_mark = layout::ReviewMarks::new(Some([0xFF, 0x00, 0x00, 0xFF]), Vec::new());
+        let marked = build_content(&page, &test_font_objs(&["liberation"]), &stack);
+        let count = |content: &[u8], what: &[u8]| {
+            let at = |i: &usize| content[*i..].starts_with(what);
+            (0..content.len()).filter(at).count()
+        };
+        assert_eq!(count(&marked, b" re\n"), count(&plain, b" re\n") + 4);
+        let red = find(&marked, b"1 0 0 rg\n").expect("its colour");
+        assert!(find(&marked[red..], b"BT\n").is_none(), "behind the text");
+        assert!(find(&plain, b"1 0 0 rg\n").is_none());
     }
 
     /* ================================================================

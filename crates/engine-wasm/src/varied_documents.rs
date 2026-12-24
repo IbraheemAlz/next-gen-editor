@@ -116,6 +116,8 @@ fn drawing(rng: &mut Rng, id: usize, words: &str) -> String {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct With {
     pub(crate) notes: bool,
+    /// Issue #1079 — a fifth of them longer than a page.
+    pub(crate) long_notes: bool,
     pub(crate) drawings: bool,
     pub(crate) sections: bool,
     /// Issue #1080 — sections whose text is not at the top of its page.
@@ -129,6 +131,7 @@ pub(crate) struct With {
 impl With {
     pub(crate) const EVERYTHING: Self = Self {
         notes: true,
+        long_notes: false,
         drawings: true,
         sections: true,
         aligned: false,
@@ -169,9 +172,13 @@ impl Writer<'_> {
             out.push_str(&run(look, &format!("{text} ")));
         }
         if self.with.fields && self.rng.chance(12) {
-            let kind = *self
+            let kind = match *self
                 .rng
-                .pick(&["PAGE", "NUMPAGES", "SECTIONPAGES", "AUTHOR"]);
+                .pick(&["PAGE", "NUMPAGES", "SECTIONPAGES", "AUTHOR"])
+            {
+                "AUTHOR" if out.len().is_multiple_of(2) => "SECTION",
+                kind => kind,
+            };
             out.push_str(&field(kind, "1"));
         }
         let (footnotes, endnotes) = if deep { (4, 2) } else { (12, 4) };
@@ -452,7 +459,10 @@ pub(crate) fn varied_document(rng: &mut Rng, blocks: usize, with: With) -> Docum
     let mut notes = |what: &str, mark: &str, n: usize| {
         let mut out = format!("<w:{what}s {ns}>");
         for id in 1..=n {
-            let count = 2 + w.rng.below(30);
+            let count = match w.rng.below(30) {
+                n if with.long_notes && n > 23 => 300 + w.rng.below(600),
+                n => 2 + n,
+            };
             let text = words(w.rng, count, &LATIN);
             let _ = write!(
                 out,
@@ -492,6 +502,15 @@ pub(crate) fn varied_document(rng: &mut Rng, blocks: usize, with: With) -> Docum
             r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{rows}</Relationships>"#
         )
     };
+    /* Issue #1317 — and what a page says of the pages around it. */
+    let mut apart = Rng::new(w.rng.0);
+    let mut said = || match apart.below(4) {
+        0 => field("STYLEREF 1", "a title"),
+        1 => field("STYLEREF 1 \\l", "a title") + &field("STYLEREF Quote", "a quote"),
+        2 => field("STYLEREF 1 \\n", "0") + &field("SECTION", "1"),
+        _ => String::new(),
+    };
+    let more = [said(), said()];
     /* Issue #138 — a letterhead's logo, beside its words and those of the
     body. */
     let mut logo = || match with.drawings && w.rng.chance(50) {
@@ -499,9 +518,10 @@ pub(crate) fn varied_document(rng: &mut Rng, blocks: usize, with: With) -> Docum
         false => String::new(),
     };
     let logos = [logo(), logo()];
-    let band = |what: &str, text: &str, logo: &str| {
+    let band = |what: &str, text: &str, i: usize| {
+        let (logo, more) = (&logos[i], &more[i]);
         format!(
-            "<w:{what} {ns}><w:p>{logo}{}{}{}{}</w:p></w:{what}>",
+            "<w:{what} {ns}><w:p>{logo}{}{}{}{}{more}</w:p></w:{what}>",
             run("", text),
             field("PAGE", "1"),
             run("", " / "),
@@ -537,8 +557,8 @@ pub(crate) fn varied_document(rng: &mut Rng, blocks: usize, with: With) -> Docum
         ("word/numbering.xml", numbering),
         ("word/footnotes.xml", footnotes),
         ("word/endnotes.xml", endnotes),
-        ("word/header1.xml", band("hdr", "Page ", &logos[0])),
-        ("word/footer1.xml", band("ftr", "Sheet ", &logos[1])),
+        ("word/header1.xml", band("hdr", "Page ", 0)),
+        ("word/footer1.xml", band("ftr", "Sheet ", 1)),
         ("word/_rels/header1.xml.rels", rels(&[PICTURE])),
         ("word/_rels/footer1.xml.rels", rels(&[PICTURE])),
     ];
@@ -559,6 +579,11 @@ pub(crate) fn varied_document(rng: &mut Rng, blocks: usize, with: With) -> Docum
     }
     if with.notes && rng.chance(20) {
         document.footnote_props.position = Some(NotePosition::BeneathText);
+    }
+    /* Issue #929 — footnotes in columns of their own. */
+    if with.notes && with.columns && rng.chance(30) {
+        let count = 1 + rng.below(4) as u8;
+        document.complete_sections(|section| section.note_columns = count);
     }
     document
 }

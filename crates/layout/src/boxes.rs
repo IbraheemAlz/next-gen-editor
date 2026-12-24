@@ -1788,6 +1788,9 @@ pub struct PageDecor {
     /// the paginator for what is laid out behind it (text boxes). `None`
     /// where fields do not show their values (the field-code view).
     pub number: Option<String>,
+    /// Issue #1317 — what the page says of itself that only the pages around
+    /// it tell, stamped by the caller: its section, the chapter it is in.
+    pub texts: engine::PageTexts,
     /// Issue #983 — the blocks that are dropped letters and reach below their
     /// own text: the lines behind it run beside them
     /// ([`crate::dropped_letter`]).
@@ -2012,8 +2015,9 @@ impl NoteBand {
 
     /// The band's separator line as a page-relative `(x, top, width,
     /// height)` rect. `None` for an empty band and for a separator without a
-    /// line. Paint and PDF share it. It stands over the first note, so over
-    /// the first column of notes in columns (measured, issue #722).
+    /// line. Paint and PDF share it. It stands over the first note; over
+    /// notes in columns it has the room of all of them (issue #929, measured:
+    /// 2 inches over columns of 63 pt).
     pub fn separator_rule(&self, page: &PageBox) -> Option<(f32, f32, f32, f32)> {
         self.rule_over(0, &self.separator, self.continuation, page)
     }
@@ -2034,9 +2038,17 @@ impl NoteBand {
         page: &PageBox,
     ) -> Option<(f32, f32, f32, f32)> {
         let note = self.entries.get(entry)?;
+        let mut columns = self.columns.iter().filter(|c| c.first_block == entry);
+        let area = columns.next().map_or(
+            engine::ColumnBand {
+                x: note.origin.x,
+                width: note.width,
+            },
+            |c| c.layout.text_area(),
+        );
         let y = self.y + note.origin.y;
-        let (x, top, width, height) = separator.rule(note.width, y, continued, page.scale)?;
-        Some((page.margins.left + note.origin.x + x, top, width, height))
+        let (x, top, width, height) = separator.rule(area.width, y, continued, page.scale)?;
+        Some((page.margins.left + area.x + x, top, width, height))
     }
 
     /// Issue #722 — the lines between columns of notes, as page-relative

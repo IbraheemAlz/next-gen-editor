@@ -397,7 +397,7 @@ macro_rules! page_number_formats {
         /// `ST_NumberFormat` value, so a section or a note setting the
         /// editor re-writes keeps the one it had. `custom` alone is
         /// missing: it means nothing without its `w:format` pattern, which
-        /// only a list level has here ([`spell_pattern`]).
+        /// a list level and the notes hold beside it ([`spell_pattern`]).
         #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
         pub enum PageNumFormat {
             #[default]

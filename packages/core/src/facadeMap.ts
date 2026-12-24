@@ -116,6 +116,8 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     SET_PAGE_COLOR: 'setPageColor',
     SET_WATERMARK: 'setWatermark',
     SET_PICTURE_WATERMARK: 'setPictureWatermark',
+    GET_CHART: 'getChart',
+    SET_CHART: 'setChart',
     INSERT_HORIZONTAL_LINE: 'insertHorizontalLine',
     INSERT_PAGE_NUMBERS: 'insertPageNumbers',
     REMOVE_PAGE_NUMBERS: 'removePageNumbers',
@@ -141,6 +143,7 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     SET_COLUMNS: 'setColumns',
     INSERT_PAGE_BREAK: 'insertPageBreak',
     INSERT_COLUMN_BREAK: 'insertColumnBreak',
+    INSERT_TEXT_WRAPPING_BREAK: 'insertTextWrappingBreak',
     INSERT_SECTION_BREAK: 'insertSectionBreak',
     ENTER_HEADER_FOOTER: 'enterHeaderFooter',
     EXIT_HEADER_FOOTER: 'exitHeaderFooter',
@@ -181,6 +184,7 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     SET_LIST_FORMAT: 'setListFormat',
     GET_NUMBERING: 'getNumbering',
     SET_HEADING_NUMBERS: 'setHeadingNumbers',
+    SET_NOTE_NUMBERING: 'setNoteNumbering',
     SET_PARAGRAPH_INDENT: 'setParagraphIndent',
     SET_LINE_SPACING: 'setLineSpacing',
     SET_PARAGRAPH_SPACING: 'setParagraphSpacing',
@@ -247,6 +251,9 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     SET_DOCUMENT_PASSWORD: 'setDocumentPassword',
     NEW_STYLE: 'newStyle',
     UPDATE_STYLE: 'updateStyle',
+    /* ---- Restrict editing (#447 / #1343) -------------------------------- */
+    STOP_PROTECTION: 'stopProtection',
+    PROTECT_DOCUMENT: 'protectDocument',
 };
 
 /** What a facade member dispatches: live command types, `'host'` (a host
@@ -323,6 +330,8 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         setPageColor: ['SET_PAGE_COLOR'],
         setWatermark: ['SET_WATERMARK'],
         setPictureWatermark: ['SET_PICTURE_WATERMARK'],
+        getChart: ['GET_CHART'],
+        setChart: ['SET_CHART'],
         insertHorizontalLine: ['INSERT_HORIZONTAL_LINE'],
         insertPageNumbers: ['INSERT_PAGE_NUMBERS'],
         removePageNumbers: ['REMOVE_PAGE_NUMBERS'],
@@ -349,6 +358,7 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         setColumnsAtCaret: ['SET_COLUMNS'],
         insertPageBreak: ['INSERT_PAGE_BREAK'],
         insertColumnBreak: ['INSERT_COLUMN_BREAK'],
+        insertTextWrappingBreak: ['INSERT_TEXT_WRAPPING_BREAK'],
         insertSectionBreak: ['INSERT_SECTION_BREAK'],
         enterHeaderFooter: ['ENTER_HEADER_FOOTER'],
         exitHeaderFooter: ['EXIT_HEADER_FOOTER'],
@@ -378,6 +388,7 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         setListFormat: ['SET_LIST_FORMAT'],
         getNumbering: ['GET_NUMBERING'],
         setHeadingNumbers: ['SET_HEADING_NUMBERS'],
+        setNoteNumbering: ['SET_NOTE_NUMBERING'],
         setParagraphIndent: ['SET_PARAGRAPH_INDENT'],
         increaseIndent: ['FORMAT_SELECTION'],
         decreaseIndent: ['FORMAT_SELECTION'],
@@ -448,4 +459,6 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         getParagraphProperties: ['GET_PARAGRAPH_PROPERTIES'],
         setParagraphProperties: ['SET_PARAGRAPH_PROPERTIES'],
         setAutoHyphenation: ['SET_AUTO_HYPHENATION'],
+        stopProtection: ['STOP_PROTECTION'],
+        protectDocument: ['PROTECT_DOCUMENT'],
     };

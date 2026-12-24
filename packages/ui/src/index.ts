@@ -67,6 +67,9 @@ export {
 } from './PictureTabTools';
 export { ShapeFillMenu, ShapeOutlineMenu, TextMarginsButton } from './ShapeLookTools';
 export { ShapesMenu } from './ShapesMenu';
+export { ChartDataButton } from './ChartDataButton';
+export { ChartDataDialog } from './ChartDataDialog';
+export type { ChartDataDialogProps } from './ChartDataDialog';
 export { AltTextDialog } from './AltTextDialog';
 export type { AltTextDialogProps } from './AltTextDialog';
 export { PictureSizeDialog } from './PictureSizeDialog';
@@ -198,6 +201,7 @@ export { PageCounter } from './PageCounter';
 export type { PageCounterProps } from './PageCounter';
 
 export { ProtectionBadge, PROTECTION_LABELS } from './ProtectionBadge';
+export { RestrictEditingButton, RestrictEditingDialog } from './RestrictEditing';
 
 export { SettingsMenu } from './SettingsMenu';
 
@@ -269,6 +273,7 @@ export { LinkCard } from './LinkCard';
 export { linkDialogFor } from './linkDialogState';
 export type { LinkDialogState } from './linkDialogState';
 export { NoteButtons } from './NoteButtons';
+export { NoteOptionsButton } from './NoteOptionsButton';
 export { TextBoxButton } from './TextBoxButton';
 export { HistoryButtons } from './HistoryButtons';
 export { CapsButtons } from './CapsButtons';

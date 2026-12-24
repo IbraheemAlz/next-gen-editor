@@ -4,13 +4,14 @@ use serde::{Deserialize, Serialize};
 use tsify_next::Tsify;
 
 use crate::common::{
-    Alignment, BlockPath, BridgeColumn, BridgePageMargins, BridgeWatermark, Color, ControlValue,
-    Direction, DocFormat, FontPriority, FormattingMarkNames, ImageWrapMode, LogicalPos,
-    LogicalRange, PaperSize, PictureFraming, PictureOffset, PictureSize, Point, Rect,
+    Alignment, BlockPath, BridgeColumn, BridgePageMargins, BridgeWatermark, ChartData, Color,
+    ControlValue, Direction, DocFormat, FontPriority, FormattingMarkNames, ImageWrapMode,
+    LogicalPos, LogicalRange, PaperSize, PictureFraming, PictureOffset, PictureSize, Point, Rect,
     RendererDowngrade, StyleKind, TextBoxHop, ThemeColor, UnderlineStyle, VerticalScript,
 };
+use crate::event::ProtectionMode;
 use crate::paragraph::ParagraphPropertiesPatch;
-use crate::password::Password;
+use crate::password::{Password, ProtectionSeal};
 use crate::review::{ChangeTarget, MarkupView};
 use crate::shape::{ShapeLookPatch, ShapePreset};
 use crate::table::{
@@ -1366,6 +1367,12 @@ pub enum Command {
     SetReviewIdentity {
         author: String,
         date: String,
+        /// Issue #831 — `date` is the time of the next command alone: what a
+        /// crash recovery sends in front of a command that recorded something,
+        /// so that the replay records it at the same time.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[tsify(optional)]
+        next_only: bool,
     },
     /// Sprint 12 (#11) — apply (or detach when `None`) a paragraph
     /// style on every paragraph the range spans. The engine sets
@@ -1669,6 +1676,10 @@ pub enum Command {
         /// Beside the picture at this place instead of what is selected.
         #[serde(default)]
         picture: Option<LogicalPos>,
+        /// Issue #1035 — count in chapters that begin with a heading of this
+        /// level, 1 to 9: the reply says the chapter's number too.
+        #[serde(default)]
+        chapter: Option<u8>,
     },
     /// Issue #866 — Word's Insert Caption: a paragraph in the `Caption`
     /// style with the label, its next number (a `SEQ` field) and `text`,
@@ -1685,6 +1696,9 @@ pub enum Command {
         without_label: bool,
         #[serde(default)]
         picture: Option<LogicalPos>,
+        /// Issue #1035 — count in its chapter: "2-1".
+        #[serde(default)]
+        chapter: Option<CaptionChapter>,
     },
     /// Issue #866 — a table of figures at the caret: a `TOC` field that
     /// lists the captions of one label with their pages (Word's
@@ -1912,9 +1926,9 @@ pub enum Command {
     /// Issue #1050 — Word's Insert > Page Numbers: the number of the page in
     /// a line of its own at the top of the header (footer), in every section
     /// that shows this kind of page. It replaces the number that band has;
-    /// the same number again changes nothing. One undo step; refused in
-    /// review mode (`CannotTrackChange`). The caret stays where it is, unless
-    /// that header is being edited: then it stands behind the number.
+    /// the same number again changes nothing. One undo step, recorded in
+    /// review mode (issue #1054). The caret stays where it is, unless that
+    /// header is being edited: then it stands behind the number.
     InsertPageNumbers {
         /// `Header` or `Footer`; anything else is an `InvalidArgument`.
         area: HeaderFooterArea,
@@ -2260,6 +2274,102 @@ pub enum Command {
     UpdateStyle {
         style_id: String,
     },
+    /// Issue #1077 — Word's Breaks > Text Wrapping: the line break of
+    /// Shift+Enter, saved as `<w:br w:type="textWrapping" w:clear="all"/>`.
+    /// The text behind it goes on below the pictures and shapes beside the
+    /// line, or on the next line where nothing stands beside it. Goes wherever
+    /// text does, table cells and headers too, and replaces what is selected.
+    InsertTextWrappingBreak,
+    /// Issue #447 — Word's "Stop Protection": the document may be edited
+    /// again, and a save writes it without `<w:documentProtection>`. No undo
+    /// step. Replies [`crate::Event::SelectionChanged`]. `WrongPassword` when
+    /// the protection has a password and this is not it (or none is given),
+    /// `UnsupportedHere` when the file does not say in a way that can be
+    /// checked what it is.
+    StopProtection {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        password: Option<Password>,
+        /// The password was right and is not told here: what the journal
+        /// keeps of this command. Believed only while a recovery replays the
+        /// journal.
+        #[serde(default)]
+        #[tsify(optional)]
+        proven: bool,
+    },
+    /// Issue #1343 — Word's "Restrict Editing": from now on the document takes
+    /// only what `mode` allows, here and in the saved file. With a password
+    /// it takes the password to end it. No undo step, and the history ends
+    /// here: Undo would change a document that is not to be changed. Replies
+    /// [`crate::Event::SelectionChanged`]; refused while the document is
+    /// protected already.
+    ProtectDocument {
+        mode: ProtectionMode,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        password: Option<Password>,
+        /// What became of a password that is not told here: what the journal
+        /// keeps of this command.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        seal: Option<ProtectionSeal>,
+        /// There was a password, and nobody can say what became of it: the
+        /// command does nothing, or anybody could end the protection.
+        #[serde(default)]
+        #[tsify(optional)]
+        withheld: bool,
+    },
+    /// Issue #947 — what the chart anchored at `(path, at)` shows: its kind,
+    /// title, legend, categories and numbers. A pure read; replies
+    /// [`crate::Event::ChartData`].
+    GetChart {
+        path: BlockPath,
+        at: u32,
+        #[serde(default)]
+        story: Vec<TextBoxHop>,
+    },
+    /// Issue #947 — that chart shows `data` now, and the workbook the document
+    /// holds for it says the same. What `data` does not name (colours, fonts,
+    /// axes) stays. One undo step, none when it says so already. Refused with
+    /// `UnsupportedHere` for a chart whose numbers cannot be changed
+    /// ([`crate::Event::ChartData`] says so before), with `OutOfRange` for
+    /// more than a chart holds.
+    SetChart {
+        path: BlockPath,
+        at: u32,
+        data: ChartData,
+        #[serde(default)]
+        story: Vec<TextBoxHop>,
+    },
+    /// Issue #1339 — number the footnotes, or the endnotes, of the sections
+    /// the live selection touches (the one an open note belongs to), or of the
+    /// whole document. One undo step, none when they are numbered so already.
+    /// Answers `SelectionChanged`. Refused with `InvalidArgument`: an unknown
+    /// number format, endnotes counted by the page; with `OutOfRange`: a first
+    /// number that is none of 1 to 16383.
+    SetNoteNumbering {
+        endnotes: bool,
+        numbering: NoteNumbering,
+        whole_document: bool,
+    },
+}
+
+/// Issue #1339 — how the footnotes or the endnotes are numbered: what
+/// [`Command::SetNoteNumbering`] gives them, and what
+/// [`crate::BridgeSectionGeometry`] says those of a section have.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub struct NoteNumbering {
+    /// A `w:numFmt` value (`decimal`, `arabicAlpha`), or `custom` for the one
+    /// `pattern` says.
+    pub format: String,
+    /// A `w:format` pattern, its first numbers: `١, ٢, ٣, ...`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub pattern: Option<String>,
+    /// The first number, also of a count that begins anew.
+    pub start_at: u32,
+    pub restart: LineNumberRestart,
 }
 
 /// Issue #1050 — where in a header or footer the page number stands.
@@ -2293,6 +2403,33 @@ pub enum ReferenceContent {
     NoteNumber,
     /// A note's number, set like a note mark.
     NoteMark,
+}
+
+/// Issue #1035 — the number of the chapter in front of a caption's own.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub struct CaptionChapter {
+    /// The heading a chapter begins with: 1 is Heading 1, 9 the last.
+    pub level: u8,
+    pub separator: ChapterSeparator,
+}
+
+/// Issue #1035 — what stands between a chapter's number and the one counted
+/// in it (Word's five).
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum ChapterSeparator {
+    /// 2-1
+    #[default]
+    Hyphen,
+    /// 2.1
+    Period,
+    /// 2:1
+    Colon,
+    /// 2—1
+    EmDash,
+    /// 2–1
+    EnDash,
 }
 
 /// Issue #866 — how a caption writes its number: the `\*` switch of its
@@ -2732,7 +2869,8 @@ pub enum PageVerticalAlignment {
     Bottom,
 }
 
-/// Issue #865 — `<w:lnNumType w:restart>`.
+/// Issue #865 — `<w:lnNumType w:restart>`; issue #1339 — `<w:numRestart>` of the
+/// notes.
 #[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub enum LineNumberRestart {
@@ -2909,7 +3047,9 @@ pub enum HeaderFooterArea {
 /// shell-injected clock (`h:mm am/pm`), `FileName` the document name
 /// the shell opened / will save (`OpenDocument.name`), `Author` the
 /// `docProps/core.xml` creator. Issue #827 — `LongDate` today's date with the
-/// month's name, `HijriDate` the same in the Umm al-Qura calendar.
+/// month's name, `HijriDate` the same in the Umm al-Qura calendar. Issue #1317
+/// — `ChapterTitle` the text of the Heading 1 the place is under, in a header
+/// or a footer the one of each page.
 #[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub enum FieldKind {
@@ -2922,6 +3062,7 @@ pub enum FieldKind {
     Author,
     LongDate,
     HijriDate,
+    ChapterTitle,
 }
 
 /// Issue #81 — the `TOC` field switches [`Command::InsertToc`] authors.

@@ -1168,7 +1168,7 @@ impl<'a> ReadText<'a> {
         let (p, gone) = (seen.paragraph, seen.gone.as_slice());
         let local = p.fields.iter().filter(|f| f.is_local());
         let coded = local.filter(|f| view.field_codes || is_blank_form(p, f));
-        let live = p.live_fields().map(|(_, f)| f);
+        let live = p.self_updating_fields().map(|(_, f)| f);
         let live = live.filter(|f| shows_another_text(doc, p, f, view));
         let mut walls: Vec<(u32, u32)> = coded
             .chain(live)
@@ -1256,7 +1256,9 @@ fn shows_another_text(doc: &DocumentTree, p: &Paragraph, f: &Field, view: &FindV
     let stored = p.text.get(f.start as usize..f.end as usize);
     let differs = |shown: Option<String>| shown.is_some_and(|s| stored != Some(s.as_str()));
     match f.typed() {
-        TypedField::Page { .. } | TypedField::NumPages { .. } => true,
+        /* The chapter a page is in is a text to look for all the same. */
+        TypedField::StyleRef { .. } => false,
+        typed if typed.is_of_the_page() => true,
         typed @ (TypedField::Date { .. } | TypedField::Time { .. }) => {
             let language = doc.field_language(p, f);
             differs(typed.evaluate_in(&view.env.with_language(language)))

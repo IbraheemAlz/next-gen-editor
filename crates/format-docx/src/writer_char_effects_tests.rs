@@ -134,7 +134,7 @@ fn a_spacing_beyond_words_range_is_held_inside_it() {
     let body = |rpr: &str| format!(r#"<w:p><w:r><w:rPr>{rpr}</w:rPr><w:t>x</w:t></w:r></w:p>"#);
     let of = |rpr: &str| advanced(&open(&body(rpr)).1.document, 0);
     let far =
-        of(r#"<w:spacing w:val="99999999999"/><w:w w:val="0"/><w:position w:val="-99999999999"/>"#);
+        of(r#"<w:spacing w:val="99999999999"/><w:w w:val="1"/><w:position w:val="-99999999999"/>"#);
     assert_eq!(far.spacing_twips, Some(31_680));
     assert_eq!(far.scale_pct, Some(1));
     assert_eq!(far.position_half_pt, Some(-3_168));
@@ -146,6 +146,39 @@ fn a_spacing_beyond_words_range_is_held_inside_it() {
     // Not a number: as if it were not there.
     let none = of(r#"<w:spacing w:val="wide"/><w:w w:val="NaN"/><w:position/>"#);
     assert_eq!(none, CharAdvanced::default());
+}
+
+/// Issue #1039, measured in Word for the web: a width of 0 or of more than
+/// 600 % shows the letters at their own width, 1 and 600 are applied. The file
+/// keeps what it said, through an edit and a change of the same run's
+/// formatting too.
+#[test]
+fn a_character_width_out_of_range_says_nothing_and_stays_in_the_file() {
+    for (val, want) in [
+        ("0", None),
+        ("1", Some(1)),
+        ("33", Some(33)),
+        ("600", Some(600)),
+        ("601", None),
+        ("1000", None),
+        ("-50", None),
+    ] {
+        let width = format!(r#"<w:w w:val="{val}"/>"#);
+        let body = format!(r#"<w:p><w:r><w:rPr>{width}</w:rPr><w:t>wide</w:t></w:r></w:p>"#);
+        let (xml, archive) = open(&body);
+        let doc = &archive.document;
+        assert_eq!(advanced(doc, 0).scale_pct, want, "{val}");
+        assert_eq!(saved(&archive, doc), xml, "{val}");
+        let typed = saved(&archive, &doc.insert_text(at(0, 4), "X"));
+        assert_eq!(typed, xml.replace("wide<", "wideX<"), "{val}");
+        let bold = SpanStyle {
+            bold: Some(true),
+            ..SpanStyle::default()
+        };
+        let bolded = saved(&archive, &doc.apply_style(at(0, 0), at(0, 4), bold));
+        assert!(bolded.contains(&width), "{val}: {bolded}");
+        assert!(bolded.contains("<w:b/>"), "{val}: {bolded}");
+    }
 }
 
 #[test]
