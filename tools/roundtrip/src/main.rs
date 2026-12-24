@@ -79,6 +79,7 @@ mod shading;
 mod shapes;
 mod style_tabs;
 mod styles_patch;
+mod table_changes;
 mod table_look;
 mod table_markup;
 mod table_merge;
@@ -613,6 +614,9 @@ fn run_default() -> Result<()> {
     style_tabs::run_style_tabs_roundtrip()?;
     /* Step 324 — issue #1080: a section's vertical alignment. */
     page_setup::run_vertical_alignment_roundtrip()?;
+    /* Steps 325 / 326 — issue #660: tracked changes of how a table is set. */
+    table_changes::run_table_change_roundtrip()?;
+    table_changes::run_foreign_table_change_roundtrip()?;
     /* Step 330 — issues #1180 / #1181 / #386 / #1141 / #385: the comments
     parts. */
     comment_parts::run_comment_parts_roundtrip()?;
@@ -3039,10 +3043,10 @@ fn run_rtl_table_roundtrip() -> Result<()> {
     let off = edited.set_table_bidi_visual(BlockPath::top(1), false);
     let off_bytes = write_docx(&archive_a, &off).context("write flag-off table")?;
     let off_xml = String::from_utf8(extract_doc_xml(&off_bytes)?).context("utf8 off")?;
-    if table_region(&off_xml)? != expected_tbl.replacen("<w:tblPr><w:bidiVisual/></w:tblPr>", "", 1)
-    {
+    let (with, without) = ("<w:tblPr><w:bidiVisual/></w:tblPr>", "<w:tblPr/>");
+    if table_region(&off_xml)? != expected_tbl.replacen(with, without, 1) {
         bail!(
-            "flag off must drop exactly the element:\n{}",
+            "flag off must drop exactly the flag, `CT_Tbl` wants its tblPr:\n{}",
             table_region(&off_xml)?
         );
     }
@@ -5493,9 +5497,9 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
             },
         },
         /* Issue #365 — a table under review: a tracked row deletion, a
-        tracked row insertion, `<w:tblPrChange>` / `<w:trPrChange>`
-        history. Zero-edit drift 0; the default harness's step 53 edits,
-        resolves and re-records it. */
+        tracked row insertion, a `<w:tblPrChange>` and a `<w:trPrChange>`.
+        Zero-edit drift 0; the default harness's step 53 edits, resolves
+        and re-records it. */
         PrebuiltFixture {
             name: "tracked_table_rows.docx",
             bytes: format_docx::test_fixtures::tracked_table_rows_docx(),

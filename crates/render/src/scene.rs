@@ -1089,20 +1089,15 @@ fn paint_paragraph(
     for line in para.painted_lines() {
         paint_line(line, (para_x, para_y), units, cmds);
     }
-    /* Issue #262 — a tracked change on the paragraph mark: a pilcrow
-    just past the logical end of the last line. */
-    if let (Some(color), Some(line)) = (para.pilcrow(), para.lines.last()) {
-        let width: f32 = line
-            .runs
-            .iter()
-            .flat_map(|r| r.glyphs.iter())
-            .map(|g| g.x_advance)
-            .sum();
-        let line_x = (para_x + line.origin.x) as f64;
-        let baseline = (para_y + line.origin.y + line.baseline) as f64;
-        let rtl = matches!(para.direction, text_pipeline::ShapingDirection::Rtl);
-        let ends = (line_x, line_x + width as f64);
-        push_pilcrow(cmds, ends, baseline, line.height as f64, rtl, color, units);
+    /* Issue #262 — a tracked change on the paragraph mark. */
+    if let Some((bars, [r, g, b, a])) =
+        layout::review_pilcrow::pilcrow_bars(para, (para_x, para_y), units)
+    {
+        let paint = Paint::solid(Color::from_rgba8(r, g, b, a));
+        cmds.extend(bars.map(|[x0, y0, x1, y1]| DisplayCmd::FillRect {
+            rect: Rect::new(x0, y0, x1, y1),
+            paint: paint.clone(),
+        }));
     }
     /* Issue #1261 — the formatting marks, over the letters. */
     if let Some(marks) = units.marks {
@@ -1152,43 +1147,6 @@ fn push_formula(
         cmds.push(DisplayCmd::FillRect {
             rect: Rect::new(x0, y0, x1, y1),
             paint: solid(rule.color),
-        });
-    }
-}
-
-/// Issue #262 — a pilcrow (`¶`) drawn from rectangles (no font needed):
-/// top bar, a filled bowl hanging off it and two stems, `height`-scaled,
-/// placed just past the end of a line whose content runs from `start` to
-/// `end` (left of `start` for an RTL paragraph).
-fn push_pilcrow(
-    cmds: &mut Vec<DisplayCmd>,
-    (start, end): (f64, f64),
-    baseline: f64,
-    line_height: f64,
-    rtl: bool,
-    [r, g, b, a]: [u8; 4],
-    units: BorderUnits,
-) {
-    let h = (line_height * 0.7).max(4.0);
-    let w = h * 0.6;
-    let gap = h * 0.2;
-    let x0 = if rtl { start - gap - w } else { end + gap };
-    let t = units.thick(h * 0.1);
-    let (x0, x1) = units.span(x0, x0 + w);
-    let bottom = units.row(baseline);
-    let top = units.at(bottom - h * 0.85);
-    let (bowl_end, bowl_foot) = (units.at(x0 + w * 0.55), units.at(top + h * 0.45));
-    let stem = units.at(x0 + w * 0.45);
-    let paint = Paint::solid(Color::from_rgba8(r, g, b, a));
-    for (ax, ay, bx, by) in [
-        (x0, top, x1, top + t),
-        (x0, top, bowl_end, bowl_foot),
-        (stem, top, stem + t, bottom),
-        (x1 - t, top, x1, bottom),
-    ] {
-        cmds.push(DisplayCmd::FillRect {
-            rect: Rect::new(ax, ay, bx, by),
-            paint: paint.clone(),
         });
     }
 }

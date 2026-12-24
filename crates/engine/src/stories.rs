@@ -398,6 +398,7 @@ impl DocumentTree {
             comment_defs: _,
             comment_ranges: _,
             deleted_comments: _,
+            decided_revision_ids: _,
             hf_dirty: _,
             hf_copied_from: _,
             settings_dirty: _,

@@ -62,6 +62,7 @@ mod picture_line_tests;
 mod probe;
 #[cfg(test)]
 mod probe_tests;
+pub mod review_pilcrow;
 mod row_cells;
 pub mod shade;
 pub mod shape;

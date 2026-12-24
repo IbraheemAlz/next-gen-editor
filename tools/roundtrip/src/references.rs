@@ -165,7 +165,7 @@ pub(super) fn run_caption_roundtrip() -> Result<()> {
         if texts(&again) != ["first", "شكل 1 الأول", "شكل 2"] {
             bail!("the captions read {:?}", texts(&again));
         }
-        if again.renumber_sequences().is_some() {
+        if again.renumber_sequences(None).is_some() {
             bail!("an update would change numbers that are right");
         }
         let (more, _) = again
@@ -317,11 +317,13 @@ pub(super) fn run_reference_roundtrip() -> Result<()> {
             bail!("it reads {:?}", texts(&again));
         }
         let env = ReferenceEnv::default();
-        if again.updated_references(&env).is_some() {
+        if again.updated_references(&env, None).is_some() {
             bail!("an update would rewrite a reference that is right");
         }
         let edited = again.insert_text(at(1, 4), "new ");
-        let edited = edited.updated_references(&env).context("it changed")?;
+        let edited = edited
+            .updated_references(&env, None)
+            .context("it changed")?;
         if texts(&edited)[0] != "see The new target" {
             bail!("updated, it reads {:?}", texts(&edited));
         }
@@ -360,11 +362,11 @@ pub(super) fn run_note_reference_roundtrip() -> Result<()> {
             notes: doc.note_markers(),
             ..Default::default()
         };
-        if again.updated_references(&env(&again)).is_some() {
+        if again.updated_references(&env(&again), None).is_some() {
             bail!("an update would rewrite a number that is right");
         }
         let more = more
-            .updated_references(&env(&more))
+            .updated_references(&env(&more), None)
             .context("the note is the second now")?;
         if texts(&more)[0] != "see 2" {
             bail!("updated, it reads {:?}", texts(&more));

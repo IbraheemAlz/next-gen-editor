@@ -1389,8 +1389,14 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   it as `RevisionSlot::Props` (row `para_props`, "Paragraph formatted");
   `resolve_revisions` accepts (drop record + element) or rejects (restore
   style / direct properties / list binding, keep the mark `<w:rPr>`,
-  re-cascade). Table-level `*PrChange` / `tblGridChange` stay verbatim
-  and unresolved (#660). Harness: `tools/roundtrip` step 69.
+  re-cascade). Harness: `tools/roundtrip` step 69.
+- **How a table is set (issue #660).** `<w:tblPrChange>`, `<w:trPrChange>`,
+  `<w:tcPrChange>` are `PropsChange` inside the properties they are about
+  (`engine/src/table_change.rs`), read by the live readers and still riding the
+  grab bag; `<w:tblGridChange>` belongs to the `<w:tblPrChange>` beside it
+  (alone it stays verbatim, as `<w:tblPrExChange>` does). A rejection leaves the
+  marks of rows and cells and vertical merges alone. Harness: `tools/roundtrip`
+  steps 325 / 326.
 - **Paragraph commands made in review mode (issue #662).** Every
   paragraph-level command (alignment, indents, line spacing, direction,
   style, borders, shading, tab stops, list on / off / level) goes through
@@ -1476,8 +1482,8 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   envelopes and source markup are the story's own. While a story is edited
   Accept / Reject keep it open unless the decision removed it or moved the
   text box (`Engine::settle_story_after_resolution`, `review_story.rs`).
-  `trackedChanges` protection admits text edits and run formatting there
-  (`ProtectionClass::admitted_in_story_by`). Harness: `tools/roundtrip`
+  `trackedChanges` protection admits there what it admits in the body, but
+  for comments (`ProtectionClass::admitted_in_story_by`). Harness: `tools/roundtrip`
   step 85. Paragraph formatting there records its `<w:pPrChange>` like the
   body's (issue #867).
 - **A story edit carries what the stories share, both ways.** The ONE list is
@@ -1513,8 +1519,7 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   via `remap_table_cells`; a table left without rows goes via
   `remap_block_splice`). `revision_entries` lists row changes of
   top-level tables as `RevisionSlot::Row { row, index }` (path = the
-  table), `revisions_snapshot` rows carry `row`. `<w:tblPrChange>` /
-  `<w:trPrChange>` stay verbatim grab-bag bytes (not resolved).
+  table), `revisions_snapshot` rows carry `row`.
 - **Structural edits by command (issue #442).** With review mode on,
   `InsertRow` / `DeleteRow` / `InsertTable` / `InsertSectionBreak` go
   through `engine::tracked` recorders (`tracked_insert_row` /
@@ -1674,7 +1679,10 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   - In-paragraph `<w:smartTag>` / `<w:customXml>` are opener / closer
     pairs like a run-level `<w:sdt>` (#272); `<w:delInstrText>` is read as
     the instruction of a field inside a deletion (a source prologue is
-    reused where its `del`-ness matches); `RunPad::inner` / the lead keep
+    respelled where it goes into or out of one, #1095); fields and tracked
+    ranges nest by their length, the shorter one inside; of two fields over
+    the same text the reader names the inner one first; `RunPad::inner` / the
+    lead keep
     whitespace between a run's children; an empty `<w:pict/>` run is kept
     verbatim; a source paragraph with no text mints no empty run and stays
     self-closing when nothing is inside.
@@ -2034,9 +2042,12 @@ Moved to `.claude/rules/doc-import.md`.
   `engine/src/whole_fields.rs`, asked by `push_edit` and by a decided revision,
   so no command looks for itself. What lost an end, or all between its ends,
   loses the rest of its marks; an end exactly at the edge of a deletion stays
-  (`beside_gap`, and `pieces_inside` for a decided one: they agree); what a file
-  brought half stays half. In a table cell such a field is runs of markup (its
-  code, `FieldBuilder::stays_code`, and its `end`), which the same rule reads.
+  (`beside_gap`, and `pieces_inside` for a decided one: they agree; the entries
+  of a list brought up to date under review are in the field, whatever goes in
+  front of it, `new_behind`); what a file brought half stays half, and an empty
+  list of contents that a rejected update leaves is one still. In a table cell
+  such a field is runs of markup (its code, `FieldBuilder::stays_code`, and its
+  `end`), which the same rule reads.
 - **Of two ends at one place the first in `Paragraph::fields` comes first**
   (#1171): a list may begin where another one ends, and an empty field has both
   its ends there. Read them with `field_ends`, sort with `sort_fields`, never by
@@ -2058,7 +2069,9 @@ Moved to `.claude/rules/doc-import.md`.
   target that is gone shows Word's error text. A paragraph number in context
   joins the levels above it unless its `lvlText` spells them (`%1.%2`).
 - F9 order, `Engine::updated_references_and_tocs`: `SEQ`, `REF` / `NOTEREF`,
-  the tables, then `PAGEREF`. A save updates none of them.
+  the tables, then `PAGEREF`. A save updates none of them. In review mode the
+  page numbers come from a twin of the document that is updated without records,
+  and only results that changed are recorded (`review.md`).
 - Not built: chapter numbers, captions in stories, bookmarks on the clipboard
   (#1035); citations (#1034).
 - Both tables inserted in review mode are recorded, and an update keeps the

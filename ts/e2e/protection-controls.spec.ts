@@ -223,7 +223,7 @@ test('comments-only: the comment button stays enabled and takes a comment; the r
     await expectNoMessage(toast(page));
 });
 
-test('tracked-changes: formatting and comments stay enabled, structure is locked', async ({
+test('tracked-changes: what is recorded stays enabled (#814), the rest is locked', async ({
     page,
 }) => {
     test.setTimeout(60_000);
@@ -232,12 +232,14 @@ test('tracked-changes: formatting and comments stay enabled, structure is locked
     await expect(bold(page)).toBeEnabled();
     await expect(sizeBox(page)).toBeEnabled();
     await expect(newComment(page)).toBeEnabled();
-    await expect(insertTable(page)).toBeDisabled();
-    await expect(insertTable(page)).toHaveAttribute(
+    await expect(insertTable(page)).toBeEnabled();
+    await expect(insertImage(page)).toBeEnabled();
+    /* Nothing records a page colour. */
+    await expect(button(page, 'Page color')).toBeDisabled();
+    await expect(button(page, 'Page color')).toHaveAttribute(
         'title',
         'Not available: this document is protected (tracked changes only)',
     );
-    await expect(insertImage(page)).toBeDisabled();
     /* Review mode is forced on: the Track toggle is locked, with its own reason. */
     await expect(button(page, 'Track changes')).toBeDisabled();
     await expect(button(page, 'Track changes')).toHaveAttribute(

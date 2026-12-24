@@ -34,6 +34,8 @@ const FORMATTING: (keyof EditorCommands)[] = [
     'setUnderline',
     'applyCharacterStyle',
 ];
+/** What review mode records (issue #814): a tracked-changes document takes
+ *  it, no other protected one does. */
 const STRUCTURAL: (keyof EditorCommands)[] = [
     'insertTableAtCaret',
     'insertImageAtCaret',
@@ -44,6 +46,25 @@ const STRUCTURAL: (keyof EditorCommands)[] = [
     'setLineSpacing',
     'applyStyle',
     'insertFootnote',
+    'insertRow',
+    'deleteTableSelection',
+    'sortTable',
+    'setTableProperties',
+    'insertCaption',
+    'updateFields',
+    'setPageBorders',
+];
+/** What nothing records: refused under every protection. */
+const UNRECORDED: (keyof EditorCommands)[] = [
+    'insertColumn',
+    'mergeCells',
+    'splitCell',
+    'setDropCap',
+    'sortParagraphs',
+    'modifyStyle',
+    'setImageFraming',
+    'addBookmark',
+    'setEvenOddHeaders',
 ];
 const COMMENTS: (keyof EditorCommands)[] = [
     'insertComment',
@@ -122,11 +143,12 @@ describe('commandRefusal (#449)', () => {
         expect(commandRefusal(mode('comments'), 'INSERT_TEXT')?.kind).toBe('mode');
     });
 
-    it('tracked-changes admits formatting, text and comments but not structure', () => {
+    it('tracked-changes admits what is recorded, and comments', () => {
         expect(commandRefusal(mode('trackedChanges'), 'TOGGLE_FORMATTING')).toBeUndefined();
         expect(commandRefusal(mode('trackedChanges'), 'INSERT_TEXT')).toBeUndefined();
         expect(commandRefusal(mode('trackedChanges'), 'INSERT_COMMENT')).toBeUndefined();
-        expect(commandRefusal(mode('trackedChanges'), 'INSERT_TABLE')?.kind).toBe('mode');
+        expect(commandRefusal(mode('trackedChanges'), 'INSERT_TABLE')).toBeUndefined();
+        expect(commandRefusal(mode('trackedChanges'), 'MERGE_CELLS')?.kind).toBe('mode');
         expect(commandRefusal(mode('trackedChanges'), 'ACCEPT_ALL_REVISIONS')?.kind).toBe('mode');
     });
 
@@ -214,7 +236,7 @@ describe('locked content of a content control (#862, #1045)', () => {
 
 describe('methodRefusal (#449)', () => {
     it('locks the formatting, structure and comment controls under read-only', () => {
-        for (const method of [...FORMATTING, ...STRUCTURAL, ...COMMENTS]) {
+        for (const method of [...FORMATTING, ...STRUCTURAL, ...UNRECORDED, ...COMMENTS]) {
             expect(methodRefusal(mode('readOnly'), method)?.kind, method).toBe('mode');
         }
     });
@@ -237,11 +259,11 @@ describe('methodRefusal (#449)', () => {
         }
     });
 
-    it('tracked-changes leaves formatting and comments enabled, locks structure', () => {
-        for (const method of [...FORMATTING, ...COMMENTS]) {
+    it('tracked-changes leaves enabled what is recorded, locks the rest (#814)', () => {
+        for (const method of [...FORMATTING, ...STRUCTURAL, ...COMMENTS]) {
             expect(methodRefusal(mode('trackedChanges'), method), method).toBeUndefined();
         }
-        for (const method of STRUCTURAL) {
+        for (const method of UNRECORDED) {
             expect(methodRefusal(mode('trackedChanges'), method)?.kind, method).toBe('mode');
         }
     });
@@ -263,8 +285,8 @@ describe('methodRefusal (#449)', () => {
         expect(methodRefusal(mode('forms', true), 'insertText')?.kind).toBe('story');
     });
 
-    it('a tracked-changes document records run formatting and text inside a story (#368)', () => {
-        for (const method of FORMATTING) {
+    it('a tracked-changes document records inside a story too (#368)', () => {
+        for (const method of [...FORMATTING, ...STRUCTURAL]) {
             expect(methodRefusal(mode('trackedChanges', true), method), method).toBeUndefined();
         }
         expect(methodRefusal(mode('trackedChanges', true), 'insertText')).toBeUndefined();

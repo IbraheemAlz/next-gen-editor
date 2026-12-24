@@ -111,12 +111,18 @@ pub enum ProtectionClass {
     /// Run formatting (recorded as a format revision while review mode is
     /// on): admitted by `trackedChanges` only.
     Formatting,
+    /// Issue #814 — every other change that review mode records whole
+    /// (paragraph formatting, lists, breaks, tables and how they are set,
+    /// pictures put in, fields, notes, page setup): admitted by
+    /// `trackedChanges` only. A command joins with a row in `engine-wasm`
+    /// `recorded_class_tests`, which proves it.
+    Recorded,
     /// Toggling review mode: admitted by `trackedChanges`, which forces it
     /// on — only turning it ON passes.
     ReviewToggle,
-    /// Every other document change (structure, paragraph formatting,
-    /// styles, sections, tables, pictures, fields, notes): refused under
-    /// every enforced mode.
+    /// Every other document change, which nothing records (columns, merged
+    /// cells, a drop cap, the size of a picture, style definitions,
+    /// bookmarks, settings): refused under every enforced mode.
     Other,
     /// Accepting or rejecting tracked changes: refused under every enforced
     /// mode, but the one thing the Original view lets do
@@ -131,6 +137,7 @@ impl ProtectionClass {
         ProtectionClass::Comment,
         ProtectionClass::Text,
         ProtectionClass::Formatting,
+        ProtectionClass::Recorded,
         ProtectionClass::ReviewToggle,
         ProtectionClass::Other,
         ProtectionClass::Resolve,
@@ -144,7 +151,9 @@ impl ProtectionClass {
             ProtectionClass::Exempt => true,
             ProtectionClass::Comment => matches!(mode, P::Comments | P::TrackedChanges),
             ProtectionClass::Text => matches!(mode, P::TrackedChanges | P::Forms),
-            ProtectionClass::Formatting | ProtectionClass::ReviewToggle => {
+            ProtectionClass::Formatting
+            | ProtectionClass::Recorded
+            | ProtectionClass::ReviewToggle => {
                 matches!(mode, P::TrackedChanges)
             }
             ProtectionClass::Other | ProtectionClass::Resolve => false,
@@ -155,15 +164,17 @@ impl ProtectionClass {
 impl ProtectionClass {
     /// Issue #368 — whether an enforced `mode` admits this class while a
     /// header, footer, note or text box is being edited: `trackedChanges`
-    /// admits what is recorded there as in the body (text edits, run
-    /// formatting, review mode itself). A comment is named by its id, so the
-    /// open story changes nothing for it (issue #1166); a new one has the
-    /// story gate to answer to. Nothing else is admitted: story content is
-    /// never form content.
+    /// admits what is recorded there as in the body. A comment is named by its
+    /// id, so the open story changes nothing for it (issue #1166); a new one
+    /// has the story gate to answer to. Nothing else is admitted: story
+    /// content is never form content.
     pub const fn admitted_in_story_by(self, mode: crate::ProtectionMode) -> bool {
         match self {
             ProtectionClass::Exempt | ProtectionClass::Comment => self.admitted_by(mode),
-            ProtectionClass::Text | ProtectionClass::Formatting | ProtectionClass::ReviewToggle => {
+            ProtectionClass::Text
+            | ProtectionClass::Formatting
+            | ProtectionClass::Recorded
+            | ProtectionClass::ReviewToggle => {
                 matches!(mode, crate::ProtectionMode::TrackedChanges)
             }
             ProtectionClass::Other | ProtectionClass::Resolve => false,
@@ -180,7 +191,10 @@ impl ProtectionClass {
             | ProtectionClass::Comment
             | ProtectionClass::ReviewToggle
             | ProtectionClass::Resolve => true,
-            ProtectionClass::Text | ProtectionClass::Formatting | ProtectionClass::Other => false,
+            ProtectionClass::Text
+            | ProtectionClass::Formatting
+            | ProtectionClass::Recorded
+            | ProtectionClass::Other => false,
         }
     }
 }
@@ -616,7 +630,7 @@ command_meta! {
     // Issue #396 — stable paragraph ids do not exist yet; Backspace/Delete
     // across a boundary (`DeleteAtCaret`) is the interactive merge.
     MergeParagraph { .. } => M::EDIT.body_only().stub(396).reach(R::Text) ; (),
-    InsertImage { .. } => M::EDIT.inserts().reach(R::Insertion) ; (image: T::Nested, more: T::Nested),
+    InsertImage { .. } => M::EDIT.inserts().protection(P::Recorded).reach(R::Insertion) ; (image: T::Nested, more: T::Nested),
     // Issues #206 / #573 / #853 — a picture command names the story its
     // picture is in: a text box by the chain from the body, a picture of the
     // header, footer or note being edited by an empty chain.
@@ -671,25 +685,25 @@ command_meta! {
     GetSelectionAsClipboard { .. } => M::QUERY ; (),
     PastePlain { .. } => M::EDIT.protection(P::Text).reach(R::Text) ; (text: T::Body),
     // ---- Backlog sprint 1 ------------------------------------------------------
-    SetParagraphAlign { .. } => M::FORMAT.reach(R::Paragraphs) ; (),
-    SetParagraphDirection { .. } => M::FORMAT.reach(R::Paragraphs) ; (),
+    SetParagraphAlign { .. } => M::FORMAT.protection(P::Recorded).reach(R::Paragraphs) ; (),
+    SetParagraphDirection { .. } => M::FORMAT.protection(P::Recorded).reach(R::Paragraphs) ; (),
     // ---- Backlog sprint 7 ------------------------------------------------------
     PasteHtml { .. } => M::EDIT.protection(P::Text).reach(R::Text) ; (html: T::Exempt("repaired by the HTML parser (engine::html), not here")),
     // ---- Phase 5 PR 3 — tables ------------------------------------------------
-    InsertTable { .. } => M::EDIT.reach(R::Insertion) ; (),
-    DeleteTable { .. } => M::EDIT.reach(R::Table) ; (),
-    InsertRow { .. } => M::EDIT.reach(R::Table) ; (),
-    DeleteRow { .. } => M::EDIT.reach(R::Table) ; (),
+    InsertTable { .. } => M::EDIT.protection(P::Recorded).reach(R::Insertion) ; (),
+    DeleteTable { .. } => M::EDIT.protection(P::Recorded).reach(R::Table) ; (),
+    InsertRow { .. } => M::EDIT.protection(P::Recorded).reach(R::Table) ; (),
+    DeleteRow { .. } => M::EDIT.protection(P::Recorded).reach(R::Table) ; (),
     InsertColumn { .. } => M::EDIT.reach(R::Table) ; (),
     DeleteColumn { .. } => M::EDIT.reach(R::Table) ; (),
     MergeCells { .. } => M::EDIT.reach(R::Table) ; (),
     SplitCell { .. } => M::EDIT.reach(R::Table) ; (),
-    SetCellShading { .. } => M::FORMAT.reach(R::Table) ; (),
-    SetCellBorders { .. } => M::FORMAT.reach(R::Table) ; (),
-    SetTableProperties { .. } => M::FORMAT.reach(R::Table) ; (),
-    SetColumns { .. } => M::FORMAT.body_and_bands() ; (),
-    InsertPageBreak { .. } => M::EDIT.body_only().inserts().reach(R::Insertion) ; (),
-    InsertSectionBreak { .. } => M::EDIT.body_only().inserts().reach(R::Insertion) ; (),
+    SetCellShading { .. } => M::FORMAT.protection(P::Recorded).reach(R::Table) ; (),
+    SetCellBorders { .. } => M::FORMAT.protection(P::Recorded).reach(R::Table) ; (),
+    SetTableProperties { .. } => M::FORMAT.protection(P::Recorded).reach(R::Table) ; (),
+    SetColumns { .. } => M::FORMAT.body_and_bands().protection(P::Recorded) ; (),
+    InsertPageBreak { .. } => M::EDIT.body_only().inserts().protection(P::Recorded).reach(R::Insertion) ; (),
+    InsertSectionBreak { .. } => M::EDIT.body_only().inserts().protection(P::Recorded).reach(R::Insertion) ; (),
     // Issue #505 — reveals: the toolbar's Header / Footer buttons enter
     // a band that may be off screen (a footer below the viewport), and
     // Word scrolls the entry caret into view. A double-click entry parks
@@ -706,40 +720,40 @@ command_meta! {
     ExitHeaderFooter => M::SELECT.no_reveal() ; (),
     SetHeaderFooterLink { .. } => M::FORMAT ; (),
     // Issue #750 - in an open header they enter the band its page now shows.
-    SetTitlePage { .. } => M::FORMAT.journal_resolved() ; (),
+    SetTitlePage { .. } => M::FORMAT.journal_resolved().protection(P::Recorded) ; (),
     SetEvenOddHeaders { .. } => M::FORMAT.journal_resolved() ; (),
-    InsertField { .. } => M::EDIT.reads_clock().inserts().reach(R::Insertion) ; (),
-    InsertFootnote { .. } => M::EDIT.body_only().inserts().reach(R::Insertion) ; (),
-    InsertEndnote { .. } => M::EDIT.body_only().inserts().reach(R::Insertion) ; (),
-    InsertTextBox { .. } => M::EDIT.body_only().inserts().reach(R::Insertion) ; (),
+    InsertField { .. } => M::EDIT.reads_clock().inserts().protection(P::Recorded).reach(R::Insertion) ; (),
+    InsertFootnote { .. } => M::EDIT.body_only().inserts().protection(P::Recorded).reach(R::Insertion) ; (),
+    InsertEndnote { .. } => M::EDIT.body_only().inserts().protection(P::Recorded).reach(R::Insertion) ; (),
+    InsertTextBox { .. } => M::EDIT.body_only().inserts().protection(P::Recorded).reach(R::Insertion) ; (),
     SetRenderDate { .. } => M::VIEW ; (),
-    UpdateFields => M::FORMAT.reads_clock() ; (),
+    UpdateFields => M::FORMAT.reads_clock().protection(P::Recorded) ; (),
     SetFieldCodeView { .. } => M::SELECT.no_reveal() ; (),
-    SetFieldInstruction { .. } => M::EDIT.reach(R::Insertion) ; (instruction: T::Line),
+    SetFieldInstruction { .. } => M::EDIT.protection(P::Recorded).reach(R::Insertion) ; (instruction: T::Line),
     // Issues #862 / #448 - form content: `forms` protection admits it.
     SetControlValue { .. } => M::EDIT.no_reveal().protection(P::Text).reach(R::Text) ; (),
-    InsertToc { .. } => M::EDIT.body_only().inserts().reach(R::Insertion) ; (),
-    SetParagraphBorders { .. } => M::FORMAT.reach(R::Paragraphs) ; (),
-    SetPageMargins { .. } => M::FORMAT.body_and_bands() ; (),
-    SetPageOrientation { .. } => M::FORMAT.body_and_bands() ; (),
-    SetSectionDirection { .. } => M::FORMAT.body_and_bands() ; (),
+    InsertToc { .. } => M::EDIT.body_only().inserts().protection(P::Recorded).reach(R::Insertion) ; (),
+    SetParagraphBorders { .. } => M::FORMAT.protection(P::Recorded).reach(R::Paragraphs) ; (),
+    SetPageMargins { .. } => M::FORMAT.body_and_bands().protection(P::Recorded) ; (),
+    SetPageOrientation { .. } => M::FORMAT.body_and_bands().protection(P::Recorded) ; (),
+    SetSectionDirection { .. } => M::FORMAT.body_and_bands().protection(P::Recorded) ; (),
     // Issue #865 - Layout > Page Borders and Line Numbers.
-    SetPageBorders { .. } => M::FORMAT.body_and_bands() ; (),
-    SetLineNumbering { .. } => M::FORMAT.body_and_bands() ; (),
-    SuppressLineNumbers { .. } => M::FORMAT.body_only().reach(R::Paragraphs) ; (),
+    SetPageBorders { .. } => M::FORMAT.body_and_bands().protection(P::Recorded) ; (),
+    SetLineNumbering { .. } => M::FORMAT.body_and_bands().protection(P::Recorded) ; (),
+    SuppressLineNumbers { .. } => M::FORMAT.body_only().protection(P::Recorded).reach(R::Paragraphs) ; (),
     // The letter's size reads the loaded fonts: journalled with it.
     SetDropCap { .. } => M::EDIT.body_only().no_reveal().journal_resolved().reach(R::Paragraphs) ; (drop_cap: T::Nested),
-    SetPageSetup { .. } => M::FORMAT.body_and_bands() ; (),
-    ToggleList { .. } => M::FORMAT.reach(R::Paragraphs) ; (),
-    ChangeListLevel { .. } => M::FORMAT.reach(R::Paragraphs) ; (),
+    SetPageSetup { .. } => M::FORMAT.body_and_bands().protection(P::Recorded) ; (),
+    ToggleList { .. } => M::FORMAT.protection(P::Recorded).reach(R::Paragraphs) ; (),
+    ChangeListLevel { .. } => M::FORMAT.protection(P::Recorded).reach(R::Paragraphs) ; (),
     // Issue #768 - Tab on a list's first item (through TabKey).
     ShiftListIndent { .. } => M::FORMAT.reach(R::Paragraphs) ; (),
     // Issue #744 - Restart at 1 / Continue numbering.
-    SetListNumbering { .. } => M::FORMAT.reach(R::Paragraphs) ; (),
-    SetParagraphIndent { .. } => M::FORMAT.reach(R::Paragraphs) ; (),
-    SetLineSpacing { .. } => M::FORMAT.reach(R::Paragraphs) ; (),
-    SetParagraphSpacing { .. } => M::FORMAT.reach(R::Paragraphs) ; (),
-    SetParagraphShading { .. } => M::FORMAT.reach(R::Paragraphs) ; (),
+    SetListNumbering { .. } => M::FORMAT.protection(P::Recorded).reach(R::Paragraphs) ; (),
+    SetParagraphIndent { .. } => M::FORMAT.protection(P::Recorded).reach(R::Paragraphs) ; (),
+    SetLineSpacing { .. } => M::FORMAT.protection(P::Recorded).reach(R::Paragraphs) ; (),
+    SetParagraphSpacing { .. } => M::FORMAT.protection(P::Recorded).reach(R::Paragraphs) ; (),
+    SetParagraphShading { .. } => M::FORMAT.protection(P::Recorded).reach(R::Paragraphs) ; (),
     // Issue #368 - review mode covers every story: a header, footer, note
     // or text box records like the body, and a decision reaches any story
     // from any other.
@@ -752,9 +766,9 @@ command_meta! {
     // Issue #1166 - these name a comment by its id and touch no text, so an
     // open header, note or text box does not stand in their way.
     DeleteComment { .. } => M::FORMAT.protection(P::Comment) ; (),
-    SetTabStops { .. } => M::FORMAT.reach(R::Paragraphs) ; (),
+    SetTabStops { .. } => M::FORMAT.protection(P::Recorded).reach(R::Paragraphs) ; (),
     SetReviewIdentity { .. } => M::VIEW ; (author: T::Line, date: T::Line),
-    ApplyStyle { .. } => M::FORMAT.reach(R::Paragraphs) ; (style_id: T::Line),
+    ApplyStyle { .. } => M::FORMAT.protection(P::Recorded).reach(R::Paragraphs) ; (style_id: T::Line),
     ResolveComment { .. } => M::FORMAT.protection(P::Comment) ; (),
     ReplyToComment { .. } => M::FORMAT.protection(P::Comment) ; (text: T::Body, author: T::Line),
     ModifyStyle { .. } => M::FORMAT.journal_named() ; (style_id: T::Line, properties: T::Nested),
@@ -776,33 +790,33 @@ command_meta! {
     // Issue #658 — the style menu's list (read-only).
     GetStyleGallery => M::QUERY ; (),
     // Issue #600 - InsertTable at the engine's live caret (the toolbar's).
-    InsertTableAtCaret { .. } => M::EDIT.inserts().reach(R::Insertion) ; (),
+    InsertTableAtCaret { .. } => M::EDIT.inserts().protection(P::Recorded).reach(R::Insertion) ; (),
     // Issue #864 - the Table Properties read-back (read-only).
     GetTableProperties => M::QUERY ; (),
-    ApplyTableStyle { .. } => M::FORMAT.reach(R::Table) ;
+    ApplyTableStyle { .. } => M::FORMAT.protection(P::Recorded).reach(R::Table) ;
         (style_id: T::Exempt("a style id the gallery lists")),
     GetTableStyleGallery { .. } => M::QUERY ; (),
-    DistributeTable { .. } => M::FORMAT.journal_resolved().reach(R::Table) ; (),
-    AutoFitTable { .. } => M::FORMAT.journal_resolved().reach(R::Table) ; (),
-    SortTable { .. } => M::EDIT.reach(R::Table) ; (),
+    DistributeTable { .. } => M::FORMAT.journal_resolved().protection(P::Recorded).reach(R::Table) ; (),
+    AutoFitTable { .. } => M::FORMAT.journal_resolved().protection(P::Recorded).reach(R::Table) ; (),
+    SortTable { .. } => M::EDIT.protection(P::Recorded).reach(R::Table) ; (),
     // Issue #801 - run formatting, like ApplyFormatting.
     ApplyCharacterStyle { .. } => M::FORMAT.protection(P::Formatting).reach(R::Characters) ; (style_id: T::Line),
     // Issue #847 - the engine refines the class of these two: what touches
     // characters only is `Formatting` (`protection_gate`).
-    ClearFormatting { .. } => M::FORMAT.reach(R::Paragraphs) ; (),
+    ClearFormatting { .. } => M::FORMAT.protection(P::Recorded).reach(R::Paragraphs) ; (),
     // Session state a later command reads: logged, no document change.
     CopyFormatting => M::VIEW ; (),
-    PasteFormatting => M::FORMAT.reach(R::Paragraphs) ; (),
+    PasteFormatting => M::FORMAT.protection(P::Recorded).reach(R::Paragraphs) ; (),
     ChangeCase { .. } => M::FORMAT.protection(P::Text).reach(R::Characters) ; (),
     // Issue #848 - a font-size step is `Formatting`, refined like the above.
-    FormatSelection { .. } => M::FORMAT.reach(R::Paragraphs) ; (),
+    FormatSelection { .. } => M::FORMAT.protection(P::Recorded).reach(R::Paragraphs) ; (),
     // Issue #866 - bookmarks. Going to one may enter a header, whose page
     // comes from the layout: the journal records the selection it left.
     GetCaptionContext { .. } => M::QUERY ; (),
-    InsertCaption { .. } => M::EDIT.body_only().reach(R::Insertion) ; (label: T::Line, text: T::Line),
-    InsertTableOfFigures { .. } => M::EDIT.body_only().inserts().reach(R::Insertion) ; (label: T::Line),
+    InsertCaption { .. } => M::EDIT.body_only().protection(P::Recorded).reach(R::Insertion) ; (label: T::Line, text: T::Line),
+    InsertTableOfFigures { .. } => M::EDIT.body_only().inserts().protection(P::Recorded).reach(R::Insertion) ; (label: T::Line),
     GetReferenceTargets => M::QUERY ; (),
-    InsertReference { .. } => M::EDIT.inserts().reach(R::Insertion) ; (bookmark: T::Exempt("compared with the document's bookmarks, never stored")),
+    InsertReference { .. } => M::EDIT.inserts().protection(P::Recorded).reach(R::Insertion) ; (bookmark: T::Exempt("compared with the document's bookmarks, never stored")),
     AddBookmark { .. } => M::FORMAT ; (name: T::Line),
     DeleteBookmark { .. } => M::FORMAT ; (name: T::Exempt("compared with the document's bookmarks, never stored")),
     // Issue #850 - Go to page. Which position starts page N is a fact of the
@@ -833,16 +847,16 @@ command_meta! {
     // Issue #860 - the page decorations of the whole document.
     SetPageColor { .. } => M::FORMAT ; (),
     SetWatermark { .. } => M::FORMAT ; (watermark: T::Nested),
-    InsertHorizontalLine => M::EDIT.inserts().reach(R::Insertion) ; (),
+    InsertHorizontalLine => M::EDIT.inserts().protection(P::Recorded).reach(R::Insertion) ; (),
     // Issues #1024 / #903 - an address of the document tree: no layout read.
     SelectObject { .. } => M::SELECT.no_reveal().stored() ; (story_rid: T::Exempt("compared with the story being edited, never stored")),
     // Issue #1050 - which kind of page the caret is on needs the layout, so
     // the journal keeps the answer.
-    InsertPageNumbers { .. } => M::FORMAT.journal_resolved() ; (),
-    RemovePageNumbers => M::FORMAT ; (),
-    SetPageNumbering { .. } => M::FORMAT ; (format: T::Exempt("a w:fmt value, looked up in the table of formats")),
+    InsertPageNumbers { .. } => M::FORMAT.journal_resolved().protection(P::Recorded) ; (),
+    RemovePageNumbers => M::FORMAT.protection(P::Recorded) ; (),
+    SetPageNumbering { .. } => M::FORMAT.protection(P::Recorded) ; (format: T::Exempt("a w:fmt value, looked up in the table of formats")),
     // Issue #871 - the body only, like the page break.
-    InsertColumnBreak => M::EDIT.body_only().inserts().reach(R::Insertion) ; (),
+    InsertColumnBreak => M::EDIT.body_only().inserts().protection(P::Recorded).reach(R::Insertion) ; (),
     // Issue #47 - a view: no undo step, nothing a save writes. The page
     // changes under the reader, who looks at the page, not at the caret.
     SetMarkupView { .. } => M::SELECT.stored().no_reveal() ; (),
@@ -860,7 +874,7 @@ command_meta! {
     InsertEquation { .. } => M::EDIT.inserts().reach(R::Insertion) ; (linear: T::Line),
     SetEquationLayout { .. } => M::FORMAT.reach(R::Characters) ; (),
     // Issue #1064 - DeleteRow / DeleteColumn over the engine's live selection.
-    DeleteTableSelection { .. } => M::EDIT.reach(R::Table) ; (),
+    DeleteTableSelection { .. } => M::EDIT.protection(P::Recorded).reach(R::Table) ; (),
     // Issue #921 - over the live selection, like the row sort.
     SortParagraphs { .. } => M::EDIT.reach(R::Paragraphs) ; (),
     GetTextFields { .. } => M::QUERY ; (),
@@ -875,7 +889,7 @@ command_meta! {
     EditComment { .. } => M::FORMAT.protection(P::Comment) ; (text: T::Body),
     // Issue #1214 - the Paragraph dialog: read, and set over the selection.
     GetParagraphProperties => M::QUERY ; (),
-    SetParagraphProperties { .. } => M::FORMAT.reach(R::Paragraphs) ; (),
+    SetParagraphProperties { .. } => M::FORMAT.protection(P::Recorded).reach(R::Paragraphs) ; (),
     // Issue #1215 - a setting of the document, like the page colour.
     SetAutoHyphenation { .. } => M::FORMAT ; (),
     // Issue #445 - about the file, not the document: no undo step, and no
@@ -884,7 +898,7 @@ command_meta! {
     SetDocumentPassword { .. } => M::VIEW.stored() ; (),
     SetPictureWatermark { .. } => M::FORMAT ; (image: T::Nested),
     // Issue #1221 - over the live selection, like the list buttons.
-    SetListFormat { .. } => M::FORMAT.reach(R::Paragraphs) ; (format: T::Nested),
+    SetListFormat { .. } => M::FORMAT.protection(P::Recorded).reach(R::Paragraphs) ; (format: T::Nested),
     GetNumbering => M::QUERY ; (),
     // Issue #1224 - the styles, like ModifyStyle.
     SetHeadingNumbers { .. } => M::FORMAT ; (numbers: T::Nested),
@@ -894,7 +908,7 @@ command_meta! {
     ConvertTableToText { .. } => M::EDIT.reach(R::Table) ; (),
     // Issue #1304 - like every picture command: the story is named.
     SetShapeLook { .. } => M::FORMAT.reach(R::Object) ; (),
-    InsertShape { .. } => M::EDIT.inserts().reach(R::Insertion) ; (),
+    InsertShape { .. } => M::EDIT.inserts().protection(P::Recorded).reach(R::Insertion) ; (),
     // Issues #1298 / #1299 - like ApplyStyle and ModifyStyle.
     NewStyle { .. } => M::FORMAT.reach(R::Paragraphs) ; (name: T::Line, based_on: T::Line, next: T::Line),
     UpdateStyle { .. } => M::FORMAT.reach(R::Paragraphs) ; (style_id: T::Line),
@@ -975,6 +989,7 @@ fn ts_protection(class: ProtectionClass) -> &'static str {
         ProtectionClass::Comment => "comment",
         ProtectionClass::Text => "text",
         ProtectionClass::Formatting => "formatting",
+        ProtectionClass::Recorded => "recorded",
         ProtectionClass::ReviewToggle => "review_toggle",
         ProtectionClass::Other => "other",
         ProtectionClass::Resolve => "resolve",
@@ -1041,6 +1056,7 @@ pub fn render_ts_module() -> String {
          \x20   | 'comment'\n\
          \x20   | 'text'\n\
          \x20   | 'formatting'\n\
+         \x20   | 'recorded'\n\
          \x20   | 'review_toggle'\n\
          \x20   | 'other'\n\
          \x20   | 'resolve';\n\
@@ -1606,6 +1622,7 @@ mod tests {
                 C::Comment,
                 C::Text,
                 C::Formatting,
+                C::Recorded,
                 C::ReviewToggle,
                 C::Resolve,
                 C::Other,
@@ -1624,6 +1641,7 @@ mod tests {
                 C::Comment,
                 C::Text,
                 C::Formatting,
+                C::Recorded,
                 C::ReviewToggle
             ]
         );

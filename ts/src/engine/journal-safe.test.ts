@@ -1,10 +1,11 @@
 /* Issue #345 - the event log never sees an encrypted document's password.
  * Issue #708 - a layout-resolved command is journalled as the engine's
- * resolved form. */
+ * resolved form.
+ * Issue #831 - a row says when its command recorded a change. */
 import { describe, expect, it, vi } from 'vitest';
 import type { Command } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
 import { commandMeta } from '@nge/core/command-meta';
-import { isJournalled, journalEntry, journalSafe } from './journal-safe';
+import { isJournalled, journalEntry, journalSafe, recordedAt, replayOf } from './journal-safe';
 
 describe('journalSafe (#345)', () => {
     it('strips OPEN_DOCUMENT.password and keeps every other field', () => {
@@ -163,5 +164,28 @@ describe('journalEntry (#708)', () => {
         ).toBe(click);
         expect(warn).toHaveBeenCalled();
         warn.mockRestore();
+    });
+});
+
+describe('the time of a tracked change (#831)', () => {
+    const letter = { type: 'INSERT_TEXT', text: 'x' } as unknown as Command;
+
+    it('stands in the row of its command, and in front of it in a replay', () => {
+        const row = recordedAt(letter, '2026-12-24T09:00:00Z');
+        expect(letter, 'what was sent stays as it is').toEqual({ type: 'INSERT_TEXT', text: 'x' });
+        expect(replayOf(row)).toEqual([
+            {
+                type: 'SET_REVIEW_IDENTITY',
+                author: '',
+                date: '2026-12-24T09:00:00Z',
+                next_only: true,
+            },
+            letter,
+        ]);
+    });
+
+    it('is in no row of a command that recorded nothing', () => {
+        expect(recordedAt(letter, undefined)).toBe(letter);
+        expect(replayOf(letter)).toEqual([letter]);
     });
 });

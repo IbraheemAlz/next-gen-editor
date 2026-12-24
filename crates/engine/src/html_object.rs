@@ -193,10 +193,13 @@ pub fn push_shown_text(object: &InlineObject, doc: Option<&DocumentTree>, out: &
     }
 }
 
-/// The paragraphs of a story inside an object, one line each.
+/// The paragraphs of a story inside an object, one line each, without struck
+/// text (issue #1102): no decision reaches what a shape only paints.
 pub(crate) fn push_story_text(body: &[Block], lines: &mut usize, out: &mut String) {
     crate::nesting::for_each_paragraph_nested(body, &mut |_, p| {
-        let text = p.text.replace('\u{FFFC}', "");
+        let live = p.live_ranges(0, p.text.len() as u32);
+        let pieces = live.iter().map(|&(a, b)| &p.text[a as usize..b as usize]);
+        let text = pieces.collect::<String>().replace('\u{FFFC}', "");
         if *lines > 0 {
             out.push_str("<br>");
         }
