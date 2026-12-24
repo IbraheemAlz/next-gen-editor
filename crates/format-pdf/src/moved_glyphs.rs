@@ -51,7 +51,7 @@ pub(crate) fn code(
     fo: &FontObj,
 ) -> Option<u16> {
     let takes_room = glyph.x_advance != 0.0;
-    if takes_room && glyph.y_offset == 0.0 {
+    if (takes_room && glyph.y_offset == 0.0) || fo.moved.borrow().off {
         return None;
     }
     let em = f32::from(face.units_per_em()) / run.attrs.px_size;
@@ -71,12 +71,15 @@ pub(crate) fn code(
         by: [units(right)?, units(up)?],
         takes_room,
     };
-    let own_room = || {
-        let glyph = rustybuzz::ttf_parser::GlyphId(glyph.id);
-        face.face_rustybuzz().glyph_hor_advance(glyph)
+    /* Nothing to draw and no width: a joiner. */
+    let as_it_is = || {
+        let (own, id) = (
+            face.face_rustybuzz(),
+            rustybuzz::ttf_parser::GlyphId(glyph.id),
+        );
+        own.glyph_hor_advance(id).unwrap_or(0) == 0 && own.glyph_bounding_box(id).is_none()
     };
-    let as_it_is = moved.by == [0, 0] && (takes_room || own_room().unwrap_or(0) == 0);
-    if as_it_is {
+    if moved.by == [0, 0] && (takes_room || as_it_is()) {
         return None;
     }
     let id = fo.moved.borrow_mut().id_of(moved, face)?;
@@ -149,12 +152,14 @@ impl MovedGlyphs {
         Some(Cow::Owned(all))
     }
 
-    /// The advances of the face, `own`, with those of the moved glyphs.
-    pub(crate) fn widths(&self, mut own: Vec<f32>) -> Vec<f32> {
+    /// The advances of the face, `own` (1000 units to the em), with those of the
+    /// moved glyphs.
+    pub(crate) fn widths(&self, mut own: Vec<f32>, units_per_em: u16) -> Vec<f32> {
+        let least = f32::from(least_room(units_per_em)) * 1000.0 / f32::from(units_per_em);
         for moved in &self.in_order {
             let glyph = usize::from(moved.glyph);
             let wide = own.get(glyph).copied().unwrap_or(0.0);
-            own.push(if moved.takes_room { wide } else { 0.0 });
+            own.push(if moved.takes_room { wide } else { least });
         }
         own
     }
@@ -169,8 +174,34 @@ impl MovedGlyphs {
     }
 }
 
+/// The advance, in font units, of a moved glyph that takes no room on the line:
+/// a thousandth of an em. pdf.js (Firefox) forgets where a glyph without any
+/// stood, and read a second space inside a لا that follows one.
+fn least_room(units_per_em: u16) -> u16 {
+    (units_per_em / 1000).max(1)
+}
+
+/// PDFium ends a line between two glyphs higher than 4.5 pt when no part of the
+/// one is as high as any part of the other: a sign over a letter in a heading.
+/// So a glyph from `bottom` to `top` that is drawn above the letters gets a point
+/// down among them, one below them a point up among them, so far that the two
+/// meet. This is how high the point is (font units); `None` where it needs none.
+fn reach([bottom, top]: [i16; 2], units_per_em: u16) -> Option<i16> {
+    let twentieth = i16::try_from(units_per_em / 20).ok()?;
+    let [low, high] = [twentieth, twentieth * 3];
+    match (bottom >= low, top <= high) {
+        (true, _) => Some(low),
+        (_, true) => Some(high),
+        _ => None,
+    }
+}
+
 /// `ARG_1_AND_2_ARE_WORDS | ARGS_ARE_XY_VALUES`.
-const MOVED_COMPONENT: u16 = 0x0003;
+const MOVED_COMPONENT: i16 = 0x0003;
+const MORE_COMPONENTS: i16 = 0x0020;
+
+/// A glyph of one contour with one point, at the origin: it draws nothing.
+const POINT: [u8; 17] = [0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x37, 0, 0];
 
 fn with_composites(data: &[u8], list: &[Moved]) -> Option<Vec<u8>> {
     let table = |tag: &[u8; 4]| sfnt_table(data, *tag);
@@ -178,7 +209,9 @@ fn with_composites(data: &[u8], list: &[Moved]) -> Option<Vec<u8>> {
     let (mut head, mut hhea) = (table(b"head")?.to_vec(), table(b"hhea")?.to_vec());
     let mut maxp = table(b"maxp")?.to_vec();
     let own = be16(&maxp, 4)?;
-    let count = own.checked_add(u16::try_from(list.len()).ok()?)?;
+    let point = own.checked_add(u16::try_from(list.len()).ok()?)?;
+    let count = point.checked_add(1)?;
+    let units_per_em = be16(&head, 18)?;
 
     let long = be16(&head, 50)? != 0;
     let places: Vec<u32> = (0..=usize::from(own))
@@ -216,25 +249,32 @@ fn with_composites(data: &[u8], list: &[Moved]) -> Option<Vec<u8>> {
         let mut bearing = 0;
         if !source.is_empty() {
             let edge = |at: usize, by: i16| (be16(source, at)? as i16).checked_add(by);
-            let left = edge(2, right)?;
-            let frame = [left, edge(4, up)?, edge(6, right)?, edge(8, up)?];
-            bearing = left as u16;
-            let words = [-1].into_iter().chain(frame).chain([
-                MOVED_COMPONENT as i16,
-                moved.glyph as i16,
-                right,
-                up,
-            ]);
-            glyphs.extend(words.flat_map(i16::to_be_bytes));
+            let [x0, y0] = [edge(2, right)?, edge(4, up)?];
+            let [x1, y1] = [edge(6, right)?, edge(8, up)?];
+            bearing = x0 as u16;
+            let reach = reach([y0, y1], units_per_em);
+            let to = |edge: i16| reach.unwrap_or(edge);
+            let mut words = vec![-1, x0, y0.min(to(y0)), x1, y1.max(to(y1))];
+            words.extend([MOVED_COMPONENT, moved.glyph as i16, right, up]);
+            if let Some(y) = reach {
+                words[5] |= MORE_COMPONENTS;
+                words.extend([MOVED_COMPONENT, point as i16, x0, y]);
+            }
+            glyphs.extend(words.into_iter().flat_map(i16::to_be_bytes));
         }
         starts.push(u32::try_from(glyphs.len()).ok()?);
         let advance = if moved.takes_room {
             metric(moved.glyph)?[0]
         } else {
-            0
+            least_room(units_per_em)
         };
         metrics.push([advance, bearing]);
     }
+    glyphs.resize(glyphs.len().next_multiple_of(4), 0);
+    *starts.last_mut()? = u32::try_from(glyphs.len()).ok()?;
+    glyphs.extend(POINT);
+    starts.push(u32::try_from(glyphs.len()).ok()?);
+    metrics.push([0, 0]);
 
     let put = |table: &mut Vec<u8>, at: usize, value: u16| {
         let place = table.get_mut(at..at + 2)?;
@@ -243,10 +283,11 @@ fn with_composites(data: &[u8], list: &[Moved]) -> Option<Vec<u8>> {
     };
     put(&mut head, 50, 1)?;
     put(&mut hhea, 34, count)?;
-    /* What a rasterizer makes room for: one more level of components. */
-    let most = |a: usize, b: usize| Some(be16(&maxp, a)?.max(be16(&maxp, b)?));
+    /* What a rasterizer makes room for: the point, and one more level of
+    components. */
+    let most = |a: usize, b: usize| Some(be16(&maxp, a)?.max(be16(&maxp, b)?).saturating_add(1));
     let (points, contours) = (most(6, 14)?, most(8, 16)?);
-    let (elements, depth) = (be16(&maxp, 28)?.max(1), be16(&maxp, 30)?.saturating_add(1));
+    let (elements, depth) = (be16(&maxp, 28)?.max(2), be16(&maxp, 30)?.saturating_add(1));
     for (at, value) in [
         (4, count),
         (14, points),

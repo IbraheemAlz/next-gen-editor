@@ -2796,13 +2796,17 @@ fn show_run(
     let stand_in = face.and_then(|f| f.glyph_id(engine::run_content::UNKNOWN_SYMBOL));
     let mut pen = 0.0_f32;
     for cluster in text_map::run_clusters(run, src) {
-        let joined = letter_slots::of(run, &cluster, res.slots.get(&run.font));
-        let actual = match joined {
-            Some(_) => None,
-            None => text_map::actual_text(run, &cluster, decodes),
+        let joined = letter_slots::of(run, &cluster, res.slots.get(&run.font), decodes);
+        let (own, actual) = match joined {
+            Some(_) => (&[][..], None),
+            None => (
+                &run.glyphs[cluster.glyphs.clone()],
+                text_map::actual_text(run, &cluster, decodes),
+            ),
         };
         let mut span_open = false;
-        for glyph in &run.glyphs[cluster.glyphs.clone()] {
+        let cut_up = joined.iter().flatten().map(|(g, narrow)| (g, *narrow));
+        for (glyph, narrow) in own.iter().map(|g| (g, None)).chain(cut_up) {
             /* Issue #69 — a floating object's sentinel glyph reserves no
             width and shows nothing in the line (the object is positioned
             from `PageBox::floats`); issue #121 — an INLINE image's
@@ -2848,20 +2852,22 @@ fn show_run(
             /* Issue #797 — a glyph drawn beside the pen is shown at the pen, as
             one that has the way there in it. */
             let moved = face
-                .filter(|_| joined.is_none())
+                .filter(|_| joined.is_none() || glyph.x_advance == 0.0)
                 .and_then(|face| moved_glyphs::code(run, glyph, face, fo));
             if moved.is_some() {
                 gx = start;
                 gy = page_h - (baseline - run.attrs.baseline_shift_px);
             }
             /* Issue #855 — `<w:w>` stretches the glyph horizontally. */
-            let wide = run.attrs.fx.x_scale;
+            let wide = run.attrs.fx.x_scale * narrow.unwrap_or(1.0);
             content.set_text_matrix([wide, 0.0, shear * wide, 1.0, gx, gy]);
             /* Issue #327 — the subset's renumbered id, not the shaped one. */
             let code = moved.unwrap_or_else(|| fo.show_code(glyph.id));
+            if narrow.is_some() {
+                content.set_text_rendering_mode(TextRenderingMode::Invisible);
+            }
             content.show(Str(&code.to_be_bytes()));
-            if let Some(joined) = joined {
-                joined.show_others(content, fo, [run.attrs.px_size, wide], [gx, gy]);
+            if narrow.is_some() {
                 content.set_text_rendering_mode(ink);
             }
         }
@@ -3573,7 +3579,7 @@ fn embed_font(
         for a subset, CID `c` is the original glyph the remapper put at
         `c` (a subset copies its advances verbatim). */
         let widths = letter_slots::widths_em1000(face, slots);
-        let widths = fo.moved.borrow().widths(widths);
+        let widths = fo.moved.borrow().widths(widths, face.units_per_em());
         match &*fo.codes.borrow() {
             GlyphCodes::Identity => {
                 cid.widths().consecutive(0, widths);

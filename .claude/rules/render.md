@@ -1325,12 +1325,17 @@ hard failure so CI catches a new loop instead of a silent recovery.
   left to right, turn a right-to-left line round letter by letter, and PDFium
   (Chrome, Edge) begins a new line where a code leaves the baseline. So (1) no
   code stands for several right-to-left letters: a glyph they share (لله in Noto
-  Naskh) keeps its last letter, the others follow as invisible text
-  (`letter_slots.rs`); (2) every code stands at the pen on the baseline: what is
-  drawn beside it (a vowel sign, a lifted letter, the alef of لا) is a composite
-  glyph with the way in it (`moved_glyphs.rs`, TrueType only). Both change the
-  copy of the face that is subset, `/W` and the program alike. Look at a change
-  here with PDFium, pdf.js, poppler and MuPDF.
+  Naskh) keeps its last letter, the others follow as invisible text, each behind
+  its own vowel signs (`letter_slots.rs`); (2) every code stands at the pen on the
+  baseline: what is drawn beside it (a vowel sign, a lifted letter, the alef of
+  لا) is a composite glyph with the way in it (`moved_glyphs.rs`, TrueType only),
+  with a thousandth of an em of room (pdf.js) and one point down among the letters
+  (PDFium in a heading); (3) an `/ActualText` is turned round with its line too, so
+  a letter and its signs must do without: the harvest gives signs to the glyphs
+  without room, and the order of the signs of one letter does not count
+  (`text_map::same_text`). (1) and (2) change the copy of the face that is subset,
+  `/W` and the program alike. Look at a change here with PDFium, pdf.js, poppler
+  and MuPDF.
 - Text below the frame of a box is not in the file (`shown_above`), as on the
   canvas: a clip hides it from the eye only.
 - **Pictures are prepared, compressed and dropped one at a time (issue

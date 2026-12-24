@@ -13,7 +13,8 @@
 //! the other letters stand to the right of it, each in its own share, as
 //! invisible text (rendering mode 3, the text layer of a scanned page). No code
 //! means more than one letter then, and none starts before the last one ends,
-//! which is where poppler and pdf.js cut a word.
+//! which is where poppler and pdf.js cut a word. A vowel sign stands in front of
+//! its own letter's code.
 //!
 //! The narrower advance goes into `/W` and into the embedded program alike
 //! (PDF/A compares them); every glyph has a text matrix of its own, so nothing
@@ -21,12 +22,9 @@
 //! a face is left as it is, and so is a glyph whose letters have no glyphs of
 //! their own.
 
-use crate::FontObj;
 use crate::font_program::{Outlines, sfnt_range};
-use crate::text_map::{Cluster, UnicodeMap, shows};
-use layout::VisualRun;
-use pdf_writer::types::TextRenderingMode;
-use pdf_writer::{Content, Str};
+use crate::text_map::{Cluster, UnicodeMap, is_vowel_sign, logical, shows};
+use layout::{PositionedGlyph, VisualRun};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use text_pipeline::{FontStack, LoadedFont, ShapingDirection, first_strong_direction};
@@ -143,43 +141,78 @@ pub(crate) fn widths_em1000(face: &LoadedFont, slots: Option<&FaceSlots>) -> Vec
     widths
 }
 
-/// How cluster `c` of `run` is cut up: its one glyph shows exactly the letters
-/// it was cut up into.
-pub(crate) fn of<'a>(
+/// Cluster `c` of `run`, cut up: its codes from left to right, each letter
+/// behind its vowel signs. The first letter shows the glyph; every other is
+/// invisible, and so many times narrower than its own glyph. `None` for a
+/// cluster that is not exactly one such glyph and its signs.
+pub(crate) fn of(
     run: &VisualRun,
     c: &Cluster<'_>,
-    slots: Option<&'a FaceSlots>,
-) -> Option<&'a Slots> {
+    slots: Option<&FaceSlots>,
+    decodes: Option<&UnicodeMap>,
+) -> Option<Vec<(PositionedGlyph, Option<f32>)>> {
     let slots = slots.filter(|_| run.direction == ShapingDirection::Rtl)?;
-    let mut shown = run.glyphs[c.glyphs.clone()].iter().filter(|g| shows(g));
-    let found = slots.get(&shown.next()?.id)?;
-    let letters = found.letters.iter().map(|l| l.0);
-    (shown.next().is_none() && c.text.as_deref()?.chars().eq(letters)).then_some(found)
+    let mut shown = logical(run, c.glyphs.clone()).filter(|g| shows(g));
+    let whole = shown.next()?;
+    let cut = slots.get(&whole.id)?;
+    let (mut letters, mut signs) = (Vec::new(), Vec::new());
+    for ch in c.text.as_deref()?.chars() {
+        if is_vowel_sign(ch) {
+            signs.push((ch, letters.len().checked_sub(1)?));
+        } else {
+            letters.push(ch);
+        }
+    }
+    if !letters.iter().eq(cut.letters.iter().map(|l| &l.0)) {
+        return None;
+    }
+    let mut signs = signs.as_slice();
+    let mut signs_of = vec![Vec::new(); letters.len()];
+    for glyph in shown {
+        let drawn = decodes?.get(&glyph.id).filter(|_| glyph.x_advance == 0.0)?;
+        let (own, others) = signs.split_at_checked(drawn.len())?;
+        let letter = own.first()?.1;
+        if own.iter().any(|(c, l)| *l != letter || !drawn.contains(c)) {
+            return None;
+        }
+        signs_of[letter].push(glyph);
+        signs = others;
+    }
+    if !signs.is_empty() {
+        return None;
+    }
+    let share = cut.em(cut.share) * run.attrs.px_size * run.attrs.fx.x_scale;
+    let mut out = Vec::new();
+    let mut left = 0.0;
+    for (at, (&(_, own, wide), signs)) in cut.letters.iter().zip(signs_of).rev().enumerate() {
+        for sign in signs.into_iter().rev() {
+            let x_offset = sign.x_offset - left;
+            out.push((
+                PositionedGlyph {
+                    x_offset,
+                    ..sign.clone()
+                },
+                None,
+            ));
+        }
+        let mut letter = whole.clone();
+        letter.x_advance = match at + 1 == letters.len() {
+            true => whole.x_advance - left,
+            false => share,
+        };
+        let mut narrow = None;
+        if at > 0 {
+            letter.id = own;
+            narrow = Some(f32::from(cut.share) / f32::from(wide));
+        }
+        out.push((letter, narrow));
+        left += share;
+    }
+    Some(out)
 }
 
 impl Slots {
     fn em(&self, units: u16) -> f32 {
         f32::from(units) / f32::from(self.units_per_em)
-    }
-
-    /// Show the letters in front of the last one, invisibly, to the right of the
-    /// glyph's own code at `x`, `y`. `size` is the run's size with its horizontal
-    /// scale. The caller sets its rendering mode again.
-    pub(crate) fn show_others(
-        &self,
-        content: &mut Content,
-        fo: &FontObj,
-        size: [f32; 2],
-        [x, y]: [f32; 2],
-    ) {
-        let [px, scale] = size;
-        content.set_text_rendering_mode(TextRenderingMode::Invisible);
-        let mut at = x;
-        for &(_, own, wide) in self.letters.iter().rev().skip(1) {
-            at += self.em(self.share) * px * scale;
-            let narrow = f32::from(self.share) / f32::from(wide) * scale;
-            content.set_text_matrix([narrow, 0.0, 0.0, 1.0, at, y]);
-            content.show(Str(&fo.show_code(own).to_be_bytes()));
-        }
     }
 }

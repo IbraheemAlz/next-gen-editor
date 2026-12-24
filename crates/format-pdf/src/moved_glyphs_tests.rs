@@ -1,6 +1,7 @@
 //! Issue #797 — a line with vowel signs, with lifted letters or with a لا is one
 //! line to the readers people have, and looks as it did.
 
+use super::font_program::{be16, be32, sfnt_table};
 use super::letter_slots_tests::{assert_widths_agree, codes};
 use super::test_support::{content_streams, inflated_streams, text_blocks};
 use super::text_map_tests::{Para, export, page, stack};
@@ -37,6 +38,14 @@ fn shown(pdf: &[u8]) -> Vec<([f32; 6], u16)> {
         <[f32; 6]>::try_from(numbers).expect("six numbers")
     });
     matrices.zip(codes).collect()
+}
+
+/// The font program of the file's one font.
+fn program(pdf: &[u8]) -> Vec<u8> {
+    inflated_streams(pdf)
+        .into_iter()
+        .find(|s| s.starts_with(&[0, 1, 0, 0]))
+        .expect("a TrueType program")
 }
 
 /// The box around what a glyph draws under a text matrix.
@@ -116,6 +125,8 @@ fn a_line_with_vowel_signs_stands_on_one_baseline() {
                 let gap = pair[1].0 - pair[0].1;
                 assert!(gap.abs() < 1.0, "{face}, {profile:?}: {pair:?}");
             }
+            /* pdf.js forgets where a letter without a width stood. */
+            assert!(codes.iter().all(|c| c.1 > c.0), "{face}: {codes:?}");
         }
     }
 }
@@ -146,10 +157,7 @@ fn the_ink_stays_where_the_layout_has_it() {
             }
         }
         let pdf = export(&page, &stack, &paras, PdfProfile::A2u);
-        let program = inflated_streams(&pdf)
-            .into_iter()
-            .find(|s| s.starts_with(&[0, 1, 0, 0]))
-            .expect("a TrueType program");
+        let program = program(&pdf);
         let embedded = Face::parse(&program, 0).expect("it parses");
         let found: Vec<_> = shown(&pdf)
             .into_iter()
@@ -166,6 +174,43 @@ fn the_ink_stays_where_the_layout_has_it() {
                 off.fold(0.0, f32::max) < 0.03,
                 "{face}: {found:?} {wanted:?}"
             );
+        }
+    }
+}
+
+/// From where to where the glyph with this code reaches, as `program` says in
+/// front of its outline; `None` for one without ink.
+fn height(program: &[u8], code: u16) -> Option<[i16; 2]> {
+    let table = |tag: &[u8; 4]| sfnt_table(program, *tag);
+    let (loca, glyf) = (table(b"loca")?, table(b"glyf")?);
+    let long = be16(table(b"head")?, 50)? != 0;
+    let place = |g: usize| match long {
+        true => be32(loca, g * 4).map(|at| at as usize),
+        false => be16(loca, g * 2).map(|half| usize::from(half) * 2),
+    };
+    let glyph = glyf.get(place(code.into())?..place(usize::from(code) + 1)?)?;
+    Some([be16(glyph, 4)? as i16, be16(glyph, 8)? as i16])
+}
+
+/// In a heading PDFium ends the line between two glyphs of which no part is
+/// equally high. So a sign over a letter reaches down among the letters, by a
+/// point that draws nothing.
+#[test]
+fn a_sign_over_a_letter_is_as_high_as_the_letter_somewhere() {
+    let stack = stack();
+    for face in ["amiri", "noto-naskh"] {
+        let paras = [in_face(face, VERSE)];
+        let page = page(&stack, &paras);
+        let pdf = export(&page, &stack, &paras, PdfProfile::Plain);
+        let program = program(&pdf);
+        let heights: Vec<_> = shown(&pdf)
+            .into_iter()
+            .filter_map(|(_, code)| height(&program, code))
+            .collect();
+        assert!(heights.len() > 30, "{face}: {}", heights.len());
+        for pair in heights.windows(2) {
+            let (low, high) = (pair[0][0].max(pair[1][0]), pair[0][1].min(pair[1][1]));
+            assert!(low < high, "{face}: {pair:?}");
         }
     }
 }

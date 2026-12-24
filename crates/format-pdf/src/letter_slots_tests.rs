@@ -3,8 +3,7 @@
 //! of a line from left to right and turn a right-to-left line round.
 
 use super::test_support::{
-    content_streams, extracted_text, inflated_streams, searchable_text, text_blocks,
-    to_unicode_cmaps,
+    content_streams, inflated_streams, searchable_text, text_blocks, to_unicode_cmaps,
 };
 use super::text_map_tests::{Para, export, page, spans, stack};
 use super::*;
@@ -122,24 +121,38 @@ pub(super) fn assert_widths_agree(pdf: &[u8]) {
     }
 }
 
-/// The signs of vocalised text keep the letters of the glyph together: there
-/// its text stands in the file as a whole.
+/// Vocalised text: every sign is read behind its own letter, also a shadda with
+/// a vowel, which one glyph draws, and the signs on the glyph of الله.
 #[test]
-fn a_shared_glyph_with_vowel_signs_keeps_its_text() {
+fn vowel_signs_are_read_behind_their_own_letter() {
     let stack = stack();
-    let text = "قال اللَّه";
-    let paras = [naskh(text)];
-    let page = page(&stack, &paras);
-    let pdf = export(&page, &stack, &paras, PdfProfile::A2u);
-    let read: String = extracted_text(&pdf)[0]
-        .chars()
-        .filter(|c| *c != '\n')
-        .collect();
-    let mut letters: Vec<char> = read.chars().collect();
-    let mut source: Vec<char> = text.chars().collect();
-    letters.sort_unstable();
-    source.sort_unstable();
-    assert_eq!(letters, source, "{read}");
+    for text in [
+        "قال اللَّه",
+        "بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ",
+        "الْحَمْدُ لِلَّهِ رَبِّ الْعَالَمِينَ",
+    ] {
+        for face in ["noto-naskh", "amiri"] {
+            let paras = [Para {
+                face,
+                ..Para::arabic(text)
+            }];
+            let page = page(&stack, &paras);
+            for profile in PROFILES {
+                let pdf = export(&page, &stack, &paras, profile);
+                let read = turned_round(&codes(&pdf));
+                assert!(
+                    text_map::same_text(&read, text),
+                    "{face} {profile:?}: {read}"
+                );
+                let content = content_streams(&pdf).concat();
+                let content = String::from_utf8_lossy(&content).into_owned();
+                assert!(
+                    !content.contains("/ActualText"),
+                    "{face} {profile:?}: {text}"
+                );
+            }
+        }
+    }
 }
 
 /// Text without such a glyph is written as it always was.
