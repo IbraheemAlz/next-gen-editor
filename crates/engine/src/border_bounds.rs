@@ -3,11 +3,11 @@
 //! `BorderStroke::size_eighth_pt` is a `u16`: `SetCellBorders` /
 //! `SetParagraphBorders` took up to 8191 pt, the `.docx` reader any `w:sz`
 //! that fits a `u16` (and silently read a digit string past it as the
-//! default 4), HTML paste's `css_px_to_eighth_pt` anything a CSS number can
-//! spell. Word draws a line from 1/4 pt to 6 pt (`w:sz` 2..=48 eighths of a
-//! point), and a `none` / `nil` edge paints nothing at any size. This is the
-//! model's side of the bound, ONE module shared by every door that sets a
-//! stroke width:
+//! default 4), HTML paste anything a CSS number can spell. Word draws a line
+//! from 1/4 pt to 12 pt (`w:sz` 2..=96 eighths of a point, ECMA-376
+//! §17.3.4; its dialogs offer 6 pt at most, issue #926), and a `none` /
+//! `nil` edge paints nothing at any size. This is the model's side of the
+//! bound, ONE module shared by every door that sets a stroke width:
 //!
 //! - the command path (engine-wasm `border_guard`) REFUSES a width outside
 //!   the range with `ErrorKind::OutOfRange`, naming the command and field;
@@ -26,8 +26,8 @@ use crate::{
     SectionProps,
 };
 
-/// Word's widest line: 6 pt = 48 eighths of a point.
-pub const MAX_BORDER_EIGHTH_PT: u16 = 48;
+/// Word's widest line: 12 pt = 96 eighths of a point.
+pub const MAX_BORDER_EIGHTH_PT: u16 = 96;
 
 /// Word's thinnest drawn line: 1/4 pt = 2 eighths of a point.
 pub const MIN_BORDER_EIGHTH_PT: u16 = 2;
@@ -261,7 +261,7 @@ mod tests {
 
     #[test]
     fn the_bounds_are_words() {
-        assert_eq!(MAX_BORDER_EIGHTH_PT, 6 * 8, "6 pt");
+        assert_eq!(MAX_BORDER_EIGHTH_PT, 12 * 8, "12 pt");
         assert_eq!(MIN_BORDER_EIGHTH_PT, 8 / 4, "1/4 pt");
     }
 
@@ -271,10 +271,10 @@ mod tests {
             (0u16, false, true),
             (1, false, true),
             (2, true, true),
-            (47, true, true),
-            (48, true, true),
-            (49, false, false),
-            (96, false, false),
+            (95, true, true),
+            (96, true, true),
+            (97, false, false),
+            (192, false, false),
             (u16::MAX, false, false),
         ] {
             assert_eq!(
@@ -301,7 +301,7 @@ mod tests {
         }
         assert_eq!(clamp_border_eighth_pt(&BorderStyle::Single, 0), 2);
         assert_eq!(clamp_border_eighth_pt(&BorderStyle::None, 0), 0);
-        assert_eq!(clamp_border_eighth_pt(&BorderStyle::Dashed, u16::MAX), 48);
+        assert_eq!(clamp_border_eighth_pt(&BorderStyle::Dashed, u16::MAX), 96);
     }
 
     #[test]
@@ -311,12 +311,12 @@ mod tests {
 
         let mut para = Paragraph::default();
         para.props.borders = Some(CellBorders {
-            bottom: Some(stroke(BorderStyle::Single, 49)),
+            bottom: Some(stroke(BorderStyle::Single, 97)),
             ..Default::default()
         });
         doc.blocks.push_back(Block::Paragraph(para));
         let why = first_border_beyond_bound(&doc).expect("paragraph border");
-        assert!(why.contains("bottom") && why.contains("49"), "{why}");
+        assert!(why.contains("bottom") && why.contains("97"), "{why}");
     }
 
     #[test]
@@ -353,7 +353,7 @@ mod tests {
             ..Default::default()
         });
         doc.style_defaults.borders = Some(CellBorders {
-            top: Some(stroke(BorderStyle::Dotted, 96)),
+            top: Some(stroke(BorderStyle::Dotted, 192)),
             ..Default::default()
         });
         assert!(first_border_beyond_bound(&doc).is_some());

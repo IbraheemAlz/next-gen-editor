@@ -4082,7 +4082,7 @@ mod tests {
 
     /// Round-trip the cell shading + top-border through HTML and back.
     /// Issue #503 (residue): a pasted border width lands inside Word's
-    /// 1/4 pt ..= 6 pt (2..=48 eighths of a point) whatever the CSS says -
+    /// 1/4 pt ..= 12 pt (2..=96 eighths of a point) whatever the CSS says -
     /// hostile numbers clamp, a non-finite one is no width (the default).
     #[test]
     fn pasted_border_widths_clamp_into_words_range() {
@@ -4103,10 +4103,10 @@ mod tests {
                 .unwrap_or_else(|| panic!("a top stroke for {css}"))
         };
         assert_eq!(width("1px"), 6);
-        assert_eq!(width("8px"), 48, "6 pt itself");
-        assert_eq!(width("8.2px"), 48, "49 eighths -> 48");
-        assert_eq!(width("1e30px"), 48);
-        assert_eq!(width("99999px"), 48);
+        assert_eq!(width("16px"), 96, "12 pt itself");
+        assert_eq!(width("16.2px"), 96, "97 eighths -> 96");
+        assert_eq!(width("1e30px"), 96);
+        assert_eq!(width("99999px"), 96);
         assert_eq!(width("0px"), 2, "a drawn line is at least 1/4 pt");
         assert_eq!(width("0.01px"), 2);
         assert_eq!(width("-5px"), 2);
@@ -4118,7 +4118,7 @@ mod tests {
         assert_eq!(width(".5PT"), 4);
         assert_eq!(width("1mm"), 23);
         assert_eq!(width("thin"), 6);
-        assert_eq!(width("1e30pt"), 48);
+        assert_eq!(width("1e30pt"), 96);
     }
 
     /// Shading and the OOXML border eighth-point stroke survive within

@@ -227,13 +227,13 @@ fn unsigned_points_or_hostile(u: &mut Unstructured, max: u32) -> f32 {
 }
 
 /// Issue #503 (residue) - a border stroke width in eighths of a point:
-/// usually an ordinary Word width (`2..=48`), a third of the time one of the
-/// edges of Word's `2..=48` range (0, 1, 2, 3, 47, 48, 49, 50, 96, 4000,
-/// 8191, `u16::MAX`). A drawn line outside the range must be refused
+/// usually a width Word's dialogs offer (`2..=48`), a third of the time one
+/// of the edges of the `2..=96` it draws (0, 1, 2, 3, 48, 95, 96, 97, 192,
+/// 4000, 8191, `u16::MAX`). A drawn line outside the range must be refused
 /// `OutOfRange` (a `None` stroke may also be 0) and leave the document
 /// alone; one inside must never leave a stroke past the bound.
 fn border_size_or_hostile(u: &mut Unstructured) -> u16 {
-    const EDGES: [u16; 12] = [0, 1, 2, 3, 47, 48, 49, 50, 96, 4000, 8191, u16::MAX];
+    const EDGES: [u16; 12] = [0, 1, 2, 3, 48, 95, 96, 97, 192, 4000, 8191, u16::MAX];
     if u.ratio(1, 3).unwrap_or(false) {
         u.choose(&EDGES).copied().unwrap_or(4)
     } else {
@@ -1504,7 +1504,7 @@ fn gen_page_decor_command(u: &mut Unstructured) -> Command {
 /// `OutOfRange` refusals and the section-aware text-area check are
 /// exercised, and every accepted value is held to the model invariant.
 /// Residue: `SetCellBorders` / `SetParagraphBorders` with stroke widths at
-/// Word's 2..=48 edges, and tab-stop lists around Word's 64.
+/// Word's 2..=96 edges, and tab-stop lists around Word's 64.
 /// Issue #874: `SetPageSetup`, any of its parts together.
 fn gen_measure_command(u: &mut Unstructured) -> Option<Command> {
     let some = |u: &mut Unstructured| u.ratio(1, 2).unwrap_or(false);

@@ -1,10 +1,10 @@
 /** The width of the border editor's pen, in eighths of a point (`w:sz`). */
 
-/* Issue #503 — Word draws a line from 1/4 pt to 6 pt (`w:sz` 2..=48
+/* Issues #503 / #926 — Word draws a line from 1/4 pt to 12 pt (`w:sz` 2..=96
    eighths of a point); the engine refuses a drawn stroke outside it
    (`OutOfRange`, `engine::border_bounds`). */
 export const MIN_BORDER_EIGHTH_PT = 2;
-export const MAX_BORDER_EIGHTH_PT = 48;
+export const MAX_BORDER_EIGHTH_PT = 96;
 /** Word's 1/2 pt. */
 export const DEFAULT_BORDER_EIGHTH_PT = 4;
 

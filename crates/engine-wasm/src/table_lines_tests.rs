@@ -317,3 +317,15 @@ fn a_pdf_draws_the_lines_across_a_cell_too() {
         &line[..60]
     );
 }
+
+/// Issue #926 (Word's page: a 12 pt line, rows 24 pt apart with lines of 12
+/// pt) — a border from a file is as thick as Word draws it, up to 12 pt.
+#[test]
+fn a_border_of_twelve_points_is_drawn_and_has_its_room() {
+    let row = |t: &str| look_row("", &[look_cell("", t)]);
+    let tbl_pr = format!("{FIXED}{}", look_borders(96, 96));
+    let body = look_table(&tbl_pr, &[1500], &[row("a"), row("b")]);
+    let page = &pages(&body)[0];
+    assert_eq!(across(&ink(page, RED)), [(0.0, 12.0), (48.0, 60.0)]);
+    assert_eq!(across(&ink(page, BLUE)), [(24.0, 36.0)]);
+}

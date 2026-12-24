@@ -1932,7 +1932,7 @@ pub struct PageBordersPatch {
     /// `None` (the style) = no page border.
     #[tsify(optional)]
     pub style: Option<BridgeBorderStyle>,
-    /// `w:sz`, `2 ..= 48` eighths of a point.
+    /// `w:sz`, `2 ..= 96` eighths of a point.
     #[tsify(optional)]
     pub size_eighth_pt: Option<u16>,
     #[tsify(optional)]

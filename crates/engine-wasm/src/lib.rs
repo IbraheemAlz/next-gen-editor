@@ -100,7 +100,7 @@ mod shape_layout;
 mod text_effects;
 pub(crate) use paragraph_cache_key::paragraph_layout_key;
 /// Issue #503 (residue) - the command-boundary border stroke width guard
-/// (`2..=48` eighths of a point, Word's 1/4 pt ..= 6 pt).
+/// (`2..=96` eighths of a point, Word's 1/4 pt ..= 12 pt).
 mod border_guard;
 /// Issue #865 — drop caps by command.
 mod drop_cap_commands;
@@ -11440,7 +11440,7 @@ impl Engine {
             return *refused;
         }
         /* Issue #503 (residue) - and for a border stroke's width: Word
-        draws 1/4 pt ..= 6 pt (`size_eighth_pt` 2..=48), the wire `u16`
+        draws 1/4 pt ..= 12 pt (`size_eighth_pt` 2..=96), the wire `u16`
         took 8191 pt. */
         if let Err(refused) = border_guard::check_command(&cmd) {
             return *refused;

@@ -431,7 +431,7 @@ fn hostile_table_lists_stay_inside_the_models_bounds() {
     /* Nobody names one: a table made here has Word's (issue #925). */
     assert_eq!(t.props.cell_margins.left_twips, Some(108));
     let borders = t.props.borders.expect("two edges");
-    assert_eq!(borders.top.map(|s| s.size_eighth_pt), Some(48));
+    assert_eq!(borders.top.map(|s| s.size_eighth_pt), Some(96));
     assert_eq!(borders.inside_h.map(|s| s.style), Some(BorderStyle::None));
     assert_eq!(borders.left, None);
     assert!(!t.rows[0].props.header);

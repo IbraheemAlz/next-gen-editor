@@ -334,7 +334,7 @@ paths:
   `point_guard::first_refused`; `rpc_command` checks
   `check_point_fields_for_fuzzing` after every command that can set one.
 - **Border stroke widths and the tab-stop list (issue #503, residue).** Word
-  draws a line 1/4 pt ..= 6 pt (`w:sz` 2..=48 eighths of a point; a
+  draws a line 1/4 pt ..= 12 pt (`w:sz` 2..=96 eighths of a point, #926; a
   `none` / `nil` edge paints nothing, so it may also be 0) and keeps 64 tab
   stops per paragraph: `engine::border_bounds` (`MAX_BORDER_EIGHTH_PT` /
   `MIN_BORDER_EIGHTH_PT`, `border_size_in_bound`, `clamp_border_eighth_pt`,

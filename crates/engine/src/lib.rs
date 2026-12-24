@@ -123,7 +123,7 @@ pub use point_bounds::{
     fit_margins_to_text_area, indent_in_bound, line_spacing_multiple_in_bound, margin_in_bound,
     margins_leave_text_area, paragraph_spacing_in_bound, tab_position_in_bound,
 };
-/// Issue #503 (residue) - Word's 2..=48 eighth-point border stroke width.
+/// Issue #503 (residue) - Word's 2..=96 eighth-point border stroke width.
 mod border_bounds;
 pub use border_bounds::{
     MAX_BORDER_EIGHTH_PT, MIN_BORDER_EIGHTH_PT, border_size_in_bound, border_size_range,

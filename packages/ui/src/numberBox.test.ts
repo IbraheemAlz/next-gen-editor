@@ -87,7 +87,7 @@ describe('the width of the border pen', () => {
 
     it("stays inside Word's range", () => {
         expect(penWidth(1)).toBe(2);
-        expect(penWidth(99)).toBe(48);
+        expect(penWidth(99)).toBe(96);
         expect(penWidth(NaN)).toBe(4);
     });
 });

@@ -9,7 +9,7 @@
 //!
 //! | command | field | accepted |
 //! | --- | --- | --- |
-//! | `SetCellBorders` / `SetParagraphBorders` | `borders.{top,left,bottom,right}.size_eighth_pt` | `2 ..= 48` for a drawn line, `0 ..= 48` for style `None` |
+//! | `SetCellBorders` / `SetParagraphBorders` | `borders.{top,left,bottom,right}.size_eighth_pt` | `2 ..= 96` for a drawn line, `0 ..= 96` for style `None` |
 //! | `SetPageBorders` (issue #865) | `borders.size_eighth_pt` | the same, by `borders.style` |
 //!
 //! A value outside is refused with `Event::Error { kind: OutOfRange }`
