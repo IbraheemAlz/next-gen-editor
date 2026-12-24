@@ -474,6 +474,45 @@ describe('other paper through the caret reveal (#1112)', () => {
     });
 });
 
+describe('text that an edit leaves selected (#1451)', () => {
+    const line = (y: number) => ({ x: 90, y, w: 400, h: 20 });
+    const FIRST = pageTop(2) + FIRST_LINE;
+    const END = pageTop(9) + 500;
+    /** Two pages down in a text of ten, all of page 2 to 9 selected. */
+    const selected = async (extra: Record<string, unknown>) => {
+        const h = await mount((p) => selectionChanged(pageTop(p) + FIRST_LINE));
+        paint(h.viewport, 10);
+        emit(selectionChanged(pageTop(4), { reveal_caret: false }));
+        h.viewport.wheelTo(pageTop(4));
+        await later();
+        emit(selectionChanged(END, { rects: [line(FIRST), line(END)], ...extra }));
+        await later(150);
+        return h;
+    };
+
+    it('leaves the view on the part it shows, when it was an Undo or a sort', async () => {
+        const h = await selected({ document_revision: 2 });
+        expect(h.viewport.scrollTop).toBe(pageTop(4));
+        h.dispose();
+    });
+
+    it('goes to its end when a key selected it', async () => {
+        const h = await selected({ document_revision: 1 });
+        expect(h.viewport.scrollTop).toBe(END + 20 + CARET_REVEAL_MARGIN_PX - CLIENT_H);
+        h.dispose();
+    });
+
+    it('goes to where it begins when nothing of it shows', async () => {
+        const rects = [line(pageTop(6)), line(END)];
+        const h = await selected({ document_revision: 2, rects });
+        expect(h.viewport.scrollTop).toBe(pageTop(6) + 20 + CARET_REVEAL_MARGIN_PX - CLIENT_H);
+        /* The next letter is typed at a caret again. */
+        emit(selectionChanged(END, { document_revision: 3 }));
+        expect(h.viewport.scrollTop).toBe(END + 20 + CARET_REVEAL_MARGIN_PX - CLIENT_H);
+        h.dispose();
+    });
+});
+
 describe('pageCount() / caretPage() (#850)', () => {
     it('counts the pages laid out so far and says whether that is all of them', async () => {
         const h = await mount((p) => selectionChanged(pageTop(p) + FIRST_LINE));

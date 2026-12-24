@@ -210,6 +210,28 @@ fn undo_and_redo_go_where_the_step_was() {
     go(&mut e, Command::Redo, 6);
 }
 
+/// Text that is selected again from a laid-out page to one far behind it: the
+/// window goes to where it begins, and nothing more is laid out.
+#[test]
+fn an_undo_of_a_long_deletion_shows_where_it_begins() {
+    let mut e = opened(lines(3_000));
+    let (begins, _) = told(&caret_at(&mut e, 60, 0));
+    select(&mut e, bpos_top(60, 0), bpos_top(2_500, 0));
+    let delete = Command::DeleteAtCaret {
+        forward: true,
+        by_word: false,
+    };
+    apply(&mut e, delete);
+    caret_at(&mut e, 0, 0);
+    from_the_top(&mut e);
+    let depth = e.lazy_layout.min_target_y;
+    let reply = apply(&mut e, Command::Undo);
+    assert_eq!(caret_block(&e), 2_500);
+    assert_eq!(told(&reply), (begins, true));
+    assert!(e.selection_goes_on());
+    assert_eq!(e.lazy_layout.min_target_y, depth);
+}
+
 /// The words in front of the caret get longer: its line is pages further down.
 #[test]
 fn replacing_takes_the_pages_with_it() {

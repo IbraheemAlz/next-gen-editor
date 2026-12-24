@@ -472,9 +472,6 @@ impl Engine {
         if self.layout_cfg.is_none() {
             return Ok(());
         }
-        if std::env::var_os("TRY_WITHOUT").is_some() {
-            return Ok(());
-        } // TEMPORARY
         self.ensure_layout_snapshot(self.scale(), false, self.band_target())?;
         let behind = self.is_behind_pages(&sel.caret);
         let goes = match self.lazy_layout.far_end {

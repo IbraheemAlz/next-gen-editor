@@ -108,6 +108,12 @@ export interface EditorState {
      * it in place never scrolls.
      */
     caretRevealSeq: Accessor<number>;
+    /**
+     * Issue #1451 — whether the last such event told of text that an edit left
+     * selected: an Undo, a sort. The user was not on the way to the selection's
+     * end then, and a host shows the selection, not the caret.
+     */
+    revealsSelection: Accessor<boolean>;
     /** Per-line selection rectangles in device px. */
     rects: Accessor<Rect[]>;
     /** Resolved text attributes at the caret. */
@@ -1020,6 +1026,7 @@ export function createEditorState(): EditorState {
     const [selection, setSelection] = createSignal<LogicalRange | undefined>(undefined);
     const [caret, setCaret] = createSignal<Rect | undefined>(undefined);
     const [caretRevealSeq, setCaretRevealSeq] = createSignal(0);
+    const [revealsSelection, setRevealsSelection] = createSignal(false);
     const [rects, setRects] = createSignal<Rect[]>([]);
     const [attrsAtCaret, setAttrsAtCaret] = createSignal<TextAttrs | undefined>(undefined);
     const [attrsMixed, setAttrsMixed] = createSignal<AttrsMixed | undefined>(undefined);
@@ -1145,8 +1152,12 @@ export function createEditorState(): EditorState {
                     revision: evt.document_revision,
                 };
                 const moved = caretMoved(lastPlacement, placement);
+                const edited = lastPlacement?.revision !== placement.revision;
                 lastPlacement = placement;
-                if (evt.reveal_caret === true && moved) setCaretRevealSeq((n) => n + 1);
+                if (evt.reveal_caret === true && moved) {
+                    setRevealsSelection(edited && evt.rects.length > 0);
+                    setCaretRevealSeq((n) => n + 1);
+                }
                 break;
             }
             case 'COMPOSITION_UPDATED': {
@@ -1165,7 +1176,10 @@ export function createEditorState(): EditorState {
                 };
                 const moved = caretMoved(lastPlacement, placement);
                 lastPlacement = placement;
-                if (moved) setCaretRevealSeq((n) => n + 1);
+                if (moved) {
+                    setRevealsSelection(false);
+                    setCaretRevealSeq((n) => n + 1);
+                }
                 break;
             }
             case 'UNDO_STATE_CHANGED': {
@@ -1214,6 +1228,7 @@ export function createEditorState(): EditorState {
         selection,
         caret,
         caretRevealSeq,
+        revealsSelection,
         rects,
         attrsAtCaret,
         attrsMixed,
