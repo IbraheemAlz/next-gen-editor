@@ -21,6 +21,7 @@ test('a button says when only a part of the selection has it', async ({ page }) 
         await page.keyboard.press('ControlOrMeta+a');
         await settle(page);
         await expect(button, `${name}: in part`).toHaveAttribute('data-mixed', 'true');
+        await expect(button, 'and a screen reader says so').toHaveAttribute('aria-pressed', 'mixed');
 
         await button.click();
         await settle(page);

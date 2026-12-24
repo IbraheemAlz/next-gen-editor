@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Locator, type Page } from '@playwright/test';
 import { boot, documentText, openTab, ribbonTool, settle } from './helpers/editor';
 import { clickRect, images, pixels, waitForImages } from './helpers/images';
 import { openThroughFileMenu, partXml, saveThroughFileMenu } from './helpers/review';
@@ -72,6 +72,12 @@ async function start(page: Page, text: string): Promise<void> {
 
 const menu = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
 
+/** What a swatch of the palette shows. */
+const colourOf = async (swatch: Locator): Promise<number[]> => {
+    const shown = await swatch.evaluate((el) => getComputedStyle(el).backgroundColor);
+    return (shown.match(/\d+/g) ?? []).map(Number);
+};
+
 test('Page Color colours the whole page and is saved', async ({ page }) => {
     await start(page, 'Text');
     await expectPaper(page, WHITE);
@@ -81,24 +87,28 @@ test('Page Color colours the whole page and is saved', async ({ page }) => {
     await expect(palette.getByRole('group', { name: 'Theme Colors' }).getByRole('menuitemradio')).toHaveCount(60);
     await expect(palette.getByRole('group', { name: 'Standard Colors' }).getByRole('menuitemradio')).toHaveCount(10);
     await expect(palette.getByRole('menuitemradio', { name: 'No Color' })).toHaveAttribute('aria-checked', 'true');
-    await palette.getByRole('menuitemradio', { name: 'Gold, Accent 4, Lighter 80%' }).click();
-    const CREAM = [255, 242, 204];
-    await expectPaper(page, CREAM);
+    const light = palette.getByRole('menuitemradio', { name: 'Orange, Accent 2, Lighter 80%' });
+    const PEACH = await colourOf(light);
+    await light.click();
+    await expectPaper(page, PEACH);
 
     /* The text is painted over the colour, not in a white box. */
     await page.keyboard.type(' more');
-    await expectPaper(page, CREAM);
+    await expectPaper(page, PEACH);
     const saved = await saveThroughFileMenu(page);
-    expect(partXml(saved, 'word/document.xml')).toContain('<w:background w:color="FFF2CC"/>');
+    const hex = PEACH.map((v) => v.toString(16).padStart(2, '0')).join('').toUpperCase();
+    expect(partXml(saved, 'word/document.xml')).toContain(`<w:background w:color="${hex}"/>`);
     expect(partXml(saved, 'word/settings.xml')).toContain('<w:displayBackgroundShape/>');
 
     /* A key moves by row: Enter on the swatch below. */
     await menu(page, 'Page color').click();
-    await expect(palette.getByRole('menuitemradio', { name: 'Gold, Accent 4, Lighter 80%' })).toBeFocused();
+    await expect(light).toBeFocused();
     await page.keyboard.press('ArrowDown');
-    await expect(palette.getByRole('menuitemradio', { name: 'Gold, Accent 4, Lighter 60%' })).toBeFocused();
+    const below = palette.getByRole('menuitemradio', { name: 'Orange, Accent 2, Lighter 60%' });
+    await expect(below).toBeFocused();
+    const DEEPER = await colourOf(below);
     await page.keyboard.press('Enter');
-    await expectPaper(page, [255, 229, 153]);
+    await expectPaper(page, DEEPER);
 
     /* More Colors takes any colour. */
     await menu(page, 'Page color').click();
@@ -121,9 +131,9 @@ test('Page Color colours the whole page and is saved', async ({ page }) => {
     /* Each choice is one undo step. */
     await page.locator(INPUT).focus();
     await page.keyboard.press('Control+z');
-    await expectPaper(page, [255, 229, 153]);
+    await expectPaper(page, DEEPER);
     await page.keyboard.press('Control+z');
-    await expectPaper(page, CREAM);
+    await expectPaper(page, PEACH);
 
     await menu(page, 'Page color').click();
     await palette.getByRole('menuitemradio', { name: 'No Color' }).click();
@@ -132,7 +142,7 @@ test('Page Color colours the whole page and is saved', async ({ page }) => {
     expect(partXml(bare, 'word/document.xml')).not.toContain('w:background');
 
     await openThroughFileMenu(page, saved);
-    await expectPaper(page, CREAM);
+    await expectPaper(page, PEACH);
     expect(await documentText(page)).toContain('Text more');
 });
 

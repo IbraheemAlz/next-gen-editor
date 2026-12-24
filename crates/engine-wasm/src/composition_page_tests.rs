@@ -282,6 +282,34 @@ fn lines_columns_and_pages_behind_are_those_of_the_commit() {
     check(&mut e, "xy", "in front of a page break");
 }
 
+/// Issue #1055 — a paragraph that is laid out again with the numbers of its
+/// pages: composed text moves them like typed text, and one more layout with
+/// the new numbers is enough.
+#[test]
+fn page_numbers_in_the_text_are_those_of_the_commit() {
+    let words = |n: usize| {
+        let words = "words in front ".repeat(n);
+        format!("<w:r><w:t xml:space=\"preserve\">{words}</w:t></w:r>")
+    };
+    let number = "<w:fldSimple w:instr=\"PAGE\"><w:r><w:t>99999</w:t></w:r></w:fldSimple>";
+    let long = [words(30), number.into(), words(60), number.into(), words(9)].concat();
+    let mut e = small_pages(&[p("first"), format!("<w:p>{long}</w:p>")].concat(), "");
+    park(&mut e, 1, 5);
+    begin(&mut e);
+    for text in ["more", &"more text ".repeat(40)] {
+        compose(&mut e, text);
+        e.ensure_layout_snapshot(e.scale(), true, None)
+            .expect("layout");
+        let snap = e.layout_snapshot.borrow();
+        let snap = snap.as_ref().expect("laid out");
+        let notes = &snap.info.degradations;
+        assert!(notes.is_empty(), "{notes:?}");
+        same(&on_the_pages(&snap.pages), &shown(&e), "made from the last");
+    }
+    end(&mut e, false);
+    check(&mut e, &"more text ".repeat(40), "in front of page numbers");
+}
+
 #[test]
 fn what_the_composed_text_replaces_leaves_the_page() {
     let texts = ["The first one", "the second", "the third", "the last"];

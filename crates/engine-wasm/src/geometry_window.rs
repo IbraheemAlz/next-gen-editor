@@ -43,10 +43,7 @@ impl Engine {
     /// The lines around the text an IME composes, on the page as it looks
     /// while composing. The offsets are those of `shown`, the document of that
     /// page.
-    pub(super) fn geometry_composing(
-        &self,
-        shown: &Composed,
-    ) -> Result<Vec<LineGeom>, Box<Event>> {
+    pub(super) fn geometry_composing(&self, shown: &Composed) -> Result<Vec<LineGeom>, Box<Event>> {
         let display = match self.story_lines(true)? {
             Some(lines) => lines,
             None => self.lines_of_pages(true, |s| s.pages_at(&shown.start.path))?,

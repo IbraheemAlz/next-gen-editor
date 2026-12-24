@@ -86,17 +86,39 @@ export function attachPointer(
 
     /* Client coords → this page's LOCAL engine device pixels (origin at
        the page's top-left). `HIT_TEST_IN_PAGE` adds the page's real
-       accumulated top offset engine-side. `e.clientY - r.top`
-       legitimately exceeds the canvas height (or goes negative) when a
-       `setPointerCapture` drag wanders onto a neighbouring canvas — the
-       overshoot maps onto the adjacent page because the CSS inter-page
-       gap mirrors the engine's `PAGE_GAP_PT`. */
+       accumulated top offset engine-side. A drag leaves the page: its
+       place is `dragPlace`. */
     const toLocal = (e: PointerEvent | MouseEvent): Point => {
         const r = canvas.getBoundingClientRect();
         const dpr = deviceRatio();
         return {
             x: (e.clientX - r.left) * dpr,
             y: (e.clientY - r.top) * dpr,
+        };
+    };
+
+    /* Issue #1178 — where a drag is, the pointer being captured by the page it
+       began on: the page under it (in the gap the nearer one) and the place
+       from THAT page's corner. The cards are centred over each other, so a
+       landscape page begins further left than a portrait one. A header, a
+       note, a text box is on its page alone. */
+    const dragPlace = (e: MouseEvent): { page: number; at: Point } => {
+        if (activeStoryForKeys()) return { page: pageIdx, at: toLocal(e) };
+        let card = canvas.closest<HTMLElement>('.editor-page');
+        let box = canvas.getBoundingClientRect();
+        const away = (r: DOMRect): number =>
+            Math.max(r.top - e.clientY, e.clientY - r.bottom, 0);
+        const down = e.clientY > box.bottom;
+        while (card && away(box) > 0) {
+            const next = down ? card.nextElementSibling : card.previousElementSibling;
+            const there = next?.getBoundingClientRect();
+            if (!(next instanceof HTMLElement) || !there || away(there) >= away(box)) break;
+            [card, box] = [next, there];
+        }
+        const dpr = deviceRatio();
+        return {
+            page: Number(card?.dataset.pageIndex ?? pageIdx),
+            at: { x: (e.clientX - box.left) * dpr, y: (e.clientY - box.top) * dpr },
         };
     };
 
@@ -162,21 +184,25 @@ export function attachPointer(
        shift-click enters the queue behind it and replaces the EXTENDED
        selection. The old HIT_TEST_IN_PAGE → (await) → EXTEND_SELECTION
        let that keystroke execute against the pre-extension selection. */
-    const extendTo = (at: Point): void => {
+    const extendTo = (e: MouseEvent): void => {
         void client
-            .dispatch({ type: 'EXTEND_SELECTION_TO_POINT', page: pageIdx, at })
-            .catch((e: unknown) => {
-                console.error('extendSelection failed', e);
+            .dispatch({ type: 'EXTEND_SELECTION_TO_POINT', ...dragPlace(e) })
+            .catch((err: unknown) => {
+                console.error('extendSelection failed', err);
             });
     };
 
     /* Issue #598 — select whole units from the one under `from` to the
-       one under `to`, single-hop and posted synchronously like extendTo. */
-    const selectUnits = (unit: SelectionUnit, from: Point, to: Point): void => {
+       one under the pointer, single-hop and posted synchronously like
+       extendTo. The command knows one page, whose top both heights count
+       from; sideways the engine takes a place as counted from the page it is
+       on. */
+    const selectUnits = (unit: SelectionUnit, from: Point, e: MouseEvent): void => {
+        const to = { x: dragPlace(e).at.x, y: toLocal(e).y };
         void client
             .dispatch({ type: 'SELECT_UNITS_IN_PAGE', page: pageIdx, from, to, unit })
-            .catch((e: unknown) => {
-                console.error('selectUnits failed', e);
+            .catch((err: unknown) => {
+                console.error('selectUnits failed', err);
             });
     };
 
@@ -383,7 +409,7 @@ export function attachPointer(
            put, caret jumps to the hit position) instead of resetting
            it. UX_BEHAVIOR_SPEC §IV.7. */
         if (e.shiftKey) {
-            extendTo(toLocal(e));
+            extendTo(e);
             return true;
         }
         press = { reply: placeCaret(toLocal(e)), x: e.clientX, y: e.clientY };
@@ -399,10 +425,10 @@ export function attachPointer(
             return;
         }
         if (unitGesture) {
-            selectUnits(unitGesture.unit, unitGesture.from, toLocal(e));
+            selectUnits(unitGesture.unit, unitGesture.from, e);
             return;
         }
-        extendTo(toLocal(e));
+        extendTo(e);
     };
 
     /* Phase 3 (#39) — what a double-click does where it lands (the Word
@@ -453,7 +479,7 @@ export function attachPointer(
         if (unit === 'Word' && doubleClickRoute(e).kind !== 'word') return;
         const from = toLocal(e);
         unitGesture = { unit, from };
-        selectUnits(unit, from, from);
+        selectUnits(unit, from, e);
     };
 
     const onPointerUp = (e: PointerEvent): void => {

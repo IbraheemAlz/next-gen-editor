@@ -332,7 +332,7 @@ impl Rule {
 
 /// `css` without its comments and the `<!--` and `-->` old pages (and Word)
 /// put around a sheet.
-fn without_comments(css: &str) -> String {
+pub(crate) fn without_comments(css: &str) -> String {
     let mut out = String::with_capacity(css.len());
     let mut rest = css;
     while let Some(at) = rest.find("/*") {
@@ -350,7 +350,7 @@ fn without_comments(css: &str) -> String {
 }
 
 /// A block whose `{` was just read, and what stands behind its `}`.
-fn split_block(css: &str) -> (&str, &str) {
+pub(crate) fn split_block(css: &str) -> (&str, &str) {
     let mut depth = 0usize;
     let mut at = 0;
     while let Some(rel) = find_css(&css[at..], |b| matches!(b, b'{' | b'}')) {

@@ -52,6 +52,7 @@ export const UnderlineStyleDropdown: Component<UnderlineStyleDropdownProps> = (p
         const attrs = state.attrsAtCaret();
         return attrs ? attrs.underline !== 'None' : false;
     };
+    const isMixed = () => state.attrsMixed()?.underline === true;
 
     /* Issue #286 — engine-side toggle; `lastStyle` is what turns ON. */
     const applyToggle = async () => {
@@ -76,9 +77,9 @@ export const UnderlineStyleDropdown: Component<UnderlineStyleDropdownProps> = (p
                 class="nge-btn nge-btn--icon"
                 type="button"
                 aria-label="Underline"
-                aria-pressed={isActive()}
+                aria-pressed={isMixed() ? 'mixed' : isActive()}
                 data-active={isActive()}
-                data-mixed={state.attrsMixed()?.underline === true}
+                data-mixed={isMixed()}
                 disabled={gate.locked()}
                 title={gate.title(withShortcut('Underline', 'underline'))}
                 onClick={() => void applyToggle()}

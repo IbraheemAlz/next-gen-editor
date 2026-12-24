@@ -50,6 +50,7 @@ const COMMENTS: (keyof EditorCommands)[] = [
     'deleteComment',
     'resolveComment',
     'replyToComment',
+    'editComment',
 ];
 /** Dispatch only exempt commands (or none): never locked by protection. */
 const ALWAYS_OPEN: (keyof EditorCommands)[] = [
@@ -138,13 +139,11 @@ describe('commandRefusal (#449)', () => {
     });
 
     it('a class the mode admits in the body only is refused as a story, naming the mode', () => {
-        const refusal = commandRefusal(mode('trackedChanges', true), 'INSERT_COMMENT');
+        const refusal = commandRefusal(mode('forms', true), 'INSERT_TEXT');
         expect(refusal?.kind).toBe('story');
         expect(refusal?.title).toBe(
-            'Not available inside headers, footers, notes and text boxes: this document is protected (tracked changes only)',
+            'Not available inside headers, footers, notes and text boxes: this document is protected (filling in forms)',
         );
-        expect(commandRefusal(mode('forms', true), 'INSERT_TEXT')?.kind).toBe('story');
-        expect(commandRefusal(mode('comments', true), 'INSERT_COMMENT')?.kind).toBe('story');
     });
 
     it('the mode check comes first: a story under read-only is a mode refusal (the gate order)', () => {
@@ -228,10 +227,11 @@ describe('methodRefusal (#449)', () => {
         expect(methodRefusal(mode('forms'), 'splitParagraph')).toBeUndefined();
     });
 
-    it('inside a story comments are locked even where the mode admits them', () => {
+    it('inside a story comments answer to the mode as in the body (#1166)', () => {
         for (const method of COMMENTS) {
-            expect(methodRefusal(mode('trackedChanges', true), method)?.kind, method).toBe('story');
-            expect(methodRefusal(mode('comments', true), method)?.kind, method).toBe('story');
+            expect(methodRefusal(mode('trackedChanges', true), method), method).toBeUndefined();
+            expect(methodRefusal(mode('comments', true), method), method).toBeUndefined();
+            expect(methodRefusal(mode('readOnly', true), method)?.kind, method).toBe('mode');
         }
         expect(methodRefusal(mode('forms', true), 'insertText')?.kind).toBe('story');
     });
@@ -330,8 +330,15 @@ describe('createEditorState().protectionRefusal (#449)', () => {
                 }),
             );
             expect(state.protectionRefusal('toggleFormatting')).toBeUndefined();
-            expect(state.protectionRefusal('insertComment')?.kind).toBe('story');
+            expect(state.protectionRefusal('replyToComment')).toBeUndefined();
             expect(state.protectionRefusal('exitHeaderFooter')).toBeUndefined();
+            emit(
+                selectionChanged({
+                    protection: 'forms',
+                    editing_story: { kind: 'HEADER', section: 0, slot: 'DEFAULT' },
+                }),
+            );
+            expect(state.protectionRefusal('insertText')?.kind).toBe('story');
 
             /* A document without protection (a new document, or the
                restriction gone) unlocks everything. */

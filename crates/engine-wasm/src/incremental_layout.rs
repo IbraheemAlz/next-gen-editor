@@ -43,7 +43,9 @@ pub(super) struct LayoutMemory {
 
 /// Everything a layout is made of besides the wrap plan and its depth.
 struct Inputs {
+    /// What is laid out ([`live_fields::LiveDoc::laid`]).
     doc: DocumentTree,
+    live: live_fields::LiveDoc,
     sections: Vec<engine::Section>,
     bands: Vec<(engine::HeaderFooterRefs, engine::HeaderFooterRefs)>,
     markers: HashMap<engine::NoteAnchor, String>,
@@ -405,6 +407,8 @@ impl Inputs {
     fn same_beside_blocks(&self, other: &Self) -> bool {
         let Self {
             doc,
+            /* Its blocks are compared as those of `doc`. */
+            live: _,
             sections: _,
             bands: _,
             markers,
@@ -1131,7 +1135,12 @@ impl Engine {
         with_composition: bool,
         target_y: Option<f32>,
     ) -> Result<Option<Laid>, Box<Event>> {
-        let Some(inputs) = self.layout_inputs(scale, with_composition) else {
+        let live = || {
+            let doc = self.layout_doc(with_composition);
+            self.live_fields.borrow().over(doc)
+        };
+        let live = (!self.field_code_view).then(live);
+        let Some(inputs) = live.and_then(|live| self.layout_inputs(scale, live)) else {
             self.layout_memory.take();
             return Ok(None);
         };
@@ -1141,10 +1150,11 @@ impl Engine {
         let last = last.filter(|_| !FULL_LAYOUTS.with(std::cell::Cell::get));
         let mut reuse = Reuse::new(inputs, last);
         let (mut target_y, mut lost) = (target_y, None);
+        let mut round = 0;
         loop {
-            let doc = reuse.inputs.doc.clone();
+            let live = reuse.inputs.live.clone();
             let built = self.build_pages_with(
-                doc,
+                &live,
                 scale,
                 target_y,
                 FieldMode::Resolved,
@@ -1153,7 +1163,22 @@ impl Engine {
             )?;
             if !reuse.is_lost() {
                 match reuse.finish(built) {
-                    Ok((mut laid, memory)) => {
+                    Ok((mut laid, mut memory)) => {
+                        /* Issue #1055 — once more, with the values these
+                        pages ask for; only their paragraphs changed. */
+                        let settled = self.settle_live_fields(&live, &mut laid.info, round);
+                        let next = settled.and_then(|live| self.layout_inputs(scale, live));
+                        if let Some(inputs) = next {
+                            if let Some(pass) = memory.as_mut().and_then(|m| m.passes.last_mut()) {
+                                pass.pages = laid.pages;
+                                pass.paths = laid.paths;
+                                pass.facts = laid.facts;
+                            }
+                            reuse = Reuse::new(inputs, memory);
+                            round += 1;
+                            continue;
+                        }
+                        self.live_fields.borrow_mut().keep(&live);
                         laid.info.degradations.extend(lost);
                         *self.layout_memory.borrow_mut() = memory;
                         return Ok(Some(laid));
@@ -1179,17 +1204,14 @@ impl Engine {
         }
     }
 
-    /// What the screen layout is made of, `None` for one the module does not
-    /// cover.
-    fn layout_inputs(&self, scale: f32, with_composition: bool) -> Option<Inputs> {
-        if self.field_code_view {
-            return None;
-        }
+    /// What the screen layout of `live` is made of, `None` for one the module
+    /// does not cover.
+    fn layout_inputs(&self, scale: f32, live: live_fields::LiveDoc) -> Option<Inputs> {
         let cfg = self.layout_cfg.clone()?;
         if !self.fonts.contains_key(&cfg.font_id) {
             return None;
         }
-        let doc = self.layout_doc(with_composition);
+        let doc = live.laid.clone();
         let sections = doc.effective_sections();
         if sections.iter().any(|s| s.line_numbering.is_some())
             || !doc.each_page_note_numbering().is_empty()
@@ -1218,6 +1240,7 @@ impl Engine {
             story_band: self.story_band_skip(),
             active_empty_part: self.active_empty_part(),
             doc,
+            live,
             sections,
             cfg,
             counts_pages,

@@ -1,10 +1,9 @@
-//! Issue #643 — where Arabic and Latin text meet, one place of the text has
-//! two places on the page, one at each end of the Arabic word. Up, Down,
-//! PageUp and PageDown go from the one the caret is drawn at. (They went from
-//! the left one, so the caret jumped sideways with the first press.)
+//! Issue #643 — where a step of the caret starts and ends.
 
 use super::*;
+use crate::review_record_tests::{open, p};
 use crate::story_tab_tests::apply;
+use format_docx::test_fixtures as fixtures;
 
 fn caret_x(evt: &Event) -> f32 {
     match evt {
@@ -13,6 +12,9 @@ fn caret_x(evt: &Event) -> f32 {
     }
 }
 
+/// Where Arabic and Latin text meet, one place of the text has two places on
+/// the page, one at each end of the Arabic word. (Up and Down went from the
+/// left one, so the caret jumped sideways with the first press.)
 #[test]
 fn a_first_step_down_goes_from_where_the_caret_is_drawn() {
     let line = "the line under it has a place for every column there is";
@@ -43,5 +45,30 @@ fn a_first_step_down_goes_from_where_the_caret_is_drawn() {
             (x - seam).abs() < 8.0,
             "{direction:?}: from {seam} to {x}, {evt:?}"
         );
+    }
+}
+
+/// With the field codes shown a field is crossed in one step, and a step back
+/// into the paragraph above ends in front of the field, not behind it.
+#[test]
+fn a_step_back_over_a_field_of_the_paragraph_above_ends_in_front_of_it() {
+    let result = "<w:r><w:t>page 12</w:t></w:r>";
+    let field = format!("<w:fldSimple w:instr=\"REF here\">{result}</w:fldSimple>");
+    let see = "<w:r><w:t xml:space=\"preserve\">see </w:t></w:r>";
+    let body = format!("<w:p>{see}{field}</w:p>{}", p("next"));
+    let mut e = open(&fixtures::settings_docx(&body, "", "", ""));
+    apply(&mut e, Command::SetFieldCodeView { enabled: true });
+    let at = bpos_top(1, 0);
+    let (start, end) = (at.clone(), at.clone());
+    let range = BridgeLogicalRange { start, end };
+    apply(&mut e, Command::SetSelection { range, caret: at });
+    let extend = false;
+    for (direction, to) in [
+        (MoveDirection::WordLeft, bpos_top(0, 4)),
+        (MoveDirection::WordRight, bpos_top(0, 11)),
+    ] {
+        apply(&mut e, Command::MoveCaret { direction, extend });
+        let caret = e.selection.as_ref().map(|s| s.caret.clone());
+        assert_eq!(caret, Some(to), "{direction:?}");
     }
 }
