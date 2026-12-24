@@ -94,10 +94,10 @@ mod export_report;
 mod field_layout;
 /// Issue #445 — the password of the open document's file.
 mod file_password;
-/// Issue #1261 — the formatting marks on the screen's pages.
-mod format_marks;
 /// Issue #1105 — floating objects between letters that are deleted.
 mod floating_delete;
+/// Issue #1261 — the formatting marks on the screen's pages.
+mod format_marks;
 /// Issue #898 — the caret in a formula, and what the keys do there.
 mod formula_edit;
 /// Issue #922 — line geometry of the pages a question is about.
