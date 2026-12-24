@@ -79,10 +79,14 @@ mod block_remap;
 mod block_tally_tests;
 pub mod chart;
 pub mod content_control;
+mod control_copy;
 pub mod control_date;
+mod control_locks;
+mod control_split;
 /// Issue #1190 — content controls whose value stands in a data part.
 pub mod data_binding;
 pub use block_remap::CellMove;
+pub use control_locks::{TableTouch, Touch};
 /// Issue #801 — character styles (`<w:rStyle>`): the table, the built-in
 /// ones, the toggle rule, linked halves.
 pub mod char_styles;
@@ -558,6 +562,7 @@ pub use typing_format::TypingFormat;
 /// Issue #757 — Backspace over every cell of a table deletes the table.
 #[cfg(test)]
 mod whole_table_delete_tests;
+use control_split::ControlCut;
 pub use nesting::{
     MAX_TABLE_NESTING, MAX_TEXT_BOX_NESTING, NestingExcess, NestingKind, blocks_nesting_excess,
     fit_fragment_at, flatten_tables_beyond, for_each_paragraph_nested, max_cell_depth,
@@ -613,6 +618,7 @@ pub mod html;
 mod html_cell_text;
 /// Issue #801 — a run's character style across the HTML clipboard.
 mod html_char_style;
+pub mod html_control;
 /// Issue #1042 — the class rules of a page's style sheets.
 mod html_css;
 /// Issue #1002 — a field across the HTML clipboard.
@@ -3071,13 +3077,14 @@ impl SourceMarkup {
     /// Split for [`Paragraph::split_at`] at byte `at` of a text `old_len`
     /// bytes long. The left half keeps the paragraph identity
     /// (`w14:paraId` / `w14:textId`) unless all the text is in the right one;
-    /// the other gets the remaining attributes (rsids) only. Markers at the
-    /// split point stay left, but for the element of a break that stands
-    /// there: the character goes right.
-    pub fn split_at(
+    /// the other gets the remaining attributes (rsids) only. Where the
+    /// markers go, and what becomes of a content control that is cut, is
+    /// [`control_split::part`]'s to say.
+    pub(crate) fn split_at(
         slot: &Option<Box<Self>>,
         old_len: u32,
         at: u32,
+        cut: ControlCut,
     ) -> (Option<Box<Self>>, Option<Box<Self>>) {
         let Some(m) = slot.as_deref() else {
             return (None, None);
@@ -3115,16 +3122,7 @@ impl SourceMarkup {
                     });
                 }
             }
-            for mk in &m.markers {
-                if mk.at < at || (mk.at == at && mk.role != MarkerRole::Break) {
-                    left.markers.push(mk.clone());
-                } else {
-                    right.markers.push(SourceMarker {
-                        at: mk.at - at,
-                        ..mk.clone()
-                    });
-                }
-            }
+            (left.markers, right.markers) = control_split::part(&m.markers, at, cut);
         } else {
             /* Stale offsets: nothing offset-anchored can travel. */
             left.text_len = STALE_TEXT_LEN;
@@ -3191,13 +3189,16 @@ impl SourceMarkup {
         }
         out.runs.extend(h.runs.iter().cloned());
         out.markers.extend(h.markers.iter().cloned());
-        let between = |mk: &&SourceMarker| mk.role.stands_between_runs();
-        let nothing_between = out
+        out.markers.extend(t.markers.iter().map(|mk| SourceMarker {
+            at: mk.at + head_len,
+            ..mk.clone()
+        }));
+        control_split::rejoin(&mut out.markers, h.markers.len(), head_len);
+        let mut between = out
             .markers
             .iter()
-            .filter(between)
-            .all(|mk| mk.at < head_len)
-            && t.markers.iter().filter(between).all(|mk| mk.at > 0);
+            .filter(|mk| mk.role.stands_between_runs());
+        let nothing_between = between.all(|mk| mk.at != head_len);
         for r in &t.runs {
             let r = SourceRun {
                 start: r.start + head_len,
@@ -3218,12 +3219,6 @@ impl SourceMarkup {
                 Some(h) => h.end = r.end,
                 None => out.runs.push(r),
             }
-        }
-        for mk in &t.markers {
-            out.markers.push(SourceMarker {
-                at: mk.at + head_len,
-                ..mk.clone()
-            });
         }
         Some(Box::new(out))
     }
@@ -3271,9 +3266,9 @@ pub enum BodyFragment {
 ///
 /// Travel rules mirror the paragraph mark: a split keeps `before` on the
 /// left half and `after` on the right (the envelope keeps wrapping both),
-/// a merge keeps the head's `before` and the tail's `after`, and
-/// clipboard fragments carry none (a paste never transplants a content
-/// control's envelope).
+/// a merge keeps the head's `before` and the tail's `after`, and of a
+/// clipboard fragment only the content controls it holds whole go along
+/// ([`control_copy`]).
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
 #[serde(default)]
 pub struct BodyPassthrough {
@@ -4565,10 +4560,9 @@ pub struct Field {
 /// `<w:ffData>` (a `FORMTEXT` with a result), rsids, the instruction runs
 /// with their spacing — and its end run.
 ///
-/// Verified: the writer uses the bytes only while the field's live
-/// `instruction` still equals the one they produced; an edited
-/// instruction regenerates the standard complex form. The result runs in
-/// between always regenerate from the text.
+/// `instruction` is what the bytes say, the field's own one what they have to
+/// say: the writer puts the letters that differ into them (issue #274). The
+/// result runs in between always regenerate from the text.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
 #[serde(default)]
 pub struct FieldSource {
@@ -6626,26 +6620,43 @@ impl Paragraph {
 
     /// Split into `[0, at)` and `[at, len)`. Spans straddling `at` are split.
     pub fn split_at(&self, at: u32) -> (Paragraph, Paragraph) {
-        self.split_typing(at, self.typing_style_at(at))
+        self.split_controls_too(at, ControlCut::Open)
+    }
+
+    /// [`Self::split_at`] with `cut` for the content controls it goes through.
+    pub(crate) fn split_controls_too(&self, at: u32, cut: ControlCut) -> (Paragraph, Paragraph) {
+        self.split_typing(at, self.typing_style_at(at), cut)
     }
 
     /// [`Self::split_at`] where typing at `at` produces `typed`: the
     /// formatting an empty half's mark takes. Enter passes the document's
     /// answer ([`Self::typing_style_beside_links`]), which knows links.
-    pub(crate) fn split_typing(&self, at: u32, typed: SpanStyle) -> (Paragraph, Paragraph) {
+    pub(crate) fn split_typing(
+        &self,
+        at: u32,
+        typed: SpanStyle,
+        cut: ControlCut,
+    ) -> (Paragraph, Paragraph) {
         let at = self.snap_offset(at);
-        self.split_in_slot(at, self.slot_for_text(at), typed)
+        self.split_in_slot(at, self.slot_for_text(at), typed, cut)
     }
 
     /// [`Self::split_at`] beside an end of a field over several paragraphs: of
     /// the ends at `at`, those in front of `fields[slot]` go left.
     pub(crate) fn split_beside_end(&self, at: u32, slot: usize) -> (Paragraph, Paragraph) {
-        self.split_in_slot(self.snap_offset(at), slot, self.typing_style_at(at))
+        let typed = self.typing_style_at(at);
+        self.split_in_slot(self.snap_offset(at), slot, typed, ControlCut::Open)
     }
 
-    fn split_in_slot(&self, at: u32, slot: usize, typed: SpanStyle) -> (Paragraph, Paragraph) {
+    fn split_in_slot(
+        &self,
+        at: u32,
+        slot: usize,
+        typed: SpanStyle,
+        cut: ControlCut,
+    ) -> (Paragraph, Paragraph) {
         let (markup_left, markup_right) =
-            SourceMarkup::split_at(&self.source_markup, self.text.len() as u32, at);
+            SourceMarkup::split_at(&self.source_markup, self.text.len() as u32, at, cut);
         let mut left = Vec::new();
         let mut right = Vec::new();
         for run in &self.spans {
@@ -12597,6 +12608,7 @@ impl DocumentTree {
         if let Some(joined) = &joined {
             merged.body_xml = joined.body_xml.clone();
         }
+        merged.back_into_line();
         let mut blocks = self.blocks.clone();
         let parent = start.path.parent();
         /* Drop every block strictly after sp up to and including ep,
@@ -12821,7 +12833,17 @@ impl DocumentTree {
         let typed = hidden.typing_style(p, at.offset, &self.char_styles);
         let offset = hidden.visible(p).past_hidden_tail(at.offset);
         let at = LogicalPos { offset, ..at };
-        let (left, mut right) = p.split_typing(at.offset, typed);
+        /* Issue #273 — and the controls of the line it goes through. */
+        let ready = control_split::ready_for_enter(p, p.snap_offset(at.offset));
+        let (p, lifted) = match &ready {
+            Some((p, lifted)) => (p, Some(lifted)),
+            None => (p, None),
+        };
+        let (mut left, mut right) = p.split_typing(at.offset, typed, ControlCut::Enter);
+        self.name_halves(&left, &mut right);
+        if let Some(lifted) = lifted {
+            lifted.stand_around(&mut left, &mut right);
+        }
         /* Issue #277 — Word's "next style" rule: Enter at the very END of a
         paragraph begins the new one in its style's `<w:next>` (Heading 1 ->
         Normal), without the formatting of the old one (issue #294,
@@ -12944,6 +12966,9 @@ impl DocumentTree {
         whose tables would nest past `MAX_TABLE_NESTING` cells at `at` is
         flattened to the room left there (the caret's cells count). Phase 3
         (#40) — no paste may transplant a section break. */
+        let roomy = control_copy::around_some(blocks_in)
+            .then(|| self.with_room_for_controls((&target, offset), blocks_in));
+        let blocks_in = roomy.as_deref().unwrap_or(blocks_in);
         let fitted = crate::nesting::fit_fragment_at(blocks_in, &target);
         let new_text = |b: &Block| match b {
             Block::Paragraph(p) => Block::Paragraph(strip_section_marker(p.clone())),
@@ -14942,12 +14967,10 @@ fn framed_objects_in(block: &Block) -> u32 {
 /// part of the document.
 fn strip_section_marker(mut p: Paragraph) -> Paragraph {
     p.section_end = None;
-    /* Issue #120 — a clipboard fragment never transplants the block-level
-    envelope markup (a content control's `<w:sdt>`, a bookmark) either. */
-    p.body_xml = None;
-    /* Issues #199 / #106 — nor the source paragraph's identity
-    (`w14:paraId`) and rsids: a pasted copy is a new paragraph. */
-    p.source_markup = None;
+    /* Issues #120 / #199 / #106 — nor the markup of its source, its identity
+    (`w14:paraId`) and rsids: a pasted copy is a new paragraph. Of all that
+    only its content controls go along (issue #1088). */
+    control_copy::keep_controls(&mut p);
     /* Issue #262 — nor a tracked change on the source paragraph's mark. */
     p.mark_revisions.clear();
     p

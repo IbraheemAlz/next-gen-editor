@@ -154,6 +154,35 @@ pub(crate) fn remove_handing_over<R: Run>(run: &mut R, n: usize) -> Option<R::It
     Some(gone)
 }
 
+/// Item `new` was put in right beside item `old`, in front of it or behind it:
+/// the envelopes that begin or end with `old` on that side hold `new` too.
+pub(crate) fn put_in_with<R: Run>(run: &mut R, old: usize, new: usize) {
+    let front = new < old;
+    let Some(b) = run.at(old).and_then(|item| item.slot().as_deref_mut()) else {
+        return;
+    };
+    let edge = |f: &BodyFragment| !matches!(f, BodyFragment::Verbatim { .. });
+    let moved: Vec<BodyFragment> = if front {
+        let last = b.before.iter().rposition(edge);
+        last.map(|k| b.before.drain(..=k).collect())
+    } else {
+        let first = b.after.iter().position(edge);
+        first.map(|k| b.after.drain(k..).collect())
+    }
+    .unwrap_or_default();
+    let texts = b.placeholders.clone();
+    if front {
+        for f in &moved {
+            if let BodyFragment::Open { id, .. } = f {
+                b.set_placeholder(*id, None);
+            }
+        }
+        begin_on(run.at(new), &moved, &texts);
+    } else {
+        end_on(run.at(new), &moved);
+    }
+}
+
 /// What a deletion from inside one paragraph to inside a later one takes of
 /// the two.
 #[derive(Debug, Clone, Copy, Default)]
@@ -231,10 +260,17 @@ pub(crate) enum Blocks<'a> {
 }
 
 impl<'a> Blocks<'a> {
-    fn get(self, k: usize) -> Option<&'a Block> {
+    pub(crate) fn get(self, k: usize) -> Option<&'a Block> {
         match self {
             Self::Body(b) => b.get(k),
             Self::Slice(b) => b.get(k),
+        }
+    }
+
+    pub(crate) fn len(self) -> usize {
+        match self {
+            Self::Body(b) => b.len(),
+            Self::Slice(b) => b.len(),
         }
     }
 

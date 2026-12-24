@@ -2182,11 +2182,29 @@ export const ARABIC: Words = {
     'Not available: this table is in a control whose content is locked':
         'غير متوفر: هذا الجدول داخل عنصر تحكم محتواه مقفل',
 
+    /* What a file is */
+    'This document is digitally signed': 'هذا المستند موقّع رقميًا',
+    'This document has macros': 'يحتوي هذا المستند على وحدات ماكرو',
+    'Saving a change removes the signature.': 'يؤدي حفظ أي تغيير إلى إزالة التوقيع.',
+    'They stay in the file. They do not run here.': 'تبقى في الملف، ولا تعمل هنا.',
+    'Dismiss notice about the file': 'إخفاء الإشعار الخاص بالملف',
+    'Word macro-enabled document': 'مستند Word ممكّن بماكرو',
+    'Word template': 'قالب Word',
+    'Word macro-enabled template': 'قالب Word ممكّن بماكرو',
+
     /* What a save left out */
     'The macros are not in the saved copy.': 'وحدات الماكرو غير موجودة في النسخة المحفوظة.',
+    'A .docx or .dotx file cannot hold macros. The file you opened still has them.':
+        'لا يمكن أن يحتوي ملف ‎.docx أو ‎.dotx على وحدات ماكرو. وهي ما زالت في الملف الذي فتحته.',
     'The digital signature was removed because the document was changed.':
         'أُزيل التوقيع الرقمي لأن المستند تغيّر.',
     'It vouched for the document as it was signed.': 'كان يخص المستند كما كان عند توقيعه.',
+    '{n} fields you changed are no longer filled in from the document’s properties or data.': {
+        one: 'لم يعد حقل واحد غيّرته يُملأ من خصائص المستند أو بياناته.',
+        two: 'لم يعد حقلان غيّرتهما يُملآن من خصائص المستند أو بياناته.',
+        few: 'لم تعد {n} حقول غيّرتها تُملأ من خصائص المستند أو بياناته.',
+        other: 'لم يعد {n} حقلًا غيّرته يُملأ من خصائص المستند أو بياناته.',
+    },
     'What you typed is saved. Word would have put the old text back.':
         'ما كتبته محفوظ. ولولا ذلك لأعاد Word النص القديم.',
     'A .docx or .dotx file cannot hold macros. The file you opened still has them.':

@@ -1059,14 +1059,18 @@ hard failure so CI catches a new loop instead of a silent recovery.
   like) the run's OWN face lacks, in a full-width cell. Such a run holds one
   glyph of id 0 with an advance and says the character in `reads_as`;
   `VisualRun::check_box_at` gives the lines to the scene
-  (`push_check_box`) and to the PDF (`emit_check_box`, no missing glyph).
+  (`push_check_box`) and to the PDF (`format-pdf/src/check_boxes.rs`, list
+  bullets too), which has the character in its text layer as it has an
+  emoji's (`color_glyphs`: an invisible space with `/ActualText`, #1014).
   Another loaded face never draws it and none is fetched for it
   (`without_drawn_boxes`): one `✔` elsewhere must not restyle every check
   box. U+25A1 (the stand-in) and a box with U+FE0F (an emoji) are no drawn
   boxes.
-- A legacy list is its chosen entry shaped as ONE caret object
-  (`InlineObjectInfoKind::FormText`). `build_line` and `measure_text` size
-  both through the same helpers.
+- A legacy list is its chosen entry, set like any text (a face per script,
+  reading order, spacing: `paragraph::entry_runs`, asked by `build_line` and
+  the width probe; #1014) and ONE caret object
+  (`InlineObjectInfoKind::FormText`): all its runs stand for the anchor's
+  bytes, and `build_line_run_geom` makes one `RunGeom` with two stops of them.
 
 ## Picture frames (issue #191)
 

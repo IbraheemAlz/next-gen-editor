@@ -864,17 +864,15 @@ impl Engine {
         }
     }
 
-    /// `Command::DeleteTableSelection` (issue #1064): the rows or columns the
-    /// selection touches. A caret in a merged cell stands for the first row
-    /// (column) it spans, as `DeleteRow` has it; several cells for all of
-    /// theirs.
-    pub(crate) fn do_delete_table_selection(&mut self, axis: TableAxis) -> Event {
-        let Some((path, rect)) = self.selected_cells() else {
-            return Event::error_kind(
-                bridge::ErrorKind::NoSuchTarget,
-                "DeleteTableSelection: the selection is in no table",
-            );
-        };
+    /// The rows or columns the selection touches, with their table and the
+    /// column the selection begins in. A caret in a merged cell stands for
+    /// the first row (column) it spans, as `DeleteRow` has it; several cells
+    /// for all of theirs.
+    pub(crate) fn selected_lines(
+        &self,
+        axis: TableAxis,
+    ) -> Option<(bridge::BlockPath, engine::TableLines, u32)> {
+        let (path, rect) = self.selected_cells()?;
         let in_one_cell = self.selection.as_ref().is_some_and(|s| {
             s.kind == SelectionKind::Linear
                 && innermost_cell_path(&s.caret.path)
@@ -887,7 +885,18 @@ impl Engine {
                 engine::TableLines::Columns(rect.left, last(rect.left, rect.right))
             }
         };
-        self.delete_table_lines("DeleteTableSelection", path, lines, rect.left)
+        Some((path, lines, rect.left))
+    }
+
+    /// `Command::DeleteTableSelection` (issue #1064).
+    pub(crate) fn do_delete_table_selection(&mut self, axis: TableAxis) -> Event {
+        let Some((table, lines, col)) = self.selected_lines(axis) else {
+            return Event::error_kind(
+                bridge::ErrorKind::NoSuchTarget,
+                "DeleteTableSelection: the selection is in no table",
+            );
+        };
+        self.delete_table_lines("DeleteTableSelection", table, lines, col)
     }
 
     /// `Command::DeleteTable`, and with `line` `DeleteRow` / `DeleteColumn`:
@@ -932,24 +941,6 @@ impl Engine {
             return refused;
         }
         let epath = bridge_to_engine_path(table.clone());
-        let going = match lines {
-            engine::TableLines::Rows(top, bottom) => engine::GridRect {
-                top,
-                left: 0,
-                bottom,
-                right: engine::MAX_TABLE_COLS,
-            },
-            engine::TableLines::Columns(left, right) => engine::GridRect {
-                top: 0,
-                left,
-                bottom: engine::MAX_TABLE_ROWS,
-                right,
-            },
-        };
-        let locked = self.with_selection_doc(|d| cell_paste::locked_in_cells(d, &epath, going));
-        if let Some(why) = locked {
-            return self.refuse_control_edit(command, None, why);
-        }
         let date = self.tracking_changes.then(|| self.current_review_date());
         let review = self.review_stamp(date.as_deref());
         let Some((doc, place, whole)) = self.with_selection_page(|d| {

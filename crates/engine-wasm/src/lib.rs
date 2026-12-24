@@ -83,6 +83,7 @@ mod comment_edit;
 /// Issue #1163 — what is drawn over commented text.
 mod comment_marks;
 mod content_controls;
+mod control_gate;
 mod control_text;
 /// Issue #255 — text a table cell has no room for.
 mod cut_lines;
@@ -8454,12 +8455,17 @@ fn build_line_run_geom(line: &LineBox, line_abs_x: f32, faces: &FaceMap) -> Vec<
     for run in &line.runs {
         let run_start_x = line_abs_x + pen;
         let run_advance: f32 = run.glyphs.iter().map(|g| g.x_advance).sum();
+        let spells_object = run
+            .glyphs
+            .first()
+            .is_some_and(|g| g.inline_footnote_marker.is_some());
         /* Issues #335 / #326 — a hyphenated line's drawn hyphen sits at its
         logical end (the trailing glyph of an LTR run, the leading one of an
         RTL run): the end-of-run caret stops BEFORE it, at the last
-        character, not past ink that is not text. */
+        character, not past ink that is not text. The glyphs of a note's
+        number or a list's entry are synthetic too, and are no hyphen. */
         let hyphen_adv = |glyphs: &mut dyn Iterator<Item = &layout::PositionedGlyph>| -> f32 {
-            if line.hyphen.is_none() {
+            if line.hyphen.is_none() || spells_object {
                 return 0.0;
             }
             glyphs
@@ -8506,6 +8512,21 @@ fn build_line_run_geom(line: &LineBox, line_abs_x: f32, faces: &FaceMap) -> Vec<
                 });
             }
         }
+        pen += run_advance;
+        /* Issue #1014 — a list's entry of several scripts is several runs over
+        one object: it has one stop in front of it and one behind. */
+        if spells_object
+            && let Some(first) = runs.last_mut()
+            && first.src_start == run.source_range.start
+            && first.src_end == run.source_range.end
+        {
+            match run.direction {
+                ShapingDirection::Ltr => drop(first.slots.pop()),
+                ShapingDirection::Rtl => drop(slots.pop()),
+            }
+            first.slots.append(&mut slots);
+            continue;
+        }
         runs.push(RunGeom {
             src_start: run.source_range.start,
             src_end: run.source_range.end,
@@ -8513,7 +8534,6 @@ fn build_line_run_geom(line: &LineBox, line_abs_x: f32, faces: &FaceMap) -> Vec<
             caret: run_caret_extents(run, faces),
             formula: run.math.clone().map(|math| (math, run_start_x)),
         });
-        pen += run_advance;
     }
     runs
 }
@@ -17558,6 +17578,9 @@ impl Engine {
                 return Event::error_kind(kind, format!("SetFieldInstruction: {refusal}"));
             }
         };
+        if instruction == field.instruction {
+            return self.selection_changed();
+        }
         if self.story_active() {
             let Some(temp) = self.story_doc() else {
                 return self.story_vanished();
@@ -23640,7 +23663,8 @@ impl Engine {
                 .with_room(room)
                 .landing_in(place)
                 .with_formula_reader(format_docx::pasted_formula)
-                .with_object_reader(&objects);
+                .with_object_reader(&objects)
+                .without_controls(self.tracking_changes);
             let blocks = engine::html::from_html_blocks_into(&html, &mut target);
             (blocks, target.finish())
         };
@@ -23710,9 +23734,10 @@ impl Engine {
             }
             None => base.insert_rich_blocks(to_engine_pos(start), &blocks_in),
         };
-        /* Issue #1120 — over a content control's first words: its text. */
+        /* Issue #1120 — over a content control's first words: its text (a
+        control of the copy stands beside it, issue #1088). */
         let new_doc = match blocks_in.first() {
-            Some(engine::Block::Paragraph(p0)) => {
+            Some(engine::Block::Paragraph(p0)) if p0.source_markup.is_none() => {
                 let len = p0.text.len() as u32;
                 into.text_in_its_control(new_doc, (&replaced.0, &replaced.1), &from, len)
             }
@@ -38164,6 +38189,9 @@ mod bound_data_tests;
 /// Issue #862 — content controls: values, placeholders, locks.
 #[cfg(test)]
 mod content_controls_tests;
+/// Issue #1045 — the lock of a content control against every command.
+#[cfg(test)]
+mod control_lock_tests;
 /// Issue #906 — a document opened before the shell's fonts and layout
 /// config arrived.
 #[cfg(test)]

@@ -16,6 +16,7 @@ use crate::tracked::mark_change;
 use crate::tracked_format::Look;
 use crate::{
     Block, DocumentTree, Paragraph, ReviewStamp, RevisionKind, SourceMarkup, StyleCascade,
+    control_copy,
 };
 
 impl Paragraph {
@@ -64,6 +65,15 @@ impl Paragraph {
     fn markup_with_room(&self, at: u32, len: u32) -> Option<Box<SourceMarkup>> {
         let mut markup = self.source_markup.clone();
         SourceMarkup::note_insert(&mut markup, self.text.len() as u32, at, len);
+        markup
+    }
+
+    /// [`Self::markup_with_room`] for the text of `pasted`, with the content
+    /// controls in it (issue #1088).
+    fn markup_with(&self, at: u32, pasted: &Paragraph) -> Option<Box<SourceMarkup>> {
+        let len = pasted.text.len() as u32;
+        let mut markup = self.markup_with_room(at, len);
+        control_copy::put_in(&mut markup, (at, self.text.len() as u32 + len), pasted);
         markup
     }
 }
@@ -128,7 +138,7 @@ impl Seam<'_> {
     fn inside(&self, at: u32, pasted: &Paragraph) -> Paragraph {
         let (head, tail) = self.target.split_at(at);
         let mut out = head.concat(pasted).concat(&tail);
-        out.source_markup = self.target.markup_with_room(at, pasted.text.len() as u32);
+        out.source_markup = self.target.markup_with(at, pasted);
         self.dressed(out, self.target, pasted)
     }
 
@@ -137,7 +147,7 @@ impl Seam<'_> {
     fn first(&self, head: &Paragraph, pasted: &Paragraph) -> Paragraph {
         let at = head.text.len() as u32;
         let mut out = head.concat(pasted);
-        out.source_markup = head.markup_with_room(at, pasted.text.len() as u32);
+        out.source_markup = head.markup_with(at, pasted);
         if at > 0 {
             return self.dressed(out, head, pasted);
         }

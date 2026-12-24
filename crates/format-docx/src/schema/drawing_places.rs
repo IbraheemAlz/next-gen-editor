@@ -206,10 +206,14 @@ fn attributes(tag: &str) -> impl Iterator<Item = Attr<'_>> {
     })
 }
 
+/// Where the value of attribute `name` stands in `tag`, between its quotes.
+pub(crate) fn attr_range(tag: &str, name: &str) -> Option<Range<usize>> {
+    Some(attributes(tag).find(|a| a.name == name)?.value)
+}
+
 /// Attribute `name` of `tag` as its source spells it.
 pub(crate) fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
-    let found = attributes(tag).find(|a| a.name == name)?;
-    tag.get(found.value)
+    tag.get(attr_range(tag, name)?)
 }
 
 pub(super) fn int_attr(tag: &str, name: &str) -> Option<i64> {

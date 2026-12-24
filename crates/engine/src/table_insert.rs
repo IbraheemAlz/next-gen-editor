@@ -114,6 +114,9 @@ impl DocumentTree {
     ///   split at its end instead (or, empty, gets the table above it), so
     ///   the table stays in the caret's section.
     ///
+    /// Issue #1045 — in a content control that can hold a table, the table
+    /// stays in it, at its first and last paragraph too.
+    ///
     /// The table takes the insertion point's formatting
     /// ([`TableSeed::at`]; `rtl` = the caret paragraph's resolved base
     /// direction). With `review` (author, date) the split is a tracked
@@ -162,20 +165,35 @@ impl DocumentTree {
         } else {
             seen.at_start(offset)
         };
+        let below = seen.past_hidden_tail(offset) >= len && !ends_section;
         let (base, slot) = if above {
             (self.clone(), idx)
-        } else if seen.past_hidden_tail(offset) >= len && !ends_section {
+        } else if below {
             (self.clone(), idx + 1)
         } else {
             (split_here(self), idx + 1)
         };
         let at = block_path_in(container, slot);
-        let out = match review {
+        let mut out = match review {
             Some((author, date)) => {
                 base.tracked_insert_table_seeded(at.clone(), rows, cols, author, date, &seed)
             }
             None => base.insert_table_seeded(at.clone(), rows, cols, &seed),
         };
+        let mut controls = self.content_controls_at(caret, caret).into_iter();
+        let held = controls
+            .find(|c| !c.is_run_level())
+            .is_some_and(|c| !c.control.placeholder && c.control.holds_blocks());
+        if held && (above || below) {
+            let (new, old) = (slot as usize, if above { slot + 1 } else { idx } as usize);
+            if container.is_empty() {
+                crate::envelope::put_in_with(&mut out.blocks, old, new);
+            } else {
+                let _ = mutate_cell_blocks_in_top(&mut out.blocks, container, |cell| {
+                    crate::envelope::put_in_with(cell, old, new);
+                });
+            }
+        }
         let mut steps = at.steps;
         steps.extend([PathStep::Cell { row: 0, col: 0 }, PathStep::Block(0)]);
         Ok((out, LogicalPos::new(BlockPath { steps }, 0)))

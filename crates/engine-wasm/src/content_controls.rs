@@ -33,7 +33,7 @@
 use super::*;
 use bridge::{
     ControlAppearance, ControlDay, ControlItem, ControlKind as BridgeControlKind, ControlState,
-    ControlValue, ProtectionClass,
+    ControlValue,
 };
 use engine::DateCalendar;
 use engine::content_control::{
@@ -341,6 +341,7 @@ impl Engine {
             block: false,
             placeholder: false,
             content_locked: !f.enabled,
+            table_locked: false,
             control_locked: true,
             appearance: ControlAppearance::Hidden,
             color: None,
@@ -436,10 +437,11 @@ impl Engine {
             tag: c.control.tag.clone(),
             rects: self.control_rects(geom, &start, &end, block),
             rtl: self.paragraph_direction_at(&start.path) == ShapingDirection::Rtl,
+            table_locked: self.table_is_locked(&start),
             range: BridgeLogicalRange { start, end },
             block,
             placeholder: c.control.placeholder,
-            content_locked: c.control.content_locked,
+            content_locked: self.with_selection_doc(|d| d.content_is_locked(&c)),
             control_locked: c.control.control_locked,
             appearance: match c.control.appearance {
                 cc::ControlAppearance::BoundingBox => ControlAppearance::Frame,
@@ -675,48 +677,14 @@ impl Engine {
         }
     }
 
-    /// Edits that meet a content control, before dispatch. `Some` = handled
-    /// here (refused, or done the control's way).
-    pub(crate) fn control_gate(&mut self, cmd: &Command) -> Option<Event> {
-        /* Character formatting by another name. */
-        let changes_characters = match cmd {
-            Command::ChangeCase { .. } | Command::PasteFormatting => true,
-            Command::ClearFormatting { scope } => *scope != bridge::ClearFormattingScope::Paragraph,
-            _ => false,
-        };
-        match self.protection_class(cmd) {
-            _ if matches!(cmd, Command::SetLink { .. } | Command::RemoveLink) => {
-                self.control_link_gate(cmd)
-            }
-            class if changes_characters || class == ProtectionClass::Formatting => {
-                let sel = self.selection.as_ref()?;
-                let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
-                self.locked_content(&start, &end).then(|| {
-                    self.refuse_control_edit(
-                        cmd.kind().name(),
-                        Some(cmd),
-                        ControlRefusal::ContentLocked,
-                    )
-                })
-            }
-            ProtectionClass::Text => self.control_text_gate(cmd),
-            ProtectionClass::Other => {
-                let (start, end) = self.insertion_range(cmd)?;
-                let why = self.with_selection_doc(|d| {
-                    let at = |p| to_engine_pos(clamp_pos(d, p));
-                    d.control_refusal(&at(start), &at(end), true)
-                })?;
-                Some(self.refuse_control_edit(cmd.kind().name(), Some(cmd), why))
-            }
-            _ => None,
-        }
-    }
-
     /// What a command that is no typing takes the place of when it puts
     /// something in: the selection, as typing does, or nothing (the range is
     /// empty). `None`: it puts nothing in. A command that names no place acts
     /// where `live_place` says.
-    fn insertion_range(&self, cmd: &Command) -> Option<(BridgeLogicalPos, BridgeLogicalPos)> {
+    pub(crate) fn insertion_range(
+        &self,
+        cmd: &Command,
+    ) -> Option<(BridgeLogicalPos, BridgeLogicalPos)> {
         let selection = self.selection.as_ref();
         let selected = || selection.map(|s| ordered(s.anchor.clone(), s.caret.clone()));
         let at = match cmd {
@@ -748,11 +716,7 @@ impl Engine {
             Command::InsertCaption {
                 picture: Some(at), ..
             } => at.clone(),
-            Command::SetDropCap { at, .. } => {
-                at.clone().or_else(|| self.shown_paragraph_start())?
-            }
-            Command::InsertTable { .. }
-            | Command::InsertTableAtCaret { .. }
+            Command::InsertTableAtCaret { .. }
             | Command::InsertCaption { .. }
             | Command::InsertTableOfFigures { .. } => selection?.caret.clone(),
             _ => return None,
@@ -763,7 +727,7 @@ impl Engine {
     /// Making, changing or removing a link acts on the link the caret
     /// touches, or on the selected text ([`Self::link_scope`]), which is what
     /// has to be free: it can lie in a control the caret stands beside.
-    fn control_link_gate(&mut self, cmd: &Command) -> Option<Event> {
+    pub(crate) fn control_link_gate(&mut self, cmd: &Command) -> Option<Event> {
         use engine::LinkScope as S;
         let doc = self.selection_doc();
         let scope = self.link_scope(&doc)?;
@@ -824,19 +788,19 @@ impl Engine {
         (write_story(&new, &part, &tree), placed)
     }
 
-    /// Whether `[start, end]` reaches into locked content without covering
-    /// its control whole.
-    fn locked_content(&self, start: &BridgeLogicalPos, end: &BridgeLogicalPos) -> bool {
-        let (s, e) = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
-        /* As an insertion at a caret: its edges are outside. */
-        let inserts = start == end;
-        self.with_selection_doc(|d| d.control_refusal(&s, &e, inserts))
-            == Some(ControlRefusal::ContentLocked)
-    }
-
-    fn control_text_gate(&mut self, cmd: &Command) -> Option<Event> {
+    pub(crate) fn control_text_gate(&mut self, cmd: &Command) -> Option<Event> {
         if matches!(cmd, Command::SetControlValue { .. }) {
             return None;
+        }
+        if let (Command::DeleteAtCaret { forward, by_word }, Some(sel)) = (cmd, &self.selection)
+            && sel.anchor == sel.caret
+        {
+            let at = to_engine_pos(sel.caret.clone());
+            let doc = self.selection_doc();
+            if self.key_changes_locked_paragraph(&doc, &at, *forward, *by_word) {
+                let why = ControlRefusal::ContentLocked;
+                return Some(self.refuse_control_edit(cmd.kind().name(), Some(cmd), why));
+            }
         }
         let TextIntent::Edit(target) = self.text_intent(cmd) else {
             return None;
@@ -876,13 +840,13 @@ impl Engine {
                 }
             }
             Command::SplitParagraph { .. } => {
-                /* These hold one line of text; Word's Enter does nothing
-                in them, and breaks the line where the control allows
-                several. */
+                /* These hold one line of text, in the line and around a
+                paragraph; Word's Enter does nothing in them, and breaks the
+                line where the control allows several. */
                 let inside = doc
                     .content_controls_at(&s, &e)
                     .into_iter()
-                    .find(|c| c.is_run_level() && holds(c, &s, &e));
+                    .find(|c| holds(c, &s, &e));
                 match inside.map(|c| (c.control.kind, c.control.content_locked)) {
                     Some((ControlKind::PlainText { multi_line: true }, false)) => {
                         return Some(self.do_insert_text_interactive(start, "\u{2028}".to_owned()));
@@ -1111,7 +1075,7 @@ impl Engine {
                 format!("{NAME}: no control takes this value there"),
             );
         };
-        if c.control.content_locked {
+        if doc.content_is_locked(&c) {
             return self.refuse_control_edit(NAME, None, ControlRefusal::ContentLocked);
         }
         let text_now = control_text(&doc, &c);

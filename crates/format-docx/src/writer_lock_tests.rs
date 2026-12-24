@@ -74,25 +74,17 @@ fn every_spelling_of_the_lock_is_read_and_kept() {
     }
 }
 
-/// Another code is a new `begin` mark, which says the same about the lock.
+/// Another code changes the letters of the code alone (issue #274): what the
+/// field says about its lock stays as it was written.
 #[test]
 fn another_code_has_the_lock_of_the_old_one() {
     for (lock, locked) in LOCKS {
         for field in spellings(lock, "DATE") {
-            let (_, archive) = open(&field);
+            let (source, archive) = open(&field);
             let at = LogicalPos::new(BlockPath::top(0), 6);
             let doc = archive.document.set_field_instruction(at, "TIME");
             let xml = assert_locked(&archive, &doc.expect("a field"), locked);
-            let marks = xml
-                .matches(r#"w:fldCharType="begin" w:fldLock="1""#)
-                .count();
-            assert_eq!(marks, usize::from(locked), "{xml}");
-            assert_eq!(
-                xml.matches("w:fldLock").count(),
-                usize::from(locked),
-                "{xml}"
-            );
-            assert!(xml.contains(">TIME<") && !xml.contains("DATE"), "{xml}");
+            assert_eq!(xml, source.replace("DATE", "TIME"));
         }
     }
 }
