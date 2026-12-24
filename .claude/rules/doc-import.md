@@ -59,7 +59,10 @@ paths:
   explicit stack (no recursion), depth bounded by `format_docx`'s
   `MAX_TABLE_NESTING_DEPTH` (deeper paragraphs stay plain paragraphs of the
   deepest cell, counted as `LegacyContent::Tables`). Rows of different
-  direction / table style are different tables. The grid is the UNION of
+  direction, table style or place are different tables. A place beside the text
+  (`table_place.rs`, #624) is the `<w:tblpPr>` a `.docx` has for it, kept and
+  read by that reader (`ct_tbl::keep_tbl_pr_children`); 0 down the page is no
+  place, 1 is where the page or the paragraph begins. The grid is the UNION of
   every row's `rgdxaCenter` edges (cells span the columns between their
   edges — Word 2000+ horizontal merges; the Word 97 `horzMerge` flags /
   `sprmTMerge` fold merged cells into their first one; vertical merges from

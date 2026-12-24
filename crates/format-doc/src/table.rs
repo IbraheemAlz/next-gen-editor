@@ -31,10 +31,12 @@
 //! start cell margin is the table indent.
 
 use engine::{
-    Block, CellBorders, CellMargins, CellProperties, CellWidth, MAX_POINT_FIELD_TWIPS, Paragraph,
-    Revision, RevisionKind, RowProperties, Table, TableCell, TableLayout, TableProperties,
-    TableRow, VMergeRole, VerticalAlign,
+    Block, CellBorders, CellMargins, CellProperties, CellWidth, GrabBag, MAX_POINT_FIELD_TWIPS,
+    Paragraph, Revision, RevisionKind, RowProperties, Table, TableCell, TableLayout,
+    TableProperties, TableRow, VMergeRole, VerticalAlign,
 };
+
+use format_docx::schema::ct_tbl::keep_tbl_pr_children;
 
 use crate::le::u32_at;
 use crate::reader::{ParaOut, append_markers};
@@ -255,10 +257,12 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Assembled {
                     continue;
                 }
                 /* Two adjacent rows belong to different tables when their
-                direction or table style differ (2.4.3). */
+                direction, table style or place differ (2.4.3). */
                 let other_table = level.rows.last().is_some_and(|prev| {
                     matches!((prev.tap.as_deref(), tap.as_deref()),
-                        (Some(a), Some(b)) if a.bidi() != b.bidi() || a.istd != b.istd)
+                        (Some(a), Some(b)) if a.bidi() != b.bidi()
+                            || a.istd != b.istd
+                            || a.place != b.place)
                 });
                 if other_table {
                     let cells = std::mem::take(&mut level.cells);
@@ -459,7 +463,12 @@ fn cell(
             v_align_top: false,
             text: def.text,
             cell_margins: def.margins,
-            grab_bag: None,
+            /* The model has no field for it (issue #624). */
+            grab_bag: def.hide_mark.then(|| {
+                Box::new(GrabBag {
+                    fragments: vec![b"<w:hideMark/>".to_vec()],
+                })
+            }),
             change: None,
         },
         blocks: cell_blocks(blocks),
@@ -612,7 +621,7 @@ fn build_table(rows: Vec<RowIn>) -> Table {
         .iter()
         .any(|e| e.is_some())
     });
-    Table {
+    let mut table = Table {
         grid,
         props: TableProperties {
             width: tap.width,
@@ -641,7 +650,6 @@ fn build_table(rows: Vec<RowIn>) -> Table {
             row_band_size: None,
             col_band_size: None,
             cell_spacing: spacing,
-            /* The place of a table beside the text is not read (#185). */
             position: None,
         },
         rows: out_rows.into(),
@@ -650,7 +658,9 @@ fn build_table(rows: Vec<RowIn>) -> Table {
         source_xml: None,
         body_xml: None,
         source_markup: None,
-    }
+    };
+    keep_tbl_pr_children(&mut table.props, tap.place.xml());
+    table
 }
 
 #[cfg(test)]

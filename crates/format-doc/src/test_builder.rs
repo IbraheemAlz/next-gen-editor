@@ -714,12 +714,30 @@ pub mod sprm {
         let no_wrap = prl(0xD639, &[3, itc, itc + 1, 1]);
         [prl(0xF636, &[itc, itc + 1, 1]), no_wrap].concat()
     }
+    /// `sprmTCellFHideMark` of cell `itc`.
+    pub fn hide_mark(itc: u8) -> Vec<u8> {
+        prl(0xD642, &[3, itc, itc + 1, 1])
+    }
     pub fn table_jc(jc: u16) -> Vec<u8> {
         prl(0x548A, &jc.to_le_bytes())
     }
     /// `sprmTFBiDi`: a right-to-left table.
     pub fn table_rtl(on: bool) -> Vec<u8> {
         prl(0x560B, &u16::from(on).to_le_bytes())
+    }
+    /// `sprmTPc`, `sprmTDxaAbs`, `sprmTDyaAbs`: a table beside the text, `x`
+    /// and `y` from what the bits of `from` say.
+    pub fn table_place(from: u8, x: i16, y: i16) -> Vec<u8> {
+        let (x, y) = (prl(0x940E, &x.to_le_bytes()), prl(0x940F, &y.to_le_bytes()));
+        [prl(0x360D, &[from]), x, y].concat()
+    }
+    /// How far the text stays away on the left, the right, above and below, and
+    /// `sprmTFNoAllowOverlap`.
+    pub fn table_room(room: [u16; 4]) -> Vec<u8> {
+        let codes = [0x9410, 0x941E, 0x9411, 0x941F].into_iter().zip(room);
+        let mut v = prl(0x3465, &[1]);
+        v.extend(codes.flat_map(|(code, tw)| prl(code, &tw.to_le_bytes())));
+        v
     }
     /// `sprmTDyaRowHeight`: positive "at least", negative "exact" (twips).
     pub fn row_height(dya: i16) -> Vec<u8> {

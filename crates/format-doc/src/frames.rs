@@ -25,6 +25,29 @@ const MAX_LINES: u16 = 10;
 /// `sprmPWHeightAbs`: the frame is at least as high.
 const AT_LEAST: u16 = 0x8000;
 
+/// A place across the page that is no distance.
+pub(crate) fn across(x: i16) -> Option<&'static str> {
+    Some(match x {
+        -4 => "center",
+        -8 => "right",
+        -12 => "inside",
+        -16 => "outside",
+        _ => return None,
+    })
+}
+
+/// A place down the page that is no distance.
+pub(crate) fn down(y: i16) -> Option<&'static str> {
+    Some(match y {
+        -4 => "top",
+        -8 => "center",
+        -12 => "bottom",
+        -16 => "inside",
+        -20 => "outside",
+        _ => return None,
+    })
+}
+
 /// What one level says about the frame of a paragraph; what it does not say
 /// the level under it does.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -132,22 +155,15 @@ impl Frame {
         say("wrap", wraps.get(usize::from(wrap)).unwrap_or(&"around"));
         say("vAnchor", &["margin", "page", "text"][usize::from(from.1)]);
         say("hAnchor", &["text", "margin", "page"][usize::from(from.0)]);
-        match x {
-            0 => {}
-            -4 => say("xAlign", &"center"),
-            -8 => say("xAlign", &"right"),
-            -12 => say("xAlign", &"inside"),
-            -16 => say("xAlign", &"outside"),
-            x => say("x", &x),
+        match across(x) {
+            Some(word) => say("xAlign", &word),
+            None if x != 0 => say("x", &x),
+            None => {}
         }
-        match y {
-            0 => {}
-            -4 => say("yAlign", &"top"),
-            -8 => say("yAlign", &"center"),
-            -12 => say("yAlign", &"bottom"),
-            -16 => say("yAlign", &"inside"),
-            -20 => say("yAlign", &"outside"),
-            y => say("y", &y),
+        match down(y) {
+            Some(word) => say("yAlign", &word),
+            None if y != 0 => say("y", &y),
+            None => {}
         }
         if let Some(height) = height {
             let rule = match height & AT_LEAST {

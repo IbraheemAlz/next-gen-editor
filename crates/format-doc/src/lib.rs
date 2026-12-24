@@ -106,6 +106,7 @@ mod styles;
 mod table;
 #[cfg(test)]
 mod table_look_tests;
+mod table_place;
 mod tap;
 #[doc(hidden)]
 pub mod test_builder;
