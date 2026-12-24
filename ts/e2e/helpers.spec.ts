@@ -1,7 +1,7 @@
 import { statSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, expect, type Page } from '@playwright/test';
-import { clipboardFlavours, clipboardText, firePaste } from './helpers/clipboard';
+import { clipboardFlavours, clipboardText, copied, firePaste } from './helpers/clipboard';
 import { documentXml, storedDocx } from './helpers/docx';
 import { boot, documentText, settle, viewAtRest, viewportScroll } from './helpers/editor';
 import { engineWorker, eventLog } from './helpers/event-log';
@@ -19,7 +19,7 @@ const docx = (text: string) => ({
     buffer: Buffer.from(storedDocx(documentXml(`<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`))),
 });
 
-/** The shell's next call of `name` on `owner` waits until `letGo`. */
+/** The shell's calls of `name` on `owner` wait until `letGo`. */
 async function hold(page: Page, owner: 'Blob' | 'Clipboard', name: string) {
     await page.evaluate(
         ({ owner, name }) => {
@@ -73,6 +73,27 @@ test('openFile says why a file was refused', async ({ page }) => {
     await expect(
         openFile(page, { name: 'broken.docx', mimeType: DOCX, buffer: Buffer.from('PK\x03\x04 no') }),
     ).rejects.toThrow(/File > Open was refused: /);
+});
+
+test('copied waits for this copy, whatever the test before left on the clipboard', async ({
+    page,
+    context,
+}) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await boot(page);
+    const text = await documentText(page);
+    await page.locator('textarea[data-nge-hidden-input]').focus();
+    const copy = async () => {
+        const clip = await copied(page, async () => {
+            /* Without the copy the shell makes ahead of the key (issue #57). */
+            await page.evaluate(() => (window as any).__clipboardPrefetch.invalidate());
+            await page.keyboard.press('Control+c');
+        });
+        expect(clip['text/plain']).toBe(text);
+    };
+    await page.keyboard.press('Control+a');
+    await copy();
+    await waitsFor(page, await hold(page, 'Clipboard', 'write'), copy);
 });
 
 test.describe('with a clipboard', () => {

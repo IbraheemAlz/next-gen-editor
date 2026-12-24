@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { copied } from './helpers/clipboard';
 import { boot } from './helpers/editor';
 import { readZipEntry } from './helpers/docx';
 import { REL, docxPackage, sectPr } from './helpers/picture-docx';
@@ -195,14 +196,12 @@ test('a Symbol run and a Wingdings <w:sym> read as their characters; the stored 
     /* A real Ctrl+A / Ctrl+C: the clipboard's plain text carries them too. */
     await page.locator('textarea[data-nge-hidden-input]').focus();
     await page.keyboard.press('Control+A');
-    await page.keyboard.press('Control+C');
-    await expect
-        .poll(() => page.evaluate(() => navigator.clipboard.readText()), { timeout: 10_000 })
-        .toContain('\u2022 after the symbol run');
-    const copied = await page.evaluate(() => navigator.clipboard.readText());
-    expect(copied).toContain('\u25AA after the sym');
-    expect(copied).not.toContain('\uF0B7');
-    expect(copied).not.toContain('\uF0A7');
+    const clip = await copied(page, () => page.keyboard.press('Control+C'));
+    const plain = clip['text/plain'];
+    expect(plain).toContain('\u2022 after the symbol run');
+    expect(plain).toContain('\u25AA after the sym');
+    expect(plain).not.toContain('\uF0B7');
+    expect(plain).not.toContain('\uF0A7');
 
     /* A save (a query) returns Word's codes: the numbering part is the
        exact bytes the document came with, the document part still holds the

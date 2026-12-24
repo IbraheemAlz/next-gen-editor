@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { clipboardFlavours, clipboardText } from './helpers/clipboard';
+import { copied } from './helpers/clipboard';
 import { boot, burst, documentText, settle } from './helpers/editor';
 import {
     RED,
@@ -321,7 +321,6 @@ test.describe('copy / cut with a picture selected (#506 item 2)', () => {
         await expectPainted(page, img!.rect, RED);
         const p = (offset: number) => ({ path: { steps: [{ kind: 'BLOCK', idx: 0 }] }, offset });
         await dispatch(page, { type: 'SET_SELECTION', range: { start: p(0), end: p(5) }, caret: p(5) });
-        await page.evaluate(() => navigator.clipboard.writeText('before'));
         await expect(page.locator('.selection-rect')).toHaveCount(1);
         await clickRect(page, img!.rect);
         await expect(handles(page)).toHaveCount(1);
@@ -334,11 +333,8 @@ test.describe('copy / cut with a picture selected (#506 item 2)', () => {
         page,
     }) => {
         await selectPictureOverStaleText(page);
-        await page.keyboard.press('Control+c');
-        await expect
-            .poll(() => clipboardText(page, 'text/html'), { timeout: 10_000 })
-            .toContain('<img');
-        const clip = await clipboardFlavours(page);
+        const clip = await copied(page, () => page.keyboard.press('Control+c'));
+        expect(clip['text/html']).toContain('<img');
         expect(clip['text/html']).not.toContain('above');
         /* Issue #579 — a picture has no plain-text form (no U+FFFC). */
         expect(clip['text/plain'] ?? '').toBe('');
@@ -353,14 +349,14 @@ test.describe('copy / cut with a picture selected (#506 item 2)', () => {
         page,
     }) => {
         await selectPictureOverStaleText(page);
-        await page.keyboard.press('Control+x');
+        const clip = await copied(page, () => page.keyboard.press('Control+x'));
+        expect(clip['text/html']).toContain('<img');
         await waitForImages(page, 0);
         await expect(handles(page)).toHaveCount(0);
         expect(await caretBox(page), 'the caret is back at the old anchor').not.toBeNull();
         const text = await documentText(page);
         expect(text, 'the stale text selection was not cut').toContain('above');
         expect(text).not.toContain('\u{FFFC}');
-        expect(await clipboardText(page, 'text/html')).toContain('<img');
 
         /* The caret sits at the picture's old anchor: paste puts it back. */
         const p = (offset: number) => ({ path: { steps: [{ kind: 'BLOCK', idx: 1 }] }, offset });

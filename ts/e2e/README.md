@@ -5,7 +5,7 @@ Nothing is published before all of these pass, so a test here may not depend on 
 ## Waiting: for the thing itself, never for some time
 - After a key, a click or a `__dispatch`: `settle(page)`. It is a round trip to the engine and two frames; text, caret, mirror and overlays are then the new ones. What the shell sends when it has an answer (its picture list, the tick of a check box) comes one `settle` later (`clickRect` does it). `answered(page)` is the round trip alone, for a walk over many keys that asks only the engine.
 - What the shell does in its own time (it reads a file or the clipboard first) is awaited by its answer: `openFile`, `saveFile`, `downloaded` (`helpers/files.ts`), `firePaste` (`clipboard.ts`), anything else `replyTo(page, ['COMMAND'], act)`. A text the old document showed too proves nothing.
-- `clipboardText` / `clipboardFlavours` are polled; reading the clipboard by hand fails when the copy lands in the middle.
+- A copy or a cut is `copied(page, act)` (`helpers/clipboard.ts`): it answers what this one put on the clipboard. The clipboard outlives a test, and what the test before copied is still there. `clipboardText` / `clipboardFlavours` only look, and are polled; reading the clipboard by hand fails when the copy lands in the middle.
 - The crash journal (`helpers/event-log.ts`): `eventLog` reads it with everything done so far in it, `snapshotted` and `hurryWorker` spare the seconds of the idle snapshot and of the retries, `failWrites` breaks the disk, `crash` traps the engine.
 - A timer of the page: `page.clock.install()` before it starts, then `page.clock.runFor(ms)`.
 - Before "it did not scroll": `viewAtRest`. Before a toolbar button that follows a key or a click: `settle` (#964, #1048).

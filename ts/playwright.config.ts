@@ -1,5 +1,5 @@
 import { defineConfig } from '@playwright/test';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { join, dirname, resolve } from 'node:path';
@@ -60,7 +60,10 @@ const TELEMETRY_SINK_OUT = join(HERE, '..', 'tools', 'telemetry-sink', '.e2e-rec
 const DESKTOP = join(tmpdir(), `nge-e2e-desktop-${process.getuid?.() ?? 0}`);
 const DOWNLOADS = join(DESKTOP, 'downloads');
 mkdirSync(DOWNLOADS, { recursive: true });
-writeFileSync(join(DESKTOP, 'user-dirs.dirs'), `XDG_DOWNLOAD_DIR="${DOWNLOADS}"\n`);
+/* Every process of every run writes this while others read it: in one step. */
+const USER_DIRS = join(DESKTOP, 'user-dirs.dirs');
+writeFileSync(`${USER_DIRS}.${process.pid}`, `XDG_DOWNLOAD_DIR="${DOWNLOADS}"\n`);
+renameSync(`${USER_DIRS}.${process.pid}`, USER_DIRS);
 
 /** When a server is up: it says on which port, or something answers at `url`
  *  that this run was told to reuse. */
