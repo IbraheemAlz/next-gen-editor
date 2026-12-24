@@ -6031,6 +6031,9 @@ fn write_docx_raw(
             zip.start_file(name, crate::opc::packing(name))?;
             if let Some(new_bytes) = comment_parts.replaced.get(name) {
                 zip.write_all(new_bytes)?;
+            } else if let Some(new_bytes) = crate::chart_edit::saved_file(doc, name) {
+                /* Issue #947 — a chart whose numbers were changed. */
+                zip.write_all(new_bytes)?;
             } else if name == names.numbering.as_str()
                 && let Some(new_bytes) = numbering_bytes.as_deref()
             {

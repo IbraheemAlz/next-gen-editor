@@ -18,6 +18,7 @@
 
 #[cfg(test)]
 mod builtin_table_styles_tests;
+pub mod chart_edit;
 mod clipboard;
 pub mod error;
 /// Issue #191 — crop, rotation and flips through read, save, resize, drag.

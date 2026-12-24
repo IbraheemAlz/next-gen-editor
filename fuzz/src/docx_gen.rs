@@ -1096,10 +1096,108 @@ pub fn build_chart_docx(u: &mut Unstructured) -> Option<Vec<u8>> {
     ))
 }
 
-/// Issue #859 — a chart part: any chart element with any grouping, series
-/// with hostile numbers, counts and indices, axes with hostile limits; one in
-/// eight is cut off somewhere.
+/// Issue #948 — a place given by hand, with any numbers in it.
+fn gen_chart_place(u: &mut Unstructured) -> String {
+    if u.ratio(2, 3).unwrap_or(true) {
+        return String::new();
+    }
+    let target = *pick(u, &["inner", "outer", "bogus"]);
+    let mode = *pick(u, &["edge", "factor"]);
+    let mut at = |name: &str| {
+        let v = match u.ratio(1, 6).unwrap_or(false) {
+            true => attr_num(u, 3),
+            false => format!("0.{}", u.int_in_range(0u8..=99).unwrap_or(5)),
+        };
+        format!("<c:{name} val=\"{v}\"/>")
+    };
+    let (x, y, w, h) = (at("x"), at("y"), at("w"), at("h"));
+    format!(
+        "<c:layout><c:manualLayout><c:layoutTarget val=\"{target}\"/><c:xMode val=\"{mode}\"/>\
+         <c:yMode val=\"{mode}\"/>{x}{y}{w}{h}</c:manualLayout></c:layout>"
+    )
+}
+
+/// Issue #948 — what a series may say about itself: a slice apart, labels
+/// with their own words, a trend line with hostile numbers.
+fn gen_series_looks(u: &mut Unstructured) -> String {
+    let mut out = String::new();
+    if u.ratio(1, 4).unwrap_or(false) {
+        let (at, by) = (attr_num(u, 8), attr_num(u, 400));
+        out += &format!("<c:dPt><c:idx val=\"{at}\"/><c:explosion val=\"{by}\"/></c:dPt>");
+    }
+    if u.ratio(1, 3).unwrap_or(false) {
+        let (at, place) = (attr_num(u, 8), gen_chart_place(u));
+        let words = escape_xml(&gen_text_run_content(u));
+        let side = *pick(u, &["outEnd", "ctr", "l", "bestFit", "bogus"]);
+        out += &format!(
+            "<c:dLbls><c:dLbl><c:idx val=\"{at}\"/>{place}<c:tx><c:rich><a:p><a:r><a:t>{words}\
+             </a:t></a:r><a:fld type=\"VALUE\"><a:t>[VALUE]</a:t></a:fld></a:p></c:rich></c:tx>\
+             <c:dLblPos val=\"{side}\"/><c:showVal val=\"1\"/></c:dLbl><c:showVal val=\"1\"/>\
+             <c:showPercent val=\"1\"/><c:showLeaderLines val=\"1\"/></c:dLbls>"
+        );
+    }
+    if u.ratio(1, 3).unwrap_or(false) {
+        let kind = *pick(
+            u,
+            &[
+                "linear",
+                "poly",
+                "exp",
+                "log",
+                "power",
+                "movingAvg",
+                "bogus",
+            ],
+        );
+        let (order, forward, start) = (attr_num(u, 7), attr_num(u, 9), attr_num(u, 100));
+        out += &format!(
+            "<c:trendline><c:trendlineType val=\"{kind}\"/><c:order val=\"{order}\"/>\
+             <c:period val=\"{order}\"/><c:forward val=\"{forward}\"/><c:backward \
+             val=\"{forward}\"/><c:intercept val=\"{start}\"/><c:dispRSqr val=\"1\"/>\
+             <c:dispEq val=\"1\"/></c:trendline>"
+        );
+    }
+    out
+}
+
+/// Issue #859 — a chart part: one or two chart elements of any kind with any
+/// grouping, the second one on axes of its own or on the first one's (issue
+/// #948), series with hostile numbers, counts and indices, axes with hostile
+/// limits; one in eight is cut off somewhere.
 fn gen_chart_part(u: &mut Unstructured) -> Vec<u8> {
+    let mut plots = gen_chart_plot(u, 1);
+    let mut axes = gen_chart_axes(u, 1);
+    if u.ratio(1, 3).unwrap_or(false) {
+        let own = u.ratio(3, 4).unwrap_or(true);
+        plots += &gen_chart_plot(u, if own { 3 } else { 1 });
+        if own {
+            axes += &gen_chart_axes(u, 3);
+        }
+    }
+    let title = escape_xml(&gen_text_run_content(u));
+    let legend = *pick(u, &["b", "t", "l", "r", "tr", "bogus"]);
+    let [title_place, plot_place, legend_place] = std::array::from_fn(|_| gen_chart_place(u));
+    let table = match u.ratio(1, 5).unwrap_or(false) {
+        true => "<c:dTable><c:showHorzBorder val=\"1\"/><c:showKeys val=\"1\"/></c:dTable>",
+        false => "",
+    };
+    let part = format!(
+        "<c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" \
+         xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><c:chart><c:title><c:tx>\
+         <c:rich><a:p><a:r><a:t>{title}</a:t></a:r></a:p></c:rich></c:tx>{title_place}</c:title>\
+         <c:plotArea>{plot_place}{plots}{axes}{table}</c:plotArea><c:legend>\
+         <c:legendPos val=\"{legend}\"/>{legend_place}</c:legend></c:chart></c:chartSpace>"
+    );
+    let mut bytes = part.into_bytes();
+    if u.ratio(1, 8).unwrap_or(false) {
+        let at = u.choose_index(bytes.len() + 1).unwrap_or(0);
+        bytes.truncate(at);
+    }
+    bytes
+}
+
+/// One chart element whose axes are called `axis` and the number behind it.
+fn gen_chart_plot(u: &mut Unstructured, axis: u8) -> String {
     let kind = *pick(
         u,
         &[
@@ -1146,44 +1244,42 @@ fn gen_chart_part(u: &mut Unstructured) -> Vec<u8> {
         };
         let name = escape_xml(&gen_text_run_content(u));
         let labels = if u.ratio(1, 3).unwrap_or(false) {
-            "<c:dLbls><c:showVal val=\"1\"/><c:showPercent val=\"1\"/></c:dLbls>"
+            "<c:dLbls><c:showVal val=\"1\"/><c:showPercent val=\"1\"/></c:dLbls>".to_string()
         } else {
-            ""
+            gen_series_looks(u)
         };
         series.push_str(&format!(
             "<c:ser><c:idx val=\"{i}\"/><c:tx><c:v>{name}</c:v></c:tx>{labels}{cat}{val}</c:ser>"
         ));
     }
-    let axes: String = ["catAx", "valAx"]
+    let dir = *pick(u, &["bar", "col"]);
+    let (gap, overlap) = (attr_num(u, 500), attr_num(u, 100));
+    let next = axis + 1;
+    format!(
+        "<c:{kind}><c:barDir val=\"{dir}\"/><c:grouping val=\"{grouping}\"/>{series}\
+         <c:gapWidth val=\"{gap}\"/><c:overlap val=\"{overlap}\"/><c:holeSize val=\"{gap}\"/>\
+         <c:firstSliceAng val=\"{overlap}\"/><c:axId val=\"{axis}\"/><c:axId val=\"{next}\"/>\
+         </c:{kind}>"
+    )
+}
+
+/// The two axes `axis` and the number behind it, with hostile limits.
+fn gen_chart_axes(u: &mut Unstructured, axis: u8) -> String {
+    [("catAx", axis, axis + 1), ("valAx", axis + 1, axis)]
         .iter()
-        .map(|ax| {
+        .map(|(ax, id, other)| {
             let (min, max, unit) = (attr_num(u, 100), attr_num(u, 1_000), attr_num(u, 50));
             let orientation = *pick(u, &["minMax", "maxMin"]);
+            let crosses = *pick(u, &["autoZero", "max", "min", "bogus"]);
+            let gone = u8::from(u.ratio(1, 6).unwrap_or(false));
             format!(
-                "<c:{ax}><c:axId val=\"1\"/><c:scaling><c:orientation val=\"{orientation}\"/>\
-                 <c:max val=\"{max}\"/><c:min val=\"{min}\"/></c:scaling><c:majorGridlines/>\
+                "<c:{ax}><c:axId val=\"{id}\"/><c:scaling><c:orientation val=\"{orientation}\"/>\
+                 <c:max val=\"{max}\"/><c:min val=\"{min}\"/></c:scaling><c:delete val=\"{gone}\"/>\
+                 <c:majorGridlines/><c:crossAx val=\"{other}\"/><c:crosses val=\"{crosses}\"/>\
                  <c:majorUnit val=\"{unit}\"/><c:tickLblSkip val=\"{unit}\"/></c:{ax}>"
             )
         })
-        .collect();
-    let title = escape_xml(&gen_text_run_content(u));
-    let legend = *pick(u, &["b", "t", "l", "r", "tr", "bogus"]);
-    let (gap, overlap) = (attr_num(u, 500), attr_num(u, 100));
-    let part = format!(
-        "<c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" \
-         xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><c:chart><c:title><c:tx>\
-         <c:rich><a:p><a:r><a:t>{title}</a:t></a:r></a:p></c:rich></c:tx></c:title><c:plotArea>\
-         <c:{kind}><c:barDir val=\"bar\"/><c:grouping val=\"{grouping}\"/>{series}\
-         <c:gapWidth val=\"{gap}\"/><c:overlap val=\"{overlap}\"/><c:holeSize val=\"{gap}\"/>\
-         <c:firstSliceAng val=\"{overlap}\"/></c:{kind}>{axes}</c:plotArea><c:legend>\
-         <c:legendPos val=\"{legend}\"/></c:legend></c:chart></c:chartSpace>"
-    );
-    let mut bytes = part.into_bytes();
-    if u.ratio(1, 8).unwrap_or(false) {
-        let at = u.choose_index(bytes.len() + 1).unwrap_or(0);
-        bytes.truncate(at);
-    }
-    bytes
+        .collect()
 }
 
 /// One crop edge or angle: a plausible value of size up to `max` in either
@@ -1353,9 +1449,9 @@ mod tests {
     fn chart_packages_reach_every_kind_and_lay_out() {
         let mut state = 0xA076_1D64_78BD_642Fu64;
         let mut seen = std::collections::BTreeMap::<String, usize>::new();
-        for _ in 0..240 {
+        for _ in 0..360 {
             let mut noise = Vec::new();
-            for _ in 0..768 {
+            for _ in 0..1536 {
                 state ^= state << 13;
                 state ^= state >> 7;
                 state ^= state << 17;
@@ -1372,6 +1468,7 @@ mod tests {
             "Doughnut chart",
             "Scatter chart",
             "Radar chart",
+            "Combination chart",
             "Chart",
         ] {
             assert!(seen.contains_key(kind), "{kind}: {seen:?}");

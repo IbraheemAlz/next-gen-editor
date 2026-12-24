@@ -921,6 +921,9 @@ command_meta! {
     // it was right, and the hash the file has.
     StopProtection { .. } => M::FORMAT.protection(P::Exempt).journal_resolved() ; (),
     ProtectDocument { .. } => M::FORMAT.journal_resolved() ; (),
+    // Issue #947.
+    GetChart { .. } => M::QUERY.stored() ; (),
+    SetChart { .. } => M::FORMAT.reach(R::Object) ; (data: T::Nested),
 }
 
 impl CommandKind {
@@ -1247,7 +1250,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 199;
+    const EXPECTED_VARIANT_COUNT: usize = 201;
 
     #[test]
     fn command_meta_is_exhaustive() {
