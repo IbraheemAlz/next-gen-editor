@@ -279,6 +279,24 @@ describe('clean marker and archived session (#388)', () => {
         expect(await log.restoreArchive()).toBe(false);
     });
 
+    /* Issue #1128 - the worker opens a log the page could not look into. */
+    it('startLog names the session, and sets unsaved edits nobody has seen aside before it clears them', async () => {
+        await dirtySession();
+        await log.startLog('doc-2', { session: 'second', unread: true });
+        const { session, commands } = await log.loadRecoveryLog();
+        expect({ session, commands }).toEqual({ session: 'second', commands: [] });
+        expect((await log.listArchive()).map((e) => e.commandCount)).toEqual([2]);
+
+        /* One the page has dealt with is not set aside a second time. */
+        await dirtySession();
+        await log.startLog('doc-3', { session: 'third', unread: false });
+        expect(await log.listArchive()).toHaveLength(1);
+        /* Nor one that lost nothing. */
+        await log.appendCommand(1, insert('saved'));
+        await log.startLog('doc-4', { session: 'fourth', unread: true });
+        expect(await log.listArchive()).toHaveLength(1);
+    });
+
     it('discardArchive removes an entry; a second archive adds one (ring, #426)', async () => {
         await dirtySession();
         await log.archiveLog();
@@ -320,6 +338,25 @@ describe('clean marker and archived session (#388)', () => {
         entries = await log.listArchive();
         expect(entries.map((e) => e.commandCount)).toEqual([1, 2, 1]);
         expect(entries.every((e) => e.decision === 'undecided')).toBe(true);
+    });
+
+    it('#653: the entry that pushes an undecided session out says so', async () => {
+        const gaveWay = async () => (await log.listArchive()).map((e) => e.gaveWay);
+        const another = async (n: number) => {
+            await log.openEventLog(`doc-${n}`);
+            await log.appendCommand(1, insert(`c${n}`));
+            await log.writeCleanMarker(false);
+            await log.archiveLog();
+            await new Promise((r) => setTimeout(r, 2)); // distinct archivedAt
+        };
+        for (let n = 1; n <= 3; n++) await another(n);
+        expect(await gaveWay()).toEqual([undefined, undefined, undefined]);
+        await another(4);
+        expect(await gaveWay()).toEqual([1, undefined, undefined]);
+        /* One the user has seen and left is no loss to report. */
+        await log.markArchiveSeen([(await log.listArchive()).at(-1)!.id]);
+        await another(5);
+        expect(await gaveWay()).toEqual([undefined, 1, undefined]);
     });
 
     it('#649: archiveLog answers the new entry id; the entry a restore is about to take out is neither evicted nor counted', async () => {
@@ -367,6 +404,28 @@ describe('clean marker and archived session (#388)', () => {
             insert('two'),
         ]);
         expect((await log.listArchive()).map((e) => e.id)).toEqual([newest!.id]);
+    });
+
+    it('an entry has the first words of its document (#1156)', async () => {
+        await log.appendCommand(1, insert('a'));
+        await log.writeFirstWords('Minutes');
+        await log.writeFirstWords('Minutes of the meeting…');
+        const minutes = await log.archiveLog();
+        /* Another document in the same log has none yet, nor had an older version. */
+        await log.openEventLog('doc-2');
+        await log.appendCommand(1, insert('b'));
+        const none = await log.archiveLog();
+        const words = async (id: string): Promise<unknown> =>
+            (await log.listArchive()).find((e) => e.id === id);
+        expect(await words(minutes)).toHaveProperty('firstWords', 'Minutes of the meeting…');
+        expect(await words(none)).not.toHaveProperty('firstWords');
+
+        /* What is recovered can be kept again. */
+        await log.restoreArchive(minutes);
+        expect(await words(await log.archiveLog())).toHaveProperty(
+            'firstWords',
+            'Minutes of the meeting…',
+        );
     });
 
     it('restoreArchive with no archive leaves the active log alone', async () => {

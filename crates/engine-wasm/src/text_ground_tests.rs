@@ -139,7 +139,7 @@ fn text_without_a_colour_shows_on_what_it_stands_on() {
     let expected = [
         vec![BLACK],
         vec![BLACK, WHITE, RED],
-        vec![WHITE, BLACK],
+        vec![WHITE, WHITE, BLACK],
         vec![WHITE, WHITE, RED],
         vec![BLACK],
         vec![WHITE, BLACK],

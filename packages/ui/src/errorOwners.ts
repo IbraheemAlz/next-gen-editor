@@ -28,6 +28,8 @@ const SHOWN_BY_THEIR_CONTROL: ReadonlySet<string> = new Set([
     'INSERT_REFERENCE',
     /* Issue #896 - `AltTextDialog` says why under its boxes. */
     'SET_IMAGE_ALT_TEXT',
+    /* Issue #657 - `ParagraphBordersDialog` says why in the box. */
+    'SET_PARAGRAPH_BORDERS',
     /* Issue #1024 - a click on a picture that is gone by then: the page has
        taken it away, there is nothing to say. */
     'SELECT_OBJECT',

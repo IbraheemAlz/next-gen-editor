@@ -272,9 +272,9 @@ fn a_list_of_another_document_keeps_its_format() {
     let mut source = DocumentTree::from_paragraphs(["a", "b", "c"].map(String::from))
         .toggle_list_on_range(at(0), at(2), ListSynthesisKind::Number);
     let num = nums(&source)[0].expect("a list");
-    source
-        .numbering_mut()
-        .set_level_format(num, 0, NumFmt::UpperLetter);
+    let mut level = source.numbering.level_for(num, 0).expect("a level").clone();
+    level.num_fmt = NumFmt::UpperLetter;
+    source.numbering_mut().set_level(num, level);
     let source = source.with_list_markers_refreshed();
     let copied: Vec<Block> = source.blocks.iter().skip(1).cloned().collect();
     let html = to_clipboard_html(&copied, &source).html;

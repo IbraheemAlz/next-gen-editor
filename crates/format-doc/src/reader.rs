@@ -715,7 +715,10 @@ impl<'a> Walk<'a> {
         match c {
             '\u{13}' => fields.begin(),
             '\u{14}' => fields.separate(story.out.len(), build.at()),
-            '\u{15}' => build.closed.extend(fields.end(build.at())),
+            '\u{15}' => {
+                let locked = self.src.anchors.ends_locked_field(at.cp);
+                build.closed.extend(fields.end(build.at(), locked));
+            }
             _ if fields.hides_text() => {
                 if let Some(c) = in_instruction(c) {
                     fields.hidden_char(c);

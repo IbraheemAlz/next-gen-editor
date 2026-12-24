@@ -37,7 +37,8 @@ fn level(grid: [i32; 2], heading: &str, inner: Option<engine::Table>) -> engine:
                 cell(vec![para(&format!("{heading} sibling prose"))]),
             ],
             ..Default::default()
-        }],
+        }]
+        .into(),
         dirty: true,
         ..Default::default()
     }

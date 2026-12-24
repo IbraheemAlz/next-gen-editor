@@ -57,9 +57,9 @@ export function clockAfter(cmd: Command, reply: string, documentChanged: boolean
     return documentChanged ? 'keep' : 'repaint';
 }
 
-/** The event-log rows of `cmd`, in replay order: the clock the engine
+/** The event-log rows of a command, in replay order: the clock the engine
  *  accepted for it first (`undefined`: it carried none, or an unusable one),
- *  then the command. */
-export function journalRows(cmd: Command, clock: Command | undefined): Command[] {
-    return clock === undefined ? [cmd] : [clock, cmd];
+ *  then what ran for it (one command, for a large paste several: #837). */
+export function journalRows(ran: readonly Command[], clock: Command | undefined): Command[] {
+    return clock === undefined ? [...ran] : [clock, ...ran];
 }

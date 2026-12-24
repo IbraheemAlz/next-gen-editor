@@ -1,0 +1,5 @@
+.nge-file-conflict__text {
+    margin: 0;
+    font: 400 var(--nge-font-size-sm)/1.5 var(--nge-font-ui);
+    overflow-wrap: anywhere;
+}

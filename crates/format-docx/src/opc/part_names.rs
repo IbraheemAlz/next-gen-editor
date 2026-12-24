@@ -20,7 +20,8 @@
 use crate::error::{DocxError, DocxWarning};
 use crate::opc::archive::{
     COMMENTS_EXTENDED_XML, COMMENTS_EXTENSIBLE_XML, COMMENTS_IDS_XML, COMMENTS_XML, CORE_PROPS_XML,
-    DOC_XML, ENDNOTES_XML, FOOTNOTES_XML, NUMBERING_XML, SETTINGS_XML, STYLES_XML, THEME_XML,
+    DOC_XML, ENDNOTES_XML, FOOTNOTES_XML, NUMBERING_XML, PEOPLE_XML, SETTINGS_XML, STYLES_XML,
+    THEME_XML,
 };
 use crate::opc::relationships::{TargetMode, parse_relationships};
 
@@ -35,6 +36,7 @@ const REL_COMMENTS_IDS: &str =
     "http://schemas.microsoft.com/office/2016/09/relationships/commentsIds";
 const REL_COMMENTS_EXTENSIBLE: &str =
     "http://schemas.microsoft.com/office/2018/08/relationships/commentsExtensible";
+const REL_PEOPLE: &str = "http://schemas.microsoft.com/office/2011/relationships/people";
 
 /// The archive entry names of the main part and the siblings the reader
 /// and writer treat specially. Every field is an archive entry name (no
@@ -53,6 +55,8 @@ pub struct PartNames {
     /// Issue #282 — `word/commentsIds.xml` / `word/commentsExtensible.xml`.
     pub comments_ids: String,
     pub comments_extensible: String,
+    /// Issue #386 — `word/people.xml`: who wrote comments and changes.
+    pub people: String,
     pub core_props: String,
     /// Issue #355 — the theme part (`…/relationships/theme`), read for its
     /// font and colour schemes.
@@ -103,6 +107,7 @@ impl PartNames {
             comments_extended: next_to_main("commentsExtended.xml", COMMENTS_EXTENDED_XML),
             comments_ids: next_to_main("commentsIds.xml", COMMENTS_IDS_XML),
             comments_extensible: next_to_main("commentsExtensible.xml", COMMENTS_EXTENSIBLE_XML),
+            people: next_to_main("people.xml", PEOPLE_XML),
             core_props: CORE_PROPS_XML.to_string(),
             theme: next_to_main("theme/theme1.xml", THEME_XML),
         }
@@ -194,6 +199,7 @@ impl PartNames {
             pick(REL_COMMENTS_EXTENDED, &mut names.comments_extended);
             pick(REL_COMMENTS_IDS, &mut names.comments_ids);
             pick(REL_COMMENTS_EXTENSIBLE, &mut names.comments_extensible);
+            pick(REL_PEOPLE, &mut names.people);
             pick(&format!("{REL_BASE}theme"), &mut names.theme);
         }
         /* 3. Core properties hang off the package root, not the main part. */

@@ -99,6 +99,11 @@ const LINE_TOKENS: &[(&str, BorderLine)] = {
 };
 
 impl BorderLine {
+    /// The `w:val` of every line style.
+    pub fn tokens() -> impl Iterator<Item = &'static str> {
+        LINE_TOKENS.iter().map(|&(token, _)| token)
+    }
+
     /// The line style a `w:val` token names, matched without regard to
     /// case (a pre-#487 `.docx` read stored the tokens lowercased), or
     /// `None` for a token that is not a line style (an artwork border).

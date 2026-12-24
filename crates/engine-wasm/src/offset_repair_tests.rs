@@ -236,7 +236,8 @@ fn the_repair_reaches_cells_text_boxes_headers_and_notes() {
         rows: vec![TableRow {
             cells: vec![cell],
             ..Default::default()
-        }],
+        }]
+        .into(),
         ..Default::default()
     };
     let mut host = para("\u{FFFC}");

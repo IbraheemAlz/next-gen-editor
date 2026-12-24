@@ -158,6 +158,9 @@ export const JOURNAL_BACKLOG_MAX = 5000;
 
 export interface JournalRetryDeps<C> {
     timers: Timers;
+    /** Issue #1128 - the log is open; tries again when it is not. Rejects while
+     *  it takes nothing. */
+    open?(): Promise<void>;
     /** Re-write one journal row (`appendCommand`). */
     write(seq: number, cmd: C): Promise<void>;
     /** Best effort, on a store that may not be the broken one: lets a later
@@ -174,6 +177,8 @@ export interface JournalRetry<C> {
     noteWriteOk(): void;
     /** A first-time row write failed: it joins the backlog. */
     noteWriteFailed(seq: number, cmd: C, e: unknown): void;
+    /** Issue #1128 - the log could not even be opened. */
+    noteOpenFailed(e: unknown): void;
     /** Re-write every backlogged row; all landed = healthy again, any
      *  failure = the next round. */
     drain(): Promise<void>;
@@ -226,15 +231,16 @@ export function createJournalRetry<C>(deps: JournalRetryDeps<C>): JournalRetry<C
         draining = true;
         try {
             clearTimer();
-            for (const [seq, cmd] of [...backlog]) {
-                try {
+            try {
+                await deps.open?.();
+                for (const [seq, cmd] of [...backlog]) {
                     await deps.write(seq, cmd);
                     backlog.delete(seq);
-                } catch (e: unknown) {
-                    deps.onError(failureText(e));
-                    failRound();
-                    return;
                 }
+            } catch (e: unknown) {
+                deps.onError(failureText(e));
+                failRound();
+                return;
             }
             const wasFailing = failures > 0 || exhausted;
             failures = 0;
@@ -246,20 +252,25 @@ export function createJournalRetry<C>(deps: JournalRetryDeps<C>): JournalRetry<C
         }
     }
 
+    const noteFailed = (e: unknown): void => {
+        deps.onError(failureText(e));
+        if (exhausted || pending || draining) return;
+        failRound();
+    };
+
     return {
         noteWriteOk() {
-            if (exhausted && backlog.size > 0 && !draining) void drain();
+            if (exhausted && !draining) void drain();
         },
+        noteOpenFailed: noteFailed,
         noteWriteFailed(seq, cmd, e) {
             backlog.set(seq, cmd);
             if (backlog.size > max) {
                 const oldest = backlog.keys().next();
                 if (!oldest.done) backlog.delete(oldest.value);
             }
-            deps.onError(failureText(e));
             void deps.recordGap([...backlog.keys()]).catch(() => undefined);
-            if (exhausted || pending || draining) return;
-            failRound();
+            noteFailed(e);
         },
         drain,
         get size() {

@@ -40,10 +40,11 @@ pub fn ppr_child_is_modeled(name: &[u8]) -> bool {
     )
 }
 
-/// `true` for a `<w:pPr>` child the model READS and never writes: its bytes
+/// `true` for a `<w:pPr>` child the model READS and keeps as bytes: they
 /// ride the paragraph's grab bag (it is not in [`ppr_child_is_modeled`]) and
 /// its value joins the paragraph's own properties, so the layout, a restyle
-/// and the caret see it. Every read-only arm of [`apply_ppr`] is listed here:
+/// and the caret see it. The writer spells the value where there are no bytes
+/// (issue #1103: a pasted paragraph). Every read-only arm of [`apply_ppr`] is listed here:
 /// the outline level (issue #81, the TOC's `\u`), the hyphenation switch
 /// (#326), the line-numbering switch (#487), contextual spacing (#818) and
 /// widow / orphan control (#840: an own `w:val="0"` used to be skipped, so
@@ -136,13 +137,16 @@ fn attr_utwips(e: &BytesStart, key: &[u8]) -> Option<i32> {
     attr_measure_twips(e, key, TWIPS)
 }
 
-/// `<w:ind w:start|left="…" w:end|right="…" w:firstLine="…" w:hanging="…"/>`.
-/// Also the numbering-level `<w:ind>` reader (`parts::numbering`).
+/// `<w:ind w:left|start="…" w:right|end="…" w:firstLine="…" w:hanging="…"/>`.
+/// Also the numbering-level `<w:ind>` reader (`parts::numbering`). Issue #1203
+/// — Word for the web reads `w:left` / `w:right` only, so they win over the
+/// Strict names beside them; those count alone (other writers, our own files
+/// of before).
 pub(crate) fn apply_ind(e: &BytesStart, ind: &mut Indent) {
-    if let Some(v) = attr_twips(e, b"w:start").or_else(|| attr_twips(e, b"w:left")) {
+    if let Some(v) = attr_twips(e, b"w:left").or_else(|| attr_twips(e, b"w:start")) {
         ind.set_start(v);
     }
-    if let Some(v) = attr_twips(e, b"w:end").or_else(|| attr_twips(e, b"w:right")) {
+    if let Some(v) = attr_twips(e, b"w:right").or_else(|| attr_twips(e, b"w:end")) {
         ind.set_end(v);
     }
     /* firstLine and hanging are mutually exclusive in OOXML — `<w:hanging>`

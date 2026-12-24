@@ -3,6 +3,7 @@ import { boot, documentText, settle } from './helpers/editor';
 import { readZipEntry } from './helpers/docx';
 import { openFile } from './helpers/files';
 import { expectNoMessage, toast } from './helpers/messages';
+import { toldSelection, watchSelection } from './helpers/selection';
 import { pickTableSize } from './helpers/tables';
 
 /* Issues #484 and #175 — the table context menu acts on the cell the user
@@ -66,22 +67,9 @@ function at(p: Pos): string {
     return `${steps}@${p.offset}`;
 }
 
-/** Record every `SELECTION_CHANGED` the engine answers (read-only). */
-async function watchSelection(page: Page): Promise<void> {
-    await page.evaluate(() => {
-        const w = window as any;
-        w.__lastSel = undefined;
-        w.__engineClient.subscribe((e: any) => {
-            if (e.type === 'SELECTION_CHANGED') w.__lastSel = e;
-        });
-    });
-}
-
 async function selection(page: Page): Promise<Sel> {
     await settle(page);
-    const sel = await page.evaluate(() => (window as any).__lastSel);
-    expect(sel, 'a SELECTION_CHANGED was observed').toBeTruthy();
-    return sel as Sel;
+    return toldSelection<Sel>(page);
 }
 
 async function caretPos(page: Page): Promise<string> {
