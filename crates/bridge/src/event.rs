@@ -1787,6 +1787,9 @@ pub struct A11yNoteRef {
 pub enum A11yObjectKind {
     Image,
     TextBox,
+    /// Issue #860 — a horizontal line, mirrored as a `role="separator"`
+    /// (no `id`, no `alt`).
+    HorizontalLine,
 }
 
 /// Issue #215 — the inline image / text box a run's `U+FFFC` placeholder

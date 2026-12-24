@@ -204,6 +204,8 @@ test('Horizontal Line goes in at the caret and is an object', async ({ page }) =
         .poll(async () => near((await pixels(page, [middle()]))[0], [160, 160, 160]))
         .toBe(true);
 
+    await expect(page.locator('.a11y-mirror [role="separator"]')).toHaveCount(1);
+
     /* Typing goes on behind it. */
     await page.keyboard.press('Enter');
     await page.keyboard.type('Below');

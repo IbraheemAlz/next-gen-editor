@@ -10285,6 +10285,23 @@ fn a11y_inline_marks(
                     }),
                 });
             }
+            /* Issue #860 — a separator; a watermark says nothing. */
+            engine::InlineKind::HorizontalLine(_) => marks.push(A11ySentinelMark {
+                at: io.at,
+                text: String::new(),
+                note_ref: None,
+                object: Some(bridge::A11yObjectRef {
+                    kind: bridge::A11yObjectKind::HorizontalLine,
+                    id: String::new(),
+                    alt: None,
+                }),
+            }),
+            engine::InlineKind::Watermark(_) => marks.push(A11ySentinelMark {
+                at: io.at,
+                text: String::new(),
+                note_ref: None,
+                object: None,
+            }),
             /* Issue #357 — a symbol reads as its Unicode equivalent, a
             positional tab as a tab: never the U+FFFC placeholder. */
             engine::InlineKind::Symbol { font, char } => marks.push(A11ySentinelMark {

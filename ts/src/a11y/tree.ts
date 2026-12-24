@@ -96,14 +96,20 @@ function noteLabel(kind: A11yNoteKind, marker: string): string {
  *  `<img role="img">` for a picture (alt from the engine's `descr`/`name`,
  *  falling back to a generic label so an unlabeled picture is still
  *  discoverable rather than treated as decorative), or a plain `<a>`
- *  referencing the `TEXT_BOX` region for a text box — the object IS the
- *  run's content, so `run.text` is empty and never rendered here. */
+ *  referencing the `TEXT_BOX` region for a text box, or a separator for a
+ *  horizontal line (issue #860) — the object IS the run's content, so
+ *  `run.text` is empty and never rendered here. */
 function buildObjectRun(object: A11yObjectRef): HTMLElement {
     if (object.kind === 'IMAGE') {
         const img = document.createElement('img');
         img.setAttribute('role', 'img');
         img.alt = object.alt ?? 'Image';
         return img;
+    }
+    if (object.kind === 'HORIZONTAL_LINE') {
+        const line = document.createElement('span');
+        line.setAttribute('role', 'separator');
+        return line;
     }
     const a = document.createElement('a');
     a.href = `#${textBoxDomId(object.id)}`;

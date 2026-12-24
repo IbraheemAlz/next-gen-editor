@@ -8337,12 +8337,15 @@ impl DocumentTree {
     /// The walk is bounded by the tree's own (finite) story nesting.
     ///
     /// Issue #717 — every rendered paragraph is walked, nested tables
-    /// included ([`walk_paragraphs`]).
+    /// included ([`walk_paragraphs`]). Issue #860 — a horizontal line is
+    /// selected like a picture and counts.
     pub fn count_inline_images(&self) -> u32 {
         fn count(p: &Paragraph, n: &mut u32) {
             for io in &p.inline_objects {
                 match &io.kind {
-                    InlineKind::Image { .. } => *n = n.saturating_add(1),
+                    InlineKind::Image { .. } | InlineKind::HorizontalLine(_) => {
+                        *n = n.saturating_add(1);
+                    }
                     InlineKind::TextBox { story, .. } => {
                         walk_paragraphs(&story.body, &mut |sp: &Paragraph| count(sp, n));
                     }
