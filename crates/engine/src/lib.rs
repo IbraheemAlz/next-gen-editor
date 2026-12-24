@@ -202,6 +202,9 @@ mod paste_seam;
 use paste_seam::Pasted;
 #[cfg(test)]
 mod paste_seam_tests;
+/// Whole lines pasted into a line.
+#[cfg(test)]
+mod pasted_lines_tests;
 pub use paragraph_run::{ParagraphRun, RunRefusal, TextSeparator, text_fields};
 /// Issue #815 — setting / reading a paragraph's space before / after.
 mod paragraph_settings;
