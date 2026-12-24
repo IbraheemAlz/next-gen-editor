@@ -51,13 +51,15 @@ impl Css {
 
 /// A family as a CSS value: the faces we ship by their safe names, any other
 /// (an author's string) as a quoted string. The whole list is
-/// attribute-escaped where it is written. `page`: [`WrittenRun::page`].
+/// attribute-escaped where it is written. A line break would end the string,
+/// and what stands behind it be rules of the page (issue #1173): no control
+/// character goes in. `page`: [`WrittenRun::page`].
 fn family_css(family: &FontFamily, page: bool) -> String {
     let name = family.display_name();
     let mut out = String::with_capacity(name.len() + 2);
     if matches!(family, FontFamily::Custom { .. }) {
         out.push('"');
-        for c in name.chars() {
+        for c in name.chars().filter(|c| !c.is_control()) {
             if matches!(c, '"' | '\\') {
                 out.push('\\');
             }
@@ -810,5 +812,25 @@ pub(crate) fn settle(s: &mut SpanStyle, base: impl FnOnce() -> SpanStyle) {
     );
     if s.advanced.scale_pct == Some(100) && base.advanced.scale_pct.unwrap_or(100) == 100 {
         s.advanced.scale_pct = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_name_of_a_font_stays_one_string_of_the_sheet() {
+        let name = "A\n}body{background:url(https://host/x)}p{x:\r\u{c}\"\\B";
+        let family = FontFamily::Custom {
+            id: "a".into(),
+            display: name.into(),
+        };
+        for page in [false, true] {
+            let css = family_css(&family, page);
+            assert!(!css.contains(char::is_control), "{css:?}");
+            let string = r#""A}body{background:url(https://host/x)}p{x:\"\\B""#;
+            assert!(css.starts_with(string), "{css:?}");
+        }
     }
 }
