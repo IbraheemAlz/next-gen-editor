@@ -293,11 +293,12 @@ export const NewCommentButton: Component = () => {
 };
 
 /** Ctrl+Alt+M (issue #1280), mounted once: the box hangs from what stands in
- *  here, which is seen on every tab. Where a comment is refused, it says why:
- *  whoever types on without looking then writes over no selected words. */
+ *  here, which is seen on every tab. Where a comment is refused, it says why.
+ *  The box has the focus, not its button, which the first space would press:
+ *  whoever types on without looking writes over no selected words. */
 export const NewCommentKey: ParentComponent = (props) => {
     const { ready, blocked, draft, Box } = createNewComment();
-    const refusal = createPopover({ onOpen: (box) => box.querySelector('button')?.focus() });
+    const refusal = createPopover({ onOpen: (box) => box.focus() });
     onCleanup(
         onUiRequest(useEngine(), 'new-comment', () => {
             if (ready()) (blocked() === undefined ? draft : refusal).show();
@@ -311,6 +312,7 @@ export const NewCommentKey: ParentComponent = (props) => {
                 <div
                     class="nge-popover nge-review__draft"
                     aria-label={t('New comment')}
+                    tabindex={-1}
                     {...refusal.box}
                 >
                     <p class="nge-review__refusal" role="alert">

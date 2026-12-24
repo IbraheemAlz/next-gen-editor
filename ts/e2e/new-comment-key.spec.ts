@@ -67,13 +67,12 @@ test('where a comment is refused, the key says why, and nothing is typed over', 
     await page.keyboard.press(KEY);
     const why = page.getByRole('dialog', { name: 'New comment' });
     await expect(why).toContainText('Not available while editing a header');
-    await page.keyboard.type('Please check');
+    /* Neither the space nor Enter presses the button in the box. */
+    await page.keyboard.type('Please check\nthis word');
+    await expect(why).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(why).toHaveCount(0);
     await expect(input(page)).toBeFocused();
-    await settle(page);
-    await page.keyboard.type('!');
-    await page.keyboard.press('ControlOrMeta+z');
     await settle(page);
     const head = await page.evaluate(async () => {
         await (window as any).__dispatch({ type: 'SELECT_ALL' });
