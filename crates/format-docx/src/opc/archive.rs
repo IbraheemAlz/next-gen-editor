@@ -9,6 +9,7 @@
 //! model can never drift, because we re-emit them as raw bytes.
 
 use crate::error::{DocxError, DocxWarning};
+use crate::gone_parts;
 use crate::media_plan::{IMAGE_REL_TYPE, Package};
 use crate::opc::limits::{
     PackageLimits, check_xml_part, is_walked_xml_part, read_entry_bounded, read_package_entries,
@@ -1002,9 +1003,11 @@ fn read_entries_scoped(
     carries the source package: the UI save path (`writer::save_docx`)
     re-emits every sibling part through `write_docx` instead of
     synthesizing a minimal package that drops them. */
+    let rows_named = gone_parts::rows_named(&other_entries, &part_names.main, &xml);
     let package = engine::SourcePackage {
         signed_as,
         drawings_alike,
+        rows_named,
         ..engine::SourcePackage::from_entries(other_entries.iter().cloned())
     };
     package.share_with(&mut document.media);

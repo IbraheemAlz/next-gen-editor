@@ -331,39 +331,26 @@ fn collect<'a>(blocks: impl Iterator<Item = &'a Block>, out: &mut BTreeSet<Refer
     }
 }
 
-/// Issue #1237 — by part, the relationships of the files that pictures of
+/// Issue #1237 — the relationships of the files that pictures in the body of
 /// `doc` showed before another file took their place.
-pub(crate) fn replaced_files(doc: &DocumentTree) -> Vec<(StoryPart, HashSet<String>)> {
-    let mut out = Vec::new();
-    let mut add = |part: StoryPart, blocks: Vec<&Block>| {
-        let (mut open, mut found) = (blocks, HashSet::new());
-        while let Some(b) = open.pop() {
-            match b {
-                Block::Paragraph(p) => {
-                    for io in &p.inline_objects {
-                        crate::schema::picture_swap::old_files(io, &mut found);
-                        open.extend(io.stories().flat_map(|story| &story.body));
-                    }
-                }
-                Block::Table(t) => {
-                    let cells = t.rows.iter().flat_map(|r| &r.cells);
-                    open.extend(cells.flat_map(|c| &c.blocks));
+pub(crate) fn replaced_files(doc: &DocumentTree) -> HashSet<String> {
+    let mut open: Vec<&Block> = doc.blocks.iter().collect();
+    let mut found = HashSet::new();
+    while let Some(b) = open.pop() {
+        match b {
+            Block::Paragraph(p) => {
+                for io in &p.inline_objects {
+                    crate::schema::picture_swap::old_files(io, &mut found);
+                    open.extend(io.stories().flat_map(|story| &story.body));
                 }
             }
+            Block::Table(t) => {
+                let cells = t.rows.iter().flat_map(|r| &r.cells);
+                open.extend(cells.flat_map(|c| &c.blocks));
+            }
         }
-        if !found.is_empty() {
-            out.push((part, found));
-        }
-    };
-    add(StoryPart::Body, doc.blocks.iter().collect());
-    doc.for_each_referenced_story(&mut |header, rid, blocks| {
-        let part = match header {
-            true => StoryPart::Header(rid.to_string()),
-            false => StoryPart::Footer(rid.to_string()),
-        };
-        add(part, blocks.iter().collect());
-    });
-    out
+    }
+    found
 }
 
 /// The drawing of an object that is written from it: one without source
