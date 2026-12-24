@@ -3175,6 +3175,20 @@ pub struct A11yRun {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[tsify(optional)]
     pub comments: Vec<String>,
+    /// Issue #1189 — the run is text of a word with a small text over it, and
+    /// what that says. All runs of the word carry the same value. Additive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub guide: Option<A11yGuide>,
+}
+
+/// Issue #1189 — the small text over a word that says how it is read.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+pub struct A11yGuide {
+    /// Which of the words of its paragraph that have one it is: two of them
+    /// beside each other are two, also where the texts are alike.
+    pub word: u32,
+    pub text: String,
 }
 
 /// Issue #892 — where a link in the accessibility mirror leads. Only what the
@@ -3830,7 +3844,21 @@ mod a11y_note_wire_tests {
             link: None,
             change: None,
             comments: Vec::new(),
+            guide: None,
         }
+    }
+
+    /// Issue #1189 — and so does what stands over a word.
+    #[test]
+    fn a_guide_is_additive_on_the_wire() {
+        let mut r = run("a", None);
+        r.guide = Some(A11yGuide {
+            word: 2,
+            text: "x".into(),
+        });
+        let json = serde_json::to_value(&r).unwrap();
+        assert_eq!(json["guide"], serde_json::json!({ "word": 2, "text": "x" }));
+        assert_eq!(serde_json::from_value::<A11yRun>(json).unwrap(), r);
     }
 
     /// Issue #1323 — what a reviewer sees rides along only where it is.

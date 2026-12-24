@@ -66,6 +66,11 @@ const PIECES: &[&str] = &[
     "&nbsp;&#{n};&amp",
     "السلام ",
     "x ",
+    "<ruby>",
+    "<ruby style='ruby-align:start'>x<rp>(<rt>y</ruby>",
+    "<rt>y",
+    "<rtc>",
+    "</ruby>",
 ];
 
 pub fn gen_html(u: &mut Unstructured) -> String {

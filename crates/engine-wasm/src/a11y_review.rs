@@ -7,6 +7,7 @@
 //! story the marks in its paragraphs.
 
 use super::*;
+use crate::word_guides::GuidedWord;
 use bridge::{A11yChange, A11yChangeKind, A11yComment, A11yReply};
 use engine::{CommentAnchorKind, CommentDef, CommentRange, Revision, RevisionKind};
 
@@ -51,28 +52,36 @@ pub(crate) struct RunFacts {
     pub(crate) link: Option<bridge::A11yLink>,
     pub(crate) change: Option<A11yChange>,
     pub(crate) comments: Vec<String>,
+    pub(crate) guide: Option<bridge::A11yGuide>,
 }
 
 impl RunFacts {
     pub(crate) fn at(
         p: &engine::Paragraph,
         links: &[engine::ParagraphLink],
+        guides: &[GuidedWord],
         comments: &[Commented],
         at: u32,
     ) -> Self {
         let link = links.iter().find(|l| l.start <= at && at < l.end);
+        let over = guides.partition_point(|(word, _)| word.end <= at);
+        let over = guides.get(over).filter(|(word, _)| word.start <= at);
         let on = comments.iter().filter(|c| c.lo <= at && at < c.hi);
         let on = on.take(MAX_THREADS_OF_RUN);
         RunFacts {
             link: link.map(a11y_delta::a11y_link),
             change: change_at(p, at).map(a11y_change),
             comments: on.map(|c| region_name(c.id)).collect(),
+            guide: over.map(|(_, guide)| guide.clone()),
         }
     }
 
     /// Whether `r` says the same.
     pub(crate) fn of(&self, r: &A11yRun) -> bool {
-        self.link == r.link && self.change == r.change && self.comments == r.comments
+        self.link == r.link
+            && self.change == r.change
+            && self.comments == r.comments
+            && self.guide == r.guide
     }
 }
 
@@ -80,6 +89,7 @@ impl RunFacts {
 pub(crate) fn edges<'a>(
     p: &'a engine::Paragraph,
     links: &'a [engine::ParagraphLink],
+    guides: &'a [GuidedWord],
     comments: &'a [Commented],
 ) -> impl Iterator<Item = u32> + 'a {
     let changes = p.revisions.iter().filter(|r| r.kind.wraps_text());
@@ -87,6 +97,7 @@ pub(crate) fn edges<'a>(
         .iter()
         .flat_map(|l| [l.start, l.end])
         .chain(changes.flat_map(|r| [r.start, r.end]))
+        .chain(guides.iter().flat_map(|(word, _)| [word.start, word.end]))
         .chain(comments.iter().flat_map(|c| [c.lo, c.hi]))
 }
 
@@ -390,7 +401,7 @@ mod limit_tests {
             begins: false,
         };
         let comments: Vec<Commented> = (0..300).map(on).collect();
-        let facts = RunFacts::at(p, &[], &comments, 0);
+        let facts = RunFacts::at(p, &[], &[], &comments, 0);
         assert_eq!(facts.comments.len(), MAX_THREADS_OF_RUN);
         assert_eq!(facts.comments[0], "comment-0");
         assert_eq!(told_author(&"A".repeat(100_000)).len(), MAX_AUTHOR_CHARS);

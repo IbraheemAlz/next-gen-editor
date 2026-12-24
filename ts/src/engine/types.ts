@@ -18,6 +18,7 @@ export type {
     A11yLink,
     A11yChange,
     A11yComment,
+    A11yGuide,
     A11yNoteKind,
     A11yNoteRef,
     A11yObjectKind,

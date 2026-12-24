@@ -482,6 +482,37 @@ fn a_field_beside_a_word_leaves_the_small_text_over_it() {
     assert_eq!(small_texts(&e), ["up"]);
 }
 
+/// The word counts, is found and is walked over as text; its small text is
+/// none of it.
+#[test]
+fn only_the_word_is_text() {
+    let mut e = body(&para(
+        &(run("a") + &over("up", "WORD", "center") + &run("b")),
+    ));
+    select(&mut e, 0, 0);
+    for step in 1..=6 {
+        let next = Command::MoveCaret {
+            direction: bridge::MoveDirection::Right,
+            extend: false,
+        };
+        apply(&mut e, next);
+        let at = e.selection.as_ref().expect("a caret").caret.offset;
+        assert_eq!(at, step);
+    }
+    assert_eq!(e.undo.current().to_plain_text().trim_end(), "aWORDb");
+    let runs = a11y_runs(
+        e.undo.current().blocks[0].as_paragraph().expect("text"),
+        &[],
+        None,
+        &[],
+    );
+    let said: Vec<_> = runs
+        .iter()
+        .map(|r| (&r.text[..], r.guide.as_ref().map(|g| (g.word, &g.text[..]))))
+        .collect();
+    assert_eq!(said, [("a", None), ("WORD", Some((0, "up"))), ("b", None)]);
+}
+
 /// A caret stands beside the letters of a word that was spread for its small
 /// text, and a press there finds it again.
 #[test]
@@ -548,4 +579,162 @@ fn a_restored_document_has_its_small_texts() {
         .expect("restore");
     assert_eq!(painted(&again), painted(&e));
     assert_eq!(small_texts(&again), ["up"]);
+}
+
+/// The two flavours of a copy, and its plain text.
+struct Copied {
+    text: String,
+    html: String,
+    docx: Vec<u8>,
+}
+
+fn copy(e: &mut Engine, from: u32, to: u32) -> Copied {
+    select(e, from, to);
+    let include_docx = Some(true);
+    match apply(e, Command::GetSelectionAsClipboard { include_docx }) {
+        Event::ClipboardPayload {
+            plain,
+            html,
+            docx_fragment,
+            ..
+        } => Copied {
+            text: plain,
+            html,
+            docx: docx_fragment,
+        },
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A copy of the word is the word for a program that takes text, `<ruby>` for
+/// one that takes a page, and for this one the guide as the file has it: in
+/// another document, in the same one, in a table and under a header.
+#[test]
+fn a_copied_word_brings_its_small_text() {
+    let look = "<w:rPr><w:rFonts w:ascii=\"Arial\"/><w:i/><w:color w:val=\"00B050\"/>\
+                <w:sz w:val=\"16\"/><w:szCs w:val=\"16\"/></w:rPr>";
+    let guide = over("up &amp; on", "WORD", "distributeLetter").replace(
+        "<w:rPr><w:sz w:val=\"20\"/><w:szCs w:val=\"20\"/></w:rPr>",
+        look,
+    );
+    let mut e = body(&para(&(run("ab ") + &guide + &run(" cd"))));
+    let copied = copy(&mut e, 0, 10);
+    assert_eq!(copied.text, "ab WORD cd");
+    let page = &copied.html;
+    let foreign = "<rt lang=\"en-US\" style=\"font-size:10pt\">up &amp; on</rt></ruby>";
+    assert!(page.contains("<ruby data-nge-ruby="), "{page}");
+    assert!(page.contains(&format!("WORD{foreign}")), "{page}");
+    let opener = &guide[..guide.find("<w:rubyBase>").expect("a base")];
+    let whole = part(&copied.docx, "word/document.xml");
+    assert!(whole.contains(opener), "{whole}");
+
+    let mut other = body(&para(&run("one")));
+    type_at(&mut other, bpos_top(0, 1), "");
+    let html = copied.html.clone();
+    apply(&mut other, Command::PasteHtml { html });
+    assert_eq!(
+        other.undo.current().to_plain_text().trim_end(),
+        "oab WORD cdne"
+    );
+    let up = small(&other);
+    assert_eq!(up.len(), 1, "{up:?}");
+    assert_eq!((up[0].px, up[0].color), (8.0, Some([0, 176, 80, 255])));
+    let saved = part(&save(&mut other), "word/document.xml");
+    assert!(saved.contains(opener), "{saved}");
+    apply(&mut other, Command::Undo);
+    assert!(small(&other).is_empty());
+
+    /* Beside itself: two guides, each with ends of its own. */
+    let word = copy(&mut e, 3, 7);
+    assert_eq!(word.text, "WORD");
+    select(&mut e, 7, 7);
+    apply(&mut e, Command::PasteHtml { html: word.html });
+    assert_eq!(small(&e).len(), 2);
+    let saved = save(&mut e);
+    assert_eq!(part(&saved, "word/document.xml").matches(opener).count(), 2);
+    assert_eq!(small(&open(saved)).len(), 2);
+
+    /* A part of the word is text. */
+    let part_of = copy(&mut e, 3, 5);
+    assert!(!part_of.html.contains("ruby"), "{}", part_of.html);
+}
+
+/// `<ruby>` of a web page.
+#[test]
+fn ruby_of_a_page_is_pasted_as_a_guide() {
+    let mut e = body(&para(&run("ab")));
+    type_at(&mut e, bpos_top(0, 1), "");
+    let html = "<p>see <ruby>WORD<rp>(</rp><rt>up</rt><rp>)</rp></ruby>!</p>".to_string();
+    apply(&mut e, Command::PasteHtml { html });
+    assert_eq!(e.undo.current().to_plain_text().trim_end(), "asee WORD!b");
+    let up = small(&e);
+    assert_eq!(up.len(), 1, "{:?}", painted(&e));
+    assert_eq!((&up[0].text[..], up[0].px), ("up", 10.0));
+    let saved = save(&mut e);
+    let xml = part(&saved, "word/document.xml");
+    assert!(
+        xml.contains("<w:hps w:val=\"20\"/><w:hpsRaise w:val=\"38\"/>"),
+        "{xml}"
+    );
+    let mut again = open(saved);
+    assert_eq!(painted(&again), painted(&e));
+    assert_eq!(part(&save(&mut again), "word/document.xml"), xml);
+    /* One undo step. */
+    apply(&mut e, Command::Undo);
+    assert_eq!(e.undo.current().to_plain_text().trim_end(), "ab");
+}
+
+/// What our own attribute says is read like any other bytes of the clipboard.
+#[test]
+fn a_forged_guide_is_read_as_far_as_it_is_one() {
+    let word = over("up", "", "center");
+    let main = |inner: &str| {
+        format!(
+            "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" \
+             xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">\
+             <w:body><w:p>{inner}</w:p></w:body></w:document>"
+        )
+    };
+    let bare = word.replace(&run(""), "");
+    let forged = [
+        String::new(),
+        "x".into(),
+        main(""),
+        main(&run("text")),
+        main(&(bare.clone() + &bare)),
+        main(&bare.replace("<w:rubyBase>", "<w:rubyBase><w:r><w:t>more</w:t></w:r>")),
+        main(&bare.replace(
+            "<w:t>up</w:t>",
+            "<w:t>up</w:t><w:drawing/><w:instrText>X</w:instrText>\
+             <w:commentReference w:id=\"1\"/><w:footnoteReference w:id=\"1\"/>",
+        )),
+        main(&bare.replace(
+            "<w:rt>",
+            "<w:rt><w:ins w:id=\"1\"/><w:hyperlink r:id=\"rId9\"/>",
+        )),
+        main(&"<w:r><w:ruby>".repeat(5_000)),
+    ];
+    for markup in forged {
+        let mut e = body(&para(&run("ab")));
+        type_at(&mut e, bpos_top(0, 1), "");
+        let html = format!(
+            "<p><ruby data-nge-ruby=\"{}\">WORD<rt>up</rt></ruby></p>",
+            engine::base64::encode(markup.as_bytes())
+        );
+        apply(&mut e, Command::PasteHtml { html });
+        assert_eq!(e.undo.current().to_plain_text().trim_end(), "aWORDb");
+        assert_eq!(small_texts(&e), ["up"], "{markup:.200}");
+        let xml = part(&save(&mut e), "word/document.xml");
+        for foreign in [
+            "drawing",
+            "instrText",
+            "Reference",
+            "w:ins",
+            "hyperlink",
+            "more",
+        ] {
+            assert!(!xml.contains(foreign), "{foreign}: {xml}");
+        }
+        small_texts(&open(save(&mut e)));
+    }
 }

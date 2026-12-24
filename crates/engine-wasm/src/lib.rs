@@ -11088,6 +11088,7 @@ fn push_run(
         link: facts.link.clone(),
         change: facts.change.clone(),
         comments: facts.comments.clone(),
+        guide: facts.guide.clone(),
     };
     let reads_like = |r: &A11yRun| {
         (r.bold, r.italic, r.underline) == (run.bold, run.italic, run.underline) && facts.of(r)
@@ -11133,6 +11134,7 @@ fn a11y_runs(
     let len = para.text.len() as u32;
     let mut runs: Vec<A11yRun> = Vec::new();
     let links = para.followed_links();
+    let guides = word_guides::read_aloud(para);
     let mut text_end = 0;
     let mut push = |s: u32, e: u32, style: &SpanStyle| {
         /* Issue #857 — hidden text is not read out. */
@@ -11142,12 +11144,13 @@ fn a11y_runs(
         /* Issue #892 — the pieces end where links do. */
         let mut edges = vec![s, e];
         let inside = |at: &u32| s < *at && *at < e;
-        edges.extend(a11y_review::edges(para, &links, comments).filter(inside));
+        let over = word_guides::within(&guides, s..e);
+        edges.extend(a11y_review::edges(para, &links, over, comments).filter(inside));
         edges.sort_unstable();
         edges.dedup();
         for piece in edges.windows(2) {
             let (s, e) = (piece[0], piece[1]);
-            let facts = a11y_review::RunFacts::at(para, &links, comments, s);
+            let facts = a11y_review::RunFacts::at(para, &links, &guides, comments, s);
             let mut cursor = s;
             for m in subs.iter().filter(|m| m.at >= s && m.at < e) {
                 push_run(
@@ -11171,6 +11174,7 @@ fn a11y_runs(
                     link: facts.link.clone(),
                     change: facts.change.clone(),
                     comments: facts.comments.clone(),
+                    guide: facts.guide.clone(),
                 });
                 let stood_for = para.text[m.at as usize..].chars().next();
                 cursor = (m.at + stood_for.map_or(0, char::len_utf8) as u32).min(e);
@@ -27340,6 +27344,7 @@ mod tests {
                 link: None,
                 change: None,
                 comments: Vec::new(),
+                guide: None,
             }],
         })
     }

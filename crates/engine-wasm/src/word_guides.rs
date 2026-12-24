@@ -109,6 +109,28 @@ impl<'a, T, F: Fn(&T) -> Range<u32>> Around<'a, T, F> {
     }
 }
 
+/// A word with what a screen reader says behind it.
+pub(crate) type GuidedWord = (Range<u32>, bridge::A11yGuide);
+
+/// The words of `para` that have a small text to be read out.
+pub(crate) fn read_aloud(para: &engine::Paragraph) -> Vec<GuidedWord> {
+    let words = para.guided_words().into_iter();
+    let read = words.filter_map(|(word, bytes)| {
+        let text = PhoneticGuide::read(bytes)?.text();
+        (!text.trim().is_empty()).then_some((word, text))
+    });
+    read.zip(0..)
+        .map(|((bytes, text), word)| (bytes, bridge::A11yGuide { word, text }))
+        .collect()
+}
+
+/// Those of `all`, in the order of the text, that have a part of it in `bytes`.
+pub(crate) fn within(all: &[GuidedWord], bytes: Range<u32>) -> &[GuidedWord] {
+    let from = all.partition_point(|(word, _)| word.end <= bytes.start);
+    let rest = &all[from..];
+    &rest[..rest.partition_point(|(word, _)| word.start < bytes.end)]
+}
+
 /// The size of the text at byte `at`; `None` where nothing names one.
 fn size_at(
     para: &engine::Paragraph,

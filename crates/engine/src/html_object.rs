@@ -59,6 +59,12 @@ pub trait ObjectWriter {
         None
     }
 
+    /// The phonetic guide that begins with the markup `open`, without its word
+    /// ([`crate::html_ruby`]).
+    fn guide(&self, _open: &[u8]) -> Option<Vec<u8>> {
+        None
+    }
+
     /// Writes what stands in the notes of `kind`, a part of their own.
     fn in_notes(&self, kind: NoteKind) -> Box<dyn ObjectWriter + '_>;
 }
@@ -81,6 +87,11 @@ pub trait ObjectReader {
     fn control(&self, _bytes: &[u8]) -> Option<Vec<u8>> {
         None
     }
+
+    /// The markup the phonetic guide in `bytes` begins with.
+    fn guide(&self, _bytes: &[u8]) -> Option<Vec<u8>> {
+        None
+    }
 }
 
 /// An object to put into a document, and what it needs there.
@@ -100,6 +111,8 @@ pub(crate) struct Objects<'a> {
     written: Cell<usize>,
     /// How many pictures took their markup along.
     pictures: Cell<usize>,
+    /// How many phonetic guides did.
+    pub(crate) guides: Cell<usize>,
     /// Which parts of its file a control may name, asked once.
     pub(crate) parts: OnceCell<Option<String>>,
 }
@@ -110,6 +123,7 @@ impl<'a> Objects<'a> {
             write,
             written: Cell::new(0),
             pictures: Cell::new(0),
+            guides: Cell::new(0),
             parts: OnceCell::new(),
         }
     }
@@ -332,7 +346,7 @@ impl HtmlTarget<'_> {
 }
 
 /// The bytes of the attribute `payload`, `most` of them.
-fn unpacked(payload: &str, most: usize) -> Option<Vec<u8>> {
+pub(crate) fn unpacked(payload: &str, most: usize) -> Option<Vec<u8>> {
     (payload.len() / 4 * 3 <= most)
         .then(|| crate::base64::decode(payload.trim()))
         .flatten()

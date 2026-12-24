@@ -10,6 +10,7 @@ use crate::html_css::{declarations, value_of};
 use crate::html_list_read::{ItemTag, ListTag};
 use crate::html_para_look::{Declared, Origin};
 use crate::html_reader::Look;
+use crate::html_ruby::{NewGuides, OpenRuby};
 use crate::html_run::settle;
 use crate::html_tags::{attr, raw_attr};
 use crate::html_text::{Ending, LINE_BREAK, LineText};
@@ -329,8 +330,10 @@ pub(crate) struct Para {
     fields: Vec<Field>,
     /// Issue #1035 — the ends of bookmarks.
     marks: Vec<(usize, BookmarkEnd)>,
-    /// Issue #1088 — the content controls in it.
+    /// Issue #1088 — the content controls in it, and the guides over its words
+    /// (issue #1189), with those that are not ours.
     pub controls: LineControls,
+    guides: NewGuides,
     /// The look of its `<o:p>`: Word writes the paragraph's mark as one.
     pub mark: Option<Rc<Look>>,
     /// The look of its last line break, the only thing a blank line has.
@@ -399,6 +402,12 @@ impl Para {
     /// The text of `comment` begins or ends here.
     pub(crate) fn push_comment(&mut self, comment: CommentAnchor) {
         self.comments.push((self.text.len(), comment));
+    }
+
+    /// Issue #1189 — `small` stands over what `ruby` holds since its last one.
+    /// `false`: there is nothing it can stand over.
+    pub(crate) fn put_guide(&mut self, ruby: &mut OpenRuby, small: &str) -> bool {
+        self.guides.put(ruby, small, &self.text, &mut self.controls)
     }
 
     /// An object in the text, its anchor in `look`.
@@ -563,7 +572,10 @@ impl Para {
             });
         }
         p.spans.retain(|run| run.style != SpanStyle::default());
-        settle(&mut mark, || target.text_base(p.style_id.as_deref(), None));
+        let style = p.style_id.clone();
+        let base = |character: Option<&str>| target.text_base(style.as_deref(), character);
+        self.guides.finish(&mut p, base);
+        settle(&mut mark, || base(None));
         if mark != SpanStyle::default() {
             p.mark_style = Some(Box::new(mark));
         }

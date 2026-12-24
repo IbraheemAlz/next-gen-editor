@@ -46,6 +46,9 @@
  * says whose it is, commented text in a `<mark>` whose `aria-details` names the
  * thread: a `role="comment"` region behind the paragraph its text begins in.
  *
+ * Issue #1189: a word with a small text over it is a `<ruby>`, the small text
+ * its `<rt>`, said behind the word.
+ *
  * Phase 5 PR 3b: nodes are now `A11yNode` (`Paragraph | Table`), not flat
  * paragraphs. Tables render as `<table role="table">` with `<tr role="row">`
  * and `<td role="gridcell" aria-rowspan aria-colspan>`. Continue-rows of a
@@ -66,6 +69,7 @@ import type {
     A11yCell,
     A11yChange,
     A11yComment,
+    A11yGuide,
     A11yNode,
     A11yNoteKind,
     A11yNoteRef,
@@ -262,14 +266,62 @@ function buildCommented(ids: readonly string[]): HTMLElement {
     return el;
 }
 
+/** Issue #1189 — the element around a word with a small text over it. */
+function buildGuided(guide: A11yGuide): HTMLElement {
+    const el = document.createElement('ruby');
+    const small = document.createElement('rt');
+    small.textContent = guide.text;
+    setAttr(small, 'lang', languageOf(guide.text) ?? null);
+    el.append(small);
+    return el;
+}
+
+/** Put `els` behind what `into` holds: in a guided word in front of its small
+ *  text, which is said last. */
+function appendTo(into: HTMLElement, els: readonly HTMLElement[]): void {
+    const small = into.tagName === 'RUBY' ? into.lastElementChild : null;
+    if (small === null) into.append(...els);
+    else small.before(...els);
+}
+
 /** An element around several runs: what it is for, and how it is made. */
 interface Wrapper {
     readonly key: string;
     build(): HTMLElement;
 }
 
-/** The elements a run stands in, outermost first. */
-function wrappersOf(run: A11yRun): Wrapper[] {
+/** For each word of `runs` with a small text the keys of what stands around
+ *  all of it ([`wrappersOf`]). */
+function aroundGuided(runs: readonly A11yRun[]): Map<number, Set<string>> {
+    const around = new Map<number, Set<string>>();
+    for (const run of runs) {
+        if (run.guide === undefined) continue;
+        const keys = new Set(factsOf(run).map(({ key }) => key));
+        const before = around.get(run.guide.word);
+        const both = before === undefined ? keys : [...before].filter((key) => keys.has(key));
+        around.set(run.guide.word, new Set(both));
+    }
+    return around;
+}
+
+/** The elements a run stands in, outermost first. A guided word is one element,
+ *  or its small text would be said for each part of it: what is around the word
+ *  is around that element, what is on some of its letters in it. */
+function wrappersOf(run: A11yRun, guided: ReadonlyMap<number, Set<string>>): Wrapper[] {
+    const facts = factsOf(run);
+    const { guide } = run;
+    if (guide === undefined) return facts;
+    const around = guided.get(guide.word);
+    const outside = ({ key }: Wrapper): boolean => around?.has(key) ?? false;
+    return [
+        ...facts.filter(outside),
+        { key: `guide ${guide.word}`, build: () => buildGuided(guide) },
+        ...facts.filter((fact) => !outside(fact)),
+    ];
+}
+
+/** What a run is besides text, the widest first. */
+function factsOf(run: A11yRun): Wrapper[] {
     const { comments = [], change, link } = run;
     const all: Wrapper[] = [];
     if (comments.length > 0) {
@@ -346,18 +398,19 @@ function buildParagraph(p: A11yParagraph): HTMLParagraphElement {
        comments stand in one element. */
     let open: { key: string; el: HTMLElement }[] = [];
     let host: HTMLElement = el;
+    const guided = aroundGuided(p.runs);
     const put = (run: A11yRun): void => {
         if (host !== top()) open = [];
         host = top();
-        const around = wrappersOf(run);
+        const around = wrappersOf(run, guided);
         const other = around.findIndex((wrapper, i) => open[i]?.key !== wrapper.key);
         open.length = Math.min(open.length, other < 0 ? around.length : other);
         for (const { key, build } of around.slice(open.length)) {
             const wrapper = build();
-            (open.at(-1)?.el ?? host).append(wrapper);
+            appendTo(open.at(-1)?.el ?? host, [wrapper]);
             open.push({ key, el: wrapper });
         }
-        (open.at(-1)?.el ?? host).append(...buildRun(run, lang));
+        appendTo(open.at(-1)?.el ?? host, buildRun(run, lang));
     };
     for (const run of p.runs) {
         if (run.object !== undefined || run.note_ref !== undefined || !BIDI_CONTROL.test(run.text)) {

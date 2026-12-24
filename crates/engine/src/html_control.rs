@@ -17,6 +17,7 @@ use crate::text_input::sanitize_input_text_lossy;
 use crate::{Block, BodyFragment, DocumentTree, MarkerRole, Paragraph, SourceMarker, SourceMarkup};
 use std::cell::OnceCell;
 use std::collections::HashSet;
+use std::ops::Range;
 use std::rc::Rc;
 
 /// The control an element stands for.
@@ -36,7 +37,7 @@ const CLOSE: &[u8] = b"</w:sdtContent></w:sdt>";
 
 /// A paragraph's markers go by the place they have in their file, which is
 /// below this, and so is what a cut makes of one ([`crate::control_split`]).
-const PASTED: u32 = 1 << 29;
+pub(crate) const PASTED: u32 = 1 << 29;
 
 /// A control as the clipboard has it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -192,13 +193,15 @@ pub(crate) struct Landing {
     parts: OnceCell<Option<String>>,
 }
 
-/// A control from the clipboard, as it will stand in the target.
+/// A control from the clipboard, as it will stand in the target, or the guide
+/// over a word ([`crate::html_ruby`]).
 #[derive(Debug)]
 pub(crate) struct Carried {
     /// What its two ends know each other by.
-    id: u32,
-    open: Vec<u8>,
-    prompt: Option<String>,
+    pub(crate) id: u32,
+    pub(crate) open: Vec<u8>,
+    pub(crate) close: &'static [u8],
+    pub(crate) prompt: Option<String>,
 }
 
 impl Carried {
@@ -207,7 +210,7 @@ impl Carried {
         let open = BodyFragment::Open {
             id: self.id,
             open_xml: self.open.clone(),
-            close_xml: CLOSE.to_vec(),
+            close_xml: self.close.to_vec(),
         };
         (open, self.prompt.clone())
     }
@@ -241,6 +244,25 @@ impl LineControls {
         empty
     }
 
+    pub(crate) fn count(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether something that begins behind the first `slot` ends is not over.
+    pub(crate) fn open_since(&self, slot: usize) -> bool {
+        let since = self.0.get(slot..).unwrap_or_default();
+        let (begun, over): (Vec<_>, Vec<_>) = since.iter().partition(|(_, _, begins)| *begins);
+        begun.len() != over.len()
+    }
+
+    /// `around` stands around the text `word` and around all ends behind the
+    /// first `slot`.
+    pub(crate) fn stand_around(&mut self, slot: usize, word: Range<usize>, around: Rc<Carried>) {
+        let slot = slot.min(self.0.len());
+        self.0.insert(slot, (word.start, Rc::clone(&around), true));
+        self.0.push((word.end, around, false));
+    }
+
     /// The markup of the paragraph, whose text is `text` in the end: what came
     /// behind an end can have taken the space in front of it.
     pub(crate) fn finish(self, text: &str) -> Option<Box<SourceMarkup>> {
@@ -256,11 +278,11 @@ impl LineControls {
                 continue;
             }
             let id = control.id;
+            let close_xml = control.close.to_vec();
             let (xml, role) = if *begins {
-                let close_xml = CLOSE.to_vec();
                 (control.open.clone(), MarkerRole::Open { id, close_xml })
             } else {
-                (CLOSE.to_vec(), MarkerRole::Close { id })
+                (close_xml, MarkerRole::Close { id })
             };
             markers.push(SourceMarker {
                 at: upto,
@@ -309,6 +331,7 @@ impl HtmlTarget<'_> {
         Some(Rc::new(Carried {
             id: PASTED | (cc::hash(&open) as u32 & (PASTED - 1)),
             open,
+            close: CLOSE,
             prompt: prompt.filter(|text| !text.trim().is_empty()),
         }))
     }

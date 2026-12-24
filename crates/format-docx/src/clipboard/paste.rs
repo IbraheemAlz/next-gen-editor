@@ -24,6 +24,7 @@ use crate::opc::brought::{Brought, Row, Source, parts_shown};
 use crate::opc::limits::{PackageLimits, check_xml_part, is_walked_xml_part, read_package_entries};
 use crate::opc::relationships::Relationship;
 use crate::schema::family::NsFamily;
+use crate::schema::ruby;
 use crate::writer::doc_family;
 use engine::html_object::{ObjectReader, PastedObject, travels_whole};
 use engine::media::{MAX_CLIPBOARD_MEDIA_BYTES, sniff_image_type};
@@ -215,7 +216,29 @@ impl ObjectReader for ObjectPaster<'_> {
     }
 
     fn control(&self, bytes: &[u8]) -> Option<Vec<u8>> {
-        const CONTENT: &str = "<w:sdtContent>";
+        self.empty_wrapper(
+            bytes,
+            Markup::Control,
+            ["<w:sdt", "<w:sdtContent>", CONTROL_END],
+        )
+    }
+
+    fn guide(&self, bytes: &[u8]) -> Option<Vec<u8>> {
+        let end = std::str::from_utf8(ruby::CLOSE).ok()?;
+        self.empty_wrapper(bytes, Markup::Guide, ["<w:r", "<w:rubyBase>", end])
+    }
+}
+
+impl ObjectPaster<'_> {
+    /// The markup in front of the text of the wrapper in `bytes`: it begins
+    /// with the first of three tags, its text with the second, and the third
+    /// ends it.
+    fn empty_wrapper(
+        &self,
+        bytes: &[u8],
+        markup: Markup,
+        [begin, text, end]: [&str; 3],
+    ) -> Option<Vec<u8>> {
         let mut place = Arriving {
             paster: self,
             rows: Vec::new(),
@@ -227,12 +250,12 @@ impl ObjectReader for ObjectPaster<'_> {
             new: Vec::new(),
             there: &Package::of_entries(&[]),
         };
-        let main = filtered(bytes, Markup::Control, &mut place)?;
+        let main = filtered(bytes, markup, &mut place)?;
         let main = std::str::from_utf8(&main).ok()?;
-        /* One control, and nothing in it. */
-        let control = &main[main.find("<w:sdt")?..];
-        let (open, rest) = control.split_at(control.find(CONTENT)? + CONTENT.len());
-        let nothing_else = rest.strip_prefix(CONTROL_END)? == "</w:p></w:body></w:document>";
+        /* One of them, and nothing in it. */
+        let wrapper = &main[main.find(begin)?..];
+        let (open, rest) = wrapper.split_at(wrapper.find(text)? + text.len());
+        let nothing_else = rest.strip_prefix(end)? == "</w:p></w:body></w:document>";
         nothing_else.then(|| open.as_bytes().to_vec())
     }
 }

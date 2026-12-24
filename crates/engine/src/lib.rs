@@ -754,6 +754,9 @@ mod html_para_look;
 mod html_picture;
 /// The one reader of pasted HTML and `.html` files.
 mod html_reader;
+mod html_ruby;
+#[cfg(test)]
+mod html_ruby_tests;
 mod html_run;
 mod html_table;
 mod html_tags;
@@ -15170,7 +15173,8 @@ fn strip_section_marker(mut p: Paragraph) -> Paragraph {
     p.section_end = None;
     /* Issues #120 / #199 / #106 — nor the markup of its source, its identity
     (`w14:paraId`) and rsids: a pasted copy is a new paragraph. Of all that
-    only its content controls go along (issue #1088). */
+    only its content controls (issue #1088) and the small texts over its words
+    (issue #1189) go along. */
     control_copy::keep_controls(&mut p);
     /* Issue #262 — nor a tracked change on the source paragraph's mark. */
     p.mark_revisions.clear();

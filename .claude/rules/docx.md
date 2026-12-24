@@ -1065,7 +1065,8 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   `MarkerRole::Inside` (a further `<w:t>`, a `<w:pgNum/>`) and `Break` (a break,
   a hyphen, a tab in the source's spelling). Whoever walks markers BETWEEN runs
   asks `MarkerRole::stands_between_runs`. A phonetic guide (`<w:ruby>`) is a
-  wrapper around its word, the small text only bytes (#1189); it goes with the
+  wrapper around its word, the small text is read from its bytes
+  (`phonetic-guides.md`, #1189); it goes with the
   word, or with a link over a part of it. Harness: steps 331 to 334.
 - **Comment anchors (issue #243)** are *verified* markers
   (`SourceMarker::comment`, `schema::comment_anchors`): a

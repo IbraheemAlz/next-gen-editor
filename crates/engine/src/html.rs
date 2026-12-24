@@ -547,6 +547,10 @@ impl InlineWriter for Writer<'_> {
         self.objects.controls_in(p, self.source)
     }
 
+    fn guide(&self, open: &[u8]) -> String {
+        self.objects.guide(open)
+    }
+
     fn places(&self, p: &Paragraph) -> Vec<(u32, String)> {
         let fields = p.fields.iter().filter_map(html_field::comment);
         fields
@@ -1298,6 +1302,8 @@ pub struct HtmlTarget<'a> {
     pub(crate) carried: usize,
     /// How many pictures came with their own markup (issue #1089).
     pub(crate) carried_pictures: usize,
+    /// How many phonetic guides did (issue #1189).
+    pub(crate) guides: usize,
     /// Issue #858 — what reads a formula our own copy carries; `None`: its
     /// linear text is pasted.
     formulas: Option<crate::html_math::FormulaReader>,
@@ -1487,6 +1493,7 @@ impl<'a> HtmlTarget<'a> {
             charts: Vec::new(),
             carried: 0,
             carried_pictures: 0,
+            guides: 0,
             formulas: None,
             doc: None,
             numbering: None,
