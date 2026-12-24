@@ -10989,6 +10989,21 @@ fn text_file_over_limits(
     })
 }
 
+/// Where the caret stands in a text nobody has clicked in: at the start of its
+/// first paragraph, which is in the first cell when a table comes first. Never
+/// on the table itself: no command finds text there, and what is typed went
+/// into the last paragraph of the document.
+fn first_caret(doc: &DocumentTree) -> BridgeLogicalPos {
+    let first = doc.path_to_first_paragraph_deep();
+    first.map_or_else(
+        || bpos_top(0, 0),
+        |path| BridgeLogicalPos {
+            path: engine_to_bridge_path(path),
+            offset: 0,
+        },
+    )
+}
+
 /// Clamp a position into `doc` — `path` resolved to a real paragraph
 /// (falling back to the document end), `offset` normalized by the
 /// engine's snap-down policy (`engine::snap_offset`, issue #115): capped
@@ -11018,13 +11033,7 @@ fn clamp_pos(doc: &DocumentTree, pos: BridgeLogicalPos) -> BridgeLogicalPos {
     Deep-descend instead; only a genuinely paragraph-free tree keeps
     the legacy sentinel. */
     if doc.paragraph_count() == 0 {
-        return match doc.path_to_first_paragraph_deep() {
-            Some(p) => BridgeLogicalPos {
-                path: engine_to_bridge_path(p),
-                offset: 0,
-            },
-            None => bpos_top(0, 0),
-        };
+        return first_caret(doc);
     }
     let fallback = doc
         .path_to_last_paragraph_deep()
@@ -21309,14 +21318,8 @@ impl Engine {
             ideal_x: None,
             kind: s.kind,
         });
-        self.selection = restored.or_else(|| {
-            Some(SelectionState {
-                anchor: bpos_top(0, 0),
-                caret: bpos_top(0, 0),
-                ideal_x: None,
-                kind: SelectionKind::Linear,
-            })
-        });
+        let start = || object_selection::caret_at(first_caret(doc));
+        self.selection = Some(restored.unwrap_or_else(start));
         self.caret_affinity = CaretAffinity::default();
     }
 
@@ -24579,13 +24582,9 @@ impl Engine {
         state.) */
         *self.detached_package.borrow_mut() = None;
         self.stashed_body_selection = None;
+        let caret = first_caret(&doc);
         self.install_undo_stack(UndoStack::new(doc, UNDO_CAP));
-        self.selection = Some(SelectionState {
-            anchor: bpos_top(0, 0),
-            caret: bpos_top(0, 0),
-            ideal_x: None,
-            kind: SelectionKind::Linear,
-        });
+        self.selection = Some(object_selection::caret_at(caret));
         self.lazy_layout = LazyLayoutState {
             viewport_y: 0.0,
             viewport_h: self.lazy_layout.viewport_h,
@@ -38117,6 +38116,9 @@ mod font_readback_tests;
 
 #[cfg(test)]
 mod document_lifecycle_tests;
+
+#[cfg(test)]
+mod first_caret_tests;
 
 /// Issue #862 — content controls: values, placeholders, locks.
 #[cfg(test)]
