@@ -50,8 +50,6 @@ const AS_THEY_ARE: Readonly<Record<string, readonly string[]>> = {
     'packages/ui/src/CaptionDialog.tsx': ['NUMBERS'],
     /* One letter on a button that says its word in Arabic. */
     'packages/ui/src/ParagraphBorderEditor.tsx': ['MARKS'],
-    /* The place of a change in the engine's own terms, for developers too. */
-    'packages/ui/src/revisionLocation.ts': ['up to block', 'table depth'],
     /* These go into the document, and faces have one name everywhere. */
     'packages/ui/src/WatermarkMenu.tsx': [
         'DO NOT COPY',

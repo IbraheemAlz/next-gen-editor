@@ -649,6 +649,10 @@ export interface RevisionSnapshot {
      *  body, 1 = a top-level table's cell or row, 2 = a table nested in a
      *  cell, …). */
     depth?: number;
+    /** Issue #1206 — the page it begins on, counted as the status bar counts
+     *  (the first is 1). Absent for a change outside the body and on a page
+     *  that is not laid out yet. */
+    page?: number;
     /** Issue #368 — the story the change is in when it is not the body:
      *  `block`, `start`, `end` and `path` are rooted in it. */
     story?: RevisionStory;

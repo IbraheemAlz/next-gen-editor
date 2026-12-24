@@ -39,6 +39,10 @@ paths:
   decides through `ResolveSelectedChanges.changes`. A new kind of record needs
   its token and its words. Typed over a selection, the new text stands in front
   of the struck text, as in Google Docs (Word: behind it).
+- **A card says the page its change begins on, in a table the row too (#1206).**
+  Blocks and bytes are ours and nobody else's. `change_pages.rs` reads the page
+  off the layout of the view on the screen; a list lays nothing out, so a change
+  further down has no page yet, and the pane asks again when more pages are there.
 - **A change nobody recorded must not exist, in any story.** One record, of how
   it was at first, gone when it is like that again. Each kind has ONE recorder:
   text the tracked ones, a paragraph's properties `settle_paragraph_changes`, a
