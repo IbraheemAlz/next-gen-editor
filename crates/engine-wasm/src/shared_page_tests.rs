@@ -5,7 +5,7 @@
 use super::*;
 use format_docx::test_fixtures::settings_docx;
 
-fn block_on<F: std::future::Future>(fut: F) -> F::Output {
+pub(super) fn block_on<F: std::future::Future>(fut: F) -> F::Output {
     use std::task::{Context, Poll, Waker};
     let mut cx = Context::from_waker(Waker::noop());
     let mut fut = Box::pin(fut);

@@ -3,7 +3,9 @@
  * one this window knows (`fileVersion.ts`): its words, and the name proposed
  * for a copy. `saveFlow.ts` asks, `FileConflictDialog.tsx` is the box.
  */
+import { interfaceLocale } from '@nge/core';
 import type { OnDisk } from './fileVersion';
+import { t } from './language';
 
 export interface FileConflict {
     readonly name: string;
@@ -23,28 +25,39 @@ export interface ConflictWords {
 }
 
 const dayAndTime = (ms: number): string =>
-    new Date(ms).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+    new Date(ms).toLocaleString(interfaceLocale(), { dateStyle: 'medium', timeStyle: 'short' });
 
 export function conflictWords({ name, now }: FileConflict, format = dayAndTime): ConflictWords {
     if (now === 'gone') {
         return {
-            title: 'The file is no longer there',
-            text:
-                `“${name}” was moved, renamed or deleted since you opened or last saved it. ` +
-                'Your document is complete in this window: save it in a place you choose, ' +
-                'or at the old one again.',
-            copy: 'Save as…',
-            replace: 'Save it there again',
+            title: t('The file is no longer there'),
+            text: t(
+                '“{file}” was moved, renamed or deleted since you opened or last saved it. ' +
+                    'Your document is complete in this window: save it in a place you choose, ' +
+                    'or at the old one again.',
+                { file: name },
+            ),
+            copy: t('Save as…'),
+            replace: t('Save it there again'),
         };
     }
-    const from = now.lastModified === undefined ? '' : ` (${format(now.lastModified)})`;
     return {
-        title: 'The file was changed elsewhere',
+        title: t('The file was changed elsewhere'),
         text:
-            `Another program or another tab changed “${name}” since you opened or last saved ` +
-            `it here${from}. If you replace it, those changes are lost. A copy keeps both.`,
-        copy: 'Save a copy…',
-        replace: 'Replace the file',
+            now.lastModified === undefined
+                ? t(
+                      'Another program or another tab changed “{file}” since you opened or last ' +
+                          'saved it here. If you replace it, those changes are lost. A copy keeps both.',
+                      { file: name },
+                  )
+                : t(
+                      'Another program or another tab changed “{file}” since you opened or last ' +
+                          'saved it here ({when}). If you replace it, those changes are lost. ' +
+                          'A copy keeps both.',
+                      { file: name, when: format(now.lastModified) },
+                  ),
+        copy: t('Save a copy…'),
+        replace: t('Replace the file'),
     };
 }
 

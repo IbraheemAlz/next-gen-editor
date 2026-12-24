@@ -54,6 +54,8 @@ pub(crate) const PARAGRAPH_CACHE_MAX_ENTRIES: usize = 65_536;
 /// One cached paragraph layout.
 struct CachedParagraph {
     laid: ParagraphBox,
+    /// What its layout reported (issue #1159): a hit repeats it.
+    note: Option<LayoutDegradeReason>,
     /// [`paragraph_box_bytes`] of `laid`.
     bytes: usize,
 }
@@ -101,15 +103,19 @@ impl ParagraphCache {
         }
     }
 
-    /// The cached box for `key`, marked most recently used.
-    pub(crate) fn get(&mut self, key: &u64) -> Option<&ParagraphBox> {
+    /// The cached box for `key`, marked most recently used, and the note its
+    /// layout left.
+    pub(crate) fn get(
+        &mut self,
+        key: &u64,
+    ) -> Option<(&ParagraphBox, Option<LayoutDegradeReason>)> {
         let found = self.entries.get(key);
         if found.is_some() {
             self.stats.hits += 1;
         } else {
             self.stats.misses += 1;
         }
-        found.map(|entry| &entry.laid)
+        found.map(|entry| (&entry.laid, entry.note))
     }
 
     pub(crate) fn contains(&self, key: &u64) -> bool {
@@ -123,17 +129,28 @@ impl ParagraphCache {
         Some(old.laid)
     }
 
+    /// [`Self::put_noted`] for a layout that reported nothing.
+    #[cfg(test)]
+    pub(crate) fn put(&mut self, key: u64, laid: ParagraphBox) {
+        self.put_noted(key, laid, None);
+    }
+
     /// Cache `laid` under `key` (replacing an older entry), then evict
     /// least-recently-used entries until the byte budget and the entry
     /// ceiling hold. A box over the per-entry limit is not cached — and
     /// the key's older entry, now stale, goes.
-    pub(crate) fn put(&mut self, key: u64, laid: ParagraphBox) {
+    pub(crate) fn put_noted(
+        &mut self,
+        key: u64,
+        laid: ParagraphBox,
+        note: Option<LayoutDegradeReason>,
+    ) {
         let bytes = paragraph_box_bytes(&laid);
         if bytes > self.max_entry_bytes {
             self.pop(&key);
             return;
         }
-        if let Some(old) = self.entries.put(key, CachedParagraph { laid, bytes }) {
+        if let Some(old) = self.entries.put(key, CachedParagraph { laid, note, bytes }) {
             self.bytes -= old.bytes;
         }
         self.bytes += bytes;
@@ -332,6 +349,9 @@ pub(crate) fn paragraph_box_bytes(p: &ParagraphBox) -> usize {
     if let Some(marks) = &p.review_mark {
         bytes +=
             alloc_bytes::<layout::ReviewMarks>(1) + alloc_bytes::<(u32, u32)>(marks.changed.len());
+    }
+    if let Some(source) = &p.source {
+        bytes += alloc_bytes::<layout::ParagraphSource>(1) + str_bytes(&source.text);
     }
     bytes + alloc_bytes::<usize>(p.page_break_after_line.len())
 }

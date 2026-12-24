@@ -452,10 +452,11 @@ fn open_plain_text_splits_lines_and_auto_directs_them() {
     assert!(matches!(saved, Event::DocumentSaved { .. }), "{saved:?}");
 }
 
-/// Issue #339 — UTF-16 (either BOM) decodes; invalid UTF-8 is replaced,
-/// never rejected; an empty file is one empty paragraph.
+/// Issue #339 — UTF-16 (either BOM) decodes; issue #398 — so do the Windows
+/// code pages, and a page in one of them; an empty file is one empty
+/// paragraph.
 #[test]
-fn open_plain_text_decodes_utf16_and_tolerates_invalid_utf8() {
+fn open_plain_text_decodes_utf16_and_windows_code_pages() {
     let mut e = engine_with(DocumentTree::from_text(""));
     let mut le = vec![0xFF, 0xFE];
     for u in "سلام\nhi".encode_utf16() {
@@ -478,7 +479,34 @@ fn open_plain_text_decodes_utf16_and_tolerates_invalid_utf8() {
         DocFormat::PlainText,
         "cp1252.txt",
     );
-    assert_eq!(paragraphs(&e)[0].0, "caf\u{FFFD} au lait");
+    assert_eq!(paragraphs(&e)[0].0, "café au lait");
+
+    /* "مرحبا بالعالم", "Hello" */
+    let arabic = b"\xE3\xD1\xCD\xC8\xC7 \xC8\xC7\xE1\xDA\xC7\xE1\xE3";
+    let text = [&arabic[..], b"\r\nHello\r\n"].concat();
+    open(&mut e, &text, DocFormat::PlainText, "cp1256.txt");
+    let rtl = engine::TextDirection::Rtl;
+    let ltr = engine::TextDirection::Ltr;
+    let read = vec![
+        ("مرحبا بالعالم".to_owned(), Some(rtl)),
+        ("Hello".to_owned(), Some(ltr)),
+    ];
+    assert_eq!(paragraphs(&e), read);
+    let Event::DocumentSaved { bytes, .. } = apply(
+        &mut e,
+        Command::SaveDocument {
+            format: DocFormat::PlainText,
+        },
+    ) else {
+        panic!("saved");
+    };
+    assert_eq!(bytes, "مرحبا بالعالم\nHello".as_bytes(), "saved as UTF-8");
+
+    let head = b"<html><head><meta http-equiv=Content-Type content=\"text/html; \
+        charset=windows-1256\"></head><body>";
+    let page = [&head[..], b"<p>", arabic, b"</p><p>Hello</p></body></html>"].concat();
+    open(&mut e, &page, DocFormat::Html, "cp1256.html");
+    assert_eq!(paragraphs(&e), read);
 
     let loaded = open(&mut e, b"", DocFormat::PlainText, "empty.txt");
     assert!(

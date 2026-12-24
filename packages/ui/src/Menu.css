@@ -149,6 +149,16 @@
     cursor: not-allowed;
 }
 
+/* It takes something away. */
+.nge-menu__item--danger {
+    color: var(--nge-color-danger);
+}
+
+.nge-menu__item--danger:hover:not(:disabled),
+.nge-menu__item--danger:focus-visible {
+    background: var(--nge-color-danger-tint);
+}
+
 /* What a row's name does not say, on a line under it. */
 .nge-menu__hint {
     display: block;
@@ -197,6 +207,6 @@
     transform: rotate(45deg);
 }
 
-[dir='rtl'] .nge-menu__more {
+.nge-menu__more:dir(rtl) {
     transform: rotate(-45deg);
 }

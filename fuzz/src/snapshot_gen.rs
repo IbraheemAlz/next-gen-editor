@@ -1018,7 +1018,7 @@ pub fn hostile_offsets_document() -> engine::DocumentTree {
         start: 1,
         end: 1 << 30,
         target: "https://example.invalid".into(),
-        attrs: Vec::new(),
+        ..Default::default()
     });
     middle.fields.push(Field {
         start: 7,

@@ -5,7 +5,7 @@
 //! more than a browser takes for one value, and from then on nothing was stored
 //! any more. Now the documents NAME their pictures, and so does the source
 //! package its larger parts; the bytes stand once beside them, in the snapshot
-//! itself ([`crate::snapshot`] format v6) or, where the caller stores them, in a
+//! itself ([`crate::snapshot`] format v7) or, where the caller stores them, in a
 //! row of their own that a later snapshot does not write again.
 //!
 //! A name says what the bytes are ([`package_key`]), so the name is enough to
@@ -150,6 +150,7 @@ impl SourcePackage {
         });
         SourcePackage {
             entries: entries.collect(),
+            ..self.without_entries()
         }
     }
 
@@ -169,6 +170,7 @@ impl SourcePackage {
         });
         Some(SourcePackage {
             entries: entries.collect::<Option<_>>()?,
+            ..self
         })
     }
 

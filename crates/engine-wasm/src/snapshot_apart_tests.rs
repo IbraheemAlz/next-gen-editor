@@ -156,7 +156,7 @@ fn a_photo_that_is_gone_is_said_and_costs_nothing_else() {
     assert_eq!(saved.document.media.len(), 1);
 }
 
-/// What the builds before stored: the pictures in every undo step, the package
+/// What the builds before version 7 stored: the pictures in every undo step, the package
 /// with references to those of the current one.
 #[test]
 fn a_snapshot_of_the_build_before_still_restores() {
@@ -166,20 +166,22 @@ fn a_snapshot_of_the_build_before_still_restores() {
     let package = now.source_package.as_ref().expect("a package");
     state.source_package = Some(Arc::new(package.deduplicated_against(&now.media)));
     let mut bytes = engine::snapshot::encode(&state).expect("encodes");
-    bytes[4] = 5;
     assert!(bytes.len() > 5 * MIB);
 
-    let mut again = test_engine_with_doc(DocumentTree::default());
-    let (version, report) = again
-        .restore_from_bytes_reporting(&bytes, None)
-        .expect("restores");
-    assert_eq!(version, 5);
-    assert!(!report.package_lost);
-    same_pictures(&e, &again);
-    assert!(file_of(&mut again) == file_of(&mut e), "the same file");
-    /* The first one it writes itself is small. */
-    let small = again.snapshot_bytes().expect("a snapshot");
-    assert!(small.len() < 5 * MIB / 2, "{} bytes", small.len());
+    for before in [5, 6] {
+        bytes[4] = before;
+        let mut again = test_engine_with_doc(DocumentTree::default());
+        let (version, report) = again
+            .restore_from_bytes_reporting(&bytes, None)
+            .expect("restores");
+        assert_eq!(version, before);
+        assert!(!report.package_lost);
+        same_pictures(&e, &again);
+        assert!(file_of(&mut again) == file_of(&mut e), "the same file");
+        /* The first one it writes itself is small. */
+        let small = again.snapshot_bytes().expect("a snapshot");
+        assert!(small.len() < 5 * MIB / 2, "{} bytes", small.len());
+    }
 }
 
 /// Issue #410 - an opened file's picture is in memory once.

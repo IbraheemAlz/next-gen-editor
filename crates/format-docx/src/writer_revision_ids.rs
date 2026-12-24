@@ -323,7 +323,7 @@ fn start_tags(xml: &[u8]) -> impl Iterator<Item = StartTag<'_>> {
 
 /// The `>` that ends the tag whose name starts at `from`: the first one
 /// outside a quoted attribute value (`xml.len()` when the tag never ends).
-fn tag_end(xml: &[u8], from: usize) -> usize {
+pub(super) fn tag_end(xml: &[u8], from: usize) -> usize {
     let mut quote: Option<u8> = None;
     for (k, &b) in xml[from..].iter().enumerate() {
         match quote {

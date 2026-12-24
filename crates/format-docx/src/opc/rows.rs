@@ -24,13 +24,17 @@
 //!   body spells;
 //! - an implicit relationship (comments, notes, settings, … — found by its
 //!   type) is there when a row of that type names that target.
+//!
+//! Issue #1117 — and the ONE way a save takes rows out ([`cut_rows`]): those
+//! of a deleted note, each with the white space in front of it. Every other
+//! byte stays.
 
 use crate::error::DocxError;
 use crate::opc::content_types::parse_content_types;
 use crate::opc::relationships::{Relationship, TargetMode, parse_relationships};
 use crate::schema::family::same_uri;
 use crate::writer::push_escaped_attr;
-use quick_xml::events::Event;
+use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -213,6 +217,98 @@ pub(crate) fn add_content_types<'x>(
         }
     }
     Ok(table.with_rows(xml, &out))
+}
+
+/// The relationships part `xml` without the rows whose id is in `gone`.
+pub(crate) fn cut_relationships<'x>(
+    part: &str,
+    xml: &'x [u8],
+    gone: &HashSet<String>,
+) -> Result<Cow<'x, [u8]>, DocxError> {
+    cut_rows(part, xml, &|row| {
+        row.local_name().as_ref() == b"Relationship"
+            && value_of(row, b"Id").is_some_and(|id| gone.contains(&id))
+    })
+}
+
+/// `[Content_Types].xml` without the rows of the parts in `gone`, and without
+/// the rows of the extensions in `unused` (lower case).
+pub(crate) fn cut_content_types<'x>(
+    xml: &'x [u8],
+    gone: &HashSet<String>,
+    unused: &HashSet<String>,
+) -> Result<Cow<'x, [u8]>, DocxError> {
+    let gone: HashSet<String> = gone.iter().map(|part| part.to_ascii_lowercase()).collect();
+    cut_rows(
+        CONTENT_TYPES_PART,
+        xml,
+        &|row| match row.local_name().as_ref() {
+            b"Override" => value_of(row, b"PartName").is_some_and(|name| {
+                let name = name.to_ascii_lowercase();
+                gone.contains(name.strip_prefix('/').unwrap_or(&name))
+            }),
+            b"Default" => value_of(row, b"Extension")
+                .is_some_and(|extension| unused.contains(&extension.to_ascii_lowercase())),
+            _ => false,
+        },
+    )
+}
+
+fn value_of(row: &BytesStart<'_>, key: &[u8]) -> Option<String> {
+    let mut attributes = row.attributes().flatten();
+    let found = attributes.find(|a| a.key.as_ref() == key)?;
+    Some(found.unescape_value().ok()?.into_owned())
+}
+
+/// `xml` without the children of its root that are `gone`.
+fn cut_rows<'x>(
+    part: &str,
+    xml: &'x [u8],
+    gone: &dyn Fn(&BytesStart<'_>) -> bool,
+) -> Result<Cow<'x, [u8]>, DocxError> {
+    let refuse = |_| DocxError::MalformedXml(format!("`{part}` cannot be read to its end"));
+    let body = crate::parts::document::strip_utf8_bom(xml);
+    let bom = xml.len() - body.len();
+    let mut reader = Reader::from_reader(body);
+    let mut depth = 0usize;
+    let mut out: Vec<u8> = Vec::new();
+    let mut kept_to = 0usize;
+    /* Where the row being cut starts. */
+    let mut cutting: Option<usize> = None;
+    loop {
+        let start = reader.buffer_position() as usize;
+        let event = reader.read_event().map_err(refuse)?;
+        let end = reader.buffer_position() as usize;
+        let mut closed = false;
+        match &event {
+            Event::Start(e) => {
+                if depth == 1 && gone(e) {
+                    cutting = Some(start);
+                }
+                depth += 1;
+            }
+            Event::Empty(e) if depth == 1 && gone(e) => {
+                cutting = Some(start);
+                closed = true;
+            }
+            Event::End(_) => {
+                depth = depth.saturating_sub(1);
+                closed = depth == 1;
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+        if closed && let Some(from) = cutting.take() {
+            let from = bom + from;
+            out.extend_from_slice(xml[kept_to..from].trim_ascii_end());
+            kept_to = bom + end;
+        }
+    }
+    if kept_to == 0 {
+        return Ok(Cow::Borrowed(xml));
+    }
+    out.extend_from_slice(&xml[kept_to..]);
+    Ok(Cow::Owned(out))
 }
 
 fn push_attr(name: &str, value: &str, out: &mut String) {
@@ -452,6 +548,45 @@ mod tests {
                 "<Default Extension=\"jpeg\" ContentType=\"image/jpeg\"/></Types>"
             )
         );
+    }
+
+    #[test]
+    fn a_row_is_cut_with_the_white_space_in_front_of_it_and_nothing_else() {
+        let gone = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<HashSet<_>>();
+        let xml = "\u{feff}<?xml version=\"1.0\"?>\n<r:Relationships xmlns:r=\"u\">\n  \
+                   <r:Relationship Id=\"rId1\" Target=\"a\"/>\n  \
+                   <r:Relationship Id='rId2' Target='b'><!-- x --></r:Relationship>\n  \
+                   <r:Relationship Id=\"rId3\" Target=\"rId1\"/>\n</r:Relationships>\n";
+        let cut = |ids: &[&str]| {
+            let out = cut_relationships("p.rels", xml.as_bytes(), &gone(ids)).expect("cut");
+            String::from_utf8(out.into_owned()).expect("utf8")
+        };
+        let first = "\n  <r:Relationship Id=\"rId1\" Target=\"a\"/>";
+        let second = "\n  <r:Relationship Id='rId2' Target='b'><!-- x --></r:Relationship>";
+        assert_eq!(cut(&["rId1"]), xml.replace(first, ""));
+        assert_eq!(cut(&["rId2"]), xml.replace(second, ""));
+        assert_eq!(
+            cut(&["rId2", "rId1"]),
+            xml.replace(first, "").replace(second, "")
+        );
+        for none in [&[][..], &["rId9"], &["a"]] {
+            let same = cut_relationships("p.rels", xml.as_bytes(), &gone(none));
+            assert!(matches!(same, Ok(Cow::Borrowed(_))));
+        }
+
+        let xml = "<Types xmlns=\"x\"><Default Extension=\"PNG\" ContentType=\"image/png\"/>\
+                   <Default Extension=\"xml\" ContentType=\"b\"/>\
+                   <Override PartName=\"/word/Charts/chart1.xml\" ContentType=\"c\"/>\
+                   <Override PartName=\"/word/document.xml\" ContentType=\"d\"/></Types>";
+        let (parts, unused) = (gone(&["word/charts/chart1.xml"]), gone(&["png"]));
+        let out = cut_content_types(xml.as_bytes(), &parts, &unused).expect("cut");
+        assert_eq!(
+            std::str::from_utf8(&out).expect("utf8"),
+            "<Types xmlns=\"x\"><Default Extension=\"xml\" ContentType=\"b\"/>\
+             <Override PartName=\"/word/document.xml\" ContentType=\"d\"/></Types>"
+        );
+        let broken = "<Relationships><Relationship Id=\"rId1\"/><a></b></Relationships>";
+        assert!(cut_relationships("p.rels", broken.as_bytes(), &gone(&["rId1"])).is_err());
     }
 
     #[test]

@@ -18,7 +18,7 @@
 //!
 //! **Snapshot size.** The package is the file minus `document.xml`, and its
 //! pictures stand in `DocumentTree::media` too (the same bytes, keyed by the
-//! resolved target path since #188). Since snapshot format v6 (issue #1150)
+//! resolved target path since #188). Since snapshot format v7 (issue #1150)
 //! the larger parts stand beside the snapshot, once and by content, with the
 //! pictures of every undo step (`snapshot_parts`).
 //!
@@ -55,6 +55,15 @@ use std::sync::Arc;
 pub struct SourcePackage {
     /// Archive entries in their source order.
     pub entries: Vec<PackageEntry>,
+    /// Issue #1197 — of a digitally signed file: one number for all that was
+    /// in it, its main part too (`format_docx`'s `signature::digest`). Its
+    /// signature holds while a save writes the very same file.
+    #[serde(with = "serde_bytes", skip_serializing_if = "Option::is_none")]
+    pub signed_as: Option<Vec<u8>>,
+    /// Issue #1129 — the ids several drawings of the file share, in order, and
+    /// how many do: a save adds no more of them, and leaves these alone.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub drawings_alike: Vec<(u32, u32)>,
 }
 
 /// One archive entry, verbatim.
@@ -66,7 +75,7 @@ pub struct PackageEntry {
     /// Issue #410 — shared with the picture the reader found in it.
     pub data: SharedBytes,
     /// Snapshot-only: `data` is empty and the bytes stand elsewhere: beside the
-    /// snapshot, since format v6 (`snapshot_parts`), before that in the tree's
+    /// snapshot, since format v7 (`snapshot_parts`), before that in the tree's
     /// `media` (see the module docs). Always `None` on a live package.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media_ref: Option<MediaRef>,
@@ -187,6 +196,7 @@ impl SourcePackage {
                     media_ref: None,
                 })
                 .collect(),
+            ..Self::default()
         }
     }
 
@@ -250,6 +260,16 @@ impl SourcePackage {
                     e.clone()
                 })
                 .collect(),
+            ..self.without_entries()
+        }
+    }
+
+    /// What it says beside its entries.
+    pub(crate) fn without_entries(&self) -> SourcePackage {
+        SourcePackage {
+            entries: Vec::new(),
+            signed_as: self.signed_as.clone(),
+            drawings_alike: self.drawings_alike.clone(),
         }
     }
 
@@ -274,7 +294,10 @@ impl SourcePackage {
                 }
             }
         }
-        Some(SourcePackage { entries })
+        Some(SourcePackage {
+            entries,
+            ..self.without_entries()
+        })
     }
 }
 

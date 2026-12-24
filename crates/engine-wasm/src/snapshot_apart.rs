@@ -198,7 +198,7 @@ impl Engine {
 }
 
 /// The first format in which the documents name their pictures.
-const NAMED_SINCE: u8 = 6;
+const NAMED_SINCE: u8 = 7;
 
 /// Issue #212 — the detached package a snapshot names by `key`, if `bytes` are
 /// exactly that package and its parts are there. `None` (warned) when anything

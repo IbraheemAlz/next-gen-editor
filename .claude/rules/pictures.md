@@ -50,6 +50,11 @@ paths:
   layout that holds one is made in full, never from the last one (`Reuse::held`).
 - **A picture's relationship belongs to the part it stands in** (`media_plan.rs`): the same picture in the body and
   in a header is one file and two rows. An inserted picture nothing shows any more is not written.
+- **A part is a picture because an IMAGE relationship leads to it** (#223), wherever it lies: an embedded object or a
+  film in `word/media/` is none. Its name may be escaped in the relationship or in the archive (`target_candidates`).
+- **A picture whose file is not in the document** (#225, `TargetMode="External"`) is a frame that names the file:
+  `UnsupportedDrawing::LinkedPicture`, its words from `InlineObject::external_picture()`. The address stays in the
+  file's own bytes: nothing opens it, no copy carries it. Linked AND in the file, the copy in the file is shown.
 - **A drawing is spliced, not rewritten** (`drawing_patch.rs`, `drawing_places.rs`): size, crop, turn, place, wrap,
   in-line <-> floating change only their own elements; the result is re-read before it is used.
 - **The description lives in the object's own markup** (`object_props.rs`: `wp:docPr descr`, Word's decorative

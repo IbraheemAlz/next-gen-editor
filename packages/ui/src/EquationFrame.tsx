@@ -9,6 +9,7 @@
  */
 import { createEffect, createMemo, createSignal, Index, on, type Component } from 'solid-js';
 import { createEditorState, deviceRatioFor } from '@nge/core';
+import { t } from './language';
 import './Equation.css';
 
 export interface EquationFrameProps {
@@ -45,7 +46,13 @@ export const EquationFrame: Component<EquationFrameProps> = (props) => {
     createEffect(
         on(entered, (now) => {
             const text = state.equation()?.text;
-            setSaid(now === undefined ? '' : text ? `Equation: ${text}` : 'Equation, empty');
+            setSaid(
+                now === undefined
+                    ? ''
+                    : text
+                      ? t('Equation: {text}', { text })
+                      : t('Equation, empty'),
+            );
         }),
     );
 

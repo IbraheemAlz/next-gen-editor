@@ -8,6 +8,7 @@ import type { BridgeBorderStroke, BridgeBorderStyle } from '@nge/core';
 import { lineStyles } from './borderDraft';
 import { MAX_BORDER_EIGHTH_PT, MIN_BORDER_EIGHTH_PT, penWidth } from './borderPen';
 import { ColorButton } from './ColorPickers';
+import { t } from './language';
 import { NumberField } from './NumberField';
 import { fromHex, toHex } from './pagePalette';
 import './LinePen.css';
@@ -51,7 +52,7 @@ export const LinePen: Component<LinePenProps> = (props) => {
         <div class="nge-borders__pen">
             <div class="nge-form__row">
                 <label class="nge-form__label" for={id('style')}>
-                    Style
+                    {t('Style')}
                 </label>
                 <select
                     id={id('style')}
@@ -63,7 +64,7 @@ export const LinePen: Component<LinePenProps> = (props) => {
                     <For each={props.pen.styles}>
                         {([style, label]) => (
                             <option value={style} selected={style === props.pen.style()}>
-                                {label}
+                                {t(label)}
                             </option>
                         )}
                     </For>
@@ -72,7 +73,7 @@ export const LinePen: Component<LinePenProps> = (props) => {
 
             <div class="nge-form__row">
                 <label class="nge-form__label" for={id('width')}>
-                    Width
+                    {t('Width')}
                 </label>
                 <div class="nge-form__inline">
                     <NumberField
@@ -86,21 +87,23 @@ export const LinePen: Component<LinePenProps> = (props) => {
                         onLeave={() => props.pen.setWidth(penWidth)}
                     />
                     <span class="nge-form__hint">
-                        ⅛ pt — {(penWidth(props.pen.width()) / 8).toFixed(2)} pt
+                        {t('⅛ pt — {n} pt', {
+                            n: (penWidth(props.pen.width()) / 8).toFixed(2),
+                        })}
                     </span>
                 </div>
             </div>
 
             <div class="nge-form__row">
                 <label class="nge-form__label" for={id('color')}>
-                    Colour
+                    {t('Colour')}
                 </label>
                 <div class="nge-form__inline">
                     <ColorButton
-                        label="Border colour"
+                        label={t('Border colour')}
                         icon="borders"
                         color={colorText() || undefined}
-                        clearLabel="Automatic"
+                        clearLabel={t('Automatic')}
                         automatic={props.pen.color() === undefined}
                         onPick={(color) => props.pen.setColor(color)}
                         onClear={() => props.pen.setColor(undefined)}
@@ -111,7 +114,7 @@ export const LinePen: Component<LinePenProps> = (props) => {
                         class="nge-form__input nge-borders__hex"
                         type="text"
                         dir="ltr"
-                        placeholder="Automatic"
+                        placeholder={t('Automatic')}
                         value={colorText()}
                         onInput={(e) => {
                             const text = e.currentTarget.value;

@@ -7,6 +7,7 @@
  * banner.
  */
 import { Match, Switch, type Component } from 'solid-js';
+import { t } from './language';
 import type { PrintState } from './printFlow';
 
 export interface PrintMessageProps {
@@ -22,7 +23,7 @@ export const PrintMessage: Component<PrintMessageProps> = (props) => {
     const slow = () => props.state.phase === 'preparing' && props.state.slow;
     const dismiss = () => (
         <button class="nge-btn" type="button" onClick={props.onDismiss}>
-            Dismiss
+            {t('Dismiss')}
         </button>
     );
     return (
@@ -35,13 +36,13 @@ export const PrintMessage: Component<PrintMessageProps> = (props) => {
             </Match>
             <Match when={props.state.phase === 'blocked'}>
                 <div class="nge-fm__note">
-                    <span>The browser blocked the tab with the pages to print.</span>
+                    <span>{t('The browser blocked the tab with the pages to print.')}</span>
                     <button
                         class="nge-btn nge-btn--primary"
                         type="button"
                         onClick={props.onOpen}
                     >
-                        Open it
+                        {t('Open it')}
                     </button>
                     {dismiss()}
                 </div>
@@ -49,8 +50,9 @@ export const PrintMessage: Component<PrintMessageProps> = (props) => {
             <Match when={props.state.phase === 'downloaded'}>
                 <div class="nge-fm__note">
                     <span>
-                        This browser cannot show a PDF, so the document was downloaded as one.
-                        Open that file to print it.
+                        {t(
+                            'This browser cannot show a PDF, so the document was downloaded as one. Open that file to print it.',
+                        )}
                     </span>
                     {dismiss()}
                 </div>

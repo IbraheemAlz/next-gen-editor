@@ -51,7 +51,7 @@ export const sectPr = (top: number, refs = ''): string =>
     `<w:pgMar w:top="${top}" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>` +
     '</w:sectPr>';
 
-export type Rel = [id: string, type: string, target: string];
+export type Rel = [id: string, type: string, target: string, mode?: 'External'];
 
 /** A minimal STORED `.docx`: `body` (already holding its `<w:sectPr>`),
  *  an optional header part, and media parts. It has no `word/styles.xml`
@@ -75,7 +75,12 @@ export function docxPackage(p: {
 }): Uint8Array {
     const rels = (rows: Rel[]): string =>
         `${XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
-        rows.map(([id, type, target]) => `<Relationship Id="${id}" Type="${type}" Target="${target}"/>`).join('') +
+        rows
+            .map(([id, type, target, mode]) => {
+                const outside = mode ? ` TargetMode="${mode}"` : '';
+                return `<Relationship Id="${id}" Type="${type}" Target="${target}"${outside}/>`;
+            })
+            .join('') +
         '</Relationships>';
     const text = (s: string): Uint8Array => new TextEncoder().encode(s);
     const entries: Array<[string, Uint8Array]> = [

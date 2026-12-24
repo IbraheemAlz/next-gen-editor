@@ -79,6 +79,8 @@ impl<T: PartialEq> PartialEq for Shared<T> {
     }
 }
 
+impl<T: Eq> Eq for Shared<T> {}
+
 impl<T, A> FromIterator<A> for Shared<T>
 where
     T: FromIterator<A>,

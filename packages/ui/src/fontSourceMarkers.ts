@@ -10,6 +10,7 @@
  * laid out with Carlito".
  */
 import type { BridgeFontSources } from '@nge/core';
+import { t } from './language';
 
 export type FontSlotKey = 'latin' | 'complex_script';
 
@@ -27,7 +28,7 @@ export function slotFromTheme(
 /** The marker beside the family picker for a substituted family:
  *  "(Carlito)", or "(theme → Carlito)" when a theme binding named it. */
 export function substituteMarker(substitute: string, fromTheme: boolean): string {
-    return fromTheme ? `(theme → ${substitute})` : `(${substitute})`;
+    return fromTheme ? t('(theme → {font})', { font: substitute }) : `(${substitute})`;
 }
 
 /** The marker's tooltip. */
@@ -36,7 +37,10 @@ export function substituteMarkerTitle(
     substitute: string,
     fromTheme: boolean,
 ): string {
-    return fromTheme
-        ? `${family} comes from the document theme and is not installed; the document is laid out with ${substitute}`
-        : `${family} is not installed; the document is laid out with ${substitute}`;
+    return t(
+        fromTheme
+            ? '{font} comes from the document theme and is not installed; the document is laid out with {substitute}'
+            : '{font} is not installed; the document is laid out with {substitute}',
+        { font: family, substitute },
+    );
 }
