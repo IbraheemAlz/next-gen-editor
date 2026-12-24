@@ -104,6 +104,21 @@ describe('paste-plan helpers', () => {
         expect(htmlVisibleText('<html><head><title>t</title><style>p{}</style></head><body><p>&nbsp;</p></body></html>')).toBe('');
         expect(htmlVisibleText('<!--x--><p>hi</p>')).toBe('hi');
         expect(htmlVisibleText('<![if !supportLists]>1.<![endif]>')).toBe('1.');
+        expect(htmlVisibleText('<STYLE>a</style >b<script>c</script><p>d')).toBe('bd');
+        /* What has no end stays, as far as it is no tag. */
+        expect(htmlVisibleText('<!--x--><p>1</p><!--y')).toBe('1<!--y');
+        expect(htmlVisibleText('<style>a<style>b')).toBe('ab');
+    });
+
+    it('reads it once, not once for each beginning without an end (#653)', () => {
+        const start = performance.now();
+        for (const begun of ['<', '<!--', '<![', '<head>', '<xml></xml ', '<img ', '<img src=']) {
+            const html = begun.repeat(100_000);
+            htmlVisibleText(html);
+            expect(htmlCarriesPictureData(html)).toBe(false);
+        }
+        /* Linear: some milliseconds. Read to the end from each: 10 s and more. */
+        expect(performance.now() - start).toBeLessThan(1000);
     });
 
     it('tells a data: picture from a URL one', () => {

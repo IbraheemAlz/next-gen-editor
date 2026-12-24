@@ -79,22 +79,62 @@ export function isPasteImageType(type: string): boolean {
     return PASTE_IMAGE_TYPES.includes(t === 'image/jpg' ? 'image/jpeg' : t);
 }
 
+/* The HTML is whatever a page put on the clipboard, so everything below reads it
+ * a fixed number of times: an expression that looks for an end reads on to the
+ * end of the text from each beginning that has none. */
+
+/** `text` without all that begins with `open` and ends with `close`. When one
+ *  has no end, none behind it has one. */
+function without(text: string, open: string, close: string): string {
+    let out = '';
+    let from = 0;
+    for (;;) {
+        const start = text.indexOf(open, from);
+        const end = start < 0 ? -1 : text.indexOf(close, start + open.length);
+        if (end < 0) return out + text.slice(from);
+        out += text.slice(from, start);
+        from = end + close.length;
+    }
+}
+
+/** `html` without the elements a page does not show. */
+function withoutUnseen(html: string): string {
+    const open = /<(head|style|script|title|template|xml)\b/gi;
+    const endless = new Set<string>();
+    let out = '';
+    let from = 0;
+    for (let tag = open.exec(html); tag !== null; tag = open.exec(html)) {
+        const name = tag[1]!.toLowerCase();
+        if (endless.has(name)) continue;
+        const close = new RegExp(`</${name}\\s*>`, 'gi');
+        close.lastIndex = open.lastIndex;
+        if (!close.test(html)) {
+            endless.add(name);
+            continue;
+        }
+        out += html.slice(from, tag.index);
+        from = close.lastIndex;
+        open.lastIndex = from;
+    }
+    return out + html.slice(from);
+}
+
 /** The visible text of an HTML fragment, roughly: no head, style, script,
  *  comment or tag; entities for spaces count as nothing. Only "is there
  *  any text at all?" is asked of it. */
 export function htmlVisibleText(html: string): string {
-    return html
-        .replace(/<!--[\s\S]*?-->/g, '')
-        .replace(/<(head|style|script|title|template|xml)\b[\s\S]*?<\/\1\s*>/gi, '')
-        .replace(/<!\[[\s\S]*?\]>/g, '')
-        .replace(/<[^>]*>/g, '')
+    const shown = withoutUnseen(without(html, '<!--', '-->'));
+    return without(without(shown, '<![', ']>'), '<', '>')
         .replace(/&(nbsp|#160|#xa0|#32|#x20);/gi, ' ')
         .trim();
 }
 
 /** `true` when an `<img>` of `html` carries its picture's bytes. */
 export function htmlCarriesPictureData(html: string): boolean {
-    return /<img\b[^>]*\bsrc\s*=\s*["']?\s*data:/i.test(html);
+    for (const [tag] of html.matchAll(/<img\b[^>]*/gi)) {
+        if (/\bsrc\s*=\s*(?:["']\s*)?data:/i.test(tag)) return true;
+    }
+    return false;
 }
 
 /** The plain text, if there is any and it is not too much. */

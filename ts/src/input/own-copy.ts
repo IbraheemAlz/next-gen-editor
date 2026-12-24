@@ -25,6 +25,8 @@ export function keepBack(html: string, own: string | undefined): string {
 
 /** The HTML a paste inserts: `html`, or all of the copy it names. */
 export function wholeCopy(html: string): string {
-    const name = new RegExp(`<[^>]*\\b${NAME}="([0-9a-f-]+)"`).exec(html)?.[1];
+    /* No "<" behind the first: a text of nothing else is read once, not once
+     * for each of them. */
+    const name = new RegExp(`<[^<>]*\\b${NAME}="([0-9a-f-]+)"`).exec(html)?.[1];
     return kept !== null && name === kept.name ? kept.html : html;
 }

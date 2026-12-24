@@ -26,4 +26,12 @@ describe('what a copy keeps back (issue #914)', () => {
         expect(wholeCopy('<p data-nge-copy="0">b</p>')).toBe('<p data-nge-copy="0">b</p>');
         expect(wholeCopy('text data-nge-copy="1"')).toBe('text data-nge-copy="1"');
     });
+
+    it('is looked for once, whatever a page put on the clipboard', () => {
+        const start = performance.now();
+        const html = '<'.repeat(100_000);
+        expect(wholeCopy(html)).toBe(html);
+        /* Linear: about a millisecond. Read to the end from each "<": 10 s. */
+        expect(performance.now() - start).toBeLessThan(1000);
+    });
 });
