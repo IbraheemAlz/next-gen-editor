@@ -22,6 +22,7 @@ use crate::parts::comments::{
 use crate::parts::document::parse_sect_pr_fragment;
 use crate::parts::footnotes::emit_note_pr;
 use crate::parts::omml;
+use crate::parts::row_exceptions;
 use crate::schema::NsFamily;
 use crate::schema::block_envelope::EnvelopeStack;
 use crate::schema::breaks::BreakKind;
@@ -4127,11 +4128,20 @@ fn emit_table_row(row: &TableRow, out: &mut String, hyperlink_rel_map: &LinkIds)
         attrs_xml(&m.attrs, out);
     }
     out.push('>');
-    /* Issue #103 — `<w:tblPrEx>` (CT_Row: tblPrEx?, trPr?, cells) is
-    unmodeled: always its source bytes. */
-    if let Some(ex) = markup.and_then(|m| m.tbl_pr_ex.as_ref()) {
-        push_utf8(&ex.lead, out);
-        push_utf8(&ex.xml, out);
+    /* Issues #103 / #1062 — `<w:tblPrEx>` (CT_Row: tblPrEx?, trPr?, cells):
+    its source bytes, or what an edit left of it. */
+    let own = row.props.exceptions.as_deref();
+    let source = markup.and_then(|m| m.tbl_pr_ex.as_ref());
+    match source.filter(|ex| row_exceptions::still_says(&ex.xml, own)) {
+        Some(ex) => {
+            push_utf8(&ex.lead, out);
+            push_utf8(&ex.xml, out);
+        }
+        None => {
+            if let Some(own) = own {
+                row_exceptions::emit_row_exceptions(&own.children, out);
+            }
+        }
     }
     emit_source_element(
         markup.and_then(|m| m.tr_pr.as_ref()),

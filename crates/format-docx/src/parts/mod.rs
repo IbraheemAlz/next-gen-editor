@@ -18,6 +18,7 @@ pub mod numbering;
 pub(crate) mod omml;
 pub(crate) mod page_vml;
 pub mod rels;
+pub(crate) mod row_exceptions;
 pub mod settings;
 pub(crate) mod shape;
 pub(crate) mod shape_color;

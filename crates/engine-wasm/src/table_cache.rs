@@ -443,6 +443,8 @@ pub(crate) fn table_content_key(
                     width_before,
                     width_after,
                     cell_spacing,
+                    exceptions,
+                    alignment,
                 },
             cells,
             source_markup: _,
@@ -452,6 +454,8 @@ pub(crate) fn table_content_key(
         hash_debug(width_before, &mut h);
         hash_debug(width_after, &mut h);
         hash_debug(cell_spacing, &mut h);
+        hash_debug(exceptions, &mut h);
+        hash_debug(alignment, &mut h);
         /* Tracked row insertions / deletions (#365) draw nothing today;
         hashed anyway (almost always empty) so a future tracked-row
         rendering cannot be served a stale box. */

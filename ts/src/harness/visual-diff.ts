@@ -37,6 +37,8 @@ function canvasSizeForCase(testCase: string): { w: number; h: number } {
         testCase === 'table-styles' ||
         testCase === 'table-lines' ||
         testCase === 'shading' ||
+        testCase === 'cell-text' ||
+        testCase === 'row-exceptions' ||
         testCase === 'autofit-long-url-overflow' ||
         testCase === 'list-bullet-numbered' ||
         testCase === 'rich-text-caps' ||

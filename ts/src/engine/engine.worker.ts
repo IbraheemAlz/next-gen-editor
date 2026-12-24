@@ -62,6 +62,8 @@ import CELL_DECOR_DOCX_URL from '../../../crates/format-docx/tests/fixtures/cell
 import TABLE_LINES_DOCX_URL from '../../../crates/format-docx/tests/fixtures/table_lines.docx?url';
 /* Issue #1060 — the `shading` golden. */
 import SHADING_DOCX_URL from '../../../crates/format-docx/tests/fixtures/shading.docx?url';
+import CELL_TEXT_DOCX_URL from '../../../crates/format-docx/tests/fixtures/cell_text.docx?url';
+import ROW_EXCEPTIONS_DOCX_URL from '../../../crates/format-docx/tests/fixtures/row_exceptions.docx?url';
 /* Issue #487 — the `border-styles` golden. */
 import BORDER_STYLES_DOCX_URL from '../../../crates/format-docx/tests/fixtures/border_styles.docx?url';
 /* Issue #191 — the `picture-framing` golden. */
@@ -561,6 +563,8 @@ async function handleInit(msg: InitMsg): Promise<void> {
         testCase === 'rich-text' ||
         testCase === 'rich-text-cs-size' ||
         testCase === 'shading' ||
+        testCase === 'cell-text' ||
+        testCase === 'row-exceptions' ||
         testCase === 'hyphenation' ||
         testCase === 'hyphenation-off'
     ) {
@@ -1352,6 +1356,8 @@ async function handleInit(msg: InitMsg): Promise<void> {
         case 'cell-paragraph-decor':
         case 'table-lines':
         case 'shading':
+        case 'cell-text':
+        case 'row-exceptions':
         case 'border-styles':
         case 'page-marks':
         case 'drop-cap': {
@@ -1361,6 +1367,8 @@ async function handleInit(msg: InitMsg): Promise<void> {
                double page border + one paragraph per line style. Issue
                #988 — `table-lines`: the lines and fills of seven tables. Issue
                #1060 — `shading`: colours of the theme and patterns. Issue
+               #1061 — `cell-text`: turned, unwrapped and fitted cells. Issue
+               #1062 — `row-exceptions`: rows unlike their table. Issue
                #860 — `page-marks`: a page colour, a diagonal watermark and
                Word's horizontal lines (page 1 of 3). */
             await dispatch({
@@ -1385,6 +1393,10 @@ async function handleInit(msg: InitMsg): Promise<void> {
                               ? TABLE_LINES_DOCX_URL
                               : testCase === 'shading'
                               ? SHADING_DOCX_URL
+                              : testCase === 'cell-text'
+                              ? CELL_TEXT_DOCX_URL
+                              : testCase === 'row-exceptions'
+                              ? ROW_EXCEPTIONS_DOCX_URL
                               : testCase === 'border-styles'
                                 ? BORDER_STYLES_DOCX_URL
                                 : testCase === 'page-marks'

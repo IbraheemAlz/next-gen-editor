@@ -29,6 +29,7 @@
 //!
 //! Exit 0 on PASS, non-zero on FAIL.
 
+mod cell_text;
 mod char_effects;
 mod char_styles;
 mod charts;
@@ -539,6 +540,8 @@ fn run_default() -> Result<()> {
     table_look::run_styled_table_roundtrip()?;
     table_look::run_crossed_cells_roundtrip()?;
     shading::run_shading_roundtrip()?;
+    cell_text::run_cell_text_roundtrip()?;
+    cell_text::run_row_exceptions_roundtrip()?;
     /* Step 165 — issue #856: shapes, groups and VML are written from their
     bytes; typing in one changes its text only. */
     shapes::run_shapes_roundtrip()?;
@@ -5624,6 +5627,20 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
                     .map(|t| t.to_string())
                     .collect(),
             ),
+        },
+        /* Issue #1061 — the page of the visual-diff `cell-text` golden:
+        turned, unwrapped and fitted cells. Zero-edit drift 0. */
+        PrebuiltFixture {
+            name: "cell_text.docx",
+            bytes: format_docx::test_fixtures::cell_text_docx(),
+            entry: page_decor_fixture_entry(vec![String::new(); 4]),
+        },
+        /* Issue #1062 — the page of the visual-diff `row-exceptions` golden:
+        rows that differ from their table. Zero-edit drift 0. */
+        PrebuiltFixture {
+            name: "row_exceptions.docx",
+            bytes: format_docx::test_fixtures::row_exceptions_docx(),
+            entry: page_decor_fixture_entry(vec![String::new(); 2]),
         },
         /* Issue #556 — `Normal` (the default paragraph style) carries
         `<w:bidi/>`, spacing and a run font: every unstyled paragraph —

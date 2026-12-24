@@ -616,7 +616,7 @@ impl DocumentTree {
             return ResolvedCellMargins::default();
         };
         let regions = scope.regions_at(table, row, cell).unwrap_or_default();
-        scope.margins(regions, own)
+        scope.margins(&table.rows[row], regions, own)
     }
 
     /// Issue #356 — the table-style layer of the paragraph at `path`: that
@@ -793,7 +793,7 @@ impl<'a> TableStyleScope<'a> {
             .rows
             .iter()
             .map(|r| {
-                spacing_twips(r.props.cell_spacing)
+                spacing_twips(r.props.over_table(props).cell_spacing)
                     .or(of_table)
                     .unwrap_or(0)
             })
@@ -837,19 +837,25 @@ impl<'a> TableStyleScope<'a> {
         Some(cell_regions(&self.grid, &self.look, pos))
     }
 
-    /// What the regions' `<w:shd>` say, the last one that says something.
-    fn styled_shade(&self, regions: RegionSet) -> Option<Shade> {
+    /// What a cell of `row` in `regions` is painted with where it says nothing
+    /// itself: what the regions' `<w:shd>` say, the last one that says
+    /// something, else the row's (issue #1062).
+    fn shade_under(&self, row: &TableRow, regions: RegionSet) -> Option<Shade> {
+        let of_row = || row.props.exceptions.as_deref()?.shade(self.theme);
         self.parts_in(regions)
             .filter_map(|p| p.shade(self.theme))
             .last()
+            .or_else(of_row)
     }
 
-    /// Issue #726 — the margins of `cell` in `regions`.
-    fn margins(&self, regions: RegionSet, cell: &TableCell) -> ResolvedCellMargins {
+    /// Issue #726 — the margins of `cell`, a cell of `row` in `regions`.
+    fn margins(&self, row: &TableRow, regions: RegionSet, cell: &TableCell) -> ResolvedCellMargins {
         let of_regions = self
             .parts_in(regions)
             .filter_map(|p| p.cell_margins)
-            .fold(self.props.cell_margins, |base, m| m.over(base));
+            .fold(row.props.over_table(self.props).cell_margins, |base, m| {
+                m.over(base)
+            });
         cell.props
             .cell_margins
             .map_or(of_regions, |own| own.over(of_regions))
@@ -884,6 +890,14 @@ impl<'a> TableStyleScope<'a> {
             table.props.borders.clone(),
         )
         .unwrap_or_default()
+    }
+
+    /// [`Self::borders_for_cells`] of a table whose borders are `frame`, in
+    /// `row`, which may have its own (issue #1062).
+    fn borders_in_row(&self, frame: &CellBorders, row: &TableRow) -> Option<CellBorders> {
+        let own = row.own_table_borders()?.clone();
+        let of_row = merged_borders(Some(frame.clone()), Some(own))?;
+        Some(self.borders_for_cells(&of_row))
     }
 
     /// What `table_borders` give the cells: the perimeter to those at the
@@ -1042,15 +1056,19 @@ pub fn resolve_cell_borders<'a>(
 /// cells' own properties may change while it is held.
 pub(crate) struct CellReader<'a> {
     scope: TableStyleScope<'a>,
+    /// The table's own borders, and what they give its cells.
+    frame: CellBorders,
     table_borders: CellBorders,
 }
 
 impl<'a> CellReader<'a> {
     pub(crate) fn new(table: &Table, styles: impl Into<TableStyles<'a>>) -> Self {
         let scope = TableStyleScope::new(table, styles);
-        let table_borders = scope.borders_for_cells(&scope.table_borders(table));
+        let frame = scope.table_borders(table);
+        let table_borders = scope.borders_for_cells(&frame);
         Self {
             scope,
+            frame,
             table_borders,
         }
     }
@@ -1062,8 +1080,10 @@ impl<'a> CellReader<'a> {
 
     /// [`cell_style_shade`].
     pub(crate) fn style_shade(&self, table: &Table, row: usize, cell: usize) -> Option<Shade> {
-        self.scope
-            .styled_shade(self.scope.regions_at(table, row, cell)?)
+        self.scope.shade_under(
+            table.rows.get(row)?,
+            self.scope.regions_at(table, row, cell)?,
+        )
     }
 
     /// [`resolve_cell_borders`].
@@ -1087,9 +1107,11 @@ impl<'a> CellReader<'a> {
         let regions = cell_regions(&scope.grid, &scope.look, pos);
         let empty = BTreeMap::new();
         let parts = scope.parts().unwrap_or(&empty);
+        let of_row = scope.borders_in_row(&self.frame, model);
+        let table_borders = of_row.as_ref().unwrap_or(&self.table_borders);
         let edges = |own: Option<&CellBorders>| {
             let [top, left, bottom, right] =
-                cell_edges(&scope.grid, pos, regions, parts, &self.table_borders, own);
+                cell_edges(&scope.grid, pos, regions, parts, table_borders, own);
             let edges = CellBorders {
                 top: top.stroke,
                 left: left.stroke,
@@ -1200,6 +1222,8 @@ pub fn resolve_table_format<'a>(table: &Table, styles: impl Into<TableStyles<'a>
     for (ri, row) in table.rows.iter().enumerate() {
         let mut out = Vec::with_capacity(row.cells.len());
         let mut row_edges = Vec::with_capacity(row.cells.len());
+        let of_row = scope.borders_in_row(&frame, row);
+        let table_borders = of_row.as_ref().unwrap_or(&table_borders);
         for (ci, cell) in row.cells.iter().enumerate() {
             let pos = positions[ri][ci];
             let regions = cell_regions(grid, look, pos);
@@ -1211,7 +1235,7 @@ pub fn resolve_table_format<'a>(table: &Table, styles: impl Into<TableStyles<'a>
             let shade = cell
                 .props
                 .own_shade(scope.theme)
-                .or_else(|| scope.styled_shade(regions));
+                .or_else(|| scope.shade_under(row, regions));
             let shade = Shade::painted(shade);
             let v_align = cell
                 .props
@@ -1222,7 +1246,7 @@ pub fn resolve_table_format<'a>(table: &Table, styles: impl Into<TableStyles<'a>
                 pos,
                 regions,
                 parts,
-                &table_borders,
+                table_borders,
                 cell.props.borders.as_ref(),
             ));
             out.push(CellFormat {
@@ -1230,7 +1254,7 @@ pub fn resolve_table_format<'a>(table: &Table, styles: impl Into<TableStyles<'a>
                 shading: shade.map(|s| s.rgba),
                 shade_lines: shade.and_then(|s| s.lines),
                 layer,
-                margins: scope.margins(regions, cell),
+                margins: scope.margins(row, regions, cell),
                 v_align: v_align.unwrap_or_default(),
                 text: scope.text(regions, cell),
                 ..CellFormat::default()
@@ -1265,7 +1289,10 @@ pub fn resolve_table_format<'a>(table: &Table, styles: impl Into<TableStyles<'a>
         .rows
         .iter()
         .enumerate()
-        .map(|(ri, r)| r.props.own_styled().over(scope.styled_row(ri)).resolved())
+        .map(|(ri, r)| RowFormat {
+            place: r.props.own_place(scope.props),
+            ..r.props.own_styled().over(scope.styled_row(ri)).resolved()
+        })
         .collect();
     TableFormat {
         rows,

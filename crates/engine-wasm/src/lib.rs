@@ -156,6 +156,8 @@ mod page_setup_commands;
 /// point fields (margins, indents, column gutter, tab stops, line-spacing
 /// multiples stay inside Word's limits).
 mod point_guard;
+#[cfg(test)]
+mod row_exceptions_tests;
 mod table_cache;
 /// Issue #864 — table styles, Table Properties, distribute, AutoFit, sort.
 mod table_commands;
@@ -6979,6 +6981,23 @@ fn layout_table_box_uncached(
         available_width_px,
         if rtl { [end, start] } else { [start, end] },
     );
+    /* Issue #1062 — a row that stands somewhere else. */
+    let at = (table_box.placement_dx, table_width);
+    for (ri, row) in table_box.rows.iter_mut().enumerate() {
+        let Some(place) = format.row(ri).place else {
+            continue;
+        };
+        let [start, end] = rooms.outside(Some(place.alignment));
+        layout::place_row(
+            at,
+            row,
+            place.alignment,
+            twips_to_layout_px(place.indent_twips, scale),
+            rtl,
+            available_width_px,
+            if rtl { [end, start] } else { [start, end] },
+        );
+    }
     table_box
 }
 

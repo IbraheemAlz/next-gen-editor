@@ -98,6 +98,8 @@ const VIEWPORTS = {
     'table-lines': { width: 595, height: 842 },
     /* Issue #1060 — colours of the theme and patterns behind text. */
     shading: { width: 595, height: 842 },
+    'cell-text': { width: 595, height: 842 },
+    'row-exceptions': { width: 595, height: 842 },
     'autofit-long-url-overflow': { width: 595, height: 842 },
     'list-bullet-numbered': { width: 595, height: 842 },
     'rich-text-caps': { width: 595, height: 842 },

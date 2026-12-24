@@ -14,6 +14,7 @@
 
 use crate::error::{DocxError, DocxWarning};
 use crate::parts::document::{BlockPlace, CommentEvent, is_block_level_marker, misplaced_block};
+use crate::parts::row_exceptions::{read_bagged_view, read_row_exceptions};
 use crate::parts::styles::set_border_edge;
 use crate::schema::block_envelope::{BlockEnvelopes, PassthroughSlot};
 use crate::schema::ct_ppr::parse_jc;
@@ -457,9 +458,9 @@ fn parse_table_bytes_at(
                         row_child_end = end_pos;
                         tc_env = BlockEnvelopes::new();
                     }
-                    /* Issue #103 — row-level table property exceptions:
-                    unmodeled, captured whole (nothing inside is a live
-                    table property) and re-emitted verbatim. */
+                    /* Issue #103 — row-level table property exceptions,
+                    captured whole: nothing inside is a property of the
+                    table. */
                     b"w:tblPrEx" if row_level && parent == b"w:tr" => {
                         let lead_from = row_child_end;
                         let frag = capture_subtree(xml, prev_pos, &mut reader, &e)?;
@@ -580,9 +581,7 @@ fn parse_table_bytes_at(
                 {
                     /* Issue #356 — `<w:tblLook>` / the band sizes: bagged,
                     plus a read-only typed view for the style resolver. */
-                    if parent.as_slice() == b"w:tblPr" {
-                        ct_tbl::read_tbl_pr_view(&name, &e, &mut props);
-                    }
+                    read_bagged_view(parent, &name, &e, &mut props, &mut cur_row);
                     if let Some(frag) = capture_subtree(xml, prev_pos, &mut reader, &e)?
                         && let Some(slot) = bag_for(parent, &mut props, &mut cur_row, &mut cur_cell)
                     {
@@ -719,9 +718,7 @@ fn parse_table_bytes_at(
                     `<w:tblLook>` / band-size views are read on the side
                     (`<w:cnfStyle>` never is: conditions come from the
                     live position). */
-                    if parent.as_slice() == b"w:tblPr" {
-                        ct_tbl::read_tbl_pr_view(&name, &e, &mut props);
-                    }
+                    read_bagged_view(parent, &name, &e, &mut props, &mut cur_row);
                     if let Some(frag) = slice_fragment(xml, prev_pos, end_pos)
                         && let Some(slot) = bag_for(parent, &mut props, &mut cur_row, &mut cur_cell)
                     {
@@ -1095,7 +1092,8 @@ fn refuse_misplaced(name: &[u8], at: usize, open: OpenParts) -> Result<(), DocxE
 }
 
 /// Issue #103 — record a `<w:tr>`'s `<w:tblPrEx>` bytes (`frag`, which
-/// started at `start`) with the whitespace since `lead_from`.
+/// started at `start`) with the whitespace since `lead_from`, and issue
+/// #1062 — what they say.
 fn record_tbl_pr_ex(
     xml: &[u8],
     lead_from: usize,
@@ -1107,7 +1105,11 @@ fn record_tbl_pr_ex(
     let Some(frag) = frag.filter(|f| bound_by_root(f, ns)) else {
         return;
     };
-    if let Some(m) = cur_row.as_mut().and_then(|r| r.source_markup.as_mut()) {
+    let Some(row) = cur_row.as_mut() else {
+        return;
+    };
+    row.props.exceptions = read_row_exceptions(&frag).map(Box::new);
+    if let Some(m) = row.source_markup.as_mut() {
         m.tbl_pr_ex = Some(SourceElement {
             lead: xml.get(lead_from..start).unwrap_or_default().to_vec(),
             xml: frag,
@@ -1397,7 +1399,7 @@ impl LooseProps {
     }
 
     /// Read the start tag `e` inside the elements `open`.
-    fn open(&mut self, e: &BytesStart, open: &[Vec<u8>]) {
+    pub(crate) fn open(&mut self, e: &BytesStart, open: &[Vec<u8>]) {
         handle_property_start(
             e.name().as_ref(),
             e,

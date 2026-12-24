@@ -213,6 +213,7 @@ export { EmojiPicker, SymbolPicker } from './SymbolPicker';
 export { TableDesignButton } from './TableDesignButton';
 export { CellBordersButton } from './CellBordersButton';
 export { TableCellButtons, TableLayoutButton } from './TableLayoutButton';
+export { TextDirectionButton } from './TextDirectionButton';
 export { TablePropertiesDialog } from './TablePropertiesDialog';
 export type { TablePropertiesDialogProps } from './TablePropertiesDialog';
 export { SortButton } from './SortButton';

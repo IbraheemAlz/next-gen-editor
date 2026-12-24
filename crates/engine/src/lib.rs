@@ -429,6 +429,8 @@ mod table_style_props;
 #[cfg(test)]
 mod table_style_props_tests;
 pub use table_style_props::{RowFormat, StyledRowProps, StyledTableProps};
+mod row_exceptions;
+pub use row_exceptions::{RowExceptions, RowPlace};
 /// Issue #1060 — what a `<w:shd>` paints.
 mod shading;
 #[cfg(test)]
@@ -7093,6 +7095,15 @@ pub struct RowProperties {
     /// ([`TableProperties::cell_spacing`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cell_spacing: Option<CellWidth>,
+    /// Issue #1062 — `<w:tblPrEx>`: what the row says over its table.
+    /// Skipped when `None`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exceptions: Option<Box<RowExceptions>>,
+    /// Issue #1062 — `<w:jc>`: a typed view of the element in
+    /// [`Self::grab_bag`], like [`TableProperties::look`]. Skipped when
+    /// `None`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alignment: Option<Alignment>,
 }
 
 impl TableRow {
@@ -7316,8 +7327,9 @@ pub struct RowSourceMarkup {
     /// whitespace before `</w:tbl>` (`after` of the last row). Same
     /// fragments and writer stack as the block level (issue #120).
     pub body_xml: Option<Box<BodyPassthrough>>,
-    /// Issue #103 — the row's `<w:tblPrEx>` (table property exceptions),
-    /// unmodeled: always re-emitted verbatim (`model` unused).
+    /// Issue #103 — the row's `<w:tblPrEx>` (table property exceptions):
+    /// re-emitted verbatim while [`RowProperties::exceptions`] has its
+    /// children (`model` unused).
     pub tbl_pr_ex: Option<SourceElement<()>>,
     pub tr_pr: Option<SourceElement<RowProperties>>,
 }
@@ -7974,7 +7986,7 @@ impl Table {
             .or_else(|| self.rows.get(at));
         let props = donor_row
             .filter(|row| !row.cells.is_empty())
-            .map_or_else(RowProperties::default, |row| row.props.gaps_only());
+            .map_or_else(RowProperties::default, |row| row.props.of_new_row());
         let mut cells = Vec::with_capacity(width);
         let mut g = usize::from(props.grid_before);
         /* The skipped columns behind are skipped only where the grid has

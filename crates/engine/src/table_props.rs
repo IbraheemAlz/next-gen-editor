@@ -491,6 +491,15 @@ impl DocumentTree {
             if let Some(on) = edit.bidi_visual {
                 changed |= self.set_bidi_visual_of(t, on);
             }
+            /* Issue #1062 — a row that says otherwise goes with its table. */
+            for row in &mut t.rows {
+                if edit.alignment.is_some() || edit.indent_twips.is_some() {
+                    changed |= row.props.stand_with_table();
+                }
+                if edit.cell_margins.is_some() {
+                    changed |= row.props.take_table_margins();
+                }
+            }
             let props = &mut t.props;
             if let Some(align) = edit.alignment {
                 /* No `<w:jc>` is start-aligned. */

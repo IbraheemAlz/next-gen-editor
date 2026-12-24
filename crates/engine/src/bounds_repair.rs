@@ -766,6 +766,8 @@ fn repair_table<'a>(t: &'a mut Table, children: &mut Vec<&'a mut Block>) -> u32 
                 cell_spacing,
                 cant_split_off: _,
                 header_off: _,
+                exceptions,
+                alignment: _,
             },
         cells,
         source_markup: _,
@@ -781,6 +783,14 @@ fn repair_table<'a>(t: &'a mut Table, children: &mut Vec<&'a mut Block>) -> u32 
         n += repair_width(width_before);
         n += repair_width(width_after);
         n += repair_width(cell_spacing);
+        if let Some(own) = exceptions {
+            let props = &mut own.props;
+            if let Some(indent) = &mut props.indent_twips {
+                n += clamp_i32(indent, -MAX_TWIPS, MAX_TWIPS);
+            }
+            n += repair_cell_margins(&mut props.cell_margins);
+            n += repair_width(&mut props.cell_spacing);
+        }
         n += repair_row_height(height);
         for TableCell {
             props:

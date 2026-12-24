@@ -89,6 +89,7 @@ import {
     TableDesignButton,
     TableLayoutButton,
     TextBoxButton,
+    TextDirectionButton,
     ThemeMenu,
     TocButton,
     TrackChangesButton,
@@ -344,6 +345,7 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                 </RibbonGroup>
                 <RibbonGroup label="Table layout" icon={<Icon name="table-layout" />} keep={1}>
                     <TableLayoutButton />
+                    <TextDirectionButton />
                 </RibbonGroup>
             </RibbonTab>
 

@@ -13,7 +13,7 @@
 use crate::table_style::{CellFormat, TableFormat, TableStyle, fold_table_style};
 use crate::{
     Alignment, BorderStroke, BorderStyle, CellBorders, CellMargins, CellProperties, CellWidth,
-    DocumentSettings, DocumentTree, ResolvedCellMargins, RowHeight, RowProperties, Table,
+    DocumentSettings, DocumentTree, ResolvedCellMargins, RowHeight, RowPlace, RowProperties, Table,
     TableLayout, TableProperties, VerticalAlign,
 };
 use serde::{Deserialize, Serialize};
@@ -128,6 +128,7 @@ impl StyledRowProps {
             header: self.header.unwrap_or(false),
             cant_split: self.cant_split.unwrap_or(false),
             height: self.height.filter(|h| *h != RowHeight::Auto),
+            place: None,
         }
     }
 }
@@ -139,6 +140,8 @@ pub struct RowFormat {
     pub cant_split: bool,
     /// `None`: as high as its content.
     pub height: Option<RowHeight>,
+    /// Issue #1062 — where it stands, when that is not its table's place.
+    pub place: Option<RowPlace>,
 }
 
 impl RowFormat {
