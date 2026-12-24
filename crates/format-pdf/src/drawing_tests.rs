@@ -5,7 +5,8 @@ use super::semantic_tests::{contains, count, export_with, object, page, para, re
 use super::*;
 use layout::{
     DrawingImage, DrawingItem, DrawingText, FloatAnchorRef, FloatBox, FloatWrap, GradientStop,
-    LineCap, LineJoin, PathItem, Point, Size, Transform, VectorPaint, VectorPath, VectorStroke,
+    InlinePicture, LineCap, LineJoin, PathItem, Point, Size, Transform, VectorPaint, VectorPath,
+    VectorStroke,
 };
 use std::sync::Arc;
 

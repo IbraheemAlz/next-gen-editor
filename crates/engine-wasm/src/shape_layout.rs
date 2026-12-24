@@ -11,9 +11,7 @@ use crate::{
     FontStack, LayoutCache, RenderConfig, StyleContext, layout_story_blocks_cut, stamp_block_texts,
     walk_block_texts,
 };
-use engine::drawing::{
-    Drawing, Shape, ShapeFill, ShapeFrame, ShapeLine, ShapeText, UnsupportedDrawing,
-};
+use engine::drawing::{Drawing, Shape, ShapeFill, ShapeFrame, ShapeLine, ShapeText};
 use layout::shape::{ShapePaint, TextPlace, fitted, paint_shape};
 use layout::{DrawingBox, DrawingItem, DrawingText, Size};
 use std::borrow::Cow;
@@ -33,6 +31,12 @@ impl ShapeContext<'_> {
         f64::from(self.scale) / engine::EMU_PER_PT as f64
     }
 
+    /// A size in layout px in EMU.
+    pub fn emu(&self, size: Size) -> (i64, i64) {
+        let emu = |px: f32| (f64::from(px) / self.px()).round() as i64;
+        (emu(size.width), emu(size.height))
+    }
+
     /// `drawing` for an object of `width_emu` x `height_emu`.
     pub fn drawing(&self, drawing: &Drawing, width_emu: i64, height_emu: i64) -> DrawingBox {
         let px = self.px();
@@ -48,7 +52,7 @@ impl ShapeContext<'_> {
             key: 0,
         };
         if let Some(what) = drawing.unsupported {
-            self.placeholder(what, width_emu, height_emu, &mut out.items);
+            self.placeholder(what.label(), (width_emu, height_emu), &mut out.items);
         } else {
             for shape in fitted(drawing, width_emu, height_emu).iter() {
                 self.shape(shape, &mut out.items);
@@ -62,7 +66,14 @@ impl ShapeContext<'_> {
         let ShapePaint {
             items: paths, text, ..
         } = paint_shape(shape, self.px());
-        items.extend(paths);
+        for item in paths {
+            match &item {
+                DrawingItem::Image(im) if let Some(drawn) = self.grouped_picture(im) => {
+                    items.extend(drawn);
+                }
+                _ => items.push(item),
+            }
+        }
         if let Some(t) = shape.text.as_deref() {
             items.extend(self.text(t, text, shape).map(DrawingItem::Text));
         }
@@ -126,14 +137,12 @@ impl ShapeContext<'_> {
     }
 
     /// A light box that says what stands here.
-    fn placeholder(
+    pub fn placeholder(
         &self,
-        what: UnsupportedDrawing,
-        width_emu: i64,
-        height_emu: i64,
+        label: &str,
+        (width_emu, height_emu): (i64, i64),
         items: &mut Vec<DrawingItem>,
     ) {
-        let label = what.label();
         let mut story = engine::TextBoxStory {
             v_align: engine::TextBoxVAlign::Center,
             ..Default::default()

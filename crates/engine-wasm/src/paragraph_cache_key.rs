@@ -489,6 +489,7 @@ pub(crate) fn paragraph_layout_key(
         // colour of its automatic text.
         ground: _,
         charts,
+        media,
         // Part of `StyleContext::break_rules`, hashed below.
         measuring: _,
     } = sctx;
@@ -506,6 +507,7 @@ pub(crate) fn paragraph_layout_key(
             0x859_u16.hash(&mut h);
             chart.hash(&mut h);
         }
+        crate::foreign_pictures::hash_drawn(io, media, &mut h);
     }
     /* Issue #370 — an EMPTY paragraph's line is sized by its mark (the
     pilcrow's size / face). Mixed in only for empty paragraphs, so every

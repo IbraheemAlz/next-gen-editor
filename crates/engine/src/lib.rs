@@ -541,6 +541,8 @@ mod math_linear;
 /// Issue #579 — picture blobs across the clipboard boundary (key minting,
 /// the size bound, the content fingerprint, the `data:` URI gate).
 pub mod media;
+mod png_file;
+pub use png_file::png_file;
 #[cfg(test)]
 mod media_sharing_tests;
 pub mod numbering;

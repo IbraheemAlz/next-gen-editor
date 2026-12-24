@@ -182,8 +182,7 @@ use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use font_program::{FontProgram, GlyphCodes, Outlines};
 use layout::{
-    BorderUnits, DrawingBox, InlinePicture, LayoutBlock, PageBox, ParagraphBox, TabLeaderKind,
-    TableBox, VisualRun,
+    BorderUnits, DrawingBox, LayoutBlock, PageBox, ParagraphBox, TabLeaderKind, TableBox, VisualRun,
 };
 use pdf_writer::types::{
     CidFontType, OutputIntentSubtype, PageMode, SystemInfo, TabOrder, TextRenderingMode,
@@ -232,6 +231,7 @@ pub use image::{
     ExportImageBudget, ImageSkipReason, MAX_EXPORT_IMAGE_BYTES, MAX_EXPORT_IMAGE_PIXELS,
     MAX_IMAGE_PIXELS,
 };
+pub use image::{reads_tiff, tiff_as_png};
 pub use semantic::{
     CellSemantics, DocumentMetadata, LinkSpan, LinkTarget, ListSemantics, ObjectSemantics,
     ParagraphSemantics, PdfSemantics,
@@ -634,6 +634,9 @@ pub struct PdfExportReport {
     /// Distinct image XObjects written (after content deduplication; a
     /// soft mask is not counted separately).
     pub images_embedded: usize,
+    /// Issue #1082 — the media keys of the pictures that were painted as
+    /// drawings, once each.
+    pub drawn_pictures: Vec<String>,
     pub warnings: Vec<PdfWarning>,
 }
 
@@ -847,7 +850,16 @@ pub fn export_pdf_document(
         PdfProfile::Plain | PdfProfile::A2u | PdfProfile::Ua1 => AlphaMode::SoftMask,
         PdfProfile::A1b | PdfProfile::X3 => AlphaMode::Flatten(paper),
     };
-    let page_rels: Vec<Vec<Cow<'_, str>>> = pages.iter().map(page_image_rels).collect();
+    let mut drawn: Vec<&str> = Vec::new();
+    let page_rels: Vec<Vec<Cow<'_, str>>> = pages
+        .iter()
+        .map(|page| page_image_rels(page, &mut drawn))
+        .collect();
+    for key in drawn {
+        if !report.drawn_pictures.iter().any(|known| known == key) {
+            report.drawn_pictures.push(key.to_string());
+        }
+    }
     let mut image_names: HashMap<String, String> = HashMap::new();
     let mut xobjs: Vec<ImageObj<'_>> = Vec::new();
     let mut tried: std::collections::HashSet<&str> = std::collections::HashSet::new();
@@ -1453,8 +1465,9 @@ fn before_washout(v: u8) -> u8 {
 /// paint on `page`, in paint-walk order (duplicates kept; callers dedupe):
 /// inline image glyphs in the body, header/footer bands, note bands and
 /// visible text-box stories, then visible picture floats. Degenerate
-/// (zero-area) objects paint nothing and are not collected.
-fn page_image_rels<'a>(page: &'a PageBox) -> Vec<Cow<'a, str>> {
+/// (zero-area) objects paint nothing and are not collected. The pictures that
+/// paint as drawings go to `drawn`.
+fn page_image_rels<'a>(page: &'a PageBox, drawn: &mut Vec<&'a str>) -> Vec<Cow<'a, str>> {
     let mut rels: Vec<Cow<'a, str>> = Vec::new();
     let mut collect = |para: &'a ParagraphBox| {
         for line in &para.lines {
@@ -1465,7 +1478,11 @@ fn page_image_rels<'a>(page: &'a PageBox) -> Vec<Cow<'a, str>> {
                         && g.x_advance > 0.0
                         && g.inline_object_height > 0.0
                     {
-                        rels.push(image_key(rel, &picture.framing()));
+                        if picture.drawing().is_some() {
+                            drawn.push(rel);
+                        } else {
+                            rels.push(image_key(rel, &picture.framing()));
+                        }
                     }
                 }
             }
@@ -1495,8 +1512,13 @@ fn page_image_rels<'a>(page: &'a PageBox) -> Vec<Cow<'a, str>> {
     });
     rels.extend(frame_floats);
     for f in page.floats.iter().filter(|f| f.paints()) {
-        if f.text_box.is_none() && f.drawing.is_none() {
+        if f.text_box.is_some() {
+            continue;
+        }
+        if f.drawing.is_none() {
             rels.push(image_key(&f.rel_id, &f.framing));
+        } else if !f.rel_id.is_empty() {
+            drawn.push(&f.rel_id);
         }
     }
     rels.extend(in_drawings);
@@ -1515,7 +1537,7 @@ fn for_each_drawing<'a>(page: &'a PageBox, visit: &mut dyn FnMut(&'a DrawingBox)
     }
     fn in_paragraph<'a>(p: &'a ParagraphBox, visit: &mut dyn FnMut(&'a DrawingBox)) {
         for g in p.lines.iter().flat_map(|l| &l.runs).flat_map(|r| &r.glyphs) {
-            if let Some(InlinePicture::Drawing(d)) = &g.inline_picture {
+            if let Some(d) = g.inline_picture.as_ref().and_then(|p| p.drawing()) {
                 tree(d, visit);
             }
         }
@@ -1983,7 +2005,8 @@ fn emit_float_group(
             (None, Some(d)) => {
                 let anchor = anchor_paragraph(blocks, f.anchor);
                 let (x, y) = (base_x + f.origin.x, base_y + f.origin.y);
-                emit_figure_drawing(content, page_h, d, (x, y), anchor, f.at, res);
+                let place = [x, y, f.size.width, f.size.height];
+                emit_figure_drawing(content, page_h, d, place, &f.framing, (anchor, f.at), res);
             }
             (None, None) => {
                 let anchor = anchor_paragraph(blocks, f.anchor);
@@ -2047,23 +2070,24 @@ fn object_semantics<'s>(
         .and_then(|m| m.objects.iter().find(|o| o.at == at))
 }
 
-/// Issue #856 — paint a drawing at the layout point `(x, y)` as one figure
-/// with the alternate text the document gives it (or, when decorative, as an
-/// artifact); its text is part of the figure.
+/// Issue #856 — paint a drawing in the layout rect `[x, top, w, h]` as one
+/// figure with the alternate text the document gives it (or, when decorative,
+/// as an artifact); its text is part of the figure. The object stands at byte
+/// `at` of paragraph `parent`; `framing` is a picture's (issue #1082).
 fn emit_figure_drawing(
     content: &mut Content,
     page_h: f32,
     d: &DrawingBox,
-    (x, y): (f32, f32),
-    parent: Option<u32>,
-    at: u32,
+    place: [f32; 4],
+    framing: &engine::ImageFraming,
+    (parent, at): (Option<u32>, u32),
     res: &Res<'_>,
 ) {
     let mark = match res.sem {
         Some(sem) => sem.figure_begin(content, "", parent, at, object_semantics(sem, parent, at)),
         None => FigureMark::None,
     };
-    drawing::emit_drawing(content, page_h, d, x, y, res);
+    drawing::emit_framed(content, page_h, d, place, framing, res);
     if let Some(sem) = res.sem {
         sem.figure_end(content, mark);
     }
@@ -2419,32 +2443,24 @@ fn emit_paragraph_text(
             for glyph in &run.glyphs {
                 let at = run.source_range.start + glyph.cluster;
                 let h = glyph.inline_object_height;
-                match &glyph.inline_picture {
-                    Some(picture @ (InlinePicture::Media(_) | InlinePicture::Framed(_))) => {
+                if let Some(picture) = &glyph.inline_picture {
+                    let (from, size, framing) = glyph.picture_frame_at(line_x + pen, baseline);
+                    let place = [from.x, from.y, size.width, size.height];
+                    if let Some(d) = picture.drawing() {
+                        let object = (Some(id), at);
+                        emit_figure_drawing(content, page_h, d, place, &framing, object, res);
+                    } else {
                         let rel = picture.media_key().unwrap_or_default();
                         let mark = if h > 0.0 && glyph.x_advance > 0.0 {
                             figure_begin(content, res, rel, &picture.framing(), Some(id), at)
                         } else {
                             FigureMark::None
                         };
-                        let (at, size, framing) = glyph.picture_frame_at(line_x + pen, baseline);
-                        emit_image(
-                            content,
-                            page_h,
-                            rel,
-                            [at.x, at.y, size.width, size.height],
-                            &framing,
-                            res,
-                        );
+                        emit_image(content, page_h, rel, place, &framing, res);
                         if let Some(sem) = res.sem {
                             sem.figure_end(content, mark);
                         }
                     }
-                    Some(InlinePicture::Drawing(d)) => {
-                        let place = (line_x + pen, baseline - h);
-                        emit_figure_drawing(content, page_h, d, place, Some(id), at, res);
-                    }
-                    None => {}
                 }
                 pen += glyph.x_advance;
             }

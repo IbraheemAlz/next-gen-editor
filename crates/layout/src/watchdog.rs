@@ -883,6 +883,9 @@ fn hash_paragraph(h: &mut impl Hasher, p: &ParagraphBox) {
                         hash_f32(h, p.frame.size.width);
                         hash_f32(h, p.frame.size.height);
                         hash_framing(h, &p.frame.framing);
+                        if let Some(d) = &p.drawn {
+                            d.key.hash(h);
+                        }
                     }
                     Some(crate::InlinePicture::Drawing(d)) => d.key.hash(h),
                     Some(crate::InlinePicture::Media(_)) | None => {}

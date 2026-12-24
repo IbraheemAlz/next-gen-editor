@@ -400,23 +400,62 @@ fn paint_floats(
     }
     group.sort_by_key(|f| f.z_order);
     for f in group {
-        let x0 = f.origin.x as f64;
-        let y0 = (top + f.origin.y) as f64;
-        if f.text_box.is_some() {
-            paint_text_box(f, 0.0, top, units, cmds);
-            continue;
-        }
-        if let Some(d) = f.drawing.as_deref() {
-            paint_drawing(d, f.origin.x, top + f.origin.y, units, cmds);
-            continue;
-        }
-        push_picture(
-            cmds,
-            Rect::new(x0, y0, x0 + f.size.width as f64, y0 + f.size.height as f64),
-            f.rel_id.clone(),
-            &f.framing,
-        );
+        paint_float(f, 0.0, top, units, cmds);
     }
+}
+
+/// One floating object whose origin counts from `(base_x, base_y)`.
+fn paint_float(
+    f: &layout::FloatBox,
+    base_x: f32,
+    base_y: f32,
+    units: BorderUnits,
+    cmds: &mut Vec<DisplayCmd>,
+) {
+    if f.text_box.is_some() {
+        paint_text_box(f, base_x, base_y, units, cmds);
+        return;
+    }
+    let x0 = (base_x + f.origin.x) as f64;
+    let y0 = (base_y + f.origin.y) as f64;
+    let rect = Rect::new(x0, y0, x0 + f.size.width as f64, y0 + f.size.height as f64);
+    match f.drawing.as_deref() {
+        Some(d) => paint_framed_drawing(d, rect, &f.framing, units, cmds),
+        None => push_picture(cmds, rect, f.rel_id.clone(), &f.framing),
+    }
+}
+
+/// A drawing in the frame `rect` of its object. A shape's holds its own turn
+/// and has no framing; one that stands for a picture (issue #1082) is turned,
+/// mirrored and cut to its crop like a bitmap.
+fn paint_framed_drawing(
+    d: &DrawingBox,
+    rect: Rect,
+    framing: &engine::ImageFraming,
+    units: BorderUnits,
+    cmds: &mut Vec<DisplayCmd>,
+) {
+    if framing.is_identity() {
+        paint_drawing(d, rect.x0 as f32, rect.y0 as f32, units, cmds);
+        return;
+    }
+    let size = layout::Size {
+        width: rect.width() as f32,
+        height: rect.height() as f32,
+    };
+    let Some([dx, dy, _, _]) = layout::whole_picture(size, &framing.crop) else {
+        return;
+    };
+    in_frame(cmds, rect, framing, |cmds| {
+        let cut = !framing.crop.is_none();
+        if cut {
+            cmds.push(DisplayCmd::PushClip { rect });
+        }
+        paint_drawing(d, rect.x0 as f32 + dx, rect.y0 as f32 + dy, units, cmds);
+        if cut {
+            cmds.push(DisplayCmd::PopClip);
+        }
+    });
 }
 
 /// Issue #856 — paint a drawing with its top-left corner at `(x, y)`: its
@@ -462,6 +501,15 @@ fn paint_drawing(
                     paint_blocks(&t.blocks, dx, dy, host, units, cmds);
                 });
             }
+            DrawingItem::Clip([x0, y0, x1, y1]) => cmds.push(DisplayCmd::PushClip {
+                rect: Rect::new(
+                    f64::from(x + x0),
+                    f64::from(y + y0),
+                    f64::from(x + x1),
+                    f64::from(y + y1),
+                ),
+            }),
+            DrawingItem::Unclip => cmds.push(DisplayCmd::PopClip),
         }
     }
 }
@@ -490,10 +538,32 @@ fn under_transform(
     cmds.push(DisplayCmd::PopTransform);
 }
 
-/// Issue #191 — the ONE lowering of a picture: `rect` is its UNROTATED
-/// frame, `framing` what it does inside. An upright picture is a bare
-/// [`DisplayCmd::DrawImage`]; a turned or mirrored one is drawn through
-/// "mirror, then turn clockwise" about the frame's centre.
+/// Issue #191 — what `draw` paints in the UNROTATED frame `rect`, as
+/// `framing` turns it: "mirror, then turn clockwise" about the frame's centre;
+/// nothing around an upright one.
+fn in_frame(
+    cmds: &mut Vec<DisplayCmd>,
+    rect: Rect,
+    framing: &engine::ImageFraming,
+    draw: impl FnOnce(&mut Vec<DisplayCmd>),
+) {
+    if framing.is_upright() {
+        draw(cmds);
+        return;
+    }
+    let [a, b, c, d] = framing.matrix_y_down();
+    let centre = rect.center().to_vec2();
+    cmds.push(DisplayCmd::PushTransform(
+        Affine::translate(centre)
+            * Affine::new([a, b, c, d, 0.0, 0.0])
+            * Affine::translate(-centre),
+    ));
+    draw(cmds);
+    cmds.push(DisplayCmd::PopTransform);
+}
+
+/// Issue #191 — the ONE lowering of a bitmap: `rect` is its UNROTATED frame,
+/// `framing` what it does inside ([`in_frame`]).
 fn push_picture(
     cmds: &mut Vec<DisplayCmd>,
     rect: Rect,
@@ -510,19 +580,7 @@ fn push_picture(
             1.0
         },
     };
-    if framing.is_upright() {
-        cmds.push(draw);
-        return;
-    }
-    let [a, b, c, d] = framing.matrix_y_down();
-    let centre = rect.center().to_vec2();
-    cmds.push(DisplayCmd::PushTransform(
-        Affine::translate(centre)
-            * Affine::new([a, b, c, d, 0.0, 0.0])
-            * Affine::translate(-centre),
-    ));
-    cmds.push(draw);
-    cmds.push(DisplayCmd::PopTransform);
+    in_frame(cmds, rect, framing, |cmds| cmds.push(draw));
 }
 
 /// Issues #862 / #275 — the lines of a drawn check box: filled rectangles,
@@ -651,26 +709,7 @@ fn paint_frame_floats(
         .collect();
     group.sort_by_key(|f| f.z_order);
     for f in group {
-        if f.text_box.is_some() {
-            paint_text_box(f, content_x, content_y, units, cmds);
-        } else if let Some(d) = f.drawing.as_deref() {
-            paint_drawing(
-                d,
-                content_x + f.origin.x,
-                content_y + f.origin.y,
-                units,
-                cmds,
-            );
-        } else {
-            let x0 = (content_x + f.origin.x) as f64;
-            let y0 = (content_y + f.origin.y) as f64;
-            push_picture(
-                cmds,
-                Rect::new(x0, y0, x0 + f.size.width as f64, y0 + f.size.height as f64),
-                f.rel_id.clone(),
-                &f.framing,
-            );
-        }
+        paint_float(f, content_x, content_y, units, cmds);
     }
 }
 
@@ -966,15 +1005,15 @@ fn paint_line(
                     the line reserved. */
                     InlinePicture::Framed(p) => {
                         let size = p.frame.size;
-                        push_picture(
-                            cmds,
-                            Rect::from_center_size(
-                                rect.center(),
-                                (f64::from(size.width), f64::from(size.height)),
-                            ),
-                            p.media_key.clone(),
-                            &p.frame.framing,
+                        let rect = Rect::from_center_size(
+                            rect.center(),
+                            (f64::from(size.width), f64::from(size.height)),
                         );
+                        let framing = &p.frame.framing;
+                        match p.drawn.as_deref() {
+                            Some(d) => paint_framed_drawing(d, rect, framing, units, cmds),
+                            None => push_picture(cmds, rect, p.media_key.clone(), framing),
+                        }
                     }
                     InlinePicture::Drawing(d) => {
                         paint_drawing(d, x0 as f32, y0 as f32, units, cmds);

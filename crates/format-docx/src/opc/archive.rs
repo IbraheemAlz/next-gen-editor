@@ -1134,8 +1134,8 @@ fn normalise_part(
 /// spec routes media discovery through the rels `Type` attribute; this
 /// helper is the fallback for archives that drop the `Type` (or for
 /// future formats the parser does not catalogue yet). Defaults to
-/// `application/octet-stream` so the renderer's `createImageBitmap` can
-/// still try.
+/// `application/octet-stream`: the bytes may still say what it is
+/// (`engine::media::image_type`).
 fn guess_image_mime(entry: &str) -> &'static str {
     let lower = entry.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     match lower.as_str() {
@@ -1145,6 +1145,10 @@ fn guess_image_mime(entry: &str) -> &'static str {
         "bmp" => "image/bmp",
         "svg" => "image/svg+xml",
         "webp" => "image/webp",
+        "tif" | "tiff" => "image/tiff",
+        "emf" => "image/x-emf",
+        "wmf" => "image/x-wmf",
+        "pct" | "pict" => "image/x-pict",
         _ => "application/octet-stream",
     }
 }

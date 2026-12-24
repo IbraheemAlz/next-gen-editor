@@ -140,6 +140,7 @@ mod emu_guard;
 /// Issue #501 — the command-boundary font-size range guard (a run / mark /
 /// style size stays inside Word's 1..=1638 pt).
 mod font_size_guard;
+mod foreign_pictures;
 /// Issues #847 / #848 — Clear Formatting, Format Painter, Change Case and
 /// the formatting keys.
 mod format_commands;
@@ -1927,12 +1928,13 @@ impl Engine {
         let entries: Vec<MediaEntryOut> = doc
             .media
             .iter()
-            .map(|(rid, blob)| MediaEntryOut {
-                rel_id: rid.clone(),
-                mime: blob.content_type.clone(),
-                /* Issue #1097 - decoded as stored: a photo's turn is in the
-                document, not in the browser. */
-                bytes: engine::stored_pixels(&blob.data),
+            .filter_map(|(rid, blob)| {
+                let (mime, bytes) = foreign_pictures::browser_file(blob)?;
+                Some(MediaEntryOut {
+                    rel_id: rid.clone(),
+                    mime,
+                    bytes,
+                })
             })
             .collect();
         serde_wasm_bindgen::to_value(&entries)
@@ -1956,10 +1958,11 @@ impl Engine {
         let entries: Vec<MediaEntryOut> = pending
             .into_iter()
             .filter_map(|key| {
-                doc.media.get(key).map(|blob| MediaEntryOut {
+                let (mime, bytes) = foreign_pictures::browser_file(doc.media.get(key)?)?;
+                Some(MediaEntryOut {
                     rel_id: key.to_string(),
-                    mime: blob.content_type.clone(),
-                    bytes: engine::stored_pixels(&blob.data),
+                    mime,
+                    bytes,
                 })
             })
             .collect();
@@ -3527,15 +3530,15 @@ fn build_inline_object_infos(
     max_width: f32,
     sctx: StyleContext,
 ) -> Vec<layout::paragraph::InlineObjectInfo> {
+    let shapes = shape_layout::ShapeContext {
+        fonts,
+        cfg,
+        scale,
+        sctx,
+    };
     /* Issue #856 — an object that is no picture but shapes. */
     let drawing_of = |obj: &engine::InlineObject, width_emu: i64, height_emu: i64| {
         obj.drawing.as_deref().map(|d| {
-            let shapes = shape_layout::ShapeContext {
-                fonts,
-                cfg,
-                scale,
-                sctx,
-            };
             let d = shape_layout::shown(d, &obj.kind);
             Arc::new(shapes.drawing(&d, width_emu, height_emu))
         })
@@ -3616,11 +3619,17 @@ fn build_inline_object_infos(
                 let picture = chart
                     .or_else(|| drawing.map(layout::InlinePicture::Drawing))
                     .unwrap_or_else(|| {
-                        layout::InlinePicture::new(
-                            kind.image_media_key().unwrap_or_default().to_string(),
-                            size,
-                            framing,
-                        )
+                        let key = kind.image_media_key().unwrap_or_default();
+                        /* Issue #1082 — a format no browser decodes. */
+                        match shapes.picture(key, size, &framing.crop) {
+                            Some(d) => layout::InlinePicture::drawn(
+                                key.to_string(),
+                                size,
+                                framing,
+                                Arc::new(d),
+                            ),
+                            None => layout::InlinePicture::new(key.to_string(), size, framing),
+                        }
                     });
                 let (reserved, kind) = match obj.anchor.as_deref() {
                     Some(anchor) => (
@@ -4222,6 +4231,8 @@ struct StyleContext<'a> {
     lists: Option<&'a engine::numbering::NumberingDefinitions>,
     /// Issue #859 — the document's charts, by part name.
     charts: Option<&'a engine::chart::ChartTable>,
+    /// Issue #1082 — the document's pictures: some paint as a drawing.
+    media: Option<&'a foreign_pictures::Media>,
     /// Issue #882 — the paragraphs are those of a table cell
     /// ([`Self::in_cell`]).
     table_cell: bool,
@@ -4241,6 +4252,7 @@ impl<'a> StyleContext<'a> {
             table_styles: &doc.table_styles,
             para_defaults: &doc.style_defaults,
             charts: doc.charts.as_deref(),
+            media: Some(&doc.media),
             table_cell: false,
             ground: page_ground(doc),
             cascade: doc.style_cascade(),
@@ -16118,13 +16130,15 @@ impl Engine {
             &mut bytes,
         ) {
             Ok(report) => {
-                for w in &report.warnings {
+                let mut warnings = foreign_pictures::named(&report.drawn_pictures, &doc.media);
+                warnings.extend(report.warnings);
+                for w in &warnings {
                     warn_console(&format!("ExportPdf: {w:?}"));
                 }
                 Event::PdfExported {
                     bytes,
                     pages: pages.len() as u32,
-                    notes: export_report::bridge_export_notes(&report.warnings),
+                    notes: export_report::bridge_export_notes(&warnings),
                 }
             }
             Err(e) => Event::error_kind(bridge::ErrorKind::Internal, format!("ExportPdf: {e}")),
@@ -27247,6 +27261,7 @@ mod tests {
             table_styles: Box::leak(Box::default()),
             para_defaults: Box::leak(Box::default()),
             charts: None,
+            media: None,
             table_cell: false,
             ground: None,
             measuring: false,
@@ -27295,6 +27310,7 @@ mod tests {
             table_styles: Box::leak(Box::default()),
             para_defaults: Box::leak(Box::default()),
             charts: None,
+            media: None,
             table_cell: false,
             ground: None,
             measuring: false,
@@ -27376,6 +27392,7 @@ mod tests {
             table_styles: Box::leak(Box::default()),
             para_defaults: Box::leak(Box::default()),
             charts: None,
+            media: None,
             table_cell: false,
             ground: None,
             measuring: false,

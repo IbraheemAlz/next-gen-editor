@@ -36,8 +36,10 @@ pub(crate) fn pending_keys(
 ) -> Vec<&str> {
     let mut out: Vec<&str> = media
         .iter()
-        /* A pasted chart is a part of its own among the blobs (#968). */
+        /* A pasted chart is a part of its own among the blobs (#968); a
+        picture that paints as a drawing has no bitmap (#1082). */
         .filter(|(_, blob)| !blob.content_type.starts_with("application/"))
+        .filter(|(_, blob)| crate::foreign_pictures::is_bitmap(blob))
         .filter(|(key, blob)| registered(key) != Some(fingerprint(&blob.data)))
         .map(|(key, _)| key.as_str())
         .collect();
