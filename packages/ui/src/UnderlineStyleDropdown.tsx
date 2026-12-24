@@ -19,6 +19,7 @@ import { createMenu } from './createMenu';
 import { Chevron, Icon } from './icons';
 import { t } from './language';
 import { protectionGate } from './protectionGate';
+import { underlineShown } from './underlineShown';
 import './UnderlineStyleDropdown.css';
 
 export const UNDERLINE_STYLES = [
@@ -54,6 +55,7 @@ export const UnderlineStyleDropdown: Component<UnderlineStyleDropdownProps> = (p
         return attrs ? attrs.underline !== 'None' : false;
     };
     const isMixed = () => state.attrsMixed()?.underline === true;
+    const shown = () => underlineShown(state.attrsAtCaret(), isMixed());
 
     /* Issue #286 — engine-side toggle; `lastStyle` is what turns ON. */
     const applyToggle = async () => {
@@ -104,7 +106,7 @@ export const UnderlineStyleDropdown: Component<UnderlineStyleDropdownProps> = (p
                             <li role="none">
                                 <button
                                     role="menuitemradio"
-                                    aria-checked={lastStyle() === s.value}
+                                    aria-checked={shown() === s.value}
                                     class="nge-menu__item"
                                     type="button"
                                     onClick={() => void choose(s.value)}
