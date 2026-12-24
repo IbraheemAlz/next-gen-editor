@@ -191,7 +191,7 @@ fn a_zero_from_the_ruler_holds_the_styles_indent_off() {
     let set = |start_pt, first_line_pt| Command::SetParagraphIndent {
         range: BridgeLogicalRange {
             start: bpos_top(0, 0),
-            end: bpos_top(2, 0),
+            end: bpos_top(2, 1),
         },
         start_pt,
         end_pt: 0.0,

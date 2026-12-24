@@ -28,10 +28,12 @@ fn caret_at(e: &mut Engine, pos: BridgeLogicalPos) {
     assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
 }
 
+/// The paragraphs `from..=to`: into the last one, which a range that ends in
+/// front of it does not hold (issue #901).
 fn range(from: u32, to: u32) -> BridgeLogicalRange {
     BridgeLogicalRange {
         start: bpos_top(from, 0),
-        end: bpos_top(to, 0),
+        end: bpos_top(to, 1),
     }
 }
 

@@ -45,7 +45,7 @@ fn bullets(texts: &[&str]) -> Engine {
         Command::ToggleList {
             range: BridgeLogicalRange {
                 start: bpos_top(0, 0),
-                end: bpos_top(last, 0),
+                end: bpos_top(last, 1),
             },
             kind: ListKind::Bullet,
         },
@@ -203,7 +203,7 @@ fn tab_in_a_header_list_item_demotes_it() {
         Command::ToggleList {
             range: BridgeLogicalRange {
                 start: bpos_top(0, 0),
-                end: bpos_top(1, 0),
+                end: bpos_top(1, 1),
             },
             kind: ListKind::Bullet,
         },

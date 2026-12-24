@@ -437,6 +437,12 @@ impl DocumentTree {
         scope: ClearScope,
         review: FormatReview<'_>,
     ) -> Option<Self> {
+        /* Issue #901 — a paragraph the selection only ends at the start of
+        keeps its own formatting. */
+        let targets = match scope {
+            ClearScope::Paragraph => self.paragraph_targets(targets),
+            ClearScope::All | ClearScope::Character => targets,
+        };
         let paths: Vec<_> = targets.iter().map(|t| t.path.clone()).collect();
         let cascade = self.style_cascade();
         let mut blocks = self.blocks.clone();
