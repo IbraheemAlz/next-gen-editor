@@ -4369,46 +4369,17 @@ fn stamp_text_box_texts(
     texts: &mut Vec<String>,
     read_story: &mut dyn FnMut(&[engine::Block]),
 ) {
-    let next = (base + texts.len()) as u32;
+    let mut next = (base + texts.len()) as u32;
     let mut story_texts: Vec<&str> = Vec::new();
     for b in &tb.source.story.body {
         walk_block_texts(b, &mut story_texts);
     }
     texts.extend(story_texts.into_iter().map(str::to_string));
     read_story(&tb.source.story.body);
-    stamp_block_texts(&mut tb.blocks, next);
+    pdf_semantics::number_blocks(&mut tb.blocks, &tb.source.story.body, &mut next);
     for f in tb.floats.iter_mut() {
         if let Some(inner) = f.text_box.as_deref_mut() {
             stamp_text_box_texts(inner, base, texts, read_story);
-        }
-    }
-}
-
-/// Number the laid-out paragraphs of a story (cells included) from `next`
-/// on, in the order [`walk_block_texts`] lists their texts.
-fn stamp_block_texts(blocks: &mut [LayoutBlock], mut next: u32) {
-    for lb in blocks {
-        match lb {
-            LayoutBlock::Paragraph(p) => {
-                p.source_paragraph_id = next;
-                next += 1;
-            }
-            LayoutBlock::Table(t) => {
-                for row in t.rows.iter_mut() {
-                    for cell in row.cells.iter_mut() {
-                        if matches!(cell.v_merge, engine::VMergeRole::Continue) {
-                            continue;
-                        }
-                        layout::boxes::for_each_paragraph_in_blocks_mut(
-                            &mut cell.content,
-                            &mut |p| {
-                                p.source_paragraph_id = next;
-                                next += 1;
-                            },
-                        );
-                    }
-                }
-            }
         }
     }
 }
@@ -15751,7 +15722,7 @@ impl Engine {
                             if kept.is_some() {
                                 kept_table::number_rows(&mut tb, &mut next_para_id);
                             } else {
-                                assign_source_ids_table(&mut tb, &mut next_para_id);
+                                pdf_semantics::number_table(&mut tb, t, &mut next_para_id);
                             }
                             tb
                         };
@@ -16579,9 +16550,10 @@ impl Engine {
         page's band boxes, so band glyphs get real /ToUnicode
         mappings. A part shared by many pages stamps the same ids on
         every instance — same source text, correct by construction. */
-        let mut hf_bases: HashMap<(bool, String), u32> = HashMap::new();
+        let mut hf_bases: HashMap<(bool, String), (u32, &[engine::Block])> = HashMap::new();
         doc.for_each_referenced_story(&mut |is_header, rid, blocks| {
-            hf_bases.insert((is_header, rid.to_string()), para_texts.len() as u32);
+            let base = para_texts.len() as u32;
+            hf_bases.insert((is_header, rid.to_string()), (base, blocks));
             for b in blocks {
                 walk_block_texts(b, &mut para_texts);
             }
@@ -16598,14 +16570,10 @@ impl Engine {
                 let Some(rid) = band.source_rid.clone() else {
                     continue;
                 };
-                let Some(&base) = hf_bases.get(&(is_header, rid)) else {
+                let Some(&(mut next, story)) = hf_bases.get(&(is_header, rid)) else {
                     continue;
                 };
-                let mut next = base;
-                band.for_each_paragraph_mut(&mut |p| {
-                    p.source_paragraph_id = next;
-                    next += 1;
-                });
+                pdf_semantics::number_blocks(&mut band.blocks, story, &mut next);
             }
         }
         /* Issue #80 — note stories join the table too (footnotes then

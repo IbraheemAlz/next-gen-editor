@@ -303,3 +303,20 @@ fn a_table_may_open_with_a_row_that_hides() {
         assert!(text(&table.rows[1].cells[1].blocks[0]).contains("typed"));
     }
 }
+
+/// Issue #1433 — behind a row that hides an export says the text that stands
+/// there: what is searched, copied and read out is what the table without the
+/// row says.
+#[test]
+fn an_export_says_the_text_behind_a_row_that_hides() {
+    let said = |body: &str| {
+        let exported = open(body).do_export_pdf(format_pdf::PdfProfile::A1b);
+        let Event::PdfExported { bytes, .. } = exported else {
+            panic!("no PDF");
+        };
+        format_pdf::test_support::extracted_text(&bytes)
+    };
+    let with = said(&table(4, true));
+    assert_eq!(with, said(&table(4, false)));
+    assert!(with.concat().contains("behind"), "{with:?}");
+}
