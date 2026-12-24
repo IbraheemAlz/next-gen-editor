@@ -342,10 +342,13 @@ fn repair_section(s: &mut SectionProps) -> u32 {
             },
         /* Issue #460 — a right-to-left section: a flag. */
         bidi: _,
-        page_num: PageNumType {
-            start: _,
-            format: _,
-        },
+        /* Issue #1194 — a chapter of no heading has no number. */
+        page_num:
+            PageNumType {
+                start: _,
+                format: _,
+                chapter: _,
+            },
         section_type: _,
         footnote_props: _,
         endnote_props: _,

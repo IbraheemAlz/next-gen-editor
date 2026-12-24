@@ -43,6 +43,7 @@ fn on_the_wire(entry: engine::GalleryEntry, doc: &DocumentTree) -> bridge::Style
         quick: entry.quick,
         latent: entry.latent,
         is_default: entry.is_default,
+        own: entry.own,
         character_half: entry.character_half,
         builtin_id: entry.builtin_id.map(str::to_owned),
     }

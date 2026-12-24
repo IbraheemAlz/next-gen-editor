@@ -32,7 +32,7 @@ fn twips(pt: f32) -> i32 {
     (pt * 20.0).round() as i32
 }
 
-fn values_of(shown: ParagraphSettings) -> ParagraphValues {
+pub(crate) fn values_of(shown: ParagraphSettings) -> ParagraphValues {
     let (left, right) = shown.indents_by_side();
     ParagraphValues {
         align: Some(bridge_side(shown.side())),
@@ -116,7 +116,7 @@ fn give_up<T>(ask: &mut Ask<T>) {
     }
 }
 
-fn lowered(patch: ParagraphPropertiesPatch) -> ParagraphPatch {
+pub(crate) fn lowered(patch: ParagraphPropertiesPatch) -> ParagraphPatch {
     /* Exhaustive: a new setting does not compile until it goes somewhere. */
     let ParagraphPropertiesPatch { set, from_style } = patch;
     let ParagraphValues {

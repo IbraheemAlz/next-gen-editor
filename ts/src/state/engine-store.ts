@@ -288,6 +288,8 @@ export interface ImageRectCss {
     framing: Framing;
     /** Issue #1099 — the tools can turn and mirror it. */
     canTurn: boolean;
+    /** Issue #1237 — another picture file can take its place. */
+    canReplace: boolean;
     widthEmu: number;
     heightEmu: number;
     /** Issue #69 — `true` for a floating (`<wp:anchor>`) image: the body
@@ -746,6 +748,7 @@ export function createEngineStore(client: EngineClient) {
                 rotationDeg: im.rotation_deg ?? 0,
                 framing: framingOf(im.framing),
                 canTurn: im.can_turn ?? false,
+                canReplace: im.can_replace ?? false,
                 widthEmu: im.width_emu,
                 heightEmu: im.height_emu,
                 floating: im.floating,

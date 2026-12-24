@@ -60,6 +60,9 @@ export function suggested(
     return { label: kept ? last : labels.Picture, above: false };
 }
 
+/** The headings a chapter can begin with. */
+export const CHAPTER_LEVELS = [1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
+
 /** What can stand between the chapter's number and the caption's. */
 export const SEPARATORS: readonly {
     separator: CaptionChapter['separator'];

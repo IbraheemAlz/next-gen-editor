@@ -107,7 +107,7 @@ mod block_move;
 mod captions;
 /// Issue #1249 — where places stand after an edit that moved blocks or cells.
 mod carried_places;
-pub use captions::{Caption, CaptionChapter, CaptionLabel, ChapterSeparator, NumberLook};
+pub use captions::{Caption, CaptionLabel, ChapterSeparator, InChapter, NumberLook};
 /// Issue #1077 — the "Text Wrapping" break.
 mod clearing_break;
 pub use clearing_break::BreakClear;
@@ -163,11 +163,13 @@ mod image_orientation;
 pub use image_orientation::{browser_style, stored_pixels, upright_framing};
 /// Issue #853 — crop, turn, mirror, size and place of a picture, in one edit.
 mod picture_edit;
+mod picture_replace;
 /* Issue #896 — alternative text, the decorative mark: what an object's own
 markup says about it. */
 mod object_props;
 pub use object_props::{AltText, with_link_row};
 pub use picture_edit::{PictureFrameChange, PictureWrap};
+pub use picture_replace::NewPicture;
 /// Issue #825 — how a counter is spelled (letters, Roman numerals, words), once.
 mod counter_format;
 /// Issue #1305 — a new object that floats: its place, its number, its mark.
@@ -518,6 +520,10 @@ mod own_styles;
 #[cfg(test)]
 mod own_styles_tests;
 pub use own_styles::{NewStyle, StyleKind, StyleRefusal};
+/// What a style says, and a change of it (issue #1348).
+mod style_change;
+mod style_family;
+pub use style_change::StyleChange;
 mod style_reset;
 #[cfg(test)]
 mod style_reset_tests;
@@ -1655,11 +1661,15 @@ pub struct Section {
 /// section_first_page + n)` instead of the absolute count. `None`
 /// keeps doc-wide numbering. `format` is how the number is written
 /// ([`PageNumFormat`]; a `w:fmt` that is no format reads as decimal).
+/// `chapter` puts the number of the page's chapter in front of it (issue
+/// #1194, `w:chapStyle` / `w:chapSep`); which one that is only the layout
+/// knows ([`PageTexts::chapter`]).
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(default)]
 pub struct PageNumType {
     pub start: Option<u32>,
     pub format: PageNumFormat,
+    pub chapter: Option<InChapter>,
 }
 
 impl PageNumType {
@@ -11488,40 +11498,14 @@ impl DocumentTree {
         based_on: Option<Option<String>>,
         display_name: Option<String>,
     ) -> Option<Self> {
-        let current = self.styles.get(style_id)?;
-        let mut def = current.clone();
-        if let Some(pp) = para_patch {
-            def.para = def.para.clone().merged_with(pp);
-        }
-        let linked_run_patch = run_patch.clone();
-        if let Some(rp) = run_patch {
-            def.run = def.run.clone().merged_with(rp);
-        }
-        if let Some(b) = based_on {
-            def.based_on = b;
-        }
-        if let Some(n) = display_name {
-            def.name = n;
-        }
-        if def == *current {
-            return None;
-        }
-        /* Issue #801 — the two halves of a linked style have the same run
-        formatting: the character half takes the change too. */
-        let mut char_styles = self.char_styles.clone();
-        if let (Some(patch), Some(half)) = (
-            linked_run_patch,
-            def.link.as_deref().and_then(|l| char_styles.get_mut(l)),
-        ) {
-            half.run = half.run.clone().merged_with(patch);
-        }
-        let mut next = Self {
-            char_styles,
-            styles_dirty: true,
-            ..self.clone()
+        let change = StyleChange {
+            para: para_patch,
+            run: run_patch,
+            based_on,
+            name: display_name,
+            ..StyleChange::default()
         };
-        next.styles.insert(style_id.to_string(), def);
-        Some(next.with_styles_applied())
+        self.try_change_style(style_id, change).ok().flatten()
     }
 
     /// Every paragraph of every story (issue #1073: the notes and the text

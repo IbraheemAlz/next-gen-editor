@@ -3,6 +3,7 @@
 //! file. What a conversion does to a document: `engine::note_convert`. With
 //! real clicks: `note-convert.spec.ts`.
 
+use super::caret_reading_tests::paragraphs;
 use super::cell_note_tests::{caret_at, in_cell, insert, ok, typed};
 use super::note_container_tests::marks_in;
 use super::review_record_tests::{A4, assert_same_package, check, open, parts, save, track};
@@ -23,6 +24,16 @@ fn selected(evt: Event) -> (BridgeLogicalPos, BridgeLogicalPos) {
 
 fn convert(e: &mut Engine, notes: These) -> (BridgeLogicalPos, BridgeLogicalPos) {
     selected(ok(e, Command::ConvertNotes { notes }))
+}
+
+/// Why it is not done.
+fn refused(e: &mut Engine, notes: These) -> ErrorKind {
+    match apply(e, Command::ConvertNotes { notes }) {
+        Event::Error {
+            kind: Some(kind), ..
+        } => kind,
+        other => panic!("not refused: {other:?}"),
+    }
 }
 
 /// What the text refers to, in its order: each note's kind and words.
@@ -221,12 +232,7 @@ fn without_a_note_to_convert_nothing_happens() {
         let caret = bpos_top(0, 0);
         caret_at(&mut e, &caret);
         let steps = e.undo.revision();
-        let evt = apply(&mut e, Command::ConvertNotes { notes: These::This });
-        let kind_of = |evt: &Event| match evt {
-            Event::Error { kind, .. } => *kind,
-            _ => None,
-        };
-        assert_eq!(kind_of(&evt), Some(ErrorKind::NoSuchTarget), "{evt:?}");
+        assert_eq!(refused(&mut e, These::This), ErrorKind::NoSuchTarget);
         /* There is none of the other kind. */
         let none = match kind {
             Footnote => These::Endnotes,
@@ -240,7 +246,7 @@ fn without_a_note_to_convert_nothing_happens() {
         convert(&mut e, These::This);
         let steps = e.undo.revision();
         caret_at(&mut e, &behind(&marks[0]));
-        convert(&mut e, These::This);
+        assert_eq!(refused(&mut e, These::This), ErrorKind::NoSuchTarget);
         assert_eq!(e.undo.revision(), steps);
     }
 }
@@ -291,15 +297,8 @@ fn a_reference_in_locked_content_stays() {
     let mut e = open(&source);
     caret_at(&mut e, &bpos_top(0, 6));
     let steps = e.undo.revision();
-    let evt = apply(&mut e, Command::ConvertNotes { notes: These::This });
-    let refused = matches!(
-        evt,
-        Event::Error {
-            kind: Some(ErrorKind::ControlContentLocked),
-            ..
-        }
-    );
-    assert!(refused, "{evt:?}");
+    let why = refused(&mut e, These::This);
+    assert_eq!(why, ErrorKind::ControlContentLocked);
     assert_eq!(e.undo.revision(), steps);
     convert(&mut e, These::Footnotes);
     assert_eq!(notes(&e), said(&[(Footnote, "a"), (Endnote, "b")]));
@@ -351,7 +350,7 @@ fn a_restored_session_knows_the_converted_notes() {
 /// works at behind the pages laid out so far.
 #[test]
 fn the_line_one_works_at_is_found_again() {
-    let mut doc = DocumentTree::from_text(&"a line of text\n".repeat(400));
+    let mut doc = paragraphs(&["a line of text"; 400].join("\n"));
     for block in 0..400 {
         let path = engine::BlockPath::top(block);
         let (next, id) = doc.insert_note_at(engine::LogicalPos { path, offset: 14 }, Endnote);

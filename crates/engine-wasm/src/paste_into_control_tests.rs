@@ -4,7 +4,8 @@
 //! prompt again.
 
 use super::review_record_tests::{
-    A4, assert_same_package, check, done, open, p, parts, save, track,
+    A4, assert_reads_the_same, assert_same_package, check, done, open, p, parts, save, track,
+    without_unused_styles,
 };
 use super::*;
 use crate::story_tab_tests::apply;
@@ -443,15 +444,70 @@ fn several_paragraphs_leave_nothing_of_a_control_outside() {
     }
 }
 
+/// [`check`] of an edit at `line`. A control that is all of a line stands
+/// around the paragraphs once several went through it, as after Enter, and that
+/// is all a file says of it: opened again and rejected it is around the one
+/// paragraph it was in.
+fn check_at(source: &[u8], line: u32, edit: &dyn Fn(&mut Engine)) {
+    if line != ALONE {
+        return check(source, edit);
+    }
+    let edited = |e: &mut Engine| {
+        edit(e);
+        if e.story_active() {
+            done(apply(e, Command::ExitHeaderFooter));
+        }
+    };
+    let mut plain = open(source);
+    let before = parts(&save(&mut plain));
+    edited(&mut plain);
+    let after = parts(&save(&mut plain));
+    let mut e = open(source);
+    track(&mut e, true);
+    edited(&mut e);
+    track(&mut e, false);
+    let recorded = save(&mut e);
+
+    done(apply(&mut e, Command::RejectAllRevisions));
+    let rejected = without_unused_styles(parts(&save(&mut e)), &before);
+    assert_same_package(&before, &rejected, "rejected");
+    done(apply(&mut e, Command::Undo));
+    done(apply(&mut e, Command::AcceptAllRevisions));
+    assert_same_package(&after, &parts(&save(&mut e)), "accepted");
+
+    let text = run("Alone");
+    let in_it = format!("<w:p>{}</w:p>", sdt(5, "", &text));
+    let around = sdt(5, "", &format!("<w:p>{text}</w:p>"));
+    let opens = around.split(&text).next().expect("its start");
+    let mut left = before.clone();
+    if parts(&recorded).values().any(|xml| xml.contains(opens)) {
+        for xml in left.values_mut() {
+            *xml = xml.replace(&in_it, &around);
+        }
+    }
+    let mut again = open(&recorded);
+    done(apply(&mut again, Command::RejectAllRevisions));
+    let rejected = without_unused_styles(parts(&save(&mut again)), &before);
+    assert_reads_the_same(&left, &rejected, "reopened and rejected");
+    done(apply(&mut again, Command::Undo));
+    done(apply(&mut again, Command::AcceptAllRevisions));
+    let accepted = parts(&save(&mut again));
+    assert_reads_the_same(&after, &accepted, "reopened and accepted");
+}
+
 /// The same with review mode on: accepted it is what it is without, rejected
-/// the package that was there before.
+/// the package that was there before. One place is left out: any deletion over
+/// the end of a control is one here and two in a file.
 #[test]
 fn several_paragraphs_go_through_a_control_in_review_mode() {
     for (in_header, way) in [(false, Way::Plain), (false, Way::Rich), (true, Way::Rich)] {
         let source = source(in_header);
         /* The prompt that comes back is the one Word would show (above). */
-        for (line, at, _) in THROUGH.into_iter().filter(|place| place.0 != NOTE) {
-            check(&source, &|e| {
+        let over_an_end = (TOWN, (9, 14));
+        let mut places = THROUGH.to_vec();
+        places.retain(|(line, at, _)| *line != NOTE && (*line, *at) != over_an_end);
+        for (line, at, _) in places {
+            check_at(&source, line, &|e| {
                 if in_header {
                     let area = bridge::HeaderFooterArea::Header;
                     let (page, slot) = (0, None);
@@ -485,12 +541,18 @@ fn what_begins_without_text_goes_through_a_control() {
             },
             Command::PasteHtml { html: table.into() },
         ] {
-            check(&source(false), &|e| {
+            check_at(&source(false), line, &|e| {
                 select(e, line, at);
                 done(apply(e, command.clone()));
             });
         }
     }
+    let mut e = opened(false);
+    select(&mut e, TOWN, (6, 12));
+    let text = "\nTwo".into();
+    done(apply(&mut e, Command::PastePlain { text }));
+    let prompt = "Town: [Click or tap here to enter text.]¶Two now";
+    assert_eq!(shown_lines(&mut e, TOWN, 2), prompt);
 }
 
 /// A picture cannot stand in a control that holds text alone; the text comes,

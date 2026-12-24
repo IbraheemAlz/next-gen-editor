@@ -210,9 +210,14 @@ test('editing a character style restyles the text in it', async ({ page }) => {
     ).toHaveCount(0);
     await (await styleTool(page, 'Code', 'Edit style…')).click();
     const dialog = page.getByRole('dialog', { name: /Edit style — Code/ });
-    await expect(dialog.getByLabel('Bold')).toBeVisible();
+    const latin = (name: string) =>
+        dialog.locator(`[data-nge-font-slot="Latin"][data-nge-field="${name}"]`);
+    await expect(latin('bold')).toBeChecked();
+    /* What the style leaves to the paragraph: an empty box, an undecided mark. */
+    await expect(latin('size')).toHaveValue('');
+    expect(await latin('italic').evaluate((el: HTMLInputElement) => el.indeterminate)).toBe(true);
     await expect(dialog.getByLabel('Alignment'), 'text has no alignment').toHaveCount(0);
-    await dialog.getByLabel('Italic').click();
+    await latin('italic').click();
     await dialog.getByRole('button', { name: 'Apply' }).click();
     await expect(dialog).toHaveCount(0);
     await press(page, 'Control+End');

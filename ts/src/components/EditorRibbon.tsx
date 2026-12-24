@@ -20,6 +20,7 @@ import {
     CellBordersButton,
     ChangeButtons,
     ChangeCaseMenu,
+    ChangePictureButton,
     ChartDataButton,
     ChartsMenu,
     ClearFormattingButton,
@@ -388,6 +389,7 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
 
             <RibbonTab label="Picture" when={isPicture()}>
                 <RibbonGroup label="Adjust" icon={<Icon name="picture-reset" />} keep={1}>
+                    <ChangePictureButton />
                     <ResetPictureButton />
                 </RibbonGroup>
                 <RibbonGroup label="Accessibility" icon={<Icon name="alt-text" />} keep={2}>
@@ -415,6 +417,12 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                 <Show when={props.selectedObject()?.chart}>
                     <RibbonGroup label="Data" icon={<Icon name="table-design" />} keep={4}>
                         <ChartDataButton />
+                    </RibbonGroup>
+                </Show>
+                {/* The frame of a picture that is only linked (#225, #1237). */}
+                <Show when={props.selectedObject()?.canReplace}>
+                    <RibbonGroup label="Adjust" icon={<Icon name="picture-change" />} keep={4}>
+                        <ChangePictureButton />
                     </RibbonGroup>
                 </Show>
                 <Show when={isDrawing()}>

@@ -1463,12 +1463,23 @@ impl SectPrAccum {
                     None => true,
                 };
             }
-            /* Audit gap A.M11 — `<w:pgNumType w:start w:fmt/>`. */
+            /* Audit gap A.M11 — `<w:pgNumType w:start w:fmt/>`; issue #1194 —
+            `w:chapStyle` / `w:chapSep`, the chapter in front of the number. */
             b"w:pgNumType" => {
                 let start = attr_val(e, b"w:start").and_then(|v| v.trim().parse::<u32>().ok());
                 let token = attr_val(e, b"w:fmt").unwrap_or_default();
                 let format = engine::PageNumFormat::from_token(&token);
-                self.page_num = Some(engine::PageNumType { start, format });
+                let level = attr_val(e, b"w:chapStyle").and_then(|v| v.trim().parse::<u8>().ok());
+                let level = level.filter(|n| (1..=9).contains(n));
+                let sign = attr_val(e, b"w:chapSep").unwrap_or_default();
+                self.page_num = Some(engine::PageNumType {
+                    start,
+                    format,
+                    chapter: level.map(|level| engine::InChapter {
+                        level,
+                        separator: engine::ChapterSeparator::from_token(&sign),
+                    }),
+                });
             }
             /* Issue #328 — `<w:lnNumType w:countBy w:start w:distance
             w:restart/>`. Word numbers nothing while `w:countBy` is

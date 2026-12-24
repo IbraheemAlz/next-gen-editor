@@ -13,7 +13,8 @@
 //!
 //! - `ApplyFormatting.attrs.font_size` - the run / mark / pending-format
 //!   size, and that of every patch of `ApplyFormattingPatches`;
-//! - `ModifyStyle.properties.run_props.font_size` - a style's size;
+//! - `ModifyStyle.properties.{run_props, complex_script}.font_size` - a
+//!   style's sizes;
 //! - `px_size` of `RenderPage` and `SetLayoutConfig` (the document's
 //!   default size) and of the Phase-1 harness commands `RasterizeGlyph` and
 //!   `ShapeAndRasterize`, in device px but the same `1..=1638` bound
@@ -49,10 +50,15 @@ fn first_refused(cmd: &Command) -> Option<Refused> {
         Command::ApplyFormattingPatches { patches } => patches
             .iter()
             .find_map(|p| optional("patches.font_size", p.font_size)),
-        Command::ModifyStyle { properties, .. } => properties
-            .run_props
-            .as_ref()
-            .and_then(|r| optional("properties.run_props.font_size", r.font_size)),
+        Command::ModifyStyle { properties, .. } => [
+            ("properties.run_props.font_size", &properties.run_props),
+            (
+                "properties.complex_script.font_size",
+                &properties.complex_script,
+            ),
+        ]
+        .into_iter()
+        .find_map(|(field, run)| optional(field, run.as_ref()?.font_size)),
         Command::RenderPage { px_size, .. }
         | Command::SetLayoutConfig { px_size, .. }
         | Command::RasterizeGlyph { px_size, .. }
