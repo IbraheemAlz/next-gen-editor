@@ -717,8 +717,8 @@ fn a_file_is_played_once() {
 fn a_picture_shows_a_limited_number_of_letters() {
     let line = [b'a'; 4_000];
     let lines = (0..100).fold(Wmf::new(1_000, 1_000), |file, _| file.text(&line, 10, 10));
-    let file = lines.finish();
-    let m = read(&file).expect("a picture");
-    let letters = words(&m).iter().map(|w| w.text.chars().count());
+    let m = read(&lines.finish()).expect("a picture");
+    let words = words(&m);
+    let letters = words.iter().map(|w| w.text.chars().count());
     assert_eq!(letters.sum::<usize>(), MAX_LETTERS);
 }
