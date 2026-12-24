@@ -501,6 +501,12 @@ export interface EditorCommands {
      *  screen reader then passes it over. One undo step, none when it says
      *  so already. */
     setImageAltText(picture: PictureAddress, text: string, decorative?: boolean): Promise<Event>;
+    /** Issue #1237 — another file in the place of a picture, or of the frame
+     *  of one that is only linked (`REPLACE_PICTURE`; `ImageRect.can_replace`
+     *  says whose place can be taken). Place, wrap, turn, link, title, border
+     *  and width stay, the height follows the new file; its crop and its
+     *  description go. One undo step. The bytes of `image` are handed over. */
+    replacePicture(picture: PictureAddress, image: ImageBlob): Promise<Event>;
     /** Issue #1304 — paint a shape or a text box (`SET_SHAPE_LOOK`): its area,
      *  its outline, the space around its text, and (#1254) whether it is as
      *  high as its text. What `look` leaves out stays as the file has it;
@@ -618,9 +624,10 @@ export interface EditorCommands {
     setWatermark(watermark: BridgeWatermark | undefined): Promise<Event>;
     /** Issue #934 — a picture behind every page, in place of the watermark
      *  there is. `scale`: 1 is its own size; absent, it is as large as the
-     *  page's margins allow. */
+     *  page's margins allow. Issue #1347 — without `image` it is the picture
+     *  that is there. */
     setPictureWatermark(
-        image: ImageBlob,
+        image: ImageBlob | undefined,
         look: { scale?: number | undefined; washout: boolean },
     ): Promise<Event>;
     /** Issue #860 — Word's horizontal line at the caret, in place of the
@@ -638,8 +645,9 @@ export interface EditorCommands {
     removePageNumbers(): Promise<Event>;
     /** Issue #1050 — how the caret's section counts its pages: a `w:fmt`
      *  value and the first number; without one the count goes on from the
-     *  section in front. */
-    setPageNumbering(format: string, startAt?: number): Promise<Event>;
+     *  section in front. Issue #1194 — with `chapter` the number of the page's
+     *  chapter stands in front: "2-14". */
+    setPageNumbering(format: string, startAt?: number, chapter?: CaptionChapter): Promise<Event>;
     /** Issue #1339 — how the footnotes (or the endnotes) are numbered: in the
      *  sections of the selection, or in the whole document. */
     setNoteNumbering(
@@ -1053,8 +1061,18 @@ export interface EditorCommands {
     /** Issue #21 — mutate an existing style DEFINITION (assignment is
      *  `applyStyle`); the engine re-cascades every dependent paragraph
      *  and regenerates styles.xml on the next save. Issue #801 — a
-     *  character style's too (it has no paragraph properties). */
+     *  character style's too (it has no paragraph properties). Issue #1300 —
+     *  a base that is based on the style itself is refused, and so is a name
+     *  that is taken (`StyleNameTaken`). */
     modifyStyle(styleId: ParagraphStyleId, properties: BridgeStyleProperties): Promise<Event>;
+    /** Issue #1300 — deletes a style of the user's own (`own` in its row of the
+     *  gallery): its text and the styles based on it go to the one it was based
+     *  on. */
+    deleteStyle(styleId: string): Promise<Event>;
+    /** Issue #1348 — what a paragraph or character style says, what it has from
+     *  the styles it is based on included (`STYLE_PROPERTIES`): what the dialog
+     *  that edits it opens with. Read-only. */
+    getStyleProperties(styleId: string): Promise<Event>;
     /** Issue #1298 — a style made from the formatting of the selection (a bare
      *  caret: its paragraph, for a character style its word), which is put into
      *  it. `basedOn` omitted = the style the text is in, `next` omitted = the
@@ -1450,6 +1468,17 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                 decorative,
                 story: picture.story ?? [],
             }),
+        replacePicture: (picture, image) =>
+            dispatch(
+                {
+                    type: 'REPLACE_PICTURE',
+                    path: picture.path,
+                    at: picture.at,
+                    image,
+                    story: picture.story ?? [],
+                },
+                [image.bytes.buffer as ArrayBuffer],
+            ),
         setShapeLook: (shape, look) =>
             dispatch({
                 type: 'SET_SHAPE_LOOK',
@@ -1524,18 +1553,23 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
             dispatch(
                 {
                     type: 'SET_PICTURE_WATERMARK',
-                    image,
                     washout,
+                    ...(image && { image }),
                     ...(scale === undefined ? {} : { scale }),
                 },
-                [image.bytes.buffer as ArrayBuffer],
+                image && [image.bytes.buffer as ArrayBuffer],
             ),
         insertHorizontalLine: () => dispatch({ type: 'INSERT_HORIZONTAL_LINE' }),
         insertPageNumbers: (area, place, with_count) =>
             dispatch({ type: 'INSERT_PAGE_NUMBERS', area, place, with_count }),
         removePageNumbers: () => dispatch({ type: 'REMOVE_PAGE_NUMBERS' }),
-        setPageNumbering: (format, start_at) =>
-            dispatch({ type: 'SET_PAGE_NUMBERING', format, start_at }),
+        setPageNumbering: (format, start_at, chapter) =>
+            dispatch({
+                type: 'SET_PAGE_NUMBERING',
+                format,
+                start_at,
+                ...(chapter && { chapter }),
+            }),
         setNoteNumbering: (notes, numbering, whole_document) =>
             dispatch({
                 type: 'SET_NOTE_NUMBERING',
@@ -1845,6 +1879,9 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
             dispatch({ type: 'APPLY_CHARACTER_STYLE', range, style_id: styleId }),
         modifyStyle: (styleId, properties) =>
             dispatch({ type: 'MODIFY_STYLE', style_id: styleId, properties }),
+        deleteStyle: (styleId) => dispatch({ type: 'DELETE_STYLE', style_id: styleId }),
+        getStyleProperties: (styleId) =>
+            dispatch({ type: 'GET_STYLE_PROPERTIES', style_id: styleId }),
         newStyle: ({ name, kind, basedOn, next }) =>
             dispatch({
                 type: 'NEW_STYLE',

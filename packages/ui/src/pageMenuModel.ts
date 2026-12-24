@@ -18,6 +18,7 @@ export type PageMenuRow =
     | 'edit-link'
     | 'remove-link'
     | 'copy-address'
+    | 'change-picture'
     | 'wrap'
     | 'alt-text'
     | 'size'
@@ -39,6 +40,9 @@ export interface PagePlace {
     /** The selected object: a picture with a file, one without (a shape, a
      *  chart), Word's horizontal line. */
     readonly object?: 'picture' | 'drawing' | 'line' | undefined;
+    /** Another picture file can take its place (issue #1237): a picture, or
+     *  the frame of one that is only linked. */
+    readonly replace?: boolean | undefined;
     /** A cross-reference is a field that jumps: its address is nobody's. */
     readonly link?: 'link' | 'reference' | undefined;
     /** There is a tracked change to decide about. */
@@ -78,7 +82,7 @@ export function pageMenu(at: PagePlace): readonly (readonly PageMenuRow[])[] {
         ],
         at.link === 'link' && ['open-link', 'edit-link', 'remove-link', 'copy-address'],
         at.link === 'reference' && ['open-link'],
-        object && OBJECT[object],
+        object && [...(at.replace ? (['change-picture'] as const) : []), ...OBJECT[object]],
         text && at.story === 'TextBox' && OBJECT.drawing,
         at.change && ['accept', 'reject'],
         text && at.numbered && ['restart-list', 'continue-list'],

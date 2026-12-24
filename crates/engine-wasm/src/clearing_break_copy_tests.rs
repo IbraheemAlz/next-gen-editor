@@ -49,6 +49,7 @@ fn paste(e: &mut Engine, at: BridgeLogicalPos, html: &str) {
     };
     done(apply(e, Command::SetSelection { range, caret }));
     done(apply(e, Command::PasteHtml { html: html.into() }));
+    #[cfg(feature = "fuzz-native")]
     e.check_invariants_for_fuzzing().expect("invariants");
 }
 
@@ -63,7 +64,8 @@ fn a_copied_text_wrapping_break_is_one_where_it_is_pasted() {
     for at in [bpos_top(1, 6), bpos_top(1, 0), bpos_top(0, 3)] {
         let mut e = open(&source());
         let (html, docx) = copied(&mut e, FIRST);
-        assert!(html.contains("<br clear=\"all\">below<br>last"), "{html}");
+        let clearing = "<br clear=\"all\" style=\"mso-special-character:line-break\">";
+        assert!(html.contains(&format!("{clearing}below<br>last")), "{html}");
         assert!(docx.contains(ALL), "{docx}");
         paste(&mut e, at.clone(), &html);
         assert_eq!(breaks(&mut e), (2, 2), "{at:?}");

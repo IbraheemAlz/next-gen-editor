@@ -16,6 +16,7 @@
 //! it was read from. That part is remembered ([`NotesDirty::moved`]) and a save
 //! brings the ids over.
 
+use crate::bookmarks::reach_over;
 use crate::control_locks::Touch;
 use crate::text_remap::TextEdit;
 use crate::tracked::{mark_deleted, record_insertion};
@@ -161,6 +162,11 @@ fn convert_marks(
             Some(ReviewStamp { author, date }) => {
                 let before = p.revisions.clone();
                 let edit = splice_inline_object(p, at + MARK, now.mark(own_mark));
+                if let Some(markup) = p.source_markup.as_deref_mut()
+                    && markup.offsets_valid(p.text.len())
+                {
+                    reach_over(&mut markup.markers, edit.at, edit.inserted);
+                }
                 let look = styles.mark(was.kind, &look).unwrap_or(look);
                 *p = p.set_style(edit.at, edit.at + edit.inserted, look.for_typing());
                 record_insertion(p, &before, edit.at, edit.inserted, author, date);

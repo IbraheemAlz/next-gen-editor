@@ -16,7 +16,7 @@ fn image(bytes: Vec<u8>, width: u32, height: u32) -> bridge::ImageBlob {
 
 fn mark(scale: Option<f32>, washout: bool) -> Command {
     Command::SetPictureWatermark {
-        image: image(b"a seal".to_vec(), 200, 100),
+        image: Some(image(b"a seal".to_vec(), 200, 100)),
         scale,
         washout,
     }
@@ -85,7 +85,7 @@ fn a_size_out_of_range_changes_nothing() {
         apply(
             &mut e,
             Command::SetPictureWatermark {
-                image: image(vec![1], w, h),
+                image: Some(image(vec![1], w, h)),
                 scale: Some(10.0),
                 washout: true,
             },
@@ -102,12 +102,12 @@ fn a_photo_stands_upright() {
     apply(
         &mut e,
         Command::SetPictureWatermark {
-            image: bridge::ImageBlob {
+            image: Some(bridge::ImageBlob {
                 bytes: crate::photo_upright_tests::photo(6, 400, 300),
                 mime: "image/jpeg".into(),
                 width: 300,
                 height: 400,
-            },
+            }),
             scale: None,
             washout: true,
         },
@@ -133,4 +133,60 @@ fn a_photo_stands_upright() {
         assert!((height_emu - column).abs() <= 127, "{height_emu}");
         assert!((width_emu * 3 - height_emu * 4).abs() < 1_000);
     }
+}
+
+/// Issue #1347 - the dialog shows how the picture stands, and changes that
+/// without the file: in one step, also after the document is opened again.
+#[test]
+fn the_picture_that_is_there_gets_another_size_and_colour() {
+    let look = |e: &Engine| {
+        let picture = e.page_marks_state().and_then(|m| m.picture);
+        picture.map(|p| (p.scale.map(|s| (s * 100.0).round()), p.washout))
+    };
+    let change = |scale, washout| Command::SetPictureWatermark {
+        image: None,
+        scale,
+        washout,
+    };
+    let mut e = two_pages();
+    let none = crate::picture_command_tests::send(&mut e, change(None, true));
+    let said = matches!(
+        &none,
+        Event::Error {
+            kind: Some(bridge::ErrorKind::InvalidArgument),
+            ..
+        }
+    );
+    assert!(said, "{none:?}");
+    assert_eq!(look(&e), None);
+
+    let png = format_pdf::test_images::png_rgba(80, 40, &[120; 80 * 40 * 4]);
+    let picture = image(png, 80, 40);
+    apply(
+        &mut e,
+        Command::SetPictureWatermark {
+            image: Some(picture.clone()),
+            scale: None,
+            washout: true,
+        },
+    );
+    assert_eq!(look(&e), Some((None, true)));
+    let before = undo_depth(&e);
+    apply(&mut e, change(None, true));
+    assert_eq!(undo_depth(&e), before, "as it is");
+    apply(&mut e, change(Some(0.5), false));
+    assert_eq!(undo_depth(&e), before + 1);
+    assert_eq!(look(&e), Some((Some(50.0), false)));
+
+    let bytes = format_docx::save_docx(e.undo.current()).expect("save");
+    let mut back = crate::review_record_tests::open(&bytes);
+    assert_eq!(look(&back), Some((Some(50.0), false)));
+    apply(&mut back, change(Some(3.0), true));
+    assert_eq!(look(&back), Some((Some(300.0), true)));
+    assert_eq!(under_the_text(&back), [[true], [true]]);
+    let doc = back.undo.current();
+    let there = doc.picture_watermark_in(&doc.effective_sections());
+    assert_eq!(&there.expect("a picture").picture.data[..], picture.bytes);
+    apply(&mut back, Command::Undo);
+    assert_eq!(look(&back), Some((Some(50.0), false)));
 }

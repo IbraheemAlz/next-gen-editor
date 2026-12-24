@@ -18,6 +18,7 @@ fn book() -> DocumentTree {
     doc.body_section.page_num = engine::PageNumType {
         start: Some(4),
         format: engine::PageNumFormat::UpperLetter,
+        chapter: None,
     };
     let footer = with_fields(r#"{PAGE \# "000"|1} {PAGE|1}"#);
     doc.with_updated_footer_part("f", vec![engine::Block::Paragraph(footer)])

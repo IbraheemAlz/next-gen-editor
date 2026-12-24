@@ -1,0 +1,107 @@
+//! What a style says, for the dialog that edits it (issue #1348): the look of
+//! its text and the settings of its paragraphs, with what it has from the
+//! styles it is based on and from the document (`engine::style_change`).
+
+use super::*;
+
+impl Engine {
+    /// `Command::GetStyleProperties`.
+    pub(crate) fn do_get_style_properties(&self, style_id: &str) -> Event {
+        let doc = self.undo.current();
+        let theme = doc.theme.as_deref();
+        let paragraph = doc.styles.get(style_id).map(|s| (&s.name, &s.run));
+        let own = paragraph.or_else(|| doc.char_styles.get(style_id).map(|s| (&s.name, &s.run)));
+        let (Some((name, own)), Some(full)) = (own, doc.style_text_look(style_id)) else {
+            return Event::error_kind(
+                bridge::ErrorKind::NoSuchTarget,
+                format!("GetStyleProperties: unknown style id {style_id}"),
+            );
+        };
+        let beneath = paragraph.and_then(|_| {
+            let cascade = doc.style_cascade();
+            cascade.para(&doc.style_defaults, Some(style_id)).shading
+        });
+        let ground = full.fill(theme).or(beneath).or_else(|| page_ground(doc));
+        let look = CaretStyle {
+            language: full.language(engine::LangSlot::Latin, theme.map(|t| &t.font_lang)),
+            direct: own.clone(),
+            full,
+            char_style: None,
+            complex: false,
+            script_hint: "Arab",
+            automatic_color: automatic_text_color(ground),
+        };
+        let slots = self.font_slots_of(&look);
+        let mut slot_formats = slots.formats;
+        let silent = doc.character_style_says(style_id).map(|says| {
+            let nameless = |class| says.resolve_font(theme, class, Some("Arab")).is_none();
+            slot_formats.latin.mixed = Some(bridge::BridgeSlotMixed {
+                font_family: nameless(engine::FontClass::Latin),
+                font_size: says.font_size.is_none(),
+                bold: says.bold.is_none(),
+                italic: says.italic.is_none(),
+            });
+            slot_formats.complex_script.mixed = Some(bridge::BridgeSlotMixed {
+                font_family: nameless(engine::FontClass::ComplexScript),
+                font_size: says.font_size_cs.is_none(),
+                bold: says.bold_cs.is_none(),
+                italic: says.italic_cs.is_none(),
+            });
+            bridge::StyleSilence {
+                color: !says.says_color(),
+                hidden: says.vanish.is_none(),
+                spacing: says.advanced.spacing_twips.is_none(),
+                scale: says.advanced.scale_pct.is_none(),
+                position: says.advanced.position_half_pt.is_none(),
+            }
+        });
+        let named = |id: &str| {
+            let of_paragraphs = doc.styles.get(id).map(|s| &s.name);
+            let name = of_paragraphs.or_else(|| Some(&doc.char_styles.get(id)?.name))?;
+            Some(bridge::NamedStyle {
+                id: id.to_owned(),
+                name: engine::style_gallery::style_display_name(id, name),
+            })
+        };
+        let heirs = doc.heirs_of_style(style_id);
+        Event::StyleProperties {
+            style: bridge::StyleReport {
+                id: style_id.to_owned(),
+                name: engine::style_gallery::style_display_name(style_id, name),
+                attrs: self.text_attrs_of(&look),
+                slot_formats,
+                font_latin: slots.resolved_latin,
+                font_cs: slots.resolved_cs,
+                font_source: slots.sources,
+                paragraph: doc
+                    .style_settings(style_id)
+                    .map(paragraph_dialog::values_of),
+                based_on: doc.base_of_style(style_id).and_then(named),
+                next: doc.style_behind(style_id).and_then(named),
+                heirs: heirs.into_iter().map(str::to_owned).collect(),
+                silent,
+            },
+        }
+    }
+
+    /// The formatting a style takes from `patch`: both script sets of it, like
+    /// direct formatting (issue #359), unless it names one (issue #430).
+    pub(crate) fn style_run_patch(&self, patch: &bridge::BridgeSpanStylePatch) -> SpanStyle {
+        let (family, slot) = self.picked_font(patch.font_family.as_deref(), patch.font_slot);
+        let run = SpanStyle {
+            bold: patch.bold,
+            italic: patch.italic,
+            underline: patch.underline.map(bridge_to_engine_underline),
+            strike: patch.strike,
+            font_size: patch.font_size,
+            color: patch.color.map(|c| text_color([c.r, c.g, c.b, c.a])),
+            font_family: family,
+            caps: patch.caps,
+            small_caps: patch.small_caps,
+            ..SpanStyle::default()
+        };
+        let run = text_effects::with_patch(run, patch.effects)
+            .with_color_behind(patch.bg_color.map(|c| [c.r, c.g, c.b, c.a]));
+        picked_font::into_font_slot(run, slot)
+    }
+}

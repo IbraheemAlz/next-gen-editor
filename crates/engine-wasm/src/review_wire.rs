@@ -216,6 +216,7 @@ impl Engine {
             | Event::TextFields { .. }
             | Event::ThemeColors { .. }
             | Event::ParagraphProperties { .. }
+            | Event::StyleProperties { .. }
             | Event::Numbering { .. }
             | Event::Announcement { .. }
             | Event::CommentHighlights { .. }

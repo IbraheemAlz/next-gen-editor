@@ -232,7 +232,8 @@ pub(crate) fn for_each_note_field(
 
 /// The page the text of the body is on, table cells included, as its number
 /// shows there: what a table of contents or of figures and a `PAGEREF`
-/// print. The spelling of the number is that of the section the text is in.
+/// print. The spelling of the number is that of the section the text is in,
+/// which says whether the chapter's stands in front of it too (issue #1194).
 pub(crate) fn page_labels(
     doc: &DocumentTree,
     pages: &[PageBox],
@@ -250,10 +251,13 @@ pub(crate) fn page_labels(
                 continue;
             };
             let section = sections.partition_point(|s| s.end_block <= *b);
-            let format = sections
+            let numbering = sections
                 .get(section)
-                .map_or_else(Default::default, |s| s.page_num.format);
-            let label = format.render(page.page_number, language);
+                .map_or_else(Default::default, |s| s.page_num);
+            let mut label = numbering.format.render(page.page_number, language);
+            if numbering.chapter.is_some() {
+                label = page.decor.texts.numbered(&label);
+            }
             for_each_placed_paragraph(block, source, path, &mut |path, _, pb| {
                 let from = pb.lines.first().map_or(0, |line| line.source_start);
                 out.add(path, from, &label);

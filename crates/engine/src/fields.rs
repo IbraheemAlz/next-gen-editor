@@ -636,11 +636,13 @@ impl TypedField {
     pub fn evaluate_in(&self, env: &FieldEnv) -> Option<String> {
         match self {
             TypedField::Page { look } => {
-                let (number, shown) = env.page.as_ref()?.current.as_ref()?;
-                Some(match look {
+                let page = env.page.as_ref()?;
+                let (number, shown) = page.current.as_ref()?;
+                let own = match look {
                     NumberLook::Unsaid => shown.clone(),
                     look => look.write(*number, env.language),
-                })
+                };
+                Some(page.texts.numbered(&own))
             }
             TypedField::NumPages { look } => {
                 let total = env.page.as_ref()?.total?;
@@ -850,11 +852,20 @@ pub struct PageTexts {
     pub section: Option<(u32, u32)>,
     /// What the `STYLEREF` codes of the headers and footers show on it.
     pub styled: Vec<(Arc<StyleRef>, Arc<str>)>,
+    /// Issue #1194 — the number of its chapter and what stands behind it, `2-`,
+    /// in a section that counts its pages in chapters
+    /// ([`crate::PageNumType::chapter`]).
+    pub chapter: Option<Arc<str>>,
 }
 
 impl PageTexts {
+    /// `number`, that of the page, with the one of its chapter.
+    pub fn numbered(&self, number: &str) -> String {
+        format!("{}{number}", self.chapter.as_deref().unwrap_or_default())
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.section.is_none() && self.styled.is_empty()
+        self.section.is_none() && self.styled.is_empty() && self.chapter.is_none()
     }
 
     /// Those that a field in the text shows too: the title of a page belongs to
@@ -863,6 +874,7 @@ impl PageTexts {
         Self {
             section: self.section,
             styled: Vec::new(),
+            chapter: self.chapter.clone(),
         }
     }
 }

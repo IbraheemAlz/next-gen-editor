@@ -133,6 +133,10 @@ fn every_change_of_a_section_is_recorded() {
         let numbering = Command::SetPageNumbering {
             format: "lowerRoman".into(),
             start_at: Some(4),
+            chapter: Some(bridge::CaptionChapter {
+                level: 1,
+                separator: bridge::ChapterSeparator::Colon,
+            }),
         };
         for cmd in [
             Command::SetTitlePage {

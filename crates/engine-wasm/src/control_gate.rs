@@ -429,6 +429,9 @@ impl Engine {
         | Command::SetImageAltText {
             path, at, story, ..
         }
+        | Command::ReplacePicture {
+            path, at, story, ..
+        }
         | Command::SetShapeLook {
             path, at, story, ..
         }

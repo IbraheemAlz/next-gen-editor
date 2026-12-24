@@ -9,12 +9,14 @@ import { ConvertNotesDialog } from './ConvertNotesDialog';
 import { Icon } from './icons';
 import { t } from './language';
 import { NoteOptionsDialog } from './NoteOptionsDialog';
+import { NO_NOTES, type NoteCounts } from './noteOptionsModel';
 import { protectionGate } from './protectionGate';
 
 export const NoteOptionsButton: Component = () => {
     const state = createEditorState();
     const gate = protectionGate(state, 'setNoteNumbering', 'convertNotes');
     const [open, setOpen] = createSignal<'options' | 'convert'>();
+    const [has, setHas] = createSignal<NoteCounts>(NO_NOTES);
     return (
         <>
             <button
@@ -30,10 +32,14 @@ export const NoteOptionsButton: Component = () => {
             <NoteOptionsDialog
                 open={open() === 'options'}
                 onClose={() => setOpen(undefined)}
-                onConvert={() => setOpen('convert')}
+                onConvert={(notes) => {
+                    setHas(notes);
+                    setOpen('convert');
+                }}
             />
             <ConvertNotesDialog
                 open={open() === 'convert'}
+                known={has()}
                 onClose={() => setOpen(undefined)}
             />
         </>
