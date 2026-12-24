@@ -110,7 +110,7 @@ fn a_link_is_clickable_in_a_header_a_footer_and_a_text_box() {
 }
 
 /// A bookmark in front of a table, of its second row and of a cell.
-const PLACES: &str = concat!(
+pub(super) const PLACES: &str = concat!(
     r##"<w:p><w:hyperlink w:anchor="T1"><w:r><w:t>table</w:t></w:r></w:hyperlink>"##,
     r##"<w:hyperlink w:anchor="R2"><w:r><w:t>row</w:t></w:r></w:hyperlink>"##,
     r##"<w:hyperlink w:anchor="C2"><w:r><w:t>cell</w:t></w:r></w:hyperlink></w:p>"##,

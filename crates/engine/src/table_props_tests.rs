@@ -46,6 +46,7 @@ fn one_edit_sets_every_tab_of_the_dialog_and_the_same_again_changes_nothing() {
                 right: 1,
             },
             v_align: Some(VerticalAlign::Bottom),
+            ..CellPropsEdit::default()
         }),
         ..TablePropsEdit::default()
     };

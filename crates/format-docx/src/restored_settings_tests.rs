@@ -2,7 +2,7 @@ use super::*;
 use crate::reader::read_docx;
 use crate::test_fixtures::{
     LOOK_NORMAL_TABLE, LOOK_STYLE, PAGE_COLOR, page_marks_docx, rich_numbering_docx, settings_docx,
-    styled_look_body, table_look_docx,
+    style_tab_stops_docx, styled_look_body, table_look_docx,
 };
 use crate::writer::save_docx;
 use engine::{BlockPath, LogicalPos};
@@ -178,6 +178,45 @@ fn an_older_sessions_table_styles_are_completed() {
     complete_restored_settings(&mut history, 3);
     for old in &history {
         assert_eq!(old.table_styles, doc.table_styles);
+    }
+}
+
+/// Issue #1073 — a session of a build that did not read the tab stops of a
+/// style: they come from the file, for the paragraphs in the style as well,
+/// in the header and in the notes too.
+#[test]
+fn an_older_sessions_styles_get_their_tab_stops() {
+    let docx = style_tab_stops_docx();
+    let doc = read_docx(&docx).expect("read").document;
+    let mut old = doc.clone();
+    for style in old.styles.values_mut() {
+        style.para.tab_stops.clear();
+    }
+    let forget = |block: &mut engine::Block| {
+        if let engine::Block::Paragraph(p) = block {
+            p.props.tab_stops.clone_from(&p.direct_overrides.tab_stops);
+        }
+    };
+    let mut body: Vec<engine::Block> = old.blocks.iter().cloned().collect();
+    body.iter_mut().for_each(forget);
+    old.blocks = body.into();
+    old.headers.values_mut().flatten().for_each(forget);
+    let mut history = [old.clone(), old];
+    complete_restored_settings(&mut history, 4);
+    let stops = |d: &DocumentTree| {
+        let header = d.headers.values().flatten();
+        let blocks = d.blocks.iter().chain(header);
+        let paragraphs = blocks.filter_map(engine::Block::as_paragraph);
+        let all: Vec<_> = paragraphs.map(|p| p.props.tab_stops.clone()).collect();
+        all
+    };
+    for old in &history {
+        assert_eq!(old.styles, doc.styles);
+        assert_eq!(stops(old), stops(&doc));
+    }
+    let saved = save_docx(&history[1]).expect("save");
+    for name in ["word/document.xml", "word/styles.xml", "word/header1.xml"] {
+        assert!(part(&saved, name) == part(&docx, name), "{name}");
     }
 }
 

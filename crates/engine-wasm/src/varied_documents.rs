@@ -116,6 +116,8 @@ pub(crate) struct With {
     pub(crate) notes: bool,
     pub(crate) drawings: bool,
     pub(crate) sections: bool,
+    /// Issue #1080 — sections whose text is not at the top of its page.
+    pub(crate) aligned: bool,
     pub(crate) columns: bool,
     pub(crate) tables: bool,
     pub(crate) fields: bool,
@@ -127,6 +129,7 @@ impl With {
         notes: true,
         drawings: true,
         sections: true,
+        aligned: false,
         columns: true,
         tables: true,
         fields: true,
@@ -341,6 +344,10 @@ impl Writer<'_> {
         }
         if self.with.columns && self.rng.chance(35) {
             out.push_str(r#"<w:cols w:num="2" w:space="300"/>"#);
+        }
+        if self.with.aligned && self.rng.chance(70) {
+            let v_align = *self.rng.pick(&["center", "both", "bottom"]);
+            let _ = write!(out, r#"<w:vAlign w:val="{v_align}"/>"#);
         }
         if self.with.bands && self.rng.chance(15) {
             out.push_str("<w:titlePg/>");

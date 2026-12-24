@@ -5,7 +5,7 @@ use tsify_next::Tsify;
 
 use crate::command::{
     BridgeCellBorders, BridgeDropCap, BridgeTabStop, FontSlot, HeaderFooterArea, LineNumberRestart,
-    ListKind, PageBorderPages, PageOrientation,
+    ListKind, PageBorderPages, PageOrientation, PageVerticalAlignment,
 };
 use crate::common::{
     Alignment, BlockPath, BridgeColumn, BridgePageMarks, Color, ControlState, Direction, DocFormat,
@@ -880,6 +880,13 @@ pub enum Event {
         #[tsify(optional)]
         table: Option<crate::TablePropertiesReport>,
     },
+    /// Issues #920 / #921 — reply to [`crate::Command::GetTextFields`];
+    /// `fields` is absent when nothing is selected.
+    TextFields {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        fields: Option<crate::TextFieldsReport>,
+    },
     /// Issue #864 — reply to [`crate::Command::GetTableStyleGallery`].
     TableStyleGallery {
         /// The accent the built-in tiles are drawn in.
@@ -1602,6 +1609,9 @@ pub enum PictureSkipReason {
     /// Issue #968 - a drawing (a shape, a chart, SmartArt) that only the
     /// document it was copied in can show; its text is pasted.
     Drawing,
+    /// Issue #1084 - a text box pasted into a text box or a note, which hold
+    /// none (as in Word); its text is pasted.
+    TextBox,
 }
 
 /// Issue #616 - `count` pictures of one paste that did not come across for
@@ -1968,6 +1978,9 @@ pub struct BridgeSectionGeometry {
     /// margins, and an even page has them the other way round. Additive.
     #[serde(default)]
     pub mirror_margins: bool,
+    /// Issue #1080 — `<w:sectPr><w:vAlign>`. Additive.
+    #[serde(default)]
+    pub vertical_alignment: PageVerticalAlignment,
     /// Issue #998 — how many sections a page setup command changes that
     /// names no place: the ones the selection touches, 1 for a caret. When
     /// the caret's own is not among them (the selection ends right where it
@@ -1996,6 +2009,7 @@ pub enum SectionPart {
     Columns,
     LineNumbering,
     PageBorders,
+    VerticalAlignment,
 }
 
 /// Issue #865 — a section's line numbers (Word's dialog "Line Numbers").

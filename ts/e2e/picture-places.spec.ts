@@ -4,7 +4,16 @@ import { protectionSettingsXml, readZipEntry } from './helpers/docx';
 import { saveFile } from './helpers/files';
 import { REL, docxPackage, floatingPictureRun, sectPr } from './helpers/picture-docx';
 import { PLACES, open, picture, pictureOf, pictureRel, selectIn } from './helpers/picture-places';
-import { UNFRAMED, handle, pull, share, startCrop, tool, undoButton } from './helpers/picture-tools';
+import {
+    UNFRAMED,
+    handle,
+    layoutOptions,
+    pull,
+    share,
+    startCrop,
+    tool,
+    undoButton,
+} from './helpers/picture-tools';
 
 /* Issue #853 — the picture's tools work wherever a picture stands: in a table
  * cell, a header, a footnote being edited, a text box; and in a protected
@@ -41,7 +50,7 @@ for (const place of PLACES) {
         expect(cropped.size[0]! / before.width_emu).toBeCloseTo(0.75, 1);
         expect(cropped.size[1]).toBe(before.height_emu);
 
-        await tool(page, 'Rotate right 90°').click();
+        await (await tool(page, 'Rotate right 90°')).click();
         await expect.poll(async () => (await now()).framing?.rotation).toBe(90 * 60_000);
         const turned = await now();
 
@@ -83,17 +92,18 @@ test('a protected document: the tools say why they are off, and nothing moves', 
     const before = await selectIn(page, PLACES[0]!);
     for (const name of [
         'Crop',
-        'Rotate left 90°',
-        'Rotate right 90°',
-        'Flip horizontal',
-        'Flip vertical',
-        'Size…',
-        'Reset',
-        'Alt text…',
+        'Rotate',
+        'Wrap Text',
+        'Size and Position…',
+        'Reset Picture',
+        'Alt Text',
     ]) {
-        await expect(tool(page, name)).toBeDisabled();
-        await expect(tool(page, name)).toHaveAttribute('title', /protected|read-only|read only/i);
+        const button = await tool(page, name);
+        await expect(button).toBeDisabled();
+        await expect(button).toHaveAttribute('title', /protected|read-only|read only/i);
     }
+    await expect(page.locator('.image-handles')).toBeVisible();
+    await expect(layoutOptions(page)).toHaveCount(0);
     /* Neither the handles, nor the picture itself, nor the arrow keys. */
     await expect(page.locator('.image-handles')).toHaveAttribute('data-locked', 'true');
     if ((await page.locator('.image-rotate').count()) > 0) {

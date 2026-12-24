@@ -430,6 +430,9 @@ impl CommandMeta {
         CommandMeta { text, ..self }
     }
 
+    /// Every command does all it says now; the next one that does not says so
+    /// with this.
+    #[allow(dead_code)]
     const fn partial(self, issue: u32) -> Self {
         CommandMeta {
             status: CommandStatus::Partial { issue },
@@ -560,7 +563,7 @@ command_meta! {
     MoveImage { .. } => M::FORMAT ; (),
     // Issue #137 — an inline picture has no wrap mode until inline →
     // floating conversion ships (ImageWrapPicker's "Engine pending" badge).
-    SetImageWrap { .. } => M::FORMAT.partial(137) ; (),
+    SetImageWrap { .. } => M::FORMAT.journal_resolved() ; (),
     SetSelection { .. } => M::SELECT ; (),
     ExtendSelection { .. } => M::SELECT ; (),
     // Issue #387 — Word / Docs keep the view on Ctrl+A.
@@ -610,7 +613,7 @@ command_meta! {
     SetParagraphAlign { .. } => M::FORMAT ; (),
     SetParagraphDirection { .. } => M::FORMAT ; (),
     // ---- Backlog sprint 7 ------------------------------------------------------
-    PasteHtml { .. } => M::EDIT.body_only().protection(P::Text) ; (html: T::Exempt("repaired by the HTML parser (engine::html), not here")),
+    PasteHtml { .. } => M::EDIT.protection(P::Text) ; (html: T::Exempt("repaired by the HTML parser (engine::html), not here")),
     // ---- Phase 5 PR 3 — tables ------------------------------------------------
     InsertTable { .. } => M::EDIT ; (),
     DeleteTable { .. } => M::EDIT ; (),
@@ -790,6 +793,11 @@ command_meta! {
     // Issue #896 - the description may have several lines; the engine writes
     // them as character references (`engine::object_props`).
     SetImageAltText { .. } => M::FORMAT ; (text: T::Body),
+    // Issue #1064 - DeleteRow / DeleteColumn over the engine's live selection.
+    DeleteTableSelection { .. } => M::EDIT ; (),
+    // Issue #921 - over the live selection, like the row sort.
+    SortParagraphs { .. } => M::EDIT ; (),
+    GetTextFields { .. } => M::QUERY ; (),
 }
 
 impl CommandKind {
@@ -1080,7 +1088,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 170;
+    const EXPECTED_VARIANT_COUNT: usize = 173;
 
     #[test]
     fn command_meta_is_exhaustive() {
@@ -1319,6 +1327,7 @@ mod tests {
             resolved,
             [
                 K::ApplyFormatting,
+                K::SetImageWrap,
                 K::MoveCaret,
                 K::PlaceCaretAtPoint,
                 K::ExtendSelectionToPoint,
@@ -1343,12 +1352,13 @@ mod tests {
         );
         for k in &resolved {
             let m = k.meta();
-            /* Issues #864 / #1050 — these carry what they read off the
+            /* Issues #864 / #1050 / #137 — these carry what they read off the
             layout; issue #47 — a decision the change it was about; issue
             #430 — the name of the font they pick. */
             let carries = matches!(
                 k,
                 K::ApplyFormatting
+                    | K::SetImageWrap
                     | K::ModifyStyle
                     | K::DistributeTable
                     | K::AutoFitTable

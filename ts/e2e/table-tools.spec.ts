@@ -434,4 +434,7 @@ test('Cell Properties shows the lines a cell draws, and takes one off', async ({
     const both = documentXml(await save(page));
     expect(both.match(/w:fill="00FF00"/g)).toHaveLength(2);
     expect(both.match(/<w:tcBorders><w:left w:val="none"/g)).toHaveLength(2);
+    /* Issue #1023 - and one Ctrl+Z takes all of it back. */
+    await undo(page);
+    expect(documentXml(await save(page))).toBe(filled);
 });
