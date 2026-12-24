@@ -2679,4 +2679,7 @@ export const ENGINE_ARABIC: Words = {
     'List Table {n} Dark': 'جدول قائمة {n} داكن',
     'List Table {n} Colorful': 'جدول قائمة {n} ملون',
     '{style} Accent {n}': '{style}، تمييز {n}',
+    'Text box selected': 'تم تحديد مربع النص',
+    'Text box selected: {name}': 'تم تحديد مربع النص: {name}',
+    'Text direction changed': 'تم تغيير اتجاه النص',
 };
