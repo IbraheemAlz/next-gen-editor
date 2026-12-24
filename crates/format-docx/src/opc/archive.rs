@@ -1251,6 +1251,30 @@ fn lower_shapes(
     document.media = media;
 }
 
+/// The archive entry the relationship `target` of `source_part` leads to, one
+/// of those that `exists` when any spelling of it does.
+pub(crate) fn media_entry(
+    exists: &dyn Fn(&str) -> bool,
+    source_part: &str,
+    target: &str,
+) -> String {
+    let entry = resolve_part_relative_target(source_part, target);
+    if exists(&entry) {
+        return entry;
+    }
+    /* Issue #353 — a percent-encoded target (`my%20pic.png`) names the
+    decoded entry. */
+    if let Ok(candidates) = target_candidates(source_part, target)
+        && let Some(found) = candidates.into_iter().find(|c| exists(c))
+    {
+        return found;
+    }
+    /* Pre-#188 leniency: a malformed `word/media/…` target written
+    package-relative without its leading slash still resolves. */
+    let legacy = resolve_target(target);
+    if exists(&legacy) { legacy } else { entry }
+}
+
 /// Issue #188 — register every picture relationship of ONE part (`rels`
 /// is that part's own rels table, `source_part` its entry name) into
 /// `media`, keyed by the resolved target entry name, and return the
@@ -1267,23 +1291,7 @@ fn register_part_media(
     let mut keys: HashMap<String, String> = HashMap::new();
     let exists = |name: &str| entries.iter().any(|(n, _)| n == name);
     for (rid, target) in rels {
-        let mut entry = resolve_part_relative_target(source_part, target);
-        /* Issue #353 — a percent-encoded target (`my%20pic.png`) names the
-        decoded entry. */
-        if !exists(&entry)
-            && let Ok(candidates) = target_candidates(source_part, target)
-            && let Some(found) = candidates.into_iter().find(|c| exists(c))
-        {
-            entry = found;
-        }
-        /* Pre-#188 leniency: a malformed `word/media/…` target written
-        package-relative without its leading slash still resolves. */
-        if !exists(&entry) {
-            let legacy = resolve_target(target);
-            if exists(&legacy) {
-                entry = legacy;
-            }
-        }
+        let entry = media_entry(&exists, source_part, target);
         /* Issue #353 — media live in a `media/` directory next to the
         main part, which is `word/media/` unless the main part moved. */
         if !(entry.starts_with("media/") || entry.contains("/media/")) {

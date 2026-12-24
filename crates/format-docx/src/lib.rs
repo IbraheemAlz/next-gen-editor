@@ -18,6 +18,7 @@
 
 #[cfg(test)]
 mod builtin_table_styles_tests;
+mod clipboard;
 pub mod error;
 mod media_plan;
 pub mod opc;
@@ -26,8 +27,10 @@ mod page_background;
 /// save and edit.
 #[cfg(test)]
 mod page_marks_tests;
-pub mod parts;
 /// Issue #191 — crop, rotation and flips through read, save, resize, drag.
+#[cfg(test)]
+mod part_scope_tests;
+pub mod parts;
 #[cfg(test)]
 mod picture_framing_tests;
 pub mod reader;
@@ -50,7 +53,9 @@ mod tab_stop_tests;
 pub mod test_fixtures;
 pub mod writer;
 
+pub use clipboard::{ObjectCopier, ObjectPaster};
 pub use error::{DocxError, DocxWarning, WriteNote};
+pub use media_plan::StoryPart;
 pub use opc::archive::{
     DOC_XML, DocxArchive, check_document_xml_well_formed, check_part_xml_well_formed,
     first_forbidden_character, read_docx, read_docx_with_limits, read_docx_with_password,
@@ -74,16 +79,22 @@ pub use writer::{
 /// to plain defaults. A document with no retained package (never opened
 /// from `.docx`, or an in-memory-only tree) falls through byte-identical
 /// to [`build_minimal_docx`].
+///
+/// `from` is the story part the fragment was cut from: the pictures, charts
+/// and other parts its objects name by the ids of that part come along (issue
+/// #933).
 pub fn build_clipboard_fragment_docx(
     doc: &engine::DocumentTree,
     source_package: Option<&engine::SourcePackage>,
+    from: &StoryPart,
 ) -> Result<Vec<u8>, DocxError> {
     let Some(package) = source_package else {
         return writer::build_minimal_docx(doc);
     };
+    let along = opc::brought::Source::new(Some(package), from).along(&doc.blocks);
     /* Issues #765 / #801 — the fragment's lists and styles come with
     everything the source parts say of them: patched there when the editor
     changed one, else the parts themselves. */
-    let fragment = writer::build_fragment_docx(doc, Some(package))?;
+    let fragment = writer::build_fragment_docx(doc, Some((package, &along)))?;
     opc::splice::add_style_parts(&fragment, package)
 }

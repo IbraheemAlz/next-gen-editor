@@ -202,7 +202,7 @@ fn a_field_that_reaches_out_is_its_text() {
         "FILLIN \"password?\"",
         "HYPERLINK \"javascript:alert(1)\"",
         "DATABASE \\d x",
-        "FORMTEXT",
+        "FORMCHECKBOX",
         "",
         " ",
         &long,

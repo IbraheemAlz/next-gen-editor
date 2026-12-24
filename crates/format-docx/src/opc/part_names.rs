@@ -129,6 +129,15 @@ impl PartNames {
                 .find(|(n, _)| n == name)
                 .map(|(_, b)| b.as_slice())
         };
+        Self::discover_by(&get, main_present, warnings)
+    }
+
+    /// [`Self::discover`] in a package whose entries `get` looks up.
+    pub(crate) fn discover_by<'d>(
+        get: &dyn Fn(&str) -> Option<&'d [u8]>,
+        main_present: &dyn Fn(&str) -> bool,
+        warnings: &mut Vec<DocxWarning>,
+    ) -> Result<Self, DocxError> {
         let exists = |name: &str| get(name).is_some();
 
         /* 1. The main part: `_rels/.rels` → officeDocument. */

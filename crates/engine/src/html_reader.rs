@@ -28,7 +28,9 @@ use crate::html_text::{
     LINE_BREAK, NBSP, WhiteSpace, break_char, declared_tabs, declared_white_space,
 };
 use crate::text_input::sanitize_input_text_lossy;
-use crate::{Block, Field, FieldSpan, InlineKind, InlineObject, SpanStyle, TextDirection};
+use crate::{
+    Block, Field, FieldSource, FieldSpan, InlineKind, InlineObject, SpanStyle, TextDirection,
+};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -258,9 +260,18 @@ struct Open<'h> {
     para: Rc<ParaLook>,
     /// An object, or tabs, stands for what is in it.
     replaced: bool,
-    /// Issue #1002 — it is the result of the field with this code, from this
-    /// place of this paragraph ([`Reader::number`]) on.
-    field: Option<(u32, usize, String)>,
+    /// Issue #1002 — it is the result of this field.
+    field: Option<HeldField>,
+}
+
+/// A field whose result an element holds.
+struct HeldField {
+    /// Where the result begins: the paragraph ([`Reader::number`]) and the
+    /// place in its text.
+    number: u32,
+    start: usize,
+    code: String,
+    source: Option<Box<FieldSource>>,
 }
 
 /// The document, or a table cell while it is read: its blocks, and which
@@ -506,7 +517,7 @@ impl<'h> Reader<'h, '_, '_> {
         let end = self.cur.text.len();
         let (number, start) = field.result.unwrap_or((self.number, end));
         if number == self.number {
-            self.cur.push_field((start, end), code, None);
+            self.cur.push_field((start, end), code, None, None);
             return;
         }
         /* Its result has several paragraphs. */
@@ -522,17 +533,15 @@ impl<'h> Reader<'h, '_, '_> {
             });
             self.cur.line.blank();
             self.cur
-                .push_field((0, end), String::new(), Some(FieldSpan::Tail));
+                .push_field((0, end), String::new(), Some(FieldSpan::Tail), None);
         }
     }
 
     /// The element that held the result of a field is over.
-    fn end_field(&mut self, field: Option<(u32, usize, String)>) {
-        if let Some((number, start, code)) = field
-            && number == self.number
-        {
-            let end = self.cur.text.len();
-            self.cur.push_field((start, end), code, None);
+    fn end_field(&mut self, field: Option<HeldField>) {
+        if let Some(field) = field.filter(|f| f.number == self.number) {
+            let result = (field.start, self.cur.text.len());
+            self.cur.push_field(result, field.code, None, field.source);
         }
     }
 
@@ -756,7 +765,12 @@ impl<'h> Reader<'h, '_, '_> {
         }
         let css = self.sheet.declared("span", body);
         if let Some(code) = declared_code(body, &css) {
-            self.open[open].field = Some((self.number, self.cur.text.len(), code));
+            self.open[open].field = Some(HeldField {
+                number: self.number,
+                start: self.cur.text.len(),
+                source: self.target.carried_form(body, &code),
+                code,
+            });
         } else if self.replaced(body, &css) {
             let shown = &mut self.open[open];
             shown.replaced = true;

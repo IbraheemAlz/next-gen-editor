@@ -10,8 +10,8 @@ use crate::html_tags::{attr, raw_attr};
 use crate::html_text::{Ending, LineText};
 use crate::text_input::OBJECT_SENTINEL;
 use crate::{
-    Alignment, Field, FieldSpan, Hyperlink, InlineObject, ParaProperties, Paragraph, SpanStyle,
-    StyleRun, TextDirection,
+    Alignment, Field, FieldSource, FieldSpan, Hyperlink, InlineObject, ParaProperties, Paragraph,
+    SpanStyle, StyleRun, TextDirection,
 };
 use std::rc::Rc;
 
@@ -362,13 +362,14 @@ impl Para {
         (start, end): (usize, usize),
         instruction: String,
         span: Option<FieldSpan>,
+        source: Option<Box<FieldSource>>,
     ) {
         self.fields.push(Field {
             start: start as u32,
             end: end as u32,
             instruction,
             span,
-            source: None,
+            source,
         });
     }
 

@@ -327,9 +327,12 @@ mod style_reset_tests;
 mod link_style;
 #[cfg(test)]
 mod link_tests;
+mod link_typed;
 mod links;
 pub use link_style::LINK_COLOR;
-pub use links::{LinkEdit, LinkScope, ParagraphLink, TOP_OF_DOCUMENT, openable_url};
+pub use links::{
+    LinkEdit, LinkScope, ParagraphLink, TOP_OF_DOCUMENT, is_safe_link_code, openable_url,
+};
 /* Issues #846 / #850 - headings in document order, and bookmarks. */
 mod outline;
 #[cfg(test)]
@@ -432,8 +435,10 @@ mod html_hidden;
 mod html_inline;
 /// Issues #970 / #993 — a list across the HTML clipboard.
 mod html_list;
+pub use html_list::definition as list_mark;
 /// Issue #858 — a formula across the HTML clipboard.
 pub mod html_math;
+pub mod html_object;
 mod html_para;
 /// The one reader of pasted HTML and `.html` files.
 mod html_reader;

@@ -472,7 +472,8 @@ fn a_clipboard_fragment_brings_the_source_part() {
     let source = &archive.document;
     let part = |doc: &DocumentTree| {
         let package = source.source_package.as_deref();
-        let bytes = build_clipboard_fragment_docx(doc, package).expect("fragment");
+        let bytes =
+            build_clipboard_fragment_docx(doc, package, &crate::StoryPart::Body).expect("fragment");
         let again = read_docx(&bytes).expect("re-read");
         assert_eq!(markers(&again.document), markers(doc));
         part_of(&again)

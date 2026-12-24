@@ -148,6 +148,8 @@ mod table_widths;
 /// Issue #467 — the command-boundary text guard (control characters,
 /// noncharacters) every text-bearing command passes through.
 mod text_input_guard;
+/// Issue #893 — a typed address becomes a link.
+mod typed_links;
 /// Issue #774 — a typing / deleting burst is ONE undo step.
 mod undo_burst;
 use undo_burst::OpenBurst;
@@ -1262,6 +1264,23 @@ enum StoryTarget {
 }
 
 impl StoryTarget {
+    /// The part of the package this story is written in: the ids in its
+    /// markup are the ids of that part.
+    fn package_part(&self) -> format_docx::StoryPart {
+        use format_docx::StoryPart;
+        match self {
+            /* A text box is part of the paragraph it stands in; only the body
+            has boxes that can be entered. */
+            StoryTarget::Body | StoryTarget::TextBox { .. } => StoryPart::Body,
+            StoryTarget::Header { rid, .. } => StoryPart::Header(rid.clone()),
+            StoryTarget::Footer { rid, .. } => StoryPart::Footer(rid.clone()),
+            StoryTarget::Note { kind, .. } => match kind {
+                engine::NoteKind::Footnote => StoryPart::Footnotes,
+                engine::NoteKind::Endnote => StoryPart::Endnotes,
+            },
+        }
+    }
+
     /// The story this target edits (`None` for the body), as the engine
     /// addresses it — what a story transaction reads and writes back
     /// (`DocumentTree::story_blocks` / `with_story_blocks`). Two targets
@@ -10749,7 +10768,13 @@ fn clamp_pos(doc: &DocumentTree, pos: BridgeLogicalPos) -> BridgeLogicalPos {
 }
 
 /// Append a non-empty `[s, e)` slice of `text` as an accessibility run.
-fn push_run(runs: &mut Vec<A11yRun>, text: &str, s: u32, e: u32, style: SpanStyle) {
+fn push_run(
+    runs: &mut Vec<A11yRun>,
+    text: &str,
+    (s, e): (u32, u32),
+    style: SpanStyle,
+    link: Option<bridge::A11yLink>,
+) {
     if s < e {
         runs.push(A11yRun {
             /* Issue #730 — a run in a symbol font reads as the characters
@@ -10768,6 +10793,7 @@ fn push_run(runs: &mut Vec<A11yRun>, text: &str, s: u32, e: u32, style: SpanStyl
                 .is_visible(),
             note_ref: None,
             object: None,
+            link,
         });
     }
 }
@@ -10800,14 +10826,22 @@ fn a11y_runs(
     };
     let len = para.text.len() as u32;
     let mut runs: Vec<A11yRun> = Vec::new();
-    let push = |runs: &mut Vec<A11yRun>, s: u32, e: u32, style: SpanStyle| {
-        /* Issue #857 — hidden text is not read out. */
-        if sctx.is_some_and(|c| c.hidden.hides(&style)) {
-            return;
-        }
+    let links = para.links();
+    let push_piece = |runs: &mut Vec<A11yRun>, s: u32, e: u32, style: SpanStyle| {
+        /* Issue #892 — the pieces end where links do. */
+        let link = links
+            .iter()
+            .find(|l| l.start <= s && s < l.end)
+            .map(a11y_delta::a11y_link);
         let mut cursor = s;
         for m in subs.iter().filter(|m| m.at >= s && m.at < e) {
-            push_run(runs, &para.text, cursor, m.at, style.clone());
+            push_run(
+                runs,
+                &para.text,
+                (cursor, m.at),
+                style.clone(),
+                link.clone(),
+            );
             runs.push(A11yRun {
                 text: m.text.clone(),
                 bold: style.bold.unwrap_or(false),
@@ -10818,11 +10852,26 @@ fn a11y_runs(
                     .is_visible(),
                 note_ref: m.note_ref.clone(),
                 object: m.object.clone(),
+                link: link.clone(),
             });
             let stood_for = para.text[m.at as usize..].chars().next();
             cursor = (m.at + stood_for.map_or(0, char::len_utf8) as u32).min(e);
         }
-        push_run(runs, &para.text, cursor, e, style);
+        push_run(runs, &para.text, (cursor, e), style, link);
+    };
+    let push = |runs: &mut Vec<A11yRun>, s: u32, e: u32, style: SpanStyle| {
+        /* Issue #857 — hidden text is not read out. */
+        if sctx.is_some_and(|c| c.hidden.hides(&style)) {
+            return;
+        }
+        let mut edges = vec![s, e];
+        let inside = |at: &u32| s < *at && *at < e;
+        edges.extend(links.iter().flat_map(|l| [l.start, l.end]).filter(inside));
+        edges.sort_unstable();
+        edges.dedup();
+        for w in edges.windows(2) {
+            push_piece(runs, w[0], w[1], style.clone());
+        }
     };
     let gap = effective(None);
     let mut cursor = 0_u32;
@@ -11629,6 +11678,22 @@ impl Engine {
         the gates, the line-hint reset, the caret reveal and the error
         attribution all see the resolved command. */
         let cmd = self.resolve_tab_key(cmd);
+        /* Issue #893 — a keystroke that ends an address makes it a link, in
+        a step of its own. */
+        let address = self.address_ended_by(&cmd);
+        let revision = self.undo.revision();
+        let evt = self.apply_one(cmd).await;
+        match address {
+            Some(address) if self.undo.revision() != revision => {
+                self.link_typed_address(address, evt)
+            }
+            _ => evt,
+        }
+    }
+
+    /// One command with the bookkeeping every command gets (undo carets,
+    /// bursts, revision, reveal).
+    async fn apply_one(&mut self, cmd: Command) -> Event {
         let seq_before = self.mutation_seq;
         let revision_before = self.undo.revision();
         /* Issue #387 — classified once, in `bridge::meta`. */
@@ -11697,18 +11762,25 @@ impl Engine {
         before the bump above lands, so stamp the revision the command
         actually left the document at. Issue #387 — and whether the
         shell should scroll the caret it reports into view. */
+        if let Event::SelectionChanged { reveal_caret, .. } = &mut evt {
+            *reveal_caret = reveals_caret;
+        }
+        self.stamp_revisions(&mut evt);
+        evt
+    }
+
+    /// Issue #260 — the revision `evt` reports is the one the document is at
+    /// now.
+    fn stamp_revisions(&self, evt: &mut Event) {
         if let Event::SelectionChanged {
             document_revision,
             page_revision,
-            reveal_caret,
             ..
-        } = &mut evt
+        } = evt
         {
             *document_revision = self.mutation_seq;
             *page_revision = self.page_revision();
-            *reveal_caret = reveals_caret;
         }
-        evt
     }
 
     /// Epic #555 row 35 — the session before `cmd`, for the undo step it
@@ -12070,8 +12142,10 @@ impl Engine {
                     byte): the same table as typed text. */
                     let text = decode_text_file(&bytes);
                     let text = engine::text_input::sanitize_input_text_lossy(&text);
+                    let mut warnings = Vec::new();
                     let doc = if matches!(format, DocFormat::Html) {
                         let parsed = engine::html::from_html_document(&text);
+                        warnings = read_report::pictures_not_loaded_warnings(&parsed.skipped);
                         if parsed.blocks.is_empty() {
                             DocumentTree::from_text("")
                         } else {
@@ -12089,7 +12163,7 @@ impl Engine {
                     } else {
                         DocumentTree::from_paragraphs(plain_text_paragraphs(&text))
                     };
-                    self.open_synthesized_document(doc, defaults)
+                    self.open_synthesized_document(doc, defaults, warnings)
                 }
                 DocFormat::Pdf => Event::error_kind(
                     bridge::ErrorKind::UnsupportedHere,
@@ -23066,12 +23140,18 @@ impl Engine {
         paragraphs are headings (numbering and styles are document-level
         too). */
         let block_slice = doc.slice_targets(&targets);
+        let source = self.undo.current();
+        /* Issue #968 — a shape, a chart, a text box, a form field as the
+        `.docx` markup of the story they stand in. */
+        let from = self.active_story.package_part();
+        let objects = format_docx::ObjectCopier::new(source, &from);
         let engine::html::ClipboardHtml { html, media } =
-            engine::html::to_clipboard_html(&block_slice, self.undo.current());
+            engine::html::to_clipboard_html_with(&block_slice, source, &objects);
         /* Issue #914 — what the copy leaves out, for the paste of a cut. */
-        let own_html = doc
-            .slice_with_hidden(&targets, &block_slice)
-            .map(|whole| engine::html::to_clipboard_html(&whole, self.undo.current()).html);
+        let own_html = doc.slice_with_hidden(&targets, &block_slice).map(|whole| {
+            let objects = objects.with_hidden_text();
+            engine::html::to_clipboard_html_with(&whole, source, &objects).html
+        });
         let media = media
             .into_iter()
             .map(|(key, blob)| bridge::ClipboardMedia {
@@ -23094,10 +23174,9 @@ impl Engine {
             (`w14:paraId`, …): the fragment's synthesized root re-declares
             the source root's bindings (the #100 rule, as on the save
             path), or the save-side gate refuses the fragment. */
-            let source = self.undo.current();
             let fragment_doc = source.clipboard_fragment(block_slice);
-            let source_package = source.source_package.clone();
-            format_docx::build_clipboard_fragment_docx(&fragment_doc, source_package.as_deref())
+            let package = source.source_package.as_deref();
+            format_docx::build_clipboard_fragment_docx(&fragment_doc, package, &from)
                 .unwrap_or_default()
         } else {
             Vec::new()
@@ -23249,9 +23328,11 @@ impl Engine {
         let (blocks_in, mut adopted) = {
             let doc = self.undo.current();
             let room = doc.text_area_at(&to_engine_pos(at.clone()).path);
+            let objects = format_docx::ObjectPaster::new(doc);
             let mut target = engine::html::HtmlTarget::new(doc)
                 .with_text_width(room.width_twips())
-                .with_formula_reader(format_docx::pasted_formula);
+                .with_formula_reader(format_docx::pasted_formula)
+                .with_object_reader(&objects);
             let blocks = engine::html::from_html_blocks_into(&html, &mut target);
             (blocks, target.finish())
         };
@@ -23287,6 +23368,11 @@ impl Engine {
         still free in `base`. The numbering is the current tree's plus
         the lists the fragment needed (a deletion changes no definition). */
         base.media.extend(adopted.media);
+        if !adopted.charts.is_empty() {
+            let mut charts = base.charts.as_deref().cloned().unwrap_or_default();
+            charts.extend(adopted.charts);
+            base.charts = Some(std::sync::Arc::new(charts));
+        }
         if let Some(numbering) = adopted.numbering {
             base.numbering = numbering;
         }
@@ -24193,8 +24279,9 @@ impl Engine {
         &mut self,
         doc: DocumentTree,
         defaults: Option<DocumentDefaults>,
+        warnings: Vec<bridge::ReadWarning>,
     ) -> Event {
-        self.open_built_document(in_word_2013_mode(doc), defaults, true, true, Vec::new())
+        self.open_built_document(in_word_2013_mode(doc), defaults, true, true, warnings)
     }
 
     /// [`Self::open_synthesized_document`]'s body. `host_page_setup`:
@@ -26787,6 +26874,7 @@ mod tests {
                 underline: false,
                 note_ref: None,
                 object: None,
+                link: None,
             }],
         })
     }
@@ -37197,6 +37285,7 @@ fn pictures_not_pasted(
                 PictureSkip::WebAddress => bridge::PictureSkipReason::WebAddress,
                 PictureSkip::LinkedFile => bridge::PictureSkipReason::LinkedFile,
                 PictureSkip::NoData => bridge::PictureSkipReason::NoData,
+                PictureSkip::Drawing => bridge::PictureSkipReason::Drawing,
             },
             count,
         })
@@ -37235,10 +37324,21 @@ mod clipboard_hidden_tests;
 /// Issue #1002 — a copied or moved field stays one (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod clipboard_field_tests;
+/// Issues #933 / #950 — the `.docx` flavour is a document of its own
+/// (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod clipboard_fragment_tests;
 /// Issue #579 - a picture crosses the clipboard by its bytes: copy in one
 /// headless engine, paste into another under a NEW key (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod clipboard_media_tests;
+/// Issue #968 — shapes, charts, text boxes and form fields cross the
+/// clipboard whole (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod clipboard_object_tests;
+/// Issue #805 — the pictures an opened page only links to (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod open_html_tests;
 /// Issues #616 / #614 / #613 - a paste that leaves pictures behind says
 /// why; a pasted picture replaces the selection (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
@@ -38786,6 +38886,14 @@ mod hidden_view_tests;
 /// Issue #1008 — composed text looks like the text it is about to be.
 #[cfg(test)]
 mod composition_style_tests;
+
+/// Issue #893 — typed addresses become links.
+#[cfg(test)]
+mod typed_links_tests;
+
+/// Issue #892 — links in the screen-reader mirror.
+#[cfg(test)]
+mod a11y_link_tests;
 
 /// Issue #774 — a typing / deleting burst is ONE undo step (oracle H1).
 #[cfg(test)]

@@ -54,7 +54,25 @@ describe('describeReadWarning (#406)', () => {
         }
         /* Issues #439 / #434 / #435 added `MalformedPart`, #567
          * `LegacyContentNotImported`. */
-        expect(Object.keys(READ_WARNING_LABELS)).toHaveLength(12);
+        expect(Object.keys(READ_WARNING_LABELS)).toHaveLength(13);
+    });
+});
+
+describe('the pictures of an opened page (#805)', () => {
+    const linked: ReadWarning = {
+        kind: 'PictureNotLoaded',
+        detail: 'only linked to another file',
+        count: 2,
+    };
+
+    it('counts them and says the text is complete', () => {
+        expect(openWarningCount([linked])).toBe(2);
+        expect(openWarningSummary([linked])).toContain('2 pictures were not loaded');
+        expect(openWarningSummary([{ ...linked, count: 1 }])).toContain('1 picture was not');
+        expect(openWarningSummary([linked, clamped])).toContain('corrected or ignored');
+        expect(describeReadWarning(linked)).toBe(
+            'A picture was not loaded (only linked to another file) \u00d72',
+        );
     });
 });
 

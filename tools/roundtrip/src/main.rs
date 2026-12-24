@@ -32,6 +32,7 @@
 mod char_effects;
 mod char_styles;
 mod charts;
+mod clipboard;
 mod comments;
 mod complex_script;
 mod content_controls;
@@ -547,6 +548,9 @@ fn run_default() -> Result<()> {
     /* Steps 270 - 279 — breaks, columns, sections and notes. */
     sections_and_notes::run_breaks_roundtrip()?;
     sections_and_notes::run_page_setup_over_sections()?;
+
+    /* Steps 297 - 299 — what crosses the clipboard, and typed links. */
+    clipboard::run_clipboard_roundtrip()?;
 
     /* Step 317 — issues #1050 / #1051: page numbers. */
     page_numbers::run_page_numbers_roundtrip()?;
