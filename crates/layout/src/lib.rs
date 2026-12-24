@@ -35,6 +35,7 @@ mod justify_space_tests;
 #[cfg(test)]
 mod line_compose_tests;
 mod line_fill;
+mod line_pitch;
 mod line_runs;
 #[cfg(test)]
 mod line_width_tests;
@@ -61,6 +62,8 @@ mod row_cells;
 pub mod shade;
 pub mod shape;
 pub mod shape_geometry;
+#[cfg(test)]
+mod squeeze_tests;
 #[cfg(test)]
 mod tab_tests;
 pub mod table_bidi;
@@ -90,7 +93,7 @@ pub use boxes::{
     TableCellBox, TableRowBox, TextAttrs, TextBoxFrame, TextBoxGlyph, VisualRun, WrapSide,
     stacked_height,
 };
-pub use break_rules::{BreakRules, INERT_BREAK};
+pub use break_rules::{BreakRules, INERT_BREAK, NoteMark, line_opportunities};
 pub use cell_diagonal::CellDiagonal;
 pub use cell_turn::{CellTurn, fit_line};
 pub use check_box::{CheckBoxShape, CheckMark, check_mark, without_drawn_boxes};
@@ -118,9 +121,9 @@ pub use para_border::{
     paragraph_decor, text_inset,
 };
 pub use paragraph::{
-    FontLinePitch, InlineObjectInfo, ParagraphConfig, WrappedParagraph, layout_paragraph,
-    layout_paragraph_fragment, layout_paragraph_wrapped, layout_paragraph_wrapped_with_cap,
-    wrap_band_cap,
+    FontLinePitch, InlineObjectInfo, ParagraphConfig, SUPERSCRIPT_RAISE, SUPERSCRIPT_SCALE,
+    WrappedParagraph, layout_paragraph, layout_paragraph_fragment, layout_paragraph_wrapped,
+    layout_paragraph_wrapped_with_cap, wrap_band_cap,
 };
 pub use pattern::{MAX_PATTERN_TILES, PatternBudget, pattern_tile_bound};
 pub use row_cells::{Reach, RowCells, RowFacts};

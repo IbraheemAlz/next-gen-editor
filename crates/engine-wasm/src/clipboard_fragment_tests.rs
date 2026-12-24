@@ -73,7 +73,9 @@ fn a_new_table_has_its_lines_in_the_fragment() {
     let look = |doc: &DocumentTree| {
         let p = doc.blocks[0].as_paragraph().expect("the heading");
         let at = to_engine_pos(bpos_top(0, 2)).path;
-        let base = doc.run_cascade_at(&at, p.style_id.as_deref());
+        let mut base = doc.run_cascade_at(&at, p.style_id.as_deref());
+        /* Elements the reader only keeps stay in the part it read. */
+        base.grab_bag = None;
         (p.style_id.clone(), format!("{base:?} {:?}", p.props))
     };
     /* The page names no font, a package made from it names the shown one. */

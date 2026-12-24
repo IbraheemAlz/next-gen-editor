@@ -875,6 +875,11 @@ fn hash_paragraph(h: &mut impl Hasher, p: &ParagraphBox, first: u32) {
             }
             l.segment.hash(h);
         }
+        /* The part of the height a page may end in joins ONLY when there is
+        one, so single-spaced pinned values are unchanged. */
+        if l.spare != 0.0 {
+            hash_f32(h, l.spare);
+        }
         /* Issues #335 / #326 — the break-hyphen flag joins the
         fingerprint ONLY when set, so every unhyphenated pinned value is
         unchanged by construction (the drawn glyph itself is hashed with
@@ -1100,6 +1105,7 @@ mod tests {
                     },
                     baseline: 8.0,
                     height: 10.0,
+                    spare: 0.0,
                     width: 100.0,
                     runs: Default::default(),
                     alignment: Alignment::Start,

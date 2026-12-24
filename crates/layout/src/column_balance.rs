@@ -62,7 +62,8 @@ pub(super) struct FilledColumns {
     pub blocks: Vec<LayoutBlock>,
     /// What had no room any more, in one column.
     pub rest: Vec<LayoutBlock>,
-    /// The deepest bottom edge of a block.
+    /// How deep they must reach for it: the deepest bottom edge of a block
+    /// without the space a page may end in ([`LayoutBlock::needs`]).
     pub bottom: f32,
     /// Lines, rows and paragraphs that belong together stand together.
     kept: bool,
@@ -121,8 +122,9 @@ impl<'r> Paginator<'r> {
             Some(page) => (page.blocks, last),
             None => (last, Vec::new()),
         };
+        let needs = |b: &LayoutBlock| b.origin().y + b.needs();
         FilledColumns {
-            bottom: deepest_bottom(&blocks),
+            bottom: blocks.iter().map(needs).fold(0.0, f32::max),
             blocks,
             rest,
             kept,

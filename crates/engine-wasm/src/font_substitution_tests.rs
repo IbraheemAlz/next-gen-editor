@@ -510,5 +510,7 @@ fn the_substitution_fixture_lays_out_in_its_substitutes() {
 }
 
 /// Recorded on this change via `--nocapture` (issue #329). Re-pinned for issue
-/// #474: the Arabic lines are as high as in Simplified Arabic.
-const PINNED_SUBSTITUTION_FIXTURE: u64 = 0xe5b20e5aff9eb8c0;
+/// #474: the Arabic lines are as high as in Simplified Arabic; for #912 / #1231
+/// / #1232: no kerning the file does not ask for, the room of a line multiple
+/// below its text, no height from the paragraph mark.
+const PINNED_SUBSTITUTION_FIXTURE: u64 = 0xf7d9dad9d8529517;

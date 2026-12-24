@@ -710,6 +710,12 @@ export const ARABIC: Words = {
     },
     Details: 'التفاصيل',
     'Dismiss open issues notice': 'إخفاء الإشعار بمشكلات الفتح',
+    'Dismiss notice about the file': 'إخفاء الإشعار الخاص بالملف',
+    'This document is digitally signed': 'هذا المستند موقّع رقميًا',
+    'Saving a change removes the signature.': 'حفظ أي تغيير يزيل التوقيع.',
+    'This document has macros': 'يحتوي هذا المستند على وحدات ماكرو',
+    'They stay in the file. They do not run here.':
+        'تبقى وحدات الماكرو في الملف، لكنها لا تعمل هنا.',
     'A table is nested too deeply to edit; it is kept as-is and saved unchanged.':
         'أحد الجداول متداخل بعمق لا يسمح بتحريره؛ تُرك كما هو ويُحفظ من دون تغيير.',
     'A measurement could not be read; the default value is used instead.':
@@ -1984,6 +1990,9 @@ export const ARABIC: Words = {
     'Don’t save': 'عدم الحفظ',
     Documents: 'المستندات',
     'Word document': 'مستند Word',
+    'Word macro-enabled document': 'مستند Word ممكّن بماكرو',
+    'Word template': 'قالب Word',
+    'Word macro-enabled template': 'قالب Word ممكّن بماكرو',
 
     /* What saving says */
     'The document could not be saved because the editor restarted. Try again.':
@@ -2183,14 +2192,6 @@ export const ARABIC: Words = {
         'غير متوفر: هذا الجدول داخل عنصر تحكم محتواه مقفل',
 
     /* What a file is */
-    'This document is digitally signed': 'هذا المستند موقّع رقميًا',
-    'This document has macros': 'يحتوي هذا المستند على وحدات ماكرو',
-    'Saving a change removes the signature.': 'يؤدي حفظ أي تغيير إلى إزالة التوقيع.',
-    'They stay in the file. They do not run here.': 'تبقى في الملف، ولا تعمل هنا.',
-    'Dismiss notice about the file': 'إخفاء الإشعار الخاص بالملف',
-    'Word macro-enabled document': 'مستند Word ممكّن بماكرو',
-    'Word template': 'قالب Word',
-    'Word macro-enabled template': 'قالب Word ممكّن بماكرو',
 
     /* What a save left out */
     'The macros are not in the saved copy.': 'وحدات الماكرو غير موجودة في النسخة المحفوظة.',
@@ -2207,24 +2208,8 @@ export const ARABIC: Words = {
     },
     'What you typed is saved. Word would have put the old text back.':
         'ما كتبته محفوظ. ولولا ذلك لأعاد Word النص القديم.',
-    'A .docx or .dotx file cannot hold macros. The file you opened still has them.':
-        'لا يمكن لملف ‎.docx أو ‎.dotx أن يحتوي على وحدات ماكرو. وهي باقية في الملف الذي فتحته.',
-    '{n} fields you changed are no longer filled in from the document’s properties or data.': {
-        one: 'لم يعد حقل واحد غيّرته يُملأ من خصائص المستند أو بياناته.',
-        two: 'لم يعد حقلان غيّرتهما يُملآن من خصائص المستند أو بياناته.',
-        few: 'لم تعد {n} حقول غيّرتها تُملأ من خصائص المستند أو بياناته.',
-        other: 'لم يعد {n} حقلًا غيّرته يُملأ من خصائص المستند أو بياناته.',
-    },
 
     /* What the opened file is */
-    'This document is digitally signed': 'هذا المستند موقّع رقميًا',
-    'Saving a change removes the signature.': 'حفظ أي تغيير يزيل التوقيع.',
-    'This document has macros': 'في هذا المستند وحدات ماكرو',
-    'They stay in the file. They do not run here.': 'تبقى في الملف، ولا تعمل هنا.',
-    'Dismiss notice about the file': 'إخفاء الإشعار عن الملف',
-    'Word macro-enabled document': 'مستند Word ممكّن بوحدات ماكرو',
-    'Word template': 'قالب Word',
-    'Word macro-enabled template': 'قالب Word ممكّن بوحدات ماكرو',
 
     /* Equations */
     Equation: 'معادلة',
@@ -2611,17 +2596,12 @@ export const ENGINE_ARABIC: Words = {
     'Single spacing': 'تباعد مفرد',
     '1.5 line spacing': 'تباعد سطر ونصف',
     'Double spacing': 'تباعد مزدوج',
-    'Aligned left': 'تمت المحاذاة إلى اليسار',
-    'Aligned right': 'تمت المحاذاة إلى اليمين',
     'Aligned start': 'تمت المحاذاة إلى البداية',
     'Aligned end': 'تمت المحاذاة إلى النهاية',
     'Aligned center': 'تم التوسيط',
-    Centered: 'تم التوسيط',
-    Justified: 'تم الضبط',
     'Direction set to left to right': 'تم ضبط الاتجاه من اليسار إلى اليمين',
     'Direction set to right to left': 'تم ضبط الاتجاه من اليمين إلى اليسار',
     'Bullet list': 'قائمة نقطية',
-    'Numbered list': 'قائمة رقمية',
     'List cleared': 'تمت إزالة القائمة',
     'List level demoted': 'تم خفض مستوى القائمة',
     'List level promoted': 'تم رفع مستوى القائمة',

@@ -196,6 +196,12 @@ pub struct SpanFx {
     /// Issue #1019 — the run names no colour: [`StyleSpan::color`] is the one
     /// that shows on what it stands on, and an overlay's colour goes over it.
     pub automatic: bool,
+    /// Issue #912 — the pairs of its letters are not kerned (`<w:kern>`), and
+    /// no ligature forms that its script can do without
+    /// (`<w14:ligatures>`): see [`crate::char_fx`]. Off for text no document
+    /// says anything about.
+    pub unkerned: bool,
+    pub unjoined: bool,
 }
 
 impl SpanFx {
@@ -219,6 +225,8 @@ impl Default for SpanFx {
             raise_px: 0.0,
             order: None,
             automatic: false,
+            unkerned: false,
+            unjoined: false,
         }
     }
 }
@@ -817,6 +825,10 @@ pub struct LineBox {
     /// Baseline offset below `origin.y`.
     pub baseline: f32,
     pub height: f32,
+    /// The part of [`Self::height`] at the line's bottom that a line spacing
+    /// above single adds. Nothing stands in it, and a page may end in it:
+    /// what must have room is [`Self::needs`].
+    pub spare: f32,
     /// Content width — natural, or the justified target.
     pub width: f32,
     pub runs: crate::LineRuns,
@@ -876,6 +888,12 @@ impl LineBox {
     /// band was cut by a float. `None` for a full-width line.
     pub fn segment_range(&self) -> Option<LineSegment> {
         self.segments.get(self.segment).copied()
+    }
+
+    /// What of the line must have room on a page: all of it but the extra
+    /// space of its line spacing, which may hang over the end of the page.
+    pub fn needs(&self) -> f32 {
+        self.height - self.spare
     }
 }
 
@@ -1182,6 +1200,15 @@ pub enum LayoutBlock {
 }
 
 impl LayoutBlock {
+    /// What of the block's height must have room on a page (`LineBox::needs`
+    /// of its last line).
+    pub fn needs(&self) -> f32 {
+        match self {
+            LayoutBlock::Paragraph(p) => p.size.height - p.hangs(),
+            LayoutBlock::Table(t) => t.size.height,
+        }
+    }
+
     /// Issues #83 / #169 — overflow clipping for a container that does
     /// not grow (a text box, an exact-height table row): this block with
     /// every line starting at or past `limit` (container-content-relative

@@ -132,6 +132,7 @@ pub fn repair_span_style_sizes(style: &mut SpanStyle) -> u32 {
         vert_align: _,
         vanish: _,
         advanced,
+        typography: _,
         rtl: _,
         raw_font_family: _,
         font_theme: _,

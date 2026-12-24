@@ -216,6 +216,7 @@ pub fn number_page_lines(
                     },
                     baseline: line.baseline,
                     height: line.height,
+                    spare: line.spare,
                     width,
                     runs: vec![run].into(),
                     alignment: text_pipeline::Alignment::Start,

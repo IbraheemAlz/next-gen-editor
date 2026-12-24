@@ -68,8 +68,10 @@ const SECT =
 
 const run = (text: string): string => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
 const p = (text: string, ppr = ''): string => `<w:p>${ppr ? `<w:pPr>${ppr}</w:pPr>` : ''}${run(text)}</w:p>`;
+/** Single lines: a multiple puts its extra space below the text (#1231), so the
+ *  gap would not begin at the caret's bottom. */
 const spacing = (beforePt: number, afterPt: number): string =>
-    `<w:spacing w:before="${beforePt * 20}" w:after="${afterPt * 20}"/>`;
+    `<w:spacing w:before="${beforePt * 20}" w:after="${afterPt * 20}" w:line="240" w:lineRule="auto"/>`;
 const tc = (body: string, tcpr = ''): string =>
     `<w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/>${tcpr}</w:tcPr>${body}</w:tc>`;
 const tr = (cells: string): string => `<w:tr>${cells}</w:tr>`;
