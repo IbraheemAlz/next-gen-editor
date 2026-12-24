@@ -9234,7 +9234,7 @@ fn step_left(doc: &DocumentTree, pos: BridgeLogicalPos) -> BridgeLogicalPos {
     use unicode_segmentation::UnicodeSegmentation;
     let walk = CaretWalk::of(doc);
     let engine_path = bridge_to_engine_path(pos.path.clone());
-    if let Some(seen) = walk.text(&engine_path) {
+    if let Some(seen) = walk.steps(&engine_path) {
         let off = seen.to_visible(pos.offset) as usize;
         if off > 0 {
             let target = seen
@@ -9339,7 +9339,7 @@ fn line_end(engine: &Engine, caret: &BridgeLogicalPos, extend: bool) -> Option<B
 fn step_paragraph(doc: &DocumentTree, pos: BridgeLogicalPos, forward: bool) -> BridgeLogicalPos {
     let walk = CaretWalk::of(doc);
     let engine_path = bridge_to_engine_path(pos.path.clone());
-    let Some(seen) = walk.text(&engine_path) else {
+    let Some(seen) = walk.steps(&engine_path) else {
         return pos;
     };
     if forward {
@@ -9364,7 +9364,7 @@ fn step_paragraph(doc: &DocumentTree, pos: BridgeLogicalPos, forward: bool) -> B
 fn step_word_left(doc: &DocumentTree, pos: BridgeLogicalPos) -> BridgeLogicalPos {
     let walk = CaretWalk::of(doc);
     let engine_path = bridge_to_engine_path(pos.path.clone());
-    let Some(seen) = walk.text(&engine_path) else {
+    let Some(seen) = walk.steps(&engine_path) else {
         return pos;
     };
     let off = (seen.to_visible(pos.offset) as usize).min(seen.text.len());
@@ -9389,7 +9389,7 @@ fn step_word_left(doc: &DocumentTree, pos: BridgeLogicalPos) -> BridgeLogicalPos
 fn step_word_right(doc: &DocumentTree, pos: BridgeLogicalPos) -> BridgeLogicalPos {
     let walk = CaretWalk::of(doc);
     let engine_path = bridge_to_engine_path(pos.path.clone());
-    let Some(seen) = walk.text(&engine_path) else {
+    let Some(seen) = walk.steps(&engine_path) else {
         return pos;
     };
     let off = (seen.to_visible(pos.offset) as usize).min(seen.text.len());
@@ -9413,7 +9413,7 @@ fn step_right(doc: &DocumentTree, pos: BridgeLogicalPos) -> BridgeLogicalPos {
     use unicode_segmentation::UnicodeSegmentation;
     let walk = CaretWalk::of(doc);
     let engine_path = bridge_to_engine_path(pos.path.clone());
-    if let Some(seen) = walk.text(&engine_path) {
+    if let Some(seen) = walk.steps(&engine_path) {
         let off = seen.to_visible(pos.offset) as usize;
         if off < seen.text.len() {
             let target = seen
@@ -19184,13 +19184,12 @@ impl Engine {
             if let Some(line) = line {
                 let current_x = slot_x_for_byte(line, caret.offset);
                 if let Some(byte) = neighbor_slot_byte_by_x(&line.slots, current_x, going_right) {
-                    return (
-                        BridgeLogicalPos {
-                            path: caret.path.clone(),
-                            offset: byte,
-                        },
-                        affinity,
-                    );
+                    let stop = BridgeLogicalPos {
+                        path: caret.path.clone(),
+                        offset: byte,
+                    };
+                    let stop = self.with_selection_doc(|d| CaretWalk::of(d).before_floats(stop));
+                    return (stop, affinity);
                 }
             }
         }
@@ -22288,15 +22287,17 @@ impl Engine {
         if !forward {
             let path = bridge_to_engine_path(caret.path.clone());
             /* Issue #857 — its visible start: text hidden in front of the
-            caret does not make it another place. */
+            caret does not make it another place, nor does a floating object
+            anchored there (issue #987). */
             let at_start = walk
-                .text(&path)
+                .steps(&path)
                 .is_some_and(|t| t.to_visible(caret.offset) == 0);
             if at_start && doc.backspace_outdents_at(&path) {
                 return CollapsedDelete::Outdent(path);
             }
         }
-        if let Some(site) = doc.drop_cap_joined_at(&to_engine_pos(caret.clone()), forward) {
+        let place = to_engine_pos(walk.before_floats(caret.clone()));
+        if let Some(site) = doc.drop_cap_joined_at(&place, forward) {
             return CollapsedDelete::PutLetterBack(Box::new(site));
         }
         let (start, end) = match Self::delete_target_in(doc, code_view, caret, forward, by_word) {
@@ -22369,10 +22370,10 @@ impl Engine {
         let engine_path = bridge_to_engine_path(caret.path.clone());
         let stored = doc.paragraph_at_path(&engine_path)?;
         /* Issue #857 — a step reads the text a reader sees, and its range
-        starts and ends beside what it takes: hidden text at the caret is
-        no part of it ([`hidden_view::CaretWalk::pieces`] leaves out what
-        lies inside). */
-        let seen = CaretWalk::of(doc).text(&engine_path)?;
+        starts and ends beside what it takes: hidden text at the caret, or
+        a floating object anchored there (issue #987), is no part of it
+        ([`hidden_view::CaretWalk::pieces`] leaves out what lies inside). */
+        let seen = CaretWalk::of(doc).steps(&engine_path)?;
         let para = seen.paragraph(stored);
         let at = seen.to_visible(caret.offset);
         let on = |offset: u32, side: SeamSide| BridgeLogicalPos {
@@ -38690,6 +38691,10 @@ mod picture_command_tests;
 /* Issue #137 - Word's Wrap Text menu from both sides. */
 #[cfg(test)]
 mod picture_wrap_tests;
+
+/* Issue #987 - the keys step over a floating object. */
+#[cfg(test)]
+mod floating_steps_tests;
 
 #[cfg(test)]
 mod picture_insert_tests;

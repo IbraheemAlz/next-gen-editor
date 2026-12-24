@@ -35,6 +35,7 @@ test('a picture just inserted is made floating where it stands, and goes back in
     await boot(page);
     await page.keyboard.type('some words before ');
     await insertPng(page, GREEN);
+    await waitForImages(page, 1);
     await page.keyboard.type(' and quite a few words behind it, so that the text has a line to run');
     await settle(page);
     const [inserted] = await waitForImages(page, 1);
