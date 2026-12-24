@@ -520,6 +520,11 @@ export interface EditorCommands {
     /** Issue #947 — that chart shows `data` now (`SET_CHART`), and so does the
      *  workbook in the document. One undo step, none when it does already. */
     setChart(chart: PictureAddress, data: ChartData): Promise<Event>;
+    /** Issue #947 — Insert > Chart (`INSERT_CHART`): a new chart that shows
+     *  `data` (a column chart without a `kind`), as large as Word's or as the
+     *  place at the caret allows, with a workbook in the document that says the
+     *  same. Selected then: {@link setChart} changes it. */
+    insertChart(data: ChartData): Promise<Event>;
     /** Issue #898 — an equation at the caret, what `linear` (Unicode's plain
      *  form of mathematics, `⬚` an empty place) says built up in it; without
      *  it an empty one, or one of the selected words. With the caret in an
@@ -1456,6 +1461,7 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                 data,
                 story: chart.story ?? [],
             }),
+        insertChart: (data) => dispatch({ type: 'INSERT_CHART', data }),
         insertEquation: (linear = '', replace = false) =>
             dispatch({ type: 'INSERT_EQUATION', linear, replace }),
         setEquationLayout: (display, align = 'CenterGroup') =>

@@ -2,6 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { boot, settle } from './helpers/editor';
 import { readZipEntry } from './helpers/docx';
 import { saveFile } from './helpers/files';
+import type { Framed } from './helpers/framed-pictures';
 import { clickRect, images, pixels, waitForImages } from './helpers/images';
 import { docxPackage, floatingPictureRun, png, REL, sectPr } from './helpers/picture-docx';
 import { wrapText } from './helpers/picture-tools';
@@ -97,7 +98,8 @@ test('a picture has its border, its shape and its shadow, and keeps them when it
     const before = readZipEntry(await saveFile(page), 'word/document.xml');
     await clickRect(page, (await images(page))[1]!.rect);
     await wrapText(page, 'Square');
-    await expect.poll(async () => (await images(page)).filter((i) => i.wrap === 'square').length).toBe(1);
+    const wraps = async () => ((await images(page)) as Framed[]).map((i) => i.wrap);
+    await expect.poll(async () => (await wraps()).filter((w) => w === 'square').length).toBe(1);
     await settle(page);
     await shows(page, looks);
     const after = readZipEntry(await saveFile(page), 'word/document.xml');
