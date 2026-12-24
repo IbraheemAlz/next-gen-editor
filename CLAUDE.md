@@ -410,7 +410,7 @@ Engine backlog" references a real issue.
   (issue #425). A wall-clock assertion in Playwright fails under machine load
   with the code unchanged (`boot.spec.ts` once read 717 ms at load 43-58).
   `ts/e2e/boot.spec.ts` is a smoke (`__bootMs` / `__engineReady` reported);
-  the D2.1 worker-boot < 500 ms gate is `workerBootMs`, the D2.4 50 MB SAB-transfer < 50 ms gate is `sabTransferMs` (issue #452; `sab-transfer.spec.ts` is a functional smoke) and the D2.8 1 000-command burst < 1 s gate is `commandBurstMs` (issue #956; `rpc-throughput.spec.ts` counts the answers) in
+  the D2.1 worker-boot < 500 ms gate is `workerBootMs` and the D2.4 50 MB SAB-transfer < 50 ms gate is `sabTransferMs` (issue #452; `sab-transfer.spec.ts` is a functional smoke) in
   `node tools/perf/run.mjs --strict`, alongside cold start and insert p95.
 - `pnpm -r test` (issue #332) — the TypeScript **unit** tests: `vitest`
   (pinned, workspace root dev dep; shared node-environment config in
@@ -796,16 +796,14 @@ flag. The SDK packages (`@nge/core`, `@nge/ui`) install no globals.
   Playwright ports are per-checkout too (issue #205): `ts/playwright.config.ts`
   derives its port from a stable hash of the absolute repo path (5200–5999)
   instead of a fixed 5173, so a sibling worktree's already-running Vite
-  server can no longer be silently reused as the wrong tree under test. Two
-  checkouts can hash to one port: a server takes the next one when it is held
-  and tells Playwright which (issue #621). `PW_PORT` / `PW_TELEMETRY_PORT`
-  (issue #792) are an order; `PW_REUSE_SERVER=1` opts back into reuse.
+  server can no longer be silently reused as the wrong tree under test —
+  override with `PW_PORT`, or opt back into reuse with `PW_REUSE_SERVER=1`.
   The `tools/*` browser harnesses (`perf`, `memory-profile`, `pdf-validate`,
   `visual-diff`) resolve the very same port (issue #470): the derivation
   lives in ONE module, `tools/lib/port.mjs` (imported by
   `playwright.config.ts`, the telemetry specs and the harnesses), and
   `tools/lib/dev-server.mjs` `ensureDevServer` picks the origin as `URL` >
-  `PW_PORT` > the path hash, reuses this checkout's server there and
+  `PW_PORT` > the path hash, reuses a server already answering there and
   otherwise boots `pnpm exec vite --port N --strictPort` itself (stopped on
   exit). Each report header names the measured URL; they no longer assume
   5173 (`URL=http://localhost:5173` still pins a harness to a server you

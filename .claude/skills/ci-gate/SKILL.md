@@ -91,7 +91,7 @@ If a step fails, **do not** proceed to commit. Investigate, fix, re-run.
 Common fixes:
 - `cargo fmt --all` to auto-format.
 - Read clippy output for the lint name; fix the code, don't `#[allow]`.
-- Visual-diff drift: review the diff PNG at `tools/visual-diff/diff/<case>.diff.png`; if intentional, `/update-goldens <case>`.
+- Visual-diff drift: review the diff PNG at `/tmp/visual-diff/<case>.diff.png`; if intentional, `/update-goldens <case>`.
 - Visual-diff failures while a heavy build runs concurrently are suspect:
   headless Chrome can composite a stale frame from the previous page under
   CPU pressure (a passing case's pixels bleed into the next capture).
