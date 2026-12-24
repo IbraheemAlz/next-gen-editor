@@ -63,7 +63,7 @@ fn long_list(count: u32, kind: bridge::ListKind) -> Engine {
     apply(
         &mut e,
         Command::ToggleList {
-            range: range(0, count - 1),
+            range: Some(range(0, count - 1)),
             kind,
         },
     );
@@ -381,26 +381,25 @@ fn an_edit_above_a_large_table_sends_no_table() {
         panic!("a text box");
     };
     let cell = || engine::TableCell {
-        blocks: vec![inner.clone()].into(),
+        blocks: vec![inner.clone()],
         ..Default::default()
     };
     let row = |cells: Vec<engine::TableCell>| engine::TableRow {
-        cells: cells.into(),
+        cells,
         ..Default::default()
     };
     let table = |rows: Vec<engine::TableRow>| {
         engine::Block::Table(engine::Table {
-            rows: rows.into(),
+            rows,
             ..Default::default()
         })
     };
-    story.body = vec![table(vec![row(vec![cell()])]), inner.clone()].into();
+    story.body = vec![table(vec![row(vec![cell()])]), inner.clone()];
     let plain = || engine::TableCell {
         blocks: vec![engine::Block::Paragraph(engine::Paragraph {
             text: "one cell of five hundred".into(),
             ..Default::default()
-        })]
-        .into(),
+        })],
         ..Default::default()
     };
     doc.blocks.push_back(table(
@@ -556,7 +555,7 @@ fn applying_the_deltas_rebuilds_the_tree() {
             4,
             0,
             Command::ChangeListLevel {
-                range: range(4, 4),
+                range: Some(range(4, 4)),
                 delta: -1,
             },
         ),
@@ -564,7 +563,7 @@ fn applying_the_deltas_rebuilds_the_tree() {
             3,
             0,
             Command::ToggleList {
-                range: range(3, 5),
+                range: Some(range(3, 5)),
                 kind: bridge::ListKind::Off,
             },
         ),
@@ -572,7 +571,7 @@ fn applying_the_deltas_rebuilds_the_tree() {
             3,
             0,
             Command::ToggleList {
-                range: range(3, 7),
+                range: Some(range(3, 7)),
                 kind: bridge::ListKind::Number,
             },
         ),

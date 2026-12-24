@@ -20,8 +20,9 @@ use text_pipeline::{
 };
 
 /// Characters no loaded face draws as they are meant to be seen: the ones
-/// painted as the stand-in, and text only a colour face has (a plain `✔` that
-/// comes out as a picture until the symbols face is loaded).
+/// painted as the stand-in, and text only a face of last resort has
+/// ([`LoadedFont::is_last_resort`]: a plain `✔` that comes out as a picture
+/// until the symbols face is loaded).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MissingText {
     /// Meant as text: a text face will do, a colour one if there is no other.
@@ -52,9 +53,9 @@ pub(crate) fn note_text(text: &str, drawn: impl Fn(char) -> bool) {
 }
 
 /// Name the characters of `text` that `face`, the best there is for it, does
-/// not draw as text.
+/// not draw as a text face does.
 pub(crate) fn note_undrawn(text: &str, face: &LoadedFont) {
-    note_text(text, |c| face.covers(c) && !face.is_color());
+    note_text(text, |c| face.covers(c) && !face.is_last_resort());
 }
 
 /// Name the characters of `cluster`, an emoji no loaded colour face has. The
@@ -86,8 +87,12 @@ pub fn note_unseen_text(text: &str, fonts: &FontStack, seen: &mut HashSet<char>)
 
 fn note_unseen_chars(text: &str, fonts: &FontStack, seen: &mut HashSet<char>) {
     for c in text.chars().filter(|&c| c > '\u{7e}') {
-        let as_text = || fonts.resolve_covering(c).filter(|(_, f)| !f.is_color());
-        if seen.insert(c) && as_text().is_none() {
+        let by_text_face = || {
+            fonts
+                .resolve_covering(c)
+                .is_some_and(|(_, f)| !f.is_last_resort())
+        };
+        if seen.insert(c) && !by_text_face() {
             note_text(c.encode_utf8(&mut [0; 4]), |_| false);
         }
     }

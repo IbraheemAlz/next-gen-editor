@@ -11,10 +11,11 @@
 //! opportunities. Acceptable for the PoC; Phase 3 will cache widths.
 
 use crate::boxes::{
-    LineBox, LineSegment, MarkerBox, ParagraphBox, Point, PositionedGlyph, Size, SpanFace,
+    LineBox, LineSegment, MarkerBox, ParagraphBox, Point, PositionedGlyph, ReadsAs, Size, SpanFace,
     StyleSpan, TextAttrs, VisualRun,
 };
 use crate::break_rules::{BreakRules, is_justify_space};
+use crate::check_box;
 use crate::glyph_fallback::{GapContext, ShapedText, fill_gaps, needs_filling};
 use crate::line_fill::{ComposedLine, LineFiller, LineFit, blank_lead};
 use crate::tabs::{LineFrame, PlacedTab};
@@ -61,6 +62,13 @@ pub enum InlineObjectInfoKind {
         text: String,
         anchor: Option<engine::NoteAnchor>,
     },
+    /// Issue #275 — a legacy form field's check box, drawn at the pen
+    /// (`crate::check_box`). `size_px`: a size of its own (`<w:size>`), else
+    /// the run's.
+    FormBox { checked: bool, size_px: Option<f32> },
+    /// Issue #275 — a legacy drop-down list: the text of its chosen entry,
+    /// one object for the caret.
+    FormText { text: String },
     /// Issue #69 — a FLOATING image or drawing (`<wp:anchor>`). The sentinel glyph
     /// reserves no width; `width_px` / `height_px` on the owning
     /// [`InlineObjectInfo`] are the object's own extent, carried to the
@@ -122,9 +130,67 @@ fn is_own_piece(kind: &InlineObjectInfoKind) -> bool {
         kind,
         InlineObjectInfoKind::NoteMarker { .. }
             | InlineObjectInfoKind::Symbol { .. }
+            | InlineObjectInfoKind::FormBox { .. }
+            | InlineObjectInfoKind::FormText { .. }
             | InlineObjectInfoKind::PositionalTab { .. }
             | InlineObjectInfoKind::Math(_)
     )
+}
+
+/// Issues #862 / #275 — the character of a box that is drawn, not shaped:
+/// `ch` is a box character the face of its run does not have.
+fn drawn_box(run_face: &text_pipeline::LoadedFont, ch: char) -> Option<char> {
+    (check_box::is_drawn(ch) && !run_face.covers(ch)).then_some(ch)
+}
+
+/// A box CHARACTER as it is drawn: what it stands for, its size and advance,
+/// and the square's offset (centred in the advance).
+fn character_box(ch: char, px: f32) -> (char, (f32, f32), f32) {
+    let advance = check_box::BOX_ADVANCE_EM * px;
+    let offset = (check_box::BOX_ADVANCE_EM - check_box::BOX_SIDE_EM) / 2.0 * px;
+    (ch, (px, advance), offset)
+}
+
+/// Issue #275 — the face the text of a legacy drop-down is set in and the
+/// direction it is shaped in (its first strong letter's). ONE face for the
+/// whole entry: the run's when it has all of it, else the first loaded one that
+/// does, else the one that has the first letter.
+fn form_text_face<'f>(
+    fonts: &'f FontStack,
+    text: &str,
+    run_face: (&'f text_pipeline::FontId, &'f text_pipeline::LoadedFont),
+) -> (
+    (&'f text_pipeline::FontId, &'f text_pipeline::LoadedFont),
+    ShapingDirection,
+) {
+    let direction = text_pipeline::first_strong_direction(text).unwrap_or(ShapingDirection::Ltr);
+    let missing = |f: &text_pipeline::LoadedFont| {
+        text.chars()
+            .find(|&c| text_pipeline::needs_glyph(c) && !f.covers(c))
+    };
+    if missing(run_face.1).is_none() {
+        return (run_face, direction);
+    }
+    let whole = fonts.resolve_cluster(text, false, false);
+    let letter = || {
+        text.chars()
+            .find(|c| c.is_alphabetic())
+            .filter(|&c| !run_face.1.covers(c))
+            .and_then(|c| fonts.resolve_covering(c))
+    };
+    let face = whole
+        .map(|r| (r.id, r.face))
+        .or_else(letter)
+        .unwrap_or(run_face);
+    crate::missing_text::note_undrawn(text, face.1);
+    (face, direction)
+}
+
+/// The size and advance of a legacy form field's box in a run of `px`: Word
+/// starts the text behind it about 0.2 pt (a fortieth of a 10 pt em) further.
+fn form_box_measure(size_px: Option<f32>, px: f32) -> (f32, f32) {
+    let px = size_px.unwrap_or(px);
+    (px, (check_box::BOX_SIDE_EM + 0.02) * px)
 }
 
 /// The note marker / symbol anchored exactly at paragraph byte `at`.
@@ -1837,6 +1903,7 @@ fn plan_pieces<'o>(
     spans: &[StyleSpan],
     objects: &'o [InlineObjectInfo],
 ) -> Vec<Piece<'o>> {
+    let boxes = check_box::next_drawn(stretch, |_| false).is_some();
     let mut out = Vec::new();
     for (srange, script, complex) in segment_by_script_class(stretch) {
         let mut cursor = abs + srange.start as u32;
@@ -1867,7 +1934,34 @@ fn plan_pieces<'o>(
                 let (len, mapped) = symbol_piece(&stretch[lo..(piece_end - abs) as usize], font);
                 piece_end = cursor + len as u32;
                 symbol = mapped;
+            } else if marker.is_none() && boxes {
+                /* Issue #862 — a check box the run's face does not have is a
+                piece of its own, drawn like a legacy form field's. */
+                let lo = (cursor - abs) as usize;
+                let sf = span.face_for(complex);
+                let face = fonts.resolve_detailed(script, sf.font_family, sf.bold, sf.italic);
+                let next = check_box::next_drawn(&stretch[lo..], |c| {
+                    face.is_none_or(|f| f.face.covers(c))
+                })
+                .filter(|&(i, _)| lo + i < (piece_end - abs) as usize);
+                match next {
+                    Some((0, b)) => {
+                        piece_end = cursor + b.len_utf8() as u32;
+                        symbol = Some(b);
+                    }
+                    Some((i, _)) => piece_end = cursor + i as u32,
+                    None => {}
+                }
             }
+            /* Issue #275 — a drop-down's text takes the font and size of its
+            own script, not of the object character. */
+            let (script, complex) = match marker.map(|m| &m.kind) {
+                Some(InlineObjectInfoKind::FormText { text }) => segment_by_script_class(text)
+                    .into_iter()
+                    .find(|(_, s, _)| !matches!(s, Script::Common))
+                    .map_or((script, complex), |(_, s, c)| (s, c)),
+                _ => (script, complex),
+            };
             out.push(Piece {
                 range: cursor..piece_end,
                 script,
@@ -2231,6 +2325,50 @@ pub(crate) fn build_line(
             let metrics_font = resolved.metrics_id.cloned();
             let marker = piece.marker;
             let piece_range = piece.range.clone();
+            let form_box = match marker.map(|m| &m.kind) {
+                Some(InlineObjectInfoKind::FormBox { checked, size_px }) => Some((
+                    check_box::form_box_char(*checked),
+                    form_box_measure(*size_px, sf.px_size),
+                    0.0,
+                )),
+                Some(InlineObjectInfoKind::Symbol { text }) => text
+                    .chars()
+                    .next()
+                    .and_then(|c| drawn_box(face, c))
+                    .map(|c| character_box(c, sf.px_size)),
+                Some(_) => None,
+                None => piece
+                    .symbol
+                    .and_then(|c| drawn_box(face, c))
+                    .map(|c| character_box(c, sf.px_size)),
+            };
+            if let Some((reads_as, (px_size, x_advance), x_offset)) = form_box {
+                runs.push(VisualRun {
+                    glyphs: vec![PositionedGlyph {
+                        x_advance,
+                        x_offset,
+                        ..PositionedGlyph::placeholder()
+                    }],
+                    font: font_id.clone(),
+                    direction: brun.direction,
+                    source_range: piece_range,
+                    attrs: TextAttrs {
+                        px_size,
+                        color: span.color,
+                        faux_bold: false,
+                        faux_italic: false,
+                        underline: span.underline,
+                        strike: span.strike,
+                        bg_color: span.bg_color,
+                        baseline_shift_px: sf.baseline_shift_px + span.fx.raise_px,
+                        fx: span.fx.only_raised(),
+                    },
+                    metrics_font: metrics_font.clone(),
+                    reads_as: Some(ReadsAs::Symbol(reads_as)),
+                    math: None,
+                });
+                continue;
+            }
             if let Some(mapped) = piece.symbol {
                 /* Issue #730 — one symbol code of a run in a symbol font
                 that is not loaded: the Unicode character it stands for,
@@ -2305,6 +2443,33 @@ pub(crate) fn build_line(
                 Some(InlineObjectInfoKind::Math(math)) => Some(math),
                 _ => None,
             };
+            if let Some(info) = marker
+                && let InlineObjectInfoKind::FormText { text } = &info.kind
+            {
+                let ((id, text_face), shaping) = form_text_face(cfg.fonts, text, (font_id, face));
+                runs.push(VisualRun {
+                    metrics_font: borrowed_metrics(&resolved, id),
+                    ..shape_form_text(
+                        shape_text(text_face, text, shaping, sf.px_size),
+                        id.clone(),
+                        text,
+                        brun.direction,
+                        TextAttrs {
+                            px_size: sf.px_size,
+                            color: span.color,
+                            faux_bold: synth.faux_bold,
+                            faux_italic: synth.faux_italic,
+                            underline: span.underline,
+                            strike: span.strike,
+                            bg_color: span.bg_color,
+                            baseline_shift_px: sf.baseline_shift_px + span.fx.raise_px,
+                            fx: span.fx.only_raised(),
+                        },
+                        piece_range,
+                    )
+                });
+                continue;
+            }
             if let Some(info) = marker
                 && (math.is_some()
                     || matches!(info.kind, InlineObjectInfoKind::PositionalTab { .. }))
@@ -2645,7 +2810,55 @@ fn shape_symbol(
             fx: span.fx.only_raised(),
         },
         metrics_font: None,
-        reads_as: Some(reads_as),
+        reads_as: Some(ReadsAs::Symbol(reads_as)),
+        math: None,
+    }
+}
+
+/// Issue #275 — the shown entry of a legacy drop-down as one run standing in
+/// for its U+FFFC anchor: one caret stop at its start, one at its end. Its
+/// text rides the first glyph (`inline_footnote_marker`), where the PDF text
+/// layer reads what an object's glyphs spell.
+fn shape_form_text(
+    shaped: text_pipeline::ShapedRun,
+    font: String,
+    text: &str,
+    direction: ShapingDirection,
+    attrs: TextAttrs,
+    source_range: std::ops::Range<u32>,
+) -> VisualRun {
+    let mut glyphs: Vec<PositionedGlyph> = shaped
+        .glyphs
+        .iter()
+        .map(|g| PositionedGlyph {
+            id: g.glyph_id as u16,
+            x_advance: g.x_advance,
+            y_advance: g.y_advance,
+            x_offset: g.x_offset,
+            y_offset: g.y_offset,
+            synthetic: true,
+            ..PositionedGlyph::placeholder()
+        })
+        .collect();
+    if glyphs.is_empty() {
+        glyphs.push(PositionedGlyph::placeholder());
+    }
+    /* The caret in front of the object stands at its reading edge: the left
+    one in a left-to-right line, else the right one. */
+    let at = match direction {
+        ShapingDirection::Ltr => 0,
+        ShapingDirection::Rtl => glyphs.len() - 1,
+    };
+    glyphs[at].synthetic = false;
+    glyphs[0].inline_footnote_marker = Some(text.to_string());
+    VisualRun {
+        glyphs,
+        font,
+        direction,
+        source_range,
+        attrs,
+        metrics_font: None,
+        reads_as: None,
         math: None,
     }
 }
@@ -2748,6 +2961,10 @@ pub(crate) fn measure_text(
                 measures the character it stands for, in the face that
                 draws it (`build_line`'s symbol piece). */
                 if let Some(mapped) = piece.symbol {
+                    if drawn_box(resolved.face, mapped).is_some() {
+                        total += character_box(mapped, sf.px_size).1.1;
+                        continue;
+                    }
                     let (_, sym_face, sym_text) =
                         symbol_face(fonts, &mapped.to_string(), (resolved.id, resolved.face));
                     total += shape_text(sym_face, &sym_text, ShapingDirection::Ltr, sf.px_size)
@@ -2759,6 +2976,22 @@ pub(crate) fn measure_text(
                         let (_, mark_face, drawn) =
                             symbol_face(fonts, mark, (resolved.id, resolved.face));
                         measure_note_marker(mark_face, &drawn, sf.px_size)
+                    }
+                    Some(InlineObjectInfoKind::FormBox { size_px, .. }) => {
+                        form_box_measure(*size_px, sf.px_size).1
+                    }
+                    Some(InlineObjectInfoKind::FormText { text: shown }) => {
+                        let ((_, face), shaping) =
+                            form_text_face(fonts, shown, (resolved.id, resolved.face));
+                        shape_text(face, shown, shaping, sf.px_size).total_advance
+                    }
+                    Some(InlineObjectInfoKind::Symbol { text: sym })
+                        if sym
+                            .chars()
+                            .next()
+                            .is_some_and(|c| drawn_box(resolved.face, c).is_some()) =>
+                    {
+                        character_box('\u{2610}', sf.px_size).1.1
                     }
                     Some(InlineObjectInfoKind::Symbol { text: sym }) => {
                         let (_, sym_face, sym_text) =
@@ -4208,6 +4441,11 @@ mod tests {
 #[cfg(test)]
 #[path = "run_content_layout_tests.rs"]
 mod run_content_layout_tests;
+
+/* Issues #862 / #275 — the drawn check box, a legacy list's text. */
+#[cfg(test)]
+#[path = "check_box_tests.rs"]
+mod check_box_tests;
 
 /* Issue #730 — symbol-font runs and markers in the line composer. */
 #[cfg(test)]

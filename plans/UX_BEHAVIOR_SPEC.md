@@ -261,6 +261,8 @@ Epic #555 row 28, Word for the web (2026-12-23), one planner for the body and ev
 
 ### IV.12 — Table tools (styles, properties, distribute, sort)
 
+**Insert > Table** (issue #1049) opens a grid of 10 columns x 8 rows. The squares up to the pointer (or the arrow keys, mirrored in a right-to-left interface) are marked and named, columns first: "7 × 4 table". A click, Enter or letting go of a drag inserts that size at the caret. "Insert Table..." below takes two numbers, up to 63 columns.
+
 Issue #864, after Word for the web (measured 2026-12-24; what it does not have is Word desktop's). Every command is one undo step, and none when it changes nothing. They act on the innermost table the selection is in.
 
 1. **Table style.** The gallery changes `<w:tblStyle>` only: the style options and what a cell sets itself stay. "Clear" removes the style. A table that states no options has Header Row and First Column on, no bands. "Table Color" keeps the pattern of the current style and changes its accent.
@@ -510,6 +512,22 @@ Every command of this section is one undo step (none when nothing changes), work
 - A click opens a small box with that number selected. Enter puts the caret on the first line of the page typed and shows it from its top; focus goes back to the document. Arabic and Persian digits are read too.
 - Pages are counted from the start of the document, whatever number a section prints.
 - What is no page number, or a page the document does not have, is refused in the box and moves nothing. `[INVARIANT]`
+
+### X.4a — Insert > Page Numbers (issue #1050)
+
+| Action | Rule |
+|---|---|
+| The six places | Header or footer, left / center / right of the PAPER, in a right-to-left document too. A line of its own at the top of the header (footer) |
+| Which pages | The kind of page the caret stands on (first, even, other), in every section that shows that kind; a section linked to the one before is not given a second number |
+| A number is there already | Another place or count replaces it, text beside it stays; the same choice again changes nothing. Word leaves an empty line behind, we do not `[INVARIANT]` |
+| Include Page Count | "3 of 12"; "3 من 12" where the text reads from right to left. Unticked again the next time |
+| Page Number Settings | The caret's section: the format, and "Continue from previous section" or "Start at" (0 to 32767) |
+| Remove Page Numbers | Out of EVERY header and footer, with the words that only go with a number ("Page", "صفحة", "of N", dashes, brackets). Word takes the footer's only |
+| Keys | One undo step each; the next key goes on where the caret was, in a header being edited behind its new number |
+| Review mode | Closed: a header's change of this kind cannot be recorded |
+
+A file's page number without a stored result (Word for the web, docx.js and
+python-docx write those) shows its number and is saved as it came. (issue #1051)
 
 ### X.5 — Insert > Symbol (issue #851)
 

@@ -173,7 +173,7 @@ impl DocumentTree {
     /// aligns ([`Self::try_align_to`]).
     pub fn align_key_back(&self, targets: &[RangeTarget], to: AlignTo) -> Option<Alignment> {
         let mut back = None;
-        for t in targets {
+        for t in self.paragraph_targets(targets) {
             let para = self.paragraph_at_path(&t.path)?;
             let shown = self.laid_out_props(&t.path, para).alignment;
             let align = to.in_paragraph(self.lays_out_rtl(&t.path, para));
@@ -253,6 +253,7 @@ impl DocumentTree {
     /// Issue #848 — does every paragraph of `targets` already show a list
     /// marker of `kind` (a list key then takes the list away)?
     pub fn shows_list(&self, targets: &[RangeTarget], kind: ListSynthesisKind) -> bool {
+        let targets = self.paragraph_targets(targets);
         !targets.is_empty()
             && targets.iter().all(|t| {
                 self.paragraph_at_path(&t.path)

@@ -300,7 +300,11 @@ fn a_control_around_several_rows_stays_in_place() {
     let close = |id| BodyFragment::Close { id };
     let around = |before, after| {
         Some(Box::new(RowSourceMarkup {
-            body_xml: Some(Box::new(BodyPassthrough { before, after })),
+            body_xml: Some(Box::new(BodyPassthrough {
+                before,
+                after,
+                placeholders: Vec::new(),
+            })),
             ..RowSourceMarkup::default()
         }))
     };
@@ -326,7 +330,11 @@ fn a_control_around_several_rows_stays_in_place() {
             *around.unwrap_or_default()
         })
         .collect();
-    let of = |before, after| BodyPassthrough { before, after };
+    let of = |before, after| BodyPassthrough {
+        before,
+        after,
+        placeholders: Vec::new(),
+    };
     assert_eq!(
         markup,
         [

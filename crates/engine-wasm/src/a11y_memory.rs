@@ -274,17 +274,21 @@ impl Engine {
     /// Every later call goes on from what the mirror holds, so a keystroke that
     /// touches one paragraph emits exactly one `Update`.
     pub(super) fn build_a11y_delta(&mut self) -> Vec<A11yPatch> {
-        let (memory, patches) = match self.a11y_cache.take() {
-            Some(last) => self.a11y_since(last),
-            None => {
-                let now = self.read_a11y_in_full();
-                let nodes = now.nodes.clone();
-                let tree = A11yTree { nodes };
-                (now, vec![A11yPatch::Replace { tree }])
-            }
-        };
-        self.a11y_cache = Some(memory);
-        patches
+        /* Issue #47 — of the page: what a review view leaves out of it is not
+        read either. */
+        self.in_view(|e| {
+            let (memory, patches) = match e.a11y_cache.take() {
+                Some(last) => e.a11y_since(last),
+                None => {
+                    let now = e.read_a11y_in_full();
+                    let nodes = now.nodes.clone();
+                    let tree = A11yTree { nodes };
+                    (now, vec![A11yPatch::Replace { tree }])
+                }
+            };
+            e.a11y_cache = Some(memory);
+            patches
+        })
     }
 
     fn a11y_since(&self, mut last: A11yMemory) -> (A11yMemory, Vec<A11yPatch>) {

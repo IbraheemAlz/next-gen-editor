@@ -12,69 +12,46 @@
 //! way a browser would. That is enough for our own `to_html` output and for
 //! the well-formed HTML Google Docs / Word place on the clipboard.
 
+use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::html_char_style::{self, CharStyleSpan};
-use crate::html_hidden::{Hiding, displayed, tag_hides};
+use crate::html_css::{Sheet, style_sheets, value_of};
+use crate::html_field;
+use crate::html_hidden::displayed;
+pub use crate::html_inline::{InlineWriter, push_inline};
 pub use crate::html_list::{OpenLists, list_tag, number_attributes};
-use crate::html_table;
+use crate::html_para::{MsoList, declared_direction, implied_mark};
+use crate::html_reader::{Source, read_html};
+use crate::html_run::push_mark;
+pub use crate::html_run::{WrittenRun, push_run};
+pub use crate::html_table::{CellContent, TableHtml, push_table};
+use crate::html_tags::{attr, next_tag, raw_attr};
+pub use crate::html_text::push_text;
+use crate::image_natural::EMU_PER_TWIP;
 use crate::media::{
     DataUriRefusal, MAX_CLIPBOARD_MEDIA_BYTES, check_image_data_uri, embeddable_image_type,
     media_fingerprint, mint_media_key,
 };
 use crate::numbering::NumberingDefinitions;
 use crate::{
-    Alignment, Block, BorderStroke, BorderStyle, CellBorders, CellProperties, FontFamily,
-    Hyperlink, ImageBlob, InlineKind, InlineObject, ListItem, ParaProperties, Paragraph, SpanStyle,
-    StyleRun, Table, TableCell, TableProperties, TableRow, TextDirection, VMergeRole,
+    Block, FontFamily, ImageBlob, InlineKind, InlineObject, ListItem, Paragraph, SpanStyle, Table,
+    TextDirection,
 };
 
-/// `<w:sz>` is in eighths of a point. CSS borders are typed in CSS px;
-/// at 96 DPI, 1 pt = 4/3 CSS px → 1 eighth-pt = 1/6 CSS px. Round-trip
-/// boundary: an OOXML stroke of size 4 eighth-pt (= 0.5 pt) emits as
-/// `0.67px` and re-parses to ~4 eighth-pt (rounded to nearest integer).
-fn eighth_pt_to_css_px(eighth_pt: u16) -> f32 {
-    (eighth_pt as f32) / 6.0
-}
+/// On the line break a copy ends with: it stands for an empty paragraph, the
+/// mark in front of it was copied too.
+pub(crate) const COPIED_MARK: &str = "data-nge-mark";
 
-/// Issue #503 (residue): a pasted CSS width is clamped into Word's
-/// 1/4 pt ..= 6 pt (`engine::border_bounds`) - `0` would round-trip as
-/// "no border", and `border: 1e30px solid` is not a line Word can draw.
-/// `px` is finite (the caller drops a `NaN` / `inf` token).
-fn css_px_to_eighth_pt(px: f32) -> u16 {
-    let eighths = (px * 6.0).round().clamp(0.0, f32::from(u16::MAX)) as u16;
-    crate::clamp_border_eighth_pt(&BorderStyle::Single, eighths)
-}
+/// On a paragraph of our own copy whose `dir` is only what the markup around
+/// it does not say: nothing in its document gives it one.
+pub(crate) const NO_DIRECTION: &str = "data-nge-no-dir";
 
-/// CSS `border-style` token for an OOXML border style.
-fn border_css_style(style: &BorderStyle) -> &'static str {
-    match style {
-        BorderStyle::Single => "solid",
-        BorderStyle::Double => "double",
-        BorderStyle::Dotted => "dotted",
-        BorderStyle::Dashed => "dashed",
-        BorderStyle::None => "none",
-        BorderStyle::Other(_) => "solid",
-    }
-}
-
-fn border_style_from_css(token: &str) -> BorderStyle {
-    match token.trim().to_ascii_lowercase().as_str() {
-        "solid" => BorderStyle::Single,
-        "double" => BorderStyle::Double,
-        "dotted" => BorderStyle::Dotted,
-        "dashed" => BorderStyle::Dashed,
-        "none" | "hidden" => BorderStyle::None,
-        other => BorderStyle::Other(other.to_string()),
-    }
-}
+/// Where a link of our own copy goes, when its `href` is not absolute.
+pub(crate) const LINK_TARGET: &str = "data-nge-href";
 
 /* ---- font family <-> CSS name ------------------------------------------ */
-
-fn family_name(f: &FontFamily) -> &str {
-    f.display_name()
-}
 
 fn family_from_name(s: &str) -> Option<FontFamily> {
     /* Accept the CSS name, the engine's loaded-font id, and any custom face
@@ -89,15 +66,8 @@ fn family_from_name(s: &str) -> Option<FontFamily> {
 
 /* ---- colour helpers ---------------------------------------------------- */
 
-fn color_to_hex(c: [u8; 4]) -> String {
+pub(crate) fn color_to_hex(c: [u8; 4]) -> String {
     format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
-}
-
-/// Parse a CSS colour into the solid colour the document model paints, or
-/// `None` when the value is not a colour or paints nothing
-/// ([`css_color_value`]).
-fn parse_css_color(v: &str) -> Option<[u8; 4]> {
-    css_color_value(v).flatten()
 }
 
 /// Issue #781 — what a CSS colour value paints:
@@ -113,7 +83,7 @@ fn parse_css_color(v: &str) -> Option<[u8; 4]> {
 ///   keywords that defer to the surroundings (`currentcolor`, `inherit`,
 ///   Word's `windowtext`, …);
 /// - `None` — not a colour at all.
-fn css_color_value(v: &str) -> Option<Option<[u8; 4]>> {
+pub(crate) fn css_color_value(v: &str) -> Option<Option<[u8; 4]>> {
     let v = v.trim();
     let (rgb, alpha) = if let Some(hex) = v.strip_prefix('#') {
         hex_color(hex.trim())?
@@ -237,7 +207,7 @@ fn named_color(v: &str) -> Option<Option<[u8; 4]>> {
 /// Issue #781 — the colour a CSS `background` shorthand paints (`yellow`,
 /// `rgba(0, 0, 0, 0) none repeat scroll 0% 0%`): the whole value as a
 /// colour, else its first token that is one; `None` when it paints none.
-fn css_background_color(v: &str) -> Option<[u8; 4]> {
+pub(crate) fn css_background_color(v: &str) -> Option<[u8; 4]> {
     if let Some(c) = css_color_value(v) {
         return c;
     }
@@ -246,7 +216,7 @@ fn css_background_color(v: &str) -> Option<[u8; 4]> {
 
 /// The space-separated tokens of a CSS value, a parenthesised group
 /// (`rgb(0, 0, 0)`) kept whole.
-fn css_tokens(v: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn css_tokens(v: &str) -> impl Iterator<Item = &str> {
     let mut depth = 0usize;
     let mut start = 0usize;
     let mut out = Vec::new();
@@ -274,7 +244,7 @@ fn css_tokens(v: &str) -> impl Iterator<Item = &str> {
 /// `pc`, `in`, `cm`, `mm`, rounded to 1/100 pt (a computed px value is
 /// itself rounded: `29.3333px` is 21.999975 pt, and is 22). `None` for
 /// anything else (`em`, `%`, a keyword, a bare number, a non-finite value).
-fn css_font_size_pt(v: &str) -> Option<f32> {
+pub(crate) fn css_font_size_pt(v: &str) -> Option<f32> {
     let v = v.trim().to_ascii_lowercase();
     let (num, per) = [
         ("pt", 1.0),
@@ -327,7 +297,7 @@ const CSS_GENERIC_FAMILIES: [&str; 18] = [
 /// `_EmbeddedFont` alias stands for its base family (`Aptos`), and
 /// `WordVisi` (Word's formatting-mark font) and the CSS generic families
 /// are no face at all.
-fn css_font_family(v: &str) -> Option<FontFamily> {
+pub(crate) fn css_font_family(v: &str) -> Option<FontFamily> {
     v.split(',').find_map(|name| {
         let cleaned = name.trim().trim_matches(['"', '\'']).trim();
         let lower = cleaned.to_ascii_lowercase();
@@ -382,108 +352,12 @@ pub fn escape_attr_into(value: &str, out: &mut String) {
 }
 
 /// Write ` name="value"` with `value` through [`escape_attr_into`].
-pub(crate) fn push_attr(out: &mut String, name: &str, value: &str) {
+pub fn push_attr(out: &mut String, name: &str, value: &str) {
     out.push(' ');
     out.push_str(name);
     out.push_str("=\"");
     escape_attr_into(value, out);
     out.push('"');
-}
-
-/// `style="..."` declarations for the non-flag attributes, or `None` when the
-/// run carries colour/background/family/size that all sit at their defaults.
-fn style_attr(s: &SpanStyle) -> Option<String> {
-    let mut css = String::new();
-    if let Some(c) = s.color {
-        css.push_str(&format!("color:{};", color_to_hex(c)));
-    }
-    if let Some(c) = s.shading() {
-        css.push_str(&format!("background-color:{};", color_to_hex(c)));
-    }
-    if let Some(f) = &s.font_family {
-        match f {
-            /* Seed faces have known, CSS-safe names — emit bare. */
-            FontFamily::Amiri | FontFamily::LiberationSans | FontFamily::NotoNaskhArabic => {
-                css.push_str(&format!("font-family:{};", family_name(f)));
-            }
-            /* Issue #23 — a Custom face's display is an arbitrary author
-            string: a quoted CSS string (its `"` / `\` CSS-escaped). Issue
-            #713 — the whole declaration list is attribute-escaped where it
-            is written ([`push_attr`]), so nothing here can leave the
-            `style="..."` attribute. */
-            FontFamily::Custom { .. } => {
-                css.push_str("font-family:\"");
-                for c in family_name(f).chars() {
-                    if matches!(c, '"' | '\\') {
-                        css.push('\\');
-                    }
-                    css.push(c);
-                }
-                css.push_str("\";");
-            }
-        }
-    }
-    /* Issue #781 - the model's size is in points: written in `pt` (it
-    used to be written as that number of `px`, 3/4 of the size for every
-    other application that reads the clipboard). */
-    if let Some(pt) = s.font_size {
-        css.push_str(&format!("font-size:{pt}pt;"));
-    }
-    if css.is_empty() { None } else { Some(css) }
-}
-
-/// What a run looks like, and (issue #801) its own formatting when that
-/// names a character style: the look is the style's too.
-#[derive(Clone, Copy)]
-struct RunLook<'a> {
-    look: &'a SpanStyle,
-    named: Option<&'a SpanStyle>,
-}
-
-/// Emit one styled run: a `<span style>` wrapper for colour/family/size (and
-/// the run's character style, [`html_char_style`]), then nested
-/// `<b>/<i>/<u>/<s>` for the flags.
-fn emit_run(text: &str, run: RunLook<'_>, out: &mut String) {
-    let s = run.look;
-    let css = style_attr(s);
-    let span = css.is_some() || run.named.is_some();
-    if span {
-        out.push_str("<span");
-        if let Some(own) = run.named {
-            html_char_style::push_attrs(own, out);
-        }
-        if let Some(css) = &css {
-            push_attr(out, "style", css);
-        }
-        out.push('>');
-    }
-    let flags: [(bool, &str); 4] = [
-        (s.bold == Some(true), "b"),
-        (s.italic == Some(true), "i"),
-        (
-            s.underline.is_some_and(crate::UnderlineStyle::is_visible),
-            "u",
-        ),
-        (s.strike == Some(true), "s"),
-    ];
-    for (on, tag) in flags {
-        if on {
-            out.push('<');
-            out.push_str(tag);
-            out.push('>');
-        }
-    }
-    escape_text_into(text, out);
-    for (on, tag) in flags.iter().rev() {
-        if *on {
-            out.push_str("</");
-            out.push_str(tag);
-            out.push('>');
-        }
-    }
-    if span {
-        out.push_str("</span>");
-    }
 }
 
 /// EMU → CSS px (1 EMU = 1/914400 in; CSS px = 1/96 in → 1 EMU =
@@ -494,8 +368,35 @@ fn emu_to_css_px(emu: i64) -> i64 {
     (emu + 4762) / 9525
 }
 
-fn css_px_to_emu(px: i64) -> i64 {
-    px.saturating_mul(9525)
+/// Issue #731 — the direction the editor RESOLVES for the paragraph
+/// (engine-wasm `paragraph_base_direction`): its own `props.direction`, else
+/// what its applied style's cascade declares in its document, never inferred
+/// from its text. `None`: nothing gives it one, and it runs from the left.
+pub fn paragraph_direction(
+    p: &Paragraph,
+    doc: Option<&crate::DocumentTree>,
+) -> Option<TextDirection> {
+    p.props
+        .direction
+        .or_else(|| doc?.style_cascade().direction(p.style_id.as_deref()))
+}
+
+/// Its `dir`, in markup that runs from the right (`around`) or from the left.
+pub fn push_direction(
+    p: &Paragraph,
+    doc: Option<&crate::DocumentTree>,
+    around: bool,
+    out: &mut String,
+) {
+    match paragraph_direction(p, doc) {
+        Some(TextDirection::Rtl) => out.push_str(" dir=\"rtl\""),
+        Some(TextDirection::Ltr) => out.push_str(" dir=\"ltr\""),
+        None if around => {
+            out.push_str(" dir=\"ltr\"");
+            push_attr(out, NO_DIRECTION, "1");
+        }
+        None => {}
+    }
 }
 
 /// Issue #714 — the paragraph-level attributes a paragraph element
@@ -505,21 +406,8 @@ fn css_px_to_emu(px: i64) -> i64 {
 /// alignment means the same edge after the paste) and `data-nge-style` (the
 /// paragraph style id, which [`from_html`] restores).
 ///
-/// Issue #731 — `dir` is the direction the editor RESOLVES for the
-/// paragraph (engine-wasm `paragraph_base_direction`): its own
-/// `props.direction`, else what its applied style's cascade declares in
-/// the source document — never inferred from its text. A paragraph
-/// nothing gives a direction says nothing (HTML's LTR, the editor's).
-fn push_paragraph_attrs(p: &Paragraph, w: &Writer<'_>, out: &mut String) {
-    let direction = p.props.direction.or_else(|| {
-        w.source
-            .and_then(|d| d.style_cascade().direction(p.style_id.as_deref()))
-    });
-    match direction {
-        Some(TextDirection::Rtl) => out.push_str(" dir=\"rtl\""),
-        Some(TextDirection::Ltr) => out.push_str(" dir=\"ltr\""),
-        None => {}
-    }
+fn push_paragraph_attrs(p: &Paragraph, around: bool, w: &Writer<'_>, out: &mut String) {
+    push_direction(p, w.source, around, out);
     if let Some(a) = p.props.alignment {
         let token = match a {
             crate::Alignment::Start => "start",
@@ -546,16 +434,12 @@ fn paragraph_tag(p: &Paragraph, w: &Writer<'_>) -> &'static str {
         .unwrap_or("p")
 }
 
-/// Emit a paragraph as its element (`<p>` / `<hN>`) with inline-image
-/// anchor support. Inline objects at byte offset `at` interrupt the text
-/// walk: the segment up to `at` emits with its current style; the object
-/// emits as an `<img>` (or footnote ref marker); the walk resumes from
-/// the OBJECT REPLACEMENT CHARACTER's end.
+/// Emit a paragraph as its element (`<p>` / `<hN>`).
 fn emit_paragraph(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
     let tag = paragraph_tag(p, w);
     out.push('<');
     out.push_str(tag);
-    push_paragraph_attrs(p, w, out);
+    push_paragraph_attrs(p, w.rtl, w, out);
     out.push('>');
     emit_paragraph_content(p, w, out);
     out.push_str("</");
@@ -563,74 +447,56 @@ fn emit_paragraph(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
     out.push('>');
 }
 
-/// A paragraph's runs, inline objects and (issue #714) hyperlinks: the
-/// text is cut at every style-run and link boundary; each piece is
-/// written with its run's style, inside an `<a href>` while a link (whose
-/// target [`safe_link_target`] admits) covers it.
+/// What stands in a paragraph ([`push_inline`]), and what its mark looks like
+/// where a reader would take it for something else: Word's `<o:p>`. An empty
+/// paragraph has nothing but that, and a line for a browser to show.
 fn emit_paragraph_content(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
-    let len = p.text.len();
-    let snap = |o: u32| p.snap_offset(o) as usize;
-    let links: Vec<(usize, usize, String)> = p
-        .links()
-        .iter()
-        .filter_map(|l| {
-            let to = safe_link_target(&l.address)?.to_owned();
-            Some((snap(l.start), snap(l.end), to))
-        })
-        .filter(|(s, e, _)| s < e)
-        .collect();
-    let mut cuts: Vec<usize> = vec![0, len];
-    for r in &p.spans {
-        cuts.extend([snap(r.start), snap(r.end)]);
-    }
-    for (s, e, _) in &links {
-        cuts.extend([*s, *e]);
-    }
-    cuts.sort_unstable();
-    cuts.dedup();
-    let default = SpanStyle::default();
-    let mut next_obj_idx = 0;
-    let mut run_idx = 0;
-    let mut open: Option<usize> = None;
-    for piece in cuts.windows(2) {
-        let (lo, hi) = (piece[0], piece[1]);
-        if lo >= hi {
-            continue;
-        }
-        /* Runs are sorted and disjoint: advance past the ones ending at
-        or before this piece. */
-        while p.spans.get(run_idx).is_some_and(|r| snap(r.end) <= lo) {
-            run_idx += 1;
-        }
-        let own = p
-            .spans
-            .get(run_idx)
-            .filter(|r| snap(r.start) <= lo)
-            .map_or(&default, |r| &r.style);
-        /* Issue #801 — the run says only the NAME of its character style. */
-        let look = w.source.map_or(std::borrow::Cow::Borrowed(own), |doc| {
-            doc.run_look(p.style_id.as_deref(), own)
+    push_inline(p, w.source, w, out);
+    let own = p.mark_style.as_deref().cloned().unwrap_or_default();
+    let blank = p.text.is_empty();
+    if blank || own != implied_mark(p) {
+        let look = w.source.map_or(Cow::Borrowed(&own), |doc| {
+            doc.run_look(p.style_id.as_deref(), &own)
         });
-        let run = RunLook {
-            look: &look,
-            named: matches!(look, std::borrow::Cow::Owned(_)).then_some(own),
-        };
-        let link = links.iter().position(|(s, e, _)| *s <= lo && lo < *e);
-        if link != open {
-            if open.is_some() {
-                out.push_str("</a>");
-            }
-            if let Some(i) = link {
-                out.push_str("<a");
-                push_attr(out, "href", &links[i].2);
-                out.push('>');
-            }
-            open = link;
-        }
-        emit_styled_text_with_objects(p, &mut next_obj_idx, (lo, hi), run, w, out);
+        let named = matches!(look, Cow::Owned(_)).then_some(&own);
+        push_mark(
+            WrittenRun {
+                look: &look,
+                own: named,
+            },
+            blank,
+            out,
+        );
     }
-    if open.is_some() {
-        out.push_str("</a>");
+}
+
+impl InlineWriter for Writer<'_> {
+    fn object(&mut self, object: &InlineObject, _in_link: bool, out: &mut String) {
+        emit_inline_object(object, self, out);
+    }
+
+    /// Issue #714 — an `<a href>` whose target [`safe_link_target`] admits.
+    /// A browser completes one that is not absolute with the address of the
+    /// page it copies from, so that rides along as it is.
+    fn link(&self, link: &crate::ParagraphLink) -> Option<String> {
+        let to = safe_link_target(&link.address)?;
+        let mut out = String::new();
+        push_attr(&mut out, "href", to);
+        if !to.contains(':') {
+            push_attr(&mut out, LINK_TARGET, to);
+        }
+        if let Some(tip) = link.tooltip.as_deref().filter(|t| !t.is_empty()) {
+            push_attr(&mut out, "title", tip);
+        }
+        Some(out)
+    }
+
+    fn field(&self, field: &crate::Field) -> Option<String> {
+        html_field::attributes(field)
+    }
+
+    fn places(&self, p: &Paragraph) -> Vec<(u32, String)> {
+        p.fields.iter().filter_map(html_field::comment).collect()
     }
 }
 
@@ -658,54 +524,6 @@ pub fn safe_link_target(target: &str) -> Option<&str> {
                 .then_some(t)
         }
         _ => Some(t),
-    }
-}
-
-/// `text[lo..hi]`, both ends clamped to the text and snapped down to a
-/// char boundary (an inverted range reads as empty). Issue #686 — the
-/// serializer's second line: span / object offsets are held to the text on
-/// every door (`check_text_offsets`; a restored snapshot by
-/// `DocumentTree::repair_text_offsets`), but a clipboard copy must never
-/// slice out of bounds or inside a character if one slips through.
-fn text_slice(text: &str, lo: usize, hi: usize) -> &str {
-    let snap = |o: usize| crate::snap_offset(text, u32::try_from(o).unwrap_or(u32::MAX)) as usize;
-    let (lo, hi) = (snap(lo), snap(hi));
-    text.get(lo..hi.max(lo)).unwrap_or("")
-}
-
-/// Walk `text[lo..hi]` segment by inline-object anchor. Each anchor
-/// found in the range splits the text emit at `obj.at` and emits the
-/// inline object inline (currently only `<img>` for `InlineKind::Image`).
-fn emit_styled_text_with_objects(
-    p: &Paragraph,
-    next_obj_idx: &mut usize,
-    (lo, hi): (usize, usize),
-    run: RunLook<'_>,
-    w: &mut Writer<'_>,
-    out: &mut String,
-) {
-    let mut start = lo;
-    while *next_obj_idx < p.inline_objects.len() {
-        let obj = &p.inline_objects[*next_obj_idx];
-        let at = obj.at as usize;
-        if at < start {
-            *next_obj_idx += 1;
-            continue;
-        }
-        if at >= hi {
-            break;
-        }
-        if at > start {
-            emit_run(text_slice(&p.text, start, at), run, out);
-        }
-        emit_inline_object(obj, w, out);
-        /* Skip the OBJECT REPLACEMENT CHARACTER (U+FFFC, 3 UTF-8 bytes). */
-        let after = at.saturating_add(3).min(hi);
-        start = after;
-        *next_obj_idx += 1;
-    }
-    if start < hi {
-        emit_run(text_slice(&p.text, start, hi), run, out);
     }
 }
 
@@ -763,11 +581,9 @@ fn emit_inline_object(obj: &InlineObject, w: &mut Writer<'_>, out: &mut String) 
         }
         InlineKind::FootnoteRef { id, .. } | InlineKind::EndnoteRef { id, .. } => {
             /* Note references render as a superscript marker in the
-            HTML payload. The displayed number is a document-order
-            derivation (`DocumentTree::note_markers`) the clipboard
-            slice cannot see, so the OOXML id stands in — Word's ids run
-            1, 2, 3… in reference order, so the two usually agree. Not
-            yet a paste target (issue #80 keeps note authoring on the
+            HTML payload: the number the document shows for the note
+            (issue #718), its id where there is no document. Not yet a
+            paste target (issue #80 keeps note authoring on the
             `InsertFootnote` / `InsertEndnote` command path). */
             let kind = if matches!(obj.kind, InlineKind::FootnoteRef { .. }) {
                 "footnote"
@@ -775,8 +591,10 @@ fn emit_inline_object(obj: &InlineObject, w: &mut Writer<'_>, out: &mut String) 
                 "endnote"
             };
             out.push_str(&format!(
-                "<sup data-nge-note=\"{kind}\" data-nge-note-id=\"{id}\">{id}</sup>"
+                "<sup data-nge-note=\"{kind}\" data-nge-note-id=\"{id}\">"
             ));
+            escape_text_into(&w.note_marker(&obj.kind, *id), out);
+            out.push_str("</sup>");
         }
         InlineKind::NoteSelfRef { .. } => {
             /* The self-mark inside a note body carries no number of its
@@ -787,14 +605,15 @@ fn emit_inline_object(obj: &InlineObject, w: &mut Writer<'_>, out: &mut String) 
             inline-block frame (not a paste target: text boxes are
             authored through `InsertTextBox`). */
             out.push_str("<span data-nge-text-box=\"1\">");
-            for (i, b) in story.body.iter().enumerate() {
-                if let crate::Block::Paragraph(sp) = b {
-                    if i > 0 {
-                        out.push_str("<br/>");
-                    }
-                    escape_text_into(&sp.text.replace('\u{FFFC}', ""), out);
+            let mut lines = 0;
+            crate::nesting::for_each_paragraph_nested(&story.body, &mut |_, p| {
+                if lines > 0 {
+                    out.push_str("<br>");
                 }
-            }
+                lines += 1;
+                let text = p.text.replace('\u{FFFC}', "");
+                push_text(&text, 0, text.len(), out);
+            });
             out.push_str("</span>");
         }
         InlineKind::Symbol { font, char } => {
@@ -812,7 +631,9 @@ fn emit_inline_object(obj: &InlineObject, w: &mut Writer<'_>, out: &mut String) 
             out.push_str("</span>");
         }
         /* Issue #357 — a positional tab copies as a tab. */
-        InlineKind::PositionalTab { .. } => out.push('\t'),
+        InlineKind::PositionalTab { .. } => push_text("\t", 0, 1, out),
+        /* Issue #275 — a form field copies as what it shows. */
+        InlineKind::FormField { field } => escape_text_into(&field.shown_text(), out),
         InlineKind::Math { formula } => {
             crate::html_math::formula_html(formula, obj.source_xml.as_deref(), out);
         }
@@ -833,55 +654,6 @@ pub fn to_html(paras: &[Paragraph]) -> String {
     out
 }
 
-/// A stroke as a CSS `border-*` shorthand value; `none` is the engine's
-/// source of truth for "this edge is off". Read back by
-/// [`parse_border_shorthand`].
-pub(crate) fn border_css(stroke: &BorderStroke) -> String {
-    let style = border_css_style(&stroke.style);
-    if matches!(style, "none") {
-        return style.to_string();
-    }
-    let px = eighth_pt_to_css_px(stroke.size_eighth_pt);
-    let color = stroke
-        .color
-        .map(color_to_hex)
-        .unwrap_or_else(|| "#000000".to_string());
-    format!("{px}px {style} {color}")
-}
-
-/// CSS declarations for a cell's shading + per-edge borders, its vertical
-/// alignment and (issue #716) a fixed width. Returns `None` when the cell
-/// carries no styling (avoid an empty `style=""`).
-fn cell_style_attr(props: &CellProperties) -> Option<String> {
-    let mut css = String::new();
-    if let Some(shade) = props.shading {
-        /* OOXML alpha is opaque-ish; CSS treats `background-color`
-        without alpha as opaque. Hex form is the most readable. */
-        css.push_str(&format!("background-color:{};", color_to_hex(shade)));
-    }
-    if let Some(borders) = &props.borders {
-        for (edge, side) in [
-            (&borders.top, "top"),
-            (&borders.left, "left"),
-            (&borders.bottom, "bottom"),
-            (&borders.right, "right"),
-        ] {
-            if let Some(stroke) = edge {
-                css.push_str(&format!("border-{side}:{};", border_css(stroke)));
-            }
-        }
-    }
-    match props.v_align {
-        crate::VerticalAlign::Top => {}
-        crate::VerticalAlign::Center => css.push_str("vertical-align:middle;"),
-        crate::VerticalAlign::Bottom => css.push_str("vertical-align:bottom;"),
-    }
-    if let Some(crate::CellWidth::Dxa(tw)) = props.width {
-        css.push_str(&format!("width:{};", twips_to_css_pt(tw)));
-    }
-    if css.is_empty() { None } else { Some(css) }
-}
-
 /// Twips as an exact CSS `pt` length (1 pt = 20 twips): `4513` →
 /// `225.65pt`, read back by [`css_length_to_twips`] to the same twips.
 pub(crate) fn twips_to_css_pt(tw: i32) -> String {
@@ -890,60 +662,29 @@ pub(crate) fn twips_to_css_pt(tw: i32) -> String {
         format!("{whole}pt")
     } else {
         let sign = if tw < 0 && whole == 0 { "-" } else { "" };
-        format!("{sign}{whole}.{frac:02}pt")
+        let frac = format!("{frac:02}");
+        format!("{sign}{whole}.{}pt", frac.trim_end_matches('0'))
     }
 }
 
-/// Issue #716 — a table with its column grid (`<colgroup>`, exact
-/// widths), every merge (`colspan` from `gridSpan`, `rowspan` from a
-/// vertical merge — [`Table::row_spans`]; the cells a merge covers are
-/// not written, as HTML wants) and its cells' styling. Issue #617 — the
-/// table's own formatting (style, look, borders, width, …) and its rows'
-/// ride along, and with a source document each cell carries the borders
-/// and shading it PAINTS ([`crate::html_table`]).
+/// A table ([`html_table::push_table`]) with everything our own paste reads.
 fn emit_table(t: &Table, w: &mut Writer<'_>, out: &mut String) {
-    let painted = w.source.map(|d| html_table::PaintedTable::new(t, d));
-    out.push_str("<table");
-    html_table::push_table_attrs(t, w.source, out);
-    out.push('>');
-    if !t.grid.is_empty() {
-        out.push_str("<colgroup>");
-        for tw in &t.grid {
-            out.push_str("<col");
-            push_attr(out, "style", &format!("width:{}", twips_to_css_pt(*tw)));
-            out.push('>');
-        }
-        out.push_str("</colgroup>");
-    }
-    let spans = t.row_spans();
-    for (r, (row, row_spans)) in t.rows.iter().zip(&spans).enumerate() {
-        out.push_str("<tr");
-        html_table::push_row_attrs(&row.props, out);
-        out.push('>');
-        for (c, (cell, &rowspan)) in row.cells.iter().zip(row_spans).enumerate() {
-            if rowspan == 0 {
-                /* Covered by the merge's first cell above. */
-                continue;
-            }
-            out.push_str("<td");
-            if cell.props.grid_span > 1 {
-                out.push_str(&format!(" colspan=\"{}\"", cell.props.grid_span));
-            }
-            if rowspan > 1 {
-                out.push_str(&format!(" rowspan=\"{rowspan}\""));
-            }
-            let (shown, list) = html_table::painted_cell(&cell.props, painted.as_ref(), (r, c));
-            if let Some(css) = cell_style_attr(&shown) {
-                push_attr(out, "style", &css);
-            }
-            list.write(out);
-            out.push('>');
-            emit_blocks_into(&cell.blocks, w, out);
-            out.push_str("</td>");
-        }
-        out.push_str("</tr>");
-    }
-    out.push_str("</table>");
+    let how = TableHtml {
+        doc: w.source,
+        around: w.rtl,
+        lists: true,
+    };
+    let around = w.rtl;
+    push_table(
+        t,
+        how,
+        &mut |cell, out| {
+            w.rtl = cell.rtl;
+            emit_blocks_into(cell.blocks, w, out);
+        },
+        out,
+    );
+    w.rtl = around;
 }
 
 /// Render a block sequence as semantic HTML — paragraphs become `<p>`,
@@ -964,7 +705,7 @@ pub fn to_html_blocks(blocks: &[Block]) -> String {
 /// paragraphs as nested lists ([`OpenLists`]): `<ul>` / `<ol>` carrying
 /// `data-nge-list="<numId>"`, one `<li>` per paragraph.
 fn emit_blocks_into(blocks: &[Block], w: &mut Writer<'_>, out: &mut String) {
-    let mut lists = OpenLists::default();
+    let mut lists = OpenLists::new(w.rtl);
     for b in blocks {
         let item = match b {
             Block::Paragraph(p) => p.list_item.map(|it| (p, it)),
@@ -979,6 +720,7 @@ fn emit_blocks_into(blocks: &[Block], w: &mut Writer<'_>, out: &mut String) {
             continue;
         };
         let tag = list_tag(w.source, item.num_id, item.ilvl.min(8));
+        let rtl = paragraph_direction(p, w.source) == Some(TextDirection::Rtl);
         let mut attributes = |own: bool, out: &mut String| {
             out.push_str(&format!(" data-nge-list=\"{}\"", item.num_id));
             w.push_list_id(item.num_id, out);
@@ -989,8 +731,8 @@ fn emit_blocks_into(blocks: &[Block], w: &mut Writer<'_>, out: &mut String) {
                 out.push_str(&number_attributes(doc, p, item));
             }
         };
-        lists.next_item(item, tag, &mut attributes, out);
-        push_paragraph_attrs(p, w, out);
+        lists.next_item(item, tag, rtl, &mut attributes, out);
+        push_paragraph_attrs(p, lists.rtl(), w, out);
         out.push('>');
         emit_paragraph_content(p, w, out);
     }
@@ -1032,13 +774,31 @@ pub fn to_clipboard_html(blocks: &[Block], source: &crate::DocumentTree) -> Clip
         embedded: Vec::new(),
         fragment: blocks,
         named: Vec::new(),
+        notes: OnceCell::new(),
+        rtl: false,
     };
     let mut html = String::new();
-    emit_blocks_into(blocks, &mut w, &mut html);
+    /* The copy ends with the mark of a paragraph: the empty one behind it is
+    a line of its own only for a program that would show it. */
+    let (shown, mark) = match blocks {
+        [rest @ .., Block::Paragraph(last)] if !rest.is_empty() && is_bare(last) => (rest, true),
+        _ => (blocks, false),
+    };
+    emit_blocks_into(shown, &mut w, &mut html);
+    if mark {
+        html.push_str("<br class=\"Apple-interchange-newline\" ");
+        html.push_str(COPIED_MARK);
+        html.push('>');
+    }
     ClipboardHtml {
         html,
         media: w.embedded,
     }
+}
+
+/// Nothing is in it, and nothing is to be said of it.
+fn is_bare(p: &Paragraph) -> bool {
+    p.text.is_empty() && p.fields.is_empty() && p.list_item.is_none()
 }
 
 /// What the HTML writer knows of the document it writes from: the
@@ -1059,6 +819,10 @@ struct Writer<'a> {
     /// The lists whose `data-nge-list-id` is written: their first element
     /// carries it.
     named: Vec<u32>,
+    /// What the document shows for its notes, once one is copied.
+    notes: OnceCell<HashMap<crate::NoteAnchor, String>>,
+    /// The markup around the next element runs from the right.
+    rtl: bool,
 }
 
 /// What [`Writer::embed_into`] wrote for one picture.
@@ -1084,7 +848,22 @@ impl Writer<'_> {
             embedded: Vec::new(),
             fragment: &[],
             named: Vec::new(),
+            notes: OnceCell::new(),
+            rtl: false,
         }
+    }
+
+    /// The number the note `id` of a reference of `kind` shows.
+    fn note_marker(&self, kind: &InlineKind, id: u32) -> String {
+        let note = match kind {
+            InlineKind::EndnoteRef { .. } => crate::NoteKind::Endnote,
+            _ => crate::NoteKind::Footnote,
+        };
+        let shown = self.source.and_then(|doc| {
+            let markers = self.notes.get_or_init(|| doc.note_markers());
+            markers.get(&crate::NoteAnchor { kind: note, id }).cloned()
+        });
+        shown.unwrap_or_else(|| id.to_string())
     }
 
     /// Issue #970 — how to recognise the list `num_id` where the fragment
@@ -1151,81 +930,6 @@ impl Embedded {
 /* Parsing — HTML -> Paragraph                                             */
 /* ======================================================================= */
 
-/// U+00A0 NO-BREAK SPACE — what `&nbsp;` decodes to (issue #599).
-const NBSP: char = '\u{00A0}';
-
-fn decode_entities(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut rest = s;
-    while let Some(amp) = rest.find('&') {
-        out.push_str(&rest[..amp]);
-        rest = &rest[amp..];
-        /* Issue #592 - the entity's `;` must sit within the first 12 BYTES.
-        Search the bytes, never `rest[..12]`: a byte index is not a char
-        boundary when a multi-byte letter straddles it (`R&amp;` followed by
-        Arabic text), and slicing there panics. `;` is ASCII, so `semi`
-        itself is on a boundary and so is `&rest[1..semi]` below. */
-        let Some(semi) = rest.bytes().take(12).position(|b| b == b';') else {
-            out.push('&');
-            rest = &rest[1..];
-            continue;
-        };
-        let ent = &rest[1..semi];
-        let decoded = match ent {
-            "amp" => Some('&'),
-            "lt" => Some('<'),
-            "gt" => Some('>'),
-            "quot" => Some('"'),
-            "apos" | "#39" => Some('\''),
-            /* Issue #599 - the NO-BREAK SPACE, never an ASCII space:
-            `collapse_ws` (ASCII whitespace only) must leave it alone, so
-            Word's `&nbsp;` indentation runs and a browser's `a&nbsp;&nbsp;b`
-            keep every one, and layout will not break a line at it. The
-            numeric spellings (`&#160;`, `&#xA0;`) already decoded to it. */
-            "nbsp" => Some(NBSP),
-            _ => ent
-                .strip_prefix("#x")
-                .or_else(|| ent.strip_prefix("#X"))
-                .and_then(|h| u32::from_str_radix(h, 16).ok())
-                .or_else(|| ent.strip_prefix('#').and_then(|d| d.parse().ok()))
-                .and_then(char::from_u32),
-        };
-        match decoded {
-            Some(c) => {
-                out.push(c);
-                rest = &rest[semi + 1..];
-            }
-            None => {
-                out.push('&');
-                rest = &rest[1..];
-            }
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
-/// Collapse every run of ASCII whitespace to a single space — the browser
-/// rule for non-`<pre>` content; keeps pasted HTML indentation out of the text.
-/// Only ASCII whitespace: U+00A0 (`&nbsp;`) and every other Unicode space
-/// are content, never collapsed (issue #599).
-fn collapse_ws(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut in_ws = false;
-    for c in s.chars() {
-        if c.is_ascii_whitespace() {
-            if !in_ws {
-                out.push(' ');
-            }
-            in_ws = true;
-        } else {
-            out.push(c);
-            in_ws = false;
-        }
-    }
-    out
-}
-
 /// Value of attribute `name` in a start-tag body (`span style="..."`),
 /// quoted with `"` or `'`, or unquoted (`p dir=RTL` — Word's clipboard
 /// HTML), in which case it runs to the next whitespace. Character
@@ -1233,265 +937,7 @@ fn collapse_ws(s: &str) -> String {
 /// every attribute value, so `&quot;` / `&amp;` must read back as `"` /
 /// `&` — a link's `?a=1&amp;b=2` is `?a=1&b=2`).
 pub(crate) fn extract_attr(body: &str, name: &str) -> Option<String> {
-    extract_attr_raw(body, name).map(decode_entities)
-}
-
-/// [`extract_attr`] without the character-reference decoding.
-fn extract_attr_raw<'b>(body: &'b str, name: &str) -> Option<&'b str> {
-    /* Issue #579 - matched in place ([`find_ci`]), never on a lowered
-    copy of the whole tag: an `<img>` body carries its picture's megabytes
-    of base64 and is searched once per attribute. `name` is a lower-case
-    ASCII literal, so a match starts and ends on char boundaries. */
-    let mut from = 0;
-    while let Some(rel) = find_ci(&body[from..], name) {
-        let at = from + rel;
-        let after = at + name.len();
-        let pre_ok = at == 0 || body.as_bytes()[at - 1].is_ascii_whitespace();
-        let eq = body[after..].trim_start();
-        if pre_ok && eq.starts_with('=') {
-            let v = eq[1..].trim_start();
-            let quote = v.chars().next()?;
-            if quote == '"' || quote == '\'' {
-                let end = v[1..].find(quote)?;
-                return Some(&v[1..1 + end]);
-            }
-            let end = v.find(|c: char| c.is_ascii_whitespace()).unwrap_or(v.len());
-            if end > 0 {
-                return Some(&v[..end]);
-            }
-        }
-        from = after;
-    }
-    None
-}
-
-/// Parse a CSS `style` attribute into the style fields it sets.
-fn parse_inline_style(css: &str) -> SpanStyle {
-    let mut s = SpanStyle::default();
-    for decl in css.split(';') {
-        let Some((k, v)) = decl.split_once(':') else {
-            continue;
-        };
-        let (k, v) = (k.trim().to_ascii_lowercase(), v.trim());
-        /* Issue #781 - a computed-style dump marks some values
-        `!important`: a priority, not part of the value. */
-        let v = v
-            .get(..v.len().saturating_sub("!important".len()))
-            .filter(|_| {
-                v.len() >= "!important".len()
-                    && v[v.len() - "!important".len()..].eq_ignore_ascii_case("!important")
-            })
-            .map_or(v, str::trim_end);
-        match k.as_str() {
-            "color" => s.color = parse_css_color(v),
-            "background-color" | "background" => s.bg_color = css_background_color(v),
-            "font-family" => s.font_family = css_font_family(v),
-            "font-weight" => {
-                let bold = v.eq_ignore_ascii_case("bold")
-                    || v.parse::<u32>().map(|n| n >= 600).unwrap_or(false);
-                if bold {
-                    s.bold = Some(true);
-                }
-            }
-            "font-style"
-                if v.eq_ignore_ascii_case("italic") || v.eq_ignore_ascii_case("oblique") =>
-            {
-                s.italic = Some(true);
-            }
-            "text-decoration" | "text-decoration-line" => {
-                if v.contains("underline") {
-                    s.underline = Some(crate::UnderlineStyle::Single);
-                }
-                if v.contains("line-through") {
-                    s.strike = Some(true);
-                }
-            }
-            "font-size" => {
-                /* Issue #501 - a pasted size is clamped into Word's
-                1..=1638 pt (`MAX_FONT_SIZE_PT`), and a non-finite one
-                (`f32::from_str` takes `NaN` / `inf`) is no size at all.
-                Issue #781 - in POINTS: a `px` size is 3/4 of its number. */
-                if let Some(pt) = css_font_size_pt(v) {
-                    s.font_size = Some(crate::clamp_font_size_pt(pt));
-                }
-            }
-            _ => {}
-        }
-    }
-    s
-}
-
-/// The style a styling tag contributes, or `None` when the tag carries no
-/// style (so the caller knows not to stack it).
-fn tag_style(name: &str, body: &str) -> Option<SpanStyle> {
-    let mut s = SpanStyle::default();
-    match name {
-        "b" | "strong" => s.bold = Some(true),
-        "i" | "em" => s.italic = Some(true),
-        "u" | "ins" => s.underline = Some(crate::UnderlineStyle::Single),
-        "s" | "strike" | "del" => s.strike = Some(true),
-        "span" | "font" => {
-            if let Some(css) = extract_attr(body, "style") {
-                s = parse_inline_style(&css);
-            }
-            if let Some(c) = extract_attr(body, "color").and_then(|c| parse_css_color(&c)) {
-                s.color = Some(c);
-            }
-        }
-        _ => return None,
-    }
-    /* Issue #359 — CSS has no per-script slot: pasted formatting applies
-    to Latin and complex-script text alike. */
-    Some(s.with_cs_twins())
-}
-
-const VOID_TAGS: [&str; 6] = ["br", "hr", "img", "meta", "link", "input"];
-
-fn is_block(name: &str) -> bool {
-    matches!(
-        name,
-        "p" | "div" | "br" | "li" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "blockquote" | "tr"
-    )
-}
-
-/// Issue #339 — elements whose content is never document text: metadata
-/// and raw-text elements. A whole `.html` file carries a `<head>` (title,
-/// `<style>` sheets — Word's clipboard HTML too), so its text must not leak
-/// into paragraphs.
-const SKIPPED_ELEMENTS: [&str; 7] = [
-    "head", "script", "style", "title", "template", "noscript", "xml",
-];
-
-/// Issue #339 — block containers whose `dir` attribute (or CSS
-/// `direction`) sets the base direction of the paragraphs inside them.
-/// Inline elements (`<span dir>`) never decide a paragraph's direction.
-pub(crate) fn is_dir_container(name: &str) -> bool {
-    is_block(name)
-        || matches!(
-            name,
-            "html"
-                | "body"
-                | "section"
-                | "article"
-                | "main"
-                | "header"
-                | "footer"
-                | "aside"
-                | "nav"
-                | "ul"
-                | "ol"
-                | "dl"
-                | "dd"
-                | "dt"
-                | "td"
-                | "th"
-                | "figure"
-                | "figcaption"
-                | "address"
-                | "pre"
-        )
-}
-
-/// The base direction a start tag declares: `dir="rtl|ltr"` (any case),
-/// else a CSS `direction: rtl|ltr` declaration. `Some(None)` is an explicit
-/// `dir="auto"` (first-strong); `None` declares nothing.
-fn declared_direction(body: &str) -> Option<Option<TextDirection>> {
-    let parse = |v: &str| match v.trim().to_ascii_lowercase().as_str() {
-        "rtl" => Some(Some(TextDirection::Rtl)),
-        "ltr" => Some(Some(TextDirection::Ltr)),
-        "auto" => Some(None),
-        _ => None,
-    };
-    if let Some(dir) = extract_attr(body, "dir").and_then(|v| parse(&v)) {
-        return Some(dir);
-    }
-    let css = extract_attr(body, "style")?;
-    css.split(';').find_map(|decl| {
-        let (k, v) = decl.split_once(':')?;
-        if k.trim().eq_ignore_ascii_case("direction") {
-            parse(v)
-        } else {
-            None
-        }
-    })
-}
-
-/// One open block container (`p`, `li`, `h1`, `div`, `ul`, `td`, …) and
-/// what it declares for the paragraphs inside it. Every container is
-/// pushed — declaring something or not — so its end tag pops exactly it.
-#[derive(Default)]
-struct BlockFrame {
-    tag: String,
-    /// `dir` / CSS `direction` (issue #339): `Some(None)` is `dir="auto"`.
-    dir: Option<Option<TextDirection>>,
-    /// Issue #714 — CSS `text-align` (or the legacy `align` attribute).
-    align: Option<CssAlign>,
-    /// Issue #714 — the paragraph style: `data-nge-style`, else a heading
-    /// element's `HeadingN`.
-    style: Option<String>,
-    /// Issue #714 — a `<ul>` / `<ol>`: numbered?, and the source list
-    /// (`data-nge-list`, our own clipboard).
-    list: Option<(bool, Option<u32>)>,
-    /// Issue #749 — a Word list paragraph (`style="mso-list:l0 level2
-    /// lfo1"`).
-    mso_list: Option<MsoList>,
-    /// Issue #981 — Word's hidden text: what is in it, marks included
-    /// (its own declaration, or the container's around it).
-    hides: bool,
-}
-
-/// Issue #749 — Word's list membership of a paragraph in its clipboard /
-/// "Save as Web Page" HTML: `mso-list: l<list> level<level> lfo<lfo>`.
-/// Word writes no `<ul>` / `<ol>`: every item is a `<p class=MsoListParagraph…>`,
-/// its kind is declared per level in the `<style>` sheet (`@list l0:level1
-/// { mso-level-number-format: bullet; … }`, [`mso_list_kinds`]) and `lfo`
-/// names the list instance (a restarted list is another `lfo`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct MsoList {
-    list: u32,
-    /// 1-based, as Word writes it.
-    level: u8,
-    lfo: u32,
-}
-
-/// The [`MsoList`] a CSS declaration list declares, or `None` (no
-/// `mso-list`, or `mso-list: none` / `Ignore` / `skip`).
-fn declared_mso_list(css: &str) -> Option<MsoList> {
-    let value = css.split(';').find_map(|decl| {
-        let (k, v) = decl.split_once(':')?;
-        k.trim().eq_ignore_ascii_case("mso-list").then_some(v)
-    })?;
-    let mut list = None;
-    let mut level = 1u8;
-    let mut lfo = 0u32;
-    for tok in value.split_ascii_whitespace() {
-        let tok = tok.to_ascii_lowercase();
-        let number = |prefix: &str| tok.strip_prefix(prefix).and_then(|n| n.parse::<u32>().ok());
-        if let Some(n) = number("level") {
-            level = n.clamp(1, 9) as u8;
-        } else if let Some(n) = number("lfo") {
-            lfo = n;
-        } else if let Some(n) = number("l") {
-            list = Some(n);
-        }
-    }
-    Some(MsoList {
-        list: list?,
-        level,
-        lfo,
-    })
-}
-
-/// Issue #749 — `true` for a CSS declaration list holding
-/// `mso-list: Ignore`: Word's list marker text (`·`, `1.`, `o` + padding)
-/// for applications that do not draw list markers. The engine draws the
-/// marker from the numbering, so that text is dropped.
-fn declares_mso_list_ignore(css: &str) -> bool {
-    css.split(';').any(|decl| {
-        decl.split_once(':').is_some_and(|(k, v)| {
-            k.trim().eq_ignore_ascii_case("mso-list") && v.trim().eq_ignore_ascii_case("ignore")
-        })
-    })
+    attr(body, name).map(std::borrow::Cow::into_owned)
 }
 
 /// Issue #749 — the kind of every Word list level the fragment's `<style>`
@@ -1499,22 +945,10 @@ fn declares_mso_list_ignore(css: &str) -> bool {
 /// mso-level-number-format: bullet; … }`. A level the sheet does not
 /// declare (or declares without a number format: Word's default is
 /// decimal) is numbered.
-fn mso_list_kinds(html: &str) -> HashMap<(u32, u8), bool> {
+fn mso_list_kinds(sheets: &[&str]) -> HashMap<(u32, u8), bool> {
     let mut kinds = HashMap::new();
-    let mut from = 0;
-    while let Some(rel) = find_ci(&html[from..], "<style") {
-        let open = from + rel;
-        let Some(gt) = html[open..].find('>') else {
-            break;
-        };
-        let body_start = open + gt + 1;
-        let body_end =
-            find_ci(&html[body_start..], "</style").map_or(html.len(), |e| body_start + e);
-        read_list_rules(&html[body_start..body_end], &mut kinds);
-        from = body_end;
-        if from >= html.len() {
-            break;
-        }
+    for css in sheets {
+        read_list_rules(css, &mut kinds);
     }
     kinds
 }
@@ -1556,167 +990,8 @@ fn read_list_rules(css: &str, kinds: &mut HashMap<(u32, u8), bool>) {
     }
 }
 
-impl BlockFrame {
-    /// The frame a start tag `name` (body `body`) opens.
-    fn open(name: &str, body: &str) -> Self {
-        let heading = match name.as_bytes() {
-            [b'h', d @ b'1'..=b'6'] => Some(format!("Heading{}", char::from(*d))),
-            _ => None,
-        };
-        let style = extract_attr(body, "data-nge-style")
-            .filter(|s| !s.is_empty())
-            .or(heading);
-        let list = matches!(name, "ul" | "ol").then(|| {
-            let source = extract_attr(body, "data-nge-list").and_then(|v| v.trim().parse().ok());
-            (name == "ol", source)
-        });
-        let mso_list = extract_attr(body, "style")
-            .as_deref()
-            .and_then(declared_mso_list);
-        BlockFrame {
-            tag: name.to_string(),
-            dir: declared_direction(body),
-            align: declared_alignment(body),
-            style,
-            list,
-            mso_list,
-            hides: tag_hides(body) == Hiding::Text,
-        }
-    }
-}
-
-/// A CSS `text-align` value: logical (`start` / `end`), physical (`left`
-/// / `right`, resolved against the paragraph's direction) or neither.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CssAlign {
-    Start,
-    End,
-    Left,
-    Right,
-    Center,
-    Justify,
-}
-
-/// The alignment a start tag declares: CSS `text-align`, else the legacy
-/// `align` attribute (`<p align=center>`, Word's clipboard HTML).
-fn declared_alignment(body: &str) -> Option<CssAlign> {
-    let parse = |v: &str| match v.trim().to_ascii_lowercase().as_str() {
-        "start" => Some(CssAlign::Start),
-        "end" => Some(CssAlign::End),
-        "left" => Some(CssAlign::Left),
-        "right" => Some(CssAlign::Right),
-        "center" | "middle" => Some(CssAlign::Center),
-        "justify" => Some(CssAlign::Justify),
-        _ => None,
-    };
-    extract_attr(body, "style")
-        .and_then(|css| {
-            css.split(';').find_map(|decl| {
-                let (k, v) = decl.split_once(':')?;
-                k.trim()
-                    .eq_ignore_ascii_case("text-align")
-                    .then(|| parse(v))?
-            })
-        })
-        .or_else(|| extract_attr(body, "align").and_then(|v| parse(&v)))
-}
-
-/// Issue #714 — the first strong direction of `text`, for reading a
-/// physical `text-align: left / right` on a paragraph that declares no
-/// direction (Google Docs writes `right` on an Arabic paragraph): a
-/// character of the Hebrew / Arabic / Syriac / Thaana / NKo blocks (and
-/// their presentation forms) is right-to-left, any other letter
-/// left-to-right. A reading of foreign markup only — never a paragraph's
-/// layout direction (that is the bidi pipeline's, `.claude/rules/render.md`).
-fn first_strong_is_rtl(text: &str) -> bool {
-    text.chars()
-        .find_map(|c| {
-            let rtl = matches!(u32::from(c),
-                0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x1_0800..=0x1_0FFF | 0x1_E800..=0x1_EFFF);
-            (rtl || c.is_alphabetic()).then_some(rtl)
-        })
-        .unwrap_or(false)
-}
-
-/// Bake the current paragraph with what its open containers declare
-/// (innermost first): its direction (issue #339 — an explicit, DIRECT
-/// direction, so `ApplyStyle` keeps it, issue #218, and the `.docx`
-/// writer emits `<w:bidi>`), and, issue #714, its alignment (direct), its
-/// paragraph style, and — inside a list item — its list membership at the
-/// list's nesting depth. The target's style cascade then re-derives the
-/// resolved properties ([`HtmlTarget::cascade`]).
-fn finish_paragraph(
-    cur: &mut ParaBuilder,
-    frames: &[BlockFrame],
-    target: &mut HtmlTarget<'_>,
-) -> Option<Paragraph> {
-    let mut p = cur.finish()?;
-    if frames.last().is_some_and(|f| f.hides) {
-        p.mark_style = Some(Box::new(hidden_text()));
-    }
-    let declared = frames.iter().rev().find_map(|f| f.dir).flatten();
-    if let Some(d) = declared {
-        p.props.direction = Some(d);
-        p.direct_overrides.direction = Some(d);
-    }
-    if let Some(align) = frames.iter().rev().find_map(|f| f.align) {
-        let rtl =
-            declared.map_or_else(|| first_strong_is_rtl(&p.text), |d| d == TextDirection::Rtl);
-        let a = match align {
-            CssAlign::Start => Alignment::Start,
-            CssAlign::End => Alignment::End,
-            CssAlign::Center => Alignment::Center,
-            CssAlign::Justify => Alignment::Justify,
-            CssAlign::Left if rtl => Alignment::End,
-            CssAlign::Left => Alignment::Start,
-            CssAlign::Right if rtl => Alignment::Start,
-            CssAlign::Right => Alignment::End,
-        };
-        p.props.alignment = Some(a);
-        p.direct_overrides.alignment = Some(a);
-    }
-    p.style_id = frames.iter().rev().find_map(|f| f.style.clone());
-    /* A list item: an `<li>` open inside the innermost list. Its level is
-    the list nesting depth. */
-    let item_or_list = frames
-        .iter()
-        .rev()
-        .find(|f| f.tag == "li" || f.list.is_some());
-    let mut list = None;
-    if item_or_list.is_some_and(|f| f.tag == "li")
-        && let Some((ordered, source)) = frames.iter().rev().find_map(|f| f.list)
-    {
-        let depth = frames.iter().filter(|f| f.list.is_some()).count();
-        let level = depth.saturating_sub(1).min(8) as u8;
-        let source = source.map_or(FragmentList::Unnamed, FragmentList::Own);
-        list = target.list_item(ordered, level, source, p.style_id.as_deref());
-    } else if let Some(mso) = frames.iter().rev().find_map(|f| f.mso_list) {
-        /* Issue #749 — a Word list paragraph: its level is Word's
-        (1-based), its kind the style sheet's. */
-        let ordered = !target
-            .mso_lists
-            .get(&(mso.list, mso.level))
-            .copied()
-            .unwrap_or(false);
-        list = target.list_item(
-            ordered,
-            mso.level - 1,
-            FragmentList::Word {
-                list: mso.list,
-                lfo: mso.lfo,
-            },
-            p.style_id.as_deref(),
-        );
-    }
-    target.cascade(&mut p, list);
-    Some(p)
-}
-
-/// Byte offset of the first ASCII-case-insensitive occurrence of `needle`
-/// (a lower-case ASCII literal) in `hay`: `hay.to_ascii_lowercase()
-/// .find(needle)` without the copy. Issue #579 - a pasted fragment carries
-/// its pictures' megabytes of base64, and the table walk searches the rest
-/// of the markup once per table / row / cell.
+/// Byte index of the first ASCII-case-insensitive `needle` in `hay`.
+/// `needle` is ASCII, so the index is a char boundary.
 pub(crate) fn find_ci(hay: &str, needle: &str) -> Option<usize> {
     let n = needle.as_bytes();
     if n.is_empty() {
@@ -1726,30 +1001,6 @@ pub(crate) fn find_ci(hay: &str, needle: &str) -> Option<usize> {
         .windows(n.len())
         .position(|w| w.eq_ignore_ascii_case(n))
 }
-
-/// [`find_ci`] from the end (`rfind`).
-fn rfind_ci(hay: &str, needle: &str) -> Option<usize> {
-    let n = needle.as_bytes();
-    if n.is_empty() {
-        return Some(hay.len());
-    }
-    hay.as_bytes()
-        .windows(n.len())
-        .rposition(|w| w.eq_ignore_ascii_case(n))
-}
-
-/// Byte index just past the first case-insensitive `</name ...>` at or
-/// after `from`, or `None` when the element is never closed.
-pub(crate) fn skip_past_close(html: &str, from: usize, name: &str) -> Option<usize> {
-    let rest = &html[from..];
-    let at = find_ci(rest, &format!("</{name}"))?;
-    let gt = rest[at..].find('>')?;
-    Some(from + at + gt + 1)
-}
-
-/// Object replacement character used as the anchor byte for an inline
-/// object inside a paragraph's `text`. Mirrors `engine::OBJECT_REPLACE`.
-const OBJECT_REPLACE: char = '\u{FFFC}';
 
 /// Issue #579 — where the pictures an HTML fragment carries land: the
 /// TARGET document's media map plus the blobs this parse registers in it.
@@ -1813,6 +1064,14 @@ impl<'a> HtmlMedia<'a> {
         self.skipped
             .push(picture_skip(body, src.as_deref(), refusal));
         None
+    }
+
+    /// The blob `key` names here.
+    fn blob(&self, key: &str) -> Option<&ImageBlob> {
+        let added = self.added.iter().rev().find(|(k, _)| k == key);
+        added
+            .map(|(_, blob)| blob)
+            .or_else(|| self.existing?.get(key))
     }
 
     /// Register `blob` under a fresh key (one key per distinct picture of
@@ -1903,8 +1162,11 @@ pub struct HtmlTarget<'a> {
     doc: Option<&'a crate::DocumentTree>,
     /// The target's numbering, as list adoption grows it; `None`: no lists.
     numbering: Option<Arc<NumberingDefinitions>>,
+    /// The text's width where the fragment lands, in twips, when the
+    /// caller knows it ([`Self::with_text_width`]).
+    room: Option<i32>,
     /// `(fragment list, ordered) -> target numId`, one per fragment list.
-    lists: Vec<((FragmentList, bool), u32)>,
+    lists: HashMap<(FragmentList, bool), u32>,
     /// Issue #970 — the numIds the fragment says how to recognise: is it
     /// this document's list of that number? One the fragment only numbers
     /// (an older copy) is taken as before.
@@ -1923,8 +1185,8 @@ pub struct HtmlTarget<'a> {
 }
 
 /// Issue #749 — which list of the FRAGMENT a list item belongs to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FragmentList {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum FragmentList {
     /// A `<ul>` / `<ol>` that names none.
     Unnamed,
     /// `data-nge-list`: a numId of the document it was copied from (our
@@ -1997,6 +1259,13 @@ impl<'a> HtmlTarget<'a> {
         self
     }
 
+    /// The fragment lands in text `twips` wide: a table that asks for no
+    /// width is that wide, one that asks for a part of it gets that part.
+    pub fn with_text_width(mut self, twips: Option<i32>) -> Self {
+        self.room = twips;
+        self
+    }
+
     /// Adopt pictures only, into a document whose media map is `existing`
     /// (no lists, no style cascade).
     pub fn media_only(existing: &'a HashMap<String, ImageBlob>) -> Self {
@@ -2016,7 +1285,8 @@ impl<'a> HtmlTarget<'a> {
             formulas: None,
             doc: None,
             numbering: None,
-            lists: Vec::new(),
+            room: None,
+            lists: HashMap::new(),
             own_lists: HashMap::new(),
             numbering_grew: false,
             mso_lists: HashMap::new(),
@@ -2044,18 +1314,54 @@ impl<'a> HtmlTarget<'a> {
         }
     }
 
-    /// Issue #749 — read the list levels the `<style>` sheets of `html`
-    /// declare (Word's `@list` rules), once per fragment, before its
-    /// paragraphs are parsed.
-    fn read_style_sheets(&mut self, html: &str) {
-        if self.numbering.is_some() {
-            self.mso_lists = mso_list_kinds(html);
+    /// The document adopted into.
+    pub(crate) fn document(&self) -> Option<&'a crate::DocumentTree> {
+        self.doc
+    }
+
+    /// How wide the text is where the fragment lands, in twips.
+    pub(crate) fn text_width(&self) -> i32 {
+        self.room.unwrap_or(crate::DEFAULT_A4_CONTENT_TWIPS)
+    }
+
+    /// The object of our own copy that the element of the tag `body` stands
+    /// for: a formula (issue #858) or a symbol. `None`: its content is all
+    /// there is.
+    pub(crate) fn own_object(&self, body: &str) -> Option<InlineObject> {
+        if !body.contains("data-nge-") {
+            return None;
         }
+        if let Some(payload) = attr(body, crate::html_math::PAYLOAD) {
+            return crate::html_math::pasted_formula(&payload, self.formulas?);
+        }
+        None
+    }
+
+    /// Whether the fragment's style sheet says that the list level has
+    /// bullets.
+    pub(crate) fn is_mso_bullet(&self, list: MsoList) -> bool {
+        self.mso_lists
+            .get(&(list.list, list.level))
+            .copied()
+            .unwrap_or(false)
+    }
+
+    /// What text in the paragraph style and the character style named has
+    /// before its own formatting.
+    pub(crate) fn text_base(&self, style: Option<&str>, character: Option<&str>) -> SpanStyle {
+        let Some(doc) = self.styled.as_ref().or(self.doc) else {
+            return SpanStyle::default();
+        };
+        let named = SpanStyle {
+            char_style: character.map(str::to_owned),
+            ..SpanStyle::default()
+        };
+        doc.resolve_text_style(style, Some(&named))
     }
 
     /// Issue #970 — a list element of the fragment says how to recognise
     /// the list `num_id` it was copied from (its first element does).
-    fn note_list_id(&mut self, num_id: u32, body: &str) {
+    pub(crate) fn note_list_id(&mut self, num_id: u32, body: &str) {
         if let Some(doc) = self.doc
             && let Some(id) = extract_attr(body, "data-nge-list-id")
         {
@@ -2072,7 +1378,7 @@ impl<'a> HtmlTarget<'a> {
     /// Issue #970 — a list of another document is a list of its own here,
     /// except where the item's style binds one: a numbered heading pasted
     /// into a document whose headings are numbered is the next of those.
-    fn list_item(
+    pub(crate) fn list_item(
         &mut self,
         ordered: bool,
         level: u8,
@@ -2104,8 +1410,8 @@ impl<'a> HtmlTarget<'a> {
             });
         }
         let key = (source, ordered);
-        let num_id = match self.lists.iter().find(|(k, _)| *k == key) {
-            Some(&(_, id)) => id,
+        let num_id = match self.lists.get(&key) {
+            Some(&id) => id,
             None => {
                 let id = match own.filter(|&id| same_kind(numbering, id)) {
                     Some(id) => id,
@@ -2120,7 +1426,7 @@ impl<'a> HtmlTarget<'a> {
                         id
                     }
                 };
-                self.lists.push((key, id));
+                self.lists.insert(key, id);
                 id
             }
         };
@@ -2161,7 +1467,7 @@ impl<'a> HtmlTarget<'a> {
     /// markup says whether the paragraph is a list item, so a style that
     /// binds a list does not make a pasted non-item one (its explicit
     /// removal is recorded), and an item keeps its list whatever its style.
-    fn cascade(&self, p: &mut Paragraph, list: Option<ListItem>) {
+    pub(crate) fn cascade(&self, p: &mut Paragraph, list: Option<ListItem>) {
         match self.doc {
             Some(doc) => {
                 let cascade = doc.style_cascade();
@@ -2180,35 +1486,73 @@ impl<'a> HtmlTarget<'a> {
 /// Parse an `<img>` body's attributes into an `InlineObject` carrying
 /// the image's media pointer (issue #579: a `data:` picture registered
 /// through `media`, else `data-rel-id` / `data-media-key`) and EMU extents
-/// (via `data-width-emu` / `data-height-emu`, else inferred from `width` /
-/// `height` CSS px). Returns `None` when the picture resolves to nothing —
-/// an inline image without a blob or an archive target can't round-trip
+/// (`data-width-emu` / `data-height-emu`, else CSS `width` / `height` of
+/// its declarations `css`, else the attributes, else the size the picture
+/// itself has). Returns `None` when the picture resolves to nothing — an
+/// inline image without a blob or an archive target can't round-trip
 /// through the paragraph's `inline_objects` list.
-fn parse_img(body: &str, target: &mut HtmlTarget<'_>) -> Option<InlineObject> {
+pub(crate) fn parse_img(
+    body: &str,
+    css: &str,
+    target: &mut HtmlTarget<'_>,
+) -> Option<InlineObject> {
     let (rel_id, media_key) = target.media.resolve(body)?;
-    /* EMU is the engine's canonical extent unit; the px-derived
-    fallback covers HTML pasted from other editors that emit only
-    `width` / `height`. */
-    let width_emu = extract_attr(body, "data-width-emu")
-        .and_then(|s| s.trim().parse::<i64>().ok())
-        .or_else(|| {
-            extract_attr(body, "width")
-                .and_then(|s| s.trim().trim_end_matches("px").parse::<i64>().ok())
-                .map(css_px_to_emu)
-        })
-        .unwrap_or(0)
-        /* Issue #459 - pasted markup is as untrusted as a command: an
-        extent past Word's 22 in (or negative) never reaches layout. */
-        .clamp(0, crate::MAX_DRAWING_EMU);
-    let height_emu = extract_attr(body, "data-height-emu")
-        .and_then(|s| s.trim().parse::<i64>().ok())
-        .or_else(|| {
-            extract_attr(body, "height")
-                .and_then(|s| s.trim().trim_end_matches("px").parse::<i64>().ok())
-                .map(css_px_to_emu)
-        })
-        .unwrap_or(0)
-        .clamp(0, crate::MAX_DRAWING_EMU);
+    let side = |exact: &str, name: &str| {
+        let exact = attr(body, exact).and_then(|s| s.trim().parse::<i64>().ok());
+        exact
+            .or_else(|| {
+                value_of(css, name)
+                    .and_then(css_length_to_twips)
+                    .or_else(|| attr(body, name).and_then(|v| css_length_to_twips(&v)))
+                    .map(|tw| i64::from(tw) * EMU_PER_TWIP)
+            })
+            .filter(|emu| *emu > 0)
+    };
+    let (width_emu, height_emu) = match (
+        side("data-width-emu", "width"),
+        side("data-height-emu", "height"),
+    ) {
+        (Some(w), Some(h)) => (w, h),
+        (w, h) => {
+            /* The picture keeps its proportions, as in a browser. */
+            let (nw, nh) = target
+                .media
+                .blob(media_key.as_deref().unwrap_or(&rel_id))
+                .and_then(|blob| {
+                    let (w, h) = crate::image_natural::pixel_size(&blob.data)?;
+                    Some(crate::natural_extent_emu(&blob.data, w, h))
+                })
+                .unwrap_or((0, 0));
+            let scaled = |side: i64, of: i64, by: i64| {
+                (by > 0)
+                    .then(|| i64::try_from(i128::from(side) * i128::from(of) / i128::from(by)).ok())
+                    .flatten()
+                    .unwrap_or(0)
+            };
+            match (w, h) {
+                (Some(w), _) => (w, scaled(w, nh, nw)),
+                (_, Some(h)) => (scaled(h, nw, nh), h),
+                _ => (nw, nh),
+            }
+        }
+    };
+    /* A picture of another application that is wider than the text goes in
+    as Insert > Picture has it; one of ours has the size it was given. */
+    let (width_emu, height_emu) = match target.room {
+        Some(twips) if raw_attr(body, "data-width-emu").is_none() => crate::shrink_to_fit(
+            width_emu,
+            height_emu,
+            Some(i64::from(twips) * EMU_PER_TWIP),
+            None,
+        ),
+        _ => (width_emu, height_emu),
+    };
+    /* Issue #459 - pasted markup is as untrusted as a command: an
+    extent past Word's 22 in (or negative) never reaches layout. */
+    let (width_emu, height_emu) = (
+        width_emu.clamp(0, crate::MAX_DRAWING_EMU),
+        height_emu.clamp(0, crate::MAX_DRAWING_EMU),
+    );
     Some(InlineObject {
         /* `at` is filled in by the caller once the paragraph's running
         text length is known. */
@@ -2227,123 +1571,11 @@ fn parse_img(body: &str, target: &mut HtmlTarget<'_>) -> Option<InlineObject> {
     })
 }
 
-/// Parse one CSS `border-X: Wpx STYLE COLOR;` shorthand into a
-/// `BorderStroke`. Lenient: missing tokens default; `none` style returns
-/// `None` (caller represents "no border" by absence on `CellBorders`).
-pub(crate) fn parse_border_shorthand(v: &str) -> Option<BorderStroke> {
-    let parts: Vec<&str> = v.split_ascii_whitespace().collect();
-    if parts.is_empty() {
-        return None;
-    }
-    let mut size_eighth_pt: Option<u16> = None;
-    let mut style: Option<BorderStyle> = None;
-    let mut color: Option<[u8; 4]> = None;
-    for tok in parts {
-        if let Some(num) = tok
-            .strip_suffix("px")
-            .and_then(|s| s.parse::<f32>().ok())
-            .filter(|n| n.is_finite())
-        {
-            size_eighth_pt = Some(css_px_to_eighth_pt(num));
-        } else if let Some(c) = css_color_value(tok) {
-            /* Issue #781 - `transparent` / `windowtext` are colours too:
-            never read as the line style. */
-            color = c.or(color);
-        } else {
-            style = Some(border_style_from_css(tok));
-        }
-    }
-    let style = style.unwrap_or(BorderStyle::Single);
-    if matches!(style, BorderStyle::None) {
-        return None;
-    }
-    Some(BorderStroke {
-        style,
-        size_eighth_pt: size_eighth_pt.unwrap_or(4),
-        color,
-        ..Default::default()
-    })
-}
-
-/// Parse a `<td>`'s `style` attribute into `CellProperties`: shading,
-/// per-edge borders, (issue #716) `vertical-align` and a fixed `width`.
-/// The merge fields come from the cell's `colspan` / `rowspan` attributes
-/// ([`parse_table_html`]).
-fn parse_cell_style(css: &str) -> CellProperties {
-    let mut props = CellProperties::default();
-    let mut borders = CellBorders::default();
-    let mut any_border = false;
-    for decl in css.split(';') {
-        let Some((k, v)) = decl.split_once(':') else {
-            continue;
-        };
-        let (k, v) = (k.trim().to_ascii_lowercase(), v.trim());
-        match k.as_str() {
-            "background-color" | "background" => {
-                if let Some(c) = css_background_color(v) {
-                    props.shading = Some(c);
-                }
-            }
-            "border-top" => {
-                borders.top = parse_border_shorthand(v);
-                any_border = true;
-            }
-            "border-left" => {
-                borders.left = parse_border_shorthand(v);
-                any_border = true;
-            }
-            "border-bottom" => {
-                borders.bottom = parse_border_shorthand(v);
-                any_border = true;
-            }
-            "border-right" => {
-                borders.right = parse_border_shorthand(v);
-                any_border = true;
-            }
-            "border" => {
-                /* CSS `border` shorthand applies to all four edges. */
-                let stroke = parse_border_shorthand(v);
-                borders.top = stroke.clone();
-                borders.left = stroke.clone();
-                borders.bottom = stroke.clone();
-                borders.right = stroke;
-                any_border = true;
-            }
-            "vertical-align" => {
-                if let Some(a) = vertical_align_from(v) {
-                    props.v_align = a;
-                }
-            }
-            "width" => {
-                if let Some(tw) = css_length_to_twips(v) {
-                    props.width = Some(crate::CellWidth::Dxa(tw));
-                }
-            }
-            _ => {}
-        }
-    }
-    if any_border {
-        props.borders = Some(borders);
-    }
-    props
-}
-
-/// A CSS `vertical-align` / HTML `valign` value as a cell's vertical
-/// alignment.
-fn vertical_align_from(v: &str) -> Option<crate::VerticalAlign> {
-    match v.trim().to_ascii_lowercase().as_str() {
-        "top" | "baseline" => Some(crate::VerticalAlign::Top),
-        "middle" | "center" => Some(crate::VerticalAlign::Center),
-        "bottom" => Some(crate::VerticalAlign::Bottom),
-        _ => None,
-    }
-}
-
 /// Issue #716 — a CSS length (`pt`, `px`, `in`, `cm`, `mm`; a bare number
 /// is px, as HTML's `width` attribute means) in twips, bounded to a page
 /// width Word can hold (22 in); `None` for anything else (`%`, `auto`, a
 /// non-finite or negative number).
-fn css_length_to_twips(v: &str) -> Option<i32> {
+pub(crate) fn css_length_to_twips(v: &str) -> Option<i32> {
     let v = v.trim().to_ascii_lowercase();
     let (num, per) = [
         ("pt", 20.0),
@@ -2362,404 +1594,16 @@ fn css_length_to_twips(v: &str) -> Option<i32> {
     Some((n * per).round().min(22.0 * 1440.0) as i32)
 }
 
-/// Find the first `<name` opening tag in `s` (ASCII case-insensitive; the
-/// name must end at `>`, `/`, whitespace or the end of `s`), returning its
-/// start byte index or `None`. Issue #374 / #378 — scans `s` in place: it
-/// used to lowercase the WHOLE rest of the input on every call, and the
-/// table scanners call it once per tag, so a paste of N nested tables cost
-/// O(N x input).
-fn find_open_tag(s: &str, name: &str) -> Option<usize> {
-    let bytes = s.as_bytes();
-    let mut i = 0;
-    while let Some(rel) = bytes.get(i..)?.iter().position(|&b| b == b'<') {
-        let at = i + rel;
-        if tag_name_at(bytes, at + 1, name.as_bytes()) {
-            return Some(at);
-        }
-        i = at + 1;
-    }
-    None
-}
-
-/// `true` when `bytes[at..]` spells the tag name `name` (ASCII
-/// case-insensitive) and the name ends right after it: at `>`, `/`,
-/// whitespace or the end of the input (`<tablex` is no `<table`).
-fn tag_name_at(bytes: &[u8], at: usize, name: &[u8]) -> bool {
-    let Some(candidate) = at
-        .checked_add(name.len())
-        .and_then(|end| bytes.get(at..end))
-    else {
-        return false;
-    };
-    candidate.eq_ignore_ascii_case(name)
-        && match bytes.get(at + name.len()) {
-            None => true,
-            Some(&b) => b == b'>' || b == b'/' || b.is_ascii_whitespace(),
-        }
-}
-
-/// Locate the matching `</table>` for a `<table>` opening at `from`.
-/// Returns `(close_start, after_close)` byte offsets. Tolerates nested
-/// tables by counting depth. One forward scan (issue #374 / #378 — it
-/// re-searched, and re-lowercased, the rest of the input per tag).
-fn find_close_table(s: &str, from: usize) -> Option<(usize, usize)> {
-    const CLOSE: &[u8] = b"</table>";
-    let bytes = s.as_bytes();
-    let mut depth: u32 = 1;
-    let mut i = from + "<table".len();
-    while let Some(rel) = bytes.get(i..)?.iter().position(|&b| b == b'<') {
-        let at = i + rel;
-        if tag_name_at(bytes, at + 1, b"table") {
-            depth += 1;
-            i = at + "<table".len();
-        } else if bytes
-            .get(at..at + CLOSE.len())
-            .is_some_and(|c| c.eq_ignore_ascii_case(CLOSE))
-        {
-            depth -= 1;
-            if depth == 0 {
-                return Some((at, at + CLOSE.len()));
-            }
-            i = at + CLOSE.len();
-        } else {
-            i = at + 1;
-        }
-    }
-    None
-}
-
-/// Byte offset of the first case-insensitive `<name` start tag (or, with
-/// `close`, `</name`) in `s` at or after `from` that is not inside a
-/// nested `<table>` — a row of the table being split, never a row of a
-/// table inside one of its cells. The tag name must end there (`<th` is
-/// not `<thead`).
-fn find_tag_outside_tables(s: &str, from: usize, name: &str, close: bool) -> Option<usize> {
-    let needle = if close {
-        format!("</{name}")
-    } else {
-        format!("<{name}")
-    };
-    let mut i = from;
-    loop {
-        let mut j = i;
-        let hit = loop {
-            let at = j + find_ci(&s[j..], &needle)?;
-            let after = at + needle.len();
-            match s.as_bytes().get(after) {
-                Some(&b) if b == b'>' || b == b'/' || b.is_ascii_whitespace() => break at,
-                None => break at,
-                _ => j = after,
-            }
-        };
-        match find_open_tag(&s[i..hit], "table") {
-            /* A nested table opens before the hit: skip past it. */
-            Some(rel) => match find_close_table(s, i + rel) {
-                Some((_, after)) => i = after,
-                None => return None,
-            },
-            None => return Some(hit),
-        }
-    }
-}
-
-/// Carve the rows out of a `<table>` body: each `<tr>`'s start-tag body
-/// and content. Rows of a table nested in a cell stay inside that cell.
-/// Tolerant of malformed input: an unclosed row ends at the next row or
-/// the table's end.
-fn split_rows(table_body: &str) -> Vec<(&str, &str)> {
-    let mut rows: Vec<(&str, &str)> = Vec::new();
-    let mut from = 0;
-    while let Some(open_at) = find_tag_outside_tables(table_body, from, "tr", false) {
-        /* Skip to the end of the `<tr ...>` opening tag. */
-        let body_start = match table_body[open_at..].find('>') {
-            Some(rel) => open_at + rel + 1,
-            None => break,
-        };
-        let next_row = find_tag_outside_tables(table_body, body_start, "tr", false);
-        let close = find_tag_outside_tables(table_body, body_start, "tr", true)
-            .filter(|&c| next_row.is_none_or(|n| c < n));
-        let close_at = close.or(next_row).unwrap_or(table_body.len());
-        rows.push((
-            &table_body[open_at + "<tr".len()..body_start - 1],
-            &table_body[body_start..close_at],
-        ));
-        from = match close {
-            Some(c) => table_body[c..]
-                .find('>')
-                .map_or(table_body.len(), |gt| c + gt + 1),
-            None => close_at,
-        };
-    }
-    rows
-}
-
-/// Split a `<tr>` body into its cells — `<td>` and (issue #716) `<th>`,
-/// in order — as `(start-tag body, content)`. A cell of a table nested in
-/// a cell stays inside that cell. Tolerant of unclosed cells (a cell ends
-/// at the next one).
-fn split_cells(row_body: &str) -> Vec<(&str, &str)> {
-    let next_cell = |from: usize| -> Option<(usize, usize)> {
-        let td = find_tag_outside_tables(row_body, from, "td", false);
-        let th = find_tag_outside_tables(row_body, from, "th", false);
-        match (td, th) {
-            (Some(a), Some(b)) => Some((a.min(b), 3)),
-            (Some(a), None) | (None, Some(a)) => Some((a, 3)),
-            (None, None) => None,
-        }
-    };
-    let mut cells: Vec<(&str, &str)> = Vec::new();
-    let mut from = 0;
-    while let Some((open_at, name_len)) = next_cell(from) {
-        let tag_end = match row_body[open_at..].find('>') {
-            Some(rel) => open_at + rel,
-            None => break,
-        };
-        let tag_body = row_body[open_at + name_len..tag_end].trim_end_matches('/');
-        let body_start = tag_end + 1;
-        let next = next_cell(body_start).map(|(at, _)| at);
-        let close = [
-            find_tag_outside_tables(row_body, body_start, "td", true),
-            find_tag_outside_tables(row_body, body_start, "th", true),
-        ]
-        .into_iter()
-        .flatten()
-        .min()
-        .filter(|&c| next.is_none_or(|n| c < n));
-        let close_at = close.or(next).unwrap_or(row_body.len());
-        cells.push((tag_body, &row_body[body_start..close_at]));
-        from = match close {
-            Some(c) => row_body[c..]
-                .find('>')
-                .map_or(row_body.len(), |gt| c + gt + 1),
-            None => close_at,
-        };
-    }
-    cells
-}
-
-/// Issue #716 — the column widths a table's `<col>` elements declare, in
-/// twips, one per grid column (`span` repeats one), or `None` when any
-/// width is missing or unreadable.
-fn parse_col_widths(table_body: &str) -> Option<Vec<i32>> {
-    let mut widths = Vec::new();
-    let first_row = find_tag_outside_tables(table_body, 0, "tr", false).unwrap_or(table_body.len());
-    let head = &table_body[..first_row];
-    let mut from = 0;
-    while let Some(at) = find_tag_outside_tables(head, from, "col", false) {
-        let end = head[at..].find('>').map_or(head.len(), |gt| at + gt);
-        let body = &head[at + 4..end];
-        let width = extract_attr(body, "style")
-            .and_then(|css| {
-                css.split(';').find_map(|decl| {
-                    let (k, v) = decl.split_once(':')?;
-                    k.trim()
-                        .eq_ignore_ascii_case("width")
-                        .then(|| css_length_to_twips(v))?
-                })
-            })
-            .or_else(|| extract_attr(body, "width").and_then(|v| css_length_to_twips(&v)))?;
-        let span = extract_attr(body, "span")
-            .and_then(|v| v.trim().parse::<usize>().ok())
-            .unwrap_or(1)
-            .clamp(1, crate::MAX_TABLE_COLS as usize);
-        widths.extend(std::iter::repeat_n(width, span));
-        if widths.len() > crate::MAX_TABLE_COLS as usize {
-            return None;
-        }
-        from = end;
-    }
-    (!widths.is_empty()).then_some(widths)
-}
-
-/// A merge started by a `rowspan` cell, still covering rows below.
-struct OpenRowSpan {
-    /// Rows still to cover (`usize::MAX`: `rowspan="0"`, to the end).
-    rows_left: usize,
-    /// Grid columns the merge is wide.
-    span: u8,
-    /// The merge's first cell's properties, for the cells it covers.
-    props: CellProperties,
-}
-
-/// Parse a `<table>...</table>` substring into a `Table`. Issue #716 —
-/// cells are placed on the column grid the HTML table model describes:
-/// a `colspan` cell spans grid columns (`grid_span`), a `rowspan` cell
-/// starts a vertical merge (`Restart`) and the rows below it get a
-/// covered `Continue` cell at its grid column (HTML writes none there).
-/// Spans are bounded by Word's 63 columns (a cell past them is dropped
-/// with its content folded into the row's last cell — never lost) and by
-/// the rows the table has.
-fn parse_table_html(table_str: &str, cells: u32, target: &mut HtmlTarget<'_>) -> Option<Table> {
-    const MAX_COLS: usize = crate::MAX_TABLE_COLS as usize;
-    /* Skip past the opening `<table ...>`. */
-    let open_end = table_str.find('>')?;
-    let table_attrs = &table_str[..open_end];
-    let body = &table_str[open_end + 1..];
-    /* Trim a trailing `</table>` if present. */
-    let inner = match rfind_ci(body, "</table>") {
-        Some(at) => &body[..at],
-        None => body,
-    };
-    let empty_cell = |props: CellProperties| TableCell {
-        props,
-        blocks: vec![Block::Paragraph(Paragraph::default())],
-        source_markup: None,
-    };
-    let mut rows: Vec<TableRow> = Vec::new();
-    let mut open: Vec<Option<OpenRowSpan>> = Vec::new();
-    let mut max_cols: usize = 0;
-    /* Issue #617 — the table's own formatting, when our clipboard wrote
-    it, and whether it inherits its style's here. */
-    let mut props = TableProperties {
-        bidi_visual: matches!(
-            declared_direction(table_attrs),
-            Some(Some(TextDirection::Rtl))
-        ),
-        ..TableProperties::default()
-    };
-    let inherits = html_table::read_table_attrs(
-        extract_attr(table_attrs, "data-nge-table-style"),
-        extract_attr(table_attrs, "data-nge-table").as_deref(),
-        target.doc,
-        &mut props,
-    );
-    for (row_attrs, row_inner) in split_rows(inner) {
-        let mut cells_out: Vec<TableCell> = Vec::new();
-        let mut g = 0usize;
-        /* Cover the grid columns a merge from above still holds, from
-        `g` on: a `Continue` cell as wide as its merge. */
-        let cover =
-            |g: &mut usize, cells_out: &mut Vec<TableCell>, open: &mut Vec<Option<OpenRowSpan>>| {
-                while let Some(Some(m)) = open.get_mut(*g) {
-                    let span = m.span;
-                    let mut props = m.props.clone();
-                    props.v_merge = VMergeRole::Continue;
-                    m.rows_left = m.rows_left.saturating_sub(1);
-                    if m.rows_left == 0 {
-                        open[*g] = None;
-                    }
-                    cells_out.push(empty_cell(props));
-                    *g += usize::from(span);
-                }
-            };
-        for (tag_body, cell_inner) in split_cells(row_inner) {
-            cover(&mut g, &mut cells_out, &mut open);
-            /* Cell contents — recursive descent: parse nested
-            paragraphs (and tables) into Block via `blocks_at`, one cell
-            deeper (bounded by the nesting cap, issue #378). */
-            let blocks = blocks_at(cell_inner, cells + 1, target);
-            if g >= MAX_COLS {
-                /* Past Word's column limit: the content joins the row's
-                last cell. */
-                if let Some(last) = cells_out.last_mut() {
-                    last.blocks.extend(blocks);
-                }
-                continue;
-            }
-            let mut props = extract_attr(tag_body, "style")
-                .as_deref()
-                .map(parse_cell_style)
-                .unwrap_or_default();
-            if let Some(a) = extract_attr(tag_body, "valign").and_then(|v| vertical_align_from(&v))
-            {
-                props.v_align = a;
-            }
-            let colspan = extract_attr(tag_body, "colspan")
-                .and_then(|v| v.trim().parse::<usize>().ok())
-                .unwrap_or(1)
-                .clamp(1, MAX_COLS - g);
-            let rowspan = extract_attr(tag_body, "rowspan")
-                .and_then(|v| v.trim().parse::<usize>().ok())
-                .unwrap_or(1);
-            if let Some(list) = extract_attr(tag_body, "data-nge-cell") {
-                html_table::read_cell_attrs(&list, inherits, &mut props);
-            }
-            props.grid_span = colspan as u8;
-            if rowspan != 1 {
-                props.v_merge = VMergeRole::Restart;
-                if open.len() < g + 1 {
-                    open.resize_with(g + 1, || None);
-                }
-                open[g] = Some(OpenRowSpan {
-                    rows_left: if rowspan == 0 {
-                        usize::MAX
-                    } else {
-                        rowspan - 1
-                    },
-                    span: colspan as u8,
-                    props: props.clone(),
-                });
-            }
-            cells_out.push(TableCell {
-                props,
-                blocks: if blocks.is_empty() {
-                    vec![Block::Paragraph(Paragraph::default())]
-                } else {
-                    blocks
-                },
-                source_markup: None,
-            });
-            g += colspan;
-        }
-        /* Merges reaching past the row's last cell: fill the gap with
-        plain cells, then cover them. */
-        while let Some(next) = (g..open.len()).find(|&c| open[c].is_some()) {
-            while g < next {
-                cells_out.push(empty_cell(CellProperties::default()));
-                g += 1;
-            }
-            cover(&mut g, &mut cells_out, &mut open);
-        }
-        if cells_out.is_empty() {
-            continue;
-        }
-        max_cols = max_cols.max(g);
-        rows.push(TableRow {
-            props: html_table::read_row_attrs(extract_attr(row_attrs, "data-nge-row").as_deref()),
-            cells: cells_out,
-            source_markup: None,
-        });
-    }
-    if rows.is_empty() {
-        return None;
-    }
-    /* The `<col>` widths when they describe this grid; else an even
-    grid — twips per column = A4 content width / columns (matches
-    `insert_table`'s default). */
-    let grid = parse_col_widths(inner)
-        .filter(|w| w.len() == max_cols)
-        .unwrap_or_else(|| {
-            let per_col = (crate::DEFAULT_A4_CONTENT_TWIPS / max_cols.max(1) as i32).max(720);
-            vec![per_col; max_cols]
-        });
-    Some(Table {
-        grid,
-        props,
-        rows,
-        /* Pasted tables are engine-synthesised — no source bytes. */
-        dirty: true,
-        source_xml: None,
-        body_xml: None,
-        source_markup: None,
-    })
-}
-
 /// Parse an HTML string into a `Vec<Block>` — paragraphs and tables
-/// preserved as the engine block model. Tables surface their cell
-/// shading + borders from inline CSS; nested tables work via recursive
-/// descent. Inline images inside paragraphs are not extracted by this
-/// path — they are picked up by the inner `from_html`'s `<img>`
-/// handling (which fills in `inline_objects` on each Paragraph).
+/// preserved as the engine block model ([`crate::html_reader`]). Tables
+/// surface their cell shading + borders from CSS.
 ///
 /// Issue #378 — the HTML door of the model's nesting bound (`.html` open
 /// and HTML paste both come through here): a table whose cells would sit
-/// deeper than [`crate::MAX_TABLE_NESTING`] cells is not parsed as a grid —
-/// its markup goes through [`from_html`], which keeps the text (one
-/// paragraph per `<tr>`) with an explicit stack. The descent therefore
-/// recurses at most that many levels whatever the input nests, and the
-/// result holds the model invariant.
+/// deeper than [`crate::MAX_TABLE_NESTING`] cells keeps its text (one
+/// paragraph per cell) and not its grid.
 pub fn from_html_blocks(html: &str) -> Vec<Block> {
-    from_html_blocks_in(html, &mut HtmlTarget::pointers_only())
+    from_html_blocks_into(html, &mut HtmlTarget::pointers_only())
 }
 
 /// Issue #579 / #714 — [`from_html_blocks`] for a paste (or a `.html`
@@ -2769,542 +1613,37 @@ pub fn from_html_blocks(html: &str) -> Vec<Block> {
 /// formatted through the target's style cascade. The caller applies
 /// [`HtmlTarget::finish`] to the target before it splices the blocks in.
 pub fn from_html_blocks_into(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Block> {
-    target.read_style_sheets(html);
-    from_html_blocks_in(html, target)
+    adopt_html(html, Source::Fragment, target)
 }
 
-fn from_html_blocks_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Block> {
-    blocks_at(&displayed(html), 0, target)
-}
-
-/// [`from_html_blocks_in`] for markup already `cells` table cells deep.
-fn blocks_at(html: &str, cells: u32, target: &mut HtmlTarget<'_>) -> Vec<Block> {
-    let mut out: Vec<Block> = Vec::new();
-    let mut rest = html;
-    while !rest.is_empty() {
-        match find_open_tag(rest, "table") {
-            Some(idx) => {
-                if idx > 0 {
-                    for p in from_html_in(&rest[..idx], target) {
-                        out.push(Block::Paragraph(p));
+/// Parse an HTML string into styled paragraphs, the ones in table cells
+/// among them; an empty vec when there is no text content.
+pub fn from_html(html: &str) -> Vec<Paragraph> {
+    fn flatten(blocks: Vec<Block>, out: &mut Vec<Paragraph>) {
+        for block in blocks {
+            match block {
+                Block::Paragraph(p) => out.push(p),
+                Block::Table(t) => {
+                    for cell in t.rows.into_iter().flat_map(|row| row.cells) {
+                        flatten(cell.blocks, out);
                     }
                 }
-                match find_close_table(rest, idx) {
-                    Some((_close_start, after_close)) => {
-                        let table_str = &rest[idx..after_close];
-                        if cells >= crate::MAX_TABLE_NESTING {
-                            /* Its cells would sit past the cap: keep the
-                            text, not the grid. */
-                            out.extend(
-                                from_html_in(table_str, target)
-                                    .into_iter()
-                                    .map(Block::Paragraph),
-                            );
-                        } else if let Some(t) = parse_table_html(table_str, cells, target) {
-                            out.push(Block::Table(t));
-                        }
-                        rest = &rest[after_close..];
-                    }
-                    None => {
-                        /* Unclosed table — fall back to paragraph
-                        parsing on the remainder so we don't lose data. */
-                        for p in from_html_in(&rest[idx..], target) {
-                            out.push(Block::Paragraph(p));
-                        }
-                        break;
-                    }
-                }
-            }
-            None => {
-                for p in from_html_in(rest, target) {
-                    out.push(Block::Paragraph(p));
-                }
-                break;
             }
         }
     }
+    let mut out = Vec::new();
+    flatten(from_html_blocks(html), &mut out);
     out
 }
 
-/// One open styling tag on the parser stack.
-struct Frame {
-    tag: String,
-    style: SpanStyle,
-    /// Issue #749 — a `mso-list: Ignore` element: Word's marker text for
-    /// applications without list support; nothing inside it is content.
-    ignore: bool,
-    /// Issue #801 — text copied in a character style the target knows.
-    character: Option<CharStyleSpan>,
-}
-
-/// Issue #749 — the end of Word's "no list support" block starting at
-/// `at` (`<![if !supportLists]>…<![endif]>`, or the comment spelling
-/// `<!--[if !supportLists]-->…<!--[endif]-->`): the marker text Word writes
-/// for applications that draw no list markers. `None` when `at` starts no
-/// such block (any other conditional, `<![if !vml]>`, keeps its content).
-fn support_lists_block_end(html: &str, at: usize) -> Option<usize> {
-    let rest = &html[at..];
-    let (cond_len, end_tag) = if rest.starts_with("<![") {
-        (rest.find(']')? + 1, "<![endif]")
-    } else if rest.starts_with("<!--[") {
-        let close = rest.find("-->")?;
-        /* An opening-only conditional comment: its content follows it. */
-        if find_ci(&rest[..close], "<![endif]").is_some() {
-            return None;
-        }
-        (close, "<!--[endif]")
-    } else {
-        return None;
-    };
-    let cond = &rest[..cond_len];
-    if find_ci(cond, "if").is_none() || find_ci(cond, "supportlists").is_none() {
-        return None;
+fn adopt_html(html: &str, source: Source, target: &mut HtmlTarget<'_>) -> Vec<Block> {
+    let sheets = style_sheets(html);
+    /* Issue #749 — the list levels Word's `@list` rules declare. */
+    if target.numbering.is_some() {
+        target.mso_lists = mso_list_kinds(&sheets);
     }
-    let end = find_ci(&rest[cond_len..], end_tag)? + cond_len;
-    let gt = rest[end..].find('>')?;
-    Some(at + end + gt + 1)
-}
-
-/// One emit-event the parser feeds to the paragraph builder. `Text` is
-/// styled UTF-8, `Object` an inline anchor (image, footnote ref), each with
-/// the link target (issue #714) covering it.
-enum BuilderEvent {
-    Text(String, SpanStyle, Option<String>),
-    Object(InlineObject, Option<String>, SpanStyle),
-}
-
-/// Accumulates the events of one paragraph, then bakes them into a
-/// `Paragraph` with `inline_objects` set in document order.
-#[derive(Default)]
-struct ParaBuilder {
-    events: Vec<BuilderEvent>,
-    /// Issue #981 — the source hides the paragraph's mark: Word writes it as
-    /// an `<o:p>` inside the hidden text.
-    mark_hidden: bool,
-}
-
-impl ParaBuilder {
-    fn push_text(&mut self, text: &str, style: SpanStyle, link: Option<&str>) {
-        /* Issue #467 — an entity (`&#1;`) or a raw control character in
-        pasted / opened markup must not reach the model: repaired, never
-        refused (the user cannot retype a decoded entity). */
-        let text = crate::text_input::sanitize_input_text_lossy(text);
-        if !text.is_empty() {
-            self.events.push(BuilderEvent::Text(
-                text.into_owned(),
-                style,
-                link.map(str::to_string),
-            ));
-        }
-    }
-
-    /// `hides`: it stands in hidden text (issue #981).
-    fn push_object(&mut self, obj: InlineObject, link: Option<String>, hides: bool) {
-        let style = if hides {
-            hidden_text()
-        } else {
-            SpanStyle::default()
-        };
-        self.events.push(BuilderEvent::Object(obj, link, style));
-    }
-
-    fn is_empty(&self) -> bool {
-        self.events.iter().all(|e| match e {
-            /* Issue #599 - inter-tag formatting whitespace is ASCII; a
-            paragraph holding only `&nbsp;` is a blank line the author wrote
-            (Word's clipboard HTML spells every empty paragraph that way),
-            and `str::trim` would drop it as Unicode white space. */
-            BuilderEvent::Text(t, ..) => {
-                t.trim_matches(|c: char| c.is_ascii_whitespace()).is_empty()
-            }
-            BuilderEvent::Object(..) => false,
-        })
-    }
-
-    /// Bake into a `Paragraph`, or `None` when the paragraph holds no
-    /// text or objects (inter-tag whitespace between block elements).
-    fn finish(&mut self) -> Option<Paragraph> {
-        let mark_hidden = std::mem::take(&mut self.mark_hidden);
-        if self.events.is_empty() || self.is_empty() {
-            self.events.clear();
-            return None;
-        }
-        let mut text = String::new();
-        let mut spans: Vec<StyleRun> = Vec::new();
-        let mut inline_objects: Vec<InlineObject> = Vec::new();
-        let mut hyperlinks: Vec<Hyperlink> = Vec::new();
-        /* Issue #714 — a link covers its text and its pictures; adjacent
-        pieces of one link (a style change inside it, a picture in it) are
-        one. */
-        let mut cover = |start: u32, end: u32, link: Option<String>| {
-            let Some(target) = link.filter(|_| start < end) else {
-                return;
-            };
-            match hyperlinks.last_mut() {
-                Some(h) if h.end == start && h.target == target => h.end = end,
-                _ => hyperlinks.push(Hyperlink {
-                    start,
-                    end,
-                    target,
-                    ..Hyperlink::default()
-                }),
-            }
-        };
-        let mut dress = |start: u32, end: u32, style: SpanStyle| {
-            if style == SpanStyle::default() || start == end {
-                return;
-            }
-            match spans.last_mut() {
-                Some(last) if last.end == start && last.style == style => last.end = end,
-                _ => spans.push(StyleRun { start, end, style }),
-            }
-        };
-        for ev in self.events.drain(..) {
-            match ev {
-                BuilderEvent::Text(chunk, style, link) => {
-                    let start = text.len() as u32;
-                    text.push_str(&chunk);
-                    let end = text.len() as u32;
-                    cover(start, end, link);
-                    dress(start, end, style);
-                }
-                BuilderEvent::Object(mut obj, link, style) => {
-                    /* The anchor byte is the OBJECT REPLACEMENT
-                    CHARACTER's start in the running text. */
-                    obj.at = text.len() as u32;
-                    text.push(OBJECT_REPLACE);
-                    cover(obj.at, text.len() as u32, link);
-                    dress(obj.at, text.len() as u32, style);
-                    inline_objects.push(obj);
-                }
-            }
-        }
-        Some(Paragraph {
-            text,
-            spans,
-            props: ParaProperties::default(),
-            list_item: None,
-            resolved_marker: None,
-            resolved_list_indent: None,
-            /* HTML paste creates fresh paragraphs; never inherits source. */
-            dirty: false,
-            source_xml: None,
-            inline_objects,
-            hyperlinks,
-            revisions: Vec::new(),
-            fields: Vec::new(),
-            style_id: None,
-            direct_overrides: ParaProperties::default(),
-            section_end: None,
-            bookmarks: Vec::new(),
-            body_xml: None,
-            source_markup: None,
-            mark_revisions: Vec::new(),
-            mark_style: mark_hidden.then(|| Box::new(hidden_text())),
-        })
-    }
-}
-
-fn hidden_text() -> SpanStyle {
-    SpanStyle {
-        vanish: Some(true),
-        ..SpanStyle::default()
-    }
-}
-
-/// Parse an HTML string into styled paragraphs. Tolerant of unknown and
-/// unclosed tags; returns an empty vec when there is no text content.
-pub fn from_html(html: &str) -> Vec<Paragraph> {
-    from_html_in(&displayed(html), &mut HtmlTarget::pointers_only())
-}
-
-fn from_html_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Paragraph> {
-    let mut paras: Vec<Paragraph> = Vec::new();
-    let mut cur = ParaBuilder::default();
-    let mut stack: Vec<Frame> = Vec::new();
-    /* Issue #339 / #714 — the open block containers and what they declare
-    (direction, alignment, style, list). */
-    let mut frames: Vec<BlockFrame> = Vec::new();
-    /* Issue #714 — the open `<a>` elements' link targets (`None`: an
-    anchor with no admissible `href`). */
-    let mut links: Vec<Option<String>> = Vec::new();
-    let bytes = html.as_bytes();
-    let mut i = 0;
-
-    /* Resolved style = every stacked frame's style merged bottom-to-top;
-    issue #801 — in a character style, that is what the text looks like. */
-    let resolved = |stack: &[Frame]| -> SpanStyle {
-        let look = stack.iter().fold(SpanStyle::default(), |acc, f| {
-            acc.merged_with(f.style.clone())
-        });
-        match stack.iter().rev().find_map(|f| f.character.as_ref()) {
-            Some(style) => style.formatting(&look),
-            None => look,
-        }
-    };
-    let link = |links: &[Option<String>]| links.last().cloned().flatten();
-    /* Issue #981 — whether what comes now is Word's hidden text. */
-    let hides = |stack: &[Frame], frames: &[BlockFrame]| {
-        frames.last().is_some_and(|f| f.hides) || stack.iter().any(|f| f.style.vanish == Some(true))
-    };
-    /* Issue #378 — how many `stack` / `frames` entries are open under each
-    tag name. A close tag naming none of them is ignored WITHOUT scanning
-    the stack: a hostile tower's thousands of `</table>`s, closing cells
-    that pushed frames no `table` ever matched, rescanned every open cell
-    each (quadratic — seconds per 100 KB). A matching close truncates what
-    it scanned, so the scans of matched closes add up to the pushes. */
-    let mut open_styles: HashMap<String, usize> = HashMap::new();
-    let mut open_frames: HashMap<String, usize> = HashMap::new();
-    fn forget<'t>(open: &mut HashMap<String, usize>, gone: impl Iterator<Item = &'t String>) {
-        for tag in gone {
-            if let Some(n) = open.get_mut(tag) {
-                *n = n.saturating_sub(1);
-            }
-        }
-    }
-    let is_open =
-        |open: &HashMap<String, usize>, name: &str| open.get(name).is_some_and(|&n| n > 0);
-
-    /* Issue #749 — how many `mso-list: Ignore` elements are open (a
-    count, like `open_styles`: no stack scan per text chunk). */
-    let mut ignoring = 0usize;
-
-    /* In HTML a `<` opens a tag only in front of a letter, `/`, `!` or `?`:
-    the one in `a < b` is text. */
-    let opens_tag = |at: usize| {
-        html[at + 1..]
-            .starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'))
-    };
-    while i < bytes.len() {
-        if bytes[i] == b'<' && opens_tag(i) {
-            /* Issue #749 — Word's list marker for applications without
-            list support: the engine draws the marker from the numbering. */
-            if let Some(end) = support_lists_block_end(html, i) {
-                i = end;
-                continue;
-            }
-            /* Issue #339 — a comment runs to `-->`, not to the first `>`
-            (Word's conditional comments carry `>` inside). */
-            if html[i..].starts_with("<!--") {
-                match html[i + 4..].find("-->") {
-                    Some(end) => {
-                        i += 4 + end + 3;
-                        continue;
-                    }
-                    None => break,
-                }
-            }
-            let Some(close_rel) = html[i..].find('>') else {
-                break;
-            };
-            let raw = &html[i + 1..i + close_rel];
-            i += close_rel + 1;
-
-            /* Skip CDATA / doctype / processing instructions. */
-            if raw.starts_with('!') || raw.starts_with('?') {
-                continue;
-            }
-            let is_end = raw.starts_with('/');
-            let tag_body = raw.trim_start_matches('/').trim().trim_end_matches('/');
-            let name = tag_body
-                .split([' ', '\t', '\n', '\r'])
-                .next()
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            if name.is_empty() {
-                continue;
-            }
-
-            if is_end {
-                if is_block(&name) {
-                    if let Some(p) = finish_paragraph(&mut cur, &frames, target) {
-                        paras.push(p);
-                    }
-                }
-                /* Pop down to the nearest matching open frame, if any. */
-                if is_open(&open_styles, &name)
-                    && let Some(pos) = stack.iter().rposition(|f| f.tag == name)
-                {
-                    forget(&mut open_styles, stack[pos..].iter().map(|f| &f.tag));
-                    ignoring -= stack[pos..].iter().filter(|f| f.ignore).count();
-                    stack.truncate(pos);
-                }
-                if name == "a" {
-                    links.pop();
-                }
-                if is_open(&open_frames, &name)
-                    && let Some(pos) = frames.iter().rposition(|f| f.tag == name)
-                {
-                    /* A container closing ends its paragraph even when it
-                    is not a paragraph-breaking block itself (`</body>`,
-                    `</ul>`). */
-                    if let Some(p) = finish_paragraph(&mut cur, &frames, target) {
-                        paras.push(p);
-                    }
-                    forget(&mut open_frames, frames[pos..].iter().map(|f| &f.tag));
-                    frames.truncate(pos);
-                }
-            } else {
-                if SKIPPED_ELEMENTS.contains(&name.as_str()) && !raw.ends_with('/') {
-                    match skip_past_close(html, i, &name) {
-                        Some(next) => {
-                            i = next;
-                            continue;
-                        }
-                        None => break,
-                    }
-                }
-                if is_block(&name) {
-                    if let Some(p) = finish_paragraph(&mut cur, &frames, target) {
-                        paras.push(p);
-                    }
-                }
-                if name == "img" {
-                    /* Issue #749 — a picture bullet is marker, not content
-                    (and not a picture the paste left behind). */
-                    if ignoring == 0
-                        && let Some(obj) = parse_img(tag_body, target)
-                    {
-                        cur.push_object(obj, link(&links), hides(&stack, &frames));
-                    }
-                    continue;
-                }
-                /* Issue #860 — a line of ours stands where it was in its
-                paragraph; any other `<hr>` is a paragraph of its own. */
-                if name == "hr" && ignoring == 0 {
-                    let (line, own) = crate::horizontal_line::HorizontalLine::from_html(|a| {
-                        extract_attr(tag_body, a)
-                    });
-                    if !own && let Some(p) = finish_paragraph(&mut cur, &frames, target) {
-                        paras.push(p);
-                    }
-                    cur.push_object(
-                        InlineObject {
-                            at: 0,
-                            kind: InlineKind::HorizontalLine(line),
-                            anchor: None,
-                            source_xml: None,
-                            drawing: None,
-                        },
-                        link(&links),
-                        hides(&stack, &frames),
-                    );
-                    if !own && let Some(p) = finish_paragraph(&mut cur, &frames, target) {
-                        paras.push(p);
-                    }
-                    continue;
-                }
-                if VOID_TAGS.contains(&name.as_str()) {
-                    continue;
-                }
-                /* Issue #858 — a formula of our own copy: the object, and
-                none of the text that stands for it. */
-                if let Some(obj) = target
-                    .formulas
-                    .filter(|_| ignoring == 0 && !raw.ends_with('/'))
-                    .and_then(|read| {
-                        let payload = extract_attr_raw(tag_body, crate::html_math::PAYLOAD)?;
-                        crate::html_math::pasted_formula(payload, read)
-                    })
-                    && let Some(next) = skip_past_close(html, i, &name)
-                {
-                    cur.push_object(obj, link(&links), hides(&stack, &frames));
-                    i = next;
-                    continue;
-                }
-                if name == "o:p" {
-                    cur.mark_hidden |= hides(&stack, &frames);
-                }
-                if name == "a" && !raw.ends_with('/') {
-                    links.push(
-                        extract_attr(tag_body, "href")
-                            .as_deref()
-                            .and_then(safe_link_target)
-                            .map(str::to_string),
-                    );
-                }
-                if is_dir_container(&name) && !raw.ends_with('/') {
-                    /* The new container's content starts a fresh
-                    paragraph under what it declares. */
-                    if let Some(p) = finish_paragraph(&mut cur, &frames, target) {
-                        paras.push(p);
-                    }
-                    /* Implied end tags (HTML's rule for the common case):
-                    a `<p>` closes an open `<p>`, an `<li>` closes the
-                    previous item of its list. */
-                    let implied = match name.as_str() {
-                        "li" => frames
-                            .iter()
-                            .rposition(|f| f.tag == "li" || f.list.is_some())
-                            .filter(|&pos| frames[pos].tag == "li"),
-                        "p" => frames
-                            .len()
-                            .checked_sub(1)
-                            .filter(|&top| frames[top].tag == "p"),
-                        _ => None,
-                    };
-                    if let Some(pos) = implied {
-                        forget(&mut open_frames, frames[pos..].iter().map(|f| &f.tag));
-                        frames.truncate(pos);
-                    }
-                    let mut frame = BlockFrame::open(&name, tag_body);
-                    frame.hides |= frames.last().is_some_and(|f| f.hides);
-                    frames.push(frame);
-                    if let Some((_, Some(num_id))) = frames.last().and_then(|f| f.list) {
-                        target.note_list_id(num_id, tag_body);
-                    }
-                    *open_frames.entry(name.clone()).or_default() += 1;
-                }
-                let ignore = name == "span"
-                    && !raw.ends_with('/')
-                    && extract_attr(tag_body, "style")
-                        .as_deref()
-                        .is_some_and(declares_mso_list_ignore);
-                let mut style = match tag_style(&name, tag_body) {
-                    Some(style) => Some(style),
-                    None if ignore => Some(SpanStyle::default()),
-                    None => None,
-                };
-                /* Issue #981 — Word's hidden text; a block says it for all
-                it holds ([`BlockFrame::hides`]). */
-                if !is_dir_container(&name)
-                    && !raw.ends_with('/')
-                    && tag_hides(tag_body) == Hiding::Text
-                {
-                    style.get_or_insert_default().vanish = Some(true);
-                }
-                if let Some(style) = style {
-                    *open_styles.entry(name.clone()).or_default() += 1;
-                    ignoring += usize::from(ignore);
-                    let character = (name == "span")
-                        .then(|| CharStyleSpan::open(tag_body, target))
-                        .flatten();
-                    stack.push(Frame {
-                        tag: name,
-                        style,
-                        ignore,
-                        character,
-                    });
-                }
-            }
-        } else {
-            let from = i + usize::from(bytes[i] == b'<');
-            let end = html[from..].find('<').map_or(html.len(), |rel| from + rel);
-            if ignoring == 0 {
-                let chunk = collapse_ws(&decode_entities(&html[i..end]));
-                let mut style = resolved(&stack);
-                if hides(&stack, &frames) {
-                    style.vanish = Some(true);
-                }
-                cur.push_text(&chunk, style, link(&links).as_deref());
-            }
-            i = end;
-        }
-    }
-    if let Some(p) = finish_paragraph(&mut cur, &frames, target) {
-        paras.push(p);
-    }
-    paras
+    let sheet = Sheet::new(&sheets);
+    read_html(&displayed(html, &sheet), &sheet, source, target)
 }
 
 /// Issue #339 — a whole HTML document parsed for `OpenDocument`.
@@ -3327,36 +1666,23 @@ pub struct HtmlDocument {
     /// Issue #801 — the character styles its text is in, when there are any
     /// (the opened document takes them: [`crate::DocumentTree::adopt_styles_of`]).
     pub styled: Option<crate::DocumentTree>,
+    /// Issue #805 — the pictures the file has and the document does not
+    /// ([`HtmlAdoption::skipped`]).
+    pub skipped: Vec<(PictureSkip, u32)>,
 }
 
-/// Issue #339 — parse a complete `.html` file: the `<body>` content when
-/// there is one (`<head>` metadata never becomes text either way), through
-/// the same parser the rich paste uses — paragraphs, tables, inline
-/// styles, `dir` / CSS `direction` on block containers. A document-level
-/// `dir` on `<body>` / `<html>` is inherited by every paragraph (table
-/// cells included) that declares none itself; an explicit `dir="auto"`
-/// paragraph inside an RTL body is indistinguishable from an undeclared
-/// one here and inherits too.
+/// Issue #339 — parse a complete `.html` file (`<head>` metadata never
+/// becomes text) through the same parser the rich paste uses — paragraphs,
+/// tables, styles, `dir` / CSS `direction` on block containers. A
+/// document-level `dir` on `<body>` / `<html>` is inherited by every
+/// paragraph (table cells included) that declares none itself; an explicit
+/// `dir="auto"` paragraph inside an RTL body is indistinguishable from an
+/// undeclared one here and inherits too.
 pub fn from_html_document(html: &str) -> HtmlDocument {
-    let tag_dir = |name: &str| -> Option<TextDirection> {
-        let at = find_open_tag(html, name)?;
-        let end = html[at..].find('>')?;
-        declared_direction(&html[at + 1..at + end]).flatten()
-    };
-    let direction = tag_dir("body").or_else(|| tag_dir("html"));
-    let body = match find_open_tag(html, "body") {
-        Some(at) => {
-            let start = html[at..].find('>').map_or(html.len(), |gt| at + gt + 1);
-            let end = rfind_ci(&html[start..], "</body").map_or(html.len(), |e| start + e);
-            &html[start..end]
-        }
-        None => html,
-    };
+    let direction = page_direction(html);
     let empty = crate::DocumentTree::from_blocks(Vec::new());
     let mut target = HtmlTarget::new(&empty);
-    /* Issue #749 — the `<style>` sheets sit in the `<head>`. */
-    target.read_style_sheets(html);
-    let mut blocks = from_html_blocks_in(body, &mut target);
+    let mut blocks = adopt_html(html, Source::Page(direction), &mut target);
     if let Some(d) = direction {
         for b in &mut blocks {
             inherit_direction(b, d);
@@ -3369,7 +1695,31 @@ pub fn from_html_document(html: &str) -> HtmlDocument {
         media: adopted.media,
         numbering: adopted.numbering.unwrap_or_default(),
         styled: adopted.styled,
+        skipped: adopted.skipped,
     }
+}
+
+/// What `<body>`, else `<html>`, says about the direction of the page.
+fn page_direction(html: &str) -> Option<TextDirection> {
+    let mut says = [None; 2];
+    let mut at = 0;
+    while let Some(tag) = next_tag(html, at) {
+        at = tag.after;
+        let page = match tag.name.as_ref() {
+            "html" => 0,
+            "body" => 1,
+            _ => continue,
+        };
+        if tag.end {
+            continue;
+        }
+        let css = attr(tag.body, "style").unwrap_or_default();
+        says[page] = declared_direction(tag.body, &css);
+        if page == 1 {
+            break;
+        }
+    }
+    says[1].or(says[0]).flatten()
 }
 
 /// Give every paragraph in `block` (recursively through table cells) that
@@ -3397,7 +1747,11 @@ fn inherit_direction(block: &mut Block, dir: TextDirection) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::RowProperties;
+    use crate::html_tags::decode_entities;
+    use crate::{
+        Alignment, BorderStroke, BorderStyle, CellBorders, CellProperties, Hyperlink,
+        ParaProperties, RowProperties, StyleRun, TableCell, TableProperties, TableRow, VMergeRole,
+    };
 
     fn red() -> [u8; 4] {
         [255, 0, 0, 255]
@@ -3459,6 +1813,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         assert_eq!(to_html(&[p]), "<p>hello</p>");
@@ -3561,6 +1916,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         assert_eq!(to_html(&[p]), "<p>a &lt; b &amp; c</p>");
@@ -3596,6 +1952,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         assert_eq!(
@@ -3634,6 +1991,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         }];
         let parsed = from_html(&to_html(&original));
@@ -3790,7 +2148,7 @@ mod tests {
 
     /// Issue #599 - `&nbsp;` is U+00A0 in every spelling (named, decimal,
     /// hex), never an ASCII space: the named entity used to decode to U+0020
-    /// and `collapse_ws` then merged a run of them into one.
+    /// and a run of them became one.
     #[test]
     fn nbsp_decodes_to_u00a0_in_every_spelling() {
         assert_eq!(decode_entities("&nbsp;"), "\u{a0}");
@@ -3805,17 +2163,6 @@ mod tests {
         /* HTML entity names are case-sensitive: `&NBSP;` is no entity here
         (the unknown-entity rule keeps its `&`). */
         assert_eq!(decode_entities("&NBSP;"), "&NBSP;");
-    }
-
-    /// Issue #599 - `collapse_ws` collapses ASCII whitespace only: a no-break
-    /// space (and any other Unicode space) is content.
-    #[test]
-    fn collapse_ws_leaves_no_break_spaces_alone() {
-        assert_eq!(collapse_ws("a \n\t b"), "a b");
-        assert_eq!(collapse_ws("a\u{a0}\u{a0}\u{a0}b"), "a\u{a0}\u{a0}\u{a0}b");
-        /* An ASCII space next to a no-break one stays two characters. */
-        assert_eq!(collapse_ws("a \u{a0} b"), "a \u{a0} b");
-        assert_eq!(collapse_ws("a\u{2003}\u{2003}b"), "a\u{2003}\u{2003}b");
     }
 
     fn only_text(p: &Paragraph) -> &str {
@@ -3850,10 +2197,11 @@ mod tests {
     }
 
     /// Issue #599 - a paragraph (or cell) holding ONLY `&nbsp;` is a blank
-    /// line the author wrote - Word's clipboard HTML spells every empty
-    /// paragraph `<p><o:p>&nbsp;</o:p></p>` - not inter-tag whitespace, so it
-    /// is kept (as a browser keeps it); a paragraph of ASCII whitespace alone
-    /// is still dropped.
+    /// line the author wrote, not inter-tag whitespace, so it is kept (as a
+    /// browser keeps it); a paragraph of ASCII whitespace alone is still
+    /// dropped. Word's clipboard HTML spells every empty paragraph
+    /// `<p><o:p>&nbsp;</o:p></p>`: what is in an `<o:p>` is the mark's (issue
+    /// #1038), the paragraph is empty.
     #[test]
     fn a_paragraph_holding_only_nbsp_is_kept() {
         let p = from_html("<p>one</p><p>&nbsp;</p><p>two</p>");
@@ -3862,7 +2210,7 @@ mod tests {
 
         let p = from_html("<p class=MsoNormal><o:p>&nbsp;</o:p></p>");
         assert_eq!(p.len(), 1);
-        assert_eq!(only_text(&p[0]), "\u{a0}");
+        assert_eq!(only_text(&p[0]), "");
 
         /* ASCII-whitespace-only paragraphs are formatting, not content. */
         assert!(from_html("<p> </p><p>\n\t</p>").is_empty());
@@ -3898,13 +2246,13 @@ mod tests {
         assert_eq!(texts, ["a\u{a0}\u{a0}b", "\u{a0}"]);
     }
 
-    /// Issue #592 (audit sibling) - `parse_css_color` sliced a hex colour by
+    /// Issue #592 (audit sibling) - the colour reader sliced a hex colour by
     /// byte index after checking its BYTE length, so a multi-byte character
     /// in a `#...` colour of 3 or 6 bytes (`#` + e-acute + `a`) put a slice
     /// inside a scalar and panicked the same way. A pasted `style="color:..."`
     /// or `<font color>` reaches it.
     #[test]
-    fn parse_css_color_non_ascii_hex_is_no_colour_not_a_panic() {
+    fn a_non_ascii_hex_colour_is_no_colour_not_a_panic() {
         for v in [
             "#\u{e9}a",
             "#a\u{e9}",
@@ -3914,10 +2262,13 @@ mod tests {
             "#\u{1f600}\u{1f600}",
             "#ab\u{e9}",
         ] {
-            assert_eq!(parse_css_color(v), None, "{v:?}");
+            assert_eq!(css_color_value(v).flatten(), None, "{v:?}");
         }
-        assert_eq!(parse_css_color("#abc"), Some([170, 187, 204, 255]));
-        assert_eq!(parse_css_color("#ff0000"), Some([255, 0, 0, 255]));
+        assert_eq!(
+            css_color_value("#abc").flatten(),
+            Some([170, 187, 204, 255])
+        );
+        assert_eq!(css_color_value("#ff0000").flatten(), Some([255, 0, 0, 255]));
         let parsed = from_html(
             "<p><span style=\"color:#\u{e9}a\">x</span><font color=\"#\u{e9}a\">y</font></p>",
         );
@@ -4007,10 +2358,11 @@ mod tests {
     /// Round-trip the cell shading + top-border through HTML and back.
     /// Issue #503 (residue): a pasted border width lands inside Word's
     /// 1/4 pt ..= 6 pt (2..=48 eighths of a point) whatever the CSS says -
-    /// hostile numbers clamp, a non-finite one is no width (the default).
+    /// hostile numbers clamp, what is no length is no width (CSS `medium`),
+    /// and a line of no width is none.
     #[test]
     fn pasted_border_widths_clamp_into_words_range() {
-        let width = |css: &str| -> u16 {
+        let width = |css: &str| -> Option<u16> {
             let html = format!(
                 r#"<table><tr><td style="border-top:{css} solid #000">c</td></tr></table>"#
             );
@@ -4024,21 +2376,18 @@ mod tests {
                 .as_ref()
                 .and_then(|b| b.top.as_ref())
                 .map(|s| s.size_eighth_pt)
-                .unwrap_or_else(|| panic!("a top stroke for {css}"))
         };
-        assert_eq!(width("1px"), 6);
-        assert_eq!(width("8px"), 48, "6 pt itself");
-        assert_eq!(width("8.2px"), 48, "49 eighths -> 48");
-        assert_eq!(width("1e30px"), 48);
-        assert_eq!(width("99999px"), 48);
-        assert_eq!(width("0px"), 2, "a drawn line is at least 1/4 pt");
-        assert_eq!(width("0.01px"), 2);
-        assert_eq!(width("-5px"), 2);
-        /* A non-finite number is no width: the 4-eighth default. */
-        assert_eq!(width("NaNpx"), 4);
-        assert_eq!(width("infpx"), 4);
-        assert_eq!(css_px_to_eighth_pt(f32::MAX), 48);
-        assert_eq!(css_px_to_eighth_pt(f32::MIN), 2);
+        assert_eq!(width("1px"), Some(6));
+        assert_eq!(width("8px"), Some(48), "6 pt itself");
+        assert_eq!(width("8.2px"), Some(48), "49 eighths -> 48");
+        assert_eq!(width("1e30px"), Some(48));
+        assert_eq!(width("99999px"), Some(48));
+        assert_eq!(width("0px"), None);
+        assert_eq!(width("0"), None);
+        assert_eq!(width("0.01px"), Some(2), "a drawn line is at least 1/4 pt");
+        for none in ["-5px", "NaNpx", "infpx", "x"] {
+            assert_eq!(width(none), Some(18), "{none}");
+        }
     }
 
     /// Shading and the OOXML border eighth-point stroke survive within
@@ -4106,6 +2455,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         let html = to_html(&[p]);
@@ -4365,7 +2715,7 @@ mod tests {
     }
 
     /// Issue #579 — the clipboard's plain text leaves a picture's sentinel
-    /// out and keeps every other object's.
+    /// out, the text of a range has every one.
     #[test]
     fn clipboard_plain_text_has_no_picture_sentinel() {
         let mut p = para_with_picture("nge_img_1");
@@ -4389,7 +2739,7 @@ mod tests {
         let plain = |s: crate::LogicalPos, e: crate::LogicalPos| {
             doc.targets_plain_text(&doc.range_targets(&s, &e))
         };
-        assert_eq!(plain(at(0, 0), at(1, 5)), "ab\u{FFFC}\nab");
+        assert_eq!(plain(at(0, 0), at(1, 5)), "ab\t\nab");
         assert_eq!(doc.text_range(at(0, 0), at(0, 4)), "a\u{FFFC}");
         assert_eq!(plain(at(0, 1), at(0, 4)), "");
     }
@@ -4649,7 +2999,9 @@ mod tests {
         let html = to_html(&[p]);
         assert_eq!(
             html,
-            "<p><span style=\"font-family:&quot;A\\&quot;B&lt;&#39;&amp;&quot;;\">x</span></p>"
+            "<p><span style=\"font-family:&quot;A\\&quot;B&lt;&#39;&amp;&quot;;\">x</span>\
+             <o:p></o:p></p>",
+            "the mark is not in that font"
         );
     }
 
@@ -4716,14 +3068,16 @@ mod tests {
             html,
             format!(
                 "<h2 data-nge-style=\"Heading2\">Title</h2>\
-                 <ul data-nge-list=\"{bullets}\" data-nge-list-id=\"{bullets_id}\">\
+                 <ul dir=\"rtl\" data-nge-list=\"{bullets}\" data-nge-list-id=\"{bullets_id}\">\
                  <li dir=\"rtl\" style=\"text-align:center\">one\
-                 <ul data-nge-list=\"{bullets}\"><li style=\"list-style-type:none\">\
+                 <ul dir=\"ltr\" data-nge-list=\"{bullets}\">\
+                 <li style=\"list-style-type:none\">\
                  <ul data-nge-list=\"{bullets}\"><li>deep</li></ul></li></ul>\
-                 </li><li>two</li></ul>\
+                 </li><li dir=\"ltr\" data-nge-no-dir=\"1\">two</li></ul>\
                  <ol data-nge-list=\"{numbers}\" data-nge-list-id=\"{numbers_id}\">\
                  <li>n1</li></ol>\
-                 <p><a href=\"https://example.com/a?b=1&amp;c=2\">go</a> bad</p>"
+                 <p><a href=\"https://example.com/a?b=1&amp;c=2\" \
+                 style=\"color:inherit;text-decoration:none\">go</a> bad</p>"
             )
         );
     }
@@ -5022,11 +3376,11 @@ mod tests {
     fn a_merged_table_round_trips_through_html() {
         let t = merged_table();
         let html = to_html_blocks(&[Block::Table(t.clone())]);
-        assert!(html.contains("<td colspan=\"2\">"), "{html}");
-        assert!(
-            html.contains("<td rowspan=\"3\" style=\"vertical-align:middle;\">"),
-            "{html}"
-        );
+        let look = |v: &str| format!("style=\"vertical-align:{v};padding:0pt 5.4pt 0pt 5.4pt;\">");
+        let wide = format!("<td colspan=\"2\" {}", look("top"));
+        assert!(html.contains(&wide), "{html}");
+        let tall = format!("<td rowspan=\"3\" {}", look("middle"));
+        assert!(html.contains(&tall), "{html}");
         assert_eq!(
             html.matches("<td").count(),
             8,
@@ -5140,19 +3494,22 @@ mod tests {
         assert_eq!(crate::max_cell_depth(&at_cap), crate::MAX_TABLE_NESTING);
     }
 
-    /// Issue #374 / #378 — the table scanners are linear: the tag finder no
-    /// longer lowercases the rest of the input per call. Spelling and
-    /// boundaries are unchanged.
+    /// Issue #374 / #378 — a tag is found by its whole name in any spelling,
+    /// one the input ends in is none, and many sibling tables are read in one
+    /// pass.
     #[test]
-    fn the_table_scanners_match_tags_case_insensitively_on_a_name_boundary() {
-        assert_eq!(find_open_tag("ab<TaBlE x>", "table"), Some(2));
-        assert_eq!(find_open_tag("<tablex><table/>", "table"), Some(8));
-        assert_eq!(find_open_tag("<table", "table"), Some(0));
-        assert_eq!(find_open_tag("<tab", "table"), None);
-        let s = "<table><TABLE>x</Table></table>tail";
-        assert_eq!(find_close_table(s, 0), Some((23, 31)));
-        assert_eq!(find_close_table("<table><table></table>", 0), None);
-        /* Many sibling tables: one pass each, the whole paste linear. */
+    fn table_tags_are_matched_by_name_in_one_pass() {
+        let tables = |html: &str| {
+            let blocks = from_html_blocks(html);
+            blocks
+                .iter()
+                .filter(|b| matches!(b, Block::Table(_)))
+                .count()
+        };
+        assert_eq!(tables("ab<TaBlE x><tr><td>c</Table>tail"), 1);
+        assert_eq!(tables("<tablex><tr><td>c</tablex>"), 0);
+        assert_eq!(tables("<p>c</p><table"), 0);
+        assert_eq!(tables("<p>c</p><tab"), 0);
         let siblings = "<table><tr><td>c</td></tr></table>".repeat(20_000);
         assert_eq!(from_html_blocks(&siblings).len(), 20_000);
     }

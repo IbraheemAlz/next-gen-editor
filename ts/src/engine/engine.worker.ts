@@ -12,13 +12,14 @@ import {
     openEventLog,
     setActiveLogDb,
     appendCommand,
+    archiveLog,
     persistSnapshot,
     writeCleanMarker,
     loadCleanMarker,
     writeJournalGap,
     clearJournalGap,
 } from './event-log';
-import { nextCleanState } from './clean-state';
+import { foldReply, foldWritten, type CleanMark } from './clean-state';
 import { refuseIllFormedText } from './text-guard';
 import {
     buildCheckpointState,
@@ -138,7 +139,15 @@ type ClientCommandMsg = {
     /** Issues #793 / #751 - the time the command was issued, for one that
      *  evaluates DATE / TIME fields (`render-clock.ts`). */
     clock?: RenderClock;
+    /** Issue #895 - a save whose bytes are still to be written into a file:
+     *  the document counts as saved once `SAVE_WRITTEN` names it. */
+    forFile?: true;
 };
+/* Issue #895 - the file of save `save` (its request id) is on the disk. */
+type SaveWrittenMsg = { id: number; type: 'SAVE_WRITTEN'; save: number };
+/* Issue #1022 - copy this session into the archive ring: another document is
+   about to take its place, and all that was saved of it is a download. */
+type SetAsideMsg = { id: number; type: 'SET_ASIDE' };
 /* Phase 8a — side-channel snapshot request. The reply carries the array
    the engine's `comments_snapshot()` wasm method returns; the TS shell
    feeds it into the comments sidebar signal. */
@@ -196,6 +205,8 @@ type Msg =
     | ProbePageInkMsg
     | ProbePagePixelsMsg
     | ForceContextLossMsg
+    | SaveWrittenMsg
+    | SetAsideMsg
     | RetireMsg;
 
 const LATIN_ID = 'liberation-sans';
@@ -223,7 +234,7 @@ let logSequence = 0;
 /* Issue #388 - whether the document equals what the user last saved (or
    opened / seeded); mirrored into the event log's `clean` marker so a
    later boot can offer an unsaved session back. */
-let cleanState = true;
+let cleanMark: CleanMark = { clean: true };
 const SNAPSHOT_EVERY = 200;
 /* Issue #85 — idle snapshot cadence: this long after the last logged
    command, with commands outstanding since the last snapshot, a snapshot
@@ -391,15 +402,16 @@ function readPixels(
     });
 }
 
-/* Issue #194 — the engine `document_mutation_seq` the last accessibility
-   delta was broadcast for. A fresh engine (INIT, crash recovery — a new
-   worker every time) starts at 0, matching this. */
-let broadcastMutationSeq = 0;
+/* Issue #194 — the engine `page_text_seq` the last accessibility delta was
+   broadcast for: it moves with the document and, issue #47, with the review
+   view, which shows another text of it. A fresh engine (INIT, crash recovery
+   — a new worker every time) starts at 0, matching this. */
+let broadcastPageSeq = 0;
 
 /* Issue #231 — the engine `paint_geometry_seq` the last synthetic
    `Painted` side-channel was broadcast for. Tracked separately from
-   `broadcastMutationSeq` because a zoom / device-scale / expand-layout
-   repaint moves this WITHOUT moving that one (the document didn't
+   `broadcastPageSeq` because a zoom / device-scale / expand-layout
+   repaint moves this WITHOUT moving that one (the text didn't
    change). A fresh engine (INIT, crash recovery) starts at 0, matching
    this. */
 let broadcastGeometrySeq = 0;
@@ -409,6 +421,9 @@ let broadcastGeometrySeq = 0;
    exactly once after the last comment is deleted. A fresh worker (INIT,
    crash recovery) starts with nothing on screen. */
 let broadcastHadHighlights = false;
+
+/* Issue #47 — the same for the bars beside changed lines. */
+let broadcastHadChangeBars = false;
 
 /* Highest `version` seen on a real `Painted` event — synthetic paint-dims
    broadcasts reuse it so `paintVersion` consumers never see a reset to 0. */
@@ -1511,6 +1526,9 @@ async function handleInit(msg: InitMsg): Promise<void> {
             break;
     }
     self.postMessage({ type: 'PAINT_RESULT', event: paintEvt });
+    /* Issue #958 — the picture leaves the worker at the end of its next
+       frame; in the frame after that it is out. */
+    for (let i = 0; i < 2; i++) await new Promise((r) => self.requestAnimationFrame(r));
     self.postMessage({ type: 'IDLE' });
 }
 
@@ -1576,7 +1594,7 @@ async function handleClientInit(msg: ClientInitMsg): Promise<void> {
         watchSurface(0, msg.canvas);
         if (msg.logDb) setActiveLogDb(msg.logDb);
         await openEventLog(msg.documentId);
-        cleanState = true;
+        cleanMark = { clean: true };
         snap.committedPackageHash = undefined;
         snap.pendingPackage = undefined;
         /* Issue #268 — the session's first snapshot is its pinned base. */
@@ -1633,7 +1651,7 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
         logSequence = msg.lastSeq;
         trapAfterCommands = null;
         /* Issue #388 - the recovered log keeps its own marker. */
-        cleanState = (await loadCleanMarker().catch(() => undefined)) !== false;
+        cleanMark = { clean: (await loadCleanMarker().catch(() => undefined)) !== false };
         /* Issue #85 — base snapshot + replayed tail, inside the engine.
            Issue #241 — the candidates are tried newest first: a snapshot
            that does not restore (unreadable row) falls back to the next
@@ -1764,13 +1782,13 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
             if (delta.type === 'ACCESSIBILITY_TREE_DELTA') {
                 self.postMessage({ evt: delta });
                 /* Issue #194 — the replace covers every replayed edit. */
-                broadcastMutationSeq = engine.document_mutation_seq();
+                broadcastPageSeq = engine.page_text_seq();
                 /* Issue #231 — same idea for the geometry counter: whatever
                    repainting the replay itself triggered is already
                    reflected in the state the shell just rebuilt from. */
                 broadcastGeometrySeq = engine.paint_geometry_seq();
                 /* Issue #387 — the restored document's comment ranges. */
-                broadcastCommentHighlights();
+                broadcastPageMarks();
             }
         }
         /* Issue #268 — a pinned base restored WITHOUT its (pruned) tail:
@@ -1858,10 +1876,19 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
         if (msg.cmd.type === 'CLOSE_DOCUMENT' && evt.type !== 'ERROR') {
             self.postMessage({ evt: { type: 'DOCUMENT_CLOSED' } satisfies Event });
         }
-        self.postMessage({ id: msg.id, ok: true, evt, elapsed, documentChanged });
+        self.postMessage({
+            id: msg.id,
+            ok: true,
+            evt,
+            elapsed,
+            documentChanged,
+            ...(msg.forFile ? { forFile: true } : {}),
+        });
         /* Issue #388 - fold the command into the clean marker (off the
            critical path, queued ahead of this command's log row). */
-        noteCleanState(msg.cmd, evt, documentChanged);
+        noteCleanMark(
+            foldReply(cleanMark, msg.cmd, evt, documentChanged, msg.forFile ? msg.id : undefined),
+        );
         /* D2.8 backpressure (PHASE_2_BRIDGE_MEMORY.md §12 risk 5): persist to
            the event log OFF the critical path. The RPC response is already
            sent, so event-log latency never throttles command throughput. */
@@ -1925,14 +1952,14 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
            Issue #194 — "was this a mutation?" is the ENGINE's answer, not a
            hand-kept list of command types (that list drifted: styles, lists,
            header/footer + note edits, fields, sections, table properties,
-           image moves, TOC… never refreshed the mirror). The engine bumps
-           `document_mutation_seq` once per command that changed the
-           document; comparing it to the last value we broadcast for also
+           image moves, TOC… never refreshed the mirror). The engine moves
+           `page_text_seq` once per command that changed the text on the
+           page; comparing it to the last value we broadcast for also
            catches worker-internal dispatches (boot, render date) that
            restamped the document between client commands. */
-        const mutationSeq = engine.document_mutation_seq();
-        if (mutationSeq !== broadcastMutationSeq) {
-            broadcastMutationSeq = mutationSeq;
+        const pageSeq = engine.page_text_seq();
+        if (pageSeq !== broadcastPageSeq) {
+            broadcastPageSeq = pageSeq;
             const delta = await dispatch({ type: 'REQUEST_ACCESSIBILITY_DELTA' } as Command);
             self.postMessage({ evt: delta });
             /* Bug-fix sprint after Phase 8b — every mutating command rendered
@@ -1945,16 +1972,16 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
             broadcastPaintDims();
             broadcastGeometrySeq = engine.paint_geometry_seq();
             /* Issue #387 — the commented ranges moved with the edit. */
-            broadcastCommentHighlights();
+            broadcastPageMarks();
         } else {
             /* Issue #231 — `SET_ZOOM` / `SET_DEVICE_SCALE` (and, via
                `ExpandLayout`'s own `RequestPaint`, `EXPAND_LAYOUT`) repaint
                a fresh `page_tops` / `page_heights` / `document_height`
-               WITHOUT mutating the document, so the `mutationSeq` gate
+               WITHOUT mutating the document, so the `pageSeq` gate
                above never fires for them and the overlays + page geometry
                stayed stale until the next real edit. `paint_geometry_seq`
                is the engine's own "a repaint just happened" counter,
-               independent of `document_mutation_seq` (see
+               independent of `page_text_seq` (see
                `Engine::paint_geometry_seq`); broadcast whenever it moved.
                No accessibility delta here — the document's text didn't
                change, only its painted scale / laid-out extent. */
@@ -1970,7 +1997,7 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
                     broadcastPaintDims();
                 }
                 /* Issue #387 — a zoom / expand repaint moves every rect. */
-                broadcastCommentHighlights();
+                broadcastPageMarks();
             }
         }
         /* Issue #557 — a command that replaced the document without
@@ -2106,6 +2133,30 @@ function broadcastCommentHighlights(): void {
     }
 }
 
+/** Issue #47 — post the bars beside changed lines (`Event::ChangeBars`), once
+ *  more, empty, when the last one goes. */
+function broadcastChangeBars(): void {
+    if (!engine) return;
+    try {
+        const evt = engine.change_bars() as Event | undefined;
+        if (evt) {
+            self.postMessage({ evt });
+        } else if (broadcastHadChangeBars) {
+            const cleared: Event = { type: 'CHANGE_BARS', bars: [] };
+            self.postMessage({ evt: cleared });
+        }
+        broadcastHadChangeBars = evt !== undefined;
+    } catch (e: unknown) {
+        console.warn('[worker] change_bars broadcast failed', e);
+    }
+}
+
+/** What lies over the pages and moves with their text. */
+function broadcastPageMarks(): void {
+    broadcastCommentHighlights();
+    broadcastChangeBars();
+}
+
 /** Issue #763 - a `LOAD_FONT` whose repaint has not run yet. */
 let facesChanged = false;
 
@@ -2182,11 +2233,11 @@ async function decodeAndRegisterMedia(): Promise<number> {
 }
 
 /** Issue #388 - persist a change of the document's clean state. */
-function noteCleanState(cmd: Command, evt: Event, documentChanged: boolean): void {
-    const next = nextCleanState(cleanState, cmd, evt, documentChanged);
-    if (next === cleanState) return;
-    cleanState = next;
-    const write = writeCleanMarker(next).catch((e: unknown) =>
+function noteCleanMark(next: CleanMark): void {
+    const { clean } = cleanMark;
+    cleanMark = next;
+    if (next.clean === clean) return;
+    const write = writeCleanMarker(next.clean).catch((e: unknown) =>
         console.warn('[worker] clean marker not persisted', e),
     );
     pendingLogWrites = pendingLogWrites.then(() => write);
@@ -2439,6 +2490,32 @@ self.onmessage = (ev: MessageEvent<Msg>): void => {
             try {
                 const snapshot = engine.revisions_snapshot();
                 self.postMessage({ id: msg.id, ok: true, revisions: snapshot });
+            } catch (e: unknown) {
+                replyError(msg.id, e);
+            }
+        });
+        return;
+    }
+
+    /* Issue #895 - queued: an edit sent before the file was done is folded
+       before it, so a file that is older than the document cleans nothing. */
+    if (msg.type === 'SAVE_WRITTEN') {
+        void enqueue(async () => {
+            noteCleanMark(foldWritten(cleanMark, msg.save));
+            self.postMessage({ id: msg.id, ok: true });
+        });
+        return;
+    }
+
+    /* Issue #1022 - queued, so the copy holds every command sent before. */
+    if (msg.type === 'SET_ASIDE') {
+        void enqueue(async () => {
+            try {
+                /* As for a retirement: what is still on its way to the log. */
+                await pendingLogWrites;
+                if (journal.size > 0) await journal.drain();
+                const aside = await archiveLog(undefined, { replaced: true });
+                self.postMessage({ id: msg.id, ok: true, aside });
             } catch (e: unknown) {
                 replyError(msg.id, e);
             }

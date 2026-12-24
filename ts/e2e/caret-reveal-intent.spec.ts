@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, burst, scrollViewportTo, settle, viewportScroll } from './helpers/editor';
+import { boot, burst, scrollViewportTo, viewAtRest, viewportScroll } from './helpers/editor';
 
 /* Issue #486 - the caret reveal (#387) is the CONSEQUENCE of a keyboard /
  * programmatic caret move; it must never undo a scroll the user made after
@@ -47,17 +47,6 @@ const caretAt = (idx: number) => ({
     caret: top(idx, 0),
 });
 
-/** Two frames plus a timer queued after the reveal's 120 ms fallback: by
- *  then any pending reveal pass has run. */
-async function afterReveal(page: Page): Promise<void> {
-    await page.evaluate(
-        () =>
-            new Promise<void>((resolve) =>
-                requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 250))),
-            ),
-    );
-}
-
 async function scrollTop(page: Page): Promise<number> {
     return (await viewportScroll(page)).scrollTop;
 }
@@ -77,8 +66,7 @@ async function bootLongDoc(page: Page): Promise<void> {
     await boot(page);
     await openLongDoc(page);
     await page.evaluate((c) => (window as any).__dispatch(c), caretAt(0));
-    await settle(page);
-    await afterReveal(page);
+    await viewAtRest(page);
     expect(await scrollTop(page)).toBe(0);
 }
 
@@ -93,8 +81,7 @@ test('a wheel flick right after a key press (before the engine replies) is not u
        then far above the view, which is exactly where the old reveal pulled
        it back to. */
     await burst(page, [{ key: 'ArrowDown' }, { wheel: { dy: 700 } }]);
-    await settle(page);
-    await afterReveal(page);
+    await viewAtRest(page);
 
     expect(await scrollTop(page)).toBeGreaterThanOrEqual(600);
     expect(await caretVisible(page)).toBe(false);
@@ -113,15 +100,12 @@ test('a scroll made right after a selection reply (before the next frame) stands
     /* A programmatic move to paragraph 1 reveals it (the view goes back up);
        the scroll the page makes in the continuation of the awaited reply -
        after the selection event, before the frame - is the later word. */
-    const final = await page.evaluate(async (cmd) => {
-        const v = document.querySelector<HTMLElement>('.editor-viewport')!;
+    await page.evaluate(async (cmd) => {
         await (window as any).__dispatch(cmd);
-        v.scrollTop = 900;
-        await new Promise<void>((resolve) =>
-            requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 250))),
-        );
-        return v.scrollTop;
+        document.querySelector<HTMLElement>('.editor-viewport')!.scrollTop = 900;
     }, caretAt(1));
+    await viewAtRest(page);
+    const final = await scrollTop(page);
 
     expect(far.scrollTop).toBeGreaterThanOrEqual(899);
     expect(final).toBeGreaterThanOrEqual(850);
@@ -136,8 +120,7 @@ test('a wheel flick BEFORE the key press does not suppress the reveal; the keybo
     /* The user scrolled away, then pressed a key: the key is the later word
        and brings the caret back into view. */
     await burst(page, [{ wheel: { dy: 700 } }, { key: 'ArrowDown' }]);
-    await settle(page);
-    await afterReveal(page);
+    await viewAtRest(page);
 
     await expect.poll(() => caretVisible(page), { timeout: 10_000 }).toBe(true);
     expect(await scrollTop(page)).toBeLessThan(200);

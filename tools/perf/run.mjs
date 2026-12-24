@@ -6,6 +6,7 @@
  *   - cold start to first paint
  *   - insert char @ caret, p95 over 100 keystrokes (one-page seeded document)
  *   - open a 50-page .docx
+ *   - 1 000 commands in one burst (the D2.8 gate, issue #956)
  *
  * plus, issue #379, the table-heavy repaint: open
  * `tests/perf/tables-30p.docx` (30 three-deep nested autofit tables,
@@ -83,8 +84,11 @@ const BUDGETS = {
        round-trips through a worker via Transferable in < 50 ms. Moved out of
        `ts/e2e/sab-transfer.spec.ts` (now a functional smoke) for the same
        reason as `workerBootMs`. */
-    'tier-1': { coldStartMs: 3000, workerBootMs: 500, sabTransferMs: 50, insertP95Ms: 8, openDocMs: 1000 },
-    'tier-2': { coldStartMs: 8000, workerBootMs: 500, sabTransferMs: 50, insertP95Ms: 16, openDocMs: 2500 },
+    /* `commandBurstMs` = D2.8 exit gate (issue #956): 1 000 commands sent in
+       one burst are answered in < 1 s, best of COMMAND_BURSTS.
+       `ts/e2e/rpc-throughput.spec.ts` keeps the functional half. */
+    'tier-1': { coldStartMs: 3000, workerBootMs: 500, sabTransferMs: 50, commandBurstMs: 1000, insertP95Ms: 8, openDocMs: 1000 },
+    'tier-2': { coldStartMs: 8000, workerBootMs: 500, sabTransferMs: 50, commandBurstMs: 1000, insertP95Ms: 16, openDocMs: 2500 },
 };
 const budget = BUDGETS[hardware];
 if (!budget) {
@@ -93,6 +97,7 @@ if (!budget) {
 }
 
 const INSERT_KEYSTROKES = 100;
+const COMMAND_BURSTS = 5;
 /* Issue #476 - the pages `tests/perf/50p.docx` must lay out to, and how far
    it may drift before the "open a 50-page document" metric stops meaning
    that. */
@@ -210,6 +215,7 @@ const browser = await chromium.launch({ headless: true, channel: 'chrome' });
 let coldStartMs = 0;
 let workerBootMs = null;
 let sab = null;
+let burstMs = [];
 let samples = [];
 let openDocMs = null;
 let openDocPages = null;
@@ -262,6 +268,17 @@ try {
             worker.terminate();
         }
     });
+
+    /* --- D2.8: 1 000 commands in one burst (issue #956) --- */
+    burstMs = await page.evaluate(async (bursts) => {
+        const out = [];
+        for (let i = 0; i < bursts; i++) {
+            const start = performance.now();
+            await Promise.all(Array.from({ length: 1000 }, () => window.__dispatch({ type: 'PING' })));
+            out.push(performance.now() - start);
+        }
+        return out;
+    }, COMMAND_BURSTS);
 
     /* --- Insert char @ caret, p95 (one-page seeded document) --- */
     samples = await page.evaluate(async (n) => {
@@ -379,6 +396,11 @@ console.log(
         `${sab === null ? 'NOT REPORTED' : `${sab.ms.toFixed(1)} ms${sab.ok ? '' : ' (NOT ZERO-COPY)'}`} ` +
         `(budget ${budget.sabTransferMs} ms)`,
 );
+const bestBurstMs = Math.min(...burstMs);
+console.log(
+    `[perf] 1000 commands in a burst  : ${bestBurstMs.toFixed(1)} ms, best of ${burstMs.length} ` +
+        `(budget ${budget.commandBurstMs} ms)`,
+);
 console.log(
     `[perf] insert @ caret x${INSERT_KEYSTROKES}     : ` +
         `p50 ${p50.toFixed(2)} ms · p95 ${p95.toFixed(2)} ms · max ${maxInsert.toFixed(2)} ms ` +
@@ -427,14 +449,16 @@ for (const [name, run] of [
     );
 }
 
-/* Gated budgets: cold start, worker boot, SAB transfer, insert p95 and (issue
-   #476) open-50p - the achievable §6 numbers a regression must fail on. */
+/* Gated budgets: cold start, worker boot, SAB transfer, the command burst,
+   insert p95 and (issue #476) open-50p - the achievable §6 numbers a
+   regression must fail on. */
 const breaches = [];
 if (coldStartMs >= budget.coldStartMs) breaches.push(`cold start ${coldStartMs}ms`);
 if (workerBootMs === null) breaches.push('worker boot never reported (__bootMs)');
 else if (workerBootMs >= budget.workerBootMs) breaches.push(`worker boot ${workerBootMs.toFixed(1)}ms`);
 if (sab === null || !sab.ok) breaches.push('SAB transfer not zero-copy / not reported');
 else if (sab.ms >= budget.sabTransferMs) breaches.push(`SAB transfer ${sab.ms.toFixed(1)}ms`);
+if (!(bestBurstMs < budget.commandBurstMs)) breaches.push(`command burst ${bestBurstMs.toFixed(1)}ms`);
 if (p95 >= budget.insertP95Ms) breaches.push(`insert p95 ${p95.toFixed(2)}ms`);
 
 /* Issue #476 - open-doc is gated now. It was reported only while a
@@ -481,7 +505,7 @@ if (breaches.length) {
     process.exit(strict ? 1 : 0);
 }
 console.log(
-    `[perf] PASS — cold start, worker boot, SAB, insert p95 and open-doc within ${hardware} budgets; ` +
+    `[perf] PASS — cold start, worker boot, SAB, command burst, insert p95 and open-doc within ${hardware} budgets; ` +
         'table-heavy repaint p95 within its pin',
 );
 process.exit(0);

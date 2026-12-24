@@ -117,6 +117,35 @@
         "document_xml_drift_bytes": 0
       }
     },
+    "content_controls.docx": {
+      "generator": "handcrafted",
+      "phase_introduced": 12,
+      "asserts": {
+        "paragraph_count": 17,
+        "paragraph_texts": [
+          "Every kind of content control.",
+          "Agree: ☐ yes",
+          "Wingdings: ￼ end",
+          "Region: Choose an item.",
+          "Size: Medium",
+          "Due: Click or tap to enter a date.",
+          "التاريخ: 15/07/1448",
+          "Name: Enter your full name (required)",
+          "Fixed: Cannot be deleted.",
+          "Read: Cannot be edited.",
+          "Once: Type here once.",
+          "Quiet: no frame at all.",
+          "Red: a red frame.",
+          "First paragraph of the notes.",
+          "Second paragraph of the notes.",
+          "Nested: outer inner outer.",
+          "The end."
+        ]
+      },
+      "roundtrip": {
+        "document_xml_drift_bytes": 0
+      }
+    },
     "default_char_style.docx": {
       "generator": "handcrafted",
       "phase_introduced": 12,
@@ -207,6 +236,25 @@
           "Alpha body￼ continues",
           "Beta body￼￼",
           "Gamma body￼￼"
+        ]
+      },
+      "roundtrip": {
+        "document_xml_drift_bytes": 0
+      }
+    },
+    "form_fields.docx": {
+      "generator": "handcrafted",
+      "phase_introduced": 12,
+      "asserts": {
+        "paragraph_count": 7,
+        "paragraph_texts": [
+          "Old form fields.",
+          "Agree: ￼ yes",
+          "Big: ￼ on",
+          "Region: ￼ side",
+          "City:       end",
+          "Off: ￼ no",
+          "The end."
         ]
       },
       "roundtrip": {

@@ -378,10 +378,16 @@ fn take_envelopes(row: &mut TableRow, was: &TableRow, shared: &HashSet<u32>) {
     };
     let place = markup_around(was).cloned().unwrap_or_default();
     let own = markup_around(row).cloned().unwrap_or_default();
-    let around = BodyPassthrough {
+    let mut around = BodyPassthrough {
         before: [part(&place.before, true), part(&own.before, false)].concat(),
         after: [part(&own.after, false), part(&place.after, true)].concat(),
+        placeholders: Vec::new(),
     };
+    /* The kept prompt of a control stays with its opener (issue #862). */
+    for id in around.before.iter().filter_map(opens).collect::<Vec<_>>() {
+        let from = if shared.contains(&id) { &place } else { &own };
+        around.set_placeholder(id, from.placeholder_of(id).map(str::to_owned));
+    }
     if row.source_markup.is_some() || !around.is_empty() {
         let markup = row.source_markup.get_or_insert_default();
         markup.body_xml = (!around.is_empty()).then(|| Box::new(around));

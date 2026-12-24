@@ -222,7 +222,7 @@ fn something(rng: &mut Rng, doc: &DocumentTree) -> Vec<Command> {
             }
             vec![select(at, end), delete(false, false)]
         }
-        11 => vec![Command::InsertPageBreak { at }],
+        11 => vec![Command::InsertPageBreak { at: Some(at) }],
         12 => {
             let kind = *rng.pick(&[
                 SectionBreakKind::NextPage,
@@ -230,7 +230,7 @@ fn something(rng: &mut Rng, doc: &DocumentTree) -> Vec<Command> {
                 SectionBreakKind::EvenPage,
                 SectionBreakKind::OddPage,
             ]);
-            vec![Command::InsertSectionBreak { at, kind }]
+            vec![Command::InsertSectionBreak { at: Some(at), kind }]
         }
         13 => vec![caret, Command::InsertTableAtCaret { rows: 3, cols: 2 }],
         14 => {
@@ -249,11 +249,11 @@ fn something(rng: &mut Rng, doc: &DocumentTree) -> Vec<Command> {
         15 => vec![Command::Undo],
         16 => vec![Command::Undo, Command::Undo, Command::Redo],
         17 => vec![Command::ToggleList {
-            range: range_at(&at),
+            range: Some(range_at(&at)),
             kind: *rng.pick(&[ListKind::Bullet, ListKind::Number]),
         }],
         18 => vec![Command::SetParagraphSpacing {
-            range: range_at(&at),
+            range: Some(range_at(&at)),
             before_pt: Some(3.0 * rng.below(8) as f32),
             after_pt: Some(3.0 * rng.below(8) as f32),
         }],
@@ -262,19 +262,19 @@ fn something(rng: &mut Rng, doc: &DocumentTree) -> Vec<Command> {
             style_id: Some((*rng.pick(&["Heading1", "Tight", "Quote"])).to_string()),
         }],
         20 => vec![Command::SetColumns {
-            at,
+            at: Some(at),
             count: 1 + rng.below(3) as u8,
             gutter_pt: 12.0,
             cols: Vec::new(),
             separator: None,
         }],
         21 => vec![
-            Command::InsertFootnote { at },
+            Command::InsertFootnote { at: Some(at) },
             type_text("a note"),
             Command::ExitHeaderFooter,
         ],
         22 => vec![Command::InsertField {
-            at,
+            at: Some(at),
             kind: *rng.pick(&[bridge::FieldKind::Page, bridge::FieldKind::NumPages]),
         }],
         23 => vec![
@@ -298,7 +298,7 @@ fn something(rng: &mut Rng, doc: &DocumentTree) -> Vec<Command> {
             Command::ExitHeaderFooter,
         ],
         _ => vec![Command::InsertTextBox {
-            at,
+            at: Some(at),
             width_emu: 900_000,
             height_emu: 500_000,
         }],

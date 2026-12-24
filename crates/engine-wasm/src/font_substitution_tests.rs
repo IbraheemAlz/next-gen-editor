@@ -183,7 +183,7 @@ fn a_latin_family_substitutes_its_metric_clone() {
         font_family_cs: EngineFontFamily::from_display_name("Arial"),
         ..Default::default()
     };
-    let e = tests::test_engine_with_doc(doc);
+    let mut e = tests::test_engine_with_doc(doc);
     assert_eq!(
         e.font_substitutions(),
         [sub(

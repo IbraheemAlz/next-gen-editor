@@ -89,7 +89,7 @@ const DROPDOWN: &str = concat!(
 /// b. Edits before, at and after the checkbox, and into the paragraph
 ///    holding only the dropdown, are EXACTLY source + insert on both save
 ///    paths: the `fldChar` / `ffData` bytes survive whole.
-/// c. The edited file re-reads with both fields as content spans.
+/// c. The edited file re-reads with both fields as objects (issue #275).
 pub(crate) fn run_form_fields_roundtrip() -> Result<()> {
     let body = format!(
         r#"<w:p w:rsidR="00D8217F"><w:r><w:t xml:space="preserve">unchecked: </w:t></w:r>{CHECKBOX}<w:r w:rsidRPr="00D051C0"><w:t xml:space="preserve"> after</w:t></w:r></w:p><w:p w:rsidR="00C8128C">{DROPDOWN}</w:p>"#
@@ -118,7 +118,7 @@ pub(crate) fn run_form_fields_roundtrip() -> Result<()> {
             ),
             (
                 0,
-                field_at + " aft".len(),
+                field_at + "\u{FFFC} aft".len(),
                 " after",
                 format!(" aft{INSERT_TEXT}er"),
             ),
@@ -138,16 +138,15 @@ pub(crate) fn run_form_fields_roundtrip() -> Result<()> {
 
     let edited = archive.document.insert_text(at(0, 0), INSERT_TEXT);
     let back = read_docx(&write_docx(&archive, &edited)?).context("re-read")?;
-    let spans = (0..2)
+    let fields = (0..2)
         .filter_map(|i| back.document.nth_paragraph(i))
-        .filter_map(|p| p.source_markup.as_deref())
-        .flat_map(|m| m.markers.iter())
-        .filter(|mk| mk.role.must_survive())
+        .flat_map(|p| p.inline_objects.iter())
+        .filter(|o| matches!(o.kind, engine::InlineKind::FormField { .. }))
         .count();
-    if spans != 2 {
-        bail!("step 27c: {spans} form-field spans on re-read, expected 2");
+    if fields != 2 {
+        bail!("step 27c: {fields} form fields on re-read, expected 2");
     }
-    println!("[roundtrip] step 27c OK — both form fields re-read as content spans");
+    println!("[roundtrip] step 27c OK — both form fields re-read as objects (#275)");
     Ok(())
 }
 

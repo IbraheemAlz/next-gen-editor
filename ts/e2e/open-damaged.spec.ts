@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { boot, documentText } from './helpers/editor';
 import { documentXml, storedDocx } from './helpers/docx';
+import { expectNoMessage, toast } from './helpers/messages';
 
 /* Issue #491 (item 2) - a package whose main part is beyond a faithful
  * repair (#483: here a SECOND root element behind the real one) is refused
@@ -48,7 +49,7 @@ test('a damaged .docx is refused with a visible typed message; the document stay
     /* The part name and the defect, never the document's own text. */
     await expect(banner).not.toContainText('secret');
     /* The banner is the open surface; the toast is not used for this kind. */
-    await expect(page.locator('.nge-toast')).toHaveText('');
+    await expectNoMessage(toast(page));
 
     /* The Dev HUD's last-error row records the typed kind. */
     await page.locator('textarea[data-nge-hidden-input]').focus();

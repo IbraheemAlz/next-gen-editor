@@ -94,12 +94,21 @@ function noteLabel(kind: A11yNoteKind, marker: string): string {
     return marker ? `${word} ${marker}` : word;
 }
 
+/** The objects that only stand between two parts of the text, with their name
+ *  (a horizontal line has none). */
+const SEPARATORS: Partial<Record<A11yObjectRef['kind'], string>> = {
+    HORIZONTAL_LINE: '',
+    PAGE_BREAK: 'Page break',
+    COLUMN_BREAK: 'Column break',
+};
+
 /** Issue #215 — build the element for an inline object run: an
  *  `<img role="img">` for a picture (alt from the engine's `descr`/`name`,
  *  falling back to a generic label so an unlabeled picture is still
  *  discoverable rather than treated as decorative), (issue #858) a
  *  `role="math"` whose label is the formula in one line, (issue #860) a
- *  separator for a horizontal line, or a plain `<a>` referencing the
+ *  separator for a horizontal line, (issue #871) one that says "Page break"
+ *  or "Column break", or a plain `<a>` referencing the
  *  `TEXT_BOX` region for a text box — the object IS the run's content, so
  *  `run.text` is empty and never rendered here. */
 function buildObjectRun(object: A11yObjectRef): HTMLElement {
@@ -115,9 +124,11 @@ function buildObjectRun(object: A11yObjectRef): HTMLElement {
         math.setAttribute('aria-label', object.alt ?? 'Formula');
         return math;
     }
-    if (object.kind === 'HORIZONTAL_LINE') {
+    const separator = SEPARATORS[object.kind];
+    if (separator !== undefined) {
         const line = document.createElement('span');
         line.setAttribute('role', 'separator');
+        if (separator !== '') line.setAttribute('aria-label', separator);
         return line;
     }
     const a = document.createElement('a');
@@ -169,7 +180,9 @@ function setMarker(el: HTMLElement, marker: string): void {
 
 /** Whether the paragraph shows anything a heading could be named by. */
 function hasContent(p: A11yParagraph): boolean {
-    return p.list !== undefined || p.runs.some((r) => r.object !== undefined || r.text.trim() !== '');
+    const names = (r: A11yRun): boolean =>
+        r.object === undefined ? r.text.trim() !== '' : SEPARATORS[r.object.kind] === undefined;
+    return p.list !== undefined || p.runs.some(names);
 }
 
 /** Build the `<p>` element for one accessibility paragraph.

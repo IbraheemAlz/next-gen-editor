@@ -172,3 +172,53 @@ fn a_horizontal_line_is_a_separator() {
     assert_eq!(obj.kind, bridge::A11yObjectKind::HorizontalLine);
     assert_eq!((obj.id.as_str(), obj.alt.as_deref()), ("", None));
 }
+
+/// Issue #871 — a page and a column break say what they are, between the runs
+/// they part. In a table cell a page break is not there (issue #256) and a
+/// column break only ends its line, for the ear as for the eye.
+#[test]
+fn a_page_and_a_column_break_are_separators_that_say_so() {
+    let kinds = |node: &A11yNode| -> Vec<(String, Option<bridge::A11yObjectKind>)> {
+        let A11yNode::Paragraph(p) = node else {
+            panic!("a paragraph, got {node:?}");
+        };
+        p.runs
+            .iter()
+            .map(|r| (r.text.clone(), r.object.as_ref().map(|o| o.kind)))
+            .collect()
+    };
+    let text = "one\u{c}two\u{e}three";
+    let said = |s: &str| (s.to_string(), None);
+    let is = |kind| (String::new(), Some(kind));
+
+    let engine = crate::tests::test_engine_with_doc(DocumentTree::from_text(text));
+    assert_eq!(
+        kinds(&engine.build_a11y_nodes()[0]),
+        [
+            said("one"),
+            is(bridge::A11yObjectKind::PageBreak),
+            said("two"),
+            is(bridge::A11yObjectKind::ColumnBreak),
+            said("three"),
+        ]
+    );
+
+    let mut table = DocumentTree::from_text("").insert_table(engine::BlockPath::top(0), 1, 1);
+    let cell = |doc: &DocumentTree| doc.path_to_first_paragraph_deep().expect("a cell");
+    table = table.insert_text(
+        engine::LogicalPos {
+            path: cell(&table),
+            offset: 0,
+        },
+        text,
+    );
+    let engine = crate::tests::test_engine_with_doc(table);
+    let nodes = engine.build_a11y_nodes();
+    let A11yNode::Table(table) = &nodes[0] else {
+        panic!("a table, got {:?}", nodes[0]);
+    };
+    assert_eq!(
+        kinds(&table.rows[0].cells[0].nodes[0]),
+        [said("onetwo"), said("\u{2028}"), said("three")]
+    );
+}

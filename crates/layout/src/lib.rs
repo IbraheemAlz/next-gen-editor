@@ -8,7 +8,9 @@ mod bar_tabs;
 pub mod border_paint;
 pub mod boxes;
 mod break_rules;
+pub mod change_bars;
 mod char_fx;
+pub mod check_box;
 pub mod column_flow;
 #[cfg(test)]
 mod column_flow_tests;
@@ -63,13 +65,14 @@ pub use border_paint::{
 pub use boxes::{
     COLUMN_RULE_WIDTH, CellAnchorRef, ColumnRegion, ComplexScriptAttrs, FloatAnchorRef, FloatBox,
     FloatGlyph, FloatOffsetPx, FloatSpec, FloatWrap, FontId, FootnoteEntry, GapRule,
-    HeaderFooterBox, LayoutBlock, LayoutField, LineBox, LineHyphen, LineSegment, MarkerBox,
-    NoteBand, PageBorderBox, PageBox, PageDecor, ParaFlow, ParagraphBox, PictureFrame, Point,
-    PositionedGlyph, Size, SpanFace, SpanFx, StackCursor, StyleSpan, TabLeaderKind, TableBox,
-    TableCellBox, TableRowBox, TextAttrs, TextBoxFrame, TextBoxGlyph, VisualRun, WrapSide,
-    stacked_height,
+    HeaderFooterBox, LayoutBlock, LayoutField, LineBox, LineHyphen, LineSegment, LiveText,
+    MarkerBox, NoteBand, PageBorderBox, PageBox, PageDecor, ParaFlow, ParagraphBox, PictureFrame,
+    Point, PositionedGlyph, ReadsAs, ReviewMarks, Size, SpanFace, SpanFx, StackCursor, StyleSpan,
+    TabLeaderKind, TableBox, TableCellBox, TableRowBox, TextAttrs, TextBoxFrame, TextBoxGlyph,
+    VisualRun, WrapSide, stacked_height,
 };
 pub use break_rules::{BreakRules, INERT_BREAK};
+pub use check_box::{CheckBoxShape, CheckMark, check_mark, without_drawn_boxes};
 pub use column_flow::{ColumnReflow, refit_fragment};
 pub use drawing::{
     DrawingBox, DrawingImage, DrawingItem, DrawingText, FramedPicture, InlinePicture,

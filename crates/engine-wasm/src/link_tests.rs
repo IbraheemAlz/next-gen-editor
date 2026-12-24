@@ -499,10 +499,10 @@ fn links_work_in_every_story() {
                 area,
                 slot: None,
             },
-            Area::Footnote => Command::InsertFootnote { at },
-            Area::Endnote => Command::InsertEndnote { at },
+            Area::Footnote => Command::InsertFootnote { at: Some(at) },
+            Area::Endnote => Command::InsertEndnote { at: Some(at) },
             Area::TextBox => Command::InsertTextBox {
-                at,
+                at: Some(at),
                 width_emu: 1_371_600,
                 height_emu: 685_800,
             },

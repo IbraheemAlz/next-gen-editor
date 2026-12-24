@@ -106,11 +106,6 @@ impl LoadedFont {
         units.into() / f32::from(self.units_per_em()).max(1.0)
     }
 
-    /// Is this a font made for formulas?
-    pub fn has_math_table(&self) -> bool {
-        self.math().is_some_and(|m| m.constants.is_some())
-    }
-
     pub fn math_constants(&self) -> MathConstants {
         match self.math().and_then(|m| m.constants) {
             Some(c) => self.table_constants(c),

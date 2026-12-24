@@ -396,16 +396,22 @@ fn a_link_at_the_caret_is_new_text() {
     assert_eq!(show(first(&out)), format!("[one two|b][{A}|b L {A}]"));
     assert_eq!(end, 7 + A.len() as u32);
 
-    let armed = SpanStyle {
+    /* Formatting armed for typing goes on it: not bold, or (issue #902)
+    from nothing. */
+    let not_bold = crate::TypingFormat::from(SpanStyle {
         bold: Some(false),
         ..Default::default()
-    };
-    let edit = LinkEdit {
-        typing: Some(&armed),
-        ..edit
-    };
-    let (out, _) = set(&doc, &caret(&doc, 0), edit);
-    assert_eq!(show(first(&out)), format!("[link|L {A}][one two|b]"));
+    });
+    let mut plain = crate::TypingFormat::default();
+    plain.arm_plain();
+    for armed in [not_bold, plain] {
+        let edit = LinkEdit {
+            typing: Some(&armed),
+            ..edit
+        };
+        let (out, _) = set(&doc, &caret(&doc, 0), edit);
+        assert_eq!(show(first(&out)), format!("[link|L {A}][one two|b]"));
+    }
 
     let no_address = doc.try_set_link(&caret(&doc, 4), text("link"), None);
     assert!(no_address.is_none());
@@ -1161,7 +1167,11 @@ fn a_copy_carries_every_link_with_its_full_address() {
     ] {
         let html = copy(&field_linked(code));
         assert_eq!(html.matches("<a ").count(), 1, "{code}: {html}");
-        assert!(html.contains(&format!("<a href=\"{href}\">")), "{html}");
+        assert!(html.contains(&format!("<a href=\"{href}\"")), "{html}");
+        /* A browser completes a relative one with the page it copies from:
+        that one rides along as it is. */
+        let own = format!("data-nge-href=\"{href}\"");
+        assert_eq!(html.contains(&own), !href.contains(':'), "{html}");
     }
     let html = copy(&field_linked(r#"HYPERLINK "javascript:alert(1)""#));
     assert!(html.contains("the site") && !html.contains("<a "), "{html}");
@@ -1169,7 +1179,7 @@ fn a_copy_carries_every_link_with_its_full_address() {
     let mut p = para(&[("the part", SpanStyle::default(), A)]);
     p.hyperlinks[0].attrs.push(attr("w:anchor", "part"));
     let html = copy(&tree(vec![p]));
-    assert!(html.contains(&format!("<a href=\"{A}#part\">")), "{html}");
+    assert!(html.contains(&format!("<a href=\"{A}#part\"")), "{html}");
 }
 
 /// Only an absolute address with a known scheme is ever opened.

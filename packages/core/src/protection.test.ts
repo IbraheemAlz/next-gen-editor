@@ -38,6 +38,7 @@ const STRUCTURAL: (keyof EditorCommands)[] = [
     'insertTableAtCaret',
     'insertImageAtCaret',
     'insertPageBreak',
+    'insertColumnBreak',
     'toggleList',
     'setParagraphAlign',
     'setLineSpacing',
@@ -165,6 +166,23 @@ describe('commandRefusal (#449)', () => {
                 `(${PROTECTION_MODE_PHRASE[m]})`,
             );
         }
+    });
+});
+
+describe('locked content of a content control (#862)', () => {
+    const locked: ProtectionContext = { mode: undefined, inStory: false, contentLocked: true };
+
+    it('refuses what changes characters in any document, and nothing else', () => {
+        const byName = ['CLEAR_FORMATTING', 'PASTE_FORMATTING', 'CHANGE_CASE'];
+        for (const [type, meta] of Object.entries(COMMAND_META)) {
+            const refusal = commandRefusal(locked, type);
+            const refused = meta.protection === 'formatting' || byName.includes(type);
+            expect(refusal?.kind, type).toBe(refused ? 'control' : undefined);
+        }
+        expect(methodRefusal(locked, 'toggleFormatting')?.title).toBe(
+            'Not available: the content of this control is locked',
+        );
+        expect(methodRefusal(locked, 'insertTableAtCaret')).toBeUndefined();
     });
 });
 
@@ -322,5 +340,83 @@ describe('createEditorState().protectionRefusal (#449)', () => {
             return d;
         });
         dispose();
+    });
+});
+
+describe('the Original view (#47)', () => {
+    const original: ProtectionContext = { mode: undefined, inStory: false, original: true };
+
+    it('closes what edits, whatever the protection says', () => {
+        for (const method of [...FORMATTING, ...STRUCTURAL]) {
+            const refusal = methodRefusal(original, method);
+            expect(refusal?.kind, method).toBe('original');
+            expect(refusal?.title).toContain('Original view');
+        }
+        expect(methodRefusal({ ...original, mode: 'readOnly' }, 'toggleFormatting')?.kind).toBe(
+            'original',
+        );
+    });
+
+    it('leaves reviewing open: views, steps, decisions, comments, undo', () => {
+        const open: (keyof EditorCommands)[] = [
+            'setMarkupView',
+            'goToChange',
+            'resolveSelectedChanges',
+            'acceptAllRevisions',
+            'toggleTrackChanges',
+            'insertComment',
+            'undo',
+            'saveDocument',
+        ];
+        for (const method of open) expect(methodRefusal(original, method), method).toBeUndefined();
+    });
+
+    it('comes and goes with SELECTION_CHANGED.markup_view', async () => {
+        const { createEditorState } = await import('./createEditorState');
+        createRoot((dispose) => {
+            const state = createEditorState();
+            expect(state.markupView()).toBe('ALL_MARKUP');
+            emit(selectionChanged({ markup_view: 'ORIGINAL', has_changes: true }));
+            expect(state.markupView()).toBe('ORIGINAL');
+            expect(state.hasChanges()).toBe(true);
+            expect(state.protectionRefusal('toggleFormatting')?.kind).toBe('original');
+            /* The default is left out on the wire. */
+            emit(selectionChanged({}));
+            expect(state.markupView()).toBe('ALL_MARKUP');
+            expect(state.hasChanges()).toBe(false);
+            expect(state.protectionRefusal('toggleFormatting')).toBeUndefined();
+            dispose();
+        });
+    });
+});
+
+describe('createEditorState: the page, not the document (#47)', () => {
+    it('documentRevision moves with the view, changeBars are kept by page', async () => {
+        const { createEditorState } = await import('./createEditorState');
+        createRoot((dispose) => {
+            const state = createEditorState();
+            emit(selectionChanged({ document_revision: 5, page_revision: 5 }));
+            const before = state.documentRevision();
+            emit(selectionChanged({ document_revision: 5, page_revision: 6 }));
+            expect(state.documentRevision()).toBe(before + 1);
+            emit(selectionChanged({ document_revision: 5, page_revision: 6 }));
+            expect(state.documentRevision()).toBe(before + 1);
+
+            const rect = (y: number) => ({ x: 1, y, w: 2, h: 10 });
+            emit({
+                type: 'CHANGE_BARS',
+                bars: [
+                    { rect: rect(1), page: 0 },
+                    { rect: rect(900), page: 2 },
+                    { rect: rect(950), page: 2 },
+                ],
+            });
+            expect(state.changeBars(0)).toEqual([rect(1)]);
+            expect(state.changeBars(1)).toEqual([]);
+            expect(state.changeBars(2)).toEqual([rect(900), rect(950)]);
+            emit({ type: 'DOCUMENT_CLOSED' });
+            expect(state.changeBars(2)).toEqual([]);
+            dispose();
+        });
     });
 });

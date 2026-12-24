@@ -730,6 +730,42 @@ fn a_pasted_formula_is_taken_without_its_document() {
 
 /// Nested as no formula is: refused at the bound, not walked to the end, and
 /// never a file this reader would not open again.
+/// Issue #1002 — the number of an equation goes on counting where it lands;
+/// a field that reaches out, or half of one, leaves its text.
+#[test]
+fn a_pasted_formula_keeps_a_whole_field() {
+    let formula = |code: &str, end: &str| {
+        format!(
+            "<m:oMath><m:r><m:t>a#</m:t></m:r><w:r><w:fldChar w:fldCharType=\"begin\">\
+             <w:ffData><w:name w:val=\"n\"/></w:ffData></w:fldChar></w:r><w:r><w:instrText \
+             xml:space=\"preserve\"> {code} </w:instrText></w:r><w:r><w:fldChar \
+             w:fldCharType=\"separate\"/></w:r><w:r><w:t>4</w:t></w:r>{end}</m:oMath>"
+        )
+    };
+    let end = "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>";
+    let pasted = |xml: &str| {
+        let object = pasted_formula(xml).expect("a formula");
+        String::from_utf8(object.source_xml.expect("its bytes")).expect("text")
+    };
+    let kept = pasted(&formula("SEQ Equation \\* ARABIC", end));
+    assert_eq!(kept.matches("<w:fldChar").count(), 3, "{kept}");
+    assert!(kept.contains(" SEQ Equation \\* ARABIC "), "{kept}");
+    assert!(!kept.contains("ffData"), "{kept}");
+    for (code, end) in [
+        ("INCLUDETEXT c:\\x", end),
+        ("DDEAUTO cmd", end),
+        ("SEQ Equation", ""),
+        ("", end),
+    ] {
+        let left = pasted(&formula(code, end));
+        assert!(
+            !left.contains("w:fldChar") && !left.contains("instrText"),
+            "{left}"
+        );
+        assert!(left.contains("<w:t>4</w:t>"), "{left}");
+    }
+}
+
 #[test]
 fn a_pasted_formula_nests_no_deeper_than_a_formula() {
     let nested = |levels: usize, open: &str, close: &str| {

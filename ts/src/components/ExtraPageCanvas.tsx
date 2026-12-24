@@ -23,7 +23,7 @@ import { PageSelectionOverlay } from './PageSelectionOverlay';
 import { CaretOverlay } from './CaretOverlay';
 import { ImageHandlesOverlay } from './ImageHandlesOverlay';
 import { StoryModeOverlay } from './StoryModeOverlay';
-import { CommentHighlights, FindHighlights } from '@nge/ui';
+import { ChangeBars, CommentHighlights, ContentControls, FindHighlights } from '@nge/ui';
 
 export interface ExtraPageCanvasProps {
     client: EngineClient;
@@ -102,6 +102,10 @@ function PageContent(props: ExtraPageCanvasProps) {
             {/* Issue #387 — commented text, tinted. */}
             <CommentHighlights pageIdx={props.pageIdx} />
             <FindHighlights pageIdx={props.pageIdx} />
+            <ChangeBars pageIdx={props.pageIdx} />
+            {/* Issue #862 — the frame, list and calendar of the control the
+                caret is in. */}
+            <ContentControls pageIdx={props.pageIdx} />
             <PageSelectionOverlay store={props.store} pageIdx={props.pageIdx} />
             <CaretOverlay store={props.store} pageIdx={props.pageIdx} />
             <ImageHandlesOverlay

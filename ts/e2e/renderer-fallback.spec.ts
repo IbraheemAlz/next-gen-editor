@@ -92,7 +92,8 @@ test('two traps on Vello force the third generation onto Canvas2D, which stays u
         const w = window as any;
         const pong = await w.__dispatch({ type: 'PING' });
         const ins = await w.__dispatch({ type: 'INSERT_TEXT', at: undefined, text: 'ok' });
-        await new Promise((r) => setTimeout(r, 1_000));
+        /* Alive after the edit and its paint, too. */
+        await w.__dispatch({ type: 'PING' });
         return { pong: pong.type, ins: ins.type, recoveries: w.__recoveredEvents.length };
     });
     expect(alive.pong).toBe('PONG');

@@ -35,6 +35,8 @@ impl<'r> Paginator<'r> {
             headers,
             footers,
             title_pg,
+            next_geometry,
+            next_bands,
             even_and_odd_headers,
             mirror_margins,
             scale,
@@ -49,6 +51,7 @@ impl<'r> Paginator<'r> {
             opens_column,
             cur_blocks,
             cur_section_start_idx,
+            cur_section_top,
             cur_y,
             cur_below,
             cur_column_start_idx,
@@ -89,6 +92,8 @@ impl<'r> Paginator<'r> {
                 headers: Arc::clone(headers),
                 footers: Arc::clone(footers),
                 title_pg: *title_pg,
+                next_geometry: *next_geometry,
+                next_bands: next_bands.clone(),
                 even_and_odd_headers: *even_and_odd_headers,
                 mirror_margins: *mirror_margins,
                 scale: *scale,
@@ -103,6 +108,7 @@ impl<'r> Paginator<'r> {
                 opens_column: *opens_column,
                 cur_blocks: cur_blocks.clone(),
                 cur_section_start_idx: *cur_section_start_idx,
+                cur_section_top: *cur_section_top,
                 cur_y: *cur_y,
                 cur_below: *cur_below,
                 cur_column_start_idx: *cur_column_start_idx,
@@ -209,6 +215,8 @@ impl FlowPoint {
             headers,
             footers,
             title_pg,
+            next_geometry,
+            next_bands,
             even_and_odd_headers,
             mirror_margins,
             scale,
@@ -223,6 +231,7 @@ impl FlowPoint {
             opens_column,
             cur_blocks,
             cur_section_start_idx,
+            cur_section_top,
             cur_y,
             cur_below,
             cur_column_start_idx,
@@ -263,6 +272,7 @@ impl FlowPoint {
             && *cur_column_index == b.cur_column_index
             && *cur_column_start_idx == b.cur_column_start_idx
             && *cur_section_start_idx == b.cur_section_start_idx
+            && *cur_section_top == b.cur_section_top
             && *opens_column == b.opens_column
             && *cur_follows_break == b.cur_follows_break
             && *column_broken == b.column_broken
@@ -271,6 +281,7 @@ impl FlowPoint {
             && *cur_endnote_band_continuation == b.cur_endnote_band_continuation
             && *geometry == b.geometry
             && *title_pg == b.title_pg
+            && *next_geometry == b.next_geometry
             && *even_and_odd_headers == b.even_and_odd_headers
             && *mirror_margins == b.mirror_margins
             && *scale == b.scale
@@ -302,6 +313,13 @@ impl FlowPoint {
             && same(headers, &b.headers)
             && same(footers, &b.footers)
             && same(note_bodies, &b.note_bodies)
+            && match (next_bands, &b.next_bands) {
+                (Some((header, footer, title)), Some((h, f, t))) => {
+                    title == t && same(header, h) && same(footer, f)
+                }
+                (None, None) => true,
+                _ => false,
+            }
             && match (continuation_notice, &b.continuation_notice) {
                 (Some(a), Some(b)) => same(a, b),
                 (None, None) => true,

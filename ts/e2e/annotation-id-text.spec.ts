@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
-import { readFileSync } from 'node:fs';
 import { boot } from './helpers/editor';
 import { documentXml, readZipEntry, storedDocx } from './helpers/docx';
+import { openFile, saveFile } from './helpers/files';
 
 /* Issue #656 — the writer marked unresolved tracked-change ids (#295) with
  * U+E000 / U+E001 and resolved every such pair in the regenerated parts,
@@ -32,10 +32,7 @@ const BODY =
 
 /** File → Save, the downloaded package's bytes. */
 async function saveViaMenu(page: Page): Promise<Uint8Array> {
-    const download = page.waitForEvent('download', { timeout: 20_000 });
-    await page.locator('.nge-fm__trigger').click();
-    await page.locator('.nge-fm__item[data-nge-command="SAVE_DOCUMENT"]').first().click();
-    return new Uint8Array(readFileSync(await (await download).path()));
+    return saveFile(page);
 }
 
 /** Every annotation `w:id` (`<w:ins` / `<w:del`) of `xml`, in order. */
@@ -46,7 +43,7 @@ function annotationIds(xml: string): string[] {
 test('text holding U+E000 / U+E001 saves as text beside tracked changes', async ({ page }) => {
     test.setTimeout(90_000);
     await boot(page);
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+    await openFile(page, {
         name: 'icons.docx',
         mimeType: DOCX,
         buffer: Buffer.from(storedDocx(documentXml(BODY))),
