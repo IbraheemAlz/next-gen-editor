@@ -1713,10 +1713,7 @@ impl<'a> HtmlTarget<'a> {
 
     /// The place its style gives `p` in a list here.
     pub(crate) fn list_of_style(&self, p: &Paragraph) -> Option<ListItem> {
-        let doc = self.styles()?;
-        let style = p.style_id.as_deref();
-        let given = doc.style_cascade().para(&doc.style_defaults, style);
-        given.list_binding()
+        self.styles()?.list_of_style(p.style_id.as_deref()?)
     }
 
     /// The target list item for `p`, an item of the open element `list` that
