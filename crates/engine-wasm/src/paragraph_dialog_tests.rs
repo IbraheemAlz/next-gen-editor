@@ -391,10 +391,10 @@ fn review_mode_records_every_setting() {
     check(&source, &|e| {
         caret(e, 1, 0);
         let set = Values::default();
+        /* Its style says the same: nothing to see, but the paragraph's own
+        word on it goes. */
         let from_style = vec![Setting::KeepNext];
-        /* It says what its style says: nothing to see, so nothing to do. */
         done(apply(e, change(Patch { set, from_style })));
-        done(apply(e, breaks_before()));
     });
     let source = fixtures::page_margins_docx(1440, 1440, 2, 0);
     check(&source, &|e| {

@@ -648,9 +648,11 @@ fn carry_attrs(c: &SrcChild<'_>, rec: Option<&Gen>, live: &str) -> Option<String
     if let Some(rec) = rec {
         leave_to_cascade(&name, &mut attrs, &src_attrs, &rec.xml);
     }
+    let rec_attrs = rec.and_then(|r| empty_element(&r.xml));
+    let rec_attrs = rec_attrs.map(|(_, attrs)| attrs).unwrap_or_default();
     let live_attrs = attrs.clone();
     for (k, v) in &src_attrs {
-        if !has(&live_attrs, k) && carried(&name, k, &src_attrs, &live_attrs) {
+        if !has(&live_attrs, k) && carried(&name, k, &src_attrs, &rec_attrs, &live_attrs) {
             attrs.push((k.clone(), v.clone()));
         }
     }
@@ -663,13 +665,14 @@ fn carry_attrs(c: &SrcChild<'_>, rec: Option<&Gen>, live: &str) -> Option<String
 /// keeps `w:beforeLines` only while `w:before` is unchanged (likewise
 /// after; the automatic gaps are modeled, issue #818); `<w:ind>` keeps a
 /// `*Chars` value only while its twips twin is unchanged, and an explicit
-/// zero where the live value is zero too (it holds an inherited indent off,
-/// #819), never a side the live one names in the other spelling (#1203);
-/// of a section's children `<w:pgSz>` keeps the printer's paper `w:code`
+/// zero the model does not know of (it holds an inherited indent off, #819):
+/// not a side the live one names in the other spelling (#1203), nor a part
+/// the recorded one (`rec`) names and the live one does not, which was given
+/// back to the style (#1214); of a section's children `<w:pgSz>` keeps the printer's paper `w:code`
 /// while the paper is the same, turned or not, and `<w:pgNumType>` the
 /// chapter numbers in front of the page's;
 /// every other element keeps nothing (its attributes are all owned).
-fn carried(elem: &[u8], k: &[u8], src: &Attrs, live: &Attrs) -> bool {
+fn carried(elem: &[u8], k: &[u8], src: &Attrs, rec: &Attrs, live: &Attrs) -> bool {
     if k.starts_with(b"w:theme") {
         return false;
     }
@@ -679,6 +682,8 @@ fn carried(elem: &[u8], k: &[u8], src: &Attrs, live: &Attrs) -> bool {
     let side = |list: &Attrs, names: [&[u8]; 2]| names.iter().find_map(|k| get(list, k));
     let start: [&[u8]; 2] = [b"w:left", b"w:start"];
     let end: [&[u8]; 2] = [b"w:right", b"w:end"];
+    let first: [&[u8]; 2] = [b"w:hanging", b"w:firstLine"];
+    let named = |names| side(rec, names).or(side(live, names)).is_some();
     match elem {
         b"w:shd" => true,
         b"w:top" | b"w:left" | b"w:start" | b"w:bottom" | b"w:right" | b"w:end" | b"w:between"
@@ -691,8 +696,9 @@ fn carried(elem: &[u8], k: &[u8], src: &Attrs, live: &Attrs) -> bool {
         b"w:ind" => match k {
             b"w:leftChars" | b"w:startChars" => side(src, start) == side(live, start),
             b"w:rightChars" | b"w:endChars" => side(src, end) == side(live, end),
-            b"w:left" | b"w:start" if side(live, start).is_some() => false,
-            b"w:right" | b"w:end" if side(live, end).is_some() => false,
+            b"w:left" | b"w:start" if named(start) => false,
+            b"w:right" | b"w:end" if named(end) => false,
+            b"w:firstLine" | b"w:hanging" if side(rec, first) != side(live, first) => false,
             b"w:firstLineChars" => same(b"w:firstLine"),
             b"w:hangingChars" => same(b"w:hanging"),
             _ => get(src, k).is_some_and(|v| v == b"0"),
