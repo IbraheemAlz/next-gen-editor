@@ -43,8 +43,9 @@ import { createTableMenu } from './TableContextMenu';
 import './PageMenu.css';
 
 export interface PageMenuProps {
-    /** The margin band `y` CSS px below the top of the page card `page`. */
-    bandAt?: (page: number, y: number) => 'Header' | 'Footer' | undefined;
+    /** The margin band at a point of the page card `page`, CSS px from its top
+     *  left corner. */
+    bandAt?: (page: number, at: { x: number; y: number }) => 'Header' | 'Footer' | undefined;
     /** Where the selected object is in the window: a key opens the menu there. */
     objectBox?: () => DOMRect | undefined;
 }
@@ -230,10 +231,11 @@ export const PageMenu: Component<PageMenuProps> = (props) => {
                 return;
             }
             const index = Number(page!.dataset['pageIndex']);
+            const { left, top } = page!.getBoundingClientRect();
             const { clientX, clientY } = e;
             open(() => at(clientX, clientY), 'list', {
                 page: index,
-                band: props.bandAt?.(index, clientY - page!.getBoundingClientRect().top),
+                band: props.bandAt?.(index, { x: clientX - left, y: clientY - top }),
             });
         };
         const onKeyDown = (e: KeyboardEvent): void => {

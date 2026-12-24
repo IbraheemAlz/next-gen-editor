@@ -139,7 +139,9 @@ export const SdkShelf: Component<SdkShelfProps> = (props) => {
                 <ReferenceDialogs />
                 {/* Issue #1185 - the right mouse button and the Menu key. */}
                 <PageMenu
-                    bandAt={(page, y) => headerFooterZoneAt(page, y * deviceRatio()) ?? undefined}
+                    bandAt={(page, at) =>
+                        headerFooterZoneAt(page, at.y * deviceRatio()) ?? undefined
+                    }
                     objectBox={() =>
                         document.querySelector('.image-handles')?.getBoundingClientRect()
                     }
