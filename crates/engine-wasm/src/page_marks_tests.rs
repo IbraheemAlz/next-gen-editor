@@ -237,3 +237,47 @@ fn the_pdf_reads_only_the_documents_text() {
         assert!(!String::from_utf8_lossy(&c).contains("/Figure"));
     }
 }
+
+/// Issue #934 — a picture watermark: pale, in the middle of the margins,
+/// under the text, no room taken in the header; the PDF's image object does
+/// the paling itself, so every profile takes it.
+#[test]
+fn a_picture_watermark_stands_pale_behind_the_text() {
+    let png = format_pdf::test_images::png_rgba(2, 1, &[255, 0, 0, 255, 0, 0, 255, 255]);
+    let bytes = format_docx::test_fixtures::picture_watermark_docx(&png);
+    let doc = format_docx::read_docx(&bytes).expect("read").document;
+    let e = crate::tests::test_engine_with_doc(doc);
+    let pages = pages(&e);
+    let page = &pages[0];
+    let [f] = page.floats.as_slice() else {
+        panic!("one float: {:?}", page.floats);
+    };
+    assert!(f.behind_doc && f.framing.washout, "{f:?}");
+    let centre = (
+        f.origin.x + f.size.width / 2.0,
+        f.origin.y + f.size.height / 2.0,
+    );
+    assert!(near(f.size.width, 200.0, 0.5) && near(f.size.height, 100.0, 0.5));
+    let area = (
+        (page.margins.left + (page.size.width - page.margins.right)) / 2.0,
+        (page.margins.top + (page.size.height - page.margins.bottom)) / 2.0,
+    );
+    assert!(
+        near(centre.0, area.0, 1.0) && near(centre.1, area.1, 1.0),
+        "{centre:?} {area:?}"
+    );
+    let scene = render::scene::build_document_scene(&pages, 0.0);
+    let image = scene.cmds.iter().position(
+        |c| matches!(c, DisplayCmd::DrawImage { opacity, .. } if near(*opacity, 0.3, 0.001)),
+    );
+    let text = scene
+        .cmds
+        .iter()
+        .position(|c| matches!(c, DisplayCmd::DrawGlyphRun(_)));
+    assert!(image.expect("the picture") < text.expect("the text"));
+    for profile in [format_pdf::PdfProfile::A1b, format_pdf::PdfProfile::A2u] {
+        let out = pdf(&e, format_pdf::PdfExportOptions::new(profile));
+        let out = String::from_utf8_lossy(&out).into_owned();
+        assert!(out.contains("/Decode [0.7 1 0.7 1 0.7 1]"), "{profile:?}");
+    }
+}

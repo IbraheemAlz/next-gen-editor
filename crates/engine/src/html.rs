@@ -3992,6 +3992,7 @@ mod tests {
             rotation: 5_400_000,
             flip_h: false,
             flip_v: true,
+            washout: true,
         };
         if let InlineKind::Image {
             width_emu,

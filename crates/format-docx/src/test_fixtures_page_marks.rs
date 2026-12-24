@@ -203,3 +203,53 @@ openxmlformats-officedocument.wordprocessingml.header+xml\"/>"
         ("word/header3.xml", headers[2].as_bytes()),
     ])
 }
+
+/// The run Word anchors a picture watermark with: 200 x 100 pt in the middle
+/// of the margins, washed out.
+pub fn picture_watermark_run(rel_id: &str) -> String {
+    format!(
+        "<w:r><w:rPr><w:noProof/></w:rPr><w:pict>\
+<v:shape id=\"WordPictureWatermark1\" o:spid=\"_x0000_s2060\" type=\"#_x0000_t75\" \
+style=\"position:absolute;margin-left:0;margin-top:0;width:200pt;height:100pt;\
+z-index:-251658240;mso-position-horizontal:center;mso-position-horizontal-relative:margin;\
+mso-position-vertical:center;mso-position-vertical-relative:margin\" o:allowincell=\"f\">\
+<v:imagedata r:id=\"{rel_id}\" o:title=\"seal\" gain=\"19661f\" blacklevel=\"22938f\"/>\
+<w10:wrap anchorx=\"margin\" anchory=\"margin\"/></v:shape></w:pict></w:r>"
+    )
+}
+
+/// A header with a picture watermark (issue #934); `word/media/seal.png` is
+/// `png`.
+pub fn picture_watermark_docx(png: &[u8]) -> Vec<u8> {
+    let head = header(&picture_watermark_run("rId1"), "Header text");
+    let doc = format!(
+        "{}<w:body><w:p>{}</w:p><w:sectPr><w:headerReference w:type=\"default\" \
+r:id=\"rId2\"/>{SECT}</w:sectPr></w:body></w:document>",
+        root("document"),
+        text_run("Body text"),
+    );
+    let content_types = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\
+<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\
+<Default Extension=\"xml\" ContentType=\"application/xml\"/>\
+<Default Extension=\"png\" ContentType=\"image/png\"/>\
+<Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>\
+<Override PartName=\"/word/header1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml\"/>\
+</Types>";
+    let dot_rels = rels(&[(
+        "rId1",
+        &format!("{REL}/officeDocument"),
+        "word/document.xml",
+    )]);
+    let doc_rels = rels(&[("rId2", &format!("{REL}/header"), "header1.xml")]);
+    let head_rels = rels(&[("rId1", &format!("{REL}/image"), "media/seal.png")]);
+    zip_entries(vec![
+        ("[Content_Types].xml", content_types.as_bytes()),
+        ("_rels/.rels", dot_rels.as_bytes()),
+        ("word/document.xml", doc.as_bytes()),
+        ("word/_rels/document.xml.rels", doc_rels.as_bytes()),
+        ("word/header1.xml", head.as_bytes()),
+        ("word/_rels/header1.xml.rels", head_rels.as_bytes()),
+        ("word/media/seal.png", png),
+    ])
+}

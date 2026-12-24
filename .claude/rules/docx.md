@@ -242,9 +242,11 @@ paths:
   the header text kept. The page colour is two facts in two parts,
   `<w:background w:color>` (`page_background.rs`) and the
   `displayBackgroundShape` toggle; a `<v:background>` fill (picture, gradient)
-  is kept in the file and not drawn (#935). A picture watermark (`v:imagedata`)
-  is kept too and not drawn: the scan gives an absolutely placed VML shape no
-  size (#934).
+  is kept in the file and not drawn (#935). A floating VML picture
+  (`v:imagedata` in an absolutely placed shape: Word's picture watermark) is a
+  picture with an anchor (`page_vml::picture_anchor`), its washout
+  (`gain` / `blacklevel`, `<a:lum>`) is `ImageFraming::washout` (#934); any
+  other absolutely placed VML shape has no size.
 - **Font sizes (issue #501).** Word holds a character at 1 pt .. 1638 pt
   (`<w:sz w:val>` 2..=3276 half-points): `engine::MIN_FONT_SIZE_PT` /
   `MAX_FONT_SIZE_PT` are the ONE pair. The reader's `<w:sz>` / `<w:szCs>`

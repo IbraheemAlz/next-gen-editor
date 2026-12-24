@@ -3361,6 +3361,12 @@ fn emit_pic_graphic(
     let graphic_data_uri = fam("http://schemas.openxmlformats.org/drawingml/2006/picture");
     let src_rect = src_rect_xml(&framing.crop);
     let turn = xfrm_attrs(framing);
+    /* Issue #934 — Word's washout. */
+    let blip = if framing.washout {
+        "><a:lum bright=\"70000\" contrast=\"-70000\"/></a:blip>"
+    } else {
+        "/>"
+    };
     out.push_str(&format!(
         "<wp:cNvGraphicFramePr/>\
          <a:graphic>\
@@ -3368,7 +3374,7 @@ fn emit_pic_graphic(
          <pic:pic>\
          <pic:nvPicPr><pic:cNvPr id=\"0\" name=\"Image\"/><pic:cNvPicPr/></pic:nvPicPr>\
          <pic:blipFill>\
-         <a:blip r:embed=\"{rel_id}\"/>{src_rect}\
+         <a:blip r:embed=\"{rel_id}\"{blip}{src_rect}\
          <a:stretch><a:fillRect/></a:stretch>\
          </pic:blipFill>\
          <pic:spPr>\

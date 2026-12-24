@@ -273,7 +273,9 @@ pub fn render_canvas2d(
                 rect,
                 media_key,
                 crop,
+                opacity,
             } => {
+                ctx.set_global_alpha(f64::from(*opacity));
                 /* Phase 7 — inline image. If the worker has already
                 decoded the bytes into an `ImageBitmap`, draw it at
                 `rect` (Canvas2D's `drawImage` respects clip + transform).
@@ -301,6 +303,7 @@ pub fn render_canvas2d(
                         ctx.stroke_rect(rect.x0, rect.y0, rect.width(), rect.height());
                     }
                 }
+                ctx.set_global_alpha(1.0);
             }
             DisplayCmd::DrawPath { item, at } => {
                 let Some(rect) = crate::path::painted_rect(item, *at) else {

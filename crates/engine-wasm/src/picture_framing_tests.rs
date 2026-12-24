@@ -64,6 +64,7 @@ fn draws(e: &Engine) -> Vec<(kurbo::Rect, ImageCrop, Option<kurbo::Affine>)> {
                 rect,
                 media_key,
                 crop,
+                ..
             } => {
                 assert_eq!(media_key, KEY);
                 out.push((*rect, *crop, transform));

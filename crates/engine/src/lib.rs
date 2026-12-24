@@ -74,7 +74,7 @@ pub use emu_bounds::{
 /// Issue #191 - a picture's crop rectangle, rotation and flips.
 mod image_framing;
 pub use image_framing::{
-    CROP_FULL, CropWindow, FULL_TURN, ImageCrop, ImageFraming, MAX_CROP, MIN_CROP,
+    CROP_FULL, CropWindow, FULL_TURN, ImageCrop, ImageFraming, MAX_CROP, MIN_CROP, WASHOUT_STRENGTH,
 };
 /// Issue #191 - the HTML of a cropped / turned picture (clipboard, export).
 mod image_framing_html;

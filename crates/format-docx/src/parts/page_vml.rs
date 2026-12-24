@@ -47,8 +47,11 @@ fn on(v: Option<String>) -> bool {
 
 /// The declarations of a VML `style`, keys in lower case.
 fn style_of(e: &BytesStart<'_>) -> Vec<(String, String)> {
-    attr(e, b"style")
-        .unwrap_or_default()
+    declarations(&attr(e, b"style").unwrap_or_default())
+}
+
+fn declarations(style: &str) -> Vec<(String, String)> {
+    style
         .split(';')
         .filter_map(|d| d.split_once(':'))
         .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))
@@ -156,6 +159,12 @@ fn watermark(s: &Shape, text: &str, font: &[(String, String)]) -> Option<PageVml
             .unwrap_or(0),
     };
     Some(PageVml::Watermark(w, Box::new(anchor(&s.style))))
+}
+
+/// Issue #934 - where the absolutely placed VML picture with this `style`
+/// attribute stands.
+pub(crate) fn picture_anchor(style: &str) -> FloatAnchor {
+    anchor(&declarations(style))
 }
 
 fn anchor(style: &[(String, String)]) -> FloatAnchor {
