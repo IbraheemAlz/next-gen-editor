@@ -14,6 +14,8 @@
 //!
 //! Hidden text inside a match (#857) stays where it is, behind the new text.
 
+mod sweep;
+
 use std::collections::{BTreeMap, HashSet};
 
 use crate::Vector;
@@ -82,9 +84,9 @@ impl DocumentTree {
     /// This tree with the matches `edits` names replaced. `results` must be
     /// what [`Self::find_all`] answered for this very tree; an index past
     /// its matches is skipped. The document is copied once, every top-level
-    /// block with a match once more, so thousands of replacements cost about
-    /// as much as the search. (With review mode on, a paragraph is still
-    /// copied per match: #1036.)
+    /// block with a match once more, and a paragraph is gone through once,
+    /// with review mode on too (`replace/sweep.rs`), so thousands of replacements cost
+    /// about as much as the search.
     pub fn replace_matches(
         &self,
         results: &FindResults,
@@ -243,11 +245,8 @@ fn edit_paragraphs(
         }
         let (changes, hidden) = (&target.changes, &target.hidden);
         let edits = match review {
-            /* Back to front: an edit never moves the one before it. */
             Some(stamp) if !para.is_pending(changes, hidden, stamp.author) => {
-                (changes.iter().rev())
-                    .flat_map(|c| para.tracked_replace(*c, hidden, stamp))
-                    .collect()
+                para.tracked_replace_all(changes, hidden, stamp)
             }
             _ => para.replace_in_place(changes, hidden),
         };
@@ -396,7 +395,7 @@ impl Paragraph {
 
     /// Whether all that shows of `changes` is `author`'s own pending
     /// insertion: nobody has seen it yet, so it is not marked, it changes.
-    fn is_pending(
+    pub(crate) fn is_pending(
         &self,
         changes: &[(u32, u32, &str)],
         hidden: &[(u32, u32)],
@@ -413,7 +412,7 @@ impl Paragraph {
 
     /// One change of [`Self::replace_in_place`] with review mode on: the
     /// match is marked deleted, the new text inserted before it.
-    fn tracked_replace(
+    pub(crate) fn tracked_replace(
         &mut self,
         (start, end, text): (u32, u32, &str),
         hidden: &[(u32, u32)],
@@ -421,7 +420,9 @@ impl Paragraph {
     ) -> Vec<TextEdit> {
         let change = [(start, end, text)];
         if self.is_pending(&change, hidden, review.author) {
-            return self.replace_in_place(&change, hidden);
+            let edits = self.replace_in_place(&change, hidden);
+            tracked::coalesce_deletions(self, review.author, review.date);
+            return edits;
         }
         let style = self.style_at(start).for_typing();
         /* The links and fields the first replaced character opens. */
@@ -467,6 +468,8 @@ impl Paragraph {
             }
         }
         edits.push(edit);
+        /* A deletion the new text parted in two may meet the next one now. */
+        tracked::coalesce_deletions(self, review.author, review.date);
         edits
     }
 }
