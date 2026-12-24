@@ -677,12 +677,18 @@ fn revision_tag(kind: RevisionKind) -> &'static str {
     }
 }
 
-/// `<w:jc w:val="…"/>` token for an `Alignment`. Word emits writing-direction-
-/// relative `start` / `end` in modern docs; we match that.
+/// `<w:jc w:val="…"/>` token for an `Alignment`, in Word's own spelling
+/// (issue #1203): `left` is the leading edge and `right` the trailing one,
+/// right-to-left paragraphs included. Word for the web does not read `start`
+/// / `end` in the Transitional namespace: the paragraph stands as if it had
+/// none. A Strict package has only the two of its own schema.
 fn jc_val(a: Alignment) -> &'static str {
+    let strict = writes_strict();
     match a {
-        Alignment::Start => "start",
-        Alignment::End => "end",
+        Alignment::Start if strict => "start",
+        Alignment::End if strict => "end",
+        Alignment::Start => "left",
+        Alignment::End => "right",
         Alignment::Center => "center",
         Alignment::Justify => "both",
     }
@@ -1682,16 +1688,26 @@ fn own_tab_stops(shown: &[TabStop], direct: &[TabStop], inherited: &[TabStop]) -
 /// `<w:ind>` for `ind`, `None` when it says nothing. Issue #819 — a part
 /// set to zero on purpose is written as `"0"`: it holds an inherited indent
 /// off. Shared by paragraphs, styles and the numbering levels.
+///
+/// Issue #1203 — `w:left` / `w:right` (the leading and the trailing side) are
+/// Word's own spelling and the only one Word for the web reads: a list saved
+/// with `w:start` stood there without its indent. `w:start` / `w:end` belong
+/// to a Strict package.
 pub(crate) fn ind_xml(ind: &engine::Indent) -> Option<String> {
     if !(ind.names_start() || ind.names_end() || ind.names_first_line()) {
         return None;
     }
+    let (start, end) = if writes_strict() {
+        ("w:start", "w:end")
+    } else {
+        ("w:left", "w:right")
+    };
     let mut s = String::from("<w:ind");
     if ind.names_start() {
-        s.push_str(&format!(" w:start=\"{}\"", ind.start_twips));
+        s.push_str(&format!(" {start}=\"{}\"", ind.start_twips));
     }
     if ind.names_end() {
-        s.push_str(&format!(" w:end=\"{}\"", ind.end_twips));
+        s.push_str(&format!(" {end}=\"{}\"", ind.end_twips));
     }
     if ind.hanging_twips != 0 {
         s.push_str(&format!(" w:hanging=\"{}\"", ind.hanging_twips));
@@ -4874,6 +4890,11 @@ pub(crate) fn doc_family(doc: &DocumentTree) -> NsFamily {
         .find(|(k, _)| k == "xmlns:w")
         .and_then(|(_, v)| crate::schema::family::family_of_w_uri(v))
         .unwrap_or_default()
+}
+
+/// Whether the current write is one of a Strict package.
+fn writes_strict() -> bool {
+    WRITE_FAMILY.with(|f| f.get()) == NsFamily::Strict
 }
 
 /// A minted string (Transitional spelling in source) in the current

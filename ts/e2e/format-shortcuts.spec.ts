@@ -75,7 +75,7 @@ const ROWS: Row[] = [
     { keys: 'Control+KeyL', has: '<w:jc w:val="both"/>' },
     { keys: 'Control+KeyL', before: ['Control+KeyL'], not: 'w:val="both"' },
     { keys: 'Control+KeyL', before: ['Control+KeyE'], not: 'w:val="center"' },
-    { keys: 'Control+KeyM', has: '<w:ind w:start="720"/>' },
+    { keys: 'Control+KeyM', has: '<w:ind w:left="720"/>' },
     { keys: 'Control+Shift+KeyM', before: ['Control+KeyM'], not: '<w:ind ' },
     { keys: 'Control+Digit2', has: 'w:line="480"' },
     { keys: 'Control+Digit5', has: 'w:line="360"' },

@@ -53,6 +53,7 @@ paths:
   `LINK_TARGET.note`.
 - **What a reference shows outside the page (copy, export, tip) is `Engine::painted_note_markers`** (#238), handed to
   the model as `NoteLabels`; document order only without a layout.
-- **A page break in a band, a note or a text box does nothing (#930),** as in a cell: `cell_breaks::in_story`.
+- **A page break in a band, a note or a text box ends its line (#930, measured in Word),** nothing more; in a table
+  cell it does nothing (#256): `cell_breaks::{in_story, Place}`.
 - A new field of `Paginator`, `PendingNote` or `NoteCarry` that changes the layout is part of a `FlowPoint`
   (`paginate/flow_point.rs`), or the incremental layout joins pages that differ.
