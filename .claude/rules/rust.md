@@ -22,6 +22,7 @@ paths:
 ## Size of the engine file
 - CI refuses a file of 15 MiB or more and prints what is left. `node tools/lib/wasm-size.mjs --build` (3 minutes) says who takes it: by crate, by generic function, the largest functions.
 - A generic function is compiled once for every type it meets. Keep it a thin shell and put its body into a function without type parameters (`engine::msgpack` is the pattern: 3.3 MB became 0.5).
+- Sort with `engine::sort::{by, by_key, natural}`, not `slice::sort*`: each of those compiles a merge sort of its own (4.5 KB). The innermost loops of layout may keep the standard one.
 - `rmp-serde` is a test dependency only. A snapshot goes through `engine::msgpack`, which writes the same bytes.
 - `icu_segmenter`: `WordSegmenter::new_lstm`, never `new_auto`, `new_dictionary` or `load_dictionary`: those link dictionaries of 1.8 to 2.0 MB.
 
