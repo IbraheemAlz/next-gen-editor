@@ -107,11 +107,14 @@ async function openPage() {
             document.dispatchEvent(new Event('visibilitychange'));
         },
         fire: (type: string) => window.dispatchEvent(new Event(type)),
-        /** The page goes, as Chrome lets it. */
+        /** The page goes, as Chrome lets it: what it times now never runs, not even
+         *  in the middle of the next test. */
         goes(): void {
+            const timed = vi.spyOn(globalThis, 'setTimeout').mockReturnValue(0 as never);
             page.fire('beforeunload');
             page.fire('pagehide');
             page.shown('hidden');
+            timed.mockRestore();
         },
         /** Presses Recover, and gives what the next engine is told. */
         async recovers(): Promise<Sent> {
