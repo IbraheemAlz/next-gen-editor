@@ -311,7 +311,9 @@ const SNAPSHOT_UNDO_MAX_ENTRIES: usize = 9;
 /// Issue #85 — block-serialization budget for the undo window: the number
 /// of history entries × the document's block count stays under this, so
 /// a one-page document persists the full window while a 50-page document
-/// (≈ 1000 blocks) persists the current tree plus one undo step. Keeps a
+/// (≈ 1000 blocks) persists the current tree plus one undo step. The blocks
+/// in the cells of a table count (#1071): nine entries of a table of 15,000
+/// cells were 228 MB, more than the browser's store takes. Keeps a
 /// snapshot's cost proportional to ONE document serialization for large
 /// files (the 50-page fixture encodes in ≈ 2.3 ms native / one order of
 /// magnitude under the insert-latency budget after the wasm penalty).
@@ -13750,8 +13752,9 @@ impl Engine {
     /// carries for the current document size; see
     /// [`SNAPSHOT_UNDO_BLOCK_BUDGET`].
     fn snapshot_undo_entries(&self) -> usize {
-        let blocks = self.undo.current().block_count().max(1) as usize;
-        (SNAPSHOT_UNDO_BLOCK_BUDGET / blocks).clamp(1, SNAPSHOT_UNDO_MAX_ENTRIES)
+        let doc = self.undo.current();
+        let blocks = doc.blocks_at_every_depth(SNAPSHOT_UNDO_BLOCK_BUDGET);
+        (SNAPSHOT_UNDO_BLOCK_BUDGET / blocks.max(1)).clamp(1, SNAPSHOT_UNDO_MAX_ENTRIES)
     }
 
     /// Issue #85 — assemble the session state the snapshot persists.
@@ -37501,6 +37504,8 @@ mod settings_toggle_tests;
 /// Issue #860: what a snapshot of an earlier build restores to.
 #[cfg(test)]
 mod snapshot_version_tests;
+#[cfg(test)]
+mod snapshot_window_tests;
 /// Issue #731 — paragraph direction is a property, decided when text is
 /// typed into an empty paragraph, never inferred from text at read /
 /// layout time (`fuzz-native`).

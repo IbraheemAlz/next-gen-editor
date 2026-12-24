@@ -329,6 +329,29 @@ pub fn for_each_paragraph_nested<'a>(
 }
 
 impl DocumentTree {
+    /// Issue #1071 — how many blocks the body has at every depth, those in
+    /// the cells of its tables included: what writing it down costs. Stops
+    /// counting at `most`.
+    pub fn blocks_at_every_depth(&self, most: usize) -> usize {
+        fn count<'a>(blocks: impl Iterator<Item = &'a Block>, most: usize, found: &mut usize) {
+            for block in blocks {
+                *found += 1;
+                let Block::Table(table) = block else {
+                    continue;
+                };
+                for cell in table.rows.iter().flat_map(|r| &r.cells) {
+                    if *found >= most {
+                        return;
+                    }
+                    count(&mut cell.blocks.iter() as &mut dyn Iterator<Item = _>, most, found);
+                }
+            }
+        }
+        let mut found = 0;
+        count(self.blocks.iter(), most, &mut found);
+        found.min(most)
+    }
+
     /// Issue #378 — the first nesting bound this document breaks in any of
     /// its stories (body, headers, footers, notes, and the text boxes they
     /// anchor), if any. `None` is the model invariant every door keeps.
