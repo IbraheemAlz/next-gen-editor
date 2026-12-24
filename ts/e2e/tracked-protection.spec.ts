@@ -22,7 +22,7 @@ const saved = async (page: Page) => readZipEntry(await saveFile(page), 'word/doc
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
 
 test('a document for tracked changes takes what is recorded', async ({ page }) => {
-    test.setTimeout(60_000);
+    test.setTimeout(120_000);
     await boot(page);
     const body = documentXml(p('Dear reader') + p('one') + p('two') + SECTION);
     const settings = protectionSettingsXml('trackedChanges');

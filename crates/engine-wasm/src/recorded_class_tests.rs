@@ -5,7 +5,9 @@
 //! command in the protected document. A command joins the class together with
 //! its row here.
 
-use crate::review_record_tests::{A4, caret, check, done, open, p, parts, save};
+use crate::review_record_tests::{
+    A4, assert_reads_the_same, caret, check, check_rejected, done, open, p, parts, save,
+};
 use crate::review_table_tests::grid;
 use crate::story_tab_tests::apply;
 use crate::*;
@@ -263,7 +265,14 @@ fn every_command_of_the_class_is_recorded_whole() {
     let source = page();
     for (at, cmd) in samples() {
         println!("{}", cmd.kind().name());
-        check(&source, &|e| done(send(e, at, &cmd)));
+        let edit = |e: &mut Engine| done(send(e, at, &cmd));
+        match cmd {
+            /* The mark of what it repeats stays, unseen. */
+            Command::InsertReference { .. } => {
+                check_rejected(&source, &edit, assert_reads_the_same);
+            }
+            _ => check(&source, &edit),
+        }
     }
 }
 
