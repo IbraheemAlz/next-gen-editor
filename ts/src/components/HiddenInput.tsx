@@ -6,9 +6,9 @@
  * (pointer-events:none). `beforeinput` is captured and mapped to engine
  * commands; the textarea itself never accumulates text. */
 import { createEffect, onCleanup, onMount } from 'solid-js';
-import { headingShortcut, shortcutChord } from '@nge/core';
+import { formatPainterFor, headingShortcut, requestUi, shortcutChord } from '@nge/core';
 import type { EngineClient } from '../engine/engine-client';
-import type { Command, Event, FormattingToggle, MoveDirection } from '../engine/types';
+import type { Command, Event, MoveDirection } from '../engine/types';
 import type { EngineStore } from '../state/engine-store';
 import {
     activeStoryForKeys,
@@ -188,6 +188,13 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
 
     const onKeyDown = (e: KeyboardEvent): void => {
         if (e.isComposing) return;
+
+        /* Issue #847 — Escape puts an armed Format Painter down, before it
+           means anything else (leave the picture, leave the header). */
+        if (e.key === 'Escape' && formatPainterFor(props.client).cancel()) {
+            e.preventDefault();
+            return;
+        }
 
         /* Issue #44 — any real keyboard interaction (typing, navigation,
            deletion) means the user is working with the text caret, so
@@ -377,7 +384,8 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
         }
 
         /* Issue #748 — Ctrl+Alt+1 / 2 / 3 (Cmd+Option on a Mac) apply
-           Heading 1 / 2 / 3 (Word for the web; Google Docs agrees). Posted
+           Heading 1 / 2 / 3 (Word for the web; Google Docs agrees), Ctrl+
+           Alt+0 Normal. Posted
            synchronously with no range: the engine styles the paragraph of
            its LIVE caret, never the mirror's. */
         const heading = headingShortcut(e);
@@ -391,7 +399,10 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
             return;
         }
         /* The Ctrl / Cmd shortcuts (one table, `input/edit-shortcuts.ts`).
-           A press that is none of them - an AltGr character above all
+           Issue #848 — many are the browser's too (Ctrl+L the address bar,
+           Ctrl+D a bookmark, Ctrl+R a reload), so the default is prevented
+           for every row, also when the command will do nothing (a protected
+           document). A press that is none of them - an AltGr character above all
            (issue #678) - is left alone: the textarea types it and
            `beforeinput` delivers it. The default Ctrl+V is handled by the
            `onPaste` handler below via the native `paste` event. */
@@ -416,18 +427,17 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
                     caret: props.store.caretLogical,
                 });
                 break;
+            case 'font-dialog':
+                requestUi(props.client, shortcut);
+                break;
             default:
-                toggleFormat(shortcut);
+                /* A formatting key — issue #286: posted synchronously with
+                   NO state read. The engine resolves it against its own live
+                   selection and style; the mirror lags the reply at typing
+                   speed, so toggling against it lost the second Ctrl+B of
+                   "Ctrl+B, type, Ctrl+B, type". */
+                void props.client.dispatch(shortcut);
         }
-    };
-
-    /* Ctrl/Cmd+B/I/U — issue #286: posted synchronously with NO state
-       read. The engine derives the target from its own style at the live
-       caret (+ any armed pending style); the mirrored `attrsAtCaret()`
-       lags the reply at typing speed, so toggling against it lost the
-       second Ctrl+B of "Ctrl+B, type, Ctrl+B, type". */
-    const toggleFormat = (attr: FormattingToggle): void => {
-        void props.client.dispatch({ type: 'TOGGLE_FORMATTING', attr });
     };
 
     /* §12 — clipboard. The native copy/cut/paste events fire inside a

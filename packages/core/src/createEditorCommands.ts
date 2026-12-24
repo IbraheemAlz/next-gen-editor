@@ -33,6 +33,9 @@ import type {
     UnderlineStyle,
     VerticalScript,
     FormattingToggle,
+    ClearFormattingScope,
+    LetterCaseChange,
+    SelectionFormat,
     FontSlot,
     Alignment,
     Direction,
@@ -247,6 +250,25 @@ export interface EditorCommands {
      * `underlineStyle` is the style used when underline turns ON.
      */
     toggleFormatting(attr: FormattingToggle, underlineStyle?: UnderlineStyle): Promise<Event>;
+
+    /* Issues #847 / #848 — all on the engine's LIVE selection (a cell
+       rectangle's cells; a bare caret as each describes), one undo step
+       each, none when nothing changes. */
+    /** `All` (Word's Clear All Formatting: the characters, and Normal for
+     *  every paragraph the selection holds whole), `Character` (Ctrl+Space)
+     *  or `Paragraph` (Ctrl+Q: back to what the style says). Links,
+     *  comments, fields, notes, pictures, language and highlight stay. */
+    clearFormatting(scope: ClearFormattingScope): Promise<Event>;
+    /** Take up the formatting at the selection's start, a whole
+     *  paragraph's own too when the selection holds one. */
+    copyFormatting(): Promise<Event>;
+    /** Apply what `copyFormatting` took up; at a bare caret, to its word. */
+    pasteFormatting(): Promise<Event>;
+    /** Change the letters' case; `Cycle` is Shift+F3's next one. */
+    changeCase(to: LetterCaseChange): Promise<Event>;
+    /** What a formatting key does: align to a side of the page, one indent
+     *  or size step, line spacing, a list on or off. */
+    formatSelection(op: SelectionFormat): Promise<Event>;
 
     /* Paragraph — `range` defaults to current selection. */
     setParagraphAlign(align: Alignment, range?: LogicalRange): Promise<Event>;
@@ -757,6 +779,11 @@ function build(
                     ? { type: 'TOGGLE_FORMATTING', attr }
                     : { type: 'TOGGLE_FORMATTING', attr, underline_style: underlineStyle },
             ),
+        clearFormatting: (scope) => dispatch({ type: 'CLEAR_FORMATTING', scope }),
+        copyFormatting: () => dispatch({ type: 'COPY_FORMATTING' }),
+        pasteFormatting: () => dispatch({ type: 'PASTE_FORMATTING' }),
+        changeCase: (to) => dispatch({ type: 'CHANGE_CASE', to }),
+        formatSelection: (op) => dispatch({ type: 'FORMAT_SELECTION', op }),
 
         setParagraphAlign: (align, range) =>
             dispatch({

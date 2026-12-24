@@ -94,6 +94,15 @@
     -webkit-user-select: none;
 }
 
+/* Issue #847 — the Format Painter is armed: a brush beside the text cursor
+   (white outline, so it shows on dark text and pictures). */
+.editor-viewport--painting .editor-canvas {
+    cursor:
+        url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='26' height='24' fill='none' stroke-linecap='round' stroke-linejoin='round'%3E%3Cg id='b' stroke='%23fff' stroke-width='4'%3E%3Cpath d='M2 3h6M5 3v18M2 21h6'/%3E%3Cpath d='M17 3v7M12 10h10v4H12zM13 14v7h8v-7'/%3E%3C/g%3E%3Cg stroke='%23202124' stroke-width='1.6'%3E%3Cpath d='M2 3h6M5 3v18M2 21h6'/%3E%3Cpath fill='%23fff' d='M17 3v7M12 10h10v4H12zM13 14v7h8v-7'/%3E%3C/g%3E%3C/svg%3E")
+            5 12,
+        copy;
+}
+
 /* Boot overlay — covers the bare white canvas until the engine's first
    paint, so the user does not type into a not-yet-ready editor. */
 .boot-overlay {
