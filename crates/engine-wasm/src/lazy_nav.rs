@@ -83,7 +83,7 @@ fn page_bottom_px(s: &LayoutSnapshot, k: usize, gap: f32) -> f32 {
 }
 
 /// The top-level body block an engine path starts in.
-fn top_block_of(path: &EngineBlockPath) -> Option<u32> {
+pub(crate) fn top_block_of(path: &EngineBlockPath) -> Option<u32> {
     match path.steps.first() {
         Some(engine::PathStep::Block(i)) => Some(*i),
         _ => None,

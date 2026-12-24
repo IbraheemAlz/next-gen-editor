@@ -1131,7 +1131,8 @@ enum StoryTarget {
     /// frame (`text_box_geometry`). Entered by clicking into the box or by
     /// `InsertTextBox`; left by a click outside every box or
     /// `ExitHeaderFooter`. Body edits are gated while it is active, so
-    /// `(host, at)` cannot shift under it; undo re-validates it.
+    /// only an Undo / Redo of one made before moves `(host, at)`, and that
+    /// re-addresses it ([`Engine::follow_text_box`], issue #787).
     TextBox {
         host: EngineBlockPath,
         at: u32,
@@ -1183,6 +1184,17 @@ impl StoryTarget {
             },
         })
     }
+}
+
+/// What it takes to re-address the open story once a history step (or a
+/// review decision) has swapped the tree: read off the tree it leaves
+/// ([`Engine::story_history`]).
+enum StoryHistory {
+    /// A header / footer: the sections, one of which owns it (issue #715).
+    Sections(Vec<engine::Section>),
+    /// A text box: the tree, which shares its blocks with the undo stack's
+    /// (issue #787).
+    Tree(DocumentTree),
 }
 
 /// `real` with the edited story `at` holding `blocks`, dirty for the
@@ -12135,9 +12147,9 @@ impl Engine {
     }
 
     fn do_undo(&mut self) -> Event {
-        /* Issue #715 — the open band's section, read off the tree the
-        step is taken from. */
-        let history = self.story_history_sections();
+        /* Issues #715 / #787 — where the open story is, read off the tree
+        the step is taken from. */
+        let history = self.story_history();
         /* Epic #555 row 35 — Undo restores the caret from before the
         step it takes back. */
         let step = self.undo.current_step();
@@ -12150,7 +12162,7 @@ impl Engine {
         laid out under the same content and misses the rest. Pinned by
         `paragraph_cache_key_tests::undo_and_redo_of_a_tab_kind_change_…`;
         a stale entry after undo means a field missing from the key. */
-        self.story_validity_guard(history.as_deref());
+        self.story_validity_guard(history.as_ref());
         /* Issue #117 — re-clamp BEFORE repainting: the tree has already
         been swapped, so a failing repaint (early return below) must not
         leave the selection pointing into the previous tree. */
@@ -12162,17 +12174,70 @@ impl Engine {
         self.after_history_change()
     }
 
-    /// Issue #715 — the sections of the tree an Undo / Redo (or, issue #368,
-    /// a review decision: [`Self::settle_story_after_resolution`]) is about
-    /// to leave, while a header / footer story is open: the guard maps the
-    /// story's section through the step ([`Self::story_validity_guard`]).
-    /// `None` in every other story state (nothing to map).
-    fn story_history_sections(&self) -> Option<Vec<engine::Section>> {
-        matches!(
-            self.active_story,
-            StoryTarget::Header { .. } | StoryTarget::Footer { .. }
-        )
-        .then(|| self.with_cached_sections(<[engine::Section]>::to_vec))
+    /// Issues #715 / #787 — what the guard needs of the tree an Undo / Redo
+    /// (or, issue #368, a review decision:
+    /// [`Self::settle_story_after_resolution`]) is about to leave, to map the
+    /// open story through the step ([`Self::story_validity_guard`]). `None`
+    /// when there is nothing to map: the body, or a note, which has an id.
+    fn story_history(&self) -> Option<StoryHistory> {
+        match &self.active_story {
+            StoryTarget::Header { .. } | StoryTarget::Footer { .. } => Some(
+                StoryHistory::Sections(self.with_cached_sections(<[engine::Section]>::to_vec)),
+            ),
+            StoryTarget::TextBox { .. } => Some(StoryHistory::Tree(self.undo.current().clone())),
+            StoryTarget::Body | StoryTarget::Note { .. } => None,
+        }
+    }
+
+    /// Issue #787 — re-address the open text-box story, a box nested in
+    /// another one's story too, once a history step has swapped `before` for
+    /// the current tree. `false` when the step took the box away.
+    fn follow_text_box(&mut self, before: &DocumentTree) -> bool {
+        let Some(story) = self.active_story.part() else {
+            return false;
+        };
+        let after = self.undo.current();
+        let mut hops = engine::text_box_after_history_step(before, after, &story.boxes)
+            .unwrap_or_default()
+            .into_iter();
+        let Some((new_host, new_at)) = hops.next() else {
+            return false;
+        };
+        let new_page = self.text_box_page(&new_host, new_at);
+        if let StoryTarget::TextBox {
+            host,
+            at,
+            page,
+            section_block,
+            inner,
+        } = &mut self.active_story
+        {
+            *page = new_page.unwrap_or(*page);
+            *section_block = lazy_nav::top_block_of(&new_host).unwrap_or(0);
+            (*host, *at, *inner) = (new_host, new_at, hops.next());
+        }
+        true
+    }
+
+    /// The page the body text box at `(host, at)` is laid out on; `None`
+    /// past the lazy band, or without a layout (a replay). Display state
+    /// (`editing_story.page`), like [`Self::anchor_page_of`].
+    fn text_box_page(&self, host: &EngineBlockPath, at: u32) -> Option<u32> {
+        let _display = self.display_scope();
+        let target_y = Some(self.lazy_layout.min_target_y * self.scale());
+        self.ensure_layout_snapshot(self.scale(), false, target_y)
+            .ok()?;
+        let snap_cell = self.layout_snapshot.borrow();
+        let snap = snap_cell.as_ref()?;
+        let shows = |(page, paths): (&PageBox, &Vec<EngineBlockPath>)| {
+            page.floats.iter().any(|f| {
+                f.text_box.is_some()
+                    && f.at == at
+                    && float_host_path(paths, f).as_ref() == Some(host)
+            })
+        };
+        let mut pages = snap.pages.iter().zip(&snap.page_paths);
+        pages.position(shows).map(|p| p as u32)
     }
 
     /// Phase 3 (#39) / design review B4 — undo/redo can invalidate the
@@ -12194,11 +12259,12 @@ impl Engine {
     /// ([`engine::section_after_history_step`]) and its band anchor
     /// (page, role, block) re-derived from the new layout
     /// ([`Self::band_anchor_in_section`], issue #717 item 3: the stored
-    /// page could name another section's page or none at all). A note
-    /// story's reference block is re-read from the note itself. `None`
-    /// (a restored snapshot: story and tree were stored together) only
-    /// re-validates.
-    fn story_validity_guard(&mut self, history: Option<&[engine::Section]>) {
+    /// page could name another section's page or none at all). A text box is
+    /// followed to where its anchor went ([`Self::follow_text_box`], issue
+    /// #787), and a note story's reference block is re-read from the note
+    /// itself. `None` (a restored snapshot: story and tree were stored
+    /// together) only re-validates.
+    fn story_validity_guard(&mut self, history: Option<&StoryHistory>) {
         if !self.story_active() {
             return;
         }
@@ -12208,7 +12274,11 @@ impl Engine {
                 /* Issue #80 / #83 — the note (text box) either still
                 exists (clamp the selection to its story) or was undone
                 away (exit). */
-                if self.story_blocks().is_none() {
+                let gone = match history {
+                    Some(StoryHistory::Tree(before)) => !self.follow_text_box(before),
+                    _ => false,
+                };
+                if gone || self.story_blocks().is_none() {
                     self.exit_story_to_body();
                     return;
                 }
@@ -12247,7 +12317,7 @@ impl Engine {
             } => (false, *section_block, *page, *role),
         };
         let (section_idx, page, role, section_block) = match history {
-            Some(before) => {
+            Some(StoryHistory::Sections(before)) => {
                 let old = before
                     .iter()
                     .position(|s| s.start_block <= section_block && section_block < s.end_block)
@@ -12258,7 +12328,7 @@ impl Engine {
                 let (page, role, block) = self.band_anchor_in_section(section_idx, page, role);
                 (section_idx, page, role, block)
             }
-            None => {
+            _ => {
                 let block_count = self.undo.current().block_count();
                 let section_block = section_block.min(block_count.saturating_sub(1));
                 (
@@ -13013,14 +13083,14 @@ impl Engine {
     }
 
     fn do_redo(&mut self) -> Event {
-        /* Issue #715 — see `do_undo`. */
-        let history = self.story_history_sections();
+        /* Issues #715 / #787 — see `do_undo`. */
+        let history = self.story_history();
         /* Epic #555 row 35 — Redo restores the caret the step left. */
         if self.undo.redo() {
             self.restore_undo_caret(self.undo.current_step(), true);
         }
         /* Issue #346 — no cache clear: see `do_undo`. */
-        self.story_validity_guard(history.as_deref());
+        self.story_validity_guard(history.as_ref());
         /* Issue #117 — re-clamp BEFORE repainting: the tree has already
         been swapped, so a failing repaint (early return below) must not
         leave the selection pointing into the previous tree. */
@@ -22028,9 +22098,9 @@ impl Engine {
     /// clamped back into its (possibly merged / shortened) paragraphs.
     fn commit_resolved_revisions(&mut self, new_doc: DocumentTree, announcement: &str) -> Event {
         let before = self.undo.current().story_refs();
-        let sections = self.story_history_sections();
+        let history = self.story_history();
         self.undo.push(new_doc);
-        self.settle_story_after_resolution(&before, sections.as_deref());
+        self.settle_story_after_resolution(&before, history.as_ref());
         self.reclamp_selection();
         self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
@@ -36188,6 +36258,9 @@ mod story_tab_tests;
 mod tab_append_row_tests;
 #[cfg(test)]
 mod tab_key_tests;
+/// Issue #787 — and inside an open text box, the box.
+#[cfg(test)]
+mod text_box_history_tests;
 /// Issue #804 — a picture inserted or deleted in review mode.
 #[cfg(test)]
 mod tracked_picture_tests;

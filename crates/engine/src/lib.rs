@@ -196,6 +196,11 @@ mod revisions;
 /// Issue #715 — a section re-addressed across one Undo / Redo.
 mod section_history;
 pub use section_history::section_after_history_step;
+/// Issue #787 — a text box re-addressed across one Undo / Redo.
+mod text_box_history;
+#[cfg(test)]
+mod text_box_history_tests;
+pub use text_box_history::text_box_after_history_step;
 #[cfg(test)]
 mod row_snap_tests;
 #[cfg(test)]

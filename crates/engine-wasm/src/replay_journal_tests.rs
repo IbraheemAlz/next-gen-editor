@@ -836,3 +836,48 @@ fn a_cell_step_that_appends_a_row_is_journalled_as_sent() {
         "the recovered engine equals the live one"
     );
 }
+
+/// Issue #787 — an Undo that moves the paragraph an open text box is
+/// anchored in follows the box without a layout too: the typing after it is
+/// recovered into the box it went to.
+#[test]
+fn an_undo_that_moves_the_open_text_box_replays_into_it() {
+    let mut s = Session::new(tests::test_engine_with_doc(DocumentTree::from_text("")));
+    let host = text_box_history_tests::long_host();
+    s.run(open_text(&format!("alpha\nbeta\n{host}\nsecond")));
+    for (block, says) in [(2, "one"), (3, "two")] {
+        s.run(Command::InsertTextBox {
+            at: bpos_top(block, 0),
+            width_emu: 914_400,
+            height_emu: 685_800,
+        });
+        s.run(type_text(says));
+        s.run(Command::ExitHeaderFooter);
+    }
+    s.run(Command::SetSelection {
+        range: BridgeLogicalRange {
+            start: bpos_top(0, 2),
+            end: bpos_top(0, 2),
+        },
+        caret: bpos_top(0, 2),
+    });
+    s.run(Command::SplitParagraph { at: None });
+    let (page, at) = text_box_history_tests::point_in_box(&s.e, 0);
+    s.run(Command::PlaceCaretAtPoint { page, at });
+    s.run(Command::Undo);
+    s.run(type_text("X"));
+    let doc = s.e.undo.current();
+    let (host, byte) = doc.text_box_addresses()[0].clone();
+    let story = doc.text_box_at(&host, byte).expect("the first box");
+    let says = &story.body[0].as_paragraph().expect("p").text;
+    assert!(says.contains('X') && says.len() == 4, "{says}");
+
+    let (cold, evt) = recover(&s.journal);
+    assert_eq!(counts(&evt), (s.journal.len() as u32, 0, 0, 0));
+    for (part, (live, replayed)) in STATE_PARTS
+        .iter()
+        .zip(state_parts(&s.e).iter().zip(&state_parts(&cold)))
+    {
+        assert_eq!(live, replayed, "{part}");
+    }
+}
