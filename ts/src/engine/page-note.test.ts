@@ -90,21 +90,22 @@ describe('the tail of a page that goes', () => {
         expect(tail.leave([]).rows.map((r) => r.seq)).toEqual([1, 2]);
     });
 
-    it('counts what is typed behind a click: nobody knows where it belongs', () => {
+    it('brings what is typed behind a click for the pages of the next one (#1386)', () => {
         const left = page('a').leave([sent('b'), click, sent('c'), sent('d')]);
+        expect(missingIn(left)).toBe(0);
         const { text, handover } = next(left, log(type('a')));
         expect(text).toBe('ab');
-        expect(handover.lost).toBe(2);
+        expect(handover).toMatchObject({ lost: 0, later: [click, sent('c'), sent('d')] });
         /* Unless the old engine came to the click after all. */
         const went = { type: 'RESTORE_SELECTION', state: 'x' } as unknown as Command;
-        const later = next(left, log(type('a'), type('b'), went));
-        expect(later.text).toBe('ab<RESTORE_SELECTION>cd');
-        expect(later.handover.lost).toBe(0);
+        const ran = next(left, log(type('a'), type('b'), went));
+        expect(ran.text).toBe('ab<RESTORE_SELECTION>cd');
+        expect(ran.handover).toMatchObject({ lost: 0, later: [] });
     });
 
     it('gives a command that hangs the engine up after the second try', () => {
         let left = page('a').leave([sent('b')]);
-        for (const tries of [1, 2]) {
+        for (const tries of [1, 0]) {
             const { tail, text } = next(left, log(type('a')));
             expect(text).toBe('ab');
             left = tail.leave([]);

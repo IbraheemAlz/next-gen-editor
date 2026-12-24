@@ -399,6 +399,9 @@ export interface EngineClientLike {
      */
     readonly lastRecovery?: RecoveryReport | undefined;
     onRecovery?(fn: (report: RecoveryReport) => void): () => void;
+    /** Issue #1386 - optional: the last report again, with the `lostCommands` that
+     *  turned out to be lost only after it. */
+    onMoreLost?(fn: (report: RecoveryReport) => void): () => void;
     /**
      * Issue #486 - optional: `performance.now()` at which the most recent
      * selection-moving command (`CommandMeta.moves_selection`) was handed

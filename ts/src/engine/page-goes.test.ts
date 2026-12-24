@@ -47,6 +47,8 @@ class FakeWorker {
 }
 
 const insert = (text: string): Command => ({ type: 'INSERT_TEXT', text }) as Command;
+const click = { type: 'PLACE_CARET_AT_POINT', page_index: 0, x: 1, y: 2 } as unknown as Command;
+const scaled = (scale: number): Command => ({ type: 'SET_DEVICE_SCALE', scale });
 const said = { type: 'SELECTION_CHANGED' } as unknown as Told;
 
 type Client = import('./engine-client').EngineClient;
@@ -83,6 +85,9 @@ async function openPage() {
         type(text: string): void {
             client.dispatch(insert(text)).catch(() => undefined);
         },
+        clicks(): void {
+            client.dispatch(click).catch(() => undefined);
+        },
         /** The engine comes to the next `count` commands, and stores their rows. */
         async works(count: number): Promise<void> {
             const { sent } = FakeWorker.last;
@@ -117,10 +122,16 @@ async function openPage() {
             await vi.waitFor(() => expect(FakeWorker.last).not.toBe(old));
             return FakeWorker.last.asked('RECOVER');
         },
-        /** The next engine has done it. */
-        async recovered(recover: Sent): Promise<void> {
-            const evt = { type: 'RECOVERED', renderer: 'canvas2d', zoom: 1 };
-            FakeWorker.last.answer(recover, { restored: true }, evt);
+        /** The next engine has done it, with the pages as they were but for `how`. */
+        async recovered(recover: Sent, how: object = {}): Promise<void> {
+            const evt = {
+                type: 'RECOVERED',
+                renderer: 'canvas2d',
+                zoom: 1,
+                device_scale: 1,
+                document_restored: true,
+            };
+            FakeWorker.last.answer(recover, { restored: true, ...how }, evt);
             await mounted;
         },
     };
@@ -131,6 +142,8 @@ const texts = (recover: Sent): string =>
     (recover['commands'] as { cmd: { type: string; text?: string } }[])
         .map(({ cmd }) => cmd.text ?? `<${cmd.type}>`)
         .join('');
+/** What the engine that is up now was told to do. */
+const told = (): Command[] => FakeWorker.last.sent.flatMap(({ cmd }) => cmd ?? []);
 
 let store: Map<string, string>;
 const note = (): string | undefined => store.get('nge.page-tail.engine-log');
@@ -209,10 +222,7 @@ describe('a page that goes while the engine is behind', () => {
 
     it('says before and after how much nobody can bring back', async () => {
         const gone = await busyPage();
-        gone.client
-            .dispatch({ type: 'PLACE_CARET_AT_POINT', page_index: 0, x: 1, y: 2 } as unknown as Command)
-            .catch(() => undefined);
-        gone.type('elsewhere');
+        gone.type('x'.repeat(300_000)); // More than a note takes.
         gone.goes();
 
         const next = await openPage();
@@ -271,6 +281,82 @@ describe('a page that goes while the engine is behind', () => {
         page.type('of the next one');
         page.goes();
         expect(note()).toBeUndefined();
+    });
+});
+
+/* Issue #1386 - only pages say where a click goes, and the replay of a log has none. */
+describe('what was typed behind a click', () => {
+    /** The page that brings "Min" back, and with it a click and "there" behind it. */
+    async function broughtBack(how?: object) {
+        const gone = await busyPage();
+        gone.clicks();
+        gone.type('there');
+        gone.goes();
+        const page = await openPage();
+        await page.start();
+        expect(page.client.previousSessions[0]).not.toHaveProperty('lastWordsMissing');
+        const reports: (number | undefined)[] = [];
+        page.client.onRecovery((report) => reports.push(report.lostCommands));
+        page.client.onMoreLost((report) => reports.push(report.lostCommands));
+        const recover = await page.recovers();
+        expect(texts(recover)).toBe('Min');
+        await page.recovered(recover, how);
+        return { ...page, reports };
+    }
+
+    it('is posted once the pages are there', async () => {
+        const { client, reports } = await broughtBack();
+        expect(client.waitsForPages).toBe(true);
+        expect(client.hasUnsavedChanges).toBe(true);
+        expect(told()).toEqual([]);
+        client.pagesStand(1);
+        expect(told()).toEqual([click, insert('there')]);
+        expect(client.waitsForPages).toBe(false);
+        client.pagesStand(1);
+        expect(told(), 'once').toHaveLength(2);
+        expect(reports).toEqual([0]);
+    });
+
+    it('goes where it was clicked, on a screen with other pixels too', async () => {
+        const { client } = await broughtBack();
+        client.pagesStand(2);
+        expect(told()).toEqual([scaled(1), click, insert('there'), scaled(2)]);
+    });
+
+    it('is told to be lost where the pages are others', async () => {
+        const later = await broughtBack();
+        later.client.pagesStand(undefined);
+        expect(later.reports).toEqual([0, 1]);
+        expect(later.client.lastRecovery).toMatchObject({ lostCommands: 1 });
+        expect([later.client.waitsForPages, told()]).toEqual([false, []]);
+    });
+
+    it.each([{ tailDropped: true }, { packageLost: true }, { journalGap: 1 }])(
+        'is told so at once when the document is another one: %o',
+        async (how) => {
+            const { client, reports } = await broughtBack(how);
+            expect(client.waitsForPages).toBe(false);
+            expect(reports).toEqual([1]);
+        },
+    );
+
+    it('is not typed into the document that is opened meanwhile', async () => {
+        const { client, reports } = await broughtBack();
+        client.dispatch({ type: 'CLOSE_DOCUMENT' } as Command).catch(() => undefined);
+        client.pagesStand(1);
+        expect(told()).toEqual([{ type: 'CLOSE_DOCUMENT' }]);
+        expect(reports).toEqual([0, 1]);
+    });
+
+    it('is still there when that page goes as well, before the pages are', async () => {
+        const second = await broughtBack();
+        second.client.typedAhead = () => [insert('!')];
+        second.goes();
+        const third = await openPage();
+        await third.start();
+        await third.recovered(await third.recovers());
+        third.client.pagesStand(1);
+        expect(told()).toEqual([click, insert('there'), insert('!')]);
     });
 });
 

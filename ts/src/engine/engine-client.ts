@@ -551,6 +551,8 @@ export class EngineClient {
     /** Issue #315 — listeners for completed recoveries (the recovery
      *  banner, the Dev HUD, the telemetry `CRASH` sample). */
     private recoveryListeners = new Set<(info: RecoveryInfo) => void>();
+    /** Issue #1386 - the same, for what is lost only afterwards. */
+    private moreLostListeners = new Set<(info: RecoveryInfo) => void>();
     /** Issue #240 — whether the current worker probed for the GPU renderer
      *  (it does only where somebody chose it, #233). Re-set by every
      *  recovery (#270). */
@@ -693,10 +695,10 @@ export class EngineClient {
         const ahead = this.typedAhead();
         const unknown = ahead.indexOf(undefined);
         const typed = (unknown < 0 ? ahead : ahead.slice(0, unknown)) as Command[];
-        const left = this.tail.leave([
-            ...this.inflightCommands.values(),
-            ...typed.map((cmd) => ({ cmd })),
-        ]);
+        const left = this.tail.leave(
+            this.inflightCommands.values(),
+            typed.map((cmd) => ({ cmd })),
+        );
         left.lost += ahead.length - typed.length;
         /* What is typed behind an open is not about the document in this log. */
         const opens = left.unrun.findIndex(({ cmd }) => commandMeta(cmd.type).new_document);
@@ -1760,6 +1762,48 @@ export class EngineClient {
         };
     }
 
+    /** Issue #1386 - the report again, where more is lost than it said. */
+    onMoreLost(fn: (info: RecoveryInfo) => void): () => void {
+        this.moreLostListeners.add(fn);
+        return () => {
+            this.moreLostListeners.delete(fn);
+        };
+    }
+
+    /** Issue #1386 - whether something is still to be done in the pages that came back
+     *  ({@link LogTail}, `later`). Whoever brings the fonts says when they are there
+     *  (`pagesStand`), before anything else is typed. */
+    get waitsForPages(): boolean {
+        return this.tail.waits;
+    }
+
+    /** Issue #1386 - the pages are those somebody clicked on, now painted at `scale`:
+     *  what the last engine never came to is posted. `undefined`: they are not, and
+     *  nobody can say where it belongs. */
+    pagesStand(scale: number | undefined): void {
+        const report = this.lastRecoveryInfo;
+        if (!report || !this.tail.waits) return;
+        if (scale !== undefined) {
+            const cmds = this.tail.give();
+            const then = report.deviceScale ?? scale;
+            /* A click counts in the pixels of the screen it was made on. */
+            const elsewhere =
+                Math.abs(then - scale) > 0.001 ||
+                cmds.some(({ type }) => type === 'SET_DEVICE_SCALE' || type === 'SET_LAYOUT_CONFIG');
+            const at = (scale: number): Command[] =>
+                elsewhere ? [{ type: 'SET_DEVICE_SCALE', scale }] : [];
+            for (const cmd of [...at(then), ...cmds, ...at(scale)]) {
+                this.dispatch(cmd).catch(() => undefined);
+            }
+            return;
+        }
+        const lost = this.tail.giveUp();
+        if (lost === 0) return;
+        const info = { ...report, lostCommands: report.lostCommands + lost };
+        this.lastRecoveryInfo = info;
+        for (const fn of this.moreLostListeners) fn(info);
+    }
+
     /**
      * Recover after a trap: load the persisted snapshots + command log,
      * spawn a fresh worker, and replay via `Command::Recover` (newest
@@ -1891,6 +1935,13 @@ export class EngineClient {
         const deviceScale = recovered?.device_scale;
         /* Issue #906 — a new engine: only what the log brought back. */
         this.documentHeld = recovered?.document_restored === true;
+        const logTruncated = r.restored !== true && r.logComplete === false;
+        /* Issue #1386 - whether these are the pages somebody clicked on. */
+        const asItWas =
+            this.documentHeld &&
+            deviceScale !== undefined &&
+            this.opening === undefined &&
+            !(logTruncated || r.tailDropped || r.packageLost || r.journalGap);
         this.lastRecoveryInfo = {
             restored: r.restored === true,
             appliedCommands: r.appliedCommands ?? 0,
@@ -1900,7 +1951,7 @@ export class EngineClient {
             layoutRestored: deviceScale !== undefined,
             rendererDowngrade: recovered?.renderer_downgrade,
             snapshotFallbacks: r.snapshotFallbacks ?? 0,
-            logTruncated: r.restored !== true && r.logComplete === false,
+            logTruncated,
             packageFallbacks: r.packageFallbacks ?? 0,
             packageLost: r.packageLost === true,
             pinnedBase: r.pinnedBase === true,
@@ -1915,7 +1966,7 @@ export class EngineClient {
             layoutDependentCommands: r.layoutDependentCommands ?? 0,
             skippedCommands: r.skippedCommands ?? 0,
             rescuedCommands: tail.unstored.length,
-            lostCommands: tail.lost,
+            lostCommands: tail.lost + (asItWas ? 0 : this.tail.giveUp()),
             cause,
             documentName: this.documentName,
         };
@@ -2096,6 +2147,8 @@ export class EngineClient {
         if (meta.moves_selection || meta.mutates_doc) this.stateWritesSent += 1;
         if (meta.mutates_doc) this.documentWritesSent += 1;
         if (write) this.pendingWrites += 1;
+        /* Issue #1386 - what waits is for the document that goes. */
+        if (meta.new_document) this.pagesStand(undefined);
         const settleOpen = meta.new_document ? this.trackOpen() : undefined;
         let r: WorkerReply;
         try {
