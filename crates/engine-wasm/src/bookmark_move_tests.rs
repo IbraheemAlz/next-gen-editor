@@ -199,6 +199,38 @@ fn a_bookmark_goes_along_only_whole() {
     assert_eq!(marked(e.undo.current()), one("Quote", "the words"));
 }
 
+/// Issue #1402 — a caption or a heading is cut by itself, and the bookmark a
+/// cross-reference makes begins with its line.
+#[test]
+fn a_line_that_is_cut_by_itself_keeps_the_bookmark_it_begins_with() {
+    for (to, text) in [(4, "Take"), (21, "Take the words along.")] {
+        for from in [(1, 0), (0, 11)] {
+            let mut e = referred();
+            let doc = e.undo.current();
+            let doc = doc.with_bookmark(&StoryRef::body(), "Quote", &place(1, 0), &place(1, to));
+            e = engine_with(doc.expect("a bookmark"));
+            update(&mut e);
+            assert_eq!(texts(&e)[0], format!("See {text} here."));
+            let from = (
+                from.0,
+                if from.0 == 0 {
+                    texts(&e)[0].len() as u32
+                } else {
+                    0
+                },
+            );
+            let html = cut(&mut e, from, (1, 21));
+            assert_eq!(marked(e.undo.current()), []);
+            paste_behind(&mut e, &html);
+            assert_eq!(marked(e.undo.current()), one("Quote", text), "{html}");
+            let moved = texts(&e);
+            update(&mut e);
+            assert_eq!(texts(&e), moved, "the reference finds its text");
+            assert_eq!(marked(&saved(&mut e)), one("Quote", text));
+        }
+    }
+}
+
 #[test]
 fn a_bookmark_over_paragraphs_goes_along() {
     let texts = ["one", "two words", "three", "four"].map(String::from);

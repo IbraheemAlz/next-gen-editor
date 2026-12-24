@@ -1078,18 +1078,23 @@ impl Covered {
         }
         let behind = (last.mark && last.path.steps.len() == 1).then(|| BlockPath::top(to + 1));
         /* What is copied up to the start of a paragraph has nothing of that:
-        what ends there ends with the text in front of it. */
-        let upto = match targets {
-            [.., before, last] if last.hi == 0 => before,
-            _ => last,
+        what ends there ends with the text in front of it. Only then (issue
+        #1402): in a line that is copied itself a bookmark may begin there. */
+        let (upto, stops_at) = match targets {
+            [.., before, last] if last.hi == 0 => (before, Some(&last.path)),
+            _ => (last, None),
         };
         let place = |at: &LogicalPos| {
-            if at.offset == 0 && (at.path == last.path || behind.as_ref() == Some(&at.path)) {
-                return Some(LogicalPos::new(upto.path.clone(), upto.hi));
-            }
             let i = targets.partition_point(|t| t.path.cmp_doc_order(&at.path).is_lt());
             let t = targets.get(i).filter(|t| t.path == at.path)?;
             (t.lo..=t.hi).contains(&at.offset).then(|| at.clone())
+        };
+        let end_of = |at: &LogicalPos| {
+            let in_front = stops_at == Some(&at.path) || behind.as_ref() == Some(&at.path);
+            match at.offset == 0 && in_front {
+                true => Some(LogicalPos::new(upto.path.clone(), upto.hi)),
+                false => place(at),
+            }
         };
         let edges = [(first, first.lo), (last, last.hi)];
         let edges = edges.map(|(t, offset)| LogicalPos::new(t.path.clone(), offset));
@@ -1099,7 +1104,7 @@ impl Covered {
             if edge || b.name == "_GoBack" {
                 continue;
             }
-            if let (Some(start), Some(end)) = (place(&b.start), place(&b.end)) {
+            if let (Some(start), Some(end)) = (place(&b.start), end_of(&b.end)) {
                 out.names.push(b.name.clone());
                 out.ends.push((start, BookmarkEnd::Start(id, b.name)));
                 out.ends.push((end, BookmarkEnd::End(id)));
