@@ -67,6 +67,10 @@ test('a production build exposes no engine hooks on window (#340)', async ({ pag
     try {
         const requests: string[] = [];
         page.on('request', (r) => requests.push(r.url()));
+        const bootErrors: string[] = [];
+        page.on('console', (m) => {
+            if (m.type() === 'error' && m.text().startsWith('[boot]')) bootErrors.push(m.text());
+        });
         await page.addInitScript(() => {
             const w = window as any;
             w.__initMsgs = [];
@@ -96,6 +100,8 @@ test('a production build exposes no engine hooks on window (#340)', async ({ pag
         await expect(page.locator('.nge-shell')).toBeVisible();
         /* Issue #932 - a user starts on an EMPTY page in Word's look for a new
            document, ready to type on, and no font is called replaced. */
+        await expect(page.locator('.nge-toast__message'), 'no warning at the start').toHaveCount(0);
+        expect(bootErrors).toEqual([]);
         const mirror = page.locator('.a11y-mirror p');
         await expect(mirror).toHaveCount(1);
         await expect(mirror).toHaveText('');

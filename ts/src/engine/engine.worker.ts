@@ -70,7 +70,7 @@ import CHARTS_DOCX_URL from '../../../crates/format-docx/tests/fixtures/charts.d
  * committed as text, packed here. */
 import FORMULAS_DOCUMENT_URL from '../../../crates/format-docx/tests/fixtures/formulas_document.xml?url';
 import SHAPES_DOCUMENT_URL from '../../../crates/format-docx/tests/fixtures/shapes_document.xml?url';
-import { docxOfDocumentXml } from '../harness/stored-zip';
+import { docxOfDocumentXml, PICTURE_LOOK } from '../harness/stored-zip';
 /* Issue #860 — the `page-marks` golden. */
 import PAGE_MARKS_DOCX_URL from '../../../crates/format-docx/tests/fixtures/page_marks.docx?url';
 
@@ -503,7 +503,7 @@ async function fetchBytes(url: string): Promise<Uint8Array> {
 
 /** The `.docx` around a document part that is committed as text. */
 async function docxOfFixture(url: string): Promise<Uint8Array> {
-    return docxOfDocumentXml(new TextDecoder().decode(await fetchBytes(url)));
+    return docxOfDocumentXml(new TextDecoder().decode(await fetchBytes(url)), PICTURE_LOOK);
 }
 
 async function dispatch(cmd: Command): Promise<Event> {

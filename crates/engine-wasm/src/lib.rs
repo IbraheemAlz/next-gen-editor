@@ -24151,7 +24151,8 @@ impl Engine {
     /// minimal-package writer) and the document name all go; track-changes
     /// recording turns off, as in a new Word document. An active story is
     /// exited first (`StoryPolicy::ExitsStory`). Answers
-    /// `SelectionChanged`; the worker sees `mutation_seq` move and
+    /// `SelectionChanged` (`Pong` before the layout config is there, where
+    /// no caret has a place yet); the worker sees `mutation_seq` move and
     /// broadcasts the accessibility delta + `Painted`, and pins the next
     /// snapshot as the new document's base (`CommandMeta.new_document`).
     fn do_close_document(&mut self, defaults: Option<DocumentDefaults>) -> Event {
@@ -24165,10 +24166,12 @@ impl Engine {
             return *e;
         }
         /* The start of the program is this command too, sent before
-        anything can be painted: no document was closed then. */
-        if self.layout_cfg.is_some() {
-            self.announce(AnnouncementPriority::Polite, "Document closed");
+        anything can be painted: no document was closed then, and an error
+        for the caret's missing place would greet every user. */
+        if self.layout_cfg.is_none() {
+            return Event::Pong;
         }
+        self.announce(AnnouncementPriority::Polite, "Document closed");
         self.selection_changed()
     }
 
