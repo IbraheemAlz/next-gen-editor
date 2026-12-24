@@ -730,9 +730,9 @@ impl Engine {
             let Some(caret) = e.selection.as_ref().map(|s| s.caret.clone()) else {
                 return D::Nothing;
             };
-            let code_view = e.field_code_view;
+            let how = (e.field_code_view, e.struck_goes());
             let plan = e.with_selection_doc(|d| {
-                Self::collapsed_delete_plan(d, caret.clone(), forward, by_word, code_view)
+                Self::collapsed_delete_plan(d, caret.clone(), forward, by_word, how)
             });
             /* Issue #1132 — a caret in the result takes a letter of it. */
             match plan {

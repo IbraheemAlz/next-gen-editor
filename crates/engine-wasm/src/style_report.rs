@@ -74,6 +74,7 @@ impl Engine {
             style: bridge::StyleReport {
                 id: style_id.to_owned(),
                 name: engine::style_gallery::style_display_name(style_id, name),
+                own: doc.is_own_style(style_id),
                 attrs: self.text_attrs_of(&look),
                 slot_formats,
                 font_latin: slots.resolved_latin,

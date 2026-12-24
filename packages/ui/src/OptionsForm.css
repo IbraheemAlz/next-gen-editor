@@ -8,6 +8,13 @@
     cursor: pointer;
 }
 
+/* One that cannot be picked now. Its own button says so: a number beside it
+ * is switched off while another choice is picked. */
+.nge-options__check:has(> input:is([type='radio'], [type='checkbox'])[disabled]) {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
 /* A choice with a number of its own. */
 .nge-options__check > .nge-form__input {
     flex: none;

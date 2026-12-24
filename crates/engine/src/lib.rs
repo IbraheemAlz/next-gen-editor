@@ -1271,6 +1271,11 @@ pub struct CommentDef {
     /// byte for byte.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub edited: bool,
+    /// Issue #1431 — the opened file has a text with this comment
+    /// ([`DocumentTree::note_placed_comments`]). A save leaves such a comment
+    /// out once no text has it any more; without this, never for that.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub placed: bool,
 }
 
 /// Phase 8a — one `<w:commentRangeStart>` / `<w:commentRangeEnd>` overlay
@@ -11045,6 +11050,7 @@ impl DocumentTree {
                 comments.xml writer learns to mint paraIds. */
                 parent_id: None,
                 edited: false,
+                placed: false,
             },
         );
         let mut comment_ranges = self.comment_ranges.clone();
@@ -11100,6 +11106,7 @@ impl DocumentTree {
                 comments.xml writer mints one at save time. */
                 parent_id: Some(parent_id),
                 edited: false,
+                placed: false,
             },
         );
         match self.comment_ranges.iter().find(|r| r.id == parent_id) {
@@ -16712,6 +16719,17 @@ impl UndoStack {
         self.step_ids = vec![next_undo_step_id()];
         self.cursor = 0;
         self.coalesce = false;
+    }
+
+    /// Issue #1239 — this stack is `before` again, a copy of it from before an
+    /// edit that is not to be. The counter goes on: what was made of that edit
+    /// must not be taken for the next one's.
+    pub fn go_back_to(&mut self, before: Self) {
+        if self.refuses_edits() {
+            return;
+        }
+        let revision = self.revision + 1;
+        *self = Self { revision, ..before };
     }
 
     pub fn undo(&mut self) -> bool {

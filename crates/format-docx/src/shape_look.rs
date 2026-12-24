@@ -31,6 +31,7 @@ use crate::parts::shape_tree::{self, Node};
 use crate::parts::{shape_vml, textbox};
 use crate::schema::drawing_patch::{Edits, taken, trimmed};
 use crate::schema::drawing_places::{attr, with_attr, without_attr};
+use crate::schema::effect_extent::with_outline;
 use crate::schema::mce::branches;
 use crate::schema::vml_patch::{Style, Tag, escaped, is_vml, length};
 use crate::writer::{drawing_xml, is_connector};
@@ -255,6 +256,13 @@ pub fn look_of(io: &InlineObject) -> Option<ShapeLook> {
     })
 }
 
+impl ShapeLook {
+    /// The width of the outline that is drawn; 0 = none.
+    fn line_emu(&self) -> i64 {
+        if self.outlined { self.width_emu } else { 0 }
+    }
+}
+
 impl ShapeLookChange {
     fn refusal(&self, look: &ShapeLook) -> Option<&'static str> {
         if self.fill.is_some() && !look.can_fill {
@@ -331,6 +339,16 @@ pub fn with_look(
     {
         anchor.doc_pr_xml = Some(io.doc_pr_xml().into_owned());
     }
+    let new = match change.of_the_line() {
+        true => {
+            /* How wide the line is now may be the word of a style. */
+            let mut seen = out.clone();
+            read_back(&mut seen, new.clone(), &change, theme).ok_or(UNREADABLE)?;
+            let now = look_of(&seen).ok_or(NOT_ONE)?;
+            with_room(new, look.line_emu(), now.line_emu()).ok_or(UNREADABLE)?
+        }
+        false => new,
+    };
     read_back(&mut out, new, &change, theme).ok_or(UNREADABLE)?;
     Ok(Some(out))
 }
@@ -338,6 +356,14 @@ pub fn with_look(
 /* ------------------------------------------------------------------ */
 /* The bytes                                                           */
 /* ------------------------------------------------------------------ */
+
+/// Issue #1447 - `src` asking for the room of an outline that was `was` EMU
+/// wide and is `now` wide; VML has no word for it.
+fn with_room(src: String, was: i64, now: i64) -> Option<String> {
+    each_branch(&src, &|one| {
+        Some(with_outline(one, was, now).unwrap_or_else(|| one.to_string()))
+    })
+}
 
 /// A rectangle as large as the box, for the shape of a text box that is one.
 fn plain_box(size: (i64, i64), story: &TextBoxStory) -> Drawing {

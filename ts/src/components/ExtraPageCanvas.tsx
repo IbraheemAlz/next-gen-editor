@@ -22,6 +22,7 @@ import type { CropMode } from '../state/picture-crop-mode';
 import { attachPointer } from '../input/pointer';
 import { PageSelectionOverlay } from './PageSelectionOverlay';
 import { CaretOverlay } from './CaretOverlay';
+import { DropCaretOverlay } from './DropCaretOverlay';
 import { ImageHandlesOverlay } from './ImageHandlesOverlay';
 import { StoryModeOverlay } from './StoryModeOverlay';
 import { TableLinesOverlay } from './TableLinesOverlay';
@@ -123,6 +124,7 @@ function PageContent(props: ExtraPageCanvasProps) {
             <EquationFrame pageIdx={props.pageIdx} />
             <PageSelectionOverlay store={props.store} pageIdx={props.pageIdx} />
             <CaretOverlay store={props.store} pageIdx={props.pageIdx} />
+            <DropCaretOverlay store={props.store} pageIdx={props.pageIdx} />
             <ImageHandlesOverlay
                 store={props.store}
                 client={props.client}

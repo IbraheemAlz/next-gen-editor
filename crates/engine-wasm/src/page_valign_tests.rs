@@ -103,7 +103,7 @@ fn a_centred_page_is_edited_where_it_stands() {
         y: middle.y + middle.h / 2.0,
     };
     let evt = run(&mut e, Command::HitTest { at });
-    let Event::HitResult { pos } = evt else {
+    let Event::HitResult { pos, .. } = evt else {
         panic!("{evt:?}");
     };
     assert_eq!(pos, bpos_top(0, 0));

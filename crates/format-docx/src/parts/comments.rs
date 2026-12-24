@@ -215,6 +215,7 @@ pub(crate) fn definitions(
             resolved: side.is_some_and(|s| s.resolved),
             parent_id: side.and_then(|s| s.parent),
             edited: false,
+            placed: false,
         };
         out.insert(id, def);
     }

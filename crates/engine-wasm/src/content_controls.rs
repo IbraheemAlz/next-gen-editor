@@ -666,7 +666,7 @@ impl Engine {
     }
 
     /// The check box whose content is exactly `[start, end)`.
-    fn check_box_at(
+    pub(crate) fn check_box_at(
         &self,
         start: &BridgeLogicalPos,
         end: &BridgeLogicalPos,

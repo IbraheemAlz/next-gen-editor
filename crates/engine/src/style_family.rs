@@ -266,6 +266,9 @@ impl DocumentTree {
         if let Some(new) = change.name.take()
             && ![name, &style_display_name(id, name)].contains(&&new)
         {
+            if !self.is_own_style(id) {
+                return Err(StyleRefusal::KeepsItsName);
+            }
             change.name = Some(self.free_style_name(&new, Some(id))?.to_owned());
         }
         let mut doc = self.clone();

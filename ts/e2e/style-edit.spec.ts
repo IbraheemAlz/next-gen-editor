@@ -258,6 +258,9 @@ test('a style gets another base, name and follower, and goes again', async ({ pa
     const bases = await box('Based on').locator('option').allTextContents();
     expect(bases).toEqual(expect.arrayContaining(['(no style)', 'Normal', 'Title']));
     expect(bases.filter((name) => ['Heading 1', 'Chapter'].includes(name))).toEqual([]);
+    /* Its name is what makes it a heading for Word (issue #1400). */
+    await expect(box('Display name')).toBeDisabled();
+    await expect(box('Display name')).toHaveAccessibleDescription(/keeps its name/);
     await dialog.getByRole('button', { name: 'Cancel' }).click();
 
     await (await styleTool(page, 'Chapter', 'Edit style…')).click();

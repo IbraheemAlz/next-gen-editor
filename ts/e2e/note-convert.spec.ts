@@ -144,6 +144,13 @@ test('all notes at once: the choices, one step, the saved file', async ({ page }
     await expect(way('Convert all footnotes to endnotes')).toBeChecked();
     await expect(way('Convert all endnotes to footnotes')).toBeDisabled();
     await expect(way('Swap footnotes and endnotes')).toBeDisabled();
+    /* Their words too, not the buttons alone (#1445). */
+    const choice = (name: string) => way(name).locator('..');
+    for (const name of ['Convert all endnotes to footnotes', 'Swap footnotes and endnotes']) {
+        await expect(choice(name)).toHaveCSS('opacity', '0.5');
+        await expect(choice(name)).toHaveCSS('cursor', 'not-allowed');
+    }
+    await expect(choice('Convert all footnotes to endnotes')).toHaveCSS('opacity', '1');
     await page.keyboard.press('Enter');
     await expect(converting(page)).toHaveCount(0);
     await expect.poll(() => marks(page)).toEqual(['i', 'ii']);

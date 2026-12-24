@@ -406,9 +406,39 @@ impl DocumentTree {
         self.char_styles.get(self.styles.get(id)?.link.as_deref()?)
     }
 
-    /// Give the just materialized built-in paragraph style `id` the
-    /// character half Word defines with it (`Heading1` → `Heading1Char`,
-    /// named `heading 1 Char`): the same run formatting, linked both ways.
+    /// Whether the paragraph style `id` says anything of its text beyond what
+    /// the default paragraph style says of all.
+    pub(crate) fn formats_text(&self, id: &str) -> bool {
+        let chain = self.style_cascade().chain(Some(id));
+        chain
+            .iter()
+            .any(|s| !s.is_default && s.run != SpanStyle::default())
+    }
+
+    /// Issue #1399 — what lies beneath the character half of a style based on
+    /// `parent`: the half of the nearest style there that has one, as Word has
+    /// it, else the default character style; and the text formatting of the
+    /// styles without one on the way. The default paragraph style's is every
+    /// text's and stays out.
+    pub(crate) fn beneath_half(&self, parent: Option<&str>) -> (Option<String>, SpanStyle) {
+        let mut says = SpanStyle::default();
+        let parent = parent.filter(|id| self.styles.contains_key(*id));
+        let chain = parent.map(|id| self.style_cascade().chain(Some(id)));
+        for style in chain.into_iter().flatten() {
+            if style.is_default {
+                break;
+            }
+            if let Some(half) = self.character_half(&style.id) {
+                return (Some(half.id.clone()), says);
+            }
+            says = style.run.clone().merged_with(says);
+        }
+        (self.default_char_style_id(), says)
+    }
+
+    /// Give the just materialized paragraph style `id` the character half Word
+    /// defines with it (`Heading1` → `Heading1Char`, named `heading 1 Char`):
+    /// the same run formatting, linked both ways, and based as it is.
     pub(crate) fn add_character_half(&mut self, id: &str) {
         let Some(style) = self.styles.get(id) else {
             return;
@@ -417,10 +447,12 @@ impl DocumentTree {
             return;
         }
         let (name, run) = (style_display_name(id, &style.name), style.run.clone());
+        let parent = style.based_on.clone();
         if self.default_char_style_id().is_none() {
             self.add_default_char_style();
         }
-        let based_on = self.default_char_style_id();
+        let (based_on, says) = self.beneath_half(parent.as_deref());
+        let run = says.merged_with(run);
         let half = self.free_style_id(&format!("{id}Char"));
         let plain = format!("{name} Char");
         let name = std::iter::once(plain.clone())

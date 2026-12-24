@@ -997,6 +997,7 @@ fn read_entries_scoped(
             document.part_root_attrs.insert(rid.clone(), own);
         }
     }
+    document.note_placed_comments();
     /* Issue #134 — the live editor keeps only the tree, so the tree also
     carries the source package: the UI save path (`writer::save_docx`)
     re-emits every sibling part through `write_docx` instead of

@@ -913,6 +913,11 @@ fn a_letter_in_a_header_lays_out_no_page_that_shows_it() {
             assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
             lay_out_the_page(&mut e);
             e.build_a11y_delta();
+            /* Two pages are on the screen. */
+            let bars: Vec<u32> = match e.change_bars_on(|page| page < 2) {
+                Some(Event::ChangeBars { bars }) => bars.iter().map(|b| b.page).collect(),
+                _ => Vec::new(),
+            };
             let shaped = tally().shaped_bands;
             let read = e.a11y_cache.as_ref().expect("a mirror").read;
             let mut texts = Vec::new();
@@ -934,7 +939,7 @@ fn a_letter_in_a_header_lays_out_no_page_that_shows_it() {
                 let height = band.as_ref().map_or(0.0, |b| b.content_height());
                 high &= height > page.margins.top - page.header_offset;
             }
-            (shaped, tally(), read, texts, high)
+            (shaped, tally(), read, texts, high, bars)
         };
         apply(Command::EnterHeaderFooter {
             page: 0,
@@ -957,7 +962,7 @@ fn a_letter_in_a_header_lays_out_no_page_that_shows_it() {
         }
         for cmd in [type_text("a"), type_text("b"), Command::Undo, Command::Redo] {
             let what = format!("{area:?} of {lines}, reviewed: {reviewed}, {cmd:?}");
-            let (shaped, after, read, texts, high) = apply(cmd);
+            let (shaped, after, read, texts, high, bars) = apply(cmd);
             assert_eq!(high, lines > 1, "{what}");
             let fresh = after.fresh_pages - before.fresh_pages;
             let pages = after.pages - before.pages;
@@ -966,8 +971,12 @@ fn a_letter_in_a_header_lays_out_no_page_that_shows_it() {
             assert_eq!(read, 1, "{what}: blocks read");
             let first = shaped - before.shaped_bands;
             let then = after.shaped_bands - shaped;
-            /* The bar beside a changed line is on every page. */
-            assert!(reviewed || first <= 4, "{what}: {first} of {pages} shaped");
+            /* Issue #1389 — the bars beside changed lines are asked of the
+            two pages on the screen. */
+            let on_screen: &[u32] = if reviewed { &[0, 1] } else { &[] };
+            assert_eq!(bars, on_screen, "{what}: pages with a bar");
+            let most = 4 + on_screen.len();
+            assert!(first <= most, "{what}: {first} of {pages} shaped");
             assert!(first + then <= pages, "{what}: {first} and {then} shaped");
             assert!(first + then + fresh >= pages, "{what}: {then} read");
             for (i, text) in texts.iter().enumerate() {

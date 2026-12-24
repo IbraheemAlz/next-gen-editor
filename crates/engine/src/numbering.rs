@@ -508,6 +508,54 @@ impl NumberingDefinitions {
         of_definitions.chain(nums.filter_map(|o| o.lvl.as_mut()))
     }
 
+    /// Issue #1398 — level `ilvl` of `num_id`'s list belongs to the paragraph
+    /// style `style`, and no other level does. Word reads on which level a
+    /// style stands off the list (`<w:lvl><w:pStyle>`), never off the style's
+    /// own `<w:ilvl>` (ECMA-376 §17.3.1.19), and keeps that with the
+    /// definition, so there it goes, and into a level the num has itself.
+    /// Answers the num the style is in: a level that is another style's stays
+    /// it, and `style` gets a list of its own that looks the same.
+    pub(crate) fn give_level(&mut self, num_id: u32, ilvl: u8, style: &str) -> u32 {
+        let owner = self.level_for(num_id, ilvl).and_then(|l| l.style.as_ref());
+        let num_id = match owner.is_some_and(|owner| owner != style) {
+            true => {
+                let levels = (0..=MAX_LEVEL).filter_map(|l| self.level_for(num_id, l));
+                let nobody_s = |level: &LvlDef| LvlDef {
+                    style: None,
+                    ..level.clone()
+                };
+                let levels: Vec<LvlDef> = levels.map(nobody_s).collect();
+                self.start_list_of(levels)
+            }
+            false => num_id,
+        };
+        let definition = self.num_instances.get(&num_id).map(|n| n.abstract_num_id);
+        let place = definition.and_then(|id| self.level_place(id, ilvl));
+        let settle = |level: &mut LvlDef, its: bool| {
+            if its && level.style.is_none() {
+                level.style = Some(style.to_owned());
+            } else if !its && level.style.as_deref() == Some(style) {
+                level.style = None;
+            }
+        };
+        for (id, definition) in &mut self.abstract_nums {
+            let here = place == Some(LevelPlace::Definition(*id));
+            for level in &mut definition.levels {
+                settle(level, here && level.ilvl == ilvl);
+            }
+        }
+        for (id, num) in &mut self.num_instances {
+            let here = *id == num_id || place == Some(LevelPlace::Num(*id));
+            for o in &mut num.overrides {
+                if let Some(level) = &mut o.lvl {
+                    settle(level, here && o.ilvl == ilvl);
+                }
+            }
+        }
+        self.dirty = true;
+        num_id
+    }
+
     /// Issue #803 — do the nums `a` and `b` share one count (the same
     /// abstract definition)?
     pub fn count_together(&self, a: u32, b: u32) -> bool {

@@ -1,8 +1,9 @@
 use super::*;
 use crate::reader::read_docx;
 use crate::test_fixtures::{
-    LOOK_NORMAL_TABLE, LOOK_STYLE, PAGE_COLOR, docx_with_styles, page_marks_docx,
-    rich_numbering_docx, settings_docx, style_tab_stops_docx, styled_look_body, table_look_docx,
+    LOOK_NORMAL_TABLE, LOOK_STYLE, PAGE_COLOR, RICH_NUMBERING_XML, docx_with_styles, list_document,
+    page_marks_docx, protected_docx, rich_numbering_docx, settings_docx, style_tab_stops_docx,
+    styled_look_body, table_look_docx,
 };
 use crate::writer::save_docx;
 use engine::{BlockPath, LinkEdit, LinkScope, LogicalPos};
@@ -214,7 +215,7 @@ fn an_older_sessions_styles_are_the_files() {
     }
     assert_ne!(old.styles, doc.styles);
     let mut history = [old.clone(), old];
-    complete_restored_settings(&mut history, engine::snapshot::FORMAT_VERSION);
+    complete_restored_settings(&mut history, 8);
     let linked = |d: &DocumentTree| {
         let scope = LinkScope::Text {
             path: BlockPath::top(1),
@@ -276,10 +277,86 @@ fn a_style_the_session_changed_stays_changed() {
     };
     let changed = doc.modify_style("Marked", None, Some(patch), None, Some("Mine".into()));
     assert_ne!(changed.styles, doc.styles);
-    let mut history = [doc.clone(), changed.clone()];
-    complete_restored_settings(&mut history, engine::snapshot::FORMAT_VERSION);
-    assert_eq!(history[0].styles, doc.styles);
-    assert_eq!(history[1].styles, changed.styles);
+    for format in [8, engine::snapshot::FORMAT_VERSION] {
+        let mut history = [doc.clone(), changed.clone()];
+        complete_restored_settings(&mut history, format);
+        assert_eq!(history[0].styles, doc.styles);
+        assert_eq!(history[1].styles, changed.styles);
+    }
+}
+
+/// Issue #1426 — a protection somebody ended is not back after a crash, in no
+/// step of the history. A session that did not know there was one has the file's.
+#[test]
+fn a_protection_that_was_ended_stays_ended() {
+    let element = "<w:documentProtection w:edit=\"readOnly\" w:enforcement=\"1\"/>";
+    let docx = protected_docx("<w:p><w:r><w:t>alpha</w:t></w:r></w:p>", element);
+    let ended = |s: &mut DocumentSettings| s.protection = None;
+    let (doc, old) = recovered(&docx, engine::snapshot::FORMAT_VERSION, ended);
+    assert!(doc.settings.protection.is_some());
+    assert_eq!(old.settings.protection, None);
+    let saved = part(&save_docx(&old).expect("save"), "word/settings.xml");
+    let saved = String::from_utf8(saved).expect("text");
+    assert!(!saved.contains("documentProtection"), "{saved}");
+    let (doc, older) = recovered(&docx, 2, ended);
+    assert_eq!(older.settings.protection, doc.settings.protection);
+}
+
+/// Issue #1424 — letters in the place of a file's bullets do not get the
+/// bullets' font back: Word would draw them as Greek ones.
+#[test]
+fn a_list_somebody_changed_keeps_its_new_look() {
+    use engine::{ListFormat, ListMarker, ListReach, numbering::NumFmt};
+    /* Word's bullets, which say nothing of themselves but the font. */
+    let bullets = RICH_NUMBERING_XML.replace("<w:color w:val=\"auto\"/>", "");
+    let item = "<w:p><w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"2\"/></w:numPr></w:pPr>\
+         <w:r><w:t>item</w:t></w:r></w:p>";
+    let read = read_docx(&list_document(item, &bullets))
+        .expect("read")
+        .document;
+    let letters = ListFormat::Marker(ListMarker::number(NumFmt::LowerLetter, "."));
+    let bullet = BlockPath::top(0);
+    let doc = read
+        .try_set_list_format(std::slice::from_ref(&bullet), &letters, ListReach::List)
+        .expect("letters");
+    let list = |d: &DocumentTree| part(&save_docx(d).expect("save"), "word/numbering.xml");
+    for (format, kept) in [(8, false), (engine::snapshot::FORMAT_VERSION, true)] {
+        let mut history = [read.clone(), doc.clone()];
+        complete_restored_settings(&mut history, format);
+        assert_eq!(history[0].numbering, read.numbering);
+        let same = history[1].numbering == doc.numbering;
+        assert_eq!(same, kept, "format {format}");
+        assert_eq!(list(&history[1]) == list(&doc), kept, "format {format}");
+    }
+}
+
+/// What a command took out of a style, or a style that was deleted, is gone
+/// after a crash too; a session of a build that did not read it has the file's.
+#[test]
+fn what_a_style_lost_stays_lost() {
+    let styles = r#"<w:style w:type="paragraph" w:styleId="Marked"><w:name w:val="Marked"/><w:next w:val="Other"/><w:pPr><w:tabs><w:tab w:val="left" w:pos="900"/></w:tabs></w:pPr><w:rPr><w:b/><w:spacing w:val="20"/></w:rPr></w:style>
+<w:style w:type="character" w:styleId="Red"><w:name w:val="Red"/><w:rPr><w:color w:val="C00000"/></w:rPr></w:style>"#;
+    let docx = docx_with_styles("<w:p/>", styles);
+    let doc = read_docx(&docx).expect("read").document;
+    assert!(!doc.char_styles.is_empty());
+    let mut less = doc.clone();
+    less.char_styles = Default::default();
+    let marked = less.styles.get_mut("Marked").expect("the style");
+    marked.next = None;
+    marked.run = SpanStyle::default();
+    marked.para.tab_stops.clear();
+    let completed = |format: u8| {
+        let mut history = [less.clone()];
+        complete_restored_settings(&mut history, format);
+        let [completed] = history;
+        completed
+    };
+    let now = completed(engine::snapshot::FORMAT_VERSION);
+    assert_eq!(now.styles, less.styles);
+    assert!(now.char_styles.is_empty());
+    let older = completed(8);
+    assert_eq!(older.styles, doc.styles);
+    assert_eq!(older.char_styles, doc.char_styles);
 }
 
 /// Issue #1073 — a session of a build that did not read the tab stops of a

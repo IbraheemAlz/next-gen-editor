@@ -517,7 +517,8 @@ pub enum Command {
     /// top-left). The engine adds the page's accumulated top offset in
     /// document space, so the TS shell routes pointer events from N
     /// independent `<canvas>` elements without any offset math of its
-    /// own. Replies with `Event::HitResult` like `HitTest`.
+    /// own. Replies with `Event::HitResult` like `HitTest`, and says where a
+    /// caret there would be drawn.
     HitTestInPage {
         page: u32,
         at: Point,
@@ -2506,6 +2507,24 @@ pub enum Command {
         rows: u32,
         #[serde(default)]
         merge_first: bool,
+    },
+    /// Issue #1239 — the selected text, dragged with the mouse, is let go at
+    /// the point `at` of page `page` (its own device pixels, like
+    /// [`Command::PlaceCaretAtPoint`]): it goes from where it was to there,
+    /// with `copy` it stays there too. A cut and a paste in one undo step, by
+    /// their rules, in the story that is open; what was moved is selected at
+    /// its new place. Answers `SelectionChanged`. Nothing changes where the
+    /// place lies in the selection, or without selected text (cells, a picture
+    /// and a part of a formula are no text). Refused with `ControlContentLocked`
+    /// / `ControlLocked` where a content control holds the text or the place;
+    /// the text is still where it was then.
+    DropSelection {
+        page: u32,
+        at: Point,
+        copy: bool,
+        /// The place, for the journal: a replay has no page to look it up on.
+        #[serde(default)]
+        to: Option<LogicalPos>,
     },
 }
 

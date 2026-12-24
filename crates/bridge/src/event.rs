@@ -816,6 +816,11 @@ pub enum Event {
     /// the hit-tested pixel.
     HitResult {
         pos: LogicalPos,
+        /// Issue #1239 — for [`crate::Command::HitTestInPage`]: the caret a
+        /// press there would place, in document-absolute device pixels like
+        /// `SelectionChanged.caret`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caret: Option<Rect>,
     },
 
     /// Issue #44 — reply to [`crate::Command::GetImageRects`]. Every
@@ -1446,6 +1451,9 @@ pub struct StyleReport {
     pub id: String,
     /// The name a menu shows.
     pub name: String,
+    /// Issue #1400 — one of the user's own, as in [`StyleGalleryEntry::own`]:
+    /// it takes another name.
+    pub own: bool,
     /// The look of its text; the font, the size, bold and italic of each
     /// script stand in `slot_formats`.
     pub attrs: TextAttrs,

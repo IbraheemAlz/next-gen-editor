@@ -209,7 +209,7 @@ fn hit_test_into_a_three_deep_nested_table_returns_the_inner_paragraph() {
         );
         let at = inside(line);
         match apply(&mut e, Command::HitTest { at }) {
-            Event::HitResult { pos } => {
+            Event::HitResult { pos, .. } => {
                 assert_eq!(pos.path, path, "{text}: hit {at:?}");
                 assert!(pos.offset > 0 && pos.offset < text.len() as u32, "{pos:?}");
             }
@@ -224,7 +224,7 @@ fn hit_test_into_a_three_deep_nested_table_returns_the_inner_paragraph() {
     sibling.steps[n - 2] = BridgePathStep::Cell { row: 0, col: 1 };
     let line = line_for(&geom, &sibling);
     match apply(&mut e, Command::HitTest { at: inside(line) }) {
-        Event::HitResult { pos } => assert_eq!(pos.path, sibling),
+        Event::HitResult { pos, .. } => assert_eq!(pos.path, sibling),
         other => panic!("HitTest: {other:?}"),
     }
 }
