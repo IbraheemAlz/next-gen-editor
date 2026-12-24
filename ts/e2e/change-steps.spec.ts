@@ -141,10 +141,11 @@ test('Accept and Reject decide the change at hand and go on', async ({ page }) =
     expect(await selected(page)).toBe('A ');
     await step(page, 'Accept and move to next');
     await expect(reviewRows(page)).toHaveCount(2);
-    const second = await selected(page);
+    /* The struck word: a copy of it holds nothing, and the text below has it
+     * back once it is rejected. */
+    expect(await selected(page)).toBe('');
     await step(page, 'Reject and move to next');
     await expect(reviewRows(page)).toHaveCount(1);
-    expect(second).toBe('two ');
     expect(await selected(page)).toBe(' Z');
     await step(page, 'Accept and move to next');
     await expect(reviewRows(page)).toHaveCount(0);

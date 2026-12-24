@@ -1944,10 +1944,12 @@ Moved to `.claude/rules/doc-import.md`.
   `engine/src/whole_fields.rs`, asked by `push_edit` and by a decided revision,
   so no command looks for itself. What lost an end, or all between its ends,
   loses the rest of its marks; an end exactly at the edge of a deletion stays
-  (an accepted one: `drop_ends_inside`); what a file brought half stays half,
-  and an empty list of contents that a rejected update leaves is one still. In a
-  table cell such a field is runs of markup (its code,
-  `FieldBuilder::stays_code`, and its `end`), which the same rule reads.
+  (`beside_gap`, and `pieces_inside` for a decided one: they agree; the entries
+  of a list brought up to date under review are in the field, whatever goes in
+  front of it, `new_behind`); what a file brought half stays half, and an empty
+  list of contents that a rejected update leaves is one still. In a table cell
+  such a field is runs of markup (its code, `FieldBuilder::stays_code`, and its
+  `end`), which the same rule reads.
 - **Of two ends at one place the first in `Paragraph::fields` comes first**
   (#1171): a list may begin where another one ends, and an empty field has both
   its ends there. Read them with `field_ends`, sort with `sort_fields`, never by
