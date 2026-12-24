@@ -946,6 +946,7 @@ fn read_docx_scoped(
     if document.numbering.has_words() {
         document.restamp_lists();
     }
+    document.note_bound_controls();
 
     Ok(DocxArchive {
         other_entries,

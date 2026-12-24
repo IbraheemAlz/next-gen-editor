@@ -4,6 +4,8 @@
 //! `settings`, `theme`, `header`, `footer`, `footnotes`, `endnotes`,
 //! `comments`. See `OOXML_ROADMAP.md` §1.1 for the full target layout.
 
+/// Issue #1190 — the parts whose values content controls show.
+pub mod bound_data;
 pub mod chart;
 pub mod comments;
 pub mod core_props;

@@ -339,4 +339,8 @@ pub enum WriteNote {
     /// Issue #1193 - the file asked for may not hold macros, so the macro
     /// project of the source is not in it.
     MacrosLeftOut,
+    /// Issue #1190 - `count` content controls that were edited lost their
+    /// data binding: the value behind it could not follow, and Word would
+    /// have put the old one back.
+    BindingsRemoved { count: u32 },
 }

@@ -27,6 +27,7 @@ pub(crate) fn bridge_save_notes(notes: &[WriteNote]) -> Vec<SaveNote> {
             }
             WriteNote::InlineWrapperWidened { .. } => SaveNote::InlineWrapperWidened { count: 1 },
             WriteNote::MacrosLeftOut => SaveNote::MacrosLeftOut,
+            WriteNote::BindingsRemoved { count } => SaveNote::BindingsRemoved { count: *count },
         };
         match out.iter_mut().find(|e| e.kind() == lowered.kind()) {
             Some(SaveNote::ForbiddenCharactersReplaced { count })

@@ -1681,3 +1681,7 @@ pub use chart::*;
 #[path = "test_fixtures_notes.rs"]
 mod notes;
 pub use notes::*;
+
+/* Issue #1190 — controls that show a value of a data part. */
+#[path = "test_fixtures_bound.rs"]
+pub mod bound;

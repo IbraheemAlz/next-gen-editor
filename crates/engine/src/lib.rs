@@ -71,6 +71,8 @@ mod block_remap;
 pub mod chart;
 pub mod content_control;
 pub mod control_date;
+/// Issue #1190 — content controls whose value stands in a data part.
+pub mod data_binding;
 pub use block_remap::CellMove;
 /// Issue #801 — character styles (`<w:rStyle>`): the table, the built-in
 /// ones, the toggle rule, linked halves.
@@ -1788,6 +1790,16 @@ pub struct DocumentSettings {
     /// while unset.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compatibility_mode: Option<u32>,
+    /// Issue #1190 — what editing did to the data parts behind the content
+    /// controls: no setting, but undone, recovered and handed to a story's
+    /// tree like one. Nothing of it is on a page. Absent from snapshots of a
+    /// document without bound controls.
+    #[serde(skip_serializing_if = "has_no_bound_data")]
+    pub bound: Shared<data_binding::BoundData>,
+}
+
+fn has_no_bound_data(bound: &Shared<data_binding::BoundData>) -> bool {
+    bound.is_empty()
 }
 
 impl DocumentSettings {
@@ -1869,6 +1881,7 @@ impl Default for DocumentSettings {
             display_background: false,
             page_color: None,
             compatibility_mode: None,
+            bound: Shared::default(),
         }
     }
 }

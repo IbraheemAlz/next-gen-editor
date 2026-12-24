@@ -229,7 +229,7 @@ pub(crate) struct Head<'a> {
 impl<'a> Head<'a> {
     /// `None` when the bytes do not open a `<w:sdt>` (the same transport
     /// carries `<w:customXml>`, `<w:smartTag>` and `mc:AlternateContent`).
-    fn parse(xml: &'a [u8]) -> Option<Self> {
+    pub(crate) fn parse(xml: &'a [u8]) -> Option<Self> {
         if !is_control(xml) {
             return None;
         }
@@ -260,6 +260,11 @@ impl<'a> Head<'a> {
 
     pub(crate) fn child(&self, of: usize, name: &[u8]) -> Option<usize> {
         self.children(of).find(|&i| self.name(i) == name)
+    }
+
+    /// The children of `<w:sdtPr>`.
+    pub(crate) fn props(&self) -> impl Iterator<Item = usize> + '_ {
+        self.pr.into_iter().flat_map(|pr| self.children(pr))
     }
 
     /// A direct child of `<w:sdtPr>`.
@@ -1099,6 +1104,23 @@ fn walk_table<'a>(t: &'a Table, steps: &mut Vec<PathStep>, out: &mut Vec<Found<'
             cell_pos(r, row.cells.len() - 1, true)
         });
     }
+}
+
+/// The controls of the story `blocks` whose opener `pick` takes, each with
+/// that opener, in the order they open.
+pub(crate) fn controls_where<'a>(
+    blocks: &[&'a Block],
+    pick: &dyn Fn(&[u8]) -> bool,
+) -> Vec<(PlacedControl, &'a [u8])> {
+    let mut found = Vec::new();
+    walk(blocks.iter().copied(), &mut Vec::new(), &mut found);
+    let picked = found.into_iter().filter(|f| pick(f.xml));
+    picked
+        .filter_map(|f| {
+            let xml = f.xml;
+            Some((f.place()?, xml))
+        })
+        .collect()
 }
 
 /// `a <= b` in document order.

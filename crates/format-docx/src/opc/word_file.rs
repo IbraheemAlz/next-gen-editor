@@ -167,7 +167,7 @@ fn targets(entries: &Entries, rels: &str, xml: &[u8], rel_type: Option<&str>) ->
 
 /// `word/_rels/document.xml.rels` is about `word/document.xml`, `_rels/.rels`
 /// about the package.
-fn source_of(rels: &str) -> String {
+pub(crate) fn source_of(rels: &str) -> String {
     let (dir, name) = rels.rsplit_once('/').unwrap_or(("", rels));
     let name = name.strip_suffix(".rels").unwrap_or(name);
     let dir = dir.strip_suffix("_rels").unwrap_or(dir);

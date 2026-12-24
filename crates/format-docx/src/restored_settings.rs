@@ -91,6 +91,7 @@ pub fn complete_restored_settings(history: &mut [DocumentTree], format: u8) {
             let page = doc.settings.default_page_size.geometry();
             doc.complete_sections(|section| complete_section(section, page, format));
         }
+        doc.note_bound_controls();
     }
 }
 

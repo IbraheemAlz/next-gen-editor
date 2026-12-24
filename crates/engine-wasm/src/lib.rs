@@ -58,6 +58,8 @@ mod a11y_memory;
 mod block_paths;
 /// Issue #866 — bookmarks: adding and deleting.
 mod bookmarks;
+/// Issue #1190 — the data parts behind the content controls.
+mod bound_data;
 mod break_commands;
 mod captions;
 /// Issue #256 — a page break in a table cell does nothing.
@@ -23457,6 +23459,7 @@ impl Engine {
         };
         self.selection = moved(self.selection.take(), &story);
         self.stashed_body_selection = moved(self.stashed_body_selection.take(), &body);
+        let new_doc = self.follow_bound_data(self.undo.current(), new_doc);
         self.undo.push(new_doc);
         self.settle_story_after_resolution(&before, history.as_ref());
         self.reclamp_selection();
@@ -37554,6 +37557,9 @@ mod font_readback_tests;
 #[cfg(test)]
 mod document_lifecycle_tests;
 
+/// Issue #1190 — content controls that show a value of a data part.
+#[cfg(test)]
+mod bound_data_tests;
 /// Issue #862 — content controls: values, placeholders, locks.
 #[cfg(test)]
 mod content_controls_tests;

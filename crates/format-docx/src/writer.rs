@@ -6051,6 +6051,16 @@ pub fn save_word_file_with_notes(
     doc: &DocumentTree,
     kind: WordFile,
 ) -> Result<(Vec<u8>, Vec<WriteNote>), DocxError> {
+    let (bytes, mut notes) = save_package(doc, kind)?;
+    let count = doc.settings.bound.dropped;
+    notes.extend((count > 0).then_some(WriteNote::BindingsRemoved { count }));
+    Ok((bytes, notes))
+}
+
+fn save_package(
+    doc: &DocumentTree,
+    kind: WordFile,
+) -> Result<(Vec<u8>, Vec<WriteNote>), DocxError> {
     let Some(package) = doc.source_package.as_deref() else {
         return run_collecting_notes(|| build_fragment_docx(doc, None, kind));
     };
@@ -6066,6 +6076,7 @@ pub fn save_word_file_with_notes(
         crate::opc::part_names::PartNames::discover(&other_entries, &|_| true, &mut Vec::new())
             .unwrap_or_default();
     let macros_left_out = word_file::make(&mut other_entries, &part_names.main, kind)?;
+    crate::parts::bound_data::write_into(&mut other_entries, &doc.settings.bound.changed);
     let archive = DocxArchive {
         other_entries,
         /* `write_docx` writes `doc`, never `archive.document`. */
