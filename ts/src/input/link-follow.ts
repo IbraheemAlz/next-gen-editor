@@ -32,6 +32,17 @@ export async function followLink(
     });
 }
 
+/** Issue #891 — follow the link the caret is in (Alt+Enter). `explain` is
+ *  called for one that leads nowhere; outside a link nothing happens. The
+ *  engine is asked, so a caret that is still on its way counts. */
+export async function followLinkAtCaret(client: EngineClient, explain: () => void): Promise<void> {
+    const evt = await client.dispatch({ type: 'GET_LINK_CONTEXT' });
+    const to = evt.type === 'LINK_CONTEXT' ? evt.link?.destination : undefined;
+    if (to?.type === 'URL') await followLink(client, to);
+    else if (to?.type === 'PLACE') await followLink(client, { place: to.name });
+    else if (to) explain();
+}
+
 export function attachLinkFollow(
     canvas: HTMLCanvasElement,
     client: EngineClient,

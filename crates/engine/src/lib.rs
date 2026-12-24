@@ -81,7 +81,7 @@ pub use char_styles::{CharacterStyle, CharacterStyles};
 /// Issue #866 — bookmarks: listed, added, deleted, and kept by an edit.
 mod bookmarks;
 pub use bookmarks::{
-    BookmarkNameError, BookmarkRange, MAX_BOOKMARK_NAME_CHARS, check_bookmark_name,
+    BookmarkNameError, BookmarkRange, MAX_BOOKMARK_NAME_CHARS, bookmarks_of, check_bookmark_name,
 };
 /// Issue #866 — captions and the `SEQ` fields that number them.
 mod captions;
