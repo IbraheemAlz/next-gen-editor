@@ -165,6 +165,10 @@ pub use image_orientation::{browser_style, stored_pixels, upright_framing};
 /// Issue #853 — crop, turn, mirror, size and place of a picture, in one edit.
 mod picture_edit;
 mod picture_replace;
+/// Issue #299 — a picture that nothing shows any more leaves the document.
+mod unshown_pictures;
+#[cfg(test)]
+mod unshown_pictures_tests;
 /* Issue #896 — alternative text, the decorative mark: what an object's own
 markup says about it. */
 mod object_props;
@@ -16537,6 +16541,10 @@ pub struct UndoStack {
     /// current one, and the tag of its [`UndoStack::revision`].
     #[serde(skip)]
     shown: Option<(Arc<DocumentTree>, u64)>,
+    /// Issue #299 — whether a step has left this stack since it began: the
+    /// first one asks for pictures that were in the tables before.
+    #[serde(skip)]
+    has_dropped: bool,
 }
 
 /// Epic #555 row 35 — a process-wide fresh [`UndoStack`] step id.
@@ -16556,6 +16564,7 @@ impl UndoStack {
             step_ids: vec![next_undo_step_id()],
             coalesce: false,
             shown: None,
+            has_dropped: false,
         }
     }
 
@@ -16694,9 +16703,11 @@ impl UndoStack {
         self.cursor = self.snapshots.len() - 1;
         /* Cap from the bottom. */
         while self.snapshots.len() > self.cap {
-            self.snapshots.remove(0);
+            let left = self.snapshots.remove(0);
             self.step_ids.remove(0);
             self.cursor = self.cursor.saturating_sub(1);
+            unshown_pictures::leave_with(&left, &mut self.snapshots, self.has_dropped);
+            self.has_dropped = true;
         }
         self.revision += 1;
     }
@@ -16721,6 +16732,7 @@ impl UndoStack {
         self.step_ids = vec![next_undo_step_id()];
         self.cursor = 0;
         self.coalesce = false;
+        self.has_dropped = false;
     }
 
     /// Issue #1239 — this stack is `before` again, a copy of it from before an
@@ -16839,6 +16851,7 @@ impl UndoStack {
             step_ids,
             coalesce: false,
             shown: None,
+            has_dropped: false,
         }
     }
 }
