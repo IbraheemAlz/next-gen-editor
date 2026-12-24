@@ -176,3 +176,33 @@ fn a_control_in_a_text_box_gets_its_prompt_too() {
     done(apply(&mut e, Command::RejectAllRevisions));
     assert_eq!(shown(&e), [("old".to_owned(), false)]);
 }
+
+/// Issue #1432 — a value chosen in a control whose content holds tracked
+/// changes is the value, whatever is decided about the old one.
+#[test]
+fn a_value_chosen_over_tracked_changes_outlives_the_decision() {
+    let who = "w:author=\"A\" w:date=\"2026-12-24T09:00:00Z\"";
+    let item = |s: &str| format!("<w:listItem w:displayText=\"{s}\" w:value=\"{s}\"/>");
+    let body = format!(
+        "<w:p>{}<w:sdt><w:sdtPr><w:id w:val=\"31\"/><w:dropDownList>{}{}{}</w:dropDownList>\
+         </w:sdtPr><w:sdtContent><w:del w:id=\"90\" {who}><w:r><w:delText>Draft</w:delText></w:r>\
+         </w:del><w:ins w:id=\"91\" {who}><w:r><w:t>Final</w:t></w:r></w:ins></w:sdtContent>\
+         </w:sdt><w:ins w:id=\"92\" {who}>{}</w:ins></w:p>",
+        run("Status: "),
+        item("Draft"),
+        item("Final"),
+        item("Approved"),
+        run(" today")
+    );
+    let chosen = [("Approved".to_owned(), false)];
+    for decision in [Command::AcceptAllRevisions, Command::RejectAllRevisions] {
+        let mut e = open(&docx_with_styles(&body, STYLES));
+        let value = bridge::ControlValue::Item { index: 2 };
+        let at = bpos_top(0, 9);
+        done(apply(&mut e, Command::SetControlValue { at, value }));
+        assert_eq!(shown(&e), chosen);
+        done(apply(&mut e, decision));
+        assert_eq!(shown(&e), chosen);
+        assert_eq!(shown(&open(&save(&mut e))), chosen);
+    }
+}

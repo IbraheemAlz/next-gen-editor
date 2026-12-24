@@ -98,6 +98,27 @@ fn outside(r: Revision, s: u32, e: u32) -> Vec<Revision> {
     before.into_iter().chain(after).collect()
 }
 
+/// Issue #1432 — the records of `p` when `[s, e)`, all that a content control
+/// holds, gives way to a new value: one of a part of the old value says nothing
+/// about the new one, and neither does the deletion of just that value. What
+/// was inserted with the whole value goes on over the new one, and so does a
+/// deletion that reaches past the control.
+pub(crate) fn make_way(p: &mut Paragraph, s: u32, e: u32) {
+    let stays = |r: &Revision| {
+        let apart = r.end <= s || e <= r.start;
+        let around = r.start <= s && e <= r.end;
+        let struck = matches!(r.kind, RevisionKind::Delete | RevisionKind::MoveFrom);
+        apart || (around && !(struck && (r.start, r.end) == (s, e)))
+    };
+    p.revisions = std::mem::take(&mut p.revisions)
+        .into_iter()
+        .flat_map(|r| match stays(&r) {
+            true => vec![r],
+            false => outside(r, s, e),
+        })
+        .collect();
+}
+
 /// Whether `author` inserted all of `[s, e)` in review mode.
 fn inserted_by(p: &Paragraph, s: u32, e: u32, author: &str) -> bool {
     let own = p

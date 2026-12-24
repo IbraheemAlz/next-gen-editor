@@ -1818,6 +1818,7 @@ fn fill_range(
     let old_len = p.text.len() as u32;
     let (s, e) = (p.snap_offset(s.min(old_len)), p.snap_offset(e.min(old_len)));
     let len = text.len() as u32;
+    crate::tracked_fields::make_way(p, s, e);
     let mut out = p.with_spliced_range(s, e, text);
     /* `with_spliced_range` keeps an object at its left edge; here the old
     content goes whole. */
