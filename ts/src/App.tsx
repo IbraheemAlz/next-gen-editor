@@ -22,7 +22,12 @@ import { AccessibilityTree } from './components/AccessibilityTree';
 import { Announcements } from './components/Announcements';
 import { EngineClient } from './engine/engine-client';
 import { onDocumentSwap } from './state/document-swap';
-import { createEngineStore, SCREEN_DPI_SCALE, type EngineStore } from './state/engine-store';
+import {
+    createEngineStore,
+    SCREEN_DPI_SCALE,
+    selectedPictureRange,
+    type EngineStore,
+} from './state/engine-store';
 import { createPageInView } from './state/page-in-view';
 import { startTelemetry } from './state/telemetry';
 import { attachUnloadGuard } from './state/unload-guard';
@@ -241,14 +246,6 @@ export function App() {
        loaded by either path is cached once. Manifest: public/fonts.json. */
     const fontRegistry = createFontRegistry(client);
     installDevHook('__fontRegistry', fontRegistry);
-    /* Issue #858 — the face for formulas loads when the first one shows. */
-    onMount(() =>
-        onCleanup(
-            client.subscribe((evt) => {
-                if (evt.type === 'MATH_FONT_WANTED') void fontRegistry.loadMathFont();
-            }),
-        ),
-    );
 
     /* Issue #86 — D5.7 telemetry opt-in flag, shared with `SettingsMenu`
        (via `TelemetryProvider`, wired in `SdkShelf`) and the collector
@@ -398,6 +395,7 @@ export function App() {
                 telemetryEndpoint={telemetryEndpoint}
                 engineReady={() => !booting()}
                 onRevealCaret={revealCaret}
+                selectedPicture={selectedPictureRange}
                 pageInView={pageInView}
             >
                 <div

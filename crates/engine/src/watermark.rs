@@ -10,8 +10,8 @@
 
 use crate::{
     Block, BlockPath, DocumentTree, FloatAlign, FloatAnchor, FloatOffset, HPosition, HRelativeFrom,
-    HeaderFooterRole, InlineKind, InlineObject, LogicalPos, Paragraph, VPosition, VRelativeFrom,
-    resolve_hf_inheritance, splice_inline_object,
+    HeaderFooterRole, InlineKind, InlineObject, LogicalPos, Paragraph, Section, VPosition,
+    VRelativeFrom, resolve_hf_inheritance, splice_inline_object,
 };
 use serde::{Deserialize, Serialize};
 
@@ -31,6 +31,10 @@ pub struct Watermark {
     pub height_emu: i64,
     /// Clockwise, in 60 000ths of a degree (`ImageFraming::rotation`'s unit).
     pub rotation: i32,
+    /// WordArt somebody placed (a letterhead's name, say), not the document's
+    /// watermark: it paints the same way, and the watermark commands leave
+    /// it alone.
+    pub word_art: bool,
 }
 
 /// `silver`, the colour Word's own watermarks have.
@@ -54,6 +58,7 @@ impl Default for Watermark {
             width_emu: 0,
             height_emu: 0,
             rotation: WATERMARK_DIAGONAL,
+            word_art: false,
         }
     }
 }
@@ -101,9 +106,32 @@ impl Watermark {
     }
 }
 
-/// `true` for an object Word's "Remove Watermark" takes away.
-pub fn is_watermark(o: &InlineObject) -> bool {
-    matches!(o.kind, InlineKind::Watermark(_))
+/// What Word calls the shape of a text watermark, and of a picture one. Its
+/// "Remove Watermark" goes by these names, so any other WordArt or picture of
+/// a header stays.
+pub const TEXT_WATERMARK_NAME: &str = "PowerPlusWaterMarkObject";
+pub const PICTURE_WATERMARK_NAME: &str = "WordPictureWatermark";
+
+/// The document's watermark, as the menu shows it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum WatermarkRef<'a> {
+    Text(&'a Watermark),
+    Picture,
+}
+
+/// The watermark `o` is: what Word's "Remove Watermark" takes away.
+pub fn as_watermark(o: &InlineObject) -> Option<WatermarkRef<'_>> {
+    match &o.kind {
+        InlineKind::Watermark(w) if !w.word_art => Some(WatermarkRef::Text(w)),
+        InlineKind::Image { .. } => {
+            let name = PICTURE_WATERMARK_NAME.as_bytes();
+            let xml = o.source_xml.as_ref().filter(|_| o.anchor.is_some())?;
+            xml.windows(name.len())
+                .any(|w| w == name)
+                .then_some(WatermarkRef::Picture)
+        }
+        _ => None,
+    }
 }
 
 fn for_each_paragraph_mut(blocks: &mut [Block], f: &mut dyn FnMut(&mut Paragraph)) {
@@ -119,18 +147,31 @@ fn for_each_paragraph_mut(blocks: &mut [Block], f: &mut dyn FnMut(&mut Paragraph
     }
 }
 
-/// The watermark a header part shows (its first).
+/// Every watermark of a header part, in its order.
+fn collect_watermarks<'a>(blocks: &'a [Block], out: &mut Vec<WatermarkRef<'a>>) {
+    for b in blocks {
+        match b {
+            Block::Paragraph(p) => out.extend(p.inline_objects.iter().filter_map(as_watermark)),
+            Block::Table(t) => {
+                for cell in t.rows.iter().flat_map(|r| &r.cells) {
+                    collect_watermarks(&cell.blocks, out);
+                }
+            }
+        }
+    }
+}
+
+fn watermarks_of(blocks: &[Block]) -> Vec<WatermarkRef<'_>> {
+    let mut out = Vec::new();
+    collect_watermarks(blocks, &mut out);
+    out
+}
+
+/// The text watermark a header part shows (its first).
 pub fn watermark_of(blocks: &[Block]) -> Option<&Watermark> {
-    blocks.iter().find_map(|b| match b {
-        Block::Paragraph(p) => p.inline_objects.iter().find_map(|o| match &o.kind {
-            InlineKind::Watermark(w) => Some(&**w),
-            _ => None,
-        }),
-        Block::Table(t) => t
-            .rows
-            .iter()
-            .flat_map(|r| &r.cells)
-            .find_map(|c| watermark_of(&c.blocks)),
+    watermarks_of(blocks).into_iter().find_map(|w| match w {
+        WatermarkRef::Text(w) => Some(w),
+        WatermarkRef::Picture => None,
     })
 }
 
@@ -142,7 +183,7 @@ fn remove_watermarks(blocks: &mut [Block]) -> bool {
         let mut at: Vec<u32> = p
             .inline_objects
             .iter()
-            .filter(|o| is_watermark(o))
+            .filter(|o| as_watermark(o).is_some())
             .map(|o| o.at)
             .collect();
         at.sort_unstable();
@@ -167,27 +208,43 @@ fn header_roles(title_pg: bool, even_and_odd: bool) -> Vec<HeaderFooterRole> {
 }
 
 impl DocumentTree {
+    /// The text of the watermark the document shows
+    /// ([`Self::shown_watermark`]).
+    pub fn watermark(&self) -> Option<&Watermark> {
+        match self.shown_watermark()? {
+            WatermarkRef::Text(w) => Some(w),
+            WatermarkRef::Picture => None,
+        }
+    }
+
     /// The watermark the document shows: the first one a header its pages
     /// use carries.
-    pub fn watermark(&self) -> Option<&Watermark> {
-        if self.headers.is_empty() {
+    pub fn shown_watermark(&self) -> Option<WatermarkRef<'_>> {
+        self.shown_watermark_in(&self.effective_sections())
+    }
+
+    /// [`Self::shown_watermark`] over the sections the caller has: deriving
+    /// them walks the whole body, and the menus ask after every key.
+    pub fn shown_watermark_in(&self, sections: &[Section]) -> Option<WatermarkRef<'_>> {
+        if self.headers.values().all(|b| watermarks_of(b).is_empty()) {
             return None;
         }
-        let sections = self.effective_sections();
-        let refs = resolve_hf_inheritance(&sections);
+        let refs = resolve_hf_inheritance(sections);
         sections.iter().zip(&refs).find_map(|(s, (h, _))| {
             header_roles(s.title_pg, self.settings.even_and_odd_headers)
                 .into_iter()
                 .filter_map(|role| h.resolve(role))
-                .find_map(|rid| self.headers.get(rid).and_then(|b| watermark_of(b)))
+                .find_map(|rid| watermarks_of(self.headers.get(rid)?).into_iter().next())
         })
     }
 
     /// Put `watermark` behind every page (or take the one there is away,
-    /// `None`), as Word does: it goes into every header the pages use, a
-    /// section without one gets an empty header for it, and the text of a
-    /// header stays. The frame is sized for each section's own text area
-    /// unless it has a size. `None` when nothing changes.
+    /// `None`), as Word does: it goes into the default, the first-page and
+    /// the even-page header of every section, also into one no page uses yet
+    /// ("Different first page" can be ticked later). A section without one
+    /// gets an empty header for it, and the text of a header stays. The
+    /// frame is sized for each section's own text area unless it has a size.
+    /// `None` when nothing changes.
     pub fn try_set_watermark(&self, watermark: Option<&Watermark>) -> Option<Self> {
         let mut next = self.clone();
         let mut changed = false;
@@ -204,10 +261,9 @@ impl DocumentTree {
         let Some(watermark) = watermark.filter(|w| !w.text.trim().is_empty()) else {
             return changed.then_some(next);
         };
-        for i in 0..next.effective_sections().len() {
-            /* A new part changes what the next sections inherit. */
-            let sections = next.effective_sections();
-            let section = &sections[i];
+        let sections = next.effective_sections();
+        let mut refs = resolve_hf_inheritance(&sections);
+        for (i, section) in sections.iter().enumerate() {
             let g = section.geometry;
             let sized = if watermark.width_emu > 0 && watermark.height_emu > 0 {
                 watermark.clone()
@@ -220,8 +276,7 @@ impl DocumentTree {
                 path: BlockPath::top(section.start_block),
                 offset: 0,
             };
-            for role in header_roles(section.title_pg, next.settings.even_and_odd_headers) {
-                let refs = resolve_hf_inheritance(&next.effective_sections());
+            for role in header_roles(true, true) {
                 let used = refs.get(i).and_then(|(h, _)| h.resolve(role));
                 let rid = match used.filter(|rid| next.headers.contains_key(*rid)) {
                     Some(rid) => rid.to_string(),
@@ -231,6 +286,8 @@ impl DocumentTree {
                         next = next
                             .with_updated_header_part(&rid, seed)
                             .set_section_hf_ref_at(pos.clone(), true, role, Some(&rid));
+                        /* What the next sections inherit. */
+                        refs = resolve_hf_inheritance(&next.effective_sections());
                         rid
                     }
                 };
@@ -238,7 +295,7 @@ impl DocumentTree {
                     continue;
                 };
                 /* A part several sections share takes one. */
-                if watermark_of(blocks).is_some() {
+                if !watermarks_of(blocks).is_empty() {
                     continue;
                 }
                 insert_watermark(blocks, sized.clone());
@@ -247,14 +304,14 @@ impl DocumentTree {
             }
         }
         /* The one there is, chosen again. */
-        let marks = |d: &Self| -> std::collections::BTreeMap<String, Option<Watermark>> {
-            let mark = |blocks| watermark_of(blocks).cloned();
+        fn marks(d: &DocumentTree) -> std::collections::BTreeMap<&str, Vec<WatermarkRef<'_>>> {
             d.headers
                 .iter()
-                .map(|(r, b)| (r.clone(), mark(b)))
+                .map(|(rid, b)| (rid.as_str(), watermarks_of(b)))
                 .collect()
-        };
-        (changed && marks(&next) != marks(self)).then_some(next)
+        }
+        let changed = changed && marks(&next) != marks(self);
+        changed.then_some(next)
     }
 }
 
@@ -273,7 +330,7 @@ fn insert_watermark(blocks: &mut Vec<Block>, w: Watermark) {
     if let Some(o) = p
         .inline_objects
         .iter_mut()
-        .find(|o| o.at == 0 && is_watermark(o))
+        .find(|o| o.at == 0 && as_watermark(o).is_some())
     {
         o.anchor = Some(Box::new(watermark_anchor()));
     }

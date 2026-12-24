@@ -17,11 +17,12 @@
 
 use crate::parts::textbox::vml_color;
 use crate::schema::drawing::vml_length_emu;
-use crate::schema::measure::vml_angle;
+use crate::schema::measure::{EMU_COORD, css_length_emu, vml_angle};
 use engine::horizontal_line::{HorizontalLine, HorizontalLineAlign, HorizontalLineWidth};
-use engine::watermark::{MAX_WATERMARK_CHARS, Watermark};
+use engine::watermark::{MAX_WATERMARK_CHARS, TEXT_WATERMARK_NAME, Watermark};
 use engine::{
-    FloatAlign, FloatAnchor, FloatOffset, HRelativeFrom, InlineKind, InlineObject, VRelativeFrom,
+    EMU_PER_PT, FloatAlign, FloatAnchor, FloatOffset, HRelativeFrom, InlineKind, InlineObject,
+    VRelativeFrom,
 };
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
@@ -69,6 +70,15 @@ fn emu(style: &[(String, String)], key: &str) -> Option<i64> {
     vml_length_emu(get(style, key)?, || format!("v:shape/@style {key}"))
 }
 
+/// A `margin-left` / `margin-top`. Unlike a size it may be negative: a
+/// letterhead starts in the page's corner, left of and above the text.
+fn offset(style: &[(String, String)], key: &str) -> i64 {
+    let name = || format!("v:shape/@style {key}");
+    get(style, key)
+        .and_then(|v| css_length_emu(v, EMU_PER_PT as f64, EMU_COORD, name))
+        .unwrap_or(0)
+}
+
 /// `.5`, `50%` or `32768f` (65 536ths) as an alpha.
 fn opacity(v: &str) -> Option<u8> {
     let v = v.trim();
@@ -87,6 +97,8 @@ struct Shape {
     style: Vec<(String, String)>,
     color: [u8; 3],
     alpha: u8,
+    /// Named like Word's own watermark.
+    watermark: bool,
 }
 
 /// The watermark or the line `fragment` (one `<w:pict>`) is.
@@ -110,6 +122,8 @@ pub(crate) fn read(fragment: &[u8]) -> Option<PageVml> {
                         style: style_of(&e),
                         color: [r, g, b],
                         alpha: 255,
+                        watermark: attr(&e, b"id")
+                            .is_some_and(|id| id.contains(TEXT_WATERMARK_NAME)),
                     });
                 }
                 b"v:fill" => {
@@ -157,6 +171,7 @@ fn watermark(s: &Shape, text: &str, font: &[(String, String)]) -> Option<PageVml
         rotation: get(&s.style, "rotation")
             .map(|v| vml_angle(v, || "v:shape/@style rotation".to_string()))
             .unwrap_or(0),
+        word_art: !s.watermark,
     };
     Some(PageVml::Watermark(w, Box::new(anchor(&s.style))))
 }
@@ -181,7 +196,7 @@ fn anchor(style: &[(String, String)]) -> FloatAnchor {
         Some("right") => FloatOffset::Align(FloatAlign::Right),
         Some("inside") => FloatOffset::Align(FloatAlign::Inside),
         Some("outside") => FloatOffset::Align(FloatAlign::Outside),
-        _ => FloatOffset::Emu(emu(style, "margin-left").unwrap_or(0)),
+        _ => FloatOffset::Emu(offset(style, "margin-left")),
     };
     a.position_v.relative_from = match get(style, "mso-position-vertical-relative") {
         Some("margin") => VRelativeFrom::Margin,
@@ -195,7 +210,7 @@ fn anchor(style: &[(String, String)]) -> FloatAnchor {
         Some("bottom") => FloatOffset::Align(FloatAlign::Bottom),
         Some("inside") => FloatOffset::Align(FloatAlign::Inside),
         Some("outside") => FloatOffset::Align(FloatAlign::Outside),
-        _ => FloatOffset::Emu(emu(style, "margin-top").unwrap_or(0)),
+        _ => FloatOffset::Emu(offset(style, "margin-top")),
     };
     /* A shape in front of the text says so with a positive z-index. */
     a.behind_doc =
@@ -303,6 +318,11 @@ fn watermark_element(w: &Watermark, id: u32) -> String {
             pt_free((f64::from(a) / 255.0 * 100.0).round() / 100.0)
         )
     };
+    let name = if w.word_art {
+        "WordArt"
+    } else {
+        TEXT_WATERMARK_NAME
+    };
     let mut font = format!("font-family:\"{}\";font-size:1pt", w.font);
     if w.bold {
         font.push_str(";font-weight:bold");
@@ -311,7 +331,7 @@ fn watermark_element(w: &Watermark, id: u32) -> String {
         font.push_str(";font-style:italic");
     }
     format!(
-        "<w:pict{NS}>{TEXT_PATH_TYPE}<v:shape id=\"PowerPlusWaterMarkObject{id}\" \
+        "<w:pict{NS}>{TEXT_PATH_TYPE}<v:shape id=\"{name}{id}\" \
 o:spid=\"_x0000_s{}\" type=\"#_x0000_t136\" style=\"position:absolute;margin-left:0;\
 margin-top:0;width:{}pt;height:{}pt;{rotation}z-index:-251658240;\
 mso-position-horizontal:center;mso-position-horizontal-relative:margin;\

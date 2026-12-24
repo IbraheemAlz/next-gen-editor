@@ -91,7 +91,8 @@ fn bcs_and_ics_read_into_their_own_slots() {
 
 /// Issue #104 acceptance — `<w:rStyle>` survives a regeneration: an edit
 /// that changes the run's formatting writes the character-style reference
-/// back (its folded properties follow as direct formatting, as before).
+/// back, and (issue #801) nothing of what the style gives the text: the
+/// model holds its name, the look stays in `styles.xml`.
 #[test]
 fn rstyle_survives_an_edit() {
     let body =
@@ -99,7 +100,12 @@ fn rstyle_survives_an_edit() {
     let (_, archive) = open(body);
     let s = archive.document.nth_paragraph(0).unwrap().style_at(0);
     assert_eq!(s.char_style.as_deref(), Some("Emph"));
-    assert_eq!(s.color, Some([0x1F, 0x4E, 0x79, 255]), "style folded in");
+    assert_eq!(s.color, None, "the style's colour is not the run's own");
+    assert_eq!(
+        archive.document.resolve_text_style(None, Some(&s)).color,
+        Some([0x1F, 0x4E, 0x79, 255]),
+        "the text takes it from the style"
+    );
     let edited = archive
         .document
         .apply_style(at(0, 0), at(0, 8), bold(true).with_cs_twins());
@@ -109,6 +115,7 @@ fn rstyle_survives_an_edit() {
         2,
         "both the bolded and the untouched piece keep the style: {xml}"
     );
+    assert!(!xml.contains("w:color"), "nothing flattened: {xml}");
     let back = read_docx(&write_docx(&archive, &edited).unwrap()).unwrap();
     let p = back.document.nth_paragraph(0).unwrap();
     assert_eq!(p.style_at(0).char_style.as_deref(), Some("Emph"));
@@ -129,7 +136,7 @@ fn rejecting_a_format_change_restores_the_recorded_rstyle() {
     let p = archive.document.nth_paragraph(0).unwrap();
     let prev = p.revisions[0].prev_attrs.as_ref().expect("recorded");
     assert_eq!(prev.char_style.as_deref(), Some("Emph"));
-    assert_eq!(prev.color, Some([0x1F, 0x4E, 0x79, 255]), "style folded in");
+    assert_eq!(prev.color, None, "the style's colour is not recorded");
     assert_eq!((prev.bold, prev.bold_cs), (None, None));
     assert_eq!(
         document_xml_of(&write_docx(&archive, &archive.document).unwrap()),
@@ -137,10 +144,9 @@ fn rejecting_a_format_change_restores_the_recorded_rstyle() {
     );
     let rejected = archive.document.resolve_all_revisions(false);
     let out = document_xml_of(&write_docx(&archive, &rejected).expect("write"));
-    assert!(out.contains(r#"<w:rStyle w:val="Emph"/>"#), "{out}");
     assert!(
-        !out.contains("<w:b/>") && !out.contains("<w:bCs/>"),
-        "{out}"
+        out.contains(r#"<w:rPr><w:rStyle w:val="Emph"/></w:rPr>"#),
+        "exactly the recorded formatting: {out}"
     );
     assert!(!out.contains("w:rPrChange"), "{out}");
 }

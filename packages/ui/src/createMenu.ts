@@ -139,6 +139,16 @@ function directionOf(el: Element | undefined): TextDirection {
     return el !== undefined && getComputedStyle(el).direction === 'rtl' ? 'rtl' : 'ltr';
 }
 
+/** A list the window would cut off opens towards the other side
+ *  (`data-flip`, laid out by the list's own stylesheet). Before the focus
+ *  moves: focusing an item outside the window scrolls the shell. */
+function openTowardsRoom(list: HTMLElement) {
+    const { left, right } = list.getBoundingClientRect();
+    const cut =
+        directionOf(list) === 'rtl' ? left < 0 : right > document.documentElement.clientWidth;
+    if (cut) list.dataset['flip'] = '';
+}
+
 export function createMenu(options: MenuOptions = {}): MenuController {
     const [open, setOpenSignal] = createSignal(false);
     const listId = createUniqueId();
@@ -198,6 +208,7 @@ export function createMenu(options: MenuOptions = {}): MenuController {
         if (!open()) return;
         const edge = pendingEdge;
         pendingEdge = 'first';
+        if (listEl) openTowardsRoom(listEl);
         focusInitial(edge);
         const onPointerDown = (e: PointerEvent) => {
             const t = e.target;

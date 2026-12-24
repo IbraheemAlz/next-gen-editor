@@ -11,14 +11,23 @@
 //! With review mode on, the old text is marked deleted and the new text
 //! inserted before it, in every story: the marks typing over a selection
 //! leaves.
+//!
+//! Hidden text inside a match (#857) stays where it is, behind the new text.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
-use crate::find::FindResults;
+use im::Vector;
+
+use crate::char_styles::CharacterStyles;
+use crate::find::{FindResults, Reader};
 use crate::protection::FORM_TEXT_PLACEHOLDER;
+use crate::stories::{StoryRef, StoryRoot};
 use crate::text_input::LINE_BREAK;
 use crate::text_remap::TextEdit;
-use crate::{BlockPath, DocumentTree, Paragraph, ReviewStamp, SourceMarkup, tracked};
+use crate::{
+    Block, BlockPath, DocumentTree, InlineKind, NoteKind, Paragraph, ReviewStamp, RevisionKind,
+    STALE_TEXT_LEN, TextDirection, strip_section_markers, tracked, visible_pieces,
+};
 
 /// A match of a [`FindResults`] and the text that takes its place.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,6 +35,8 @@ pub struct Replacement {
     /// Index into [`FindResults::matches`].
     pub index: usize,
     pub text: String,
+    /// The direction its paragraph takes with it, as its own.
+    pub direction: Option<TextDirection>,
 }
 
 /// A document after a replacement, with what moved in it.
@@ -56,15 +67,24 @@ impl Replaced {
     }
 }
 
-/// The replacements inside one paragraph: `(start, end, text)`, ascending.
-type ParagraphEdits<'a> = Vec<(u32, u32, &'a str)>;
+/// What is replaced in one paragraph.
+#[derive(Default)]
+struct ParagraphEdits<'a> {
+    path: BlockPath,
+    /// `(start, end, text)`, ascending.
+    changes: Vec<(u32, u32, &'a str)>,
+    /// The paragraph's hidden bytes.
+    hidden: Vec<(u32, u32)>,
+    direction: Option<TextDirection>,
+}
 
 impl DocumentTree {
     /// This tree with the matches `edits` names replaced. `results` must be
     /// what [`Self::find_all`] answered for this very tree; an index past
-    /// its matches is skipped. Every paragraph is rebuilt once, every
-    /// top-level block copied once, so thousands of replacements cost about
-    /// as much as the search.
+    /// its matches is skipped. The document is copied once, every top-level
+    /// block with a match once more, so thousands of replacements cost about
+    /// as much as the search. (With review mode on, a paragraph is still
+    /// copied per match: #1036.)
     pub fn replace_matches(
         &self,
         results: &FindResults,
@@ -79,13 +99,15 @@ impl DocumentTree {
             let Some(p) = results.paragraphs.get(m.paragraph as usize) else {
                 continue;
             };
-            stories
+            let at = stories
                 .entry(p.story)
                 .or_default()
                 .entry(m.paragraph)
-                .or_default()
-                .push((m.start, m.end, &edit.text));
+                .or_default();
+            at.changes.push((m.start, m.end, &edit.text));
+            at.direction = at.direction.or(edit.direction);
         }
+        let reader = Reader::new(self);
         /* A text box is addressed by its anchor's place in the host's text:
         its story first, the host after it. */
         let mut order: Vec<u32> = stories.keys().copied().collect();
@@ -100,151 +122,331 @@ impl DocumentTree {
         let mut made: Vec<(u32, TextEdit)> = Vec::new();
         for s in order {
             let (Some(story), Some(paragraphs)) =
-                (results.stories.get(s as usize), stories.get(&s))
+                (results.stories.get(s as usize), stories.remove(&s))
             else {
                 continue;
             };
             let mut indices: Vec<u32> = Vec::new();
-            let mut targets: Vec<(BlockPath, &ParagraphEdits)> = Vec::new();
-            for (k, edits) in paragraphs {
-                if let Some(p) = results.paragraphs.get(*k as usize) {
-                    indices.push(*k);
-                    targets.push((p.path.clone(), edits));
+            let mut targets: Vec<ParagraphEdits> = Vec::new();
+            for (k, mut edits) in paragraphs {
+                let Some(p) = results.paragraphs.get(k as usize) else {
+                    continue;
+                };
+                let Some(seen) = reader.paragraph(story, &p.path) else {
+                    continue;
+                };
+                edits.path = p.path.clone();
+                edits.hidden = seen.hidden;
+                indices.push(k);
+                targets.push(edits);
+            }
+            let moved = doc
+                .edit_story(story, |blocks| edit_paragraphs(blocks, &targets, review))
+                .unwrap_or_default();
+            if story.is_body() && !doc.comment_ranges.is_empty() {
+                for (k, edit) in &moved {
+                    doc.remap_text_edit_record(&targets[*k].path, *edit);
                 }
             }
-            let edited = if story.is_body() {
-                Some(doc.with_edited_paragraphs(&targets, review))
-            } else {
-                doc.story_tree(story).and_then(|tree| {
-                    let (tree, moved) = tree.with_edited_paragraphs(&targets, review);
-                    let blocks = tree.blocks.into_iter().collect();
-                    Some((doc.with_story_blocks(story, blocks)?, moved))
-                })
-            };
-            if let Some((next, moved)) = edited {
-                doc = next;
-                made.extend(moved.into_iter().map(|(k, e)| (indices[k], e)));
-            }
+            made.extend(moved.into_iter().map(|(k, e)| (indices[k], e)));
         }
         Replaced { doc, edits: made }
     }
 
-    /// Replace inside the paragraphs of this story's own tree (document
-    /// order), and move the comment anchors along. Answers the edits made,
-    /// each with its target's index.
-    fn with_edited_paragraphs(
-        &self,
-        targets: &[(BlockPath, &ParagraphEdits)],
-        review: Option<ReviewStamp<'_>>,
-    ) -> (Self, Vec<(usize, TextEdit)>) {
-        let paths: Vec<BlockPath> = targets.iter().map(|(p, _)| p.clone()).collect();
-        let mut moved: Vec<(usize, TextEdit)> = Vec::new();
-        let mut blocks = self.blocks.clone();
-        crate::mutate_changed_paragraphs_in_top(&mut blocks, &paths, |k, para| {
-            /* Back to front: an edit never moves the one before it. */
-            for (start, end, text) in targets[k].1.iter().rev() {
-                let edits = match review {
-                    Some(stamp) => para.tracked_replace(*start, *end, text, stamp),
-                    None => para.replace_in_place(*start, *end, text),
-                };
-                moved.extend(edits.into_iter().map(|e| (k, e)));
+    /// Run `edit` over the blocks of the story `at`, where they are, and mark
+    /// the part (or the text box) dirty; `None` when the story is gone.
+    /// [`Self::with_story_blocks`] copies the document, every note included:
+    /// not for a change to many stories.
+    fn edit_story<R>(
+        &mut self,
+        at: &StoryRef,
+        edit: impl FnOnce(&mut Vector<Block>) -> R,
+    ) -> Option<R> {
+        let part = match &at.root {
+            StoryRoot::Body => return edit_in_box(&mut self.blocks, &at.boxes, edit),
+            StoryRoot::Header(rid) => {
+                let part = self.headers.get_mut(rid)?;
+                self.hf_dirty.headers.insert(rid.clone());
+                part
             }
-            true
-        });
-        let mut out = self.with_blocks(blocks);
-        if !out.comment_ranges.is_empty() {
-            for (k, edit) in &moved {
-                out.remap_text_edit_record(&paths[*k], *edit);
+            StoryRoot::Footer(rid) => {
+                let part = self.footers.get_mut(rid)?;
+                self.hf_dirty.footers.insert(rid.clone());
+                part
+            }
+            StoryRoot::Note(kind, id) => {
+                match kind {
+                    NoteKind::Footnote => self.notes_dirty.footnotes = true,
+                    NoteKind::Endnote => self.notes_dirty.endnotes = true,
+                }
+                let note = self.note_stories_mut(*kind).get_mut(id)?;
+                note.dirty = true;
+                note.source_xml = None;
+                &mut note.body
+            }
+        };
+        edit_part(part, |blocks| edit_in_box(blocks, &at.boxes, edit))
+    }
+}
+
+/// `edit` over the blocks of a story that is not the body.
+fn edit_part<R>(part: &mut Vec<Block>, edit: impl FnOnce(&mut Vector<Block>) -> R) -> R {
+    let mut blocks: Vector<Block> = std::mem::take(part).into_iter().collect();
+    let out = edit(&mut blocks);
+    *part = strip_section_markers(blocks.into_iter().collect());
+    out
+}
+
+/// `edit` over the blocks of the text box `boxes` leads to from `blocks`, or
+/// over these. The paragraph a box is anchored in keeps its source bytes, as
+/// in [`DocumentTree::with_updated_text_box`].
+fn edit_in_box<R, F: FnOnce(&mut Vector<Block>) -> R>(
+    blocks: &mut Vector<Block>,
+    boxes: &[(BlockPath, u32)],
+    edit: F,
+) -> Option<R> {
+    let Some(((host, at), inner)) = boxes.split_first() else {
+        return Some(edit(blocks));
+    };
+    let mut edit = Some(edit);
+    let mut out = None;
+    let update = |para: &mut Paragraph| {
+        for io in &mut para.inline_objects {
+            if let InlineKind::TextBox { story, .. } = &mut io.kind
+                && io.at == *at
+                && let Some(edit) = edit.take()
+            {
+                out = edit_part(&mut story.body, |blocks| edit_in_box(blocks, inner, edit));
+                story.dirty = true;
             }
         }
-        (out, moved)
+    };
+    if host.steps.len() == 1 {
+        let _ = crate::mutate_paragraph_keep_source(blocks, host, update);
+    } else {
+        let _ = crate::mutate_paragraph_in_top(blocks, host, update);
+    }
+    out
+}
+
+/// Replace inside the paragraphs `targets` of one story (document order).
+/// Answers the edits made, each with its target's index.
+fn edit_paragraphs(
+    blocks: &mut Vector<Block>,
+    targets: &[ParagraphEdits<'_>],
+    review: Option<ReviewStamp<'_>>,
+) -> Vec<(usize, TextEdit)> {
+    let paths: Vec<BlockPath> = targets.iter().map(|t| t.path.clone()).collect();
+    let mut made: Vec<(usize, TextEdit)> = Vec::new();
+    crate::mutate_changed_paragraphs_in_top(blocks, &paths, |k, para| {
+        let target = &targets[k];
+        if target.direction.is_some() {
+            para.props.direction = target.direction;
+            para.direct_overrides.direction = target.direction;
+        }
+        let (changes, hidden) = (&target.changes, &target.hidden);
+        let edits = match review {
+            /* Back to front: an edit never moves the one before it. */
+            Some(stamp) if !para.is_pending(changes, hidden, stamp.author) => {
+                (changes.iter().rev())
+                    .flat_map(|c| para.tracked_replace(*c, hidden, stamp))
+                    .collect()
+            }
+            _ => para.replace_in_place(changes, hidden),
+        };
+        made.extend(edits.into_iter().map(|e| (k, e)));
+        true
+    });
+    made
+}
+
+/// Bytes `[start, end)` of a paragraph's text swapped for others, which end
+/// at `till` in the new text.
+struct Swap {
+    start: u32,
+    end: u32,
+    till: u32,
+}
+
+/// Where offset `o` is after `swaps` (ascending). The new text stands for the
+/// first character that went: what began or ended behind that one begins or
+/// ends behind the new text.
+fn swapped(swaps: &[Swap], o: u32) -> u32 {
+    match swaps.partition_point(|s| s.start < o).checked_sub(1) {
+        Some(i) => swaps[i].till + o.saturating_sub(swaps[i].end),
+        None => o,
     }
 }
 
 impl Paragraph {
-    /// Put `text` in the place of bytes `[start, end)`, a match: no inline
-    /// object among them ([`crate::find`]). The new text takes the place of
-    /// the first character that is replaced (module docs); text in it that a
-    /// tracked deletion had marked goes too, as when typing over it. A field
-    /// whose result holds the whole match keeps it as its result; a field
-    /// the match only reaches into is dissolved, its other text stays.
-    /// Returns the edits made, in order, for the comment anchors.
-    fn replace_in_place(&mut self, start: u32, end: u32, text: &str) -> Vec<TextEdit> {
-        let (start, end) = (self.snap_offset(start), self.snap_offset(end));
-        let Some(c) = self
-            .text
-            .get(start as usize..end as usize)
-            .and_then(|s| s.chars().next())
-        else {
-            return Vec::new();
-        };
-        self.fields.retain(|f| {
-            !f.is_local() || f.end <= start || end <= f.start || (f.start <= start && end <= f.end)
-        });
-        let whole_form_field = self
-            .fields
-            .iter()
-            .any(|f| f.is_local() && (f.start, f.end) == (start, end) && f.keyword() == "FORMTEXT");
-        /* An emptied form field shows its placeholder again (#345). */
-        let text = if text.is_empty() && whole_form_field {
-            FORM_TEXT_PLACEHOLDER
-        } else {
-            text
-        };
-        let first = if text.is_empty() {
-            start
-        } else {
-            start + c.len_utf8() as u32
-        };
-        let mut edits = Vec::new();
-        if first < end {
-            *self = self.delete_text(first, end);
-            edits.push(TextEdit {
-                at: first,
-                removed: end - first,
-                inserted: 0,
-            });
+    /// Put each text of `changes` in the place of its bytes, a match: no
+    /// inline object that shows is among them ([`crate::find`]). The new
+    /// text takes the place of the first character that is replaced (module
+    /// docs); the `hidden` bytes of a match stay, text in it that a tracked
+    /// deletion had marked goes, as when typing over it. A field whose
+    /// result holds the whole match keeps it as its result; a field the
+    /// match only reaches into is dissolved, its other text stays. The
+    /// paragraph is gone through once, however many matches it has. Returns
+    /// the edits made, in order (back to front), for the comment anchors.
+    fn replace_in_place(
+        &mut self,
+        changes: &[(u32, u32, &str)],
+        hidden: &[(u32, u32)],
+    ) -> Vec<TextEdit> {
+        let forms: HashSet<(u32, u32)> = (self.fields.iter())
+            .filter(|f| f.is_local() && f.keyword() == "FORMTEXT")
+            .map(|f| (f.start, f.end))
+            .collect();
+        let old = std::mem::take(&mut self.text);
+        let mut text = String::with_capacity(old.len());
+        let mut swaps: Vec<Swap> = Vec::with_capacity(changes.len());
+        let mut edits: Vec<TextEdit> = Vec::with_capacity(2 * changes.len());
+        let mut rest = 0;
+        for &(start, end, new) in changes {
+            /* An emptied form field shows its placeholder again (#345). */
+            let mut new = if new.is_empty() && forms.contains(&(start, end)) {
+                FORM_TEXT_PLACEHOLDER
+            } else {
+                new
+            };
+            for (s, e) in visible_pieces(hidden, start, end) {
+                let first = (old.get(s as usize..e as usize)).and_then(|t| t.chars().next());
+                let (Some(before), Some(first)) = (old.get(rest..s as usize), first) else {
+                    continue;
+                };
+                text.push_str(before);
+                rest = e as usize;
+                text.push_str(new);
+                swaps.push(Swap {
+                    start: s,
+                    end: e,
+                    till: text.len() as u32,
+                });
+                /* One character is wholly inside every range or wholly
+                outside: the text that takes its place is, too. */
+                let first = if new.is_empty() {
+                    s
+                } else {
+                    s + first.len_utf8() as u32
+                };
+                if !new.is_empty() {
+                    edits.push(TextEdit {
+                        at: s,
+                        removed: first - s,
+                        inserted: new.len() as u32,
+                    });
+                }
+                if first < e {
+                    edits.push(TextEdit {
+                        at: first,
+                        removed: e - first,
+                        inserted: 0,
+                    });
+                }
+                new = "";
+            }
         }
-        if text.is_empty() {
-            return edits;
+        text.push_str(&old[rest..]);
+        self.text = text;
+        edits.reverse();
+
+        let map = |o: u32| swapped(&swaps, o);
+        for r in &mut self.spans {
+            (r.start, r.end) = (map(r.start), map(r.end));
         }
-        /* One character is wholly inside every overlay or wholly outside:
-        the text that takes its place is, too. */
-        let old_len = self.text.len() as u32;
-        let inserted = text.len() as u32;
-        let mut next = self.with_spliced_range(start, first, text);
-        SourceMarkup::note_replace(&mut next.source_markup, old_len, start, first, inserted);
-        *self = next;
-        edits.push(TextEdit {
-            at: start,
-            removed: first - start,
-            inserted,
+        self.spans.retain(|r| r.start < r.end);
+        for h in &mut self.hyperlinks {
+            (h.start, h.end) = (map(h.start), map(h.end));
+        }
+        self.hyperlinks.retain(|h| h.start < h.end);
+        for r in &mut self.revisions {
+            (r.start, r.end) = (map(r.start), map(r.end));
+        }
+        self.revisions.retain(|r| r.start < r.end);
+        let cut = |o: u32| {
+            let i = changes.partition_point(|(s, _, _)| *s < o).checked_sub(1);
+            i.is_some_and(|i| o < changes[i].1)
+        };
+        self.fields
+            .retain(|f| !f.is_local() || !(cut(f.start) || cut(f.end)));
+        for f in &mut self.fields {
+            (f.start, f.end) = (map(f.start), map(f.end));
+        }
+        self.fields.retain(|f| !f.is_local() || f.start < f.end);
+        self.inline_objects.retain(|o| {
+            let i = swaps.partition_point(|s| s.start <= o.at).checked_sub(1);
+            i.is_none_or(|i| swaps[i].end <= o.at)
         });
+        for o in &mut self.inline_objects {
+            o.at = map(o.at);
+        }
+        if let Some(m) = self.source_markup.as_deref_mut() {
+            if m.text_len as usize == old.len() {
+                m.text_len = self.text.len() as u32;
+                for r in &mut m.runs {
+                    (r.start, r.end) = (map(r.start), map(r.end));
+                }
+                m.runs.retain(|r| r.start < r.end);
+                for marker in &mut m.markers {
+                    marker.at = map(marker.at);
+                }
+            } else {
+                m.text_len = STALE_TEXT_LEN;
+            }
+        }
         edits
     }
 
-    /// [`Self::replace_in_place`] with review mode on: `[start, end)` is
-    /// marked deleted, `text` inserted before it.
+    /// Whether all that shows of `changes` is `author`'s own pending
+    /// insertion: nobody has seen it yet, so it is not marked, it changes.
+    fn is_pending(
+        &self,
+        changes: &[(u32, u32, &str)],
+        hidden: &[(u32, u32)],
+        author: &str,
+    ) -> bool {
+        let own = (self.revisions.iter())
+            .filter(|r| r.kind == RevisionKind::Insert && r.author == author)
+            .map(|r| (r.start, r.end));
+        let own = tracked::union(own);
+        changes.iter().all(|&(start, end, _)| {
+            tracked::subtract(&visible_pieces(hidden, start, end), &own).is_empty()
+        })
+    }
+
+    /// One change of [`Self::replace_in_place`] with review mode on: the
+    /// match is marked deleted, the new text inserted before it.
     fn tracked_replace(
         &mut self,
-        start: u32,
-        end: u32,
-        text: &str,
+        (start, end, text): (u32, u32, &str),
+        hidden: &[(u32, u32)],
         review: ReviewStamp<'_>,
     ) -> Vec<TextEdit> {
-        let start = self.snap_offset(start);
+        let change = [(start, end, text)];
+        if self.is_pending(&change, hidden, review.author) {
+            return self.replace_in_place(&change, hidden);
+        }
         let style = self.style_at(start).for_typing();
-        let linked = self
-            .hyperlinks
-            .iter()
-            .position(|h| h.start == start && start < h.end);
-        let mut edits = tracked::tracked_delete_span(self, start, end, review.author, review.date);
+        /* The links and fields the first replaced character opens. */
+        let links: Vec<String> = (self.hyperlinks.iter())
+            .filter(|h| h.start == start && start < h.end)
+            .map(|h| h.target.clone())
+            .collect();
+        let fields: Vec<String> = (self.fields.iter())
+            .filter(|f| f.is_local() && f.start == start && start < f.end)
+            .map(|f| f.instruction.clone())
+            .collect();
+        let mut edits = Vec::new();
+        for (s, e) in visible_pieces(hidden, start, end).into_iter().rev() {
+            let span = tracked::tracked_delete_span(self, s, e, review.author, review.date);
+            edits.extend(span);
+        }
         if text.is_empty() {
             return edits;
         }
         let before = self.revisions.clone();
         /* The replaced text's own look goes on below, a link's included. */
-        let edit = self.insert_inheriting(start, text, &[]);
+        let edit = self.insert_inheriting(start, text, &CharacterStyles::new());
         tracked::record_insertion(
             self,
             &before,
@@ -254,12 +456,18 @@ impl Paragraph {
             review.date,
         );
         *self = self.set_style(edit.at, edit.at + edit.inserted, style);
-        /* Typing in front of a link stays outside it; text replacing the
-        link's first character does not. */
-        if let Some(link) = linked.and_then(|i| self.hyperlinks.get_mut(i))
-            && link.start == edit.at + edit.inserted
-        {
-            link.start = edit.at;
+        /* Typing in front of a link or a field stays outside it; text
+        replacing its first character does not. */
+        let after = edit.at + edit.inserted;
+        for h in &mut self.hyperlinks {
+            if h.start == after && links.contains(&h.target) {
+                h.start = edit.at;
+            }
+        }
+        for f in &mut self.fields {
+            if f.is_local() && f.start == after && fields.contains(&f.instruction) {
+                f.start = edit.at;
+            }
         }
         edits.push(edit);
         edits

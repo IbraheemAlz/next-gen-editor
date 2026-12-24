@@ -83,6 +83,13 @@
     background: var(--nge-color-surface-alt);
 }
 
+/* Issue #801 — under "tracked changes only" text can take a character style,
+   a paragraph no other style. */
+.nge-styles__item:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
 .nge-styles__preview {
     /* Issue #658 — a row whose style sets no size anywhere reads at about
        the size a body style previews at. */

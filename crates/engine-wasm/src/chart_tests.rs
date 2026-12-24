@@ -435,6 +435,10 @@ fn hostile_sizes_and_numbers_paint_something_finite() {
                 &format!("<c:crossAx val=\"1\"/><c:majorUnit val=\"{unit}\"/>"),
             ));
         }
+        /* A point behind the exponent used to stop the engine. */
+        for format in ["0E+0.0", "E-.", "[", ";;;"] {
+            let _ = drawn(&part.replace("General", format));
+        }
     }
 }
 
@@ -797,4 +801,31 @@ fn names_that_do_not_fit_are_turned_then_skipped() {
     assert_eq!(names(4, "Name", &rot("-60000000")).0, vec![0.0; 4]);
     let (turns, _) = names(12, "Categorynumber", &rot("0"));
     assert!(turns.len() < 12 && turns.iter().all(|t| *t == 0.0));
+}
+
+/// A file may name a group and put no series into it: the chart is the one
+/// behind it (a pie without a series used to stop the engine).
+#[test]
+fn a_group_without_series_is_passed_over() {
+    let axes = "<c:axId val=\"1\"/><c:axId val=\"2\"/>";
+    for (empty, plot) in [
+        ("<c:pieChart/>".to_string(), fx::pie_plot_xml()),
+        ("<c:pieChart/>".to_string(), fx::doughnut_plot_xml()),
+        ("<c:doughnutChart/>".to_string(), fx::pie_plot_xml()),
+        (
+            format!("<c:barChart>{axes}</c:barChart>"),
+            fx::bar_plot_xml("col", "clustered"),
+        ),
+        (
+            format!("<c:barChart>{axes}</c:barChart>"),
+            fx::line_plot_xml(),
+        ),
+    ] {
+        for legend in [Some("b"), None] {
+            let alone = chart(&plot, legend);
+            let behind = chart(&format!("{empty}{plot}"), legend);
+            assert_eq!(texts(&behind), texts(&alone), "{empty}");
+            assert_eq!(filled(&behind, SALES), filled(&alone, SALES), "{empty}");
+        }
+    }
 }

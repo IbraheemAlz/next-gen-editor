@@ -237,9 +237,13 @@ paths:
   (absolute: a text watermark) and `v:rect o:hr="t"` (a horizontal line); any
   other `<w:pict>` goes on to the text box / picture readers. The source element
   is written back while `is_current`, else `element` writes Word's own markup.
-  `DocumentTree::try_set_watermark` is the one writer of watermarks: every header
-  part the sections show, first and even ones included, a missing one created,
-  the header text kept. The page colour is two facts in two parts,
+  `DocumentTree::try_set_watermark` is the one writer of watermarks: the default,
+  first-page and even-page header of every section, also one no page uses yet, a
+  missing one created, the header text kept. A watermark is what Word NAMES one
+  (`PowerPlusWaterMarkObject`, `WordPictureWatermark`: `watermark::as_watermark`);
+  any other text path of a header is WordArt somebody placed
+  (`Watermark::word_art`), and the watermark commands leave it alone. The page
+  colour is two facts in two parts,
   `<w:background w:color>` (`page_background.rs`) and the
   `displayBackgroundShape` toggle; a `<v:background>` fill (picture, gradient)
   is kept in the file and not drawn (#935). A floating VML picture
@@ -255,6 +259,18 @@ paths:
   `Choice` and its `Fallback` are never both read. Group space is folded into
   each shape's frame at read time (`chOff` / `chExt`, nested turns and flips),
   guides, paths, stops and shapes are capped, nesting is walked with a bound.
+  - What is written once and read by many (a `<v:shapetype>`, a `dsp:` part)
+    counts against ONE budget per document, `PartScope::again` (the package's
+    size + `MAX_READ_AGAIN`): a new part that objects share is counted there.
+    A group's own units (`GROUP_COORD`) may exceed a page; the drawing that
+    comes out is bounded by `repair_bounds`, last in `lower_object`.
+  - The scan of the bytes knows only the FIRST VML shape of an object, so the
+    size and the anchor of a VML object are `Lowered`'s (#990). A
+    `<v:line>` stands where `from` / `to` say (added to the anchor) and its
+    direction is the style's `flip`. VML leaves zeros out (`from=",9pt"`):
+    read a pair with `shape_vml::places`.
+  - Texts inside texts stop at `MAX_TEXT_BOX_NESTING` here too
+    (`textbox::inside_a_story`), or no snapshot of the document restores.
   - The model is a READ-ONLY view: an object with a drawing is written from
     its source bytes, so a zero-edit save and an edit beside it change nothing
     in it. A resize or a drag patches the extent, the object's own `<a:ext>`
@@ -533,6 +549,20 @@ paths:
   `packageMarkers` (`ts/e2e/helpers/lists.ts`) is an INDEPENDENT reader of a
   saved package by the same rule: compare what the editor shows with it, and
   never make it call the engine.
+- **Whose list is it (issues #970 / #972 / #1004).** A numId means something
+  only in the document that minted it: the clipboard writes
+  `data-nge-list-id` beside it (`engine/src/html_list.rs`: hashes of the
+  definition and of items that stayed behind), and a paste takes the numId
+  only where that evidence fits, else the list the item's STYLE binds here,
+  else a new list. The numbers of the HEADINGS are no list a text paragraph
+  continues (`list_to_join`, `continue_numbering_at`). A kind toggle keeps
+  each item's level.
+- **A number leaves the document with its text (issues #973 / #977 / #993).**
+  `DocumentTree::heading_number` (never a bullet) for the table of contents
+  (number, tab, text) and the PDF outline; `engine::html::OpenLists` +
+  `number_attributes` (`start`, `type`) for the clipboard and the HTML
+  export, which also writes each marker as a CSS string and a numbered
+  heading as `<hN>` with its number; `to_plain_text_file` for `.txt`.
 - **Lists the editor makes (issues #803 / #744 / #768 / #746).** A new
   numbered list (`start_new_list`) gets an `<w:abstractNum>` of its OWN (stock
   levels), as Word for the web writes one, never a start override over a
@@ -602,14 +632,39 @@ paths:
   keeps no character style. The reader folds its chain once
   (`StyleResolver::default_character_style`, `None` when it formats
   nothing — Word's own is empty) into `DocumentTree::default_char_style`;
-  it NEVER enters a span (spans bake only the character style they name),
-  so the run writer never spells it. Every consumer folds it through ONE
+  it NEVER enters a span (no character style does, #801 below), so the run
+  writer never spells it. Every consumer folds it through ONE
   rule, `StyleCascade::text_style` (`DocumentTree::resolve_text_style`):
   span materialization, the paragraph mark / empty line, the caret and
   toolbar read-back, hyphenation, the IME preview, the paragraph cache
   key. Harness: `tools/roundtrip` step 67 (`default_char_style.docx`);
   `tools/corpus-native`'s `unstyled_runs` / `default_char_style_formats`
   columns; e2e `default-character-style.spec.ts`.
+- **A run NAMES its character style, it never holds it (issue #801).**
+  `SpanStyle::char_style` is the `<w:rStyle>` id; the span beside it is the
+  run's DIRECT formatting only. The definitions are the document's
+  (`DocumentTree::char_styles`: own `<w:rPr>`, `basedOn`, `<w:link>`,
+  gallery flags), folded at every read by `StyleCascade::text_style`, so an
+  edited definition restyles its runs, clearing gives the paragraph's look
+  back, and a regenerated run writes the id and no copy. Never fold a style
+  into a span again. Toggle properties (bold, italic, strike, caps, small
+  caps, hidden, the complex-script twins; ECMA-376 §17.7.3) TOGGLE the paragraph
+  level: `Strong` in a bold heading is upright; an explicit OFF in a style
+  leaves the paragraph's value, one the docDefaults turn on stays on, the
+  run's own formatting is absolute.
+  `Command::ApplyCharacterStyle` is a formatting patch whose only field is
+  the style (`SpanStyle::char_style_patch`), so it reaches text as
+  `ApplyFormatting` does (targets, stories, review mode, the typing style)
+  and keeps the direct formatting; no id, or the default style's, clears. A
+  Word built-in the document lacks is materialized when TEXT takes it
+  (`with_char_style_for`: by id, else by Word's name), not when a caret arms
+  it. `ApplyStyle` over part of ONE paragraph acts through the style's linked
+  character half (`with_character_half`); a style without one (`Normal`) is
+  the paragraph's, and the selected text leaves the half of the style it was
+  in (`take_out_of_linked_halves`; a character style of its own stays).
+  `ModifyStyle` on one half edits both. A format without styles reads `DocumentTree::run_look`. Harness:
+  `tools/roundtrip` steps 247 - 249; engine `char_styles_tests`, engine-wasm
+  `char_style_tests`; e2e `character-styles.spec.ts`.
 
 - **Table styles are read, resolved and never materialised (issue #356);
   the only ones written are Word's built-ins (#864, below).**
@@ -640,7 +695,10 @@ paths:
   one back equal. The first use of one (`try_apply_table_style`) adds it,
   with `TableNormal`, to `DocumentTree::table_styles`; the writer appends the
   definitions the source part lacks (`writer_styles_patch`) and never
-  respells one the document already has. A table the editor inserts is
+  respells one the document already has. Never look a built-in up by its id
+  alone: Word stores its names in English but not its ids (an Arabic Word's
+  `Table Grid` is `a3`), so ask `DocumentTree::table_style_for` and
+  `builtin_table_style_of`. A table the editor inserts is
   Word's: style `TableGrid`, `<w:tblLook>` 04A0, a `<w:tcW>` per cell, no
   direct borders.
   Word for the web's "Table Grid" (base borders + base pPr, no part) is
@@ -690,7 +748,7 @@ The `tools/roundtrip/` harness asserts:
   resets the text to it (issue #747, `Paragraph::reset_direct_formatting_for_style`:
   a direct property more than half the characters carry, the mark counted
   as one, goes from every run and the mark; highlight, language, the grab
-  bag and character-style runs stay), and a Word built-in style the table
+  bag and the run's character style stay), and a Word built-in style the table
   lacks (`Heading1`–`9`, `Title`, `Subtitle`, `Normal`) is materialized from
   Word's definition first (issue #785, `engine::builtin_styles`,
   `styles_dirty`). The writer re-emits the bag fragment while
@@ -781,7 +839,9 @@ the writer replays:
   (`InlineObject::source_xml` — `<w:drawing>`, `<mc:AlternateContent>`,
   `<w:pict>`, `<w:object>`; `schema::drawing::scan_drawing` lowers them)
   are re-emitted only while a re-parse of the bytes still yields the live
-  typed fields; a page-setup change regenerates. Issue #191 — a resized or
+  typed fields; a page-setup change regenerates (#102), a section that only got
+  another header or footer keeps the rest of its `<w:sectPr>`
+  (`section_source::with_references`). Issue #191 — a resized or
   dragged picture's `<w:drawing>` is PATCHED (`schema::drawing_patch`): only
   `<wp:extent>`, the picture's `<a:ext>`, the rotation's share of
   `<wp:effectExtent>`, a relative `<wp14:sizeRelH>` / `V` the new size
@@ -793,6 +853,24 @@ the writer replays:
   no regeneration and is ALWAYS written from its bytes — never dropped. Text
   boxes are stories
   (`InlineKind::TextBox`, issue #83) and splice through `parts::textbox`.
+- **What a section was is not what it is (issue #865).** `<w:sectPrChange>`
+  holds a whole `<w:sectPr>`, the page setup the section HAD: both section
+  readers step over it and its bytes ride `source_xml` (it used to become the
+  section). No section change is recorded yet (#967). A section the file
+  spelled out stays spelled out: `emit_trailing_sect_pr` never writes the bare
+  `<w:sectPr/>` in its place.
+- **Page borders, line numbers and drop caps by command (issue #865).** A page
+  border is for PAGES (`PageBorderScope`: the document, its first page, all
+  but it); only the sections it changes are written, and what a command does
+  not name (width, colour, `w:space`, `w:offsetFrom`) stays the file's. A drop
+  cap is Word's two paragraphs, the letter in a `<w:framePr w:dropCap>` of its
+  own in front of its text: `engine::drop_cap`. `DropCapSite` alone answers
+  whether a paragraph has one, can have one, and where a position goes; the
+  letter is the first one a reader sees (hidden text in front of it goes along,
+  #857), its size and its `w:position` are modelled run formatting (#855).
+  `without_drop_cap` is the exact way back (one source run again,
+  `SourceMarkup::join_run_at`), also for a Backspace that would join the two.
+  Harness: `tools/roundtrip` steps 230 to 233.
 - **Markup compatibility (issue #351).** `mc:AlternateContent` reads ONE
   branch at every level — the first `mc:Choice` whose `Requires` prefixes
   the reader understands (`schema::mce`: by URI when declared on the AC /
@@ -943,13 +1021,21 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   links a save writes from the model, `link_ids` gives each its row in
   `word/_rels/<part>.xml.rels`. The reader resolves with the same part's
   rels, text boxes included. Never look a story's link up in
-  `document.xml.rels`.
-- **The link look is a character style (issue #846).** `DocumentTree::
-  link_styles` is the document's own `Hyperlink` / `FollowedHyperlink`, or
-  Word's definition, which a save adds to `styles.xml` with the first link
-  that needs it (every other byte kept). Put it on or take it off only
-  through `LinkStyle` / `Paragraph::unlinked_style`: a span holds the
-  style's properties folded with the run's own.
+  `document.xml.rels`. A header copied by "Link to Previous" off
+  (`DocumentTree::with_copied_part`) still names rows of the original's rels
+  (its links, pictures, charts): `hf_copied_from` remembers the original, and
+  the new part starts with a copy of that part's rels, in the same folder
+  (`PartRels::copy`). A save without the source package has no rows at all, so
+  whatever holds a link (paragraph, table, note, text box) is written from the
+  model there (`names_a_lost_row`), never replayed.
+- **The link look is a character style (issue #846).** The document's own
+  `Hyperlink` / `FollowedHyperlink` in `DocumentTree::char_styles` (by id,
+  else by Word's name: `DocumentTree::link_style`), or Word's definition,
+  which a save adds to `styles.xml` with the first link that needs it (every
+  other byte kept). Put it on or take it off only through
+  `link_style::LinkLook` / `Paragraph::unlinked_style`: a link's run names
+  the style and says nothing itself about what the style gives, so the look
+  shows; coming off, only what repeats the style goes with it.
 - **Content spans (issue #244).** A complex field with no result that
   the model does not represent (an empty `FORMTEXT`, a zero-result field
   of an unknown kind) is ONE marker with `MarkerRole::Content`: the whole `begin …
@@ -1229,6 +1315,16 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   `trackedChanges` protection admits text edits and run formatting there
   (`ProtectionClass::admitted_in_story_by`). Harness: `tools/roundtrip`
   step 85. Open: paragraph-property changes in a story, the pane's Go-to.
+- **A story edit carries what the stories share, both ways.** The ONE list is
+  `DocumentTree::take_shared` (styles, table styles, link styles, lists, theme,
+  settings; exhaustive over the document's fields): `story_tree` takes it out
+  with the story, `with_story_edit` brings it back with what the edit added
+  (the style of the table it inserted). Never put a story's blocks back
+  without it and never copy one of its fields by hand: table styles that came
+  back but had not gone out wiped every table style of the document. Who asks
+  how much room there is (`text_area_at`: a table's or a picture's width) uses
+  `story_tree_on_page` (#809: the section that shows the story, a text box its
+  own width); in engine-wasm that is `Engine::with_selection_page`.
 - **A cell rectangle (issue #618).** With review mode on any key over a
   `TABLE_CELLS` selection records the contents of exactly its cells
   (`DocumentTree::tracked_delete_cell_rect`, cells from
@@ -1422,6 +1518,10 @@ Setup, `Command::SetPageSetup`, #610).
 writes it. So does `<w:decimalSymbol>` (#881,
 `DocumentSettings::decimal_symbol`: one mark, else unset). A `<w:tab w:val="bar">` is `TabKind::Bar`: read, written back,
 never a stop.
+`compatibilityMode` (#1001) likewise: a file that was read keeps what it says,
+also nothing (then it is a Word 2007 document, [MS-DOCX]); a document made here
+(engine-wasm `in_word_2013_mode`: start page, New, `.txt`, `.html`) asks for
+15 and its minted part says so, or Word opens it in compatibility mode.
 
 ## `styles.xml` is patched, not regenerated (issue #371)
 
@@ -1445,11 +1545,14 @@ and the unmodeled children of the styles it kept). With a source part
 
 Only the LAST source element of an id is compared (the parsed table's).
 `build_styles_xml` remains the path for a package without `styles.xml`
-(`build_minimal_docx`, an engine-authored tree). Character / table /
-numbering styles are not mirrored into the engine's PARAGRAPH-style model:
-the part's own bytes are the source of truth, and format-docx's
-`StyleTable` already models their id / name / type / `basedOn` for the
-read-time cascade. Table styles are mirrored READ-ONLY (issue #356, below);
+(`build_minimal_docx`, an engine-authored tree); it defines every character
+style the package's runs name, edited or not (issue #627,
+`character_styles_to_write`). Character styles are mirrored and patched like
+the paragraph ones (issue #801). Numbering styles are not mirrored: the
+part's own bytes are the source of truth, and format-docx's `StyleTable`
+models their id / name / type / `basedOn` for the read-time cascade. A
+clipboard fragment sends the source's part, patched once a style was edited
+(`build_fragment_docx`). Table styles are mirrored READ-ONLY (issue #356, below);
 the patch never writes them.
 Harness: `tools/roundtrip` step 58 (`styles_patch.docx`);
 `tools/corpus-native`'s `style_check` (bold toggled on `Heading1` or the
@@ -1582,13 +1685,13 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   `ApplyFormatting` with no `font_slot`, ModifyStyle, HTML paste);
   `TextAttrsPatch.font_slot` = `Latin` / `ComplexScript` (the `cs_only`
   flag) narrows it.
-- `SpanStyle::char_style` keeps the run's `<w:rStyle>` id next to the
-  folded style properties; the writer emits it first. A source
+- `SpanStyle::char_style` is the run's `<w:rStyle>` id (nothing else of the
+  style is in the span, #801); the writer emits it first. A source
   `<w:rPrChange>`'s recorded `<w:rStyle>` rides `Revision::prev_attrs`
   the same way, so rejecting the change writes it back (#295 × #104).
 - The paragraph mark (`Paragraph::mark_style`, #293) goes through the
   same `apply_rpr`, so its twins (`<w:bCs>`, `<w:szCs>`, `w:cs`) are
-  modeled there too; `<w:rStyle>` stays verbatim on a mark.
+  modeled there too, and so is its `<w:rStyle>`.
 - On/off properties write an explicit OFF (`<w:b w:val="0"/>`).
 - A regenerated `<w:rPr>` adopts its source by MEANING
   (`schema::source_markup::adopt_source_rpr_children`): a child whose
@@ -1642,6 +1745,12 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   is what the clipboard's plain text, the accessibility label and the PDF say.
   HTML carries the bytes too (`engine::html_math`), read back by
   `HtmlTarget::with_formula_reader`.
+- **Hidden text (#857) is the one thing a save changes in a formula's bytes**
+  (`parts/omml_vanish.rs`). In a file every run and every object of the
+  formula says `<w:vanish/>` for itself; in the model the span over the
+  sentinel does. The reader makes the span when all runs agree and leaves
+  hidden runs out of the tree when only some are hidden; the writer rewrites
+  the bytes only when they say something else than the span.
 - No command makes or changes a formula (#898).
 - Harness: `tools/roundtrip` step 155; fixture `test_fixtures::formulas` (its
   document part is committed as text, `formulas_document.xml`, for the golden
@@ -1650,8 +1759,9 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
 ## Hidden text and character spacing (issues #857 / #855)
 
 - `<w:vanish>` is `SpanStyle::vanish` (`None` unset, `Some(false)` an
-  explicit off, written as `w:val="0"`), folded like bold (the toggle XOR of
-  §17.7.3 is missing for all of them: #913); `<w:spacing>` (twips), `<w:w>`
+  explicit off, written as `w:val="0"`), folded like bold (a character style
+  toggles the paragraph level, #801; a table style's layer does not toggle
+  yet, #913); `<w:spacing>` (twips), `<w:w>`
   (percent, read with or without `%`) and `<w:position>` (half-points) of a
   run are `SpanStyle::advanced` (`engine::CharAdvanced`, clamped to Word's
   ranges on read; an explicit `0` / `100` is kept, it overrides a style). A
@@ -1738,8 +1848,9 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   keeps `style_id` (`None` for Normal, as Word writes a `.docx`) and its
   direct PAPX as `direct_overrides`, and its `props` come from
   `StyleCascade::recompute` — never a second fold in the importer. A run's
-  span is its character-style chain (`sprmCIstd`, id in `char_style`) +
-  direct CHPX; the paragraph style is folded at layout like `.docx`. Toggle
+  span is its direct CHPX and the NAME of its character style (`sprmCIstd` ->
+  `char_style`), whose definition is an entry of `DocumentTree::char_styles`
+  (#801); both styles are folded at layout like `.docx`. Toggle
   operands 0x80 / 0x81 resolve against the chain under the level that
   carries them (`CharProps::resolve`); a physical `sprmPJc80` against the
   style's direction. Font slots keep the font table's NAME
@@ -1760,6 +1871,55 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   memory (`format_doc::test_builder`); the only committed `.doc` bytes are
   the fuzz seeds, written by `fuzz/examples/regen-seeds` and pinned by a
   fuzz-crate test.
+
+## Bookmarks, captions, references and tables of figures (issue #866)
+
+- **Bookmarks have ONE reading, `engine/src/bookmarks.rs`** (`bookmarks`,
+  `all_bookmarks`, `bookmark(name)`): the model's own bookmarks and the source
+  markers of the ones only transported (`<w:bookmarkStart>` / `End`, across
+  paragraphs and at block level) paired by id, the first of a name wins, names
+  compare case-insensitively (of two that differ only in case, the exact one). A
+  start nothing closes is no bookmark. Links, the PDF and references read it too
+  (`anchor_place`, `Paragraph::bookmarks_at`); never scan `SourceMarker`s for a
+  bookmark beside it. The ONE list on the wire is
+  `Event::DocumentOutline.bookmarks` (every story, `hidden` / `area`; the link
+  dialog keeps the body's visible ones), the ONE way there `GoToPlace` (enters
+  the story through find's `story_entry`; `select` covers the bookmark, a
+  followed link does not). `check_bookmark_name` is Word's rule for a name. Text typed at the start
+  of a bookmark or inside it joins it, at its end it stays outside; a bookmark
+  goes when all its text does. Adding or deleting one is never a tracked change.
+- **A caption is text and a `SEQ` field** (`engine/src/captions.rs`): `Figure `
+  + `SEQ Figure \* ARABIC` + the text, in the `caption` style. The sequence is
+  named after the label with `_` for the spaces (`sequence_name`). One counter
+  numbers them, `renumber_sequences` (`\c` `\n` `\r` `\s`, stories in order; a
+  number format it does not know keeps its text): `InsertCaption` and F9 ask it,
+  a save does not.
+- **A table of figures is a `TOC` with `\c`** (or `\a`: without label and
+  number): `TocSwitches::captions`. Same collector, builder and resolver as the
+  table of contents; entries in `table of figures` (`TableofFigures`). Captions
+  in table cells are listed with the page of their own row
+  (`field_layout::first_page_labels` over `toc_content_paths`), those in text
+  boxes are not.
+- **A cross-reference is a `REF` / `PAGEREF` / `NOTEREF` on a bookmark**
+  (`engine/src/references.rs`). `with_reference_mark` puts a hidden `_Ref…`
+  bookmark over exactly what is repeated (a heading's text, "Figure 3", a
+  note's mark) or uses the one that is there; `with_reference_field` inserts
+  the field. ONE rule says what a reference shows, at the insertion and at F9:
+  `reference_value`. What it cannot tell keeps the cached text (text over
+  several paragraphs, `\d`, `\* Upper`, `PAGEREF \p`, no layout yet); a
+  target that is gone shows Word's error text. A paragraph number in context
+  joins the levels above it unless its `lvlText` spells them (`%1.%2`).
+- F9 order, `Engine::updated_references_and_tocs`: `SEQ`, `REF` / `NOTEREF`,
+  the tables, then `PAGEREF`. A save updates none of them.
+- Not built: following a reference by Ctrl+click, chapter numbers, captions in
+  stories, bookmarks on the clipboard (#1035); citations (#1034).
+- Both tables inserted in review mode are recorded, and an update keeps the
+  record (`toc_recorded`, `inserted_by`).
+- `caption` and `table of figures` are Word's built-in definitions
+  (`builtin_paragraph_style`), minted when first used and in no style menu until
+  then (`BUILTIN_PARAGRAPH_STYLES` stays the menu's list).
+- roundtrip steps 235 (bookmarks), 236 (captions), 237 / 238 (references), 239
+  (table of figures).
 
 ## Don't add scope you can't preserve
 - Phase 1 doesn't preserve formatting runs. Adding partial run support without proper preservation will fail the round-trip diff bound on existing fixtures.

@@ -30,6 +30,7 @@
 //! Exit 0 on PASS, non-zero on FAIL.
 
 mod char_effects;
+mod char_styles;
 mod charts;
 mod comments;
 mod complex_script;
@@ -47,6 +48,7 @@ mod numbering_part;
 mod own_format;
 mod package_families;
 mod package_rows;
+mod page_decor;
 mod page_marks;
 mod page_setup;
 mod paragraph_format;
@@ -56,6 +58,7 @@ mod ppr_splice;
 mod protection;
 mod reader_cascade;
 mod reader_hardening;
+mod references;
 mod regen;
 mod revision_ids;
 mod revisions;
@@ -504,6 +507,11 @@ fn run_default() -> Result<()> {
     char_effects::run_character_spacing_roundtrip()?;
     /* Steps 210-213 — issue #860: page colour, watermarks, horizontal lines. */
     page_marks::run_page_marks_roundtrip()?;
+    /* Steps 230-233 — issue #865: page borders, line numbers, drop caps. */
+    page_decor::run_page_borders_roundtrip()?;
+    page_decor::run_line_numbers_roundtrip()?;
+    page_decor::run_suppressed_lines_roundtrip()?;
+    page_decor::run_drop_cap_roundtrip()?;
     /* Issue #864 — the table tools (step 185). */
     table_tools::run_table_tools_roundtrip()?;
     /* Step 165 — issue #856: shapes, groups and VML are written from their
@@ -524,6 +532,16 @@ fn run_default() -> Result<()> {
     /* Step 242 — issue #872: exact margins keep their sign beside another
     page-setup change. */
     page_setup::run_exact_margins_roundtrip()?;
+    /* Steps 235 – 239 — issue #866: bookmarks, captions, cross-references and
+    a table of figures. */
+    references::run_bookmark_roundtrip()?;
+    references::run_caption_roundtrip()?;
+    references::run_reference_roundtrip()?;
+    references::run_note_reference_roundtrip()?;
+    references::run_figures_roundtrip()?;
+    /* Steps 247 - 249 — issue #801: a run names its character style,
+    `styles.xml` changes only where one is first used or edited. */
+    char_styles::run_character_styles_roundtrip()?;
 
     /* Step 220 — issue #862: content controls and their values. */
     content_controls::run_content_controls_roundtrip()?;

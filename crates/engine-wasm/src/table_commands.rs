@@ -261,15 +261,22 @@ impl Engine {
                 })
             })
             .unwrap_or((engine::TableLook::INSERTED, None));
+        let current = current.and_then(|id| doc.builtin_table_style_of(&id));
         let current = current.as_deref();
         let accent = accent
             .or_else(|| current.and_then(builtin::builtin_table_accent))
             .unwrap_or(1)
             .min(6);
+        /* The document's own version of a built-in is that built-in's
+        tile, whatever id it has. */
+        let is_builtin = |id: &str| {
+            let builtin = doc.builtin_table_style_of(id);
+            builtin.is_some_and(|b| doc.table_style_for(&b) == Some(id))
+        };
         let mut own: Vec<(String, String)> = doc
             .table_styles
             .values()
-            .filter(|s| !s.is_default && builtin::builtin_table_style_name(&s.id).is_none())
+            .filter(|s| !s.is_default && !is_builtin(&s.id))
             .map(|s| (self.table_style_name(&s.id), s.id.clone()))
             .collect();
         own.sort();
@@ -285,7 +292,8 @@ impl Engine {
                             builtin::TableStyleSection::Grid => Section::Grid,
                             builtin::TableStyleSection::List => Section::List,
                         };
-                        (id, name, section)
+                        let own = doc.table_style_for(&id).map(str::to_owned);
+                        (own.unwrap_or(id), name, section)
                     }),
             )
             .map(|(id, name, section)| tile(doc, id, name, section, look))
@@ -356,7 +364,10 @@ impl Engine {
     }
 
     /// The row heights and column widths the table at `path` is laid out
-    /// with, in twips; `None` without a layout (a crash-recovery replay).
+    /// with, in twips; `None` without a layout (a crash-recovery replay). A
+    /// row is as high as its `<w:trHeight>` would say (issue #875): an
+    /// exact one with its top border, any other without it, the last one
+    /// without the line that closes the table.
     pub(crate) fn measure_table(
         &self,
         doc: &DocumentTree,
@@ -388,8 +399,12 @@ impl Engine {
             &mut self.layout_cache.borrow_mut(),
         );
         let twips = |px: f32| (px / scale * 20.0).round() as i32;
+        let height = |r: &TableRowBox| {
+            let above = if r.exact_height { 0.0 } else { r.border_above };
+            twips(r.size.height - r.closing() - above)
+        };
         Some((
-            laid.rows.iter().map(|r| twips(r.size.height)).collect(),
+            laid.rows.iter().map(height).collect(),
             laid.columns.iter().map(|&w| twips(w)).collect(),
         ))
     }
@@ -426,7 +441,7 @@ impl Engine {
     fn table_report(&self) -> Option<bridge::TablePropertiesReport> {
         let (table_path, rect) = self.selected_cells()?;
         let path = bridge_to_engine_path(table_path.clone());
-        let doc = self.selection_doc();
+        let doc = self.with_selection_page(DocumentTree::clone);
         let t = doc.table_at_path(&path)?;
         let props = t.shared_props(rect);
         let measured = self.measure_table(&doc, &path);
@@ -606,7 +621,7 @@ impl Engine {
             TableAxis::Columns => self.shown_columns(&epath),
             TableAxis::Rows => self
                 .even_row_height(
-                    &self.selection_doc(),
+                    &self.with_selection_page(DocumentTree::clone),
                     &epath,
                     (from.min(to) as usize, last as usize),
                 )
@@ -639,9 +654,9 @@ impl Engine {
         let measured = if !measured.is_empty() {
             measured
         } else if mode == bridge::TableAutoFit::Contents
-            && let Some(fitted) =
-                self.selection_doc()
-                    .try_autofit_table(&epath, engine::AutoFit::Contents, &[])
+            && let Some(fitted) = self.with_selection_page(|d| {
+                d.try_autofit_table(&epath, engine::AutoFit::Contents, &[])
+            })
         {
             self.measure_table(&fitted, &epath)
                 .map(|(_, columns)| columns)
@@ -663,7 +678,7 @@ impl Engine {
 
     /// The laid-out column widths; none without a layout.
     fn shown_columns(&self, path: &EngineBlockPath) -> Twips {
-        self.measure_table(&self.selection_doc(), path)
+        self.with_selection_page(|d| self.measure_table(d, path))
             .map(|(_, columns)| columns)
             .unwrap_or_default()
     }

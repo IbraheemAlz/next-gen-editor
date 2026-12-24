@@ -610,6 +610,12 @@ command_meta! {
     SetPageMargins { .. } => M::FORMAT.body_only() ; (),
     SetPageOrientation { .. } => M::FORMAT.body_only() ; (),
     SetSectionDirection { .. } => M::FORMAT.body_only() ; (),
+    // Issue #865 - Layout > Page Borders and Line Numbers.
+    SetPageBorders { .. } => M::FORMAT.body_only() ; (),
+    SetLineNumbering { .. } => M::FORMAT.body_only() ; (),
+    SuppressLineNumbers { .. } => M::FORMAT.body_only() ; (),
+    // The letter's size reads the loaded fonts: journalled with it.
+    SetDropCap { .. } => M::EDIT.body_only().no_reveal().journal_resolved() ; (drop_cap: T::Nested),
     SetPageSetup { .. } => M::FORMAT.body_only() ; (),
     ToggleList { .. } => M::FORMAT ; (),
     ChangeListLevel { .. } => M::FORMAT ; (),
@@ -664,6 +670,8 @@ command_meta! {
     DistributeTable { .. } => M::FORMAT.journal_resolved() ; (),
     AutoFitTable { .. } => M::FORMAT.journal_resolved() ; (),
     SortTable { .. } => M::EDIT ; (),
+    // Issue #801 - run formatting, like ApplyFormatting.
+    ApplyCharacterStyle { .. } => M::FORMAT.protection(P::Formatting) ; (style_id: T::Line),
     // Issue #847 - the engine refines the class of these two: what touches
     // characters only is `Formatting` (`protection_gate`).
     ClearFormatting { .. } => M::FORMAT ; (),
@@ -673,6 +681,15 @@ command_meta! {
     ChangeCase { .. } => M::FORMAT.protection(P::Text) ; (),
     // Issue #848 - a font-size step is `Formatting`, refined like the above.
     FormatSelection { .. } => M::FORMAT ; (),
+    // Issue #866 - bookmarks. Going to one may enter a header, whose page
+    // comes from the layout: the journal records the selection it left.
+    GetCaptionContext { .. } => M::QUERY ; (),
+    InsertCaption { .. } => M::EDIT.body_only() ; (label: T::Line, text: T::Line),
+    InsertTableOfFigures { .. } => M::EDIT.body_only() ; (label: T::Line),
+    GetReferenceTargets => M::QUERY ; (),
+    InsertReference { .. } => M::EDIT ; (bookmark: T::Exempt("compared with the document's bookmarks, never stored")),
+    AddBookmark { .. } => M::FORMAT ; (name: T::Line),
+    DeleteBookmark { .. } => M::FORMAT ; (name: T::Exempt("compared with the document's bookmarks, never stored")),
     // Issue #850 - Go to page. Which position starts page N is a fact of the
     // laid-out document, so the journal keeps the resolved selection; a
     // refused page leaves the story open (the command exits it, not the gate).
@@ -695,9 +712,9 @@ command_meta! {
     RemoveLink => M::EDIT.protection(P::Formatting) ; (),
     GetLinkContext => M::QUERY ; (),
     ResolveLinkAtPoint { .. } => M::QUERY ; (),
-    // Issues #149 / #850 - resolved against the model, not the layout: the
-    // journal keeps it as sent.
-    GoToPlace { .. } => M::SELECT ; (place: T::Exempt("compared with the document's bookmarks, never stored")),
+    // Issues #149 / #850 / #866 - a header is entered on a page that shows
+    // it, so the journal keeps the resolved selection.
+    GoToPlace { .. } => M::SELECT.journal_resolved() ; (place: T::Exempt("compared with the document's bookmarks, never stored")),
     // Issue #860 - the page decorations of the whole document.
     SetPageColor { .. } => M::FORMAT ; (),
     SetWatermark { .. } => M::FORMAT ; (watermark: T::Nested),
@@ -980,7 +997,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 147;
+    const EXPECTED_VARIANT_COUNT: usize = 159;
 
     #[test]
     fn command_meta_is_exhaustive() {
@@ -1186,11 +1203,13 @@ mod tests {
                 K::SelectParagraphAt,
                 K::SelectCellAt,
                 K::EnterHeaderFooter,
+                K::SetDropCap,
                 K::SelectUnitsInPage,
                 K::DistributeTable,
                 K::AutoFitTable,
                 K::GoToPage,
                 K::GoToMatch,
+                K::GoToPlace,
             ],
             "a new layout-dependent command is journalled resolved (and the engine's \
              `journal_entry` knows its resolved form)"

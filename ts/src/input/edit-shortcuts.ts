@@ -2,16 +2,16 @@
  * #848): the editing keys here, the formatting keys in `@nge/core`
  * `formatShortcuts.ts`, which the toolbar's tooltips read too.
  *
- * Matched on `KeyboardEvent.code`, the physical key: `key` is layout
- * dependent, an Arabic layout reports a non-Latin letter at the Z position.
- * That is also why every layout with a character on AltGr + one of these
- * keys was hit when the match only asked for `ctrlKey`: Windows sends AltGr
- * as Ctrl+Alt, so Polish AltGr+Z undid instead of typing `ż`. The chord is
- * therefore decided by `@nge/core` `shortcutChord`, the one rule every
- * shortcut handler shares. */
+ * Two rules of `@nge/core` `keyChord.ts` decide a press, the same for every
+ * shortcut handler. `shortcutCode` says WHICH key it is: the Latin letter
+ * the layout has there (issue #971: German Ctrl+Z is the physical key
+ * `KeyY`), else the physical key (an Arabic layout types no Latin letter).
+ * `shortcutChord` says whether it is a chord at all: Windows sends AltGr as
+ * Ctrl+Alt, so Polish AltGr+Z would undo instead of typing `ż`. */
 import {
     formatShortcut,
     shortcutChord,
+    shortcutCode,
     type FormatKeyEvent,
     type FormatShortcutAction,
 } from '@nge/core';
@@ -32,14 +32,15 @@ export type EditShortcut =
  *  browser). */
 export function editShortcut(e: EditKeyEvent): EditShortcut | undefined {
     const chord = shortcutChord(e);
+    const code = shortcutCode(e);
     /* Ctrl/Cmd+Shift+V, and the Mac's own Option+Shift+Cmd+V (Paste and
        Match Style). */
-    if (e.code === 'KeyV' && e.shiftKey && (chord === 'ctrl' || e.metaKey)) return 'paste-plain';
+    if (code === 'KeyV' && e.shiftKey && (chord === 'ctrl' || e.metaKey)) return 'paste-plain';
     if (chord === 'ctrl') {
-        if (e.code === 'KeyY') return 'redo';
-        if (e.code === 'KeyZ') return e.shiftKey ? 'redo' : 'undo';
-        if (e.code === 'KeyA' && !e.shiftKey) return 'select-all';
-        if (e.code === 'KeyK' && !e.shiftKey) return 'link';
+        if (code === 'KeyY') return 'redo';
+        if (code === 'KeyZ') return e.shiftKey ? 'redo' : 'undo';
+        if (code === 'KeyA' && !e.shiftKey) return 'select-all';
+        if (code === 'KeyK' && !e.shiftKey) return 'link';
     }
     return formatShortcut(e);
 }

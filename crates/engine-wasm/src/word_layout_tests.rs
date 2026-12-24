@@ -139,13 +139,62 @@ fn the_shift_return_switch_is_in_the_paragraph_key() {
     let doc = e.undo.current();
     let mut other = doc.clone();
     other.settings.do_not_expand_shift_return = true;
-    let key = |doc: &DocumentTree| {
+    let key = |sctx: StyleContext<'_>| {
         let engine::Block::Paragraph(p) = &doc.blocks[0] else {
             panic!("a paragraph");
         };
-        paragraph_cache_key::paragraph_layout_key(p, &cfg, 1.0, 300.0, StyleContext::of(doc))
+        paragraph_cache_key::paragraph_layout_key(p, &cfg, 1.0, 300.0, sctx)
     };
-    assert_ne!(key(doc), key(&other));
+    let word = key(StyleContext::of(doc));
+    assert_ne!(word, key(StyleContext::of(&other)));
+    assert_ne!(
+        word,
+        key(StyleContext::of(doc).measuring()),
+        "a width probe"
+    );
+}
+
+/// Shift+Enter in a justified cell says nothing about the width its column
+/// asks for: the columns are those of the same table aligned left, both where
+/// a cell states a width (`w:tcW`) and where none does.
+#[test]
+fn a_soft_break_in_a_justified_cell_does_not_widen_its_column() {
+    let columns = |jc: &str, grid: [i32; 2], width: &str| {
+        let cell = |jc: &str, run: &str| {
+            format!(
+                "<w:tc><w:tcPr>{width}</w:tcPr><w:p><w:pPr><w:jc w:val=\"{jc}\"/></w:pPr>\
+                 <w:r>{run}</w:r></w:p></w:tc>"
+            )
+        };
+        let body = format!(
+            "<w:tbl><w:tblPr><w:tblW w:w=\"0\" w:type=\"auto\"/></w:tblPr><w:tblGrid>\
+             <w:gridCol w:w=\"{}\"/><w:gridCol w:w=\"{}\"/></w:tblGrid><w:tr>{}{}</w:tr></w:tbl><w:p/>",
+            grid[0],
+            grid[1],
+            cell(jc, "<w:t>No. 5</w:t><w:br/><w:t>of 10</w:t>"),
+            cell(
+                "left",
+                "<w:t>The quick brown fox jumps over the lazy dog and then on through \
+                 the open gate to the far end of the field.</w:t>"
+            ),
+        );
+        let e = open(settings_docx(&body, &sect_pr(), "", ""));
+        let pages = build(&e);
+        pages[0].blocks[0]
+            .as_table()
+            .expect("a table")
+            .columns
+            .clone()
+    };
+    for (grid, width) in [
+        ([0, 0], "<w:tcW w:w=\"0\" w:type=\"auto\"/>"),
+        ([0, 0], ""),
+        ([1000, 5000], ""),
+    ] {
+        let left = columns("left", grid, width);
+        assert_eq!(columns("both", grid, width), left, "{grid:?} {width}");
+        assert!(left[0] < left[1] / 2.0, "{left:?}");
+    }
 }
 
 /* ---------------- issue #876: blank sheets ---------------- */
@@ -234,6 +283,83 @@ fn even_and_odd_sections_count_on_from_the_page_in_front() {
     let mut want = vec![(1, false), (1, false)];
     want.extend(tail);
     assert_eq!(sheets(&e), want, "one-sided");
+}
+
+/// Issue #927 — a continuous section goes on with the page numbers of the
+/// page it starts on (§17.6.12), not with the count of the sheets.
+#[test]
+fn a_continuous_section_keeps_counting() {
+    let e = open(sections_docx(
+        "",
+        &[
+            Section("one", NEXT, None),
+            Section(
+                "ten</w:t><w:br w:type=\"page\"/><w:t>eleven",
+                NEXT,
+                Some(10),
+            ),
+            Section(
+                "also eleven</w:t><w:br w:type=\"page\"/><w:t>twelve",
+                "continuous",
+                None,
+            ),
+            Section("thirteen", NEXT, None),
+        ],
+    ));
+    let numbers: Vec<u32> = build(&e).iter().map(|p| p.page_number).collect();
+    assert_eq!(numbers, [1, 10, 11, 12, 13]);
+}
+
+/// Issue #927 — a continuous section that restarts: the page it starts on
+/// keeps the number of the section in front and counts as its first one, for
+/// the pages behind it and for the next section (the standard's text; Word was
+/// not measured).
+#[test]
+fn a_continuous_restart_counts_from_the_page_it_starts_on() {
+    let numbers = |restarted: &'static str| -> Vec<u32> {
+        let e = open(sections_docx(
+            "",
+            &[
+                Section("five", NEXT, Some(5)),
+                Section(restarted, "continuous", Some(20)),
+                Section("next", NEXT, None),
+            ],
+        ));
+        build(&e).iter().map(|p| p.page_number).collect()
+    };
+    assert_eq!(numbers("a</w:t><w:br w:type=\"page\"/><w:t>b"), [5, 21, 22]);
+    assert_eq!(numbers("a"), [5, 21]);
+
+    /* No room for the section on the page in front: it starts on the next. */
+    let body = format!(
+        "<w:p><w:pPr><w:spacing w:after=\"13900\"/>{}</w:pPr><w:r><w:t>five</w:t></w:r></w:p>\
+         <w:p><w:r><w:t>twenty</w:t></w:r></w:p>",
+        sect_pr_with("", "<w:pgNumType w:start=\"5\"/>"),
+    );
+    let sect = sect_pr_with(
+        "<w:type w:val=\"continuous\"/>",
+        "<w:pgNumType w:start=\"20\"/>",
+    );
+    let e = open(settings_docx(&body, &sect, "", ""));
+    assert_eq!(sheets(&e), [(5, false), (20, false)]);
+}
+
+/// The page number stays at the top of its range (issue #732), also in the
+/// sections behind the one that reached it, and a restart leaves it.
+#[test]
+fn page_numbers_stop_at_the_top_of_the_range() {
+    let top = u32::MAX;
+    let e = open(sections_docx(
+        "",
+        &[
+            Section("top</w:t><w:br w:type=\"page\"/><w:t>top", NEXT, Some(top)),
+            Section("still", NEXT, None),
+            Section("still", "continuous", None),
+            Section("five", NEXT, Some(5)),
+        ],
+    ));
+    let numbers: Vec<u32> = build(&e).iter().map(|p| p.page_number).collect();
+    assert_eq!(numbers, [top, top, top, 5]);
 }
 
 /// The sheet is really empty (no page border either), the page count counts
@@ -336,12 +462,128 @@ fn a_page_break_in_a_table_cell_is_not_read() {
     assert!(text.contains("beforeafter"), "{text:?}");
 }
 
+/// Issue #871 — a column break is one character of its own: an edit of its
+/// paragraph saves it as the column break it was, not as a line break. In a
+/// table cell it only ends its line.
+#[test]
+fn an_edited_paragraph_keeps_its_column_break() {
+    let column = "<w:br w:type=\"column\"/>";
+    let run = format!("<w:r><w:t>left side</w:t>{column}<w:t>right side</w:t></w:r>");
+    let sect = sect_pr_with("", "<w:cols w:num=\"2\" w:space=\"720\"/>");
+    let source = settings_docx(&format!("<w:p>{run}</w:p>"), &sect, "", "");
+    let mut e = open(source.clone());
+    assert_saves_unchanged(&mut e, &source);
+    /* Type right behind the break. */
+    let at = bpos_top(0, "left side".len() as u32 + 1);
+    let (start, end) = (at.clone(), at.clone());
+    let range = BridgeLogicalRange { start, end };
+    apply(&mut e, Command::SetSelection { range, caret: at });
+    let text = "!".to_string();
+    apply(&mut e, Command::InsertText { at: None, text });
+    let Event::DocumentSaved { bytes, .. } = apply(&mut e, Command::SaveDocx) else {
+        panic!("saved");
+    };
+    let saved = parts(&bytes);
+    let xml = String::from_utf8_lossy(&saved["word/document.xml"]).into_owned();
+    let (before, after) = xml.split_once(column).expect("the column break");
+    assert!(
+        before.contains("left side") && !before.contains('!'),
+        "{xml}"
+    );
+    assert!(after.contains('!') && after.contains("right side"), "{xml}");
+    assert!(!after.contains("<w:br"), "{xml}");
+
+    let pages = build(&open(cell_docx(column)));
+    let table = pages[0].blocks[0].as_table().expect("a table");
+    let text = table.rows[0].cells[0].content[0].as_paragraph();
+    assert_eq!(text.expect("text").lines.len(), 2);
+}
+
+/// Issue #871 — the text behind a column break goes on at the top of the next
+/// column, from the last or only column on the next page. With nothing behind
+/// it the paragraph's mark takes a line there, so the paragraph below keeps
+/// its space-before (Word's page). A continuous section behind it does not
+/// balance the columns, and opens below the deepest.
+#[test]
+fn a_column_break_moves_on_to_the_next_column() {
+    let column = "<w:br w:type=\"column\"/>";
+    let two = "<w:cols w:num=\"2\" w:space=\"720\"/>";
+    /* Every block as (page, x, y). */
+    let blocks = |body: &str, sect: &str| -> Vec<(usize, f32, f32)> {
+        let pages = build(&open(settings_docx(body, sect, "", "")));
+        let at = |(i, p): (usize, &PageBox)| -> Vec<(usize, f32, f32)> {
+            let origins = p.blocks.iter().map(|b| b.origin());
+            origins.map(|o| (i, o.x, o.y)).collect()
+        };
+        pages.iter().enumerate().flat_map(at).collect()
+    };
+    let second = (TEXT_WIDTH + 36.0) / 2.0;
+    let split = format!("<w:p><w:r><w:t>left</w:t>{column}<w:t>right</w:t></w:r></w:p>");
+
+    let got = blocks(&split, &sect_pr_with("", two));
+    assert_eq!(got.len(), 2);
+    assert_eq!((got[0], got[1].0, got[1].2), ((0, 0.0, 0.0), 0, 0.0));
+    near(got[1].1, second, "the second column");
+    let got = blocks(&split, &sect_pr());
+    assert_eq!(got, [(0, 0.0, 0.0), (1, 0.0, 0.0)], "one column");
+    let twice =
+        format!("<w:p><w:r><w:t>a</w:t>{column}<w:t>b</w:t>{column}<w:t>c</w:t></w:r></w:p>");
+    let got = blocks(&twice, &sect_pr_with("", two));
+    assert_eq!(got.iter().map(|b| b.0).collect::<Vec<_>>(), [0, 0, 1]);
+
+    let mark = format!(
+        "<w:p><w:r><w:t>left</w:t>{column}</w:r></w:p>\
+         <w:p><w:pPr><w:spacing w:before=\"240\"/></w:pPr><w:r><w:t>right</w:t></w:r></w:p>"
+    );
+    let got = blocks(&mark, &sect_pr_with("", two));
+    assert_eq!(got.len(), 3);
+    assert_eq!(got[1].2, 0.0);
+    near(got[2].1, second, "below the mark");
+    let line = got[2].2 - 12.0;
+    assert!(line > 10.0, "a line for the mark, then the space: {got:?}");
+
+    /* Five lines and one: balanced they would be three and three. */
+    let tall = format!(
+        "<w:p><w:r><w:t>1</w:t>{}</w:r></w:p><w:p><w:pPr>{}</w:pPr><w:r><w:t>5</w:t>{column}\
+         <w:t>right</w:t></w:r></w:p><w:p><w:r><w:t>below</w:t></w:r></w:p>",
+        "<w:br/><w:t>more</w:t>".repeat(3),
+        sect_pr_with("", two),
+    );
+    let got = blocks(&tall, &sect_pr_with("<w:type w:val=\"continuous\"/>", ""));
+    assert_eq!(got.len(), 4);
+    near(got[1].1, 0.0, "the last line stays in its column");
+    near(got[2].1, second, "the text behind the break");
+    assert_eq!(got[2].2, 0.0);
+    assert_eq!((got[3].0, got[3].1), (0, 0.0));
+    near(got[3].2, 5.0 * line, "below the deepest column");
+}
+
 /// Outside a table the same run opens a new page, as before.
 #[test]
 fn a_page_break_in_the_body_still_opens_a_page() {
     let body = format!("<w:p><w:r><w:t>before</w:t>{PAGE_BREAK}<w:t>after</w:t></w:r></w:p>");
     let e = open(settings_docx(&body, &sect_pr(), "", ""));
     assert_eq!(build(&e).len(), 2);
+}
+
+/// Issue #992 — a drop cap and the text beside it open a page together,
+/// whichever of the two asks for the page.
+#[test]
+fn a_drop_cap_opens_the_page_with_its_text() {
+    let flag = |on: bool| if on { "<w:pageBreakBefore/>" } else { "" };
+    for (cap, text) in [(false, true), (true, false), (true, true)] {
+        let body = format!(
+            "<w:p><w:r><w:t>one</w:t></w:r></w:p>\
+             <w:p><w:pPr>{}<w:framePr w:dropCap=\"drop\" w:lines=\"2\" w:wrap=\"around\" \
+             w:vAnchor=\"text\" w:hAnchor=\"text\"/></w:pPr><w:r><w:t>T</w:t></w:r></w:p>\
+             <w:p><w:pPr>{}</w:pPr><w:r><w:t>wo</w:t></w:r></w:p>",
+            flag(cap),
+            flag(text),
+        );
+        let pages = build(&open(settings_docx(&body, &sect_pr(), "", "")));
+        let blocks: Vec<usize> = pages.iter().map(|p| p.blocks.len()).collect();
+        assert_eq!(blocks, [1, 2], "cap {cap}, text {text}");
+    }
 }
 
 /// Issue #879 — `w:compatSetting compatibilityMode` decides whether a

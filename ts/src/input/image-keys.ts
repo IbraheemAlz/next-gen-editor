@@ -60,13 +60,14 @@
  * sentinel at byte offset `at` of its paragraph; "before" is `at`, "after"
  * is `at + 3`. In an RTL paragraph the byte order is the reverse of the
  * visual one, so "visual left" is `after` there (`ImageRect.rtl`). */
-import { shortcutChord } from '@nge/core';
+import { shortcutChord, shortcutCode } from '@nge/core';
 import type {
     BlockPath,
     Command,
     Event,
     HeaderFooterArea,
     LogicalPos,
+    LogicalRange,
     MoveDirection,
     TextBoxHop,
 } from '../engine/types';
@@ -232,11 +233,12 @@ export function planImageKey(k: KeyInfo, img: Pick<KeyedImage, 'rtl'>): ImageKey
     /* Issue #789 — a paste (Ctrl+Shift+V: unformatted) replaces the
        picture; the native `paste` event, or the Ctrl+Shift+V branch, follows
        this keydown. */
-    if (chord && k.code === 'KeyV') return { kind: 'clipboard' };
+    const code = shortcutCode(k);
+    if (chord && code === 'KeyV') return { kind: 'clipboard' };
 
     /* Issue #506 — copy / cut the picture itself (Ctrl+Shift+C / X are
        other commands in Word: copy formatting, ...). */
-    if (chord && !k.shiftKey && (k.code === 'KeyC' || k.code === 'KeyX')) {
+    if (chord && !k.shiftKey && (code === 'KeyC' || code === 'KeyX')) {
         return { kind: 'clipboard' };
     }
 
@@ -452,6 +454,51 @@ export function pasteOver(
 ): { select: Command; at: LogicalPos } | undefined {
     if (inserted) return undefined;
     return { select: pictureSelection(img), at: { path: img.path, offset: img.at } };
+}
+
+const pathKey = (path: BlockPath): string =>
+    path.steps.map((s) => (s.kind === 'BLOCK' ? `${s.idx}` : `${s.row}:${s.col}`)).join('/');
+
+/** Whether the reply to `cmd` took the caret away from the selected picture,
+ *  so its object selection is over: the page, place or match the user went
+ *  to, a comment's text, a step undone somewhere else. A picture left
+ *  selected hides that caret and takes the next key. Its own selection (copy,
+ *  the link dialog, the formatting keys) keeps it, and so does undoing what
+ *  was done to it, which moves no caret (`before`: the selection until now). */
+export function leavesPicture(
+    cmd: Command,
+    evt: Event,
+    img: Pick<KeyedImage, 'path' | 'at'>,
+    before: LogicalRange,
+): boolean {
+    if (evt.type !== 'SELECTION_CHANGED') return false;
+    switch (cmd.type) {
+        case 'GO_TO_MATCH':
+        case 'GO_TO_PAGE':
+        case 'GO_TO_PLACE':
+        /* Issue #866 - what these put in stands at the caret they leave. */
+        case 'INSERT_CAPTION':
+        case 'INSERT_TABLE_OF_FIGURES':
+        case 'INSERT_REFERENCE':
+        /* Issue #862 - a value chosen in a control's popup: the control is
+           selected. */
+        case 'SET_CONTROL_VALUE':
+            return true;
+        case 'SET_SELECTION': {
+            const { start, end } = cmd.range;
+            const is = (pos: LogicalPos, offset: number): boolean =>
+                pos.offset === offset && pathKey(pos.path) === pathKey(img.path);
+            /* A caret is a key's own way out of a picture (`caretAtEdge`); it
+               can be answered after the next picture was clicked. */
+            const caret = JSON.stringify(start) === JSON.stringify(end);
+            return !caret && !(is(start, img.at) && is(end, img.at + SENTINEL_LEN));
+        }
+        case 'UNDO':
+        case 'REDO':
+            return JSON.stringify(evt.range) !== JSON.stringify(before);
+        default:
+            return false;
+    }
 }
 
 /** Whether the engine's reply to `pictureSelection(img)` selected exactly

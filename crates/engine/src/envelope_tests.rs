@@ -7,8 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::tracked::mark_change;
 use crate::{
-    Block, BlockPath, BodyFragment, BodyPassthrough, CommentRange, DocumentTree, LogicalPos,
-    Paragraph, PathStep, RevisionKind, RowDelete, RowSourceMarkup, Table, TableCell, TableRow,
+    Block, BlockPath, BodyFragment, BodyPassthrough, Caption, CommentRange, DocumentTree, DropCap,
+    DropCapKind, DropCapSettings, DropCapSize, LogicalPos, PageNumFormat, Paragraph, PathStep,
+    RevisionKind, RowDelete, RowSourceMarkup, SpanStyle, Table, TableCell, TableRow,
 };
 
 fn opener(name: char) -> BodyFragment {
@@ -498,6 +499,71 @@ fn no_range_moves_a_letter_over_an_edge() {
                     }
                     assert_eq!(letters(&show(&direct)), letters(&shown), "{case}");
                 }
+            }
+        }
+    }
+}
+
+/// Issues #865 / #866 — a drop cap and a caption at the edge of a control:
+/// the text stays in the controls it was in, and taking the cap away again
+/// is the exact way back.
+#[test]
+fn a_drop_cap_and_a_caption_leave_the_control_whole() {
+    let cap = DropCapSettings {
+        cap: DropCap {
+            kind: DropCapKind::Drop,
+            lines: 3,
+            h_space_pt: 0.0,
+        },
+        font: SpanStyle::default(),
+    };
+    let size = DropCapSize {
+        height_twips: 828,
+        half_points: 107,
+        lowered: 8,
+    };
+    let caption = |above| Caption {
+        label: "X".into(),
+        text: String::new(),
+        format: PageNumFormat::Decimal,
+        above,
+        without_label: false,
+    };
+    for spec in [
+        "ab|A(cd|ef)A|gh",
+        "A(ab)A|B(cd)B|ef",
+        "A(B(ab)B|cd)A|ef",
+        "ab|A(cd|B(ef)B|gh)A|ij",
+        "ab|A(cd|#z|gh)A|ij",
+        "ab|A(cd|)A|ij",
+    ] {
+        let doc = tree(spec);
+        let was = membership(spec);
+        let whole = |out: &DocumentTree, what: &str| {
+            let shown = show(out);
+            let now = membership(&shown);
+            for (c, controls) in &was {
+                assert_eq!(now.get(c), Some(controls), "{what} in {spec}: {shown}");
+            }
+            shown
+        };
+        for block in 0..doc.blocks.len() as u32 {
+            let path = BlockPath::top(block);
+            if let Some(site) = doc.drop_cap_site(&path) {
+                let capped = doc
+                    .try_set_drop_cap(&site, Some(&cap), |_, _| size)
+                    .expect("a change");
+                whole(&capped, "a drop cap");
+                let site = capped.drop_cap_site(&path).expect("the cap");
+                let back = capped.without_drop_cap(&site).expect("the way back");
+                assert_eq!(show(&back), spec, "taken away again");
+            }
+            for above in [true, false] {
+                let (out, _) = doc
+                    .insert_caption(&path, &caption(above), false, None)
+                    .expect("a caption");
+                let shown = whole(&out, "a caption");
+                assert!(shown.contains("X 1"), "{shown}");
             }
         }
     }

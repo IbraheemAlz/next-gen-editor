@@ -25,23 +25,21 @@
 //! formatting change.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
 
 use crate::fields::FieldInstruction;
-use crate::link_style::link_look_of;
+use crate::link_style::{LinkLook, link_look_of};
 use crate::outline::is_hidden_bookmark;
-use crate::toc::{entry_text_at, is_toc_bookmark};
+use crate::toc::{entry_text, entry_text_at, is_toc_bookmark};
 use crate::tracked::{subtract, union};
 use crate::{
-    Block, BlockPath, Bookmark, DocumentTree, Field, Hyperlink, InlineKind, LinkStyle, LogicalPos,
-    Paragraph, RangeTarget, ReviewStamp, RevisionKind, SourceAttr, SpanStyle, TextEdit,
-    for_each_paragraph_nested, html, mutate_paragraph_in_top, tracked_format,
-    visit_rendered_paragraphs, xml_unescape,
+    BlockPath, Bookmark, BookmarkRange, DocumentTree, Field, Hyperlink, InlineKind, LogicalPos,
+    Paragraph, RangeTarget, ReviewStamp, RevisionKind, SourceAttr, SpanStyle, StoryRef, TextEdit,
+    html, mutate_paragraph_in_top, tracked_format, xml_unescape,
 };
 
 /// The anchor Word writes for "Top of the document": no bookmark has this
 /// name.
-const TOP_OF_DOCUMENT: &str = "_top";
+pub const TOP_OF_DOCUMENT: &str = "_top";
 
 /// The bytes of an inline object's sentinel (`U+FFFC`).
 const SENTINEL_LEN: u32 = '\u{FFFC}'.len_utf8() as u32;
@@ -208,7 +206,7 @@ impl Paragraph {
 
     /// The parts of `[lo, hi)` that are not tracked as deleted (or moved
     /// away).
-    fn live_ranges(&self, lo: u32, hi: u32) -> Vec<(u32, u32)> {
+    pub(crate) fn live_ranges(&self, lo: u32, hi: u32) -> Vec<(u32, u32)> {
         let dead = union(
             self.revisions
                 .iter()
@@ -330,9 +328,9 @@ pub struct LinkEdit<'a> {
 enum LookChange<'a> {
     Keep,
     /// The link look goes on.
-    PutOn(&'a LinkStyle),
+    PutOn(&'a LinkLook),
     /// A link already followed points somewhere new: it looks unvisited.
-    Unvisit(&'a LinkStyle),
+    Unvisit(&'a LinkLook),
     /// The text is no link any more.
     TakeOff,
 }
@@ -405,17 +403,31 @@ impl DocumentTree {
     }
 
     /// The display text of `scope` (empty at a caret); `None` when it cannot
-    /// be edited as one line of text: several paragraphs, a picture, a field.
+    /// be edited as one line of text: several paragraphs, a picture, a field,
+    /// hidden text.
     pub fn link_text(&self, scope: &LinkScope) -> Option<String> {
         match scope {
-            LinkScope::Link { path, link } => self
-                .paragraph_at_path(path)?
-                .display_text(link.start, link.end),
-            LinkScope::Text { path, lo, hi } => {
-                self.paragraph_at_path(path)?.display_text(*lo, *hi)
-            }
+            LinkScope::Link { path, link } => self.display_text(path, link.start, link.end),
+            LinkScope::Text { path, lo, hi } => self.display_text(path, *lo, *hi),
             LinkScope::Many(_) => None,
         }
+    }
+
+    /// [`Paragraph::display_text`]; `None` also when some of the range is
+    /// hidden (issue #857): a dialog would show words the page does not, and a
+    /// new text would take them away unseen.
+    fn display_text(&self, path: &BlockPath, lo: u32, hi: u32) -> Option<String> {
+        let para = self.paragraph_at_path(path)?;
+        if lo < hi && self.hides_some_of(path, para, lo, hi) {
+            return None;
+        }
+        para.display_text(lo, hi)
+    }
+
+    /// Whether some of `[lo, hi)` of the paragraph `para` at `path` is hidden.
+    fn hides_some_of(&self, path: &BlockPath, para: &Paragraph, lo: u32, hi: u32) -> bool {
+        let seen = self.hidden_text().visible_at(self, path, para);
+        seen.hidden().iter().any(|&(a, b)| a < hi && lo < b)
     }
 
     /// Make or change the link of `scope`. Returns the tree and the caret at
@@ -442,12 +454,12 @@ impl DocumentTree {
                     && para.spans.iter().any(|s| {
                         s.start < link.end
                             && link.start < s.end
-                            && link_look_of(&s.style, &self.link_styles).is_some_and(|l| l.followed)
+                            && link_look_of(&s.style, &self.char_styles).is_some_and(|l| l.followed)
                     });
-                let (doc, style) = if visited {
-                    self.with_link_style()
+                let (doc, look) = if visited {
+                    self.with_link_look()
                 } else {
-                    (self.clone(), LinkStyle::default())
+                    (self.clone(), LinkLook::default())
                 };
                 let (doc, end) = doc.rewrite_link(
                     Rewrite {
@@ -457,7 +469,7 @@ impl DocumentTree {
                         link: Some(link.edited(para, address)),
                         text,
                         look: if visited {
-                            LookChange::Unvisit(&style)
+                            LookChange::Unvisit(&look)
                         } else {
                             LookChange::Keep
                         },
@@ -490,13 +502,25 @@ impl DocumentTree {
         edit: LinkEdit<'_>,
         review: Option<ReviewStamp<'_>>,
     ) -> Option<(Self, LogicalPos)> {
-        let (doc, style) = self.with_link_style();
+        let (doc, look) = self.with_link_look();
         let pos = LogicalPos::new(path.clone(), at);
         let mut doc = match review {
             Some(r) => doc.tracked_insert_text(pos, text, r.author.to_owned(), r.date.to_owned()),
             None => doc.insert_text(pos, text),
         };
         let end = at + text.len() as u32;
+        /* Issue #857: the text beside the caret may be hidden, and the new
+        text took its formatting from there. The link shows. */
+        let hidden = doc
+            .paragraph_at_path(path)
+            .is_some_and(|p| doc.hides_some_of(path, p, at, end));
+        if hidden {
+            let before = self.paragraph_at_path(path)?;
+            let layer = self.table_layer_at(path);
+            let rules = self.hidden_text().in_table_cell(layer.as_ref());
+            let style = rules.typing_style(before, at, &self.char_styles);
+            doc.edit_paragraph(path, |p| *p = p.set_style(at, end, style));
+        }
         if let Some(typing) = edit.typing {
             doc.edit_paragraph(path, |p| *p = p.apply_style(at, end, typing.clone()));
         }
@@ -505,7 +529,7 @@ impl DocumentTree {
             path,
             (at, end),
             Some(Hyperlink::to(address)),
-            LookChange::PutOn(&style),
+            LookChange::PutOn(&look),
             None,
         );
         Some((doc, LogicalPos::new(path.clone(), end)))
@@ -519,7 +543,7 @@ impl DocumentTree {
         text: Option<&str>,
         review: Option<ReviewStamp<'_>>,
     ) -> Option<(Self, LogicalPos)> {
-        let (mut doc, style) = self.with_link_style();
+        let (mut doc, look) = self.with_link_look();
         let mut caret = None;
         for &(path, lo, hi) in ranges {
             let (next, end) = doc.rewrite_link(
@@ -529,7 +553,7 @@ impl DocumentTree {
                     hi,
                     link: Some(Hyperlink::to(address)),
                     text,
-                    look: LookChange::PutOn(&style),
+                    look: LookChange::PutOn(&look),
                 },
                 review,
             )?;
@@ -713,13 +737,13 @@ impl DocumentTree {
         match look {
             LookChange::Keep => style,
             LookChange::PutOn(link) => link.put_on(style),
-            LookChange::Unvisit(link) => match link_look_of(&style, &self.link_styles) {
+            LookChange::Unvisit(link) => match link_look_of(&style, &self.char_styles) {
                 Some(old) if old.followed => {
-                    link.put_on(para.unlinked_style(range, style, &self.link_styles))
+                    link.put_on(para.unlinked_style(range, style, &self.char_styles))
                 }
                 _ => style,
             },
-            LookChange::TakeOff => para.unlinked_style(range, style, &self.link_styles),
+            LookChange::TakeOff => para.unlinked_style(range, style, &self.char_styles),
         }
     }
 
@@ -795,57 +819,31 @@ impl DocumentTree {
         self.blocks = blocks;
     }
 
-    /// Where the place `name` (a bookmark, or Word's `_top`) is, as a position
-    /// in the body: bookmark names are compared exactly first and then, as in
-    /// Word, without regard to case. A bookmark inside a text box or a note is
-    /// where that box is anchored or that note is referenced.
-    pub fn anchor_place(&self, name: &str) -> Option<LogicalPos> {
-        if name == TOP_OF_DOCUMENT {
-            return Some(LogicalPos::new(self.path_to_first_paragraph_deep()?, 0));
+    /// Where the place `name` is: a bookmark, in whatever story, or Word's
+    /// `_top`, the start of the document.
+    pub fn anchor_place(&self, name: &str) -> Option<(StoryRef, BookmarkRange)> {
+        if name != TOP_OF_DOCUMENT {
+            return self.bookmark(name);
         }
-        let folded = name.to_lowercase();
-        self.find_anchor(&|n| n == name)
-            .or_else(|| self.find_anchor(&|n| n.to_lowercase() == folded))
+        let start = LogicalPos::new(self.path_to_first_paragraph_deep()?, 0);
+        let top = BookmarkRange {
+            name: name.to_owned(),
+            end: start.clone(),
+            start,
+        };
+        Some((StoryRef::body(), top))
     }
 
-    fn find_anchor(&self, is: &dyn Fn(&str) -> bool) -> Option<LogicalPos> {
-        let mut found: Option<LogicalPos> = None;
-        visit_rendered_paragraphs(self.blocks.iter(), &mut Vec::new(), 0, &mut |steps, p| {
-            if found.is_some() {
-                return;
-            }
-            let own = p.bookmarks_at().into_iter().find(|(n, _)| is(n));
-            let at = own.map(|(_, at)| at).or_else(|| {
-                let holder = p.inline_objects.iter().find(|o| {
-                    let story = match &o.kind {
-                        InlineKind::TextBox { story, .. } => Some(&story.body),
-                        InlineKind::FootnoteRef { id, .. } => {
-                            self.footnote_stories.get(&(*id as i32)).map(|n| &n.body)
-                        }
-                        InlineKind::EndnoteRef { id, .. } => {
-                            self.endnote_stories.get(&(*id as i32)).map(|n| &n.body)
-                        }
-                        _ => None,
-                    };
-                    story.is_some_and(|body| holds_bookmark(body, is))
-                });
-                holder.map(|o| o.at)
-            });
-            found = at.map(|at| {
-                let path = BlockPath {
-                    steps: steps.to_vec(),
-                };
-                LogicalPos::new(path, at)
-            });
-        });
-        found
-    }
-
-    /// The text that names the place at `at` to a reader: its paragraph's, on
-    /// one line.
-    pub fn place_title(&self, at: &LogicalPos) -> Option<String> {
-        let p = self.paragraph_at_path(&at.path)?;
-        let text = entry_text_at(self, &at.path, p, &self.hidden_text());
+    /// The text that names the place at `at` of `story` to a reader: its
+    /// paragraph's, on one line.
+    pub fn place_title(&self, story: &StoryRef, at: &LogicalPos) -> Option<String> {
+        let p = self.story_paragraph(story, &at.path)?;
+        let hidden = self.hidden_text();
+        let text = if story.is_body() {
+            entry_text_at(self, &at.path, &p, &hidden)
+        } else {
+            entry_text(&p, &hidden)
+        };
         (!text.is_empty()).then_some(text)
     }
 
@@ -859,10 +857,7 @@ impl DocumentTree {
         if let Some((name, _)) = here.into_iter().find(|(n, _)| reusable(n)) {
             return Some((self.clone(), name));
         }
-        let taken = self.bookmark_names_folded();
-        let name = (100_000_000u32..)
-            .map(|n| format!("_Hlk{n}"))
-            .find(|n| !taken.contains(&n.to_lowercase()))?;
+        let name = self.fresh_bookmark_name("_Hlk");
         let mut out = self.clone();
         out.edit_paragraph(path, |p| {
             p.bookmarks.push(Bookmark {
@@ -872,49 +867,6 @@ impl DocumentTree {
         });
         Some((out, name))
     }
-
-    /// Every bookmark name of the package's stories, lower-cased: Word holds
-    /// two names that differ in case for one.
-    fn bookmark_names_folded(&self) -> HashSet<String> {
-        fn walk<'a>(blocks: impl IntoIterator<Item = &'a Block>, out: &mut HashSet<String>) {
-            for_each_paragraph_nested(blocks, &mut |_, p| {
-                out.extend(p.bookmarks_at().into_iter().map(|(n, _)| n.to_lowercase()));
-                for o in &p.inline_objects {
-                    if let InlineKind::TextBox { story, .. } = &o.kind {
-                        walk(&story.body, out);
-                    }
-                }
-            });
-        }
-        let mut out = HashSet::new();
-        walk(&self.blocks, &mut out);
-        for part in self.headers.values().chain(self.footers.values()) {
-            walk(part, &mut out);
-        }
-        let notes = self.footnote_stories.values();
-        for note in notes.chain(self.endnote_stories.values()) {
-            walk(&note.body, &mut out);
-        }
-        out
-    }
-}
-
-/// `true` when a paragraph of `blocks`, at any table or text-box depth, has a
-/// bookmark `is` accepts.
-fn holds_bookmark<'a>(
-    blocks: impl IntoIterator<Item = &'a Block>,
-    is: &dyn Fn(&str) -> bool,
-) -> bool {
-    let mut found = false;
-    for_each_paragraph_nested(blocks, &mut |_, p| {
-        found = found
-            || p.bookmarks_at().iter().any(|(n, _)| is(n))
-            || p.inline_objects.iter().any(|o| {
-                matches!(&o.kind, InlineKind::TextBox { story, .. }
-                    if holds_bookmark(&story.body, is))
-            });
-    });
-    found
 }
 
 /// The bytes `old` and `new` share at their start and, after that, at their

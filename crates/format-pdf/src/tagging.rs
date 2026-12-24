@@ -118,8 +118,6 @@ pub(crate) struct TagState {
     /// the generic "Image" (no alternate text in the document), in paint
     /// order, each once.
     alt_missing: Vec<String>,
-    /// The first page each paragraph got tagged content on.
-    first_page: HashMap<u32, usize>,
     artifact_depth: u32,
     open: Option<Owner>,
     text_para: Option<u32>,
@@ -129,6 +127,17 @@ impl TagState {
     /// Issue #711 — see the field.
     pub(crate) fn alt_missing(&self) -> &[String] {
         &self.alt_missing
+    }
+
+    /// Whether `owner`, or anything in it (a link, a picture, a formula), has
+    /// content on a page before `page`.
+    fn content_before(&self, owner: Owner, page: usize) -> bool {
+        self.kids.get(&owner).is_some_and(|kids| {
+            kids.iter().any(|k| match *k {
+                Kid::Mcr { page: on, .. } => on < page,
+                Kid::Child { owner, .. } => self.content_before(owner, page),
+            })
+        })
     }
 
     fn figure_role(&self, n: u32) -> Role {
@@ -322,9 +331,6 @@ impl SemCtx<'_> {
             .entry(owner)
             .or_default()
             .push(Kid::Mcr { page, mcid, byte });
-        if let Owner::Para(id) | Owner::Label(id) = owner {
-            tag.first_page.entry(id).or_insert(page);
-        }
         tag.open = Some(owner);
         c.begin_marked_content_with_properties(Name(role.name()))
             .properties()
@@ -517,7 +523,8 @@ impl SemCtx<'_> {
             return false;
         }
         let st = self.st.borrow();
-        st.tag.first_page.get(&id).is_some_and(|&p| p < st.page)
+        let before = |owner| st.tag.content_before(owner, st.page);
+        before(Owner::Para(id)) || before(Owner::Label(id))
     }
 }
 

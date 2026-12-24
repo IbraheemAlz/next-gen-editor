@@ -165,6 +165,16 @@ fn the_page_colour_changes_two_elements() {
     assert_eq!(open(&out).settings.shown_page_color(), Some([1, 2, 0xAB]));
 }
 
+/// `xml` without the elements that name the headers of a section.
+fn without_header_references(xml: &str) -> String {
+    let mut pieces = xml.split("<w:headerReference ");
+    let mut out = pieces.next().unwrap_or_default().to_string();
+    for piece in pieces {
+        out.push_str(piece.split_once("/>").map_or("", |(_, rest)| rest));
+    }
+    out
+}
+
 #[test]
 fn a_new_watermark_is_the_shape_word_writes() {
     let docx = page_marks_docx();
@@ -178,7 +188,14 @@ fn a_new_watermark_is_the_shape_word_writes() {
     };
     let doc = doc.try_set_watermark(Some(&mark)).expect("a change");
     let out = saved(&doc);
-    assert_eq!(part(&out, "word/document.xml"), page_marks_document_xml());
+    /* The first section had no header for a first page: it gets one, and
+    nothing else of the body changes. */
+    let xml = part(&out, "word/document.xml");
+    assert_eq!(xml.matches("w:type=\"first\"").count(), 2, "{xml}");
+    assert_eq!(
+        without_header_references(&xml),
+        without_header_references(&page_marks_document_xml())
+    );
     let back = open(&out);
     let refs = engine::resolve_hf_inheritance(&back.effective_sections());
     let h = &refs[1].0;
@@ -214,7 +231,7 @@ fn a_new_watermark_is_the_shape_word_writes() {
     }
     ids.dedup();
     assert_eq!(ids.len(), 3, "shape ids are apart");
-    assert_eq!(names(&out), names(&docx), "no part is added");
+    assert_eq!(names(&out).len(), names(&docx).len() + 1, "one header");
 
     /* And away again: the text of the headers stays. */
     let gone = back.try_set_watermark(None).expect("a change");
@@ -238,7 +255,16 @@ fn a_document_without_headers_gets_one_for_its_watermark() {
     let out = saved(&doc.try_set_watermark(Some(&mark)).expect("a change"));
     let back = open(&out);
     assert_eq!(back.watermark().map(|w| w.text.as_str()), Some("DRAFT"));
-    assert_eq!(back.headers.len(), 1);
+    /* One of each kind, as Word writes them: a first page made different
+    later has its watermark too. */
+    assert_eq!(back.headers.len(), 3);
+    for blocks in back.headers.values() {
+        assert_eq!(watermark_of(blocks).map(|w| w.text.as_str()), Some("DRAFT"));
+    }
+    let mut first = back.clone();
+    first.body_section.title_pg = true;
+    let refs = engine::resolve_hf_inheritance(&first.effective_sections());
+    assert!(refs[0].0.first.is_some() && refs[0].0.even.is_some());
 }
 
 #[test]
@@ -332,4 +358,105 @@ fn a_picture_watermark_is_a_pale_float_of_the_header() {
     assert!(framing.washout);
     let a = back.anchor.expect("still floating");
     assert!(a.behind_doc);
+}
+
+/// A letterhead of Word 97 to 2007 covers the page from its corner: its
+/// offsets from the text are negative.
+#[test]
+fn an_old_letterhead_starts_in_the_page_corner() {
+    let anchor = crate::parts::page_vml::picture_anchor(
+        "position:absolute;margin-left:-72pt;margin-top:-.5in;width:595pt;height:842pt;\
+         z-index:-251658240",
+    );
+    let at = |offset: &engine::FloatOffset| match offset {
+        engine::FloatOffset::Emu(v) => *v,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(at(&anchor.position_h.offset), -72 * EMU_PER_PT);
+    assert_eq!(at(&anchor.position_v.offset), -36 * EMU_PER_PT);
+    assert!(anchor.behind_doc);
+}
+
+/// `docx` with its first header rewritten.
+fn with_header(docx: &[u8], edit: impl Fn(&str) -> String) -> Vec<u8> {
+    let parts: Vec<(String, String)> = names(docx)
+        .into_iter()
+        .map(|name| {
+            let text = part(docx, &name);
+            let text = match name.as_str() {
+                "word/header1.xml" => edit(&text),
+                _ => text,
+            };
+            (name, text)
+        })
+        .collect();
+    let entries = parts.iter().map(|(n, t)| (n.as_str(), t.as_bytes()));
+    crate::test_fixtures::zip_entries(entries.collect())
+}
+
+/// A letterhead set in WordArt is no watermark: choosing and removing one
+/// leaves it, byte for byte.
+#[test]
+fn a_header_keeps_its_word_art() {
+    let art = "<w:pict><v:shape id=\"WordArt 5\" type=\"#_x0000_t136\" \
+style=\"position:absolute;margin-left:0;margin-top:0;width:200pt;height:30pt;z-index:1\" \
+fillcolor=\"#1f4e79\"><v:textpath style=\"font-family:&quot;Calibri&quot;\" \
+string=\"ACME GmbH\"/></v:shape></w:pict>";
+    let docx = with_header(
+        &crate::test_fixtures::picture_watermark_docx(b"not decoded here"),
+        |xml| {
+            let start = xml.find("<w:pict>").expect("a pict");
+            let end = xml.find("</w:pict>").expect("its end") + "</w:pict>".len();
+            format!("{}{art}{}", &xml[..start], &xml[end..])
+        },
+    );
+    let doc = open(&docx);
+    assert_eq!(doc.shown_watermark(), None);
+    assert!(doc.try_set_watermark(None).is_none(), "nothing to remove");
+    let mark = Watermark {
+        text: "DRAFT".into(),
+        ..Watermark::default()
+    };
+    let marked = open(&saved(
+        &doc.try_set_watermark(Some(&mark)).expect("a change"),
+    ));
+    assert_eq!(marked.watermark().map(|w| w.text.as_str()), Some("DRAFT"));
+    let with = part(&saved(&marked), "word/header1.xml");
+    assert!(
+        with.contains(art) && with.contains("string=\"DRAFT\""),
+        "{with}"
+    );
+    let gone = saved(&marked.try_set_watermark(None).expect("a change"));
+    let without = part(&gone, "word/header1.xml");
+    assert!(
+        without.contains(art) && !without.contains("DRAFT"),
+        "{without}"
+    );
+}
+
+/// The headers a watermark needs leave the rest of the section alone, also
+/// what the editor does not model: a cover page stays centred.
+#[test]
+fn a_section_keeps_its_settings_when_it_gets_a_header() {
+    let settings = "<w:pgSz w:w=\"12240\" w:h=\"15840\" w:code=\"1\"/><w:pgMar w:top=\"1440\" \
+w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" \
+w:gutter=\"0\"/><w:vAlign w:val=\"center\"/><w:docGrid w:linePitch=\"360\"/></w:sectPr>";
+    let docx = docx_with_body(&format!(
+        "<w:p><w:r><w:t>Text</w:t></w:r></w:p><w:sectPr w:rsidR=\"00A1\">{settings}"
+    ));
+    let mark = Watermark {
+        text: "DRAFT".into(),
+        ..Watermark::default()
+    };
+    let doc = open(&docx)
+        .try_set_watermark(Some(&mark))
+        .expect("a change");
+    let xml = part(&saved(&doc), "word/document.xml");
+    let section = &xml[xml.find("<w:sectPr").expect("a section")..];
+    assert!(
+        section.starts_with("<w:sectPr w:rsidR=\"00A1\"><w:headerReference "),
+        "{section}"
+    );
+    assert!(section.contains(&format!("/>{settings}")), "{section}");
+    assert_eq!(open(&saved(&doc)).headers.len(), 3);
 }

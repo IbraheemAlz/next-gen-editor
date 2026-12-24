@@ -15,6 +15,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::html_char_style::{self, CharStyleSpan};
+use crate::html_hidden::{Hiding, displayed, tag_hides};
+pub use crate::html_list::{OpenLists, list_tag, number_attributes};
 use crate::html_table;
 use crate::media::{
     DataUriRefusal, MAX_CLIPBOARD_MEDIA_BYTES, check_image_data_uri, embeddable_image_type,
@@ -394,7 +397,7 @@ fn style_attr(s: &SpanStyle) -> Option<String> {
     if let Some(c) = s.color {
         css.push_str(&format!("color:{};", color_to_hex(c)));
     }
-    if let Some(c) = s.bg_color {
+    if let Some(c) = s.shading() {
         css.push_str(&format!("background-color:{};", color_to_hex(c)));
     }
     if let Some(f) = &s.font_family {
@@ -429,13 +432,29 @@ fn style_attr(s: &SpanStyle) -> Option<String> {
     if css.is_empty() { None } else { Some(css) }
 }
 
-/// Emit one styled run: a `<span style>` wrapper for colour/family/size, then
-/// nested `<b>/<i>/<u>/<s>` for the flags.
-fn emit_run(text: &str, s: &SpanStyle, out: &mut String) {
-    let span = style_attr(s);
-    if let Some(css) = &span {
+/// What a run looks like, and (issue #801) its own formatting when that
+/// names a character style: the look is the style's too.
+#[derive(Clone, Copy)]
+struct RunLook<'a> {
+    look: &'a SpanStyle,
+    named: Option<&'a SpanStyle>,
+}
+
+/// Emit one styled run: a `<span style>` wrapper for colour/family/size (and
+/// the run's character style, [`html_char_style`]), then nested
+/// `<b>/<i>/<u>/<s>` for the flags.
+fn emit_run(text: &str, run: RunLook<'_>, out: &mut String) {
+    let s = run.look;
+    let css = style_attr(s);
+    let span = css.is_some() || run.named.is_some();
+    if span {
         out.push_str("<span");
-        push_attr(out, "style", css);
+        if let Some(own) = run.named {
+            html_char_style::push_attrs(own, out);
+        }
+        if let Some(css) = &css {
+            push_attr(out, "style", css);
+        }
         out.push('>');
     }
     let flags: [(bool, &str); 4] = [
@@ -462,7 +481,7 @@ fn emit_run(text: &str, s: &SpanStyle, out: &mut String) {
             out.push('>');
         }
     }
-    if span.is_some() {
+    if span {
         out.push_str("</span>");
     }
 }
@@ -583,11 +602,19 @@ fn emit_paragraph_content(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
         while p.spans.get(run_idx).is_some_and(|r| snap(r.end) <= lo) {
             run_idx += 1;
         }
-        let style = p
+        let own = p
             .spans
             .get(run_idx)
             .filter(|r| snap(r.start) <= lo)
             .map_or(&default, |r| &r.style);
+        /* Issue #801 — the run says only the NAME of its character style. */
+        let look = w.source.map_or(std::borrow::Cow::Borrowed(own), |doc| {
+            doc.run_look(p.style_id.as_deref(), own)
+        });
+        let run = RunLook {
+            look: &look,
+            named: matches!(look, std::borrow::Cow::Owned(_)).then_some(own),
+        };
         let link = links.iter().position(|(s, e, _)| *s <= lo && lo < *e);
         if link != open {
             if open.is_some() {
@@ -600,7 +627,7 @@ fn emit_paragraph_content(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
             }
             open = link;
         }
-        emit_styled_text_with_objects(p, &mut next_obj_idx, (lo, hi), style, w, out);
+        emit_styled_text_with_objects(p, &mut next_obj_idx, (lo, hi), run, w, out);
     }
     if open.is_some() {
         out.push_str("</a>");
@@ -653,7 +680,7 @@ fn emit_styled_text_with_objects(
     p: &Paragraph,
     next_obj_idx: &mut usize,
     (lo, hi): (usize, usize),
-    style: &SpanStyle,
+    run: RunLook<'_>,
     w: &mut Writer<'_>,
     out: &mut String,
 ) {
@@ -669,7 +696,7 @@ fn emit_styled_text_with_objects(
             break;
         }
         if at > start {
-            emit_run(text_slice(&p.text, start, at), style, out);
+            emit_run(text_slice(&p.text, start, at), run, out);
         }
         emit_inline_object(obj, w, out);
         /* Skip the OBJECT REPLACEMENT CHARACTER (U+FFFC, 3 UTF-8 bytes). */
@@ -678,7 +705,7 @@ fn emit_styled_text_with_objects(
         *next_obj_idx += 1;
     }
     if start < hi {
-        emit_run(text_slice(&p.text, start, hi), style, out);
+        emit_run(text_slice(&p.text, start, hi), run, out);
     }
 }
 
@@ -935,77 +962,41 @@ pub fn to_html_blocks(blocks: &[Block]) -> String {
     out
 }
 
-/// One list open while [`emit_blocks_into`] writes a run of list
-/// paragraphs: its element, its `numId` and the level it holds.
-struct OpenList {
-    tag: &'static str,
-    num_id: u32,
-    ilvl: u8,
-}
-
 /// Issue #714 — paragraphs and tables in order, consecutive list
-/// paragraphs as nested lists: `<ul>` / `<ol>` (the level's number format
-/// — a bullet level is `ul`) carrying `data-nge-list="<numId>"`, one `<li>`
-/// per paragraph, one list element per level, so the NESTING depth is the
-/// level (a level skipped on the way down opens an unmarked `<li>`
-/// holding the deeper list). Every open list holds exactly one open `<li>`.
+/// paragraphs as nested lists ([`OpenLists`]): `<ul>` / `<ol>` carrying
+/// `data-nge-list="<numId>"`, one `<li>` per paragraph.
 fn emit_blocks_into(blocks: &[Block], w: &mut Writer<'_>, out: &mut String) {
-    let mut lists: Vec<OpenList> = Vec::new();
-    let close = |lists: &mut Vec<OpenList>, out: &mut String| {
-        if let Some(l) = lists.pop() {
-            out.push_str("</li></");
-            out.push_str(l.tag);
-            out.push('>');
-        }
-    };
+    let mut lists = OpenLists::default();
     for b in blocks {
         let item = match b {
             Block::Paragraph(p) => p.list_item.map(|it| (p, it)),
             Block::Table(_) => None,
         };
         let Some((p, item)) = item else {
-            while !lists.is_empty() {
-                close(&mut lists, out);
-            }
+            lists.close(out);
             match b {
                 Block::Paragraph(p) => emit_paragraph(p, w, out),
                 Block::Table(t) => emit_table(t, w, out),
             }
             continue;
         };
-        let ilvl = item.ilvl.min(8);
-        let tag = w.list_tag(item.num_id, ilvl);
-        while lists.last().is_some_and(|top| {
-            top.ilvl > ilvl || (top.ilvl == ilvl && (top.num_id != item.num_id || top.tag != tag))
-        }) {
-            close(&mut lists, out);
-        }
-        if lists.last().is_some_and(|top| top.ilvl == ilvl) {
-            out.push_str("</li>");
-        } else {
-            let from = lists.last().map_or(0, |top| top.ilvl + 1);
-            for lvl in from..=ilvl {
-                out.push('<');
-                out.push_str(tag);
-                out.push_str(&format!(" data-nge-list=\"{}\">", item.num_id));
-                lists.push(OpenList {
-                    tag,
-                    num_id: item.num_id,
-                    ilvl: lvl,
-                });
-                if lvl < ilvl {
-                    out.push_str("<li style=\"list-style-type:none\">");
-                }
+        let tag = list_tag(w.source, item.num_id, item.ilvl.min(8));
+        let mut attributes = |own: bool, out: &mut String| {
+            out.push_str(&format!(" data-nge-list=\"{}\"", item.num_id));
+            w.push_list_id(item.num_id, out);
+            if own
+                && tag == "ol"
+                && let Some(doc) = w.source
+            {
+                out.push_str(&number_attributes(doc, p, item));
             }
-        }
-        out.push_str("<li");
+        };
+        lists.next_item(item, tag, &mut attributes, out);
         push_paragraph_attrs(p, w, out);
         out.push('>');
         emit_paragraph_content(p, w, out);
     }
-    while !lists.is_empty() {
-        close(&mut lists, out);
-    }
+    lists.close(out);
 }
 
 /// Issue #579 — the clipboard's HTML flavour plus the picture blobs it
@@ -1041,6 +1032,8 @@ pub fn to_clipboard_html(blocks: &[Block], source: &crate::DocumentTree) -> Clip
         embed: true,
         budget: MAX_CLIPBOARD_MEDIA_BYTES,
         embedded: Vec::new(),
+        fragment: blocks,
+        named: Vec::new(),
     };
     let mut html = String::new();
     emit_blocks_into(blocks, &mut w, &mut html);
@@ -1063,6 +1056,11 @@ struct Writer<'a> {
     budget: usize,
     /// Every embedded `(key, blob)`, once per key.
     embedded: Vec<(String, ImageBlob)>,
+    /// All that is copied, table cells included.
+    fragment: &'a [Block],
+    /// The lists whose `data-nge-list-id` is written: their first element
+    /// carries it.
+    named: Vec<u32>,
 }
 
 /// What [`Writer::embed_into`] wrote for one picture.
@@ -1086,17 +1084,24 @@ impl Writer<'_> {
             embed: false,
             budget: 0,
             embedded: Vec::new(),
+            fragment: &[],
+            named: Vec::new(),
         }
     }
 
-    /// `ul` for a bullet level of list `num_id`, else `ol` (a numbered
-    /// level, or a list the source does not define).
-    fn list_tag(&self, num_id: u32, ilvl: u8) -> &'static str {
-        let bullet = self
+    /// Issue #970 — how to recognise the list `num_id` where the fragment
+    /// is pasted, once per list.
+    fn push_list_id(&mut self, num_id: u32, out: &mut String) {
+        if self.named.contains(&num_id) {
+            return;
+        }
+        self.named.push(num_id);
+        if let Some(id) = self
             .source
-            .and_then(|d| d.numbering.level_for(num_id, ilvl))
-            .is_none_or(|lvl| matches!(lvl.num_fmt, crate::numbering::NumFmt::Bullet));
-        if bullet { "ul" } else { "ol" }
+            .and_then(|doc| crate::html_list::list_id(doc, num_id, self.fragment))
+        {
+            push_attr(out, "data-nge-list-id", &id);
+        }
     }
 
     /// Write the `src` value for the picture `key` names.
@@ -1229,7 +1234,7 @@ fn collapse_ws(s: &str) -> String {
 /// references in the value are decoded (issue #713: the writer escapes
 /// every attribute value, so `&quot;` / `&amp;` must read back as `"` /
 /// `&` — a link's `?a=1&amp;b=2` is `?a=1&b=2`).
-fn extract_attr(body: &str, name: &str) -> Option<String> {
+pub(crate) fn extract_attr(body: &str, name: &str) -> Option<String> {
     extract_attr_raw(body, name).map(decode_entities)
 }
 
@@ -1362,7 +1367,7 @@ const SKIPPED_ELEMENTS: [&str; 7] = [
 /// Issue #339 — block containers whose `dir` attribute (or CSS
 /// `direction`) sets the base direction of the paragraphs inside them.
 /// Inline elements (`<span dir>`) never decide a paragraph's direction.
-fn is_dir_container(name: &str) -> bool {
+pub(crate) fn is_dir_container(name: &str) -> bool {
     is_block(name)
         || matches!(
             name,
@@ -1432,6 +1437,9 @@ struct BlockFrame {
     /// Issue #749 — a Word list paragraph (`style="mso-list:l0 level2
     /// lfo1"`).
     mso_list: Option<MsoList>,
+    /// Issue #981 — Word's hidden text: what is in it, marks included
+    /// (its own declaration, or the container's around it).
+    hides: bool,
 }
 
 /// Issue #749 — Word's list membership of a paragraph in its clipboard /
@@ -1574,6 +1582,7 @@ impl BlockFrame {
             style,
             list,
             mso_list,
+            hides: tag_hides(body) == Hiding::Text,
         }
     }
 }
@@ -1644,6 +1653,9 @@ fn finish_paragraph(
     target: &mut HtmlTarget<'_>,
 ) -> Option<Paragraph> {
     let mut p = cur.finish()?;
+    if frames.last().is_some_and(|f| f.hides) {
+        p.mark_style = Some(Box::new(hidden_text()));
+    }
     let declared = frames.iter().rev().find_map(|f| f.dir).flatten();
     if let Some(d) = declared {
         p.props.direction = Some(d);
@@ -1679,7 +1691,7 @@ fn finish_paragraph(
         let depth = frames.iter().filter(|f| f.list.is_some()).count();
         let level = depth.saturating_sub(1).min(8) as u8;
         let source = source.map_or(FragmentList::Unnamed, FragmentList::Own);
-        list = target.list_item(ordered, level, source);
+        list = target.list_item(ordered, level, source, p.style_id.as_deref());
     } else if let Some(mso) = frames.iter().rev().find_map(|f| f.mso_list) {
         /* Issue #749 — a Word list paragraph: its level is Word's
         (1-based), its kind the style sheet's. */
@@ -1695,6 +1707,7 @@ fn finish_paragraph(
                 list: mso.list,
                 lfo: mso.lfo,
             },
+            p.style_id.as_deref(),
         );
     }
     target.cascade(&mut p, list);
@@ -1706,7 +1719,7 @@ fn finish_paragraph(
 /// .find(needle)` without the copy. Issue #579 - a pasted fragment carries
 /// its pictures' megabytes of base64, and the table walk searches the rest
 /// of the markup once per table / row / cell.
-fn find_ci(hay: &str, needle: &str) -> Option<usize> {
+pub(crate) fn find_ci(hay: &str, needle: &str) -> Option<usize> {
     let n = needle.as_bytes();
     if n.is_empty() {
         return Some(0);
@@ -1729,7 +1742,7 @@ fn rfind_ci(hay: &str, needle: &str) -> Option<usize> {
 
 /// Byte index just past the first case-insensitive `</name ...>` at or
 /// after `from`, or `None` when the element is never closed.
-fn skip_past_close(html: &str, from: usize, name: &str) -> Option<usize> {
+pub(crate) fn skip_past_close(html: &str, from: usize, name: &str) -> Option<usize> {
     let rest = &html[from..];
     let at = find_ci(rest, &format!("</{name}"))?;
     let gt = rest[at..].find('>')?;
@@ -1865,16 +1878,20 @@ fn picture_skip(body: &str, src: Option<&str>, refusal: Option<DataUriRefusal>) 
 ///   minted in the target;
 /// - lists: a `<ul>` / `<ol>` item becomes a list paragraph at its nesting
 ///   depth. The list a fragment names (`data-nge-list`, our own clipboard)
-///   is kept where the target defines it with the same kind at that level
-///   (a paste back into the same document continues its list); otherwise
-///   the target gets a list of the item's kind through
+///   is kept where it is the target's own (issue #970,
+///   `data-nge-list-id`) and of the same kind at that level (a paste back
+///   into the same document continues its list); otherwise the target gets
+///   a list of the item's kind through
 ///   [`crate::numbering::NumberingDefinitions::start_new_list`] —
 ///   the definition the Bullets / Numbering commands use — once per list
 ///   of the fragment;
 /// - paragraph formatting: every parsed paragraph's resolved `props` are
 ///   re-derived through the target's style cascade (its style id — a
 ///   heading's `HeadingN` — then what the markup set directly), as for any
-///   paragraph the engine mints (#560).
+///   paragraph the engine mints (#560);
+/// - character styles (issue #801, [`html_char_style`]): text keeps the one it
+///   was copied with where the target knows it, a Word built-in the target
+///   lacks coming with its definition.
 ///
 /// A target-less parse ([`from_html`], [`from_html_blocks`]) keeps picture
 /// pointers only and makes no list paragraphs (there is no numbering to
@@ -1890,11 +1907,21 @@ pub struct HtmlTarget<'a> {
     numbering: Option<Arc<NumberingDefinitions>>,
     /// `(fragment list, ordered) -> target numId`, one per fragment list.
     lists: Vec<((FragmentList, bool), u32)>,
+    /// Issue #970 — the numIds the fragment says how to recognise: is it
+    /// this document's list of that number? One the fragment only numbers
+    /// (an older copy) is taken as before.
+    own_lists: HashMap<u32, bool>,
     /// A list adoption added a definition to `numbering`.
     numbering_grew: bool,
     /// Issue #749 — the fragment's Word list levels and their kinds
     /// ([`mso_list_kinds`]: `(list, level) -> bulleted?`).
     mso_lists: HashMap<(u32, u8), bool>,
+    /// Issue #801 — the target with the built-in character styles the
+    /// fragment needs.
+    styled: Option<crate::DocumentTree>,
+    /// Issue #801 — each character style the fragment names: the target's id
+    /// for it, `None` where the target knows no such style.
+    character_styles: HashMap<String, Option<String>>,
 }
 
 /// Issue #749 — which list of the FRAGMENT a list item belongs to.
@@ -1946,6 +1973,9 @@ pub struct HtmlAdoption {
     /// The target's numbering with the lists the fragment needed — `None`
     /// when it needed none the target lacked.
     pub numbering: Option<Arc<NumberingDefinitions>>,
+    /// Issue #801 — the target with the character styles the fragment needed
+    /// ([`crate::DocumentTree::adopt_styles_of`]); `None` when it lacked none.
+    pub styled: Option<crate::DocumentTree>,
     /// Issue #616 — the pictures the fragment carried that did not come
     /// across, counted per reason (in [`PictureSkip`] order; no entry for a
     /// reason with none).
@@ -1956,17 +1986,9 @@ impl<'a> HtmlTarget<'a> {
     /// Adopt into `doc`: its media, numbering and style cascade.
     pub fn new(doc: &'a crate::DocumentTree) -> Self {
         HtmlTarget {
-            media: HtmlMedia {
-                existing: Some(&doc.media),
-                added: Vec::new(),
-                skipped: Vec::new(),
-            },
-            formulas: None,
             doc: Some(doc),
             numbering: Some(doc.numbering.clone()),
-            lists: Vec::new(),
-            numbering_grew: false,
-            mso_lists: HashMap::new(),
+            ..Self::media_only(&doc.media)
         }
     }
 
@@ -1980,19 +2002,9 @@ impl<'a> HtmlTarget<'a> {
     /// Adopt pictures only, into a document whose media map is `existing`
     /// (no lists, no style cascade).
     pub fn media_only(existing: &'a HashMap<String, ImageBlob>) -> Self {
-        HtmlTarget {
-            media: HtmlMedia {
-                existing: Some(existing),
-                added: Vec::new(),
-                skipped: Vec::new(),
-            },
-            formulas: None,
-            doc: None,
-            numbering: None,
-            lists: Vec::new(),
-            numbering_grew: false,
-            mso_lists: HashMap::new(),
-        }
+        let mut target = Self::pointers_only();
+        target.media.existing = Some(existing);
+        target
     }
 
     /// Keys only — the pre-#579 parse ([`from_html`], [`from_html_blocks`]).
@@ -2007,8 +2019,11 @@ impl<'a> HtmlTarget<'a> {
             doc: None,
             numbering: None,
             lists: Vec::new(),
+            own_lists: HashMap::new(),
             numbering_grew: false,
             mso_lists: HashMap::new(),
+            styled: None,
+            character_styles: HashMap::new(),
         }
     }
 
@@ -2026,6 +2041,7 @@ impl<'a> HtmlTarget<'a> {
         HtmlAdoption {
             media: self.media.added,
             numbering: self.numbering.filter(|_| self.numbering_grew),
+            styled: self.styled,
             skipped,
         }
     }
@@ -2039,24 +2055,61 @@ impl<'a> HtmlTarget<'a> {
         }
     }
 
+    /// Issue #970 — a list element of the fragment says how to recognise
+    /// the list `num_id` it was copied from (its first element does).
+    fn note_list_id(&mut self, num_id: u32, body: &str) {
+        if let Some(doc) = self.doc
+            && let Some(id) = extract_attr(body, "data-nge-list-id")
+        {
+            self.own_lists
+                .entry(num_id)
+                .or_insert_with(|| crate::html_list::is_same_list(doc, num_id, &id));
+        }
+    }
+
     /// The target list item for an item of an `ordered` (`<ol>`) or
-    /// bulleted list at `level`, whose fragment list is `source`.
-    fn list_item(&mut self, ordered: bool, level: u8, source: FragmentList) -> Option<ListItem> {
+    /// bulleted list at `level`, whose fragment list is `source`; `style`
+    /// is the item's paragraph style.
+    ///
+    /// Issue #970 — a list of another document is a list of its own here,
+    /// except where the item's style binds one: a numbered heading pasted
+    /// into a document whose headings are numbered is the next of those.
+    fn list_item(
+        &mut self,
+        ordered: bool,
+        level: u8,
+        source: FragmentList,
+        style: Option<&str>,
+    ) -> Option<ListItem> {
         let numbering = self.numbering.as_mut()?;
+        let same_kind = |numbering: &NumberingDefinitions, id: u32| {
+            numbering.level_for(id, level).is_some_and(|lvl| {
+                matches!(lvl.num_fmt, crate::numbering::NumFmt::Bullet) != ordered
+            })
+        };
+        let own = match source {
+            FragmentList::Own(id) if self.own_lists.get(&id).copied().unwrap_or(true) => Some(id),
+            _ => None,
+        };
+        if own.is_none()
+            && source != FragmentList::Unnamed
+            && let Some(doc) = self.doc.filter(|_| style.is_some())
+            && let Some(bound) = doc
+                .style_cascade()
+                .para(&doc.style_defaults, style)
+                .list_binding()
+            && same_kind(numbering, bound.num_id)
+        {
+            return Some(ListItem {
+                num_id: bound.num_id,
+                ilvl: level.min(8),
+            });
+        }
         let key = (source, ordered);
         let num_id = match self.lists.iter().find(|(k, _)| *k == key) {
             Some(&(_, id)) => id,
             None => {
-                let same_kind = |id: u32| {
-                    numbering.level_for(id, level).is_some_and(|lvl| {
-                        matches!(lvl.num_fmt, crate::numbering::NumFmt::Bullet) != ordered
-                    })
-                };
-                let own = match source {
-                    FragmentList::Own(id) => Some(id),
-                    FragmentList::Unnamed | FragmentList::Word { .. } => None,
-                };
-                let id = match own.filter(|&id| same_kind(id)) {
+                let id = match own.filter(|&id| same_kind(numbering, id)) {
                     Some(id) => id,
                     None => {
                         let before = numbering.num_instances.len();
@@ -2079,6 +2132,30 @@ impl<'a> HtmlTarget<'a> {
         })
     }
 
+    /// The target's id for the character style `id` of the fragment, its
+    /// definition added when it is a Word built-in the target lacks; `None`
+    /// when the target knows no such style.
+    pub(crate) fn character_style(&mut self, id: &str) -> Option<String> {
+        if let Some(known) = self.character_styles.get(id) {
+            return known.clone();
+        }
+        let known = self.adopt_character_style(id);
+        self.character_styles.insert(id.to_owned(), known.clone());
+        known
+    }
+
+    fn adopt_character_style(&mut self, id: &str) -> Option<String> {
+        let doc = self.styled.as_ref().or(self.doc)?;
+        let (defined, id) = doc.with_char_style_for(id);
+        if defined.char_styles.get(&id)?.is_default {
+            return None;
+        }
+        if !doc.char_styles.contains_key(&id) {
+            self.styled = Some(defined);
+        }
+        Some(id)
+    }
+
     /// Re-derive `p`'s resolved paragraph properties through the target's
     /// style cascade (#560): its style, then what the markup set directly;
     /// and put it in `list` — or, `None`, in no list — the way the list
@@ -2091,7 +2168,11 @@ impl<'a> HtmlTarget<'a> {
             Some(doc) => {
                 let cascade = doc.style_cascade();
                 cascade.recompute(p, &doc.style_defaults);
-                cascade.bind_list(p, &doc.style_defaults, list);
+                /* In that list through its style already (a numbered
+                heading): it leaves it with the style, as it did at home. */
+                if p.list_item != list {
+                    cascade.bind_list(p, &doc.style_defaults, list);
+                }
             }
             None => p.list_item = list,
         }
@@ -2695,7 +2776,7 @@ pub fn from_html_blocks_into(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Blo
 }
 
 fn from_html_blocks_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Block> {
-    blocks_at(html, 0, target)
+    blocks_at(&displayed(html), 0, target)
 }
 
 /// [`from_html_blocks_in`] for markup already `cells` table cells deep.
@@ -2754,6 +2835,8 @@ struct Frame {
     /// Issue #749 — a `mso-list: Ignore` element: Word's marker text for
     /// applications without list support; nothing inside it is content.
     ignore: bool,
+    /// Issue #801 — text copied in a character style the target knows.
+    character: Option<CharStyleSpan>,
 }
 
 /// Issue #749 — the end of Word's "no list support" block starting at
@@ -2785,11 +2868,11 @@ fn support_lists_block_end(html: &str, at: usize) -> Option<usize> {
 }
 
 /// One emit-event the parser feeds to the paragraph builder. `Text` is
-/// styled UTF-8 and the link target (issue #714) covering it; `Object` is
-/// an inline anchor (image, footnote ref).
+/// styled UTF-8, `Object` an inline anchor (image, footnote ref), each with
+/// the link target (issue #714) covering it.
 enum BuilderEvent {
     Text(String, SpanStyle, Option<String>),
-    Object(InlineObject),
+    Object(InlineObject, Option<String>, SpanStyle),
 }
 
 /// Accumulates the events of one paragraph, then bakes them into a
@@ -2797,6 +2880,9 @@ enum BuilderEvent {
 #[derive(Default)]
 struct ParaBuilder {
     events: Vec<BuilderEvent>,
+    /// Issue #981 — the source hides the paragraph's mark: Word writes it as
+    /// an `<o:p>` inside the hidden text.
+    mark_hidden: bool,
 }
 
 impl ParaBuilder {
@@ -2814,8 +2900,14 @@ impl ParaBuilder {
         }
     }
 
-    fn push_object(&mut self, obj: InlineObject) {
-        self.events.push(BuilderEvent::Object(obj));
+    /// `hides`: it stands in hidden text (issue #981).
+    fn push_object(&mut self, obj: InlineObject, link: Option<String>, hides: bool) {
+        let style = if hides {
+            hidden_text()
+        } else {
+            SpanStyle::default()
+        };
+        self.events.push(BuilderEvent::Object(obj, link, style));
     }
 
     fn is_empty(&self) -> bool {
@@ -2827,13 +2919,14 @@ impl ParaBuilder {
             BuilderEvent::Text(t, ..) => {
                 t.trim_matches(|c: char| c.is_ascii_whitespace()).is_empty()
             }
-            BuilderEvent::Object(_) => false,
+            BuilderEvent::Object(..) => false,
         })
     }
 
     /// Bake into a `Paragraph`, or `None` when the paragraph holds no
     /// text or objects (inter-tag whitespace between block elements).
     fn finish(&mut self) -> Option<Paragraph> {
+        let mark_hidden = std::mem::take(&mut self.mark_hidden);
         if self.events.is_empty() || self.is_empty() {
             self.events.clear();
             return None;
@@ -2842,38 +2935,48 @@ impl ParaBuilder {
         let mut spans: Vec<StyleRun> = Vec::new();
         let mut inline_objects: Vec<InlineObject> = Vec::new();
         let mut hyperlinks: Vec<Hyperlink> = Vec::new();
+        /* Issue #714 — a link covers its text and its pictures; adjacent
+        pieces of one link (a style change inside it, a picture in it) are
+        one. */
+        let mut cover = |start: u32, end: u32, link: Option<String>| {
+            let Some(target) = link.filter(|_| start < end) else {
+                return;
+            };
+            match hyperlinks.last_mut() {
+                Some(h) if h.end == start && h.target == target => h.end = end,
+                _ => hyperlinks.push(Hyperlink {
+                    start,
+                    end,
+                    target,
+                    ..Hyperlink::default()
+                }),
+            }
+        };
+        let mut dress = |start: u32, end: u32, style: SpanStyle| {
+            if style == SpanStyle::default() || start == end {
+                return;
+            }
+            match spans.last_mut() {
+                Some(last) if last.end == start && last.style == style => last.end = end,
+                _ => spans.push(StyleRun { start, end, style }),
+            }
+        };
         for ev in self.events.drain(..) {
             match ev {
                 BuilderEvent::Text(chunk, style, link) => {
                     let start = text.len() as u32;
                     text.push_str(&chunk);
                     let end = text.len() as u32;
-                    /* Issue #714 — a link covers its text; adjacent pieces
-                    of one link (a style change inside it) are one. */
-                    if let Some(target) = link.filter(|_| start < end) {
-                        match hyperlinks.last_mut() {
-                            Some(h) if h.end == start && h.target == target => h.end = end,
-                            _ => hyperlinks.push(Hyperlink {
-                                start,
-                                end,
-                                target,
-                                ..Hyperlink::default()
-                            }),
-                        }
-                    }
-                    if style == SpanStyle::default() || start == end {
-                        continue;
-                    }
-                    match spans.last_mut() {
-                        Some(last) if last.end == start && last.style == style => last.end = end,
-                        _ => spans.push(StyleRun { start, end, style }),
-                    }
+                    cover(start, end, link);
+                    dress(start, end, style);
                 }
-                BuilderEvent::Object(mut obj) => {
+                BuilderEvent::Object(mut obj, link, style) => {
                     /* The anchor byte is the OBJECT REPLACEMENT
                     CHARACTER's start in the running text. */
                     obj.at = text.len() as u32;
                     text.push(OBJECT_REPLACE);
+                    cover(obj.at, text.len() as u32, link);
+                    dress(obj.at, text.len() as u32, style);
                     inline_objects.push(obj);
                 }
             }
@@ -2899,15 +3002,22 @@ impl ParaBuilder {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
-            mark_style: None,
+            mark_style: mark_hidden.then(|| Box::new(hidden_text())),
         })
+    }
+}
+
+fn hidden_text() -> SpanStyle {
+    SpanStyle {
+        vanish: Some(true),
+        ..SpanStyle::default()
     }
 }
 
 /// Parse an HTML string into styled paragraphs. Tolerant of unknown and
 /// unclosed tags; returns an empty vec when there is no text content.
 pub fn from_html(html: &str) -> Vec<Paragraph> {
-    from_html_in(html, &mut HtmlTarget::pointers_only())
+    from_html_in(&displayed(html), &mut HtmlTarget::pointers_only())
 }
 
 fn from_html_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Paragraph> {
@@ -2923,13 +3033,22 @@ fn from_html_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Paragraph> {
     let bytes = html.as_bytes();
     let mut i = 0;
 
-    /* Resolved style = every stacked frame's style merged bottom-to-top. */
+    /* Resolved style = every stacked frame's style merged bottom-to-top;
+    issue #801 — in a character style, that is what the text looks like. */
     let resolved = |stack: &[Frame]| -> SpanStyle {
-        stack.iter().fold(SpanStyle::default(), |acc, f| {
+        let look = stack.iter().fold(SpanStyle::default(), |acc, f| {
             acc.merged_with(f.style.clone())
-        })
+        });
+        match stack.iter().rev().find_map(|f| f.character.as_ref()) {
+            Some(style) => style.formatting(&look),
+            None => look,
+        }
     };
     let link = |links: &[Option<String>]| links.last().cloned().flatten();
+    /* Issue #981 — whether what comes now is Word's hidden text. */
+    let hides = |stack: &[Frame], frames: &[BlockFrame]| {
+        frames.last().is_some_and(|f| f.hides) || stack.iter().any(|f| f.style.vanish == Some(true))
+    };
     /* Issue #378 — how many `stack` / `frames` entries are open under each
     tag name. A close tag naming none of them is ignored WITHOUT scanning
     the stack: a hostile tower's thousands of `</table>`s, closing cells
@@ -2952,8 +3071,14 @@ fn from_html_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Paragraph> {
     count, like `open_styles`: no stack scan per text chunk). */
     let mut ignoring = 0usize;
 
+    /* In HTML a `<` opens a tag only in front of a letter, `/`, `!` or `?`:
+    the one in `a < b` is text. */
+    let opens_tag = |at: usize| {
+        html[at + 1..]
+            .starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'))
+    };
     while i < bytes.len() {
-        if bytes[i] == b'<' {
+        if bytes[i] == b'<' && opens_tag(i) {
             /* Issue #749 — Word's list marker for applications without
             list support: the engine draws the marker from the numbering. */
             if let Some(end) = support_lists_block_end(html, i) {
@@ -3042,7 +3167,7 @@ fn from_html_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Paragraph> {
                     if ignoring == 0
                         && let Some(obj) = parse_img(tag_body, target)
                     {
-                        cur.push_object(obj);
+                        cur.push_object(obj, link(&links), hides(&stack, &frames));
                     }
                     continue;
                 }
@@ -3055,13 +3180,17 @@ fn from_html_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Paragraph> {
                     if !own && let Some(p) = finish_paragraph(&mut cur, &frames, target) {
                         paras.push(p);
                     }
-                    cur.push_object(InlineObject {
-                        at: 0,
-                        kind: InlineKind::HorizontalLine(line),
-                        anchor: None,
-                        source_xml: None,
-                        drawing: None,
-                    });
+                    cur.push_object(
+                        InlineObject {
+                            at: 0,
+                            kind: InlineKind::HorizontalLine(line),
+                            anchor: None,
+                            source_xml: None,
+                            drawing: None,
+                        },
+                        link(&links),
+                        hides(&stack, &frames),
+                    );
                     if !own && let Some(p) = finish_paragraph(&mut cur, &frames, target) {
                         paras.push(p);
                     }
@@ -3081,9 +3210,12 @@ fn from_html_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Paragraph> {
                     })
                     && let Some(next) = skip_past_close(html, i, &name)
                 {
-                    cur.push_object(obj);
+                    cur.push_object(obj, link(&links), hides(&stack, &frames));
                     i = next;
                     continue;
+                }
+                if name == "o:p" {
+                    cur.mark_hidden |= hides(&stack, &frames);
                 }
                 if name == "a" && !raw.ends_with('/') {
                     links.push(
@@ -3117,7 +3249,12 @@ fn from_html_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Paragraph> {
                         forget(&mut open_frames, frames[pos..].iter().map(|f| &f.tag));
                         frames.truncate(pos);
                     }
-                    frames.push(BlockFrame::open(&name, tag_body));
+                    let mut frame = BlockFrame::open(&name, tag_body);
+                    frame.hides |= frames.last().is_some_and(|f| f.hides);
+                    frames.push(frame);
+                    if let Some((_, Some(num_id))) = frames.last().and_then(|f| f.list) {
+                        target.note_list_id(num_id, tag_body);
+                    }
                     *open_frames.entry(name.clone()).or_default() += 1;
                 }
                 let ignore = name == "span"
@@ -3125,26 +3262,43 @@ fn from_html_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Paragraph> {
                     && extract_attr(tag_body, "style")
                         .as_deref()
                         .is_some_and(declares_mso_list_ignore);
-                let style = match tag_style(&name, tag_body) {
+                let mut style = match tag_style(&name, tag_body) {
                     Some(style) => Some(style),
                     None if ignore => Some(SpanStyle::default()),
                     None => None,
                 };
+                /* Issue #981 — Word's hidden text; a block says it for all
+                it holds ([`BlockFrame::hides`]). */
+                if !is_dir_container(&name)
+                    && !raw.ends_with('/')
+                    && tag_hides(tag_body) == Hiding::Text
+                {
+                    style.get_or_insert_default().vanish = Some(true);
+                }
                 if let Some(style) = style {
                     *open_styles.entry(name.clone()).or_default() += 1;
                     ignoring += usize::from(ignore);
+                    let character = (name == "span")
+                        .then(|| CharStyleSpan::open(tag_body, target))
+                        .flatten();
                     stack.push(Frame {
                         tag: name,
                         style,
                         ignore,
+                        character,
                     });
                 }
             }
         } else {
-            let end = html[i..].find('<').map_or(html.len(), |rel| i + rel);
+            let from = i + usize::from(bytes[i] == b'<');
+            let end = html[from..].find('<').map_or(html.len(), |rel| from + rel);
             if ignoring == 0 {
                 let chunk = collapse_ws(&decode_entities(&html[i..end]));
-                cur.push_text(&chunk, resolved(&stack), link(&links).as_deref());
+                let mut style = resolved(&stack);
+                if hides(&stack, &frames) {
+                    style.vanish = Some(true);
+                }
+                cur.push_text(&chunk, style, link(&links).as_deref());
             }
             i = end;
         }
@@ -3172,6 +3326,9 @@ pub struct HtmlDocument {
     /// name (minted for an empty numbering): the opened document's
     /// [`crate::DocumentTree::numbering`].
     pub numbering: Arc<NumberingDefinitions>,
+    /// Issue #801 — the character styles its text is in, when there are any
+    /// (the opened document takes them: [`crate::DocumentTree::adopt_styles_of`]).
+    pub styled: Option<crate::DocumentTree>,
 }
 
 /// Issue #339 — parse a complete `.html` file: the `<body>` content when
@@ -3213,6 +3370,7 @@ pub fn from_html_document(html: &str) -> HtmlDocument {
         direction,
         media: adopted.media,
         numbering: adopted.numbering.unwrap_or_default(),
+        styled: adopted.styled,
     }
 }
 
@@ -4439,8 +4597,28 @@ mod tests {
         assert!(html.contains(&format!("href=\"https://example.com/?q={escaped}\"")));
         /* The clipboard writer (picture bytes, `ul` / heading lookups)
         escapes alike. */
-        let clip = to_clipboard_html(&[Block::Paragraph(p)], &doc_with_media(HashMap::new()));
+        let mut source = doc_with_media(HashMap::new());
+        let style = crate::CharacterStyle {
+            id: hostile.into(),
+            ..Default::default()
+        };
+        source.char_styles.insert(style.id.clone(), style);
+        p.spans.push(StyleRun {
+            start: 0,
+            end: 1,
+            style: SpanStyle {
+                char_style: Some(hostile.into()),
+                ..SpanStyle::default()
+            },
+        });
+        let clip = to_clipboard_html(&[Block::Paragraph(p)], &source);
         assert!(!clip.html.contains("onerror=\""), "{}", clip.html);
+        assert!(
+            clip.html
+                .contains(&format!("data-nge-character-style=\"{escaped}\"")),
+            "{}",
+            clip.html
+        );
 
         let back = from_html_blocks(&html);
         let q = para_of(&back[0]);
@@ -4534,15 +4712,19 @@ mod tests {
             .map(Block::Paragraph)
             .collect();
         let html = to_clipboard_html(&blocks, &source).html;
+        let id = |num| crate::html_list::list_id(&source, num, &blocks).expect("a list");
+        let (bullets_id, numbers_id) = (id(bullets), id(numbers));
         assert_eq!(
             html,
             format!(
                 "<h2 data-nge-style=\"Heading2\">Title</h2>\
-                 <ul data-nge-list=\"{bullets}\"><li dir=\"rtl\" style=\"text-align:center\">one\
+                 <ul data-nge-list=\"{bullets}\" data-nge-list-id=\"{bullets_id}\">\
+                 <li dir=\"rtl\" style=\"text-align:center\">one\
                  <ul data-nge-list=\"{bullets}\"><li style=\"list-style-type:none\">\
                  <ul data-nge-list=\"{bullets}\"><li>deep</li></ul></li></ul>\
                  </li><li>two</li></ul>\
-                 <ol data-nge-list=\"{numbers}\"><li>n1</li></ol>\
+                 <ol data-nge-list=\"{numbers}\" data-nge-list-id=\"{numbers_id}\">\
+                 <li>n1</li></ol>\
                  <p><a href=\"https://example.com/a?b=1&amp;c=2\">go</a> bad</p>"
             )
         );

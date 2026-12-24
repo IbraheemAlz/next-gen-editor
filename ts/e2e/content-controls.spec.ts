@@ -2,7 +2,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { drawnBox } from './helpers/check-box';
-import { boot, burst, documentText, setClock, settle } from './helpers/editor';
+import { boot, burst, documentText, openTab, setClock, settle } from './helpers/editor';
 import { partXml, saveThroughFileMenu } from './helpers/review';
 import { block, caretRectAt, client, openDocx } from './helpers/tables';
 
@@ -20,6 +20,10 @@ const FIXTURE = readFileSync(
         new URL('../../crates/format-docx/tests/fixtures/content_controls.docx', import.meta.url),
     ),
 );
+
+/* The whole fixture is in view, however high the toolbar is: a place measured
+ * before the caret goes to another line is still there for the click. */
+test.use({ viewport: { width: 1280, height: 1400 } });
 
 /** Paragraphs of the fixture (`test_fixtures_controls.rs`). */
 const LINE = { check: 1, list: 3, combo: 4, date: 5, hijri: 6, name: 7, fixed: 8, locked: 9, notes: 13, end: 16 };
@@ -203,6 +207,7 @@ test('locks refuse with a reason', async ({ page }) => {
     await open(page);
     await clickOn(page, LINE.locked, 12);
     await expect(status(page)).toHaveText('Read, text, locked.');
+    await openTab(page, 'Home');
     const bold = page.locator('.nge-tfmt__btn--bold');
     await expect(bold).toBeDisabled();
     await expect(bold).toHaveAttribute('title', 'Not available: the content of this control is locked');

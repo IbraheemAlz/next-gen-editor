@@ -18,8 +18,7 @@ import {
     type Offset,
     type Way,
 } from './fontEffects';
-
-const numberOf = (el: HTMLInputElement): number => parseFloat(el.value);
+import { NumberField } from './NumberField';
 
 export const FontEffectsSection: Component<{
     draft: EffectsDraft;
@@ -55,17 +54,16 @@ export const FontEffectsSection: Component<{
                     <label class="nge-form__label" for="nge-font-dialog-scale">
                         Scale (%)
                     </label>
-                    <input
+                    <NumberField
                         id="nge-font-dialog-scale"
                         class="nge-form__input nge-font-dialog__size"
-                        type="number"
                         min={MIN_SCALE_PCT}
                         max={MAX_SCALE_PCT}
                         step="1"
                         value={props.draft.scale}
                         data-nge-command="APPLY_FORMATTING"
                         data-nge-field="scale"
-                        onInput={(e) => props.onChange({ scale: numberOf(e.currentTarget) })}
+                        onNumber={(scale) => props.onChange({ scale })}
                     />
                 </div>
                 <OffsetField
@@ -126,9 +124,8 @@ const OffsetField: Component<{
                 </For>
             </select>
             <Show when={props.value.way !== 'normal'}>
-                <input
+                <NumberField
                     class="nge-form__input nge-font-dialog__by"
-                    type="number"
                     min={0}
                     max={MAX_OFFSET_PT}
                     step="0.1"
@@ -136,9 +133,7 @@ const OffsetField: Component<{
                     aria-label={`${props.label}: by (pt)`}
                     data-nge-command="APPLY_FORMATTING"
                     data-nge-field={`${props.field}-by`}
-                    onInput={(e) =>
-                        props.onChange({ ...props.value, by: numberOf(e.currentTarget) })
-                    }
+                    onNumber={(by) => props.onChange({ ...props.value, by })}
                 />
             </Show>
         </div>

@@ -364,6 +364,37 @@ fn a_cut_paragraph_stays_open_at_the_cut() {
     assert_eq!(sides(&[block(middle)], 0), [Left, Right]);
 }
 
+/// A footnote's paragraphs have no source id: the halves of one are still
+/// not two members with a rule between them, and the rest of a note that is
+/// cut a second time stays open at its top.
+#[test]
+fn paragraphs_without_an_id_are_cut_like_the_others() {
+    use BorderSide::{Bottom, Left, Right};
+    const NONE: u32 = ParagraphBox::NO_SOURCE_ID;
+    let (head, tail) = split_paragraph_at_line(&para(3, NONE, &ruled()), 6.0 + LINE);
+    let mut head = block(head.expect("head"));
+    let mut tail = block(tail.expect("tail"));
+    cut_apart(Some(&mut head), &mut tail);
+    assert_eq!(state_of(&head).1[1], BorderJoin::Fragment);
+    assert_eq!(state_of(&tail).1[0], BorderJoin::Fragment);
+    assert_eq!(head.size().height, 6.0 + LINE, "no room for a rule");
+    assert_eq!(as_para(&tail).lines[0].origin.y, 0.0);
+
+    let two = vec![para(1, NONE, &boxed()), para(2, NONE, &boxed())];
+    let mut group = stack(two, 0.0);
+    let mut lower = group.pop().expect("the lower member");
+    cut_apart(group.last_mut(), &mut lower);
+    for part in ["cut", "cut again"] {
+        assert_eq!(
+            sides(std::slice::from_ref(&lower), 0),
+            [Left, Right, Bottom],
+            "{part}"
+        );
+        join_stacked(None, &mut lower, 0.0);
+    }
+    assert_eq!(lower.size().height, 2.0 * LINE + 6.0);
+}
+
 /* ------------------------------------------------------------------ */
 /* The paginator                                                       */
 /* ------------------------------------------------------------------ */
@@ -580,6 +611,33 @@ fn a_box_goes_on_over_balanced_columns() {
     }
 }
 
+/// The part of a box above a column break has no bottom line and no room for
+/// one: what follows the columns starts right under its text.
+#[test]
+fn a_box_open_at_a_balanced_column_break_ends_with_its_text() {
+    let mut pag = paginator();
+    pag.set_columns(2, 0.0);
+    let col = pag.column_width();
+    for (id, lines) in [(1, 2), (2, 1), (3, 1)] {
+        let mut p = para(lines, id, &boxed());
+        p.size.width = col;
+        pag.push_block(block(p), 0.0, 0.0);
+    }
+    pag.balance_current_section_columns();
+    pag.push_block(block(bare(1, 4)), 0.0, 0.0);
+    let pages = pag.finish();
+    let spans: Vec<(f32, f32)> = pages[0]
+        .blocks
+        .iter()
+        .map(|b| (b.origin().y, b.origin().y + b.size().height))
+        .collect();
+    let two = 6.0 + 2.0 * LINE;
+    assert_eq!(
+        spans,
+        [(0.0, two), (0.0, LINE), (LINE, two), (two, two + LINE)]
+    );
+}
+
 /// The first block of a balanced section had continued the box of the
 /// section above it (same column, same width): the balance closes that box
 /// and the section starts below it.
@@ -718,6 +776,20 @@ fn the_upper_paragraph_fills_the_gap_between_equal_indents() {
     boxed_below.shading = fill(GREEN, [0.0; 2]);
     let blocks = stack(vec![shaded(1, YELLOW, [0.0; 2]), boxed_below], 10.0);
     assert_eq!(fills(&blocks, None)[0].0[3], 20.0);
+    /* Hidden paragraphs in between are not there (issue #857). */
+    let hidden = || block(ParagraphBox::collapsed(WIDTH, ShapingDirection::Ltr));
+    let mut blocks = stack(
+        vec![shaded(1, YELLOW, [0.0; 2]), shaded(2, GREEN, [0.0; 2])],
+        10.0,
+    );
+    blocks.splice(1..1, [hidden(), hidden()]);
+    assert_eq!(
+        fills(&blocks, None)
+            .iter()
+            .map(|(r, c)| (r[1], r[3], *c))
+            .collect::<Vec<_>>(),
+        [(0.0, 30.0, YELLOW), (30.0, 50.0, GREEN)]
+    );
     /* At a column break nothing lies under it. */
     let mut blocks = stack(
         vec![shaded(1, YELLOW, [0.0; 2]), shaded(2, GREEN, [0.0; 2])],

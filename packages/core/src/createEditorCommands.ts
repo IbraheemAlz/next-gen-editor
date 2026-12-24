@@ -25,6 +25,7 @@ import { useEngine, useDocumentDefaults, type EngineHandle } from './EngineProvi
 import { revealCaretPage } from './createCaretReveal';
 import { clearOpenWarnings, createEditorState, type EditorState } from './createEditorState';
 import { beginZoomAnchor } from './createZoomAnchor';
+import { formatPainterFor } from './formatPainter';
 import type {
     Command,
     Event,
@@ -70,6 +71,12 @@ import type {
     ListNumbering,
     BridgeStyleProperties,
     BridgeColumn,
+    PageBordersPatch,
+    PageBorderPages,
+    LineNumberingPatch,
+    BridgeDropCap,
+    CaptionNumber,
+    ReferenceContent,
     FindQuery,
     MatchTarget,
     DocumentPlace,
@@ -214,6 +221,18 @@ export interface SlotFormatPatch {
     /** Issues #857 / #855 — hidden text, character spacing, scale and
      *  position: for text of every script, whichever slot they ride on. */
     effects?: TextEffectsPatch;
+}
+
+/** Issue #866 — what `insertCaption` writes; unset parts take Word's
+ *  defaults (1, 2, 3; below; with the label). */
+export interface CaptionOptions {
+    label: string;
+    text?: string;
+    number?: CaptionNumber;
+    above?: boolean;
+    withoutLabel?: boolean;
+    /** The selected picture's place: a picture is selected in the host. */
+    picture?: LogicalPos | undefined;
 }
 
 export interface EditorCommands {
@@ -391,7 +410,8 @@ export interface EditorCommands {
     getImageRects(): Promise<Event>;
 
     /** Issues #850 / #846 — every heading of the document in order (path,
-     *  level, text, number) and every bookmark Word would list. Resolve the
+     *  level, text, number) and every bookmark, wherever it is (`hidden`:
+     *  Word's own, which a list leaves out). Resolve the
      *  `Event` and read `headings` / `bookmarks` when it is a
      *  `DOCUMENT_OUTLINE` reply; `setSelection` to a heading's
      *  `{ path, offset: 0 }` goes to it. A pure read that does not need the
@@ -436,9 +456,10 @@ export interface EditorCommands {
     /** Issue #149 — the link under a page-local device-px point, without
      *  moving the caret (`LINK_TARGET`). */
     resolveLinkAtPoint(page: number, at: Point): Promise<Event>;
-    /** Issues #149 / #850 — put the caret at a bookmark or heading and
-     *  reveal it, also on a page that is not laid out yet. */
-    goToPlace(place: DocumentPlace): Promise<Event>;
+    /** Issues #149 / #850 / #866 — put the caret at a bookmark or heading,
+     *  whatever story it is in, and reveal it, also on a page that is not
+     *  laid out yet. `select` selects what the bookmark covers. */
+    goToPlace(place: DocumentPlace, select?: boolean): Promise<Event>;
 
     /* Tables — every method maps 1:1 onto a `Command` variant in
      * `crates/bridge/src/command.rs`. Issue #175 — `tablePath` addresses a
@@ -604,6 +625,31 @@ export interface EditorCommands {
      *  regenerates them. Unset switches take Word's defaults
      *  (`TOC \o "1-3" \h \z \u`). */
     insertToc(switches?: Partial<TocSwitches>, at?: LogicalPos): Promise<Event>;
+    /** Issue #866 — mark the selection (or the place of the caret) as the
+     *  bookmark `name`; one of that name moves here. */
+    addBookmark(name: string): Promise<Event>;
+    /** Issue #866 — delete a bookmark; its text stays. */
+    deleteBookmark(name: string): Promise<Event>;
+    /** Issue #866 — what a caption made now would stand beside, and the
+     *  number each label in use takes there; replies `CAPTION_CONTEXT`.
+     *  `picture` is the selected picture's place. */
+    getCaptionContext(picture?: LogicalPos): Promise<Event>;
+    /** Issue #866 — Word's Insert Caption: a `Caption` paragraph with the
+     *  label, its next number (a `SEQ` field) and the text. */
+    insertCaption(caption: CaptionOptions): Promise<Event>;
+    /** Issue #866 — a table of figures at the caret: the captions of one
+     *  label with their pages. `updateFields()` (F9) rebuilds it. */
+    insertTableOfFigures(label: string, withNumber?: boolean): Promise<Event>;
+    /** Issue #866 — the headings, numbered items, captions and notes a
+     *  cross-reference can name; the bookmarks are in {@link getDocumentOutline}. */
+    getReferenceTargets(): Promise<Event>;
+    /** Issue #866 — a cross-reference over the selection: `content` of a
+     *  bookmark, or of a target of {@link getReferenceTargets}. */
+    insertReference(
+        to: { bookmark: string } | { at: LogicalPos },
+        content: ReferenceContent,
+        link?: boolean,
+    ): Promise<Event>;
     /** Issue #80 — author a footnote referenced at the caret (body
      *  paragraphs only; the engine rejects table cells and story
      *  carets with `Event::Error`). The engine splices the reference,
@@ -736,15 +782,23 @@ export interface EditorCommands {
      * (#785). `range` omitted = the engine's live selection (#748).
      * `STYLE_PRESETS` only feeds the menu's preview. */
     applyStyle(styleId: ParagraphStyleId, range?: LogicalRange): Promise<Event>;
+    /** Issue #801 — put the selected text in a CHARACTER style (`<w:rStyle>`,
+     *  an id of `createEditorState().characterStyleGallery()`), or, with
+     *  `undefined`, in none. Its direct formatting stays; with only a caret
+     *  the style is what is typed next. `range` omitted = the engine's live
+     *  selection. */
+    applyCharacterStyle(styleId: string | undefined, range?: LogicalRange): Promise<Event>;
     /** Issue #21 — mutate an existing style DEFINITION (assignment is
      *  `applyStyle`); the engine re-cascades every dependent paragraph
-     *  and regenerates styles.xml on the next save. */
+     *  and regenerates styles.xml on the next save. Issue #801 — a
+     *  character style's too (it has no paragraph properties). */
     modifyStyle(styleId: ParagraphStyleId, properties: BridgeStyleProperties): Promise<Event>;
-    /** Issue #658 — the paragraph styles a style menu lists, in order
+    /** Issue #658 — the styles a style menu lists, in order
      *  (`GET_STYLE_GALLERY` → `STYLE_GALLERY`): the document's own, quick
      *  styles first, hidden ones left out, plus the latent Word built-ins
-     *  it does not define. Read-only; the reply also feeds
-     *  `createEditorState().styleGallery()`. */
+     *  it does not define; paragraph and (issue #801) character styles.
+     *  Read-only; the reply also feeds `createEditorState().styleGallery()`
+     *  and `.characterStyleGallery()`. */
     getStyleGallery(): Promise<Event>;
 
     /* Page setup (Sprint 4 UI Edition). All margin units are points. */
@@ -768,6 +822,34 @@ export interface EditorCommands {
      *  paragraph changes direction (that is `setParagraphDirection`). */
     setSectionDirection(at: LogicalPos, direction: Direction): Promise<Event>;
     setSectionDirectionAtCaret(direction: Direction): Promise<Event>;
+    /** Issue #865 — Word's Layout > Page Borders: change the lines around
+     *  the page (`borders`; a field left out keeps what is there, and a
+     *  line choice on a page without a border draws the box) and give them
+     *  to `pages` (default: the whole document). All sides off = no border.
+     *  Refused (`CannotTrackChange`) while Track Changes is on. */
+    setPageBorders(
+        borders: PageBordersPatch,
+        pages?: PageBorderPages,
+        at?: LogicalPos,
+    ): Promise<Event>;
+    /** Issue #865 — Word's Layout > Line Numbers for the section at `at`
+     *  (default: the caret's): `undefined` stops numbering, a field left
+     *  out keeps the section's value. Refused (`CannotTrackChange`) while
+     *  Track Changes is on. */
+    setLineNumbering(
+        numbering: LineNumberingPatch | undefined,
+        at?: LogicalPos,
+    ): Promise<Event>;
+    /** Issue #865 — Word's "Suppress for Current Paragraph": keep the
+     *  selected paragraphs out of the line numbering, or count them again. */
+    suppressLineNumbers(suppress: boolean, range?: LogicalRange): Promise<Event>;
+    /** Issue #865 — Word's Drop Cap for the paragraph at `at` (default: the
+     *  caret's): its first letter, `lines` lines tall, dropped into the text
+     *  or in the margin; kind `'None'` puts the letter back. Load a font it
+     *  names first (`FontRegistry.ensureFont`). Refused where there can be
+     *  none (`EditorState.dropCap()` is `undefined`) and, as
+     *  `CannotTrackChange`, while Track Changes is on. */
+    setDropCap(dropCap: BridgeDropCap, at?: LogicalPos): Promise<Event>;
     /** Issues #874 / #610 — everything a visit to Word's Page Setup changes,
      *  as ONE change of the document and one undo step (the setters above
      *  take one each). All of it or nothing: an `ERROR` (`OutOfRange`: the
@@ -1047,7 +1129,7 @@ function build(
         removeLink: () => dispatch({ type: 'REMOVE_LINK' }),
         getLinkContext: () => dispatch({ type: 'GET_LINK_CONTEXT' }),
         resolveLinkAtPoint: (page, at) => dispatch({ type: 'RESOLVE_LINK_AT_POINT', page, at }),
-        goToPlace: (place) => dispatch({ type: 'GO_TO_PLACE', place }),
+        goToPlace: (place, select = false) => dispatch({ type: 'GO_TO_PLACE', place, select }),
 
         getFindSeed: () => dispatch({ type: 'GET_FIND_SEED' }),
         find: (query, first_row, rows) => dispatch({ type: 'FIND', query, first_row, rows }),
@@ -1176,6 +1258,31 @@ function build(
                 type: 'INSERT_TOC',
                 at: at ?? currentCaret(),
                 switches: { ...DEFAULT_TOC_SWITCHES, ...switches },
+            }),
+        addBookmark: (name) => dispatch({ type: 'ADD_BOOKMARK', name }),
+        deleteBookmark: (name) => dispatch({ type: 'DELETE_BOOKMARK', name }),
+        getCaptionContext: (picture) =>
+            dispatch({ type: 'GET_CAPTION_CONTEXT', picture }),
+        insertTableOfFigures: (label, withNumber = true) =>
+            dispatch({ type: 'INSERT_TABLE_OF_FIGURES', label, with_number: withNumber }),
+        getReferenceTargets: () => dispatch({ type: 'GET_REFERENCE_TARGETS' }),
+        insertReference: (to, content, link = true) =>
+            dispatch({
+                type: 'INSERT_REFERENCE',
+                bookmark: 'bookmark' in to ? to.bookmark : undefined,
+                at: 'at' in to ? to.at : undefined,
+                content,
+                link,
+            }),
+        insertCaption: (c) =>
+            dispatch({
+                type: 'INSERT_CAPTION',
+                label: c.label,
+                text: c.text ?? '',
+                number: c.number ?? 'Arabic',
+                above: c.above ?? false,
+                without_label: c.withoutLabel ?? false,
+                picture: c.picture,
             }),
         insertFootnote: (at) =>
             dispatch({ type: 'INSERT_FOOTNOTE', at: at ?? currentCaret() }),
@@ -1317,6 +1424,8 @@ function build(
                 range,
                 style_id: styleId,
             }),
+        applyCharacterStyle: (styleId, range) =>
+            dispatch({ type: 'APPLY_CHARACTER_STYLE', range, style_id: styleId }),
         modifyStyle: (styleId, properties) =>
             dispatch({ type: 'MODIFY_STYLE', style_id: styleId, properties }),
         getStyleGallery: () => dispatch({ type: 'GET_STYLE_GALLERY' }),
@@ -1354,6 +1463,31 @@ function build(
                 type: 'SET_SECTION_DIRECTION',
                 at: currentCaret(),
                 direction,
+            }),
+        setPageBorders: (borders, pages = 'WholeDocument', at) =>
+            dispatch({
+                type: 'SET_PAGE_BORDERS',
+                at: at ?? currentCaret(),
+                borders,
+                pages,
+            }),
+        setLineNumbering: (numbering, at) =>
+            dispatch({
+                type: 'SET_LINE_NUMBERING',
+                at: at ?? currentCaret(),
+                ...(numbering === undefined ? {} : { numbering }),
+            }),
+        suppressLineNumbers: (suppress, range) =>
+            dispatch({
+                type: 'SUPPRESS_LINE_NUMBERS',
+                range: currentRange(range),
+                suppress,
+            }),
+        setDropCap: (dropCap, at) =>
+            dispatch({
+                type: 'SET_DROP_CAP',
+                at: at ?? currentCaret(),
+                drop_cap: dropCap,
             }),
         setPageSetup: (at, setup) => dispatch(pageSetupCommand(at, setup)),
         setPageSetupAtCaret: (setup) => dispatch(pageSetupCommand(currentCaret(), setup)),
@@ -1412,8 +1546,12 @@ function build(
                 type: 'CLOSE_DOCUMENT',
                 ...(defaults !== undefined ? { defaults } : {}),
             });
-            /* Issue #406 - the closed document's reader warnings go with it. */
-            if (evt.type !== 'ERROR') clearOpenWarnings(engine);
+            /* The closed document's reader warnings (issue #406) go with it,
+               and so does the formatting that was copied in it (#995). */
+            if (evt.type !== 'ERROR') {
+                clearOpenWarnings(engine);
+                formatPainterFor(engine).cancel();
+            }
             return evt;
         },
         goToPage: async (page) => {

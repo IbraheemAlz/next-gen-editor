@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 use tsify_next::Tsify;
 
 use crate::command::{
-    BridgeCellBorders, BridgeTabStop, FontSlot, HeaderFooterArea, PageOrientation,
+    BridgeCellBorders, BridgeDropCap, BridgeTabStop, FontSlot, HeaderFooterArea, LineNumberRestart,
+    PageBorderPages, PageOrientation,
 };
 use crate::common::{
     Alignment, BlockPath, BridgeColumn, BridgePageMarks, Color, ControlState, Direction, DocFormat,
@@ -286,6 +287,9 @@ pub enum Event {
     },
 
     /* Document */
+    /// File > New / Close left a blank document. Broadcast ahead of the reply
+    /// to `CloseDocument`, a `SelectionChanged` no listener can tell from a
+    /// click's.
     DocumentClosed,
     PdfExported {
         #[serde(with = "serde_bytes")]
@@ -603,6 +607,25 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[tsify(optional)]
         pictures_not_pasted: Vec<PictureNotPasted>,
+        /// Issue #865 — the caret's paragraph stays out of its section's
+        /// line numbering (its own `<w:suppressLineNumbers>`, else its
+        /// style's). Additive.
+        #[serde(default)]
+        line_numbers_suppressed: bool,
+        /// Issue #865 — the drop cap of the caret's paragraph
+        /// (`DropCapKind::None`: it has none); absent where there can be
+        /// none (a table, a header or note, a list item, a text that does
+        /// not begin with a letter followed by more). Additive.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        drop_cap: Option<BridgeDropCap>,
+        /// Issue #801 — the character style (`<w:rStyle>`) of the text
+        /// `attrs_at_caret` reports, the style armed for typing included;
+        /// `None` when it is in none (the default one). Additive: skipped
+        /// on the wire when `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        character_style_id: Option<String>,
         /// Issue #845 — what `ReplaceMatch` / `ReplaceAllMatches` did;
         /// `None` (skipped on the wire) on every other reply.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -731,6 +754,27 @@ pub enum Event {
     /// order and names; the UI only renders the list.
     StyleGallery {
         paragraph_styles: Vec<StyleGalleryEntry>,
+        /// Issue #801 — the character styles, by the same rules
+        /// (`engine::DocumentTree::character_gallery`): the default one
+        /// (`is_default`: applying it takes the text out of every other)
+        /// first; the character half of a linked paragraph style is not
+        /// listed apart (`StyleGalleryEntry::character_half`).
+        #[serde(default)]
+        character_styles: Vec<StyleGalleryEntry>,
+    },
+
+    /// Issue #866 — reply to [`crate::Command::GetCaptionContext`].
+    CaptionContext {
+        subject: CaptionSubject,
+        /// The text there runs right to left: the Arabic labels fit.
+        rtl: bool,
+        /// The labels the document's captions use, in document order.
+        labels: Vec<CaptionLabel>,
+    },
+
+    /// Issue #866 — reply to [`crate::Command::GetReferenceTargets`].
+    ReferenceTargets {
+        targets: Vec<ReferenceTarget>,
     },
 
     /// Issues #850 / #846 — reply to
@@ -738,9 +782,8 @@ pub enum Event {
     DocumentOutline {
         /// Every heading of the body that has text, in document order.
         headings: Vec<OutlineHeading>,
-        /// Every bookmark that starts in the body, in document order. Word's
-        /// hidden ones (a name starting with `_`: `_Toc…`, `_Ref…`,
-        /// `_GoBack`) are left out, as in its own lists.
+        /// Every bookmark of the document: the body's in document order, then
+        /// those of headers, footers, notes and text boxes.
         bookmarks: Vec<OutlineBookmark>,
     },
 
@@ -953,12 +996,12 @@ pub enum Event {
         emoji: String,
     },
 
-    /// Issue #858 — the page holds a formula and no loaded face is made for
-    /// formulas (none has a `MATH` table), so it is set in the text faces:
-    /// the shell loads its math face (`fonts.json` `math`). Broadcast
-    /// unsolicited on `subscribe()` (like `CanvasContext`; never a reply,
-    /// never produced by `Engine::apply`); once the face has loaded the
-    /// worker paints the page again.
+    /// Issue #858 — the document holds a formula, on whatever page, and no
+    /// loaded face is made for formulas (none has a `MATH` table), so it is
+    /// set in the text faces: the shell loads its math face (`fonts.json`
+    /// `math`) and has the page painted again. Broadcast unsolicited on
+    /// `subscribe()` like [`Event::MissingGlyphs`]: right after it and ahead
+    /// of the reply, so whoever awaits the command can wait for the face.
     MathFontWanted,
 }
 
@@ -987,6 +1030,52 @@ macro_rules! error_kinds {
             }
         }
     };
+}
+
+/// Issue #866 — something a cross-reference can name.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq)]
+pub struct ReferenceTarget {
+    pub kind: ReferenceKind,
+    /// A caption's label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub label: Option<String>,
+    /// The paragraph, or the place of the note's mark in it.
+    pub at: crate::LogicalPos,
+    /// Its number and text, for a list to choose from.
+    pub text: String,
+    /// The level of a heading or a list item, from 1.
+    pub level: u8,
+}
+
+/// Issue #866 — the kind of a [`ReferenceTarget`].
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReferenceKind {
+    NumberedItem,
+    Heading,
+    Footnote,
+    Endnote,
+    Caption,
+}
+
+/// Issue #866 — what a caption made now stands beside.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptionSubject {
+    Picture,
+    Table,
+    /// The caret's paragraph.
+    Text,
+}
+
+/// Issue #866 — a label of [`Event::CaptionContext`].
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+pub struct CaptionLabel {
+    pub label: String,
+    /// The number a caption made above takes, spelled each way a
+    /// [`crate::CaptionNumber`] can, in its order.
+    pub above: Vec<String>,
+    /// The number of one made below.
+    pub below: Vec<String>,
 }
 
 /// Issues #846 / #149 — one link of the document.
@@ -1035,7 +1124,8 @@ pub enum LinkDestination {
 /// Issue #658 — one row of [`Event::StyleGallery`].
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug)]
 pub struct StyleGalleryEntry {
-    /// The `w:styleId` `Command::ApplyStyle` takes.
+    /// The `w:styleId` `Command::ApplyStyle` (a character style's:
+    /// `Command::ApplyCharacterStyle`) takes.
     pub id: String,
     /// The name to show (`Heading 1` for Word's stored `heading 1`; any
     /// other `<w:name>` as written; the id for an unnamed style).
@@ -1046,8 +1136,14 @@ pub struct StyleGalleryEntry {
     /// document without one); applying it sends its id like any other.
     pub latent: bool,
     /// The document's default paragraph style — what a paragraph naming no
-    /// style (`SelectionChanged.paragraph_style_id` absent) is in.
+    /// style (`SelectionChanged.paragraph_style_id` absent) is in; among the
+    /// character styles, the default one of those.
     pub is_default: bool,
+    /// Issue #801 — the character half of this paragraph style (`<w:link>`):
+    /// text in it (`SelectionChanged.character_style_id`) is in this style.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub character_half: Option<String>,
     /// The style's resolved text formatting for a preview (for a latent
     /// entry, the Word definition applying it materializes, #785).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1069,6 +1165,12 @@ pub struct StylePreview {
     /// Any visible underline.
     #[serde(default)]
     pub underline: bool,
+    #[serde(default)]
+    pub strike: bool,
+    #[serde(default)]
+    pub caps: bool,
+    #[serde(default)]
+    pub small_caps: bool,
     /// The explicit text colour; absent for automatic (and theme-only)
     /// colours.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1097,8 +1199,16 @@ pub struct OutlineHeading {
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
 pub struct OutlineBookmark {
     pub name: String,
-    /// Where the bookmark starts.
+    /// Where the bookmark starts, in its story.
     pub at: LogicalPos,
+    /// Word's own (`_Toc…`, `_Ref…`, `_GoBack`): a list shows it only when
+    /// asked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    /// The header, footer, note or text box it is in; absent for the body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub area: Option<crate::HeaderFooterArea>,
 }
 
 /// Issue #845 — one row of the results list ([`Event::FindResults`]): the
@@ -1263,6 +1373,11 @@ error_kinds! {
     /// Issue #448 — a text form field already holds as many characters as
     /// its `<w:maxLength>` allows.
     FormFieldFull,
+    /// Issue #865 — review mode is on and the engine cannot record this
+    /// change as a tracked one yet (a section's page borders or line
+    /// numbers, a drop cap). Nothing was changed: an edit the reviewer
+    /// cannot see is worse than none.
+    CannotTrackChange,
 }
 
 /// Issue #345 — an enforced editing restriction (`w:documentProtection`
@@ -1744,11 +1859,42 @@ pub struct BridgeSectionGeometry {
     /// Issue #74 — the DOCUMENT-wide `<w:evenAndOddHeaders/>` state
     /// (settings.xml; rides section geometry for checkbox convenience).
     pub even_odd_headers: bool,
+    /// Issue #865 — the page borders a `SetPageBorders` here starts from:
+    /// the section's, or the ones `page_border_pages` says the document has
+    /// (the caret may be past the only page that shows them). A side with a
+    /// line is present, its style `None` when it is none of the four the
+    /// command sets (an artwork border). Absent when no side has one.
+    /// Additive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub page_borders: Option<BridgeCellBorders>,
+    /// Issue #865 — which pages of the DOCUMENT have them (Word's "Apply
+    /// to").
+    #[serde(default)]
+    pub page_border_pages: PageBorderPages,
+    /// Issue #865 — the section's line numbers; absent when its lines are
+    /// not numbered. Additive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub line_numbering: Option<BridgeLineNumbering>,
     /// Issue #610 — the DOCUMENT-wide `<w:mirrorMargins/>` state:
     /// `margin_left_pt` / `margin_right_pt` are the inside / outside
     /// margins, and an even page has them the other way round. Additive.
     #[serde(default)]
     pub mirror_margins: bool,
+}
+
+/// Issue #865 — a section's line numbers (Word's dialog "Line Numbers").
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq)]
+pub struct BridgeLineNumbering {
+    pub restart: LineNumberRestart,
+    pub count_by: u32,
+    /// The first number a count shows.
+    pub start_at: u32,
+    /// Points between the numbers and the text; absent = automatic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub distance_pt: Option<f32>,
 }
 
 /// Sprint 10 — wire shape for the active cell's shading + per-edge

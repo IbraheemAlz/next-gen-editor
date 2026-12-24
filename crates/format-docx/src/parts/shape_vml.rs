@@ -10,15 +10,15 @@
 use super::shape::{Lowered, PartScope, Space};
 use super::shape_color::{capped, hex, named};
 use super::shape_tree::Node;
-use super::textbox::{VmlStyle, apply_vml_inset};
+use super::textbox::{VmlStyle, apply_vml_inset, may_nest};
 use super::vml_path;
 use crate::schema::measure::{EMU_COORD, EMU_EXTENT, css_length_emu};
-use engine::TextBoxStory;
 use engine::drawing::{
     ArrowHead, ArrowKind, ArrowSize, Drawing, FULL_SCALE, GradientRun, MAX_SHAPES, Shape,
     ShapeFill, ShapeFrame, ShapeGeometry, ShapeGradient, ShapeLine, ShapeLineCap, ShapeLineJoin,
     ShapeText, UnsupportedDrawing,
 };
+use engine::{FloatOffset, MAX_DRAWING_EMU, TextBoxStory};
 use std::collections::HashMap;
 
 /// The `<v:shapetype>`s met so far, by id.
@@ -27,6 +27,10 @@ pub(crate) struct VmlTypes(HashMap<String, Node>);
 
 /// Shape types one part may define (Word knows about 200).
 const MAX_TYPES: usize = 1_000;
+
+/// A coordinate in the units of a group: far beyond any Word writes, and its
+/// sums and differences still fit an `i64`.
+const MAX_UNITS: f64 = 1e12;
 
 /// The elements that draw.
 const SHAPES: [&str; 9] = [
@@ -81,7 +85,7 @@ pub(crate) fn lower(
         return None;
     }
     let style = VmlStyle::parse(shape.attr("style").unwrap_or_default(), &element(shape));
-    let anchor = style.anchor(shape.child("wrap").and_then(|w| w.attr("type")).as_deref());
+    let mut anchor = style.anchor(shape.child("wrap").and_then(|w| w.attr("type")).as_deref());
     let side = |k: &str| style.len(k, EMU_EXTENT).unwrap_or(0);
     let (w, h) = (side("width"), side("height"));
     if shape
@@ -104,11 +108,23 @@ pub(crate) fn lower(
     }
     let mut shapes = Vec::new();
     let extent = if shape.is("line") || shape.is("polyline") || shape.is("curve") {
-        let (geometry, frame) = vml.points(shape, &Space::whole(0, 0), true)?;
+        let (geometry, frame) = vml.points(shape, true)?;
+        /* It stands where its points say, from the margins its style names
+        (as a rule none). */
+        if let Some(a) = anchor.as_mut() {
+            for (offset, by) in [
+                (&mut a.position_h.offset, frame.x_emu),
+                (&mut a.position_v.offset, frame.y_emu),
+            ] {
+                if let FloatOffset::Emu(v) = offset {
+                    *v = (*v + by).clamp(-MAX_DRAWING_EMU, MAX_DRAWING_EMU);
+                }
+            }
+        }
         let at_zero = ShapeFrame {
             x_emu: 0,
             y_emu: 0,
-            ..frame
+            ..turned(frame, &style)
         };
         shapes.push(vml.shape(shape, at_zero, geometry));
         (frame.width_emu, frame.height_emu)
@@ -144,7 +160,18 @@ fn element(n: &Node) -> String {
     String::from_utf8_lossy(n.start.name().as_ref()).into_owned()
 }
 
-/// A frame with the `rotation` and `flip` of a style.
+/// What a `<v:textbox>` and the style of its shape say about the place of
+/// the text inside it.
+pub(crate) fn apply_text_place(shape: &Node, story: &mut TextBoxStory) {
+    if let Some(inset) = shape.child("textbox").and_then(|t| t.attr("inset")) {
+        apply_vml_inset(&inset, story);
+    }
+    let style = VmlStyle::parse(shape.attr("style").unwrap_or_default(), &element(shape));
+    story.v_align = style.v_align();
+}
+
+/// A frame with the `rotation` and `flip` of a style. (A line from the lower
+/// left to the upper right is one from the upper left, flipped.)
 fn turned(frame: ShapeFrame, style: &VmlStyle) -> ShapeFrame {
     let flip = style.get("flip").unwrap_or_default();
     ShapeFrame {
@@ -172,10 +199,12 @@ struct Vml<'a> {
 }
 
 impl Vml<'_> {
-    /// The `<v:shapetype>` a `<v:shape type="#…">` names.
+    /// The `<v:shapetype>` a `<v:shape type="#…">` names, while the document
+    /// may read one again ([`PartScope::again`]).
     fn shape_type(&self, shape: &Node) -> Option<&Node> {
         let id = shape.attr("type")?;
-        self.types.0.get(id.trim().trim_start_matches('#'))
+        let kind = self.types.0.get(id.trim().trim_start_matches('#'))?;
+        self.scope.may_read_again().then_some(kind)
     }
 
     fn group(&self, g: &Node, frame: ShapeFrame, out: &mut Vec<Shape>) {
@@ -192,20 +221,20 @@ impl Vml<'_> {
             if !SHAPES.iter().any(|s| c.is(s)) {
                 continue;
             }
+            let style = VmlStyle::parse(c.attr("style").unwrap_or_default(), &element(c));
             if c.is("line") || c.is("polyline") || c.is("curve") {
-                if let Some((geometry, frame)) = self.points(c, &space, false) {
-                    out.push(self.shape(c, space.place(frame), geometry));
+                if let Some((geometry, frame)) = self.points(c, false) {
+                    let frame = space.place(turned(frame, &style));
+                    out.push(self.shape(c, frame, geometry));
                 }
                 continue;
             }
-            let style = VmlStyle::parse(c.attr("style").unwrap_or_default(), &element(c));
             /* In the group's units, not lengths. */
             let side = |k: &str| {
                 style
                     .get(k)
                     .and_then(|v| v.trim().parse::<f64>().ok())
-                    .filter(|v| v.is_finite())
-                    .map_or(0, |v| v as i64)
+                    .map_or(0, units)
             };
             let frame = turned(
                 ShapeFrame {
@@ -258,18 +287,16 @@ impl Vml<'_> {
     }
 
     fn text(&self, s: &Node) -> Option<Box<ShapeText>> {
-        let holder = s.child("textbox")?;
-        let content = holder.child("txbxContent")?;
+        let content = s.at(&["textbox", "txbxContent"])?;
+        if !may_nest() {
+            return None;
+        }
         let bytes = self.source.get(content.range.clone())?;
         let mut story = TextBoxStory {
             body: self.scope.story(bytes),
             ..Default::default()
         };
-        if let Some(inset) = holder.attr("inset") {
-            apply_vml_inset(&inset, &mut story);
-        }
-        let style = VmlStyle::parse(s.attr("style").unwrap_or_default(), &element(s));
-        story.v_align = style.v_align();
+        apply_text_place(s, &mut story);
         Some(Box::new(ShapeText {
             story,
             frame: None,
@@ -358,14 +385,18 @@ impl Vml<'_> {
     fn line(&self, s: &Node, kind: Option<&Node>) -> Option<ShapeLine> {
         let both = [Some(s), kind];
         let attr = |k: &str| both.iter().flatten().find_map(|n| n.attr(k));
-        let details = both.iter().flatten().find_map(|n| n.child("stroke"));
-        let detail = |k: &str| details.and_then(|d| d.attr(k));
+        /* Word's shape types say that their corners are sharp; a shape with
+        a stroke of its own (dashes) still has them. */
+        let strokes = || both.iter().flatten().filter_map(|n| n.child("stroke"));
+        let detail = |k: &str| strokes().find_map(|d| d.attr(k));
         let on = both
             .iter()
             .flatten()
             .find(|n| n.attr("stroked").is_some())
             .is_none_or(|n| n.on_vml("stroked", true))
-            && details.is_none_or(|d| d.on_vml("on", true));
+            && strokes()
+                .find(|d| d.attr("on").is_some())
+                .is_none_or(|d| d.on_vml("on", true));
         if !on {
             return None;
         }
@@ -432,6 +463,9 @@ impl Vml<'_> {
         }
         let kind = self.shape_type(s);
         if let Some(path) = vml_path::outline(s, kind) {
+            if let Some(kind) = kind {
+                self.scope.read_again(kind.range.len() + path.len());
+            }
             return ShapeGeometry::Custom(path);
         }
         /* A type the document never defined: Word knows it by its number. */
@@ -441,30 +475,21 @@ impl Vml<'_> {
     }
 
     /// `<v:line>`, `<v:polyline>`, `<v:curve>`: points in the units of the
-    /// space they stand in (`lengths`: CSS lengths). The box they span and
+    /// group they stand in (`lengths`: CSS lengths). The box they span and
     /// the outline inside it.
-    fn points(
-        &self,
-        s: &Node,
-        space: &Space,
-        lengths: bool,
-    ) -> Option<(ShapeGeometry, ShapeFrame)> {
+    fn points(&self, s: &Node, lengths: bool) -> Option<(ShapeGeometry, ShapeFrame)> {
         let number = |v: &str| {
             if lengths {
                 css_length_emu(v, 9_525.0, EMU_COORD, || element(s))
             } else {
-                v.trim()
-                    .parse::<f64>()
-                    .ok()
-                    .filter(|v| v.is_finite())
-                    .map(|v| v as i64)
+                v.trim().parse::<f64>().ok().map(units)
             }
         };
-        let _ = space;
         let pair = |k: &str, d: &str| -> Option<(i64, i64)> {
             let v = s.attr(k).unwrap_or_else(|| d.to_string());
-            let (x, y) = v.split_once(',').or_else(|| v.split_once(' '))?;
-            Some((number(x)?, number(y)?))
+            let (x, y) = places(&v);
+            let of = |v: &str| if v.is_empty() { Some(0) } else { number(v) };
+            Some((of(x)?, of(y)?))
         };
         let points: Vec<(i64, i64)> = if s.is("line") {
             vec![pair("from", "0,0")?, pair("to", "10,10")?]
@@ -523,15 +548,32 @@ fn span(values: impl Iterator<Item = i64> + Clone) -> Option<(i64, i64)> {
     Some((values.clone().min()?, values.max()?))
 }
 
-/// `"x,y"` (or with a space): two numbers.
+/// The two places of `"x,y"` (or `"x y"`); VML leaves a zero out: `",720"`.
+pub(super) fn places(v: &str) -> (&str, &str) {
+    let v = v.trim();
+    let (x, y) = v
+        .split_once(',')
+        .or_else(|| v.split_once(' '))
+        .unwrap_or((v, ""));
+    (x.trim(), y.trim())
+}
+
+/// `"x,y"`: two numbers.
 fn numbers(v: &str) -> Option<(i64, i64)> {
-    let mut parts = v
-        .split([',', ' '])
-        .filter(|p| !p.is_empty())
-        .map(|p| p.trim().parse::<f64>().ok().filter(|n| n.is_finite()));
-    let x = parts.next()?? as i64;
-    let y = parts.next().flatten().unwrap_or(0.0) as i64;
-    Some((x, y))
+    let of = |v: &str| {
+        if v.is_empty() {
+            return Some(0);
+        }
+        v.parse::<f64>().ok().map(units)
+    };
+    let (x, y) = places(v);
+    Some((of(x)?, of(y).unwrap_or(0)))
+}
+
+/// A number in the units of a group.
+fn units(v: f64) -> i64 {
+    /* Not a number is 0, as every cast of one. */
+    v.clamp(-MAX_UNITS, MAX_UNITS) as i64
 }
 
 /// A VML fraction: `0.5`, `50%` or `32768f` (65 536ths).

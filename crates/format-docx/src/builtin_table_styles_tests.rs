@@ -67,3 +67,30 @@ fn an_applied_builtin_survives_save_and_reopen() {
         doc.table_format(doc.table_at_path(&path).unwrap())
     );
 }
+
+/// A new table and a gallery style in a document of an Arabic Word: each of
+/// Word's styles stands in the file once, under the document's own id.
+#[test]
+fn a_localized_document_keeps_one_of_each_style() {
+    let path = BlockPath::top(0);
+    let doc = crate::read_docx(&crate::test_fixtures::localized_table_grid_docx())
+        .unwrap()
+        .document
+        .insert_table(path.clone(), 2, 2);
+    let style = |d: &DocumentTree| {
+        let t = d.table_at_path(&path).unwrap();
+        t.props.table_style_id.clone().unwrap()
+    };
+    assert_eq!(style(&doc), "a3");
+    let id = "GridTable4-Accent1";
+    let doc = doc.try_apply_table_style(&path, Some(id)).unwrap();
+    let bytes = crate::save_docx(&doc).unwrap();
+    let styles = part_text(&bytes, "word/styles.xml");
+    for name in ["Normal Table", "Table Grid", "Grid Table 4 Accent 1"] {
+        let name = format!("<w:name w:val=\"{name}\"/>");
+        assert_eq!(styles.matches(&name).count(), 1, "{name}");
+    }
+    let read = crate::read_docx(&bytes).unwrap().document;
+    assert_eq!(style(&read), id);
+    assert_eq!(read.table_styles[id].based_on.as_deref(), Some("a1"));
+}

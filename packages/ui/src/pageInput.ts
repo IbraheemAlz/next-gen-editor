@@ -8,18 +8,12 @@
  * knows (`cmd.goToPage`).
  */
 import type { PageCount } from '@nge/core';
+import { toWesternDigits } from './typedNumber';
 
 export type PageInput = { page: number } | { refusal: string };
 
 /** Far more pages than any document has; past it the number is not sent. */
 const PAGE_LIMIT = 1_000_000;
-
-/** The digits a person types: Western, Arabic (٣) or Persian / Urdu (۳). */
-function toWesternDigits(text: string): string {
-    return text.replace(/[\u0660-\u0669\u06F0-\u06F9]/g, (d) =>
-        String((d.codePointAt(0) ?? 0) & 0xf),
-    );
-}
 
 function pagesText(n: number): string {
     return n === 1 ? '1 page' : `${n} pages`;

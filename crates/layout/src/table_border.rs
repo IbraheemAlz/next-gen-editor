@@ -9,7 +9,9 @@
 //!   own — it is the top border of the next row — except where nothing
 //!   follows: under the last row of the table, or of the part of it above a
 //!   page break. [`TableRowBox::border_below`] is that room and
-//!   [`close_last_row`] adds it.
+//!   [`close_last_row`] adds it. A page break also puts a row under another
+//!   one (a repeated header row) or under none: `TableRowBox::stand_under`
+//!   gives it the room of the line drawn there.
 //! * A vertical line is centred on its grid line and makes no column wider;
 //!   the text beside it starts at the cell margin or at the line's edge,
 //!   whichever is further in ([`cell_inset`]).
@@ -25,8 +27,8 @@
 //! # Lines
 //!
 //! [`table_border_pieces`] paints the whole grid at once, because the lines
-//! cross: both cells beside a line name a stroke and the thicker one is
-//! drawn, once. A horizontal line owns every junction and runs from the
+//! cross: both cells beside a line name a stroke and one of them is drawn,
+//! once (`outranks`). A horizontal line owns every junction and runs from the
 //! outer edge of the first vertical line to the outer edge of the last one;
 //! the vertical lines fill the space between. Of a compound border, the
 //! line nearest to a cell closes a rectangle around that cell, the first
@@ -35,8 +37,9 @@
 //! the gaps between them.
 
 use crate::border_paint::{BorderPiece, BorderUnits, Profile, border_thickness};
-use crate::boxes::{TableBox, TableRowBox};
+use crate::boxes::{Point, TableBox, TableRowBox};
 use engine::{BorderStroke, VMergeRole};
+use std::cmp::Ordering;
 
 /// The room `edge` takes across itself, in layout units at `scale` units
 /// per point: nothing for no border and for `none`.
@@ -50,6 +53,23 @@ pub fn border_room(edge: &Option<BorderStroke>, scale: f32) -> f32 {
 /// the half of the `line` that stands inside the cell when that is more.
 pub fn cell_inset(margin: f32, line: f32) -> f32 {
     margin.max(line / 2.0)
+}
+
+/// Whether `new` is drawn on a line for which an earlier cell (in reading
+/// order) names `old`: the thicker one, then the darker one, then the
+/// earlier one (the last two as in ECMA-376 §17.4.66). Compared without the
+/// painter's minimum width, which makes unequal thin lines equal on the
+/// screen but not in the PDF.
+fn outranks(new: &BorderStroke, old: &BorderStroke) -> bool {
+    let thick = |s| border_thickness(s, BorderUnits::layout(1.0));
+    let light = |s: &BorderStroke| {
+        let [r, g, b, _] = s.color.unwrap_or([0, 0, 0, 255]).map(u32::from);
+        r + b + 2 * g
+    };
+    match thick(new).total_cmp(&thick(old)) {
+        Ordering::Equal => light(new) < light(old),
+        o => o == Ordering::Greater,
+    }
 }
 
 impl TableRowBox {
@@ -73,6 +93,42 @@ impl TableRowBox {
             for c in &mut self.cells {
                 c.size.height += room;
                 c.padding_bottom += room;
+            }
+        }
+    }
+
+    /// A page break put the row under `above`, a repeated header row, or
+    /// under nothing: give it the room of the line that is drawn there, not
+    /// of the one it was laid out with. An `exact` height holds its border,
+    /// so only the text moves, unless `vAlign` put it that much lower
+    /// already.
+    pub(crate) fn stand_under(&mut self, above: Option<&TableRowBox>, scale: f32) {
+        let line = self
+            .cells
+            .iter()
+            .filter(|c| !matches!(c.v_merge, VMergeRole::Continue))
+            .map(|c| border_room(&c.borders.top, scale))
+            .fold(above.map_or(0.0, |r| r.border_below), f32::max);
+        let more = line - self.border_above;
+        self.border_above = line;
+        if more == 0.0 {
+            return;
+        }
+        let grows = if self.exact_height { 0.0 } else { more };
+        self.size.height += grows;
+        for c in &mut self.cells {
+            c.size.height += grows;
+            c.padding_top += more;
+            let lead = c
+                .content
+                .first()
+                .map_or(0.0, |b| b.origin().y - b.flow_spacing().0);
+            if self.exact_height && lead > 0.0 {
+                for b in &mut c.content {
+                    let Point { x, y } = b.origin();
+                    let y = y - more.min(lead);
+                    b.set_origin(Point { x, y });
+                }
             }
         }
     }
@@ -201,13 +257,11 @@ impl<'a> Grid<'a> {
             xs,
             ys,
         };
-        /* The stroke of a line two cells share: the thicker one, the later
-        cell's between equals. */
         let put = |slot: &mut Option<(&'a BorderStroke, Profile)>,
                    edge: &'a Option<BorderStroke>| {
             if let Some(s) = edge
                 && let Some(p) = Profile::new(s, units)
-                && slot.as_ref().is_none_or(|(_, old)| p.total >= old.total)
+                && slot.as_ref().is_none_or(|(old, _)| outranks(s, old))
             {
                 *slot = Some((s, p));
             }

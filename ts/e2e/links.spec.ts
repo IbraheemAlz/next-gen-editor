@@ -2,7 +2,7 @@
  * them: the real keyboard, the real mouse, File -> Save. `__dispatch` only
  * places the caret and reads back. No test loads a real site. */
 import { test, expect, type Page } from '@playwright/test';
-import { boot, documentText, settle } from './helpers/editor';
+import { boot, burst, documentText, settle } from './helpers/editor';
 import { documentXml, protectionSettingsXml, storedDocx, stylesXml } from './helpers/docx';
 import { partXml, saveThroughFileMenu } from './helpers/review';
 import { RED, clickRect, insertPng, waitForImages } from './helpers/images';
@@ -121,6 +121,24 @@ test('keys typed right behind Ctrl+K land in the address box (#846)', async ({ p
     expect(/<w:hyperlink [^>]*>(.*?)<\/w:hyperlink>/.exec(xml)?.[1]).toContain('Some</w:t>');
 });
 
+test('the dialog still inserts after the engine restarted under it (#846)', async ({ page }) => {
+    test.setTimeout(60_000);
+    await open(page, p('Some text'), 'Some text');
+    await caretRectAt(page, block(0), 9);
+    await page.locator('textarea[data-nge-hidden-input]').focus();
+    /* The key before Ctrl+K stops the engine: what the dialog asks it when it
+       opens is never answered. */
+    await page.evaluate(() => (window as any).__engineClient.armTrap(1));
+    await burst(page, ['x', { key: 'k', code: 'KeyK', ctrl: true }]);
+    await page.waitForFunction(() => (window as any).__recovered === true, undefined, {
+        timeout: 30_000,
+    });
+    await address(page).fill('example.com');
+    await address(page).press('Enter');
+    await expect(modal(page)).toHaveCount(0);
+    expect(await documentText(page)).toContain('example.com');
+});
+
 test('an address no editor opens is refused with a message; Escape leaves the text alone (#846)', async ({
     page,
 }) => {
@@ -165,6 +183,8 @@ test('a click on a link shows its card: the full address, copy, edit, remove (#8
     await expect
         .poll(() => page.evaluate(() => navigator.clipboard.readText()))
         .toBe('https://example.com/old');
+    /* The next key is the document's. */
+    await expect(page.locator('textarea[data-nge-hidden-input]')).toBeFocused();
 
     /* Escape hides it, a click elsewhere too. */
     await page.keyboard.press('Escape');

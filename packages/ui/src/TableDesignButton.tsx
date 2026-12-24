@@ -11,6 +11,7 @@ import {
     createEffect,
     createSignal,
     For,
+    Index,
     onCleanup,
     Show,
     type Component,
@@ -81,11 +82,11 @@ export const TableDesignButton: Component = () => {
             const over = Math.max(0, box.right - window.innerWidth) + Math.min(0, box.left);
             panel.style.translate = `${-over}px`;
         }
-        const tile =
-            panel?.querySelector<HTMLElement>('.nge-tdesign__tile[aria-pressed="true"]') ??
-            panel?.querySelector<HTMLElement>('.nge-tdesign__tile');
-        tile?.focus();
+        focusTile();
     };
+    /** The one tile in the tab sequence: the table's style, else the first. */
+    const focusTile = () =>
+        panel?.querySelector<HTMLElement>('.nge-tdesign__tile[tabindex="0"]')?.focus();
     const close = (focusTrigger: boolean) => {
         setOpen(false);
         if (focusTrigger) trigger?.focus();
@@ -107,6 +108,13 @@ export const TableDesignButton: Component = () => {
         if (!t) return;
         await cmd.applyTableStyle(t.table_path, styleId);
         await refresh(gallery()?.accent);
+    };
+    const clear = async (button: HTMLButtonElement) => {
+        await apply(undefined);
+        /* A table without a style disables the button, and a disabled button
+           loses the focus: the panel would not hear the next key. */
+        const at = document.activeElement;
+        if (button.disabled && (at === button || at === document.body)) focusTile();
     };
     const recolour = async (accent: number) => {
         await refresh(accent);
@@ -234,24 +242,27 @@ export const TableDesignButton: Component = () => {
                                     <div role="group" aria-label={s.label}>
                                         <div class="nge-tdesign__heading">{s.label}</div>
                                         <div class="nge-tdesign__tiles">
-                                            <For each={tiles(s.section)}>
+                                            {/* By place: every choice brings the
+                                                tiles anew, and a button made
+                                                anew has lost the focus. */}
+                                            <Index each={tiles(s.section)}>
                                                 {(tile) => (
                                                     <button
                                                         class="nge-tdesign__tile"
                                                         type="button"
-                                                        aria-label={tile.name}
-                                                        title={tile.name}
-                                                        aria-pressed={table()?.style_id === tile.id}
-                                                        tabIndex={inTabOrder(tile) ? 0 : -1}
-                                                        onClick={() => void apply(tile.id)}
+                                                        aria-label={tile().name}
+                                                        title={tile().name}
+                                                        aria-pressed={table()?.style_id === tile().id}
+                                                        tabIndex={inTabOrder(tile()) ? 0 : -1}
+                                                        onClick={() => void apply(tile().id)}
                                                     >
                                                         <TableStylePreview
-                                                            tile={tile}
+                                                            tile={tile()}
                                                             rtl={table()?.bidi_visual ?? false}
                                                         />
                                                     </button>
                                                 )}
-                                            </For>
+                                            </Index>
                                         </div>
                                     </div>
                                 </Show>
@@ -263,7 +274,7 @@ export const TableDesignButton: Component = () => {
                         type="button"
                         disabled={table()?.style_id === undefined}
                         title="Remove the table style"
-                        onClick={() => void apply(undefined)}
+                        onClick={(e) => void clear(e.currentTarget)}
                     >
                         Clear
                     </button>

@@ -578,7 +578,8 @@ pub enum PdfWarning {
     NonFiniteGeometry { count: usize },
     /// Issue #856 — `count` see-through fills or lines of drawings were
     /// written opaque, mixed with the paper: PDF/A-1b and PDF/X-3 allow no
-    /// transparency, so what lies under them is hidden.
+    /// transparency, so what lies under them is hidden. One with nothing
+    /// under it (a watermark) looks the same and is not counted (#1021).
     TransparencyFlattened { count: usize },
     /// Issue #711 — a tagged export's picture has no alternate text in the
     /// document (`<wp:docPr descr>`), so its `/Alt` is the generic
@@ -746,7 +747,7 @@ pub fn export_pdf_document(
     for page in pages {
         color_glyphs::for_each_run(page, &mut |run| {
             let text = color_glyphs::text_font(run, fonts).into_iter();
-            for font in text.chain(formula::fonts(run).map(String::as_str)) {
+            for font in text.chain(formula::fonts(run, fonts).map(String::as_str)) {
                 if !used.iter().any(|u| u == font) {
                     used.push(font.to_string());
                 }
@@ -802,9 +803,15 @@ pub fn export_pdf_document(
     ids naming the same picture share one XObject), and allocated AFTER
     every pre-existing object so image-free output is byte-identical. */
     let mut report = PdfExportReport::default();
+    /* A document has one page colour (issue #860). */
+    let paper = pages
+        .first()
+        .and_then(|page| page.decor.background)
+        .filter(|_| options.page_background)
+        .unwrap_or([255; 3]);
     let alpha_mode = match profile {
         PdfProfile::Plain | PdfProfile::A2u | PdfProfile::Ua1 => AlphaMode::SoftMask,
-        PdfProfile::A1b | PdfProfile::X3 => AlphaMode::FlattenOnWhite,
+        PdfProfile::A1b | PdfProfile::X3 => AlphaMode::Flatten(paper),
     };
     let page_rels: Vec<Vec<Cow<'_, str>>> = pages.iter().map(page_image_rels).collect();
     let mut image_names: HashMap<String, String> = HashMap::new();
@@ -838,8 +845,12 @@ pub fn export_pdf_document(
             image_names.insert(key.to_string(), existing.resource.clone());
             continue;
         }
-        let prepared = image::prepare(&blob.data, &blob.content_type, alpha_mode, !conformant)
-            .and_then(|img| {
+        let alpha = match alpha_mode {
+            AlphaMode::Flatten(paper) if washed => AlphaMode::Flatten(paper.map(before_washout)),
+            mode => mode,
+        };
+        let prepared =
+            image::prepare(&blob.data, &blob.content_type, alpha, !conformant).and_then(|img| {
                 if img.encoding == ImageEncoding::Raw {
                     decoded_pixels += u64::from(img.width) * u64::from(img.height);
                     if decoded_pixels > max_pixels {
@@ -931,9 +942,10 @@ pub fn export_pdf_document(
         glyph). */
         let sem_ctx = semantic::SemCtx::new(semantics, para_texts, !pdfx, tagged);
         let notes = RefCell::new(TextNotes::default());
-        let drawings = RefCell::new(drawing::DrawingResources::new(
-            alpha_mode == AlphaMode::FlattenOnWhite,
-        ));
+        let drawings = RefCell::new(drawing::DrawingResources::new(matches!(
+            alpha_mode,
+            AlphaMode::Flatten(_)
+        )));
         let res = Res {
             fonts: &font_objs,
             images: &image_names,
@@ -1393,6 +1405,15 @@ fn image_key<'a>(rel_id: &'a str, framing: &engine::ImageFraming) -> Cow<'a, str
     }
 }
 
+/// The sample a washed-out picture's `/Decode` turns into `v`: the paper in a
+/// flattened picture must come out in its own colour. A page darker than the
+/// washout can make anything keeps the darkest there is.
+fn before_washout(v: u8) -> u8 {
+    let pale = engine::WASHOUT_STRENGTH;
+    let sample = (f32::from(v) / 255.0 - (1.0 - pale)) / pale;
+    (sample.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
 /// Issue #121 — relationship ids of every image `build_page_content` can
 /// paint on `page`, in paint-walk order (duplicates kept; callers dedupe):
 /// inline image glyphs in the body, header/footer bands, note bands and
@@ -1575,6 +1596,7 @@ fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
     /* Issue #83 / #121 — the behind-text float group (pictures + text
     boxes, z-ordered) paints first (scene.rs order). */
     emit_floats(&mut content, page, true, res);
+    res.drawings.borrow_mut().begin_text();
     /* Issue #328 — a `w:zOrder="back"` page border under everything. */
     if let Some(b) = page.decor.borders.as_ref().filter(|b| b.behind) {
         decoration_pass(&mut content, res, |c| emit_page_borders(c, page_h, b));
@@ -1884,6 +1906,10 @@ fn emit_float_group(
                 if let Some(sem) = res.sem {
                     sem.figure_end(content, mark);
                 }
+                let (at, size) = f.painted_rect();
+                let (x, y) = (base_x + at.x, page_h - (base_y + at.y));
+                let rect = [x, y - size.height, x + size.width, y];
+                res.drawings.borrow_mut().cover(rect);
             }
         }
         if band.is_some() {
@@ -2064,6 +2090,9 @@ fn emit_text_box(
         content.restore_state();
         artifact_end(content, res);
     }
+    /* Not before its own shape: that one lies over what was there. */
+    let covered = [x, pdf_y, x + w, pdf_y + h];
+    res.drawings.borrow_mut().cover(covered);
     if let Some((origin, _)) = f.text_box_content_rect() {
         let (cx, cy) = (base_x + origin.x, base_y + origin.y);
         content.save_state();
@@ -3025,16 +3054,7 @@ fn emit_table_text(
     for row in &t.rows {
         let row_x = tx + row.origin.x;
         let row_y = ty + row.origin.y;
-        /* Issue #360 — a header row repeated on a continuation page is a
-        pagination artifact in a tagged export (its text was tagged where
-        the row first appeared). */
-        let repeated = row.header
-            && res.sem.is_some_and(|sem| {
-                row.cells
-                    .iter()
-                    .find_map(|c| first_paragraph_id(&c.content))
-                    .is_some_and(|id| sem.already_tagged_before(id))
-            });
+        let repeated = row.header && res.sem.is_some_and(|sem| repeats_a_row(row, sem));
         if repeated {
             artifact_begin(content, res, ArtifactKind::Pagination);
         }
@@ -3073,14 +3093,20 @@ fn emit_table_text(
     }
 }
 
-/// Issue #360 — the source id of the first paragraph in `blocks` (depth
-/// first through nested tables).
-fn first_paragraph_id(blocks: &[LayoutBlock]) -> Option<u32> {
-    let mut first = None;
-    for_each_paragraph(blocks, &mut |p: &ParagraphBox| {
-        first.get_or_insert(p.source_paragraph_id);
-    });
-    first
+/// Issue #360 — whether the table header row `row` is the copy a
+/// continuation page opens with: a pagination artifact in a tagged export,
+/// its content was tagged where the row first appeared. Any paragraph of it
+/// tells, not only the first (issue #991): that one is empty in a table with
+/// row headings, and in the cell a vertical merge goes on through.
+fn repeats_a_row(row: &layout::TableRowBox, sem: &semantic::SemCtx<'_>) -> bool {
+    let mut before = false;
+    for cell in &row.cells {
+        for_each_paragraph(&cell.content, &mut |p: &ParagraphBox| {
+            let id = p.source_paragraph_id;
+            before |= id != ParagraphBox::NO_SOURCE_ID && sem.already_tagged_before(id);
+        });
+    }
+    before
 }
 
 /// Issue #169 — emit one cell's content blocks, clipped to the cell rect
@@ -3662,6 +3688,7 @@ mod tests {
             cant_split: false,
             source_row: 0,
             exact_height: false,
+            border_above: 0.0,
             border_below: 0.0,
             closed: false,
         };
@@ -3780,6 +3807,7 @@ mod tests {
                 cant_split: false,
                 source_row: 0,
                 exact_height: false,
+                border_above: 0.0,
                 border_below: 0.0,
                 closed: false,
             };
@@ -3887,6 +3915,7 @@ mod tests {
                 cant_split: exact,
                 source_row: 0,
                 exact_height: exact,
+                border_above: 0.0,
                 border_below: 0.0,
                 closed: false,
             };
@@ -4010,6 +4039,7 @@ mod tests {
                 cant_split: false,
                 source_row: 0,
                 exact_height: false,
+                border_above: 0.0,
                 border_below: 0.0,
                 closed: false,
             };
@@ -5606,6 +5636,7 @@ mod tests {
                 cant_split: false,
                 source_row: i as u32,
                 exact_height: false,
+                border_above: 0.0,
                 border_below: 0.0,
                 closed: false,
             })
@@ -5732,6 +5763,7 @@ mod tests {
                 cant_split: false,
                 source_row: i,
                 exact_height: false,
+                border_above: 0.0,
                 border_below: 0.0,
                 closed: false,
             }

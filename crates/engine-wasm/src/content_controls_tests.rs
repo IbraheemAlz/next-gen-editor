@@ -1069,3 +1069,334 @@ fn typing_over_the_edge_of_a_block_control_stays_on_its_side() {
     e.undo.push(accepted);
     assert_eq!(saved_control(&mut e, "1013"), Some(both));
 }
+
+fn bookmark(e: &mut Engine, i: usize, name: &str) {
+    select(e, i, 0, 3);
+    let evt = apply(e, Command::AddBookmark { name: name.into() });
+    assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
+}
+
+fn reference(name: &str) -> Command {
+    Command::InsertReference {
+        bookmark: Some(name.into()),
+        at: None,
+        content: bridge::ReferenceContent::Text,
+        link: true,
+    }
+}
+
+fn caption(picture: Option<BridgeLogicalPos>) -> Command {
+    Command::InsertCaption {
+        label: "Figure".into(),
+        text: String::new(),
+        number: bridge::CaptionNumber::Arabic,
+        above: false,
+        without_label: false,
+        picture,
+    }
+}
+
+fn drop_cap(i: usize, at: usize) -> Command {
+    Command::SetDropCap {
+        at: bpos_top(i as u32, at as u32),
+        drop_cap: bridge::BridgeDropCap {
+            kind: bridge::DropCapKind::Dropped,
+            lines: 3,
+            distance_pt: 0.0,
+            font_family: None,
+        },
+        measured: None,
+    }
+}
+
+fn picture(i: usize, at: usize) -> Command {
+    Command::InsertImage {
+        at: bpos_top(i as u32, at as u32),
+        image: BridgeImageBlob {
+            mime: "image/png".into(),
+            bytes: vec![0x89, b'P', b'N', b'G'],
+            width: 4,
+            height: 4,
+        },
+        fit: ImageFit::Original,
+    }
+}
+
+/// Issues #865 / #866 — captions, references, tables of contents, drop caps
+/// and character styles change locked content as typing does.
+#[test]
+fn locked_content_refuses_everything_that_is_put_in() {
+    let mut e = open("");
+    bookmark(&mut e, line::END, "Place");
+    lock_notes(&mut e, "contentLocked");
+    let source = saved(&mut e);
+    let n = line::NOTES;
+    for (what, cmd) in [
+        ("caption", caption(None)),
+        ("reference", reference("Place")),
+        ("drop cap", drop_cap(n, 4)),
+        ("picture", picture(n, 4)),
+        (
+            "table of figures",
+            Command::InsertTableOfFigures {
+                label: "Figure".into(),
+                with_number: true,
+            },
+        ),
+        (
+            "contents",
+            Command::InsertToc {
+                at: bpos_top(n as u32, 4),
+                switches: Default::default(),
+            },
+        ),
+    ] {
+        place(&mut e, n, 4);
+        let evt = apply(&mut e, cmd);
+        assert_eq!(
+            refusal(&evt),
+            Some(ErrorKind::ControlContentLocked),
+            "{what}"
+        );
+    }
+    select(&mut e, n, 0, 5);
+    let style = Command::ApplyCharacterStyle {
+        range: None,
+        style_id: Some("Strong".into()),
+    };
+    assert_eq!(
+        refusal(&apply(&mut e, style)),
+        Some(ErrorKind::ControlContentLocked)
+    );
+    assert_eq!(saved(&mut e), source, "nothing was changed");
+    /* Beside the control all of it goes. */
+    place(&mut e, line::RED, 0);
+    for cmd in [
+        caption(None),
+        reference("Place"),
+        picture(line::RED, 0),
+        drop_cap(line::END + 1, 4),
+    ] {
+        let evt = apply(&mut e, cmd);
+        assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
+    }
+}
+
+/// What takes the place of the selection cannot take a locked control away
+/// with it.
+#[test]
+fn a_selection_with_a_locked_control_is_not_replaced() {
+    let len = CONTROL_TEXTS[line::FIXED].len();
+    let mut e = open("");
+    bookmark(&mut e, line::END, "Place");
+    let source = saved(&mut e);
+    for (what, cmd) in [
+        ("line", Command::InsertHorizontalLine),
+        ("reference", reference("Place")),
+        ("picture", picture(line::FIXED, len)),
+        (
+            "page break",
+            Command::InsertPageBreak {
+                at: bpos_top(line::FIXED as u32, len as u32),
+            },
+        ),
+    ] {
+        select(&mut e, line::FIXED, 0, len);
+        let evt = apply(&mut e, cmd);
+        assert_eq!(refusal(&evt), Some(ErrorKind::ControlLocked), "{what}");
+    }
+    assert_eq!(saved(&mut e), source, "nothing was changed");
+}
+
+/// A temporary control goes with the first thing put into it, text or not.
+#[test]
+fn a_temporary_control_goes_with_whatever_is_put_in() {
+    for (what, cmd) in [
+        ("reference", reference("Place")),
+        ("line", Command::InsertHorizontalLine),
+        (
+            "picture",
+            picture(line::ONCE, CONTROL_TEXTS[line::ONCE].len()),
+        ),
+    ] {
+        let mut e = open("");
+        bookmark(&mut e, line::END, "Place");
+        let c = control(&place(&mut e, line::ONCE, 9));
+        assert!(c.placeholder, "{c:?}");
+        let evt = apply(&mut e, cmd);
+        assert!(outside(&evt), "{what}: {evt:?}");
+        let xml = saved(&mut e);
+        assert!(!xml.contains("<w:id w:val=\"1010\"/>"), "{what}");
+        assert!(!text(&e, line::ONCE).contains("Type here"), "{what}");
+    }
+}
+
+/// A reference put in over the prompt of a control is its text, without the
+/// prompt's look.
+#[test]
+fn a_reference_replaces_the_prompt_of_a_control() {
+    let mut e = open("");
+    bookmark(&mut e, line::END, "Place");
+    let c = control(&place(&mut e, line::NAME, 9));
+    assert!(c.placeholder);
+    let depth = e.undo.depth();
+    let c = control(&apply(&mut e, reference("Place")));
+    assert!(!c.placeholder, "{c:?}");
+    assert_eq!(text(&e, line::NAME), "Name: The (required)");
+    assert_eq!(e.undo.depth(), depth + 1);
+    let xml = saved(&mut e);
+    let name = sdt(&xml, 1007);
+    assert!(
+        name.contains("REF Place") && name.contains(">The<"),
+        "{name}"
+    );
+    assert!(
+        !name.contains("showingPlcHdr") && !name.contains("PlaceholderText"),
+        "{name}"
+    );
+}
+
+/// A control inside a line is in one paragraph: no drop cap takes the first
+/// letter out of it.
+#[test]
+fn a_drop_cap_does_not_cut_a_control_apart() {
+    let control = "<w:sdt><w:sdtPr><w:id w:val=\"5\"/></w:sdtPr><w:sdtContent>\
+                   <w:r><w:t>Once</w:t></w:r></w:sdtContent></w:sdt>";
+    let run = |t: &str| format!("<w:r><w:t xml:space=\"preserve\">{t}</w:t></w:r>");
+    let body = format!(
+        "<w:p>{control}{}</w:p><w:p>{}{control}</w:p>",
+        run(" upon a time."),
+        run("It was "),
+    );
+    let mut e = open_docx(format_docx::test_fixtures::docx_with_body(&body));
+    let source = saved(&mut e);
+    let shown = |evt: &Event| match evt {
+        Event::SelectionChanged { drop_cap, .. } => drop_cap.is_some(),
+        other => panic!("{other:?}"),
+    };
+    assert!(!shown(&place(&mut e, 0, 6)), "the menu says so");
+    let evt = apply(&mut e, drop_cap(0, 6));
+    assert_eq!(refusal(&evt), Some(ErrorKind::InvalidArgument));
+    assert_eq!(saved(&mut e), source);
+    assert!(shown(&place(&mut e, 1, 2)));
+    apply(&mut e, drop_cap(1, 2));
+    assert_eq!(
+        (text(&e, 1), text(&e, 2)),
+        ("I".into(), "t was Once".into())
+    );
+    assert!(sdt(&saved(&mut e), 5).contains(">Once<"));
+}
+
+/// Word keeps a table of contents in a control of its own. Built again, it is
+/// still in there, whatever the number of its lines and wherever its field
+/// ends.
+#[test]
+fn a_table_of_contents_is_built_again_inside_its_control() {
+    let run = |t: &str| format!("<w:r><w:t xml:space=\"preserve\">{t}</w:t></w:r>");
+    let heading = |t: &str| {
+        format!(
+            "<w:p><w:pPr><w:outlineLvl w:val=\"0\"/></w:pPr>{}</w:p>",
+            run(t)
+        )
+    };
+    let fld = |kind: &str| format!("<w:r><w:fldChar w:fldCharType=\"{kind}\"/></w:r>");
+    let begin = format!(
+        "{}<w:r><w:instrText xml:space=\"preserve\"> TOC \\u </w:instrText></w:r>{}",
+        fld("begin"),
+        fld("separate"),
+    );
+    let end = fld("end");
+    for (what, lines) in [
+        (
+            "a line of its own holds the end",
+            format!("<w:p>{begin}{}</w:p><w:p>{end}</w:p>", run("old")),
+        ),
+        (
+            "the last entry holds the end",
+            format!(
+                "<w:p>{begin}{}</w:p><w:p>{}{end}</w:p>",
+                run("old"),
+                run("older")
+            ),
+        ),
+        ("one line", format!("<w:p>{begin}{}{end}</w:p>", run("old"))),
+    ] {
+        let body = format!(
+            "<w:p>{}</w:p><w:sdt><w:sdtPr><w:id w:val=\"9\"/><w:docPartObj>\
+             <w:docPartGallery w:val=\"Table of Contents\"/><w:docPartUnique/></w:docPartObj>\
+             </w:sdtPr><w:sdtContent><w:p>{}</w:p>{lines}</w:sdtContent></w:sdt>{}{}{}",
+            run("Title"),
+            run("Contents"),
+            heading("One"),
+            heading("Two"),
+            heading("Three"),
+        );
+        let mut e = open_docx(format_docx::test_fixtures::docx_with_body(&body));
+        let evt = apply(&mut e, Command::UpdateFields);
+        assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
+        let held = saved_control(&mut e, "9").expect(what);
+        let entries: Vec<&str> = held.lines().filter(|l| !l.is_empty()).collect();
+        assert_eq!(entries, ["Contents", "One1", "Two1", "Three1"], "{what}");
+        /* Fewer lines than before. */
+        let last = e.undo.current().blocks.len() - 1;
+        select(&mut e, last, 0, "Three".len());
+        delete(&mut e, true);
+        apply(&mut e, Command::UpdateFields);
+        let held = saved_control(&mut e, "9").expect(what);
+        let entries: Vec<&str> = held.lines().filter(|l| !l.is_empty()).collect();
+        assert_eq!(entries, ["Contents", "One1", "Two1"], "{what}");
+    }
+}
+
+/// A table of contents put in inside a control is in it, one put in beside
+/// it is not.
+#[test]
+fn a_new_table_of_contents_goes_where_the_caret_is() {
+    let mut e = open("");
+    let both = [CONTROL_TEXTS[line::NOTES], CONTROL_TEXTS[line::NOTES + 1]];
+    for (i, at, inside) in [
+        (line::NOTES, 5, true),
+        (line::NOTES + 1, 0, true),
+        (line::RED, 0, false),
+        (line::NOTES + 2, 0, false),
+    ] {
+        place(&mut e, i, at);
+        let toc = Command::InsertToc {
+            at: bpos_top(i as u32, at as u32),
+            switches: Default::default(),
+        };
+        let evt = apply(&mut e, toc);
+        assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
+        let held = saved_control(&mut e, "1013").expect("the control");
+        let case = format!("at {i}, {at}: {held}");
+        assert_eq!(held.contains("No table of contents"), inside, "{case}");
+        let rest: String = held.lines().filter(|l| !l.contains("No table")).collect();
+        assert_eq!(rest, both.concat(), "{case}");
+        apply(&mut e, Command::Undo);
+    }
+}
+
+/// Text composed over a prompt looks like the text it becomes, not like the
+/// prompt.
+#[test]
+fn a_composition_over_a_prompt_looks_like_its_commit() {
+    use composition_style_tests::commits_unchanged;
+    let mut e = open("");
+    place(&mut e, line::NAME, 9);
+    commits_unchanged(&mut e, "Sara", "a control in a line");
+    assert_eq!(text(&e, line::NAME), "Name: Sara (required)");
+    /* The control around a paragraph. */
+    let around = "<w:sdt><w:sdtPr><w:rPr><w:b/><w:color w:val=\"C00000\"/></w:rPr>\
+                   <w:id w:val=\"5\"/><w:showingPlcHdr/></w:sdtPr><w:sdtContent>\
+                   <w:p><w:r><w:rPr><w:color w:val=\"808080\"/></w:rPr>\
+                   <w:t>Your name</w:t></w:r></w:p></w:sdtContent></w:sdt><w:p/>";
+    let mut e = open_docx(format_docx::test_fixtures::docx_with_body(around));
+    let c = control(&place(&mut e, 0, 3));
+    assert!(c.placeholder && c.block, "{c:?}");
+    commits_unchanged(&mut e, "Sara", "a control around a paragraph");
+    let look = e.undo.current().nth_paragraph(0).expect("it").style_at(0);
+    assert_eq!(
+        (look.bold, look.color),
+        (Some(true), Some([192, 0, 0, 255]))
+    );
+}

@@ -107,6 +107,12 @@ fn control_style(c: &PlacedControl) -> SpanStyle {
     glossary::control_run_style(c.control.run_props.as_deref())
 }
 
+/// The look of text composed over `[start, end)` of `p` when that is a
+/// prompt, as [`placeholder_replacement_style`] gives it to the commit.
+pub(crate) fn prompt_text_style(p: &engine::Paragraph, start: u32, end: u32) -> Option<SpanStyle> {
+    cc::prompt_control(p, start, end).map(|c| glossary::control_run_style(c.run_props.as_deref()))
+}
+
 /// The look of text that replaces the selected placeholder `[start, end)`.
 pub(crate) fn placeholder_replacement_style(
     doc: &DocumentTree,
@@ -153,25 +159,6 @@ fn items(entries: &[cc::ListEntry]) -> Vec<ControlItem> {
 /// Whether the edit puts anything in.
 fn inserts(edit: &engine::FormEdit) -> bool {
     !matches!(edit, engine::FormEdit::Text { inserts: false })
-}
-
-/// The commands that change what the caret or the selection is in, beside
-/// typing and run formatting: refused in locked content.
-fn edits_at_selection(cmd: &Command) -> bool {
-    matches!(
-        cmd,
-        Command::InsertImage { .. }
-            | Command::InsertTable { .. }
-            | Command::InsertTableAtCaret { .. }
-            | Command::InsertField { .. }
-            | Command::SetFieldInstruction { .. }
-            | Command::InsertFootnote { .. }
-            | Command::InsertEndnote { .. }
-            | Command::InsertTextBox { .. }
-            | Command::InsertPageBreak { .. }
-            | Command::InsertSectionBreak { .. }
-            | Command::InsertHorizontalLine
-    )
 }
 
 impl Engine {
@@ -595,14 +582,52 @@ impl Engine {
                 })
             }
             ProtectionClass::Text => self.control_text_gate(cmd),
-            ProtectionClass::Other if edits_at_selection(cmd) => {
-                let caret = self.selection.as_ref()?.caret.clone();
-                let at = to_engine_pos(caret);
-                let why = self.with_selection_doc(|d| d.control_refusal(&at, &at, true))?;
+            ProtectionClass::Other => {
+                let (start, end) = self.insertion_range(cmd)?;
+                let why = self.with_selection_doc(|d| {
+                    let at = |p| to_engine_pos(clamp_pos(d, p));
+                    d.control_refusal(&at(start), &at(end), true)
+                })?;
                 Some(self.refuse_control_edit(cmd.kind().name(), Some(cmd), why))
             }
             _ => None,
         }
+    }
+
+    /// What a command that is no typing takes the place of when it puts
+    /// something in: the selection, as typing does, or nothing (the range is
+    /// empty). `None`: it puts nothing in.
+    fn insertion_range(&self, cmd: &Command) -> Option<(BridgeLogicalPos, BridgeLogicalPos)> {
+        let selection = self.selection.as_ref();
+        let selected = || selection.map(|s| ordered(s.anchor.clone(), s.caret.clone()));
+        let at = match cmd {
+            Command::InsertHorizontalLine | Command::InsertReference { .. } => return selected(),
+            Command::InsertPageBreak { at } => match selected() {
+                Some((start, end)) if start != end => return Some((start, end)),
+                _ => at.clone(),
+            },
+            Command::InsertImage { at, .. } => match selected() {
+                Some((start, end)) if start == *at || end == *at => return Some((start, end)),
+                _ => at.clone(),
+            },
+            Command::InsertField { at, .. }
+            | Command::SetFieldInstruction { at, .. }
+            | Command::InsertFootnote { at }
+            | Command::InsertEndnote { at }
+            | Command::InsertTextBox { at, .. }
+            | Command::InsertSectionBreak { at, .. }
+            | Command::InsertToc { at, .. }
+            | Command::InsertCaption {
+                picture: Some(at), ..
+            }
+            | Command::SetDropCap { at, .. } => at.clone(),
+            Command::InsertTable { .. }
+            | Command::InsertTableAtCaret { .. }
+            | Command::InsertCaption { .. }
+            | Command::InsertTableOfFigures { .. } => selection?.caret.clone(),
+            _ => return None,
+        };
+        Some((at.clone(), at))
     }
 
     /// Making, changing or removing a link acts on the link the caret
@@ -666,8 +691,7 @@ impl Engine {
             return (new, None);
         };
         let (tree, placed) = self.settle_controls(&old, tree, caret);
-        let blocks = tree.blocks.iter().cloned().collect();
-        (write_story(&new, &part, blocks), placed)
+        (write_story(&new, &part, &tree), placed)
     }
 
     /// Text typed (committed, pasted) over the beginning of a run-level

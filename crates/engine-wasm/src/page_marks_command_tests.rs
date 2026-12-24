@@ -117,14 +117,19 @@ fn a_watermark_replaces_the_old_one_in_every_header() {
     run(&mut e, set);
     assert_eq!(e.undo_depth(), depth + 1, "the same one is no step");
 
-    /* Every header kept its text and has the new one, once. */
+    /* Every header kept its text and has the new one, once; the first
+    section, which had no header for a first page, got one. */
+    let texts = |marks: &[(String, String)]| {
+        let texts = marks.iter().filter_map(|(_, m)| m.split('|').next());
+        let mut texts: Vec<_> = texts.filter(|t| !t.is_empty()).map(String::from).collect();
+        texts.sort();
+        texts
+    };
     for doc in [e.undo.current().clone(), saved(&e)] {
         let after = header_marks(&doc);
-        assert_eq!(after.len(), 3, "{after:?}");
-        for ((_, was), (_, is)) in before.iter().zip(&after) {
-            let text = was.split('|').next().unwrap_or_default();
-            assert_eq!(is, &format!("{text}|سري"));
-        }
+        assert_eq!(after.len(), 4, "{after:?}");
+        assert!(after.iter().all(|(_, m)| m.ends_with("|سري")), "{after:?}");
+        assert_eq!(texts(&after), texts(&before));
     }
 
     let marks = run(&mut e, Command::SetWatermark { watermark: None });
@@ -155,7 +160,8 @@ fn a_document_without_headers_gets_one() {
     let w = marks.watermark.expect("a watermark");
     assert!(!w.semitransparent && !w.diagonal);
     let doc = saved(&e);
-    assert_eq!(header_marks(&doc).len(), 1);
+    let marks: Vec<_> = header_marks(&doc).into_iter().map(|(_, m)| m).collect();
+    assert_eq!(marks, ["|DRAFT"; 3], "default, first and even");
     let w = doc.watermark().expect("saved");
     assert_eq!((w.text.as_str(), w.rotation, w.color[3]), ("DRAFT", 0, 255));
     assert!(w.width_emu > 0 && w.height_emu > 0);
@@ -227,8 +233,9 @@ fn a_line_goes_in_at_the_caret() {
 
 fn header_text(e: &Engine) -> String {
     let doc = e.undo.current();
-    let blocks = doc.headers.values().next().expect("a header");
-    match &blocks[0] {
+    let refs = engine::resolve_hf_inheritance(&doc.effective_sections());
+    let rid = refs[0].0.default.as_deref().expect("a header");
+    match &doc.headers[rid][0] {
         engine::Block::Paragraph(p) => p.text.replace('\u{FFFC}', ""),
         other => panic!("{other:?}"),
     }

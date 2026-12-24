@@ -165,3 +165,55 @@ fn style_options_write_one_look_element() {
     assert_ne!(hex(format.cell(0, 0).unwrap().shading), "156082");
     assert!(doc.try_edit_table_props(&path, &edit).is_none());
 }
+
+/// A document of an Arabic Word has Word's styles under ids of its own: they
+/// are used, not doubled.
+#[test]
+fn a_localized_document_uses_its_own_styles() {
+    let mut doc = DocumentTree::from_text("x");
+    for (id, name) in [("a1", "Normal Table"), ("a3", "Table Grid")] {
+        let style = TableStyle {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            is_default: id == "a1",
+            ..TableStyle::default()
+        };
+        doc.table_styles.insert(id.to_owned(), style);
+    }
+    let path = BlockPath::top(0);
+    let doc = doc.insert_table(path.clone(), 2, 2);
+    let style = |d: &DocumentTree| {
+        let t = d.table_at_path(&path).unwrap();
+        t.props.table_style_id.clone().unwrap()
+    };
+    assert_eq!(style(&doc), "a3");
+    assert_eq!(doc.table_styles.len(), 2);
+    assert_eq!(
+        doc.builtin_table_style_of("a3").as_deref(),
+        Some(TABLE_GRID)
+    );
+    assert!(
+        doc.try_apply_table_style(&path, Some(TABLE_GRID)).is_none(),
+        "it has it"
+    );
+    /* A style the document lacks stands on its own Normal Table. */
+    let id = "GridTable4-Accent1";
+    let styled = doc.try_apply_table_style(&path, Some(id)).unwrap();
+    assert_eq!(style(&styled), id);
+    assert_eq!(styled.table_styles.len(), 3);
+    assert_eq!(styled.table_styles[id].based_on.as_deref(), Some("a1"));
+    let back = styled.try_apply_table_style(&path, Some(TABLE_GRID));
+    assert_eq!(style(&back.unwrap()), "a3");
+}
+
+/// A table may name a built-in its file never defined: choosing that style
+/// defines it, once.
+#[test]
+fn choosing_an_undefined_style_the_table_names_defines_it() {
+    let (mut doc, path) = doc_with_table();
+    doc.table_styles.clear();
+    let styled = doc.try_apply_table_style(&path, Some(TABLE_GRID)).unwrap();
+    assert!(styled.table_styles.contains_key(TABLE_GRID));
+    let again = styled.try_apply_table_style(&path, Some(TABLE_GRID));
+    assert!(again.is_none());
+}

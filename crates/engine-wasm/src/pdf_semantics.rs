@@ -84,6 +84,20 @@ fn walk_in_cells(
     }
 }
 
+/// A heading's title in the PDF outline: its number (issue #973), then its
+/// text.
+fn outline_title(
+    doc: &engine::DocumentTree,
+    hidden: &engine::HiddenText<'_>,
+    p: &engine::Paragraph,
+) -> String {
+    let text = engine::toc::entry_text(p, hidden);
+    match doc.heading_number(p) {
+        Some(number) if !text.is_empty() => format!("{number} {text}"),
+        _ => text,
+    }
+}
+
 /// The semantics of one paragraph.
 fn paragraph_semantics(
     doc: &engine::DocumentTree,
@@ -98,7 +112,7 @@ fn paragraph_semantics(
     ParagraphSemantics {
         heading,
         title: heading
-            .map(|_| engine::toc::entry_text(p, hidden))
+            .map(|_| outline_title(doc, hidden, p))
             .unwrap_or_default(),
         links: p
             .links()
@@ -365,6 +379,6 @@ mod tests {
             }],
             ..Default::default()
         }));
-        assert_eq!(bookmark_names(&p), ["_Toc1", "Mid&Way", "Before"]);
+        assert_eq!(bookmark_names(&p), ["Before", "_Toc1", "Mid&Way"]);
     }
 }

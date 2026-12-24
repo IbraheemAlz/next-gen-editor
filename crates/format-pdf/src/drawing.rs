@@ -9,8 +9,8 @@
 //! Colours that are not opaque blend through an `ExtGState`: `/ca` / `/CA`
 //! for one alpha, a luminosity soft mask for a gradient whose stops differ.
 //! PDF/A-1b and PDF/X-3 forbid transparency altogether: there a paint is
-//! mixed with the paper's colour, and the export report counts what that made
-//! opaque ([`PdfWarning::TransparencyFlattened`]).
+//! mixed with the paper's colour, and the export report counts those that hide
+//! something by it ([`PdfWarning::TransparencyFlattened`]).
 //!
 //! [`DrawingResources`] collects what the pages' resource dictionaries must
 //! name while the contents are built, and writes it once they are final. A
@@ -64,12 +64,23 @@ pub(crate) struct DrawingResources {
     page: usize,
     /// Issue #860 — the page's colour; `None` is white.
     paper: Option<[u8; 3]>,
+    /// What the text a drawing stands in is turned by. A pattern is placed on
+    /// the page and not by the current matrix, so its own takes this in.
+    outer: Transform,
     states: Vec<State>,
     patterns: Vec<Gradient>,
     pages: Vec<BTreeSet<Used>>,
-    /// Paints made opaque.
+    /// Paints made opaque that now hide something.
     flattened: usize,
+    /// Issue #1021 — what the page's behind-text objects have painted over so
+    /// far, in page space. Elsewhere the paper is bare, and a colour mixed
+    /// with the paper is what the page shows. `None` from the first text on:
+    /// anything may lie under a paint.
+    covered: Option<Vec<[f32; 4]>>,
 }
+
+/// Past this many rects a paint counts as over one of them.
+const MAX_COVERED: usize = 512;
 
 fn unit(v: u8) -> f32 {
     f32::from(v) / 255.0
@@ -192,16 +203,40 @@ impl DrawingResources {
             flatten,
             page: 0,
             paper: None,
+            outer: Transform::IDENTITY,
             states: Vec::new(),
             patterns: Vec::new(),
             pages: Vec::new(),
             flattened: 0,
+            covered: None,
         }
     }
 
+    /// The page opens with its behind-text objects.
     pub(crate) fn begin_page(&mut self, page: usize, paper: Option<[u8; 3]>) {
         self.page = page;
         self.paper = paper;
+        self.covered = self.flatten.then(Vec::new);
+    }
+
+    /// From here on text may lie under what is painted.
+    pub(crate) fn begin_text(&mut self) {
+        self.covered = None;
+    }
+
+    /// `rect` (page space) has been painted over.
+    pub(crate) fn cover(&mut self, rect: [f32; 4]) {
+        match &mut self.covered {
+            Some(c) if c.len() < MAX_COVERED => c.push(rect),
+            _ => self.covered = None,
+        }
+    }
+
+    fn is_covered(&self, [x0, y0, x1, y1]: [f32; 4]) -> bool {
+        self.covered.as_ref().is_none_or(|c| {
+            c.iter()
+                .any(|r| r[0] < x1 && x0 < r[2] && r[1] < y1 && y0 < r[3])
+        })
     }
 
     /// The colour the page is filled with first.
@@ -209,7 +244,7 @@ impl DrawingResources {
         self.paper
     }
 
-    /// How many semi-transparent paints were made opaque.
+    /// How many semi-transparent paints were made opaque over something.
     pub(crate) fn flattened(&self) -> usize {
         self.flattened
     }
@@ -383,6 +418,13 @@ fn emit_path(content: &mut Content, page_h: f32, item: &PathItem, at: Transform,
         return;
     }
     let placed = item.transform.then(at).then(flip(page_h));
+    let cover = || {
+        let mut drawings = res.drawings.borrow_mut();
+        if let Some(b) = item.own_bounds() {
+            let on_page = placed.then(drawings.outer);
+            drawings.cover(on_page.map_rect(b));
+        }
+    };
     content.save_state();
     content.transform(placed.0);
     let opaque = |p: &VectorPaint| match p.stops() {
@@ -413,6 +455,7 @@ fn emit_path(content: &mut Content, page_h: f32, item: &PathItem, at: Transform,
                     content.fill_nonzero();
                 }
                 content.restore_state();
+                cover();
             }
             if let Some(s) = stroke {
                 set_paint(content, &s.paint, true, item, placed, res);
@@ -423,6 +466,7 @@ fn emit_path(content: &mut Content, page_h: f32, item: &PathItem, at: Transform,
         }
     }
     content.restore_state();
+    cover();
 }
 
 fn trace(content: &mut Content, path: &VectorPath) {
@@ -507,10 +551,14 @@ fn set_paint(
     };
     let first = alphas.first().copied().unwrap_or(255);
     let uniform = alphas.iter().all(|a| *a == first);
+    let on_page = placed.then(drawings.outer);
     if uniform && first == 255 {
         /* Opaque. */
     } else if flatten {
-        drawings.flattened += 1;
+        let hides = item
+            .own_bounds()
+            .is_some_and(|b| drawings.is_covered(on_page.map_rect(b)));
+        drawings.flattened += usize::from(hides);
     } else if uniform {
         let state = State::Alpha {
             fill: first,
@@ -532,7 +580,7 @@ fn set_paint(
         }
         return;
     }
-    let Some(g) = Gradient::new(paint, placed, |c| color(c).to_vec()) else {
+    let Some(g) = Gradient::new(paint, on_page, |c| color(c).to_vec()) else {
         return;
     };
     let name = drawings.pattern(g);
@@ -567,6 +615,9 @@ fn emit_drawing_image(
     content.transform(placed.0);
     crate::show_cropped(content, name, &im.crop);
     content.restore_state();
+    let mut drawings = res.drawings.borrow_mut();
+    let on_page = placed.then(drawings.outer);
+    drawings.cover(on_page.map_rect([0.0, 0.0, 1.0, 1.0]));
 }
 
 /// Laid-out text of the drawing: a label, a grouped shape's text. It reads
@@ -584,6 +635,7 @@ fn emit_drawing_text(
         res.notes.borrow_mut().non_finite += 1;
         return;
     }
+    res.drawings.borrow_mut().begin_text();
     let texts: Vec<&str> = t.texts.iter().map(String::as_str).collect();
     let inner = Res {
         sem: None,
@@ -596,8 +648,11 @@ fn emit_drawing_text(
     }
     /* The emitters write page coordinates: turn those. */
     let turned = flip(page_h).then(placed).then(flip(page_h));
+    let before = res.drawings.borrow().outer;
+    res.drawings.borrow_mut().outer = turned.then(before);
     content.save_state();
     content.transform(turned.0);
     crate::emit_band_blocks(content, page_h, 0.0, 0.0, &t.blocks, &inner);
     content.restore_state();
+    res.drawings.borrow_mut().outer = before;
 }

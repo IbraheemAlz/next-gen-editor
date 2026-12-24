@@ -13,13 +13,20 @@
  *      `<w:sectPr>` geometry). Every entry disables inside table cells
  *      — the engine rejects a cell-anchored page or section break, and
  *      Honest UX forbids a button that silently errors.
- *   3. Paragraph Borders button → opens `ParagraphBordersDialog`, the
+ *   3. Line Numbers menu (`LineNumbersMenu`, issue #865) — none /
+ *      continuous / per page / per section, "Suppress for Current
+ *      Paragraph" and the options dialog.
+ *   4. Drop Cap menu (`DropCapMenu`, issue #865) — none / dropped / in
+ *      margin and the options dialog.
+ *   5. Paragraph Borders button → opens `ParagraphBordersDialog`, the
  *      full per-edge style/width/colour picker (issue #41). Its active
  *      state reflects the live `paragraph_borders` read-back.
- *   4. Margins menu (`MarginsMenu`) — Word's margin presets →
+ *   6. Page Borders menu (`PageBordersMenu`, issue #865) — the lines
+ *      around the page and the pages that have them.
+ *   7. Margins menu (`MarginsMenu`) — Word's margin presets →
  *      `Command::SetPageMargins`; "Custom Margins" opens Page Setup on
  *      its margins.
- *   5. Page Setup… → `PageSetupDialog` (orientation, section direction,
+ *   8. Page Setup… → `PageSetupDialog` (orientation, section direction,
  *      mirrored margins, margins) → `Command::SetPageSetup`.
  *
  * See `crates/bridge/src/command.rs` for the wire types and
@@ -42,7 +49,10 @@ import {
 } from '@nge/core';
 import { ColumnsMenu } from './ColumnsMenu';
 import { createMenu } from './createMenu';
+import { DropCapMenu } from './DropCapMenu';
+import { LineNumbersMenu } from './LineNumbersMenu';
 import { MarginsMenu } from './MarginsMenu';
+import { PageBordersMenu } from './PageBordersMenu';
 import { PageSetupDialog } from './PageSetupDialog';
 import { ParagraphBordersDialog } from './ParagraphBordersDialog';
 import { protectionGate } from './protectionGate';
@@ -89,7 +99,7 @@ export const LayoutControls: Component<LayoutControlsProps> = (props) => {
     const ready = createMemo(() => hasCaret() && !inStory());
     /* Issue #449 - breaks, borders and page setup are refused by every
      * protection mode; grey them with the reason instead of a toast. (The
-     * Columns and Margins menus gate themselves.) */
+     * menus with a file of their own gate themselves.) */
     const breaksGate = protectionGate(state, 'insertPageBreak', 'insertSectionBreak');
     const bordersGate = protectionGate(state, 'setParagraphBorders', 'clearParagraphBorders');
     const pageSetupGate = protectionGate(state, 'setPageSetupAtCaret');
@@ -238,6 +248,10 @@ export const LayoutControls: Component<LayoutControlsProps> = (props) => {
                 </Show>
             </div>
 
+            <LineNumbersMenu />
+
+            <DropCapMenu />
+
             <button
                 class="nge-btn nge-layout__btn"
                 type="button"
@@ -251,6 +265,8 @@ export const LayoutControls: Component<LayoutControlsProps> = (props) => {
                 <span class="nge-layout__borders-icon" aria-hidden="true">▢</span>
                 <span>Borders…</span>
             </button>
+
+            <PageBordersMenu />
 
             <MarginsMenu onCustom={() => setPageSetup('margins')} />
 

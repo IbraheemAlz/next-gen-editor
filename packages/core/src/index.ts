@@ -39,6 +39,7 @@ export {
     emptyDocumentDefaults,
 } from './createEditorCommands';
 export type {
+    CaptionOptions,
     ColumnOptions,
     EditorCommands,
     PageSetupPatch,
@@ -91,7 +92,7 @@ export type { ScrollView, ViewBox } from './caretReveal';
 /* Issue #678 - a shortcut chord, or AltGr typing a character? */
 export { openExternalLink, normalizeLinkAddress, shownAddress } from './linkAddress';
 export type { TypedLinkAddress } from './linkAddress';
-export { shortcutChord, typesAltGrCharacter } from './keyChord';
+export { shortcutChord, shortcutCode, typesAltGrCharacter } from './keyChord';
 export type { ChordKeyEvent, ShortcutChord } from './keyChord';
 
 /* Issue #850 - the pages the document has (`pageCount()`), and which page a
@@ -297,6 +298,16 @@ export type {
     BridgePageMarks,
     BridgeSectionGeometry,
     BridgeColumn,
+    BridgeLineNumbering,
+    PageBordersPatch,
+    PageBorderSides,
+    PageBorderPages,
+    BorderColor,
+    LineNumberingPatch,
+    LineNumberRestart,
+    BridgeDropCap,
+    DropCapKind,
+    DropCapMeasure,
     BridgeWatermark,
     BridgePageMargins,
     BridgeCellProperties,
@@ -326,6 +337,12 @@ export type {
     TableWidth,
     CellVerticalAlignment,
     StylePreview,
+    CaptionLabel,
+    CaptionNumber,
+    ReferenceContent,
+    ReferenceKind,
+    ReferenceTarget,
+    CaptionSubject,
     OutlineHeading,
     FindQuery,
     FindRow,

@@ -229,9 +229,10 @@ pub fn render_canvas2d(
                     }
                     continue;
                 }
-                /* Issue #856 — a blit would cut each letter's box out of
-                the drawing under it. */
-                if bbox.is_some_and(|b| painted.meets(b)) {
+                /* Issues #856 / #936 — a blit would cut each letter's box
+                out of what is under it, unless that is the paper or the one
+                colour the masks are mixed with. */
+                if run.composite || bbox.is_some_and(|b| painted.meets(b)) {
                     let within = crop.map_or(clip, |c| c.intersect(clip));
                     stamp.draw(ctx, run, rgb, &font, atlas, within)?;
                     continue;

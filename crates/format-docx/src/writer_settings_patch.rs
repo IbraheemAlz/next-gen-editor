@@ -22,10 +22,11 @@
 //!   Word drops the element).
 //!
 //! A package without a settings part gets one ([`build_settings_xml`])
-//! only when a toggle is on or the document has a tab grid of its own
-//! (`<w:defaultTabStop>`, issue #639); the writer adds its content-type
-//! override and document relationship the way it adds every other part it
-//! mints.
+//! only when a toggle is on, the document has a tab grid of its own
+//! (`<w:defaultTabStop>`, issue #639) or it names the Word version it is
+//! laid out by (`compatibilityMode`, issue #1001: every document made in
+//! the editor does); the writer adds its content-type override and document
+//! relationship the way it adds every other part it mints.
 
 use super::part_edit::{Edit, scan};
 use crate::parts::settings::{SettingsPart, parse_settings_xml};
@@ -214,12 +215,13 @@ pub(super) fn patch_settings_xml(xml: &[u8], settings: &DocumentSettings) -> Opt
 }
 
 /// Issue #354 — a minimal `settings.xml` for a package that has none,
-/// carrying every owned toggle that is on and what the document's tab stops
-/// go by: its own `<w:defaultTabStop>` and `<w:decimalSymbol>` (issues #639 /
-/// #881: a document whose package was lost in a crash recovery still lays out
-/// by them), in schema order; `None` when there is nothing to say (no part is
-/// minted). Transitional spelling: the caller maps it to the write's
-/// namespace family.
+/// carrying every owned toggle that is on, what the document's tab stops go
+/// by (its own `<w:defaultTabStop>` and `<w:decimalSymbol>`, issues #639 /
+/// #881) and its compatibility mode (issue #1001): a document whose package
+/// was lost in a crash recovery still lays out by them, and one that names no
+/// mode opens in Word as a Word 2007 document. In schema order; `None` when
+/// there is nothing to say (no part is minted). Transitional spelling: the
+/// caller maps it to the write's namespace family.
 pub(super) fn build_settings_xml(settings: &DocumentSettings) -> Option<String> {
     let mut children: Vec<(&str, String)> = TOGGLES
         .iter()
@@ -235,6 +237,13 @@ pub(super) fn build_settings_xml(settings: &DocumentSettings) -> Option<String> 
         let mut val = String::new();
         super::push_escaped_attr(&sign.to_string(), &mut val);
         children.push((qname, format!("<{qname} w:val=\"{val}\"/>")));
+    }
+    if let Some(mode) = settings.compatibility_mode {
+        let compat = format!(
+            "<w:compat><w:compatSetting w:name=\"compatibilityMode\" \
+             w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"{mode}\"/></w:compat>"
+        );
+        children.push(("w:compat", compat));
     }
     children.sort_by_key(|(qname, _)| rank(qname.as_bytes()));
     (!children.is_empty()).then(|| {

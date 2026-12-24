@@ -16,6 +16,12 @@ const SHOWN_BY_THEIR_CONTROL: ReadonlySet<string> = new Set([
     /* Issues #190 / #849 - a PDF belongs to whoever asked for it, and so
        does its failure: `FileMenu` reads both from the reply. */
     'EXPORT_PDF',
+    /* Issue #866 - the dialogs of the References menu say why in the box. */
+    'ADD_BOOKMARK',
+    'DELETE_BOOKMARK',
+    'INSERT_CAPTION',
+    'INSERT_TABLE_OF_FIGURES',
+    'INSERT_REFERENCE',
 ]);
 
 /** Whether the control that sent the refused command shows the refusal. */

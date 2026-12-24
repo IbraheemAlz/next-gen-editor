@@ -222,6 +222,8 @@ pub(crate) struct LinkHit {
 pub(crate) struct State {
     pub(crate) page: usize,
     page_h: f32,
+    /// The top left corner of the first page: where a `#_top` link goes.
+    top: Option<Placement>,
     /// First placement of every heading / bookmarked paragraph, by
     /// source id.
     placements: HashMap<u32, Placement>,
@@ -271,6 +273,13 @@ impl<'s> SemCtx<'s> {
         let mut st = self.st.borrow_mut();
         st.page = index;
         st.page_h = page_h;
+        if index == 0 {
+            st.top = Some(Placement {
+                page: 0,
+                x: 0.0,
+                top: page_h,
+            });
+        }
     }
 
     /// A paragraph box is being emitted with its layout-space (`y` down)
@@ -336,6 +345,7 @@ impl<'s> SemCtx<'s> {
         Collected {
             sem: self.sem,
             texts: self.texts,
+            top: st.top,
             placements: st.placements,
             links: st.links,
             heading_roles: self.heading_roles,
@@ -348,6 +358,7 @@ impl<'s> SemCtx<'s> {
 pub(crate) struct Collected<'s> {
     pub(crate) sem: &'s PdfSemantics,
     pub(crate) texts: &'s [&'s str],
+    top: Option<Placement>,
     placements: HashMap<u32, Placement>,
     links: Vec<LinkHit>,
     pub(crate) heading_roles: HashMap<u32, u8>,
@@ -417,28 +428,17 @@ impl AnnotPlan {
     }
 }
 
-/// Issue #360 — a hyperlink target as a PDF `/URI` byte string: trimmed,
-/// every byte outside printable ASCII percent-encoded (ISO 32000-1 §12.6.4.7
-/// — a URI is 7-bit ASCII). `None` for an empty target and for script
-/// schemes (`javascript:`, `vbscript:`, `data:`) — PDF/A forbids
-/// JavaScript, and a `javascript:` URI is JavaScript by another name.
+/// Issue #360: a hyperlink target as a PDF `/URI` byte string, every byte
+/// outside printable ASCII percent-encoded (ISO 32000-1 §12.6.4.7: a URI is
+/// 7-bit ASCII). `None` for an address the editor does not open either
+/// ([`engine::openable_url`], the one rule): a script (PDF/A forbids
+/// JavaScript), a `file:` path, a network share, an application's own scheme
+/// or a relative path of an untrusted document is not made clickable in the
+/// PDF.
 pub(crate) fn sanitize_uri(target: &str) -> Option<Vec<u8>> {
-    let t = target.trim();
-    let lower: String = t
-        .chars()
-        .filter(|c| !c.is_whitespace() && !c.is_control())
-        .take(12)
-        .collect::<String>()
-        .to_ascii_lowercase();
-    if t.is_empty()
-        || ["javascript:", "vbscript:", "data:"]
-            .iter()
-            .any(|s| lower.starts_with(s))
-    {
-        return None;
-    }
-    let mut out = Vec::with_capacity(t.len());
-    for &b in t.as_bytes() {
+    let url = engine::openable_url(target)?.trim_end();
+    let mut out = Vec::with_capacity(url.len());
+    for &b in url.as_bytes() {
         if (0x21..0x7f).contains(&b) {
             out.push(b);
         } else {
@@ -457,17 +457,24 @@ struct OutlineEntry {
 
 impl Collected<'_> {
     /// Where bookmark `name` resolves: the first placed paragraph (in
-    /// document order) carrying it.
+    /// document order) carrying it, in this spelling, else in another case;
+    /// `_top` is the top of the first page. The rule a link is followed by in
+    /// the editor ([`engine::DocumentTree::anchor_place`]).
     fn bookmark(&self, name: &str) -> Option<Placement> {
+        if name == engine::TOP_OF_DOCUMENT {
+            return self.top;
+        }
         let mut ids: Vec<u32> = self.placements.keys().copied().collect();
         ids.sort_unstable();
-        ids.into_iter().find_map(|id| {
-            let meta = self.sem.paragraph(id)?;
-            meta.bookmarks
-                .iter()
-                .any(|b| b == name)
-                .then(|| self.placements[&id])
-        })
+        let first = |is: &dyn Fn(&str) -> bool| {
+            ids.iter().find_map(|id| {
+                let meta = self.sem.paragraph(*id)?;
+                let has = meta.bookmarks.iter().any(|b| is(b));
+                has.then(|| self.placements[id])
+            })
+        };
+        let folded = name.to_lowercase();
+        first(&|b| b == name).or_else(|| first(&|b| b.to_lowercase() == folded))
     }
 
     /// Allocate one `/Link` annotation per collected line × link, in paint

@@ -54,6 +54,11 @@ impl<'a> Place<'a> {
         }
     }
 
+    /// Whether it is the last block of its flow.
+    pub(crate) fn is_last(&self) -> bool {
+        self.at.is_none_or(|at| at(self.index + 1).is_none())
+    }
+
     /// A paragraph of a table past the nesting cap, laid out flattened: its
     /// own gaps, whatever is around it.
     pub(crate) fn alone() -> Self {

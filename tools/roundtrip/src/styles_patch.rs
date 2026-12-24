@@ -12,7 +12,8 @@ use format_docx::test_fixtures::{STYLES_PATCH_XML, styles_patch_docx};
 ///
 /// a. A zero-edit save keeps `styles.xml` byte-identical.
 /// b. `ModifyStyle` on `Heading 1` (a larger size) rewrites exactly its
-///    `<w:sz>`: every other `<w:style>` element, `<w:latentStyles>` and
+///    `<w:sz>` and the one of its linked character style (issue #801, the
+///    same style in Word): every other `<w:style>` element, `<w:latentStyles>` and
 ///    `<w:docDefaults>` are byte-identical, and so are Heading 1's own
 ///    `<w:link>` / `<w:uiPriority>` / `<w:rsid>` / `<w:kern>` / theme
 ///    attributes; the re-read cascade has the new size.
@@ -42,9 +43,9 @@ pub fn run_styles_patch_roundtrip() -> Result<()> {
     let modified = doc.modify_style("Heading1", None, Some(bigger), None, None);
     let bytes = write_docx(&archive, &modified).context("write ModifyStyle")?;
     let out = styles_of(&bytes)?;
-    let expected = STYLES_PATCH_XML.replacen(r#"<w:sz w:val="32"/>"#, r#"<w:sz w:val="40"/>"#, 1);
+    let expected = STYLES_PATCH_XML.replace(r#"<w:sz w:val="32"/>"#, r#"<w:sz w:val="40"/>"#);
     if out != expected {
-        bail!("ModifyStyle rewrote more than Heading 1's <w:sz>:\n{out}");
+        bail!("ModifyStyle rewrote more than the <w:sz> of Heading 1 and Heading 1 Char:\n{out}");
     }
     let back = read_docx(&bytes).context("re-read ModifyStyle")?;
     if back
@@ -67,7 +68,7 @@ pub fn run_styles_patch_roundtrip() -> Result<()> {
         }
     }
     println!(
-        "[roundtrip] step 58b OK — ModifyStyle on Heading 1 rewrites only its <w:sz>; every other style element, latentStyles and docDefaults byte-identical"
+        "[roundtrip] step 58b OK — ModifyStyle on Heading 1 rewrites only its <w:sz> and its linked character style's; every other style element, latentStyles and docDefaults byte-identical"
     );
 
     let renamed = doc.modify_style("Heading1", None, None, None, Some("Chapter".into()));

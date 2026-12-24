@@ -131,6 +131,30 @@ fn a_resized_drawing_fits_its_new_box() {
     assert_eq!(fitted(&flat, 200, 0)[0].frame.width_emu, 100);
 }
 
+/// A drawing canvas grows around its shapes, as in Word; those of SmartArt
+/// keep the size their own part gives them. That is what the saved file says.
+#[test]
+fn a_resized_canvas_leaves_its_shapes_alone() {
+    let mut right = shape("rect", 50, 50);
+    right.frame.x_emu = 50;
+    let drawing = |on_resize| Drawing {
+        width_emu: 100,
+        height_emu: 50,
+        shapes: vec![shape("rect", 100, 50), right.clone()],
+        on_resize,
+        ..Default::default()
+    };
+    let frames = |on_resize| -> Vec<(i64, i64, i64)> {
+        fitted(&drawing(on_resize), 300, 40)
+            .iter()
+            .map(|s| (s.frame.x_emu, s.frame.width_emu, s.frame.height_emu))
+            .collect()
+    };
+    assert_eq!(frames(OnResize::Stretch), [(0, 300, 40), (150, 150, 40)]);
+    assert_eq!(frames(OnResize::Canvas), [(0, 300, 40), (50, 50, 50)]);
+    assert_eq!(frames(OnResize::Keep), [(0, 100, 50), (50, 50, 50)]);
+}
+
 /// The line stops inside the head; the head's tip is the line's old end.
 #[test]
 fn an_arrow_head_stands_at_the_end_of_its_line() {

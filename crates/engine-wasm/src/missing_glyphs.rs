@@ -14,6 +14,10 @@
 
 use crate::Engine;
 use bridge::Event;
+use engine::InlineKind;
+use engine::math::{MathFormula, MathKind};
+use std::collections::HashSet;
+use text_pipeline::FontStack;
 
 impl Engine {
     /// A face arrived: the next [`Self::missing_glyphs_event`] names all the
@@ -41,22 +45,19 @@ impl Engine {
         self.document_unread = true;
     }
 
-    /// Name what the open document needs beyond the pages laid out so far.
+    /// Name what the open document needs beyond the pages laid out so far:
+    /// every paragraph a reader sees, those of text boxes and shapes too.
     fn read_document_glyphs(&mut self) {
         if self.fonts.is_empty() || !std::mem::take(&mut self.document_unread) {
             return;
         }
         let primary = self.layout_cfg.as_ref().map_or("", |c| c.font_id.as_str());
         let stack = self.font_stack(primary);
-        let mut seen = std::collections::HashSet::new();
-        crate::font_substitution::visit_document(self.undo.current(), &mut |para, _| {
-            let shown = para.displayed_slice_with_symbols(0, para.text.len(), false);
-            /* Issue #862 — a check box is drawn, whatever faces there are. */
-            layout::note_unseen_text(&layout::without_drawn_boxes(&shown), &stack, &mut seen);
-            if let Some(marker) = &para.resolved_marker {
-                layout::note_unseen_text(marker, &stack, &mut seen);
-            }
-        });
+        let mut seen = HashSet::new();
+        self.undo
+            .current()
+            .without_hidden_text()
+            .for_each_paragraph_anywhere(&mut |para| note_paragraph(para, &stack, &mut seen));
     }
 
     /// The characters named since the last call that were not reported yet.
@@ -76,3 +77,60 @@ impl Engine {
         (!text.is_empty() || !emoji.is_empty()).then_some(Event::MissingGlyphs { text, emoji })
     }
 }
+
+/// Name what no face of `fonts` draws of `para`. The characters its symbols
+/// and formulas show are read from the objects: in the text each is a
+/// U+FFFC, which needs no glyph.
+fn note_paragraph(para: &engine::Paragraph, fonts: &FontStack, seen: &mut HashSet<char>) {
+    let shown = para.displayed_slice(0, para.text.len());
+    /* Issue #862 — a check box is drawn, whatever faces there are. */
+    layout::note_unseen_text(&layout::without_drawn_boxes(&shown), fonts, seen);
+    for object in &para.inline_objects {
+        match &object.kind {
+            InlineKind::Symbol { font, char } => {
+                let shown = engine::run_content::symbol_char(font, char);
+                layout::note_unseen_text(shown.encode_utf8(&mut [0; 4]), fonts, seen);
+            }
+            InlineKind::Math { formula } => note_formula(formula, fonts, seen),
+            _ => {}
+        }
+    }
+    if let Some(marker) = &para.resolved_marker {
+        layout::note_unseen_text(marker, fonts, seen);
+    }
+}
+
+/// A formula is set in the math face, which no other text may use: until it
+/// is loaded it is all a formula asks for, and then only what neither it nor
+/// a text face has is missing. Never read `linear_text` for this: it spells
+/// `∛` where the page shows a root and a 3.
+fn note_formula(formula: &MathFormula, fonts: &FontStack, seen: &mut HashSet<char>) {
+    let Some((_, math)) = fonts.math_face() else {
+        crate::formula::want_face();
+        return;
+    };
+    let mut shown = String::new();
+    for node in formula.nodes() {
+        match &node.kind {
+            MathKind::Run(run) => shown.push_str(&run.text),
+            MathKind::Nary { operator, .. } => shown.extend(operator),
+            MathKind::Delimiters {
+                open,
+                separator,
+                close,
+                ..
+            } => shown.extend([open, separator, close].into_iter().flatten()),
+            MathKind::Accent { mark } | MathKind::GroupCharacter { mark, .. } => shown.extend(mark),
+            /* What the others draw is a rule, or the sign of a root: that is
+            the math face's own. */
+            _ => {}
+        }
+        shown.push('\n');
+    }
+    shown.retain(|c| !math.covers(c));
+    layout::note_unseen_text(&shown, fonts, seen);
+}
+
+#[cfg(test)]
+#[path = "missing_glyphs_tests.rs"]
+mod tests;

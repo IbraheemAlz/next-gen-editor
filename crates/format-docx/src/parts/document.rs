@@ -1428,9 +1428,10 @@ impl SectPrAccum {
 /// would lower it in place. The writer runs this over a section's
 /// `source_xml` and compares the result to the live properties: equal ⇒
 /// the bytes still describe the section and are written verbatim (a
-/// *verified* passthrough); different ⇒ page setup, a header reference or
-/// the section type changed and the element regenerates. `source_xml` is
-/// left `None` on the result so the comparison is purely on properties.
+/// *verified* passthrough); different ⇒ page setup or the section type
+/// changed and the element regenerates (another header reference alone is put
+/// into the bytes, issue #102). `source_xml` is left `None` on the result so
+/// the comparison is purely on properties.
 pub(crate) fn parse_sect_pr_fragment(
     xml: &[u8],
     default_geometry: PageGeometry,
@@ -1442,6 +1443,15 @@ pub(crate) fn parse_sect_pr_fragment(
     let mut seen_root = false;
     loop {
         match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) if e.name().as_ref() == b"w:sectPrChange" => {
+                let end = e.to_end().into_owned();
+                if reader
+                    .read_to_end_into(end.name(), &mut Vec::new())
+                    .is_err()
+                {
+                    break;
+                }
+            }
             Ok(Event::Start(e)) | Ok(Event::Empty(e)) => {
                 if !seen_root {
                     seen_root = true;
@@ -2081,7 +2091,7 @@ pub(crate) fn parse_document_xml_with_events(
                     (`parts::omml`), not runs to walk. Between two blocks,
                     where the schema allows one too, it stays markup; so
                     does one with nothing in it. */
-                    n if omml::is_formula(n)
+                    n if (omml::is_formula(n) || omml::is_self_bound_formula(&e))
                         && (at_block_level || p_start_byte.is_some())
                         && !in_ppr
                         && !in_rpr =>
@@ -2103,6 +2113,8 @@ pub(crate) fn parse_document_xml_with_events(
                                     run_text.push('\u{FFFC}');
                                 } else {
                                     para_text.push('\u{FFFC}');
+                                    /* Issue #857 — hidden by its own runs. */
+                                    spans.extend(omml::vanish_span(&formula));
                                 }
                                 para_inline_objects.push(formula);
                             } else {
@@ -2623,6 +2635,12 @@ pub(crate) fn parse_document_xml_with_events(
                     b"w:ilvl" if in_num_pr => {
                         list_ilvl = attr_val(&e, b"w:val").and_then(|v| v.parse().ok());
                     }
+                    /* Issue #865 — a tracked section change holds the page
+                    setup the section HAD, in a `<w:sectPr>` of its own; it
+                    rides the section's bytes. */
+                    b"w:sectPrChange" if in_sect_pr => {
+                        capture_subtree(xml, prev_pos, &mut reader, &e)?;
+                    }
                     n if in_sect_pr => cur_sect.apply(n, &e),
                     n if in_run && in_rpr && !rpr_child_is_modeled(n) => {
                         /* Issue #84 — unmodeled `<w:rPr>` container child
@@ -2636,7 +2654,7 @@ pub(crate) fn parse_document_xml_with_events(
                             if n == b"w:rPrChange" {
                                 run_format_change =
                                     Some(crate::parts::format_change::format_change_revision(
-                                        &e, &frag, &ns, resolver,
+                                        &e, &frag, &ns,
                                     ));
                             }
                             /* Issue #326 — `<w:lang>` is also read
@@ -2960,14 +2978,14 @@ pub(crate) fn parse_document_xml_with_events(
                         produces a hard break opportunity) and U+000C
                         FORM FEED for page breaks (same UAX-14 BK
                         class; the paginator inspects the cluster to
-                        force a page flush). Column breaks fall back
-                        to U+2028 — column layout is deferred (audit
-                        C.4) so a column break degrades visually to a
-                        line break. */
+                        force a page flush). Issue #871 — a column break
+                        is a character of its own, or an edit would save
+                        it as a line break. */
                         let kind = attr_val(&e, b"w:type").unwrap_or_default();
                         let ch = match kind.trim() {
-                            "page" => '\u{000C}',
-                            _ => '\u{2028}',
+                            "page" => engine::text_input::PAGE_BREAK,
+                            "column" => engine::text_input::COLUMN_BREAK,
+                            _ => engine::text_input::LINE_BREAK,
                         };
                         run_text.push(ch);
                     }
@@ -3281,7 +3299,7 @@ pub(crate) fn parse_document_xml_with_events(
                             if n == b"w:rPrChange" {
                                 run_format_change =
                                     Some(crate::parts::format_change::format_change_revision(
-                                        &e, &frag, &ns, resolver,
+                                        &e, &frag, &ns,
                                     ));
                             }
                             /* Issue #326 — `<w:lang>` is also read
@@ -3741,17 +3759,12 @@ pub(crate) fn parse_document_xml_with_events(
                                 &ns,
                             );
                             if let Some((field, source)) = markup.take_form_field(start) {
-                                let style = resolver.resolve_run(
-                                    SpanStyle::default(),
-                                    r_style_id.as_deref(),
-                                    direct_rpr.clone(),
-                                );
+                                let mut style =
+                                    SpanStyle::default().merged_with(direct_rpr.clone());
+                                style.char_style = r_style_id.clone();
                                 push_form_field(
                                     (field, source),
-                                    SpanStyle {
-                                        char_style: r_style_id.clone(),
-                                        ..style
-                                    },
+                                    style,
                                     &mut para_text,
                                     &mut para_inline_objects,
                                     &mut spans,
@@ -3764,27 +3777,20 @@ pub(crate) fn parse_document_xml_with_events(
                             buf.clear();
                             continue;
                         }
-                        /* Issue #29 — spans carry only what the STYLE TABLE
-                        cannot re-derive: character-style chain + direct
-                        rPr. The docDefaults <w:rPr> and the pStyle-chain
-                        <w:rPr> are deliberately NOT baked here — the engine
-                        folds them at span-materialize time
-                        (`build_style_spans`), which is what lets ModifyStyle
-                        re-cascade loaded documents and stops dirty-paragraph
-                        saves from writing style-derived props as direct
-                        formatting. Final precedence:
-                        defaults → pStyle chain → rStyle → direct. Issue
-                        #369 — the paragraph mark's `<w:pPr><w:rPr>` is NOT
-                        in this cascade: Word formats only the pilcrow with
-                        it (`Paragraph::mark_style`). */
-                        let mut style = resolver.resolve_run(
-                            SpanStyle::default(),
-                            r_style_id.as_deref(),
-                            direct_rpr.clone(),
-                        );
-                        /* Issue #104 — the character style's properties are
-                        folded in above; its id rides along so a regenerated
-                        run writes `<w:rStyle>` back. */
+                        /* Issues #29 / #801 — spans carry only what the
+                        STYLE TABLE cannot re-derive: the run's direct rPr
+                        and the id of the character style it names. The
+                        docDefaults, pStyle-chain and rStyle-chain <w:rPr>
+                        are NOT baked here — the engine folds them at
+                        span-materialize time (`StyleCascade::text_style`),
+                        which is what lets ModifyStyle re-format loaded
+                        documents and stops dirty-paragraph saves from
+                        writing style-derived props as direct formatting.
+                        Final precedence: defaults → pStyle chain → rStyle →
+                        direct. Issue #369 — the paragraph mark's
+                        `<w:pPr><w:rPr>` is NOT in this cascade: Word formats
+                        only the pilcrow with it (`Paragraph::mark_style`). */
+                        let mut style = SpanStyle::default().merged_with(direct_rpr.clone());
                         style.char_style = r_style_id.clone();
                         markup.close_text_run(
                             start,

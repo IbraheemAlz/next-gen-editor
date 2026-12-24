@@ -113,9 +113,12 @@ pub fn check_doc_import(bytes: &[u8]) {
     assert_doc_table_shapes(doc.blocks.iter(), 0);
     engine::for_each_paragraph_nested(doc.blocks.iter(), &mut |_, p| {
         assert!(
-            p.text
-                .chars()
-                .all(|c| c == engine::text_input::PAGE_BREAK || engine::text_input::is_xml_char(c)),
+            p.text.chars().all(|c| engine::text_input::is_xml_char(c)
+                || [
+                    engine::text_input::PAGE_BREAK,
+                    engine::text_input::COLUMN_BREAK
+                ]
+                .contains(&c)),
             "doc_reader: imported text holds a character XML cannot carry"
         );
         assert!(
@@ -642,6 +645,9 @@ fn touches_point_fields(cmd: &bridge::Command) -> bool {
             | C::SetPageOrientation { .. }
             | C::SetColumns { .. }
             | C::SetSectionDirection { .. }
+            | C::SetPageBorders { .. }
+            | C::SetLineNumbering { .. }
+            | C::SetDropCap { .. }
             | C::SetPageSetup { .. }
             | C::SetParagraphIndent { .. }
             | C::SetLineSpacing { .. }
@@ -667,6 +673,7 @@ fn touches_font_sizes(cmd: &bridge::Command) -> bool {
     matches!(
         cmd,
         C::ApplyFormatting { .. }
+            | C::ApplyCharacterStyle { .. }
             | C::ModifyStyle { .. }
             | C::PasteHtml { .. }
             | C::LoadDocx { .. }
@@ -1015,7 +1022,7 @@ pub fn run_format_pdf_image_decode(data: &[u8]) {
     let alpha = if data.len().is_multiple_of(2) {
         format_pdf::AlphaMode::SoftMask
     } else {
-        format_pdf::AlphaMode::FlattenOnWhite
+        format_pdf::AlphaMode::Flatten([255, 250, 240])
     };
     let allow_cmyk = data.first().is_some_and(|b| b & 0x80 != 0);
     match format_pdf::prepare_image(data, content_type, alpha, allow_cmyk) {
@@ -1921,7 +1928,8 @@ mod tests {
         let (snap, pkg) = snapshot_gen::parse_seed(&v2).unwrap();
         assert!(key_of(snap).starts_with("sha256-"));
         let mut e = engine_wasm::Engine::new_headless(engine::DocumentTree::new());
-        assert_eq!(e.restore_for_fuzzing(snap, pkg), Ok((2, false)));
+        let current = engine::snapshot::FORMAT_VERSION;
+        assert_eq!(e.restore_for_fuzzing(snap, pkg), Ok((current, false)));
         // The package missing / mismatched is reported, not fatal.
         for n in [
             "seed_v2_detached_package_missing",
@@ -1930,7 +1938,7 @@ mod tests {
             let b = read(n);
             let (snap, pkg) = snapshot_gen::parse_seed(&b).unwrap();
             let mut e = engine_wasm::Engine::new_headless(engine::DocumentTree::new());
-            assert_eq!(e.restore_for_fuzzing(snap, pkg), Ok((2, true)), "{n}");
+            assert_eq!(e.restore_for_fuzzing(snap, pkg), Ok((current, true)), "{n}");
         }
     }
 

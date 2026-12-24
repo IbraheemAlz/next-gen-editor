@@ -512,12 +512,57 @@ fn pdfa1b_and_x3_flatten_alpha_and_carry_no_soft_mask() {
         let at = ((2 * PNG_W + 3) * 3) as usize;
         let expect: Vec<u8> = [30u8, 40, 99]
             .iter()
-            .map(|&c| image::flatten_on_white(c, 64))
+            .map(|&c| image::flatten(c, 64, 255))
             .collect();
         assert_eq!(&rgb[at..at + 3], expect.as_slice());
         /* PDF/A-1 also bans JPX and interpolation. */
         assert!(find(&pdf, b"/JPXDecode", 0).is_none());
         assert!(find(&pdf, b"/Interpolate", 0).is_none());
+    }
+}
+
+/// `page-marks` F8: on a coloured page the paper shows through a picture's
+/// clear pixels, not a white box; a washed-out one shows it too, though its
+/// `/Decode` pales every sample.
+#[test]
+fn a_flattened_picture_on_a_coloured_page_shows_the_page() {
+    const PAPER: [u8; 3] = [250, 230, 190];
+    let stack = liberation_stack();
+    let mut page = image_page(&stack);
+    page.decor.background = Some(PAPER);
+    page.floats[1].framing.washout = true;
+    let mut m = media();
+    m.get_mut("rIdPng").unwrap().data = make_png(1, 1, png::ColorType::Rgba, &[0, 0, 0, 0]);
+    let clear_pixels = |profile, background| {
+        let mut pdf = Vec::new();
+        export_pdf_document(
+            std::slice::from_ref(&page),
+            &stack,
+            &[TEXT],
+            &m,
+            &PdfSemantics::default(),
+            PdfExportOptions::new(profile).with_page_background(background),
+            &mut pdf,
+        )
+        .expect("export");
+        let objs = objects(&pdf);
+        [0, 1].map(|nth| {
+            let img = base_image(&objs, 1, 1, nth);
+            let pale = img.dict.contains("/Decode");
+            let shown = inflate(img.stream.as_ref().unwrap())
+                .into_iter()
+                .map(|v| match pale {
+                    true => 0.3 * f32::from(v) + 0.7 * 255.0,
+                    false => f32::from(v),
+                });
+            (pale, shown.map(|v| v.round() as u8).collect::<Vec<u8>>())
+        })
+    };
+    for profile in [PdfProfile::A1b, PdfProfile::X3] {
+        let on = clear_pixels(profile, true);
+        assert_eq!(on, [(false, PAPER.to_vec()), (true, PAPER.to_vec())]);
+        let off = clear_pixels(profile, false);
+        assert_eq!(off, [(false, vec![255; 3]), (true, vec![255; 3])]);
     }
 }
 
@@ -824,7 +869,6 @@ fn export_gif_webp(profile: PdfProfile) -> (Vec<u8>, PdfExportReport) {
 }
 
 /// The `nth` base (non-mask) RGB image XObject of the given size.
-#[cfg(all(feature = "gif", feature = "webp"))]
 fn base_image(objs: &[Obj], w: i64, h: i64, nth: usize) -> &Obj {
     images(objs)
         .into_iter()
@@ -924,7 +968,7 @@ fn gif_and_webp_flatten_on_white_under_pdfa1b_and_x3() {
         assert_eq!(&webp[6..9], &[255, 255, 255], "alpha 0 → white");
         let expect: Vec<u8> = [70u8, 80, 90]
             .iter()
-            .map(|&c| image::flatten_on_white(c, 64))
+            .map(|&c| image::flatten(c, 64, 255))
             .collect();
         assert_eq!(&webp[15..18], expect.as_slice());
         let lossy = inflate(base_image(&objs, 4, 4, 0).stream.as_ref().unwrap());

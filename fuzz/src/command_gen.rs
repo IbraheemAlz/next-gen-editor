@@ -42,11 +42,11 @@
 use arbitrary::{Arbitrary, Unstructured};
 use bridge::{
     Alignment, BlockPath, BridgeBorderStroke, BridgeBorderStyle, BridgeCellBorders, BridgeColumn,
-    BridgePageMargins, BridgeParaPropertiesPatch, BridgeStyleProperties, BridgeTabKind,
-    BridgeTabStop, Command, Direction, FieldKind, HeaderFooterArea, ImageBlob, ImageFit,
-    ImageWrapMode, InsertSide, ListKind, LogicalPos, LogicalRange, MoveDirection, PageOrientation,
-    SectionBreakKind, SelectionModifier, TablePropertiesPatch, TextAttrsPatch, TextBoxHop,
-    UnderlineStyle,
+    BridgeDropCap, BridgePageMargins, BridgeParaPropertiesPatch, BridgeStyleProperties,
+    BridgeTabKind, BridgeTabStop, Command, Direction, DocumentPlace, FieldKind, HeaderFooterArea,
+    ImageBlob, ImageFit, ImageWrapMode, InsertSide, LineNumberingPatch, ListKind, LogicalPos,
+    LogicalRange, MoveDirection, PageBordersPatch, PageOrientation, SectionBreakKind,
+    SelectionModifier, TablePropertiesPatch, TextAttrsPatch, TextBoxHop, UnderlineStyle,
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -1403,6 +1403,9 @@ fn maybe_gap(u: &mut Unstructured) -> Option<f32> {
 /// quarter of the time, every measure at the 22 in bound's edges now and
 /// then; and, one draw in five, the section's direction.
 fn gen_columns_command(u: &mut Unstructured) -> Command {
+    if u.ratio(1, 4).unwrap_or(false) {
+        return gen_page_decor_command(u);
+    }
     let at = pos(u);
     if u.ratio(1, 5).unwrap_or(false) {
         return Command::SetSectionDirection {
@@ -1436,6 +1439,61 @@ fn gen_columns_command(u: &mut Unstructured) -> Command {
             })
             .collect(),
         separator: u.arbitrary().unwrap_or(None),
+    }
+}
+
+/// Issue #865 - page borders and line numbers: any sides, pages and restart,
+/// the widths, counts and distances around Word's limits.
+fn gen_page_decor_command(u: &mut Unstructured) -> Command {
+    let count = |u: &mut Unstructured, edges: [u32; 5]| {
+        u.ratio(2, 3)
+            .unwrap_or(false)
+            .then(|| u.choose(&edges).copied().unwrap_or(1))
+    };
+    match small(u, 3) {
+        0 => {
+            let line = border_stroke(u);
+            Command::SetPageBorders {
+                at: pos(u),
+                borders: PageBordersPatch {
+                    sides: u.arbitrary().unwrap_or_default(),
+                    style: line.as_ref().map(|s| s.style),
+                    size_eighth_pt: line.map(|s| s.size_eighth_pt),
+                    color: u.arbitrary().unwrap_or_default(),
+                },
+                pages: u.arbitrary().unwrap_or_default(),
+            }
+        }
+        1 => Command::SetLineNumbering {
+            at: pos(u),
+            numbering: u.ratio(3, 4).unwrap_or(true).then(|| LineNumberingPatch {
+                restart: u.arbitrary().unwrap_or_default(),
+                count_by: count(u, [0, 1, 5, 100, 101]),
+                start_at: count(u, [0, 1, 7, 32_767, 32_768]),
+                distance_pt: u
+                    .ratio(1, 2)
+                    .unwrap_or(false)
+                    .then(|| unsigned_points_or_hostile(u, 40)),
+            }),
+        },
+        2 => Command::SuppressLineNumbers {
+            range: range(u),
+            suppress: u.arbitrary().unwrap_or(true),
+        },
+        _ => Command::SetDropCap {
+            at: pos(u),
+            drop_cap: BridgeDropCap {
+                kind: u.arbitrary().unwrap_or_default(),
+                lines: u.choose(&[0, 1, 3, 10, 11]).copied().unwrap_or(3),
+                distance_pt: unsigned_points_or_hostile(u, 40),
+                font_family: u
+                    .ratio(1, 4)
+                    .unwrap_or(false)
+                    .then(|| "Liberation Serif".to_owned()),
+            },
+            /* The event log's: any size a stored row could hold. */
+            measured: u.arbitrary().unwrap_or_default(),
+        },
     }
 }
 
@@ -1752,6 +1810,62 @@ fn gen_field_command(u: &mut Unstructured) -> Option<Command> {
     })
 }
 
+/// Issue #866 — bookmarks (a few names, so adding, going to and deleting
+/// meet the same one; some are refused) and captions.
+fn gen_reference_command(u: &mut Unstructured) -> Option<Command> {
+    let name = |u: &mut Unstructured| {
+        let names = [
+            "One",
+            "one",
+            "Zwei_2",
+            "\u{641}\u{635}\u{644}",
+            "two words",
+            "_Ref7",
+            "",
+        ];
+        Some((*u.choose(&names).ok()?).to_string())
+    };
+    Some(match small(u, 9) {
+        8 => Command::InsertReference {
+            bookmark: Some(name(u)?),
+            at: None,
+            content: u.arbitrary().ok()?,
+            link: u.arbitrary().ok()?,
+        },
+        9 => Command::InsertReference {
+            bookmark: None,
+            at: Some(pos(u)),
+            content: u.arbitrary().ok()?,
+            link: u.arbitrary().ok()?,
+        },
+        4 => Command::GetCaptionContext { picture: None },
+        7 => Command::InsertTableOfFigures {
+            label: (*u
+                .choose(&["Figure", "\u{634}\u{643}\u{644}", "a \"b\\ c", ""])
+                .ok()?)
+            .to_string(),
+            with_number: u.arbitrary().ok()?,
+        },
+        5 | 6 => Command::InsertCaption {
+            label: (*u
+                .choose(&["Figure", "Table", "\u{634}\u{643}\u{644}", "a \"b\\ c", ""])
+                .ok()?)
+            .to_string(),
+            text: (*u.choose(&["", ": text", "text"]).ok()?).to_string(),
+            number: u.arbitrary().ok()?,
+            above: u.arbitrary().ok()?,
+            without_label: u.arbitrary().ok()?,
+            picture: None,
+        },
+        0 | 1 => Command::AddBookmark { name: name(u)? },
+        2 => Command::GoToPlace {
+            place: DocumentPlace::Bookmark { name: name(u)? },
+            select: u.arbitrary().ok()?,
+        },
+        _ => Command::DeleteBookmark { name: name(u)? },
+    })
+}
+
 /// Issue #80 notes — insert a footnote / endnote at a curated position
 /// (which ENTERS the new note story), or leave the story again. Paired so
 /// the story-aware selection / edit paths see real note stories, not just
@@ -1862,7 +1976,8 @@ fn story_chain(u: &mut Unstructured) -> Vec<TextBoxHop> {
 /// - ~5% images + wrap (`gen_image_command`, issue #82).
 /// - ~5% page / paragraph point commands (`gen_measure_command`, issue
 ///   #503): margins, tab stops, style paragraph patches at Word's bound.
-/// - ~28% blind `Command::arbitrary` — full wire-schema breadth, including
+/// - ~4% bookmarks and references (`gen_reference_command`, issue #866).
+/// - ~24% blind `Command::arbitrary` — full wire-schema breadth, including
 ///   variants the curated generator never touches (`LoadDocx`, `Recover`,
 ///   `SaveDocument`, viewport / zoom / IME commands, …) and out-of-range
 ///   addresses that stress the reject paths.
@@ -1904,6 +2019,7 @@ pub fn gen_command_sequence(u: &mut Unstructured, max_len: usize) -> Vec<Command
             62..=66 => gen_image_command(u),
             67..=71 => gen_measure_command(u),
             72..=76 => gen_table_command(u),
+            77..=80 => gen_reference_command(u),
             // Blind, full-schema coverage — `Arbitrary::arbitrary` only
             // consumes what it needs from `u`, so the byte stream still has
             // entropy left for further loop iterations afterward.
@@ -2157,6 +2273,10 @@ classify_variants! {
     SetPageMargins { .. } => true, // gen_measure_command (#503)
     SetPageOrientation { .. } => false,
     SetSectionDirection { .. } => true, // gen_columns_command (#705)
+    SetPageBorders { .. } => true,      // gen_page_decor_command (#865)
+    SetLineNumbering { .. } => true,    // gen_page_decor_command (#865)
+    SuppressLineNumbers { .. } => true, // gen_page_decor_command (#865)
+    SetDropCap { .. } => true,          // gen_page_decor_command (#865)
     SetPageSetup { .. } => true, // gen_measure_command (#874)
     ToggleList { .. } => true, // gen_targeted_command
     ChangeListLevel { .. } => false,
@@ -2194,12 +2314,20 @@ classify_variants! {
     DistributeTable { .. } => true, // gen_table_command (#864)
     AutoFitTable { .. } => true, // gen_table_command (#864)
     SortTable { .. } => true, // gen_table_command (#864)
+    ApplyCharacterStyle { .. } => false,
     // #847 / #848 - no wire data but a unit enum: the blind draw reaches all.
     ClearFormatting { .. } => false,
     CopyFormatting => false,
     PasteFormatting => false,
     ChangeCase { .. } => false,
     FormatSelection { .. } => false,
+    GetCaptionContext { .. } => true,
+    InsertCaption { .. } => true,
+    InsertTableOfFigures { .. } => true, // gen_reference_command (#866)
+    GetReferenceTargets => false,
+    InsertReference { .. } => true, // gen_reference_command (#866)
+    AddBookmark { .. } => true,
+    DeleteBookmark { .. } => true,
     GoToPage { .. } => true, // gen_selection_command (#850)
     GetDocumentOutline => false,
     GetFindSeed => false,
@@ -2212,7 +2340,7 @@ classify_variants! {
     RemoveLink => false,
     GetLinkContext => false,
     ResolveLinkAtPoint { .. } => false,
-    GoToPlace { .. } => false,
+    GoToPlace { .. } => true, // gen_reference_command (#866)
     SetPageColor { .. } => false,
     SetWatermark { .. } => false,
     InsertHorizontalLine => false,
@@ -3016,7 +3144,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 147;
+        const EXPECTED_VARIANT_COUNT: usize = 159;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

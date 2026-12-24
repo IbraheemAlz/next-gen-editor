@@ -17,11 +17,15 @@
 //! `Title` 28 pt, condensed by 0.5 pt; `Subtitle` 14 pt `#595959`. The theme fonts and the
 //! theme-colour bindings of Word's definitions are not reproduced (an
 //! engine-authored document has no theme): the headings take the body
-//! font. A style the table already defines is never touched.
+//! font. A style the table already defines is never touched. Each comes
+//! with its linked character half (`Heading1Char`, issue #801,
+//! [`crate::char_styles`]).
 
-use crate::{DocumentTree, ParaProperties, ParagraphStyle, SpanStyle, StyleCascade};
+use crate::{DocumentTree, LineHeight, ParaProperties, ParagraphStyle, SpanStyle, StyleCascade};
 
-/// Word's built-in paragraph-style ids this module knows.
+/// Word's built-in paragraph-style ids a style menu offers before a
+/// document defines them. [`builtin_paragraph_style`] also knows the ones
+/// only a command of their own brings in (`Caption`, `TableofFigures`).
 pub const BUILTIN_PARAGRAPH_STYLES: [&str; 12] = [
     "Normal", "Title", "Subtitle", "Heading1", "Heading2", "Heading3", "Heading4", "Heading5",
     "Heading6", "Heading7", "Heading8", "Heading9",
@@ -30,6 +34,7 @@ pub const BUILTIN_PARAGRAPH_STYLES: [&str; 12] = [
 const ACCENT: [u8; 4] = [0x0F, 0x47, 0x61, 0xFF];
 const GREY_MID: [u8; 4] = [0x59, 0x59, 0x59, 0xFF];
 const GREY_DARK: [u8; 4] = [0x27, 0x27, 0x27, 0xFF];
+const TEXT_2: [u8; 4] = [0x0E, 0x28, 0x41, 0xFF];
 
 fn run(size_pt: Option<f32>, color: Option<[u8; 4]>, italic: bool) -> SpanStyle {
     SpanStyle {
@@ -108,6 +113,20 @@ pub fn builtin_paragraph_style(id: &str, normal: &str) -> Option<ParagraphStyle>
             spaced(0, 160),
             run(Some(14.0), Some(GREY_MID), false),
         ),
+        /* Issue #866 — what Insert Caption and a table of figures use. */
+        "Caption" => (
+            "caption".to_owned(),
+            ParaProperties {
+                line_height: Some(LineHeight::Auto { twips: 240 }),
+                ..spaced(0, 200)
+            },
+            run(Some(9.0), Some(TEXT_2), true),
+        ),
+        "TableofFigures" => (
+            "table of figures".to_owned(),
+            spaced(0, 0),
+            SpanStyle::default(),
+        ),
         _ => {
             let level = id.strip_prefix("Heading")?.parse::<u8>().ok()?;
             if !(1..=9).contains(&level) {
@@ -128,6 +147,8 @@ pub fn builtin_paragraph_style(id: &str, normal: &str) -> Option<ParagraphStyle>
         where it was offered once it is materialized. */
         gallery: crate::style_gallery::builtin_gallery(&name),
         name,
+        /* Issue #801 — `with_style_for` links it to its character half. */
+        link: None,
     })
 }
 
@@ -188,6 +209,10 @@ impl DocumentTree {
         }
         if id != normal {
             out.styles.insert(id.into(), def);
+            /* Issue #801 — Word defines a heading, the title and the
+            subtitle as LINKED styles: applied to a few words they act
+            through this half. */
+            out.add_character_half(id);
         }
         out.styles_dirty = true;
         (out, id.to_owned())

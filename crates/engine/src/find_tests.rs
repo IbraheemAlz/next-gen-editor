@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::fields::FieldEnv;
-use crate::find::{FindPosition, FindQuery, FindResults, FindView, Finder, found_context};
+use crate::find::{FindPosition, FindQuery, FindResults, FindView, Finder, Reader};
 use crate::{StoryRef, StoryRoot};
 
 fn para(text: &str) -> Paragraph {
@@ -679,17 +679,14 @@ fn one_paragraph_is_searched_as_in_the_whole_document() {
     let mut finder = Finder::new(&doc, &q("cat"), &view).expect("something to look for");
     let r = find(&doc, &q("cat"));
     for (k, found) in r.paragraphs.iter().enumerate() {
-        let tree = doc
-            .story_tree(&r.stories[found.story as usize])
-            .expect("the story");
-        let p = tree.paragraph_at_path(&found.path).expect("the paragraph");
+        let story = &r.stories[found.story as usize];
         let whole: Vec<(u32, u32)> = r
             .matches
             .iter()
             .filter(|m| m.paragraph == k as u32)
             .map(|m| (m.start, m.end))
             .collect();
-        assert_eq!(finder.matches_in(p), whole);
+        assert_eq!(finder.matches_at(story, &found.path), whole);
     }
     assert!(Finder::new(&doc, &q(""), &view).is_none());
 }
@@ -709,8 +706,9 @@ fn a_result_shows_its_line() {
     let ctx = |p: &Paragraph, query: &str| {
         let doc = DocumentTree::from_blocks(vec![Block::Paragraph(p.clone())]);
         let r = find(&doc, &q(query));
-        let m = r.matches[0];
-        let c = found_context(p, m.start, m.end);
+        let (story, path, m) = r.place(0).expect("a match");
+        let p = Reader::new(&doc).paragraph(story, path).expect("its text");
+        let c = p.context(m.start, m.end);
         (c.before, c.found, c.after)
     };
     let s = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
@@ -739,9 +737,12 @@ fn a_result_shows_its_line() {
 
 #[test]
 fn a_selection_seeds_the_box_with_what_finds_it() {
-    let doc = DocumentTree::default();
     let seed = |p: &Paragraph, s: usize, e: usize| {
-        doc.find_seed(p, s as u32, e as u32, &FindView::default())
+        let doc = DocumentTree::from_blocks(vec![Block::Paragraph(p.clone())]);
+        let p = Reader::new(&doc)
+            .paragraph(&StoryRef::body(), &BlockPath::top(0))
+            .expect("the paragraph");
+        p.seed(&doc, s as u32, e as u32, &FindView::default())
     };
     let round = |p: &Paragraph, s: usize, e: usize| {
         let text = seed(p, s, e).expect("a seed");
@@ -760,4 +761,170 @@ fn a_selection_seeds_the_box_with_what_finds_it() {
     let p = para("a\u{FFFC}b   ");
     assert_eq!(seed(&p, 0, 5), None, "an object is not text");
     assert_eq!(seed(&p, 5, 8), None, "only spaces");
+}
+
+/* ---- hidden text (#857) ---- */
+
+fn hidden() -> SpanStyle {
+    SpanStyle {
+        vanish: Some(true),
+        ..Default::default()
+    }
+}
+
+/// `AB[secret]CD, secret` with the first `secret` hidden.
+fn half_hidden() -> Paragraph {
+    para("ABsecretCD, secret").apply_style(2, 8, hidden())
+}
+
+#[test]
+fn hidden_text_is_not_found_and_a_match_may_span_it() {
+    let doc = DocumentTree::from_blocks(vec![Block::Paragraph(half_hidden())]);
+    let r = find(&doc, &q("secret"));
+    let at: Vec<(u32, u32)> = r.matches.iter().map(|m| (m.start, m.end)).collect();
+    assert_eq!(at, [(12, 18)], "only the one that shows");
+    assert_eq!(in_para(&half_hidden(), &q("abcd")), ["ABsecretCD"]);
+    assert_eq!(in_para(&half_hidden(), &whole("abcd")), ["ABsecretCD"]);
+    assert_eq!(in_para(&half_hidden(), &q("ab")), ["AB"]);
+    assert_eq!(in_para(&half_hidden(), &q("bsecret")).len(), 0);
+
+    /* The line of a result and the box's seed read what shows. */
+    let (story, path, m) = r.place(0).expect("a match");
+    let p = Reader::new(&doc).paragraph(story, path).expect("its text");
+    let line = p.context(m.start, m.end);
+    assert_eq!(
+        (line.before.as_str(), line.found.as_str()),
+        ("ABCD, ", "secret")
+    );
+    assert_eq!(p.text(0, 10), "ABCD");
+    assert_eq!(p.text(12, 18), "secret");
+    let seed = |s, e| p.seed(&doc, s, e, &FindView::default());
+    assert_eq!(seed(0, 10).as_deref(), Some("ABCD"));
+    assert_eq!(seed(2, 8), None);
+}
+
+#[test]
+fn text_a_style_hides_is_not_found() {
+    let styled = |run: SpanStyle| Paragraph {
+        style_id: Some("Note".into()),
+        ..para("a cat").apply_style(0, 2, run)
+    };
+    let mut doc = DocumentTree::from_blocks(vec![
+        Block::Paragraph(styled(SpanStyle::default())),
+        Block::Paragraph(styled(SpanStyle {
+            vanish: Some(false),
+            ..Default::default()
+        })),
+        block("a cat"),
+    ]);
+    doc.styles.insert(
+        "Note".into(),
+        ParagraphStyle {
+            id: "Note".into(),
+            run: hidden(),
+            ..Default::default()
+        },
+    );
+    assert_eq!(find(&doc, &q("cat")).matches.len(), 1);
+    assert_eq!(
+        find(&doc, &q("a")).matches.len(),
+        3,
+        "a run shows itself again"
+    );
+}
+
+#[test]
+fn text_a_table_style_hides_is_not_found() {
+    let row = |text: &str| TableRow {
+        cells: vec![TableCell {
+            blocks: vec![block(text), table(vec![vec![block(text)]])],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut hides_first = Table {
+        grid: vec![2000],
+        rows: vec![row("cat one"), row("cat two")],
+        ..Default::default()
+    };
+    hides_first.props.table_style_id = Some("T".into());
+    let mut doc = DocumentTree::from_blocks(vec![Block::Table(hides_first.clone())]);
+    doc.headers
+        .insert("h1".into(), vec![Block::Table(hides_first)]);
+    doc.body_section.header_refs.default = Some("h1".into());
+    let mut style = TableStyle {
+        id: "T".into(),
+        ..Default::default()
+    };
+    style.parts.insert(
+        TableRegion::FirstRow,
+        TableStylePart {
+            run: hidden(),
+            ..Default::default()
+        },
+    );
+    doc.table_styles.insert("T".into(), style);
+    let r = find(&doc, &q("cat"));
+    let shown: Vec<String> = (0..r.matches.len())
+        .map(|i| {
+            let (story, path, _) = r.place(i).expect("a match");
+            let p = doc.paragraph_in(story, path).expect("its text");
+            format!("{:?} {}", story.root, p.text)
+        })
+        .collect();
+    /* The nested table has no style of its own: the outer one's look ends at
+    its cells. */
+    assert_eq!(
+        shown,
+        [
+            "Body cat one",
+            "Body cat two",
+            "Body cat two",
+            "Header(\"h1\") cat one",
+            "Header(\"h1\") cat two",
+            "Header(\"h1\") cat two",
+        ]
+    );
+}
+
+#[test]
+fn a_box_and_a_note_anchored_in_hidden_text_are_not_searched() {
+    let doc = DocumentTree::from_blocks(vec![block("one two")]);
+    let at = |o| LogicalPos::new(BlockPath::top(0), o);
+    let (doc, host, anchor) = doc.insert_text_box_at(at(3), 914_400, 914_400);
+    let doc = doc.with_updated_text_box(&host, anchor, vec![block("cat in a box")]);
+    let (mut doc, id) = doc.insert_note_at(at(3), NoteKind::Footnote);
+    if let Some(n) = doc.footnote_stories.get_mut(&(id as i32)) {
+        n.body = vec![block("cat at the foot")];
+    }
+    assert_eq!(find(&doc, &q("cat")).matches.len(), 2);
+    let len = doc.nth_paragraph(0).expect("the host").text.len() as u32;
+    let doc = doc.apply_style(at(3), at(len - 4), hidden());
+    assert_eq!(find(&doc, &q("cat")).matches.len(), 0);
+    assert_eq!(find(&doc, &q("one two")).matches.len(), 1);
+}
+
+#[test]
+fn a_paragraph_is_read_where_it_is() {
+    let doc = everywhere();
+    let r = find(&doc, &q("cat"));
+    for i in 0..r.matches.len() {
+        let (story, path, _) = r.place(i).expect("a match");
+        let copy = doc.story_tree(story).expect("the story");
+        let text = |p: Option<&Paragraph>| p.map(|p| p.text.clone());
+        assert!(text(copy.paragraph_at_path(path)).is_some());
+        assert_eq!(
+            text(doc.paragraph_in(story, path)),
+            text(copy.paragraph_at_path(path))
+        );
+    }
+    let body = StoryRef::body();
+    for steps in [
+        vec![],
+        vec![PathStep::Block(99)],
+        vec![PathStep::Block(0), PathStep::Block(0)],
+        vec![PathStep::Block(0), PathStep::Cell { row: 0, col: 0 }],
+    ] {
+        assert!(doc.paragraph_in(&body, &BlockPath { steps }).is_none());
+    }
 }

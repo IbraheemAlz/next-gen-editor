@@ -125,6 +125,7 @@ mod tests {
             faux_italic: false,
             x_scale: 1.0,
             bg_color: None,
+            composite: false,
             overlaps: false,
         };
         let mut list = DisplayList::default();

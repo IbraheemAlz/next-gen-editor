@@ -244,7 +244,9 @@ impl Engine {
     ///   band entry that succeeded is journalled with the band it entered
     ///   (`EnterHeaderFooter.slot`: the replay must materialize a blank
     ///   chain's part exactly as the live entry did, which a selection
-    ///   alone cannot); every other one — and a refused one, whose state
+    ///   alone cannot); a drop cap (issue #865) with the size its letter
+    ///   came to (the replay has no fonts to measure);
+    ///   every other one — and a refused one, whose state
     ///   is unchanged — as the selection session it left
     ///   (`Command::RestoreSelection`).
     pub(crate) fn journal_entry_for(&self, cmd: &Command, ok: bool) -> Command {
@@ -260,6 +262,9 @@ impl Engine {
                 area: *area,
                 slot: Some(slot),
             };
+        }
+        if ok && let Some(measured) = self.measured_drop_cap(cmd) {
+            return measured;
         }
         /* Issue #864 — Distribute / AutoFit work from the laid-out sizes. */
         if let Some(entry) = self.table_journal_entry(cmd) {

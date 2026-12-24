@@ -16,8 +16,15 @@ import {
     type BridgeBorderStroke,
     type BridgeBorderStyle,
     type BridgeCellBorders,
-    type Color,
 } from '@nge/core';
+import {
+    DEFAULT_BORDER_EIGHTH_PT,
+    MAX_BORDER_EIGHTH_PT,
+    MIN_BORDER_EIGHTH_PT,
+    penWidth,
+} from './borderPen';
+import { NumberField } from './NumberField';
+import { fromHex } from './pagePalette';
 import './BorderEditor.css';
 
 const BORDER_STYLES: BridgeBorderStyle[] = [
@@ -27,27 +34,8 @@ const BORDER_STYLES: BridgeBorderStyle[] = [
     'Dashed',
 ];
 
-/* Issue #503 — Word draws a line from 1/4 pt to 6 pt (`w:sz` 2..=48
-   eighths of a point); the engine refuses a drawn stroke outside it
-   (`OutOfRange`, `engine::border_bounds`). */
-const MIN_BORDER_EIGHTH_PT = 2;
-const MAX_BORDER_EIGHTH_PT = 48;
-
 type Edge = 'top' | 'right' | 'bottom' | 'left';
 const EDGES: Edge[] = ['top', 'right', 'bottom', 'left'];
-
-export function hexToColor(hex: string): Color | undefined {
-    const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
-    if (!m) return undefined;
-    const v = parseInt(m[1]!, 16);
-    return { r: (v >> 16) & 0xff, g: (v >> 8) & 0xff, b: v & 0xff, a: 255 };
-}
-
-export function colorToHex(c: Color | undefined): string {
-    if (!c) return '';
-    const hh = (n: number) => n.toString(16).padStart(2, '0');
-    return `#${hh(c.r)}${hh(c.g)}${hh(c.b)}`;
-}
 
 export interface BorderEditorProps {
     value: BridgeCellBorders;
@@ -61,13 +49,14 @@ export const BorderEditor: Component<BorderEditorProps> = (props) => {
        stored per-edge strokes so different edges can carry different
        styles (pick pen → click top; change pen → click bottom). */
     const [penStyle, setPenStyle] = createSignal<BridgeBorderStyle>('Single');
-    const [penWidthEighth, setPenWidthEighth] = createSignal(4); // 0.5pt
+    /** As typed; `penWidth` is what it draws. */
+    const [penWidthEighth, setPenWidthEighth] = createSignal<number>(DEFAULT_BORDER_EIGHTH_PT);
     const [penColorHex, setPenColorHex] = createSignal('#000000');
 
     const pen = (): BridgeBorderStroke => ({
         style: penStyle(),
-        size_eighth_pt: penWidthEighth(),
-        color: hexToColor(penColorHex()),
+        size_eighth_pt: penWidth(penWidthEighth()),
+        color: fromHex(penColorHex()),
     });
 
     const edgeOn = (edge: Edge): boolean => props.value[edge] !== undefined;
@@ -140,29 +129,19 @@ export const BorderEditor: Component<BorderEditorProps> = (props) => {
                         Width
                     </label>
                     <div class="nge-form__inline">
-                        <input
+                        <NumberField
                             id={`${props.idPrefix}-border-width`}
                             class="nge-form__input"
-                            type="number"
                             min={MIN_BORDER_EIGHTH_PT}
                             max={MAX_BORDER_EIGHTH_PT}
                             step={1}
                             value={penWidthEighth()}
-                            onInput={(e) =>
-                                setPenWidthEighth(
-                                    Math.min(
-                                        MAX_BORDER_EIGHTH_PT,
-                                        Math.max(
-                                            MIN_BORDER_EIGHTH_PT,
-                                            parseInt(e.currentTarget.value, 10) || 4,
-                                        ),
-                                    ),
-                                )
-                            }
+                            onNumber={setPenWidthEighth}
+                            onLeave={() => setPenWidthEighth(penWidth)}
                             style={{ width: '72px' }}
                         />
                         <span class="nge-form__hint">
-                            ⅛ pt — {(penWidthEighth() / 8).toFixed(2)} pt
+                            ⅛ pt — {(penWidth(penWidthEighth()) / 8).toFixed(2)} pt
                         </span>
                     </div>
                 </div>

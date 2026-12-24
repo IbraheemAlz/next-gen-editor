@@ -34,20 +34,17 @@ use engine::SpanStyle;
 
 /// The revision template (`start` / `end` are the caller's: the run's
 /// text range) for the `<w:rPrChange>` start tag `e` whose whole element
-/// is `frag` (self-closing or not). The recorded formatting resolves like
-/// the live run's span style: character-style chain + direct rPr (issue
-/// #369 — the paragraph mark's rPr is no baseline of either).
+/// is `frag` (self-closing or not). The recorded formatting reads like the
+/// live run's span: its direct rPr and the id of the character style it
+/// names (issue #801), so a rejected change writes `<w:rStyle>` back
+/// (issue #104) and never the style's properties.
 pub(crate) fn format_change_revision(
     e: &BytesStart<'_>,
     frag: &[u8],
     ns: &NamespaceScope,
-    resolver: &StyleResolver<'_>,
 ) -> engine::Revision {
     let (direct, r_style) = recorded_rpr(frag, ns);
-    let mut prev = resolver.resolve_run(SpanStyle::default(), r_style.as_deref(), direct);
-    /* Issue #104 — like a live run, the recorded formatting keeps its
-    character-style id, so a rejected change writes `<w:rStyle>` back
-    instead of flattening the style into direct formatting. */
+    let mut prev = SpanStyle::default().merged_with(direct);
     prev.char_style = r_style;
     engine::Revision {
         start: 0,
@@ -207,7 +204,7 @@ fn recorded_element(frag: &[u8], qname: &[u8]) -> Option<Vec<u8>> {
 /// `w:date` / `w:id`, and in `prev_attrs` the recorded `<w:rPr>` read like
 /// a live mark rPr ([`mark_rpr_style`], the modeled children — what
 /// `Paragraph::mark_style` takes back on reject), its unmodeled children
-/// (`<w:rStyle>`, `<w:lang>`, …) verbatim in the grab bag so a
+/// (`<w:rtl>`, `<w:lang>`, …) verbatim in the grab bag so a
 /// regenerated record still spells them. No recorded `<w:rPr>`: an empty
 /// record.
 pub(crate) fn mark_format_change(e: &BytesStart<'_>, frag: &[u8]) -> engine::Revision {

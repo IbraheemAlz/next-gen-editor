@@ -2,10 +2,11 @@
 //! to the text and its look, review mode, and the places links point to
 //! (`links.rs`, `link_style.rs`).
 
+use crate::char_styles::{CharacterStyle, CharacterStyles, builtin_character_style};
 use crate::{
     Block, BlockPath, Bookmark, DocumentTree, Field, Hyperlink, InlineKind, InlineObject,
-    LINK_COLOR, LinkEdit, LinkScope, LinkStyle, LogicalPos, NoteKind, NoteStory, NoteType,
-    Paragraph, PathStep, ReviewStamp, RevisionKind, SourceAttr, SpanStyle, StyleRun, ThemeColorRef,
+    LINK_COLOR, LinkEdit, LinkScope, LogicalPos, NoteKind, NoteStory, NoteType, Paragraph,
+    PathStep, ReviewStamp, RevisionKind, SourceAttr, SpanStyle, StyleRun, ThemeColorRef,
     UnderlineStyle, openable_url,
 };
 
@@ -27,38 +28,37 @@ fn bold() -> SpanStyle {
 }
 
 /// The two styles Word defines for links, as a reader records them.
-fn word_styles() -> Vec<LinkStyle> {
-    let look = |id: &str, slot: &str, color, followed| LinkStyle {
-        id: id.into(),
-        run: SpanStyle {
-            color: Some(color),
-            color_theme: Some(Box::new(ThemeColorRef {
-                color: slot.into(),
+fn word_styles() -> CharacterStyles {
+    let look = |id: &str, slot: &str, color| {
+        let style = CharacterStyle {
+            id: id.into(),
+            name: id.into(),
+            run: SpanStyle {
+                color: Some(color),
+                color_theme: Some(Box::new(ThemeColorRef {
+                    color: slot.into(),
+                    ..Default::default()
+                })),
+                underline: Some(UnderlineStyle::Single),
                 ..Default::default()
-            })),
-            underline: Some(UnderlineStyle::Single),
+            },
             ..Default::default()
-        },
-        followed,
+        };
+        (String::from(id), style)
     };
-    vec![
-        look(
-            "FollowedHyperlink",
-            "followedHyperlink",
-            [1, 2, 3, 255],
-            true,
-        ),
-        look("Hyperlink", "hyperlink", LINK_COLOR, false),
-    ]
+    CharacterStyles::from([
+        look("FollowedHyperlink", "followedHyperlink", [1, 2, 3, 255]),
+        look("Hyperlink", "hyperlink", LINK_COLOR),
+    ])
 }
 
-/// A run in link style `n` of [`word_styles`], bold when `strong`.
+/// A run in a link style, the one of a followed link (`0`) or of a link
+/// (`1`), bold when `strong`.
 fn dressed(n: usize, strong: bool) -> SpanStyle {
-    let style = word_styles().swap_remove(n);
     SpanStyle {
-        char_style: Some(style.id),
+        char_style: Some(["FollowedHyperlink", "Hyperlink"][n].into()),
         bold: strong.then_some(true),
-        ..style.run
+        ..Default::default()
     }
 }
 
@@ -116,7 +116,7 @@ fn attr(name: &str, value: &str) -> SourceAttr {
 
 fn tree(paras: Vec<Paragraph>) -> DocumentTree {
     let mut doc = DocumentTree::from_blocks(paras.into_iter().map(Block::Paragraph));
-    doc.link_styles = word_styles();
+    doc.char_styles = word_styles();
     doc
 }
 
@@ -158,13 +158,12 @@ fn show(p: &Paragraph) -> String {
             other => format!("{other:?}"),
         }));
         let s = p.style_at(a);
-        let own_look = s.char_style.is_none();
         for (on, name) in [
             (s.bold == Some(true), "b"),
             (s.char_style.as_deref() == Some("Hyperlink"), "L"),
             (s.char_style.as_deref() == Some("FollowedHyperlink"), "V"),
-            (own_look && s.color.is_some(), "c"),
-            (own_look && s.underline.is_some(), "u"),
+            (s.color.is_some(), "c"),
+            (s.underline.is_some(), "u"),
         ] {
             if on {
                 what.push(name.into());
@@ -357,16 +356,17 @@ fn the_first_link_brings_words_link_style() {
     assert_eq!(show(first(&out)), format!("[hello|L {A}] world"));
     let style = out.link_style().expect("a style");
     assert!(out.styles_dirty);
+    let default = out.default_char_style_id().expect("the default style");
+    let word = builtin_character_style("Hyperlink", &default).expect("a built-in");
+    assert_eq!(*style, word);
+    let shown = out.resolve_text_style(None, Some(&first(&out).style_at(0)));
     assert_eq!(
-        style.run,
-        SpanStyle {
-            char_style: None,
-            ..dressed(1, false)
-        }
+        (shown.color, shown.underline),
+        (Some(LINK_COLOR), Some(UnderlineStyle::Single))
     );
     /* The next link uses the same one. */
     let (again, _) = set(&out, &selection(&out, 6, 11), address(B));
-    assert_eq!(again.link_styles, out.link_styles);
+    assert_eq!(again.char_styles, out.char_styles);
 
     /* `Hyperlink` is a paragraph style's id here: two styles never share
     one. */
@@ -598,6 +598,50 @@ fn a_painted_link_takes_the_colour_of_the_text_beside_it() {
     ])]);
     let out = removed(&doc, &caret(&doc, 2));
     assert_eq!(show(first(&out)), "a [b|c]");
+}
+
+/// A document's own style for its links (LibreOffice's `Internet Link`)
+/// goes with the link: the file would give the text the look back. A style
+/// the text beside the link is in as well stays, and so does what the text
+/// has of its own.
+#[test]
+fn removing_a_link_takes_a_link_style_of_another_name_off() {
+    let foreign = |strong: bool| SpanStyle {
+        char_style: Some("InternetLink".into()),
+        bold: strong.then_some(true),
+        ..painted()
+    };
+    let doc = tree(vec![para(&[
+        ("See ", SpanStyle::default(), ""),
+        ("the ", foreign(false), A),
+        ("site", foreign(true), A),
+        (" now", SpanStyle::default(), ""),
+    ])]);
+    let out = removed(&doc, &caret(&doc, 6));
+    let p = first(&out);
+    assert_eq!(p.style_at(4), SpanStyle::default());
+    assert_eq!(p.style_at(8), bold());
+    let typed = doc.insert_text(at(12), "X");
+    assert_eq!(first(&typed).style_at(12), bold(), "typed behind the link");
+
+    let strong = SpanStyle {
+        char_style: Some("Strong".into()),
+        ..bold()
+    };
+    let doc = tree(vec![para(&[
+        ("See ", strong.clone(), ""),
+        (
+            "site",
+            SpanStyle {
+                char_style: strong.char_style.clone(),
+                bold: Some(true),
+                ..painted()
+            },
+            A,
+        ),
+    ])]);
+    let out = removed(&doc, &caret(&doc, 6));
+    assert_eq!(first(&out).style_at(4), strong, "the line's own style");
 }
 
 /// Every link a selection touches goes, each whole.
@@ -838,6 +882,78 @@ fn a_link_over_a_picture_is_made_in_place() {
     );
 }
 
+/* ---- hidden text (issue #857) ---------------------------------------- */
+
+/// `note Price`, the first word and its space hidden.
+fn with_hidden_note(address: &str) -> DocumentTree {
+    let hidden = SpanStyle {
+        vanish: Some(true),
+        ..Default::default()
+    };
+    tree(vec![para(&[
+        ("note ", hidden, address),
+        ("Price", bold(), address),
+    ])])
+}
+
+/// A link put in beside hidden text shows, in the formatting of the text a
+/// reader sees there: the caret at the start of the line stands behind the
+/// hidden words.
+#[test]
+fn a_link_made_beside_hidden_text_shows() {
+    let hidden = |doc: &DocumentTree| doc.hidden_text().ranges(first(doc));
+    let doc = with_hidden_note("");
+    assert_eq!(hidden(&doc), [(0, 5)]);
+    let new = LinkEdit {
+        text: Some("x"),
+        ..address(A)
+    };
+    for review in [None, Some(REVIEW)] {
+        let (out, _) = doc
+            .try_set_link(&caret(&doc, 5), new, review)
+            .expect("a change");
+        let p = first(&out);
+        assert_eq!(p.text, "note xPrice", "{review:?}");
+        assert_eq!(hidden(&out), [(0, 5)], "{review:?}");
+        let style = p.style_at(5);
+        assert_eq!(style.bold, Some(true), "{review:?}: as the visible text");
+        assert_eq!(style.char_style.as_deref(), Some("Hyperlink"));
+        assert_eq!(p.links()[0].address, A);
+        assert_eq!((p.links()[0].start, p.links()[0].end), (5, 6));
+    }
+}
+
+/// Hidden words of a link are no display text to edit: the dialog does not
+/// show them and a new text does not take them away; a new address reaches
+/// them all the same.
+#[test]
+fn hidden_words_of_a_link_are_not_its_display_text() {
+    let doc = with_hidden_note(A);
+    let link = caret(&doc, 7);
+    assert_eq!(doc.link_text(&link), None);
+    assert_eq!(doc.link_text(&selection(&doc, 0, 10)), None);
+    assert!(doc.try_set_link(&link, text("Cost"), None).is_none());
+    let edit = LinkEdit {
+        text: Some("Cost"),
+        ..address(B)
+    };
+    for review in [None, Some(REVIEW)] {
+        let (out, _) = doc.try_set_link(&link, edit, review).expect("a change");
+        let out = out.resolve_all_revisions(true);
+        let p = first(&out);
+        assert_eq!(p.text, "note Price", "{review:?}");
+        assert_eq!(out.hidden_text().ranges(p), [(0, 5)], "{review:?}");
+        assert_eq!(p.links().len(), 1, "{review:?}");
+        assert_eq!(p.links()[0].address, B, "{review:?}");
+    }
+    let plain = with_hidden_note("");
+    assert_eq!(
+        plain.link_text(&selection(&plain, 5, 10)).as_deref(),
+        Some("Price"),
+        "nothing hidden in it"
+    );
+}
+
 /* ---- text beside a link ---------------------------------------------- */
 
 /// Typed text at either end of a link is outside it and does not look like
@@ -956,7 +1072,7 @@ fn a_heading_gets_a_bookmark_a_link_can_point_at() {
         .with_place_bookmark(&BlockPath::top(0))
         .expect("a place");
     assert_eq!(name, "_Hlk100000001", "names differ in more than case");
-    assert_eq!(out.anchor_place(&name), Some(at(0)));
+    assert_eq!(out.anchor_place(&name).map(|(_, b)| b.start), Some(at(0)));
     /* The next link to the same heading finds it. */
     let (again, second) = out
         .with_place_bookmark(&BlockPath::top(0))
@@ -967,8 +1083,7 @@ fn a_heading_gets_a_bookmark_a_link_can_point_at() {
 }
 
 /// Where a link's place is: names match exactly first, then in any case;
-/// `_top` is the document's start; a bookmark in a text box or a note is
-/// where that is anchored.
+/// `_top` is the document's start; a bookmark of a note is in the note.
 #[test]
 fn a_place_is_found_by_its_bookmark() {
     let marked = |text: &str, name: &str| Paragraph {
@@ -1002,15 +1117,30 @@ fn a_place_is_found_by_its_bookmark() {
             dirty: false,
         },
     );
-    let place = |name: &str| doc.anchor_place(name);
-    let top = |block, offset| Some(LogicalPos::new(BlockPath::top(block), offset));
+    let place = |name: &str| {
+        let (story, mark) = doc.anchor_place(name)?;
+        Some((story.is_body(), mark.start))
+    };
+    let top = |block, offset| Some((true, LogicalPos::new(BlockPath::top(block), offset)));
     assert_eq!(place("Budget"), top(1, 0));
     assert_eq!(place("budget"), top(0, 0));
     assert_eq!(place("BUDGET"), top(0, 0), "in any case, the first");
-    assert_eq!(place("InNote"), top(2, 2));
+    assert_eq!(place("InNote"), Some((false, at(0))));
     assert_eq!(place("_top"), top(0, 0));
     assert_eq!(place("gone"), None);
-    assert_eq!(doc.place_title(&at(0)).as_deref(), Some("One"));
+    let title = |name: &str| {
+        let (story, mark) = doc.anchor_place(name)?;
+        doc.place_title(&story, &mark.start)
+    };
+    assert_eq!(title("budget").as_deref(), Some("One"));
+    assert_eq!(title("InNote").as_deref(), Some("note"));
+
+    /* A link says the name as the bookmark does. */
+    let spelled = |name: &str| doc.anchor_place(name).map(|(_, mark)| mark.name);
+    assert_eq!(spelled("Budget").as_deref(), Some("Budget"));
+    assert_eq!(spelled("BUDGET").as_deref(), Some("budget"));
+    assert_eq!(spelled("innote").as_deref(), Some("InNote"));
+    assert_eq!(spelled("gone"), None);
 }
 
 /// A copy writes every link with its full address: a field's too, and the

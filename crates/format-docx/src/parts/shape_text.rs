@@ -24,13 +24,17 @@ fn paragraph(p: &Node, theme: &ShapeTheme, scale: f64, left: &mut usize) -> Para
     let mut out = Paragraph::default();
     let props = p.child("pPr");
     if let Some(props) = props {
+        /* Left and right are sides of the box here, whatever way the text
+        runs; the model's start and end turn with it. */
+        let rtl = props.on("rtl");
         out.props.alignment = match props.attr("algn").as_deref() {
             Some("ctr") => Some(Alignment::Center),
-            Some("r") => Some(Alignment::End),
             Some("just" | "dist") => Some(Alignment::Justify),
+            Some("r") if !rtl => Some(Alignment::End),
+            None | Some("l") if rtl => Some(Alignment::End),
             _ => None,
         };
-        if props.on("rtl") {
+        if rtl {
             out.props.direction = Some(engine::TextDirection::Rtl);
         }
         let twips = |k: &str| (props.number(k).unwrap_or(0) / 635).clamp(-31_680, 31_680) as i32;

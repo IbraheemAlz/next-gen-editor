@@ -661,21 +661,18 @@ fn read_docx_scoped(
 
     /* Sprint 12 (#11) — mirror the `StyleTable` into the engine model
     so the live editor can apply / re-resolve styles without the
-    format-docx crate. Paragraph styles only — character styles
-    (`<w:rStyle>`) stay out of scope per the sprint plan. Re-stamped
+    format-docx crate: the paragraph styles, and (issue #801) the
+    character styles a run's `<w:rStyle>` names. Re-stamped
     AFTER `from_blocks_with_sections` rebuilds since those rebuild
     constructors otherwise zero the field. */
     document.style_defaults = style_table.defaults.para.clone();
     document.style_run_defaults = style_table.defaults.run.clone();
     /* Issue #487 — the `LineNumber` character style the line-number
-    gutter paints with (character styles are not mirrored above). */
+    gutter paints with, folded once. */
     document.line_number_style = resolver.builtin_character_style("LineNumber", "line number");
     /* Issue #558 — the default character style every run naming none
     takes (folded at span-materialize time, never into spans). */
     document.default_char_style = resolver.default_character_style();
-    /* Issue #846 — the styles a new, a changed and a removed link puts on
-    its text and takes off it. */
-    document.link_styles = resolver.link_styles();
     /* Issue #356 — table styles (whole-table + conditional formatting)
     for the table-style resolver; read-only, the part rides the package
     verbatim. The part's last `w:default="1"` table style formats every
@@ -688,6 +685,21 @@ fn read_docx_scoped(
         }
     }
     for (id, def) in &style_table.by_id {
+        if matches!(def.kind, crate::parts::styles::StyleKind::Character) {
+            document.char_styles.insert(
+                id.clone(),
+                engine::CharacterStyle {
+                    id: id.clone(),
+                    name: def.name.clone().unwrap_or_default(),
+                    based_on: def.based_on.clone(),
+                    run: def.run.clone(),
+                    link: def.link.clone(),
+                    is_default: style_table.default_character.as_deref() == Some(id.as_str()),
+                    gallery: def.gallery,
+                },
+            );
+            continue;
+        }
         if !matches!(def.kind, crate::parts::styles::StyleKind::Paragraph) {
             continue;
         }
@@ -703,6 +715,7 @@ fn read_docx_scoped(
                 para: def.para.clone(),
                 run: def.run.clone(),
                 next: def.next.clone(),
+                link: def.link.clone(),
                 /* Issue #556 — the ONE style the part's last
                 `w:default="1"` paragraph style names; the engine's
                 cascade (`StyleCascade`) gives it to every paragraph
@@ -1162,7 +1175,10 @@ fn lower_shapes(
     resolver: &StyleResolver<'_>,
     numbering: &engine::numbering::NumberingDefinitions,
 ) {
-    use crate::parts::shape::{DiagramPart, PartScope, lower_part};
+    use crate::parts::shape::{DiagramPart, MAX_READ_AGAIN, PartScope, lower_part};
+    /* What every part costs the first time, and what may be read again. */
+    let package: usize = entries.iter().map(|(_, b)| b.len()).sum();
+    let again = std::cell::Cell::new(MAX_READ_AGAIN + package);
     let bytes_of = |name: &str| {
         entries
             .iter()
@@ -1178,7 +1194,10 @@ fn lower_shapes(
         bytes_of(&part_names.theme),
     );
     let mut media = std::mem::take(&mut document.media);
-    let mut lower = |blocks: &mut [engine::Block], part: &str, rels: &HashMap<String, String>| {
+    /* Every story of one part at a time: its pictures are looked up once,
+    and a VML shape type is known to the stories after the one it is in. */
+    type Stories<'b> = Vec<&'b mut [engine::Block]>;
+    let mut lower = |stories: Stories<'_>, part: &str, rels: &HashMap<String, String>| {
         let keys = register_part_media(entries, part, rels, &mut media);
         let extra = std::cell::RefCell::new(&mut media);
         /* The data model of a diagram names the drawing Word saved for it
@@ -1192,18 +1211,19 @@ fn lower_shapes(
             Some(DiagramPart { xml, media })
         };
         lower_part(
-            blocks,
+            stories,
             &PartScope {
                 resolver,
                 theme: &theme,
                 numbering,
                 media: &keys,
                 diagram: &diagram,
+                again: &again,
             },
         );
     };
     let mut blocks: Vec<engine::Block> = document.blocks.iter().cloned().collect();
-    lower(&mut blocks, &part_names.main, rels);
+    lower(vec![blocks.as_mut_slice()], &part_names.main, rels);
     document.blocks = blocks.into_iter().collect();
     let (mut headers, mut footers) = (
         std::mem::take(&mut document.headers),
@@ -1212,7 +1232,7 @@ fn lower_shapes(
     for (rid, blocks) in headers.iter_mut().chain(footers.iter_mut()) {
         if let Some(target) = rels.get(rid.as_str()) {
             let part = resolve_in_package(entries, &part_names.main, target);
-            lower(blocks, &part, &rels_of(&part));
+            lower(vec![blocks.as_mut_slice()], &part, &rels_of(&part));
         }
     }
     (document.headers, document.footers) = (headers, footers);
@@ -1223,10 +1243,10 @@ fn lower_shapes(
         if stories.is_empty() {
             continue;
         }
-        let rels = rels_of(part);
-        for story in stories.values_mut() {
-            lower(&mut story.body, part, &rels);
-        }
+        let mut stories: Vec<_> = stories.iter_mut().collect();
+        stories.sort_by_key(|(id, _)| **id);
+        let bodies = stories.into_iter().map(|(_, s)| s.body.as_mut_slice());
+        lower(bodies.collect(), part, &rels_of(part));
     }
     document.media = media;
 }

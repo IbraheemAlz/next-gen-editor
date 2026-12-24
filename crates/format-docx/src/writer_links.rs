@@ -18,6 +18,7 @@ use super::{
 use crate::error::DocxError;
 use crate::opc::relationships::{Relationship, Relationships, parse_relationships};
 use engine::{Block, Hyperlink, InlineKind, Paragraph};
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 /// What [`super::emit_blocks`] looks a link's relationship id up in: by
@@ -55,6 +56,15 @@ pub(super) fn has_external_link(p: &Paragraph) -> bool {
     p.hyperlinks.iter().any(is_external)
 }
 
+/// `true` when source bytes that hold these `blocks` name a row nothing
+/// declares: the `r:id` of a link is a row of the source package's rels, and
+/// a save without that package (a recovery that lost it, a fragment for the
+/// clipboard) has none of them. They are written from the model then, each
+/// link with a row of its own.
+pub(super) fn names_a_lost_row<'a>(blocks: impl IntoIterator<Item = &'a Block>) -> bool {
+    !super::source_bytes_trusted() && any_paragraph(blocks, &has_external_link)
+}
+
 fn is_external(h: &Hyperlink) -> bool {
     !h.target.starts_with('#')
 }
@@ -66,9 +76,10 @@ fn is_external(h: &Hyperlink) -> bool {
 /// A paragraph is regenerated when it was edited, when it has no (readable)
 /// source bytes, when a comment endpoint must be spliced into it (issue #282:
 /// the splice diffs against the regenerated paragraph), when a splice of a
-/// text box it anchors is refused, and always under the regeneration probe
-/// (issue #384). Listing the links of a paragraph that is replayed after all
-/// costs nothing: its source ids are still good.
+/// text box it anchors is refused, when the save has no source package to
+/// declare its ids ([`names_a_lost_row`]), and always under the regeneration
+/// probe (issue #384). Listing the links of a paragraph that is replayed after
+/// all costs nothing: its source ids are still good.
 pub(super) fn regenerated_links<'a>(
     blocks: impl IntoIterator<Item = &'a Block>,
     plan: Option<&comment_anchors::CommentPlan>,
@@ -82,6 +93,7 @@ pub(super) fn regenerated_links<'a>(
             match b {
                 Block::Paragraph(p) => {
                     let replayed = !p.dirty
+                        && (super::source_bytes_trusted() || !has_external_link(p))
                         && p.source_xml
                             .as_deref()
                             .is_some_and(|x| std::str::from_utf8(x).is_ok())
@@ -93,7 +105,7 @@ pub(super) fn regenerated_links<'a>(
                     }
                     for o in &p.inline_objects {
                         if let InlineKind::TextBox { story, .. } = &o.kind
-                            && (story.dirty || story.source_xml.is_none())
+                            && (super::text_box_rewritten(story) || story.source_xml.is_none())
                         {
                             walk(&story.body, plan, out);
                         }
@@ -142,7 +154,7 @@ pub(super) fn link_ids(
 /// The rels parts of the story parts (headers, footers, notes) this save
 /// adds link rows to: `replaced` had one in the source — rows are only ever
 /// added, so every id a replayed paragraph spells stays good — and `new` had
-/// none.
+/// none, or is the copy of another part's ([`Self::copy`]).
 #[derive(Default)]
 pub(super) struct PartRels {
     pub(super) replaced: HashMap<String, Vec<u8>>,
@@ -150,6 +162,15 @@ pub(super) struct PartRels {
 }
 
 impl PartRels {
+    /// The new part `to` starts as a copy of the package's part `from`: so do
+    /// its rels, and every id its markup spells is good.
+    pub(super) fn copy(&mut self, from: &str, to: &str, entries: &[(String, Vec<u8>)]) {
+        let from = super::hf_part_rels_name(from);
+        if let Some((_, rows)) = entries.iter().find(|(n, _)| *n == from) {
+            self.new.push((super::hf_part_rels_name(to), rows.clone()));
+        }
+    }
+
     /// [`link_ids`] for a story part named `part`, its new rows recorded. The
     /// ids are `ngeL1`, `ngeL2`, … — a prefix Word's `rIdN` never takes.
     pub(super) fn link_ids(
@@ -162,10 +183,14 @@ impl PartRels {
             return Ok(LinkIds::new());
         }
         let rels_name = super::hf_part_rels_name(part);
-        let source = entries
-            .iter()
-            .find(|(n, _)| *n == rels_name)
-            .map(|(_, b)| b.as_slice());
+        let copied = self.new.iter().position(|(n, _)| *n == rels_name);
+        let source = match copied {
+            Some(i) => Some(self.new[i].1.as_slice()),
+            None => entries
+                .iter()
+                .find(|(n, _)| *n == rels_name)
+                .map(|(_, b)| b.as_slice()),
+        };
         let existing = source
             .and_then(|b| parse_relationships(b).ok())
             .unwrap_or_default();
@@ -182,7 +207,9 @@ impl PartRels {
         if !rows.is_empty() {
             let base = source.unwrap_or(EMPTY_RELS_XML.as_bytes());
             let bytes = add_relationships(&rels_name, base, &rows)?.into_owned();
-            if source.is_some() {
+            if let Some(i) = copied {
+                self.new[i].1 = bytes;
+            } else if source.is_some() {
                 self.replaced.insert(rels_name, bytes);
             } else {
                 self.new.push((rels_name, bytes));
@@ -219,12 +246,11 @@ fn verified_rid_key(rid: &str) -> String {
 }
 
 /// Issue #242 — the `r:id` a regenerated `<w:hyperlink>` carried in the
-/// source, if any.
-fn source_rid(h: &Hyperlink) -> Option<&str> {
-    h.attrs
-        .iter()
-        .find(|a| a.name == "r:id")
-        .map(|a| a.value.as_str())
+/// source, if any. Issue #1005: the attributes are kept as the file spells
+/// them (`a&amp;b`), a relationship is known by what that says (`a&b`).
+fn source_rid(h: &Hyperlink) -> Option<Cow<'_, str>> {
+    let spelled = h.attrs.iter().find(|a| a.name == "r:id")?;
+    quick_xml::escape::unescape(&spelled.value).ok()
 }
 
 /// Issue #242 — record `h`'s source `r:id` in `map` when the rels part
@@ -235,10 +261,10 @@ fn note_verified_source_rid(h: &Hyperlink, existing: &Relationships, map: &mut L
         return false;
     };
     let verified = existing
-        .by_id(rid)
+        .by_id(&rid)
         .is_some_and(|r| r.target == h.target && r.rel_type.ends_with("/hyperlink"));
     if verified {
-        map.insert(verified_rid_key(rid), h.target.clone());
+        map.insert(verified_rid_key(&rid), h.target.clone());
     }
     verified
 }
@@ -248,7 +274,7 @@ fn note_verified_source_rid(h: &Hyperlink, existing: &Relationships, map: &mut L
 /// rows), else the per-target id the pre-pass resolved.
 fn resolve_hyperlink_rid<'m>(h: &Hyperlink, ids: &'m LinkIds) -> Option<&'m str> {
     if let Some(rid) = source_rid(h)
-        && let Some((key, target)) = ids.get_key_value(&verified_rid_key(rid))
+        && let Some((key, target)) = ids.get_key_value(&verified_rid_key(&rid))
         && *target == h.target
     {
         return Some(&key[1..]);
@@ -266,37 +292,31 @@ fn resolve_hyperlink_rid<'m>(h: &Hyperlink, ids: &'m LinkIds) -> Option<&'m str>
 /// `r:id` / `w:anchor` value re-derived from the live target (verbatim
 /// when unchanged); an engine-authored link keeps the stock spelling.
 pub(super) fn open_hyperlink(h: &Hyperlink, ids: &LinkIds, out: &mut String) -> bool {
-    let anchor = h.target.strip_prefix('#');
+    /* Both values spelled as attributes. */
+    let anchor = h.target.strip_prefix('#').map(escaped_attr);
     let rid = match anchor {
         Some(_) => None,
         None => match resolve_hyperlink_rid(h, ids) {
-            Some(rid) => Some(rid),
+            Some(rid) => Some(escaped_attr(rid)),
             None => return false,
         },
     };
+    let (anchor, rid) = (anchor.as_deref(), rid.as_deref());
     if h.attrs.is_empty() {
-        match (anchor, rid) {
-            (Some(anchor), _) => {
-                out.push_str("<w:hyperlink w:anchor=\"");
-                push_escaped_attr(anchor, out);
-                out.push_str("\" w:history=\"1\">");
-            }
-            (None, Some(rid)) => out.push_str(&format!("<w:hyperlink r:id=\"{rid}\">")),
+        out.push_str(&match (anchor, rid) {
+            (Some(anchor), _) => format!("<w:hyperlink w:anchor=\"{anchor}\" w:history=\"1\">"),
+            (None, Some(rid)) => format!("<w:hyperlink r:id=\"{rid}\">"),
             (None, None) => return false,
-        }
+        });
         return true;
-    }
-    let mut escaped_anchor = String::new();
-    if let Some(a) = anchor {
-        push_escaped_attr(a, &mut escaped_anchor);
     }
     out.push_str("<w:hyperlink");
     let mut wrote_rid = false;
     let mut wrote_anchor = false;
     for a in &h.attrs {
-        let value = match a.name.as_str() {
+        let value = match (a.name.as_str(), anchor) {
             /* An internal link has no relationship. */
-            "r:id" => match rid {
+            ("r:id", _) => match rid {
                 Some(rid) => {
                     wrote_rid = true;
                     rid
@@ -305,9 +325,9 @@ pub(super) fn open_hyperlink(h: &Hyperlink, ids: &LinkIds, out: &mut String) -> 
             },
             /* External links may carry a location inside the target —
             kept verbatim; an internal link's anchor IS the target. */
-            "w:anchor" if anchor.is_some() => {
+            ("w:anchor", Some(anchor)) => {
                 wrote_anchor = true;
-                escaped_anchor.as_str()
+                anchor
             }
             _ => a.value.as_str(),
         };
@@ -322,11 +342,17 @@ pub(super) fn open_hyperlink(h: &Hyperlink, ids: &LinkIds, out: &mut String) -> 
     {
         out.push_str(&format!(" r:id=\"{rid}\""));
     }
-    if anchor.is_some() && !wrote_anchor {
-        out.push_str(" w:anchor=\"");
-        out.push_str(&escaped_anchor);
-        out.push('"');
+    if let Some(anchor) = anchor
+        && !wrote_anchor
+    {
+        out.push_str(&format!(" w:anchor=\"{anchor}\""));
     }
     out.push('>');
     true
+}
+
+fn escaped_attr(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    push_escaped_attr(text, &mut out);
+    out
 }

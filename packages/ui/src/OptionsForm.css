@@ -1,0 +1,39 @@
+/* The options of a layout dialog (Line Numbers, Drop Cap): a label and a box
+ * a row, and groups of choices across both. */
+.nge-options__check {
+    display: flex;
+    align-items: center;
+    gap: var(--nge-space-2);
+    width: fit-content;
+    cursor: pointer;
+}
+
+.nge-options__grid {
+    display: grid;
+    grid-template-columns: 1fr 96px;
+    align-items: center;
+    gap: var(--nge-space-2) var(--nge-space-3);
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: none;
+}
+
+/* Boxes that hold a name (a font) rather than a number. */
+.nge-options__grid--names {
+    grid-template-columns: 1fr 168px;
+}
+
+.nge-options__grid[disabled] {
+    opacity: 0.5;
+}
+
+.nge-options__grid[disabled] :is(label, input, select) {
+    cursor: not-allowed;
+}
+
+.nge-options__group {
+    display: grid;
+    grid-column: 1 / -1;
+    gap: var(--nge-space-2);
+}

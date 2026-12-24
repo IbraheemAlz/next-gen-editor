@@ -12,6 +12,19 @@
     gap: var(--nge-space-2);
 }
 
+/* Below this width the names of these buttons would cost the page a toolbar
+   row: the icon stands for them, the tooltip and a screen reader say them. */
+@media (max-width: 1800px) {
+    .nge-layout__label {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+    }
+}
+
 .nge-layout__icon {
     font-size: 14px;
     line-height: 1;

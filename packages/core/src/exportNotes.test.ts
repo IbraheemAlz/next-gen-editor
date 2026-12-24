@@ -93,6 +93,11 @@ describe('exportNotices (#190)', () => {
         expect(n?.action).not.toContain('PNG');
     });
 
+    it('names a kind of PDF that is in the Export menu (#1021)', () => {
+        const [n] = exportNotices([note('TransparencyFlattened', 2)]);
+        expect(n?.action).toContain('Export as PDF/A-2u to keep it.');
+    });
+
     it('does not say that something is missing when the pictures only lack a description', () => {
         const [n] = exportNotices([note('PictureWithoutAltText', 3)]);
         expect(n?.title).toBe('The PDF has pictures without a description');

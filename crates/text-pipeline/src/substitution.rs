@@ -127,6 +127,8 @@ pub static SUBSTITUTIONS: &[Substitution] = &[
         ..latin("Calibri Light", &["Carlito"])
     },
     latin("Cambria", &["Caladea"]),
+    /* The same letters, in the family Word names in every formula. */
+    latin("Cambria Math", &["Caladea"]),
     latin("Arial", &["Liberation Sans"]),
     latin("Helvetica", &["Liberation Sans"]),
     latin("Arimo", &["Liberation Sans"]),
@@ -153,6 +155,7 @@ pub static SUBSTITUTIONS: &[Substitution] = &[
     arabic("Segoe UI", NASKH, Some("Selawik")),
     arabic("Calibri", NASKH, Some("Carlito")),
     arabic("Cambria", NASKH, Some("Caladea")),
+    arabic("Cambria Math", NASKH, Some("Caladea")),
     arabic("Courier New", NASKH, Some("Liberation Mono")),
 ];
 

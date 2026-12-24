@@ -620,6 +620,41 @@ fn drop_cap_wraps_the_first_lines_of_its_paragraph() {
     );
 }
 
+/// Word lowers the letter onto the line it stands on (`w:position`, issue
+/// #855): that is the line it gets here, not one further down.
+#[test]
+fn a_lowered_letter_stands_on_its_line() {
+    for half_points in [None, Some(-14), Some(6)] {
+        let mut engine = decor_engine(&format_docx::test_fixtures::drop_cap_docx());
+        let mut doc = engine.undo.current().clone();
+        for block in [0, 2] {
+            let letter = doc.blocks[block].as_paragraph_mut().expect("a frame");
+            for run in &mut letter.spans {
+                run.style.advanced.position_half_pt = half_points;
+            }
+        }
+        engine.undo = UndoStack::new(doc, 100);
+        let pages = pages_of(&engine);
+        let blocks: Vec<&layout::ParagraphBox> = pages[0]
+            .blocks
+            .iter()
+            .filter_map(LayoutBlock::as_paragraph)
+            .collect();
+        for (frame, text, line) in [(0, 1, 2), (2, 3, 1)] {
+            let letter = &blocks[frame].lines[0];
+            let raised = letter.runs[0].attrs.baseline_shift_px;
+            assert_eq!(raised, half_points.unwrap_or(0) as f32 / 2.0);
+            let stands = blocks[frame].origin.y + letter.origin.y + letter.baseline - raised;
+            let line = &blocks[text].lines[line];
+            let on = blocks[text].origin.y + line.origin.y + line.baseline;
+            assert!(
+                (stands - on).abs() < 0.01,
+                "{half_points:?}: {stands}, {on}"
+            );
+        }
+    }
+}
+
 /// Pinned geometry of `drop_cap_docx`. Issue #702 — a word that fits
 /// only without its trailing space no longer wraps; was
 /// `0xff4a28c0d2fa2602`.

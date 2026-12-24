@@ -39,6 +39,8 @@ import './ErrorToast.css';
 export const ERROR_TOAST_COPY: Partial<Record<ErrorKind, string>> = {
     TrackedDeletionRefused:
         'This deletion could not be tracked, so nothing was changed — select the text again, or turn off Track Changes.',
+    CannotTrackChange:
+        'This change cannot be tracked yet, so nothing was changed — turn off Track Changes to make it.',
     NoSelection: 'Nothing is selected, so nothing was changed — click in the text and try again.',
     NotInParagraph:
         'That spot is no longer in a paragraph, so nothing was changed — click in the text and try again.',
@@ -88,6 +90,7 @@ export const ERROR_KINDS_WITH_OWN_PRESENTATION = [
  *  is in neither list above (the Rust side is `tools/parity`). */
 export const ERROR_KIND_PRESENTATION: Record<ErrorKind, 'toast' | 'own'> = {
     TrackedDeletionRefused: 'toast',
+    CannotTrackChange: 'toast',
     NoSelection: 'toast',
     NotInParagraph: 'toast',
     InStory: 'toast',

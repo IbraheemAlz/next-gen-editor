@@ -20,6 +20,10 @@ const FIXTURE = readFileSync(
     ),
 );
 
+/* As in `content-controls.spec.ts`: nothing scrolls between the measuring and
+ * the click. */
+test.use({ viewport: { width: 1280, height: 1400 } });
+
 /** Paragraphs of the fixture (`test_fixtures_controls.rs`), and where the
  *  field starts in each. */
 const AGREE = { line: 1, at: 7 };

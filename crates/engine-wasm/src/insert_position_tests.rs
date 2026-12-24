@@ -379,6 +379,28 @@ fn position_commands(from: BridgeLogicalPos, to: BridgeLogicalPos) -> Vec<Vec<Co
             at: at(),
             orientation: PageOrientation::Landscape,
         }),
+        one(Command::SetPageBorders {
+            at: at(),
+            borders: bridge::PageBordersPatch::default(),
+            pages: bridge::PageBorderPages::WholeDocument,
+        }),
+        one(Command::SetLineNumbering {
+            at: at(),
+            numbering: Some(bridge::LineNumberingPatch::default()),
+        }),
+        one(Command::SuppressLineNumbers {
+            range: range(),
+            suppress: true,
+        }),
+        one(Command::SetDropCap {
+            at: at(),
+            drop_cap: bridge::BridgeDropCap {
+                kind: bridge::DropCapKind::Dropped,
+                lines: 3,
+                ..Default::default()
+            },
+            measured: None,
+        }),
         one(Command::ToggleList {
             range: range(),
             kind: ListKind::Bullet,
@@ -418,8 +440,8 @@ fn position_commands(from: BridgeLogicalPos, to: BridgeLogicalPos) -> Vec<Vec<Co
 }
 
 /// Audit of the sibling `offset + len` sites the #512 triage listed
-/// (`restyle_replacement`, `story_insert_text`, `do_insert_note`,
-/// `do_insert_text_interactive`, `do_replace_range`, and the protection
+/// (`restyle_replacement`, `typed_over`, `do_insert_note`,
+/// `do_replace_range`, and the protection
 /// gate's run-SDT replace): every command that carries a position takes a
 /// `u32::MAX`-class offset or a dangling block index without panicking, and
 /// keeps the `rpc_command` invariants - the selection stays inside its

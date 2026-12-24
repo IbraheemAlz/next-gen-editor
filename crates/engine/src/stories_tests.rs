@@ -276,15 +276,86 @@ fn a_story_keeps_its_marks_and_envelopes() {
     assert_eq!(kept.mark_revisions.len(), 1);
     assert!(kept.body_xml.is_some());
     assert!(kept.section_end.is_none());
-    /* A forked copy ("Link to Previous" off) is new content, its pending
-    changes included. */
-    let copy = forked_story(doc.headers["h"].clone());
-    let copy = copy[0].as_paragraph().unwrap();
+    /* A copy ("Link to Previous" off) is new content, its pending changes
+    included, and knows the part whose relationships its markup names. */
+    let (copied, rid) = doc.with_copied_part(true, "h");
+    let copy = copied.headers[&rid][0].as_paragraph().unwrap();
     assert_eq!(copy.mark_revisions.len(), 1);
     assert!(copy.body_xml.is_none());
+    let (again, second) = copied.with_copied_part(true, &rid);
+    let from: Vec<_> = again.copied_from(&second).collect();
+    assert_eq!(from, [rid.as_str(), "h"]);
     /* And the mark resolves: the two paragraphs are one again. */
     let done = doc.resolve_all_revisions(false);
     assert_eq!(done.headers["h"].len(), 1);
+}
+
+/// A story is edited as a tree of its own: what the stories of a document
+/// share is there, and comes back with what the edit added to it.
+#[test]
+fn a_story_edit_brings_back_what_it_added_to_the_document() {
+    let grid = crate::builtin_table_styles::TABLE_GRID;
+    let other = "ListTable3-Accent2";
+    let doc = every_story().with_table_style(grid).expect("a built-in");
+    for at in doc.story_refs().into_iter().skip(1) {
+        let tree = doc.story_tree(&at).expect("the story");
+        assert!(tree.table_styles.contains_key(grid), "{at:?}");
+        let mut edited = tree.with_table_style(other).expect("a built-in");
+        edited.numbering_mut().dirty = true;
+        let out = doc.with_story_edit(&at, &edited).expect("written");
+        assert!(out.table_styles.contains_key(grid), "{at:?}");
+        assert!(out.table_styles.contains_key(other), "{at:?}");
+        assert!(out.styles_dirty && out.numbering.dirty, "{at:?}");
+        assert_eq!(out.story_refs(), doc.story_refs(), "{at:?}");
+        /* An emptied story keeps a paragraph: the caret's home. */
+        edited.blocks.clear();
+        let out = doc.with_story_edit(&at, &edited).expect("written");
+        assert_eq!(out.story_blocks(&at).expect("the story").len(), 1);
+    }
+}
+
+/// Issue #809 — a table or a picture in a story has the room the story has:
+/// the text area of the section that shows it (its columns are the body's),
+/// or the width a text box leaves between its insets.
+#[test]
+fn a_story_is_as_wide_as_it_is_shown() {
+    let mut doc = every_story();
+    let page = |width: f32| PageGeometry {
+        width,
+        margin_left: 50.0,
+        margin_right: 50.0,
+        ..PageGeometry::a4()
+    };
+    if let Some(Block::Paragraph(p)) = doc.blocks.get_mut(0) {
+        let first = p.section_end.as_deref_mut().expect("the first section");
+        first.geometry = page(800.0);
+        first.columns.count = 2;
+    }
+    doc.body_section.geometry = page(400.0);
+    let room = |root: StoryRoot, boxes: &[u32]| {
+        let at = StoryRef {
+            root,
+            boxes: boxes.iter().map(|&n| (BlockPath::top(n), 0)).collect(),
+        };
+        let tree = doc.story_tree_on_page(&at).expect("the story");
+        tree.text_area_at(&BlockPath::top(0)).width_twips()
+    };
+    let header = |rid: &str| StoryRoot::Header(rid.into());
+    let note = |id| StoryRoot::Note(NoteKind::Footnote, id);
+    let foot = || StoryRoot::Footer("f1".into());
+    assert_eq!(room(header("h2"), &[]), Some(14_000));
+    assert_eq!(room(note(7), &[]), Some(14_000));
+    for last in [header("h1"), header("h0"), foot(), note(3), note(5)] {
+        assert_eq!(room(last, &[]), Some(6_000));
+    }
+    /* 72 pt less Word's 7.2 pt on either side. */
+    for (root, boxes) in [
+        (StoryRoot::Body, &[2][..]),
+        (StoryRoot::Body, &[2, 0]),
+        (foot(), &[0]),
+    ] {
+        assert_eq!(room(root, boxes), Some(1_152), "{boxes:?}");
+    }
 }
 
 /// The recorders work on a story's tree as on the body.

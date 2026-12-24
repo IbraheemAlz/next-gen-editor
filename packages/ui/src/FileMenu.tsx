@@ -32,9 +32,7 @@
  *     `A2u` itself stays untagged.
  *   - **Export HTML / Plain Text** → `Command::SaveDocument { format }`
  *     with `html` / `plain_text`. Sprint 9 wired the engine
- *     serializers (`crates/format-html` + `DocumentTree::to_plain_text`);
- *     bytes flow back through `DOCUMENT_SAVED` and the auto-download
- *     subscriber picks the right MIME + extension.
+ *     serializers (`crates/format-html` + `DocumentTree::to_plain_text`).
  *
  * Issue #345 — an encrypted (password-protected) `.docx` picked here
  * answers `ERROR { kind: 'EncryptedDocument' }`; the menu then asks for
@@ -48,24 +46,27 @@
  * `hasUnsavedChanges`) the user is asked first: Save / Don't save / Cancel.
  * Open asks at the menu click, before the file picker, so that Cancel costs
  * nothing. A file dropped on the page (`acceptDrops`) is an Open too: the same
- * question, the same password prompt, the same words for a refusal.
+ * question, the same password prompt, the same words for a refusal. A drop
+ * while a dialog is open does nothing (issue #1000).
  *
  * Issue #682 — File / Export / PDF are three `createMenu` controllers (a
  * submenu opens on the forward arrow, leaves on the back arrow): the
  * keyboard model, focus hand-off and outside-press dismissal are the shared
  * primitive's, not this file's.
  *
- * Downloads (`download.ts`): every `DOCUMENT_SAVED` event is saved as a
- * file, whoever dispatched the save. A PDF is not: it belongs to the request
- * it answers - an export downloads its own reply, a print shows its own
- * (issue #849). The active document name (set by the last successful Open)
- * drives the default filename.
+ * Downloads (`download.ts`): every saved Word file is handed to the user,
+ * whoever dispatched the save. A PDF, an HTML and a plain-text export are not:
+ * they belong to the request they answer - an export downloads its own reply,
+ * a print shows its own (issue #849; `documentSaves.ts`, issue #976). The
+ * active document name (set by the last successful Open) drives the default
+ * filename.
  *
  * What an export or a print left out of the PDF (issue #190) is said by the
  * `RecoveryBanner`, from `createEditorState().lastExportNotes()`.
  */
 import {
     createEffect,
+    createMemo,
     createSignal,
     onCleanup,
     Show,
@@ -81,12 +82,19 @@ import {
 } from '@nge/core';
 import { createMenu } from './createMenu';
 import { Dialog } from './Dialog';
+import { createDocumentSaves, type ExportFormat } from './documentSaves';
 import { downloadBlob, triggerDownload } from './download';
 import { isShownByItsControl } from './errorOwners';
 import { fileShortcut } from './fileShortcuts';
 import { focusEditorInput } from './focus';
-import { mustAskBeforeLeaving, type LeaveReason } from './leaveDocument';
-import { openErrorMessage, stripCommandPrefix } from './openErrorCopy';
+import {
+    createLeaveFlow,
+    mustAskBeforeLeaving,
+    type LeaveQuestion,
+    type LeaveReason,
+} from './leaveDocument';
+import { openErrorMessage } from './openErrorCopy';
+import { openPickedFile } from './openFile';
 import { createPrintFlow, type PrintState } from './printFlow';
 import { PrintMessage } from './PrintMessage';
 import { createPrintSurface } from './printSurface';
@@ -173,44 +181,37 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
     /* While an open from the picker / the password dialog is in flight,
      * its encryption errors belong to the dialog, not the banner. */
     let dialogOwnsErrors = false;
-    /* Issue #399 — what is about to replace the document, while the user is
-     * asked about its unsaved changes; and the save that answer started. */
-    const [leaving, setLeaving] = createSignal<LeaveReason | undefined>(undefined);
-    /* The file a drop brought: opening it needs no file picker. */
-    let dropped: File | undefined;
-    const [leaveSaving, setLeaveSaving] = createSignal(false);
-    const [leaveError, setLeaveError] = createSignal<string | undefined>(undefined);
+    /* Issue #399 — the question about unsaved changes, while it is open. */
+    const [leaving, setLeaving] = createSignal<LeaveQuestion | undefined>(undefined);
+    /* By value: the box is one box from the question to its answer, and must
+     * not open again (and take the focus) when only `saving` changes. */
+    const leaveReason = createMemo(() => leaving()?.reason);
 
     const stem = () => {
         const name = docName() ?? props.defaultFilename ?? 'document';
         return name.replace(/\.[^.]+$/, '');
     };
 
-    /* Subscribe to engine events so saves auto-download (a PDF is
-     * downloaded by the export that asked for it). `Event::Error` from any
-     * DocFormat path bubbles into the error banner. Sprint 9 —
-     * DocFormat::Html / PlainText share the same DOCUMENT_SAVED reply;
-     * `pendingExportFormat` (set by the export handler) tells us which MIME
-     * + extension to pick. */
+    const saves = createDocumentSaves({
+        save: (format) => cmd.saveDocument(format),
+        download: triggerDownload,
+        stem,
+    });
+
+    /** No answer came: the editor restarted under the request, and what it
+     *  says about that does not name the request. */
+    const sayRestarted = (what: string) =>
+        showError(`The document could not be ${what} because the editor restarted. Try again.`);
+
+    /* Subscribe to engine events so saves auto-download (an export is
+     * downloaded by the request it answers). `Event::Error` from any
+     * DocFormat path bubbles into the error banner. */
     createEffect(() => {
         const unsub = engine.subscribe((evt) => {
             switch (evt.type) {
-                case 'DOCUMENT_SAVED': {
-                    const pending = pendingExportFormat();
-                    if (pending === 'html') {
-                        triggerDownload(evt.bytes, 'text/html;charset=utf-8', `${stem()}.html`);
-                    } else if (pending === 'plain_text') {
-                        triggerDownload(evt.bytes, 'text/plain;charset=utf-8', `${stem()}.txt`);
-                    } else {
-                        triggerDownload(
-                            evt.bytes,
-                            'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-                            `${stem()}.docx`,
-                        );
-                    }
-                    setPendingExportFormat(null);
+                case 'DOCUMENT_SAVED':
+                    saves.onSaved(evt.bytes);
                     break;
-                }
                 case 'ERROR':
                     /* Issue #348 — a refused open (the package exceeded
                        the reader's resource limits) says so plainly; the
@@ -228,10 +229,9 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                     ) {
                         break;
                     }
-                    setPendingExportFormat(null);
                     /* Issue #399 — the unsaved-changes box is asking, and says
                        itself why its save failed. */
-                    if (leaveSaving()) break;
+                    if (leaving()?.saving) break;
                     showError(openErrorMessage(evt.kind, evt.message));
                     break;
             }
@@ -246,14 +246,17 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
     /* Issue #849 — print. The PDF is the engine's plain export of the whole
      * document; `printFlow.ts` owns the states, `printSurface.ts` the frame. */
     const [print, setPrint] = createSignal<PrintState>({ phase: 'idle' });
-    /* Issue #763 - a symbols or emoji face still on its way belongs in the
-     * file and on the paper too: without it both would hold boxes. With none
-     * on its way the command goes out in this very task: the PDF is of the
-     * page as it was when it was asked for (#849), and a command sent a
-     * moment later would take the next keystrokes along. */
+    /* Issues #763 / #858 - a face still on its way belongs in the file and on
+     * the paper too: without it both would hold boxes, or formulas set in the
+     * text face. With none on its way the command goes out in this very task:
+     * the PDF is of the page as it was when it was asked for (#849), and a
+     * command sent a moment later would take the next keystrokes along. The
+     * export lays out every page, so it may itself find that a face is
+     * missing: then the file is made again with it. */
     const exportPdf = async (conformance: PdfConformance) => {
         if (fonts.loading()) await fonts.settled();
-        return cmd.exportPdf(conformance);
+        const reply = await cmd.exportPdf(conformance);
+        return fonts.loading() && (await fonts.settled()) ? cmd.exportPdf(conformance) : reply;
     };
     const printing = createPrintFlow({
         exportPdf: () => exportPdf('Plain'),
@@ -290,7 +293,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
             const shortcut = fileShortcut(e);
             if (shortcut === undefined) return;
             e.preventDefault();
-            if (shortcut === 'save') void cmd.saveDocument('docx');
+            if (shortcut === 'save') void save();
             /* A key held down is one request. */
             else if (!e.repeat) onPrint();
         };
@@ -298,25 +301,31 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
         onCleanup(() => window.removeEventListener('keydown', handler, true));
     });
 
-    /** Open `file` (with `pw` when given); the reply. */
-    const openFile = async (file: File, pw?: string): Promise<Event> => {
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        dialogOwnsErrors = true;
-        try {
-            return await cmd.openDocument(
-                bytes,
-                file.name,
-                pw === undefined ? undefined : { password: pw },
-            );
-        } finally {
-            dialogOwnsErrors = false;
-        }
-    };
+    /** Open `file` (with `pw` when given); the reply, or what to tell the
+     *  user when there is none. */
+    const openFile = (file: File, pw?: string): Promise<Event | string> =>
+        openPickedFile(file, async (bytes) => {
+            dialogOwnsErrors = true;
+            try {
+                return await cmd.openDocument(
+                    bytes,
+                    file.name,
+                    pw === undefined ? undefined : { password: pw },
+                );
+            } finally {
+                dialogOwnsErrors = false;
+            }
+        });
 
     const onPickFile = async (file: File) => {
         const evt = await openFile(file);
         closeAll();
+        /* Else picking the same file again would be no change. */
         if (fileInput) fileInput.value = '';
+        if (typeof evt === 'string') {
+            showError(evt);
+            return;
+        }
         /* Issue #399 — a refused open leaves the document that is open, and
          * its name, alone. */
         if (evt.type !== 'ERROR') {
@@ -335,11 +344,11 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
         const file = locked();
         if (!file || unlocking() || password() === '') return;
         setUnlocking(true);
-        let evt: Event;
-        try {
-            evt = await openFile(file, password());
-        } finally {
-            setUnlocking(false);
+        const evt = await openFile(file, password());
+        setUnlocking(false);
+        if (typeof evt === 'string') {
+            setPasswordError(evt);
+            return;
         }
         if (evt.type === 'ERROR') {
             setPasswordError(
@@ -356,28 +365,36 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
 
     /* Issue #399 — New / Close / Open: the document goes once its unsaved
      * changes are saved or given up. */
-    const replaceDocument = async (reason: LeaveReason) => {
-        setLeaving(undefined);
+    const replaceDocument = async (reason: LeaveReason, file: File | undefined) => {
         if (reason === 'open') {
-            const file = dropped;
-            dropped = undefined;
             if (file === undefined) fileInput?.click();
             else await onPickFile(file);
             return;
         }
-        const evt = await cmd.closeDocument();
+        let evt: Event;
+        try {
+            evt = await cmd.closeDocument();
+        } catch {
+            sayRestarted('closed');
+            return;
+        }
         /* A refusal is in the banner, and the document is still here. */
         if (evt.type === 'ERROR') return;
         setDocName(undefined);
         focusEditorInput();
     };
 
+    const leave = createLeaveFlow({
+        mustAsk: () => mustAskBeforeLeaving(engine, () => cmd.requestStats()),
+        save: () => cmd.saveDocument('docx'),
+        replace: replaceDocument,
+        say: showError,
+        onQuestion: (question) => setLeaving(question),
+    });
+
     const leaveDocument = async (reason: LeaveReason, file?: File) => {
         closeAll();
-        dropped = file;
-        setLeaveError(undefined);
-        if (await mustAskBeforeLeaving(engine, () => cmd.requestStats())) setLeaving(reason);
-        else await replaceDocument(reason);
+        await leave.request(reason, file);
     };
 
     /* The whole page takes a dropped file: without the `preventDefault` the
@@ -391,8 +408,9 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
         const onDrop = (e: DragEvent) => {
             e.preventDefault();
             const file = e.dataTransfer?.files[0];
-            /* One question at a time. */
-            if (leaving() !== undefined || locked()) return;
+            /* Issue #1000 — an open dialog is about the document it was
+             * opened on, and one question is asked at a time. */
+            if (document.querySelector('[aria-modal="true"]')) return;
             if (file && OPENABLE.test(file.name)) void leaveDocument('open', file);
         };
         document.addEventListener('dragover', onDragOver);
@@ -403,46 +421,17 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
         });
     });
 
-    const saveAndLeave = async () => {
-        const reason = leaving();
-        if (reason === undefined || leaveSaving()) return;
-        setLeaveError(undefined);
-        setLeaveSaving(true);
-        let evt: Event;
+    const save = async () => {
         try {
-            evt = await cmd.saveDocument('docx');
+            await cmd.saveDocument('docx');
         } catch {
-            setLeaveError(
-                'The document could not be saved because the editor restarted. Try again.',
-            );
-            return;
-        } finally {
-            setLeaveSaving(false);
+            sayRestarted('saved');
         }
-        if (evt.type !== 'DOCUMENT_SAVED') {
-            const why = evt.type === 'ERROR' ? stripCommandPrefix(evt.message) : '';
-            setLeaveError(
-                why
-                    ? `The document could not be saved: ${why}`
-                    : 'The document could not be saved. Try again.',
-            );
-            return;
-        }
-        /* The user went back to the document meanwhile. */
-        if (leaving() !== reason) return;
-        /* Issue #485 — the save had to repair something, so the file is not
-         * quite the document: stay, so that the banner saying so is read. The
-         * next New / Close / Open does not ask again, it is saved. */
-        if (evt.notes !== undefined && evt.notes.length > 0) {
-            setLeaving(undefined);
-            return;
-        }
-        await replaceDocument(reason);
     };
 
     const onSave = async () => {
         closeAll();
-        await cmd.saveDocument('docx');
+        await save();
     };
 
     /* The PDF is this request's: its bytes are downloaded here, its refusal
@@ -450,29 +439,25 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
     const onExportPdf = async (conformance: PdfConformance) => {
         closeAll();
         const name = `${stem()}.pdf`;
-        const evt = await exportPdf(conformance);
+        let evt: Event;
+        try {
+            evt = await exportPdf(conformance);
+        } catch {
+            sayRestarted('exported');
+            return;
+        }
         if (evt.type === 'PDF_EXPORTED') triggerDownload(evt.bytes, 'application/pdf', name);
         else if (evt.type === 'ERROR') showError(openErrorMessage(evt.kind, evt.message));
     };
 
-    /* Sprint 9 — HTML / Plain Text exports go through the same
-     * Command::SaveDocument path; the DOCUMENT_SAVED subscriber above
-     * triggers the download. Track which format is in flight so the
-     * download wrapper picks the right MIME + extension. */
-    const [pendingExportFormat, setPendingExportFormat] = createSignal<
-        'html' | 'plain_text' | null
-    >(null);
-
-    const onExportHtml = async () => {
+    /* A refusal is in the banner already, from the subscription above. */
+    const onExport = async (format: ExportFormat) => {
         closeAll();
-        setPendingExportFormat('html');
-        await cmd.saveDocument('html');
-    };
-
-    const onExportPlainText = async () => {
-        closeAll();
-        setPendingExportFormat('plain_text');
-        await cmd.saveDocument('plain_text');
+        try {
+            await saves.exportAs(format);
+        } catch {
+            sayRestarted('exported');
+        }
     };
 
     return (
@@ -585,7 +570,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                                             type="button"
                                             role="menuitem"
                                             data-nge-command="SAVE_DOCUMENT"
-                                            onClick={() => void onExportHtml()}
+                                            onClick={() => void onExport('html')}
                                         >
                                             <span>HTML</span>
                                             <span class="nge-fm__shortcut">.html</span>
@@ -597,7 +582,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                                             type="button"
                                             role="menuitem"
                                             data-nge-command="SAVE_DOCUMENT"
-                                            onClick={() => void onExportPlainText()}
+                                            onClick={() => void onExport('plain_text')}
                                         >
                                             <span>Plain Text</span>
                                             <span class="nge-fm__shortcut">.txt</span>
@@ -651,17 +636,14 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
 
             {/* Issue #399 — Save / Don't save / Cancel. */}
             <UnsavedChangesDialog
-                reason={leaving()}
+                reason={leaveReason()}
                 documentName={docName()}
                 known={engine.hasUnsavedChanges !== undefined}
-                saving={leaveSaving()}
-                error={leaveError()}
-                onSave={() => void saveAndLeave()}
-                onDiscard={() => {
-                    const reason = leaving();
-                    if (reason !== undefined) void replaceDocument(reason);
-                }}
-                onCancel={() => setLeaving(undefined)}
+                saving={leaving()?.saving === true}
+                error={leaving()?.error}
+                onSave={() => void leave.save()}
+                onDiscard={() => void leave.discard()}
+                onCancel={() => leave.cancel()}
             />
 
             {/* Issue #345 — the password prompt for an encrypted file. */}

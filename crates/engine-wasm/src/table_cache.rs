@@ -273,7 +273,7 @@ fn paragraph_content_key(
 /// [`paragraph_content_key`] under the style context `sctx` (issue #356:
 /// a styled cell's context, `StyleContext::in_cell`, and the paragraph as
 /// that cell lays it out, `StyleContext::cell_paragraph`).
-fn layered_paragraph_key(
+pub(crate) fn layered_paragraph_key(
     cfg: &RenderConfig,
     scale: f32,
     sctx: StyleContext,
@@ -291,9 +291,15 @@ fn layered_paragraph_key(
     sits AROUND the paragraph box: no input of the paragraph LRU's key,
     but one of the table's (row heights, every origin below it). Issue
     #818 — the gaps themselves are hashed: they also depend on the
-    neighbours' styles (`<w:contextualSpacing/>`). */
-    let (before, after) = paragraph_gap::gaps_px(para, place, scale, sctx);
-    (before.to_bits(), after.to_bits()).hash(&mut h);
+    neighbours' styles (`<w:contextualSpacing/>`). A hidden paragraph (issue
+    #857) takes no room and has none, except the last one of a cell, which is
+    the cell's one line when nothing in it shows. Asking for all of them
+    would read every hidden paragraph around each: thousands times
+    thousands. */
+    if place.is_last() || !sctx.hidden.paragraph(para) {
+        let (before, after) = paragraph_gap::gaps_px(para, place, scale, sctx);
+        (before.to_bits(), after.to_bits()).hash(&mut h);
+    }
     /* Issue #879 — a cut row keeps two lines together where widow control
     is on. */
     sctx.widow_control(para).hash(&mut h);
@@ -752,6 +758,7 @@ pub(crate) fn cached_table_tree_is_consistent(
 /// out: under the cell's table-style `layer` (none for the paragraphs a
 /// table past the cap flattens to).
 /// Issue #623 — including the spacing it was stacked with.
+/// Issue #857 — a hidden paragraph's box has no line.
 #[allow(clippy::too_many_arguments)]
 fn cell_content_is_consistent(
     content: &[LayoutBlock],
@@ -764,30 +771,40 @@ fn cell_content_is_consistent(
 ) -> bool {
     let paragraph_width = content_width.max(1.0);
     let mut boxes = content.iter();
+    let collapsed = sctx.in_cell(layer).hidden.collapsed(blocks);
     let paragraph_ok = |p: &engine::Paragraph,
                         place: Place<'_>,
                         layer: Option<&engine::TableCellLayer>,
+                        gone: bool,
                         b: Option<&LayoutBlock>| {
+        let Some(LayoutBlock::Paragraph(pb)) = b else {
+            return false;
+        };
+        if gone {
+            return pb.is_collapsed() && pb.size.width.to_bits() == paragraph_width.to_bits();
+        }
         let sctx = sctx.in_cell(layer);
         let p = sctx.cell_paragraph(p);
-        matches!(b, Some(LayoutBlock::Paragraph(pb))
-            if cached_paragraph_is_consistent(pb, &p, paragraph_width)
-                && paragraph_decor::decor_matches(pb, &p, scale)
-                && field_layout::fields_match(pb, &p)
-                && (pb.flow.space_before, pb.flow.space_after) == paragraph_gap::gaps_px(&p, place, scale, sctx)
-                && pb.flow.widow_control == sctx.widow_control(&p))
+        cached_paragraph_is_consistent(pb, &p, paragraph_width)
+            && paragraph_decor::decor_matches(pb, &p, scale)
+            && field_layout::fields_match(pb, &p)
+            && (pb.flow.space_before, pb.flow.space_after)
+                == paragraph_gap::gaps_px(&p, place, scale, sctx)
+            && pb.flow.widow_control == sctx.widow_control(&p)
     };
     let at = |i: usize| blocks.get(i);
     for (i, block) in blocks.iter().enumerate() {
         match block {
             engine::Block::Paragraph(p) => {
-                if !paragraph_ok(p, Place::in_cell(&at, i), layer, boxes.next()) {
+                let gone = collapsed.get(i) == Some(&true);
+                if !paragraph_ok(p, Place::in_cell(&at, i), layer, gone, boxes.next()) {
                     return false;
                 }
             }
             engine::Block::Table(t) if depth >= MAX_TABLE_LAYOUT_DEPTH => {
                 for p in flatten_table_paragraphs(t) {
-                    if !paragraph_ok(p, Place::alone(), None, boxes.next()) {
+                    let gone = sctx.hidden.paragraph(p);
+                    if !paragraph_ok(p, Place::alone(), None, gone, boxes.next()) {
                         return false;
                     }
                 }

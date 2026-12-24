@@ -76,8 +76,8 @@ fn the_five_cases() {
         ),
         (
             Sentence,
-            "\"quoted.\" next\u{2028}line. 3 apples",
-            "\"Quoted.\" Next\u{2028}Line. 3 apples",
+            "\"quoted.\" next\u{2028}line. 3 apples\ror pears",
+            "\"Quoted.\" Next\u{2028}Line. 3 apples\rOr pears",
         ),
         /* Full mappings: a letter may become two, or change its bytes. */
         (Upper, "straße ﬁn ŉ", "STRASSE FIN ʼN"),
@@ -381,6 +381,40 @@ fn review_mode_records_a_replacement() {
         para(&again.doc.resolve_all_revisions(true), 0).text,
         "Keep This Word Here"
     );
+}
+
+/// A bookmark (a content control the same) is around the same words when the
+/// change is accepted and when it is rejected.
+#[test]
+fn review_mode_keeps_what_a_bookmark_is_around() {
+    let marker = |at, xml: &[u8]| crate::SourceMarker {
+        at,
+        xml: xml.to_vec(),
+        ..Default::default()
+    };
+    let d = edit(&doc(&["one two three"]), 0, |p| {
+        p.source_markup = Some(Box::new(SourceMarkup {
+            text_len: 13,
+            markers: vec![
+                marker(1, b"<w:proofErr w:type=\"spellStart\"/>"),
+                marker(2, b"\n    "),
+                marker(4, b"<w:bookmarkStart w:id=\"1\" w:name=\"B\"/>"),
+                marker(7, b"<w:bookmarkEnd w:id=\"1\"/>"),
+            ],
+            ..Default::default()
+        }));
+    });
+    let c = d
+        .try_change_case(&[whole(&d, 0)], LetterCase::Upper, Some(stamp()))
+        .expect("changed");
+    assert_eq!(para(&c.doc, 0).text, "oneONE twoTWO threeTHREE");
+    for (accept, text) in [(true, "ONE TWO THREE"), (false, "one two three")] {
+        let done = c.doc.resolve_all_revisions(accept);
+        let p = para(&done, 0);
+        assert_eq!(p.text, text);
+        let markers = &p.source_markup.as_deref().expect("markup").markers;
+        assert_eq!((markers[2].at, markers[3].at), (4, 7), "accept: {accept}");
+    }
 }
 
 /// An object is never copied, and another author's pending insertion keeps

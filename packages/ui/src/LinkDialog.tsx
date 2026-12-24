@@ -10,6 +10,7 @@
 import { For, Show, createEffect, createMemo, createSignal, on, type Component } from 'solid-js';
 import {
     createEditorCommands,
+    createEditorState,
     normalizeLinkAddress,
     shownAddress,
     type DocumentPlace,
@@ -34,6 +35,7 @@ const samePlace = (a: DocumentPlace | undefined, b: DocumentPlace): boolean =>
 
 export const LinkDialog: Component<LinkDialogProps> = (props) => {
     const cmd = createEditorCommands();
+    const state = createEditorState();
     const [tab, showTab] = createSignal<Tab>('address');
     const setTab = (id: Tab): void => {
         setRefusal('');
@@ -69,7 +71,14 @@ export const LinkDialog: Component<LinkDialogProps> = (props) => {
         const evt = await cmd.getDocumentOutline();
         if (evt.type !== 'DOCUMENT_OUTLINE') return;
         setHeadings(evt.headings);
-        setBookmarks(evt.bookmarks);
+        /* Word offers the body's, and never its own hidden ones. */
+        setBookmarks(evt.bookmarks.filter((b) => !b.hidden && b.area === undefined));
+    };
+    /* An engine that stops answers neither. Insert works all the same, and
+       the recovered one is asked again. */
+    const ask = (): void => {
+        loaded = load().catch(() => undefined);
+        void loadPlaces().catch(() => undefined);
     };
 
     createEffect(
@@ -87,11 +96,11 @@ export const LinkDialog: Component<LinkDialogProps> = (props) => {
                 setPlace(undefined);
                 setRefusal('');
                 sending = false;
-                loaded = load();
-                void loadPlaces();
+                ask();
             },
         ),
     );
+    createEffect(on(state.lastRecovery, () => props.open && ask(), { defer: true }));
 
     const typed = createMemo(() => normalizeLinkAddress(address()));
     const ready = createMemo(() => {
@@ -124,6 +133,8 @@ export const LinkDialog: Component<LinkDialogProps> = (props) => {
         try {
             await loaded;
             if (props.open) await send();
+        } catch {
+            setRefusal('The link was not made because the editor restarted. Try again.');
         } finally {
             sending = false;
         }

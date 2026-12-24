@@ -30,13 +30,14 @@
  *   - on demand (issues #861 / #763): the engine names the characters of the
  *     document no loaded face draws (`MISSING_GLYPHS`, painted as boxes
  *     meanwhile). The registry fetches the manifest's `on_demand` faces that
- *     have them (`onDemandFonts.ts`) and repaints once; never at boot.
+ *     have them (`onDemandFonts.ts`) and repaints with each; never at boot.
  *     `settled()` waits for those loads (a PDF export must not run ahead of
  *     them). Characters no face has collect in `unavailable()`.
  *   - `loadMathFont()` (JIT, issue #858) loads the manifest's `math` face, the
- *     one formulas are set in: the shell calls it when the engine reports a
- *     formula it had to set in the text faces (`MATH_FONT_WANTED`). It is no
- *     text face, so it is not in `fonts` and no picker offers it.
+ *     one formulas are set in, and repaints. The registry calls it itself when
+ *     the engine has a formula and no such face (`MATH_FONT_WANTED`), and
+ *     `settled()` waits for it too. It is no text face, so it is not in
+ *     `fonts` and no picker offers it.
  *   - `reset()` clears the resident set — call it on crash recovery, since
  *     `Command::Recover` wipes the engine's font map and the boot `loadDefaults`
  *     must re-push.
@@ -58,6 +59,7 @@
  */
 import { createSignal, type Accessor } from 'solid-js';
 import { createStore } from 'solid-js/store';
+import { fetchFace } from './fetchFace';
 import { planOnDemand, type MissingGlyphs, type OnDemandFont } from './onDemandFonts';
 import type { Command, Event, FontPriority } from './types';
 
@@ -154,17 +156,17 @@ export interface FontRegistry {
      *  engine. Never rejects: a face that fails is warned about and skipped
      *  (its family falls back to the per-script default). */
     loadSubstitutes: () => Promise<void>;
-    /** Issue #763 — resolves when no on-demand load is under way: `true`
-     *  when one that was brought a new face (and repainted). */
+    /** Issue #763 — resolves when no face the document asked for is on its
+     *  way: `true` when one that was brought a new face (and repainted). */
     settled: () => Promise<boolean>;
-    /** An on-demand load is under way: whether there is anything
+    /** Such a face is on its way: whether there is anything
      *  {@link FontRegistry.settled} would wait for. */
     loading: () => boolean;
     /** Issue #861 — the open document's characters no font here has. */
     unavailable: Accessor<string>;
-    /** Issue #858 — load the manifest's `math` face, once: a face that
-     *  fails is warned about and not asked for again before `reset()`
-     *  (formulas stay in the text faces). Never rejects. */
+    /** Issue #858 — load the manifest's `math` face, once, and repaint: a
+     *  face that fails is warned about and not asked for again before
+     *  `reset()` (formulas stay in the text faces). Never rejects. */
     loadMathFont: () => Promise<void>;
     /** Forget every resident font — call on crash recovery (engine wiped them). */
     reset: () => void;
@@ -209,8 +211,11 @@ export function createFontRegistry(
      * only when its own font flips state. */
     const [states, setStates] = createStore<Record<string, FontLoadState>>({});
 
-    /* Dedup: one in-flight Promise per id (plain Map — not reactive). */
+    /* Dedup: one in-flight Promise per id (plain Map — not reactive).
+     * `epoch` moves on `reset()`: what was begun for a crashed engine neither
+     * loads into the next one a second time nor repaints it. */
     const inflight = new Map<string, Promise<void>>();
+    let epoch = 0;
 
     /* Memoized manifest fetch — kicked off eagerly so the dropdown can
      * populate before the user opens it. */
@@ -245,6 +250,7 @@ export function createFontRegistry(
         const existing = inflight.get(id);
         if (existing) return existing;
 
+        const mine = epoch;
         const p = (async () => {
             const manifest = await loadManifest();
             const desc = [
@@ -257,13 +263,10 @@ export function createFontRegistry(
             }
             setStates(id, 'loading');
             try {
-                const res = await fetch(resolveUrl(desc.url));
-                if (!res.ok) {
-                    throw new Error(
-                        `[@nge/core] font '${id}' fetch ${desc.url}: HTTP ${res.status}`,
-                    );
-                }
-                const bytes = new Uint8Array(await res.arrayBuffer());
+                const bytes = await fetchFace(id, resolveUrl(desc.url));
+                /* The engine crashed meanwhile. The next one may be asking for
+                 * this face already: it gets it once. */
+                if (mine !== epoch) return await ensureFont(id);
                 /* Zero-copy: the ArrayBuffer is transferred to the worker.
                  * `bytes` is detached afterward — we never reuse it. */
                 const evt = await engine.dispatch(
@@ -275,10 +278,10 @@ export function createFontRegistry(
                 }
                 setStates(id, 'loaded');
             } catch (e) {
-                setStates(id, 'error');
+                if (mine === epoch) setStates(id, 'error');
                 throw e;
             } finally {
-                inflight.delete(id);
+                if (mine === epoch) inflight.delete(id);
                 publishUnavailable();
             }
         })();
@@ -300,15 +303,6 @@ export function createFontRegistry(
                 }),
             ),
         );
-    };
-
-    const loadMathFont = async (): Promise<void> => {
-        try {
-            const { math } = await loadManifest();
-            if (math && states[math.id] !== 'error') await ensureFont(math.id);
-        } catch (e) {
-            console.warn('[@nge/core] the font for formulas is not loaded:', e);
-        }
     };
 
     const applyScriptDefaults = async (): Promise<FontPriority[]> => {
@@ -350,25 +344,71 @@ export function createFontRegistry(
     };
 
     /* On demand (issue #763). `asked` outlives a failed load on purpose: one
-     * request per face and engine. `epoch` moves on `reset()`, so a load
-     * begun for a crashed engine does not repaint the next one. */
+     * request per face and engine. */
     const asked = new Set<string>();
-    let epoch = 0;
+    /* What `settled()` waits for: `true` once one of them brought a face. */
     let loads: Promise<boolean> | undefined;
-    const loadOnDemand = (id: string): Promise<boolean> =>
-        ensureFont(id).then(
-            () => true,
-            (e: unknown) => {
-                console.warn(`[@nge/core] on-demand font '${id}' not loaded:`, e);
+    const track = (load: Promise<boolean>): Promise<boolean> => {
+        const mine: Promise<boolean> = Promise.all([
+            loads ?? false,
+            load.catch((e: unknown) => {
+                console.warn('[@nge/core] on-demand fonts:', e);
                 return false;
-            },
-        );
+            }),
+        ]).then(([a, b]) => {
+            if (loads === mine) loads = undefined;
+            return a || b;
+        });
+        loads = mine;
+        return mine;
+    };
+    /* Load a face and paint with it at once: the symbols are not to wait for
+     * the emoji, a file ten times as large. */
+    const bring = async (id: string): Promise<boolean> => {
+        const mine = epoch;
+        try {
+            await ensureFont(id);
+        } catch (e) {
+            console.warn(`[@nge/core] on-demand font '${id}' not loaded:`, e);
+            return false;
+        }
+        if (mine === epoch) {
+            await engine.dispatch({
+                type: 'REQUEST_PAINT',
+                viewport: { x: 0, y: 0, w: 0, h: 0 },
+                dirty: undefined,
+            });
+        }
+        return true;
+    };
+    const loadMathFont = async (): Promise<void> => {
+        const load = async (): Promise<boolean> => {
+            const { math } = await loadManifest();
+            if (!math || asked.has(math.id)) return false;
+            asked.add(math.id);
+            return bring(math.id);
+        };
+        await track(load());
+    };
+    /* The faces for text that load without being asked for: at boot, and
+     * again after a crash. */
+    const arriving = (manifest: FontManifest): Promise<void>[] =>
+        manifest.fonts.flatMap(({ id }) => inflight.get(id) ?? []);
     const answerMissing = async (
         missing: MissingGlyphs,
         report: { noFont: string },
     ): Promise<boolean> => {
         const mine = epoch;
-        const faces = (await loadManifest()).on_demand ?? [];
+        const manifest = await loadManifest();
+        const faces = manifest.on_demand ?? [];
+        /* A document restored after a crash is read as soon as the first boot
+         * face is back: what THAT face lacks the next one mostly has. Each
+         * arrival brings a new report and voids the ones before it, so only
+         * the last is worth a download. */
+        for (let on = arriving(manifest); on.length > 0; on = arriving(manifest)) {
+            await Promise.allSettled(on);
+        }
+        if (mine !== epoch || !reports.includes(report)) return false;
         let brought = false;
         /* A face that cannot be fetched passes its characters on to the next;
          * one that is loaded has the engine name what it did not draw. */
@@ -379,21 +419,20 @@ export function createFontRegistry(
             publishUnavailable();
             const load = plan.load.filter((id) => !asked.has(id));
             for (const id of load) asked.add(id);
-            const loaded = await Promise.all(load.map(loadOnDemand));
+            const loaded = await Promise.all(load.map(bring));
             brought ||= loaded.includes(true);
             if (!loaded.includes(false)) break;
             const arrived = load.filter((_, i) => loaded[i]);
             closed = new Set([...asked].filter((id) => !arrived.includes(id)));
         }
-        if (mine !== epoch || !brought) return false;
-        await engine.dispatch({
-            type: 'REQUEST_PAINT',
-            viewport: { x: 0, y: 0, w: 0, h: 0 },
-            dirty: undefined,
-        });
-        return true;
+        return brought && mine === epoch;
     };
     engine.subscribe?.((evt) => {
+        /* Comes between a report and the reply it belongs to. */
+        if (evt.type === 'MATH_FONT_WANTED') {
+            void loadMathFont();
+            return;
+        }
         if (evt.type !== 'MISSING_GLYPHS') {
             /* All a new document, or the same one with a new face, is missing
              * was reported right before this reply; older reports are void. */
@@ -411,18 +450,7 @@ export function createFontRegistry(
         const report = { noFont: '' };
         latest = report;
         reports.push(report);
-        const before = loads ?? Promise.resolve(false);
-        const mine: Promise<boolean> = Promise.all([
-            before,
-            answerMissing(evt, report).catch((e: unknown) => {
-                console.warn('[@nge/core] on-demand fonts:', e);
-                return false;
-            }),
-        ]).then(([a, b]) => {
-            if (loads === mine) loads = undefined;
-            return a || b;
-        });
-        loads = mine;
+        void track(answerMissing(evt, report));
     });
     const settled = async (): Promise<boolean> => {
         let any = false;

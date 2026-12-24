@@ -29,7 +29,7 @@ use std::ops::Range;
 use crate::{
     Block, BlockPath, BodyFragment, BodyPassthrough, DocumentTree, InlineKind, InlineObject,
     LogicalPos, MarkerRole, Paragraph, PathStep, SourceMarker, SourceMarkup, SpanStyle, Table,
-    TableRow, TextEdit,
+    TextEdit,
 };
 
 /* ===========================================================
@@ -933,60 +933,37 @@ fn run_controls<'a>(p: &'a Paragraph, steps: &[PathStep], out: &mut Vec<Found<'a
     }
 }
 
-/// `sorted` is a new order of the rows `old`: an envelope around several rows
-/// (a repeating section) stays around the same places, one around a single
-/// row (an item of it) goes with its row.
-pub(crate) fn keep_shared_envelopes(old: &[TableRow], sorted: &mut [TableRow]) {
-    fn body(r: &TableRow) -> Option<&BodyPassthrough> {
-        r.source_markup.as_deref()?.body_xml.as_deref()
+/// Whether one of the first `end` bytes of `p` is in a control inside the
+/// line.
+pub(crate) fn begins_in_control(p: &Paragraph, end: u32) -> bool {
+    let mut found = Vec::new();
+    run_controls(p, &[], &mut found);
+    found.iter().any(|f| f.start.offset < end)
+}
+
+/// The control whose prompt is the text `[start, end)` of `p`: one inside the
+/// line, or the innermost around the paragraph alone.
+pub fn prompt_control(p: &Paragraph, start: u32, end: u32) -> Option<ContentControl> {
+    let prompt = |xml: &[u8]| ContentControl::parse(xml).filter(|c| c.placeholder);
+    let mut found = Vec::new();
+    run_controls(p, &[], &mut found);
+    let mut inside = found.iter().rev();
+    let inside = inside.find(|f| (f.start.offset, f.end.offset) == (start, end));
+    if let Some(c) = inside.and_then(|f| prompt(f.xml)) {
+        return Some(c);
     }
-    fn shared(b: &BodyPassthrough, f: &BodyFragment) -> bool {
-        let opens = |id: u32| {
-            b.before
-                .iter()
-                .any(|f| matches!(f, BodyFragment::Open { id: i, .. } if *i == id))
-        };
-        let closes = |id: u32| {
-            b.after
-                .iter()
-                .any(|f| matches!(f, BodyFragment::Close { id: i } if *i == id))
-        };
-        match f {
-            BodyFragment::Verbatim { .. } => false,
-            BodyFragment::Open { id, .. } => !closes(*id),
-            BodyFragment::Close { id } => !opens(*id),
-        }
-    }
-    let any = |b: &BodyPassthrough| b.before.iter().chain(&b.after).any(|f| shared(b, f));
-    if !old.iter().filter_map(body).any(any) {
-        return;
-    }
-    let part = |b: &BodyPassthrough, of: &[BodyFragment], want: bool| -> Vec<BodyFragment> {
-        of.iter()
-            .filter(|f| shared(b, f) == want)
-            .cloned()
-            .collect()
+    let around = p.body_xml.as_deref()?;
+    let closes = |id: &u32| {
+        let mut after = around.after.iter();
+        after.any(|f| matches!(f, BodyFragment::Close { id: c } if c == id))
     };
-    for (was, now) in old.iter().zip(sorted) {
-        let place = body(was).cloned().unwrap_or_default();
-        let row = body(now).cloned().unwrap_or_default();
-        let mut out = BodyPassthrough {
-            before: part(&place, &place.before, true),
-            after: part(&row, &row.after, false),
-            placeholders: Vec::new(),
-        };
-        out.before.extend(part(&row, &row.before, false));
-        out.after.extend(part(&place, &place.after, true));
-        for (id, text) in place.placeholders.iter().chain(&row.placeholders) {
-            let opened =
-                |f: &BodyFragment| matches!(f, BodyFragment::Open { id: i, .. } if i == id);
-            if out.before.iter().any(opened) {
-                out.set_placeholder(*id, Some(text.clone()));
-            }
-        }
-        now.source_markup.get_or_insert_default().body_xml =
-            (!out.is_empty()).then(|| Box::new(out));
-    }
+    let mut openers = around.before.iter().rev();
+    openers
+        .find_map(|f| match f {
+            BodyFragment::Open { id, open_xml, .. } if closes(id) => prompt(open_xml),
+            _ => None,
+        })
+        .filter(|_| start == 0 && end as usize == p.text.len())
 }
 
 /// What a search leaves out of `p` ([`crate::find`]): the prompt of an empty
@@ -1157,6 +1134,28 @@ pub enum ControlRefusal {
     NoTyping,
 }
 
+/// The controls of a tree that can refuse an edit, looked up once
+/// ([`DocumentTree::control_guard`]).
+pub struct ControlGuard {
+    tree: DocumentTree,
+    places: Vec<(LogicalPos, LogicalPos)>,
+}
+
+impl ControlGuard {
+    /// [`DocumentTree::control_refusal`].
+    pub fn refusal(
+        &self,
+        start: &LogicalPos,
+        end: &LogicalPos,
+        inserts: bool,
+    ) -> Option<ControlRefusal> {
+        self.places
+            .iter()
+            .any(|(from, to)| at_or_before(from, end) && at_or_before(start, to))
+            .then(|| self.tree.control_refusal(start, end, inserts))?
+    }
+}
+
 impl DocumentTree {
     /// Every content control of the tree, in the order they open (an outer
     /// one before those inside it).
@@ -1234,12 +1233,21 @@ impl DocumentTree {
         (s != *start || e != *end).then_some((s, e))
     }
 
-    /// Whether some control of this tree can refuse an edit
-    /// ([`Self::control_refusal`]).
-    pub fn has_guarded_controls(&self) -> bool {
-        self.content_controls().iter().any(|c| {
-            let k = &c.control;
-            k.content_locked || k.control_locked || !k.typable()
+    /// [`Self::control_refusal`] for many places of this tree; `None` when no
+    /// control in it refuses anything.
+    pub fn control_guard(&self) -> Option<ControlGuard> {
+        let places: Vec<(LogicalPos, LogicalPos)> = self
+            .content_controls()
+            .into_iter()
+            .filter(|c| {
+                let k = &c.control;
+                k.content_locked || k.control_locked || !k.typable()
+            })
+            .map(|c| (c.start, c.end))
+            .collect();
+        (!places.is_empty()).then(|| ControlGuard {
+            tree: self.clone(),
+            places,
         })
     }
 

@@ -1,10 +1,11 @@
 /**
- * layoutIcons — the little pages of the Columns and Margins menus: a sheet
- * with its text drawn as lines, in the current text colour. They show the
+ * layoutIcons — the little pages of the layout menus: a sheet with its text
+ * (or its margins, its borders) drawn as lines, in the current text colour. They show the
  * PAGE, so they do not mirror in a right-to-left host. Decorative
  * (`aria-hidden`): the label beside them names the choice.
  */
 import { For, type Component, type ParentComponent } from 'solid-js';
+import type { PageBorderSides } from '@nge/core';
 import type { ColumnPreset } from './columnsModel';
 import type { Margins } from './marginPresets';
 
@@ -70,6 +71,48 @@ export const ColumnsIcon: Component<{ columns: ColumnPreset | 'more'; size?: num
         </Sheet>
     );
 };
+
+/** The border of a page, one side after the other. */
+const BORDER_LINES: Record<keyof PageBorderSides, string> = {
+    top: 'M7 5H17',
+    left: 'M7 5V19',
+    bottom: 'M7 19H17',
+    right: 'M17 5V19',
+};
+
+/** A sheet with a line along each of `sides`; the others are dotted in. */
+export const PageBordersIcon: Component<{ sides: PageBorderSides; size?: number }> = (props) => (
+    <Sheet size={props.size}>
+        <For each={Object.entries(BORDER_LINES) as [keyof PageBorderSides, string][]}>
+            {([side, d]) => (
+                <path
+                    d={d}
+                    stroke-width={props.sides[side] ? 2 : 1}
+                    stroke-linecap="square"
+                    stroke-dasharray={props.sides[side] ? undefined : '0.5 2.5'}
+                />
+            )}
+        </For>
+    </Sheet>
+);
+
+/** A sheet whose lines carry a number each. */
+export const LineNumbersIcon: Component<{ size?: number }> = (props) => (
+    <Sheet size={props.size}>
+        <path d="M10 6h7M10 10h7M10 14h7M10 18h7" />
+        <path d="M7 5v2M7 9v2M7 13v2M7 17v2" stroke-width="1.5" />
+    </Sheet>
+);
+
+/** A sheet whose first letter stands as tall as its first lines. */
+export const DropCapIcon: Component<{ inMargin?: boolean; size?: number }> = (props) => (
+    <Sheet size={props.size}>
+        <path
+            d={props.inMargin ? 'M10 6h7M10 9h7M10 12h7M10 15h7M10 18h7' : 'M13 6h4M13 9h4M13 12h4M7 15h10M7 18h10'}
+        />
+        <path d={props.inMargin ? 'M6 6h3M7.5 6v6' : 'M7.5 6h4M9.5 6v6'} stroke-width="1.75" />
+    </Sheet>
+);
 
 /** A sheet with the margins drawn to scale (a letter page). */
 export const MarginsIcon: Component<{ margins: Margins; size?: number }> = (props) => {

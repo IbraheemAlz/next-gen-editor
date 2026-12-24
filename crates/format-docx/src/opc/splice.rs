@@ -319,6 +319,46 @@ mod tests {
         );
     }
 
+    /// Issue #801 — copied text names character styles: the source's
+    /// `styles.xml` goes along whole (what the model does not mirror too), as
+    /// it is or, once the document holds a style it lacks, patched.
+    #[test]
+    fn a_fragment_in_a_character_style_carries_the_sources_styles() {
+        const CODE: &str = r#"<w:style w:type="character" w:styleId="Code"><w:name w:val="Code"/><w:rPr><w:b/></w:rPr></w:style>"#;
+        const GRID: &str =
+            r#"<w:style w:type="table" w:styleId="Grid"><w:name w:val="Table Grid"/></w:style>"#;
+        let styles = format!(
+            r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">{CODE}{GRID}</w:styles>"#
+        );
+        let package = package_with(&[("word/styles.xml", styles.as_bytes())]);
+        let mut doc = DocumentTree::default();
+        doc.blocks.push_back(engine::Block::Paragraph(Paragraph {
+            text: "main".into(),
+            spans: vec![engine::StyleRun {
+                start: 0,
+                end: 4,
+                style: engine::SpanStyle {
+                    char_style: Some("Code".into()),
+                    ..Default::default()
+                },
+            }],
+            ..Default::default()
+        }));
+        let opened = crate::build_clipboard_fragment_docx(&doc, Some(&package)).expect("build");
+        let doc = crate::read_docx(&opened).expect("read").document;
+        let styles_of = |doc: &DocumentTree| {
+            let fragment = doc.clipboard_fragment(doc.blocks.iter().cloned().collect());
+            let docx =
+                crate::build_clipboard_fragment_docx(&fragment, Some(&package)).expect("build");
+            String::from_utf8(entry(&zip_entries(&docx), "word/styles.xml").to_vec()).expect("text")
+        };
+        assert_eq!(styles_of(&doc), styles);
+        let patched = styles_of(&doc.with_char_style_for("Emphasis").0);
+        for part in [CODE, GRID, r#"w:styleId="Emphasis""#] {
+            assert!(patched.contains(part), "{part} is missing: {patched}");
+        }
+    }
+
     #[test]
     fn only_present_parts_are_spliced() {
         let minimal = build_minimal_docx(&styled_doc()).expect("build");

@@ -114,6 +114,10 @@
     opacity: 1;
 }
 
+.nge-styles__edit:disabled {
+    cursor: not-allowed;
+}
+
 .nge-styles__edit:hover,
 .nge-styles__edit:focus-visible {
     background: var(--nge-color-surface-alt);

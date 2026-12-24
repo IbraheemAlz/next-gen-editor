@@ -318,7 +318,7 @@ impl DocumentTree {
             .any(|(r, &d)| d && r.kind.removes_text(accept));
         let gone = removes
             && (self.merge_paragraph_with_next(container, i)
-                || (accept && self.remove_emptied_before_table(container, i)));
+                || self.remove_emptied_before_table(container, i));
         if !gone {
             let mut top = self.blocks.clone();
             let _ = mutate_paragraph_in_top(&mut top, &path, |p| {
@@ -479,14 +479,14 @@ impl DocumentTree {
         false
     }
 
-    /// Issue #755 — an ACCEPTED deleted mark of paragraph `i` of
-    /// `container` that cannot merge because a table follows it: when its
-    /// paragraph is left empty ([`vanishes_whole`]) and its mark ends no
-    /// section, the paragraph goes — the untracked deletion of a range
-    /// from a paragraph's start into a table removes it (#615,
-    /// `range_delete.rs`), and the accepted tracked one must leave the
-    /// same document. `false` — nothing done — otherwise (the mark just
-    /// loses its revision).
+    /// Issue #755 — a mark of paragraph `i` of `container` that goes but
+    /// cannot merge because a table follows it: when its paragraph is left
+    /// empty ([`vanishes_whole`]) and its mark ends no section, the
+    /// paragraph goes. Accepting a deletion then leaves what the untracked
+    /// deletion of a range from a paragraph's start into a table does
+    /// (#615, `range_delete.rs`); rejecting an insertion (#866, a caption
+    /// above a table) leaves the document as it was. `false` — nothing
+    /// done — otherwise (the mark just loses its revision).
     fn remove_emptied_before_table(&mut self, container: &[PathStep], i: u32) -> bool {
         let Some(blocks) = container_blocks(self, container) else {
             return false;

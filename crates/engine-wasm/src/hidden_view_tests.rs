@@ -467,6 +467,149 @@ fn a_table_put_beside_hidden_text_has_lines_to_type_in() {
     assert!(!doc.hidden_text().paragraph(p));
 }
 
+/// A list item whose text `pieces` are, after another one.
+fn second_item(pieces: &[(&str, bool)]) -> Engine {
+    let mut e = engine_of(vec![runs(&[("first", false)]), runs(pieces)]);
+    let range = BridgeLogicalRange {
+        start: bpos_top(0, 0),
+        end: bpos_top(1, 0),
+    };
+    let kind = bridge::ListKind::Number;
+    apply(&mut e, Command::ToggleList { range, kind });
+    e
+}
+
+fn level(e: &Engine, idx: u32) -> Option<u8> {
+    let p = e.undo.current().nth_paragraph(idx).expect("a paragraph");
+    p.list_item.map(|i| i.ilvl)
+}
+
+/// The start of an item is where its visible text starts: Home stores the
+/// caret in front of the hidden text, an arrow behind it.
+#[test]
+fn tab_at_the_visible_start_of_an_item_changes_its_level() {
+    let shown = SECRET.len() as u32;
+    for (key, at) in [(MoveDirection::LineHome, 0), (MoveDirection::Left, shown)] {
+        let mut e = second_item(&[(SECRET, true), ("Item", false)]);
+        park(&mut e, bpos_top(1, shown + 1));
+        press(&mut e, key, false);
+        assert_eq!(place(&e), (1, at));
+        apply(&mut e, Command::TabKey { shift: false });
+        assert_eq!(level(&e, 1), Some(1), "{at}");
+        assert_eq!(stored(&e)[1], format!("{SECRET}Item"), "{at}");
+        apply(&mut e, Command::TabKey { shift: true });
+        assert_eq!(level(&e, 1), Some(0), "{at}");
+        // Behind the first letter it is a tab character.
+        press(&mut e, MoveDirection::Right, false);
+        apply(&mut e, Command::TabKey { shift: false });
+        assert_eq!(stored(&e)[1], format!("{SECRET}I\ttem"), "{at}");
+    }
+}
+
+/// An item that shows nothing ends the list, whatever it hides.
+#[test]
+fn enter_in_an_item_that_shows_nothing_leaves_the_list() {
+    let mut e = second_item(&[(SECRET, true)]);
+    park(&mut e, bpos_top(1, 0));
+    apply(&mut e, Command::SplitParagraph { at: None });
+    assert_eq!(stored(&e), ["first", SECRET]);
+    assert_eq!((level(&e, 0), level(&e, 1)), (Some(0), None));
+}
+
+/// Enter at the end of what a heading shows is Enter at its end, whichever
+/// side of the hidden words the caret is stored on: the next style follows,
+/// they stay in the heading, and the new paragraph has the look of the text
+/// that showed.
+#[test]
+fn enter_behind_a_heading_leaves_its_hidden_words_there() {
+    let end = 5 + SECRET.len() as u32;
+    let keys = [(MoveDirection::LineEnd, end), (MoveDirection::Right, 5)];
+    for (tracked, (key, at)) in [false, true].into_iter().flat_map(|t| keys.map(|k| (t, k))) {
+        let mut p = runs(&[("Title", false), (SECRET, true)]);
+        p.style_id = Some("Heading1".into());
+        p.spans[0].style.font_size = Some(6.0);
+        let mut doc = DocumentTree::from_blocks(vec![engine::Block::Paragraph(p)]);
+        for (id, next) in [("Heading1", Some("Body")), ("Body", None)] {
+            let style = engine::ParagraphStyle {
+                id: id.into(),
+                name: id.into(),
+                next: next.map(str::to_string),
+                ..Default::default()
+            };
+            doc.styles.insert(id.into(), style);
+        }
+        let mut e = tests::test_engine_with_doc(doc);
+        if tracked {
+            apply(&mut e, Command::ToggleTrackChanges { enabled: true });
+        }
+        park(&mut e, bpos_top(0, 4));
+        press(&mut e, key, false);
+        assert_eq!(place(&e), (0, at));
+        apply(&mut e, Command::SplitParagraph { at: None });
+        type_text(&mut e, "text");
+        let doc = e.undo.current();
+        let case = format!("at {at}, tracked: {tracked}");
+        assert_eq!(stored(&e), [&format!("Title{SECRET}"), "text"], "{case}");
+        let new = doc.nth_paragraph(1).expect("the new paragraph");
+        assert_eq!(new.style_id.as_deref(), Some("Body"), "{case}");
+        assert_eq!(new.style_at(0).font_size, None, "{case}");
+        let seen = doc.without_hidden_text().to_plain_text();
+        assert_eq!(seen.trim_end(), "Title\ntext", "{case}");
+    }
+}
+
+/// A table put in at the visible start or end of a paragraph stands above or
+/// below it: no part of the paragraph that shows nothing is split off.
+#[test]
+fn a_table_beside_hidden_text_leaves_no_empty_line() {
+    let len = SECRET.len() as u32;
+    for (pieces, at, table) in [
+        ([(SECRET, true), ("shown", false)], len, 0),
+        ([("shown", false), (SECRET, true)], 5, 1),
+    ] {
+        let mut e = engine_of(vec![runs(&pieces), runs(&[("next", false)])]);
+        park(&mut e, bpos_top(0, at));
+        apply(&mut e, Command::InsertTableAtCaret { rows: 1, cols: 1 });
+        let blocks = &e.undo.current().blocks;
+        let is_table = |b: &engine::Block| matches!(b, engine::Block::Table(_));
+        assert_eq!(blocks.len(), 3, "{pieces:?}");
+        assert_eq!(blocks.iter().position(is_table), Some(table), "{pieces:?}");
+    }
+}
+
+/// A jump to a bookmark nobody sees lays out as many pages as one to a
+/// bookmark in the text there, and leaves the caret on a line.
+#[test]
+fn a_jump_to_a_hidden_bookmark_does_not_lay_everything_out() {
+    let pages = [false, true].map(|hidden| {
+        let mut paras: Vec<_> = (0..1500).map(|_| runs(&[("line", false)])).collect();
+        let place = &mut paras[300];
+        if hidden {
+            *place = gone(runs(&[(SECRET, true)]));
+        }
+        place.bookmarks = vec![engine::Bookmark {
+            name: "far".into(),
+            id: None,
+        }];
+        let mut e = engine_of(paras);
+        park(&mut e, bpos_top(0, 0));
+        let name = "far".to_string();
+        let place = bridge::DocumentPlace::Bookmark { name };
+        let evt = apply(
+            &mut e,
+            Command::GoToPlace {
+                place,
+                select: false,
+            },
+        );
+        assert!(drawn(&evt)[2] > 0.0, "hidden: {hidden}");
+        let snap = e.layout_snapshot.borrow();
+        let laid = snap.as_ref().expect("a layout");
+        (laid.pages.len(), laid.info.is_full_layout)
+    });
+    assert_eq!(pages[1], pages[0]);
+}
+
 /// A formatted paste into a paragraph whose STYLE hides text: it keeps its
 /// formatting and shows.
 #[test]
@@ -500,6 +643,40 @@ fn a_formatted_paste_under_a_hiding_style_shows() {
     let p = doc.nth_paragraph(0).expect("a paragraph");
     let two = p.text.find("two").expect("pasted") as u32;
     assert_eq!(p.style_at(two).bold, Some(true));
+}
+
+/// Issue #981 — text the source of a paste hides (Word's `mso-hide:all`)
+/// comes in hidden, also where the style it lands under hides text: the rest
+/// of the paste shows.
+#[test]
+fn text_hidden_in_the_source_of_a_paste_stays_hidden() {
+    let html = format!(
+        "<p>one<span style='display:none;mso-hide:all'> {SECRET}</span> two</p><p>three</p>"
+    );
+    for style in [None, Some("Notes")] {
+        let mut p = runs(&[("a b", false)]);
+        p.style_id = style.map(str::to_string);
+        p.spans.push(engine::StyleRun {
+            start: 0,
+            end: p.text.len() as u32,
+            style: off(false),
+        });
+        let mut doc = DocumentTree::from_blocks(vec![engine::Block::Paragraph(p)]);
+        let notes = engine::ParagraphStyle {
+            id: "Notes".into(),
+            name: "Notes".into(),
+            run: off(true),
+            ..Default::default()
+        };
+        doc.styles.insert("Notes".into(), notes);
+        let mut e = tests::test_engine_with_doc(doc);
+        park(&mut e, bpos_top(0, 1));
+        apply(&mut e, Command::PasteHtml { html: html.clone() });
+        let doc = e.undo.current();
+        let seen = doc.without_hidden_text().to_plain_text();
+        assert_eq!(seen.trim_end(), "aone two\nthree b", "{style:?}");
+        assert!(stored(&e)[0].contains(SECRET), "{style:?}");
+    }
 }
 
 /// The text of an IME composition shows while it is composed.

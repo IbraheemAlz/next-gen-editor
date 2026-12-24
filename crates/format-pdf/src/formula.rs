@@ -12,15 +12,26 @@ use crate::text_map::UnicodeMap;
 use crate::{
     ArtifactKind, FAUX_ITALIC_SHEAR, Res, artifact_begin, artifact_end, fill_decoration_rect,
 };
-use layout::math::{MathBox, MathGlyphRun};
+use layout::math::{MathBox, MathGlyph, MathGlyphRun};
 use layout::{ParagraphBox, VisualRun};
 use pdf_writer::types::TextRenderingMode;
 use pdf_writer::{Content, Name, Str, TextStr};
 use std::collections::HashMap;
+use text_pipeline::FontStack;
 
-/// The faces `run`'s formula is set in.
-pub(crate) fn fonts(run: &VisualRun) -> impl Iterator<Item = &String> {
-    run.math.iter().flat_map(|m| &m.runs).map(|r| &r.font)
+/// The text faces `run`'s formula is set in, the ones to embed. The glyphs of
+/// a colour face are pictures ([`crate::color_glyphs`]).
+pub(crate) fn fonts<'r>(
+    run: &'r VisualRun,
+    stack: &'r FontStack,
+) -> impl Iterator<Item = &'r String> {
+    let runs = run.math.iter().flat_map(|m| &m.runs);
+    runs.map(|r| &r.font)
+        .filter(|id| !is_picture_face(stack, id))
+}
+
+fn is_picture_face(stack: &FontStack, id: &str) -> bool {
+    stack.face(id).is_some_and(|f| f.is_color())
 }
 
 /// What each glyph of `run`'s formula stands for: its own character, or —
@@ -71,6 +82,12 @@ fn show_run(
     [x, baseline]: [f32; 2],
     res: &Res<'_>,
 ) {
+    if is_picture_face(res.stack, &run.font) {
+        let shown = |g: &&MathGlyph| res.color.contains_key(&(run.font.clone(), g.id));
+        let lost = run.glyphs.len() - run.glyphs.iter().filter(shown).count();
+        res.notes.borrow_mut().missing_glyphs += lost;
+        return;
+    }
     let Some((_, font)) = res.fonts.iter().find(|(id, _)| id == &run.font) else {
         *res.notes
             .borrow_mut()

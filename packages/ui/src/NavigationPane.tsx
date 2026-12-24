@@ -14,6 +14,7 @@
  */
 import {
     createEffect,
+    createSelector,
     createSignal,
     createUniqueId,
     For,
@@ -27,7 +28,6 @@ import {
     createEditorCommands,
     createEditorState,
     methodRefusal,
-    shortcutChord,
     useEngine,
     type OutlineHeading,
 } from '@nge/core';
@@ -49,6 +49,7 @@ import {
     OPTION_LABELS,
     optionsLine,
     outcomeLines,
+    paneKey,
 } from './navigationModel';
 import { protectionGate } from './protectionGate';
 import './NavigationPane.css';
@@ -203,23 +204,16 @@ export const NavigationPane: Component<NavigationPaneProps> = (props) => {
             find.step(to);
         };
         const onKey = (e: KeyboardEvent): void => {
-            const chord = shortcutChord(e);
-            const opens =
-                chord !== 'ctrl' || e.shiftKey
-                    ? undefined
-                    : ({ KeyF: 'find', KeyH: 'replace' } as const)[e.code];
             const active = document.activeElement;
             const inPane = pane?.contains(active) === true;
-            /* Shift+F3 in the document is Word's Change Case (issue #848). */
-            const steps =
-                e.key === 'F3' && chord === 'none' && !e.altKey && (!e.shiftKey || inPane);
-            if (opens === undefined && !steps) return;
+            const key = paneKey(e, inPane);
+            if (key === undefined) return;
             /* Never the browser's own find, whatever is open here. */
             e.preventDefault();
             e.stopPropagation();
             if (!ready() || active?.closest('[aria-modal="true"]')) return;
-            if (opens !== undefined) find.open(opens, inPane);
-            else again(e.shiftKey ? 'PREVIOUS' : 'NEXT');
+            if (key === 'NEXT' || key === 'PREVIOUS') again(key);
+            else find.open(key, inPane);
         };
         window.addEventListener('keydown', onKey, true);
         onCleanup(() => window.removeEventListener('keydown', onKey, true));
@@ -254,23 +248,18 @@ export const NavigationPane: Component<NavigationPaneProps> = (props) => {
         }),
     );
     const shownHeadings = () => listedHeadings(headings(), find.text());
-    const here = () =>
+    /* Every row asks at every caret move, so a move looks the heading up once
+       and only the two rows it concerns hear of it. */
+    const isHere = createSelector(() =>
         currentHeading(
             headings(),
             state.editingStory() === undefined ? state.selection()?.start.path : undefined,
-        );
+        ),
+    );
     const goToHeading = async (h: OutlineHeading): Promise<void> => {
-        const at = { path: h.path, offset: 0 };
-        const select = () => cmd.setSelection({ start: at, end: at }, at);
         try {
-            if (state.editingStory() !== undefined) void cmd.exitHeaderFooter();
-            const evt = await select();
-            if (evt.type === 'SELECTION_CHANGED' && evt.caret.h <= 0) {
-                /* On a page that is not laid out yet. */
-                await cmd.expandLayout(Number.MAX_SAFE_INTEGER);
-                await select();
-            }
-            props.onReveal?.();
+            const evt = await cmd.goToPlace({ type: 'HEADING', path: h.path });
+            if (evt.type === 'SELECTION_CHANGED') props.onReveal?.();
         } catch {
             /* The engine stopped; the crash overlay says so. */
         }
@@ -297,6 +286,8 @@ export const NavigationPane: Component<NavigationPaneProps> = (props) => {
                 ref={(el) => (pane = el)}
                 class="nge-navigation"
                 aria-label="Navigation"
+                /* A click on its text keeps the focus here, and Escape works. */
+                tabIndex={-1}
                 onKeyDown={onPaneKey}
             >
                 <header class="nge-navigation__head">
@@ -648,7 +639,7 @@ export const NavigationPane: Component<NavigationPaneProps> = (props) => {
                                                 type="button"
                                                 style={{ '--nge-heading-level': h.level }}
                                                 data-level={h.level}
-                                                aria-current={here() === h ? 'location' : undefined}
+                                                aria-current={isHere(h) ? 'location' : undefined}
                                                 tabIndex={i() === 0 ? 0 : -1}
                                                 onClick={() => void goToHeading(h)}
                                             >

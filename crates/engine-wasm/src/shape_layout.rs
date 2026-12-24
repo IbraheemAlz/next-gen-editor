@@ -16,6 +16,7 @@ use engine::drawing::{
 };
 use layout::shape::{ShapePaint, TextPlace, fitted, paint_shape};
 use layout::{DrawingBox, DrawingItem, DrawingText, Size};
+use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 
 /// What a drawing is laid out with.
@@ -181,6 +182,47 @@ impl ShapeContext<'_> {
             },
             items,
         );
+    }
+}
+
+/// The drawing of an object as it is shown. The story of a text box is laid
+/// out, clicked and typed into upright (issue #166): with text in it the
+/// shape around it stands upright too, or the text would be outside.
+pub(crate) fn shown<'a>(drawing: &'a Drawing, kind: &engine::InlineKind) -> Cow<'a, Drawing> {
+    let engine::InlineKind::TextBox { story, .. } = kind else {
+        return Cow::Borrowed(drawing);
+    };
+    let blank = |b: &engine::Block| match b {
+        engine::Block::Paragraph(p) => p.text.trim().is_empty(),
+        engine::Block::Table(_) => false,
+    };
+    let turned = |s: &Shape| s.own_story && s.frame.rotation != 0;
+    if story.body.iter().all(blank) || !drawing.shapes.iter().any(turned) {
+        return Cow::Borrowed(drawing);
+    }
+    let mut upright = drawing.clone();
+    for s in upright.shapes.iter_mut().filter(|s| turned(s)) {
+        s.frame.rotation = 0;
+    }
+    Cow::Owned(upright)
+}
+
+/// How far the one shape a drawing consists of is turned, degrees clockwise:
+/// what its outline, its handles and a click on it turn by, as for a picture
+/// (issue #191). 0 for a group, whose members turn by themselves.
+pub(crate) fn turn_degrees(drawing: &Drawing) -> f32 {
+    match drawing.shapes.as_slice() {
+        [only]
+            if (
+                only.frame.x_emu,
+                only.frame.y_emu,
+                only.frame.width_emu,
+                only.frame.height_emu,
+            ) == (0, 0, drawing.width_emu, drawing.height_emu) =>
+        {
+            only.frame.framing().degrees() as f32
+        }
+        _ => 0.0,
     }
 }
 

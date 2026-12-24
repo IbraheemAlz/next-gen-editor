@@ -35,22 +35,22 @@ fn body(text: &str) -> engine::Block {
 /* ---- the document's outline ---------------------------------------- */
 
 /// Issue #850 — one query lists the headings in document order (path,
-/// level, text) and the bookmarks Word would list; it changes nothing.
+/// level, text) and the bookmarks, Word's own marked as hidden; it changes
+/// nothing.
 #[test]
-fn the_outline_query_lists_headings_and_visible_bookmarks() {
+fn the_outline_query_lists_headings_and_bookmarks() {
     let mut marked = engine::Paragraph {
         text: "Some text".into(),
         ..Default::default()
     };
-    let start = |at, name: &str| {
-        engine::SourceMarker::verbatim(
-            at,
-            format!(r#"<w:bookmarkStart w:id="1" w:name="{name}"/>"#).into_bytes(),
-        )
+    let place = |at, id: u32, name: &str| {
+        let start = format!(r#"<w:bookmarkStart w:id="{id}" w:name="{name}"/>"#);
+        let xml = format!(r#"{start}<w:bookmarkEnd w:id="{id}"/>"#);
+        engine::SourceMarker::verbatim(at, xml.into_bytes())
     };
     marked.source_markup = Some(Box::new(engine::SourceMarkup {
         text_len: 9,
-        markers: vec![start(0, "_GoBack"), start(5, "Budget")],
+        markers: vec![place(0, 1, "_GoBack"), place(5, 2, "Budget")],
         ..Default::default()
     }));
     let mut e = tests::test_engine_with_doc(DocumentTree::from_blocks(vec![
@@ -80,11 +80,14 @@ fn the_outline_query_lists_headings_and_visible_bookmarks() {
     );
     assert_eq!(
         bookmarks,
-        [bridge::OutlineBookmark {
-            name: "Budget".into(),
-            at: bpos_top(1, 5),
-        }],
-        "Word's hidden bookmarks are left out"
+        [("_GoBack", 0, true), ("Budget", 5, false)].map(|(name, at, hidden)| {
+            bridge::OutlineBookmark {
+                name: name.into(),
+                at: bpos_top(1, at),
+                hidden,
+                area: None,
+            }
+        })
     );
     assert_eq!((e.undo.depth(), e.mutation_seq), (depth, seq));
 }
@@ -420,6 +423,58 @@ fn an_unsafe_or_missing_address_is_refused_and_changes_nothing() {
     assert_eq!((e.undo.depth(), e.mutation_seq), before);
 }
 
+/// A link to a bookmark has the name the bookmark has, however it was typed:
+/// other readers of the file compare names exactly.
+#[test]
+fn a_link_to_a_bookmark_takes_its_spelling() {
+    let marked = concat!(
+        r#"<w:p><w:bookmarkStart w:id="3" w:name="Budget"/>"#,
+        r#"<w:r><w:t>Costs</w:t></w:r><w:bookmarkEnd w:id="3"/></w:p>"#,
+    );
+    let mut e = open(docx(&format!("{marked}{LINKED}")));
+    select(&mut e, 1, 0, 3);
+    let name = "BUDGET".to_string();
+    let place = LinkAddress::Place {
+        place: DocumentPlace::Bookmark { name },
+    };
+    let evt = set_link(&mut e, Some(place), None);
+    assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
+    let made = &links(&para(&e, 1))[0];
+    assert_eq!(*made, ("See".to_string(), "#Budget".to_string()));
+}
+
+/// "Link to Previous" off, then save: the section's own header keeps its link,
+/// whose markup names a relationship of the part it was copied from.
+#[test]
+fn a_header_of_its_own_keeps_the_links_it_was_copied_with() {
+    let header = format!(
+        r#"<w:hdr xmlns:w="{W}" xmlns:r="{R}"><w:p><w:hyperlink r:id="rId1"><w:r><w:t>the site</w:t></w:r></w:hyperlink></w:p></w:hdr>"#
+    );
+    let rels = format!(
+        r#"<Relationships xmlns="{REL}"><Relationship Id="rId1" Type="{R}/hyperlink" Target="https://a.example/" TargetMode="External"/></Relationships>"#
+    );
+    let two = r#"<w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="rId20"/></w:sectPr></w:pPr><w:r><w:t>One</w:t></w:r></w:p><w:p><w:r><w:t>Two</w:t></w:r></w:p>"#;
+    let enter = || Command::EnterHeaderFooter {
+        page: 1,
+        area: bridge::HeaderFooterArea::Header,
+        slot: None,
+    };
+    let part = ("header1.xml", "header", "header", &*header, &*rels);
+    let want = [("the site".to_string(), "https://a.example/".to_string())];
+    let mut e = open(docx_with(two, &[part]));
+    run(&mut e, enter());
+    run(&mut e, Command::SetHeaderFooterLink { linked: false });
+    assert_eq!(e.undo.current().headers.len(), 2);
+    assert_eq!(links(&edited(&e, 0)), want);
+    let Event::DocumentSaved { bytes, .. } = run(&mut e, Command::SaveDocx) else {
+        panic!("SaveDocx");
+    };
+    let mut again = open(bytes);
+    run(&mut again, enter());
+    assert_eq!(again.undo.current().headers.len(), 2);
+    assert_eq!(links(&edited(&again, 0)), want);
+}
+
 /// Every story: a link is made, read back, changed and removed where the caret
 /// is, and the caret can be sent back to a place in the body.
 #[test]
@@ -508,6 +563,7 @@ fn links_work_in_every_story() {
                 place: DocumentPlace::Heading {
                     path: BridgeBlockPath::top(0),
                 },
+                select: false,
             },
         );
         assert_eq!(caret_of(&evt), (bpos_top(0, 0), true), "{area:?}");
@@ -552,6 +608,7 @@ fn a_far_place_is_laid_out_and_reached() {
             place: DocumentPlace::Heading {
                 path: BridgeBlockPath::top(1500),
             },
+            select: false,
         },
     );
     assert!(laid(&e) > before, "{before} -> {}", laid(&e));

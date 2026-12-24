@@ -291,7 +291,7 @@ Output formats:
 The flavours are read from the `paste` event's own `clipboardData` (every flavour, the raw HTML included — the async clipboard API's sanitizer drops Word's `<style>` list definitions), else from `navigator.clipboard.read()`. Which one is inserted is ONE decision, `ts/src/input/paste-plan.ts` (`planPaste`):
 
 1. **A picture alone** — `image/png` / `image/jpeg` / `image/gif` / `image/webp` and nothing else that is content (no text in the plain or HTML flavour, no `<img src="data:…">` carrying its bytes): a screenshot, a browser's "Copy image" (which also writes `<img src="https://…">`), a lone picture from Word. Inserted at the caret through `INSERT_IMAGE` (natural size, shrunk to the text column — `FitWidth`), replacing a non-empty selection in one undo step (issue #613). A picture over the clipboard budget (16 MiB) or in another format is refused before it is read, and said (V.2a). `[DONE]`
-2. `text/html` from a known-good source (Word, Word for the web, Google Docs, this app's own copy). Parsed by the HTML paste path (`PASTE_HTML`). `[PARTIAL]` — handles `<p>`, `<table>`, lists (`<ul>` / `<ol>`, and Word's `mso-list` paragraphs with the `@list` level kinds of its style sheet, the `supportLists` marker text dropped — #749), headings, links, basic spans (CSS colours with alpha — `transparent` / alpha 0 paints nothing; font sizes in `pt` / `px` / … read as points; Word for the web's `*_MSFontService` / `*_EmbeddedFont` font aliases read as their base family — #781); ignores CSS classes.
+2. `text/html` from a known-good source (Word, Word for the web, Google Docs, this app's own copy). Parsed by the HTML paste path (`PASTE_HTML`). `[PARTIAL]` — handles `<p>`, `<table>`, lists (`<ul>` / `<ol>`, and Word's `mso-list` paragraphs with the `@list` level kinds of its style sheet, the `supportLists` marker text dropped — #749), headings, links, basic spans (CSS colours with alpha — `transparent` / alpha 0 paints nothing; font sizes in `pt` / `px` / … read as points; Word for the web's `*_MSFontService` / `*_EmbeddedFont` font aliases read as their base family — #781); text copied here in a character style is in that style again when this document has it, or Word defines it, and keeps its look as direct formatting otherwise (#801); ignores CSS classes.
 3. `text/plain` — raw UTF-8; inserted as a single text run at the caret. `[DONE]`
 4. **`text/rtf`**, drag-dropped files — out of scope at the spec tier. `[TODO]`
 
@@ -354,7 +354,7 @@ A match lies in one paragraph, across its formatting runs. Body first (a text bo
 | `ا أ إ آ`, `ي ى`, `ة ه` | different letters | Treat … as the same |
 | No-break and other spaces, curly quotes, hyphens | equal to the plain one | |
 
-A line break inside a paragraph equals a space. A picture, a page break and a live field (a page number) are never inside a match; text deleted under Track Changes is not there. A match never holds half a letter (a letter without its marks, one letter of a lam-alef).
+A line break inside a paragraph equals a space. A picture, a page break and a live field (a page number) are never inside a match; text deleted under Track Changes is not there, and neither is hidden text: a search never shows what the page does not (a match may span it: `AB`, hidden words, `CD` is found as `ABCD`). A match never holds half a letter (a letter without its marks, one letter of a lam-alef).
 
 *Our decision where the two differ:* Word for the web lets harakat count and offers no Arabic option. Our users write Arabic, desktop Word has these options, and Google Docs ignores harakat too.
 
@@ -368,6 +368,7 @@ A line break inside a paragraph equals a space. A picture, a page break and a li
 4. In review mode each replacement is recorded as a typed one is: a deletion and an insertion.
 5. A read-only or comments-only document can be searched; the buttons are off and say why. In a protected form only the form's own controls are replaced in, and the pane says how many places stayed as before.
 6. Arabic text that is all a paragraph holds after the replacement makes it right-to-left, as when it is typed there.
+7. Hidden text is never replaced. Hidden words inside a match stay in the document, behind the new text.
 
 A match in a text box inside a header, a footer, a note or a nested table is listed, highlighted and replaced by Replace All, but cannot be gone to: its row is off and says so, and next / previous pass over it. `[TODO]` #162.
 
@@ -448,7 +449,7 @@ Document them here so they aren't lost; pick them up when a user requests them.
 | Ctrl+Shift+- (also Alt+Shift+-) | non-breaking hyphen | Win |
 | Ctrl+Alt+- | optional hyphen | Win |
 
-- Keys are matched on the physical key, so they work on an Arabic layout; an AltGr character is always typed (#678).
+- A key is the Latin letter the layout has there, else the physical key (#971): Ctrl+Z is Undo on a German keyboard too, Ctrl+A is Select all on a French one, and every key works on an Arabic layout. An AltGr character is always typed (#678).
 - **The browser's own action is prevented for every row** while the document has the focus, also when the command does nothing (a protected document) - Ctrl+L, Ctrl+D, Ctrl+R, Ctrl+J, Ctrl+E and Ctrl+1 / 2 / 5 are all browser shortcuts. A text box of the page keeps its keys.
 - **The alignment keys toggle, the buttons do not** (Word for the web, read from its saved files, 2026-12-24). When every selected paragraph is aligned so already, the key takes it back: Ctrl+E on centred, Ctrl+J on justified and Ctrl+R on right-aligned text go to the paragraph's start side; Ctrl+L makes left-aligned text justified and justified text left-aligned. Ctrl+L / Ctrl+R are the sides of the PAGE, so a right-to-left paragraph is the mirror image: Ctrl+R is its start side. Ctrl+R and the right-to-left half are by analogy, not observed yet (#905).
 - **Ctrl+Shift+N opens a private window in Chrome** before the page sees the key (an installed app's window delivers it): Ctrl+Alt+0 is the key that always works, and the one the style menu shows.
@@ -466,7 +467,7 @@ Document them here so they aren't lost; pick them up when a user requests them.
 ### IX.3 — Format Painter
 
 `[DONE]`
-- **What is copied**: the formatting of the selection's first character; with a whole paragraph selected (its mark or all its text), also that paragraph's style, properties and list. A bare caret copies what typing there would produce.
+- **What is copied**: the formatting of the selection's first character; with a whole paragraph selected (its mark or all its text), also that paragraph's style, properties and list. Both come from the same paragraph, the first one a reader sees selected: an empty line gives its own formatting, a paragraph whose end the selection only touches gives none. Hidden text is no source, and what is painted always shows. A bare caret copies what typing there would produce.
 - **What painting does**: the target ends up looking like the source, whatever style either is in; the target's links, fields, language and direction stay. When a paragraph was copied, every paragraph the target touches takes it.
 - A plain click paints the word under it; between words only the paragraph, when one was copied. A drag paints the dragged range, a cell selection its cells.
 - **The button**: a click arms one paint, a double click keeps the brush until Escape or the next click on the button. The pointer shows a brush while it is armed. The double click that enters a header does not use it up.
@@ -526,8 +527,8 @@ Reference: Word for the web, measured 2026-12-24 (issues #846 / #149).
 ### XI.1 — Making and changing one
 
 - Ctrl/Cmd+K or Insert > Link opens the dialog **Link** with the address box focused: display text, then the tabs *Enter Link* and *Headings and Bookmarks*. Enter inserts, Escape closes; both give the keyboard back to the document.
-- What it is about: the link the caret touches or the selection lies in; else the selected text (white space at its ends stays out); else a new link at the caret. A selection over several paragraphs, or one with a picture, has no display text to edit. A selected picture gets the link itself.
-- `example.com` is stored as `https://example.com`, `name@example.com` as `mailto:…`, `#Name` as a link to that bookmark. Another scheme than http, https, mailto, ftp or tel is refused with a message and the dialog stays open. A new link without a display text shows the address as it was typed.
+- What it is about: the link the caret touches or the selection lies in; else the selected text (white space at its ends stays out); else a new link at the caret. A selection over several paragraphs, or one with a picture or hidden text in it, has no display text to edit. A link put in beside hidden text is never hidden itself. A selected picture gets the link itself.
+- `example.com` is stored as `https://example.com`, `name@example.com` as `mailto:…`, `#Name` as a link to that bookmark, in the bookmark's own spelling. Another scheme than http, https, mailto, ftp or tel is refused with a message and the dialog stays open. A new link without a display text shows the address as it was typed.
 - The text takes the document's `Hyperlink` style and keeps the rest of its formatting. The caret goes to the link's end. One undo step. In review mode the old text is marked deleted and the new link stands beside it as an insertion.
 - A link to a heading puts a bookmark at the heading when it has none.
 
@@ -539,5 +540,26 @@ Reference: Word for the web, measured 2026-12-24 (issues #846 / #149).
 
 - A plain click on a link places the caret and shows a card under it: where it leads, the full stored address, Copy, Edit, Remove. A character that reorders the text around it is spelled out in the address (`%E2%80%AE`), so one address cannot be drawn as another. Escape, typing or a click elsewhere hides it. Nothing is fetched for it, not even the page's title.
 - Ctrl/Cmd+click follows the link. An address opens in a new tab (`noopener,noreferrer`), never in the editor's own. A place in the document takes the caret there and scrolls to it, also on a page that is not laid out yet. While the key is held the pointer over a link that can be followed is a hand.
-- An address from a file that no editor opens (`javascript:`, `file:`, a relative path) is shown in full and stays closed.
+- An address from a file that no editor opens (`javascript:`, `file:`, a relative path) is shown in full and stays closed. The exported PDF makes no such address clickable either.
 - Remove keeps the text and takes the link's look off.
+
+---
+
+## XII. References (issue #866)
+
+The References menu inserts Word's own fields, so Word updates them too. Every
+action is one undo step; an action that changes nothing leaves none.
+
+| Action | Rule |
+|---|---|
+| Bookmark: name | Starts with a letter (any script), then letters, digits, `_`; at most 40 characters; names that start with `_` are hidden ones and listed on request |
+| Bookmark: add | Over the selection, or a point at the caret; a name that exists moves here |
+| Bookmark: edit around it | Typed at its start or inside it: part of it. Typed at its end: not. All its text deleted: gone |
+| Bookmark: go to | Selects what it covers, in any story |
+| Caption: subject | The selected picture, else the innermost table of the caret, else the caret's paragraph (an empty one becomes the caption). Suggested above a table, below everything else. Body only |
+| Caption: label | Figure, Table, Equation, the document's own labels; in right-to-left text شكل, جدول, معادلة come first |
+| Dialogs | A choice made before the engine has answered is kept; Enter pressed twice inserts once |
+| Caption: number | Every `SEQ` of the document counts again with the insertion, and with F9 |
+| Cross-reference | Over the selection, in any story: a numbered item, heading, bookmark, note or caption, by its text, number, page or "above" / "below". What is typed behind it is not part of it. F9 brings it up to date; a target that is gone shows Word's error text |
+| Table of figures | At the caret, outside tables; one label, with or without "label and number"; F9 updates it after the numbers |
+| Review mode | Captions, references and both kinds of table are recorded; a bookmark is no text change and is not |

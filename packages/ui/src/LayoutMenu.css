@@ -1,4 +1,5 @@
-/* The popup menus of the layout ribbon (Columns, Breaks, Margins). */
+/* The popup menus of the layout ribbon (Columns, Breaks, Line Numbers, Page
+ * Borders, Margins). */
 .nge-layout-menu {
     position: relative;
     display: inline-flex;
@@ -21,6 +22,26 @@
 
 .nge-layout-menu__list--narrow {
     min-width: 160px;
+}
+
+/* The list of an item, beside it. */
+.nge-layout-menu__anchor {
+    position: relative;
+}
+
+.nge-layout-menu__list--sub {
+    top: calc(-1 * var(--nge-space-1));
+    inset-inline-start: 100%;
+    min-width: 176px;
+}
+
+/* No room on that side of the window (`createMenu`): the other one. */
+.nge-layout-menu__list[data-flip] {
+    inset-inline: auto 0;
+}
+
+.nge-layout-menu__list--sub[data-flip] {
+    inset-inline: auto 100%;
 }
 
 .nge-layout-menu__item {
@@ -56,7 +77,8 @@
 }
 
 .nge-layout-menu__item:hover:not([disabled]),
-.nge-layout-menu__item:focus-visible:not([disabled]) {
+.nge-layout-menu__item:focus-visible:not([disabled]),
+.nge-layout-menu__item[aria-expanded="true"] {
     background: var(--nge-color-primary);
     color: #ffffff;
 }
@@ -84,6 +106,90 @@
     height: 1px;
     margin: var(--nge-space-1) 0;
     background: var(--nge-color-border);
+}
+
+/* "This one has a list": points where the list opens. */
+.nge-layout-menu__more {
+    width: 6px;
+    height: 6px;
+    border-block-start: 1.5px solid currentColor;
+    border-inline-end: 1.5px solid currentColor;
+    transform: rotate(45deg);
+}
+
+[dir="rtl"] .nge-layout-menu__more {
+    transform: rotate(-45deg);
+}
+
+.nge-layout-menu__heading {
+    padding: var(--nge-space-1) var(--nge-space-2);
+    color: var(--nge-color-text-muted);
+    font: 600 var(--nge-font-size-xs)/1.2 var(--nge-font-ui);
+}
+
+/* Page Borders: a picture per side. */
+.nge-layout-menu__row {
+    display: flex;
+    gap: var(--nge-space-1);
+    padding: var(--nge-space-1);
+}
+
+.nge-layout-menu__tile {
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: var(--nge-radius-sm);
+    background: transparent;
+    color: var(--nge-color-text);
+    cursor: pointer;
+}
+
+.nge-layout-menu__tile[aria-checked="true"] {
+    border-color: var(--nge-color-primary);
+    background: var(--nge-color-surface-alt);
+    color: var(--nge-color-primary);
+}
+
+.nge-layout-menu__tile:hover {
+    background: var(--nge-color-surface-alt);
+}
+
+.nge-layout-menu__tile:focus-visible,
+.nge-layout-menu__swatch:focus-visible {
+    outline: 2px solid var(--nge-color-primary);
+    outline-offset: 1px;
+}
+
+/* A sample of the line. */
+.nge-layout-menu__line {
+    flex: 0 0 72px;
+    height: 0;
+}
+
+.nge-layout-menu__swatches {
+    display: grid;
+    grid-template-columns: repeat(5, 24px);
+    gap: var(--nge-space-1);
+    padding: var(--nge-space-2);
+}
+
+.nge-layout-menu__swatch {
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 1px solid var(--nge-color-border-strong);
+    border-radius: var(--nge-radius-sm);
+    background: var(--nge-swatch);
+    cursor: pointer;
+}
+
+.nge-layout-menu__swatch[aria-checked="true"] {
+    box-shadow:
+        0 0 0 2px var(--nge-color-surface),
+        0 0 0 4px var(--nge-color-primary);
 }
 
 /* Margins: the name over what it sets, two sides to a line. */

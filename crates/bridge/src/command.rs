@@ -962,6 +962,57 @@ pub enum Command {
         at: LogicalPos,
         direction: Direction,
     },
+    /// Issue #865 — Word's Layout > Page Borders (`<w:sectPr>
+    /// <w:pgBorders>`): change the page borders of the section containing
+    /// `at` and give the result to the pages `pages` names. Where the lines
+    /// stand stays each section's own (`w:offsetFrom`, `w:space`); a
+    /// section without borders gets Word's 24 pt from the page's edge.
+    /// Pages that have these borders already push no undo step. Refused
+    /// (`ErrorKind::CannotTrackChange`) with review mode on: the engine
+    /// writes no `<w:sectPrChange>` yet.
+    SetPageBorders {
+        at: LogicalPos,
+        borders: PageBordersPatch,
+        #[serde(default)]
+        pages: PageBorderPages,
+    },
+    /// Issue #865 — Word's Layout > Line Numbers (`<w:sectPr>
+    /// <w:lnNumType>`): number the lines of the section containing `at`, or
+    /// stop (absent `numbering`). Refused with review mode on like
+    /// [`Command::SetPageBorders`].
+    SetLineNumbering {
+        at: LogicalPos,
+        #[serde(default)]
+        #[tsify(optional)]
+        numbering: Option<LineNumberingPatch>,
+    },
+    /// Issue #865 — Word's "Suppress for Current Paragraph"
+    /// (`<w:suppressLineNumbers>`): keep every paragraph the range reaches
+    /// out of the line numbering, or count its lines again. Direct
+    /// paragraph formatting, recorded in review mode like any other.
+    SuppressLineNumbers {
+        range: LogicalRange,
+        suppress: bool,
+    },
+    /// Issue #865 — Word's Drop Cap (`<w:framePr w:dropCap>`): give the body
+    /// paragraph at `at` (its text, or the letter it has dropped already) a
+    /// drop cap, change the one it has, or put the letter back
+    /// (`DropCapKind::None`). The letter moves into a framed paragraph of its
+    /// own in front of the text; every position keeps its character. What
+    /// the paragraph has already pushes no undo step. Refused where there can
+    /// be none (`Event::SelectionChanged.drop_cap` says so before) and with
+    /// review mode on (`ErrorKind::CannotTrackChange`).
+    SetDropCap {
+        at: LogicalPos,
+        drop_cap: BridgeDropCap,
+        /// How large the letter came out, which only the loaded FONTS can
+        /// tell. Absent from a live dispatch; the event log records it
+        /// (`Engine::journal_entry`), so a replay on an engine without fonts
+        /// makes the same letter.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        measured: Option<DropCapMeasure>,
+    },
     /// Issues #874 / #610 — Word's Page Setup > OK: everything the user
     /// changed there as ONE change of the document, one undo step. A part
     /// left out (or already so) stays as it is; when every part is, there
@@ -1157,8 +1208,10 @@ pub enum Command {
     /// style on every paragraph the range spans. The engine sets
     /// `Paragraph.style_id` and recomputes the resolved `props` view
     /// (`style_cascade(style_id) ∪ direct_overrides`); pre-existing
-    /// `direct_overrides` are preserved verbatim. Character styles
-    /// (`<w:rStyle>`) are out of scope. Issue #748 — `range: None`
+    /// `direct_overrides` are preserved verbatim. Issue #801 — a style
+    /// with a character half (`<w:link>`: every heading) applied to PART
+    /// of one paragraph formats that text through its half
+    /// ([`Command::ApplyCharacterStyle`]), as Word does. Issue #748 — `range: None`
     /// binds to the engine-owned live selection (a keyboard shortcut
     /// never reads the shell's lagging mirror), like `ApplyFormatting`.
     /// Issue #747 — the paragraphs' text takes the style: direct
@@ -1189,8 +1242,10 @@ pub enum Command {
     },
 
     /// Issue #21 — mutate an existing style DEFINITION and re-cascade
-    /// every dependent paragraph (assignment stays `ApplyStyle`).
-    /// Unknown `style_id` replies `Event::Error`.
+    /// every dependent paragraph (assignment stays `ApplyStyle`). Issue
+    /// #801 — or a character style's (its run properties, name and parent;
+    /// it has no paragraph properties); the two halves of a linked style
+    /// change together. Unknown `style_id` replies `Event::Error`.
     ModifyStyle {
         style_id: String,
         properties: BridgeStyleProperties,
@@ -1370,6 +1425,22 @@ pub enum Command {
         keys: Vec<TableSortKey>,
         header: bool,
     },
+    /// Issue #801 — put text in a CHARACTER style (`<w:rStyle>`), or, with
+    /// `style_id: None`, in none (the document's default one). Character
+    /// formatting like [`Command::ApplyFormatting`] in every respect:
+    /// `range: None` is the engine's live selection, the same characters
+    /// and paragraph marks are covered (cells, a rectangle of cells, every
+    /// story), a caret arms the style for the text typed next, review mode
+    /// records it, and the text's direct formatting stays (Word).
+    ///
+    /// `style_id` is an id of `Event::StyleGallery.character_styles`; a
+    /// Word built-in the document does not define is materialized from
+    /// Word's definition. An id that names no character style is a typed
+    /// `Event::Error` (`NoSuchTarget`).
+    ApplyCharacterStyle {
+        range: Option<LogicalRange>,
+        style_id: Option<String>,
+    },
     /// Issue #847 — Word's three ways back to plain formatting, on the
     /// engine's LIVE selection: Clear All Formatting (the toolbar), Ctrl+Space
     /// (characters) and Ctrl+Q (paragraphs). The rules (what goes, what
@@ -1406,6 +1477,76 @@ pub enum Command {
     FormatSelection {
         op: SelectionFormat,
     },
+
+    /// Issue #866 — mark the live selection as the bookmark `name`; a caret
+    /// marks the place it stands at. A bookmark of that name moves here. The
+    /// selection stays; one undo step. Refused with `InvalidArgument` for a
+    /// name Word does not take: it starts with a letter and holds letters,
+    /// digits and underscores, 40 characters at most.
+    AddBookmark {
+        name: String,
+    },
+    /// Issue #866 — delete the bookmark `name`; the text it marks stays.
+    DeleteBookmark {
+        name: String,
+    },
+
+    /// Issue #866 — what a caption made now would caption, and the labels
+    /// in use with the number each takes there. A pure read; replies
+    /// [`crate::Event::CaptionContext`].
+    GetCaptionContext {
+        /// The selected picture's place in the text: a picture is selected
+        /// in the shell.
+        #[serde(default)]
+        picture: Option<LogicalPos>,
+    },
+    /// Issue #866 — Word's Insert Caption: a paragraph in the `Caption`
+    /// style with the label, its next number (a `SEQ` field) and `text`,
+    /// above or below the picture, the table the caret is in, or the caret's
+    /// paragraph (an empty one becomes the caption). The captions behind it
+    /// are renumbered in the same undo step; the caret moves to its end.
+    /// Body only.
+    InsertCaption {
+        label: String,
+        text: String,
+        number: CaptionNumber,
+        above: bool,
+        /// Write the number without the label.
+        without_label: bool,
+        #[serde(default)]
+        picture: Option<LogicalPos>,
+    },
+    /// Issue #866 — a table of figures at the caret: a `TOC` field that
+    /// lists the captions of one label with their pages (Word's
+    /// `TOC \h \z \c "Figure"`). Placed and refused like
+    /// [`Self::InsertToc`], and rebuilt by `UpdateFields` with it.
+    InsertTableOfFigures {
+        label: String,
+        /// `false` lists the texts alone, without label and number.
+        with_number: bool,
+    },
+
+    /// Issue #866 — what a cross-reference can name: the numbered items,
+    /// headings, captions and notes of the body, in document order (the
+    /// bookmarks are in [`Self::GetDocumentOutline`]). A pure read; replies
+    /// [`crate::Event::ReferenceTargets`].
+    GetReferenceTargets,
+    /// Issue #866 — Word's Insert Cross-reference over the live selection,
+    /// in any story: a `REF`, `PAGEREF` or `NOTEREF` field that repeats
+    /// `content` of the bookmark `bookmark`, or of the target at `at`
+    /// ([`crate::ReferenceTarget::at`]), which gets a hidden `_Ref…` bookmark
+    /// when it has none. One undo step. `OutOfRange` when the target is not
+    /// there, or has no such content. `UpdateFields` brings it up to date.
+    InsertReference {
+        #[serde(default)]
+        bookmark: Option<String>,
+        #[serde(default)]
+        at: Option<LogicalPos>,
+        content: ReferenceContent,
+        /// A click on it goes to the target, in Word too (`\h`).
+        link: bool,
+    },
+
     /// Issue #850 — Go to page: put the caret at the start of page `page`'s
     /// first body line. `page` is the 1-based PHYSICAL page, the number
     /// the status bar counts ("Page 3 of 12"), not the formatted number a
@@ -1514,12 +1655,18 @@ pub enum Command {
         page: u32,
         at: Point,
     },
-    /// Issues #149 / #850 — put the caret at a place of the document and
-    /// reveal it: a followed link, an entry of the navigation pane. Leaves a
-    /// header, note or text box; lays the document out as far as needed. A
-    /// place that is gone is `NoSuchTarget`.
+    /// Issues #149 / #850 / #866 — put the caret at a place of the document,
+    /// in whatever story it is, and reveal it: a followed link, an entry of
+    /// the navigation pane, the Bookmark dialog. Lays the document out as far
+    /// as needed. A place that is gone is `NoSuchTarget`; one no page shows
+    /// (an unused header) or the caret cannot be put in is
+    /// `UnsupportedHere`. Nothing has moved then.
     GoToPlace {
         place: DocumentPlace,
+        /// Select what the bookmark covers, as Word's Go To does; the caret
+        /// is the end it starts at.
+        #[serde(default)]
+        select: bool,
     },
     /// Issue #860 — the colour of every page (`<w:background w:color>` with
     /// `<w:displayBackgroundShape/>`); absent takes it away. One undo step,
@@ -1539,6 +1686,51 @@ pub enum Command {
     /// Issue #860 — Word's horizontal line (full width, 1.5 pt, grey) at
     /// the caret, in place of the selection. The caret stands after it.
     InsertHorizontalLine,
+}
+
+/// Issue #866 — what a cross-reference repeats of its target.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum ReferenceContent {
+    /// The text of a heading, an item or a bookmark; a whole caption.
+    Text,
+    /// The paragraph's number with the levels above it that the place of
+    /// the reference needs.
+    Number,
+    /// The number as the paragraph shows it.
+    NumberAlone,
+    /// The number with every level above it.
+    FullNumber,
+    Page,
+    /// "above" or "below".
+    Position,
+    /// "Figure 3".
+    LabelAndNumber,
+    CaptionText,
+    NoteNumber,
+    /// A note's number, set like a note mark.
+    NoteMark,
+}
+
+/// Issue #866 — how a caption writes its number: the `\*` switch of its
+/// `SEQ` field.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum CaptionNumber {
+    /// 1, 2, 3
+    Arabic,
+    /// a, b, c
+    LowerLetter,
+    /// A, B, C
+    UpperLetter,
+    /// i, ii, iii
+    LowerRoman,
+    /// I, II, III
+    UpperRoman,
+    /// The letters in dictionary order: أ, ب, ت
+    ArabicAlpha,
+    /// The letters in their numeric order: أ, ب, ج
+    ArabicAbjad,
 }
 
 /// Issue #847 — which formatting a [`Command::ClearFormatting`] clears.
@@ -1739,6 +1931,135 @@ pub struct BridgeBorderStroke {
     pub style: BridgeBorderStyle,
     pub size_eighth_pt: u16,
     pub color: Option<Color>,
+}
+
+/// Issue #865 — what [`Command::SetPageBorders`] changes; an absent field
+/// leaves the value as it is.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(default)]
+pub struct PageBordersPatch {
+    /// The sides that have a line afterwards; none of them = no page
+    /// border. Absent: the sides that have one now, or all four of a page
+    /// without a border (so a width alone draws the box).
+    #[tsify(optional)]
+    pub sides: Option<PageBorderSides>,
+    /// `None` (the style) = no page border.
+    #[tsify(optional)]
+    pub style: Option<BridgeBorderStyle>,
+    /// `w:sz`, `2 ..= 48` eighths of a point.
+    #[tsify(optional)]
+    pub size_eighth_pt: Option<u16>,
+    #[tsify(optional)]
+    pub color: Option<BorderColor>,
+}
+
+/// Issue #865 — the sides of a page. Physical: Word's page borders do not
+/// follow the text direction.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub struct PageBorderSides {
+    pub top: bool,
+    pub left: bool,
+    pub bottom: bool,
+    pub right: bool,
+}
+
+/// Issue #865 — a line's colour.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum BorderColor {
+    /// Word's "Automatic" (`w:color="auto"`).
+    Automatic,
+    Rgb(Color),
+}
+
+/// Issue #865 — Word's "Apply to" for [`Command::SetPageBorders`], and what
+/// `BridgeSectionGeometry::page_border_pages` reads back.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum PageBorderPages {
+    #[default]
+    WholeDocument,
+    /// Only the document's first page.
+    FirstPage,
+    /// Every page but the document's first.
+    AllExceptFirstPage,
+    /// The section containing the position, on the pages it shows its
+    /// borders on already (`w:display` stays). Read back: the sections'
+    /// borders differ, none of the others describes the document.
+    ThisSection,
+}
+
+/// Issue #865 — what [`Command::SetLineNumbering`] sets; an absent field
+/// keeps the section's value (a section without numbers: every line, from
+/// 1, at the automatic distance, restarting on each page).
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(default)]
+pub struct LineNumberingPatch {
+    #[tsify(optional)]
+    pub restart: Option<LineNumberRestart>,
+    /// "Count by", `1 ..= 100`: only multiples of it are shown.
+    #[tsify(optional)]
+    pub count_by: Option<u32>,
+    /// "Start at", `1 ..= 32767`: the first number of a count.
+    #[tsify(optional)]
+    pub start_at: Option<u32>,
+    /// "From text", points, `0 ..= 1584`; `0` = Word's "Auto".
+    #[tsify(optional)]
+    pub distance_pt: Option<f32>,
+}
+
+/// Issue #865 — a paragraph's drop cap: what [`Command::SetDropCap`] makes,
+/// and what `Event::SelectionChanged.drop_cap` reads back.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub struct BridgeDropCap {
+    pub kind: DropCapKind,
+    /// "Lines to drop", `1 ..= 10`.
+    pub lines: u32,
+    /// "Distance from text", points, `0 ..= 1584`.
+    pub distance_pt: f32,
+    /// The letter's font id (as `TextAttrsPatch::font_family`); absent: the
+    /// font of the text.
+    #[serde(default)]
+    #[tsify(optional)]
+    pub font_family: Option<String>,
+}
+
+/// Issue #865 — `<w:framePr w:dropCap>`.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum DropCapKind {
+    #[default]
+    None,
+    /// Inside the text, whose first lines wrap around it.
+    Dropped,
+    /// In the margin in front of the text.
+    InMargin,
+}
+
+/// Issue #865 — the size of a drop cap, see [`Command::SetDropCap`].
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub struct DropCapMeasure {
+    /// The frame's one line (`w:line`, exact), twips.
+    pub height_twips: i32,
+    /// The letter (`w:sz`), half-points.
+    pub half_points: u32,
+    /// How far the letter is lowered (`-w:position`), half-points.
+    pub lowered: i32,
+}
+
+/// Issue #865 — `<w:lnNumType w:restart>`.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum LineNumberRestart {
+    #[default]
+    EachPage,
+    EachSection,
+    Continuous,
 }
 
 /// Sprint 5 (UI Edition) — list kind for [`Command::ToggleList`].

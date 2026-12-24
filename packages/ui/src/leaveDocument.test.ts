@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
-import { leaveQuestion, mustAskBeforeLeaving, unsavedState } from './leaveDocument';
+import type { Event } from '@nge/core';
+import {
+    createLeaveFlow,
+    leaveQuestion,
+    mustAskBeforeLeaving,
+    unsavedState,
+    type LeaveQuestion,
+} from './leaveDocument';
 
 /* Issue #399 - New / Close / Open ask before unsaved changes are lost. */
 
@@ -62,6 +69,128 @@ describe('mustAskBeforeLeaving', () => {
                 Promise.reject(new Error('worker restarted')),
             ),
         ).toBe(true);
+    });
+});
+
+const SAVED = { type: 'DOCUMENT_SAVED', bytes: new Uint8Array(4), size: 4 } as Event;
+const FULL = { type: 'ERROR', message: 'SaveDocument: the disk is full' } as Event;
+
+/** A document with unsaved changes and saves that answer when told to. */
+function leaveRig(over: { mustAsk?: () => Promise<boolean> } = {}) {
+    const saves: { resolve(evt: Event): void; reject(e: Error): void }[] = [];
+    const replace = vi.fn(() => Promise.resolve());
+    const say = vi.fn();
+    let shown: LeaveQuestion | undefined;
+    const flow = createLeaveFlow({
+        mustAsk: over.mustAsk ?? (() => Promise.resolve(true)),
+        save: () => new Promise((resolve, reject) => saves.push({ resolve, reject })),
+        replace,
+        say,
+        onQuestion: (q) => (shown = q),
+    });
+    return { flow, saves, replace, say, shown: () => shown };
+}
+
+describe('createLeaveFlow', () => {
+    it('replaces a saved document without a question, with the dropped file', async () => {
+        const r = leaveRig({ mustAsk: () => Promise.resolve(false) });
+        const file = { name: 'b.docx' } as File;
+        await r.flow.request('open', file);
+        expect(r.replace).toHaveBeenCalledWith('open', file);
+        expect(r.shown()).toBeUndefined();
+    });
+
+    it('Save: replaces the document once it is saved, and not before', async () => {
+        const r = leaveRig();
+        await r.flow.request('new');
+        expect(r.shown()).toEqual({ reason: 'new', saving: false });
+        const done = r.flow.save();
+        expect(r.shown()).toEqual({ reason: 'new', saving: true });
+        /* A second click is the same save. */
+        await r.flow.save();
+        expect(r.saves).toHaveLength(1);
+        expect(r.replace).not.toHaveBeenCalled();
+        r.saves[0]!.resolve(SAVED);
+        await done;
+        expect(r.shown()).toBeUndefined();
+        expect(r.replace).toHaveBeenCalledWith('new', undefined);
+    });
+
+    it('a save answers its own question, not the same one asked again', async () => {
+        const r = leaveRig();
+        await r.flow.request('new');
+        const first = r.flow.save();
+        r.flow.cancel();
+        /* The user types on, then File > New once more. */
+        await r.flow.request('new');
+        r.saves[0]!.resolve(SAVED);
+        await first;
+        expect(r.replace, 'what was typed meanwhile is in no file').not.toHaveBeenCalled();
+        expect(r.shown(), 'the second question waits for its answer').toEqual({
+            reason: 'new',
+            saving: false,
+        });
+        const second = r.flow.save();
+        r.saves[1]!.resolve(SAVED);
+        await second;
+        expect(r.replace).toHaveBeenCalledTimes(1);
+    });
+
+    it('a save that fails is said in the box, and the document stays', async () => {
+        const r = leaveRig();
+        await r.flow.request('close');
+        const done = r.flow.save();
+        r.saves[0]!.resolve(FULL);
+        await done;
+        expect(r.shown()).toEqual({
+            reason: 'close',
+            saving: false,
+            error: 'The document could not be saved: the disk is full',
+        });
+        const again = r.flow.save();
+        expect(r.shown(), 'the old error goes').toEqual({ reason: 'close', saving: true });
+        r.saves[1]!.reject(new Error('worker restarted'));
+        await again;
+        expect(r.shown()?.error).toMatch(/editor restarted/);
+        expect(r.replace).not.toHaveBeenCalled();
+        expect(r.say).not.toHaveBeenCalled();
+    });
+
+    it('a save that fails after Cancel is said outside the box', async () => {
+        const r = leaveRig();
+        await r.flow.request('new');
+        const done = r.flow.save();
+        r.flow.cancel();
+        r.saves[0]!.resolve(FULL);
+        await done;
+        expect(r.say).toHaveBeenCalledWith('The document could not be saved: the disk is full');
+        expect(r.shown()).toBeUndefined();
+    });
+
+    it('a save that had to repair the file keeps the document, so that this is read', async () => {
+        const r = leaveRig();
+        await r.flow.request('new');
+        const done = r.flow.save();
+        r.saves[0]!.resolve({
+            ...SAVED,
+            notes: [{ kind: 'StaleMarkupClamped', markers: 1 }],
+        } as unknown as Event);
+        await done;
+        expect(r.shown()).toBeUndefined();
+        expect(r.replace).not.toHaveBeenCalled();
+    });
+
+    it("Don't save replaces it at once, with the file that was dropped", async () => {
+        const r = leaveRig();
+        const file = { name: 'b.docx' } as File;
+        await r.flow.request('open', file);
+        const done = r.flow.discard();
+        /* In the same task: the file picker needs the click it came from. */
+        expect(r.replace).toHaveBeenCalledWith('open', file);
+        await done;
+        expect(r.shown()).toBeUndefined();
+        await r.flow.discard();
+        expect(r.replace).toHaveBeenCalledTimes(1);
     });
 });
 

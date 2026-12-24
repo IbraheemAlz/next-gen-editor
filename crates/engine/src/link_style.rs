@@ -2,60 +2,75 @@
 //!
 //! Word dresses a link's text in the character style `Hyperlink` (the theme's
 //! link colour and a single underline) and in nothing else; a link the reader
-//! has followed is saved in `FollowedHyperlink`. A span holds a character
-//! style's properties folded together with the run's own, next to the style id
-//! ([`SpanStyle::char_style`]), so putting the look on and taking it off again
-//! needs to know what the style itself gives: [`LinkStyle`], read from the
-//! document's `styles.xml`, or Word's own definition when the document has
-//! none yet (issue #785's rule for the built-in paragraph styles). Making a
-//! link then writes that definition into `styles.xml`, as Word does.
+//! has followed is saved in `FollowedHyperlink`. A run names its style and
+//! holds nothing of it (issue #801, [`crate::char_styles`]), so the look goes
+//! on by naming the style and taking what the run says itself about the same
+//! properties out of its way, and comes off by naming none. The style is the
+//! document's own, or Word's definition when it has none yet
+//! ([`DocumentTree::with_char_style_for`]); making a link then writes that
+//! definition into `styles.xml`, as Word does.
 //!
 //! Text can also be NEXT to a link: typed at either end of one it stays
 //! outside the link (`text_remap`'s range rule), and once a link is removed
 //! its text is plain text. Neither may keep looking like a link. The look is
 //! the link style's when the run names it; Google Docs and web pages write a
 //! link's colour and underline straight onto the run instead, and then both
-//! come from the text beside the link ([`Paragraph::unlinked_style`]).
+//! come from the text beside the link ([`Paragraph::unlinked_style`]). A
+//! document can also dress its links in a character style of another name
+//! (LibreOffice's `Internet Link`): that style goes too, or the file gives the
+//! text the look back.
 
-use serde::{Deserialize, Serialize};
+use crate::char_styles::{CharacterStyle, CharacterStyles, fold_character_style};
+use crate::{DocumentTree, LogicalPos, Paragraph, SpanStyle, UnderlineStyle};
 
-use crate::{DocumentTree, LogicalPos, Paragraph, SpanStyle, ThemeColorRef, UnderlineStyle};
+/// Word's name of the style of a link, and of one that was followed: a
+/// built-in keeps its English name whatever id the document gives it.
+const LINK: &str = "Hyperlink";
+const FOLLOWED_LINK: &str = "FollowedHyperlink";
 
 /// The colour of a link where no theme names one (`Hyperlink` in Word's
 /// built-in definition, and the colour a link without formatting is painted
 /// in).
 pub const LINK_COLOR: [u8; 4] = [0x05, 0x63, 0xC1, 0xFF];
 
-/// A character style links are shown in.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
-#[serde(default)]
-pub struct LinkStyle {
+/// The look a link's character style gives its text.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct LinkLook {
     /// `w:styleId`: `Hyperlink`, or what this document calls it.
-    pub id: String,
+    id: String,
     /// What the style gives: its `basedOn` chain folded root-first, without
-    /// the document defaults, no unmodeled children.
-    pub run: SpanStyle,
-    /// The style of a link that was already followed (`FollowedHyperlink`).
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub followed: bool,
+    /// the document defaults.
+    run: SpanStyle,
+    /// The look of a link that was already followed (`FollowedHyperlink`).
+    pub(crate) followed: bool,
 }
 
-impl LinkStyle {
+impl LinkLook {
     /// `text` as link text: the look over it, the rest of its formatting kept.
     pub(crate) fn put_on(&self, text: SpanStyle) -> SpanStyle {
         SpanStyle {
             char_style: Some(self.id.clone()),
-            ..text.merged_with(self.run.clone())
+            ..self.cleared(&text, false)
         }
     }
 
-    /// `text` (a run in this style) without what the style gives it. What the
-    /// run sets differently — bold, another colour — is its own and stays.
+    /// `text` (a run in this style) out of it. What the run says itself is its
+    /// own and stays — bold, another colour —, but for what only repeats the
+    /// style, as some programs write every link.
     fn take_off(&self, text: &SpanStyle) -> SpanStyle {
+        SpanStyle {
+            char_style: None,
+            ..self.cleared(text, true)
+        }
+    }
+
+    /// `text` without its own word on the properties the style gives: on each
+    /// of them, or only where it `repeats` the style.
+    fn cleared(&self, text: &SpanStyle, repeats: bool) -> SpanStyle {
         let mut out = text.clone();
         macro_rules! drop_given {
             ($($field:ident),+ $(,)?) => { $(
-                if self.run.$field.is_some() && out.$field == self.run.$field {
+                if self.run.$field.is_some() && (!repeats || out.$field == self.run.$field) {
                     out.$field = None;
                 }
             )+ };
@@ -113,63 +128,37 @@ impl LinkStyle {
         );
         /* `w:val` and the theme reference are ONE colour. */
         if (color.is_some() || color_theme.is_some())
-            && (&out.color, &out.color_theme) == (color, color_theme)
+            && (!repeats || (&out.color, &out.color_theme) == (color, color_theme))
         {
             out.color = None;
             out.color_theme = None;
         }
-        out.char_style = None;
         out
     }
 }
 
+/// The document's character style that is Word's built-in `name`: by its id,
+/// else by its `<w:name>` (the smallest id of several).
+fn builtin_in<'a>(styles: &'a CharacterStyles, name: &str) -> Option<&'a CharacterStyle> {
+    styles.get(name).or_else(|| {
+        let named = |s: &&CharacterStyle| s.name.eq_ignore_ascii_case(name);
+        styles.values().filter(named).min_by(|a, b| a.id.cmp(&b.id))
+    })
+}
+
 impl DocumentTree {
-    /// The style this document's links are shown in, when it has one.
-    pub fn link_style(&self) -> Option<&LinkStyle> {
-        self.link_styles.iter().find(|s| !s.followed)
+    /// The character style this document's links are shown in, when it has
+    /// one.
+    pub fn link_style(&self) -> Option<&CharacterStyle> {
+        builtin_in(&self.char_styles, LINK)
     }
 
-    /// The tree with a link style, and that style: the document's own, else
+    /// The tree with a link style, and its look: the document's own, else
     /// Word's built-in definition, added.
-    pub fn with_link_style(&self) -> (Self, LinkStyle) {
-        if let Some(style) = self.link_style() {
-            return (self.clone(), style.clone());
-        }
-        let theme_color = ThemeColorRef {
-            color: "hyperlink".into(),
-            ..Default::default()
-        };
-        /* `w:val` is what a reader without theme support shows: the colour
-        the theme gives. */
-        let color = self
-            .theme
-            .as_deref()
-            .and_then(|t| t.resolve_color(&theme_color))
-            .unwrap_or(LINK_COLOR);
-        /* Style ids are unique across every kind of style. */
-        let mut id = String::from("Hyperlink");
-        let mut n = 0;
-        while self.styles.contains_key(&id)
-            || self.table_styles.contains_key(&id)
-            || self.link_styles.iter().any(|s| s.id == id)
-        {
-            n += 1;
-            id = format!("Hyperlink{n}");
-        }
-        let style = LinkStyle {
-            id,
-            run: SpanStyle {
-                color: Some(color),
-                color_theme: Some(Box::new(theme_color)),
-                underline: Some(UnderlineStyle::Single),
-                ..Default::default()
-            },
-            followed: false,
-        };
-        let mut out = self.clone();
-        out.link_styles.push(style.clone());
-        out.styles_dirty = true;
-        (out, style)
+    pub(crate) fn with_link_look(&self) -> (Self, LinkLook) {
+        let (doc, id) = self.with_char_style_for(LINK);
+        let look = look_of(&doc.char_styles, &id).unwrap_or_default();
+        (doc, look)
     }
 
     /// The formatting text typed at `at` gets, before any sticky formatting
@@ -177,31 +166,40 @@ impl DocumentTree {
     pub fn typing_style_at(&self, at: &LogicalPos) -> SpanStyle {
         self.paragraph_at_path(&at.path)
             .map_or_else(SpanStyle::default, |p| {
-                p.typing_style_beside_links(at.offset, &self.link_styles)
+                p.typing_style_beside_links(at.offset, &self.char_styles)
             })
     }
 }
 
-/// The link style (followed or not) a run's formatting names.
-pub(crate) fn link_look_of<'a>(
-    text: &SpanStyle,
-    link_styles: &'a [LinkStyle],
-) -> Option<&'a LinkStyle> {
-    let id = text.char_style.as_deref()?;
-    link_styles.iter().find(|s| s.id == id)
+/// The look of the character style `id`, when links are shown in it.
+fn look_of(styles: &CharacterStyles, id: &str) -> Option<LinkLook> {
+    let is = |name: &str| builtin_in(styles, name).is_some_and(|s| s.id == id);
+    let followed = is(FOLLOWED_LINK);
+    (followed || is(LINK)).then(|| LinkLook {
+        id: id.to_owned(),
+        run: fold_character_style(styles, id)
+            .unwrap_or_default()
+            .into_owned(),
+        followed,
+    })
+}
+
+/// The look (followed or not) of the link style a run's formatting names.
+pub(crate) fn link_look_of(text: &SpanStyle, styles: &CharacterStyles) -> Option<LinkLook> {
+    look_of(styles, text.char_style.as_deref()?)
 }
 
 impl Paragraph {
     /// `text` — the formatting of a character of the link `[start, end)` — as
-    /// text that is not in the link has it (module docs). `link_styles` are
-    /// the document's ([`DocumentTree::link_styles`]).
+    /// text that is not in the link has it (module docs). `styles` are the
+    /// document's ([`DocumentTree::char_styles`]).
     pub(crate) fn unlinked_style(
         &self,
         (start, end): (u32, u32),
         text: SpanStyle,
-        link_styles: &[LinkStyle],
+        styles: &CharacterStyles,
     ) -> SpanStyle {
-        if let Some(look) = link_look_of(&text, link_styles) {
+        if let Some(look) = link_look_of(&text, styles) {
             return look.take_off(&text);
         }
         let underlined = text.underline.is_some_and(|u| u != UnderlineStyle::None);
@@ -210,10 +208,18 @@ impl Paragraph {
             return text;
         }
         let beside = self.style_beside_link(start, end);
+        /* Whether the look is the run's own or its character style's is not
+        known here: a span holds both folded together. A style the text beside
+        the link is in as well is not what makes a link of it. Without the
+        style everything else it gave stays, as the text's own formatting. */
+        let char_style = text
+            .char_style
+            .filter(|s| beside.char_style.as_ref() == Some(s));
         SpanStyle {
             color: beside.color,
             color_theme: beside.color_theme,
             underline: beside.underline,
+            char_style,
             ..text
         }
     }
@@ -221,20 +227,20 @@ impl Paragraph {
     /// The formatting of the character at byte `at` without the look of the
     /// link it is in: what text that takes its place has when it is in no
     /// link.
-    pub fn unlinked_style_at(&self, at: u32, link_styles: &[LinkStyle]) -> SpanStyle {
+    pub fn unlinked_style_at(&self, at: u32, styles: &CharacterStyles) -> SpanStyle {
         let style = self.style_at(at);
         match self.link_over(at) {
-            Some(link) => self.unlinked_style(link, style, link_styles),
+            Some(link) => self.unlinked_style(link, style, styles),
             None => style,
         }
     }
 
     /// [`Self::typing_style_at`], and at either end of a link — where typed
     /// text is not part of it — without the link's look.
-    pub fn typing_style_beside_links(&self, offset: u32, link_styles: &[LinkStyle]) -> SpanStyle {
+    pub fn typing_style_beside_links(&self, offset: u32, styles: &CharacterStyles) -> SpanStyle {
         let style = self.typing_style_at(offset);
         match self.link_left_behind(offset) {
-            Some(link) => self.unlinked_style(link, style, link_styles),
+            Some(link) => self.unlinked_style(link, style, styles),
             None => style,
         }
     }

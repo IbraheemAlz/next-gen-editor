@@ -31,6 +31,9 @@
 //! `2 × MAX_MATH_DEPTH + 2` nodes deep (an object and its argument per level).
 
 use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::hash::{Hash, Hasher};
+use std::sync::OnceLock;
 
 /// The most objects (a fraction in a radical in a script …) a formula nests.
 /// Script sizes stop shrinking at the second level, so nothing near this
@@ -430,6 +433,33 @@ pub struct MathFormula {
     display: bool,
     justify: MathJustify,
     nodes: Vec<MathNode>,
+    #[serde(skip)]
+    pub(crate) spelled: Spelled,
+}
+
+/// [`MathFormula::linear_text`] once it was asked for. The accessibility tree
+/// is built after every keystroke and holds the text of every formula, and a
+/// formula never changes. It is no part of what the formula is: two are the
+/// same, and hash and print the same, whether or not this is filled.
+#[derive(Clone, Default)]
+pub(crate) struct Spelled(pub(crate) OnceLock<Box<str>>);
+
+impl PartialEq for Spelled {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Spelled {}
+
+impl Hash for Spelled {
+    fn hash<H: Hasher>(&self, _: &mut H) {}
+}
+
+impl fmt::Debug for Spelled {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("..")
+    }
 }
 
 /// What a snapshot holds; [`MathFormula::from`] checks it.
@@ -447,6 +477,7 @@ impl From<MathWire> for MathFormula {
             display: wire.display,
             justify: wire.justify,
             nodes: wire.nodes,
+            spelled: Spelled::default(),
         };
         formula.clamp_measures();
         if formula.is_sound() {
@@ -781,6 +812,7 @@ impl MathBuilder {
             display,
             justify,
             nodes: self.nodes,
+            spelled: Spelled::default(),
         };
         formula.clamp_measures();
         debug_assert!(formula.is_sound(), "the builder keeps the rules");

@@ -15,14 +15,14 @@ use format_docx::test_fixtures::{
 };
 use format_docx::{save_docx, write_docx};
 
-fn start() -> LogicalPos {
+pub(super) fn start() -> LogicalPos {
     LogicalPos {
         path: BlockPath::top(0),
         offset: 0,
     }
 }
 
-fn doc_xml(bytes: &[u8]) -> Result<String> {
+pub(super) fn doc_xml(bytes: &[u8]) -> Result<String> {
     String::from_utf8(extract_doc_xml(bytes)?).context("utf8 document.xml")
 }
 
@@ -35,7 +35,12 @@ fn cut_sect_pr(xml: &str) -> Result<(&str, &str, &str)> {
 }
 
 /// `saved` equals `source` outside its `<w:sectPr>`, which must be `want`.
-fn only_the_section_changed(source: &str, saved: &[u8], want: &str, what: &str) -> Result<()> {
+pub(super) fn only_the_section_changed(
+    source: &str,
+    saved: &[u8],
+    want: &str,
+    what: &str,
+) -> Result<()> {
     assert_document_xml_well_formed(saved).with_context(|| what.to_string())?;
     let saved = doc_xml(saved)?;
     let ((a, _, b), (c, got, d)) = (cut_sect_pr(source)?, cut_sect_pr(&saved)?);

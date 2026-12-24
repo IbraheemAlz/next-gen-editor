@@ -100,6 +100,9 @@ test('formulas show, act as one object, and are saved as they came', async ({ pa
     await openFormulas(page);
     expect(fetched).toBe(1);
     await expect(math(page).first()).toHaveAttribute('aria-label', FIRST);
+    /* The formulas' own face has every symbol of them: none is missing. */
+    await page.evaluate(() => (window as any).__fontRegistry.settled());
+    await expect(page.locator('[data-kind="missing-font"]')).toHaveCount(0);
 
     /* One arrow press steps over it, and it is drawn between the two stops. */
     await beforeFirstFormula(page);
@@ -140,6 +143,42 @@ test('formulas show, act as one object, and are saved as they came', async ({ pa
             '</m:oMath><w:r><w:t xml:space="preserve">Z</w:t></w:r>',
         ),
     );
+});
+
+test('an export asked for right after opening has a far formula in its own face', async ({
+    page,
+}) => {
+    test.setTimeout(90_000);
+    /* The face stays on its way until the export has been asked for. */
+    let arrive = () => {};
+    const held = new Promise<void>((done) => (arrive = done));
+    await page.route(`**/${FACE}`, async (route) => {
+        await held;
+        await route.continue();
+    });
+    await boot(page);
+    const [head, sect] = [SOURCE.indexOf('<w:body>') + 8, SOURCE.lastIndexOf('<w:sectPr>')];
+    const line = '<w:p><w:r><w:t>line</w:t></w:r></w:p>';
+    const formula = SOURCE.slice(SOURCE.indexOf('<m:oMath>'), SOURCE.indexOf('</m:oMath>') + 10);
+    const xml = `${SOURCE.slice(0, head)}${line.repeat(400)}<w:p>${formula}</w:p>${SOURCE.slice(sect)}`;
+    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+        name: 'far.docx',
+        mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        buffer: Buffer.from(storedDocx(xml)),
+    });
+    await expect(math(page)).toHaveCount(1, { timeout: 15_000 });
+    await settle(page);
+
+    const download = page.waitForEvent('download', { timeout: 30_000 });
+    await page.locator('.nge-fm__trigger').click();
+    await page.getByRole('menuitem', { name: 'Export', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'PDF…', exact: true }).click();
+    await page.getByRole('menuitem', { name: /PDF\/A-1b/ }).click();
+    await settle(page);
+    arrive();
+    const pdf = readFileSync(await (await download).path()).toString('latin1');
+    expect(pdf.startsWith('%PDF-1.4')).toBe(true);
+    expect(pdf).toContain('+dejavu-math');
 });
 
 test('a formula travels through the clipboard as a formula', async ({ page }) => {

@@ -175,7 +175,7 @@ fn repair_indent(i: &mut Indent) -> u32 {
         + clamp_i32(hanging_twips, 0, MAX_TWIPS)
 }
 
-fn repair_para_props(p: &mut ParaProperties) -> u32 {
+pub(crate) fn repair_para_props(p: &mut ParaProperties) -> u32 {
     /* Issue #679 — exhaustive (see `repair_span_style_sizes`). */
     let ParaProperties {
         alignment: _,
@@ -523,6 +523,7 @@ fn repair_object<'a>(io: &'a mut InlineObject, children: &mut Vec<&'a mut Block>
                 height_emu,
                 /* An angle in 60 000ths of a degree: every value is one. */
                 rotation: _,
+                word_art: _,
             } = w.as_mut();
             n += clamp_i64(width_emu, 0, MAX_EMU) + clamp_i64(height_emu, 0, MAX_EMU);
         }
@@ -820,11 +821,12 @@ impl DocumentTree {
         if let Some(style) = self.default_char_style.as_mut() {
             n += repair_span_style_sizes(style);
         }
-        for style in &mut self.link_styles {
-            n += repair_span_style_sizes(&mut style.run);
-        }
         for style in self.styles.values_mut() {
             n += repair_para_props(&mut style.para);
+            n += repair_span_style_sizes(&mut style.run);
+        }
+        /* Issue #801 — the character styles' sizes. */
+        for style in self.char_styles.values_mut() {
             n += repair_span_style_sizes(&mut style.run);
         }
         /* Issue #679 — a list level's `<w:ind>` is what the marker

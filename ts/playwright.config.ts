@@ -1,4 +1,6 @@
 import { defineConfig } from '@playwright/test';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { join, dirname, resolve } from 'node:path';
 import { devServerPort, telemetrySinkPort } from '../tools/lib/port.mjs';
@@ -56,6 +58,17 @@ const TELEMETRY_SINK_ENTRY = join(HERE, '..', 'tools', 'telemetry-sink', 'run.mj
 const TELEMETRY_SINK_PORT = telemetrySinkPort(REPO_ROOT);
 const TELEMETRY_SINK_OUT = join(HERE, '..', 'tools', 'telemetry-sink', '.e2e-received.jsonl');
 
+/* Chrome writes a download into the desktop's Downloads folder first and syncs
+ * it to the disk, then moves it to Playwright's own folder. Under a busy disk
+ * one File > Save took 20 to 60 s that way (2026-12-24: saves timed out in
+ * three specs with the code unchanged), and killed runs left their parts in the
+ * developer's Downloads. This run's browsers get a Downloads folder in the
+ * temporary directory (`xdg-user-dirs`; no effect outside Linux). */
+const DESKTOP = join(tmpdir(), `nge-e2e-desktop-${process.getuid?.() ?? 0}`);
+const DOWNLOADS = join(DESKTOP, 'downloads');
+mkdirSync(DOWNLOADS, { recursive: true });
+writeFileSync(join(DESKTOP, 'user-dirs.dirs'), `XDG_DOWNLOAD_DIR="${DOWNLOADS}"\n`);
+
 export default defineConfig({
     testDir: './e2e',
     timeout: 30_000,
@@ -78,6 +91,7 @@ export default defineConfig({
         baseURL: BASE_URL,
         channel: 'chrome',
         headless: true,
+        launchOptions: { env: { ...process.env, XDG_CONFIG_HOME: DESKTOP } as Record<string, string> },
     },
     webServer: [
         {

@@ -858,6 +858,19 @@ fn replacing_with_the_same_text_is_no_edit() {
     /* Nothing found, nothing done. */
     assert_eq!(replace_all(&mut e, "dog", "x"), ReplaceReport::default());
     assert_eq!(e.undo.depth(), 1);
+    /* One at a time: the caret goes on to the next match all the same. */
+    for review in [false, true] {
+        let mut e = body(&["cat Cat"]);
+        apply(&mut e, Command::ToggleTrackChanges { enabled: review });
+        let (depth, seq) = (e.undo.depth(), e.mutation_seq);
+        for end in [3, 7] {
+            go(&mut e, "cat", MatchTarget::FromSelection);
+            assert_eq!(replace(&mut e, "cat", "cat").replaced, 1);
+            assert_eq!(e.selection.as_ref().unwrap().caret, bpos_top(0, end));
+        }
+        assert_eq!((e.undo.depth(), e.mutation_seq), (depth, seq));
+        assert_eq!(body_text(&e, 0), "cat Cat");
+    }
 }
 
 #[test]
@@ -900,6 +913,121 @@ fn a_paragraph_replaced_by_arabic_reads_right_to_left() {
     assert_eq!(direction(&e, 0), Some(engine::TextDirection::Rtl));
     assert_eq!(direction(&e, 1), None);
     assert_eq!(e.undo.depth(), 2);
+
+    /* The rule asks each paragraph, in every story, in one step. */
+    let left = |text: &str| {
+        let mut p = Paragraph {
+            text: text.into(),
+            ..Default::default()
+        };
+        p.props.direction = Some(engine::TextDirection::Ltr);
+        Block::Paragraph(p)
+    };
+    let mut doc = DocumentTree::from_blocks(vec![
+        p("cat"),
+        left("cat"),
+        table(vec![vec![p("cat"), p("a cat")]]),
+        p(" cat "),
+    ]);
+    doc.headers.insert("h1".into(), vec![p("cat"), p("cat b")]);
+    doc.body_section.header_refs.default = Some("h1".into());
+    let mut e = engine_with(doc);
+    let count = find(&mut e, "cat").count;
+    assert_eq!(replace_all(&mut e, "cat", "قطة").replaced, count);
+    assert_eq!(e.undo.depth(), 2);
+    let mut at = Vec::new();
+    e.undo.current().for_each_paragraph_anywhere(&mut |p| {
+        at.push(format!("{} {:?}", p.text.trim(), p.props.direction));
+    });
+    at.sort();
+    assert_eq!(
+        at,
+        [
+            "a قطة None",
+            "قطة Some(Ltr)",
+            "قطة Some(Rtl)",
+            "قطة Some(Rtl)",
+            "قطة Some(Rtl)",
+            "قطة Some(Rtl)",
+            "قطة b None",
+        ]
+    );
+}
+
+/* ---- hidden text (#857) ---- */
+
+/// `text` with the bytes `[from, to)` hidden.
+fn hides(text: &str, from: u32, to: u32) -> Block {
+    let hidden = engine::SpanStyle {
+        vanish: Some(true),
+        ..Default::default()
+    };
+    let p = Paragraph {
+        text: text.into(),
+        ..Default::default()
+    };
+    Block::Paragraph(p.apply_style(from, to, hidden))
+}
+
+/// The price list whose old price nobody sees: it is not listed, not gone
+/// to, not highlighted, and "replace all" leaves it alone.
+#[test]
+fn hidden_text_is_neither_listed_nor_replaced() {
+    let mut e = engine_with(DocumentTree::from_blocks(vec![
+        hides("cost 100, price: 100", 0, 8),
+        hides("100", 0, 3),
+        p("100"),
+    ]));
+    let found = find(&mut e, "100");
+    assert_eq!(
+        (found.count, found.rows[0].before.as_str()),
+        (2, ", price: ")
+    );
+    assert_eq!(find(&mut e, "cost").count, 0);
+    assert_eq!(highlights(&mut e, q("cost"), (0, 0)), []);
+    assert_eq!(highlights(&mut e, q("100"), (0, 0))[0].1.len(), 2);
+    go(&mut e, "100", MatchTarget::FromSelection);
+    let sel = e.selection.clone().unwrap();
+    assert_eq!((sel.anchor, sel.caret), (bpos_top(0, 17), bpos_top(0, 20)));
+    assert_eq!(replace_all(&mut e, "100", "200").replaced, 2);
+    let texts: Vec<String> = (0..3).map(|b| body_text(&e, b)).collect();
+    assert_eq!(texts, ["cost 100, price: 200", "100", "200"]);
+}
+
+#[test]
+fn a_match_around_hidden_text_is_one_and_leaves_it_there() {
+    let mut e = engine_with(DocumentTree::from_blocks(vec![hides(
+        "ABsecretCD cat",
+        2,
+        8,
+    )]));
+    for beside in ["ab", "cd"] {
+        go(&mut e, beside, MatchTarget::FromSelection);
+        assert_eq!(find(&mut e, beside).current, Some(0), "{beside}");
+        caret_at(&mut e, 0, 0);
+    }
+    go(&mut e, "abcd", MatchTarget::FromSelection);
+    let found = find(&mut e, "abcd");
+    assert_eq!((found.count, found.current), (1, Some(0)));
+    assert_eq!(found.rows[0].found, "ABCD");
+    let Event::FindSeed { text } = apply(&mut e, Command::GetFindSeed) else {
+        panic!("a seed");
+    };
+    assert_eq!(text.as_deref(), Some("ABCD"));
+    /* Drawn over what shows, without a gap for what does not. */
+    let rects = highlights(&mut e, q("abcd"), (0, 0)).remove(0).1;
+    let [ab, cd] = rects.as_slice() else {
+        panic!("{rects:?}");
+    };
+    assert!((ab.x + ab.w - cd.x).abs() < 0.01, "{rects:?}");
+    let cat = highlights(&mut e, q("cat"), (0, 0)).remove(0).1.remove(0);
+    assert!(cd.x + cd.w < cat.x);
+    /* The case is that of what shows. */
+    assert_eq!(replace(&mut e, "abcd", "xy").replaced, 1);
+    assert_eq!(body_text(&e, 0), "XYsecret cat");
+    assert_eq!(e.selection.as_ref().unwrap().caret, bpos_top(0, 2));
+    assert_eq!(find(&mut e, "secret").count, 0);
+    assert_eq!(find(&mut e, "xy cat").count, 1);
 }
 
 /* ---- protection ---- */

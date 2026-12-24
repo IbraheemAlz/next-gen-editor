@@ -525,6 +525,35 @@ fn an_automatic_gap_never_opens_a_page() {
     assert_eq!(opened(ends_section(), plain()), 9.0);
 }
 
+/// Issue #1001 - a document made here is one of Word 2013 and later, as a new
+/// one in Word is: it lays out by that version's rules, says so in the file it
+/// is saved to, and lays out the same when that file is opened. The saved file
+/// used to name no version, which makes it a Word 2007 document in Word.
+#[test]
+fn a_new_document_is_one_of_word_2013() {
+    let mut e = tests::test_engine_with_doc(DocumentTree::new());
+    e.do_close_document(None);
+    let new = e.undo.current().clone();
+    e.open_synthesized_document(DocumentTree::from_text("text"), None);
+    let text_file = e.undo.current().clone();
+    for (what, mut doc) in [
+        ("the start page", seeded_document("")),
+        ("File > New", new),
+        ("a .txt or .html file", text_file),
+    ] {
+        assert_eq!(doc.settings.compatibility_mode, Some(15), "{what}");
+        let mut fresh = spaced("two", 30, 0);
+        fresh.props.page_break_before = true;
+        doc.blocks = blocks(vec![spaced("one", 0, 0), fresh]).into();
+        let bytes = format_docx::build_minimal_docx(&doc).expect("saved");
+        let again = format_docx::read_docx(&bytes).expect("read").document;
+        assert_eq!(again.settings.compatibility_mode, Some(15), "{what}");
+        for doc in [doc, again] {
+            assert_eq!(pages(doc)[1].blocks[0].origin().y, 0.0, "{what}");
+        }
+    }
+}
+
 /// Issue #879 (Word's page, compatibility modes 15, 14 and 12): the 30 pt
 /// before a paragraph go behind a page break character; behind `pageBreakBefore`
 /// only since mode 15; the first paragraph of a section has them, and one that
@@ -836,6 +865,80 @@ fn a_gap_taller_than_the_page_never_takes_a_cells_text_with_it() {
         let parts = cut_row(60.0, false, cell);
         let tops: Vec<Option<f32>> = parts.iter().map(|p| p.map(|(_, top)| top)).collect();
         assert_eq!(tops, want);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Issue #980 - the space under a note's last paragraph. */
+
+/// A page whose two paragraphs refer to two notes of `kind` made of `body`.
+fn two_notes(kind: engine::NoteKind, body: &dyn Fn(&str) -> engine::Paragraph) -> PageBox {
+    let mut d = DocumentTree::new();
+    let refer = |id: u32| {
+        let reference = match kind {
+            engine::NoteKind::Footnote => engine::InlineKind::FootnoteRef {
+                id,
+                custom_mark_follows: false,
+            },
+            engine::NoteKind::Endnote => engine::InlineKind::EndnoteRef {
+                id,
+                custom_mark_follows: false,
+            },
+        };
+        with_object("text", reference)
+    };
+    d.blocks = blocks(vec![refer(1), refer(2)]).into();
+    for (id, text) in [(1, "first"), (2, "second")] {
+        let story = engine::NoteStory {
+            id,
+            kind,
+            note_type: engine::NoteType::Normal,
+            body: blocks(vec![body(text)]),
+            source_xml: None,
+            dirty: false,
+        };
+        match kind {
+            engine::NoteKind::Footnote => d.footnote_stories.insert(id, story),
+            engine::NoteKind::Endnote => d.endnote_stories.insert(id, story),
+        };
+    }
+    pages(d).swap_remove(0)
+}
+
+/// Every Pandoc document: 10 pt after each note's paragraph. They stand
+/// between two notes and, at the foot of the page, above the bottom margin
+/// (Word's page: #879), so the body has that much less room. Automatic
+/// spacing is 14 pt there.
+#[test]
+fn a_notes_last_space_after_takes_its_room() {
+    let ten = |text: &str| spaced(text, 0, 10);
+    for kind in [engine::NoteKind::Footnote, engine::NoteKind::Endnote] {
+        let flat = two_notes(kind, &|text| spaced(text, 0, 0));
+        for (body, want) in [
+            (&ten as &dyn Fn(&str) -> engine::Paragraph, 10.0),
+            (&automatic, 14.0),
+        ] {
+            let page = two_notes(kind, body);
+            let band = |page: &PageBox| match kind {
+                engine::NoteKind::Footnote => page.footnotes.clone(),
+                engine::NoteKind::Endnote => page.endnotes.clone(),
+            };
+            let (flat, band) = (band(&flat), band(&page));
+            let text_bottom = |i: usize| {
+                let e = &band.entries[i];
+                let last = e.blocks.last().expect("a paragraph");
+                e.origin.y + last.origin().y + last.size().height
+            };
+            let between = band.entries[1].origin.y - text_bottom(0);
+            assert!((between - want).abs() < 0.01, "{kind:?}: {between}");
+            assert!((band.content_height() - text_bottom(1) - want).abs() < 0.01);
+            if kind == engine::NoteKind::Footnote {
+                let foot = page.size.height - page.margins.bottom;
+                let below = foot - band.y - text_bottom(1);
+                assert!((below - want).abs() < 0.01, "under the last: {below}");
+                assert!((flat.y - band.y - 2.0 * want).abs() < 0.01);
+            }
+        }
     }
 }
 

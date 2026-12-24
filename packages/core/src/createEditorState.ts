@@ -30,6 +30,7 @@ import type {
     Alignment,
     AttrsMixed,
     BridgeCellBorders,
+    BridgeDropCap,
     BridgeStoryRef,
     BridgeFieldRef,
     ControlState,
@@ -142,6 +143,10 @@ export interface EditorState {
      *  truthful StylesDropdown active indicator. `undefined` when
      *  detached or before the first SELECTION_CHANGED. */
     paragraphStyleId: Accessor<string | undefined>;
+    /** Issue #801 — the character style (`<w:rStyle>`) of what is typed at
+     *  the caret, or the one ALL the selected text is in; `undefined` when
+     *  there is none. */
+    characterStyleId: Accessor<string | undefined>;
     /** Issue #744 — the list level (`<w:ilvl>`, 0-based) of the caret
      *  paragraph, `undefined` when it is in no list (or before the first
      *  SELECTION_CHANGED): what the list numbering menu enables on. */
@@ -294,6 +299,14 @@ export interface EditorState {
      * how `cellProperties` feeds the cell border editor).
      */
     paragraphBorders: Accessor<BridgeCellBorders | undefined>;
+    /** Issue #865 — the caret's paragraph stays out of its section's line
+     *  numbering (its own setting, else its style's). */
+    lineNumbersSuppressed: Accessor<boolean>;
+    /** Issue #865 — the drop cap of the caret's paragraph (kind `'None'`: it
+     *  has none), or `undefined` where there can be none: in a list, a
+     *  table, a header or note, or a text that does not begin with a letter
+     *  that more text follows. */
+    dropCap: Accessor<BridgeDropCap | undefined>;
     /**
      * Phase 3 (#39) — the active header/footer story, or `undefined` in
      * body mode. While set, the engine re-roots every caret-relative
@@ -490,6 +503,9 @@ export interface EditorState {
      * so an open menu's rows are not re-created. Shared like `zoom`.
      */
     styleGallery: Accessor<StyleGalleryEntry[] | undefined>;
+    /** Issue #801 — the CHARACTER styles of the same reply, the default one
+     *  (applying it takes text out of every other) first. */
+    characterStyleGallery: Accessor<StyleGalleryEntry[] | undefined>;
     /**
      * Issue #845 — moves whenever the document's content may have changed:
      * an edit, undo or redo (`SELECTION_CHANGED.document_revision`), and a
@@ -577,6 +593,7 @@ interface ViewState {
     previousSessions: Accessor<PreviousSessionInfo[]>;
     fontSubstitutions: Accessor<FontSubstitution[]>;
     styleGallery: Accessor<StyleGalleryEntry[] | undefined>;
+    characterStyleGallery: Accessor<StyleGalleryEntry[] | undefined>;
     documentRevision: Accessor<number>;
     tableProperties: Accessor<TablePropertiesReport | undefined>;
     tableStyleGallery: Accessor<TableStyleGallery | undefined>;
@@ -707,6 +724,14 @@ function viewStateFor(engine: EngineHandle): ViewState {
             undefined,
             { equals: sameGallery },
         );
+        const [characterStyleGallery, setCharacterStyleGallery] = createSignal<
+            StyleGalleryEntry[] | undefined
+        >(undefined, { equals: sameGallery });
+        /** The list described the document that was open. */
+        const forgetStyles = () => {
+            setStyleGallery(undefined);
+            setCharacterStyleGallery(undefined);
+        };
         /* Issue #845 — a respawned engine or another document may count
            from the number the last one stopped at, so it is only compared,
            never shown. */
@@ -755,12 +780,13 @@ function viewStateFor(engine: EngineHandle): ViewState {
                 setCommentHighlights([]);
                 setLastSaveNotes([]);
                 setLastExportNotes([]);
-                setStyleGallery(undefined);
+                forgetStyles();
                 setTableProperties(undefined);
                 setTableStyleGallery(undefined);
                 setLastPasteNotes([]);
             } else if (evt.type === 'STYLE_GALLERY') {
                 setStyleGallery(evt.paragraph_styles);
+                setCharacterStyleGallery(evt.character_styles);
             } else if (evt.type === 'TABLE_PROPERTIES') {
                 setTableProperties(evt.table);
             } else if (evt.type === 'TABLE_STYLE_GALLERY') {
@@ -829,7 +855,7 @@ function viewStateFor(engine: EngineHandle): ViewState {
             } else if (evt.type === 'RECOVERED') {
                 setCanvasContext(noCanvasLoss());
                 /* Issue #658 — a restored session may be another document. */
-                setStyleGallery(undefined);
+                forgetStyles();
                 /* Issue #97 — the respawned engine folded the replayed
                    SET_ZOOM / SET_DEVICE_SCALE into its restored config (or
                    came back cold at 100 %); the controls follow IT, not
@@ -867,13 +893,14 @@ function viewStateFor(engine: EngineHandle): ViewState {
                 /* Issue #190 - and what its last PDF left out. */
                 setLastExportNotes([]);
                 /* Issue #658 - and its style list. */
-                setStyleGallery(undefined);
+                forgetStyles();
                 /* Issue #616 - and its last paste report. */
                 setLastPasteNotes([]);
             },
             previousSessions,
             fontSubstitutions,
             styleGallery,
+            characterStyleGallery,
             documentRevision,
             tableProperties,
             tableStyleGallery,
@@ -902,6 +929,7 @@ export function createEditorState(): EditorState {
     const [paragraphDirection, setParagraphDirection] = createSignal<Direction | undefined>(undefined);
     const [selectionKind, setSelectionKind] = createSignal<SelectionKind | undefined>(undefined);
     const [paragraphStyleId, setParagraphStyleId] = createSignal<string | undefined>(undefined);
+    const [characterStyleId, setCharacterStyleId] = createSignal<string | undefined>(undefined);
     const [listIlvl, setListIlvl] = createSignal<number | undefined>(undefined);
     const [canUndo, setCanUndo] = createSignal(false);
     const [canRedo, setCanRedo] = createSignal(false);
@@ -928,6 +956,8 @@ export function createEditorState(): EditorState {
     const [protection, setProtection] = createSignal<ProtectionMode | undefined>(undefined);
     const [paragraphBorders, setParagraphBorders] =
         createSignal<BridgeCellBorders | undefined>(undefined);
+    const [lineNumbersSuppressed, setLineNumbersSuppressed] = createSignal(false);
+    const [dropCap, setDropCap] = createSignal<BridgeDropCap | undefined>(undefined);
     const [editingStory, setEditingStory] =
         createSignal<BridgeStoryRef | undefined>(undefined);
     const [fieldCodeView, setFieldCodeView] = createSignal(false);
@@ -959,6 +989,7 @@ export function createEditorState(): EditorState {
                 setParagraphDirection(evt.paragraph_direction);
                 setSelectionKind(evt.selection_kind);
                 setParagraphStyleId(evt.paragraph_style_id);
+                setCharacterStyleId(evt.character_style_id);
                 setListIlvl(evt.list_ilvl);
                 setCanUndo(evt.can_undo);
                 setCanRedo(evt.can_redo);
@@ -971,6 +1002,8 @@ export function createEditorState(): EditorState {
                 setIsTrackingChanges(evt.is_tracking_changes);
                 setProtection(evt.protection);
                 setParagraphBorders(evt.paragraph_borders);
+                setLineNumbersSuppressed(evt.line_numbers_suppressed === true);
+                setDropCap(evt.drop_cap);
                 setEditingStory(evt.editing_story);
                 setFieldCodeView(evt.field_code_view);
                 setFieldAtCaret(evt.field_at_caret);
@@ -1044,6 +1077,7 @@ export function createEditorState(): EditorState {
         paragraphDirection,
         selectionKind,
         paragraphStyleId,
+        characterStyleId,
         listIlvl,
         canUndo,
         canRedo,
@@ -1081,6 +1115,8 @@ export function createEditorState(): EditorState {
                 ...methods,
             ),
         paragraphBorders,
+        lineNumbersSuppressed,
+        dropCap,
         editingStory,
         fieldCodeView,
         fieldAtCaret,
@@ -1103,6 +1139,7 @@ export function createEditorState(): EditorState {
         fontSubstitutions: view.fontSubstitutions,
         commentHighlights: view.commentHighlights,
         styleGallery: view.styleGallery,
+        characterStyleGallery: view.characterStyleGallery,
         documentRevision: view.documentRevision,
         tableProperties: view.tableProperties,
         tableStyleGallery: view.tableStyleGallery,

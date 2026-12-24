@@ -18,9 +18,13 @@
 
 use super::*;
 use bridge::{FindPageHighlights, FindRow, MatchTarget, ReplaceReport};
-use engine::find::{FindPosition, FindResults, FindView, Finder, FoundMatch, found_context};
+use engine::content_control::{ControlGuard, ControlRefusal};
+use engine::find::{
+    FindPosition, FindResults, FindView, Finder, FoundMatch, Reader, SeenParagraph,
+};
 use engine::replace::{Replaced, Replacement, follow_case, within_a_paragraph};
 use engine::{StoryRef, StoryRoot};
+use std::borrow::Cow;
 use std::rc::Rc;
 
 /// The last search (module docs), with everything it depends on.
@@ -60,7 +64,7 @@ fn engine_query(q: bridge::FindQuery) -> engine::find::FindQuery {
 /// Whether the caret can be put into the story `at`: every one but a text
 /// box the layout gives no frame of its own to enter (`text_box_at_point`) —
 /// one in a header, a footer or a note, or in a table inside a table.
-fn can_enter(at: &StoryRef) -> bool {
+pub(crate) fn can_enter(at: &StoryRef) -> bool {
     let framed = |host: &EngineBlockPath| {
         use EnginePathStep::{Block, Cell};
         matches!(
@@ -74,7 +78,7 @@ fn can_enter(at: &StoryRef) -> bool {
             && at.boxes.iter().all(|(host, _)| framed(host)))
 }
 
-fn story_area(at: &StoryRef) -> Option<bridge::HeaderFooterArea> {
+pub(crate) fn story_area(at: &StoryRef) -> Option<bridge::HeaderFooterArea> {
     use bridge::HeaderFooterArea as A;
     if !at.boxes.is_empty() {
         return Some(A::TextBox);
@@ -88,8 +92,8 @@ fn story_area(at: &StoryRef) -> Option<bridge::HeaderFooterArea> {
     }
 }
 
-/// The story of a match, entered as a click enters it, once a page shows it.
-enum StoryEntry {
+/// A story entered as a click enters it, once a page shows it.
+pub(crate) enum StoryEntry {
     Body,
     Band {
         header: bool,
@@ -110,19 +114,34 @@ enum StoryEntry {
     },
 }
 
-/// Issue #862 — why the content control around match `m` does not let it be
-/// replaced: locked content, or a kind nothing is typed into.
-fn control_refuses(
-    tree: &DocumentTree,
-    path: &EngineBlockPath,
-    m: FoundMatch,
-    inserts: bool,
-) -> Option<engine::content_control::ControlRefusal> {
-    let at = |offset| EnginePos {
-        path: path.clone(),
-        offset,
-    };
-    tree.control_refusal(&at(m.start), &at(m.end), inserts)
+/// Issue #862 — the controls that can refuse an edit, of the story read last.
+#[derive(Default)]
+struct ControlsAround(Option<(StoryRef, Option<ControlGuard>)>);
+
+impl ControlsAround {
+    /// Why the control around match `m` does not let it be replaced: locked
+    /// content, or a kind nothing is typed into.
+    fn refuse(
+        &mut self,
+        doc: &DocumentTree,
+        (story, path, m): (&StoryRef, &EngineBlockPath, FoundMatch),
+        inserts: bool,
+    ) -> Option<ControlRefusal> {
+        if self.0.as_ref().is_none_or(|(read, _)| read != story) {
+            let guard = if story.is_body() {
+                doc.control_guard()
+            } else {
+                doc.story_tree(story).and_then(|t| t.control_guard())
+            };
+            self.0 = Some((story.clone(), guard));
+        }
+        let at = |offset| EnginePos {
+            path: path.clone(),
+            offset,
+        };
+        let guard = self.0.as_ref()?.1.as_ref()?;
+        guard.refusal(&at(m.start), &at(m.end), inserts)
+    }
 }
 
 fn with_replaced(mut reply: Event, report: ReplaceReport) -> Event {
@@ -170,7 +189,7 @@ impl Engine {
         results
     }
 
-    fn live_story(&self) -> StoryRef {
+    pub(crate) fn live_story(&self) -> StoryRef {
         self.active_story.part().unwrap_or_else(StoryRef::body)
     }
 
@@ -188,7 +207,9 @@ impl Engine {
     }
 
     /// The match the selection covers: exactly, or grown over the field the
-    /// match reaches into (issue #77: a selection never cuts a field).
+    /// match reaches into (issue #77: a selection never cuts a field). Read
+    /// off the selection alone: `ReplaceMatch` is journalled as sent, and a
+    /// replay knows nothing else of what the user went to.
     fn current_match(&self, results: &FindResults) -> Option<usize> {
         if self.selection.as_ref()?.kind != SelectionKind::Linear {
             return None;
@@ -232,11 +253,11 @@ impl Engine {
             if sel.kind != SelectionKind::Linear || start.path != end.path || long {
                 return None;
             }
-            self.with_selection_doc(|d| {
-                let p = d.paragraph_at_path(&bridge_to_engine_path(start.path))?;
-                d.find_seed(p, start.offset, end.offset, &self.find_view())
-            })
-            .filter(|t| t.chars().count() <= LONGEST_SEED)
+            let doc = self.undo.current();
+            Reader::new(doc)
+                .paragraph(&self.live_story(), &bridge_to_engine_path(start.path))?
+                .seed(doc, start.offset, end.offset, &self.find_view())
+                .filter(|t| t.chars().count() <= LONGEST_SEED)
         };
         Event::FindSeed { text: seed() }
     }
@@ -248,26 +269,27 @@ impl Engine {
         let first_row = first_row.min(count);
         let last_row = first_row.saturating_add(rows.min(MOST_ROWS)).min(count);
         let doc = self.undo.current();
+        let reader = Reader::new(doc);
         let styles = doc.style_cascade();
         let base = self.layout_base_direction();
-        let mut tree: Option<(StoryRef, DocumentTree)> = None;
+        let mut at_hand: Option<(u32, SeenParagraph<'_>)> = None;
         let mut out = Vec::with_capacity((last_row - first_row) as usize);
         for i in first_row..last_row {
             let Some((story, path, m)) = results.place(i as usize) else {
                 break;
             };
-            if tree.as_ref().is_none_or(|(s, _)| s != story) {
-                tree = doc.story_tree(story).map(|t| (story.clone(), t));
+            if at_hand.as_ref().is_none_or(|(k, _)| *k != m.paragraph) {
+                at_hand = reader.paragraph(story, path).map(|p| (m.paragraph, p));
             }
-            let Some(p) = tree.as_ref().and_then(|(_, t)| t.paragraph_at_path(path)) else {
+            let Some((_, p)) = &at_hand else {
                 break;
             };
-            let context = found_context(p, m.start, m.end);
+            let context = p.context(m.start, m.end);
             out.push(FindRow {
                 before: context.before,
                 found: context.found,
                 after: context.after,
-                direction: match paragraph_base_direction(p, &styles, base) {
+                direction: match paragraph_base_direction(p.paragraph, &styles, base) {
                     ShapingDirection::Rtl => Direction::Rtl,
                     ShapingDirection::Ltr => Direction::Ltr,
                 },
@@ -391,7 +413,10 @@ impl Engine {
 
     /// How to enter `story`, the layout grown until a page shows it; `None`
     /// when none does (an even page's header in a one-page document).
-    fn story_entry(&mut self, story: &StoryRef) -> Result<Option<StoryEntry>, Box<Event>> {
+    pub(crate) fn story_entry(
+        &mut self,
+        story: &StoryRef,
+    ) -> Result<Option<StoryEntry>, Box<Event>> {
         if let Some((host, at)) = story.boxes.first() {
             let block = top_block(host);
             let page = self.lazy_nav_reach_shown(|s| {
@@ -449,6 +474,7 @@ impl Engine {
                 .find(shows)
                 .or_else(|| (0..here).rev().find(shows))
         })?;
+        let page = page.or_else(|| self.page_of_empty_band(header, rid));
         Ok(page.map(|page| {
             let page = page as u32;
             StoryEntry::Band {
@@ -459,6 +485,22 @@ impl Engine {
                 role: self.page_hf_role(page),
             }
         }))
+    }
+
+    /// The first page whose header (or footer) is the part `rid`, for a part
+    /// with nothing in it: it paints no band to find it by. A bookmark can be
+    /// there (issue #866), a match never is.
+    fn page_of_empty_band(&self, header: bool, rid: &str) -> Option<usize> {
+        let pages = {
+            let snap = self.layout_snapshot.borrow();
+            snap.as_ref().map_or(0, |s| s.pages.len())
+        };
+        (0..pages).find(|page| {
+            let page = *page as u32;
+            let section = self.section_index_of_block(self.page_section_block(page));
+            self.resolved_hf_rid(section, header, self.page_hf_role(page))
+                .is_some_and(|(shown, _)| shown == rid)
+        })
     }
 
     /// The page the user is working on: the active story's, else the first
@@ -487,7 +529,7 @@ impl Engine {
         }
     }
 
-    fn enter_story(&mut self, entry: StoryEntry) {
+    pub(crate) fn enter_story(&mut self, entry: StoryEntry) {
         match entry {
             StoryEntry::Body => {
                 self.exit_story_to_body();
@@ -562,16 +604,30 @@ impl Engine {
         let mut refused = None;
         let current = self.current_match(&results).and_then(|i| {
             let (story, path, m) = results.place(i)?;
-            let tree = self.undo.current().story_tree(story)?;
-            refused = control_refuses(&tree, path, m, !replacement.is_empty());
-            let p = tree.paragraph_at_path(path)?;
-            let found = p.text.get(m.start as usize..m.end as usize)?;
-            let text = replacement_for(&query, found, &within_a_paragraph(&replacement));
+            let doc = self.undo.current();
+            let found = Reader::new(doc)
+                .paragraph(story, path)?
+                .text(m.start, m.end);
+            let text = replacement_for(&query, &found, &within_a_paragraph(&replacement));
+            let same = text == found;
+            if !same {
+                let place = (story, path, m);
+                refused = ControlsAround::default().refuse(doc, place, !text.is_empty());
+            }
             let caret = BridgeLogicalPos {
                 path: engine_to_bridge_path(path.clone()),
-                offset: m.start + text.len() as u32,
+                offset: if same {
+                    m.end
+                } else {
+                    m.start + text.len() as u32
+                },
             };
-            Some((Replacement { index: i, text }, caret))
+            let edit = Replacement {
+                index: i,
+                text,
+                direction: None,
+            };
+            Some(((!same).then_some(edit), caret))
         });
         if let Some(why) = refused {
             return self.refuse_control_edit("ReplaceMatch", None, why);
@@ -583,7 +639,13 @@ impl Engine {
             replaced: 1,
             skipped: 0,
         };
-        let replaced = self.replaced_document(&results, &[edit]);
+        let Some(edit) = edit else {
+            /* The same text again is no edit: nothing to save, nothing to
+            undo. The caret goes on, for the next match. */
+            self.put_selection(caret.clone(), caret);
+            return with_replaced(self.selection_changed(), report);
+        };
+        let replaced = self.replaced_document(&results, vec![edit]);
         self.commit_replaced(&results, replaced, Some(caret), report)
     }
 
@@ -599,8 +661,10 @@ impl Engine {
         let text = within_a_paragraph(&replacement);
         let mut report = ReplaceReport::default();
         let mut edits: Vec<Replacement> = Vec::new();
-        let mut tree: Option<(StoryRef, DocumentTree)> = None;
-        let mut guarded = false;
+        let mut controls = ControlsAround::default();
+        let doc = self.undo.current();
+        let reader = Reader::new(doc);
+        let mut at_hand: Option<(u32, SeenParagraph<'_>)> = None;
         for i in 0..results.matches.len() {
             let Some((story, path, m)) = results.place(i) else {
                 break;
@@ -609,59 +673,69 @@ impl Engine {
                 report.skipped += 1;
                 continue;
             }
-            if tree.as_ref().is_none_or(|(s, _)| s != story) {
-                tree = self.undo.current().story_tree(story).map(|t| {
-                    guarded = t.has_guarded_controls();
-                    (story.clone(), t)
-                });
-            }
-            let refused = |t: &DocumentTree| control_refuses(t, path, m, !text.is_empty());
-            if guarded && tree.as_ref().and_then(|(_, t)| refused(t)).is_some() {
+            if controls
+                .refuse(doc, (story, path, m), !text.is_empty())
+                .is_some()
+            {
                 report.skipped += 1;
                 continue;
             }
             report.replaced += 1;
-            let Some(found) = tree
-                .as_ref()
-                .and_then(|(_, t)| t.paragraph_at_path(path))
-                .and_then(|p| p.text.get(m.start as usize..m.end as usize))
-            else {
+            if at_hand.as_ref().is_none_or(|(k, _)| *k != m.paragraph) {
+                at_hand = reader.paragraph(story, path).map(|p| (m.paragraph, p));
+            }
+            let Some((_, p)) = &at_hand else {
                 continue;
             };
-            let text = replacement_for(&query, found, &text);
+            let found = p.text(m.start, m.end);
+            let text = replacement_for(&query, &found, &text);
             if text != found {
-                edits.push(Replacement { index: i, text });
+                edits.push(Replacement {
+                    index: i,
+                    text,
+                    direction: None,
+                });
             }
         }
         if edits.is_empty() {
             return with_replaced(self.selection_changed(), report);
         }
-        let replaced = self.replaced_document(&results, &edits);
+        let replaced = self.replaced_document(&results, edits);
         self.commit_replaced(&results, replaced, None, report)
     }
 
     /// The document with `edits` made: recorded while review mode is on.
     /// Issue #731 — a paragraph left with nothing but the new text takes its
-    /// direction from it, as when the text is typed there; the marks do not
-    /// move, so that is settled first.
-    fn replaced_document(&self, results: &FindResults, edits: &[Replacement]) -> Replaced {
+    /// direction from it, as when the text is typed there.
+    fn replaced_document(&self, results: &FindResults, mut edits: Vec<Replacement>) -> Replaced {
         let doc = self.undo.current();
         if self.tracking_changes {
             let date = self.current_review_date();
-            return doc.replace_matches(results, edits, self.review_stamp(Some(&date)));
+            return doc.replace_matches(results, &edits, self.review_stamp(Some(&date)));
         }
-        let mut doc = doc.clone();
         let brings_rtl =
             |e: &Replacement| first_strong_direction(&e.text) == Some(ShapingDirection::Rtl);
         if edits.iter().any(brings_rtl) {
             let paragraph = |e: &Replacement| results.matches.get(e.index).map(|m| m.paragraph);
-            for group in edits.chunk_by(|a, b| paragraph(a) == paragraph(b)) {
-                if let Some(next) = directed_by(&doc, results, group) {
-                    doc = next;
-                }
+            for group in edits.chunk_by_mut(|a, b| paragraph(a) == paragraph(b)) {
+                group[0].direction = direction_by(doc, results, group);
             }
         }
-        doc.replace_matches(results, edits, None)
+        doc.replace_matches(results, &edits, None)
+    }
+
+    /// Select `[anchor, caret]`; the same place twice puts the caret there.
+    fn put_selection(&mut self, anchor: BridgeLogicalPos, caret: BridgeLogicalPos) {
+        let clamp = |at| self.with_selection_doc(|d| clamp_pos(d, at));
+        let (anchor, caret) = (clamp(anchor), clamp(caret));
+        self.caret_affinity = CaretAffinity::default();
+        self.pending_format = None;
+        self.selection = Some(SelectionState {
+            anchor,
+            caret,
+            ideal_x: None,
+            kind: SelectionKind::Linear,
+        });
     }
 
     /// Store a replacement as ONE undo step. `caret`: where the caret goes;
@@ -717,16 +791,7 @@ impl Engine {
         };
         self.undo.push(doc);
         if let Some((anchor, caret)) = prompt.or_else(|| caret.map(|c| (c.clone(), c))) {
-            let clamp = |pos| self.with_selection_doc(|d| clamp_pos(d, pos));
-            let (anchor, caret) = (clamp(anchor), clamp(caret));
-            self.caret_affinity = CaretAffinity::default();
-            self.pending_format = None;
-            self.selection = Some(SelectionState {
-                anchor,
-                caret,
-                ideal_x: None,
-                kind: SelectionKind::Linear,
-            });
+            self.put_selection(anchor, caret);
         }
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
@@ -789,17 +854,16 @@ fn replacement_for(query: &engine::find::FindQuery, found: &str, text: &str) -> 
     }
 }
 
-/// `doc` with the paragraph the replacements `edits` are in made explicitly
-/// right-to-left, when they leave no other text in it and the typing rule
-/// ([`typed_text_direction`]) says so.
-fn directed_by(
+/// The direction the paragraph the replacements `edits` are in takes from
+/// them: the typing rule's ([`typed_text_direction`]), when they leave no
+/// other text in it.
+fn direction_by(
     doc: &DocumentTree,
     results: &FindResults,
     edits: &[Replacement],
-) -> Option<DocumentTree> {
+) -> Option<engine::TextDirection> {
     let (story, path, _) = results.place(edits.first()?.index)?;
-    let tree = doc.story_tree(story)?;
-    let p = tree.paragraph_at_path(path)?;
+    let p = doc.paragraph_in(story, path)?;
     let mut rest = 0;
     let mut typed = String::new();
     for edit in edits {
@@ -811,19 +875,7 @@ fn directed_by(
         typed.push_str(&edit.text);
     }
     let was_empty = holds_no_text(p.text.get(rest..)?);
-    let direction = typed_text_direction(was_empty, p.props.direction, &typed)?;
-    let at = engine_to_bridge_path(path.clone());
-    if story.is_body() {
-        return Some(with_typed_direction(
-            doc.clone(),
-            &at,
-            &at,
-            Some(direction),
-            None,
-        ));
-    }
-    let blocks = with_typed_direction(tree, &at, &at, Some(direction), None).blocks;
-    doc.with_story_blocks(story, blocks.into_iter().collect())
+    typed_text_direction(was_empty, p.props.direction, &typed)
 }
 
 /* ================================================================
@@ -1087,10 +1139,7 @@ impl PagePart {
 
     /// The stored offset of the object painted at `at` of paragraph `path`.
     fn stored_offset(&self, doc: &DocumentTree, path: &EngineBlockPath, at: u32) -> u32 {
-        let stored = || {
-            let tree = doc.story_tree(&self.story)?;
-            Some(stored_fields(tree.paragraph_at_path(path)?))
-        };
+        let stored = || Some(stored_fields(doc.paragraph_in(&self.story, path)?));
         match (self.painted(path), stored()) {
             (Some(painted), Some(stored)) => through_fields(&stored, painted, at, true),
             _ => at,
@@ -1105,12 +1154,13 @@ impl PagePart {
         finder: &mut Finder<'_>,
         out: &mut Vec<BridgeRect>,
     ) {
-        let Some(tree) = (if self.story.is_body() {
-            Some(doc.clone())
+        let tree = if self.story.is_body() {
+            Cow::Borrowed(doc)
         } else {
-            doc.story_tree(&self.story)
-        }) else {
-            return;
+            match doc.story_tree(&self.story) {
+                Some(tree) => Cow::Owned(tree),
+                None => return,
+            }
         };
         let mut lines = std::mem::take(&mut self.lines);
         grapheme_slots::snap_slots_to_graphemes(&mut lines, &tree, code_view);
@@ -1124,7 +1174,7 @@ impl PagePart {
             };
             let painted = self.painted(&path).filter(|_| !code_view);
             let stored = painted.map(|_| stored_fields(p)).unwrap_or_default();
-            for (start, end) in finder.matches_in(p) {
+            for (start, end) in finder.matches_at(&self.story, &path) {
                 let at = |offset| BridgeLogicalPos {
                     path: lines[0].path.clone(),
                     offset: painted.map_or(offset, |f| through_fields(&stored, f, offset, false)),

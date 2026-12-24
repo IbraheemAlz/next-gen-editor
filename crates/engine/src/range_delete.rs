@@ -194,11 +194,17 @@ impl DocumentTree {
         } else {
             Vec::new()
         };
-        let doc = self.splice_container(c, i, 1, insert)?;
+        /* Issue #866 — a bookmark that only starts or ends in the table
+        closes up where the table was. */
+        let ends = |doc: &Self| Some((doc.first_position_in(table)?, doc.last_position_in(table)?));
+        let lifted = ends(self).and_then(|(from, to)| self.lift_bookmarks(&from, &to, false));
+        let (host, bookmarks) = lifted.unwrap_or_else(|| (self.clone(), Vec::new()));
+        let doc = host.splice_container(c, i, 1, insert)?;
         let caret = doc
             .first_position_in(table)
             .or_else(|| doc.last_position_in(&before?))
             .unwrap_or_else(|| LogicalPos::new(table.clone(), 0));
+        let doc = doc.set_down_bookmarks(&caret, bookmarks);
         Some((doc.with_list_markers_refreshed(), caret))
     }
 
@@ -332,7 +338,22 @@ impl DocumentTree {
         self.paragraph_at_path(&start.path)?;
         self.paragraph_at_path(&end.path)?;
         let (start, end) = self.snap_range_to_rows(start.clone(), end.clone());
-        let (start, end) = (&start, &end);
+        /* Issue #866 — the bookmarks in the range, as `delete_range` does. */
+        let Some((doc, ends)) = self.lift_bookmarks(&start, &end, false) else {
+            return self.delete_across(&start, &end, rows);
+        };
+        let (doc, caret) = doc.delete_across(&start, &end, rows)?;
+        Some((doc.set_down_bookmarks(&caret, ends), caret))
+    }
+
+    /// [`Self::delete_across_containers`] of a snapped range, bookmarks
+    /// settled.
+    fn delete_across(
+        &self,
+        start: &LogicalPos,
+        end: &LogicalPos,
+        rows: RowDelete,
+    ) -> Option<(Self, LogicalPos)> {
         let (ss, es) = (&start.path.steps, &end.path.steps);
         let k = ss.iter().zip(es).take_while(|(a, b)| a == b).count();
         /* The container both ends live in: where they part at two blocks,
@@ -649,7 +670,7 @@ impl DocumentTree {
     /// last (deep last paragraph, its end) position of row `row` of the
     /// table at `t`, over the cells a range walk visits (vertically merged
     /// continuations skipped, as in [`Self::range_targets`]).
-    fn row_edge(&self, t: &BlockPath, row: u32, at_end: bool) -> Option<LogicalPos> {
+    pub(crate) fn row_edge(&self, t: &BlockPath, row: u32, at_end: bool) -> Option<LogicalPos> {
         let r = self.table_at_path(t)?.rows.get(row as usize)?;
         let cols: Vec<u32> = (0..r.cells.len() as u32)
             .filter(|&c| r.cells[c as usize].props.v_merge != VMergeRole::Continue)
@@ -862,7 +883,7 @@ impl DocumentTree {
                     style_defaults: self.style_defaults.clone(),
                     style_run_defaults: self.style_run_defaults.clone(),
                     default_char_style: self.default_char_style.clone(),
-                    link_styles: self.link_styles.clone(),
+                    char_styles: self.char_styles.clone(),
                     ..DocumentTree::default()
                 };
                 let (Some(first), Some(last)) = (
