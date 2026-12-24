@@ -664,7 +664,44 @@ pub struct FloatBox {
     pub drawing: Option<std::sync::Arc<crate::DrawingBox>>,
 }
 
+/// Issue #1009 — what the floating objects of a page lie on, the lowest first,
+/// as Word stacks them whatever a header's object says about the text: the
+/// header and the footer whole, their own text between their two layers, then
+/// all that is the body's (measured in Word for the web, 2026-12-24).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FloatLayer {
+    /// A header's or footer's, behind its text.
+    BandBehind,
+    /// … in front of it, behind all of the body.
+    BandFront,
+    /// The body's, behind its text. The objects of a text box count from the
+    /// box: they have the body's two layers.
+    BodyBehind,
+    BodyFront,
+}
+
+impl FloatLayer {
+    /// The objects of this layer that paint, the lowest first.
+    pub fn of(self, floats: &[FloatBox]) -> Vec<&FloatBox> {
+        let mut out: Vec<&FloatBox> = floats
+            .iter()
+            .filter(|f| f.layer() == self && f.paints())
+            .collect();
+        out.sort_by_key(|f| f.z_order);
+        out
+    }
+}
+
 impl FloatBox {
+    pub fn layer(&self) -> FloatLayer {
+        match (&self.anchor, self.behind_doc) {
+            (FloatAnchorRef::Body { .. }, true) => FloatLayer::BodyBehind,
+            (FloatAnchorRef::Body { .. }, false) => FloatLayer::BodyFront,
+            (_, true) => FloatLayer::BandBehind,
+            (_, false) => FloatLayer::BandFront,
+        }
+    }
+
     /// `true` when the object paints. A hidden one is kept for hit-testing
     /// only; a picture or text box of no area has nothing to show, while a
     /// drawing may — a straight line is as flat as its box (issue #856).

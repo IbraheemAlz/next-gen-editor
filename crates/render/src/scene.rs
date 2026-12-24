@@ -10,8 +10,8 @@
 use crate::ground::Ground;
 use kurbo::{Affine, Point, Rect};
 use layout::{
-    BorderUnits, DrawingBox, DrawingItem, InlinePicture, LayoutBlock, NoteBand, PageBox,
-    ParagraphBox, PathItem, PatternBudget, TableBox,
+    BorderUnits, DrawingBox, DrawingItem, FloatLayer, InlinePicture, LayoutBlock, NoteBand,
+    PageBox, ParagraphBox, PathItem, PatternBudget, TableBox,
 };
 use peniko::{Brush, Color};
 use std::sync::Arc;
@@ -235,34 +235,51 @@ pub fn build_document_scene(pages: &[PageBox], gap: f32) -> DisplayList {
         pixel ratio), like the text beside them. */
         let patterns = PatternBudget::page();
         let units = BorderUnits::screen(page.scale).within(&patterns);
-        let boxes = boxes_behind(&page.floats, 0.0, top);
-        let host = Host {
-            ground: Ground::paper(&boxes),
-            ..Host::default()
+        let paint_floats = |layer: FloatLayer, cmds: &mut Vec<DisplayCmd>| {
+            paint_layer(&page.floats, layer, (0.0, top), units, cmds);
         };
 
-        /* Issue #69 — floating objects marked `behindDoc` paint UNDER every
-        band and body glyph (right after the page card), lowest z-order
-        first. The in-front group closes the page below. */
-        paint_floats(page, top, true, units, &mut cmds);
+        /* Issue #1009 — the header and the footer whole, then the body:
+        `FloatLayer`. */
+        paint_floats(FloatLayer::BandBehind, &mut cmds);
         /* Issue #328 — a `w:zOrder="back"` page border sits under every
         band and body glyph. */
         if let Some(b) = page.decor.borders.as_ref().filter(|b| b.behind) {
             paint_page_borders(b, top, units, &mut cmds);
         }
 
-        /* Phase 6 — header band painted before body so a wide header doesn't
-        sit on top of body text. Phase 3 (#39): band placement comes from
-        `PageBox::header_band_top()` — the document's real
+        /* Phase 6 — the bands painted before the body so a wide header
+        doesn't sit on top of body text. Phase 3 (#39): band placement comes
+        from `PageBox::header_band_top()` — the document's real
         `<w:pgMar w:header>` offset, shared with engine-wasm's story
         hit-testing so paint and caret geometry cannot diverge. */
-        if let Some(hf) = &page.header {
-            let band_top = top + page.header_band_top();
+        let boxes = boxes_under(&page.floats, FloatLayer::BandBehind, 0.0, top);
+        let host = Host {
+            ground: Ground::paper(&boxes),
+            ..Host::default()
+        };
+        let bands = [
+            (page.header.as_ref(), page.header_band_top()),
+            (page.footer.as_ref(), page.footer_band_top()),
+        ];
+        let mut under_body = boxes_under(&page.floats, FloatLayer::BodyBehind, 0.0, top);
+        for (band, band_top) in bands {
+            let Some(hf) = band else { continue };
+            let y = top + band_top;
             /* Issue #72 — bands are block lists now; `paint_blocks`
             dispatches tables through the same painter the body uses. */
-            paint_blocks(&hf.blocks, content_x, band_top, host, units, &mut cmds);
+            paint_blocks(&hf.blocks, content_x, y, host, units, &mut cmds);
+            /* Where a band reaches into the text (issue #872), the text lies
+            over the band's own letters. */
+            under_body.push(rect_of([0.0, y, page.size.width, y + hf.content_height()]));
         }
+        paint_floats(FloatLayer::BandFront, &mut cmds);
 
+        let host = Host {
+            ground: Ground::paper(&under_body),
+            ..Host::default()
+        };
+        paint_floats(FloatLayer::BodyBehind, &mut cmds);
         paint_blocks(&page.blocks, content_x, content_y, host, units, &mut cmds);
         /* Issue #460 — `<w:cols w:sep>`: a line down the middle of every
         gap between columns, over each column region's height (the
@@ -307,16 +324,9 @@ pub fn build_document_scene(pages: &[PageBox], gap: f32) -> DisplayList {
             paint_note_band(notes, page, top, content_x, host, units, &mut cmds);
         }
 
-        if let Some(hf) = &page.footer {
-            let band_top = top + page.footer_band_top();
-            paint_blocks(&hf.blocks, content_x, band_top, host, units, &mut cmds);
-        }
-
-        /* Issue #69 — the in-front float group closes the page: every
-        `<wp:anchor>` object NOT marked `behindDoc` paints over the bands,
-        body and footnotes, lowest `relativeHeight` first so a higher
-        z-order lands on top. */
-        paint_floats(page, top, false, units, &mut cmds);
+        /* Issue #69 — what floats in front of the body closes the page, over
+        the text and the footnotes. */
+        paint_floats(FloatLayer::BodyFront, &mut cmds);
         /* Issue #328 — the default (`front`) page border closes the
         page, over the text. */
         if let Some(b) = page.decor.borders.as_ref().filter(|b| !b.behind) {
@@ -372,35 +382,21 @@ fn paint_note_band(
     }
 }
 
-/// Issue #69 — paint one z-order group of a page's floating objects.
-/// `behind` selects the `behindDoc` group (painted right after the page
-/// card, under all text) or the in-front group (painted last). Within a
-/// group the objects are ordered by `z_order` (`relativeHeight`) — the
-/// sort is stable so equal z-orders keep anchor order. `FloatBox.origin`
-/// is page-relative (page top-left, not the content area), so only the
-/// page's stacked `top` is added. What paints at all is
+/// Issue #69 / #165 / #197 — one layer of the floating objects of a page or of
+/// a text box's story (inside the box's clip), the lowest `z_order`
+/// (`relativeHeight`) first; equal ones keep anchor order. `base` is where
+/// their origins count from: the page's top-left corner (not the content
+/// area), the box's content rect. What paints at all is
 /// [`layout::FloatBox::paints`]'s call.
-fn paint_floats(
-    page: &PageBox,
-    top: f32,
-    behind: bool,
+fn paint_layer(
+    floats: &[layout::FloatBox],
+    layer: FloatLayer,
+    (base_x, base_y): (f32, f32),
     units: BorderUnits,
     cmds: &mut Vec<DisplayCmd>,
 ) {
-    if page.floats.is_empty() {
-        return;
-    }
-    let mut group: Vec<&layout::FloatBox> = page
-        .floats
-        .iter()
-        .filter(|f| f.behind_doc == behind && f.paints())
-        .collect();
-    if group.is_empty() {
-        return;
-    }
-    group.sort_by_key(|f| f.z_order);
-    for f in group {
-        paint_float(f, 0.0, top, units, cmds);
+    for f in layer.of(floats) {
+        paint_float(f, base_x, base_y, units, cmds);
     }
 }
 
@@ -661,8 +657,9 @@ fn paint_text_box(
         /* Content-relative y past which nothing is visible. */
         let limit = f.origin.y + f.size.height - origin.y;
         cmds.push(DisplayCmd::PushClip { rect });
-        paint_frame_floats(tb, content_x, content_y, true, units, cmds);
-        let boxes = boxes_behind(&tb.floats, content_x, content_y);
+        let at = (content_x, content_y);
+        paint_layer(&tb.floats, FloatLayer::BodyBehind, at, units, cmds);
+        let boxes = boxes_under(&tb.floats, FloatLayer::BodyBehind, content_x, content_y);
         let ground = match tb.source.fill {
             Some(rgba) => Ground::filled(rect, rgba),
             None => Ground::unknown(),
@@ -673,7 +670,7 @@ fn paint_text_box(
             ground: ground.with_boxes(&boxes),
         };
         paint_blocks(&tb.blocks, content_x, content_y, host, units, cmds);
-        paint_frame_floats(tb, content_x, content_y, false, units, cmds);
+        paint_layer(&tb.floats, FloatLayer::BodyFront, at, units, cmds);
         cmds.push(DisplayCmd::PopClip);
     }
     if let Some(([r, g, b, a], w)) = tb.source.outline
@@ -687,39 +684,18 @@ fn paint_text_box(
     }
 }
 
-/// Issue #165 / #197 — one z-order group (`behind` = the `behindDoc`
-/// group) of the floats anchored in `tb`'s story — nested boxes and
-/// floating pictures — at the parent's content origin, inside the
-/// parent's clip.
-fn paint_frame_floats(
-    tb: &layout::TextBoxFrame,
-    content_x: f32,
-    content_y: f32,
-    behind: bool,
-    units: BorderUnits,
-    cmds: &mut Vec<DisplayCmd>,
-) {
-    if tb.floats.is_empty() {
-        return;
-    }
-    let mut group: Vec<&layout::FloatBox> = tb
-        .floats
-        .iter()
-        .filter(|f| f.behind_doc == behind && f.paints())
-        .collect();
-    group.sort_by_key(|f| f.z_order);
-    for f in group {
-        paint_float(f, content_x, content_y, units, cmds);
-    }
-}
-
-/// Where the text boxes among `floats` that lie behind the text stand, their
+/// Where the text boxes among `floats` up to the layer `top` stand, their
 /// origins relative to `(base_x, base_y)`. Text over one of them is over its
 /// fill, its outline or its own letters.
-fn boxes_behind(floats: &[layout::FloatBox], base_x: f32, base_y: f32) -> Vec<Rect> {
+fn boxes_under(
+    floats: &[layout::FloatBox],
+    top: FloatLayer,
+    base_x: f32,
+    base_y: f32,
+) -> Vec<Rect> {
     floats
         .iter()
-        .filter(|f| f.behind_doc && f.text_box.is_some() && f.paints())
+        .filter(|f| f.layer() <= top && f.text_box.is_some() && f.paints())
         .map(|f| {
             let (x, y) = (base_x + f.origin.x, base_y + f.origin.y);
             rect_of([x, y, x + f.size.width, y + f.size.height])
@@ -981,7 +957,7 @@ fn paint_line(
         for glyph in &run.glyphs {
             /* Issue #69 — a FLOATING object's sentinel reserves no
             width and paints nothing in the line: the object itself
-            is painted from `PageBox::floats` by `paint_floats`.
+            is painted from `PageBox::floats` by `paint_layer`.
             Skip the glyph so a font that has a real glyph for
             U+FFFC never leaves a zero-advance tofu on the line. */
             if glyph.float.is_some() {

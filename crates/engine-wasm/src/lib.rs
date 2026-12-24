@@ -3836,7 +3836,7 @@ fn nested_text_box_at(f: &layout::FloatBox, at: BridgePoint) -> Option<(EngineBl
                 && y <= nf.origin.y + nf.size.height
         })
         .collect();
-    hits.sort_by_key(|nf| (!nf.behind_doc, nf.z_order));
+    hits.sort_by_key(|nf| (nf.layer(), nf.z_order));
     let nf = hits.last()?;
     /* The nested boxes resolved against the story's pseudo page, whose
     block `i` is story block `i`. */
@@ -20547,7 +20547,7 @@ impl Engine {
                     && at.y <= f.origin.y + f.size.height
             })
             .collect();
-        hits.sort_by_key(|f| (!f.behind_doc, f.z_order));
+        hits.sort_by_key(|f| (f.layer(), f.z_order));
         let f = hits.last()?;
         let host = float_host_path(paths, f)?;
         Some((host, f.at, nested_text_box_at(f, at)))
@@ -37261,6 +37261,9 @@ mod nested_table_hit_tests;
 /// Issue #1100 — floating objects anchored in tables inside table cells.
 #[cfg(test)]
 mod nested_float_tests;
+/// Issue #1009 — what a header holds lies under the text of the page.
+#[cfg(test)]
+mod header_layer_tests;
 
 /// Issue #776 — Backspace takes one combining mark at a time, in every
 /// story and in review mode.

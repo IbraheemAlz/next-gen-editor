@@ -182,7 +182,8 @@ use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use font_program::{FontProgram, GlyphCodes, Outlines};
 use layout::{
-    BorderUnits, DrawingBox, LayoutBlock, PageBox, ParagraphBox, TabLeaderKind, TableBox, VisualRun,
+    BorderUnits, DrawingBox, FloatLayer, LayoutBlock, PageBox, ParagraphBox, TabLeaderKind,
+    TableBox, VisualRun,
 };
 use pdf_writer::types::{
     CidFontType, OutputIntentSubtype, PageMode, SystemInfo, TabOrder, TextRenderingMode,
@@ -1654,10 +1655,9 @@ fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
             c.restore_state();
         });
     }
-    /* Issue #83 / #121 — the behind-text float group (pictures + text
-    boxes, z-ordered) paints first (scene.rs order). */
-    emit_floats(&mut content, page, true, res);
-    res.drawings.borrow_mut().begin_text();
+    /* Issue #1009 — the header and the footer whole, then the body:
+    `FloatLayer`, as in scene.rs. */
+    emit_floats(&mut content, page, FloatLayer::BandBehind, res);
     /* Issue #328 — a `w:zOrder="back"` page border under everything. */
     if let Some(b) = page.decor.borders.as_ref().filter(|b| b.behind) {
         decoration_pass(&mut content, res, |c| {
@@ -1665,24 +1665,26 @@ fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
         });
     }
 
-    /* Issue #71 — header band BEFORE body (mirrors
-    `render/scene.rs::build_document_scene` ordering: header, body,
-    footnotes, footer). Band origin comes from the SAME shared
-    placement methods the canvas paints with. */
-    if let Some(hf) = &page.header {
+    /* Issue #71 — the bands BEFORE the body (mirrors
+    `render/scene.rs::build_document_scene`). Their origins come from the
+    SAME shared placement methods the canvas paints with. */
+    for (band, band_top, kind) in [
+        (&page.header, page.header_band_top(), ArtifactKind::Header),
+        (&page.footer, page.footer_band_top(), ArtifactKind::Footer),
+    ] {
+        let Some(hf) = band else { continue };
         /* Issue #360 — a header band (page numbers included) is a
         pagination artifact in a tagged export. */
-        artifact_begin(&mut content, res, ArtifactKind::Header);
-        emit_band_blocks(
-            &mut content,
-            page_h,
-            content_x,
-            page.header_band_top(),
-            &hf.blocks,
-            res,
-        );
+        artifact_begin(&mut content, res, kind);
+        emit_band_blocks(&mut content, page_h, content_x, band_top, &hf.blocks, res);
         artifact_end(&mut content, res);
+        let y = page_h - band_top;
+        let covered = [0.0, y - hf.content_height(), page.size.width, y];
+        res.drawings.borrow_mut().cover(covered);
     }
+    emit_floats(&mut content, page, FloatLayer::BandFront, res);
+    emit_floats(&mut content, page, FloatLayer::BodyBehind, res);
+    res.drawings.borrow_mut().begin_text();
 
     /* Pass 1 — cell + paragraph shading. */
     decoration_pass(&mut content, res, |c| {
@@ -1855,24 +1857,8 @@ fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
         }
     }
 
-    /* Issue #71 — footer band last (bottom-anchored via
-    `footer_band_top`, which already subtracts the laid content
-    height). */
-    if let Some(hf) = &page.footer {
-        artifact_begin(&mut content, res, ArtifactKind::Footer);
-        emit_band_blocks(
-            &mut content,
-            page_h,
-            content_x,
-            page.footer_band_top(),
-            &hf.blocks,
-            res,
-        );
-        artifact_end(&mut content, res);
-    }
-
-    /* Issue #83 / #121 — the in-front float group closes the page. */
-    emit_floats(&mut content, page, false, res);
+    /* Issue #83 / #121 — what floats in front of the body closes the page. */
+    emit_floats(&mut content, page, FloatLayer::BodyFront, res);
     /* Issue #328 — the default (`front`) page border, over the text. */
     if let Some(b) = page.decor.borders.as_ref().filter(|b| !b.behind) {
         decoration_pass(&mut content, res, |c| {
@@ -1894,10 +1880,8 @@ fn emit_page_borders(
     stroke_borders(content, page_h, |emit| b.pieces(0.0, units, emit));
 }
 
-/// Issue #83 / #121 / #165 — one z-order group of the page's floating
-/// objects (the scene's `paint_floats` twin: `behind` selects the
-/// `behindDoc` group, sorted stably by z-order).
-fn emit_floats(content: &mut Content, page: &PageBox, behind: bool, res: &Res<'_>) {
+/// Issue #83 / #121 / #165 — one layer of the page's floating objects.
+fn emit_floats(content: &mut Content, page: &PageBox, layer: FloatLayer, res: &Res<'_>) {
     emit_float_group(
         content,
         page.size.height,
@@ -1905,7 +1889,7 @@ fn emit_floats(content: &mut Content, page: &PageBox, behind: bool, res: &Res<'_
         &page.blocks,
         0.0,
         0.0,
-        behind,
+        layer,
         res,
     );
 }
@@ -1970,15 +1954,10 @@ fn emit_float_group(
     blocks: &[LayoutBlock],
     base_x: f32,
     base_y: f32,
-    behind: bool,
+    layer: FloatLayer,
     res: &Res<'_>,
 ) {
-    let mut group: Vec<&layout::FloatBox> = floats
-        .iter()
-        .filter(|f| f.behind_doc == behind && f.paints())
-        .collect();
-    group.sort_by_key(|f| f.z_order);
-    for f in group {
+    for f in layer.of(floats) {
         /* Issue #360 — a float anchored in a header / footer band is part
         of that pagination artifact. */
         let band = match f.anchor {
@@ -2210,7 +2189,10 @@ fn emit_text_box(
         content.rect(x, pdf_y, w, h);
         content.clip_nonzero();
         content.end_path();
-        emit_float_group(content, page_h, &tb.floats, &tb.blocks, cx, cy, true, res);
+        let group = |content: &mut Content, layer| {
+            emit_float_group(content, page_h, &tb.floats, &tb.blocks, cx, cy, layer, res);
+        };
+        group(content, FloatLayer::BodyBehind);
         decoration_pass(content, res, |c| {
             for i in 0..tb.blocks.len() {
                 emit_block_shading(c, page_h, [cx, cy], &tb.blocks, i, None, res.units);
@@ -2231,7 +2213,7 @@ fn emit_text_box(
                 emit_block_borders(c, page_h, [cx, cy], &tb.blocks, i, None, res.units);
             }
         });
-        emit_float_group(content, page_h, &tb.floats, &tb.blocks, cx, cy, false, res);
+        group(content, FloatLayer::BodyFront);
         content.restore_state();
     }
     if let Some(([r, g, b, _], lw)) = tb.source.outline

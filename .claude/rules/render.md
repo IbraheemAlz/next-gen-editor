@@ -1020,6 +1020,12 @@ hard failure so CI catches a new loop instead of a silent recovery.
   picture's own `q` / `Q`, so inside its `/Figure`), HTML (export and
   clipboard) only through `engine::FramedImg` (a clipping, turned `<span>`
   around an `<img>` that keeps the whole picture's proportions).
+- **What floats lies in one of four layers (`layout::FloatLayer`, #1009,
+  measured):** a header's and footer's behind their text, the same in front of
+  it, then the body's behind its shading and text, the body's in front. So
+  nothing of a header covers the page's text, whatever its `behindDoc` says.
+  Scene, PDF and the click sorts read `FloatBox::layer()`, never `behind_doc`.
+  Word also pales the bands while the body is edited (#1243).
 - A fixed offset places the frame, an alignment keyword the painted box; a
   wrap polygon turns with the picture. Neither is verified against Word yet
   (#868).
