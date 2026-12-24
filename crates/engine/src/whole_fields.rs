@@ -21,7 +21,7 @@ use crate::control_split::ControlCut;
 use crate::nesting::for_each_paragraph_nested;
 use crate::{
     Block, BlockPath, DocumentTree, Field, FieldSpan, InlineKind, MAX_TABLE_NESTING, Paragraph,
-    PathStep, SourceMarker, StoryRef, Vector, mutate_paragraph_in_top, mutate_paragraph_in_vec,
+    SourceMarker, StoryRef, Vector, mutate_paragraph_in_top, mutate_paragraph_in_vec,
 };
 
 /// What a piece of a field is to it.
@@ -348,8 +348,8 @@ impl DocumentTree {
                 true => was.get(n),
                 false => (n + back >= now.len()).then(|| &was[n + was.len() - now.len()]),
             };
-            piece.is_some_and(|f| match (f.story, f.piece.place, &f.path.steps[..]) {
-                (0, Place::Field(i), [PathStep::Block(b)]) => before.toc_came_empty(*b, i),
+            piece.is_some_and(|f| match (f.story, f.piece.place) {
+                (0, Place::Field(i)) => before.toc_came_empty(&f.path, i),
                 _ => false,
             })
         };

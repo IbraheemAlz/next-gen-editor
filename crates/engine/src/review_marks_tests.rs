@@ -126,7 +126,7 @@ fn a_rejected_list_of_contents_leaves_the_mark_in_front_of_it() {
             .insert_toc_at(&at(0, 4), &TocSwitches::default())
             .expect("a place");
         let (built, _) = stub.regenerate_tocs(&|_| Some("1".to_string()));
-        let out = built.toc_recorded(first, false, ME);
+        let out = built.toc_recorded(&first, false, ME);
         let theirs = para(before, 0).mark_revisions.len();
         let hers = |doc: &DocumentTree| {
             let entries = doc.revision_entries();
