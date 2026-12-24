@@ -113,7 +113,7 @@ export const LineNumbersDialog: Component<LineNumbersDialogProps> = (props) => {
         }
         setBusy(true);
         try {
-            const evt = await cmd.setLineNumbering(lineNumbersPatch(draft()));
+            const evt = await cmd.setLineNumbering(lineNumbersPatch(draft(), opened));
             if (evt.type === 'ERROR') setMessage(refusalText(evt));
             else props.onClose();
         } catch {
