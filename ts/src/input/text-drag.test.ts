@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { copies, createTextDrag, holdsText, type PressOnText } from './text-drag';
+import { copies, createTextDrag, holdsText, isText, type PressOnText } from './text-drag';
 
 const PRESS: PressOnText = {
     pointerType: 'mouse',
@@ -23,6 +23,17 @@ describe('a press on the selected text (issue #1239)', () => {
             { painting: true },
         ];
         for (const other of others) expect(holdsText({ ...PRESS, ...other })).toBe(false);
+    });
+
+    it('is on text: no cells, no picture, no first words and no box of a control', () => {
+        const typed = { placeholder: false, kind: { type: 'RICH_TEXT' } };
+        expect(isText('LINEAR', undefined)).toBe(true);
+        expect(isText('LINEAR', typed)).toBe(true);
+        expect(isText('LINEAR', { ...typed, placeholder: true })).toBe(false);
+        expect(isText('LINEAR', { ...typed, kind: { type: 'CHECK_BOX' } })).toBe(false);
+        for (const kind of ['TABLE_CELLS', 'OBJECT', 'EQUATION']) {
+            expect(isText(kind, undefined)).toBe(false);
+        }
     });
 
     it('is a click until the pointer has gone a few pixels', () => {
