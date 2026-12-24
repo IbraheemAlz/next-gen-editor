@@ -540,10 +540,11 @@ fn review_mode_records_a_formula_as_one_change() {
     }
     type_keys(&mut e, "a/b +c");
     assert!(e.in_equation());
-    let list = e.undo.current().revision_entries();
+    let doc = e.undo.current();
+    let list = doc.revision_entries();
     assert_eq!(list.len(), 2, "{list:?}");
     /* The review pane: one card, "Replaced x with a/b+cx". */
-    let mut words = e.undo.current().change_words(&list);
+    let mut words = doc.change_words(&list, &|| doc.note_markers());
     words.sort_by_key(|w| w.place);
     let said: Vec<_> = words.iter().map(|w| (w.change, &*w.text)).collect();
     let change = words[0].change;

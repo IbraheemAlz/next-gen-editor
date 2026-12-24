@@ -48,6 +48,7 @@ fn paragraph(n: usize) -> LayoutBlock {
         keep_next: false,
         flow: ParaFlow::default(),
         review_mark: None,
+        source: None,
     })
 }
 

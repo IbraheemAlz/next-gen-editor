@@ -27,6 +27,7 @@ import {
     type ReadWarning,
     type RecoveryReport,
     type SaveNote,
+    isSaveRepair,
     saveNoteCount,
     saveNoteKind,
 } from '@nge/core';
@@ -339,7 +340,7 @@ export const DevHud: Component<DevHudProps> = (props) => {
                     <dt>Open issues</dt>
                     <dd
                         class="nge-hud__open-warnings"
-                        classList={{ 'nge-hud__warn': state.openWarnings().length > 0 }}
+                        classList={{ 'nge-hud__warn': openWarningCount(state.openWarnings()) > 0 }}
                         title={openWarningKinds(state.openWarnings())}
                     >
                         {state.openWarnings().length > 0
@@ -357,7 +358,7 @@ export const DevHud: Component<DevHudProps> = (props) => {
                         title={saveNoteKinds(state.lastSaveNotes())}
                     >
                         {state.lastSaveNotes().length > 0
-                            ? `repaired (${saveNoteKinds(state.lastSaveNotes())})`
+                            ? `${state.lastSaveNotes().some(isSaveRepair) ? 'repaired' : 'left out'} (${saveNoteKinds(state.lastSaveNotes())})`
                             : 'clean'}
                     </dd>
 

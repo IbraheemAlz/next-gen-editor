@@ -8,6 +8,7 @@
  */
 import { For, type Component } from 'solid-js';
 import { useFontRegistry, type FontChoice } from '@nge/core';
+import { t } from './language';
 
 export const FontOptions: Component<{
     /** A dot behind the fonts that are not loaded yet. */
@@ -25,7 +26,7 @@ export const FontOptions: Component<{
             <For each={registry.fonts()}>{(font) => <Row font={font} />}</For>
             <For each={registry.groups()}>
                 {(group) => (
-                    <optgroup label={group.label}>
+                    <optgroup label={t(group.label)}>
                         <For each={group.fonts}>{(font) => <Row font={font} />}</For>
                     </optgroup>
                 )}

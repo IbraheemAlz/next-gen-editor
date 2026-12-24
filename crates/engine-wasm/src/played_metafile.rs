@@ -253,7 +253,7 @@ pub(crate) fn one_line(
     u: f32,
 ) -> ParagraphBox {
     let px = span.px_size;
-    let mut block = layout_paragraph(ParagraphConfig {
+    let line = ParagraphConfig {
         text,
         fonts,
         inline_objects: &[],
@@ -278,7 +278,8 @@ pub(crate) fn one_line(
             empty: (0.95 * px, 0.25 * px),
         }),
         hyphenation: None,
-    });
+    };
+    let mut block = lay_out_wrapped(line, &[]);
     block.source_paragraph_id = 0;
     block
 }

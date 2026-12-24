@@ -63,10 +63,10 @@ fn every_row_of_the_run_goes_and_the_caret_is_in_the_row_that_follows() {
     let (out, caret) = delete(&doc(5, 2), TableLines::Rows(3, 1));
     assert_eq!(texts(&out), [["r0c0", "r0c1"], ["r4c0", "r4c1"]]);
     assert_eq!(caret, at(1, 1, 0));
-    /* The last rows: the caret goes to the row above. */
-    let (out, caret) = delete(&doc(3, 2), TableLines::Rows(1, 9));
-    assert_eq!(texts(&out), [["r0c0", "r0c1"]]);
-    assert_eq!(caret, at(0, 1, 0));
+    /* The last rows: the caret goes to the end of the row above. */
+    let (out, caret) = delete(&doc(3, 3), TableLines::Rows(1, 9));
+    assert_eq!(texts(&out), [["r0c0", "r0c1", "r0c2"]]);
+    assert_eq!(caret, at(0, 2, 4));
 }
 
 #[test]
@@ -74,7 +74,9 @@ fn every_column_of_the_run_goes() {
     let (out, caret) = delete(&doc(2, 4), TableLines::Columns(1, 2));
     assert_eq!(texts(&out), [["r0c0", "r0c3"], ["r1c0", "r1c3"]]);
     assert_eq!(table(&out).grid.len(), 2);
-    assert_eq!(caret, at(1, 1, 0));
+    assert_eq!(caret, at(0, 1, 0), "the first row's cell");
+    let (_, caret) = delete(&doc(2, 4), TableLines::Columns(2, 3));
+    assert_eq!(caret, at(0, 1, 0), "of the last column");
 }
 
 #[test]

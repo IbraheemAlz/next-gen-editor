@@ -8,6 +8,7 @@
 import { createSignal, For, Show, type Component } from 'solid-js';
 import { useFontRegistry, type AddedFont } from '@nge/core';
 import { Dialog } from './Dialog';
+import { t } from './language';
 import { addedLine, ownFamilies, problemLines } from './ownFontWords';
 import './OwnFontsDialog.css';
 
@@ -44,12 +45,15 @@ export const OwnFontsDialog: Component<OwnFontsDialogProps> = (props) => {
     return (
         <Dialog
             open={props.open}
-            title="Your fonts"
-            description="Fonts you add are kept in this browser, on this computer. They are not sent anywhere and not put into the documents you save."
+            title={t('Your fonts')}
+            description={t(
+                'Fonts you add are kept in this browser, on this computer. They are not sent ' +
+                    'anywhere and not put into the documents you save.',
+            )}
             onClose={close}
             footer={
                 <button class="nge-btn nge-btn--primary" type="button" onClick={close}>
-                    Close
+                    {t('Close')}
                 </button>
             }
         >
@@ -61,7 +65,7 @@ export const OwnFontsDialog: Component<OwnFontsDialogProps> = (props) => {
                 aria-disabled={busy()}
                 onClick={() => input?.click()}
             >
-                Add font files…
+                {t('Add font files…')}
             </button>
             <input
                 ref={input}
@@ -69,7 +73,7 @@ export const OwnFontsDialog: Component<OwnFontsDialogProps> = (props) => {
                 accept=".ttf,.otf"
                 multiple
                 hidden
-                aria-label="Font files"
+                aria-label={t('Font files')}
                 onChange={(e) => {
                     const files = [...(e.currentTarget.files ?? [])];
                     /* The same file again is a change too. */
@@ -83,11 +87,11 @@ export const OwnFontsDialog: Component<OwnFontsDialogProps> = (props) => {
                     type="button"
                     onClick={() => void registry.computer.use().then(() => choose?.focus())}
                 >
-                    Use this computer's fonts
+                    {t("Use this computer's fonts")}
                 </button>
             </Show>
             <p class="nge-own-fonts__message" role="status">
-                {busy() ? 'Adding…' : addedLine(added())}
+                {busy() ? t('Adding…') : addedLine(added())}
             </p>
             <Show when={problemLines(added()).length > 0}>
                 <ul class="nge-own-fonts__problems" role="alert">
@@ -96,9 +100,9 @@ export const OwnFontsDialog: Component<OwnFontsDialogProps> = (props) => {
             </Show>
             <Show
                 when={registry.own.faces().length > 0}
-                fallback={<p class="nge-own-fonts__message">No fonts added yet.</p>}
+                fallback={<p class="nge-own-fonts__message">{t('No fonts added yet.')}</p>}
             >
-                <ul class="nge-own-fonts__list" aria-label="Added fonts">
+                <ul class="nge-own-fonts__list" aria-label={t('Added fonts')}>
                     <For each={ownFamilies(registry.own.faces())}>
                         {({ family, styles }) => (
                             <li class="nge-own-fonts__row">
@@ -109,10 +113,10 @@ export const OwnFontsDialog: Component<OwnFontsDialogProps> = (props) => {
                                 <button
                                     class="nge-btn"
                                     type="button"
-                                    aria-label={`Remove ${family}`}
+                                    aria-label={t('Remove {name}', { name: family })}
                                     onClick={() => void remove(family)}
                                 >
-                                    Remove
+                                    {t('Remove')}
                                 </button>
                             </li>
                         )}

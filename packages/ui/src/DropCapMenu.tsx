@@ -18,6 +18,7 @@ import { createMenu } from './createMenu';
 import { Chevron } from './icons';
 import { DropCapDialog } from './DropCapDialog';
 import { DROP_CAP_KINDS } from './dropCapModel';
+import { t } from './language';
 import { DropCapIcon } from './layoutIcons';
 import { protectionGate } from './protectionGate';
 import { untrackedReason } from './reviewGate';
@@ -33,7 +34,7 @@ export const DropCapMenu: Component = () => {
     const [dialogOpen, setDialogOpen] = createSignal(false);
     const gate = protectionGate(state, 'setDropCap');
     const closed = () =>
-        untrackedReason(state) ?? (state.dropCap() === undefined ? NO_LETTER : undefined);
+        untrackedReason(state) ?? (state.dropCap() === undefined ? t(NO_LETTER) : undefined);
 
     const choose = async (now: BridgeDropCap, kind: DropCapKind) => {
         menu.close();
@@ -46,13 +47,13 @@ export const DropCapMenu: Component = () => {
                 class="nge-btn"
                 type="button"
                 title={gate.title(
-                    closed() ?? 'Drop Cap: make the first letter of the paragraph a large one',
+                    closed() ?? t('Drop Cap: make the first letter of the paragraph a large one'),
                 )}
                 disabled={closed() !== undefined || gate.locked()}
                 {...menu.trigger}
             >
                 <DropCapIcon size={20} />
-                <span class="nge-btn__word">Drop Cap</span>
+                <span class="nge-btn__word">{t('Drop Cap')}</span>
                 <Chevron />
             </button>
             <Show when={menu.open() ? state.dropCap() : undefined}>
@@ -68,7 +69,7 @@ export const DropCapMenu: Component = () => {
                                         type="button"
                                         onClick={() => void choose(now(), k.id)}
                                     >
-                                        <span>{k.label}</span>
+                                        <span>{t(k.label)}</span>
                                     </button>
                                 </li>
                             )}
@@ -84,7 +85,7 @@ export const DropCapMenu: Component = () => {
                                     setDialogOpen(true);
                                 }}
                             >
-                                <span>Drop Cap Options...</span>
+                                <span>{t('Drop Cap Options...')}</span>
                             </button>
                         </li>
                     </ul>

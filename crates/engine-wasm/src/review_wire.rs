@@ -160,13 +160,16 @@ impl Engine {
                 }
             }
             Event::LinkContext {
-                link: Some(link), ..
-            } => link_out(&way, link),
+                link, reference, ..
+            } => {
+                for link in link.iter_mut().chain(reference) {
+                    link_out(&way, link);
+                }
+            }
             Event::TableProperties { table: Some(table) } => {
                 self.table_out(&way, table);
             }
             Event::ClipboardPayload { range: None, .. }
-            | Event::LinkContext { link: None, .. }
             | Event::TableProperties { table: None }
             /* In the handler. */
             | Event::LinkTarget { .. }
@@ -204,6 +207,7 @@ impl Engine {
             | Event::TableStyleGallery { .. }
             | Event::TextFields { .. }
             | Event::ThemeColors { .. }
+            | Event::Numbering { .. }
             | Event::Announcement { .. }
             | Event::CommentHighlights { .. }
             | Event::ChangeBars { .. }

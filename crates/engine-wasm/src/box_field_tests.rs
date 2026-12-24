@@ -5,7 +5,7 @@ use super::live_field_tests::painted_lines;
 use super::*;
 
 /// Text with a field at every `{CODE|stored}`.
-fn with_fields(marked: &str) -> engine::Paragraph {
+pub(super) fn with_fields(marked: &str) -> engine::Paragraph {
     let mut p = engine::Paragraph::default();
     let mut rest = marked;
     while let Some((before, field)) = rest.split_once('{') {
@@ -28,7 +28,7 @@ fn with_fields(marked: &str) -> engine::Paragraph {
 }
 
 /// `p` with a box that holds `story` behind its text.
-fn with_box(
+pub(super) fn with_box(
     mut p: engine::Paragraph,
     story: Vec<engine::Paragraph>,
     inches: i64,
@@ -75,7 +75,7 @@ fn eleven_pages() -> DocumentTree {
 }
 
 /// What the boxes of `floats` paint, a box in a box behind its own.
-fn boxes(floats: &[layout::FloatBox]) -> Vec<String> {
+pub(super) fn boxes(floats: &[layout::FloatBox]) -> Vec<String> {
     let mut out = Vec::new();
     for frame in floats.iter().filter_map(|f| f.text_box.as_deref()) {
         let story = &frame.source.story.body;
@@ -89,7 +89,7 @@ fn boxes(floats: &[layout::FloatBox]) -> Vec<String> {
     out
 }
 
-fn screen(e: &Engine) -> Vec<PageBox> {
+pub(super) fn screen(e: &Engine) -> Vec<PageBox> {
     let (pages, _, _, info) = e.build_pages(1.0, false, None).expect("layout");
     assert!(info.degradations.is_empty(), "{:?}", info.degradations);
     pages

@@ -52,6 +52,7 @@ import {
     createSignal,
     createUniqueId,
     For,
+    on,
     Show,
     type Component,
 } from 'solid-js';
@@ -62,6 +63,7 @@ import {
     createEditorState,
     missingFontNotice,
     exportNotices,
+    interfaceLocale,
     openElsewhereNotice,
     pasteNotices,
     previousSessionNotice,
@@ -82,11 +84,15 @@ import {
     type SaveNote,
 } from '@nge/core';
 import { KeptDocument } from './KeptDocument';
+import { t } from './language';
 import { openFilesFor } from './openFiles';
 import './RecoveryBanner.css';
 
 function localTime(ms: number): string {
-    return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return new Date(ms).toLocaleTimeString(interfaceLocale(), {
+        hour: '2-digit',
+        minute: '2-digit',
+    });
 }
 
 export interface RecoveryBannerProps {
@@ -123,8 +129,12 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
             console.error(`[recovery] previous session ${action} failed`, e);
             setDecisionError(
                 e instanceof Error && e.message
-                    ? e.message
-                    : `The previous session could not be ${action === 'recover' ? 'recovered' : 'discarded'}.`,
+                    ? t(e.message)
+                    : t(
+                          action === 'recover'
+                              ? 'The previous session could not be recovered.'
+                              : 'The previous session could not be discarded.',
+                      ),
             );
         } finally {
             setBusy(false);
@@ -142,6 +152,15 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
     /* Issue #485 - a repaired save is dismissed per save: the notes array
        is replaced by every save, so the next repaired save shows again. */
     const [saveDismissed, setSaveDismissed] = createSignal<SaveNote[] | undefined>(undefined);
+    /* Issues #1190 / #1193 / #1197 - what the file cannot keep (macros, a
+       signature) is so again at every save: news once, until another document
+       is open. A repair asks for something and comes back. */
+    const [heard, setHeard] = createSignal<readonly string[]>([]);
+    createEffect(on(state.openWarnings, () => setHeard([]), { defer: true }));
+    const saveNews = () =>
+        saveNotices(state.lastSaveNotes()).filter(
+            (n) => n.lines !== undefined || !heard().includes(n.title),
+        );
     /* Issue #616 - dismissed per paste report (every report is a new
        array, so the next paste that leaves pictures behind shows again). */
     const [pasteDismissed, setPasteDismissed] = createSignal<PictureLeftOut[] | undefined>(
@@ -213,8 +232,7 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
             newestPrevious() > previousDismissed()
                 ? previousSessionNotice(state.previousSessions(), options)
                 : [];
-        const saved =
-            saveDismissed() === state.lastSaveNotes() ? [] : saveNotices(state.lastSaveNotes());
+        const saved = saveDismissed() === state.lastSaveNotes() ? [] : saveNews();
         const pasted =
             pasteDismissed() === state.lastPasteNotes() ? [] : pasteNotices(state.lastPasteNotes());
         const exported =
@@ -285,7 +303,7 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
                                             type="button"
                                             onClick={() => void cmd.retryGpuRenderer()}
                                         >
-                                            Retry
+                                            {t('Retry')}
                                         </button>
                                     </div>
                                 </Show>
@@ -301,7 +319,7 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
                                             type="button"
                                             onClick={() => void useComputerFonts()}
                                         >
-                                            Use this computer's fonts
+                                            {t("Use this computer's fonts")}
                                         </button>
                                     </div>
                                 </Show>
@@ -332,7 +350,7 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
                                                     disabled={busy()}
                                                     onClick={() => void decide('recover', entry.id)}
                                                 >
-                                                    Recover
+                                                    {t('Recover')}
                                                 </button>
                                                 <button
                                                     class="nge-btn nge-recovery-banner__discard"
@@ -340,7 +358,7 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
                                                     disabled={busy()}
                                                     onClick={() => void decide('discard', entry.id)}
                                                 >
-                                                    Discard
+                                                    {t('Discard')}
                                                 </button>
                                             </div>
                                         )}
@@ -360,11 +378,12 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
                 <button
                     class="nge-btn nge-recovery-banner__dismiss"
                     type="button"
-                    aria-label="Dismiss recovery notice"
+                    aria-label={t('Dismiss recovery notice')}
                     onClick={() => {
                         setDismissed(() => state.lastRecovery());
                         setRendererDismissed(() => state.rendererChoice());
                         setCheckpointDismissed(true);
+                        setHeard((all) => [...all, ...saveNews().map((n) => n.title)]);
                         setSaveDismissed(() => state.lastSaveNotes());
                         setPasteDismissed(() => state.lastPasteNotes());
                         awaitedFont.dismiss();
@@ -377,7 +396,7 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
                         void engine.dismissPreviousSessions?.();
                     }}
                 >
-                    Dismiss
+                    {t('Dismiss')}
                 </button>
             </div>
         </Show>

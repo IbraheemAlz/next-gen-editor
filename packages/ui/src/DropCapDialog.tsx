@@ -24,6 +24,7 @@ import {
 } from './dropCapModel';
 import { refusalText } from './ErrorToast';
 import { FontOptions } from './FontOptions';
+import { t } from './language';
 import { readCount } from './lineNumbersModel';
 import { MEASURE_STEP, measureLabel, measureText, readMeasure } from './measure';
 import './OptionsForm.css';
@@ -72,7 +73,7 @@ export const DropCapDialog: Component<DropCapDialogProps> = (props) => {
     const onLines = (input: HTMLInputElement) => {
         const n = readCount(input.value, LINES_TO_DROP);
         if (n === undefined) {
-            refuse(`Enter a number of lines from ${LINES_TO_DROP.min} to ${LINES_TO_DROP.max}.`);
+            refuse(t('Enter a number of lines from {min} to {max}.', LINES_TO_DROP));
         } else if (n !== draft().lines) {
             edit({ lines: n });
         }
@@ -83,7 +84,9 @@ export const DropCapDialog: Component<DropCapDialogProps> = (props) => {
         if (input.value === distance()) return;
         const pt = readMeasure(input.value, 'in', 0, MAX_DISTANCE_PT);
         if (pt === undefined) {
-            refuse(`Enter a distance up to ${measureLabel(MAX_DISTANCE_PT, 'in')}.`);
+            refuse(
+                t('Enter a distance up to {max}.', { max: measureLabel(MAX_DISTANCE_PT, 'in') }),
+            );
         } else {
             edit({ distancePt: pt });
         }
@@ -120,13 +123,13 @@ export const DropCapDialog: Component<DropCapDialogProps> = (props) => {
     return (
         <Dialog
             open={props.open}
-            title="Drop Cap"
+            title={t('Drop Cap')}
             onClose={props.onClose}
             size="sm"
             footer={
                 <>
                     <button class="nge-btn" type="button" onClick={props.onClose}>
-                        Cancel
+                        {t('Cancel')}
                     </button>
                     <button
                         class="nge-btn nge-btn--primary"
@@ -137,7 +140,7 @@ export const DropCapDialog: Component<DropCapDialogProps> = (props) => {
                         onPointerDown={newPress}
                         onKeyDown={newPress}
                     >
-                        OK
+                        {t('OK')}
                     </button>
                 </>
             }
@@ -158,7 +161,7 @@ export const DropCapDialog: Component<DropCapDialogProps> = (props) => {
                     aria-labelledby={`${id}-position`}
                 >
                     <div class="nge-form__sublabel" id={`${id}-position`}>
-                        Position
+                        {t('Position')}
                     </div>
                     <For each={DROP_CAP_KINDS}>
                         {(k) => (
@@ -169,7 +172,7 @@ export const DropCapDialog: Component<DropCapDialogProps> = (props) => {
                                     checked={draft().kind === k.id}
                                     onChange={() => edit({ kind: k.id })}
                                 />
-                                <span>{k.label}</span>
+                                <span>{t(k.label)}</span>
                             </label>
                         )}
                     </For>
@@ -179,7 +182,7 @@ export const DropCapDialog: Component<DropCapDialogProps> = (props) => {
                     disabled={draft().kind === 'None'}
                 >
                     <label class="nge-form__label" for={`${id}-font`}>
-                        Font
+                        {t('Font')}
                     </label>
                     <select
                         ref={fontEl}
@@ -187,14 +190,14 @@ export const DropCapDialog: Component<DropCapDialogProps> = (props) => {
                         class="nge-form__select"
                         onChange={(e) => edit({ font: e.currentTarget.value })}
                     >
-                        <option value="">Font of the text</option>
+                        <option value="">{t('Font of the text')}</option>
                         <Show when={draft().font !== '' && !offered(draft().font)}>
                             <option value={draft().font}>{draft().font}</option>
                         </Show>
                         <FontOptions />
                     </select>
                     <label class="nge-form__label" for={`${id}-lines`}>
-                        Lines to drop
+                        {t('Lines to drop')}
                     </label>
                     <input
                         id={`${id}-lines`}
@@ -207,7 +210,7 @@ export const DropCapDialog: Component<DropCapDialogProps> = (props) => {
                         onChange={(e) => onLines(e.currentTarget)}
                     />
                     <label class="nge-form__label" for={`${id}-distance`}>
-                        Distance from text (in)
+                        {t('Distance from text (in)')}
                     </label>
                     <input
                         id={`${id}-distance`}

@@ -5,6 +5,7 @@
  *
  * Headless and pure: `@nge/ui`'s `RecoveryBanner` renders it.
  */
+import { t, tList, tn } from './i18n';
 import type { RecoveryNotice } from './recovery';
 import type { FontRefusal, RefusedFont } from './types';
 
@@ -46,11 +47,14 @@ export function describeMissingText(chars: string): string {
     }
     /* Japanese is written with Han characters too. */
     if (scripts.has('Japanese')) scripts.delete('Chinese');
-    const list = new Intl.ListFormat('en');
-    const text = scripts.size > 0 ? `${list.format(scripts)} text` : '';
-    const rest = [letters ? 'letters' : '', symbols ? 'symbols' : ''].filter((s) => s !== '');
-    if (text === '') return list.format(rest);
-    return rest.length > 0 ? `${text}, and ${list.format(rest)}` : text;
+    const listed = (words: string[]) => tList(words, 'en');
+    const text =
+        scripts.size > 0
+            ? t('{scripts} text', { scripts: listed([...scripts].map((name) => t(name))) })
+            : '';
+    const rest = listed([...(letters ? [t('letters')] : []), ...(symbols ? [t('symbols')] : [])]);
+    if (text === '' || rest === '') return text || rest;
+    return t('{text}, and {rest}', { text, rest });
 }
 
 /** The notice for the characters no font here has; none for no characters. */
@@ -59,46 +63,67 @@ export function missingFontNotice(chars: string): RecoveryNotice | undefined {
     if (what === '') return undefined;
     return {
         kind: 'missing-font',
-        title: `No font for the ${what}`,
-        detail:
-            `This document has ${what}. No font for it is loaded, so it is shown as boxes; ` +
-            'the text itself is kept and saved.',
-        action:
+        title: t('No font for the {what}', { what }),
+        detail: t(
+            'This document has {what}. No font for it is loaded, so it is shown as boxes; ' +
+                'the text itself is kept and saved.',
+            { what },
+        ),
+        action: t(
             'If you have a font file for it, add it with “Add a font…” at the end of the font list. ' +
-            'Another application that has the font, such as Word, shows it in the saved file.',
+                'Another application that has the font, such as Word, shows it in the saved file.',
+        ),
     };
 }
 
-const quoted = (names: readonly string[]): string =>
-    new Intl.ListFormat('en').format(names.map((name) => `“${name}”`));
+const quoted = (names: readonly string[]): string => tList(names.map((name) => `“${name}”`), 'en');
 
-const REFUSALS: Record<FontRefusal, (names: readonly string[]) => string> = {
-    Restricted: (names) =>
-        `${quoted(names)}: the ${names.length === 1 ? 'font does' : 'fonts do'} not allow use ` +
-        'inside a document.',
-    Unreadable: (names) =>
-        `${quoted(names)}: the font ${names.length === 1 ? 'file is' : 'files are'} damaged or missing.`,
+const REFUSALS: Record<FontRefusal, (n: number, names: string) => string> = {
+    Restricted: (n, names) =>
+        tn(
+            n,
+            '{names}: the font does not allow use inside a document.',
+            '{names}: the fonts do not allow use inside a document.',
+            { names },
+        ),
+    Unreadable: (n, names) =>
+        tn(
+            n,
+            '{names}: the font file is damaged or missing.',
+            '{names}: the font files are damaged or missing.',
+            { names },
+        ),
 };
 
 /** Issue #1306 - the fonts inside the open document that are not used; none
  *  for none. */
 export function refusedFontNotice(refused: readonly RefusedFont[]): RecoveryNotice | undefined {
-    if (refused.length === 0) return undefined;
-    const one = refused.length === 1;
+    const n = refused.length;
+    if (n === 0) return undefined;
     const lines = (Object.keys(REFUSALS) as FontRefusal[]).flatMap((reason) => {
         const names = refused.filter((f) => f.reason === reason).map((f) => f.family);
-        return names.length > 0 ? [REFUSALS[reason](names)] : [];
+        return names.length > 0 ? [REFUSALS[reason](names.length, quoted(names))] : [];
     });
     return {
         kind: 'document-fonts',
-        title: `${one ? 'A font' : `${refused.length} fonts`} in this document cannot be used`,
-        detail:
-            `Text in ${one ? 'it' : 'them'} is shown in another font, so lines and pages may ` +
-            'break elsewhere. The document itself is not changed.',
+        title: tn(
+            n,
+            'A font in this document cannot be used',
+            '{n} fonts in this document cannot be used',
+        ),
+        detail: tn(
+            n,
+            'Text in it is shown in another font, so lines and pages may break elsewhere. ' +
+                'The document itself is not changed.',
+            'Text in them is shown in another font, so lines and pages may break elsewhere. ' +
+                'The document itself is not changed.',
+        ),
         lines,
-        action:
-            `If you have the ${one ? 'font file' : 'font files'}, add ${one ? 'it' : 'them'} with ` +
-            '“Add a font…” at the end of the font list.',
+        action: tn(
+            n,
+            'If you have the font file, add it with “Add a font…” at the end of the font list.',
+            'If you have the font files, add them with “Add a font…” at the end of the font list.',
+        ),
     };
 }
 
@@ -118,13 +143,14 @@ export function replacedFontNotice(names: readonly string[]): RecoveryNotice | u
     if (names.length === 0) return undefined;
     const more = names.length - NAMED;
     const shown = names.slice(0, NAMED).map((name) => `“${readable(name)}”`);
-    const list = new Intl.ListFormat('en').format(more > 0 ? [...shown, `${more} more`] : shown);
+    const list = tList(more > 0 ? [...shown, t('{n} more', { n: more })] : shown, 'en');
     return {
         kind: 'replaced-fonts',
-        title: `This document uses ${list}, shown with other fonts`,
-        detail:
+        title: t('This document uses {names}, shown with other fonts', { names: list }),
+        detail: t(
             'Lines and pages may break elsewhere. If this computer has the fonts, the editor can ' +
-            'use them; the browser asks you once, and the fonts stay on this computer.',
+                'use them; the browser asks you once, and the fonts stay on this computer.',
+        ),
     };
 }
 
@@ -132,16 +158,26 @@ export function replacedFontNotice(names: readonly string[]): RecoveryNotice | u
  *  (`FontRegistry.awaited()`); none for no names. */
 export function awaitedFontNotice(names: readonly string[]): RecoveryNotice | undefined {
     if (names.length === 0) return undefined;
-    const one = names.length === 1;
-    const list = new Intl.ListFormat('en').format(names.map((name) => `“${name}”`));
+    const list = tList(
+        names.map((name) => `“${name}”`),
+        'en',
+    );
     return {
         kind: 'awaited-font',
-        title: `The ${one ? 'font' : 'fonts'} ${list} could not be loaded`,
-        detail:
+        title: tn(
+            names.length,
+            'The font {names} could not be loaded',
+            'The fonts {names} could not be loaded',
+            { names: list },
+        ),
+        detail: t(
             'Text is shown in another font for now, so lines and pages may break elsewhere. ' +
-            'The document itself is not changed.',
-        action:
-            `The editor keeps asking for the ${one ? 'font' : 'fonts'}. ` +
-            'Check your internet connection.',
+                'The document itself is not changed.',
+        ),
+        action: tn(
+            names.length,
+            'The editor keeps asking for the font. Check your internet connection.',
+            'The editor keeps asking for the fonts. Check your internet connection.',
+        ),
     };
 }

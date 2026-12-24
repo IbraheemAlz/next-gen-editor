@@ -8,6 +8,7 @@ import { Show, type Component } from 'solid-js';
 import { createEditorState, onApple, requestUi, useEngine, type UiRequest } from '@nge/core';
 import { createMenu } from './createMenu';
 import { Chevron, Icon, type IconName } from './icons';
+import { t } from './language';
 import { protectionGate } from './protectionGate';
 
 const key = (letter: string) => (onApple() ? `⌘${letter}` : `Ctrl+${letter}`);
@@ -50,18 +51,18 @@ export const ClipboardButton: Component = () => {
             <button
                 class="nge-btn"
                 type="button"
-                title={pasteGate.title(`Paste (${key('V')})`)}
+                title={pasteGate.title(t('Paste ({keys})', { keys: key('V') }))}
                 disabled={!ready() || pasteGate.locked()}
                 onClick={() => requestUi(engine, 'paste')}
             >
                 <Icon name="paste" />
-                <span class="nge-btn__word">Paste</span>
+                <span class="nge-btn__word">{t('Paste')}</span>
             </button>
             <button
                 class="nge-btn nge-split__arrow"
                 type="button"
-                aria-label="Clipboard options"
-                title="Cut, Copy, Paste"
+                aria-label={t('Clipboard options')}
+                title={t('Cut, Copy, Paste')}
                 disabled={!ready()}
                 {...menu.trigger}
             >
@@ -72,17 +73,17 @@ export const ClipboardButton: Component = () => {
                     <Row
                         request="cut"
                         icon="cut"
-                        name="Cut"
+                        name={t('Cut')}
                         keys="X"
                         locked={cutGate.locked()}
                         title={cutGate.title('') || undefined}
                     />
-                    <Row request="copy" icon="copy" name="Copy" keys="C" />
+                    <Row request="copy" icon="copy" name={t('Copy')} keys="C" />
                     <li role="separator" class="nge-menu__separator" />
                     <Row
                         request="paste"
                         icon="paste"
-                        name="Paste"
+                        name={t('Paste')}
                         keys="V"
                         locked={pasteGate.locked()}
                         title={pasteGate.title('') || undefined}
@@ -90,11 +91,11 @@ export const ClipboardButton: Component = () => {
                     <Row
                         request="paste-text"
                         icon="paste-text"
-                        name="Keep text only"
+                        name={t('Keep text only')}
                         keys="Shift+V"
                         locked={pasteGate.locked()}
                         title={pasteGate.title(
-                            'The words alone; they take the look of the text around them',
+                            t('The words alone; they take the look of the text around them'),
                         )}
                     />
                 </ul>
