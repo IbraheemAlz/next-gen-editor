@@ -2674,6 +2674,8 @@ export const ENGINE_ARABIC: Words = {
         'لا يتوفر ذلك داخل رؤوس الصفحات وتذييلاتها والحواشي ومربعات النص.',
     'Track Changes cannot be turned off.': 'لا يمكن إيقاف تعقب التغييرات.',
     'this change is not allowed.': 'هذا التغيير غير مسموح به.',
+    'this page has no header or footer here, and none can be added.':
+        'لا يوجد في هذا الموضع من الصفحة رأس ولا تذييل، ولا يمكن إضافة أحدهما.',
     'This document is protected now.': 'أصبح هذا المستند محميًا.',
     'This document is not protected any more.': 'لم يعد هذا المستند محميًا.',
     'the password of this document is stored in a way that cannot be checked here':

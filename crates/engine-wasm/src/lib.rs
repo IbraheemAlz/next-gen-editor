@@ -21462,6 +21462,11 @@ impl Engine {
         if resolved.is_none() && self.review.view == engine::ReviewView::Original {
             return self.original_view_refusal("EnterHeaderFooter");
         }
+        if resolved.is_none()
+            && let Some(refused) = self.new_band_refusal(page, area)
+        {
+            return refused;
+        }
         /* Issue #728 — past every refusal: a live composition commits in
         its own story before the band is materialized and entered. */
         self.flush_composition_for_story_switch();

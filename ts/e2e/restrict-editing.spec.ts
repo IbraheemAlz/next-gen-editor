@@ -1,4 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { documentXml, readZipEntry, storedDocx } from './helpers/docx';
 import { boot, documentText, ribbonTool, settle } from './helpers/editor';
 import { crash, eventLog } from './helpers/event-log';
@@ -152,4 +154,15 @@ test('without a password one click ends it', async ({ page }) => {
     await replyTo(page, ['STOP_PROTECTION'], () => button(page, 'Stop protection').click());
     await expect(box(page)).toBeHidden();
     await expect(badge(page)).toHaveCount(0);
+});
+
+test('a double click on the margin puts no header into a protected document', async ({ page }) => {
+    const readOnly = fileURLToPath(new URL('./fixtures/readonly_protected.docx', import.meta.url));
+    await boot(page);
+    await openFile(page, picked(readFileSync(readOnly)));
+    await expect(badge(page)).toHaveText('Read-only');
+    const top = (await page.locator('.nge-page canvas, canvas').first().boundingBox())!;
+    await page.mouse.dblclick(top.x + top.width / 2, top.y + 30);
+    await expect(toast(page)).toContainText('this page has no header or footer here');
+    expect(readZipEntry(await saveFile(page), '[Content_Types].xml')).not.toContain('header');
 });

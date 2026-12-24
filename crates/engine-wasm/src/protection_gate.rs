@@ -94,6 +94,20 @@ impl Engine {
         }
     }
 
+    /// Issue #447 — why a page without a header gets no empty one from a double
+    /// click on its margin. One that is there can be entered: it is read there.
+    pub(crate) fn new_band_refusal(
+        &mut self,
+        page: u32,
+        area: bridge::HeaderFooterArea,
+    ) -> Option<Event> {
+        let mode = bridge_protection_mode(self.protection_mode()?);
+        let slot = None;
+        let cmd = Command::EnterHeaderFooter { page, area, slot };
+        let why = "this page has no header or footer here, and none can be added.";
+        (mode != ProtectionMode::TrackedChanges).then(|| self.protection_refusal(mode, &cmd, why))
+    }
+
     /// What `cmd` needs the protection to allow: its class in
     /// `bridge::meta`, except for the one selection move that may be an
     /// edit. Issue #745 — `MoveCaret { NextCell }` (what Tab becomes in a

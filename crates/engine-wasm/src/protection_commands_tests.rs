@@ -324,3 +324,40 @@ fn what_no_password_can_be_made_of_changes_nothing() {
         assert!(e.undo.can_undo());
     }
 }
+
+/// A double click on the margin puts an empty header into a page that has
+/// none: not into a document that takes no changes.
+#[test]
+fn a_protected_document_gets_no_empty_header() {
+    let enter = Command::EnterHeaderFooter {
+        page: 0,
+        area: bridge::HeaderFooterArea::Header,
+        slot: Some(bridge::HeaderFooterSlot {
+            section_block: 0,
+            role: bridge::BridgeHfRole::Default,
+        }),
+    };
+    let modes = [
+        ProtectionMode::ReadOnly,
+        ProtectionMode::Comments,
+        ProtectionMode::Forms,
+        ProtectionMode::TrackedChanges,
+    ];
+    for mode in modes {
+        let takes_it = mode == ProtectionMode::TrackedChanges;
+        let mut e = engine(vec![protect(mode)]);
+        let evt = apply(&mut e, enter.clone());
+        let refused = (!takes_it).then_some(ErrorKind::Protected);
+        assert_eq!(kind_of(&evt), refused, "{mode:?}");
+        assert_eq!(e.undo.can_undo(), takes_it, "{mode:?}");
+        /* One that is there is open to read. */
+        let mut e = engine(vec![
+            enter.clone(),
+            Command::ExitHeaderFooter,
+            protect(mode),
+        ]);
+        let evt = apply(&mut e, enter.clone());
+        assert_eq!(kind_of(&evt), None, "{mode:?}");
+        assert!(!matches!(e.active_story, StoryTarget::Body), "{mode:?}");
+    }
+}
