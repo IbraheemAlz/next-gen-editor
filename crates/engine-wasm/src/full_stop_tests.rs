@@ -3,8 +3,8 @@
 //! line and on ONE baseline, whatever is typed in front of it and behind it,
 //! in every face the editor ships, in the body, a right-to-left paragraph,
 //! table cells and a text box, letter by letter, at any zoom, also when a face
-//! arrives late. A mark goes to the next line alone only when its word has no
-//! room on a line of its own.
+//! arrives late. A mark goes to the next line alone only when it has no room
+//! beside its word on a line of their own.
 
 use super::*;
 use crate::composition_page_tests::on_the_pages;
@@ -176,6 +176,8 @@ const MARKS: [char; 9] = [
 fn check(e: &Engine, typed: &str, indent: f32, what: &str) {
     let snap = e.layout_snapshot.borrow();
     let pages = &snap.as_ref().expect("laid out").pages;
+    // Where a line may end: a mark belongs to its word, over a space too.
+    let units = text_pipeline::break_opportunities(typed);
     for page in pages {
         let mut all = Vec::new();
         paragraphs(&page.blocks, &mut all);
@@ -202,7 +204,7 @@ fn check(e: &Engine, typed: &str, indent: f32, what: &str) {
             heights.len() <= lines,
             "{what}: {lines} lines, letters at the heights {heights:?} in {typed:?}"
         );
-        // No mark begins a line whose word has room on one.
+        // No mark begins a line when it has room beside what it belongs to.
         for p in all {
             for line in &p.lines {
                 let at = line.source_start as usize;
@@ -213,8 +215,9 @@ fn check(e: &Engine, typed: &str, indent: f32, what: &str) {
                 if at == 0 || !starts_with_mark || front.ends_with(char::is_whitespace) {
                     continue;
                 }
-                let start = front.rfind(char::is_whitespace).map_or(0, |i| i + 1);
-                let end = at + rest.find(char::is_whitespace).unwrap_or(rest.len());
+                let start = *units.iter().rfind(|&&b| b < at).expect("the start");
+                let end = *units.iter().find(|&&b| b > at).expect("the end");
+                let end = start + typed[start..end].trim_end().len();
                 let word: f32 = p
                     .lines
                     .iter()
@@ -262,12 +265,12 @@ fn something(rng: &mut Rng) -> String {
             0 | 1 => out.push('.'),
             2 => out.push(*rng.pick(&MARKS)),
             3 | 4 => out.push(' '),
-            _ => out.push_str(*rng.pick::<&str>(&words)),
+            _ => out.push_str(rng.pick::<&str>(&words)),
         }
     }
     out.push('.');
     if rng.chance(50) {
-        out.push_str(*rng.pick::<&str>(&words));
+        out.push_str(rng.pick::<&str>(&words));
     }
     out
 }

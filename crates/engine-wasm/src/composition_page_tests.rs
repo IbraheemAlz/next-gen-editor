@@ -441,23 +441,21 @@ fn composing_in_a_story_a_view_and_a_form() {
     same(&composing, &on_page(&mut e), "with the changes hidden");
 
     // Forms: into a field, over its empty places, over its first letters.
-    for bytes in [fixtures::forms_protected_docx()] {
-        let mut e = open(&bytes);
-        let after = |e: &Engine, front: &str, block: u32| {
-            let text = e.undo.current().paragraph_text(block).expect("text");
-            (text.find(front).expect(front) + front.len()) as u32
-        };
-        let field = after(&e, "City: ", 2);
-        park(&mut e, 2, field + 3);
-        check(&mut e, "Riyadh", "into an empty form field");
-        select(&mut e, bpos_top(2, field), bpos_top(2, field + 2));
-        check(&mut e, "Al", "over the first letters of a form field");
-        let control = after(&e, "Name: ", 1);
-        select(&mut e, bpos_top(1, control), bpos_top(1, control + 4));
-        check(&mut e, "My", "over the first word of a control");
-        let text = e.undo.current().paragraph_text(1).expect("text");
-        assert_eq!(text, "Name: My name here.");
-    }
+    let mut e = open(&fixtures::forms_protected_docx());
+    let after = |e: &Engine, front: &str, block: u32| {
+        let text = e.undo.current().paragraph_text(block).expect("text");
+        (text.find(front).expect(front) + front.len()) as u32
+    };
+    let field = after(&e, "City: ", 2);
+    park(&mut e, 2, field + 3);
+    check(&mut e, "Riyadh", "into an empty form field");
+    select(&mut e, bpos_top(2, field), bpos_top(2, field + 2));
+    check(&mut e, "Al", "over the first letters of a form field");
+    let control = after(&e, "Name: ", 1);
+    select(&mut e, bpos_top(1, control), bpos_top(1, control + 4));
+    check(&mut e, "My", "over the first word of a control");
+    let text = e.undo.current().paragraph_text(1).expect("text");
+    assert_eq!(text, "Name: My name here.");
 }
 
 /// The carets of a composition: in front of the text, where the windows of an
