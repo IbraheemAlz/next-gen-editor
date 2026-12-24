@@ -352,16 +352,7 @@ impl DocumentTree {
                 }
                 (changed || halves.is_some()).then_some(right)
             });
-            /* The new mark looks like the old one, and what is pending about
-            that look is pending here too: a rejection finds the first one
-            on either of them. */
-            let pending = original.iter().flat_map(|p| &p.mark_revisions);
-            let restyled = pending
-                .filter(|r| r.kind == RevisionKind::FormatChange)
-                .map(|r| Revision {
-                    id: None,
-                    ..r.clone()
-                });
+            let restyled = original.iter().flat_map(Paragraph::pending_mark_look);
             let new_mark = std::iter::once(mark_change(RevisionKind::Insert, author, date));
             let new_mark: Vec<Revision> = new_mark.chain(restyled).collect();
             let mut blocks = out.blocks.clone();

@@ -214,6 +214,16 @@ impl Paragraph {
         });
     }
 
+    /// What is pending about the look of this mark, for a new mark that looks
+    /// like it: a rejection finds it on either of them.
+    pub(crate) fn pending_mark_look(&self) -> impl Iterator<Item = Revision> + '_ {
+        let looks = |r: &&Revision| r.kind == RevisionKind::FormatChange;
+        self.mark_revisions.iter().filter(looks).map(|r| Revision {
+            id: None,
+            ..r.clone()
+        })
+    }
+
     /// What the paragraph mark says about its look.
     pub(crate) fn mark_look(&self) -> SpanStyle {
         self.mark_style.as_deref().cloned().unwrap_or_default()

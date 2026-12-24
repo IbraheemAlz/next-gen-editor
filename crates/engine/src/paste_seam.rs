@@ -155,6 +155,9 @@ impl Seam<'_> {
         let mut out = head.concat(pasted);
         out.source_markup = head.markup_with(at, pasted);
         if at > 0 {
+            if self.review.is_some() {
+                out.mark_revisions.extend(self.target.pending_mark_look());
+            }
             return self.dressed(out, head, pasted);
         }
         if let Some(markup) = out.source_markup.as_deref_mut() {
