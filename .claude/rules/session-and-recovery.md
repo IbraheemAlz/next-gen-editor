@@ -66,20 +66,20 @@ paths:
 - **At most the key the engine died in.** The page keeps every logged command, bounded, until the worker says "stored up to row n" (`log-tail.ts`); that note rides on the next ordinary reply, never in a message of its own. A dying worker's last message brings what it had not stored. `recover()` hands both to the next engine: the rows no storage has, then the commands nobody answered, up to the first one that needs the layout. The command the engine died in is never run again. What is lost is counted (`lostCommands`, the `change-lost` notice).
 - Worker and page number the rows on their own, so they must agree on which commands get one and how many: `isJournalled`, `journalEntry` (`journal-safe.ts`) and `journalRows` are the only places that say so. When a command recorded its tracked changes stands in its row (`recordedAt`, #831), never in one of its own. No row for a font: the page gives every engine its fonts anew. A paste whose HTML only names its pictures (#837) is several rows, which the page cannot spell (`namesPictures`): until they are stored nothing behind it can be handed over.
 - **A real engine dies outside every `try`:** wasm-bindgen runs its futures from a microtask of its own, so the trap is an uncaught error of the worker (`watchForDeath`) and the command is never answered. `armTrap(n, { inside: true })` dies like that, with nothing flushed; `crash()` of the specs flushes the log first.
-- **Only a log that has the whole document carries it.** `storeTail()` says whether it does. Whoever gives up the page or the document on the strength of the log asks it first (`prepareCarryOver`, `recoverPreviousSession`): otherwise the browser asks before the page goes (whoever leaves gets what is stored and is told of the gap, #390), and Recover refuses. Keys that wait for the next engine are in no log either (`typedAhead`, #1273).
+- **Only a log that has the whole document carries it.** `storeTail()` says whether it does. Whoever gives up the page or the document on the strength of the log asks it first (`prepareCarryOver`, `recoverPreviousSession`): otherwise the browser asks before the page goes (whoever leaves gets what is stored and is told of the gap, #390), and Recover refuses. Keys that wait for the next engine are in no log either (`typedAhead`): a page that goes leaves them to the next one (#1273, below).
 - **Typing goes on while the engine starts again.** From the crash until the next engine has its fonts and pages, the keys wait in their queue (`HiddenInput`, `post-order.ts` `hold`), so the ones that need the pages (arrows, Home) work too. Nothing may take the keyboard away meanwhile: the shell is `inert` only behind the first loading screen and the one that says that the start failed, and `TrapOverlay` comes after `PATIENCE_MS` (at once when a second crash follows the first). A spec that asks "did it crash?" listens for `TRAP`, not for the dialog. Whoever was answering a comment does not get the focus in the document: the rest of the answer went over the commented text (their box closes with the engine, #1265).
 
 ## What a page takes along when it goes (issue #1370)
 
-- **A page that is loaded anew or closed leaves the next one its tail** (`page-note.ts`): the rows it knows and what the
-  engine had not come to. The next page goes on with it as after a crash (`LogTail.leave`, `takeUp`, then `handOver`): the
+- **A page that is loaded anew or closed leaves the next one its tail** (`page-note.ts`): the rows it knows, what the
+  engine had not come to, and the keys that had no engine to go to (`PostOrder.ahead`, #1273). The next page goes on with it as after a crash (`LogTail.leave`, `takeUp`, then `handOver`): the
   log says what has run by then, so nothing is run twice.
 - The note stands in `localStorage`, the only storage that has it when the page is gone. It is written at `beforeunload`,
   at `pagehide` and when the page goes out of sight (a phone ends such a page without a word), and taken back when the
   page stays. Never put what has not run into the log itself: a command the engine hangs in would stop every replay.
-- **Whoever looks into the log of a page that is gone calls `takeUpPageNote` first** (the start, the sweep of closed
-  tabs, the worker for a log nobody could read): the log may say that all is saved. The note becomes its `meta` row
-  `page-tail` and shares its fate: archive, restore, end of the session.
+- **Whoever reads the log of a page that is gone reads its note with it** (`notedBeside` in `event-log.ts`): the log may
+  say that all is saved. Nothing is written for that at the start, which may get no answer from the storage. Set aside,
+  the note is the `meta` row `page-tail` of the archived log.
 - Two engines at most get what never ran; then it counts as lost. What stands behind a click cannot be replayed, and of
   what was typed for another document (behind an open) only the number is noted.
 - The note about a document with a password is encrypted without waiting (`sealNow`): with a strip of the key stream made

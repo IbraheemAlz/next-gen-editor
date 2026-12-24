@@ -53,7 +53,6 @@ import {
     restoreArchive,
     saveRendererPref,
     saveRendererStreak,
-    takeUpPageNote,
     type ArchiveInfo,
     type LogStart,
     type RecoveryLog,
@@ -603,8 +602,9 @@ export class EngineClient {
     private logSession: string | undefined;
     /** Issue #1258 - what the page calls the document in the window. */
     private documentName: string | undefined;
-    /** Issue #1370 - the session whose last page's tail this page went on with. */
-    private tailTakenUp: string | undefined;
+    /** Issue #1370 - the session `tail` is about: this page's own, or the one whose
+     *  last page left it. */
+    private tailOf: string | undefined;
     /* The log could not be looked into: nobody knows yet what it holds. */
     private logUnread = false;
     /** Issue #330 — set from the moment the shell is asked to remount a
@@ -689,17 +689,21 @@ export class EngineClient {
     private leaveTail(): boolean {
         /* Whose log it is, is not settled yet: a note there is another page's. */
         if (this.logSession === undefined) return false;
-        const left = this.tail.leave(this.inflightCommands.values());
+        const ahead = this.typedAhead();
+        const unknown = ahead.indexOf(undefined);
+        const typed = (unknown < 0 ? ahead : ahead.slice(0, unknown)) as Command[];
+        const left = this.tail.leave([
+            ...this.inflightCommands.values(),
+            ...typed.map((cmd) => ({ cmd })),
+        ]);
+        left.lost += ahead.length - typed.length;
         /* What is typed behind an open is not about the document in this log. */
         const opens = left.unrun.findIndex(({ cmd }) => commandMeta(cmd.type).new_document);
         const mine = opens < 0 ? left.unrun : left.unrun.slice(0, opens);
-        const waits = this.typedAhead();
         const unsaved =
             !this.mark.clean ||
             mine.some(changesDocument) ||
-            (waits && this.recoveryPending !== undefined);
-        /* Nobody knows what the keys in the queue would have done. */
-        if (waits) left.lost += 1;
+            (unknown >= 0 && this.recoveryPending !== undefined);
         if (this.carriedFromHang) left.firstIsFatal = true;
         if (!unsaved || !hasChanges(left)) {
             this.staysOpen();
@@ -843,9 +847,6 @@ export class EngineClient {
         });
         this.logDb = session?.db ?? PRIMARY_DB;
         setActiveLogDb(this.logDb);
-        await within(ANSWER_MS, 'the last changes', takeUpPageNote()).catch((e: unknown) =>
-            console.warn('[recovery] what the last page left could not be read', e),
-        );
         this.tab = session;
         if (session) this.sweeper = keepSweeping(session, () => this.publishArchive());
         /* Issue #240 — honour a crash loop that spanned reloads / tab
@@ -941,7 +942,7 @@ export class EngineClient {
      *  until then is another one's, or this one's before it could not be read. */
     private newLog(): LogStart {
         const session = newId();
-        this.logSession = session;
+        this.logSession = this.tailOf = session;
         const note = this.logUnread ? readPageNote(this.logDb) : undefined;
         return { session, unread: this.logUnread, ...(note ? { note } : {}) };
     }
@@ -1054,14 +1055,15 @@ export class EngineClient {
         };
     }
 
-    /** Issue #98 - whether keys wait for an engine to go to (`HiddenInput`). They
-     *  are in no log, and a page that goes takes them along. */
-    typedAhead: () => boolean = () => false;
+    /** Issue #98 - the keys that wait for an engine to go to, in their order
+     *  (`HiddenInput`, `PostOrder.ahead`). They are in no log; a page that goes
+     *  leaves them to the next one (#1273). */
+    typedAhead: () => ReadonlyArray<Command | undefined> = () => [];
 
     /** Issue #388 - whether closing the page now would lose edits: the
      *  document differs from the last save and no carry-over is prepared. */
     get hasUnsavedChanges(): boolean {
-        return this.typedAhead() || (!this.mark.clean && !this.carryOverPrepared);
+        return this.typedAhead().length > 0 || (!this.mark.clean && !this.carryOverPrepared);
     }
 
     /** Issue #1370 - whether the engine still has changes to make: the mark is
@@ -1797,8 +1799,8 @@ export class EngineClient {
         if (FROM_ANOTHER_PAGE.has(cause)) this.documentName = recoveryLog.documentName;
         /* Issue #1370 - and what the page that wrote the log had besides: once, or
            it would take the place of what this page has by now. */
-        if (recoveryLog.pageTail && this.tailTakenUp !== recoveryLog.session) {
-            this.tailTakenUp = recoveryLog.session;
+        if (recoveryLog.pageTail && this.tailOf !== recoveryLog.session) {
+            this.tailOf = recoveryLog.session;
             this.tail.takeUp(recoveryLog.pageTail);
             await within(ANSWER_MS, 'the log', dropPageTail()).catch(() => undefined);
             if (turn !== this.recoveryTurn) throw new Error('a newer recovery took over');

@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPostOrder, LONGEST_WAIT_MS, type PostOrder } from './post-order';
+import type { Command } from '../engine/types';
 
 let order: PostOrder;
 let posted: string[];
@@ -112,17 +113,29 @@ describe('createPostOrder', () => {
         expect(order.waiting).toBe(false);
     });
 
-    it('says whether something waits that only this page has (#98)', () => {
+    it('says what waits that only this page has (#98, #1273)', () => {
+        const key = (text: string) => ({ type: 'INSERT_TEXT', text }) as Command;
         order.hold();
-        expect(order.typedAhead, 'nothing was typed').toBe(false);
-        void order.run(send('x'));
-        expect(order.typedAhead).toBe(true);
+        expect(order.ahead, 'nothing was typed').toEqual([]);
+        void order.run(send('x'), key('x'));
+        void order.run(send('cut'));
+        const paste = order.place();
+        void paste.run(send('text'), key('text'));
+        expect(order.ahead).toEqual([key('x'), undefined, key('text')]);
+        paste.leave();
         order.release();
-        expect(order.typedAhead).toBe(false);
-        order.place();
-        expect(order.typedAhead, 'a paste that is read is no text yet').toBe(false);
-        void order.run(send('y'));
-        expect(order.typedAhead).toBe(true);
+        expect(order.ahead).toEqual([]);
+
+        for (const kind of ['place', 'patientPlace'] as const) {
+            const awaited = order[kind]();
+            expect(order.ahead, 'a paste that is read is no text yet').toEqual([]);
+            void order.run(send('y'), key('y'));
+            expect(order.ahead, 'where it goes is not certain yet').toEqual([undefined]);
+            order.hold();
+            awaited.leave();
+            expect(order.ahead).toEqual([key('y')]);
+            order.release();
+        }
     });
 
     it('a paste that is still reading when the engine is back keeps its place (#98)', () => {

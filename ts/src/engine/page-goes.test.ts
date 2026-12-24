@@ -226,11 +226,24 @@ describe('a page that goes while the engine is behind', () => {
 
     it('counts keys that no command was made of yet', async () => {
         const gone = await busyPage();
-        gone.client.typedAhead = () => true;
+        gone.client.typedAhead = () => [undefined];
         gone.goes();
         const next = await openPage();
         await next.start();
         expect(next.client.previousSessions).toMatchObject([{ lastWordsMissing: true }]);
+    });
+
+    it('brings the keys, too, that had no engine to go to (#1273)', async () => {
+        const gone = await busyPage();
+        const keys = [insert('u'), insert('t'), undefined, insert('e')];
+        gone.client.typedAhead = () => keys;
+        gone.goes();
+        const next = await openPage();
+        await next.start();
+        const recover = await next.recovers();
+        expect(texts(recover), 'as far as anybody can say what they are').toBe('Minut');
+        await next.recovered(recover);
+        expect(next.client.lastRecovery).toMatchObject({ lostCommands: 2 });
     });
 
     it('may go again before the next engine is up, and once more: then it is without', async () => {
@@ -306,6 +319,7 @@ describe('a page that stays', () => {
     it('out of sight it goes on with its note as long as the engine is behind', async () => {
         const page = await busyPage();
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        const timed = vi.spyOn(globalThis, 'setTimeout');
         page.shown('hidden');
         const first = note();
         await page.works(1);
@@ -316,7 +330,8 @@ describe('a page that stays', () => {
         FakeWorker.last.onmessage?.({ data: { stored: 3 } });
         vi.advanceTimersByTime(2000);
         expect(note(), 'the log has it all').toBeUndefined();
-        expect(vi.getTimerCount()).toBe(0);
+        const looks = timed.mock.calls.filter(([, ms]) => ms === 2000);
+        expect(looks, 'one is asked for by each that found something').toHaveLength(2);
     });
 });
 

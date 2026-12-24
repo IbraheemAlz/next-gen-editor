@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, documentText, ENGINE_START, settle } from './helpers/editor';
 import { engineWorker } from './helpers/event-log';
+import { aMinuteLater, closeTab } from './helpers/tabs';
 
 /* Issue #1370 - what somebody typed while the editor was still busy is there after
  * the page was loaded anew, or closed. It used to wait in the page alone: the offer
@@ -95,8 +96,8 @@ test('a tab that is closed leaves it to the one beside it', async ({ context }) 
     const closed = await context.newPage();
     await boot(closed);
     await typedWhileBusy(closed);
-    await closed.close({ runBeforeUnload: false });
-    await stays.clock.runFor(61_000);
+    await closeTab(closed, stays);
+    await aMinuteLater(stays);
     await expect(offer(stays)).toBeVisible();
     await recover(stays);
     expect(await documentText(stays)).toBe(`M${TYPED}`);

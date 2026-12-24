@@ -31,54 +31,59 @@ const leave = (session = 'mine', db = log.PRIMARY_DB): void =>
 const tail = async () => (await log.loadRecoveryLog()).pageTail;
 
 describe('the row of a page’s tail', () => {
-    it('is the note, moved: once, and the log is unsaved from then on', async () => {
+    it('is the note, read with the log, which is unsaved with it', async () => {
         expect(await tail()).toBeUndefined();
         leave();
-        await log.takeUpPageNote();
+        expect(await log.inspectActiveLog()).toMatchObject({ clean: false });
         expect(await tail()).toEqual(left);
-        expect(await log.loadCleanMarker()).toBe(false);
-        expect(notes.readPageNote(log.PRIMARY_DB)).toBeUndefined();
-        await log.takeUpPageNote();
-        expect(await tail(), 'a second look changes nothing').toEqual(left);
+        expect(await tail(), 'a look takes nothing away').toEqual(left);
         await log.dropPageTail();
         expect(await tail()).toBeUndefined();
+        expect(await log.inspectActiveLog()).toMatchObject({ clean: true });
     });
 
     it('is never another session’s', async () => {
         leave('of last week');
-        await log.takeUpPageNote();
+        expect(await log.inspectActiveLog()).toMatchObject({ clean: true });
         expect(await tail()).toBeUndefined();
-        expect(await log.loadCleanMarker(), 'and nothing is made of it').toBe(true);
         expect(notes.readPageNote(log.PRIMARY_DB)).toBeUndefined();
     });
 
     it('stays where it is while the log does not answer', async () => {
-        leave();
+        leave('mine', 'engine-log-2');
         const refused = vi.spyOn(IDBFactory.prototype, 'open').mockImplementation(() => {
             throw new DOMException('blocked', 'SecurityError');
         });
-        await expect(log.takeUpPageNote('engine-log-2')).resolves.toBeUndefined();
-        notes.leavePageNote('engine-log-2', 'mine', left, false);
-        await expect(log.takeUpPageNote('engine-log-2')).rejects.toThrow();
+        await expect(log.inspectActiveLog('engine-log-2')).rejects.toThrow();
+        await expect(log.archiveLog('engine-log-2')).rejects.toThrow();
         refused.mockRestore();
         expect(notes.readPageNote('engine-log-2')).toBeDefined();
     });
 
     it('goes into the archive and back with its document, and ends with it', async () => {
         leave();
-        await log.takeUpPageNote();
         const id = await log.archiveLog();
+        expect(notes.readPageNote(log.PRIMARY_DB), 'moved').toBeUndefined();
         await log.openEventLog('doc', 'next');
         expect(await tail(), 'a new session has none').toBeUndefined();
         expect(await log.restoreArchive(id)).toBe(true);
         expect(await tail()).toEqual(left);
+
+        /* The page that brings it back goes, too: what it leaves is the newer one. */
+        const newer = { ...left, tries: 1 };
+        const { session } = await log.loadRecoveryLog();
+        notes.leavePageNote(log.PRIMARY_DB, session!, newer, false);
+        expect(await tail()).toEqual(newer);
+        const again = await log.archiveLog();
+        await log.openEventLog('doc', 'next');
+        expect(await log.restoreArchive(again)).toBe(true);
+        expect(await tail()).toEqual(newer);
     });
 
     it('is content: a log that holds nothing else is worth an offer', async () => {
         await log.openEventLog('doc', 'mine');
         expect(await log.inspectActiveLog()).toMatchObject({ clean: true, hasContent: false });
         leave();
-        await log.takeUpPageNote();
         expect(await log.inspectActiveLog()).toMatchObject({ clean: false, hasContent: true });
     });
 
@@ -87,7 +92,6 @@ describe('the row of a page’s tail', () => {
             await log.openEventLog('doc', 'mine');
             if (words !== undefined) await log.writeFirstWords(words);
             notes.leavePageNote(log.PRIMARY_DB, 'mine', { ...left, unrun }, false);
-            await log.takeUpPageNote();
             const id = await log.archiveLog();
             const entry = (await log.listArchive()).find((e) => e.id === id)!;
             await log.discardArchive(id);

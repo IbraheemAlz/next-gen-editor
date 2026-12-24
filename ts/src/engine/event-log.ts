@@ -412,9 +412,9 @@ export interface LogStart {
  *  could look at are set aside first. */
 export async function startLog(documentId: string, start: LogStart): Promise<void> {
     if (start.unread) {
-        await takeUpPageNote(activeDbName, start.note);
-        const left = await inspectActiveLog();
-        if (left.clean === false && left.hasContent) await archiveLog();
+        const { note } = start;
+        const left = await inspectActiveLog(activeDbName, note);
+        if (left.clean === false && left.hasContent) await archiveLog(activeDbName, { note });
     }
     await openEventLog(documentId, start.session);
     writesFor = start.session;
@@ -617,32 +617,28 @@ export async function loadCleanMarker(): Promise<boolean | undefined> {
     return typeof row?.clean === 'boolean' ? row.clean : undefined;
 }
 
-/** Issue #1370 - what the page of log `name` left behind (`page-note.ts`) moves
- *  into the log, for whoever sets that aside or brings it back. Before anybody
- *  looks into the log of a page that is gone: it may say that all is saved, and
- *  hold nothing of what was typed. */
-export async function takeUpPageNote(
-    name: string = activeDbName,
+/** Issue #1370 - what the page of log `name` noted when it went (`page-note.ts`),
+ *  if the log, whose `document` row this is, is still that page's. Whoever reads a
+ *  log asks for it: the log may say that all is saved, and hold nothing of what was
+ *  typed. */
+function notedBeside(
+    name: string,
+    document: unknown,
     note: PageNote | undefined = readPageNote(name),
-): Promise<void> {
-    if (note === undefined) return;
+): PageTailRow | undefined {
+    if (note === undefined) return undefined;
     const { session, ...tail } = note;
-    const db = await getDb(name);
-    const tx = db.transaction('meta', 'readwrite');
-    const meta = tx.objectStore('meta');
-    const whose = meta.get('document');
-    whose.onsuccess = () => {
-        if ((whose.result as { session?: string } | undefined)?.session !== session) return;
-        meta.put({ id: PAGE_TAIL_ID, ...tail } satisfies PageTailRow);
-        meta.put({ id: CLEAN_ID, clean: false, at: tail.at } satisfies CleanRow);
-    };
-    await txDone(tx);
+    if ((document as { session?: string } | undefined)?.session === session) {
+        return { id: PAGE_TAIL_ID, ...tail };
+    }
     dropPageNote(name);
+    return undefined;
 }
 
 /** It has been taken into a recovery, which may not come to its end: the next one
  *  goes without, or with what the page of this one leaves. */
 export async function dropPageTail(): Promise<void> {
+    dropPageNote(activeDbName);
     const db = await getDb();
     const tx = db.transaction('meta', 'readwrite');
     tx.objectStore('meta').delete(PAGE_TAIL_ID);
@@ -650,18 +646,23 @@ export async function dropPageTail(): Promise<void> {
 }
 
 /** Look at the active log WITHOUT touching it (boot, before `INIT`). */
-export async function inspectActiveLog(name: string = activeDbName): Promise<ActiveLogStatus> {
+export async function inspectActiveLog(
+    name: string = activeDbName,
+    note?: PageNote,
+): Promise<ActiveLogStatus> {
     const db = await getDb(name);
     const tx = db.transaction(['commands', 'snapshots', 'meta'], 'readonly');
     const cmds = tx.objectStore('commands').count();
     const snaps = tx.objectStore('snapshots').count();
     const tails = tx.objectStore('meta').count(PAGE_TAIL_ID);
+    const document = tx.objectStore('meta').get('document');
     const marker = tx.objectStore('meta').get(CLEAN_ID);
     await txDone(tx);
     const row = marker.result as Partial<CleanRow> | undefined;
+    const noted = notedBeside(name, document.result, note) !== undefined;
     return {
-        clean: typeof row?.clean === 'boolean' ? row.clean : undefined,
-        hasContent: cmds.result + snaps.result + tails.result > 0,
+        clean: noted ? false : typeof row?.clean === 'boolean' ? row.clean : undefined,
+        hasContent: noted || cmds.result + snaps.result + tails.result > 0,
         at: typeof row?.at === 'number' ? row.at : undefined,
     };
 }
@@ -695,6 +696,9 @@ export interface ArchiveLogOptions {
     empty?: boolean;
     /** Issue #443 - when the page of a tab that is gone was last there. */
     closedAt?: number;
+    /** Issue #1370 - what the last page of `source` noted, for the worker, which
+     *  cannot read it itself. */
+    note?: PageNote | undefined;
 }
 
 /** The latest closed first. */
@@ -735,9 +739,11 @@ export async function archiveLog(
     const snapReq = read.objectStore('snapshots').getAll();
     const pkgReq = read.objectStore('packages').getAll();
     const metaReqs = ARCHIVED_META_IDS.map((id) => read.objectStore('meta').get(id));
+    const documentReq = read.objectStore('meta').get('document');
     const restoredReq = read.objectStore('meta').get(RESTORED_ID);
     await txDone(read);
     const commands = cmdReq.result as CommandRow[];
+    const noted = notedBeside(source, documentReq.result, opts.note);
     const now = Date.now();
     const row: ArchiveRow = {
         id: `a-${newId()}`,
@@ -751,6 +757,8 @@ export async function archiveLog(
         packages: pkgReq.result as PackageRow[],
         meta: metaReqs
             .map((r) => r.result as Record<string, unknown> | undefined)
+            .filter((r) => noted === undefined || r?.['id'] !== PAGE_TAIL_ID)
+            .concat(noted && { ...noted })
             .filter((r): r is Record<string, unknown> => r !== undefined),
     };
     const primary = await getDb(PRIMARY_DB);
@@ -803,6 +811,7 @@ export async function archiveLog(
         if (gaveWay > 0 && !row.replaced) store.put({ ...row, gaveWay });
     };
     await txDone(write);
+    if (noted) dropPageNote(source);
     return row.id;
 }
 
@@ -1287,6 +1296,8 @@ export async function loadRecoveryLog(): Promise<RecoveryLog> {
     const tailReq = tx.objectStore('meta').get(PAGE_TAIL_ID);
     const pkgReq = tx.objectStore('packages').getAll();
     await txDone(tx);
+    const left =
+        notedBeside(activeDbName, documentReq.result) ?? (tailReq.result as PageTailRow | undefined);
     const documentName = await textOf(nameReq.result);
     /* getAll() yields rows in ascending seq order. */
     const commandRows = cmdReq.result as CommandRow[];
@@ -1353,9 +1364,7 @@ export async function loadRecoveryLog(): Promise<RecoveryLog> {
         journalGapSeqs: (gapReq.result as JournalGapRow | undefined)?.seqs ?? [],
         session: (documentReq.result as { session?: string } | undefined)?.session,
         ...(documentName === undefined ? {} : { documentName }),
-        ...(tailReq.result === undefined
-            ? {}
-            : { pageTail: await openTail(tailReq.result as PageTailRow) }),
+        ...(left === undefined ? {} : { pageTail: await openTail(left) }),
     };
 }
 

@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, documentText, settle } from './helpers/editor';
 import { eventLog } from './helpers/event-log';
+import { aMinuteLater, closeTab } from './helpers/tabs';
 
 /* Issue #443 - what was typed in a tab that is gone is offered where the user is.
  * It used to wait until another tab started, and a tab that had just crashed passed
@@ -33,11 +34,10 @@ test('a closed tab is offered in the one beside it, which nobody loaded again', 
     const closed = await context.newPage();
     await boot(closed);
     await typed(closed, 'closed by mistake');
-    await closed.close({ runBeforeUnload: false });
+    await closeTab(closed, stays);
     await expect(offer(stays)).toHaveCount(0);
 
-    /* Its look comes once a minute. */
-    await stays.clock.runFor(61_000);
+    await aMinuteLater(stays);
     await expect(offer(stays)).toBeVisible();
     await recover(stays);
     expect(await documentText(stays)).toBe('closed by mistake');
@@ -54,8 +54,8 @@ test('the first tab, too, whose log every start looks at: one offer, in one tab'
     await stays.clock.install();
     await boot(stays);
     await expect(offer(stays)).toHaveCount(0);
-    await first.close({ runBeforeUnload: false });
-    await stays.clock.runFor(61_000);
+    await closeTab(first, stays);
+    await aMinuteLater(stays);
     await expect(offer(stays)).toBeVisible();
 
     /* Decided here: the next tab finds nothing. */

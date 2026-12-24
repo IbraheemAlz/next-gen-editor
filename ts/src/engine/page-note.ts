@@ -8,9 +8,9 @@
  * write begun by a page that goes nobody knows whether it arrives. Under the name
  * of the log it belongs to (one tab, one log, one note), and never in the log
  * itself: the engine may still run the same commands, and its own rows are the
- * better ones. The next page that looks into that log moves the note there
- * (`takeUpPageNote`), and brings the document back as after a crash: the log says
- * which of the commands have run, so none is run twice.
+ * better ones. Whoever reads that log reads the note with it (`notedBeside`), and
+ * brings the document back as after a crash: the log says which of the commands have
+ * run, so none is run twice.
  *
  * While the document has a password the note is encrypted (`sealNow`). Of what does
  * not fit only the number is left.

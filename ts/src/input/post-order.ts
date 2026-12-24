@@ -11,7 +11,9 @@
  * ahead, and the paste goes where the caret is by then.
  *
  * Issue #98 — and all of it waits while there is no engine to post to (`hold`):
- * it crashed, and somebody who is typing does not stop for that. */
+ * it crashed, and somebody who is typing does not stop for that. Issue #1273 — a
+ * page that goes away then takes along what waits (`ahead`). */
+import type { Command } from '../engine/types';
 
 /** How long a place that nothing came to keeps the others waiting. */
 export const LONGEST_WAIT_MS = 2_000;
@@ -20,15 +22,17 @@ type Post<T> = () => Promise<T>;
 
 /** A place in the order. */
 export interface Place {
-    /** Post here: at once when nothing in front is still awaited. */
-    run<T>(post: Post<T>): Promise<T>;
+    /** Post here: at once when nothing in front is still awaited. `cmd`: what is
+     *  posted, where that is one command. */
+    run<T>(post: Post<T>, cmd?: Command): Promise<T>;
     /** Nothing more comes here: whatever waits behind it goes. */
     leave(): void;
 }
 
 export interface PostOrder {
-    /** Post now, or behind the paste that is still reading. */
-    run<T>(post: Post<T>): Promise<T>;
+    /** Post now, or behind the paste that is still reading. `cmd`: as in
+     *  {@link Place.run}. */
+    run<T>(post: Post<T>, cmd?: Command): Promise<T>;
     /** Take a place now, to post in it later. */
     place(): Place;
     /** Post nothing until `release`; everything keeps its order. */
@@ -39,12 +43,15 @@ export interface PostOrder {
     /** Issue #259 — a place the others wait behind however long it takes: for
      *  another document that is on its way. Somebody has to leave it. */
     patientPlace(): Place;
-    /** Whether posts do wait: nothing but this page has what was typed then. */
-    readonly typedAhead: boolean;
+    /** The posts that wait, in their order: nothing but this page has them.
+     *  `undefined`: nobody can say what it would do to this document. It is more
+     *  than one command, or stands behind a paste that is still being read or
+     *  another document that is on its way. */
+    readonly ahead: ReadonlyArray<Command | undefined>;
 }
 
 interface Row {
-    readonly posts: Array<() => void>;
+    readonly posts: Array<{ go: () => void; cmd: Command | undefined }>;
     open: boolean;
 }
 
@@ -57,17 +64,17 @@ export function createPostOrder(longestWait = LONGEST_WAIT_MS): PostOrder {
     const go = (): void => {
         if (held) return;
         for (let row = rows[0]; row !== undefined; row = rows[0]) {
-            for (const post of row.posts.splice(0)) post();
+            for (const post of row.posts.splice(0)) post.go();
             if (row.open) return;
             rows.shift();
         }
     };
-    const add = <T>(row: Row, post: Post<T>): Promise<T> => {
+    const add = <T>(row: Row, post: Post<T>, cmd: Command | undefined): Promise<T> => {
         const inOrder = rows.includes(row);
         if (!held && (rows[0] === row || !inOrder)) return post();
         if (!inOrder) rows.push(row);
         return new Promise<T>((resolve, reject) => {
-            row.posts.push(() => void post().then(resolve, reject));
+            row.posts.push({ go: () => void post().then(resolve, reject), cmd });
         });
     };
 
@@ -75,7 +82,7 @@ export function createPostOrder(longestWait = LONGEST_WAIT_MS): PostOrder {
         const row: Row = { posts: [], open: true };
         rows.push(row);
         return {
-            run: (post) => add(row, post),
+            run: (post, cmd) => add(row, post, cmd),
             leave() {
                 if (!row.open) return;
                 row.open = false;
@@ -88,8 +95,11 @@ export function createPostOrder(longestWait = LONGEST_WAIT_MS): PostOrder {
         get waiting() {
             return held || rows.length > 0;
         },
-        get typedAhead() {
-            return rows.some((row) => row.posts.length > 0);
+        get ahead() {
+            const first = rows.findIndex((row) => row.open);
+            return rows.flatMap(({ posts }, i) =>
+                posts.map(({ cmd }) => (first < 0 || i <= first ? cmd : undefined)),
+            );
         },
         hold() {
             held = true;
@@ -98,11 +108,11 @@ export function createPostOrder(longestWait = LONGEST_WAIT_MS): PostOrder {
             held = false;
             go();
         },
-        run(post) {
+        run(post, cmd) {
             if (!held && rows.length === 0) return post();
             const row: Row = { posts: [], open: false };
             rows.push(row);
-            return add(row, post);
+            return add(row, post, cmd);
         },
         place() {
             const place = open();

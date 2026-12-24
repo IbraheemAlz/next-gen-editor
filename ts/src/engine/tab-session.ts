@@ -48,7 +48,6 @@ import {
     listSecondaryDbs,
     noteGaveWay,
     restoreArchive,
-    takeUpPageNote,
     type ArchiveInfo,
 } from './event-log';
 import { dropPageNote } from './page-note';
@@ -497,7 +496,6 @@ async function sweepWhile(
     for (const log of gone) {
         if (turn.over) return 0;
         try {
-            await takeUpPageNote(log.name);
             const status = await inspectActiveLog(log.name);
             const unsaved = status.clean === false && status.hasContent;
             if (unsaved && (await isLogReadable(log.name))) {

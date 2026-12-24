@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, documentText, ribbonTool, settle } from './helpers/editor';
+import { boot, documentText, ENGINE_START, ribbonTool, settle } from './helpers/editor';
 import { cancelNextQuestion, crash, holdNextEngine } from './helpers/event-log';
 
 /* Issue #98 - nobody stops typing because the engine crashed.
@@ -51,6 +51,23 @@ test('what is typed while the engine starts again goes where it belongs', async 
     await expect(page.locator('.nge-recovery-banner')).toContainText('Your last change was lost');
 });
 
+test('a page that is loaded anew meanwhile takes it along (#1273)', async ({ page }) => {
+    await boot(page);
+    await typeAndCrash(page);
+    await page.keyboard.type('two, threee');
+    await page.keyboard.press('Backspace');
+    page.once('dialog', (question) => void question.accept());
+    await page.reload();
+    const offer = page.locator('[data-kind="previous-session"]');
+    await expect(offer).toBeVisible({ timeout: ENGINE_START });
+    await offer.getByRole('button', { name: 'Recover' }).click();
+    await page.waitForFunction(() => (window as any).__recovered === true, undefined, {
+        timeout: ENGINE_START,
+    });
+    expect(await documentText(page)).toBe('One two, three');
+    await expect(page.locator('.nge-recovery-banner')).toContainText('Your last change was lost');
+});
+
 test('when it takes long the crash dialog comes, and what was typed until then stays', async ({
     page,
 }) => {
@@ -60,7 +77,7 @@ test('when it takes long the crash dialog comes, and what was typed until then s
     await page.keyboard.type('two');
     await page.clock.fastForward(10_000);
     await expect(page.getByRole('button', { name: 'Reload engine' })).toBeFocused();
-    /* No log has what waits: a page that goes would take it along. */
+    /* No log has what waits, so the browser asks. */
     const question = cancelNextQuestion(page);
     await page.getByRole('button', { name: /Reload page/ }).click();
     expect(await question).toBe('beforeunload');
