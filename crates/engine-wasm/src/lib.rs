@@ -11895,14 +11895,16 @@ impl Engine {
         }
         /* Issue #47 — by what the page shows; the command it becomes edits
         the stored document. */
+        let recorded = self.tracking_changes;
         self.decide_on_page(
-            |e| e.tab_key_command(cmd),
+            |e| e.tab_key_command(cmd, recorded),
             |_, way, cmd| way.level_command(cmd),
         )
     }
 
-    /// [`Self::resolve_tab_key`] in the document in front.
-    fn tab_key_command(&self, cmd: Command) -> Command {
+    /// [`Self::resolve_tab_key`] in the document in front. `recorded`: what the
+    /// key changes has to be on the record.
+    fn tab_key_command(&self, cmd: Command, recorded: bool) -> Command {
         let Command::TabKey { shift } = cmd else {
             return cmd;
         };
@@ -11956,7 +11958,10 @@ impl Engine {
         };
         if at_item_start {
             if !shift {
+                /* What a list says of its levels is on no record (#1403), so
+                under review the item goes a level on, as with Ctrl+M. */
                 let first = collapsed
+                    && !recorded
                     && self.with_selection_doc(|d| {
                         d.level_key_moves_list(&bridge_to_engine_path(start.path.clone()))
                     });
