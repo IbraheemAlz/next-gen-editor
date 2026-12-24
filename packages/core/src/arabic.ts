@@ -596,6 +596,10 @@ export const ARABIC: Words = {
     'The ruler above the page: indents and tab stops':
         'المسطرة فوق الصفحة: المسافات البادئة وعلامات الجدولة',
     Ruler: 'المسطرة',
+    'Formatting Marks': 'علامات التنسيق',
+    'Show or hide the formatting marks': 'إظهار علامات التنسيق أو إخفاؤها',
+    'Breaks, spaces, tabs and paragraph ends on the page; never printed':
+        'الفواصل والمسافات وعلامات الجدولة ونهايات الفقرات على الصفحة؛ ولا تُطبع أبدًا',
     Light: 'فاتح',
     Dark: 'داكن',
     'Same as system': 'مثل النظام',
@@ -2471,7 +2475,6 @@ export const ARABIC: Words = {
     Tilde: 'تيلدا',
     Dot: 'نقطة',
     'Two dots': 'نقطتان',
-    Arrow: 'سهم',
     Overbar: 'خط علوي',
     Underbar: 'خط سفلي',
     'Brace above, with text': 'حاصرة علوية مع نص',
@@ -2594,6 +2597,8 @@ export const ENGINE_ARABIC: Words = {
     'Page {n}': 'الصفحة {n}',
     'Field codes shown': 'تظهر الآن رموز الحقول',
     'Field results shown': 'تظهر الآن نتائج الحقول',
+    'Formatting marks shown': 'تظهر الآن علامات التنسيق',
+    'Formatting marks hidden': 'لا تظهر الآن علامات التنسيق',
     'Field code updated': 'تم تحديث رمز الحقل',
     'Fields are up to date': 'الحقول محدّثة',
     'Fields updated': 'تم تحديث الحقول',

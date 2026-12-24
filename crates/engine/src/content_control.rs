@@ -229,7 +229,7 @@ pub(crate) struct Head<'a> {
 impl<'a> Head<'a> {
     /// `None` when the bytes do not open a `<w:sdt>` (the same transport
     /// carries `<w:customXml>`, `<w:smartTag>` and `mc:AlternateContent`).
-    fn parse(xml: &'a [u8]) -> Option<Self> {
+    pub(crate) fn parse(xml: &'a [u8]) -> Option<Self> {
         if !is_control(xml) {
             return None;
         }
@@ -260,6 +260,11 @@ impl<'a> Head<'a> {
 
     pub(crate) fn child(&self, of: usize, name: &[u8]) -> Option<usize> {
         self.children(of).find(|&i| self.name(i) == name)
+    }
+
+    /// The children of `<w:sdtPr>`.
+    pub(crate) fn props(&self) -> impl Iterator<Item = usize> + '_ {
+        self.pr.into_iter().flat_map(|pr| self.children(pr))
     }
 
     /// A direct child of `<w:sdtPr>`.
@@ -372,6 +377,19 @@ pub struct ListEntry {
     pub value: String,
 }
 
+/// `<w:storeMappedDataAs>`: how a date control's day stands in the data part
+/// it is bound to (issue #1190).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StoredDate {
+    /// As the control shows it; so without the element too.
+    #[default]
+    Text,
+    /// `2026-12-24`
+    Date,
+    /// `2026-12-24T00:00:00`
+    DateTime,
+}
+
 /// `<w:date>`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DateSpec {
@@ -383,6 +401,7 @@ pub struct DateSpec {
     pub language: String,
     /// `<w:calendar>`.
     pub calendar: DateCalendar,
+    pub stored_as: StoredDate,
 }
 
 /// What a control is.
@@ -459,7 +478,7 @@ fn parse_hex_color(v: &str) -> Option<[u8; 3]> {
 }
 
 /// `2026-12-24T00:00:00Z` → `(2026, 12, 24)`.
-fn parse_full_date(v: &str) -> Option<(i32, u32, u32)> {
+pub(crate) fn parse_full_date(v: &str) -> Option<(i32, u32, u32)> {
     let mut parts = v.split('T').next()?.splitn(3, '-');
     let y = parts.next()?.parse().ok()?;
     let m = parts.next()?.parse().ok()?;
@@ -612,6 +631,11 @@ impl Head<'_> {
                         },
                         language: val(b"lid"),
                         calendar: DateCalendar::from_token(&val(b"calendar")),
+                        stored_as: match val(b"storeMappedDataAs").as_str() {
+                            "date" => StoredDate::Date,
+                            "dateTime" => StoredDate::DateTime,
+                            _ => StoredDate::Text,
+                        },
                     })
                 }
                 b"picture" => ControlKind::Picture,
@@ -1181,6 +1205,24 @@ fn walk_table<'a>(
             cell_pos(r, row.cells.len() - 1, true)
         });
     }
+}
+
+/// The controls of the story `blocks` whose opener `pick` takes, each with
+/// that opener, in the order they open.
+pub(crate) fn controls_where<'a>(
+    blocks: &[&'a Block],
+    pick: &dyn Fn(&[u8]) -> bool,
+) -> Vec<(PlacedControl, &'a [u8])> {
+    let mut found = Vec::new();
+    let all = Reach::default();
+    walk(blocks.iter().copied(), all, &mut Vec::new(), &mut found);
+    let picked = found.into_iter().filter(|f| pick(f.xml));
+    picked
+        .filter_map(|f| {
+            let xml = f.xml;
+            Some((f.place()?, xml))
+        })
+        .collect()
 }
 
 /// `a <= b` in document order.

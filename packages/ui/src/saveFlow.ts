@@ -29,7 +29,7 @@
  * Without a DOM or an engine, so that it is unit-tested with a file that is not
  * there.
  */
-import type { Event, FileSave } from '@nge/core';
+import { isSaveRepair, type Event, type FileSave } from '@nge/core';
 import { copyName, type ConflictAnswer, type FileConflict } from './fileConflict';
 import {
     isSameVersion,
@@ -77,9 +77,10 @@ export type SaveOutcome =
       };
 
 export interface SaveFlowDeps {
-    /** The engine's document as .docx, for a file still to be written.
-     *  Rejects when the editor restarts under it. */
-    forFile(): Promise<FileSave>;
+    /** The engine's document as the kind of file `name` says (issue #1193),
+     *  for one still to be written. Rejects when the editor restarts under
+     *  it. */
+    forFile(name: string): Promise<FileSave>;
     /** The browser's own "save as" box, in the folder of `beside`; absent
      *  where there is none. */
     askPlace?: ((suggestedName: string, beside?: DiskFile) => Promise<DiskFile>) | undefined;
@@ -357,7 +358,7 @@ export function createSaveFlow(deps: SaveFlowDeps): SaveFlow {
         try {
             let save: FileSave;
             try {
-                save = await deps.forFile();
+                save = await deps.forFile(file.name);
             } catch {
                 return RESTARTED;
             }
@@ -455,4 +456,4 @@ function answered(evt: Event): SaveOutcome | undefined {
 }
 
 const repaired = (evt: Event): boolean =>
-    evt.type === 'DOCUMENT_SAVED' && (evt.notes?.length ?? 0) > 0;
+    evt.type === 'DOCUMENT_SAVED' && (evt.notes ?? []).some(isSaveRepair);

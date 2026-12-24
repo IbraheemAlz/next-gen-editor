@@ -164,7 +164,7 @@ test.fixme('italic switched off again is no formatting, so a style can still mak
     expect((await said(page)).document).toEqual(['P: "one "<i iCs>"two"<>" three"']);
 });
 
-test.fixme('Tab over several selected paragraphs indents them (#1109)', async ({ page }) => {
+test('Tab over several selected paragraphs indents them (#1109)', async ({ page }) => {
     await boot(page);
     await openBody(page, para('one') + para('two') + para('three'));
     await keys('Shift+ArrowDown', 'Shift+End', 'Tab')(page);

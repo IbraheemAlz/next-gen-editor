@@ -7,16 +7,18 @@ use crate::error::DocxError;
 use crate::error::WriteNote;
 use crate::gone_parts::{GoneParts, Rewritten};
 #[cfg(test)]
-use crate::opc::archive::{DOC_XML, RELS_XML};
-use crate::opc::archive::{DocxArchive, root_attributes};
+use crate::opc::archive::RELS_XML;
+use crate::opc::archive::{DOC_XML, DocxArchive, root_attributes};
 use crate::opc::brought::Brought;
 use crate::opc::rows::{
     CONTENT_TYPES_PART, EMPTY_RELS_XML, NewRel, NewType, RelIds, add_content_types,
     add_relationships,
 };
+use crate::opc::signature;
 use crate::opc::splice::{
     NUMBERING_CONTENT_TYPE, NUMBERING_REL_TYPE, STYLES_CONTENT_TYPE, STYLES_REL_TYPE,
 };
+use crate::opc::word_file::{self, WordFile};
 use crate::parts::document::parse_sect_pr_fragment;
 use crate::parts::footnotes::emit_note_pr;
 use crate::parts::omml;
@@ -34,6 +36,7 @@ use crate::schema::drawing_patch::{
     is_current as drawing_is_current, patch_drawing, source_rect, transform_attrs,
 };
 use crate::schema::grab_bag::fragment_qname;
+use crate::schema::personal_info::{self, signature_of};
 use crate::schema::source_markup::{
     adopt_source_children, adopt_source_rpr_children, attrs_xml, text_needs_preserve, unread_twin,
 };
@@ -42,10 +45,10 @@ use engine::char_styles::{CharacterStyle, DEFAULT_CHARACTER_STYLE, builtin_chara
 use engine::tab_stops;
 use engine::text_ground::highlight_name;
 use engine::{
-    Alignment, Block, BorderStroke, CellBorders, CellWidth, DocumentTree, Field, FontFamily,
-    Hyperlink, InlineKind, InlineObject, LineHeight, ParaProperties, Paragraph, PathStep, Revision,
-    RevisionKind, RowHeight, SourceMarkup, SourcePPr, SourceRun, SpanStyle, TabStop, Table,
-    TableCell, TableRow, TextDirection, UnderlineStyle, VMergeRole,
+    Alignment, Block, BorderStroke, COMMENT_MARK_STYLE, CellBorders, CellWidth, DocumentTree,
+    Field, FontFamily, Hyperlink, InlineKind, InlineObject, LineHeight, ParaProperties, Paragraph,
+    PathStep, Revision, RevisionKind, RowHeight, SourceMarkup, SourcePPr, SourceRun, SpanStyle,
+    TabStop, Table, TableCell, TableRow, TextDirection, UnderlineStyle, VMergeRole,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
@@ -55,6 +58,10 @@ use zip::write::{SimpleFileOptions, ZipWriter};
 /// Issue #295 — package-unique tracked-change annotation ids.
 #[path = "writer_revision_ids.rs"]
 mod revision_ids;
+
+/// Issue #1129 — one drawing, one number.
+#[path = "writer_drawing_ids.rs"]
+pub(crate) mod drawing_ids;
 
 /// Issue #384 — the paragraph regenerator measured on clean paragraphs.
 #[path = "writer_regen_check.rs"]
@@ -108,7 +115,7 @@ mod wrapper_sides;
 mod comments;
 
 use change_tags::ChangeTags;
-use links::{LinkIds, any_paragraph, has_external_link, open_hyperlink};
+use links::{LinkIds, any_paragraph, has_link_row, open_hyperlink};
 use roots::RootAttrs;
 
 /// Standard OOXML document namespace boilerplate (matches what Word emits).
@@ -164,7 +171,7 @@ fn paragraph_has_image(p: &Paragraph) -> bool {
 /// or the trailing body section) references a header/footer part. The
 /// emitted `<w:headerReference r:id>` needs `xmlns:r` at the root — and
 /// so do the passthrough bytes of a CLEAN marker paragraph whose
-/// `source_xml` carries the reference, mirroring [`has_external_link`]'s
+/// `source_xml` carries the reference, mirroring [`has_link_row`]'s
 /// dirty-or-not rationale. Markers are top-level-only, so no cell
 /// descent.
 fn doc_has_section_hf_refs(doc: &DocumentTree) -> bool {
@@ -798,8 +805,8 @@ fn character_styles_to_write(doc: &DocumentTree) -> BTreeMap<String, Cow<'_, Cha
         .map(|(id, style)| (id.clone(), Cow::Borrowed(style)))
         .collect();
     let mut named = doc.named_character_styles();
-    if !doc.comment_defs.is_empty() {
-        named.insert("CommentReference");
+    if !doc.comment_defs.is_empty() && doc.char_style_answering_to(COMMENT_MARK_STYLE).is_none() {
+        named.insert(COMMENT_MARK_STYLE);
     }
     let default = doc.default_char_style_id();
     let parent = default.as_deref().unwrap_or(DEFAULT_CHARACTER_STYLE);
@@ -1565,7 +1572,7 @@ impl Drop for AgainstSourceScope {
 
 /// `true` inside [`write_docx`] (see [`WRITE_AGAINST_SOURCE`]); `false` in
 /// [`build_minimal_docx`].
-fn source_bytes_trusted() -> bool {
+pub(crate) fn source_bytes_trusted() -> bool {
     WRITE_AGAINST_SOURCE.with(|c| c.get())
 }
 
@@ -2234,7 +2241,7 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
     hyperlink open emits *before* the revision open at any shared
     boundary and the hyperlink close emits *after* the revision close —
     the reverse of the field/revision relationship above. */
-    let mut sorted_hyperlinks: Vec<&Hyperlink> = para.hyperlinks.iter().collect();
+    let mut sorted_hyperlinks: Vec<&Hyperlink> = links::link_elements(para).collect();
     engine::sort::by(&mut sorted_hyperlinks, |a, b| {
         a.start.cmp(&b.start).then(b.end.cmp(&a.end))
     });
@@ -2451,7 +2458,10 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
         {
             match form_field_xml(obj, in_del) {
                 Some(runs) => out.push_str(&runs),
-                None => emit_inline_object(obj, &style_at(lo), src, out, hyperlink_rel_map),
+                None => {
+                    let own_link = links::own_link_row(para, obj.at, hyperlink_rel_map);
+                    emit_inline_object(obj, &style_at(lo), src, out, hyperlink_rel_map, own_link);
+                }
             }
             /* Skip to the byte after the anchor's UTF-8 length — the
             object consumes the full anchor character. The cut set
@@ -2648,9 +2658,7 @@ fn wrapping_revisions(para: &Paragraph) -> Vec<Revision> {
     if !para.revisions.iter().any(|r| r.kind.wraps_text()) {
         return Vec::new();
     }
-    let mut edges: Vec<u32> = para
-        .hyperlinks
-        .iter()
+    let mut edges: Vec<u32> = links::link_elements(para)
         .filter(|h| h.start < h.end)
         .flat_map(|h| [h.start, h.end])
         .collect();
@@ -2685,8 +2693,7 @@ fn wrapping_revisions(para: &Paragraph) -> Vec<Revision> {
 fn wrapper_ranges(para: &Paragraph) -> Vec<(usize, usize)> {
     let len = para.text.len();
     let clamp = |a: u32, b: u32| ((a as usize).min(len), (b as usize).min(len));
-    para.hyperlinks
-        .iter()
+    links::link_elements(para)
         .map(|h| clamp(h.start, h.end))
         .chain(
             wrapping_revisions(para)
@@ -3237,7 +3244,7 @@ fn simple_field_nests(f: &Field, para: &Paragraph) -> bool {
     let outer_ok = |ws: u32, we: u32| {
         ws >= we || we <= fs || ws >= fe || (ws <= fs && fe <= we) || (fs < ws && we < fe)
     };
-    para.hyperlinks.iter().all(|h| outer_ok(h.start, h.end))
+    links::link_elements(para).all(|h| outer_ok(h.start, h.end))
         && para
             .revisions
             .iter()
@@ -3330,13 +3337,20 @@ fn run_leaf_element(ch: char) -> Option<&'static str> {
 /// anchor for `InlineObject` in a paragraph's `text`).
 const OBJECT_REPLACE_UTF8: &str = "\u{FFFC}";
 
+/// `own_link`: the relationship and the address of the link the object has
+/// itself (issue #894); its bytes are written to say so.
 fn emit_inline_object(
     obj: &InlineObject,
     style: &SpanStyle,
     src: Option<RunSource<'_>>,
     out: &mut String,
     hyperlink_rel_map: &LinkIds,
+    own_link: Option<(&str, &str)>,
 ) {
+    let linked = |xml: Cow<'_, str>| {
+        let changed = own_link.and_then(|(row, address)| engine::with_link_row(&xml, row, address));
+        changed.unwrap_or_else(|| xml.into_owned())
+    };
     match &obj.kind {
         /* Issue #83 — a text box re-emits its container: verbatim when
         clean, story-regenerated when dirty, synthesized when engine-
@@ -3354,6 +3368,7 @@ fn emit_inline_object(
                 emit_blocks(blocks, o, hyperlink_rel_map);
             };
             open_source_run(style, src, out);
+            let start = out.len();
             /* Issue #578 — a box an importer made that is more than a plain
             rectangle: its shape, or the group it stands in. */
             let drawn = obj
@@ -3369,6 +3384,7 @@ fn emit_inline_object(
                     crate::parts::textbox::container_xml(obj, story, &emit_story)
                 }),
             );
+            drawing_ids::mint(obj, out, start);
             out.push_str("</w:r>");
         }
         InlineKind::Image {
@@ -3392,7 +3408,7 @@ fn emit_inline_object(
                 && current(bytes)
             {
                 open_source_run(style, src, out);
-                out.push_str(&String::from_utf8_lossy(bytes));
+                out.push_str(&linked(String::from_utf8_lossy(bytes)));
                 out.push_str("</w:r>");
                 return;
             }
@@ -3407,7 +3423,7 @@ fn emit_inline_object(
                 .filter(|p| current(p.as_bytes()))
             {
                 open_source_run(style, src, out);
-                out.push_str(&patched);
+                out.push_str(&linked(patched.into()));
                 out.push_str("</w:r>");
                 return;
             }
@@ -3429,7 +3445,9 @@ fn emit_inline_object(
                 };
                 if let Some(xml) = xml {
                     open_source_run(style, src, out);
-                    out.push_str(&xml);
+                    let start = out.len();
+                    out.push_str(&linked(xml.into()));
+                    drawing_ids::mint(obj, out, start);
                     out.push_str("</w:r>");
                 }
                 return;
@@ -3443,9 +3461,10 @@ fn emit_inline_object(
             }
             /* Issue #896 — a drawing made here says what the picture said
             about itself before: its description, the decorative mark. */
-            let doc_pr = obj.doc_pr_xml();
+            let doc_pr = linked(obj.doc_pr_xml());
             let doc_pr = fam(&doc_pr);
             let size = (*width_emu, *height_emu);
+            let start = out.len();
             match obj.anchor.as_deref() {
                 /* Issue #69 — a floating picture is a `<wp:anchor>` run. */
                 Some(anchor) => {
@@ -3457,6 +3476,7 @@ fn emit_inline_object(
                 }
                 None => emit_image_drawing(rel_id, size, framing, &doc_pr, style, out),
             }
+            drawing_ids::mint(obj, out, start);
         }
         InlineKind::FootnoteRef {
             id,
@@ -3563,7 +3583,7 @@ pub(crate) fn object_runs(
         },
     );
     let mut out = String::new();
-    emit_inline_object(object, &SpanStyle::default(), None, &mut out, &ids);
+    emit_inline_object(object, &SpanStyle::default(), None, &mut out, &ids, None);
     let addresses = rows
         .into_iter()
         .map(|r| (r.id.into_owned(), r.target.into_owned()));
@@ -4450,14 +4470,15 @@ fn empty_track_change(rev: &Revision, tag: &[u8]) -> String {
     s.push_str(" w:id=\"");
     s.push_str(&revision_ids::token(rev.id));
     s.push('"');
-    if !rev.author.is_empty() {
+    let (author, date) = signature_of(rev);
+    if !author.is_empty() {
         s.push_str(" w:author=\"");
-        push_escaped_attr(&rev.author, &mut s);
+        push_escaped_attr(author, &mut s);
         s.push('"');
     }
-    if !rev.date.is_empty() {
+    if !date.is_empty() {
         s.push_str(" w:date=\"");
-        push_escaped_attr(&rev.date, &mut s);
+        push_escaped_attr(date, &mut s);
         s.push('"');
     }
     s.push_str("/>");
@@ -4673,7 +4694,10 @@ fn extra_root_attrs(declared: &str, extra: &[(String, String)]) -> String {
 fn build_document_xml(doc: &DocumentTree, hyperlink_rel_map: &LinkIds) -> String {
     /* Issue #295 — standalone (no package save around it): resolve the
     annotation-id tokens over this one part. */
-    revision_ids::finalize_one(build_document_xml_with_root(doc, hyperlink_rel_map, &[]))
+    let xml = build_document_xml_with_root(doc, hyperlink_rel_map, &[]);
+    let mut part = revision_ids::finalize_one(xml).into_bytes();
+    drawing_ids::number(&mut [&mut part], std::iter::empty(), &[]);
+    String::from_utf8(part).expect("numbers are ASCII")
 }
 
 /// `build_document_xml` re-declaring `root_attrs` (the source
@@ -4708,7 +4732,7 @@ fn build_document_xml_with_root(
     }
     let root_attrs = root_attrs.as_slice();
     let has_images = has_text_box || any_paragraph(&top, &paragraph_has_image);
-    let has_rels = any_paragraph(&top, &has_external_link) || doc_has_section_hf_refs(doc);
+    let has_rels = any_paragraph(&top, &has_link_row) || doc_has_section_hf_refs(doc);
     /* Issue #112 — a document read from `.docx` carries its source
     prolog, root start tag, `<w:body>` tag and tail on the tree; re-emit
     them verbatim (adding only a binding the body actually USES that the
@@ -4967,8 +4991,7 @@ fn same_section_change(
     match (a, b) {
         (None, None) => true,
         (Some(a), Some(b)) => {
-            a.revision.author == b.revision.author
-                && a.revision.date == b.revision.date
+            signature_of(&a.revision) == signature_of(&b.revision)
                 && same_section_props(&a.before, &b.before)
         }
         _ => false,
@@ -5358,6 +5381,13 @@ fn write_docx_raw(
     cut_from: Option<&engine::SourcePackage>,
 ) -> Result<Vec<u8>, DocxError> {
     let names = &archive.part_names;
+    let settings_part = archive
+        .other_entries
+        .iter()
+        .find(|(n, _)| n == names.settings.as_str())
+        .and_then(|(_, xml)| crate::parts::settings::parse_settings_xml(xml).ok())
+        .unwrap_or_default();
+    let _names_kept = personal_info::publish(&settings_part);
     let main_dir_prefix = match names.main.rsplit_once('/') {
         Some((dir, _)) => format!("{dir}/"),
         None => String::new(),
@@ -5790,6 +5820,7 @@ fn write_docx_raw(
                 .into_bytes();
         {
             let mut reserved = std::collections::HashSet::new();
+            let mut kept: Vec<&[u8]> = Vec::new();
             for (name, bytes) in &archive.other_entries {
                 let regenerated = hf_replacements.contains_key(name.as_str())
                     || (name == names.footnotes.as_str() && footnotes_bytes.is_some())
@@ -5801,6 +5832,7 @@ fn write_docx_raw(
                     && name.ends_with(".xml")
                 {
                     revision_ids::literal_ids(bytes, &mut reserved);
+                    kept.push(bytes);
                 }
             }
             let mut hf: Vec<(&String, &mut Vec<u8>)> = hf_replacements
@@ -5818,6 +5850,8 @@ fn write_docx_raw(
             parts.extend(endnotes_bytes.as_mut());
             parts.extend(comment_parts.replaced.get_mut(&names.comments));
             revision_ids::finalize(&mut parts, &reserved);
+            let alike = doc.source_package.as_deref().map(|p| &p.drawings_alike[..]);
+            drawing_ids::number(&mut parts, kept.into_iter(), alike.unwrap_or_default());
         }
         /* Issue #264 — the marks of a deleted comment leave the headers,
         footers and notes too: a part written anew, and one that would go
@@ -6097,10 +6131,60 @@ pub fn save_docx(doc: &DocumentTree) -> Result<Vec<u8>, DocxError> {
 /// characters XML cannot carry were written as U+FFFD
 /// ([`WriteNote::ForbiddenCharactersReplaced`]).
 pub fn save_docx_with_notes(doc: &DocumentTree) -> Result<(Vec<u8>, Vec<WriteNote>), DocxError> {
-    let Some(package) = doc.source_package.as_deref() else {
-        return run_collecting_notes(|| build_minimal_docx(doc));
+    save_word_file_with_notes(doc, WordFile::Document)
+}
+
+/// [`save_docx_with_notes`] for any kind of Word file (issue #1193): what a
+/// document, a template or their macro kinds may not hold is left out and
+/// said ([`WriteNote::MacrosLeftOut`]). A file saved as what it is keeps its
+/// macro project byte for byte.
+pub fn save_word_file_with_notes(
+    doc: &DocumentTree,
+    kind: WordFile,
+) -> Result<(Vec<u8>, Vec<WriteNote>), DocxError> {
+    match save_as_signed(doc, kind)? {
+        Some(as_it_was) => Ok(as_it_was),
+        None => save_unsigned(doc, kind),
+    }
+}
+
+/// The bytes of a file, and what is to be said about them.
+type Written = (Vec<u8>, Vec<WriteNote>);
+
+/// The file of a digitally signed document in which nothing changed, its
+/// signature with it: every part is the one that was read. `None` when one is
+/// not, or without a signature (issue #1197).
+pub fn save_as_signed(doc: &DocumentTree, kind: WordFile) -> Result<Option<Written>, DocxError> {
+    let package = doc.source_package.as_deref();
+    let Some(read) = package.and_then(|p| p.signed_as.as_ref()) else {
+        return Ok(None);
     };
-    let other_entries: Vec<(String, Vec<u8>)> = package
+    let saved = save_package(doc, kind, false)?;
+    let same = signature::digest_of(&saved.0)? == *read;
+    Ok(same.then_some(saved))
+}
+
+/// The file of a document that is not, or no longer, the one somebody signed:
+/// without their signature, and [`WriteNote::SignatureRemoved`] says so.
+pub fn save_unsigned(
+    doc: &DocumentTree,
+    kind: WordFile,
+) -> Result<(Vec<u8>, Vec<WriteNote>), DocxError> {
+    let (bytes, mut notes) = save_package(doc, kind, true)?;
+    let count = doc.settings.bound.dropped;
+    notes.extend((count > 0).then_some(WriteNote::BindingsRemoved { count }));
+    Ok((bytes, notes))
+}
+
+fn save_package(
+    doc: &DocumentTree,
+    kind: WordFile,
+    unsigned: bool,
+) -> Result<(Vec<u8>, Vec<WriteNote>), DocxError> {
+    let Some(package) = doc.source_package.as_deref() else {
+        return run_collecting_notes(|| build_fragment_docx(doc, None, kind));
+    };
+    let mut other_entries: Vec<(String, Vec<u8>)> = package
         .entries
         .iter()
         .map(|e| (e.name.clone(), e.data.clone()))
@@ -6111,6 +6195,9 @@ pub fn save_docx_with_notes(doc: &DocumentTree) -> Result<(Vec<u8>, Vec<WriteNot
     let part_names =
         crate::opc::part_names::PartNames::discover(&other_entries, &|_| true, &mut Vec::new())
             .unwrap_or_default();
+    let signature_left_out = unsigned && signature::leave_out(&mut other_entries)?;
+    let macros_left_out = word_file::make(&mut other_entries, &part_names.main, kind)?;
+    crate::parts::bound_data::write_into(&mut other_entries, &doc.settings.bound.changed);
     let archive = DocxArchive {
         other_entries,
         /* `write_docx` writes `doc`, never `archive.document`. */
@@ -6119,13 +6206,16 @@ pub fn save_docx_with_notes(doc: &DocumentTree) -> Result<(Vec<u8>, Vec<WriteNot
         warnings: Vec::new(),
         part_names,
     };
-    write_docx_with_notes(&archive, doc)
+    let (bytes, mut notes) = write_docx_with_notes(&archive, doc)?;
+    notes.extend(macros_left_out.then_some(WriteNote::MacrosLeftOut));
+    notes.extend(signature_left_out.then_some(WriteNote::SignatureRemoved));
+    Ok((bytes, notes))
 }
 
 /// Build a minimal valid `.docx` from a freshly created document — no
 /// existing archive to base on.
 pub fn build_minimal_docx(doc: &DocumentTree) -> Result<Vec<u8>, DocxError> {
-    build_fragment_docx(doc, None)
+    build_fragment_docx(doc, None, WordFile::Document)
 }
 
 /// [`build_minimal_docx`] for a fragment of a document: `cut_from` is the
@@ -6136,10 +6226,12 @@ pub fn build_minimal_docx(doc: &DocumentTree) -> Result<Vec<u8>, DocxError> {
 pub(crate) fn build_fragment_docx(
     doc: &DocumentTree,
     cut_from: Option<(&engine::SourcePackage, &Brought)>,
+    kind: WordFile,
 ) -> Result<Vec<u8>, DocxError> {
     /* The pictures are new to this package like one put into an opened
     document: `media_plan` gives each its part and its rows. */
     let mut other_entries = empty_package();
+    word_file::make(&mut other_entries, DOC_XML, kind)?;
     if let Some((_, along)) = cut_from {
         along.put_into(&mut other_entries, "word/_rels/document.xml.rels")?;
     }
@@ -6287,7 +6379,7 @@ fn build_hf_xml(
     needs `wps` (as in the main part). */
     let has_image = any_paragraph(blocks, &paragraph_has_image)
         || crate::parts::textbox::blocks_have_text_box(blocks);
-    let has_link = any_paragraph(blocks, &has_external_link);
+    let has_link = any_paragraph(blocks, &has_link_row);
     let tag = if header { "w:hdr" } else { "w:ftr" };
     let mut out = String::with_capacity(512);
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n");
@@ -6358,7 +6450,7 @@ fn build_notes_xml(
         .iter()
         .any(|(_, s)| crate::parts::textbox::blocks_have_text_box(&s.body));
     let has_image = has_text_box || any_paragraph(bodies(), &paragraph_has_image);
-    let has_link = any_paragraph(bodies(), &has_external_link);
+    let has_link = any_paragraph(bodies(), &has_link_row);
     let mut out = String::with_capacity(1024);
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n");
     out.push('<');
@@ -11994,7 +12086,7 @@ mod tests {
         assert!(
             out.contains(concat!(
                 r#"<w:commentRangeStart w:id="0"/><w:r><w:t xml:space="preserve">comment </w:t></w:r>"#,
-                r#"<w:commentRangeEnd w:id="0"/><w:r><w:rPr><w:rStyle w:val="CommentReference"/></w:rPr><w:commentReference w:id="0"/></w:r>"#
+                r#"<w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r>"#
             )),
             "{out}"
         );

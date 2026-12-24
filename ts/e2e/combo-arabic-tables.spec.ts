@@ -96,7 +96,7 @@ test('columns run from the right: Tab and the arrows go left, a new column lands
     await sameAfterReopening(page);
 });
 
-test.fixme('#1249: a letter typed after Merge cells leaves the next cell alone', async ({ page }) => {
+test('#1249: a letter typed after Merge cells leaves the next cell alone', async ({ page }) => {
     await goods(page);
     const [a, b] = [
         await caretRectAt(page, inCell(block(1), 0, 0)),

@@ -152,6 +152,7 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     SET_RENDER_DATE: 'internal', // worker injects the host clock
     UPDATE_FIELDS: 'updateFields',
     SET_FIELD_CODE_VIEW: 'setFieldCodeView',
+    SET_FORMATTING_MARKS: 'setFormattingMarks',
     SET_FIELD_INSTRUCTION: 'setFieldInstruction',
     INSERT_TOC: 'insertToc',
     ADD_BOOKMARK: 'addBookmark',
@@ -345,6 +346,7 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         insertField: ['INSERT_FIELD'],
         updateFields: ['UPDATE_FIELDS'],
         setFieldCodeView: ['SET_FIELD_CODE_VIEW'],
+        setFormattingMarks: ['SET_FORMATTING_MARKS'],
         setFieldInstruction: ['SET_FIELD_INSTRUCTION'],
         insertToc: ['INSERT_TOC'],
         addBookmark: ['ADD_BOOKMARK'],

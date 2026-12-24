@@ -24,7 +24,7 @@ use crate::html_grid::TableBuild;
 use crate::html_hidden::{Hiding, hides};
 use crate::html_list_read::{ListElement, innermost_item, innermost_list, is_list_element};
 use crate::html_note::{self, NoteTexts};
-use crate::html_para::{Para, ParaLook, declared_direction, declares_mso_list_ignore};
+use crate::html_para::{Dir, Para, ParaLook, declared_direction, declares_mso_list_ignore};
 use crate::html_para_look::Origin;
 use crate::html_run::RunLook;
 use crate::html_tags::{Markup, Tag, attr, decode_entities, markup_at, raw_attr, skip_past_close};
@@ -347,7 +347,7 @@ pub(crate) fn read_html(
 ) -> Vec<Block> {
     let para = ParaLook {
         dir: match source {
-            Source::Page(Some(dir)) => Some(Some(dir)),
+            Source::Page(Some(dir)) => Some(Dir::To(dir)),
             _ => None,
         },
         ..ParaLook::default()

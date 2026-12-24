@@ -461,7 +461,7 @@ impl Paragraph {
         replacing its first character does not. */
         let after = edit.at + edit.inserted;
         for h in &mut self.hyperlinks {
-            if h.start == after && links.contains(&h.target) {
+            if h.start == after && !h.in_drawing && links.contains(&h.target) {
                 h.start = edit.at;
             }
         }

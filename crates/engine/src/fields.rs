@@ -39,7 +39,7 @@
 //!    entry text.
 
 use crate::Vector;
-use crate::captions::sequence_name;
+use crate::captions::{NumberLook, sequence_name};
 use crate::date_language::MonthForm;
 use crate::nesting::for_each_paragraph_nested;
 use crate::tc_fields::CONTENTS_LIST;
@@ -250,8 +250,13 @@ fn tokenize(text: &str) -> Vec<Token> {
 /// them verbatim; #81 adds `Toc` here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TypedField {
-    Page,
-    NumPages,
+    /// Issue #1123 — `look`: how its switches want the number written.
+    Page {
+        look: NumberLook,
+    },
+    NumPages {
+        look: NumberLook,
+    },
     Date {
         picture: Option<String>,
         /// Issue #827 — the calendar its switch asks for.
@@ -498,8 +503,14 @@ impl Field {
     pub fn typed(&self) -> TypedField {
         let ins = self.instruction_parsed();
         match ins.keyword.as_str() {
-            "PAGE" => TypedField::Page,
-            "NUMPAGES" => TypedField::NumPages,
+            "PAGE" | "NUMPAGES" => match NumberLook::of(&ins) {
+                Some(look) if ins.keyword == "PAGE" => TypedField::Page { look },
+                Some(look) => TypedField::NumPages { look },
+                /* In a way we do not have: the cached result stands. */
+                None => TypedField::Other {
+                    keyword: ins.keyword,
+                },
+            },
             /* Issue #827 — a calendar switch belongs to DATE, one of them
             to one field. What another combination shows is not known: the
             cached result stands, as for any unknown kind. */
@@ -584,12 +595,17 @@ impl TypedField {
     /// dispatches on the kind does not tokenize the instruction twice.
     pub fn evaluate_in(&self, env: &FieldEnv) -> Option<String> {
         match self {
-            TypedField::Page => env.page.as_ref().and_then(|p| p.current.clone()),
-            TypedField::NumPages => env
-                .page
-                .as_ref()
-                .and_then(|p| p.total)
-                .map(|t| t.to_string()),
+            TypedField::Page { look } => {
+                let (number, shown) = env.page.as_ref()?.current.as_ref()?;
+                Some(match look {
+                    NumberLook::Unsaid => shown.clone(),
+                    look => look.write(*number, env.language),
+                })
+            }
+            TypedField::NumPages { look } => {
+                let total = env.page.as_ref()?.total?;
+                Some(look.write(total, env.language))
+            }
             /* Issue #695 — `None` when the picture needs an input the
             environment lacks (a DATE picture with seconds and no clock):
             the cached result stands rather than a half-rendered one. */
@@ -699,9 +715,9 @@ fn unwrap_code_view_braces(text: &str) -> &str {
 /// Page context the paginator supplies while flushing a page.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PageContext {
-    /// The page's FORMATTED number (`pgNumType` applied) — `None`
-    /// outside a page flush.
-    pub current: Option<String>,
+    /// The page's number, and how its section writes it (`pgNumType`) —
+    /// `None` outside a page flush.
+    pub current: Option<(u32, String)>,
     /// Total page count — only known after the whole document has
     /// paginated (`Paginator::finish`).
     pub total: Option<u32>,
@@ -735,7 +751,7 @@ pub struct FieldEnv {
 
 impl FieldEnv {
     /// Copy of `self` with the page context replaced.
-    pub fn with_page(&self, current: Option<String>, total: Option<u32>) -> FieldEnv {
+    pub fn with_page(&self, current: Option<(u32, String)>, total: Option<u32>) -> FieldEnv {
         let mut env = self.clone();
         env.page = Some(PageContext { current, total });
         env
@@ -1148,6 +1164,18 @@ pub enum FieldStory<'a> {
     Footer(&'a str),
     /// A text box, wherever it is anchored.
     TextBox(&'a StoryRef),
+}
+
+impl FieldStory<'_> {
+    /// Whether this is a header or footer no edit has reached: a save leaves
+    /// its part as the file has it.
+    pub fn is_untouched_part(&self, doc: &DocumentTree) -> bool {
+        match self {
+            Self::Header(rid) => !doc.hf_dirty.headers.contains(*rid),
+            Self::Footer(rid) => !doc.hf_dirty.footers.contains(*rid),
+            Self::Body | Self::TextBox(_) => false,
+        }
+    }
 }
 
 /// One field visited by [`DocumentTree::with_field_results`].
@@ -1866,10 +1894,13 @@ mod tests {
 
     #[test]
     fn typed_dispatch_and_code_text() {
-        assert_eq!(field(0, 1, "PAGE").typed(), TypedField::Page);
+        let look = NumberLook::Unsaid;
+        assert_eq!(field(0, 1, "PAGE").typed(), TypedField::Page { look });
         assert_eq!(
             field(0, 1, "NUMPAGES \\* Arabic").typed(),
-            TypedField::NumPages
+            TypedField::NumPages {
+                look: NumberLook::Format(crate::PageNumFormat::Decimal)
+            }
         );
         assert_eq!(
             field(0, 1, "DATE \\@ \"yyyy\"").typed(),
@@ -1909,7 +1940,7 @@ mod tests {
     fn evaluate_in_resolves_every_kind_from_the_environment() {
         let env = FieldEnv {
             page: Some(PageContext {
-                current: Some("iv".into()),
+                current: Some((4, "iv".into())),
                 total: Some(12),
             }),
             date: Some((2026, 9, 1)),

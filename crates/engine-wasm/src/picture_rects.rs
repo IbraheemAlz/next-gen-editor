@@ -190,6 +190,13 @@ pub(crate) fn collect_table(
                     ),
                 }
             }
+            /* Issue #255 — a picture the cell has no room for is not there to
+            be clicked. */
+            if row.clips(cell) {
+                let limit = content_y + cell.content_limit();
+                let here = out.split_off(first);
+                out.extend(here.into_iter().filter(|im| im.rect.y < limit));
+            }
             if cell.turn.is_some() {
                 out[first..]
                     .iter_mut()

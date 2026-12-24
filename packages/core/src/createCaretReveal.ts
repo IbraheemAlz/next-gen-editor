@@ -90,7 +90,7 @@ const PAGE_REQUEST_TTL_MS = 3000;
 interface RevealHost {
     showPage: (sentAt: number) => void;
     hold: () => (() => void) | undefined;
-    throughZoom: (scale: number) => boolean;
+    throughZoom: (scale: number) => (() => void) | undefined;
 }
 const hosts = new WeakMap<EngineHandle, RevealHost>();
 
@@ -113,9 +113,11 @@ export function holdCaret(engine: EngineHandle): (() => void) | undefined {
 
 /** Issue #1112 — asked by the facade before it sends a zoom: is a caret held
  *  over a change of paper? Then it is held until this zoom has painted, and
- *  the zoom needs no anchor of its own. Internal to `@nge/core`. */
-export function holdThroughZoom(engine: EngineHandle, scale: number): boolean {
-    return hosts.get(engine)?.throughZoom(scale) ?? false;
+ *  the zoom needs no anchor of its own. The answer is called when the engine
+ *  has replied: it lays the pages out before that, however long they are.
+ *  Internal to `@nge/core`. */
+export function holdThroughZoom(engine: EngineHandle, scale: number): (() => void) | undefined {
+    return hosts.get(engine)?.throughZoom(scale);
 }
 
 export function createCaretReveal(opts: CaretRevealOptions): void {
@@ -406,10 +408,13 @@ export function createCaretReveal(opts: CaretRevealOptions): void {
             held = { sentAt, eventAt: now(), above, painted: false, placed: false };
         };
     };
-    const throughZoom = (scale: number): boolean => {
-        if (!held || !viewportFor(held) || ledger.touchedSince(held.sentAt)) return false;
-        held = { ...held, eventAt: now(), painted: false, placed: false, zoom: scale };
-        return true;
+    const throughZoom = (scale: number): (() => void) | undefined => {
+        if (!held || !viewportFor(held) || ledger.touchedSince(held.sentAt)) return undefined;
+        const zoomed = { ...held, eventAt: Infinity, painted: false, placed: false, zoom: scale };
+        held = zoomed;
+        return () => {
+            zoomed.eventAt = now();
+        };
     };
     const host: RevealHost = { showPage, hold, throughZoom };
     hosts.set(engine, host);
