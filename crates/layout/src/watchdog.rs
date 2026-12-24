@@ -609,11 +609,19 @@ fn block_geometry_eq(a: &LayoutBlock, b: &LayoutBlock) -> bool {
 }
 
 /// Issue #191 — a picture's crop, rotation and flips join ONLY when it has
-/// any, so every earlier pinned value is unchanged.
+/// any, so every earlier pinned value is unchanged. Issue #934 — the washout
+/// moves nothing: it is no part of the geometry.
 fn hash_framing(h: &mut impl Hasher, framing: &engine::ImageFraming) {
-    if !framing.is_identity() {
+    let engine::ImageFraming {
+        crop,
+        rotation,
+        flip_h,
+        flip_v,
+        washout: _,
+    } = framing;
+    if !crop.is_none() || !framing.is_upright() {
         0x191_u16.hash(h);
-        framing.hash(h);
+        (crop, rotation, flip_h, flip_v).hash(h);
     }
 }
 

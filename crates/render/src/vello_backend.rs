@@ -102,6 +102,7 @@ pub fn render_vello(
                 rect,
                 media_key: _,
                 crop: _,
+                opacity,
             } => {
                 /* Phase 7 — Vello path paints a placeholder rectangle.
                 Issue #191 — the picture's FRAME, turned by the transform
@@ -111,7 +112,8 @@ pub fn render_vello(
                 (BACKLOG #4); the placeholder keeps the layout footprint
                 correct on the WebGPU path. */
                 let placeholder =
-                    peniko::Brush::Solid(peniko::Color::from_rgba8(0xdd, 0xdd, 0xdd, 0xff));
+                    peniko::Brush::Solid(peniko::Color::from_rgba8(0xdd, 0xdd, 0xdd, 0xff))
+                        .multiply_alpha(*opacity);
                 scene.fill(Fill::NonZero, transform, &placeholder, None, rect);
             }
             DisplayCmd::DrawPath { item, at } => {

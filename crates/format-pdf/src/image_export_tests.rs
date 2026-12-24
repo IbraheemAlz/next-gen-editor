@@ -1477,6 +1477,7 @@ pub(super) fn framed_pictures_fixture()
         rotation: 1_800_000,
         flip_h: true,
         flip_v: false,
+        washout: false,
     };
     let LayoutBlock::Paragraph(para) = &mut page.blocks[0] else {
         unreachable!()

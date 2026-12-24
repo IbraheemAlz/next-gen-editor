@@ -287,6 +287,7 @@ fn a_resized_vml_picture_keeps_its_framing() {
         rotation: QUARTER,
         flip_h: true,
         flip_v: false,
+        washout: false,
     };
     assert_eq!(
         image_of(&picture(&parsed.document, 0)),
@@ -362,6 +363,7 @@ fn a_package_less_document_keeps_its_framing() {
         rotation: 180 * 60_000,
         flip_h: false,
         flip_v: true,
+        washout: false,
     };
     let mut p = Paragraph {
         text: "\u{FFFC}".into(),

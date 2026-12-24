@@ -163,7 +163,15 @@ pub struct ImageFraming {
     pub flip_h: bool,
     #[serde(skip_serializing_if = "is_false")]
     pub flip_v: bool,
+    /// Issue #934 - Word's "washout", the pale look of a picture watermark:
+    /// every colour channel becomes `0.3 x value + 0.7`
+    /// ([`WASHOUT_STRENGTH`]). It moves no geometry.
+    #[serde(skip_serializing_if = "is_false")]
+    pub washout: bool,
 }
+
+/// How much of a washed-out picture is left; the rest is white.
+pub const WASHOUT_STRENGTH: f32 = 0.3;
 
 impl ImageFraming {
     /// `true` for an upright, uncropped, unmirrored picture.
@@ -256,6 +264,7 @@ impl ImageFraming {
             rotation,
             flip_h: _,
             flip_v: _,
+            washout: _,
         } = self;
         for edge in [left, top, right, bottom] {
             let held = ImageCrop::clamp_edge(i64::from(*edge));
@@ -401,6 +410,7 @@ mod tests {
             rotation: -1,
             flip_h: true,
             flip_v: false,
+            washout: false,
         };
         assert!(f.beyond_bound().is_some());
         assert_eq!(f.repair(), 3);
@@ -423,6 +433,7 @@ mod tests {
             rotation: 5_400_000,
             flip_h: false,
             flip_v: true,
+            washout: true,
         };
         let bytes = rmp_serde::to_vec_named(&f).expect("encode");
         assert_eq!(

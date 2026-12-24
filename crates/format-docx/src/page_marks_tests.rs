@@ -273,3 +273,63 @@ xmlns:o=\"urn:schemas-microsoft-com:office:office\">",
         assert_eq!(lines(&open(&saved(&doc))), [line]);
     }
 }
+
+/// Issue #934 — a picture watermark reads as a floating picture of the
+/// header, pale and where its style puts it; its bytes stay, also when the
+/// header's text is edited, and a new size is written without losing the
+/// place or the paling.
+#[test]
+fn a_picture_watermark_is_a_pale_float_of_the_header() {
+    let docx = crate::test_fixtures::picture_watermark_docx(b"not decoded here");
+    let doc = open(&docx);
+    let picture = |d: &DocumentTree| {
+        let blocks = d.headers.values().next().expect("a header");
+        let p = blocks[0].as_paragraph().expect("a paragraph");
+        assert_eq!(p.inline_objects.len(), 1);
+        p.inline_objects[0].clone()
+    };
+    let o = picture(&doc);
+    let InlineKind::Image {
+        width_emu,
+        height_emu,
+        framing,
+        ..
+    } = &o.kind
+    else {
+        panic!("a picture: {o:?}");
+    };
+    assert_eq!(
+        (*width_emu, *height_emu),
+        (200 * EMU_PER_PT, 100 * EMU_PER_PT)
+    );
+    assert!(framing.washout);
+    assert_eq!(o.anchor.as_deref(), Some(&watermark_anchor()));
+
+    let again = saved(&doc);
+    assert_eq!(
+        part(&again, "word/header1.xml"),
+        part(&docx, "word/header1.xml")
+    );
+
+    let rid = doc.headers.keys().next().expect("a header").clone();
+    let mut blocks = doc.headers[&rid].clone();
+    let engine::Block::Paragraph(p) = &mut blocks[0] else {
+        panic!("a paragraph");
+    };
+    if let InlineKind::Image { width_emu, .. } = &mut p.inline_objects[0].kind {
+        *width_emu = 150 * EMU_PER_PT;
+    }
+    p.dirty = true;
+    let sized = doc.with_updated_header_part(&rid, blocks);
+    let back = picture(&open(&saved(&sized)));
+    let InlineKind::Image {
+        width_emu, framing, ..
+    } = &back.kind
+    else {
+        panic!("a picture: {back:?}");
+    };
+    assert_eq!(*width_emu, 150 * EMU_PER_PT);
+    assert!(framing.washout);
+    let a = back.anchor.expect("still floating");
+    assert!(a.behind_doc);
+}

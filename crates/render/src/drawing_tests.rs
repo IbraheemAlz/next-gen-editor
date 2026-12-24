@@ -310,6 +310,7 @@ fn text_and_pictures_of_a_drawing_follow_its_transforms() {
             rect: Rect::new(124.0, 96.0, 134.0, 106.0),
             media_key: "k".into(),
             crop: Default::default(),
+            opacity: 1.0,
         }
     );
     let DisplayCmd::PushTransform(t) = &rest[2] else {

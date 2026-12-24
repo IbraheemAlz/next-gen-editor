@@ -1019,6 +1019,7 @@ mod tests {
                     rotation: -5_400_000,
                     flip_h: true,
                     flip_v: false,
+                    washout: false,
                 },
             },
             anchor: Some(Box::new(anchor)),

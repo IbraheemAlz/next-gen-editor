@@ -190,6 +190,7 @@ use pdf_writer::types::{
     TrappingStatus, UnicodeCmap,
 };
 use pdf_writer::{Content, Date, Filter, Name, Pdf, Rect, Ref, Str, TextStr};
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
@@ -833,7 +834,7 @@ pub fn export_pdf_document(
         PdfProfile::Plain | PdfProfile::A2u | PdfProfile::Ua1 => AlphaMode::SoftMask,
         PdfProfile::A1b | PdfProfile::X3 => AlphaMode::FlattenOnWhite,
     };
-    let page_rels: Vec<Vec<&str>> = pages.iter().map(page_image_rels).collect();
+    let page_rels: Vec<Vec<Cow<'_, str>>> = pages.iter().map(page_image_rels).collect();
     let mut image_names: HashMap<String, String> = HashMap::new();
     let mut xobjs: Vec<ImageObj<'_>> = Vec::new();
     let mut tried: std::collections::HashSet<&str> = std::collections::HashSet::new();
@@ -843,10 +844,14 @@ pub fn export_pdf_document(
     let (max_pixels, max_bytes) = image::export_image_budgets();
     let mut decoded_pixels: u64 = 0;
     let mut embedded_bytes: u64 = 0;
-    for &rel in page_rels.iter().flatten() {
-        if !tried.insert(rel) {
+    for key in page_rels.iter().flatten() {
+        if !tried.insert(key.as_ref()) {
             continue;
         }
+        let (rel, washed) = match key.strip_suffix(WASHED) {
+            Some(rel) => (rel, true),
+            None => (key.as_ref(), false),
+        };
         let Some(blob) = media.get(rel) else {
             report.warnings.push(PdfWarning::ImageSkipped {
                 rel_id: rel.to_string(),
@@ -854,8 +859,11 @@ pub fn export_pdf_document(
             });
             continue;
         };
-        if let Some(existing) = xobjs.iter().find(|x| x.source == blob.data.as_slice()) {
-            image_names.insert(rel.to_string(), existing.resource.clone());
+        if let Some(existing) = xobjs
+            .iter()
+            .find(|x| x.washed == washed && x.source == blob.data.as_slice())
+        {
+            image_names.insert(key.to_string(), existing.resource.clone());
             continue;
         }
         let prepared = image::prepare(&blob.data, &blob.content_type, alpha_mode, !conformant)
@@ -881,7 +889,7 @@ pub fn export_pdf_document(
         match prepared {
             Ok(img) => {
                 let resource = format!("Im{}", xobjs.len());
-                image_names.insert(rel.to_string(), resource.clone());
+                image_names.insert(key.to_string(), resource.clone());
                 let id = alloc();
                 let smask = img.alpha.as_ref().map(|_| alloc());
                 xobjs.push(ImageObj {
@@ -889,6 +897,7 @@ pub fn export_pdf_document(
                     smask,
                     resource,
                     source: &blob.data,
+                    washed,
                     img,
                 });
             }
@@ -1131,7 +1140,7 @@ pub fn export_pdf_document(
         key at all on an image-free page. */
         let mut names: Vec<&String> = page_rels[page_idx]
             .iter()
-            .filter_map(|rel| image_names.get(*rel))
+            .filter_map(|rel| image_names.get(rel.as_ref()))
             .collect();
         names.sort();
         names.dedup();
@@ -1272,6 +1281,8 @@ struct ImageObj<'a> {
     smask: Option<Ref>,
     resource: String,
     source: &'a [u8],
+    /// Issue #934 — Word's washout ([`image_key`]).
+    washed: bool,
     img: EncodedImage<'a>,
 }
 
@@ -1335,7 +1346,16 @@ fn write_image_xobject(pdf: &mut Pdf, x: &ImageObj<'_>) {
             ImageColor::Cmyk => xo.color_space().device_cmyk(),
         }
         xo.bits_per_component(8);
-        if img.invert_cmyk {
+        if x.washed {
+            let pale = engine::WASHOUT_STRENGTH;
+            match (img.color, img.invert_cmyk) {
+                (ImageColor::Gray, _) => xo.decode([1.0 - pale, 1.0]),
+                (ImageColor::Rgb, _) => xo.decode([1.0 - pale, 1.0].repeat(3)),
+                /* Ink, not light: white is 0. */
+                (ImageColor::Cmyk, false) => xo.decode([0.0, pale].repeat(4)),
+                (ImageColor::Cmyk, true) => xo.decode([pale, 0.0].repeat(4)),
+            };
+        } else if img.invert_cmyk {
             xo.decode([1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0]);
         }
         if let Some(sm) = x.smask {
@@ -1352,22 +1372,38 @@ fn write_image_xobject(pdf: &mut Pdf, x: &ImageObj<'_>) {
     }
 }
 
+/// Issue #934 — ends the name of a washed-out picture: no relationship id
+/// holds the character.
+const WASHED: char = '\u{1}';
+
+/// The name a picture goes by in this export: its relationship id. A washed-out
+/// one is an image object of its own (its `/Decode` maps every sample to
+/// `0.3 x value + 0.7`: no transparency, so every profile takes it).
+fn image_key<'a>(rel_id: &'a str, framing: &engine::ImageFraming) -> Cow<'a, str> {
+    if framing.washout {
+        Cow::Owned(format!("{rel_id}{WASHED}"))
+    } else {
+        Cow::Borrowed(rel_id)
+    }
+}
+
 /// Issue #121 — relationship ids of every image `build_page_content` can
 /// paint on `page`, in paint-walk order (duplicates kept; callers dedupe):
 /// inline image glyphs in the body, header/footer bands, note bands and
 /// visible text-box stories, then visible picture floats. Degenerate
 /// (zero-area) objects paint nothing and are not collected.
-fn page_image_rels<'a>(page: &'a PageBox) -> Vec<&'a str> {
-    let mut rels: Vec<&'a str> = Vec::new();
+fn page_image_rels<'a>(page: &'a PageBox) -> Vec<Cow<'a, str>> {
+    let mut rels: Vec<Cow<'a, str>> = Vec::new();
     let mut collect = |para: &'a ParagraphBox| {
         for line in &para.lines {
             for run in &line.runs {
                 for g in &run.glyphs {
-                    if let Some(rel) = g.inline_picture.as_ref().and_then(InlinePicture::media_key)
+                    if let Some(picture) = &g.inline_picture
+                        && let Some(rel) = picture.media_key()
                         && g.x_advance > 0.0
                         && g.inline_object_height > 0.0
                     {
-                        rels.push(rel);
+                        rels.push(image_key(rel, &picture.framing()));
                     }
                 }
             }
@@ -1382,15 +1418,15 @@ fn page_image_rels<'a>(page: &'a PageBox) -> Vec<&'a str> {
     if let Some(hf) = &page.footer {
         for_each_paragraph(&hf.blocks, &mut collect);
     }
-    let mut frame_floats: Vec<&'a str> = Vec::new();
+    let mut frame_floats: Vec<Cow<'a, str>> = Vec::new();
     for f in page.floats.iter().filter(|f| f.paints()) {
         if let Some(tb) = f.text_box.as_deref() {
             collect_frame_image_rels(tb, &mut collect, &mut frame_floats);
         }
     }
-    let mut in_drawings: Vec<&'a str> = Vec::new();
+    let mut in_drawings: Vec<Cow<'a, str>> = Vec::new();
     for_each_drawing(page, &mut |d| {
-        in_drawings.extend(d.media_keys());
+        in_drawings.extend(d.media_keys().map(Cow::Borrowed));
         for t in d.texts() {
             for_each_paragraph(&t.blocks, &mut collect);
         }
@@ -1398,7 +1434,7 @@ fn page_image_rels<'a>(page: &'a PageBox) -> Vec<&'a str> {
     rels.extend(frame_floats);
     for f in page.floats.iter().filter(|f| f.paints()) {
         if f.text_box.is_none() && f.drawing.is_none() {
-            rels.push(&f.rel_id);
+            rels.push(image_key(&f.rel_id, &f.framing));
         }
     }
     rels.extend(in_drawings);
@@ -1451,14 +1487,14 @@ fn for_each_drawing<'a>(page: &'a PageBox, visit: &mut dyn FnMut(&'a DrawingBox)
 fn collect_frame_image_rels<'a>(
     tb: &'a layout::TextBoxFrame,
     collect: &mut dyn FnMut(&'a ParagraphBox),
-    rels: &mut Vec<&'a str>,
+    rels: &mut Vec<Cow<'a, str>>,
 ) {
     for_each_paragraph(&tb.blocks, &mut |p| collect(p));
     for f in tb.floats.iter().filter(|f| f.paints()) {
         match f.text_box.as_deref() {
             Some(inner) => collect_frame_image_rels(inner, collect, rels),
             None if f.drawing.is_some() => {}
-            None => rels.push(&f.rel_id),
+            None => rels.push(image_key(&f.rel_id, &f.framing)),
         }
     }
 }
@@ -1863,7 +1899,7 @@ fn emit_float_group(
             }
             (None, None) => {
                 let anchor = anchor_paragraph(blocks, f.anchor);
-                let mark = figure_begin(content, res, &f.rel_id, anchor, f.at);
+                let mark = figure_begin(content, res, &f.rel_id, &f.framing, anchor, f.at);
                 emit_image(
                     content,
                     page_h,
@@ -1895,11 +1931,12 @@ fn figure_begin(
     content: &mut Content,
     res: &Res<'_>,
     rel_id: &str,
+    framing: &engine::ImageFraming,
     parent: Option<u32>,
     at: u32,
 ) -> FigureMark {
     match res.sem {
-        Some(sem) if res.images.contains_key(rel_id) => {
+        Some(sem) if res.images.contains_key(image_key(rel_id, framing).as_ref()) => {
             let meta = object_semantics(sem, parent, at);
             sem.figure_begin(content, rel_id, parent, at, meta)
         }
@@ -1960,7 +1997,7 @@ fn emit_image(
     framing: &engine::ImageFraming,
     res: &Res<'_>,
 ) {
-    let Some(name) = res.images.get(rel_id) else {
+    let Some(name) = res.images.get(image_key(rel_id, framing).as_ref()) else {
         return;
     };
     /* Issue #681 — a non-finite operand would make the page unreadable. */
@@ -2275,7 +2312,7 @@ fn emit_paragraph_text(
                     Some(picture @ (InlinePicture::Media(_) | InlinePicture::Framed(_))) => {
                         let rel = picture.media_key().unwrap_or_default();
                         let mark = if h > 0.0 && glyph.x_advance > 0.0 {
-                            figure_begin(content, res, rel, Some(id), at)
+                            figure_begin(content, res, rel, &picture.framing(), Some(id), at)
                         } else {
                             FigureMark::None
                         };

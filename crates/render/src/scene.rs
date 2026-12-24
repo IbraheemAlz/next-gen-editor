@@ -101,6 +101,10 @@ pub enum DisplayCmd {
         rect: Rect,
         media_key: String,
         crop: engine::ImageCrop,
+        /// Issue #934 — `1.0`, or what Word's washout leaves of the picture
+        /// ([`engine::WASHOUT_STRENGTH`]; the paper shows
+        /// through, so on white paper it is the washout exactly).
+        opacity: f32,
     },
     /// Issue #856 — one path of a drawing: filled, then stroked, with its
     /// own transform and the drawing's top-left corner at `at`. What its
@@ -410,6 +414,7 @@ fn paint_drawing(
                         ),
                         media_key: im.media_key.clone(),
                         crop: im.crop,
+                        opacity: 1.0,
                     });
                 });
             }
@@ -460,6 +465,11 @@ fn push_picture(
         rect,
         media_key,
         crop: framing.crop,
+        opacity: if framing.washout {
+            engine::WASHOUT_STRENGTH
+        } else {
+            1.0
+        },
     };
     if framing.is_upright() {
         cmds.push(draw);
