@@ -8,6 +8,7 @@ import {
     handleCursor,
     offsetAfter,
     onFrame,
+    pulledSize,
     resizedAbout,
     resizedFrame,
     turnedTo,
@@ -230,5 +231,40 @@ describe('handleCursor', () => {
         expect(handleCursor(0.5, 0, 180)).toBe('ns-resize');
         expect(handleCursor(1, 0.5, 45)).toBe('nwse-resize');
         expect(handleCursor(1, 0.5, 350)).toBe('ew-resize');
+    });
+});
+
+describe('pulledSize', () => {
+    const min = { w: 12, h: 12 };
+    const max = { w: 2000, h: 600 };
+    const east = { dw: 1, dh: 0, corner: false };
+    const north = { dw: 0, dh: -1, corner: false };
+    const corner = { dw: 1, dh: 1, corner: true };
+    const pull = (handle: typeof east, dx: number, dy = 0) =>
+        pulledSize(FRAME, handle, { dx, dy }, min, max);
+
+    it('moves the side its handle stands on', () => {
+        expect(pull(east, 30, 99)).toEqual({ w: 230, h: 100 });
+        expect(pull(north, 99, -30)).toEqual({ w: 200, h: 130 });
+        expect(pull(corner, 50)).toEqual({ w: 250, h: 125 });
+    });
+
+    it('stops at the largest size a document takes, and at the smallest (#459)', () => {
+        expect(pull(east, 9000)).toEqual({ w: 2000, h: 100 });
+        expect(pull(north, 0, -9000)).toEqual({ w: 200, h: 600 });
+        expect(pull(east, -9000)).toEqual({ w: 12, h: 100 });
+    });
+
+    it('keeps the proportions where one side of a corner comes to its end', () => {
+        expect(pull(corner, 9000)).toEqual({ w: 1200, h: 600 });
+        const tall = { ...FRAME, w: 100, h: 400 };
+        expect(pulledSize(tall, corner, { dx: 9000, dy: 0 }, min, max)).toEqual({ w: 150, h: 600 });
+    });
+
+    it('keeps a line a line (#860)', () => {
+        const line = { ...FRAME, h: 2 };
+        const thin = { w: 12, h: 2 };
+        expect(pulledSize(line, corner, { dx: 40, dy: 0 }, thin, max)).toEqual({ w: 240, h: 2.4 });
+        expect(pulledSize(line, corner, { dx: -100, dy: 0 }, thin, max)).toEqual({ w: 100, h: 2 });
     });
 });
