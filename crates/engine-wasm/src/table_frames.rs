@@ -6,9 +6,11 @@
 //! and only the boxes of that page are read: a page of a table of 5,000 rows
 //! costs its own rows.
 
+use std::cell::Ref;
+
 use super::*;
 use bridge::{TableAxis, TableFrame, TableFrameCell, TableFrameRow, TableLine};
-use engine::{GridRect, VMergeRole};
+use engine::{GridRect, PathStep, VMergeRole};
 
 /// The boxes of a table on a page, and those in the column or on the page in
 /// front of it and behind it.
@@ -42,12 +44,8 @@ impl Engine {
     /// their host. Those of any other text are out of the pointer's reach, as
     /// its pictures are (`image_geometry_on`).
     fn table_frames(&self, pi: usize) -> Result<Vec<TableFrame>, Box<Event>> {
-        let target_y = Some(self.lazy_layout.min_target_y * self.scale());
-        self.ensure_layout_snapshot(self.scale(), false, target_y)?;
-        let snap_cell = self.layout_snapshot.borrow();
-        let snap = snap_cell
-            .as_ref()
-            .expect("ensure_layout_snapshot populated the memo");
+        let snap = self.laid_out()?;
+        let snap = &*snap;
         let mut out = Vec::new();
         let Some(page) = snap.pages.get(pi) else {
             return Ok(out);
@@ -129,6 +127,16 @@ impl Engine {
         Ok(out)
     }
 
+    /// The pages, as far as they are laid out.
+    fn laid_out(&self) -> Result<Ref<'_, LayoutSnapshot>, Box<Event>> {
+        let target_y = Some(self.lazy_layout.min_target_y * self.scale());
+        self.ensure_layout_snapshot(self.scale(), false, target_y)?;
+        Ok(Ref::map(self.layout_snapshot.borrow(), |snap| {
+            snap.as_ref()
+                .expect("ensure_layout_snapshot populated the memo")
+        }))
+    }
+
     /// `Command::MoveTableLine`.
     pub(crate) fn do_move_table_line(
         &mut self,
@@ -146,10 +154,9 @@ impl Engine {
             return *e;
         }
         let path = bridge_to_engine_path(path);
-        let dragged = match line {
-            _ if !measured.is_empty() => Some((by, measured)),
-            TableLine::BehindColumn { col } => self.column_drag(&path, col, by),
-            TableLine::UnderRow { row } => self.row_drag(&path, row, by),
+        let dragged = match measured.is_empty() {
+            true => self.drag_on_page(&path, line, by),
+            false => Some((by, measured)),
         };
         let Some((by, from)) = dragged else {
             return self.selection_changed();
@@ -170,10 +177,34 @@ impl Engine {
         evt
     }
 
-    /// How far the line behind column `col` goes of the `by` twips it was
-    /// dragged, and the widths it starts from; `None` when it stays. In a
-    /// table that fits its contents it stops at the longest word: laid out,
-    /// such a column is wider than it was asked to be.
+    /// How far `line` of the table at `path` goes of the `by` twips it was
+    /// dragged, and the sizes it starts from; `None` when it stays. Both are
+    /// read off the page: a review view may show less of the text.
+    fn drag_on_page(
+        &mut self,
+        path: &EngineBlockPath,
+        line: TableLine,
+        by: i32,
+    ) -> Option<(i32, Vec<i32>)> {
+        let rows = match line {
+            TableLine::BehindColumn { .. } => (0, u32::MAX),
+            TableLine::UnderRow { row } => (row, row),
+        };
+        self.in_view(|e| {
+            let (path, (row, _)) = match e.way_in() {
+                Some((lens, story)) => lens.shown_rows(&story, path, rows)?,
+                None => (path.clone(), rows),
+            };
+            match line {
+                TableLine::BehindColumn { col } => e.column_drag(&path, col, by),
+                TableLine::UnderRow { .. } => e.row_drag(&path, row, by),
+            }
+        })
+    }
+
+    /// [`Self::drag_on_page`] for the line behind column `col`. In a table that
+    /// fits its contents it stops at the longest word: laid out, such a column
+    /// is wider than it was asked to be.
     fn column_drag(&self, path: &EngineBlockPath, col: u32, by: i32) -> Option<(i32, Vec<i32>)> {
         self.with_selection_page(|d| {
             let (_, from) = self.measure_table(d, path)?;
@@ -191,22 +222,57 @@ impl Engine {
         })
     }
 
-    /// The same for the line under row `row`, with the height it starts from:
-    /// a row is never lower than its text.
+    /// [`Self::drag_on_page`] for the line under row `row`, which is never lower
+    /// than its text.
     fn row_drag(&self, path: &EngineBlockPath, row: u32, by: i32) -> Option<(i32, Vec<i32>)> {
+        let seen = self.row_on_pages(path, row);
+        if by < 0 && seen.is_some_and(|(_, full)| full) {
+            return None;
+        }
         self.with_selection_page(|d| {
             let height = |d: &DocumentTree| -> Option<i32> {
                 let (rows, _) = self.measure_lines(d, path, d.table_at_path(path)?)?;
                 rows.iter().find(|(r, _)| *r == row).map(|(_, h)| *h)
             };
-            let was = height(d)?;
+            let was = seen.map(|(h, _)| h).or_else(|| height(d))?;
             let mut then = was.saturating_add(by).max(1);
             if by < 0 {
                 let tried = d.try_set_row_height(path, row, then);
-                then = tried.and_then(|d| height(&d)).unwrap_or(was).max(then);
+                let least = tried.and_then(|d| height(&d)).unwrap_or(was);
+                then = then.max(least).min(was);
             }
             ((then - was).abs() > 1).then(|| (then - was, vec![was]))
         })
+    }
+
+    /// How high row `row` of the table at `path` stands on the pages of the
+    /// body, in twips, and whether its text takes all of that. `None`: no page
+    /// shows it.
+    ///
+    /// Issue #1357 — of a row that a page cuts, all parts count. That is more
+    /// than the row laid out in one: every part has margins of its own, and is
+    /// as high as the fullest cell there.
+    fn row_on_pages(&self, path: &EngineBlockPath, row: u32) -> Option<(i32, bool)> {
+        let (StoryTarget::Body, [top, inside @ ..]) = (&self.active_story, &path.steps[..]) else {
+            return None;
+        };
+        let snap = self.laid_out().ok()?;
+        let mut parts = Vec::new();
+        for (page, paths) in snap.pages.iter().zip(&snap.page_paths) {
+            for (block, at) in page.blocks.iter().zip(paths) {
+                if let Some(table) = block.as_table()
+                    && at.steps == [*top]
+                {
+                    boxes_of_row(table, inside, row, &mut parts);
+                }
+            }
+        }
+        let last = parts.last()?;
+        let twips = |px: f32| px / self.scale() * 20.0;
+        let height = parts.iter().map(|part| part.own_height()).sum();
+        /* A twip is the rounding of a height. */
+        let full = !last.exact_height && twips(last.own_height() - last.at_least) > 1.0;
+        Some((twips(height).round() as i32, full))
     }
 
     /// `Command::SelectTableLines`.
@@ -336,6 +402,36 @@ fn table_lines(
     Some((anchor, caret, Some(kind)))
 }
 
+/// The boxes of row `row` of the table that `inside` leads to from `table`: one
+/// for each part of it here.
+fn boxes_of_row<'a>(
+    table: &'a TableBox,
+    inside: &[PathStep],
+    row: u32,
+    out: &mut Vec<&'a TableRowBox>,
+) {
+    let [
+        PathStep::Cell { row: host, col },
+        PathStep::Block(idx),
+        inside @ ..,
+    ] = inside
+    else {
+        out.extend(table.own_rows().filter(|r| r.source_row == row));
+        return;
+    };
+    for r in table.own_rows() {
+        for (c, cell) in r.cells.iter().enumerate() {
+            let at = idx.checked_sub(cell.content_offset);
+            if r.source_cell(c) == (*host, *col)
+                && let Some(block) = at.and_then(|i| cell.content.get(i as usize))
+                && let Some(table) = block.as_table()
+            {
+                boxes_of_row(table, inside, row, out);
+            }
+        }
+    }
+}
+
 /// The table `part` with its upper left corner at `(x, y)` of the page, and
 /// the tables in its cells. `path` is its own address. The walk is the one of
 /// `picture_rects::collect_table`; a table in turned text is left out.
@@ -432,7 +528,7 @@ fn collect(
             top,
             bottom: top + row.size.height,
             repeated: row.repeated,
-            cut: rest.is_some() || begun.is_some(),
+            cut: rest.is_some(),
             cells,
         });
     }

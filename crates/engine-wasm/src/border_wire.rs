@@ -7,7 +7,7 @@
 
 use bridge::{BridgeBorderStroke, BridgeBorderStyle, BridgeCellBorders};
 use engine::{
-    BorderEdges, BorderLine, BorderStroke, BorderStyle, BordersApart, CellBorders,
+    BorderEdges, BorderLine, BorderStroke, BorderStyle, BordersApart, BordersPatch, CellBorders,
     MAX_BORDER_SPACE_PT,
 };
 use serde::Deserialize;
@@ -99,6 +99,17 @@ pub(crate) fn borders_to_engine(
         ..across
     };
     (borders, edges)
+}
+
+/// Issue #1375 — the lines a style's paragraphs are to have.
+pub(crate) fn style_borders(patch: bridge::ParagraphBordersPatch) -> BordersPatch {
+    let shadows = said_shadows(&patch.lines);
+    let (lines, edges) = borders_to_engine(patch.lines, Some(patch.edges));
+    BordersPatch {
+        lines,
+        edges,
+        shadows,
+    }
 }
 
 /// Issue #1067 — the lines a change of several cells names. One without a

@@ -1,0 +1,33 @@
+/* TabStopFields — the rows of the tab stops in "Edit style" (issue #1375). */
+.nge-tab-stops {
+    display: grid;
+    gap: var(--nge-space-2);
+    margin-block-end: var(--nge-space-2);
+}
+
+/* A position, two lists and a button, under the heads of their columns. */
+.nge-tab-stops__row {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    align-items: center;
+    gap: var(--nge-space-2);
+}
+
+.nge-tab-stops__row > .nge-btn {
+    justify-self: start;
+}
+
+.nge-tab-stops__head {
+    margin-block-end: var(--nge-space-1);
+}
+
+/* Two by two where the window is narrow. */
+@media (max-width: 560px) {
+    .nge-tab-stops__row {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .nge-tab-stops__head {
+        display: none;
+    }
+}

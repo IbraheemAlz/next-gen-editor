@@ -458,8 +458,12 @@ fn words_and_text_are_told_apart() {
     let [Event::Announcement { spoken, .. }] = &e.announcements()[..] else {
         panic!("one message");
     };
-    let text = "أهلا".into();
-    assert_eq!(spoken[..], [SpokenPart::Text { text }]);
+    let text = SpokenPart::Text {
+        text: "أهلا".into(),
+        languages: Vec::new(),
+        goes_on: false,
+    };
+    assert_eq!(spoken[..], [text]);
     ok(&mut e, key(D::LineEnd));
     let [Event::Announcement { spoken, .. }] = &e.announcements()[..] else {
         panic!("one message");

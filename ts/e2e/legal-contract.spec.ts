@@ -114,7 +114,11 @@ test('legal contract: title page + even/odd + unlinked field footer survive a ro
         /* 8 — a command only the body takes still errors loudly in a story
         (review mode is no such command since #368). */
         await dispatch({ type: 'ENTER_HEADER_FOOTER', page: 0, area: 'Header' });
-        const gated = await dispatch({ type: 'INSERT_PAGE_BREAK', at: top(0, 0) });
+        const gated = await dispatch({
+            type: 'INSERT_SECTION_BREAK',
+            at: top(0, 0),
+            kind: 'NextPage',
+        });
         await dispatch({ type: 'EXIT_HEADER_FOOTER' });
 
         /* 9 — save + reload the produced bytes. */

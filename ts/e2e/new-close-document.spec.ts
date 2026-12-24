@@ -12,7 +12,7 @@ import {
 } from './helpers/editor';
 import { answerWith, holdReplies, releaseReplies } from './helpers/print';
 import { firePaste } from './helpers/clipboard';
-import { openFile } from './helpers/files';
+import { openFile, reading, slowDisk } from './helpers/files';
 import { expectNoMessage } from './helpers/messages';
 
 /* Issue #399 - File > New and File > Close leave a blank document in the
@@ -233,6 +233,78 @@ test('Open asks before the file picker, and only when something is unsaved', asy
     await (await second).setFiles(FIXTURE);
     await settle(page);
     expect(await documentText(page)).toBe(opened);
+});
+
+/* Issue #1436 - from a share or a stick a file takes its time, and the document
+ * is there until it comes. */
+const chooseText = async (page: Page, name: string, text: string): Promise<void> => {
+    const box = page.waitForEvent('filechooser');
+    await fileMenu(page, /^Open/);
+    await (await box).setFiles({ name, mimeType: 'text/plain', buffer: Buffer.from(text) });
+};
+
+test('what was changed while the file was read is asked about, once', async ({ page }) => {
+    await boot(page);
+    await input(page).focus();
+    await page.keyboard.press('ControlOrMeta+a');
+    const read = await slowDisk(page);
+    await chooseText(page, 'Letter.txt', 'The letter');
+    await reading(page);
+    /* With the mouse: the keys are for the file by now. */
+    await (await ribbonTool(page, 'Home', 'Bold')).click();
+    await expect.poll(() => unsaved(page)).toBe(true);
+    await expect(dialog(page)).toHaveCount(0);
+
+    await read();
+    await expect(dialog(page)).toContainText('The file you open takes its place');
+    expect(await documentText(page)).toContain('Hello world');
+    await page.getByRole('button', { name: 'Don’t save' }).click();
+    await expect.poll(() => documentText(page)).toBe('The letter');
+    await expect(dialog(page)).toHaveCount(0);
+    expect(await unsaved(page)).toBe(false);
+});
+
+test('of two files the one that was chosen last is opened, whichever is read first', async ({
+    page,
+}) => {
+    await boot(page);
+    const read = await slowDisk(page, 'First.txt');
+    await chooseText(page, 'First.txt', 'The first one');
+    await reading(page);
+    await chooseText(page, 'Second.txt', 'The second one');
+    await expect(page.locator('.a11y-mirror')).toContainText('The second one');
+
+    await page.keyboard.type('Still ');
+    await read();
+    /* The keys go on when nothing is on its way any more. */
+    await expect(page.locator('.a11y-mirror')).toContainText('Still');
+    expect(await documentText(page)).toBe('Still The second one');
+    await expect(dialog(page)).toHaveCount(0);
+});
+
+test('scrolling through a long document while a file is read is no change of it', async ({ page }) => {
+    test.setTimeout(90_000);
+    await boot(page);
+    await openFile(page, PERF_50P);
+    const read = await slowDisk(page);
+    await chooseText(page, 'Letter.txt', 'The letter');
+    await reading(page);
+    /* On and on: the engine always has some of it before it. */
+    await page.evaluate(() => {
+        const view = document.querySelector<HTMLElement>('.editor-viewport')!;
+        let steps = 0;
+        const step = (): void => {
+            view.scrollTop += 120;
+            if (++steps === 5) (window as any).__scrolling = true;
+            if (view.isConnected && !(window as any).__still) requestAnimationFrame(step);
+        };
+        step();
+    });
+    await page.waitForFunction(() => (window as any).__scrolling);
+    await read();
+    await expect(page.locator('.a11y-mirror')).toContainText('The letter');
+    await page.evaluate(() => ((window as any).__still = true));
+    await expect(dialog(page)).toHaveCount(0);
 });
 
 test('after New, the view starts at the top and a long new document lays out as it is scrolled', async ({

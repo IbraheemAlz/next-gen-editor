@@ -80,7 +80,11 @@ test('section break + independent headers survive a save/reload round trip', asy
 
         /* 4 — a gated command in story mode must error loudly. */
         await dispatch({ type: 'ENTER_HEADER_FOOTER', page: 0, area: 'Header' });
-        const gated = await dispatch({ type: 'INSERT_PAGE_BREAK', at: top(0, 0) });
+        const gated = await dispatch({
+            type: 'INSERT_SECTION_BREAK',
+            at: top(0, 0),
+            kind: 'NextPage',
+        });
         await dispatch({ type: 'EXIT_HEADER_FOOTER' });
 
         /* 5 — save, then reload the produced bytes into the engine. */

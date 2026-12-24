@@ -8,6 +8,7 @@
 import { createEffect, onCleanup, onMount } from 'solid-js';
 import {
     DirectionKeys,
+    forMenu,
     formatPainterFor,
     headingShortcut,
     nextDocumentFor,
@@ -88,7 +89,11 @@ export function HiddenInput(props: {
        for the next one, and its caret stands where the last one's stood. */
     createEffect(() => (props.engineReady ? order.release() : order.hold()));
     props.client.typedAhead = () => order.ahead;
-    onCleanup(() => (props.client.typedAhead = () => []));
+    props.client.typedForNext = () => order.forNext;
+    onCleanup(() => {
+        props.client.typedAhead = () => [];
+        props.client.typedForNext = () => 0;
+    });
 
     const linkDialog = linkDialogFor(props.client as unknown as EngineHandle);
     /* Issue #789 — Tab / Shift+Tab and PageUp / PageDown with a picture
@@ -179,7 +184,7 @@ export function HiddenInput(props: {
         if ((began || ended) && inSink(document.activeElement)) return;
         /* A right click opens a menu while the button is still down (Linux,
            macOS): the keys are the menu's now. */
-        if (e.button === 2 && document.activeElement?.closest('[role="menu"]')) return;
+        if (forMenu(e) && document.activeElement?.closest('[role="menu"]')) return;
         focus();
     };
     /* On window re-focus the browser restores the pre-blur activeElement

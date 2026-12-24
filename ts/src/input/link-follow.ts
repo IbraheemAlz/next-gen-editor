@@ -70,13 +70,20 @@ export function attachLinkFollow(
     const failed = (e: unknown): void => console.error('follow link failed', e);
     const card = canvas.closest<HTMLElement>('[data-page-index]') ?? canvas;
 
+    /* A press that has moved is a drag wherever it ends: with Ctrl, selected
+       text brought back to where it was is copied nowhere (issue #1239), and
+       opens nothing. */
     let press: { x: number; y: number } | undefined;
+    const goneFrom = (e: MouseEvent): void => {
+        const far = press && Math.hypot(e.clientX - press.x, e.clientY - press.y);
+        if (far !== undefined && far > CLICK_SLOP_PX) press = undefined;
+    };
     const onDown = (e: PointerEvent): void => {
         press = e.button === 0 && pageUnder(e) ? { x: e.clientX, y: e.clientY } : undefined;
     };
     const onClick = (e: MouseEvent): void => {
+        goneFrom(e);
         if (!press || !followKey(e) || e.detail > 1) return;
-        if (Math.hypot(e.clientX - press.x, e.clientY - press.y) > CLICK_SLOP_PX) return;
         void leadsTo(toLocal(e))
             .then(async (to) => {
                 if (to?.type === 'URL') await followLink(client, to);
@@ -115,6 +122,7 @@ export function attachLinkFollow(
         if (!idle) void look().catch(failed);
     };
     const onMove = (e: PointerEvent): void => {
+        goneFrom(e);
         if (pageUnder(e)) update(e, followKey(e) && e.buttons === 0);
         else onLeave();
     };

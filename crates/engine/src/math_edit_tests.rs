@@ -883,6 +883,18 @@ fn any_keys_leave_a_formula_that_opens_as_it_was() {
     }
 }
 
+/// A number has its point, and a value may stand between bars: that is the
+/// operand of the script and nothing behind it.
+#[test]
+fn numbers_with_a_point_and_bars_stand_in_prescripts() {
+    assert_eq!(built("(_1^2)x"), "pre[_1|^2|x]");
+    assert_eq!(built("(_1.5^2)x"), "pre[_1.5|^2|x]");
+    assert_eq!(built("(^-1,000_b)x"), "pre[_b|^-1,000|x]");
+    assert_eq!(built("(_|a|^2)x"), "pre[_|..|[a]|^2|x]");
+    /* No digit behind the point: it ends the sentence. */
+    assert!(!built("(_1.^2)x").contains("pre["));
+}
+
 /// L6 of the night review of 2026-12-24 - parentheses that begin with a script
 /// were read as prescripts whatever stood behind it, and that was lost.
 #[test]

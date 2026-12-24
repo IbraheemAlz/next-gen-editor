@@ -1,7 +1,8 @@
 //! Many edits after one another with Track Changes on, chosen at random and
 //! made on the page a user sees: No Markup reads like the same edits without
 //! review mode after every one of them, Accept All leaves exactly the page No
-//! Markup showed, and Reject All the document it began with.
+//! Markup showed, and Reject All the document it began with. Where the struck
+//! text is on the page, every step that can be undone did something.
 
 use super::review_record_tests::{
     A4, assert_reads_the_same, done, open, p, parts, save, track, without_unused_styles,
@@ -42,6 +43,14 @@ fn seen(doc: &DocumentTree) -> Vec<String> {
         ))
     };
     (0..).map_while(paragraph).collect()
+}
+
+/// The stored document and its changes.
+fn stored(e: &Engine) -> (Vec<String>, Vec<String>) {
+    let doc = e.undo.stored();
+    let entries = doc.revision_entries();
+    let change = |r: &engine::RevisionEntry| format!("{:?} {:?}", r.at, r.revision);
+    (seen(doc), entries.iter().map(change).collect())
 }
 
 /// The document on the page.
@@ -112,9 +121,7 @@ fn command(rng: &mut Rng) -> Command {
     }
 }
 
-/// `SEEDS=3000` tries that many, after a change to what records.
-#[test]
-fn any_edits_can_be_taken_back_or_kept() {
+fn letter() -> Vec<u8> {
     let body = [
         p("The first paragraph of a letter."),
         "<w:p><w:pPr><w:jc w:val=\"center\"/></w:pPr><w:r><w:rPr><w:b/></w:rPr>\
@@ -123,10 +130,78 @@ fn any_edits_can_be_taken_back_or_kept() {
         "<w:p/>".to_string(),
         p("One more, and the last."),
     ];
-    let source = fixtures::settings_docx(&body.concat(), A4, "", "");
-    let before = parts(&save(&mut open(&source)));
+    fixtures::settings_docx(&body.concat(), A4, "", "")
+}
+
+/// `SEEDS=3000` tries that many, after a change to what records.
+fn seeds() -> u64 {
     let seeds = std::env::var("SEEDS").ok().and_then(|n| n.parse().ok());
-    for seed in 0..seeds.unwrap_or(100) {
+    seeds.unwrap_or(100)
+}
+
+/// How many paragraphs `doc` has.
+fn count(doc: &DocumentTree) -> usize {
+    let there = |i: &usize| doc.nth_paragraph(*i as u32).is_some();
+    (0..).take_while(there).count()
+}
+
+/// Issue #1446 — where the struck text is on the page, the keys go over it:
+/// whatever can be undone did something, but for text put in the place of the
+/// same text.
+#[test]
+fn every_step_did_something() {
+    let source = letter();
+    for seed in 0..seeds() {
+        let mut rng = Rng::new(seed + 1);
+        let mut e = open(&source);
+        track(&mut e, true);
+        let mut made = Vec::new();
+        for _ in 0..20 {
+            let doc = e.undo.stored().clone();
+            let count = count(&doc);
+            let from = rng.below(count);
+            let to = (from + rng.below(2)).min(count - 1);
+            let start = place(&mut rng, &doc, from);
+            let end = match rng.chance(60) {
+                true => start.clone(),
+                false => place(&mut rng, &doc, to),
+            };
+            let (start, end) = ordered(start, end);
+            let (caret, range) = (end.clone(), BridgeLogicalRange { start, end });
+            let ends = format!("{:?}..{:?}", range.start, range.end);
+            done(apply(&mut e, Command::SetSelection { range, caret }));
+            let delete = Command::DeleteAtCaret {
+                forward: rng.chance(50),
+                by_word: rng.chance(30),
+            };
+            let cmd = match rng.chance(60) {
+                true => delete,
+                false => command(&mut rng),
+            };
+            made.push(format!("{ends} {cmd:?}"));
+            let puts_in = matches!(
+                cmd,
+                Command::InsertText { .. }
+                    | Command::SplitParagraph { .. }
+                    | Command::InsertTextWrappingBreak
+                    | Command::PastePlain { .. }
+            );
+            let changes = |e: &Engine| (e.undo.depth(), e.mutation_seq);
+            let (before, was) = (changes(&e), stored(&e));
+            done(apply(&mut e, cmd));
+            if !puts_in && stored(&e) == was {
+                let what = format!("seed {seed}:\n{}", made.join("\n"));
+                assert_eq!(changes(&e), before, "{what}");
+            }
+        }
+    }
+}
+
+#[test]
+fn any_edits_can_be_taken_back_or_kept() {
+    let source = letter();
+    let before = parts(&save(&mut open(&source)));
+    for seed in 0..seeds() {
         let mut rng = Rng::new(seed + 1);
         let mut plain = open(&source);
         let mut e = open(&source);
@@ -136,9 +211,7 @@ fn any_edits_can_be_taken_back_or_kept() {
         let mut made = Vec::new();
         for _ in 0..10 {
             let doc = plain.undo.stored().clone();
-            let count = (0..)
-                .take_while(|i| doc.nth_paragraph(*i as u32).is_some())
-                .count();
+            let count = count(&doc);
             let from = rng.below(count);
             let to = match rng.below(5) {
                 0 => (from + 1).min(count - 1),

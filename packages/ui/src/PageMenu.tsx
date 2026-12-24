@@ -14,6 +14,7 @@ import { For, Show, createSignal, onCleanup, onMount, type Component } from 'sol
 import {
     createEditorCommands,
     createEditorState,
+    forMenu,
     openExternalLink,
     requestUi,
     useEngine,
@@ -276,7 +277,7 @@ export const PageMenu: Component<PageMenuProps> = (props) => {
         const onRelease = (e: PointerEvent): void => {
             if (!menu.open()) return;
             const onList = e.target instanceof Element && e.target.closest('.nge-page-menu');
-            if (e.button === 2 || (e.pointerType === 'touch' && !onList)) menu.openMenu('list');
+            if (forMenu(e) || (e.pointerType === 'touch' && !onList)) menu.openMenu('list');
         };
         /* It belongs to the place it was opened at. */
         const leave = (e: globalThis.Event): void => {
