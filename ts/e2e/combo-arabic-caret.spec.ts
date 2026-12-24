@@ -31,7 +31,7 @@ async function line(page: Page, text: string, from: 'Home' | 'End' = 'End'): Pro
 
 const MIXED = ['سعر 25 ريال', 'هذا Word جيد', 'رقم ٢٥ هنا', 'نص (Word) نص'];
 
-test.fixme('#1227: the arrow keys go letter by letter through a number and a Latin word, there and back', async ({
+test('#1227: the arrow keys go letter by letter through a number and a Latin word, there and back', async ({
     page,
 }) => {
     for (const text of MIXED) {
@@ -46,7 +46,7 @@ test.fixme('#1227: the arrow keys go letter by letter through a number and a Lat
     }
 });
 
-test.fixme('#1233: the caret stands beside the letter typed last, not on it', async ({ page }) => {
+test('#1233: the caret stands beside the letter typed last, not on it', async ({ page }) => {
     for (const text of ['وصلت إلى مكة.', 'هذا', 'كتاب']) {
         await line(page, text);
         const bar = (await caret(page))!;

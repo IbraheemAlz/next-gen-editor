@@ -100,6 +100,8 @@ pub use bookmarks::{
 };
 /// Issue #866 — captions and the `SEQ` fields that number them.
 mod captions;
+/// Issue #1249 — where places stand after an edit that moved blocks or cells.
+mod carried_places;
 pub use captions::{Caption, CaptionLabel, NumberLook};
 /// Issue #1077 — the "Text Wrapping" break.
 mod clearing_break;
