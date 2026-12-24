@@ -2719,7 +2719,8 @@ pub(crate) fn parse_document_xml_with_events(
                         nothing direct. */
                         let list_item = props.list_binding();
                         markup.open_paragraph(&e, &ns, end);
-                        let source_markup = markup.finish(0, &props, &None, None);
+                        let source_markup =
+                            markup.finish(0, &props, &ParaProperties::default(), &None, None);
                         out_blocks.push(Block::Paragraph(Paragraph {
                             props,
                             list_item,
@@ -3762,6 +3763,7 @@ pub(crate) fn parse_document_xml_with_events(
                         let mut source_markup = markup.finish(
                             para_text.len() as u32,
                             &props,
+                            &direct_overrides_for_paragraph,
                             &style_id_for_paragraph,
                             direct_list_item,
                         );

@@ -1,11 +1,13 @@
-//! Issue #840 — a paragraph's `<w:pPr>` says what the paragraph itself says:
-//! its own `<w:widowControl>` is read and kept.
+//! Issues #840 / #841 — a paragraph's `<w:pPr>` says what the paragraph
+//! itself says, no more and no less: its own `<w:widowControl>` is read and
+//! kept, and neither an edit of its style nor another style writes the
+//! style's values into it.
 
 use super::paragraph_format_tests::package;
 use super::tests::document_xml_of;
 use super::*;
 use crate::opc::archive::read_docx;
-use engine::{BlockPath, DocumentTree, LogicalPos, ParaProperties};
+use engine::{Alignment, BlockPath, DocumentTree, LogicalPos, ParaProperties};
 
 /// Word's default template in small: 8 pt after; "heading 1" is 12 pt
 /// before; "Quoted" is centred, indented, and lets its lines part.
@@ -74,4 +76,127 @@ fn a_paragraphs_own_widow_control_is_read_and_kept() {
     assert_eq!(props(&edited, 2).widow_control, Some(false));
     let (_, reopened) = save(&archive, &type_everywhere(&restyled));
     assert_eq!(props(&reopened, 2).widow_control, Some(false));
+}
+
+/// 24 pt before, centred: what the user sets on "heading 1".
+fn heading_patch() -> ParaProperties {
+    ParaProperties {
+        alignment: Some(Alignment::Center),
+        spacing: engine::Spacing {
+            before_twips: 480,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+#[test]
+fn typing_after_a_style_edit_changes_the_text_only() {
+    let (archive, xml) = open();
+    let doc = archive
+        .document
+        .modify_style("Heading1", Some(heading_patch()), None, None, None);
+    assert_eq!(props(&doc, 0).spacing.before_twips, 480);
+    let (out, reopened) = save(&archive, &type_everywhere(&doc));
+    assert_eq!(out, typed(&xml));
+    for i in 0..4 {
+        assert_eq!(props(&reopened, i), props(&doc, i), "paragraph {i}");
+    }
+
+    /* And a second edit of the style still reaches the heading in the
+    saved file. */
+    let left = ParaProperties {
+        alignment: Some(Alignment::Start),
+        ..Default::default()
+    };
+    let again = reopened.modify_style("Heading1", Some(left), None, None, None);
+    assert_eq!(props(&again, 0).alignment, Some(Alignment::Start));
+    assert_eq!(
+        props(&again, 1).alignment,
+        Some(Alignment::Center),
+        "its own"
+    );
+}
+
+/// What the PARAGRAPH changed is written, whatever its style said before.
+#[test]
+fn a_change_of_the_paragraph_is_written_after_a_style_edit() {
+    let (archive, xml) = open();
+    /* The quote's style is centred. The user centres the first heading
+    itself, and makes the quote's style left-aligned afterwards. */
+    let doc = archive
+        .document
+        .set_paragraph_style(at(3, 0), at(3, 0), Some("Quoted".into()));
+    let doc = doc.set_alignment(at(3, 0), at(3, 0), Alignment::Center);
+    let left = ParaProperties {
+        alignment: Some(Alignment::Start),
+        ..Default::default()
+    };
+    let doc = doc.modify_style("Quoted", Some(left), None, None, None);
+    assert_eq!(props(&doc, 3).alignment, Some(Alignment::Center));
+    let (out, reopened) = save(&archive, &doc);
+    assert_eq!(props(&reopened, 3), props(&doc, 3));
+    assert_eq!(
+        out,
+        xml.replace(
+            "<w:p><w:r><w:t>Plain",
+            "<w:p><w:pPr><w:pStyle w:val=\"Quoted\"/><w:jc w:val=\"center\"/></w:pPr>\
+             <w:r><w:t>Plain"
+        )
+    );
+
+    /* A change of one child leaves the paragraph's other ones alone. */
+    let doc = archive
+        .document
+        .modify_style("Heading1", Some(heading_patch()), None, None, None)
+        .set_line_spacing(at(0, 0), at(1, 0), 2.0);
+    let (out, reopened) = save(&archive, &doc);
+    for i in 0..4 {
+        assert_eq!(props(&reopened, i), props(&doc, i), "paragraph {i}");
+    }
+    assert_eq!(
+        out,
+        xml.replacen(
+            "<w:pPr><w:pStyle w:val=\"Heading1\"/></w:pPr>",
+            "<w:pPr><w:pStyle w:val=\"Heading1\"/>\
+             <w:spacing w:line=\"480\" w:lineRule=\"auto\"/></w:pPr>",
+            1
+        )
+        .replace(
+            "w:beforeLines=\"10\"/>",
+            "w:line=\"480\" w:lineRule=\"auto\" w:beforeLines=\"10\"/>"
+        )
+    );
+}
+
+/// Another style is another `<w:pStyle>`, as in Word.
+#[test]
+fn applying_a_style_writes_its_name_only() {
+    let (archive, xml) = open();
+    let doc = archive
+        .document
+        .set_paragraph_style(at(0, 0), at(0, 0), Some("Quoted".into()));
+    let doc = doc.set_paragraph_style(at(3, 0), at(3, 0), Some("Heading1".into()));
+    let (out, reopened) = save(&archive, &doc);
+    let want = xml.replacen("\"Heading1\"", "\"Quoted\"", 1).replace(
+        "<w:p><w:r><w:t>Plain",
+        "<w:p><w:pPr><w:pStyle w:val=\"Heading1\"/></w:pPr><w:r><w:t>Plain",
+    );
+    assert_eq!(out, want);
+    for i in 0..4 {
+        assert_eq!(props(&reopened, i), props(&doc, i), "paragraph {i}");
+    }
+}
+
+/// A package without a style table gets the definition with the style.
+#[test]
+fn a_style_applied_in_a_file_without_styles_keeps_its_look() {
+    let body = "<w:p><w:r><w:t>Plain</w:t></w:r></w:p>";
+    let archive = read_docx(&crate::test_fixtures::docx_with_body(body)).expect("read");
+    let doc = archive
+        .document
+        .set_paragraph_style(at(0, 0), at(0, 0), Some("Heading1".into()));
+    let (_, reopened) = save(&archive, &doc);
+    assert_ne!(props(&doc, 0).spacing, engine::Spacing::default());
+    assert_eq!(props(&reopened, 0), props(&doc, 0));
 }

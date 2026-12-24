@@ -2089,7 +2089,16 @@ pub struct SourceAttr {
 pub struct SourcePPr {
     #[serde(with = "serde_bytes")]
     pub xml: Vec<u8>,
+    /// What `xml` gives under the styles the paragraph has NOW: the reader's
+    /// `props`, cascaded again whenever the paragraph's own are
+    /// ([`StyleCascade::recompute`], issue #841), so the two differ only by
+    /// what the PARAGRAPH changed, never by an edit of its style.
     pub props: ParaProperties,
+    /// Issue #841 — what `xml` says itself (`Paragraph::direct_overrides` as
+    /// read). `None` in a snapshot from before it was recorded: `props` then
+    /// stays as read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub direct: Option<Box<ParaProperties>>,
     pub style_id: Option<String>,
     pub list_item: Option<NumPr>,
     /// Issues #262 / #303 — the paragraph-mark revisions `xml` spells
@@ -13935,6 +13944,17 @@ impl<'a> StyleCascade<'a> {
             &para.direct_overrides,
         );
         para.list_item = para.props.list_binding();
+        /* Issue #841 — the recorded `<w:pPr>` goes through the same styles:
+        the writer compares the two, and an edited or another style is no
+        change of what the paragraph says itself. */
+        if let Some(source) = para
+            .source_markup
+            .as_deref_mut()
+            .and_then(|m| m.ppr.as_mut())
+            && let Some(own) = source.direct.as_deref()
+        {
+            source.props = self.resolve(style_defaults, para.style_id.as_deref(), own);
+        }
     }
 
     /// Issue #630 — put `para` in the list `want` (`None`: in no list)

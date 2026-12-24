@@ -1165,11 +1165,14 @@ impl MarkupCapture {
 
     /// `</w:p>`: the finished record, `None` when there is nothing worth
     /// keeping. `props` / `style_id` / `list_item` are the model state the
-    /// paragraph was built with — the writer's verification baseline.
+    /// paragraph was built with — the writer's verification baseline;
+    /// `direct` is what its `<w:pPr>` says itself, the part of the baseline
+    /// that survives a style edit (issue #841).
     pub fn finish(
         &mut self,
         text_len: u32,
         props: &ParaProperties,
+        direct: &ParaProperties,
         style_id: &Option<String>,
         list_item: Option<NumPr>,
     ) -> Option<Box<SourceMarkup>> {
@@ -1182,6 +1185,7 @@ impl MarkupCapture {
         let ppr = (!done.ppr_unusable).then(|| SourcePPr {
             xml: done.ppr_xml.unwrap_or_default(),
             props: props.clone(),
+            direct: Some(Box::new(direct.clone())),
             style_id: style_id.clone(),
             list_item,
             /* Issue #262 — stamped by the part parser. */

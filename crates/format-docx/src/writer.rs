@@ -1216,9 +1216,10 @@ fn serialize_paragraph_body(
         /* Issues #556 / #560 — regenerated with nothing to splice into:
         what the paragraph only inherits from its style cascade
         (docDefaults, its style's chain, `Normal` for no style) stays on
-        `styles.xml`. (A splice needs no such step: the recorded side was
-        cascaded through the same styles, so those children compare equal
-        and keep the source's absence.) */
+        `styles.xml`. (A splice needs no such step: the recorded side is
+        cascaded through the same styles, an edited or newly applied one
+        included (issue #841, `StyleCascade::recompute`), so those children
+        compare equal and keep the source's absence.) */
         sp => emit_ppr(
             without_inherited(para, &props).as_ref().unwrap_or(&props),
             para.style_id.as_deref(),
@@ -12127,7 +12128,8 @@ mod regen_tests;
 #[path = "writer_ppr_splice_tests.rs"]
 mod ppr_splice_tests;
 
-/// Issue #840 — a paragraph's own `<w:widowControl>`.
+/// Issues #840 / #841 — a paragraph's own `<w:widowControl>`; a style edit
+/// is no change of the paragraph.
 #[cfg(test)]
 #[path = "writer_style_edit_tests.rs"]
 mod style_edit_tests;

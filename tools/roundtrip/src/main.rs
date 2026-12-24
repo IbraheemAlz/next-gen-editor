@@ -477,8 +477,10 @@ fn run_default() -> Result<()> {
     page_setup::run_gutter_roundtrip()?;
     page_setup::run_section_columns_roundtrip()?;
     page_setup::run_column_bound_roundtrip()?;
-    /* Step 241 — issue #840: a paragraph's own widowControl is read and
-    kept. */
+    /* Steps 240 / 241 — issues #841 / #840: a style edit or another style
+    writes nothing into a paragraph's own formatting; its own widowControl
+    is read and kept. */
+    own_format::run_style_edit_roundtrip()?;
     own_format::run_widow_control_roundtrip()?;
 
     println!("\nPASS");

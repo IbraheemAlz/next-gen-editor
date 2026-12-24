@@ -775,6 +775,15 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   fill; clearing the shading clears it). Harness: `tools/roundtrip` step
   57 (`ppr_attributes.docx`); `tools/corpus-native`'s `ppr_check` (an
   indent change on the first pPr paragraph respells only `<w:ind>`).
+- **The recorded side of that comparison follows the styles (issue #841).**
+  `SourcePPr::direct` is what the source `<w:pPr>` says itself, and
+  `StyleCascade::recompute` cascades it again together with the paragraph
+  (ApplyStyle, ModifyStyle, the `w:next` split), so `SourcePPr::props` is
+  always "the source under today's styles": a style's new values are no
+  change of the paragraph and are never written into it. Change a
+  paragraph's cascaded `props` through `recompute` only. A snapshot from
+  before it holds `direct: None` and keeps the comparison it had. Harness:
+  `tools/roundtrip` step 240.
 - Positioned verbatim markers (`<w:proofErr/>`, non-TOC bookmarks,
   permission / move ranges, an empty `<w:fldSimple/>`, text-less runs with
   only unmodeled content, pretty-print whitespace) re-emit at their
