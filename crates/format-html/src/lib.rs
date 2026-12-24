@@ -4,7 +4,8 @@
 //! clipboard payload (issues #579 / #714 / #716: picture bytes plus the
 //! document-local pointers, `dir` / alignment / style / lists / links,
 //! `colspan` / `rowspan`). This crate is the **file-export** path: a
-//! free-standing HTML5 document with `<p dir="ltr|rtl">` per paragraph,
+//! free-standing HTML5 document that looks like the pages (issue #1173,
+//! [`engine::html::PageLook`]), with `<p dir="ltr|rtl">` per paragraph,
 //! headings and nested lists with the numbers the page shows (issue #977),
 //! table cells emitted with proper `colspan` / `rowspan` from `grid_span` /
 //! `VMergeRole`, and inline images carried inline as
@@ -21,12 +22,10 @@
 //! export silently as nothing (a Tier-3 violation — no story content may
 //! be dropped on export). This crate now also emits:
 //!
-//! - the first section's default header/footer band once each as a
-//!   landmark `<header>` / `<footer>` (`First` / `Even` variants have no
-//!   flattened-document equivalent — no page concept survives export —
-//!   so they ride as `data-header-first-rid` / `data-header-even-rid` /
-//!   `data-footer-first-rid` / `data-footer-even-rid` attributes instead
-//!   of a second element);
+//! - the headers and footers of every section where it begins and ends
+//!   (issue #279), each a landmark `<header>` / `<footer>`, once for as long
+//!   as the sections in a row show the same; one that no page shows rides as
+//!   a `data-header-even-rid` (`-first-`, `data-footer-…`) attribute;
 //! - footnotes/endnotes as a trailing region mirroring the #203 a11y
 //!   mirror's structure: each footnote an `<aside role="doc-footnote">`,
 //!   every endnote an `<li>` inside one trailing

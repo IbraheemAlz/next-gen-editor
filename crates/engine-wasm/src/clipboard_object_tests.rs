@@ -6,25 +6,25 @@ use engine::html_object::travels_whole;
 use engine::{Block, InlineObject, Paragraph};
 use format_docx::test_fixtures as fx;
 
-fn ok(e: &mut Engine, cmd: Command) -> Event {
+pub(super) fn ok(e: &mut Engine, cmd: Command) -> Event {
     let evt = e.apply_sync(cmd);
     assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
     e.check_invariants_for_fuzzing().expect("invariants");
     evt
 }
 
-fn open(docx: &[u8]) -> Engine {
+pub(super) fn open(docx: &[u8]) -> Engine {
     Engine::new_headless(format_docx::read_docx(docx).expect("a document").document)
 }
 
-fn saying(text: &str) -> Engine {
+pub(super) fn saying(text: &str) -> Engine {
     Engine::new_headless(DocumentTree::from_blocks([Block::Paragraph(Paragraph {
         text: text.into(),
         ..Paragraph::default()
     })]))
 }
 
-fn select(e: &mut Engine, from: (u32, u32), to: (u32, u32)) {
+pub(super) fn select(e: &mut Engine, from: (u32, u32), to: (u32, u32)) {
     let range = BridgeLogicalRange {
         start: bpos_top(from.0, from.1),
         end: bpos_top(to.0, to.1),
@@ -34,7 +34,7 @@ fn select(e: &mut Engine, from: (u32, u32), to: (u32, u32)) {
 }
 
 /// Select the whole document.
-fn select_all(e: &mut Engine) {
+pub(super) fn select_all(e: &mut Engine) {
     let blocks = &e.undo.current().blocks;
     let last = blocks.len() - 1;
     let end = blocks[last].as_paragraph().expect("a paragraph").text.len();
@@ -42,7 +42,7 @@ fn select_all(e: &mut Engine) {
 }
 
 /// What a copy of the selection writes: plain text, HTML, our own HTML.
-fn copied(e: &mut Engine) -> (String, String, String) {
+pub(super) fn copied(e: &mut Engine) -> (String, String, String) {
     let cmd = Command::GetSelectionAsClipboard {
         include_docx: Some(false),
     };
@@ -60,7 +60,7 @@ fn copied(e: &mut Engine) -> (String, String, String) {
 }
 
 /// Paste `html` at the caret; what the reply says stayed behind.
-fn paste(e: &mut Engine, html: &str) -> Vec<bridge::PictureNotPasted> {
+pub(super) fn paste(e: &mut Engine, html: &str) -> Vec<bridge::PictureNotPasted> {
     let html = html.to_string();
     let evt = ok(e, Command::PasteHtml { html });
     let Event::SelectionChanged {
@@ -92,7 +92,7 @@ fn sizes(e: &mut Engine) -> Vec<(i64, i64)> {
     sizes.filter(|&(_, height)| height > 100_000).collect()
 }
 
-fn saved(e: &mut Engine) -> Vec<u8> {
+pub(super) fn saved(e: &mut Engine) -> Vec<u8> {
     let Event::DocumentSaved { bytes, .. } = ok(e, Command::SaveDocx) else {
         panic!("not saved");
     };
@@ -108,7 +108,7 @@ fn labels(e: &Engine) -> Vec<String> {
         .collect()
 }
 
-fn recovered(snapshot: Vec<u8>, log_tail: Vec<Command>) -> Engine {
+pub(super) fn recovered(snapshot: Vec<u8>, log_tail: Vec<Command>) -> Engine {
     let mut back = assemble_engine(None, None);
     let evt = ok(
         &mut back,

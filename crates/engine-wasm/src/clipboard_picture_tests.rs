@@ -1,0 +1,199 @@
+//! Issue #1089 — a copied picture keeps its place, its border and its effects.
+//! Issue #288 — a table pasted twice is no second one of the same name.
+
+use super::clipboard_object_tests::{
+    copied, ok, open, paste, recovered, saved, saying, select, select_all,
+};
+use super::*;
+use engine::{InlineKind, InlineObject, WrapKind};
+use format_docx::test_fixtures as fx;
+
+fn pictures(e: &Engine) -> Vec<InlineObject> {
+    let mut out = Vec::new();
+    engine::fields::for_each_paragraph_deep(&e.undo.current().blocks, &mut |_, p| {
+        out.extend(p.inline_objects.iter().cloned());
+    });
+    out
+}
+
+/// What is told of a picture: its place, its description, and which words of
+/// its markup are left.
+fn told(object: &InlineObject) -> String {
+    let xml = String::from_utf8(object.source_xml.clone().unwrap_or_default()).expect("text");
+    let words = ["C00000", "prstDash", "outerShdw"];
+    let words: Vec<&str> = words.into_iter().filter(|w| xml.contains(w)).collect();
+    let alt = object.alt_text().unwrap_or_default().text;
+    format!("{words:?} {alt:?} {:?}", object.anchor)
+}
+
+/// The parts of the file `docx` whose name begins with `from`.
+fn parts(docx: &[u8], from: &str) -> usize {
+    let archive = format_docx::read_docx(docx).expect("a document");
+    let entries = archive.other_entries.iter();
+    entries.filter(|(name, _)| name.starts_with(from)).count()
+}
+
+fn document_xml(docx: &[u8]) -> String {
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(docx)).expect("zip");
+    let mut part = zip.by_name("word/document.xml").expect("the main part");
+    let mut out = String::new();
+    std::io::Read::read_to_string(&mut part, &mut out).expect("text");
+    out
+}
+
+#[test]
+fn a_picture_is_the_same_in_another_document() {
+    let mut a = open(&fx::bordered_picture_docx());
+    let was = told(&pictures(&a)[0]);
+    assert!(was.starts_with("[\"C00000\", \"prstDash\", \"outerShdw\"] \"A flag\" Some("));
+    select_all(&mut a);
+    let (_, html, own) = copied(&mut a);
+    /* What any program reads. */
+    assert!(
+        html.contains(
+            " align=\"right\" style=\"float:right;margin:3.6pt 0 3.6pt 9pt;\
+             border:2.6666667px dashed #c00000\""
+        ),
+        "{html}"
+    );
+
+    let mut b = saying("There");
+    let snapshot = b.snapshot_bytes().expect("a snapshot");
+    let depth = b.undo.depth();
+    assert_eq!(paste(&mut b, &own), []);
+    assert_eq!(b.undo.depth(), depth + 1);
+    assert_eq!(told(&pictures(&b)[0]), was);
+    assert_eq!(b.undo.current().media.len(), 1);
+    let bytes = saved(&mut b);
+    let again = open(&bytes);
+    assert_eq!(told(&pictures(&again)[0]), was);
+    assert_eq!(parts(&bytes, "word/media/"), 1);
+
+    /* The journal pastes it again, a snapshot has it. */
+    let tail = vec![Command::PasteHtml { html: own }];
+    let mut back = recovered(snapshot, tail);
+    assert_eq!(saved(&mut back), bytes);
+    let mut back = recovered(b.snapshot_bytes().expect("a snapshot"), Vec::new());
+    assert_eq!(saved(&mut back), bytes);
+
+    ok(&mut b, Command::Undo);
+    assert!(pictures(&b).is_empty());
+}
+
+#[test]
+fn a_second_one_beside_the_first_shares_its_bytes() {
+    let mut e = open(&fx::bordered_picture_docx());
+    select(&mut e, (0, 0), (0, 3));
+    let (_, _, own) = copied(&mut e);
+    let end = "\u{FFFC}beside it".len() as u32;
+    select(&mut e, (0, end), (0, end));
+    assert_eq!(paste(&mut e, &own), []);
+    let [a, b] = &pictures(&e)[..] else {
+        panic!("{:?}", pictures(&e));
+    };
+    assert_eq!(told(a), told(b));
+    let bytes = saved(&mut e);
+    assert_eq!(parts(&bytes, "word/media/"), 1);
+    let again = open(&bytes);
+    let [a, b] = &pictures(&again)[..] else {
+        panic!("{:?}", pictures(&again));
+    };
+    assert_eq!(told(a), told(b));
+    /* Word tells two pictures apart by their numbers. */
+    let xml = document_xml(&bytes);
+    assert_eq!(xml.matches("<wp:docPr id=\"7\"").count(), 1, "{xml}");
+}
+
+#[test]
+fn it_can_be_changed_like_any_picture() {
+    let mut a = open(&fx::bordered_picture_docx());
+    select_all(&mut a);
+    let (_, _, own) = copied(&mut a);
+    let mut b = saying("There");
+    assert_eq!(paste(&mut b, &own), []);
+    let rects = |e: &mut Engine| match ok(e, Command::GetImageRects) {
+        Event::ImageRects { images } => images,
+        other => panic!("{other:?}"),
+    };
+    let image = rects(&mut b).remove(0);
+    ok(
+        &mut b,
+        Command::ResizeImage {
+            path: image.path,
+            at: image.at,
+            width_emu: 914_400,
+            height_emu: 457_200,
+            story: Vec::new(),
+        },
+    );
+    let mut again = open(&saved(&mut b));
+    let image = rects(&mut again).remove(0);
+    assert_eq!((image.width_emu, image.height_emu), (914_400, 457_200));
+    assert!(told(&pictures(&again)[0]).contains("outerShdw"));
+    let anchor = pictures(&again)[0].anchor.clone().expect("beside the text");
+    assert_eq!(anchor.wrap, WrapKind::Square);
+}
+
+/// A picture that is plain says all of itself on the element.
+#[test]
+fn a_picture_of_our_own_needs_no_markup() {
+    let mut a = open(&fx::bordered_picture_docx());
+    let mut tree = a.undo.current().clone();
+    if let Some(p) = tree.blocks.get_mut(0).and_then(|b| b.as_paragraph_mut()) {
+        for object in &mut p.inline_objects {
+            object.anchor = None;
+            object.source_xml = None;
+            assert!(matches!(object.kind, InlineKind::Image { .. }));
+        }
+    }
+    a = Engine::new_headless(tree);
+    select_all(&mut a);
+    let (_, html, own) = copied(&mut a);
+    assert!(!html.contains("data-nge-object") && !own.contains("data-nge-object"));
+}
+
+/// Issue #288.
+#[test]
+fn a_table_pasted_twice_has_no_paragraph_twice() {
+    let cell = |id: &str| {
+        format!(
+            "<w:tc><w:tcPr><w:tcW w:w=\"2000\" w:type=\"dxa\"/></w:tcPr>\
+             <w:p w14:paraId=\"{id}\" w14:textId=\"77777777\" w:rsidR=\"00AA11BB\">\
+             <w:r><w:t>{id}</w:t></w:r></w:p></w:tc>"
+        )
+    };
+    let xml = format!(
+        "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" \
+         xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\"><w:body>\
+         <w:p w14:paraId=\"10000001\"><w:r><w:t>Before</w:t></w:r></w:p>\
+         <w:tbl><w:tblPr><w:tblW w:w=\"0\" w:type=\"auto\"/></w:tblPr><w:tblGrid>\
+         <w:gridCol w:w=\"2000\"/><w:gridCol w:w=\"2000\"/></w:tblGrid>\
+         <w:tr w14:paraId=\"20000001\" w14:textId=\"77777777\">{}{}</w:tr>\
+         <w:tr w14:paraId=\"20000002\" w14:textId=\"77777777\">{}{}</w:tr></w:tbl>\
+         <w:p w14:paraId=\"10000002\"><w:r><w:t>Behind</w:t></w:r></w:p></w:body></w:document>",
+        cell("30000001"),
+        cell("30000002"),
+        cell("30000003"),
+        cell("30000004"),
+    );
+    let mut e = open(&fx::docx_of(&xml, &[], &[]));
+    select_all(&mut e);
+    let (_, _, own) = copied(&mut e);
+    for _ in 0..2 {
+        let last = e.undo.current().blocks.len() as u32 - 1;
+        select(&mut e, (last, 0), (last, 0));
+        assert_eq!(paste(&mut e, &own), []);
+    }
+    let out = document_xml(&saved(&mut e));
+    assert_eq!(out.matches("<w:tbl>").count(), 3, "{out}");
+    let mut ids: Vec<&str> = out
+        .split("w14:paraId=\"")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .collect();
+    assert!(ids.contains(&"30000004"), "{ids:?}");
+    let all = ids.len();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), all, "{ids:?}");
+}
