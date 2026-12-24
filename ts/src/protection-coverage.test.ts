@@ -27,6 +27,7 @@ const read = (file: string): string => readFileSync(`${UI_DIR}${file}`, 'utf8');
 const OPENED_BY: Record<string, string> = {
     'AltTextDialog.tsx': 'PictureTabTools.tsx',
     'CellPropertiesDialog.tsx': 'TableContextMenu.tsx',
+    'ChartDataDialog.tsx': 'ChartDataButton.tsx',
     'ColumnsDialog.tsx': 'ColumnsMenu.tsx',
     'DropCapDialog.tsx': 'DropCapMenu.tsx',
     'FontDialog.tsx': 'FontPickers.tsx',

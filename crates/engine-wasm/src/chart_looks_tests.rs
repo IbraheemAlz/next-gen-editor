@@ -47,9 +47,9 @@ fn a_plot_stands_in_the_rectangle_its_author_has_drawn() {
     assert!(text_at(&d, "Q1")[1] > bottom);
     /* With them: the rectangle holds everything. */
     let d = at("outer");
-    let (zero, five) = (text_at(&d, "0"), text_at(&d, "5"));
+    let (zero, six) = (text_at(&d, "0"), text_at(&d, "6"));
     close(zero[0], left, 0.1, "the values start at its edge");
-    close(middle(five).1, top, 0.1, "the head again");
+    close(middle(six).1, top, 0.1, "the head again");
     close(
         text_at(&d, "Q1")[3],
         bottom,

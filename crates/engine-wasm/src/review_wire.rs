@@ -210,7 +210,8 @@ impl Engine {
             | Event::CanvasContext { .. }
             | Event::MissingGlyphs { .. }
             | Event::MathFontWanted
-            | Event::DocumentPassword { .. } => {}
+            | Event::DocumentPassword { .. }
+            | Event::ChartData { .. } => {}
         }
     }
 

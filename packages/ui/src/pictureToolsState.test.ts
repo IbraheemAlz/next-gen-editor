@@ -14,6 +14,7 @@ const PICTURE: ToolPicture = {
     hasFile: true,
     canTurn: true,
     textBox: false,
+    chart: false,
     line: false,
     floating: true,
     canFloat: true,

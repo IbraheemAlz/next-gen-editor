@@ -4,10 +4,10 @@ use serde::{Deserialize, Serialize};
 use tsify_next::Tsify;
 
 use crate::common::{
-    Alignment, BlockPath, BridgeColumn, BridgePageMargins, BridgeWatermark, Color, ControlValue,
-    Direction, DocFormat, FontPriority, ImageWrapMode, LogicalPos, LogicalRange, PaperSize,
-    PictureFraming, PictureOffset, PictureSize, Point, Rect, RendererDowngrade, TextBoxHop,
-    ThemeColor, UnderlineStyle, VerticalScript,
+    Alignment, BlockPath, BridgeColumn, BridgePageMargins, BridgeWatermark, ChartData, Color,
+    ControlValue, Direction, DocFormat, FontPriority, ImageWrapMode, LogicalPos, LogicalRange,
+    PaperSize, PictureFraming, PictureOffset, PictureSize, Point, Rect, RendererDowngrade,
+    TextBoxHop, ThemeColor, UnderlineStyle, VerticalScript,
 };
 use crate::password::Password;
 use crate::review::{ChangeTarget, MarkupView};
@@ -2071,6 +2071,28 @@ pub enum Command {
         scale: Option<f32>,
         /// Pale, so that the text on it can be read.
         washout: bool,
+    },
+    /// Issue #947 — what the chart anchored at `(path, at)` shows: its kind,
+    /// title, legend, categories and numbers. A pure read; replies
+    /// [`crate::Event::ChartData`].
+    GetChart {
+        path: BlockPath,
+        at: u32,
+        #[serde(default)]
+        story: Vec<TextBoxHop>,
+    },
+    /// Issue #947 — that chart shows `data` now, and the workbook the document
+    /// holds for it says the same. What `data` does not name (colours, fonts,
+    /// axes) stays. One undo step, none when it says so already. Refused with
+    /// `UnsupportedHere` for a chart whose numbers cannot be changed
+    /// ([`crate::Event::ChartData`] says so before), with `OutOfRange` for
+    /// more than a chart holds.
+    SetChart {
+        path: BlockPath,
+        at: u32,
+        data: ChartData,
+        #[serde(default)]
+        story: Vec<TextBoxHop>,
     },
 }
 

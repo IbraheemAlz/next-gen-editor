@@ -32,6 +32,7 @@
 //!
 //! Unreferenced media (a picture inserted then deleted) is not written.
 
+use crate::chart_edit::{WORKBOOK_CONTENT_TYPE, own_workbooks};
 use crate::opc::archive::media_entry;
 use crate::opc::part_names::{PartNames, rels_entry_name};
 use crate::opc::relationships::{Relationship, TargetMode, parse_relationships};
@@ -131,6 +132,8 @@ enum PartKind {
     Chart,
     /// The rels of a copied chart: they lead to its workbook.
     Rels,
+    /// Issue #947 — the workbook an edited copy of a chart has for itself.
+    Workbook,
 }
 
 impl PartKind {
@@ -145,7 +148,7 @@ impl PartKind {
     fn rel_type(self) -> &'static str {
         match self {
             PartKind::Picture(..) => IMAGE_REL_TYPE,
-            PartKind::Chart | PartKind::Rels => CHART_REL_TYPE,
+            PartKind::Chart | PartKind::Rels | PartKind::Workbook => CHART_REL_TYPE,
         }
     }
 }
@@ -165,6 +168,10 @@ impl NewPart {
             PartKind::Rels => NewType::Default {
                 extension: "rels",
                 content_type: RELS_CONTENT_TYPE,
+            },
+            PartKind::Workbook => NewType::Default {
+                extension: "xlsx",
+                content_type: WORKBOOK_CONTENT_TYPE,
             },
         }
     }
@@ -392,11 +399,13 @@ impl<'a> Package<'a> {
         self.parts.contains_key(entry)
     }
 
-    /// Whether every part the rels `rels` name by their full names is here.
-    fn holds_all(&self, rels: &[u8]) -> bool {
+    /// Whether every part the rels `rels` name by their full names is here,
+    /// or one of the `own` ones.
+    fn holds_all(&self, rels: &[u8], own: &[(String, &ImageBlob)]) -> bool {
         parse_relationships(rels).is_ok_and(|rels| {
             let mut targets = rels.items.iter().map(|r| r.target.strip_prefix('/'));
-            targets.all(|entry| entry.is_some_and(|e| self.holds(e)))
+            let there = |e: &str| self.holds(e) || own.iter().any(|(n, _)| n == e);
+            targets.all(|entry| entry.is_some_and(there))
         })
     }
 
@@ -496,6 +505,17 @@ pub(crate) fn plan_new_media(
         return plan;
     }
     let package = Package::of_entries(entries);
+    /* Issue #947 — the workbooks only the document has, once each. */
+    let shown = referring.iter().flat_map(|(_, found)| found);
+    let shown: BTreeSet<&String> = shown.map(Reference::part_or_key).collect();
+    let books = shown.into_iter().flat_map(|part| own_workbooks(doc, part));
+    let books: BTreeMap<String, &ImageBlob> = books.filter(|(n, _)| !package.holds(n)).collect();
+    plan.parts
+        .extend(books.into_iter().map(|(entry_name, blob)| NewPart {
+            entry_name,
+            kind: PartKind::Workbook,
+            data: blob.data.clone(),
+        }));
     let main_rows = package.rows_of(&names.main);
 
     /* Every id already declared by ANY rels part, and every name one points
@@ -601,7 +621,9 @@ pub(crate) fn plan_new_media(
                 let kind = PartKind::of(blob);
                 let entry_name = match kind {
                     PartKind::Picture(extension, _) => pictures.mint(extension, &taken),
-                    PartKind::Chart | PartKind::Rels => charts.mint("xml", &taken),
+                    PartKind::Chart | PartKind::Rels | PartKind::Workbook => {
+                        charts.mint("xml", &taken)
+                    }
                 };
                 let mut data = blob.data.clone();
                 if let Some(rels) = doc.media.get(&rels_entry_name(part_or_key)) {
@@ -610,7 +632,7 @@ pub(crate) fn plan_new_media(
                         kind: PartKind::Rels,
                         data: rels.data.clone(),
                     };
-                    if package.holds_all(&rels.data) {
+                    if package.holds_all(&rels.data, &own_workbooks(doc, part_or_key)) {
                         plan.parts.push(rels);
                     } else {
                         data = without_workbook(&data).into();

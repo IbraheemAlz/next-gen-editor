@@ -8,9 +8,9 @@ use crate::command::{
     LineNumberRestart, ListKind, PageBorderPages, PageOrientation, PageVerticalAlignment,
 };
 use crate::common::{
-    Alignment, BlockPath, BridgeColumn, BridgePageMarks, Color, ControlState, Direction, DocFormat,
-    FontPriority, ImageRect, LogicalPos, LogicalRange, PictureDetails, Rect, RendererDowngrade,
-    Script, SelectionKind, TextAttrs,
+    Alignment, BlockPath, BridgeColumn, BridgePageMarks, ChartData, Color, ControlState, Direction,
+    DocFormat, FontPriority, ImageRect, LogicalPos, LogicalRange, PictureDetails, Rect,
+    RendererDowngrade, Script, SelectionKind, TextAttrs,
 };
 use crate::password::FilePasswordState;
 use crate::review::{ChangeBar, MarkupView};
@@ -788,6 +788,16 @@ pub enum Event {
     PictureDetails {
         #[tsify(optional)]
         details: Option<PictureDetails>,
+    },
+
+    /// Issue #947 — reply to [`crate::Command::GetChart`]. No `data`: a chart
+    /// whose numbers this editor does not change (points with x values of
+    /// their own, a kind it does not draw). `locked`: only its looks can be
+    /// changed, its numbers belong to cells it cannot write.
+    ChartData {
+        #[tsify(optional)]
+        data: Option<ChartData>,
+        locked: bool,
     },
 
     /// Issue #658 — reply to [`crate::Command::GetStyleGallery`]: the

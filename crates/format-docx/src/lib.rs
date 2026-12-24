@@ -18,6 +18,7 @@
 
 #[cfg(test)]
 mod builtin_table_styles_tests;
+pub mod chart_edit;
 mod clipboard;
 pub mod error;
 mod media_plan;

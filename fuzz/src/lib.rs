@@ -246,10 +246,45 @@ pub fn check_charts(bytes: &[u8]) -> String {
         }
         kind = spec.kind_label().to_string();
     }
+    check_chart_edits(doc);
     let mut engine = engine_wasm::Engine::new_headless(doc.clone());
     engine.ensure_layout_for_fuzzing().expect("lays out");
     assert!(engine.layout_page_count_for_fuzzing() <= 6);
     kind
+}
+
+/// Issue #947 - every chart whose numbers can be changed takes a row and other
+/// numbers, and the saved file says them.
+fn check_chart_edits(doc: &engine::DocumentTree) {
+    use format_docx::chart_edit::{chart_of, with_chart};
+    for name in doc.charts.iter().flat_map(|c| c.keys()) {
+        let Some(now) = chart_of(doc, name) else {
+            continue;
+        };
+        let mut wanted = now.data;
+        wanted.categories.push("More & <more>".into());
+        for (i, s) in wanted.series.iter_mut().enumerate() {
+            s.values[0] = Some(i as f64 - 0.5);
+            s.values.push(Some(1e-9));
+        }
+        wanted.labels = !wanted.labels;
+        let new = match with_chart(doc, name, &wanted) {
+            Ok(new) => new.expect("another chart"),
+            Err(_) => continue,
+        };
+        let saved = format_docx::save_docx(&new).expect("saves");
+        let read = format_docx::read_docx(&saved).expect("reads").document;
+        let part = read.charts.iter().flat_map(|c| c.keys()).next();
+        let after = part
+            .and_then(|part| chart_of(&read, part))
+            .expect("a chart");
+        assert_eq!(after.data.categories, wanted.categories);
+        let numbers = |s: &format_docx::chart_edit::SeriesData| s.values.clone();
+        let of = |d: &format_docx::chart_edit::ChartData| -> Vec<_> {
+            d.series.iter().map(numbers).collect()
+        };
+        assert_eq!(of(&after.data), of(&wanted));
+    }
 }
 
 /// Issue #191 - what [`docx_gen::build_picture_docx`] is for: the framing the
@@ -730,6 +765,7 @@ fn touches_images(cmd: &bridge::Command) -> bool {
             | C::SetImageWrap { .. }
             | C::SetImageFraming { .. }
             | C::SetImageAltText { .. }
+            | C::SetChart { .. }
             | C::PasteHtml { .. }
     )
 }

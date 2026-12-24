@@ -1234,8 +1234,9 @@ hard failure so CI catches a new loop instead of a silent recovery.
 - **A chart is an `InlineKind::Image` without a picture whose `media_key` names
   the chart part** (`InlineKind::chart_part`); what the part says is
   `engine::chart::ChartSpec` in the ONE derived table `DocumentTree::charts`
-  (never serialized, never written back; a recovery rebuilds it from the
-  retained package, `chart::restore_charts`). No spec, no plot, an unread kind
+  (never serialized; `chart_commands.rs` changes it with the part it was read
+  from, a recovery rebuilds it from the retained package and the media of each
+  step, `chart::restore_charts`). No spec, no plot, an unread kind
   or too many points = the chart's own frame with "Chart: <title>" in it, never
   a grey box.
 - **ONE drawing module, `engine-wasm/src/chart/`.** `draw.rs` turns a spec into

@@ -322,6 +322,8 @@ export interface ImageRectCss {
     /** Issue #167 — a text box: its border takes hold of it, a press inside
      *  it is for its text. */
     textBox: boolean;
+    /** Issue #947 — a chart. */
+    chart: boolean;
 }
 export interface ImageAddr {
     path: BlockPath;
@@ -737,6 +739,7 @@ export function createEngineStore(client: EngineClient) {
                 rtl: im.rtl ?? false,
                 line: im.line ?? false,
                 textBox: im.text_box ?? false,
+                chart: im.chart ?? false,
             }));
             batch(() => {
                 setImageRectsSig(rects);

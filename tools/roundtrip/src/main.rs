@@ -5843,6 +5843,12 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
                 format_docx::test_fixtures::REPORT_CHART_NAMES.len(),
             )),
         },
+        /* Issue #947 — a chart over a workbook (`chart-data.spec.ts`). */
+        PrebuiltFixture {
+            name: "chart_data.docx",
+            bytes: format_docx::test_fixtures::chart_data_docx(),
+            entry: page_decor_fixture_entry(charts::one()),
+        },
         /* Issue #328 — drop caps (`<w:framePr w:dropCap>` rides the
         pPr grab bag; the visual-diff `drop-cap` golden loads it). */
         PrebuiltFixture {

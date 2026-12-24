@@ -22,6 +22,12 @@ pub(crate) fn texts(charts: usize) -> Vec<String> {
     all
 }
 
+/// The paragraphs of the file with one chart.
+pub(crate) fn one() -> Vec<String> {
+    let [first, last] = CHART_TEXTS;
+    [first, "\u{FFFC}", last].map(str::to_string).to_vec()
+}
+
 /// What the document's charts are called, in document order (their
 /// paragraphs are body paragraphs).
 fn names(doc: &DocumentTree) -> Vec<String> {

@@ -101,8 +101,7 @@ fn a_trend_line_is_a_kind_and_its_numbers() {
     let read = |kind: &str, extra: &str| {
         let line = fx::trendline_xml(kind, extra);
         let s = spec(&fx::in_first_series(&columns(), &line));
-        let first = s.series().next().unwrap().trendlines.first().cloned();
-        first
+        s.series().next().unwrap().trendlines.first().cloned()
     };
     let t = read(
         "poly",

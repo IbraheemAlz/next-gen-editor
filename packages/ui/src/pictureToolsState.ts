@@ -31,6 +31,8 @@ export interface ToolPicture extends PictureAddress {
     readonly canTurn: boolean;
     /** Issue #167 — a text box. */
     readonly textBox: boolean;
+    /** Issue #947 — a chart: its numbers can be told and changed. */
+    readonly chart: boolean;
     /** Word's horizontal line: it has a size and nothing else. */
     readonly line: boolean;
     readonly floating: boolean;

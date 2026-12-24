@@ -70,6 +70,7 @@ mod captions;
 mod cell_breaks;
 mod change_bars;
 mod chart;
+mod chart_commands;
 mod column_breaks;
 use chart::{chart_description, chart_key, chart_picture, restore_charts};
 mod comment_edit;
@@ -8973,6 +8974,7 @@ fn collect_paragraph_image_rects(
                         band: None,
                         line: false,
                         text_box: false,
+                        chart: false,
                     });
                 }
                 pen += g.x_advance;
@@ -9022,6 +9024,7 @@ fn float_image_rect(
         band: None,
         line: false,
         text_box: false,
+        chart: false,
     }
 }
 
@@ -12846,6 +12849,13 @@ impl Engine {
                 scale,
                 washout,
             } => self.do_set_picture_watermark(image, scale, washout),
+            Command::GetChart { path, at, story } => self.do_get_chart(path, at, &story),
+            Command::SetChart {
+                path,
+                at,
+                data,
+                story,
+            } => self.do_set_chart(path, at, data, &story),
             Command::InsertHorizontalLine => self.do_insert_horizontal_line(),
             Command::SelectObject {
                 path,
@@ -18233,6 +18243,7 @@ impl Engine {
                 }
                 /* Issue #82 — the wrap picker's checked state. */
                 im.wrap = io.anchor.as_deref().map(image_wrap_mode);
+                im.chart = io.kind.chart_part().is_some();
                 (im.aligned_h, im.aligned_v) = io
                     .anchor
                     .as_deref()
@@ -39425,6 +39436,8 @@ mod photo_upright_tests;
 /* Issue #896 - what a picture says to somebody who cannot see it. */
 #[cfg(test)]
 mod alt_text_tests;
+#[cfg(test)]
+mod chart_commands_tests;
 
 /// Issue #901 — a selection that ends at the very start of a paragraph
 /// formats the one above it only.

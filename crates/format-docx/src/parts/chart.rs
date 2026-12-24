@@ -842,6 +842,27 @@ fn texts(cache: &Node, format: Option<&str>) -> Vec<String> {
         .collect()
 }
 
+/// Issue #947 — every series of a part, in the order of the file; `None` for
+/// a chart whose points are more than one number per category, or of a kind
+/// this reader does not draw.
+pub(crate) fn file_series(xml: &[u8]) -> Option<Vec<ChartSeries>> {
+    let root = tree(xml)?;
+    let area = root.at(&["chart", "plotArea"])?;
+    let (env, labels) = (Env::new(None), ChartLabels::default());
+    let mut out = Vec::new();
+    for g in area.kids.iter().filter(|k| k.child("ser").is_some()) {
+        let kind = g.name.strip_suffix("Chart")?;
+        let kind = kind.strip_suffix("3D").unwrap_or(kind);
+        if !matches!(kind, "bar" | "line" | "area" | "pie" | "doughnut") {
+            return None;
+        }
+        for s in g.children("ser") {
+            out.push(env.series(s, out.len(), &labels));
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 /// The chart of one part. Never fails (see the module docs).
 pub fn parse_chart_xml(xml: &[u8], theme: Option<&DocumentTheme>) -> ChartSpec {
     let env = Env::new(theme);
