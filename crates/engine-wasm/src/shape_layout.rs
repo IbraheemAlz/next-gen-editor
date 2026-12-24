@@ -174,19 +174,22 @@ impl ShapeContext<'_> {
     }
 }
 
-/// A label in the middle of its box, small and grey.
+/// A label in the middle of its box, small and grey, its last line as high as
+/// the others.
 fn placeholder_text(label: &str) -> ShapeText {
+    let style = engine::SpanStyle {
+        font_size: Some(9.0),
+        color: Some([0x60, 0x60, 0x60, 255]),
+        ..Default::default()
+    }
+    .with_cs_twins();
     let mut line = engine::Paragraph {
         text: label.into(),
+        mark_style: Some(Box::new(style.clone())),
         spans: vec![engine::StyleRun {
             start: 0,
             end: label.len() as u32,
-            style: engine::SpanStyle {
-                font_size: Some(9.0),
-                color: Some([0x60, 0x60, 0x60, 255]),
-                ..Default::default()
-            }
-            .with_cs_twins(),
+            style,
         }],
         ..Default::default()
     };

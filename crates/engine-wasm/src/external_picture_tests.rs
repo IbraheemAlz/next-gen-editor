@@ -54,6 +54,7 @@ fn label(frame: &DrawingBox) -> String {
             };
             assert!(p.origin.y >= 0.0 && p.origin.y + p.size.height <= frame.size.height);
             for line in &p.lines {
+                assert_eq!(line.height, p.lines[0].height, "even lines");
                 let from = p.origin.x + line.origin.x;
                 assert!(from >= 0.0 && from + line.width <= frame.size.width);
             }
