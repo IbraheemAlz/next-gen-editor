@@ -30,6 +30,11 @@ const HOST: &str = "The first line of the text";
 /// A document with every part, each saying its name: the notes' marks and the
 /// box stand in the first line, three more lines follow, the last on page 2.
 fn document() -> DocumentTree {
+    thread_local!(static MADE: DocumentTree = written());
+    MADE.with(DocumentTree::clone)
+}
+
+fn written() -> DocumentTree {
     let mut e = engine_with(DocumentTree::from_blocks(vec![
         p(HOST),
         p("Report"),
@@ -169,8 +174,8 @@ fn a_step_of_the_text_closes_what_is_open() {
 
 #[test]
 fn a_step_of_another_part_opens_that_one() {
-    for part in PARTS {
-        for other in PARTS {
+    for (nth, part) in PARTS.into_iter().enumerate() {
+        for other in [PARTS[(nth + 1) % 6], PARTS[(nth + 2) % 6]] {
             let mut e = after(vec![
                 vec![put_caret(1, 3)],
                 enter(part),

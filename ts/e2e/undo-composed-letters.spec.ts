@@ -45,6 +45,8 @@ const press = async (page: Page, key: string): Promise<void> => {
 async function start(page: Page): Promise<void> {
     await boot(page);
     await page.locator(INPUT).focus();
+    /* Over the words a new window shows. */
+    await page.keyboard.press('ControlOrMeta+a');
     await page.keyboard.type('Base');
     await page.keyboard.press('End');
     await says(page, 'Base');
