@@ -61,6 +61,9 @@ export {
     withShortcut,
 } from './formatShortcuts';
 export type { FormatKeyEvent, FormatShortcutAction, FormatShortcutId } from './formatShortcuts';
+/* Issue #1267 - Ctrl and a Shift key turn the paragraph. */
+export { DirectionKeys, withDirectionKey, writesFromTheRight } from './directionKeys';
+export type { DirectionKeyEvent } from './directionKeys';
 export { onUiRequest, requestUi } from './uiRequests';
 export type { UiRequest } from './uiRequests';
 /* Issue #847 - the Format Painter's state. */

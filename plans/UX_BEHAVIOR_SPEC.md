@@ -140,7 +140,7 @@ ArrowLeft and ArrowRight are **visual** motions, not logical. They follow the sc
 | LTR (English-led) | logical Backward (offset−) | logical Forward (offset+) |
 | RTL (Arabic-led) | logical Forward (offset+) | logical Backward (offset−) |
 
-`[TODO]` — Implement BiDi-aware arrow mapping. The engine already knows the paragraph's resolved direction (`ParagraphBox.direction` from layout); plumb it into `do_move_caret` via the caret's host paragraph.
+`[DONE]` — a press never moves the caret against its key and never rests before the end of the text; from one end of a line to the other every place of the text is met once (issue #1227, `visual_walk.rs`).
 
 **Inside a BiDi-mixed line** — at the seam between a logical-LTR run and a logical-RTL run, ArrowLeft / ArrowRight follow **visual continuity**: the caret moves one visual position left/right, even if that means jumping discontinuously in logical byte order.
 
@@ -179,12 +179,9 @@ Both Home and End are logical — they refer to the **start** and **end** of the
 
 ### III.5 — Caret rect orientation at the BiDi seam
 
-A caret at the boundary between an LTR run and an RTL run has TWO valid visual positions — one at the trailing edge of the LTR run, one at the trailing edge of the RTL run (which visually point in opposite directions). The current engine picks one; the target rule is to pick based on the **direction of the most recent motion**:
+A caret at the boundary between an LTR run and an RTL run has TWO valid visual positions — one at the trailing edge of the LTR run, one at the trailing edge of the RTL run (which visually point in opposite directions). `[DONE]` — the caret stays where the press led it (`CaretAffinity`): next to the stop it came from, never at the byte's other place, so the next press goes on from there.
 
-- If the caret arrived via ArrowRight in an LTR-base paragraph → render at the LTR-trailing position (the visual right edge of the LTR run).
-- If the caret arrived via ArrowLeft in an LTR-base paragraph → render at the RTL-trailing position.
-
-`[TODO]` — Track the last motion's "directional intent" on `SelectionState` (or derive from `ideal_x` carrying a small direction flag).
+The bar is drawn on the side of the next letter: to the right of the caret's place in left-to-right text, to the left of it in right-to-left text, so it never lies over the letter typed last (issue #1233).
 
 ### III.6 — Selection across BiDi seams
 
@@ -446,6 +443,7 @@ Document them here so they aren't lost; pick them up when a user requests them.
 | Ctrl+D | Font dialog | Win |
 | Shift+F3 | next letter case | Win |
 | Ctrl+L / E / R / J | align left / centre / right / justify; again: back (see below) | web |
+| Ctrl+Left Shift / Ctrl+Right Shift, alone, on release | left to right / right to left; only for a reader of, or a document with, right-to-left text (issue #1267) | Win |
 | Ctrl+M / Ctrl+Shift+M | indent more / less (a list item: its level) | Win |
 | Ctrl+1 / 2 / 5 | line spacing 1 / 2 / 1.5 | Win |
 | Ctrl+. (also Ctrl+Shift+L) | bulleted list on / off | web (Win) |

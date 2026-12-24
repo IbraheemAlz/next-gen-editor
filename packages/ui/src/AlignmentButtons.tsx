@@ -11,7 +11,9 @@ import { For, type Component } from 'solid-js';
 import {
     createEditorCommands,
     createEditorState,
+    withDirectionKey,
     withShortcut,
+    writesFromTheRight,
     type Alignment,
     type Direction,
     type FormatShortcutId,
@@ -96,6 +98,11 @@ export const DirectionButtons: Component = () => {
     const cmd = createEditorCommands();
     const state = createEditorState();
     const gate = protectionGate(state, 'setParagraphDirection');
+    /* The keys are there only for somebody who writes from right to left. */
+    const keys = () =>
+        writesFromTheRight(navigator.languages) || state.paragraphDirection() === 'Rtl';
+    const title = (label: string, to: Direction): string =>
+        gate.title(keys() ? withDirectionKey(label, to) : label);
 
     return (
         <div class="nge-align" dir="ltr" role="group" aria-label="Paragraph direction">
@@ -109,7 +116,7 @@ export const DirectionButtons: Component = () => {
                             aria-label={direction.label}
                             aria-pressed={on()}
                             data-active={on()}
-                            title={gate.title(direction.label)}
+                            title={title(direction.label, direction.value)}
                             disabled={state.selection() === undefined || gate.locked()}
                             onClick={() => void cmd.setParagraphDirection(direction.value)}
                         >
