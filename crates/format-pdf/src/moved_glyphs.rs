@@ -24,9 +24,11 @@
 //! the pieces were copied in the wrong order. A joiner and a no-break space, which
 //! the glyph of the space draws, are such letters too.
 //!
-//! And a letter that has more room on the line than of its own (spaced out text,
-//! the ز in front of a ي in Amiri) gets one with that room: every reader takes the
-//! gap behind it for a space, and "وزير" was not found.
+//! And a letter that has much more or less room on the line than of its own gets
+//! one with that room: spaced out text, or the ز in front of a ي and the ك whose
+//! arm lies over the letter before it, in Amiri. Every reader takes the gap for a
+//! space ("وزير" was not found), and Firefox cuts the line where the next letter
+//! begins far inside this one ("شركة").
 
 use crate::font_program::{Outlines, be16, be32, sfnt_table, with_tables};
 use crate::text_map::{Cluster, Piece, UnicodeMap, is_vowel_sign, shows};
@@ -105,8 +107,11 @@ pub(crate) fn code(
 ) -> Option<u16> {
     let (file, id) = (face.face_rustybuzz(), GlyphId(glyph.id));
     let own = file.glyph_hor_advance(id).unwrap_or(0);
+    /* Kerning as Latin text has it is nothing to a reader. */
+    let em = face.units_per_em();
+    let usual = own.saturating_sub(em / 6)..=own.saturating_add(em / 20);
     let room = match room_of(run, face, glyph.x_advance)? {
-        Room::Wide(wide) if wide <= own.saturating_add(face.units_per_em() / 20) => Room::Own,
+        Room::Wide(wide) if usual.contains(&wide) => Room::Own,
         room => room,
     };
     if (room == Room::Own && glyph.y_offset == 0.0) || fo.moved.borrow().off {

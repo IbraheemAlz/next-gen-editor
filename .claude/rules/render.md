@@ -1384,9 +1384,10 @@ hard failure so CI catches a new loop instead of a silent recovery.
   gives signs to the glyphs without room, the order of the signs of one letter does
   not count (`text_map::same_text`), and what several glyphs draw for ONE letter (the
   lam of لك in Amiri, a Kashida) is one composite that reads as it
-  (`moved_glyphs::joined`; a joiner, a no-break space too); (4) no gap behind a
-  letter: more than a twentieth of an em (spaced text, زي in Amiri) goes into the
-  composite's advance. All of it changes the copy of the face that is subset,
+  (`moved_glyphs::joined`; a joiner, a no-break space too); (4) a letter whose room
+  on the line is far from its own (a twentieth of an em more, a sixth less: spaced
+  text, زي and ذك in Amiri) is a composite with that advance. All of it changes the
+  copy of the face that is subset,
   `/W` and the program alike. Look at a change here with PDFium, pdf.js, poppler
   and MuPDF.
 - Text below the frame of a box is not in the file (`shown_above`), as on the

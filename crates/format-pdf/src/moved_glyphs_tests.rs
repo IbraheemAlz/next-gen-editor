@@ -307,12 +307,14 @@ fn a_sign_over_a_letter_is_as_high_as_the_letter_somewhere() {
 }
 
 /// Every reader takes a gap between two letters for a space: spaced out words were
-/// not found, and Firefox had "وز ير", which Amiri draws with one.
+/// not found, and Firefox had "وز ير", which Amiri draws with one. And it cuts the
+/// line where a letter begins far inside the one before it, as in "شركة" and "يذكر".
 #[test]
-fn a_letter_has_the_room_behind_it() {
+fn a_letter_has_the_room_the_line_gives_it() {
     let stack = stack();
     for (para, spaced) in [
         (in_face("amiri", "وزير يطلب المزيد"), 0.0),
+        (in_face("amiri", "يذكر شركة كاملة في كل مركز"), 0.0),
         (in_face("amiri", "نص متباعد"), 4.0),
         (in_face("noto-naskh", "نص متباعد لا غير"), 4.0),
         (Para::ltr("Spaced out"), 4.0),
@@ -330,8 +332,8 @@ fn a_letter_has_the_room_behind_it() {
         let pdf = export(&page, &stack, &paras, PdfProfile::A2u);
         let about = paras[0].text;
         for pair in codes(&pdf).windows(2).filter(|pair| pair[0].2 != " ") {
-            let gap = pair[1].0 - pair[0].1;
-            assert!(gap.abs() < 1.0, "{about}: {pair:?}");
+            let gap = (pair[1].0 - pair[0].1) / 20.0;
+            assert!((-0.17..0.051).contains(&gap), "{about}: {gap} {pair:?}");
         }
         let own = stack.face(paras[0].face).expect("the face");
         let wanted = laid_out(&page, own.face_rustybuzz());
