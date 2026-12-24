@@ -885,7 +885,7 @@ fn a_recorded_link_edit_is_a_deletion_and_an_insertion() {
     assert_eq!((p.text.as_str(), p.links().len()), ("see here", 0));
 }
 
-/// Issue #1005 — a relationship id is a value: `a&amp;b` in a part and in its
+/// Issue #1005: a relationship id is a value: `a&amp;b` in a part and in its
 /// rels both say `a&b`. Written back bare, it made the part no XML, and the
 /// save gate refused every save.
 #[test]

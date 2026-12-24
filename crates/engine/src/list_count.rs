@@ -89,7 +89,7 @@ impl ListCounter {
     }
 }
 
-/// Issue #1015 — far more characters than a marker anybody reads. Every item
+/// Issue #1015: far more characters than a marker anybody reads. Every item
 /// keeps its own marker, and the template comes from the file: some kilobytes
 /// of `%1` over a long list would fill the memory.
 const MAX_MARKER_CHARS: usize = 255;

@@ -850,7 +850,9 @@ hard failure so CI catches a new loop instead of a silent recovery.
   thickest of its cells; `atLeast` counts without it, `exact` with it); a
   bottom border has room only where nothing follows: `TableRowBox::close` /
   `close_last_row` (end of the table, and of every part the page fitter
-  cuts, which reserves `closing_room()`). A vertical line is centred on its
+  cuts, which reserves `closing_room()`). Behind a cut a row stands under a
+  repeated header row or under none: `stand_under` gives it the room of the
+  line drawn there (`border_above`). A vertical line is centred on its
   grid line and never widens the grid: `layout::cell_inset` = max(cell
   margin, half the line). A table is placed, and fills 100 %, by the OUTER
   edges of its frame (`outside`; Word's mode 15, older modes: #183). Never

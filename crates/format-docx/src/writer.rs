@@ -3427,7 +3427,7 @@ fn emit_pic_graphic(
     let graphic_data_uri = fam("http://schemas.openxmlformats.org/drawingml/2006/picture");
     let src_rect = src_rect_xml(&framing.crop);
     let turn = xfrm_attrs(framing);
-    /* Issue #1005 — an id from the file is a value like any other. */
+    /* Issue #1005: an id from the file is a value like any other. */
     let mut embed = String::new();
     push_escaped_attr(rel_id, &mut embed);
     /* Issue #934 — Word's washout. */
@@ -4370,7 +4370,7 @@ fn build_document_xml_with_root(
     let _family = FamilyScope::enter(doc_family(doc));
     /* Issue #112 — the read-time page-size fallback (issue #109) the
     verified sectPr passthrough re-parses against; see
-    `sect_pr_source_is_current`. */
+    `sect_pr_from_source`. */
     WRITE_DEFAULT_GEOMETRY.with(|g| g.set(doc.settings.default_page_size.geometry()));
     let top: Vec<Block> = doc.blocks.iter().cloned().collect();
     /* Issue #83 — a text box is DrawingML too: its container (verbatim or
@@ -4478,7 +4478,7 @@ fn emit_trailing_sect_pr(doc: &DocumentTree, captured: bool, out: &mut String) {
         || !trailing.footnote_props.is_empty()
         || !trailing.endnote_props.is_empty()
         || !geometry_is_stock_a4(&trailing.geometry);
-    if needs_full || sect_pr_source_is_current(&trailing) {
+    if needs_full || sect_pr_from_source(&trailing).is_some() {
         emit_sect_pr(&trailing, out);
     } else if !captured || trailing.source_xml.is_some() {
         out.push_str("<w:sectPr/>");
@@ -4497,19 +4497,34 @@ fn push_utf8(bytes: &[u8], out: &mut String) {
     out.push_str(&String::from_utf8_lossy(bytes));
 }
 
-/// Issue #112 — `true` when a re-parse of the section's source bytes
-/// yields exactly its live properties, i.e. the bytes can stand in for a
-/// regenerated `<w:sectPr>`.
-fn sect_pr_source_is_current(props: &engine::SectionProps) -> bool {
+/// Issue #112 — the section's source bytes, when a re-parse of them yields
+/// exactly its live properties: they stand in for a regenerated
+/// `<w:sectPr>`. Issue #102 — with the new references in them when only the
+/// section's headers and footers changed (its first header, a watermark).
+fn sect_pr_from_source(props: &engine::SectionProps) -> Option<Cow<'_, str>> {
     /* The re-parse fills a `<w:sectPr>` that omits `<w:pgSz>` / `<w:pgMar>`
     with the same fallback the reader used (issue #109's default page
     size, stamped on the tree and published by `build_document_xml_with_root`
     for this write), so an untouched section compares equal and an edited
     one does not. */
     let default_geometry = WRITE_DEFAULT_GEOMETRY.with(|g| g.get());
-    props.source_xml.as_deref().is_some_and(|src| {
-        same_section_props(&parse_sect_pr_fragment(src, default_geometry), props)
-    })
+    let src = std::str::from_utf8(props.source_xml.as_deref()?).ok()?;
+    let read = parse_sect_pr_fragment(src.as_bytes(), default_geometry);
+    if same_section_props(&read, props) {
+        return Some(Cow::Borrowed(src));
+    }
+    let read = engine::SectionProps {
+        header_refs: props.header_refs.clone(),
+        footer_refs: props.footer_refs.clone(),
+        ..read
+    };
+    if !same_section_props(&read, props) {
+        return None;
+    }
+    let mut references = String::new();
+    emit_hf_references("w:headerReference", &props.header_refs, &mut references);
+    emit_hf_references("w:footerReference", &props.footer_refs, &mut references);
+    crate::section_source::with_references(src, &references).map(Cow::Owned)
 }
 
 /// Issue #349 — verified-reuse equality of two sections' properties
@@ -4654,7 +4669,7 @@ fn emit_ln_num_type(n: &engine::LineNumbering, out: &mut String) {
 
 thread_local! {
     /// Issue #112 — the page-size fallback of the document currently being
-    /// written (see [`sect_pr_source_is_current`]); `emit_sect_pr` has no
+    /// written (see [`sect_pr_from_source`]); `emit_sect_pr` has no
     /// document in hand.
     static WRITE_DEFAULT_GEOMETRY: std::cell::Cell<engine::PageGeometry> =
         const { std::cell::Cell::new(engine::PageGeometry::a4()) };
@@ -4882,13 +4897,11 @@ fn emit_sect_pr(props: &engine::SectionProps, out: &mut String) {
     /* Issue #112 — verified passthrough: the source `<w:sectPr>` bytes
     stand in for the regenerated element while a re-parse of them still
     yields these exact properties (so `<w:docGrid>`, `w:rsidSect` and
-    every other unmodeled child survive a resave); a changed page setup /
-    reference / type falls through to regeneration. */
-    if sect_pr_source_is_current(props)
-        && let Some(src) = props.source_xml.as_deref()
-        && let Ok(verbatim) = std::str::from_utf8(src)
-    {
-        out.push_str(verbatim);
+    every other unmodeled child survive a resave), or while only the
+    header and footer references changed; a changed page setup or type
+    falls through to regeneration. */
+    if let Some(source) = sect_pr_from_source(props) {
+        out.push_str(&source);
         return;
     }
     out.push_str("<w:sectPr>");

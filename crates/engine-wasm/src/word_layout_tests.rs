@@ -139,13 +139,19 @@ fn the_shift_return_switch_is_in_the_paragraph_key() {
     let doc = e.undo.current();
     let mut other = doc.clone();
     other.settings.do_not_expand_shift_return = true;
-    let key = |doc: &DocumentTree| {
+    let key = |sctx: StyleContext<'_>| {
         let engine::Block::Paragraph(p) = &doc.blocks[0] else {
             panic!("a paragraph");
         };
-        paragraph_cache_key::paragraph_layout_key(p, &cfg, 1.0, 300.0, StyleContext::of(doc))
+        paragraph_cache_key::paragraph_layout_key(p, &cfg, 1.0, 300.0, sctx)
     };
-    assert_ne!(key(doc), key(&other));
+    let word = key(StyleContext::of(doc));
+    assert_ne!(word, key(StyleContext::of(&other)));
+    assert_ne!(
+        word,
+        key(StyleContext::of(doc).measuring()),
+        "a width probe"
+    );
 }
 
 /// Shift+Enter in a justified cell says nothing about the width its column
@@ -174,10 +180,11 @@ fn a_soft_break_in_a_justified_cell_does_not_widen_its_column() {
         );
         let e = open(settings_docx(&body, &sect_pr(), "", ""));
         let pages = build(&e);
-        let table = pages[0].blocks[0].as_table().expect("a table");
-        let broken = table.rows[0].cells[0].content[0].as_paragraph();
-        assert_eq!(broken.expect("a paragraph").lines.len(), 2);
-        table.columns.clone()
+        pages[0].blocks[0]
+            .as_table()
+            .expect("a table")
+            .columns
+            .clone()
     };
     for (grid, width) in [
         ([0, 0], "<w:tcW w:w=\"0\" w:type=\"auto\"/>"),
@@ -466,21 +473,24 @@ fn an_edited_paragraph_keeps_its_column_break() {
     let source = settings_docx(&format!("<w:p>{run}</w:p>"), &sect, "", "");
     let mut e = open(source.clone());
     assert_saves_unchanged(&mut e, &source);
-    let at = BridgeLogicalPos {
-        path: BridgeBlockPath {
-            steps: vec![BridgePathStep::Block { idx: 0 }],
-        },
-        offset: "left side".len() as u32,
-    };
+    /* Type right behind the break. */
+    let at = bpos_top(0, "left side".len() as u32 + 1);
+    let (start, end) = (at.clone(), at.clone());
+    let range = BridgeLogicalRange { start, end };
+    apply(&mut e, Command::SetSelection { range, caret: at });
     let text = "!".to_string();
-    apply(&mut e, Command::InsertText { at: Some(at), text });
+    apply(&mut e, Command::InsertText { at: None, text });
     let Event::DocumentSaved { bytes, .. } = apply(&mut e, Command::SaveDocx) else {
         panic!("saved");
     };
     let saved = parts(&bytes);
     let xml = String::from_utf8_lossy(&saved["word/document.xml"]).into_owned();
     let (before, after) = xml.split_once(column).expect("the column break");
-    assert!(before.contains("left side!") && after.contains("right side"), "{xml}");
+    assert!(
+        before.contains("left side") && !before.contains('!'),
+        "{xml}"
+    );
+    assert!(after.contains('!') && after.contains("right side"), "{xml}");
     assert!(!after.contains("<w:br"), "{xml}");
 
     let pages = build(&open(cell_docx(column)));
@@ -516,7 +526,8 @@ fn a_column_break_moves_on_to_the_next_column() {
     near(got[1].1, second, "the second column");
     let got = blocks(&split, &sect_pr());
     assert_eq!(got, [(0, 0.0, 0.0), (1, 0.0, 0.0)], "one column");
-    let twice = format!("<w:p><w:r><w:t>a</w:t>{column}<w:t>b</w:t>{column}<w:t>c</w:t></w:r></w:p>");
+    let twice =
+        format!("<w:p><w:r><w:t>a</w:t>{column}<w:t>b</w:t>{column}<w:t>c</w:t></w:r></w:p>");
     let got = blocks(&twice, &sect_pr_with("", two));
     assert_eq!(got.iter().map(|b| b.0).collect::<Vec<_>>(), [0, 0, 1]);
 

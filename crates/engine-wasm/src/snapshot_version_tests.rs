@@ -19,7 +19,7 @@ fn format_2(e: &Engine, forget: impl Fn(&mut engine::DocumentSettings)) -> Vec<u
     bytes
 }
 
-/// Issue #860 — the update to a build that knows the page colour, with a
+/// Issue #860: the update to a build that knows the page colour, with a
 /// session of the previous build to recover: the colour shows, and the next
 /// save keeps it.
 #[test]
@@ -41,7 +41,7 @@ fn a_session_of_the_previous_build_keeps_its_page_colour() {
     assert_eq!(back.settings.shown_page_color(), cream);
 }
 
-/// Issue #999 — the format the Format Painter carries is one more way into
+/// Issue #999: the format the Format Painter carries is one more way into
 /// the document: a damaged snapshot's is held to the same bounds.
 #[test]
 fn a_damaged_copied_format_is_repaired() {

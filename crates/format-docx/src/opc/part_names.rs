@@ -204,7 +204,7 @@ impl PartNames {
             .unwrap_or_else(|| CORE_PROPS_XML.to_string())
     }
 
-    /// Issue #860 — just the settings part's name, for a caller that holds a
+    /// Issue #860: just the settings part's name, for a caller that holds a
     /// retained package, as [`Self::core_props_name`]. The main part is not
     /// in such a package, but its relationships are: they say which it is.
     pub fn settings_name<'d>(get: &dyn Fn(&str) -> Option<&'d [u8]>) -> String {

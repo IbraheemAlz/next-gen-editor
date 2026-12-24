@@ -434,3 +434,28 @@ string=\"ACME GmbH\"/></v:shape></w:pict>";
         "{without}"
     );
 }
+
+/// The headers a watermark needs leave the rest of the section alone, also
+/// what the editor does not model: a cover page stays centred.
+#[test]
+fn a_section_keeps_its_settings_when_it_gets_a_header() {
+    let settings = "<w:pgSz w:w=\"12240\" w:h=\"15840\" w:code=\"1\"/><w:pgMar w:top=\"1440\" \
+w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" \
+w:gutter=\"0\"/><w:vAlign w:val=\"center\"/><w:docGrid w:linePitch=\"360\"/></w:sectPr>";
+    let docx = docx_with_body(&format!(
+        "<w:p><w:r><w:t>Text</w:t></w:r></w:p><w:sectPr w:rsidR=\"00A1\">{settings}"
+    ));
+    let mark = Watermark {
+        text: "DRAFT".into(),
+        ..Watermark::default()
+    };
+    let doc = open(&docx).try_set_watermark(Some(&mark)).expect("a change");
+    let xml = part(&saved(&doc), "word/document.xml");
+    let section = &xml[xml.find("<w:sectPr").expect("a section")..];
+    assert!(
+        section.starts_with("<w:sectPr w:rsidR=\"00A1\"><w:headerReference "),
+        "{section}"
+    );
+    assert!(section.contains(&format!("/>{settings}")), "{section}");
+    assert_eq!(open(&saved(&doc)).headers.len(), 3);
+}
