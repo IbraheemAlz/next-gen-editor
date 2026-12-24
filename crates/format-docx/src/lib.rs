@@ -41,6 +41,8 @@ mod page_background;
 #[cfg(test)]
 mod page_marks_tests;
 #[cfg(test)]
+mod page_said_tests;
+#[cfg(test)]
 mod page_theme_color_tests;
 /// Issue #222 — a picture pasted into another part of the package.
 #[cfg(test)]

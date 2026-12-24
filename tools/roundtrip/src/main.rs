@@ -142,24 +142,19 @@ const A4_SECT_PR_EXPLICIT: &str = concat!(
 );
 const BARE_SECT_PR: &str = "<w:sectPr/>";
 
-/// `write_docx`'s trailing-sectPr emission (`geometry_is_stock_a4`) is a
-/// deliberate byte-stability optimisation: ANY untouched stock-A4 document
-/// re-saves with the bare `<w:sectPr/>` footer, regardless of what its
-/// SOURCE bytes said. So a no-op `--fixtures` resave of a pinned fixture
-/// compacts `A4_SECT_PR_EXPLICIT` straight back to `BARE_SECT_PR` — this is
-/// that known, bounded, one-time delta, not corruption. Every pinned
-/// fixture's manifest entry carries this as `document_xml_drift_bytes`
-/// (plus any other fixture-specific drift already accounted for, e.g.
-/// `bom_utf8_passthrough.docx`'s BOM-removal bytes).
+/// What the manifest allows a pinned fixture's no-op resave to differ by: the
+/// writer used to turn `A4_SECT_PR_EXPLICIT` into `BARE_SECT_PR`. Since issue
+/// #112 the source's bytes come back and the difference is 0; the bound stays,
+/// so that `--gen-seed` writes the committed manifest again.
 fn sect_pr_compaction_delta() -> usize {
     A4_SECT_PR_EXPLICIT.len() - BARE_SECT_PR.len()
 }
 
-/// Splice [`A4_SECT_PR_EXPLICIT`] into a `build_minimal_docx` zip's
-/// `word/document.xml`, in place of the bare `<w:sectPr/>` footer the
-/// writer emits for a freshly-built stock-A4 `DocumentTree`. Re-zips the
-/// archive with the same entries, in the same order, at the same
-/// compression — only `word/document.xml`'s bytes change.
+/// Put [`A4_SECT_PR_EXPLICIT`] into a `build_minimal_docx` zip's
+/// `word/document.xml` in place of the `<w:sectPr>` the writer gives a new
+/// document (issue #1295), so that the committed fixtures keep their bytes.
+/// Re-zips the archive with the same entries, in the same order, at the same
+/// compression: only `word/document.xml`'s bytes change.
 fn pin_explicit_a4_sect_pr(bytes: &[u8]) -> Vec<u8> {
     use std::io::{Read, Write};
     use zip::write::{SimpleFileOptions, ZipWriter};
@@ -177,13 +172,11 @@ fn pin_explicit_a4_sect_pr(bytes: &[u8]) -> Vec<u8> {
     for (name, buf) in &mut entries {
         if name == "word/document.xml" {
             let xml = std::str::from_utf8(buf).expect("utf8 document.xml");
-            assert!(
-                xml.contains(BARE_SECT_PR),
-                "expected build_minimal_docx to emit the bare <w:sectPr/> footer, got:\n{xml}"
-            );
-            *buf = xml
-                .replacen(BARE_SECT_PR, A4_SECT_PR_EXPLICIT, 1)
-                .into_bytes();
+            const BODY_END: &str = "</w:sectPr></w:body>";
+            let from = xml.rfind("<w:sectPr>").expect("the page of a new document");
+            let to = xml.rfind(BODY_END).expect("the end of the body");
+            let (head, tail) = (&xml[..from], &xml[to + "</w:sectPr>".len()..]);
+            *buf = format!("{head}{A4_SECT_PR_EXPLICIT}{tail}").into_bytes();
             patched = true;
         }
     }

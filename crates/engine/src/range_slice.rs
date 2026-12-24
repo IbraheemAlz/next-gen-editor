@@ -453,8 +453,9 @@ impl DocumentTree {
     /// written from: `blocks` (a slice of this document or of one of its
     /// stories) with what they name here — the pictures' bytes (issue
     /// #579), the list definitions, the styles (issue #801), the root's
-    /// namespace bindings (issue #468), its `notes` (issue #1086). A trailing
-    /// table gets the paragraph Word wants behind it.
+    /// namespace bindings (issue #468), its `notes` (issue #1086), the size of
+    /// its page (issue #1295). A trailing table gets the paragraph Word wants
+    /// behind it.
     pub fn clipboard_fragment(
         &self,
         mut blocks: Vec<Block>,
@@ -481,6 +482,7 @@ impl DocumentTree {
             for_each_image_mut(&mut note.body, &mut bring);
         }
         let mut out = DocumentTree::from_blocks(blocks);
+        out.body_section.geometry = self.body_section.geometry;
         out.media = media.into();
         out.numbering = self.numbering.clone();
         out.adopt_styles_of(self);

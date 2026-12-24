@@ -886,14 +886,8 @@ pub fn substitution_fonts_docx() -> Vec<u8> {
     doc.styles_dirty = true;
     let base = crate::writer::build_minimal_docx(&doc).expect("minimal package");
     rewrite_document_xml(&base, |xml| {
-        assert!(xml.contains("<w:sectPr/>"), "bare sectPr expected");
-        xml.replacen(
-            "<w:sectPr/>",
-            "<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/>\
-             <w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" \
-             w:header=\"720\" w:footer=\"720\"/></w:sectPr>",
-            1,
-        )
+        /* The committed fixture has a page without `w:gutter`. */
+        xml.replacen(" w:gutter=\"0\"/></w:sectPr>", "/></w:sectPr>", 1)
     })
 }
 
