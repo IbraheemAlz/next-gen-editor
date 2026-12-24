@@ -200,7 +200,8 @@ discipline.
   `place` puts a list anywhere but under its button.
   A modal's focus trap is `createFocusTrap` (`focusTrap.ts`), shared by
   `Dialog` and `TrapOverlay` (issue #683: focus seeds on "Reload engine", no
-  Escape binding on a crash overlay). e2e: `ts/e2e/menu-keyboard.spec.ts`.
+  Escape binding on a crash overlay). A group of radio buttons is one stop
+  there, entered at the chosen one (#1371). e2e: `ts/e2e/menu-keyboard.spec.ts`.
   A press beside a `Dialog` closes it only until something was entered in it
   (issue #1164).
 - **The menu of the page (issues #1185 / #1167)** is `PageMenu.tsx`: the right

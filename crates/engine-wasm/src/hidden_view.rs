@@ -232,9 +232,10 @@ impl<'d> CaretWalk<'d> {
     }
 
     /// The stored ranges a step from `start` to `end` removes, in document
-    /// order: inside one paragraph the visible text between them, across
-    /// paragraphs the marks between them — the hidden text and the floating
-    /// objects on the way stay, in the joined paragraph.
+    /// order: the visible text between them and the paragraph marks. The
+    /// hidden text and the floating objects on the way stay, in the joined
+    /// paragraph. A word may stand in several paragraphs: in review mode what
+    /// is one line on the page is as many as it had struck marks.
     pub(super) fn pieces(
         &self,
         start: &BridgeLogicalPos,
@@ -245,26 +246,37 @@ impl<'d> CaretWalk<'d> {
             offset,
         };
         let from = bridge_to_engine_path(start.path.clone());
-        if start.path == end.path {
-            let Some(t) = self.steps(&from).filter(|t| !t.is_whole()) else {
-                return vec![(start.clone(), end.clone())];
-            };
-            return engine::visible_pieces(t.hidden(), start.offset, end.offset)
+        let text = |path: &EngineBlockPath, lo: u32, hi: u32| {
+            let seen = self.steps(path);
+            let hidden = seen.as_ref().map_or(&[][..], |t| t.hidden());
+            engine::visible_pieces(hidden, lo, hi)
                 .into_iter()
-                .map(|(lo, hi)| (at(&from, lo), at(&from, hi)))
-                .collect();
+                .map(|(lo, hi)| (at(path, lo), at(path, hi)))
+                .collect::<Vec<_>>()
+        };
+        if start.path == end.path {
+            return match self.steps(&from).is_none_or(|t| t.is_whole()) {
+                true => vec![(start.clone(), end.clone())],
+                false => text(&from, start.offset, end.offset),
+            };
         }
-        let to = bridge_to_engine_path(end.path.clone());
-        self.paragraphs_between(&from, &to)
-            .windows(2)
-            .map(|w| {
-                let len = self
-                    .doc
-                    .paragraph_at_path(&w[0])
-                    .map_or(0, |p| p.text.len() as u32);
-                (at(&w[0], len), at(&w[1], 0))
-            })
-            .collect()
+        let paths = self.paragraphs_between(&from, &bridge_to_engine_path(end.path.clone()));
+        let mut out = Vec::new();
+        for (i, path) in paths.iter().enumerate() {
+            let len = self
+                .doc
+                .paragraph_at_path(path)
+                .map_or(0, |p| p.text.len() as u32);
+            let lo = if i == 0 { start.offset } else { 0 };
+            match paths.get(i + 1) {
+                Some(next) => {
+                    out.extend(text(path, lo, len));
+                    out.push((at(path, len), at(next, 0)));
+                }
+                None => out.extend(text(path, lo, end.offset)),
+            }
+        }
+        out
     }
 }
 

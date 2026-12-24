@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, documentText, settle } from './helpers/editor';
+import { boot, documentText, ENGINE_START, settle } from './helpers/editor';
 import { Walk } from './helpers/interface-walk';
 import { recordPrints } from './helpers/print';
 
@@ -143,7 +143,7 @@ async function shownKeys(page: Page): Promise<string[]> {
 }
 
 test('every key in the list is one the editor takes', async ({ page }) => {
-    test.setTimeout(240_000);
+    test.setTimeout(8 * ENGINE_START);
     const shown = await shownKeys(page);
     const idle: string[] = [];
     for (const label of shown) {
@@ -160,7 +160,7 @@ test('every key in the list is one the editor takes', async ({ page }) => {
 });
 
 test('no function key that does something is missing in the list', async ({ page }) => {
-    test.setTimeout(240_000);
+    test.setTimeout(8 * ENGINE_START);
     const shown = await shownKeys(page);
     /* The keys of the ribbon, the notes and the like stand in no table. With
        Shift the way to the ribbon and back is the same one. */

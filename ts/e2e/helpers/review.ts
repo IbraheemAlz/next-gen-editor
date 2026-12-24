@@ -20,8 +20,21 @@ export async function setTracking(page: Page, on: boolean): Promise<void> {
 export const reviewRows = (page: Page): Locator =>
     page.getByRole('complementary', { name: 'Track changes' }).locator('.nge-tc__row');
 
-/** Accept or reject the change of one row with its own button. */
+/**
+ * Accept or reject the change of one row with its own button. A row names its
+ * change by what that changed (`revision_id`), and the pane asks for its list
+ * once the typing has paused: a row from the middle of a word names no change
+ * any more, and the engine refuses it (issue #960). So the press waits for the
+ * row of the change as it is now.
+ */
 export async function decide(row: Locator, what: 'Accept' | 'Reject'): Promise<void> {
+    const current = () =>
+        row.evaluate(async (li) => {
+            const all = await (window as any).__engineClient.revisionsSnapshot();
+            const { revisionId } = (li as HTMLElement).dataset;
+            return all.some((r: any) => String(r.revision_id) === revisionId);
+        });
+    await expect.poll(current).toBe(true);
     await row.getByRole('button', { name: `${what} revision` }).click();
 }
 

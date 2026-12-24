@@ -214,7 +214,7 @@ test('after a reload nobody knows the password: the next save asks for it', asyn
     await fileMenu(page, /^New/);
     await changes.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(needed.getByLabel('Password', { exact: true })).toBeFocused();
-    await expect(needed).toContainText('This document has a password');
+    await expect(needed, 'by its name (#1258)').toContainText('“Secret.docx” has a password');
     await expect(changes, 'one box at a time').toBeHidden();
     await page.keyboard.press('Escape');
     await expect(needed).toBeHidden();

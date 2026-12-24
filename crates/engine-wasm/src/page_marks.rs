@@ -1,5 +1,5 @@
 //! Issue #860 — what Word's own page decorations paint: a text watermark
-//! and a horizontal line, each lowered to a [`DrawingBox`] of one path. The
+//! and a horizontal line, each lowered to a [`DrawingBox`] of one item. The
 //! box tree places them like any drawing: the watermark floats behind the
 //! text of every page its header stands on, the line is as wide as its text
 //! line.
@@ -204,10 +204,10 @@ pub(crate) fn line_drawing(l: &HorizontalLine, line: f32, scale: f32) -> Drawing
     let [r, g, b] = l.color;
     DrawingBox {
         size,
-        items: vec![DrawingItem::Path(Arc::new(PathItem::filled(
-            VectorPath::rect(x, 0.0, width, size.height),
+        items: vec![DrawingItem::Rule(
+            [x, 0.0, width, size.height],
             [r, g, b, 255],
-        )))],
+        )],
         key: h.finish(),
         live: None,
     }

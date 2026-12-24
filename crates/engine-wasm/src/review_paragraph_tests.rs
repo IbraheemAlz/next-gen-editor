@@ -143,6 +143,31 @@ fn a_headers_paragraphs_are_recorded() {
     }
 }
 
+/// An indent key in the first item of a list moves all of it, and no record
+/// says how a list was: under review it is a level of that item.
+#[test]
+fn an_indent_key_in_a_list_changes_nothing_unrecorded() {
+    let source = fixtures::settings_docx(&(p("One.") + &p("Two.")), A4, "", "");
+    let mut e = open(&source);
+    let kind = bridge::ListKind::Number;
+    let range = Some(BridgeLogicalRange {
+        start: bpos_top(0, 0),
+        end: bpos_top(1, 4),
+    });
+    done(apply(&mut e, Command::ToggleList { range, kind }));
+    let source = save(&mut e);
+    let before = parts(&source);
+    for op in [SelectionFormat::IndentMore, SelectionFormat::IndentLess] {
+        let mut e = open(&source);
+        track(&mut e, true);
+        caret(&mut e, 0, 0);
+        done(apply(&mut e, Command::FormatSelection { op }));
+        track(&mut e, false);
+        done(apply(&mut e, Command::RejectAllRevisions));
+        assert_same_package(&before, &parts(&save(&mut e)), "rejected");
+    }
+}
+
 /// Found by `review_random_tests`: the look of a mark that an Enter made, or
 /// that an Enter copied, goes with it.
 #[test]

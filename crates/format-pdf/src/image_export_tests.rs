@@ -410,6 +410,102 @@ fn jpegs_pass_through_as_dct_with_sof_dimensions() {
     assert_eq!(gray.stream.as_deref(), Some(jpeg(24, 12, 1).as_slice()));
 }
 
+/// Issue #192 — the page with a photo in the four inks of a printing house.
+pub(super) fn four_inks(profile: PdfProfile) -> Vec<u8> {
+    let stack = liberation_stack();
+    let page = image_page(&stack);
+    let mut media = media();
+    media.get_mut("rIdJpg").expect("a photo").data = jpeg(16, 8, 4).into();
+    let mut pdf = Vec::new();
+    let options = PdfExportOptions::new(profile);
+    let semantics = PdfSemantics::default();
+    let pages = std::slice::from_ref(&page);
+    let report = export_pdf_document(
+        pages,
+        &stack,
+        &[TEXT],
+        &media,
+        &semantics,
+        options,
+        &mut pdf,
+    );
+    assert_eq!(report.expect("export").images_embedded, 3, "{profile:?}");
+    pdf
+}
+
+/// It is in every kind of PDF, its file as it is.
+#[test]
+fn a_photo_in_four_inks_is_in_every_pdf() {
+    for profile in [
+        PdfProfile::Plain,
+        PdfProfile::A1b,
+        PdfProfile::A2u,
+        PdfProfile::X3,
+        PdfProfile::Ua1,
+    ] {
+        let pdf = four_inks(profile);
+        let objs = objects(&pdf);
+        let photo = images(&objs)
+            .into_iter()
+            .find(|o| o.stream.as_deref() == Some(jpeg(16, 8, 4).as_slice()))
+            .unwrap_or_else(|| panic!("{profile:?}: the photo is missing"));
+        let all = test_support::searchable_text(&pdf);
+        let plain = profile == PdfProfile::Plain;
+        assert_eq!(photo.dict.contains("/DeviceCMYK"), plain, "{profile:?}");
+        assert_eq!(all.contains("/DeviceCMYK"), plain, "{profile:?}");
+        assert_eq!(all.contains("/DeviceN"), !plain, "{profile:?}");
+        let refers = dict_int(&photo.dict, "/ColorSpace").is_some();
+        assert_eq!(refers, !plain, "{profile:?}: {}", photo.dict);
+    }
+    /* A file without one has nothing of it. */
+    let (pdf, _) = export(PdfProfile::A2u);
+    assert!(!test_support::searchable_text(&pdf).contains("/DeviceN"));
+}
+
+/// The inks turned into light: no ink is white, black covers all.
+#[test]
+fn the_inks_look_as_in_the_browser() {
+    let run = |inks: [f32; 4]| {
+        let mut st = inks.to_vec();
+        let code = std::str::from_utf8(LIGHT_OF_INKS).expect("text");
+        for word in code.trim_matches(['{', '}']).split_whitespace() {
+            let mut pop = || st.pop().expect("a number");
+            match word {
+                "exch" => {
+                    let (b, a) = (pop(), pop());
+                    st.extend([b, a]);
+                }
+                "sub" => {
+                    let (b, a) = (pop(), pop());
+                    st.push(a - b);
+                }
+                "mul" => {
+                    let (b, a) = (pop(), pop());
+                    st.push(a * b);
+                }
+                "index" => {
+                    let back = pop() as usize;
+                    st.push(st[st.len() - 1 - back]);
+                }
+                "roll" => {
+                    let (by, of) = (pop() as usize, pop() as usize);
+                    let from = st.len() - of;
+                    st[from..].rotate_right(by);
+                }
+                "pop" => {
+                    pop();
+                }
+                number => st.push(number.parse().expect("a number")),
+            }
+        }
+        st
+    };
+    assert_eq!(run([0.0; 4]), [1.0; 3]);
+    assert_eq!(run([0.3, 0.6, 0.9, 1.0]), [0.0; 3]);
+    assert_eq!(run([1.0, 0.0, 0.0, 0.0]), [0.0, 1.0, 1.0]);
+    assert_eq!(run([0.0, 0.0, 0.5, 0.5]), [0.5, 0.5, 0.25]);
+}
+
 #[test]
 fn images_land_at_layout_rects_with_float_z_order() {
     let stack = liberation_stack();

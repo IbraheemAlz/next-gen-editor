@@ -511,6 +511,9 @@ fn paint_drawing(
                 let item = fill.clone();
                 DisplayCmd::DrawPath { item, at }
             })),
+            DrawingItem::Rule([dx, dy, w, h], color) => {
+                push_line([x + dx, y + dy, *w, *h], *color, units, cmds);
+            }
         }
     }
 }
