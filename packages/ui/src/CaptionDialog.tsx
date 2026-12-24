@@ -1,0 +1,258 @@
+/**
+ * CaptionDialog — Word's Insert Caption (issue #866): a numbered label for
+ * the selected picture, the table the caret is in, or the caret's
+ * paragraph. The first line shows the caption as it will read; its number
+ * is the engine's.
+ */
+import {
+    createEffect,
+    createSignal,
+    createUniqueId,
+    For,
+    on,
+    Show,
+    type Component,
+} from 'solid-js';
+import {
+    createEditorCommands,
+    createEditorState,
+    type CaptionLabel,
+    type CaptionNumber,
+    type CaptionSubject,
+    type LogicalRange,
+} from '@nge/core';
+import { NUMBERS, numbered, offeredLabels, suggested } from './captionModel';
+import { Dialog } from './Dialog';
+import { refusalText } from './ErrorToast';
+import { focusEditorInput } from './focus';
+import { protectionGate } from './protectionGate';
+import './References.css';
+
+export interface CaptionDialogProps {
+    open: boolean;
+    onClose: () => void;
+    /** The selected picture's place in the text. */
+    picture?: LogicalRange | undefined;
+}
+
+const BESIDE: Record<CaptionSubject, string> = {
+    Picture: 'the picture',
+    Table: 'the table',
+    Text: 'this paragraph',
+};
+
+/** The choice in the label list that asks for a new one. */
+const NEW_LABEL = '';
+
+export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
+    const cmd = createEditorCommands();
+    const state = createEditorState();
+    const id = createUniqueId();
+    const gate = protectionGate(state, 'insertCaption');
+    const [used, setUsed] = createSignal<CaptionLabel[]>([]);
+    const [offered, setOffered] = createSignal<string[]>([]);
+    const [subject, setSubject] = createSignal<CaptionSubject>('Text');
+    const [choice, setChoice] = createSignal(NEW_LABEL);
+    const [ownLabel, setOwnLabel] = createSignal('');
+    const [text, setText] = createSignal('');
+    const [number, setNumber] = createSignal<CaptionNumber>('Arabic');
+    const [above, setAbove] = createSignal(false);
+    const [withoutLabel, setWithoutLabel] = createSignal(false);
+    const [message, setMessage] = createSignal('');
+    let last: string | undefined;
+
+    const label = () => (choice() === NEW_LABEL ? ownLabel() : choice()).trim();
+
+    const read = async () => {
+        const evt = await cmd.getCaptionContext(props.picture?.start);
+        if (evt.type !== 'CAPTION_CONTEXT') {
+            if (evt.type === 'ERROR') setMessage(refusalText(evt));
+            return;
+        }
+        const labels = offeredLabels(evt.labels, evt.rtl);
+        const start = suggested(evt.subject, evt.rtl, labels, last);
+        setUsed(evt.labels);
+        setSubject(evt.subject);
+        setOffered(labels);
+        setChoice(start.label);
+        setAbove(start.above);
+    };
+    createEffect(
+        on(
+            () => props.open,
+            (open) => {
+                if (!open) return;
+                setText('');
+                setOwnLabel('');
+                setMessage('');
+                void read();
+            },
+        ),
+    );
+
+    const close = () => {
+        props.onClose();
+        focusEditorInput();
+    };
+
+    const insert = async () => {
+        if (gate.locked()) return;
+        if (label() === '') return setMessage('Enter a label.');
+        const evt = await cmd.insertCaption({
+            label: label(),
+            text: text(),
+            number: number(),
+            above: above(),
+            withoutLabel: withoutLabel(),
+            picture: props.picture?.start,
+        });
+        if (evt.type === 'ERROR') return setMessage(refusalText(evt));
+        last = label();
+        close();
+    };
+
+    return (
+        <Dialog
+            open={props.open}
+            title="Caption"
+            onClose={close}
+            size="sm"
+            footer={
+                <>
+                    <button class="nge-btn" type="button" onClick={close}>
+                        Cancel
+                    </button>
+                    <button
+                        class="nge-btn nge-btn--primary"
+                        type="submit"
+                        form={`${id}-form`}
+                        disabled={gate.locked()}
+                        title={gate.title('Insert the caption; the ones behind it count on')}
+                    >
+                        Insert
+                    </button>
+                </>
+            }
+        >
+            <form
+                id={`${id}-form`}
+                class="nge-form nge-refs"
+                noValidate
+                onSubmit={(e) => {
+                    e.preventDefault();
+                    void insert();
+                }}
+            >
+                <div class="nge-refs__field">
+                    <label class="nge-form__label" for={`${id}-text`}>
+                        Caption
+                    </label>
+                    <span class="nge-refs__caption" dir="auto">
+                        <output class="nge-refs__number" for={`${id}-text`}>
+                            {numbered(used(), {
+                                label: label(),
+                                number: number(),
+                                above: above(),
+                                withoutLabel: withoutLabel(),
+                            })}
+                        </output>
+                        <input
+                            id={`${id}-text`}
+                            class="nge-form__input"
+                            type="text"
+                            dir="auto"
+                            autofocus
+                            autocomplete="off"
+                            aria-describedby={`${id}-message`}
+                            value={text()}
+                            onInput={(e) => setText(e.currentTarget.value)}
+                        />
+                    </span>
+                </div>
+                <label class="nge-refs__field">
+                    <span class="nge-form__label">Label</span>
+                    <select
+                        class="nge-form__input"
+                        value={choice()}
+                        onChange={(e) => {
+                            setChoice(e.currentTarget.value);
+                            setMessage('');
+                        }}
+                    >
+                        <For each={offered()}>
+                            {(l) => (
+                                <option value={l} dir="auto" selected={l === choice()}>
+                                    {l}
+                                </option>
+                            )}
+                        </For>
+                        <option value={NEW_LABEL} selected={choice() === NEW_LABEL}>
+                            New label…
+                        </option>
+                    </select>
+                </label>
+                <Show when={choice() === NEW_LABEL}>
+                    <label class="nge-refs__field">
+                        <span class="nge-form__label">New label</span>
+                        <input
+                            class="nge-form__input"
+                            type="text"
+                            dir="auto"
+                            autocomplete="off"
+                            value={ownLabel()}
+                            onInput={(e) => {
+                                setOwnLabel(e.currentTarget.value);
+                                setMessage('');
+                            }}
+                        />
+                    </label>
+                </Show>
+                <label class="nge-refs__field">
+                    <span class="nge-form__label">Numbers</span>
+                    <select
+                        class="nge-form__input"
+                        value={number()}
+                        onChange={(e) => setNumber(e.currentTarget.value as CaptionNumber)}
+                    >
+                        <For each={NUMBERS}>
+                            {(n) => <option value={n.number}>{n.shown}</option>}
+                        </For>
+                    </select>
+                </label>
+                <div class="nge-refs__line">
+                    <span id={`${id}-place`}>Place</span>
+                    <span
+                        class="nge-refs__choices"
+                        role="radiogroup"
+                        aria-labelledby={`${id}-place`}
+                    >
+                        <For each={[true, false]}>
+                            {(up) => (
+                                <label class="nge-refs__check">
+                                    <input
+                                        type="radio"
+                                        name={`${id}-place`}
+                                        checked={above() === up}
+                                        onChange={() => setAbove(up)}
+                                    />
+                                    {up ? 'Above' : 'Below'} {BESIDE[subject()]}
+                                </label>
+                            )}
+                        </For>
+                    </span>
+                </div>
+                <label class="nge-refs__check">
+                    <input
+                        type="checkbox"
+                        checked={withoutLabel()}
+                        onChange={(e) => setWithoutLabel(e.currentTarget.checked)}
+                    />
+                    Number only, without the label
+                </label>
+                <p class="nge-form__message" id={`${id}-message`} role="alert">
+                    {message()}
+                </p>
+            </form>
+        </Dialog>
+    );
+};

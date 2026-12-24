@@ -688,6 +688,13 @@ export function createEngineStore(client: EngineClient) {
         });
     });
 
+    /* Issue #866 — these put the caret or the selection somewhere else: the
+       picture that was selected no longer is. */
+    client.onCommandReply((cmd, evt) => {
+        const leaves = cmd.type === 'INSERT_CAPTION' || cmd.type === 'GO_TO_BOOKMARK';
+        if (leaves && evt.type === 'SELECTION_CHANGED') setSelectedImageSig(null);
+    });
+
     client.onCommandReply((cmd, evt) => {
         verticalMoveReply =
             cmd.type === 'MOVE_CARET' &&

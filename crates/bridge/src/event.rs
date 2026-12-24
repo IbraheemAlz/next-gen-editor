@@ -685,6 +685,15 @@ pub enum Event {
         bookmarks: Vec<BookmarkInfo>,
     },
 
+    /// Issue #866 — reply to [`crate::Command::GetCaptionContext`].
+    CaptionContext {
+        subject: CaptionSubject,
+        /// The text there runs right to left: the Arabic labels fit.
+        rtl: bool,
+        /// The labels the document's captions use, in document order.
+        labels: Vec<CaptionLabel>,
+    },
+
     /// Reply to `Command::GetSelectionAsClipboard` — the selection as
     /// clipboard MIME payloads (`html` / `docx_fragment` populated since
     /// Phase 5 sprint 7's rich-clipboard work).
@@ -842,6 +851,26 @@ pub struct BookmarkInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub area: Option<crate::HeaderFooterArea>,
+}
+
+/// Issue #866 — what a caption made now stands beside.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptionSubject {
+    Picture,
+    Table,
+    /// The caret's paragraph.
+    Text,
+}
+
+/// Issue #866 — a label of [`Event::CaptionContext`].
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+pub struct CaptionLabel {
+    pub label: String,
+    /// The number a caption made above takes, spelled each way a
+    /// [`crate::CaptionNumber`] can, in its order.
+    pub above: Vec<String>,
+    /// The number of one made below.
+    pub below: Vec<String>,
 }
 
 /// Issue #658 — one row of [`Event::StyleGallery`].

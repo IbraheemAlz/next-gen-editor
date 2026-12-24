@@ -53,6 +53,7 @@ use web_sys::OffscreenCanvasRenderingContext2d;
 mod a11y_delta;
 /// Issue #866 — bookmarks: the list, adding, deleting, going to one.
 mod bookmarks;
+mod captions;
 mod error_reply;
 /// Issues #126 / #782 — field overlays on laid-out paragraphs, cells
 /// included: the one builder and the box ↔ model walks.
@@ -11409,6 +11410,19 @@ impl Engine {
             Command::InsertTable { at, rows, cols } => self.do_insert_table(at, rows, cols),
             Command::InsertTableAtCaret { rows, cols } => self.do_insert_table_at_caret(rows, cols),
             Command::GetBookmarks => self.do_get_bookmarks(),
+            Command::GetCaptionContext { picture } => self.do_get_caption_context(picture),
+            Command::InsertCaption {
+                label,
+                text,
+                number,
+                above,
+                without_label,
+                picture,
+            } => {
+                let caption =
+                    captions::caption_from_wire(label, text, number, above, without_label);
+                self.do_insert_caption(caption, picture)
+            }
             Command::AddBookmark { name } => self.do_add_bookmark(&name),
             Command::DeleteBookmark { name } => self.do_delete_bookmark(&name),
             Command::GoToBookmark { name } => self.do_go_to_bookmark(&name),
@@ -15664,7 +15678,12 @@ impl Engine {
     /// ([`Self::regenerate_tocs_converged`]).
     fn restamped_document(&self, regenerate_tocs: bool) -> (DocumentTree, bool) {
         let (toc_doc, toc_changed) = if regenerate_tocs {
-            self.regenerate_tocs_converged(self.undo.current())
+            /* Issue #866 — the captions first: a table of figures and a
+            reference repeat their numbers. */
+            let current = self.undo.current();
+            let numbered = current.renumber_sequences();
+            let (doc, toc) = self.regenerate_tocs_converged(numbered.as_ref().unwrap_or(current));
+            (doc, toc || numbered.is_some())
         } else {
             (self.undo.current().clone(), false)
         };

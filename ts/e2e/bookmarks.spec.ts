@@ -89,22 +89,35 @@ test('a bookmark is added, listed by name and by place, gone to and deleted', as
     expect(await selectedText(page)).toBe('second');
 
     /* The focus is back in the text: typing replaces what is selected, and
-       with it the bookmark. */
+       with it the bookmark. The order chosen last is kept. */
     await page.keyboard.type('2nd');
     await openDialog(page);
-    /* The order chosen last is kept. */
     await expectNames(page, ['السطر_1', 'Apple']);
-    await dialog(page).getByRole('textbox').fill('apple');
-    await dialog(page).getByRole('button', { name: 'Delete' }).click();
-    await expect(dialog(page).locator('option')).toHaveText(['السطر_1']);
     await page.keyboard.press('Escape');
     await expect(dialog(page)).toBeHidden();
     expect(await documentText(page)).toBe('first line\n2nd line\nالسطر الثالث');
+});
 
+test('deleting a bookmark keeps its text and can be undone', async ({ page }) => {
+    await boot(page);
+    await openText(page, 'one two');
+    await select(page, [0, 0], [0, 3]);
+    await addBookmark(page, 'First');
+    await select(page, [0, 4], [0, 7]);
+    await addBookmark(page, 'Second');
+    await openDialog(page);
+    await dialog(page).getByRole('textbox').fill('first');
+    await dialog(page).getByRole('button', { name: 'Delete' }).click();
+    await expectNames(page, ['Second']);
+    await page.keyboard.press('Escape');
+    await expect(dialog(page)).toBeHidden();
     await page.keyboard.press('Control+z');
     await settle(page);
     await openDialog(page);
-    await expectNames(page, ['السطر_1', 'Apple']);
+    await expectNames(page, ['First', 'Second']);
+    await page.keyboard.press('Escape');
+    await expect(dialog(page)).toBeHidden();
+    expect(await documentText(page)).toBe('one two');
 });
 
 test('a name Word does not take is refused in the dialog, with the reason', async ({ page }) => {

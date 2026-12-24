@@ -63,6 +63,26 @@
     outline-offset: 1px;
 }
 
+/* The caption as it will read: its number, then the text. */
+.nge-refs__caption {
+    display: flex;
+    align-items: baseline;
+    gap: var(--nge-space-2);
+}
+
+.nge-refs__caption > .nge-form__input {
+    flex: 1;
+    min-width: 0;
+}
+
+.nge-refs__number {
+    max-width: 50%;
+    overflow: hidden;
+    font: 600 var(--nge-font-size-sm)/1.6 var(--nge-font-ui);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 .nge-refs__line {
     display: flex;
     align-items: center;

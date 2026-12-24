@@ -474,6 +474,7 @@ fn run_default() -> Result<()> {
     /* Steps 235 – 239 — issue #866: bookmarks, captions, cross-references and
     a table of figures. */
     references::run_bookmark_roundtrip()?;
+    references::run_caption_roundtrip()?;
 
     println!("\nPASS");
     Ok(())

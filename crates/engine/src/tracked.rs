@@ -1219,7 +1219,7 @@ fn child_cell(table: &BlockPath, row: u32, col: u32) -> BlockPath {
 /// pasted paragraph break — an inserted mark; a top-level paragraph's
 /// mark is the paste's business ([`DocumentTree::insert_rich_blocks`]
 /// strips fragment marks).
-fn stamp_inserted(block: &Block, author: &str, date: &str) -> Block {
+pub(crate) fn stamp_inserted(block: &Block, author: &str, date: &str) -> Block {
     match block {
         Block::Paragraph(p) => {
             let mut p = p.clone();

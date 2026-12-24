@@ -38,9 +38,10 @@
 //!    update is the same pass with a resolver that regenerates the
 //!    entry text.
 
+use crate::nesting::for_each_paragraph_nested;
 use crate::{
     Block, BlockPath, DateLanguage, DocumentTree, Field, LogicalPos, Paragraph, PathStep,
-    SourceMarkup, TextEdit,
+    SourceMarkup, StoryRef, TextEdit,
 };
 use im::Vector;
 
@@ -960,6 +961,16 @@ pub enum FieldStory<'a> {
     Footer(&'a str),
 }
 
+/// One field visited by [`DocumentTree::with_field_results`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct StoryField<'a> {
+    pub story: &'a StoryRef,
+    pub path: &'a BlockPath,
+    pub index: usize,
+    pub field: &'a Field,
+    pub paragraph: &'a Paragraph,
+}
+
 /// One field visited by [`DocumentTree::restamp_fields`].
 #[derive(Debug, Clone)]
 pub struct FieldSite<'a> {
@@ -1135,6 +1146,65 @@ impl DocumentTree {
             }
         }
         next
+    }
+
+    /// Issue #866 — the results `value` gives to the local fields of every
+    /// story, notes and text boxes included; `None` when each field already
+    /// shows its own. The fields that refer to each other (`SEQ`, `REF`)
+    /// update through it: a reference stands in a footnote as well.
+    pub(crate) fn with_field_results(
+        &self,
+        mut value: impl FnMut(StoryField<'_>) -> Option<String>,
+    ) -> Option<DocumentTree> {
+        let mut out: Option<DocumentTree> = None;
+        /* Backwards: a text box is addressed by its anchor's byte in the
+        host, which a new result in the host moves. */
+        for (story, blocks) in self.stories().into_iter().rev() {
+            let has_field = {
+                let mut found = false;
+                for_each_paragraph_nested(blocks.iter().copied(), &mut |_, p| {
+                    found |= !p.fields.is_empty();
+                });
+                found
+            };
+            if !has_field {
+                continue;
+            }
+            /* From the tree edited so far: a text box inside this story may
+            have changed. */
+            let base = out.as_ref().unwrap_or(self);
+            let Some(blocks) = base.story_blocks(&story) else {
+                continue;
+            };
+            let blocks: Vector<Block> = blocks.into_iter().collect();
+            let mut edits = Vec::new();
+            let Some(changed) = restamp_blocks(
+                &blocks,
+                &mut |path, index, field, paragraph| {
+                    value(StoryField {
+                        story: &story,
+                        path,
+                        index,
+                        field,
+                        paragraph,
+                    })
+                },
+                &mut edits,
+            ) else {
+                continue;
+            };
+            let Some(mut next) = base.with_story_blocks(&story, changed.into_iter().collect())
+            else {
+                continue;
+            };
+            if story.is_body() {
+                for (path, edit) in &edits {
+                    next.remap_text_edit_record(path, *edit);
+                }
+            }
+            out = Some(next);
+        }
+        out
     }
 
     /// Convenience: [`Self::restamp_fields`] with every non-page kind

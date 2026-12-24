@@ -69,6 +69,9 @@ mod bookmarks;
 pub use bookmarks::{
     BookmarkNameError, BookmarkRange, MAX_BOOKMARK_NAME_CHARS, check_bookmark_name, is_hidden_name,
 };
+/// Issue #866 — captions and the `SEQ` fields that number them.
+mod captions;
+pub use captions::{Caption, CaptionLabel};
 /// Issue #459 - the 22-inch bound on drawing extents and offsets.
 mod emu_bounds;
 pub use emu_bounds::{

@@ -653,6 +653,8 @@ command_meta! {
     // Issue #866 - bookmarks. Going to one may enter a header, whose page
     // comes from the layout: the journal records the selection it left.
     GetBookmarks => M::QUERY ; (),
+    GetCaptionContext { .. } => M::QUERY ; (),
+    InsertCaption { .. } => M::EDIT.body_only() ; (label: T::Line, text: T::Line),
     AddBookmark { .. } => M::FORMAT ; (name: T::Line),
     DeleteBookmark { .. } => M::FORMAT ; (name: T::Exempt("compared with the document's bookmarks, never stored")),
     GoToBookmark { .. } => M::SELECT.journal_resolved() ; (name: T::Exempt("compared with the document's bookmarks, never stored")),
@@ -934,7 +936,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 120;
+    const EXPECTED_VARIANT_COUNT: usize = 122;
 
     #[test]
     fn command_meta_is_exhaustive() {

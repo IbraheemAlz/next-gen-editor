@@ -103,6 +103,9 @@ export type {
     StyleGalleryEntry,
     StylePreview,
     BookmarkInfo,
+    CaptionLabel,
+    CaptionNumber,
+    CaptionSubject,
     PictureNotPasted,
     PictureSkipReason,
 } from '../../../crates/engine-wasm/pkg/engine_wasm.js';

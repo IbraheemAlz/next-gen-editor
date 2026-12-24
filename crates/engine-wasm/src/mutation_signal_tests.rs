@@ -167,6 +167,19 @@ fn mutating_cases() -> Vec<Case> {
             },
         ),
         case(
+            "captions: insert",
+            text_doc,
+            vec![],
+            Command::InsertCaption {
+                label: "Figure".into(),
+                text: "x".into(),
+                number: bridge::CaptionNumber::Arabic,
+                above: false,
+                without_label: false,
+                picture: None,
+            },
+        ),
+        case(
             "bookmarks: delete",
             bookmark_doc,
             vec![],
@@ -620,6 +633,12 @@ fn query_cases() -> Vec<Case> {
             text_doc,
             vec![],
             Command::GetStyleGallery,
+        ),
+        case(
+            "captions: what one would caption",
+            text_doc,
+            vec![],
+            Command::GetCaptionContext { picture: None },
         ),
         case(
             "bookmarks: list",

@@ -5,6 +5,7 @@
 import { createSignal, Show, type Component } from 'solid-js';
 import { createEditorState, type LogicalRange } from '@nge/core';
 import { BookmarkDialog } from './BookmarkDialog';
+import { CaptionDialog } from './CaptionDialog';
 import { createMenu } from './createMenu';
 import './References.css';
 
@@ -14,7 +15,7 @@ export interface ReferencesMenuProps {
     selectedPicture?: (() => LogicalRange | undefined) | undefined;
 }
 
-type Open = 'bookmark';
+type Open = 'bookmark' | 'caption';
 
 export const ReferencesMenu: Component<ReferencesMenuProps> = (props) => {
     const state = createEditorState();
@@ -22,6 +23,9 @@ export const ReferencesMenu: Component<ReferencesMenuProps> = (props) => {
     const [open, setOpen] = createSignal<Open | undefined>();
     /* Read once, as the dialog opens: focus leaving the page may drop it. */
     const [picture, setPicture] = createSignal<LogicalRange | undefined>();
+
+    /* A caption counts in the body of the document. */
+    const inStory = () => state.editingStory() !== undefined;
 
     const show = (which: Open) => {
         setPicture(props.selectedPicture?.());
@@ -35,13 +39,29 @@ export const ReferencesMenu: Component<ReferencesMenuProps> = (props) => {
                 class="nge-btn"
                 type="button"
                 disabled={state.selection() === undefined}
-                title="Bookmarks"
+                title="Captions and bookmarks"
                 {...menu.trigger}
             >
                 References
             </button>
             <Show when={menu.open()}>
                 <ul class="nge-refs-menu__list" {...menu.list}>
+                    <li role="none">
+                        <button
+                            role="menuitem"
+                            class="nge-refs-menu__item"
+                            type="button"
+                            disabled={inStory()}
+                            title={
+                                inStory()
+                                    ? 'A caption belongs in the body of the document'
+                                    : 'Number a picture, a table or an equation'
+                            }
+                            onClick={() => show('caption')}
+                        >
+                            Caption…
+                        </button>
+                    </li>
                     <li role="none">
                         <button
                             role="menuitem"
@@ -55,6 +75,11 @@ export const ReferencesMenu: Component<ReferencesMenuProps> = (props) => {
                     </li>
                 </ul>
             </Show>
+            <CaptionDialog
+                open={open() === 'caption'}
+                picture={picture()}
+                onClose={() => setOpen(undefined)}
+            />
             <BookmarkDialog
                 open={open() === 'bookmark'}
                 picture={picture()}

@@ -1240,6 +1240,49 @@ pub enum Command {
     GoToBookmark {
         name: String,
     },
+
+    /// Issue #866 — what a caption made now would caption, and the labels
+    /// in use with the number each takes there. A pure read; replies
+    /// [`crate::Event::CaptionContext`].
+    GetCaptionContext {
+        /// The selected picture's place in the text: a picture is selected
+        /// in the shell.
+        #[serde(default)]
+        picture: Option<LogicalPos>,
+    },
+    /// Issue #866 — Word's Insert Caption: a paragraph in the `Caption`
+    /// style with the label, its next number (a `SEQ` field) and `text`,
+    /// above or below the picture, the table the caret is in, or the caret's
+    /// paragraph (an empty one becomes the caption). The captions behind it
+    /// are renumbered in the same undo step; the caret moves to its end.
+    /// Body only.
+    InsertCaption {
+        label: String,
+        text: String,
+        number: CaptionNumber,
+        above: bool,
+        /// Write the number without the label.
+        without_label: bool,
+        #[serde(default)]
+        picture: Option<LogicalPos>,
+    },
+}
+
+/// Issue #866 — how a caption writes its number: the `\*` switch of its
+/// `SEQ` field.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum CaptionNumber {
+    /// 1, 2, 3
+    Arabic,
+    /// a, b, c
+    LowerLetter,
+    /// A, B, C
+    UpperLetter,
+    /// i, ii, iii
+    LowerRoman,
+    /// I, II, III
+    UpperRoman,
 }
 
 /// Issue #708 — the band a [`Command::EnterHeaderFooter`] resolved to:

@@ -39,6 +39,7 @@ export {
     emptyDocumentDefaults,
 } from './createEditorCommands';
 export type {
+    CaptionOptions,
     ColumnOptions,
     EditorCommands,
     ParagraphStyleId,
@@ -268,6 +269,9 @@ export type {
     StyleGalleryEntry,
     StylePreview,
     BookmarkInfo,
+    CaptionLabel,
+    CaptionNumber,
+    CaptionSubject,
 } from './types';
 
 /* Issue #312 - a zoom keeps the caret (or the viewport centre) where it is:

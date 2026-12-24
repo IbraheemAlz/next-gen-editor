@@ -1578,14 +1578,34 @@ fn gen_field_command(u: &mut Unstructured) -> Option<Command> {
     })
 }
 
-/// Issue #866 — bookmarks: a few names, so adding, going to and deleting
-/// meet the same one; some are refused.
+/// Issue #866 — bookmarks (a few names, so adding, going to and deleting
+/// meet the same one; some are refused) and captions.
 fn gen_reference_command(u: &mut Unstructured) -> Option<Command> {
     let name = |u: &mut Unstructured| {
-        let names = ["One", "one", "Zwei_2", "\u{641}\u{635}\u{644}", "two words", "_Ref7", ""];
+        let names = [
+            "One",
+            "one",
+            "Zwei_2",
+            "\u{641}\u{635}\u{644}",
+            "two words",
+            "_Ref7",
+            "",
+        ];
         Some((*u.choose(&names).ok()?).to_string())
     };
-    Some(match small(u, 3) {
+    Some(match small(u, 6) {
+        4 => Command::GetCaptionContext { picture: None },
+        5 | 6 => Command::InsertCaption {
+            label: (*u
+                .choose(&["Figure", "Table", "\u{634}\u{643}\u{644}", "a \"b\\ c", ""])
+                .ok()?)
+            .to_string(),
+            text: (*u.choose(&["", ": text", "text"]).ok()?).to_string(),
+            number: u.arbitrary().ok()?,
+            above: u.arbitrary().ok()?,
+            without_label: u.arbitrary().ok()?,
+            picture: None,
+        },
         0 | 1 => Command::AddBookmark { name: name(u)? },
         2 => Command::GoToBookmark { name: name(u)? },
         _ => Command::DeleteBookmark { name: name(u)? },
@@ -2829,7 +2849,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 120;
+        const EXPECTED_VARIANT_COUNT: usize = 122;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

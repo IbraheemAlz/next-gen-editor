@@ -2,9 +2,10 @@
 //! from (issue #866): bookmarks, captions, cross-references and a table of
 //! figures, each written as the markup and the real field Word writes.
 
+use super::package_families::extract_part;
 use super::{assert_document_xml_well_formed, extract_doc_xml, read_docx};
 use anyhow::{Context, Result, bail};
-use engine::{BlockPath, DocumentTree, LogicalPos, StoryRef};
+use engine::{BlockPath, Caption, DocumentTree, LogicalPos, PageNumFormat, StoryRef};
 use format_docx::test_fixtures::package_with_document_xml;
 use format_docx::{save_docx, write_docx};
 
@@ -97,5 +98,81 @@ pub(super) fn run_bookmark_roundtrip() -> Result<()> {
         }
     }
     println!("[roundtrip] step 235c OK — a deleted bookmark leaves nothing");
+    Ok(())
+}
+
+fn texts(doc: &DocumentTree) -> Vec<&str> {
+    (0..doc.paragraph_count())
+        .filter_map(|i| doc.nth_paragraph(i))
+        .map(|p| p.text.as_str())
+        .collect()
+}
+
+/// Step 236 — a caption is Word's `Caption` paragraph with a real `SEQ`
+/// field.
+///
+/// a. The new paragraph is all a caption adds to an opened document, save
+///    the number of the caption behind it and the style it needs.
+/// b. Read again, both captions count on.
+pub(super) fn run_caption_roundtrip() -> Result<()> {
+    let label = "شكل";
+    let first = "<w:p><w:r><w:t>first</w:t></w:r></w:p>";
+    let fixture = package(&format!(
+        "{first}<w:p><w:r><w:t xml:space=\"preserve\">{label} </w:t></w:r>\
+         <w:fldSimple w:instr=\" SEQ {label} \\* ARABIC \"><w:r><w:t>1</w:t></w:r></w:fldSimple></w:p>",
+    ));
+    let archive = read_docx(&fixture).context("read the caption fixture")?;
+    let source = doc_xml(&fixture)?;
+    let caption = Caption {
+        label: label.into(),
+        text: "الأول".into(),
+        format: PageNumFormat::Decimal,
+        above: false,
+        without_label: false,
+    };
+    let (doc, _) = archive
+        .document
+        .insert_caption(&BlockPath::top(0), &caption, true, None)
+        .context("a caption")?;
+    for saved in [write_docx(&archive, &doc)?, save_docx(&doc)?] {
+        let xml = doc_xml(&saved)?;
+        let start = xml.find(first).context("the first paragraph")? + first.len();
+        let end = start + xml[start..].find("</w:p>").context("the caption")? + "</w:p>".len();
+        let new = &xml[start..end];
+        for piece in [
+            "<w:pStyle w:val=\"Caption\"/>",
+            "<w:bidi/>",
+            "SEQ شكل \\* ARABIC",
+            "الأول",
+        ] {
+            if !new.contains(piece) {
+                bail!("the caption has no `{piece}`:\n{new}");
+            }
+        }
+        let rest = format!("{}{}", &xml[..start], &xml[end..]);
+        if rest != source.replace("<w:t>1</w:t>", "<w:t>2</w:t>") {
+            bail!("more than the numbers behind the caption changed:\n{rest}");
+        }
+        let styles = String::from_utf8(extract_part(&saved, "word/styles.xml")?)?;
+        if !styles.contains("<w:name w:val=\"caption\"/>") {
+            bail!("the style it needs was not saved");
+        }
+
+        let again = read_docx(&saved)?.document;
+        if texts(&again) != ["first", "شكل 1 الأول", "شكل 2"] {
+            bail!("the captions read {:?}", texts(&again));
+        }
+        if again.renumber_sequences().is_some() {
+            bail!("an update would change numbers that are right");
+        }
+        let (more, _) = again
+            .insert_caption(&BlockPath::top(0), &caption, true, None)
+            .context("another caption")?;
+        if texts(&more) != ["first", "شكل 1 الأول", "شكل 2 الأول", "شكل 3"] {
+            bail!("the captions read {:?} after one more", texts(&more));
+        }
+    }
+    println!("[roundtrip] step 236a OK — a caption is its own paragraph and field");
+    println!("[roundtrip] step 236b OK — read again, the captions count on");
     Ok(())
 }

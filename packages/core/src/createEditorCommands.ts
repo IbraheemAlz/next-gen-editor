@@ -60,6 +60,7 @@ import type {
     ListNumbering,
     BridgeStyleProperties,
     BridgeColumn,
+    CaptionNumber,
 } from './types';
 import type { LiveCommand } from './facadeMap';
 
@@ -159,6 +160,18 @@ export interface SlotFormatPatch {
     fontSize?: number;
     bold?: boolean;
     italic?: boolean;
+}
+
+/** Issue #866 — what `insertCaption` writes; unset parts take Word's
+ *  defaults (1, 2, 3; below; with the label). */
+export interface CaptionOptions {
+    label: string;
+    text?: string;
+    number?: CaptionNumber;
+    above?: boolean;
+    withoutLabel?: boolean;
+    /** The selected picture's place: a picture is selected in the host. */
+    picture?: LogicalPos | undefined;
 }
 
 export interface EditorCommands {
@@ -456,6 +469,13 @@ export interface EditorCommands {
     deleteBookmark(name: string): Promise<Event>;
     /** Issue #866 — select what a bookmark marks, wherever it is. */
     goToBookmark(name: string): Promise<Event>;
+    /** Issue #866 — what a caption made now would stand beside, and the
+     *  number each label in use takes there; replies `CAPTION_CONTEXT`.
+     *  `picture` is the selected picture's place. */
+    getCaptionContext(picture?: LogicalPos): Promise<Event>;
+    /** Issue #866 — Word's Insert Caption: a `Caption` paragraph with the
+     *  label, its next number (a `SEQ` field) and the text. */
+    insertCaption(caption: CaptionOptions): Promise<Event>;
     /** Issue #80 — author a footnote referenced at the caret (body
      *  paragraphs only; the engine rejects table cells and story
      *  carets with `Event::Error`). The engine splices the reference,
@@ -944,6 +964,18 @@ function build(
         addBookmark: (name) => dispatch({ type: 'ADD_BOOKMARK', name }),
         deleteBookmark: (name) => dispatch({ type: 'DELETE_BOOKMARK', name }),
         goToBookmark: (name) => dispatch({ type: 'GO_TO_BOOKMARK', name }),
+        getCaptionContext: (picture) =>
+            dispatch({ type: 'GET_CAPTION_CONTEXT', picture }),
+        insertCaption: (c) =>
+            dispatch({
+                type: 'INSERT_CAPTION',
+                label: c.label,
+                text: c.text ?? '',
+                number: c.number ?? 'Arabic',
+                above: c.above ?? false,
+                without_label: c.withoutLabel ?? false,
+                picture: c.picture,
+            }),
         insertFootnote: (at) =>
             dispatch({ type: 'INSERT_FOOTNOTE', at: at ?? currentCaret() }),
         insertEndnote: (at) =>
