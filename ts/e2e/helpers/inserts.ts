@@ -46,4 +46,14 @@ export const INSERTS: ReadonlyArray<Insert> = [
         (a, b) => [`${a}\u2014${b}`],
     ],
     ['an equation', 'Insert', [labelled('Equation')], (a, b) => [`${a}[equation]${b}`]],
+    [
+        'a chart',
+        'Insert',
+        [
+            'button[title="Insert a chart at the caret"]',
+            menuItem(1),
+            '[role="dialog"] button[data-nge-command="INSERT_CHART"]',
+        ],
+        (a, b) => [`${a}[chart]${b}`],
+    ],
 ];
