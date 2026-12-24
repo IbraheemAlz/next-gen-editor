@@ -302,29 +302,50 @@ fn a_long_text_is_one_step() {
     assert_eq!(e.undo.current().nth_paragraph(LINES).unwrap().text, "bbb");
 }
 
-/// `cargo test -p engine-wasm --release --features fuzz-native --lib
-/// profile_long_pastes -- --ignored --nocapture`: how the time of a paste
-/// grows with its size (issue #1124).
+/// `LINES=250000 cargo test -p engine-wasm --release --features fuzz-native
+/// --lib profile_long_pastes -- --ignored --nocapture`: how the time of a
+/// paste grows with its size (issue #1124), as the shell lays it out, and
+/// that of what the screen reader is told behind it.
 #[test]
 #[ignore = "a measurement"]
 fn profile_long_pastes() {
     let time = |what: &str, n: usize, cmd: Command| {
-        let mut e = engine_with(DocumentTree::from_paragraphs(["".into()]));
+        let empty = DocumentTree::from_paragraphs(["".into()]);
+        let mut e = paragraph_cache_tests::shell_font_engine(empty);
+        std::hint::black_box(e.build_a11y_delta());
         let from = std::time::Instant::now();
-        ok(&mut e, cmd);
-        println!("{what}, {n}: {:.2} s", from.elapsed().as_secs_f64());
+        done(apply(&mut e, cmd));
+        let command = from.elapsed().as_secs_f64();
+        std::hint::black_box(e.build_a11y_delta());
+        let mirror = from.elapsed().as_secs_f64() - command;
+        println!("{what}, {n}: {command:.2} s, mirror {mirror:.2} s");
     };
-    let largest: usize = std::env::var("LINES").map_or(20_000, |n| n.parse().expect("LINES"));
+    let var = |name: &str| std::env::var(name).ok();
+    let largest: usize = var("LINES").map_or(20_000, |n| n.parse().expect("LINES"));
+    let only = var("ONLY").unwrap_or_default();
     for n in [largest / 4, largest / 2, largest] {
-        let text = "a\n".repeat(n);
-        time("lines", n, Command::PastePlain { text });
-        let html = "<p>a</p>".repeat(n);
-        time("html paragraphs", n, Command::PasteHtml { html });
-        let rows = n / 10;
         let row = format!("<tr>{}</tr>", "<td>a</td>".repeat(9));
-        let html = format!("<table>{}</table>", row.repeat(rows));
-        time("rows of 9 cells", rows, Command::PasteHtml { html });
-        let html = format!("<p>{}</p>", "<b>a</b><i>b</i>".repeat(n / 4));
-        time("runs of one paragraph", n / 2, Command::PasteHtml { html });
+        let run = "<b>a</b><i>b</i>";
+        for (what, n, of) in [
+            ("lines", n, None),
+            ("html paragraphs", n, Some("<p>a</p>".repeat(n))),
+            ("rows of 9 cells", n / 10, {
+                Some(format!("<table>{}</table>", row.repeat(n / 10)))
+            }),
+            ("runs of one paragraph", n / 2, {
+                Some(format!("<p>{}</p>", run.repeat(n / 4)))
+            }),
+        ] {
+            if !what.contains(&only) {
+                continue;
+            }
+            let cmd = match of {
+                Some(html) => Command::PasteHtml { html },
+                None => Command::PastePlain {
+                    text: "a\n".repeat(n),
+                },
+            };
+            time(what, n, cmd);
+        }
     }
 }
