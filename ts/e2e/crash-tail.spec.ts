@@ -96,11 +96,13 @@ const clickAt = (x: number, y: number): BurstStep[] => [
     { pointerup: true },
 ];
 
-/** The document once `steps` have run, which are taken back: the caret is at its
+/** What an engine that does not die makes of `steps`: letters, a click, letters. (Those
+ *  in front move the line the click is in.) They are taken back, and the caret is at the
  *  start again. */
 async function textWith(page: Page, steps: BurstStep[]): Promise<string> {
     await burst(page, steps);
     const text = await documentText(page);
+    await page.keyboard.press('ControlOrMeta+z');
     await page.keyboard.press('ControlOrMeta+z');
     await page.keyboard.press('ControlOrMeta+Home');
     await settle(page);
@@ -110,7 +112,7 @@ async function textWith(page: Page, steps: BurstStep[]): Promise<string> {
 /* Issue #1386 - a replay has no pages: the click waits for them. */
 test('what was typed behind a click stands where one clicked', async ({ page }) => {
     await boot(page);
-    const there = await textWith(page, [...clickAt(300, 400), ...'4567']);
+    const expected = await textWith(page, ['1', '3', ...clickAt(300, 400), ...'4567']);
     await snapshotted(page);
     await dieIn(page, 2);
     await burst(page, ['1', '2', '3', ...clickAt(300, 400), '4', '5']);
@@ -118,7 +120,7 @@ test('what was typed behind a click stands where one clicked', async ({ page }) 
     await page.keyboard.type('67');
     expect(await recovery(page)).toMatchObject({ lostCommands: 1 });
     await settle(page);
-    expect(await documentText(page)).toBe(`13${there}`);
+    expect(await documentText(page)).toBe(expected);
     await expect(page.locator(BANNER)).toContainText('Your last change was lost');
 });
 
@@ -126,7 +128,7 @@ test('what was typed behind a click the engine died in is not put somewhere else
     page,
 }) => {
     await boot(page);
-    const there = await textWith(page, [...clickAt(300, 400), '6']);
+    const expected = await textWith(page, ['1', '2', ...clickAt(300, 400), '6']);
     await snapshotted(page);
     const report = await typeAndDieIn(page, 3, [
         ...['1', '2'],
@@ -135,7 +137,7 @@ test('what was typed behind a click the engine died in is not put somewhere else
         ...clickAt(300, 400),
         '6',
     ]);
-    expect(await documentText(page)).toBe(`12${there}`);
+    expect(await documentText(page)).toBe(expected);
     expect(report).toMatchObject({ lostCommands: 2 });
     await expect(page.locator(BANNER)).toContainText('Your last 2 changes were lost');
 });
