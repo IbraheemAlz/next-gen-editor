@@ -78,13 +78,9 @@ const WRAP_MODES: readonly { mode: ImageWrapMode; label: string; icon: IconName;
     ];
 
 /** Why the object has to stay in the line of text; `undefined` when it need
- *  not. A paragraph in a table in a table is five steps away. */
-const staysInLine = (p: ToolPicture | undefined): string | undefined => {
-    if (!p || p.canFloat) return undefined;
-    return p.path.steps.length > 3
-        ? 'In a table inside a table it stays in line with the text for now'
-        : 'In a footnote or endnote it stays in line with the text';
-};
+ *  not. */
+const staysInLine = (p: ToolPicture | undefined): string | undefined =>
+    !p || p.canFloat ? undefined : 'In a footnote or endnote it stays in line with the text';
 
 /** The rows of Word's Wrap Text menu. */
 const WrapChoices: Component<{ menu: MenuController }> = (props) => {

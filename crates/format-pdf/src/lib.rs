@@ -1947,22 +1947,11 @@ fn decoration_pass(content: &mut Content, res: &Res<'_>, pass: impl Fn(&mut Cont
 /// Issue #360 — the source paragraph a float is anchored in, resolved
 /// against the blocks its anchor indexes (the page's, or a text box
 /// story's for a nested float). `None` for a band anchor.
-fn anchor_paragraph(blocks: &[LayoutBlock], anchor: layout::FloatAnchorRef) -> Option<u32> {
-    let para = |b: &LayoutBlock| match b {
-        LayoutBlock::Paragraph(p) => Some(p.source_paragraph_id),
-        LayoutBlock::Table(_) => None,
-    };
+fn anchor_paragraph(blocks: &[LayoutBlock], anchor: &layout::FloatAnchorRef) -> Option<u32> {
     match anchor {
-        layout::FloatAnchorRef::Body { block, cell: None } => para(blocks.get(block)?),
-        layout::FloatAnchorRef::Body {
-            block,
-            cell: Some(c),
-        } => match blocks.get(block)? {
-            LayoutBlock::Table(t) => {
-                para(t.rows.get(c.row)?.cells.get(c.col)?.content.get(c.inner)?)
-            }
-            LayoutBlock::Paragraph(_) => None,
-        },
+        layout::FloatAnchorRef::Body { .. } => {
+            Some(anchor.paragraph_in(blocks)?.source_paragraph_id)
+        }
         layout::FloatAnchorRef::Header { .. } | layout::FloatAnchorRef::Footer { .. } => None,
     }
 }
@@ -2003,13 +1992,13 @@ fn emit_float_group(
         match (f.text_box.as_deref(), f.drawing.as_deref()) {
             (Some(tb), _) => emit_text_box(content, page_h, f, tb, base_x, base_y, res),
             (None, Some(d)) => {
-                let anchor = anchor_paragraph(blocks, f.anchor);
+                let anchor = anchor_paragraph(blocks, &f.anchor);
                 let (x, y) = (base_x + f.origin.x, base_y + f.origin.y);
                 let place = [x, y, f.size.width, f.size.height];
                 emit_figure_drawing(content, page_h, d, place, &f.framing, (anchor, f.at), res);
             }
             (None, None) => {
-                let anchor = anchor_paragraph(blocks, f.anchor);
+                let anchor = anchor_paragraph(blocks, &f.anchor);
                 let mark = figure_begin(content, res, &f.rel_id, &f.framing, anchor, f.at);
                 emit_image(
                     content,

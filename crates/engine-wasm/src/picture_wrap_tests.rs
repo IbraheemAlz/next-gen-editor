@@ -157,8 +157,8 @@ fn a_picture_leaves_the_line_and_stays_where_it_stands() {
         }
     }
     /* A note has no page of its own to float on (Word offers nothing there
-    either); a table in a table is issue #1100. */
-    assert_eq!(refused, ["nested cell", "Footnote", "Endnote"]);
+    either). */
+    assert_eq!(refused, ["Footnote", "Endnote"]);
 }
 
 /// In the middle of a line, from right to left, indented, in the second

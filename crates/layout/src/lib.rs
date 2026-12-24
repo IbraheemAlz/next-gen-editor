@@ -72,13 +72,13 @@ pub use border_paint::{
     BorderEdge, BorderPiece, BorderSide, BorderUnits, border_pieces, border_thickness,
 };
 pub use boxes::{
-    COLUMN_RULE_WIDTH, CellAnchorRef, CellGap, ColumnRegion, ComplexScriptAttrs, FloatAnchorRef,
-    FloatBox, FloatGlyph, FloatOffsetPx, FloatSpec, FloatWrap, FontId, FootnoteEntry, GapRule,
-    HeaderFooterBox, LayoutBlock, LayoutField, LineBox, LineHyphen, LineSegment, LiveText,
-    MarkerBox, NoteBand, PageBorderBox, PageBox, PageDecor, ParaFlow, ParagraphBox, PictureFrame,
-    Point, PositionedGlyph, ReadsAs, ReviewMarks, Size, SpanFace, SpanFx, StackCursor, StyleSpan,
-    TabLeaderKind, TableBox, TableCellBox, TableRowBox, TextAttrs, TextBoxFrame, TextBoxGlyph,
-    VisualRun, WrapSide, stacked_height,
+    COLUMN_RULE_WIDTH, CellAnchorRef, CellGap, CellStep, ColumnRegion, ComplexScriptAttrs,
+    FloatAnchorRef, FloatBox, FloatGlyph, FloatOffsetPx, FloatSpec, FloatWrap, FontId,
+    FootnoteEntry, GapRule, HeaderFooterBox, LayoutBlock, LayoutField, LineBox, LineHyphen,
+    LineSegment, LiveText, MAX_TABLE_LAYOUT_DEPTH, MarkerBox, NoteBand, PageBorderBox, PageBox,
+    PageDecor, ParaFlow, ParagraphBox, PictureFrame, Point, PositionedGlyph, ReadsAs, ReviewMarks,
+    Size, SpanFace, SpanFx, StackCursor, StyleSpan, TabLeaderKind, TableBox, TableCellBox,
+    TableRowBox, TextAttrs, TextBoxFrame, TextBoxGlyph, VisualRun, WrapSide, stacked_height,
 };
 pub use break_rules::{BreakRules, INERT_BREAK};
 pub use cell_diagonal::CellDiagonal;

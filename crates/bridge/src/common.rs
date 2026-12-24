@@ -236,8 +236,7 @@ pub struct ImageRect {
     pub frame_y: f32,
     /// Issue #137 — `Command::SetImageWrap` can take the object out of the
     /// line of text here, or put it there. `false` in a footnote or endnote
-    /// (in Word too), in a table inside a table (issue #1100) and for a
-    /// horizontal line.
+    /// (in Word too) and for a horizontal line.
     #[serde(default)]
     pub can_float: bool,
     /// Issue #853 — the floating picture stands at an ALIGNMENT on that axis

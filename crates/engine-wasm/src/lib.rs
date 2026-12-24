@@ -3850,9 +3850,9 @@ fn nested_text_box_at(f: &layout::FloatBox, at: BridgePoint) -> Option<(EngineBl
 /// anchored in (`paths` = the page's block paths). `None` for header /
 /// footer anchors, which no body path addresses.
 fn float_host_path(paths: &[EngineBlockPath], f: &layout::FloatBox) -> Option<EngineBlockPath> {
-    match f.anchor {
+    match &f.anchor {
         layout::FloatAnchorRef::Body { block, cell } => {
-            let bp = paths.get(block)?;
+            let bp = paths.get(*block)?;
             match cell {
                 None => Some(bp.clone()),
                 Some(c) => Some(cell_host_path(bp.last_block_index()?, c)),
@@ -3873,11 +3873,12 @@ fn band_host_path(f: &layout::FloatBox) -> EngineBlockPath {
 
 /// The document's address of a paragraph in a cell of the table `table`: the
 /// laid-out table may be a part of a split one.
-fn cell_host_path(table: u32, c: layout::CellAnchorRef) -> EngineBlockPath {
-    let (row, col, block) = c.source;
-    EngineBlockPath::top(table)
-        .push(EnginePathStep::Cell { row, col })
-        .push(EnginePathStep::Block(block))
+fn cell_host_path(table: u32, c: &layout::CellAnchorRef) -> EngineBlockPath {
+    c.0.iter().fold(EngineBlockPath::top(table), |path, step| {
+        let (row, col, block) = step.source;
+        path.push(EnginePathStep::Cell { row, col })
+            .push(EnginePathStep::Block(block))
+    })
 }
 
 /// Issue #83 — content key of a text box: the story (through its
@@ -6440,18 +6441,7 @@ fn tab_stops_to_layout_px(
 Phase 5 PR 2 — table layout
 ==================================================================== */
 
-/// Issue #318 — deepest table nesting level laid out as a grid. The
-/// outermost table of a story is level 0; a table at this level or deeper
-/// is flattened to its paragraphs, in document (walk) order, stacked in
-/// the cell that holds it — a paint, never a hang — and the layout
-/// reports [`LayoutDegradeReason::NestingCapped`]. Thirty-two levels is
-/// far beyond any human-authored document (the deepest in the real-world
-/// corpus is four) yet keeps every box-tree walker downstream (paginator,
-/// renderer, PDF export, hit-testing) inside a bounded recursion; the
-/// model holds typed nesting up to `engine::MAX_TABLE_NESTING` (64 cells,
-/// issue #378 — every door keeps it); `InsertTable` stops at this depth.
-const MAX_TABLE_LAYOUT_DEPTH: u32 = 32;
-const _: () = assert!(MAX_TABLE_LAYOUT_DEPTH <= engine::MAX_TABLE_NESTING);
+pub(crate) use layout::MAX_TABLE_LAYOUT_DEPTH;
 
 /// Issue #318 — ONE top-level table layout: the inputs every nested call
 /// shares, plus the memo that lays each inner table out once per width.
@@ -37267,6 +37257,10 @@ mod nested_table_tests;
 /// drags inside tables nested in table cells.
 #[cfg(test)]
 mod nested_table_hit_tests;
+
+/// Issue #1100 — floating objects anchored in tables inside table cells.
+#[cfg(test)]
+mod nested_float_tests;
 
 /// Issue #776 — Backspace takes one combining mark at a time, in every
 /// story and in review mode.

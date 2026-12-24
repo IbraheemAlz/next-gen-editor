@@ -31,7 +31,7 @@ paths:
 - **In line <-> floating is `SetImageWrap`** (#137). Lifted, it stays where it STANDS: anchor = its place in the text,
   distances from its column and paragraph, measured in the layout (`ImageRect.frame_x / frame_y` are that corner for
   one in the line too) and corrected in the same step when its paragraph moved (`hold_picture_at`: a footer); the
-  journal carries them (`place`). Not in a note (as in Word) nor in a table in a table (#1100): `ImageRect.can_float`.
+  journal carries them (`place`). Not in a note (as in Word): `ImageRect.can_float`.
 - **The tools stand on the ribbon's Picture / Shape tab** (`PictureTabTools.tsx`, no props: `pictureToolsFor`), and
   ONE button stands at the object, "Layout options". Whatever is pressed but `[data-nge-crop]` ends a crop first.
 - **Putting pictures in is typing** (`picture_insert.rs`): `InsertImage` without `at` goes where the ENGINE's caret
