@@ -25,6 +25,8 @@ export interface Img {
     height_emu: number;
     /** The text runs round it: it stands in no line. */
     floating?: boolean;
+    /** How the text goes round it: 'square', 'top_and_bottom', … */
+    wrap?: string;
     /** A text box is listed with the pictures (issue #167). */
     text_box?: boolean;
 }

@@ -109,21 +109,24 @@ impl<'r> Paginator<'r> {
 
     /// The columns of the footnotes on a page of the section's own.
     pub(super) fn own_note_columns(&self) -> ColumnLayout {
-        match &self.note_spec {
-            None => self.own_columns(),
-            Some(s) => ColumnLayout::resolve(&s.columns, self.content_width(), s.scale, s.rtl),
-        }
+        self.note_columns_over(self.content_width())
     }
 
-    /// The same on the page being filled.
+    /// The same on the page being filled: in the text area of the section it
+    /// begins with (issue #235).
     pub(super) fn note_columns(&self) -> ColumnLayout {
-        if self.note_spec.is_none() {
+        if self.note_spec.is_none() && self.next_geometry.is_none() {
             return self.columns.clone();
         }
-        match self.section_shift() {
-            0.0 => self.own_note_columns(),
-            dx => self.own_note_columns().shifted(dx),
-        }
+        self.note_columns_over(self.page_text_width())
+    }
+
+    fn note_columns_over(&self, text: f32) -> ColumnLayout {
+        let (columns, scale, rtl) = match &self.note_spec {
+            None => (&self.column_spec, self.column_scale, self.column_rtl),
+            Some(s) => (&s.columns, s.scale, s.rtl),
+        };
+        ColumnLayout::resolve(columns, text, scale, rtl)
     }
 
     /// Whole notes of the active section.
@@ -166,8 +169,8 @@ impl<'r> Paginator<'r> {
         ColumnLayout::single(self.content_width()).shifted(self.section_shift())
     }
 
-    /// Where notes laid out for `columns` stand on the page being filled: with
-    /// the active section when they are its own (issue #1003).
+    /// Where notes of `columns` stand on the page being filled: with those of
+    /// the active section when they are its own.
     pub(super) fn placed_columns(&self, columns: &ColumnLayout) -> ColumnLayout {
         if *columns == self.own_note_columns() {
             self.note_columns()
@@ -429,7 +432,8 @@ impl<'r> Paginator<'r> {
         if more.is_empty() || last.is_some_and(|n| n.continues_on_next) {
             return Some(self.cur_footnote_height);
         }
-        let text = self.column_notes(&self.columns, &[]);
+        let columns = self.note_columns();
+        let text = self.column_notes(&columns, &[]);
         let columns = text.columns.count() as f32;
         let one_column: f32 = more.iter().map(|n| blocks_height(&n.blocks)).sum();
         if one_column > 2.0 * self.geometry.content_height() * columns {
@@ -445,7 +449,8 @@ impl<'r> Paginator<'r> {
     /// `notes` at the end of the band, all of which may be `room` high (issue
     /// #1056).
     pub(super) fn notes_below(&self, room: f32, notes: Vec<NoteCarry>) -> Option<PlacedNotes> {
-        let mut text = self.column_notes(&self.columns, &[]);
+        let columns = self.note_columns();
+        let mut text = self.column_notes(&columns, &[]);
         let left = room - self.cur_footnote_height - self.gap_to_open();
         text.room += (left + BALANCE_ROOM_EPSILON).max(0.0);
         self.notes_in_columns(&text, notes, false, NoRoom::Refuse)

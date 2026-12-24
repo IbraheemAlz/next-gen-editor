@@ -22,6 +22,7 @@ fn exported(text: &str, decorative: bool) -> String {
             file: Some("a <b>.png".into()),
             ..Drawing::unsupported(UnsupportedDrawing::LinkedPicture, 95_250, 190_500)
         })),
+        look: None,
     };
     if !text.is_empty() || decorative {
         frame.set_alt_text(text, decorative);

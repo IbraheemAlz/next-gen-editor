@@ -1795,6 +1795,8 @@ pub struct PageDecor {
     /// own text: the lines behind it run beside them
     /// ([`crate::dropped_letter`]).
     pub letters: Vec<usize>,
+    /// Issue #185 — the blocks that are tables beside the text.
+    pub beside: Vec<crate::TableBeside>,
 }
 
 impl PageDecor {
