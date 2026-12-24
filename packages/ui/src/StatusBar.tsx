@@ -97,7 +97,8 @@ export const StatusBar: Component<StatusBarProps> = (props) => {
     const words = (): string => {
         const total = state.stats()?.word_count ?? '–';
         const selected = state.selectionWords();
-        return selected ? `${selected} of ${total} words` : `${total} words`;
+        const unit = total === 1 ? 'word' : 'words';
+        return selected ? `${selected} of ${total} ${unit}` : `${total} ${unit}`;
     };
 
     const applyLanguage = async (v: string) => {

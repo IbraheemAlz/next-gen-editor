@@ -225,6 +225,13 @@ export function App() {
        <canvas>; a consumed OffscreenCanvas cannot be re-transferred. */
     const [canvasGen, setCanvasGen] = createSignal(0);
     const [booting, setBooting] = createSignal(true);
+    /* Issue #1098 - the loading screen says so when there is nothing to wait
+       for any more. */
+    const [startFailed, setStartFailed] = createSignal(false);
+    const onStartFailed = (error: unknown): void => {
+        console.error('[boot] the engine did not start:', error);
+        setStartFailed(true);
+    };
     let firstReady = true;
     let viewportEl: HTMLDivElement | undefined;
 
@@ -481,6 +488,7 @@ export function App() {
                                         store={store}
                                         generation={generation}
                                         onReady={onReady}
+                                        onStartFailed={onStartFailed}
                                     />
                                 )}
                             </For>
@@ -529,8 +537,21 @@ export function App() {
             <AccessibilityTree client={client} />
             <Announcements store={store} />
             <UiErrorBanner store={store} />
-            <Show when={booting()}>
+            <Show when={booting() && !startFailed()}>
                 <div class="boot-overlay" role="status">Loading editor…</div>
+            </Show>
+            <Show when={startFailed()}>
+                <div class="boot-overlay boot-overlay--failed" role="alert">
+                    <p>The editor could not be loaded. Check your internet connection and try again.</p>
+                    <p>Text you had not saved is kept and will be offered to you.</p>
+                    <button
+                        type="button"
+                        ref={(el) => queueMicrotask(() => el.focus())}
+                        onClick={() => window.location.reload()}
+                    >
+                        Try again
+                    </button>
+                </div>
             </Show>
         </>
     );

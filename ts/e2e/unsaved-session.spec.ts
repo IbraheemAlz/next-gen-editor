@@ -117,6 +117,29 @@ test('Discard starts empty and the offer is gone for good', async ({ page }) => 
     await expect(page.locator(BANNER)).toHaveCount(0);
 });
 
+/* Issue #1098 - the engine file cannot be fetched (a bad connection): the page
+   says so and has a way on, and the unsaved text is offered once, not twice. */
+test('a start that cannot fetch the engine says so and loses nothing', async ({ page }) => {
+    test.setTimeout(90_000);
+    watchDialogs(page);
+    await boot(page);
+    await typeSomething(page, 'words from before');
+
+    await page.context().route('**/*.wasm*', (r) => r.abort());
+    await page.reload();
+    const failed = page.locator('.boot-overlay--failed');
+    await expect(failed).toContainText('could not be loaded');
+    await expect(page.getByText('Loading editor…')).toHaveCount(0);
+
+    await page.context().unroute('**/*.wasm*');
+    await expect(failed.getByRole('button', { name: 'Try again' })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => (window as any).__paintIdle === true);
+    await expect(page.locator(`${BANNER} .nge-recovery-banner__recover`)).toHaveCount(1);
+    await page.locator(`${BANNER} .nge-recovery-banner__recover`).click();
+    await expect.poll(() => textOrEmpty(page), { timeout: 30_000 }).toContain('words from before');
+});
+
 test('an undecided offer survives another reload', async ({ page }) => {
     test.setTimeout(90_000);
     watchDialogs(page);

@@ -294,6 +294,13 @@ describe('clean marker and archived session (#388)', () => {
         expect(await log.listArchive()).toEqual([]);
     });
 
+    it('a session set aside twice is ONE entry (#1098: a failed start leaves its log in place)', async () => {
+        await dirtySession();
+        await log.archiveLog();
+        const again = await log.archiveLog();
+        expect((await log.listArchive()).map((e) => e.id)).toEqual([again]);
+    });
+
     it('the ring keeps the newest 3; a seen entry is evicted before an undecided one (#426)', async () => {
         for (let n = 1; n <= 3; n++) {
             await log.openEventLog(`doc-${n}`);
