@@ -206,6 +206,9 @@ pub struct DocSpec {
     pub comments: Vec<CommentSpec>,
     /// `GrpXstAtnOwners`.
     pub comment_authors: Vec<String>,
+    /// `SttbfRMark`, the authors of the tracked changes ([`changes`]); the
+    /// first one is nobody known.
+    pub reviewers: Vec<String>,
     /// The stories of `PlcftxbxTxt` and of `PlcfHdrtxbxTxt`.
     pub text_boxes: Vec<Vec<Para>>,
     pub header_text_boxes: Vec<Vec<Para>>,
@@ -243,6 +246,7 @@ impl DocSpec {
             headers: Vec::new(),
             comments: Vec::new(),
             comment_authors: Vec::new(),
+            reviewers: Vec::new(),
             text_boxes: Vec::new(),
             header_text_boxes: Vec::new(),
             bookmarks: Vec::new(),
@@ -1394,6 +1398,10 @@ pub fn streams(spec: &DocSpec) -> (Vec<u8>, Vec<u8>) {
         let (starts, ends) = stories::bookmark_places(&places.collect::<Vec<_>>(), total);
         put(22, starts);
         put(23, ends);
+    }
+    if !spec.reviewers.is_empty() {
+        let names = spec.reviewers.iter().map(|n| (n.as_str(), Vec::new()));
+        put(51, stories::sttb(&names.collect::<Vec<_>>(), 0));
     }
     put(31, spec.dop.clone());
     if !spec.lists.lists.is_empty() {

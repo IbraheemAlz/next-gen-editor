@@ -3,9 +3,11 @@ description: Opening legacy Word 97-2003 files (.doc) — a read-only importer i
 paths:
   - "crates/format-doc/**"
   - "crates/engine-wasm/src/doc_open_tests.rs"
+  - "crates/engine-wasm/src/doc_review_tests.rs"
   - "fuzz/src/doc_gen.rs"
   - "ts/e2e/helpers/doc.ts"
   - "ts/e2e/open-doc.spec.ts"
+  - "ts/e2e/open-doc-review.spec.ts"
 ---
 
 # Legacy `.doc` import (issue #567)
@@ -27,7 +29,7 @@ paths:
   until classified.
 - **Honest UX.** What the importer leaves out (drawn shapes and groups with
   the text boxes in them, linked pictures, tables nested deeper than the
-  model nests) and every structure too damaged to read whole is COUNTED
+  model nests, the former formatting of a changed table) and every structure too damaged to read whole is COUNTED
   during the walk (`report.rs`) and rides `DocumentLoaded.warnings` as
   `ReadWarningKind::LegacyContentNotImported` (one entry per class); a newly
   modelled class drops its counter, a newly skipped one adds one — never
@@ -86,6 +88,21 @@ paths:
 - **Fields (issue #577)** follow the `.docx` reader's rules (`fields.rs`):
   code is never text, a nested one joins the outer instruction, `HYPERLINK`
   with an address becomes a link (`engine::Field::as_hyperlink`).
+- **Modifiers are applied in their order (issue #1093).** A style that comes
+  later in a paragraph's or a run's properties (`sprmPIstd`, `sprmCIstd`, and
+  the `Permute` forms of a pasted text) takes the direct formatting in front
+  of it away: `ParaProps::take_style`, `CharProps::reset`. What tells of the
+  paragraph itself (table depth, tracked changes) stays.
+- **Tracked changes (issue #1081, `revisions.rs`)** become the records the
+  `.docx` reader makes. `sprmCFRMarkIns` / `sprmCFRMarkDel` on text are
+  `Paragraph::revisions` (touching runs of one change are one record), on a
+  paragraph's mark `mark_revisions`, on a row's mark the row's. Former
+  formatting is what stands in front of a WALL (`sprmCWall`, `sprmPWall`,
+  `sprmSWall`), the present one all of it; `sprm…PropRMark` says who and when.
+  Without both there is no change. The authors are `SttbfRMark` (pair 51), the
+  first is "Unknown". A table's former formatting has no record in the model:
+  the new one shows and `LegacyContent::TrackedChanges` counts the table. A
+  comment is plain text and takes what was accepted. [MS-DOC] knows no moves.
 - **Lists (issue #577).** `LSTF` / `LFO` become an `<w:abstractNum>` / a
   `<w:num>` (`lists.rs`); counting and markers are the engine's. A paragraph's
   own indents win over its level's.

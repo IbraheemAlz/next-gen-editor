@@ -35,7 +35,8 @@ use engine::{
 
 use crate::borders::{brc, brc80, shd, shd80};
 use crate::ffn::FontTable;
-use crate::le::u16_at;
+use crate::le::{u16_at, u32_at};
+use crate::revisions::{Change, Mark};
 use crate::sprm::Prl;
 
 // Character sprms (2.6.1).
@@ -71,6 +72,15 @@ const C_PIC_LOCATION: u16 = 0x6A03;
 const C_SYMBOL: u16 = 0x6A09;
 const C_SHD80: u16 = 0x4866;
 const C_SHD: u16 = 0xCA71;
+const C_F_RMARK_INS: u16 = 0x0801;
+const C_IBST_RMARK: u16 = 0x4804;
+const C_DTTM_RMARK: u16 = 0x6805;
+const C_F_RMARK_DEL: u16 = 0x0800;
+const C_IBST_RMARK_DEL: u16 = 0x4863;
+const C_DTTM_RMARK_DEL: u16 = 0x6864;
+const C_WALL: u16 = 0x2A83;
+const C_PROP_RMARK90: u16 = 0xCA57;
+const C_PROP_RMARK: u16 = 0xCA89;
 
 // Paragraph sprms (2.6.2).
 const P_ISTD: u16 = 0x4600;
@@ -109,6 +119,8 @@ const P_SHD: u16 = 0xC64D;
 const P_F_DYA_BEFORE_AUTO: u16 = 0x245B;
 const P_F_DYA_AFTER_AUTO: u16 = 0x245C;
 const P_F_CONTEXTUAL_SPACING: u16 = 0x246D;
+const P_WALL: u16 = 0x2664;
+const P_PROP_RMARK: u16 = 0xC66F;
 
 /// `sprmPIlfo`: "no list", as Word 97 converted it from older files.
 const ILFO_NONE: i16 = -2047;
@@ -186,6 +198,11 @@ impl Toggle {
             0x81 => Toggle::NotStyle,
             _ => Toggle::On,
         })
+    }
+
+    /// Whether it is on where no style has a say.
+    fn is_on(self) -> bool {
+        matches!(self, Toggle::On | Toggle::NotStyle)
     }
 
     /// The value at this level: `style` is what this level starts from
@@ -269,6 +286,10 @@ pub(crate) struct CharProps {
     /// highlight is.
     shading: Option<[u8; 4]>,
     pub(crate) special: Special,
+    /// The text was inserted, was deleted, got other formatting.
+    pub(crate) inserted: Mark,
+    pub(crate) deleted: Mark,
+    pub(crate) change: Change<CharProps>,
 }
 
 impl CharProps {
@@ -375,9 +396,21 @@ impl CharProps {
             C_RG_FTC0 => self.ftc_ascii = u16_of(p),
             C_RG_FTC2 => self.ftc_other = u16_of(p),
             C_FTC_BI => self.ftc_bi = u16_of(p),
+            C_F_RMARK_INS => self.inserted.on = toggle.is_some_and(Toggle::is_on),
+            C_IBST_RMARK => self.inserted.by.author = u16_of(p).unwrap_or(0),
+            C_DTTM_RMARK => self.inserted.by.when = u32_at(p.operand, 0).unwrap_or(0),
+            C_F_RMARK_DEL => self.deleted.on = toggle.is_some_and(Toggle::is_on),
+            C_IBST_RMARK_DEL => self.deleted.by.author = u16_of(p).unwrap_or(0),
+            C_DTTM_RMARK_DEL => self.deleted.by.when = u32_at(p.operand, 0).unwrap_or(0),
+            C_WALL => {
+                let mut change = std::mem::take(&mut self.change);
+                change.wall(bool8(p), || self.clone());
+                self.change = change;
+            }
+            C_PROP_RMARK | C_PROP_RMARK90 => self.change.mark(p),
             C_F_SPEC => self.special.on = toggle.is_some_and(|t| t != Toggle::Off),
             C_F_DATA => self.special.data = bool8(p).unwrap_or(false),
-            C_PIC_LOCATION => self.special.picture = crate::le::u32_at(p.operand, 0),
+            C_PIC_LOCATION => self.special.picture = u32_at(p.operand, 0),
             /* CSymbolOperand (2.9.47): ftc, xchar. */
             C_SYMBOL => {
                 self.special.symbol = u16_of(p).zip(crate::le::u16_at(p.operand, 2));
@@ -388,8 +421,8 @@ impl CharProps {
     }
 
     /// Back to the paragraph style (`sprmCPlain`; `sprmCIstd` begins with
-    /// it), but for what the character is and the two properties the
-    /// specification keeps with it.
+    /// it), but for what the character is, its tracked changes and the two
+    /// properties the specification keeps with them.
     fn reset(&mut self) {
         let mut toggles = [None; TOGGLED];
         toggles[T_RTL] = self.toggles[T_RTL];
@@ -400,6 +433,9 @@ impl CharProps {
             },
             toggles,
             special: self.special,
+            inserted: self.inserted,
+            deleted: self.deleted,
+            change: std::mem::take(&mut self.change),
             ..CharProps::default()
         };
     }
@@ -466,6 +502,8 @@ pub(crate) struct ParaProps {
     edges: [Option<BorderStroke>; 5],
     /// What the level does to the tab stops under it.
     tabs: Vec<TabChange>,
+    /// The paragraph got other formatting.
+    pub(crate) change: Change<ParaProps>,
 }
 
 /// One step of `sprmPChgTabs` / `sprmPChgTabsPapx` (2.9.182, 2.9.183).
@@ -598,10 +636,12 @@ impl ParaProps {
 
     /// Take the paragraph style `istd` (`sprmPIstd`): the style brings all
     /// of its formatting, so what the paragraph said of its own before is
-    /// gone (issue #1093), but for its place in a table.
+    /// gone (issue #1093), but for its place in a table and how it was before
+    /// a tracked change.
     fn take_style(&mut self, istd: u16) {
         *self = ParaProps {
             table: self.table,
+            change: std::mem::take(&mut self.change),
             ..ParaProps::of_style(Some(istd))
         };
     }
@@ -624,6 +664,12 @@ impl ParaProps {
                     self.take_style(istd);
                 }
             }
+            P_WALL => {
+                let mut change = std::mem::take(&mut self.change);
+                change.wall(bool8(p), || self.clone());
+                self.change = change;
+            }
+            P_PROP_RMARK => self.change.mark(p),
             P_JC80 => self.jc = p.operand.first().map(|&v| (v, true)),
             P_JC => self.jc = p.operand.first().map(|&v| (v, false)),
             P_F_KEEP => props.keep_lines = bool8(p),

@@ -16,14 +16,15 @@
 use engine::{
     ColumnDef, ColumnSpec, LineNumberRestart, LineNumbering, MAX_COLUMNS, MAX_POINT_FIELD_TWIPS,
     NoteNumRestart, NotePosition, PageBorderDisplay, PageBorderOffset, PageBorders, PageGeometry,
-    PageNumFormat, PageNumType, SectionProps, SectionType, clamp_column_count,
-    fit_margins_to_text_area,
+    PageNumFormat, PageNumType, RevisionKind, SectionChange, SectionProps, SectionType,
+    clamp_column_count, fit_margins_to_text_area,
 };
 
 use crate::borders::{page_brc, page_brc80};
 use crate::le::u32_at;
 use crate::nfc;
 use crate::props::{bool8, i16_of, u16_of};
+use crate::revisions::{Authors, Change};
 use crate::sprm::Prl;
 
 const S_BKC: u16 = 0x3009;
@@ -69,6 +70,8 @@ const S_N_FTN: u16 = 0x503F;
 const S_NFC_FTN_REF: u16 = 0x5040;
 const S_N_EDN: u16 = 0x5041;
 const S_NFC_EDN_REF: u16 = 0x5042;
+const S_WALL: u16 = 0x3239;
+const S_PROP_RMARK: u16 = 0xD243;
 
 /// A section while its sprms are read.
 #[derive(Debug, Clone)]
@@ -84,6 +87,8 @@ pub(crate) struct Sep {
     line_mod: u16,
     lines: LineNumbering,
     borders: PageBorders,
+    /// The page setup got changed.
+    change: Change<Sep>,
 }
 
 impl Default for Sep {
@@ -110,6 +115,7 @@ impl Default for Sep {
                 restart: LineNumberRestart::NewPage,
             },
             borders: PageBorders::default(),
+            change: Change::default(),
         }
     }
 }
@@ -205,6 +211,12 @@ impl Sep {
             }
             S_PGB_PROP | S_BRC_TOP80 | S_BRC_LEFT80 | S_BRC_BOTTOM80 | S_BRC_RIGHT80
             | S_BRC_TOP | S_BRC_LEFT | S_BRC_BOTTOM | S_BRC_RIGHT => self.border_sprm(p),
+            S_WALL => {
+                let mut change = std::mem::take(&mut self.change);
+                change.wall(bool8(p), || self.clone());
+                self.change = change;
+            }
+            S_PROP_RMARK => self.change.mark(p),
             _ => self.note_sprm(p),
         }
     }
@@ -313,8 +325,15 @@ impl Sep {
     /// columns become the model's: explicit widths only while the columns
     /// are not evenly spaced and every one of them has its width (the format
     /// requires it; with one missing the columns are equal).
-    pub(crate) fn finish(self) -> SectionProps {
+    pub(crate) fn finish(self, authors: &Authors) -> SectionProps {
         let mut props = self.props;
+        /* What stands in front of the wall holds no wall of its own. */
+        props.change = self.change.made().map(|(was, by)| {
+            Box::new(SectionChange {
+                revision: authors.record(RevisionKind::FormatChange, by),
+                before: was.clone().finish(authors),
+            })
+        });
         fit_margins_to_text_area(&mut props.geometry);
         let read = std::mem::take(&mut props.columns);
         let explicit = read

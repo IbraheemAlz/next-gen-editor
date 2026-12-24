@@ -37593,6 +37593,11 @@ mod open_unreadable_tests;
 #[cfg(all(test, feature = "fuzz-native"))]
 mod doc_open_tests;
 
+/// Issue #1081 — the tracked changes of a legacy `.doc`: listed, decided,
+/// saved as `.docx`.
+#[cfg(all(test, feature = "fuzz-native"))]
+mod doc_review_tests;
+
 /// Issue #345 — the document-protection firewall (`Engine::protection_gate`).
 mod protection_gate;
 mod review_story;

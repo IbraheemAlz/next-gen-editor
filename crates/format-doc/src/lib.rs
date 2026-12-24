@@ -74,6 +74,7 @@ mod reader;
 mod report;
 #[cfg(test)]
 mod revision_tests;
+mod revisions;
 mod sections;
 mod sepx;
 mod sprm;
@@ -102,6 +103,7 @@ use crate::fib::pair;
 use crate::fkp::{BinKind, Bins};
 use crate::reader::{Part, Source, Walk};
 use crate::report::Report;
+use crate::revisions::Authors;
 use crate::stories::Bands;
 
 /// A successful import.
@@ -201,8 +203,12 @@ fn read_streams(fib: &fib::Fib, streams: &Streams) -> Result<DocImport, DocError
     let bins = |kind, part, i| Bins::parse(kind, part, table, fib.pair(i)).map_err(named);
     let chpx = bins(BinKind::Chpx, "Table: PlcfBteChpx", pair::PLCF_BTE_CHPX)?;
     let papx = bins(BinKind::Papx, "Table: PlcfBtePapx", pair::PLCF_BTE_PAPX)?;
-    let mut sections =
-        sections::parse(word, table, fib.pair(pair::PLCF_SED), &mut budget).map_err(named)?;
+    /* The changes stand without the names of who made them. */
+    let authors = Authors::read(table, fib.pair(pair::STTBF_RMARK));
+    report.add(LegacyContent::TrackedChanges, u32::from(authors.is_err()));
+    let authors = authors.unwrap_or_default();
+    let sed = fib.pair(pair::PLCF_SED);
+    let mut sections = sections::parse(word, table, sed, &authors, &mut budget).map_err(named)?;
     let has_page_setup = !sections.is_empty();
     let sect_ends: Vec<u32> = sections.iter().map(|s| s.end_cp).collect();
     /* The font table and the style sheet (issue #575). Neither refuses
@@ -234,6 +240,7 @@ fn read_streams(fib: &fib::Fib, streams: &Streams) -> Result<DocImport, DocError
         styles: &styles,
         lists: &lists,
         anchors: &anchors,
+        authors: &authors,
         art: &art,
     };
     let mut walk = Walk::new(source, budget, report);
