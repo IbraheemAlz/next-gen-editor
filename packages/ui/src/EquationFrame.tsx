@@ -7,7 +7,7 @@
  * It says once, for a screen reader, that the caret went into an equation and
  * what the equation reads as; what is typed there the input itself echoes.
  */
-import { createEffect, createMemo, createSignal, For, on, type Component } from 'solid-js';
+import { createEffect, createMemo, createSignal, Index, on, type Component } from 'solid-js';
 import { createEditorState, deviceRatioFor } from '@nge/core';
 import './Equation.css';
 
@@ -51,20 +51,22 @@ export const EquationFrame: Component<EquationFrameProps> = (props) => {
 
     return (
         <div class="nge-equation-frames" data-page-index={props.pageIdx}>
-            <For each={boxes()}>
+            {/* By place, not by box: with every key it moves, and stays the
+                same element. */}
+            <Index each={boxes()}>
                 {(b) => (
                     <div
                         class="nge-equation-frame"
                         aria-hidden="true"
                         style={{
-                            left: `${b.x}px`,
-                            top: `${b.y}px`,
-                            width: `${b.w}px`,
-                            height: `${b.h}px`,
+                            left: `${b().x}px`,
+                            top: `${b().y}px`,
+                            width: `${b().w}px`,
+                            height: `${b().h}px`,
                         }}
                     />
                 )}
-            </For>
+            </Index>
             <span class="nge-equation-frames__status" role="status">
                 {said()}
             </span>
