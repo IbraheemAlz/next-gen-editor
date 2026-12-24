@@ -1,4 +1,4 @@
-//! Issue #345 — a bounded, read-only OLE Compound File (MS-CFB) reader.
+//! Issue #345 — a bounded OLE Compound File (MS-CFB) reader.
 //!
 //! An encrypted Office document is not a ZIP: MS-OFFCRYPTO (ECMA-376
 //! Part 2 §"Encryption") wraps the whole OOXML package in a compound file
@@ -17,7 +17,7 @@
 //! a stream's declared size never allocates more than the bytes its chain
 //! actually covers. Only what the decryptor needs is implemented: top-level
 //! streams of version-3 (512-byte sectors) and version-4 (4096-byte
-//! sectors) files, regular and mini streams. Writing is out of scope.
+//! sectors) files, regular and mini streams. [`super::cfb_write`] writes one.
 
 /// The eight signature bytes every compound file starts with.
 pub const CFB_SIGNATURE: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
@@ -367,189 +367,19 @@ impl<'a> CompoundFile<'a> {
     }
 }
 
-/// Test support: a minimal version-3 compound-file WRITER (regular
-/// sectors only — every stream is padded past the 4096-byte mini-stream
-/// cutoff unless `mini` is set). Used by this crate's tests and the
-/// encrypted-package fixtures; never by the reader.
+/// Test support: [`super::cfb_write::compound_file`] for a flat list of
+/// streams, which is all most tests and fixtures need.
 #[doc(hidden)]
 pub mod test_writer {
-    use super::*;
+    use crate::opc::cfb_write::{Object, compound_file};
 
-    /// Build a version-3 compound file whose root storage holds `streams`
-    /// (`(name, bytes)`). Streams shorter than 4096 bytes go to the mini
-    /// stream, exactly as Office writes them.
+    /// The compound file whose root storage holds `streams` (`(name, bytes)`).
     pub fn build(streams: &[(&str, &[u8])]) -> Vec<u8> {
-        const SEC: usize = 512;
-        let n = streams.len();
-        /* Mini stream: concatenated small streams, 64-byte aligned. */
-        let mut mini_stream: Vec<u8> = Vec::new();
-        let mut mini_fat: Vec<u32> = Vec::new();
-        let mut placement: Vec<(u32, u64, bool)> = Vec::new(); // (start, size, mini)
-        let mut regular: Vec<(usize, &[u8])> = Vec::new();
-        for (i, (_, data)) in streams.iter().enumerate() {
-            if data.len() < 4096 {
-                let start = (mini_stream.len() / 64) as u32;
-                let secs = data.len().div_ceil(64).max(1);
-                for k in 0..secs {
-                    let idx = start + k as u32;
-                    mini_fat.push(if k + 1 == secs { END_OF_CHAIN } else { idx + 1 });
-                }
-                mini_stream.extend_from_slice(data);
-                mini_stream.resize((start as usize + secs) * 64, 0);
-                placement.push((start, data.len() as u64, true));
-            } else {
-                regular.push((i, data));
-                placement.push((0, data.len() as u64, false));
-            }
-        }
-        /* Regular sectors, in order: directory, mini FAT, mini stream,
-        regular streams, then the FAT itself. */
-        let dir_entries = n + 1;
-        let dir_secs = (dir_entries * DIR_ENTRY_LEN).div_ceil(SEC);
-        let mini_fat_secs = (mini_fat.len() * 4).div_ceil(SEC);
-        let mut sectors: Vec<Vec<u8>> = Vec::new();
-        let mut fat: Vec<u32> = Vec::new();
-        let push_chain = |sectors: &mut Vec<Vec<u8>>, fat: &mut Vec<u32>, data: &[u8]| -> u32 {
-            let start = sectors.len() as u32;
-            let count = data.len().div_ceil(SEC).max(1);
-            for k in 0..count {
-                let mut sec = data
-                    .get(k * SEC..((k + 1) * SEC).min(data.len()))
-                    .unwrap_or(&[])
-                    .to_vec();
-                sec.resize(SEC, 0);
-                sectors.push(sec);
-                fat.push(if k + 1 == count {
-                    END_OF_CHAIN
-                } else {
-                    start + k as u32 + 1
-                });
-            }
-            start
-        };
-        /* Placeholder directory; patched once stream starts are known. */
-        let dir_start = push_chain(&mut sectors, &mut fat, &vec![0u8; dir_secs * SEC]);
-        let mini_fat_bytes: Vec<u8> = mini_fat
+        let objects: Vec<Object> = streams
             .iter()
-            .flat_map(|v| v.to_le_bytes())
-            .chain(std::iter::repeat_n(
-                0xFFu8,
-                mini_fat_secs * SEC - mini_fat.len() * 4,
-            ))
+            .map(|(name, data)| Object::Stream(name, data))
             .collect();
-        let mini_fat_start = if mini_fat.is_empty() {
-            END_OF_CHAIN
-        } else {
-            push_chain(&mut sectors, &mut fat, &mini_fat_bytes)
-        };
-        let mini_stream_start = if mini_stream.is_empty() {
-            END_OF_CHAIN
-        } else {
-            push_chain(&mut sectors, &mut fat, &mini_stream)
-        };
-        for (i, data) in regular {
-            let start = push_chain(&mut sectors, &mut fat, data);
-            placement[i].0 = start;
-        }
-        /* The FAT covers every sector including its own. */
-        let mut fat_secs = 1;
-        while (sectors.len() + fat_secs) * 4 > fat_secs * SEC {
-            fat_secs += 1;
-        }
-        let fat_start = sectors.len() as u32;
-        /* FATSECT marks the FAT's own sectors. */
-        fat.extend(std::iter::repeat_n(0xFFFF_FFFD, fat_secs));
-        fat.resize(fat_secs * SEC / 4, 0xFFFF_FFFF);
-        let fat_bytes: Vec<u8> = fat.iter().flat_map(|v| v.to_le_bytes()).collect();
-        for k in 0..fat_secs {
-            sectors.push(fat_bytes[k * SEC..(k + 1) * SEC].to_vec());
-        }
-        /* Directory: root + one stream entry each, chained as a
-        right-leaning list (a valid, if unbalanced, red-black tree with
-        every node black). */
-        let mut dir = vec![0u8; dir_secs * SEC];
-        let entry = |dir: &mut Vec<u8>,
-                     idx: usize,
-                     name: &str,
-                     kind: u8,
-                     right: u32,
-                     child: u32,
-                     start: u32,
-                     size: u64| {
-            let e = &mut dir[idx * DIR_ENTRY_LEN..(idx + 1) * DIR_ENTRY_LEN];
-            let units: Vec<u16> = name.encode_utf16().collect();
-            for (k, u) in units.iter().enumerate() {
-                e[2 * k..2 * k + 2].copy_from_slice(&u.to_le_bytes());
-            }
-            e[0x40..0x42].copy_from_slice(&(((units.len() + 1) * 2) as u16).to_le_bytes());
-            e[0x42] = kind;
-            e[0x43] = 1; // black
-            e[0x44..0x48].copy_from_slice(&NO_STREAM.to_le_bytes());
-            e[0x48..0x4C].copy_from_slice(&right.to_le_bytes());
-            e[0x4C..0x50].copy_from_slice(&child.to_le_bytes());
-            e[0x74..0x78].copy_from_slice(&start.to_le_bytes());
-            e[0x78..0x80].copy_from_slice(&size.to_le_bytes());
-        };
-        entry(
-            &mut dir,
-            0,
-            "Root Entry",
-            TYPE_ROOT,
-            NO_STREAM,
-            if n > 0 { 1 } else { NO_STREAM },
-            mini_stream_start,
-            mini_stream.len() as u64,
-        );
-        for (i, (name, _)) in streams.iter().enumerate() {
-            let (start, size, _) = placement[i];
-            let right = if i + 1 < n { (i + 2) as u32 } else { NO_STREAM };
-            entry(
-                &mut dir,
-                i + 1,
-                name,
-                TYPE_STREAM,
-                right,
-                NO_STREAM,
-                start,
-                size,
-            );
-        }
-        /* Unused directory slots stay zeroed except for their sibling /
-        child pointers (MS-CFB: NOSTREAM). */
-        for idx in dir_entries..dir_secs * SEC / DIR_ENTRY_LEN {
-            let e = &mut dir[idx * DIR_ENTRY_LEN..(idx + 1) * DIR_ENTRY_LEN];
-            e[0x44..0x50].fill(0xFF);
-        }
-        for k in 0..dir_secs {
-            sectors[dir_start as usize + k] = dir[k * SEC..(k + 1) * SEC].to_vec();
-        }
-        /* Header. */
-        let mut h = vec![0u8; HEADER_LEN];
-        h[..8].copy_from_slice(&CFB_SIGNATURE);
-        h[0x18..0x1A].copy_from_slice(&0x003Eu16.to_le_bytes());
-        h[0x1A..0x1C].copy_from_slice(&3u16.to_le_bytes());
-        h[0x1C..0x1E].copy_from_slice(&0xFFFEu16.to_le_bytes());
-        h[0x1E..0x20].copy_from_slice(&9u16.to_le_bytes());
-        h[0x20..0x22].copy_from_slice(&6u16.to_le_bytes());
-        h[0x2C..0x30].copy_from_slice(&(fat_secs as u32).to_le_bytes());
-        h[0x30..0x34].copy_from_slice(&dir_start.to_le_bytes());
-        h[0x38..0x3C].copy_from_slice(&4096u32.to_le_bytes());
-        h[0x3C..0x40].copy_from_slice(&mini_fat_start.to_le_bytes());
-        h[0x40..0x44].copy_from_slice(&(mini_fat_secs as u32).to_le_bytes());
-        h[0x44..0x48].copy_from_slice(&END_OF_CHAIN.to_le_bytes());
-        for i in 0..109 {
-            let v = if i < fat_secs {
-                fat_start + i as u32
-            } else {
-                0xFFFF_FFFF
-            };
-            h[0x4C + 4 * i..0x50 + 4 * i].copy_from_slice(&v.to_le_bytes());
-        }
-        let mut out = h;
-        for s in sectors {
-            out.extend_from_slice(&s);
-        }
-        out
+        compound_file(&objects)
     }
 }
 
