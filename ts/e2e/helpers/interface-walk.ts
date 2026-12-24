@@ -31,7 +31,7 @@ async function faults(page: Page): Promise<string[]> {
                 '\\b(?:Ctrl|Shift|Alt|Esc|Escape|Tab|Enter|Delete|F\\d+)\\b',
                 '\\b(?:Word|Office|PDF|HTML|JIS|OMML|LaTeX|cm|mm|in|Toggle Dev HUD)\\b',
                 '\\b(?:https?|mailto|tel):\\S*',
-                'U\\+[\\dA-F]{4,}|#(?:[\\da-f]{6}|RRGGBB)\\b|\\.(?:docx?|txt|html|[ot]tf)\\b',
+                'U\\+[\\dA-F]{4,}|#(?:[\\da-f]{6}|RRGGBB)\\b|\\.(?:docx?|txt|html|[ot]t[fc])\\b',
             ].join('|'),
             'gu',
         );

@@ -48,6 +48,8 @@ export type RecoveryNoticeKind =
        (`SELECTION_CHANGED.pictures_not_pasted`). */
     | 'paste-notes'
     | 'missing-font'
+    /* Issue #907 - what became of a font file chosen for that text. */
+    | 'font-files'
     /* Issue #1306 - fonts inside the document that are not used. */
     | 'document-fonts'
     /* Issue #907 - fonts of the document this computer may have. */

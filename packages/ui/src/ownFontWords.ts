@@ -1,12 +1,19 @@
-/** Issue #1307 — what the "Your fonts" box says. Pure. */
-import { tList, type AddedFont, type FontProblem, type OwnFace } from '@nge/core';
-import { t } from './language';
+/** Issue #1307 — what the "Your fonts" box says, and the bar about a font file
+ *  chosen there (issue #907). Pure. */
+import {
+    tList,
+    type AddedFont,
+    type FontProblem,
+    type OwnFace,
+    type RecoveryNotice,
+} from '@nge/core';
+import { t, tn } from './language';
 
 const PROBLEMS: Record<FontProblem, (file: string) => string> = {
     'too-large': (file) => t('“{file}” is larger than 64 MB, so it was not added.', { file }),
     unreadable: (file) =>
         t(
-            '“{file}” is not a font file the editor can read (.ttf or .otf), or it is damaged.',
+            '“{file}” is not a font file the editor can read (.ttf, .otf or .ttc), or it is damaged.',
             { file },
         ),
     'not-kept': (file) =>
@@ -19,7 +26,8 @@ const PROBLEMS: Record<FontProblem, (file: string) => string> = {
 
 /** One line per file that was not simply added. */
 export function problemLines(added: readonly AddedFont[]): string[] {
-    return added.flatMap(({ file, problem }) => (problem ? PROBLEMS[problem](file) : []));
+    const lines = added.flatMap(({ file, problem }) => (problem ? PROBLEMS[problem](file) : []));
+    return [...new Set(lines)];
 }
 
 /** `Added House and Cairo.`; `''` for none. */
@@ -27,6 +35,43 @@ export function addedLine(added: readonly AddedFont[]): string {
     const names = added.flatMap(({ family, problem }) => (family && !problem ? family : []));
     if (names.length === 0) return '';
     return t('Added {names}.', { names: tList(new Set(names), 'en') });
+}
+
+/** What became of the files chosen for text without a font; none where that text
+ *  is there now and the fonts stay. `boxes`: there is some without one still. */
+export function fontFilesNotice(
+    added: readonly AddedFont[],
+    boxes: boolean,
+): RecoveryNotice | undefined {
+    const lines = problemLines(added);
+    const names = [...new Set(added.flatMap(({ family }) => family ?? []))];
+    const n = names.length;
+    if (boxes && n > 0) {
+        lines.unshift(
+            tn(
+                n,
+                'It does not have the letters that are shown as boxes. Choose another font file.',
+                'They do not have the letters that are shown as boxes. Choose another font file.',
+            ),
+        );
+    }
+    const [detail, ...rest] = lines;
+    if (detail === undefined) return undefined;
+    const quoted = tList(
+        names.map((name) => `“${name}”`),
+        'en',
+    );
+    return {
+        kind: 'font-files',
+        title:
+            n === 0
+                ? t('No font was added')
+                : tn(n, 'The font {names} was added', 'The fonts {names} were added', {
+                      names: quoted,
+                  }),
+        detail,
+        ...(rest.length > 0 ? { lines: rest } : {}),
+    };
 }
 
 export interface OwnFamily {

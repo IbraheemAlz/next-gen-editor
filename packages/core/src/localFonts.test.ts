@@ -4,7 +4,7 @@
  * what the document still lacks. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createFontRegistry } from './createFontRegistry';
-import { oneFont } from './fontCollection';
+import { fontsIn, oneFont } from './fontCollection';
 import { replacedFontNotice } from './missingFontNotice';
 import { spelled } from './namedFaces';
 import type { Command, Event } from './types';
@@ -229,6 +229,19 @@ describe('oneFont (#907)', () => {
         expect(String.fromCharCode(...oneFont(file, '?')).replace(/\0/g, '')).toContain('First');
         /* A single font stays what it is. */
         expect(oneFont(cut, 'x')).toBe(cut);
+    });
+
+    it('gives every font of a file while there is room, and the first in any case', () => {
+        const file = collection();
+        const all = fontsIn(file, 1_000);
+        expect(all).toEqual([oneFont(file, 'First'), oneFont(file, 'Other')]);
+        const [first] = all as [Uint8Array];
+        expect(fontsIn(file, first.length + 1)).toEqual([first]);
+        expect(fontsIn(file, 0)).toEqual([first]);
+        expect(fontsIn(first, 0), 'a single font').toEqual([first]);
+        for (let length = 4; length < file.length; length += 1) {
+            expect(() => fontsIn(file.subarray(0, length), 1_000)).toThrow(RangeError);
+        }
     });
 
     it('ends with a damaged file', () => {

@@ -37,7 +37,9 @@
  * Issue #1306 - and the fonts inside the document that are not used
  * (`document-fonts`). Issue #907 - and the ones this computer may have
  * (`replaced-fonts`), with the button that asks the browser for them; text
- * without any font has it too.
+ * without any font has it too, and one that takes a font file, in every
+ * browser. What became of that file is said (`font-files`) where the text is
+ * not simply there.
  *
  * Issue #190 - and a PDF export or a print that left something out (pictures
  * a PDF cannot carry, characters no font draws): one line per kind
@@ -74,6 +76,7 @@ import {
     saveNotices,
     useEngine,
     useFontRegistry,
+    type AddedFont,
     type ExportNote,
     type PictureLeftOut,
     type RecoveryNotice,
@@ -83,9 +86,12 @@ import {
     type RendererChoice,
     type SaveNote,
 } from '@nge/core';
+import { AddFontFiles } from './AddFontFiles';
+import { focusEditorInput } from './focus';
 import { KeptDocument } from './KeptDocument';
 import { t } from './language';
 import { openFilesFor } from './openFiles';
+import { fontFilesNotice } from './ownFontWords';
 import './RecoveryBanner.css';
 
 function localTime(ms: number): string {
@@ -179,7 +185,22 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
             dismiss: () => setDismissedTitle(notice()?.title),
         };
     };
-    const missingFont = perTitle(() => missingFontNotice(fonts.unavailable()));
+    /* Issue #907 - the text a font file is being read for: its notice stays
+       meanwhile, and the button in it. */
+    const [adding, setAdding] = createSignal<string>();
+    const missingFont = perTitle(() => missingFontNotice(adding() ?? fonts.unavailable()));
+    const [fontFiles, setFontFiles] = createSignal<AddedFont[]>([]);
+    createEffect(on(state.openWarnings, () => setFontFiles([]), { defer: true }));
+    const addFonts = async (files: File[]): Promise<void> => {
+        setAdding(fonts.unavailable());
+        setFontFiles([]);
+        const added = await fonts.own.add(files);
+        await fonts.settled();
+        setFontFiles(added);
+        setAdding(undefined);
+        /* The button that had the focus is gone. */
+        if (fonts.unavailable() === '') focusEditorInput();
+    };
     const awaitedFont = perTitle(() => awaitedFontNotice(fonts.awaited()));
     /* Issue #907 - a question put aside is not asked again for the same fonts,
        in the next document either. */
@@ -250,6 +271,9 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
             ...pasted,
             ...awaitedFont.shown(),
             ...missingFont.shown(),
+            ...[fontFilesNotice(fontFiles(), fonts.unavailable() !== '')].flatMap(
+                (notice) => notice ?? [],
+            ),
             ...[replacedFonts()].flatMap((notice) => notice ?? []),
             ...refusedFont(),
         ];
@@ -309,18 +333,31 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
                                 </Show>
                                 <Show
                                     when={
-                                        ['missing-font', 'replaced-fonts'].includes(notice.kind) &&
-                                        askable()
+                                        notice.kind === 'missing-font' ||
+                                        (notice.kind === 'replaced-fonts' && askable())
                                     }
                                 >
                                     <div class="nge-recovery-banner__choices">
-                                        <button
-                                            class="nge-btn nge-recovery-banner__use-fonts"
-                                            type="button"
-                                            onClick={() => void useComputerFonts()}
-                                        >
-                                            {t("Use this computer's fonts")}
-                                        </button>
+                                        <Show when={askable()}>
+                                            <button
+                                                class="nge-btn nge-recovery-banner__use-fonts"
+                                                type="button"
+                                                onClick={() => void useComputerFonts()}
+                                            >
+                                                {t("Use this computer's fonts")}
+                                            </button>
+                                        </Show>
+                                        <Show when={notice.kind === 'missing-font'}>
+                                            <AddFontFiles
+                                                label={
+                                                    adding() === undefined
+                                                        ? t('Choose a font file…')
+                                                        : t('Adding…')
+                                                }
+                                                busy={adding() !== undefined}
+                                                onFiles={(files) => void addFonts(files)}
+                                            />
+                                        </Show>
                                     </div>
                                 </Show>
                                 <Show when={notice.kind === 'previous-session'}>
@@ -388,6 +425,7 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
                         setPasteDismissed(() => state.lastPasteNotes());
                         awaitedFont.dismiss();
                         missingFont.dismiss();
+                        setFontFiles([]);
                         if (askable()) setPutAside((names) => [...names, ...fonts.replaced()]);
                         setRefusedDismissed(fonts.documentFonts().refused);
                         setExportDismissed(() => state.lastExportNotes());
