@@ -5825,6 +5825,8 @@ fn transplant_reshaped_paragraph(
         /* Paint-only decorations: stamped from the model below. */
         shading: _,
         review_mark: _,
+        /* The new lines address the STORED text, which the placed box has. */
+        source: _,
     } = fresh;
     let borders = placed.borders.take();
     placed.size = size;

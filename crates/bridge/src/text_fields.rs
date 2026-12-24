@@ -31,7 +31,7 @@ use std::ops::ControlFlow;
 
 use crate::{
     BridgeDropCap, BridgeSpanStylePatch, BridgeStyleProperties, BridgeWatermark, Command,
-    DocumentPlace, FindQuery, ImageBlob, LinkAddress, TextAttrsPatch,
+    DocumentPlace, FindQuery, FormattingMarkNames, ImageBlob, LinkAddress, TextAttrsPatch,
 };
 
 /// How a text-bearing field is treated at the input boundary.
@@ -188,6 +188,32 @@ impl TextSlots for Option<BridgeWatermark> {
             Some(w) => w.visit_text(path, class, f),
             None => ControlFlow::Continue(()),
         }
+    }
+}
+
+/// `SetFormattingMarks.names` (issue #1261): one line each, painted on the
+/// page and never stored.
+impl TextSlots for FormattingMarkNames {
+    fn visit_text(
+        &mut self,
+        _: &'static str,
+        _: TextClass,
+        f: &mut TextVisitor<'_>,
+    ) -> ControlFlow<()> {
+        let FormattingMarkNames {
+            page,
+            column,
+            section_next_page,
+            section_continuous,
+            section_even_page,
+            section_odd_page,
+        } = self;
+        page.visit_text("names.page", TextClass::Line, f)?;
+        column.visit_text("names.column", TextClass::Line, f)?;
+        section_next_page.visit_text("names.section_next_page", TextClass::Line, f)?;
+        section_continuous.visit_text("names.section_continuous", TextClass::Line, f)?;
+        section_even_page.visit_text("names.section_even_page", TextClass::Line, f)?;
+        section_odd_page.visit_text("names.section_odd_page", TextClass::Line, f)
     }
 }
 

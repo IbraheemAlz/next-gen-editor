@@ -795,6 +795,8 @@ command_meta! {
     GetTextFields { .. } => M::QUERY ; (),
     // Issue #133 - the page of the note is the layout's: as for `GoToMatch`.
     GoToNote => M::SELECT.journal_resolved() ; (),
+    // Issue #1261 - paint; the page tells every engine anew (`TOLD_ANEW`).
+    SetFormattingMarks { .. } => M::VIEW ; (names: T::Nested),
 }
 
 impl CommandKind {
@@ -1085,7 +1087,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 174;
+    const EXPECTED_VARIANT_COUNT: usize = 175;
 
     #[test]
     fn command_meta_is_exhaustive() {

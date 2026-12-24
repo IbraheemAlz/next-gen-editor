@@ -5,8 +5,8 @@ use tsify_next::Tsify;
 
 use crate::common::{
     Alignment, BlockPath, BridgeColumn, BridgePageMargins, BridgeWatermark, Color, ControlValue,
-    Direction, DocFormat, FontPriority, ImageWrapMode, LogicalPos, LogicalRange, PaperSize,
-    PictureFraming, PictureOffset, PictureSize, Point, Rect, RendererDowngrade, TextBoxHop,
+    Direction, DocFormat, FontPriority, FormattingMarkNames, ImageWrapMode, LogicalPos,
+    LogicalRange, PaperSize, PictureFraming, PictureOffset, PictureSize, Point, Rect, RendererDowngrade, TextBoxHop,
     UnderlineStyle, VerticalScript,
 };
 use crate::review::{ChangeTarget, MarkupView};
@@ -1971,6 +1971,17 @@ pub enum Command {
     /// its note, and from a note back behind its reference; the view follows.
     /// Answers `SelectionChanged`; anywhere else nothing moves.
     GoToNote,
+    /// Issue #1261 — the formatting marks (a dot in every space, the end of a
+    /// paragraph, the name of a break) on the pages of the screen or off
+    /// them. They are paint: no letter moves, and nothing of it is in the
+    /// document, its file or an export. The shell tells every engine anew.
+    /// Answers `SelectionChanged`.
+    SetFormattingMarks {
+        enabled: bool,
+        /// What the page calls the breaks, in the language of the shell.
+        #[serde(default)]
+        names: FormattingMarkNames,
+    },
 }
 
 /// Issue #1050 — where in a header or footer the page number stands.
