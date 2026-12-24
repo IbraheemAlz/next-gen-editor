@@ -22,6 +22,14 @@ paths:
   find, copy) runs whole inside the view; an edit runs on the stored document
   (`decide_on_page`). Caches ask `Engine::page_revision()`, never
   `mutation_seq` alone.
+- **What an edit has to know about a line it asks the page** in No Markup and
+  Simple Markup (`decide_on_page`), where one line can be several stored
+  paragraphs: the look typed text takes, where a word typed over ends, whether a
+  list item is empty, which paragraphs a command holds, what a key that switches
+  (Ctrl+E, the list keys) does. All Markup goes by the stored text. Change Case
+  and Clear Formatting do not ask yet (#1336).
+- **An indent key in the first item of a list moves that item, not the whole list,
+  while changes are recorded:** what a list says of its levels is on no record.
 - A view is no edit: no undo step, never in a `.docx`; PDF and print follow it
   (HTML and text exports too, but never with struck text: #1102,
   `clipboard-and-links.md`). Original is read-only (`ErrorKind::OriginalView`);

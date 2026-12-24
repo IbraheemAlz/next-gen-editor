@@ -8,13 +8,20 @@
  *
  * Never for long. A browser may ask the user for leave first, and a question
  * nobody answers must not hold the keyboard: after `LONGEST_WAIT_MS` the keys go
- * ahead, and the paste goes where the caret is by then.
+ * ahead, and the paste goes where the caret is by then. Where nobody is asked
+ * (any more) the data only takes its time, a large picture on a slow machine for
+ * example: the paste says that it is `coming`, and the keys stay behind it.
  *
  * Issue #98 — and all of it waits while there is no engine to post to (`hold`):
  * it crashed, and somebody who is typing does not stop for that. */
 
-/** How long a place that nothing came to keeps the others waiting. */
+/** How long a place keeps the others waiting while the browser may be asking the
+ *  user. */
 export const LONGEST_WAIT_MS = 2_000;
+
+/** How long it does once what belongs there is on its way: only a browser that
+ *  never comes back from a read should reach the end of it. */
+export const LONGEST_READ_MS = 20_000;
 
 type Post<T> = () => Promise<T>;
 
@@ -26,11 +33,17 @@ export interface Place {
     leave(): void;
 }
 
+/** The place of a paste: the others do not wait behind it for ever. */
+export interface PastePlace extends Place {
+    /** Nobody is asked anything (any more), and what is pasted is being read. */
+    coming(): void;
+}
+
 export interface PostOrder {
     /** Post now, or behind the paste that is still reading. */
     run<T>(post: Post<T>): Promise<T>;
     /** Take a place now, to post in it later. */
-    place(): Place;
+    place(): PastePlace;
     /** Post nothing until `release`; everything keeps its order. */
     hold(): void;
     release(): void;
@@ -106,12 +119,20 @@ export function createPostOrder(longestWait = LONGEST_WAIT_MS): PostOrder {
         },
         place() {
             const place = open();
-            const timer = setTimeout(place.leave, longestWait);
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            const leave = (): void => {
+                clearTimeout(timer);
+                timer = undefined;
+                place.leave();
+            };
+            timer = setTimeout(leave, longestWait);
             return {
                 run: place.run,
-                leave() {
+                leave,
+                coming() {
+                    if (timer === undefined) return;
                     clearTimeout(timer);
-                    place.leave();
+                    timer = setTimeout(leave, LONGEST_READ_MS);
                 },
             };
         },
