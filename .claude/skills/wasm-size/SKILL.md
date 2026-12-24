@@ -14,22 +14,15 @@ export PATH="/home/linuxbrew/.linuxbrew/bin:$HOME/.cargo/bin:$PATH"
 
 wasm-pack build --target web --release crates/engine-wasm 2>&1 | grep -vE "rust-lld: warning|Compiling|Checking" | tail -4
 
-SIZE=$(wc -c < crates/engine-wasm/pkg/engine_wasm_bg.wasm)
-BUDGET=15728640
-PCT=$(awk "BEGIN { printf \"%.1f\", ($SIZE / $BUDGET) * 100 }")
-KIB=$((SIZE / 1024))
+node tools/lib/wasm-size.mjs crates/engine-wasm/pkg/engine_wasm_bg.wasm
+```
 
-echo ""
-echo "  WASM artifact: $SIZE bytes ($KIB KiB)"
-echo "  Budget:        $BUDGET bytes (15 MiB)"
-echo "  Used:          $PCT %"
+Who takes the room (by crate, by generic function, the largest functions; the
+release build again, with its names):
 
-if [ "$SIZE" -lt "$BUDGET" ]; then
-    echo "  Status:        OK (under budget)"
-else
-    echo "  Status:        FAIL (over budget)"
-    exit 1
-fi
+```bash
+node tools/lib/wasm-size.mjs --build --top 40
+node tools/lib/wasm-size.mjs target/wasm-size/engine_wasm_bg.wasm --crate engine
 ```
 
 Phase 1 trajectory (informational):
@@ -41,3 +34,5 @@ Phase 1 trajectory (informational):
 | Week 9 — + rustybuzz + ttf-parser | 1185 | 7.7 |
 | Week 14 — + icu_segmenter + unicode-bidi | 1607 | 10.5 |
 | Week 24 — + engine + zip + xml | 1862 | 12.1 |
+| 2026-12-24, before the size work | 14899 | 97.0 |
+| 2026-12-24, after it | 9681 | 63.0 |
