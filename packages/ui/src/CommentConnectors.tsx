@@ -81,7 +81,6 @@ export const CommentConnectors: Component = () => {
             if (!page || !card) continue;
             const pr = page.getBoundingClientRect();
             const top = geo.tops[pageIdx] ?? 0;
-            const rtl = getComputedStyle(page).direction === 'rtl';
             const a = anchorPoint(
                 [
                     {
@@ -91,7 +90,7 @@ export const CommentConnectors: Component = () => {
                         h: first.h / ratio,
                     },
                 ],
-                rtl,
+                h.rtl === true,
             );
             if (!a) continue;
             const anchor = { x: pr.left + a.x, y: pr.top + a.y };

@@ -1,6 +1,6 @@
 /* Issue #98 - what a crash would take: counted by the worker, kept by the page. */
 import { describe, expect, it } from 'vitest';
-import type { RecoveryLog } from './event-log';
+import type { LoggedCommand, RecoveryLog } from './event-log';
 import { createRowLedger, LogTail, type SentCommand } from './log-tail';
 import { renderClock } from './render-clock';
 import type { Command } from './types';
@@ -47,7 +47,7 @@ describe('the ledger of the worker', () => {
     it('says once how far the storage has come, on the next reply', () => {
         const ledger = createRowLedger();
         ledger.start(10);
-        for (const seq of [11, 12, 13]) ledger.add(seq, type('x'));
+        for (const seq of [11, 12, 13]) ledger.add({ seq, cmd: type('x') });
         expect(ledger.news()).toEqual({});
         ledger.written(11);
         ledger.written(13);
@@ -59,7 +59,7 @@ describe('the ledger of the worker', () => {
 
     it('counts a row as stored when a later snapshot is', () => {
         const ledger = createRowLedger();
-        for (const seq of [1, 2, 3]) ledger.add(seq, type('x'));
+        for (const seq of [1, 2, 3]) ledger.add({ seq, cmd: type('x') });
         ledger.covered(2);
         expect(ledger.news()).toEqual({ stored: 2 });
         expect(ledger.everything()).toEqual({ stored: 2, rows: [{ seq: 3, cmd: type('x') }] });
@@ -67,8 +67,8 @@ describe('the ledger of the worker', () => {
 
     it('tells once what a click became, unless it is stored by then', () => {
         const ledger = createRowLedger();
-        ledger.add(1, went, true);
-        ledger.add(2, went, true);
+        ledger.add({ seq: 1, cmd: went }, true);
+        ledger.add({ seq: 2, cmd: went }, true);
         ledger.written(1);
         expect(ledger.news()).toEqual({ stored: 1, rows: [{ seq: 2, cmd: went }] });
         expect(ledger.news()).toEqual({});
@@ -76,7 +76,7 @@ describe('the ledger of the worker', () => {
 
     it('stays small when nothing can be stored, and never claims what it dropped', () => {
         const ledger = createRowLedger(3);
-        for (let seq = 1; seq <= 8; seq++) ledger.add(seq, type('x'));
+        for (let seq = 1; seq <= 8; seq++) ledger.add({ seq, cmd: type('x') });
         const { stored, rows } = ledger.everything();
         expect(rows!.map((r) => r.seq)).toEqual([6, 7, 8]);
         expect(stored).toBe(0);
@@ -86,6 +86,51 @@ describe('the ledger of the worker', () => {
         expect(ledger.news()).toEqual({ stored: 4 });
         ledger.covered(8);
         expect(ledger.news()).toEqual({ stored: 8 });
+    });
+});
+
+/* Issue #446 - only a page that knows the password opens such a document again,
+ * and what stood in it is stored so that only this tab can read it. */
+describe('a document with a password', () => {
+    const clock = renderClock(new Date(2026, 11, 24, 13, 5));
+    const sealed = { sealed: true } as const;
+    const { password: _, ...stripped } = open as Command & { password: string };
+    const rows: LoggedCommand[] = [
+        { seq: 1, cmd: clock, sealed: true },
+        { seq: 2, cmd: stripped, passwordId: 'p1', sealed: true },
+        { seq: 3, cmd: type('a'), sealed: true },
+    ];
+
+    it('is spelled by the page as the worker writes it', () => {
+        const tail = new LogTail();
+        tail.reset(true);
+        tail.answered({ cmd: open, clock, passwordId: 'p1' }, 2, sealed);
+        tail.answered(sent('a'), 3, sealed);
+        /* Another document takes its place. */
+        tail.answered(sent('b'), 4);
+        tail.died([], undefined);
+        const { commands } = tail.handOver(log(0));
+        expect(commands).toStrictEqual([...rows, { seq: 4, cmd: type('b') }]);
+        expect(JSON.stringify(commands)).not.toContain('geheim');
+    });
+
+    it('comes whole with the last words of a dying worker', () => {
+        const ledger = createRowLedger();
+        for (const row of rows) ledger.add(row);
+        const tail = new LogTail();
+        tail.heard(ledger.everything());
+        expect(tail.handOver(log(0)).commands).toStrictEqual(rows);
+    });
+
+    it('a password that was still on its way goes to the next engine by its id', () => {
+        const set = { type: 'SET_DOCUMENT_PASSWORD', password: 'geheim' } as unknown as Command;
+        const tail = typed('a');
+        tail.died([{ cmd: set, passwordId: 'p2' }], undefined);
+        expect(tail.handOver(log(1, [type('a')])).commands.at(-1)).toStrictEqual({
+            seq: 2,
+            cmd: { type: 'SET_DOCUMENT_PASSWORD', withheld: true },
+            passwordId: 'p2',
+        });
     });
 });
 
@@ -136,6 +181,15 @@ describe('the tail the page keeps', () => {
         const next = tail.handOver(log(3, [type('a'), type('b'), type('c')]));
         expect(texts(next.commands)).toBe('abce');
         expect(next).toMatchObject({ lost: 1, unsaved: true, unstored: [4] });
+    });
+
+    it('does not stop at a font: it needs no layout, by its id or by its name (#430)', () => {
+        const bold = { type: 'APPLY_FORMATTING', range: undefined, attrs: {} } as unknown as Command;
+        const tail = typed('a');
+        tail.died([{ cmd: bold }, sent('b')], undefined);
+        const next = tail.handOver(log(1, [type('a')]));
+        expect(texts(next.commands)).toBe('a<APPLY_FORMATTING>b');
+        expect(next.lost).toBe(0);
     });
 
     it('stops at a click: what follows belongs where the click went', () => {

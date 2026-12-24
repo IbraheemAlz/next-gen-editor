@@ -9,6 +9,8 @@
 //! The rules of the values themselves are [`crate::image_framing`]'s and
 //! `emu_bounds`'; every value is held to them here again, whoever calls.
 
+use std::sync::Arc;
+
 use crate::horizontal_line::{HorizontalLine, HorizontalLineWidth};
 use crate::{
     BlockPath, DocumentTree, FloatAnchor, FloatOffset, HPosition, HRelativeFrom, ImageCrop,
@@ -32,12 +34,82 @@ pub struct PictureFrameChange {
     pub offset_v_emu: Option<i64>,
 }
 
+impl InlineKind {
+    /// `true` for an object with a frame of its own: what is selected with
+    /// handles, resized, moved and wrapped. A formula, a form field and the
+    /// mark of a note are text; a watermark is changed from its menu.
+    pub fn has_frame(&self) -> bool {
+        matches!(
+            self,
+            Self::Image { .. } | Self::HorizontalLine(_) | Self::TextBox { .. }
+        )
+    }
+}
+
+impl InlineObject {
+    /// `true` for an object that shows a picture file: what can be cropped. A
+    /// shape and a chart are drawn from their own description.
+    pub fn is_picture(&self) -> bool {
+        self.drawing.is_none()
+            && matches!(&self.kind, InlineKind::Image { rel_id, .. } if !rel_id.is_empty())
+    }
+
+    /// What is cropped away of the object, how it is turned and mirrored; `None`
+    /// for one that has no such thing to change. Issue #1099 - a shape, a line
+    /// and a group are turned like a picture; a text box is not, until its text
+    /// turns with it (#166), and a chart and a horizontal line never are.
+    pub fn framing(&self) -> Option<ImageFraming> {
+        match &self.kind {
+            InlineKind::Image { framing, .. } if self.is_picture() => Some(*framing),
+            InlineKind::Image { .. } => self.drawing.as_ref()?.turn(),
+            _ => None,
+        }
+    }
+
+    /// Crops, turns and mirrors the object like `to`, as far as it can be;
+    /// answers whether that changed it. The washout of a watermark picture
+    /// (#934) stays.
+    fn set_framing(&mut self, to: ImageFraming) -> bool {
+        let Some(was) = self.framing() else {
+            return false;
+        };
+        let to = held(to);
+        if let (InlineKind::Image { framing, .. }, true) = (&mut self.kind, self.drawing.is_none())
+        {
+            *framing = ImageFraming {
+                washout: was.washout,
+                ..to
+            };
+            return *framing != was;
+        }
+        let drawing = self.drawing.as_mut().map(Arc::make_mut);
+        drawing.is_some_and(|d| d.set_turn(to))
+    }
+}
+
 /// Give an object with handles this size; answers whether that changed it.
 /// Never past Word's 22 in (#459), whoever calls.
 pub(crate) fn resize(io: &mut InlineObject, width_emu: i64, height_emu: i64) -> bool {
     let extent = (clamp_extent_emu(width_emu), clamp_extent_emu(height_emu));
+    let fits = io.fits_its_text();
     match &mut io.kind {
+        /* Issue #163 - of a box that fits its text only the width is the
+        user's; the height is the text's from now on, so pulling at the bottom
+        of a box that was too high brings it back to its text. */
+        InlineKind::TextBox {
+            width_emu, story, ..
+        } if fits => {
+            let changed = *width_emu != extent.0 || !story.dirty;
+            *width_emu = extent.0;
+            story.dirty = true;
+            changed
+        }
         InlineKind::Image {
+            width_emu,
+            height_emu,
+            ..
+        }
+        | InlineKind::TextBox {
             width_emu,
             height_emu,
             ..
@@ -125,18 +197,18 @@ fn lift(io: &mut InlineObject, (h, v): (i64, i64), layer: u32) {
     }));
 }
 
-/// Put a floating picture into the line of text, where its anchor stands.
+/// Put a floating object into the line of text, where its anchor stands.
 fn set_in_line(io: &mut InlineObject) -> bool {
     let Some(anchor) = io.anchor.take() else {
         return false;
     };
-    if io.source_xml.is_none() {
+    if io.markup().is_none() {
         io.source_xml = anchor.doc_pr_xml.map(String::into_bytes);
     }
     true
 }
 
-/// A `<wp:docPr>` alone: all a picture made in the editor has to say.
+/// A `<wp:docPr>` alone: all an object made in the editor has to say.
 fn is_doc_pr(xml: &[u8]) -> bool {
     xml.starts_with(b"<wp:docPr")
 }
@@ -157,8 +229,9 @@ fn held(framing: ImageFraming) -> ImageFraming {
 }
 
 impl DocumentTree {
-    /// Issue #137 - let the text go with the picture anchored at `(path, at)`
-    /// as `wrap` says. A picture that leaves the line of text gets the place
+    /// Issues #137 / #167 - let the text go with the picture, drawing or text
+    /// box anchored at `(path, at)` as `wrap` says (a horizontal line is a line
+    /// of the text itself). One that leaves the line of text gets the place
     /// `place_emu`: where it stood, measured from its column's left edge and
     /// its paragraph's top; for every other one that number means nothing.
     /// Of one that floats already only the wrap changes. `None` when it goes
@@ -171,7 +244,7 @@ impl DocumentTree {
         place_emu: (i64, i64),
     ) -> Option<Self> {
         self.try_edit_picture_at(path, at, |io| {
-            if !matches!(io.kind, InlineKind::Image { .. }) {
+            if matches!(io.kind, InlineKind::HorizontalLine(_)) {
                 return false;
             }
             let PictureWrap::Floating { wrap, behind_doc } = wrap else {
@@ -217,15 +290,8 @@ impl DocumentTree {
     ) -> Option<Self> {
         self.try_edit_picture_at(path, at, |io| {
             let mut changed = false;
-            if let InlineKind::Image { framing, .. } = &mut io.kind
-                && let Some(next) = change.framing
-            {
-                let next = ImageFraming {
-                    washout: framing.washout,
-                    ..held(next)
-                };
-                changed |= *framing != next;
-                *framing = next;
+            if let Some(next) = change.framing {
+                changed |= io.set_framing(next);
             }
             if let Some((w, h)) = change.size_emu {
                 changed |= resize(io, w, h);

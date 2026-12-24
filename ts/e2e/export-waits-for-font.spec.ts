@@ -3,7 +3,7 @@ import { boot, settle } from './helpers/editor';
 import { prints, recordPrints } from './helpers/print';
 
 /* Issue #1025 - a PDF waits for the fonts its document asked for, and says so:
- * the emoji face is 10 MB, and on a slow line the menu closed and nothing
+ * an emoji file is 2 MB, and on a slow line the menu closed and nothing
  * happened. The face is held back by a route handler. */
 
 const waiting = (page: Page, what: 'export' | 'print') =>
@@ -15,11 +15,11 @@ const notice = (page: Page) => page.locator('[data-kind="export-notes"]');
 async function emojiWithoutItsFont(page: Page): Promise<() => Promise<void>> {
     let send = () => {};
     const held = new Promise<void>((resolve) => (send = resolve));
-    await page.route('**/NotoColorEmoji.ttf', async (route) => {
+    await page.route('**/NotoColorEmoji-1.ttf', async (route) => {
         await held;
         await route.continue();
     });
-    const asked = page.waitForRequest('**/NotoColorEmoji.ttf');
+    const asked = page.waitForRequest('**/NotoColorEmoji-1.ttf');
     await boot(page);
     await page.locator('textarea[data-nge-hidden-input]').focus();
     await page.keyboard.press('ControlOrMeta+a');

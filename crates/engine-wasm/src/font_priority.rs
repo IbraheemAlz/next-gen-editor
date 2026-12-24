@@ -31,8 +31,9 @@ impl Engine {
     /// `Command::SetFontPriority`: replace the declared per-script default
     /// faces and answer the EFFECTIVE lists (loaded ids that cover the
     /// script). The wire scripts the font stack does not distinguish
-    /// (Greek, Hebrew, Han, ...) share `Script::Other`, their lists
-    /// concatenated in declared order.
+    /// share one list, theirs concatenated in declared order: the East Asian
+    /// ones (Han, Hiragana, Katakana, Hangul), and the rest (Greek,
+    /// Hebrew, ...) as `Script::Other`.
     pub(crate) fn do_set_font_priority(&mut self, priorities: Vec<bridge::FontPriority>) -> Event {
         use text_pipeline::Script as S;
         let mut table: HashMap<S, Vec<String>> = HashMap::new();
@@ -41,6 +42,10 @@ impl Engine {
                 bridge::Script::Latin => S::Latin,
                 bridge::Script::Arabic => S::Arabic,
                 bridge::Script::Common => S::Common,
+                bridge::Script::Han
+                | bridge::Script::Hiragana
+                | bridge::Script::Katakana
+                | bridge::Script::Hangul => S::EastAsian,
                 _ => S::Other,
             };
             table.entry(script).or_default().extend(entry.ids);
@@ -57,6 +62,7 @@ impl Engine {
             (S::Latin, bridge::Script::Latin),
             (S::Arabic, bridge::Script::Arabic),
             (S::Common, bridge::Script::Common),
+            (S::EastAsian, bridge::Script::Han),
             (S::Other, bridge::Script::Unknown),
         ]
         .into_iter()

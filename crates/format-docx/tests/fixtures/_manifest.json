@@ -83,6 +83,22 @@
         "document_xml_drift_bytes": 0
       }
     },
+    "cell_text.docx": {
+      "generator": "handcrafted",
+      "phase_introduced": 12,
+      "asserts": {
+        "paragraph_count": 4,
+        "paragraph_texts": [
+          "",
+          "",
+          "",
+          ""
+        ]
+      },
+      "roundtrip": {
+        "document_xml_drift_bytes": 0
+      }
+    },
     "charts.docx": {
       "generator": "handcrafted",
       "phase_introduced": 12,
@@ -618,6 +634,20 @@
         "document_xml_drift_bytes": 0
       }
     },
+    "row_exceptions.docx": {
+      "generator": "handcrafted",
+      "phase_introduced": 12,
+      "asserts": {
+        "paragraph_count": 2,
+        "paragraph_texts": [
+          "",
+          ""
+        ]
+      },
+      "roundtrip": {
+        "document_xml_drift_bytes": 0
+      }
+    },
     "run_content.docx": {
       "generator": "handcrafted",
       "phase_introduced": 12,
@@ -643,6 +673,26 @@
           "The first section ends here",
           "The second section",
           "and its last paragraph"
+        ]
+      },
+      "roundtrip": {
+        "document_xml_drift_bytes": 0
+      }
+    },
+    "shading.docx": {
+      "generator": "handcrafted",
+      "phase_introduced": 12,
+      "asserts": {
+        "paragraph_count": 8,
+        "paragraph_texts": [
+          "The style shades it.",
+          "The style shades it, the paragraph says no color.",
+          "",
+          "",
+          "A quarter of black.",
+          "Thin lines in accent 6.",
+          "فقرة مظللة بخطوط أفقية",
+          "accent 1 and half red"
         ]
       },
       "roundtrip": {

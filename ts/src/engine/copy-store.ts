@@ -65,6 +65,14 @@ export async function forgetCopies(at: number): Promise<void> {
     if (await exists()) await replaceBy(at);
 }
 
+/** Forget `copy` and no other: its document has a password now (#446). */
+export async function forgetCopy(copy: string): Promise<void> {
+    if (!(await exists())) return;
+    await inStore('readwrite', async (store) => {
+        for (const key of await copyKeys(store)) if (key[1] === copy) store.delete(key);
+    });
+}
+
 /** Forget a copy that is too old. */
 export async function forgetOldCopies(now: number): Promise<void> {
     if (!(await exists())) return;

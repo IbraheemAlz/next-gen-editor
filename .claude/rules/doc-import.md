@@ -6,6 +6,7 @@ paths:
   - "crates/engine-wasm/src/doc_review_tests.rs"
   - "fuzz/src/doc_gen.rs"
   - "ts/e2e/helpers/doc.ts"
+  - "ts/e2e/helpers/doc-password.ts"
   - "ts/e2e/open-doc.spec.ts"
   - "ts/e2e/open-doc-review.spec.ts"
 ---
@@ -21,12 +22,23 @@ paths:
   read-only: no source package, so a save writes a fresh `.docx` and the
   document name `x.doc` becomes `x.docx` (`docx_name_for_legacy`).
 - **Refusals have ONE table**, the second one in `open_error.rs`
-  (`doc_open_error_event`): `Encrypted` -> `EncryptedDocument`,
-  `Container` / `Malformed` -> `DocumentUnreadable` (`<stream>:
+  (`doc_open_error_event`): `Encrypted` / `UnsupportedEncryption` ->
+  `EncryptedDocument`, `WrongPassword` -> `WrongPassword`, `Container` /
+  `Malformed` -> `DocumentUnreadable` (`<stream>:
   <structure>: <fixed phrase + numbers>`, never document bytes),
   `TooLarge` -> `PackageTooLarge`, a non-Word OLE file or a Word 6/95 FIB
   -> `InvalidDocument`. A new `DocError` variant does not compile there
   until classified.
+- **A password to open (issue #582, `crypt.rs`; [MS-DOC] 2.2.6, [MS-OFFCRYPTO]
+  2.3.5 to 2.3.7).** The first 68 bytes of WordDocument are readable, so
+  `fib::Base` is read first; the password is checked against the stored
+  verifier, and only then are the three streams decrypted in place: nothing
+  behind `crypt::decrypt` knows of it. XOR, RC4 and RC4 CryptoAPI (40 to 128
+  bits); any other scheme is refused by its name. The password is tried whole,
+  then its first 15 characters: that is what LibreOffice stores of a longer
+  one. `DocImport::had_password` makes the `.docx` keep it. Checked against
+  files Word wrote (both RC4 kinds); for XOR there is none, its numbers come
+  from the specification and LibreOffice opens what the test writer makes.
 - **Honest UX.** What the importer leaves out (drawn shapes and groups with
   the text boxes in them, linked pictures, tables nested deeper than the
   model nests, the former formatting of a changed table) and every structure too damaged to read whole is COUNTED

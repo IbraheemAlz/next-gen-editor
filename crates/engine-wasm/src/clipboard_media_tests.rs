@@ -177,9 +177,7 @@ fn a_picture_copied_in_one_document_pastes_with_its_bytes_into_another() {
         "the pasted paragraph, picture in place"
     );
     /* The worker's #506 decode pass picks the new blob up. */
-    assert!(
-        media_registry::pending_keys(&b.undo.current().media, |_| None).contains(&new_key.as_str())
-    );
+    assert!(media_registry::pending_keys(&b.undo.current().media, |_| None).contains(new_key));
 
     /* The picture is a real picture of B's: it saves with its bytes. */
     let Event::DocumentSaved { bytes: docx, .. } = ok(

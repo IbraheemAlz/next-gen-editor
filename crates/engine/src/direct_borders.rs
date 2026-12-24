@@ -10,14 +10,14 @@
 //! borders are the cascade's answer, like every other paragraph command.
 //!
 //! Issue #864 — a table cell's borders (`SetCellBorders`) follow the same
-//! rule over what the table and its style draw ([`cell_borders_showing`]).
+//! rule over what the table and its style draw (`cell_look`).
 //!
 //! Issues #657 / #824 — a command says which edges it is about
 //! ([`BorderEdges`]), the line between two paragraphs (`<w:between>`)
 //! included; every other edge stays exactly as it was.
 
 use crate::{
-    BlockPath, BorderSpelling, BorderStroke, BorderStyle, CellBorders, DocumentTree,
+    BlockPath, BorderSpelling, BorderStroke, BorderStyle, CellBorders, DocumentTheme, DocumentTree,
     ParaProperties, Paragraph, StyleCascade, TextDirection,
 };
 
@@ -105,7 +105,7 @@ fn space(edge: &Option<BorderStroke>) -> u16 {
 
 /// Two edges have the same line. Two edges that paint nothing are equal
 /// whatever they are.
-fn same_line(a: &Option<BorderStroke>, b: &Option<BorderStroke>) -> bool {
+pub(crate) fn same_line(a: &Option<BorderStroke>, b: &Option<BorderStroke>) -> bool {
     let key = |s: &BorderStroke| (s.style.token().to_owned(), s.size_eighth_pt, s.color);
     drawn(a).map(key) == drawn(b).map(key)
 }
@@ -118,7 +118,7 @@ fn same_look(a: &Option<BorderStroke>, b: &Option<BorderStroke>) -> bool {
 
 /// The explicit "no border" a paragraph or a cell writes to remove an edge
 /// its style draws (`<w:bottom w:val="none" w:sz="0"/>`).
-fn removal() -> BorderStroke {
+pub(crate) fn removal() -> BorderStroke {
     BorderStroke {
         style: BorderStyle::None,
         size_eighth_pt: 0,
@@ -131,61 +131,98 @@ fn removal() -> BorderStroke {
 /// direct edge. What `want` does not say (`w:space`, when it is `None`;
 /// `w:shadow` and `w:frame`, which no command carries) stays as shown, and an
 /// edge drawn where none was takes the inherited space, else `new_space`.
-fn direct_edge(
+/// `want` names its colour as it is seen in `theme`; a line whose colour stays
+/// keeps the colour of the theme it names (issue #1060).
+pub(crate) fn direct_edge(
     want: &Option<BorderStroke>,
     own: &Option<BorderStroke>,
     shown: &Option<BorderStroke>,
     inherited: &Option<BorderStroke>,
     new_space: Option<u16>,
+    theme: Option<&DocumentTheme>,
 ) -> Option<BorderStroke> {
+    let seen = |edge: &Option<BorderStroke>| edge.clone().map(|s| s.in_theme(theme));
     let next = drawn(want).cloned().map(|want| {
         let now = drawn(shown);
         let before = now.or_else(|| drawn(inherited));
-        BorderStroke {
+        let names_it = |had: &&BorderStroke| {
+            had.color_theme.is_some() && (*had).clone().in_theme(theme).color == want.color
+        };
+        let named = own.iter().chain(shown).find(names_it);
+        let line = BorderStroke {
             space_pt: want
                 .space_pt
                 .or_else(|| before.map_or(new_space, |s| s.space_pt)),
             shadow: now.is_some_and(|s| s.shadow),
             frame: now.is_some_and(|s| s.frame),
-            ..want
-        }
+            ..want.clone()
+        };
+        let stored = BorderStroke {
+            color: named.map_or(want.color, |had| had.color),
+            color_theme: named.and_then(|had| had.color_theme.clone()),
+            ..line.clone()
+        };
+        (line, stored)
     });
-    if same_look(&next, shown) {
+    let (next, stored) = next.unzip();
+    if same_look(&next, &seen(shown)) {
         own.clone()
-    } else if same_look(&next, inherited) {
+    } else if same_look(&next, &seen(inherited)) {
         None
     } else {
-        next.or_else(|| Some(removal()))
+        stored.or_else(|| Some(removal()))
     }
 }
 
-/// Issue #864 — the `<w:tcBorders>` with which a cell shows exactly `want`
-/// on its sides `edges`: `own` is what it has, `shown` / `inherited` its edges
-/// with and without that ([`crate::table_style::resolve_cell_borders`]). An
-/// edge cleared where the table or its style draws one is an explicit
-/// removal, an edge left as it looks keeps what the cell had.
-pub(crate) fn cell_borders_showing(
-    want: &CellBorders,
-    mut edges: BorderEdges,
-    own: Option<&CellBorders>,
-    shown: &CellBorders,
-    inherited: &CellBorders,
-) -> Option<CellBorders> {
-    let had = own.cloned().unwrap_or_default();
-    let mut next = had.clone();
-    edges.between = false;
-    for Edge {
-        get, set, named, ..
-    } in EDGES
-    {
-        if *named(&mut edges) {
-            *set(&mut next) = direct_edge(get(want), get(&had), get(shown), get(inherited), None);
+impl ParaProperties {
+    /// Issue #431 — only the borders a level must say itself: the edges it
+    /// `said`, and those that are not what `inherited` gives. `self` is
+    /// resolved, right-to-left when `rtl`: every level's logical edges turn
+    /// to that direction before they are compared.
+    pub fn leave_inherited_borders(
+        &mut self,
+        said: &ParaProperties,
+        inherited: &ParaProperties,
+        rtl: bool,
+    ) {
+        let turned = |level: &ParaProperties| {
+            let level = level.clone().oriented_borders(rtl);
+            level.borders.unwrap_or_default()
+        };
+        let Some(shown) = self.borders.as_mut() else {
+            return;
+        };
+        let (said, inherited) = (turned(said), turned(inherited));
+        /* Exhaustive: a new edge is left out here or does not compile. */
+        let CellBorders {
+            top,
+            left,
+            bottom,
+            right,
+            inside_h,
+            inside_v,
+            tl2br,
+            tr2bl,
+        } = shown;
+        for (edge, own, below) in [
+            (top, said.top, inherited.top),
+            (left, said.left, inherited.left),
+            (bottom, said.bottom, inherited.bottom),
+            (right, said.right, inherited.right),
+            (inside_h, said.inside_h, inherited.inside_h),
+            (inside_v, said.inside_v, inherited.inside_v),
+            (tl2br, said.tl2br, inherited.tl2br),
+            (tr2bl, said.tr2bl, inherited.tr2bl),
+        ] {
+            if own.is_none() && *edge == below {
+                *edge = None;
+            }
+        }
+        if *shown == CellBorders::default() {
+            self.borders = None;
+            self.border_spelling = BorderSpelling::default();
         }
     }
-    if next == had {
-        return own.cloned();
-    }
-    (next != CellBorders::default()).then_some(next)
 }
 
 /// Issue #657 — the edges several paragraphs do not show alike.
@@ -214,10 +251,12 @@ impl DocumentTree {
         let Some(first) = each.next() else {
             return apart;
         };
+        let theme = self.theme.as_deref();
+        let seen = |edge: &Option<BorderStroke>| edge.clone().map(|s| s.in_theme(theme));
         for next in each {
             for Edge { get, named, .. } in EDGES {
                 let (a, b) = (get(first), get(next));
-                *named(&mut apart.lines) |= !same_line(a, b);
+                *named(&mut apart.lines) |= !same_line(&seen(a), &seen(b));
                 *named(&mut apart.spaces) |= space(a) != space(b);
             }
             if apart.lines == ALL {
@@ -227,7 +266,6 @@ impl DocumentTree {
         apart
     }
 }
-
 impl StyleCascade<'_> {
     /// Issue #432 — make `para` show exactly `visible` on its edges `edges`
     /// (the physical sides of the paragraph as laid out) through its DIRECT
@@ -255,6 +293,7 @@ impl StyleCascade<'_> {
         style_defaults: &ParaProperties,
         visible: &CellBorders,
         mut edges: BorderEdges,
+        theme: Option<&DocumentTheme>,
     ) {
         let style_id = para.style_id.as_deref();
         /* Borders never move the direction: the final one is known. */
@@ -298,28 +337,32 @@ impl StyleCascade<'_> {
                     get(&shown),
                     get(&inherited),
                     Some(space),
+                    theme,
                 );
             }
         }
         /* A logical `<w:start>` / `<w:end>` spelling is kept on a side that
-        still has an edge — while the direct level's own direction is the
-        final one, so the edges need no turning (a logical edge sits in
-        the slot ITS level's direction names). Otherwise the edges are
-        stored physically: one slot cannot hold a logical edge and the
-        physical edge of the side it would turn onto. */
+        still has an edge. It sits in the slot ITS level's direction names:
+        when the edges were turned to an inherited `<w:bidi/>` they are stored
+        turned back (issue #431), or physically when a side line is a physical
+        one: one slot cannot hold a logical edge and the physical edge of the
+        side it would turn onto. */
         let (lead, trail) = if turned {
             (&next.right, &next.left)
         } else {
             (&next.left, &next.right)
         };
-        let spelling = if own_rtl == turned {
-            BorderSpelling {
-                start: own.border_spelling.start && lead.is_some(),
-                end: own.border_spelling.end && trail.is_some(),
-            }
-        } else {
-            BorderSpelling::default()
+        let mut spelling = BorderSpelling {
+            start: own.border_spelling.start && lead.is_some(),
+            end: own.border_spelling.end && trail.is_some(),
         };
+        if own_rtl != turned {
+            if spelling.start == lead.is_some() && spelling.end == trail.is_some() {
+                std::mem::swap(&mut next.left, &mut next.right);
+            } else {
+                spelling = BorderSpelling::default();
+            }
+        }
         let empty = [
             &next.top,
             &next.left,

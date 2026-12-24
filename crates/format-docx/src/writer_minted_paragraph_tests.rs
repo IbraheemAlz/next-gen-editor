@@ -4,7 +4,7 @@
 //! own style), so it lays out now as it will after save + reopen. The
 //! writer stays byte-neutral: a regenerated `<w:pPr>` with no source to
 //! splice into leaves out everything the paragraph only inherits
-//! (`without_inherited`, the #431 rule for every link of the cascade —
+//! (`own_props`, the #431 rule for every link of the cascade —
 //! the docDefaults included, not only `Normal`), so a minted paragraph is
 //! written exactly as before #560 and re-reads to the same properties.
 

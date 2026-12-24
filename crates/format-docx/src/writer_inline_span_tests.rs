@@ -603,21 +603,46 @@ fn run_level_sdt_stays_well_formed_through_delete_and_split() {
     assert_eq!(back.document.paragraph_text(1), Some("un with RPr After"));
 }
 
-/// A control that shares its start with a regenerated wrapper extending
-/// past its end (here an internal hyperlink around the control and more
-/// text) cannot be written in the natural order; it is widened to
-/// enclose the wrapper, noted, and the part stays well-formed.
+/// A control that shares its start with a link around it and more text stays
+/// where the source has it, in the link (issue #272; it used to be widened
+/// around the whole link).
+#[test]
+fn run_level_sdt_at_the_start_of_a_link_stays_in_the_link() {
+    let body = r#"<w:p><w:hyperlink w:anchor="target"><w:sdt><w:sdtPr><w:id w:val="9"/></w:sdtPr><w:sdtContent><w:r><w:t>inside</w:t></w:r></w:sdtContent></w:sdt><w:r><w:t>linked</w:t></w:r></w:hyperlink><w:r><w:t>tail</w:t></w:r></w:p>"#;
+    let (xml, archive) = open(body);
+    let edited = archive.document.insert_text(at(0, 13), "X");
+    let (bytes, notes) = write_docx_with_notes(&archive, &edited).expect("write");
+    assert_eq!(
+        document_xml_of(&bytes),
+        xml.replacen(">tail<", ">tXail<", 1)
+    );
+    assert!(notes.is_empty(), "{notes:?}");
+}
+
+/// A link put over the second half of a control and the text behind it
+/// crosses the control: that is widened to enclose the link, noted, and the
+/// part stays well-formed.
 #[test]
 fn run_level_sdt_crossing_a_wrapper_is_widened_and_noted() {
-    let body = r#"<w:p><w:hyperlink w:anchor="target"><w:sdt><w:sdtPr><w:id w:val="9"/></w:sdtPr><w:sdtContent><w:r><w:t>inside</w:t></w:r></w:sdtContent></w:sdt><w:r><w:t>linked</w:t></w:r></w:hyperlink><w:r><w:t>tail</w:t></w:r></w:p>"#;
+    let body = r#"<w:p><w:sdt><w:sdtPr><w:id w:val="9"/></w:sdtPr><w:sdtContent><w:r><w:t>inside</w:t></w:r></w:sdtContent></w:sdt><w:r><w:t>linkedtail</w:t></w:r></w:p>"#;
     let (_, archive) = open(body);
-    let edited = archive.document.insert_text(at(0, 13), "X");
+    let mut edited = archive.document.insert_text(at(0, 13), "X");
+    let Some(engine::Block::Paragraph(mut p)) = edited.blocks.get(0).cloned() else {
+        panic!("paragraph");
+    };
+    p.hyperlinks.push(engine::Hyperlink {
+        start: 3,
+        end: 12,
+        target: "#target".into(),
+        attrs: Vec::new(),
+    });
+    edited.blocks.set(0, engine::Block::Paragraph(p));
     let (bytes, notes) = write_docx_with_notes(&archive, &edited).expect("write");
     crate::check_document_xml_well_formed(&bytes).expect("well-formed");
     let out = document_xml_of(&bytes);
     assert!(
         out.contains(
-            r#"<w:sdt><w:sdtPr><w:id w:val="9"/></w:sdtPr><w:sdtContent><w:hyperlink w:anchor="target""#
+            r#"<w:sdt><w:sdtPr><w:id w:val="9"/></w:sdtPr><w:sdtContent><w:r><w:t>ins</w:t></w:r><w:hyperlink w:anchor="target""#
         ),
         "{out}"
     );
