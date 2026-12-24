@@ -491,15 +491,19 @@ impl DocumentTree {
             lines.blocks.push(Block::Paragraph(self.new_paragraph()));
         }
         let text = lines.blocks.len() as u32;
-        let part = |rows: Vector<TableRow>| Block::Table(table.with_rows(rows));
         let mut blocks = Vec::with_capacity(lines.blocks.len() + 2);
         if from > 0 {
-            blocks.push(part(table.rows.part(0..from)));
+            blocks.push(Block::Table(table.with_rows(table.rows.part(0..from))));
         }
         let begin = at + blocks.len() as u32;
         blocks.append(&mut lines.blocks);
         if to < last {
-            blocks.push(part(table.rows.part(to + 1..last + 1)));
+            let rest = table.with_rows(table.rows.part(to + 1..last + 1));
+            /* The place of a table beside the text is the first part's (#1391). */
+            blocks.push(Block::Table(match from > 0 {
+                true => rest.into_flow(),
+                false => rest,
+            }));
         }
         envelope::wrap(&mut blocks, table.body_xml.as_deref());
 

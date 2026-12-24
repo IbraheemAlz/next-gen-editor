@@ -6,7 +6,8 @@
 //! them is not measured). A merged cell the cut goes through goes on in the
 //! second table as a merged cell of its own. At the first row the empty
 //! paragraph comes in front of the whole table. A content control around rows
-//! is not cut.
+//! is not cut. Of a table beside the text the first part keeps the place and
+//! the second stands in the flow, below it (#1391, not measured in Word).
 
 use crate::envelope;
 use crate::table_convert::control_crosses;
@@ -44,7 +45,7 @@ impl DocumentTree {
         let mut blocks = vec![
             Block::Table(table.with_rows(table.rows.part(0..cut))),
             Block::Paragraph(line),
-            Block::Table(table.with_rows(table.rows.part(cut..count))),
+            Block::Table(table.with_rows(table.rows.part(cut..count)).into_flow()),
         ];
         envelope::wrap(&mut blocks, table.body_xml.as_deref());
         let depth = path.steps.len();
