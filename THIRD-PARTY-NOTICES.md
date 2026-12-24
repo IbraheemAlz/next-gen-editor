@@ -99,6 +99,15 @@ no font file is copied.
 The ten Wingdings bullets Word's gallery offers (`WINGDINGS_BULLETS`) are
 this project's own choice of a widely drawn character with the same shape.
 
+## Unicode emoji names
+
+The names in `packages/ui/src/emoji.json` (issue #863: what Insert > Emoji
+offers and what its search finds) are those of the Unicode Consortium's
+`emoji-test.txt` (UTS #51 data files,
+<https://unicode.org/Public/emoji/latest/emoji-test.txt>), under the Unicode
+License V3 printed in the next section. Which emoji are offered, their groups
+and the further search words are this project's own.
+
 ## Unicode CLDR: Arabic month and weekday names
 
 The Arabic month names, weekday names and AM / PM designators in

@@ -115,6 +115,21 @@
     }
 }
 
+/* A notice about the document stands where Word's message bar does: under the
+ * ribbon, never over a button of it. The menus of the ribbon lie over it. */
+.nge-shell > .nge-recovery-banner {
+    position: relative;
+    inset: auto;
+    grid-area: main;
+    justify-self: center;
+    align-self: start;
+    z-index: var(--nge-z-overlay);
+    box-sizing: border-box;
+    width: min(640px, 100% - 2 * var(--nge-space-4));
+    margin-block-start: var(--nge-space-3);
+    transform: none;
+}
+
 .nge-shell__statusbar {
     grid-area: status;
     min-width: 0;

@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { boot, documentText, settle } from './helpers/editor';
+import { boot, documentText, ribbonTool, settle } from './helpers/editor';
 import { caretBox, pixels } from './helpers/images';
 import { readZipEntry } from './helpers/docx';
 
@@ -133,7 +133,7 @@ test('a border set in the border dialog survives a restyle and a save (#432)', a
     test.setTimeout(90_000);
     await boot(page);
     await open(page, 'list_style_numbering.docx', readFileSync(FIXTURE));
-    const borders = page.getByRole('button', { name: 'Paragraph borders' });
+    const borders = await ribbonTool(page, 'Home', 'Paragraph borders');
 
     /* Into "Plain body text": the last paragraph, then one line up. */
     await page.locator(INPUT).focus();

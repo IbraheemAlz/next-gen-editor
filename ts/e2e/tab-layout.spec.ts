@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { boot, settle } from './helpers/editor';
+import { boot, ribbonTool, settle } from './helpers/editor';
 
 /* Tab stops, end to end through the REAL shell:
  *
@@ -66,7 +66,7 @@ async function emptyDocument(
     await page.locator(INPUT).focus();
     await page.keyboard.press('ControlOrMeta+a');
     await page.keyboard.press('Backspace');
-    await page.getByRole('button', { name: direction }).click();
+    await (await ribbonTool(page, 'Home', direction)).click();
     await page.locator(INPUT).focus();
     await settle(page);
 }

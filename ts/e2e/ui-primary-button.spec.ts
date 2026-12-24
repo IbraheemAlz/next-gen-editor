@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { boot } from './helpers/editor';
+import { boot, ribbonTool } from './helpers/editor';
 
 /* Issue #429 - `theme.css` is imported after the component sheets, so the
  * plain `.nge-btn` rule used to beat `.nge-btn--primary` and every dialog's
@@ -7,7 +7,7 @@ import { boot } from './helpers/editor';
  * the class name. */
 test('#429: the Font dialog primary button renders with the primary colour', async ({ page }) => {
     await boot(page);
-    await page.locator('button.nge-font__more').click();
+    await (await ribbonTool(page, 'Home', /^Font dialog/)).click();
     await expect(page.locator('.nge-font-dialog')).toBeVisible();
 
     const apply = page.locator('.nge-dialog__footer button.nge-btn--primary', { hasText: 'Apply' });

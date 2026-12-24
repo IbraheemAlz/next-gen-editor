@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { boot, settle } from './helpers/editor';
+import { boot, ribbonTool, settle } from './helpers/editor';
 import { readZipEntry } from './helpers/docx';
 import { packageMarkers, type ListLine } from './helpers/lists';
 
@@ -52,7 +52,7 @@ async function save(page: Page): Promise<Uint8Array> {
 /** Click a toolbar button, then give the keyboard back to the editor. */
 async function toolbar(page: Page, name: string): Promise<void> {
     await settle(page);
-    await page.getByRole('button', { name, exact: true }).click();
+    await (await ribbonTool(page, 'Home', name)).click();
     await settle(page);
     await page.locator(INPUT).focus();
 }

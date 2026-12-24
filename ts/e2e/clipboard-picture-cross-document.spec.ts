@@ -1,12 +1,13 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot } from './helpers/editor';
 import {
-    GREEN,
-    RED,
     expectPainted,
-    insertPng,
-    waitForImages,
+    GREEN,
     type Img,
+    insertPng,
+    originalSize,
+    RED,
+    waitForImages,
 } from './helpers/images';
 
 /* Issue #579 — a picture crosses the clipboard by its BYTES, through the
@@ -39,7 +40,7 @@ async function prepare(page: Page, text: string): Promise<void> {
         await d({ type: 'SELECT_ALL' });
         await d({ type: 'INSERT_TEXT', at: undefined, text: t });
     }, text);
-    await page.locator('select[aria-label="Image fit mode"]').selectOption('Original');
+    await originalSize(page);
 }
 
 /** Every flavour on the system clipboard: text ones as text, others as

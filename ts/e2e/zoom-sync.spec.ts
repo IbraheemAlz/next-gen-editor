@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, ribbonTool, settle } from './helpers/editor';
+import { ribbonTool, settle } from './helpers/editor';
 
 /* Issue #52 — what shows the zoom mirrors the ENGINE's
    (`SELECTION_CHANGED.zoom`), never a signal of its own: the control in the
