@@ -260,7 +260,7 @@ fn push_table(t: &Table, cut: &TableCutout<'_>, rows: Vec<TableRow>, out: &mut V
     let mut table = Table {
         grid,
         props,
-        rows,
+        rows: rows.into(),
         dirty: true,
         source_xml: None,
         body_xml: None,

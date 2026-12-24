@@ -110,7 +110,7 @@ fn styled() -> DocumentTree {
             }),
             ..TableProperties::default()
         },
-        rows: vec![row; 3],
+        rows: vec![row; 3].into(),
         ..Table::default()
     })]
     .into_iter()

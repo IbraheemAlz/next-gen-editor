@@ -390,7 +390,7 @@ fn an_edit_above_a_large_table_sends_no_table() {
     };
     let table = |rows: Vec<engine::TableRow>| {
         engine::Block::Table(engine::Table {
-            rows,
+            rows: rows.into(),
             ..Default::default()
         })
     };

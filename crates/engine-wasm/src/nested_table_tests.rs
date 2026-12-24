@@ -65,7 +65,7 @@ fn level(i: usize, inner: Option<engine::Table>) -> engine::Table {
             cell_margins: engine::CellMargins::STOCK,
             ..Default::default()
         },
-        rows,
+        rows: rows.into(),
         dirty: true,
         ..Default::default()
     };
@@ -106,7 +106,8 @@ fn plain_tower(depth: usize) -> engine::Table {
             rows: vec![engine::TableRow {
                 cells: vec![cell(blocks)],
                 ..Default::default()
-            }],
+            }]
+            .into(),
             dirty: true,
             ..Default::default()
         });

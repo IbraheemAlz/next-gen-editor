@@ -445,7 +445,8 @@ fn cells_text_boxes_notes_headers_and_footers_go_through_the_door() {
             rows: vec![TableRow {
                 cells: vec![cell],
                 ..Default::default()
-            }],
+            }]
+            .into(),
             ..Default::default()
         })
     };
@@ -514,7 +515,8 @@ fn a_cell_reads_its_table_style() {
                 ..Default::default()
             }],
             ..Default::default()
-        }],
+        }]
+        .into(),
         ..Default::default()
     };
     table.props.table_style_id = Some("Arabic".into());

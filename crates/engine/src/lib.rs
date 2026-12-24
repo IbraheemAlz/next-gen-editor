@@ -55,6 +55,11 @@
 //!   year `1..=9999`, month `1..=12`, day valid for that month (leap
 //!   years included), hour `0..=23`, minute `0..=59`.
 
+/* A table holds rows, which hold cells, which hold tables, each behind a list
+type of its own: more levels than the compiler looks through by default when
+it asks whether a document may go to another thread. */
+#![recursion_limit = "256"]
+
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -7188,7 +7193,11 @@ pub struct Table {
     /// multiple template columns.
     pub grid: Vec<i32>,
     pub props: TableProperties,
-    pub rows: Vec<TableRow>,
+    /// Issue #1071 — every row behind an `Arc` of its own: an edit copies the
+    /// row it changes, and the rest of the table is the very same one, for the
+    /// undo history as for whoever asks which rows changed. Change a row
+    /// through `get_mut`, never by building the list anew.
+    pub rows: Vector<TableRow>,
     /// Phase 3 passthrough mirror: `false` on load, `true` after any
     /// mutation. Writer emits `source_xml` verbatim when clean.
     pub dirty: bool,
@@ -13183,7 +13192,7 @@ impl DocumentTree {
         let mut table = Table {
             grid: Vec::new(),
             props,
-            rows: vec![fresh_row],
+            rows: vec![fresh_row].into(),
             /* Engine-synthesised — no source bytes, fully regenerated on
             save. */
             dirty: true,
@@ -13208,7 +13217,7 @@ impl DocumentTree {
         for (cell, &column) in table.rows[0].cells.iter_mut().zip(&table.grid) {
             cell.props.width = Some(CellWidth::Dxa(column));
         }
-        table.rows = vec![table.rows.remove(0); rows as usize];
+        table.rows = vec![table.rows.remove(0); rows as usize].into();
         /* OOXML mandates a `<w:p>` after every `<w:tbl>` boundary
         (the body's last child must be a paragraph, and so must a cell's).
         Beyond spec compliance, the trailing paragraph is the caret's
@@ -17639,7 +17648,8 @@ mod tests {
                     cells: vec![cell("c"), cell("d")],
                     source_markup: None,
                 },
-            ],
+            ]
+            .into(),
             dirty: true,
             source_xml: None,
             body_xml: None,
@@ -18531,7 +18541,8 @@ mod tests {
                     source_markup: None,
                 }],
                 source_markup: None,
-            }],
+            }]
+            .into(),
             dirty: true,
             source_xml: None,
             body_xml: None,
@@ -18606,7 +18617,8 @@ mod tests {
                 props: RowProperties::default(),
                 cells: vec![cell],
                 source_markup: None,
-            }],
+            }]
+            .into(),
             dirty: true,
             source_xml: None,
             body_xml: None,
@@ -21199,7 +21211,8 @@ mod tests {
             rows: vec![TableRow {
                 cells: vec![default_table_cell(), default_table_cell()],
                 ..Default::default()
-            }],
+            }]
+            .into(),
             ..Default::default()
         };
         let d = DocumentTree::from_blocks(vec![Block::Table(table)]);
@@ -22026,7 +22039,7 @@ mod wire_validation_tests {
     fn table_growth_is_capped() {
         let wide = Table {
             grid: vec![1; MAX_TABLE_COLS as usize],
-            rows: vec![TableRow::default()],
+            rows: vec![TableRow::default()].into(),
             ..Default::default()
         };
         assert!(matches!(

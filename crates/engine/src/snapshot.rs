@@ -678,7 +678,8 @@ mod tests {
                     ..Default::default()
                 }],
                 ..Default::default()
-            }],
+            }]
+            .into(),
             ..Default::default()
         });
         let doc = raw(&DocumentTree::from_blocks([table.clone()]));

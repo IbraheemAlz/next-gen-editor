@@ -397,7 +397,8 @@ mod tests {
                     ..Default::default()
                 }],
                 ..Default::default()
-            }],
+            }]
+            .into(),
             ..Default::default()
         })
     }
@@ -579,7 +580,8 @@ mod tests {
                         },
                     ],
                     ..Default::default()
-                }],
+                }]
+                .into(),
                 ..Default::default()
             }),
             para("e"),

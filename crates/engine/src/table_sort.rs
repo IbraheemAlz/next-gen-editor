@@ -339,7 +339,7 @@ fn markup_around(row: &TableRow) -> Option<&BodyPassthrough> {
 
 /// The envelopes around SEVERAL rows (a content control that holds rows two
 /// to five): they stay around those places while the rows in them move.
-fn shared_envelopes(rows: &[TableRow]) -> HashSet<u32> {
+fn shared_envelopes(rows: &crate::Vector<TableRow>) -> HashSet<u32> {
     let around = |r| markup_around(r).map(|b| (&b.before, &b.after));
     let mut opened = HashSet::new();
     for (before, after) in rows.iter().filter_map(around) {
@@ -455,7 +455,7 @@ impl DocumentTree {
             let mut sorted: Vec<_> = rows.iter().map(|(r, _)| t.rows[*r].clone()).collect();
             let shared = shared_envelopes(&t.rows);
             if !shared.is_empty() {
-                for (row, was) in sorted.iter_mut().zip(&t.rows[first..=last]) {
+                for (row, was) in sorted.iter_mut().zip(t.rows.range(first..=last)) {
                     take_envelopes(row, was, &shared);
                 }
             }

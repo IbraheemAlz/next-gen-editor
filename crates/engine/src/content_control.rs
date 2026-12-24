@@ -790,13 +790,13 @@ fn edge_pos(block: &Block, steps: &mut Vec<PathStep>, last: bool) -> LogicalPos 
         match block {
             Block::Paragraph(p) => break if last { p.text.len() as u32 } else { 0 },
             Block::Table(t) => {
-                let Some((row, r)) = pick(&t.rows, last) else {
+                let Some((row, r)) = pick(t.rows.len(), last, |i| t.rows.get(i)) else {
                     break 0;
                 };
-                let Some((col, c)) = pick(&r.cells, last) else {
+                let Some((col, c)) = pick(r.cells.len(), last, |i| r.cells.get(i)) else {
                     break 0;
                 };
-                let Some((b, next)) = pick(&c.blocks, last) else {
+                let Some((b, next)) = pick(c.blocks.len(), last, |i| c.blocks.get(i)) else {
                     break 0;
                 };
                 steps.push(PathStep::Cell { row, col });
@@ -815,9 +815,9 @@ fn edge_pos(block: &Block, steps: &mut Vec<PathStep>, last: bool) -> LogicalPos 
     pos
 }
 
-fn pick<T>(items: &[T], last: bool) -> Option<(u32, &T)> {
-    let i = if last { items.len().checked_sub(1)? } else { 0 };
-    items.get(i).map(|t| (i as u32, t))
+fn pick<T>(len: usize, last: bool, get: impl FnOnce(usize) -> Option<T>) -> Option<(u32, T)> {
+    let i = if last { len.checked_sub(1)? } else { 0 };
+    get(i).map(|t| (i as u32, t))
 }
 
 /// The envelopes open on one level of the walk: `(id, index in out)`.
@@ -1047,7 +1047,7 @@ fn walk_table<'a>(t: &'a Table, steps: &mut Vec<PathStep>, out: &mut Vec<Found<'
             col: cell as u32,
         });
         let blocks = &t.rows[row].cells[cell].blocks;
-        let Some((b, block)) = pick(blocks, last) else {
+        let Some((b, block)) = pick(blocks.len(), last, |i| blocks.get(i)) else {
             return LogicalPos::new(BlockPath { steps: s }, 0);
         };
         s.push(PathStep::Block(b));

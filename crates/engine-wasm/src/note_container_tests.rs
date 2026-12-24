@@ -84,7 +84,8 @@ fn one_cell_table(p: engine::Paragraph) -> engine::Table {
                 ..Default::default()
             }],
             ..Default::default()
-        }],
+        }]
+        .into(),
         dirty: true,
         ..Default::default()
     }

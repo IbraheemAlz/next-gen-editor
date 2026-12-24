@@ -861,7 +861,8 @@ mod tests {
                     cells: vec![cell_with_text("BL"), cell_with_text("BR")],
                     source_markup: None,
                 },
-            ],
+            ]
+            .into(),
             dirty: true,
             source_xml: None,
             body_xml: None,
@@ -889,7 +890,7 @@ mod tests {
         Table {
             grid: vec![6765, 6765],
             props,
-            rows,
+            rows: rows.into(),
             dirty: true,
             source_xml: None,
             body_xml: None,
@@ -1189,7 +1190,8 @@ mod tests {
                     cells: vec![wide],
                     source_markup: None,
                 },
-            ],
+            ]
+            .into(),
             dirty: true,
             source_xml: None,
             body_xml: None,
@@ -1637,7 +1639,8 @@ mod tests {
                 rows: vec![TableRow {
                     cells,
                     ..Default::default()
-                }],
+                }]
+                .into(),
                 ..Default::default()
             })
         };

@@ -28098,7 +28098,8 @@ mod tests {
                 props: engine::RowProperties::default(),
                 cells,
                 source_markup: None,
-            }],
+            }]
+            .into(),
             dirty: true,
             source_xml: None,
             body_xml: None,
@@ -31367,7 +31368,8 @@ mod tests {
                     source_markup: None,
                 }],
                 source_markup: None,
-            }],
+            }]
+            .into(),
             dirty: true,
             source_xml: None,
             body_xml: None,
@@ -32217,7 +32219,8 @@ mod tests {
                     rows: vec![engine::TableRow {
                         cells: vec![cell],
                         ..Default::default()
-                    }],
+                    }]
+                    .into(),
                     dirty: true,
                     ..Default::default()
                 })],

@@ -127,7 +127,8 @@ fn tile(
                 ..Default::default()
             };
             n
-        ],
+        ]
+        .into(),
         ..Default::default()
     };
     let format = match doc.with_table_style(&id) {

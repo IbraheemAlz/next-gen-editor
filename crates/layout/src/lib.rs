@@ -4,6 +4,9 @@
 //! `LineBox` → `VisualRun` → `PositionedGlyph` — with parent-relative origins.
 //! `layout_paragraph` owns all geometry; the renderer is a pure tree walk.
 
+/* The model of a table asks for it, see `engine`. */
+#![recursion_limit = "256"]
+
 mod bar_tabs;
 pub mod border_paint;
 pub mod boxes;

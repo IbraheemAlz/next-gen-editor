@@ -620,7 +620,7 @@ fn build_table(rows: Vec<RowIn>) -> Table {
             col_band_size: None,
             cell_spacing: None,
         },
-        rows: out_rows,
+        rows: out_rows.into(),
         /* Built by the importer: no source bytes to replay. */
         dirty: true,
         source_xml: None,
