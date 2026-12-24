@@ -542,3 +542,49 @@ fn the_tools_read_the_text_that_shows() {
     assert!(!bold(&e, 0, 6), "all that shows was bold: off");
     assert_eq!(para(&e, 0).style_at(0).vanish, Some(true));
 }
+
+/// Issue #1028 — "no colour" in the highlight menu is a transparent black:
+/// nothing on the page, and nothing black in the file, the copy, the layout
+/// (the canvas and the PDF paint its runs) or the toolbar.
+#[test]
+fn a_removed_highlight_leaves_no_black_bar() {
+    let mut e = engine_with(&["marked word"]);
+    let highlight = |e: &mut Engine, [r, g, b, a]: [u8; 4]| {
+        let attrs = bridge::TextAttrsPatch {
+            bg_color: Some(Color { r, g, b, a }),
+            ..Default::default()
+        };
+        apply(e, Command::ApplyFormatting { range: None, attrs });
+        let Event::SelectionChanged { attrs_at_caret, .. } = e.selection_changed() else {
+            panic!("expected SelectionChanged");
+        };
+        let copied = apply(e, Command::GetSelectionAsClipboard { include_docx: None });
+        let Event::ClipboardPayload { html, .. } = copied else {
+            panic!("expected ClipboardPayload");
+        };
+        let Event::DocumentSaved { bytes, .. } = apply(e, Command::SaveDocx) else {
+            panic!("expected DocumentSaved");
+        };
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("zip");
+        let mut xml = String::new();
+        let mut part = zip.by_name("word/document.xml").expect("part");
+        std::io::Read::read_to_string(&mut part, &mut xml).expect("utf-8");
+        (attrs_at_caret.bg_color, html, xml)
+    };
+    select(&mut e, (0, 0), (0, 6));
+    let (shown, html, xml) = highlight(&mut e, [255, 255, 0, 255]);
+    assert!(shown.is_some() && html.contains("background-color") && xml.contains("FFFF00"));
+    let (shown, html, xml) = highlight(&mut e, [0, 0, 0, 0]);
+    assert_eq!(shown, None);
+    assert!(!html.contains("background-color"), "{html}");
+    assert!(!xml.contains(r#"w:fill="000000""#), "{xml}");
+    assert!(xml.contains(r#"w:fill="auto""#), "{xml}");
+    let pages = e.build_pages(1.0, false, None).expect("lays out").0;
+    for block in pages.iter().flat_map(|p| &p.blocks) {
+        let LayoutBlock::Paragraph(p) = block else {
+            continue;
+        };
+        let mut runs = p.lines.iter().flat_map(|l| &l.runs);
+        assert!(runs.all(|r| r.attrs.bg_color.is_none()));
+    }
+}

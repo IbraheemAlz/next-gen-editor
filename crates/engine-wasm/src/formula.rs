@@ -11,12 +11,12 @@ use std::cell::Cell;
 use std::sync::Arc;
 
 thread_local! {
-    /// A formula was set in the text faces since [`take_face_wanted`].
+    /// [`want_face`] was called since [`take_face_wanted`].
     static FACE_WANTED: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Whether a formula has been laid out without a math face since the last
-/// call: the worker asks after every command and has the shell load one.
+/// Whether a formula was opened or laid out without a math face since the
+/// last call: the worker asks after every command and has the shell load one.
 pub(crate) fn take_face_wanted() -> bool {
     FACE_WANTED.take()
 }

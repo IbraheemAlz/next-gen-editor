@@ -61,7 +61,11 @@ pub(crate) fn push(
         return;
     }
     let seen = sctx.hidden.visible(para);
-    let hidden = if preview.is_some() { &[] } else { seen.hidden() };
+    let hidden: &[(u32, u32)] = if preview.is_some() {
+        &[]
+    } else {
+        seen.hidden()
+    };
     let lines = lines_ended(text, hidden, &para_box);
     let pieces = cut_behind(para_box, &lines);
     let last = pieces.len() - 1;

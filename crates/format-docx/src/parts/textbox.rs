@@ -31,6 +31,7 @@ use crate::schema::measure::{
 };
 use crate::schema::wp_anchor::emit_anchor_open;
 use crate::style_resolver::StyleResolver;
+use crate::writer::text_box_rewritten;
 use engine::{
     Block, FloatAlign, FloatAnchor, FloatOffset, HPosition, HRelativeFrom, InlineKind, Paragraph,
     ShapeOutline, TextBoxStory, TextBoxVAlign, VPosition, VRelativeFrom, WrapKind,
@@ -622,7 +623,7 @@ pub(crate) fn container_xml(
     emit: EmitBlocks<'_>,
 ) -> String {
     if let Some(src) = &story.source_xml {
-        if !story.dirty {
+        if !text_box_rewritten(story) {
             return src.clone();
         }
         if let Some(spliced) = splice_story(src, &story.story_ranges, &story.body, emit) {
@@ -668,7 +669,7 @@ fn splice_story(
 pub(crate) fn has_dirty_text_box(para: &Paragraph) -> bool {
     para.inline_objects
         .iter()
-        .any(|io| matches!(&io.kind, InlineKind::TextBox { story, .. } if story.dirty))
+        .any(|io| matches!(&io.kind, InlineKind::TextBox { story, .. } if text_box_rewritten(story)))
 }
 
 /// Splice every dirty text box's regenerated container into the CLEAN
@@ -686,7 +687,7 @@ pub(crate) fn splice_host(raw: &str, para: &Paragraph, emit: EmitBlocks<'_>) -> 
         else {
             continue;
         };
-        if !story.dirty {
+        if !text_box_rewritten(story) {
             continue;
         }
         let (s, e) = story.host_range?;
@@ -811,7 +812,7 @@ pub(crate) fn blocks_need_wps(blocks: &[Block]) -> bool {
         Block::Paragraph(p) => p.inline_objects.iter().any(|io| match &io.kind {
             InlineKind::TextBox { story, .. } => {
                 story.source_xml.is_none()
-                    || (story.dirty && story.story_ranges.is_empty())
+                    || (text_box_rewritten(story) && story.story_ranges.is_empty())
                     || blocks_need_wps(&story.body)
             }
             _ => false,

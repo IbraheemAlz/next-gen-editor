@@ -434,10 +434,10 @@ fn package(body: &str, family: NsFamily) -> Vec<u8> {
     )]);
     let parts = [
         ("[Content_Types].xml", content_types),
-        ("_rels/.rels", &dot_rels),
-        ("word/document.xml", &document),
-        ("word/styles.xml", &styles),
-        ("word/_rels/document.xml.rels", &doc_rels),
+        ("_rels/.rels", dot_rels.as_str()),
+        ("word/document.xml", document.as_str()),
+        ("word/styles.xml", styles.as_str()),
+        ("word/_rels/document.xml.rels", doc_rels.as_str()),
     ]
     .map(|(name, xml)| (name, to_family(xml, family)));
     zip_entries(

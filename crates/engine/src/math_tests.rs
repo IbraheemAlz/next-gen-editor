@@ -562,6 +562,7 @@ fn a_restored_formula_is_checked() {
             display: true,
             justify: MathJustify::Right,
             nodes,
+            spelled: Spelled::default(),
         }
     };
     let mut lying = vec![deep];
@@ -589,6 +590,31 @@ fn a_restored_formula_is_checked() {
             .collect();
         assert_eq!(restored.linear_text(), runs);
     }
+}
+
+/// A formula's text is spelled once, and that it was is no difference between
+/// two formulas: the layout cache compares and hashes them, a snapshot writes
+/// them, and the fuzzer's fingerprint prints them.
+#[test]
+fn a_formula_spells_its_text_once() {
+    let fresh = formula(&fraction(&t("a+b"), &t("c")));
+    let asked = fresh.clone();
+    assert_eq!(asked.linear_text(), "(a+b)/c");
+    let kept = asked.spelled.0.get().expect("kept").as_ptr();
+    assert_eq!(asked.linear_text(), "(a+b)/c");
+    assert_eq!(asked.spelled.0.get().expect("kept").as_ptr(), kept);
+    assert!(fresh.spelled.0.get().is_none());
+
+    let hash = |f: &MathFormula| {
+        let mut h = std::hash::DefaultHasher::new();
+        f.hash(&mut h);
+        h.finish()
+    };
+    let bytes = |f: &MathFormula| rmp_serde::to_vec_named(f).expect("a formula serializes");
+    assert_eq!(asked, fresh);
+    assert_eq!(hash(&asked), hash(&fresh));
+    assert_eq!(bytes(&asked), bytes(&fresh));
+    assert_eq!(format!("{asked:?}"), format!("{fresh:?}"));
 }
 
 fn paragraph_with(f: MathFormula) -> Paragraph {

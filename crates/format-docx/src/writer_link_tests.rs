@@ -308,6 +308,38 @@ fn an_edited_story_keeps_its_link_and_its_relationship() {
     assert_eq!(addresses(&back), expected());
 }
 
+/// A save without the source package (a recovery that lost it) has none of
+/// its relationships: an untouched link gets a row of its own, in the body, a
+/// table, a text box and a note, and none is left naming a row that is not
+/// there.
+#[test]
+fn a_save_without_the_package_declares_every_link_it_writes() {
+    let p = format!("{}{}", linked(), in_table(&linked()));
+    let mut doc = read_docx(&package(&p, true)).expect("read").document;
+    doc.source_package = None;
+    let saved = save_docx(&doc).expect("save");
+    for (part, links) in [("document", 4), ("footnotes", 2), ("endnotes", 2)] {
+        let xml = entry(&saved, &format!("word/{part}.xml"));
+        let rels = entry(&saved, &format!("word/_rels/{part}.xml.rels"));
+        let ids: Vec<&str> = xml
+            .split("<w:hyperlink r:id=\"")
+            .skip(1)
+            .map(|rest| rest.split('"').next().expect("an id"))
+            .collect();
+        assert_eq!(ids.len(), links, "{part}: {xml}");
+        for id in ids {
+            assert!(rels.contains(&format!("Id=\"{id}\"")), "{part} {id}: {rels}");
+        }
+    }
+    let back = read_docx(&saved).expect("reopen").document;
+    let body: Vec<Block> = back.blocks.iter().cloned().collect();
+    for blocks in [&body[..1], &body[1..], &back.footnote_stories[&1].body] {
+        let p = first_paragraph(blocks);
+        assert_eq!(p.hyperlinks.len(), 1);
+        assert!(p.hyperlinks[0].target.starts_with("https://"));
+    }
+}
+
 /// "Link to Previous" off: the section's own header starts as a copy of the
 /// inherited one. Its markup names rows of the original's rels (links,
 /// pictures, charts), so the new part has every one of them; a link added to

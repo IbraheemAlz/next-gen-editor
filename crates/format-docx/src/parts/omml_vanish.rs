@@ -91,8 +91,8 @@ fn saying(xml: &[u8], word: &str) -> Option<String> {
         "" => String::new(),
         _ => format!("<{name}>{inner}</{name}>"),
     };
-    let format = within("w:rPr", word);
-    let control = within("m:ctrlPr", &format);
+    let formatting = within("w:rPr", word);
+    let control = within("m:ctrlPr", &formatting);
     let rank = |name: &str| rpr_child_rank(name.as_bytes());
     let xml = std::str::from_utf8(xml).ok()?;
     let mut reader = Reader::from_str(xml);
@@ -134,9 +134,9 @@ fn saying(xml: &[u8], word: &str) -> Option<String> {
                         out.push_str(&missing);
                     }
                 }
-                let inner = match name {
+                let inner: &str = match name {
                     "w:rPr" => word,
-                    "m:ctrlPr" => &format,
+                    "m:ctrlPr" => &formatting,
                     /* An object's properties, `<m:ctrlPr>` last. */
                     _ if expected => &control,
                     _ => "",
@@ -153,7 +153,7 @@ fn saying(xml: &[u8], word: &str) -> Option<String> {
                     continue;
                 }
                 match name {
-                    "m:r" | "w:r" | "m:ctrlPr" => due = Some(("w:rPr".into(), format.clone())),
+                    "m:r" | "w:r" | "m:ctrlPr" => due = Some(("w:rPr".into(), formatting.clone())),
                     _ if !inner.is_empty() => owed = Some((name.into(), inner)),
                     "m:mr" => {}
                     _ if object(name.as_bytes()).is_some() => {

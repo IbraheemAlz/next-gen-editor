@@ -3047,6 +3047,12 @@ impl SpanStyle {
         }
     }
 
+    /// The colour behind the text. "No highlight" is a fully transparent
+    /// one: it covers what a style says, and paints nothing.
+    pub fn shading(&self) -> Option<[u8; 4]> {
+        self.bg_color.filter(|&[_, _, _, alpha]| alpha != 0)
+    }
+
     /// Issue #359 — `true` when the run carries `<w:rtl/>` or `<w:cs/>`
     /// (both ride the grab bag): OOXML then formats EVERY character of the
     /// run — Latin digits and punctuation included — with the

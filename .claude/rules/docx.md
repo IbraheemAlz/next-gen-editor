@@ -255,6 +255,18 @@ paths:
   `Choice` and its `Fallback` are never both read. Group space is folded into
   each shape's frame at read time (`chOff` / `chExt`, nested turns and flips),
   guides, paths, stops and shapes are capped, nesting is walked with a bound.
+  - What is written once and read by many (a `<v:shapetype>`, a `dsp:` part)
+    counts against ONE budget per document, `PartScope::again` (the package's
+    size + `MAX_READ_AGAIN`): a new part that objects share is counted there.
+    A group's own units (`GROUP_COORD`) may exceed a page; the drawing that
+    comes out is bounded by `repair_bounds`, last in `lower_object`.
+  - The scan of the bytes knows only the FIRST VML shape of an object, so the
+    size and the anchor of a VML object are `Lowered`'s (#990). A
+    `<v:line>` stands where `from` / `to` say (added to the anchor) and its
+    direction is the style's `flip`. VML leaves zeros out (`from=",9pt"`):
+    read a pair with `shape_vml::places`.
+  - Texts inside texts stop at `MAX_TEXT_BOX_NESTING` here too
+    (`textbox::inside_a_story`), or no snapshot of the document restores.
   - The model is a READ-ONLY view: an object with a drawing is written from
     its source bytes, so a zero-edit save and an edit beside it change nothing
     in it. A resize or a drag patches the extent, the object's own `<a:ext>`
@@ -1599,6 +1611,12 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   is what the clipboard's plain text, the accessibility label and the PDF say.
   HTML carries the bytes too (`engine::html_math`), read back by
   `HtmlTarget::with_formula_reader`.
+- **Hidden text (#857) is the one thing a save changes in a formula's bytes**
+  (`parts/omml_vanish.rs`). In a file every run and every object of the
+  formula says `<w:vanish/>` for itself; in the model the span over the
+  sentinel does. The reader makes the span when all runs agree and leaves
+  hidden runs out of the tree when only some are hidden; the writer rewrites
+  the bytes only when they say something else than the span.
 - No command makes or changes a formula (#898).
 - Harness: `tools/roundtrip` step 155; fixture `test_fixtures::formulas` (its
   document part is committed as text, `formulas_document.xml`, for the golden

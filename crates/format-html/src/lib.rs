@@ -474,7 +474,7 @@ fn build_inline_style(s: &SpanStyle) -> String {
     if let Some(c) = s.color {
         css.push_str(&format!("color:{};", color_to_hex(c)));
     }
-    if let Some(c) = s.bg_color {
+    if let Some(c) = s.shading() {
         css.push_str(&format!("background-color:{};", color_to_hex(c)));
     }
     if let Some(fam) = &s.font_family {
@@ -838,7 +838,7 @@ mod tests {
 
     fn numbered(lines: &[&str]) -> DocumentTree {
         let at = |i: usize| engine::LogicalPos::new(engine::BlockPath::top(i as u32), 0);
-        DocumentTree::from_text(&lines.join("\n")).toggle_list_on_range(
+        DocumentTree::from_paragraphs(lines.iter().map(|l| l.to_string())).toggle_list_on_range(
             at(0),
             at(lines.len() - 1),
             engine::numbering::ListSynthesisKind::Number,

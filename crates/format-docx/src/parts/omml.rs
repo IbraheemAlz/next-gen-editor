@@ -19,7 +19,10 @@ use crate::error::DocxError;
 use crate::opc::well_formed;
 use crate::parts::document::CommentEvent;
 use crate::schema::ct_rpr::{attr_val, fold_rpr_fragment};
-use crate::schema::grab_bag::{NamespaceScope, bound_by_root, capture_subtree, unbound_prefixes};
+use crate::schema::grab_bag::{
+    NamespaceScope, bound_by_root, capture_subtree, fragment_qname, unbound_prefixes,
+};
+use crate::schema::ns_normalize::canonicalize_prefixes;
 use crate::schema::{comment_anchors, family, mce};
 use engine::math::{
     BoxLines, FractionKind, LimitPlace, MAX_MATH_COLUMNS, MathAlphabet, MathArg, MathBlockAlign,
@@ -27,6 +30,7 @@ use engine::math::{
 };
 use engine::{CommentAnchorKind, InlineKind, InlineObject, SpanStyle};
 use quick_xml::events::{BytesStart, Event};
+use quick_xml::name::PrefixDeclaration;
 use quick_xml::reader::Reader;
 use quick_xml::writer::Writer;
 use std::borrow::Cow;
@@ -45,10 +49,39 @@ pub(crate) fn is_formula(name: &[u8]) -> bool {
     matches!(name, b"m:oMath" | b"m:oMathPara")
 }
 
+/// `<x:oMath xmlns:x="…/math">`: a formula that binds another prefix than `m`
+/// itself. (A part whose ROOT does is respelled before it is read,
+/// `schema::ns_normalize`.)
+pub(crate) fn is_self_bound_formula(e: &BytesStart) -> bool {
+    let name = e.name();
+    matches!(name.local_name().as_ref(), b"oMath" | b"oMathPara")
+        && !is_formula(name.as_ref())
+        && e.attributes().flatten().any(|a| {
+            let binds = match a.key.as_namespace_binding() {
+                Some(PrefixDeclaration::Default) => name.prefix().is_none(),
+                Some(PrefixDeclaration::Named(p)) => {
+                    name.prefix().is_some_and(|own| own.as_ref() == p)
+                }
+                None => false,
+            };
+            binds
+                && std::str::from_utf8(&a.value)
+                    .is_ok_and(|uri| family::canonical_prefix_for(uri) == Some("m"))
+        })
+}
+
 /// The object the formula element `xml` is in a paragraph's text, at byte
 /// `at`: what it says, and its bytes. `None` when there is nothing to see in
-/// it (`<m:oMath></m:oMath>`): the caller keeps such an element as markup.
+/// it (`<m:oMath></m:oMath>`), or its names cannot be brought to the prefix
+/// `m`: the caller keeps such an element as markup.
 pub(crate) fn formula_object(at: u32, xml: &[u8], ns: &NamespaceScope) -> Option<InlineObject> {
+    let respelled;
+    let xml: &[u8] = if is_formula(fragment_qname(xml)) {
+        xml
+    } else {
+        respelled = canonicalize_prefixes(xml).ok()?;
+        &respelled
+    };
     let formula = read_formula(xml);
     (!formula.is_blank()).then(|| InlineObject {
         at,

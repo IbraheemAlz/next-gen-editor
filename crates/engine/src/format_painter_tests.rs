@@ -710,3 +710,25 @@ fn a_copied_format_is_held_to_words_bounds() {
     assert_eq!(sizes, [most, None, Some(12.0), most]);
     assert!(p.props.indent.start_twips < i32::MAX);
 }
+
+/// Unshaded text painted over a word its style shades is unshaded; over a
+/// plain one nothing is written.
+#[test]
+fn the_brush_takes_a_styles_shading_off() {
+    let mut d = heading(&doc(&["plain", "word", "text"]), 1);
+    if let Some(s) = d.styles.get_mut("Heading1") {
+        s.run.bg_color = Some([255, 255, 0, 255]);
+    }
+    let shading = |d: &DocumentTree| {
+        let p = para(d, 1);
+        d.resolve_text_style(p.style_id.as_deref(), Some(&p.style_at(0)))
+            .shading()
+    };
+    assert_eq!(shading(&d), Some([255, 255, 0, 255]));
+    let copied = copy(&d, target(0, 0, 3, false));
+    let painted = paint(&d, &copied, target(1, 0, 4, false));
+    assert_eq!(shading(&painted), None);
+    let to = [target(2, 0, 4, false)];
+    let again = d.try_paste_formatting(&to, &copied, &defaults(), FormatReview::default());
+    assert!(again.is_none(), "nothing to change");
+}

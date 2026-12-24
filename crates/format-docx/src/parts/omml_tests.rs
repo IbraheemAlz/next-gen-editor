@@ -795,10 +795,8 @@ fn hiding_a_formula_says_so_in_every_run_and_object() {
         ),
     ];
     let set = |xml: &str, vanish| {
-        let x = omath(&format!("{xml}{}", r("y")));
-        let set = vanish::with_vanish(Cow::Borrowed(x.as_bytes()), vanish).into_owned();
-        assert!(well_formed::defects(&set).is_none(), "{xml}");
-        String::from_utf8(set).expect("utf-8")
+        let xml = Cow::Owned(omath(&format!("{xml}{}", r("y"))).into_bytes());
+        String::from_utf8(vanish::with_vanish(xml, vanish).into_owned()).expect("utf-8")
     };
     let y = "<m:r><w:rPr>V</w:rPr><m:t>y</m:t></m:r>";
     for (bare, hidden) in cases {

@@ -396,6 +396,28 @@ fn no_character_of_words_vanishes() {
     assert!(glyphs(&b).all(|(_, g)| g.id != 0), "{b:?}");
 }
 
+/// "Cambria Math" names letters with serifs, not the default family.
+#[test]
+fn words_in_cambria_math_have_serifs() {
+    let faces = HashMap::from([
+        face(
+            "liberation",
+            include_bytes!("../../../../ts/public/fonts/LiberationSans-Regular.ttf"),
+        ),
+        face(
+            "caladea",
+            include_bytes!("../../../../ts/public/fonts/Caladea-Regular.ttf"),
+        ),
+    ]);
+    let xml = omml::words("if").replace(
+        "<m:t",
+        "<w:rPr><w:rFonts w:ascii=\"Cambria Math\" w:hAnsi=\"Cambria Math\"/></w:rPr><m:t",
+    );
+    let fonts = FontStack::from_faces(faces, "liberation");
+    let b = set_in(&fonts, &omml::inline(&xml), 0.0);
+    assert_eq!(face_of(&b, 'f'), "caladea");
+}
+
 /// A brace over wide content is put together from parts. It stands as close
 /// to the content as one that is a single glyph.
 #[test]

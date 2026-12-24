@@ -2055,7 +2055,7 @@ pub(crate) fn parse_document_xml_with_events(
                     (`parts::omml`), not runs to walk. Between two blocks,
                     where the schema allows one too, it stays markup; so
                     does one with nothing in it. */
-                    n if omml::is_formula(n)
+                    n if (omml::is_formula(n) || omml::is_self_bound_formula(&e))
                         && (at_block_level || p_start_byte.is_some())
                         && !in_ppr
                         && !in_rpr =>

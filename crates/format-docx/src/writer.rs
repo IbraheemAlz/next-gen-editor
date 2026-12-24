@@ -3505,6 +3505,7 @@ fn xfrm_attrs(framing: &engine::ImageFraming) -> String {
 /// unmodified.
 fn emit_paragraph(para: &Paragraph, out: &mut String, hyperlink_rel_map: &LinkIds) {
     if !para.dirty
+        && (source_bytes_trusted() || !links::has_external_link(para))
         && let Some(raw) = &para.source_xml
     {
         /* Source bytes are valid UTF-8 — they came out of a well-formed
@@ -3707,6 +3708,7 @@ fn emit_block(block: &Block, out: &mut String, hyperlink_rel_map: &LinkIds) {
 
 fn emit_table(t: &Table, out: &mut String, hyperlink_rel_map: &LinkIds) {
     if !t.dirty
+        && !links::names_a_lost_row(t.rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.blocks))
         && let Some(raw) = &t.source_xml
     {
         /* Source bytes captured by the Phase 5 PR 1 parser — already
@@ -6318,10 +6320,17 @@ fn written_notes(kind: engine::NoteKind, doc: &DocumentTree) -> Vec<(i32, &engin
     notes
 }
 
+/// `true` when a text box is not written with its source bytes: its story
+/// was edited, or they name a relationship this save does not have.
+pub(crate) fn text_box_rewritten(story: &engine::TextBoxStory) -> bool {
+    story.dirty || links::names_a_lost_row(&story.body)
+}
+
 /// The source bytes an untouched note is written with; `None` when it is
 /// regenerated.
 fn note_source(story: &engine::NoteStory) -> Option<&[u8]> {
-    story.source_xml.as_deref().filter(|_| !story.dirty)
+    let kept = !story.dirty && !links::names_a_lost_row(&story.body);
+    story.source_xml.as_deref().filter(|_| kept)
 }
 
 /// Phase 3 (#39) — smallest positive N such that `word/{prefix}N.xml`

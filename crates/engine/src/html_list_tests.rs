@@ -12,7 +12,7 @@ fn at(i: u32) -> LogicalPos {
 }
 
 fn doc(lines: &[&str]) -> DocumentTree {
-    DocumentTree::from_text(&lines.join("\n"))
+    DocumentTree::from_paragraphs(lines.iter().map(|l| l.to_string()))
 }
 
 fn numbered(lines: &[&str]) -> DocumentTree {

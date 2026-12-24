@@ -1878,9 +1878,9 @@ impl Engine {
         }
     }
 
-    /// Issue #858 — whether a formula was laid out in the text faces since
-    /// the last call: no loaded face has a `MATH` table
-    /// (`Event::MathFontWanted`).
+    /// Issue #858 — whether a formula was opened or laid out since the last
+    /// call while no loaded face has a `MATH` table (`Event::MathFontWanted`).
+    /// Ask after [`Self::drain_missing_glyphs`], which reads the document.
     pub fn take_math_font_wanted(&self) -> bool {
         formula::take_face_wanted()
     }
@@ -36692,6 +36692,10 @@ mod page_marks_tests;
 /// Issue #860 — the commands that set them (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod page_marks_command_tests;
+
+/// Issues #860 / #1007 — the same commands over a real package or a layout.
+#[cfg(test)]
+mod page_marks_edit_tests;
 /// Issue #191 — cropped, turned and mirrored pictures from the opened file to
 /// the display list, the PDF, the reported rects and the saved file.
 #[cfg(test)]

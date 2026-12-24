@@ -1037,6 +1037,10 @@ hard failure so CI catches a new loop instead of a silent recovery.
   of ECMA-376's `presetShapeDefinitions.xml` as guide formulas;
   `shape_geometry.rs` is the ONE evaluator (also of `a:custGeom`). Never write
   a preset as code. An unknown name draws its rectangle.
+- **A resize shows what the save writes** (`Drawing::on_resize`): a shape and a
+  group are stretched; a drawing canvas grows around its shapes, as in Word
+  (the canvas itself is the first of them, painted or not); SmartArt keeps its
+  size, because a save does not scale its `dsp:` part (#1030).
 - **A drawing is painted at the size of `<wp:extent>`** (`layout::fitted`
   scales the shapes, never their line widths), THEN turned about its centre;
   the line is as high as the extent, and a turned shape may lie over its

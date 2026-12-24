@@ -107,8 +107,8 @@ struct CopiedParagraph {
 
 /// `style` with every formatting property spelled: a size and a font no
 /// level names from `defaults` (what layout falls back to), an unset on/off
-/// property as off, no underline, the baseline, black. Only the formatting:
-/// no character style, language or unmodeled child.
+/// property as off, no underline, the baseline, black, no highlight. Only the
+/// formatting: no character style, language or unmodeled child.
 fn spelled(defaults: &SpanStyle, style: SpanStyle) -> SpanStyle {
     let mut s = style;
     s.font_size = s.font_size.or(defaults.font_size);
@@ -139,6 +139,9 @@ fn spelled(defaults: &SpanStyle, style: SpanStyle) -> SpanStyle {
     s.advanced.position_half_pt.get_or_insert(0);
     s.underline.get_or_insert(UnderlineStyle::None);
     s.vert_align.get_or_insert(VertAlign::Baseline);
+    if s.shading().is_none() {
+        s.bg_color = Some([0; 4]);
+    }
     if s.color.is_none() && s.color_theme.is_none() {
         s.color = Some([0, 0, 0, 255]);
     }

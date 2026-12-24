@@ -276,6 +276,9 @@ pub enum Event {
     },
 
     /* Document */
+    /// File > New / Close left a blank document. Broadcast ahead of the reply
+    /// to `CloseDocument`, a `SelectionChanged` no listener can tell from a
+    /// click's.
     DocumentClosed,
     PdfExported {
         #[serde(with = "serde_bytes")]
@@ -931,12 +934,12 @@ pub enum Event {
         emoji: String,
     },
 
-    /// Issue #858 — the page holds a formula and no loaded face is made for
-    /// formulas (none has a `MATH` table), so it is set in the text faces:
-    /// the shell loads its math face (`fonts.json` `math`). Broadcast
-    /// unsolicited on `subscribe()` (like `CanvasContext`; never a reply,
-    /// never produced by `Engine::apply`); once the face has loaded the
-    /// worker paints the page again.
+    /// Issue #858 — the document holds a formula, on whatever page, and no
+    /// loaded face is made for formulas (none has a `MATH` table), so it is
+    /// set in the text faces: the shell loads its math face (`fonts.json`
+    /// `math`) and has the page painted again. Broadcast unsolicited on
+    /// `subscribe()` like [`Event::MissingGlyphs`]: right after it and ahead
+    /// of the reply, so whoever awaits the command can wait for the face.
     MathFontWanted,
 }
 

@@ -56,6 +56,15 @@ pub(super) fn has_external_link(p: &Paragraph) -> bool {
     p.hyperlinks.iter().any(is_external)
 }
 
+/// `true` when source bytes that hold these `blocks` name a row nothing
+/// declares: the `r:id` of a link is a row of the source package's rels, and
+/// a save without that package (a recovery that lost it, a fragment for the
+/// clipboard) has none of them. They are written from the model then, each
+/// link with a row of its own.
+pub(super) fn names_a_lost_row<'a>(blocks: impl IntoIterator<Item = &'a Block>) -> bool {
+    !super::source_bytes_trusted() && any_paragraph(blocks, &has_external_link)
+}
+
 fn is_external(h: &Hyperlink) -> bool {
     !h.target.starts_with('#')
 }
@@ -67,9 +76,10 @@ fn is_external(h: &Hyperlink) -> bool {
 /// A paragraph is regenerated when it was edited, when it has no (readable)
 /// source bytes, when a comment endpoint must be spliced into it (issue #282:
 /// the splice diffs against the regenerated paragraph), when a splice of a
-/// text box it anchors is refused, and always under the regeneration probe
-/// (issue #384). Listing the links of a paragraph that is replayed after all
-/// costs nothing: its source ids are still good.
+/// text box it anchors is refused, when the save has no source package to
+/// declare its ids ([`names_a_lost_row`]), and always under the regeneration
+/// probe (issue #384). Listing the links of a paragraph that is replayed after
+/// all costs nothing: its source ids are still good.
 pub(super) fn regenerated_links<'a>(
     blocks: impl IntoIterator<Item = &'a Block>,
     plan: Option<&comment_anchors::CommentPlan>,
@@ -83,6 +93,7 @@ pub(super) fn regenerated_links<'a>(
             match b {
                 Block::Paragraph(p) => {
                     let replayed = !p.dirty
+                        && (super::source_bytes_trusted() || !has_external_link(p))
                         && p.source_xml
                             .as_deref()
                             .is_some_and(|x| std::str::from_utf8(x).is_ok())
@@ -94,7 +105,7 @@ pub(super) fn regenerated_links<'a>(
                     }
                     for o in &p.inline_objects {
                         if let InlineKind::TextBox { story, .. } = &o.kind
-                            && (story.dirty || story.source_xml.is_none())
+                            && (super::text_box_rewritten(story) || story.source_xml.is_none())
                         {
                             walk(&story.body, plan, out);
                         }

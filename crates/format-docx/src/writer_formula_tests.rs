@@ -337,6 +337,46 @@ fn a_comment_inside_a_formula_is_its_own() {
     assert!(xml.contains(&run("x")), "{xml}");
 }
 
+/// A formula that binds a prefix of its own is a formula all the same, and an
+/// edit next to it does not lose it. One whose names cannot be respelled
+/// (its attributes lean on the root's `m`) is not shown, and not lost either.
+#[test]
+fn a_formula_under_another_prefix_survives_an_edit() {
+    let math = crate::parts::omml::NS_MATH;
+    let formula = inline(&fraction("lin", &run("x"), &run("2")));
+    let respelled = |prefix: &str| {
+        formula
+            .replace("<m:", &format!("<{prefix}"))
+            .replace("</m:", &format!("</{prefix}"))
+    };
+    let own = respelled("x:")
+        .replace(" m:val", " x:val")
+        .replacen('>', &format!(" xmlns:x=\"{math}\">"), 1);
+    let unnamed = respelled("").replacen('>', &format!(" xmlns=\"{math}\">"), 1);
+    let source = docx_with_formulas(&format!(
+        "<w:p>{}{own}</w:p><w:p>{}{unnamed}</w:p>",
+        text("a "),
+        text("b ")
+    ));
+    let archive = read_docx(&source).expect("read");
+    assert_eq!(saved(&archive, &archive.document), document_xml_of(&source));
+    let doc = &archive.document;
+    assert_eq!(
+        formulas(doc.nth_paragraph(0).expect("p")),
+        [(2, "x/2".to_owned())]
+    );
+    let doc = doc
+        .insert_text(at(0, 1), "X")
+        .insert_text(at(1, 1), "X");
+    let xml = saved(&archive, &doc);
+    assert!(xml.contains(&unnamed), "{xml}");
+    let back = read_docx(&write_docx(&archive, &doc).expect("write")).expect("reread");
+    assert_eq!(
+        formulas(back.document.nth_paragraph(0).expect("p")),
+        [(3, "x/2".to_owned())]
+    );
+}
+
 /// `doc` with a formula from the clipboard behind the first two characters.
 fn with_pasted(doc: &DocumentTree, xml: &str) -> DocumentTree {
     let mut object = crate::pasted_formula(xml).expect("formula");
