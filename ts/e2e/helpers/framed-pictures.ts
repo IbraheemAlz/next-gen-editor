@@ -40,6 +40,8 @@ export type Framed = Img & {
     frame_y: number;
     rotation_deg: number;
     floating: boolean;
+    /** How the text runs around a floating one. */
+    wrap?: string;
     framing?: {
         crop_left?: number;
         crop_top?: number;

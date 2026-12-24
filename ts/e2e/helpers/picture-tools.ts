@@ -1,12 +1,42 @@
-import { expect, type Page } from '@playwright/test';
-import { settle } from './editor';
+import { expect, type Locator, type Page } from '@playwright/test';
+import { ribbonTool, settle, type RibbonTab } from './editor';
 
-/* The picture's own controls through the real mouse (issue #853): the bar
- * above the picture, the black crop handles, the rotation handle. */
+/* The picture's own controls through the real mouse (issues #853 / #137): the
+ * ribbon's Picture tab, "Layout options" beside the picture, the black crop
+ * handles, the rotation handle. */
 
-export const bar = (page: Page) => page.getByRole('toolbar', { name: 'Picture', exact: true });
-export const tool = (page: Page, name: string) =>
-    bar(page).getByRole('button', { name, exact: true });
+const IN_ROTATE_MENU = [
+    'Rotate right 90°',
+    'Rotate left 90°',
+    'Flip horizontal',
+    'Flip vertical',
+];
+
+/** A tool of the selected picture, within reach: a turn or a flip is a row of
+ *  the Rotate menu, which is opened. */
+export async function tool(
+    page: Page,
+    name: string,
+    tab: RibbonTab = 'Picture',
+): Promise<Locator> {
+    if (!IN_ROTATE_MENU.includes(name)) return ribbonTool(page, tab, name);
+    await (await ribbonTool(page, tab, 'Rotate')).click();
+    return page.getByRole('menuitem', { name, exact: true });
+}
+export const layoutOptions = (page: Page) => page.getByRole('button', { name: 'Layout options' });
+
+/** The rows of the one open wrap menu, and the name of the checked one. */
+export const wrapRow = (page: Page, name: string) =>
+    page.getByRole('menuitemradio', { name, exact: true });
+export const wrapNow = (page: Page) => page.getByRole('menuitemradio', { checked: true });
+
+/** Word's Wrap Text, from the ribbon. */
+export async function wrapText(page: Page, name: string, tab?: RibbonTab): Promise<void> {
+    await (await tool(page, 'Wrap Text', tab)).click();
+    await wrapRow(page, name).click();
+    await expect(page.getByRole('menu')).toHaveCount(0);
+    await settle(page);
+}
 export const cropLayer = (page: Page) => page.locator('.image-crop');
 export const undoButton = (page: Page) => page.getByRole('button', { name: 'Undo', exact: true });
 
@@ -52,7 +82,7 @@ export async function pull(
 
 /** Presses "Crop" and waits until the picture itself stands in the layer. */
 export async function startCrop(page: Page): Promise<void> {
-    await tool(page, 'Crop').click();
+    await (await tool(page, 'Crop')).click();
     await expect(cropLayer(page)).toBeVisible();
     await expect(page.locator('.image-crop__picture img')).toHaveCSS('visibility', 'visible');
 }

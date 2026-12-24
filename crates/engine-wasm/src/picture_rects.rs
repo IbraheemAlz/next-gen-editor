@@ -64,13 +64,17 @@ pub(crate) fn collect_table(
                     idx: cell.content_offset + i as u32,
                 });
                 match content {
-                    LayoutBlock::Paragraph(p) => collect_paragraph_image_rects(
-                        p,
-                        content_x,
-                        content_y,
-                        &BridgeBlockPath { steps },
-                        out,
-                    ),
+                    LayoutBlock::Paragraph(p) => {
+                        let start = out.len();
+                        let column = (content_x, content_x);
+                        let path = BridgeBlockPath { steps };
+                        collect_paragraph_image_rects(p, column, content_y, &path, out);
+                        /* Issue #1100 - what floats in a table inside a table
+                        is not laid out. */
+                        for im in &mut out[start..] {
+                            im.can_float = level == 0;
+                        }
+                    }
                     LayoutBlock::Table(inner) => collect_table(
                         inner,
                         &steps,
@@ -120,7 +124,8 @@ pub(crate) fn collect_note(
                 }
                 match block {
                     LayoutBlock::Paragraph(p) => {
-                        collect_paragraph_image_rects(p, x, y, &BridgeBlockPath::top(idx), out);
+                        let path = BridgeBlockPath::top(idx);
+                        collect_paragraph_image_rects(p, (x, x), y, &path, out);
                     }
                     LayoutBlock::Table(t) => collect_table(
                         t,
@@ -134,6 +139,9 @@ pub(crate) fn collect_note(
         }
     }
     for im in &mut out[start..] {
+        /* Issue #137 - in a note everything stands in the line of text, as in
+        Word: a note has no page of its own to float on. */
+        im.can_float = false;
         im.story_area = Some(note.area);
         im.story_rid = note.rid.to_string();
     }

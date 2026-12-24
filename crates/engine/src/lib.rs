@@ -119,7 +119,7 @@ mod picture_edit;
 markup says about it. */
 mod object_props;
 pub use object_props::AltText;
-pub use picture_edit::PictureFrameChange;
+pub use picture_edit::{PictureFrameChange, PictureWrap};
 /// Issue #825 — how a counter is spelled (letters, Roman numerals, words), once.
 mod counter_format;
 pub use counter_format::{MAX_LETTER_COUNTER, PageNumFormat};
@@ -11885,28 +11885,15 @@ impl DocumentTree {
         wrap: WrapKind,
         behind_doc: bool,
     ) -> Self {
-        self.try_set_floating_image_wrap_at(path, at, wrap, behind_doc)
+        let floats = self.paragraph_at_path(path).is_some_and(|p| {
+            let mut objects = p.inline_objects.iter();
+            objects.any(|io| io.at == at && io.is_floating())
+        });
+        let wrap = PictureWrap::Floating { wrap, behind_doc };
+        floats
+            .then(|| self.try_set_picture_wrap_at(path, at, wrap, (0, 0)))
+            .flatten()
             .unwrap_or_else(|| self.clone())
-    }
-
-    /// Issue #812 — [`Self::set_floating_image_wrap_at`], `None` when the
-    /// picture already wraps that way.
-    pub fn try_set_floating_image_wrap_at(
-        &self,
-        path: &BlockPath,
-        at: u32,
-        wrap: WrapKind,
-        behind_doc: bool,
-    ) -> Option<Self> {
-        self.try_edit_picture_at(path, at, |io| {
-            edit_anchor(io, |anchor| {
-                if anchor.wrap != wrap {
-                    anchor.wrap = wrap;
-                    anchor.wrap_xml = None;
-                }
-                anchor.behind_doc = matches!(wrap, WrapKind::None) && behind_doc;
-            })
-        })
     }
 
     /// Issue #83 — the text box anchored at byte `at` of the paragraph
