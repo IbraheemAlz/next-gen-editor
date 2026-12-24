@@ -8,7 +8,7 @@ use super::*;
 use rustybuzz::ttf_parser::{Face, GlyphId, OutlineBuilder};
 use std::sync::Arc;
 
-const VERSE: &str = "الْحَمْدُ رَبِّ الْعَالَمِينَ، شُكْرًا جِدًّا";
+const VERSE: &str = "الْحَمْدُ رَبِّ الْعَالَمِينَ، شُكْرًا جِدًا";
 
 fn in_face<'a>(face: &'a str, text: &'a str) -> Para<'a> {
     Para {
