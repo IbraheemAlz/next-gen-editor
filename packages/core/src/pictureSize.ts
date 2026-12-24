@@ -1,12 +1,15 @@
 /**
- * Issue #1368 — how large a picture is, read out of its file. The browser says it
+ * Issue #1368 — how large a photo is, read out of its file. The browser says it
  * too, but only by decoding every pixel: most of a second and 48 MB for a photo of
  * a phone, and fifty of them one after the other before the first is on the page.
  *
- * Only a file that is WHOLE is believed. All four formats say how long their parts
- * are, so one that was cut off on its way shows it, and a PNG has a checksum on
- * every part. Whatever is not whole, or could be read in two ways, has no size
- * here: `createImageBitmap` is asked as before, and it refuses what is damaged.
+ * Only a file the browser WILL decode is believed: one that is whole from end to
+ * end, and whose tables are as the format wants them. Everything else has no size
+ * here, `createImageBitmap` is asked as before, and it refuses what is damaged. A
+ * PNG has a checksum on every part. A JPEG has none, but a decoder puts up with
+ * damage in the picture's data and gives up only on its tables and marks. GIF and
+ * WebP are not read: of damaged ones that look whole, browsers refuse one in four,
+ * and only decoding tells which.
  *
  * Every read may end outside the file (it is `undefined` or `NaN` then, and no
  * comparison with that is true), and every step goes forward.
@@ -25,24 +28,14 @@ const MAX_PARTS = 100_000;
 /** The size of the picture as a browser shows it (a photo that says it was taken
  *  upright stands upright), or `undefined`: ask the browser. */
 export function pictureSizeOf(bytes: Uint8Array, mime: string): PixelSize | undefined {
-    const size = READERS[mime]?.(bytes);
+    const size = mime === 'image/jpeg' ? jpeg(bytes) : mime === 'image/png' ? png(bytes) : undefined;
     if (!size || !(size.width > 0 && size.height > 0)) return undefined;
     return size.width * size.height <= MAX_PIXELS ? size : undefined;
 }
 
-type Reader = (b: Uint8Array) => PixelSize | undefined;
-
-const READERS: Record<string, Reader | undefined> = {
-    'image/jpeg': jpeg,
-    'image/png': png,
-    'image/gif': gif,
-    'image/webp': webp,
-};
-
 const be16 = (b: Uint8Array, at: number): number => b[at]! * 0x100 + b[at + 1]!;
 const be32 = (b: Uint8Array, at: number): number => be16(b, at) * 0x10000 + be16(b, at + 2);
 const le16 = (b: Uint8Array, at: number): number => b[at]! + b[at + 1]! * 0x100;
-const le24 = (b: Uint8Array, at: number): number => le16(b, at) + b[at + 2]! * 0x10000;
 const le32 = (b: Uint8Array, at: number): number => le16(b, at) + le16(b, at + 2) * 0x10000;
 const name = (b: Uint8Array, at: number, length = 4): string =>
     String.fromCharCode(...b.subarray(at, at + length));
@@ -50,7 +43,9 @@ const name = (b: Uint8Array, at: number, length = 4): string =>
 /** JPEG (ITU T.81): segments with a length, and behind each `SOS` the picture's
  *  data, in which `FF` stands only before `00` or a restart mark. */
 function jpeg(b: Uint8Array): PixelSize | undefined {
-    let size: PixelSize | undefined;
+    /** The numbers of the tables so far: `q0`…, `d0`… (DC codes), `a0`… (AC). */
+    const tables = new Set<string>();
+    let frame: Frame | undefined;
     let turned: boolean | undefined;
     let scans = 0;
     let at = 2;
@@ -60,25 +55,29 @@ function jpeg(b: Uint8Array): PixelSize | undefined {
         while (b[at + 1] === 0xff) at++;
         const mark = b[at + 1]!;
         if (mark === 0xd9) {
-            if (!size || scans === 0) return undefined;
-            return turned ? { width: size.height, height: size.width } : size;
+            if (!frame || scans === 0) return undefined;
+            const { width, height } = frame;
+            return turned ? { width: height, height: width } : { width, height };
         }
-        const length = be16(b, at + 2);
-        if (!(length >= 2 && at + 2 + length <= b.length)) return undefined;
-        if (mark >= 0xc0 && mark <= 0xcf && mark !== 0xc4 && mark !== 0xc8 && mark !== 0xcc) {
-            /* Baseline, extended, progressive, 8 bits, grey, colour or CMYK: what
-               browsers decode. */
-            const known = mark <= 0xc2 && b[at + 4] === 8 && [1, 3, 4].includes(b[at + 9]!);
-            if (size || !known) return undefined;
-            size = { width: be16(b, at + 7), height: be16(b, at + 5) };
-        } else if (mark === 0xe1 && name(b, at + 4) === 'Exif') {
-            const plain = turned === undefined && name(b, at + 8, 2) === '\0\0';
-            const way = plain ? exifTurn(b.subarray(at + 10, at + 2 + length)) : undefined;
+        const end = at + 2 + be16(b, at + 2);
+        if (!(end >= at + 4 && end <= b.length)) return undefined;
+        const data = b.subarray(at + 4, end);
+        at = end;
+        if (mark === 0xdb && !quantTables(data, tables)) return undefined;
+        if (mark === 0xc4 && !codeTables(data, tables)) return undefined;
+        if (mark >= 0xc0 && mark <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(mark)) {
+            if (frame) return undefined;
+            frame = frameOf(data, mark);
+            if (!frame) return undefined;
+        }
+        if (mark === 0xe1 && name(data, 0) === 'Exif') {
+            const plain = turned === undefined && name(data, 4, 2) === '\0\0';
+            const way = plain ? exifTurn(data.subarray(6)) : undefined;
             if (way === undefined) return undefined;
             turned = way >= 5;
         }
-        at += 2 + length;
         if (mark !== 0xda) continue;
+        if (!frame || !scanFits(data, frame, tables)) return undefined;
         scans++;
         for (at = b.indexOf(0xff, at); at >= 0; at = b.indexOf(0xff, at + 2)) {
             const next = b[at + 1]!;
@@ -87,6 +86,94 @@ function jpeg(b: Uint8Array): PixelSize | undefined {
         if (at < 0) return undefined;
     }
     return undefined;
+}
+
+interface Frame extends PixelSize {
+    progressive: boolean;
+    /** Its colours: their numbers, and the quantization table of each. */
+    colours: Map<number, number>;
+}
+
+/** The head of the picture: baseline, extended or progressive, 8 bits; grey, three
+ *  colours or CMYK. That is what browsers decode. */
+function frameOf(data: Uint8Array, mark: number): Frame | undefined {
+    const count = data[5]!;
+    if (mark > 0xc2 || data[0] !== 8 || ![1, 3, 4].includes(count)) return undefined;
+    if (data.length !== 6 + 3 * count) return undefined;
+    const colours = new Map<number, number>();
+    const across: number[] = [];
+    const down: number[] = [];
+    for (let at = 6; at < data.length; at += 3) {
+        colours.set(data[at]!, data[at + 2]!);
+        across.push(data[at + 1]! >> 4);
+        down.push(data[at + 1]! & 15);
+    }
+    /** How coarse a colour is, as a whole part of the finest. */
+    const fits = (sides: number[]): boolean => {
+        const most = Math.max(...sides);
+        return most <= 4 && sides.every((s) => s > 0 && most % s === 0);
+    };
+    if (colours.size !== count || !fits(across) || !fits(down)) return undefined;
+    return { height: be16(data, 1), width: be16(data, 3), progressive: mark === 0xc2, colours };
+}
+
+/** `DQT`: per table a byte with its number, and 64 values of one or two bytes. */
+function quantTables(data: Uint8Array, tables: Set<string>): boolean {
+    let at = 0;
+    while (at < data.length) {
+        const [wide, number] = [data[at]! >> 4, data[at]! & 15];
+        if (wide > 1 || number > 3) return false;
+        tables.add(`q${number}`);
+        at += 1 + 64 * (wide + 1);
+    }
+    return at === data.length;
+}
+
+/** `DHT`: per table a byte with its number, how many codes there are of 1 to 16
+ *  bits, and what each stands for. No code is all ones (T.81, C.2). */
+function codeTables(data: Uint8Array, tables: Set<string>): boolean {
+    let at = 0;
+    while (at < data.length) {
+        const [kind, number] = [data[at]! >> 4, data[at]! & 15];
+        let codes = 0;
+        let free = 1;
+        for (let bits = 1; bits <= 16; bits++) {
+            const more = data[at + bits]!;
+            codes += more;
+            free = free * 2 - more;
+            if (!(free > 0)) return false;
+        }
+        const values = data.subarray(at + 17, at + 17 + codes);
+        if (kind > 1 || number > 3 || codes > 256) return false;
+        if (kind === 0 && values.some((v) => v > 15)) return false;
+        tables.add(`${kind === 0 ? 'd' : 'a'}${number}`);
+        at += 17 + codes;
+    }
+    return at === data.length;
+}
+
+/** `SOS`: which colours the data behind it are of, with which tables, and of a
+ *  progressive picture which part of them. */
+function scanFits(data: Uint8Array, frame: Frame, tables: Set<string>): boolean {
+    const count = data[0]!;
+    if (!(count >= 1 && count <= 4) || data.length !== 4 + 2 * count) return false;
+    const [first, last, step] = [data[1 + 2 * count]!, data[2 + 2 * count]!, data[3 + 2 * count]!];
+    const [before, now] = [step >> 4, step & 15];
+    if (frame.progressive) {
+        const part = first === 0 ? last === 0 : first <= last && last <= 63 && count === 1;
+        if (!part || now > 13 || (before !== 0 && before !== now + 1)) return false;
+    } else if (first !== 0 || last !== 63 || step !== 0) {
+        return false;
+    }
+    for (let at = 1; at <= 2 * count; at += 2) {
+        const quant = frame.colours.get(data[at]!);
+        const codes = data[at + 1]!;
+        const wanted = [`q${quant}`];
+        if (!frame.progressive || (first === 0 && before === 0)) wanted.push(`d${codes >> 4}`);
+        if (!frame.progressive || first > 0) wanted.push(`a${codes & 15}`);
+        if (wanted.some((table) => !tables.has(table))) return false;
+    }
+    return true;
 }
 
 /** Which way up the photo is, 1 (as it is stored) to 8; from 5 on it lies on its
@@ -146,71 +233,4 @@ function crc32(b: Uint8Array, from: number, to: number): number {
     let c = 0xffffffff;
     for (let i = from; i < to; i++) c = crcTable[(c ^ b[i]!) & 0xff]! ^ (c >>> 8);
     return (c ^ 0xffffffff) >>> 0;
-}
-
-/** GIF 89a: the screen, then extensions and frames up to the end mark. */
-function gif(b: Uint8Array): PixelSize | undefined {
-    const [width, height] = [le16(b, 6), le16(b, 8)];
-    const colours = (flags: number): number => (flags & 0x80 ? 6 << (flags & 7) : 0);
-    /** Behind data in blocks of a length each; an empty one ends them. */
-    const behind = (at: number): number => {
-        while (b[at]! > 0) at += b[at]! + 1;
-        return at + 1;
-    };
-    let frames = 0;
-    let at = 13 + colours(b[10]!);
-    for (let part = 0; part < MAX_PARTS; part++) {
-        if (b[at] === 0x3b) return frames > 0 ? { width, height } : undefined;
-        if (b[at] === 0x21) {
-            at = behind(at + 2);
-        } else if (b[at] === 0x2c) {
-            /* A first frame that is larger than the screen makes that larger. */
-            const [right, bottom] = [le16(b, at + 1) + le16(b, at + 5), le16(b, at + 3) + le16(b, at + 7)];
-            if (frames++ === 0 && !(right <= width && bottom <= height)) return undefined;
-            at = behind(at + 11 + colours(b[at + 9]!));
-        } else {
-            return undefined;
-        }
-    }
-    return undefined;
-}
-
-/** WebP: a RIFF file whose chunks hold the picture, and with more than that in it
- *  a head of its own (`VP8X`), which has to agree with the picture. */
-function webp(b: Uint8Array): PixelSize | undefined {
-    const end = 8 + le32(b, 4);
-    if (!(end <= b.length)) return undefined;
-    let head: PixelSize | undefined;
-    let picture: PixelSize | undefined;
-    let at = 12;
-    for (let part = 0; part < MAX_PARTS && at < end; part++) {
-        const data = at + 8;
-        const length = le32(b, at + 4);
-        if (!(data + length <= end)) return undefined;
-        const kind = name(b, at);
-        if (kind === 'VP8X') {
-            head = { width: le24(b, data + 4) + 1, height: le24(b, data + 7) + 1 };
-        } else if (kind === 'VP8 ' || kind === 'VP8L') {
-            if (picture) return undefined;
-            picture = kind === 'VP8L' ? lossless(b, data) : lossy(b, data);
-            if (!picture) return undefined;
-        } else if (kind === 'ANMF' || kind === 'EXIF') {
-            /* It moves, or it may say that it lies on its side. */
-            return undefined;
-        }
-        at = data + length + (length % 2);
-    }
-    const same = !head || (head.width === picture?.width && head.height === picture.height);
-    return same ? picture : undefined;
-}
-
-function lossy(b: Uint8Array, at: number): PixelSize | undefined {
-    if ((b[at]! & 1) !== 0 || name(b, at + 3, 3) !== '\x9d\x01\x2a') return undefined;
-    return { width: le16(b, at + 6) & 0x3fff, height: le16(b, at + 8) & 0x3fff };
-}
-
-function lossless(b: Uint8Array, at: number): PixelSize | undefined {
-    const bits = le32(b, at + 1);
-    if (b[at] !== 0x2f || !(bits < 0x20000000)) return undefined;
-    return { width: (bits & 0x3fff) + 1, height: ((bits >>> 14) & 0x3fff) + 1 };
 }

@@ -82,9 +82,11 @@ describe('reading them', () => {
             asked.push(blob.size);
             throw new Error('decode');
         });
+        const codes = (kind: number) => [0xff, 0xc4, 0, 20, kind, 1, ...Array<number>(15).fill(0), 1];
+        const tables = [0xff, 0xdb, 0, 67, 0, ...Array<number>(64).fill(1), ...codes(0), ...codes(0x10)];
         const frame = [0xff, 0xc0, 0, 11, 8, 0, 30, 0, 40, 1, 1, 0x11, 0];
         const scan = [0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0, 1, 2, 3];
-        const whole = Uint8Array.from([0xff, 0xd8, ...frame, ...scan, 0xff, 0xd9]);
+        const whole = Uint8Array.from([0xff, 0xd8, ...tables, ...frame, ...scan, 0xff, 0xd9]);
         const { pictures, leftOut } = await readPictures([
             file('whole.jpg', whole),
             file('cut-off.jpg', whole.slice(0, -1)),

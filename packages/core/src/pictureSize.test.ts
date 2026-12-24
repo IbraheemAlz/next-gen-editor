@@ -1,5 +1,5 @@
-/* Issue #1368 — the size of a picture out of its file, without decoding it: only
- * of a file that is whole, and never another size than the browser's. The files
+/* Issue #1368 — the size of a photo out of its file, without decoding it: only of
+ * a file the browser decodes, and never another size than the browser's. The files
  * are built here byte by byte. */
 import { describe, expect, it } from 'vitest';
 import { pictureSizeOf } from './pictureSize';
@@ -8,14 +8,22 @@ const text = (s: string): number[] => [...s].map((c) => c.charCodeAt(0));
 const be = (n: number, bytes: number): number[] =>
     Array.from({ length: bytes }, (_, i) => Math.floor(n / 256 ** (bytes - 1 - i)) % 256);
 const le = (n: number, bytes: number): number[] => be(n, bytes).reverse();
+const zeros = (n: number): number[] => Array<number>(n).fill(0);
 const file = (...parts: number[][]): Uint8Array => Uint8Array.from(parts.flat());
 
 /* ---- JPEG ---- */
 const segment = (mark: number, data: number[]): number[] => [0xff, mark, ...be(data.length + 2, 2), ...data];
-const frame = (w: number, h: number, mark = 0xc0, bits = 8, parts = 3): number[] =>
-    segment(mark, [bits, ...be(h, 2), ...be(w, 2), parts, ...Array<number>(parts * 3).fill(0)]);
+/** A table of 64 numbers, and a table of codes: `kind` 0 is DC, 1 is AC. */
+const quant = (number = 0): number[] => segment(0xdb, [number, ...Array<number>(64).fill(1)]);
+const codes = (kind: number, number = 0, values = [1, 2]): number[] =>
+    segment(0xc4, [kind * 16 + number, 0, values.length, ...zeros(14), ...values]);
+const TABLES = [...quant(), ...codes(0), ...codes(1)];
+const frame = (w: number, h: number, mark = 0xc0, bits = 8, colours = [1, 2, 3]): number[] =>
+    segment(mark, [bits, ...be(h, 2), ...be(w, 2), colours.length, ...colours.flatMap((c) => [c, 0x11, 0])]);
 /** The picture's data: `FF` stands in it before 00 and before a restart mark. */
-const scan = [...segment(0xda, [1, 1, 0, 0, 63, 0]), 1, 2, 0xff, 0, 3, 0xff, 0xd3, 4, 0xff, 0];
+const scanOf = (part = [0, 63, 0], colour = 1, tables = 0): number[] =>
+    [...segment(0xda, [1, colour, tables, ...part]), 1, 2, 0xff, 0, 3, 0xff, 0xd3, 4, 0xff, 0];
+const scan = scanOf();
 const START = [0xff, 0xd8];
 const END = [0xff, 0xd9];
 const jfif = segment(0xe0, [...text('JFIF\0'), 1, 1, 0, 0, 1, 0, 1, 0, 0]);
@@ -31,7 +39,7 @@ const exif = (way: number, { little = false, type = 3, tags = 1 } = {}): number[
     const tiff = [text(little ? 'II*\0' : 'MM\0*'), n(8, 4), n(entries.length, 2), ...entries, n(0, 4)];
     return segment(0xe1, [...text('Exif\0\0'), ...tiff.flat()]);
 };
-const jpeg = (...parts: number[][]): Uint8Array => file(START, ...parts, scan, END);
+const jpeg = (...parts: number[][]): Uint8Array => file(START, TABLES, ...parts, scan, END);
 
 /* ---- PNG ---- */
 const crc = (data: number[]): number => {
@@ -51,38 +59,19 @@ const png = (...chunks: number[][]): Uint8Array => file(text('\x89PNG\r\n\x1a\n'
 const idat = chunk('IDAT', [1, 2, 3, 4]);
 const iend = chunk('IEND', []);
 
-/* ---- GIF ---- */
-const picture = (w: number, h: number, left = 0): number[] =>
-    [0x2c, ...le(left, 2), 0, 0, ...le(w, 2), ...le(h, 2), 0x80, ...Array<number>(6).fill(9), 2, 3, 7, 7, 7, 1, 0x3b, 0];
-const gif = (w: number, h: number, ...parts: number[][]): Uint8Array =>
-    file(text('GIF89a'), le(w, 2), le(h, 2), [0x81, 0, 0], Array<number>(12).fill(5), ...parts);
-const wait = [0x21, 0xf9, 4, 0, 10, 0, 0, 0];
-
-/* ---- WebP ---- */
-const riff = (...chunks: number[][]): Uint8Array =>
-    file(text('RIFF'), le(chunks.flat().length + 4, 4), text('WEBP'), ...chunks);
-const part = (name: string, data: number[]): number[] =>
-    [...text(name), ...le(data.length, 4), ...data, ...(data.length % 2 ? [0] : [])];
-const lossy = (w: number, h: number): number[] =>
-    part('VP8 ', [0x10, 0, 0, 0x9d, 0x01, 0x2a, ...le(w, 2), ...le(h, 2), 1, 2, 3]);
-const lossless = (w: number, h: number): number[] =>
-    part('VP8L', [0x2f, ...le(w - 1 + (h - 1) * 0x4000, 4), 1, 2]);
-const head = (w: number, h: number, flags = 0): number[] =>
-    part('VP8X', [flags, 0, 0, 0, ...le(w - 1, 3), ...le(h - 1, 3)]);
-
 const size = (width: number, height: number) => ({ width, height });
 
 /** Whole files of every kind, and the size each says. */
 const WHOLE: [string, string, Uint8Array, { width: number; height: number }][] = [
     ['a JPEG', 'image/jpeg', jpeg(jfif, frame(4000, 3000)), size(4000, 3000)],
-    ['a progressive JPEG', 'image/jpeg', file(START, frame(640, 480, 0xc2), scan, scan, END), size(640, 480)],
+    [
+        'a progressive JPEG',
+        'image/jpeg',
+        file(START, TABLES, frame(640, 480, 0xc2), scanOf([0, 0, 1]), scanOf([1, 63, 0]), scanOf([0, 0, 0x10]), END),
+        size(640, 480),
+    ],
     ['a photo on its side', 'image/jpeg', jpeg(exif(6), frame(4000, 3000)), size(3000, 4000)],
     ['a PNG', 'image/png', png(ihdr(1920, 1080), idat, idat, iend), size(1920, 1080)],
-    ['a GIF', 'image/gif', gif(300, 200, wait, picture(300, 200), [0x3b]), size(300, 200)],
-    ['a GIF that moves', 'image/gif', gif(300, 200, picture(300, 200), wait, picture(20, 20, 290), [0x3b]), size(300, 200)],
-    ['a WebP', 'image/webp', riff(lossy(800, 600)), size(800, 600)],
-    ['a lossless WebP', 'image/webp', riff(lossless(16384, 1)), size(16384, 1)],
-    ['a WebP with a head', 'image/webp', riff(head(801, 601, 0x20), part('ICCP', [1, 2, 3]), lossless(801, 601)), size(801, 601)],
 ];
 
 describe('the size of a picture out of its file', () => {
@@ -130,14 +119,46 @@ describe('the size of a picture out of its file', () => {
             jpeg(frame(40, 30, 0xc3)),
             jpeg(frame(40, 30, 0xc9)),
             jpeg(frame(40, 30, 0xc0, 12)),
-            jpeg(frame(40, 30, 0xc0, 8, 2)),
+            jpeg(frame(40, 30, 0xc0, 8, [1, 2])),
+            jpeg(frame(40, 30, 0xc0, 8, [1, 1, 3])),
             jpeg(frame(40, 0)),
             jpeg(frame(40, 30), frame(50, 30)),
             jpeg(jfif),
-            file(START, frame(40, 30), END),
-            file(START, frame(40, 30), scan, [0xff, 0x48, 1, 2, 3], END),
+            file(START, TABLES, frame(40, 30), END),
+            file(START, TABLES, frame(40, 30), scan, [0xff, 0x48, 1, 2, 3], END),
         ];
         for (const [i, bytes] of asked.entries()) expect(pictureSizeOf(bytes, 'image/jpeg'), `${i}`).toBeUndefined();
+    });
+
+    it('a JPEG whose tables are missing or impossible is left to the browser', () => {
+        const of = (...parts: number[][]) => pictureSizeOf(file(START, ...parts, END), 'image/jpeg');
+        const picture = frame(40, 30);
+        expect(of(quant(), codes(0), codes(1), picture, scan)).toEqual(size(40, 30));
+        /* A picture's data need the tables they name, and before them. */
+        expect(of(codes(0), codes(1), picture, scan)).toBeUndefined();
+        expect(of(quant(), codes(1), picture, scan)).toBeUndefined();
+        expect(of(quant(), codes(0), picture, scan)).toBeUndefined();
+        expect(of(TABLES, picture, scanOf([0, 63, 0], 1, 0x10))).toBeUndefined();
+        expect(of(TABLES, picture, scanOf([0, 63, 0], 9))).toBeUndefined();
+        expect(of(TABLES, scan, picture)).toBeUndefined();
+        const impossible = [
+            quant(4),
+            segment(0xdb, [0, 1, 2]),
+            codes(2),
+            codes(0, 4),
+            codes(0, 0, [1, 16]),
+            /* Three codes of one bit, and four of two: more than there are. */
+            segment(0xc4, [0, 3, ...zeros(15), 1, 2, 3]),
+            segment(0xc4, [0, 0, 4, ...zeros(14), 1, 2, 3, 4]),
+            segment(0xc4, [0, 0, 2, ...zeros(14), 1]),
+        ];
+        for (const [i, table] of impossible.entries()) expect(of(TABLES, table, picture, scan), `${i}`).toBeUndefined();
+        /* The parts of a progressive picture, and none of another one. */
+        expect(of(TABLES, picture, scanOf([0, 0, 0]))).toBeUndefined();
+        const slow = frame(40, 30, 0xc2);
+        for (const part of [[0, 63, 0], [5, 2, 0], [1, 64, 0], [0, 0, 0x31], [0, 0, 0x0e]]) {
+            expect(of(TABLES, slow, scanOf(part)), `${part}`).toBeUndefined();
+        }
     });
 
     it('one changed bit anywhere in a PNG is seen', () => {
@@ -151,24 +172,12 @@ describe('the size of a picture out of its file', () => {
         for (const chunks of odd) expect(pictureSizeOf(png(...chunks), 'image/png')).toBeUndefined();
     });
 
-    it('a GIF or WebP whose parts do not agree is left to the browser', () => {
-        expect(pictureSizeOf(gif(300, 200, picture(200, 200, 101), [0x3b]), 'image/gif')).toBeUndefined();
-        expect(pictureSizeOf(gif(300, 200, [0x3b]), 'image/gif')).toBeUndefined();
-        const asked = [
-            riff(head(800, 600), lossy(400, 300)),
-            riff(head(800, 600)),
-            riff(head(800, 600, 0x08), lossy(800, 600), part('EXIF', [1, 2])),
-            riff(head(800, 600, 0x02), part('ANMF', [1, 2])),
-            riff(lossy(800, 600), lossy(800, 600)),
-            riff(part('VP8 ', [0x11, 0, 0, 0x9d, 0x01, 0x2a, 1, 0, 1, 0])),
-        ];
-        for (const [i, bytes] of asked.entries()) expect(pictureSizeOf(bytes, 'image/webp'), `${i}`).toBeUndefined();
-    });
-
     it('a size nobody can decode, no size, and another kind of file', () => {
         expect(pictureSizeOf(png(ihdr(60_000, 60_000), idat, iend), 'image/png')).toBeUndefined();
         expect(pictureSizeOf(png(ihdr(0, 30), idat, iend), 'image/png')).toBeUndefined();
-        expect(pictureSizeOf(png(ihdr(4, 3), idat, iend), 'image/tiff')).toBeUndefined();
+        for (const mime of ['image/gif', 'image/webp', 'image/tiff', '__proto__']) {
+            expect(pictureSizeOf(png(ihdr(4, 3), idat, iend), mime), mime).toBeUndefined();
+        }
         expect(pictureSizeOf(new Uint8Array(), 'image/jpeg')).toBeUndefined();
     });
 
@@ -182,7 +191,5 @@ describe('the size of a picture out of its file', () => {
         expect(pictureSizeOf(many([0xff, 0xe0, 0, 2], START), 'image/jpeg')).toBeUndefined();
         expect(pictureSizeOf(many([0xff], START), 'image/jpeg')).toBeUndefined();
         expect(pictureSizeOf(many(chunk('tEXt', []), [...png(ihdr(4, 3))]), 'image/png')).toBeUndefined();
-        expect(pictureSizeOf(many([0x21, 0xfe, 0], [...gif(4, 3)]), 'image/gif')).toBeUndefined();
-        expect(pictureSizeOf(many([1, 9], [...gif(4, 3), 0x21, 0xfe]), 'image/gif')).toBeUndefined();
     });
 });
