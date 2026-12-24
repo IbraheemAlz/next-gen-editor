@@ -28,8 +28,10 @@
 use crate::opc::part_names::{PartNames, resolve_part_target};
 use crate::opc::relationships::parse_relationships;
 use crate::opc::rows::RelIds;
-use engine::{Block, DocumentTree, InlineKind};
+use engine::drawing::{Drawing, ShapeFill};
+use engine::{Block, DocumentTree, InlineKind, InlineObject};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::Arc;
 
 pub(crate) const IMAGE_REL_TYPE: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
@@ -97,22 +99,30 @@ pub(crate) fn media_extension_and_type(content_type: &str) -> (&'static str, &'s
 /// picture carrying a `media_key` was resolved by the reader against its
 /// own part's rels, so its relationship and media part already exist in
 /// the package: only pictures whose `rel_id` IS their media key (engine-
-/// inserted, or a pre-#188 snapshot) are candidates.
+/// inserted, or a pre-#188 snapshot) are candidates. Issue #581 — so are
+/// the pictures of a drawing that has no source bytes.
 fn collect_image_refs(blocks: &[Block], out: &mut BTreeSet<String>) {
     for b in blocks {
         match b {
             Block::Paragraph(p) => {
                 for io in &p.inline_objects {
-                    match &io.kind {
-                        InlineKind::Image {
-                            rel_id,
-                            media_key: None,
-                            ..
-                        } if !rel_id.is_empty() => {
-                            out.insert(rel_id.clone());
+                    if let InlineKind::Image {
+                        rel_id,
+                        media_key: None,
+                        ..
+                    } = &io.kind
+                        && !rel_id.is_empty()
+                    {
+                        out.insert(rel_id.clone());
+                    }
+                    if let InlineKind::TextBox { story, .. } = &io.kind {
+                        collect_image_refs(&story.body, out);
+                    }
+                    if let Some(drawing) = minted_drawing(io) {
+                        out.extend(drawing.media_keys().map(str::to_string));
+                        for story in drawing.stories() {
+                            collect_image_refs(&story.body, out);
                         }
-                        InlineKind::TextBox { story, .. } => collect_image_refs(&story.body, out),
-                        _ => {}
                     }
                 }
             }
@@ -127,9 +137,19 @@ fn collect_image_refs(blocks: &[Block], out: &mut BTreeSet<String>) {
     }
 }
 
+/// The drawing of an object that is written from it: one without source
+/// bytes, which would name their pictures by the ids of their own package.
+fn minted_drawing(io: &InlineObject) -> Option<&Drawing> {
+    let source = match &io.kind {
+        InlineKind::TextBox { story, .. } => story.source_xml.is_some(),
+        _ => io.source_xml.is_some(),
+    };
+    io.drawing.as_deref().filter(|_| !source)
+}
+
 /// `(story part, image ids it references)` for every part the writer can
 /// emit: the body, each referenced header / footer, both note parts.
-fn image_refs_by_part(doc: &DocumentTree) -> Vec<(StoryPart, BTreeSet<String>)> {
+pub(crate) fn image_refs_by_part(doc: &DocumentTree) -> Vec<(StoryPart, BTreeSet<String>)> {
     let mut out = Vec::new();
     let body: Vec<Block> = doc.blocks.iter().cloned().collect();
     let mut ids = BTreeSet::new();
@@ -263,6 +283,7 @@ fn rename_in_blocks(blocks: &mut [Block], renames: &BTreeMap<String, String>) {
         match b {
             Block::Paragraph(p) => {
                 for io in &mut p.inline_objects {
+                    let minted = minted_drawing(io).is_some();
                     match &mut io.kind {
                         InlineKind::Image { rel_id, .. } => {
                             if let Some(new) = renames.get(rel_id.as_str()) {
@@ -273,6 +294,19 @@ fn rename_in_blocks(blocks: &mut [Block], renames: &BTreeMap<String, String>) {
                             rename_in_blocks(&mut story.body, renames)
                         }
                         _ => {}
+                    }
+                    if let Some(drawing) = io.drawing.as_mut().filter(|_| minted) {
+                        let drawing = Arc::make_mut(drawing);
+                        for shape in &mut drawing.shapes {
+                            if let ShapeFill::Picture { key, .. } = &mut shape.fill
+                                && let Some(new) = renames.get(key.as_str())
+                            {
+                                *key = new.clone();
+                            }
+                        }
+                        for story in drawing.stories_mut() {
+                            rename_in_blocks(&mut story.body, renames);
+                        }
                     }
                 }
             }

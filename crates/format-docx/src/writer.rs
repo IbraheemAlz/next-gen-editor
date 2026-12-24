@@ -79,6 +79,9 @@ mod part_edit;
 #[path = "writer_numbering.rs"]
 mod numbering;
 
+/// Issues #578 / #581 — a drawing without source bytes, written from its model.
+#[path = "writer_drawing.rs"]
+mod drawing;
 /// Issues #60 / #242 / #285 — the relationships of the links a save writes.
 #[path = "writer_links.rs"]
 mod links;
@@ -3203,13 +3206,25 @@ fn emit_inline_object(
                 emit_blocks(blocks, o, hyperlink_rel_map);
             };
             open_source_run(style, src, out);
-            out.push_str(&crate::parts::textbox::container_xml(
-                *width_emu,
-                *height_emu,
-                obj.anchor.as_deref(),
-                story,
-                &emit_story,
-            ));
+            /* Issue #578 — a box an importer made that is more than a plain
+            rectangle: its shape, or the group it stands in. */
+            let drawn = obj
+                .drawing
+                .as_deref()
+                .filter(|_| story.source_xml.is_none())
+                .and_then(|d| {
+                    let size = (*width_emu, *height_emu);
+                    drawing::drawing_xml(d, size, obj.anchor.as_deref(), Some(story), &emit_story)
+                });
+            out.push_str(&drawn.unwrap_or_else(|| {
+                crate::parts::textbox::container_xml(
+                    *width_emu,
+                    *height_emu,
+                    obj.anchor.as_deref(),
+                    story,
+                    &emit_story,
+                )
+            }));
             out.push_str("</w:r>");
         }
         InlineKind::Image {
@@ -3254,12 +3269,23 @@ fn emit_inline_object(
             }
             if rel_id.is_empty() {
                 /* A shape changed in a way the patch cannot express (a wrap,
-                VML: issue #941) keeps its old bytes. No picture and no bytes (a
-                pre-#119 snapshot, or a fragment the part root could not
-                bind): nothing to write. */
-                if let Some(bytes) = obj.source_xml.as_deref() {
+                VML: issue #941) keeps its old bytes. One that never had any
+                (issue #581, an importer's) is written from its model. No
+                picture, no bytes and no drawing (a pre-#119 snapshot, or a
+                fragment the part root could not bind): nothing to write. */
+                let emit_story = |blocks: &[Block], o: &mut String| {
+                    emit_blocks(blocks, o, hyperlink_rel_map);
+                };
+                let xml = match obj.source_xml.as_deref() {
+                    Some(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
+                    None => obj.drawing.as_deref().and_then(|d| {
+                        let size = (*width_emu, *height_emu);
+                        drawing::drawing_xml(d, size, obj.anchor.as_deref(), None, &emit_story)
+                    }),
+                };
+                if let Some(xml) = xml {
                     open_source_run(style, src, out);
-                    out.push_str(&String::from_utf8_lossy(bytes));
+                    out.push_str(&xml);
                     out.push_str("</w:r>");
                 }
                 return;
@@ -5572,29 +5598,48 @@ fn write_docx_raw(
         referencing part), keyed by the part's rels entry name, plus one
         `<Default Extension>` per extension the package does not type. */
         let mut media_rels_rows: BTreeMap<String, Vec<NewRel<'_>>> = BTreeMap::new();
+        use crate::media_plan::StoryPart;
+        let rels_name_of = |part: &StoryPart| match part {
+            StoryPart::Body => Some(names.main_rels.to_string()),
+            StoryPart::Header(rid) | StoryPart::Footer(rid) => hf_new_parts
+                .iter()
+                .find(|(r, ..)| r == rid)
+                .map(|(_, part_name, ..)| part_name.clone())
+                .or_else(|| {
+                    existing_rels.by_id(rid).map(|rel| {
+                        crate::opc::archive::resolve_in_package(
+                            &archive.other_entries,
+                            names.main.as_str(),
+                            &rel.target,
+                        )
+                    })
+                })
+                .map(|part_name| hf_part_rels_name(&part_name)),
+            StoryPart::Footnotes => Some(hf_part_rels_name(names.footnotes.as_str())),
+            StoryPart::Endnotes => Some(hf_part_rels_name(names.endnotes.as_str())),
+        };
+        /* Issue #581 — a package made from the tree alone declares its
+        pictures in the MAIN part's rels only (`build_doc_rels`): a header, a
+        footer or a note that shows one needs the row in its own. */
+        if !source_bytes_trusted() {
+            for (part, ids) in crate::media_plan::image_refs_by_part(doc) {
+                let rels_name = rels_name_of(&part).filter(|_| part != StoryPart::Body);
+                let Some(rels_name) = rels_name else { continue };
+                for row in existing_rels.items.iter().filter(|r| ids.contains(&r.id)) {
+                    let rows = media_rels_rows.entry(rels_name.clone()).or_default();
+                    rows.push(NewRel {
+                        id: row.id.clone().into(),
+                        rel_type: fam(crate::media_plan::IMAGE_REL_TYPE),
+                        target: row.target.clone().into(),
+                        external: false,
+                        named: true,
+                    });
+                }
+            }
+        }
         for m in &media_plan.new_media {
             for part in &m.parts {
-                use crate::media_plan::StoryPart;
-                let rels_name = match part {
-                    StoryPart::Body => Some(names.main_rels.to_string()),
-                    StoryPart::Header(rid) | StoryPart::Footer(rid) => hf_new_parts
-                        .iter()
-                        .find(|(r, ..)| r == rid)
-                        .map(|(_, part_name, ..)| part_name.clone())
-                        .or_else(|| {
-                            existing_rels.by_id(rid).map(|rel| {
-                                crate::opc::archive::resolve_in_package(
-                                    &archive.other_entries,
-                                    names.main.as_str(),
-                                    &rel.target,
-                                )
-                            })
-                        })
-                        .map(|part_name| hf_part_rels_name(&part_name)),
-                    StoryPart::Footnotes => Some(hf_part_rels_name(names.footnotes.as_str())),
-                    StoryPart::Endnotes => Some(hf_part_rels_name(names.endnotes.as_str())),
-                };
-                if let Some(rels_name) = rels_name {
+                if let Some(rels_name) = rels_name_of(part) {
                     media_rels_rows.entry(rels_name).or_default().push(NewRel {
                         id: m.rel_id.as_str().into(),
                         rel_type: fam(crate::media_plan::IMAGE_REL_TYPE),
@@ -6221,6 +6266,18 @@ fn hf_part_rels_name(part_entry: &str) -> String {
     }
 }
 
+/// `xmlns:wps` on a part's root, when a text box of `blocks` is written from
+/// its model (`parts::textbox::synthesize` relies on the root for it).
+fn push_wps_binding<'a>(blocks: impl IntoIterator<Item = &'a Block>, root: &mut String) {
+    use crate::parts::textbox::{NS_WPS, blocks_need_wps};
+    if blocks
+        .into_iter()
+        .any(|b| blocks_need_wps(std::slice::from_ref(b)))
+    {
+        root.push_str(&format!(" xmlns:wps=\"{NS_WPS}\""));
+    }
+}
+
 /// Phase 3 (#39) — serialize one header/footer story into a complete
 /// `word/headerN.xml` / `word/footerN.xml` part. The root element picks
 /// its OWN xmlns variant by scanning the part's paragraphs — a header
@@ -6232,7 +6289,10 @@ fn build_hf_xml(
     hyperlink_rel_map: &LinkIds,
     root_attrs: &[(String, String)],
 ) -> Vec<u8> {
-    let has_image = any_paragraph(blocks, &paragraph_has_image);
+    /* Issue #83 — a text box is DrawingML too, and one without source bytes
+    needs `wps` (as in the main part). */
+    let has_image = any_paragraph(blocks, &paragraph_has_image)
+        || crate::parts::textbox::blocks_have_text_box(blocks);
     let has_link = any_paragraph(blocks, &has_external_link);
     let tag = if header { "w:hdr" } else { "w:ftr" };
     let mut out = String::with_capacity(512);
@@ -6251,6 +6311,7 @@ fn build_hf_xml(
              \u{20}xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"\
              \u{20}xmlns:wp14=\"http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing\"",
         ));
+        push_wps_binding(blocks, &mut out);
     } else if has_link {
         out.push_str(&fam(
             " xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"",
@@ -6302,7 +6363,10 @@ fn build_notes_xml(
     };
     let stories = doc.note_stories(kind);
     let bodies = || written.iter().flat_map(|(_, s)| &s.body);
-    let has_image = any_paragraph(bodies(), &paragraph_has_image);
+    let has_text_box = written
+        .iter()
+        .any(|(_, s)| crate::parts::textbox::blocks_have_text_box(&s.body));
+    let has_image = has_text_box || any_paragraph(bodies(), &paragraph_has_image);
     let has_link = any_paragraph(bodies(), &has_external_link);
     let mut out = String::with_capacity(1024);
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n");
@@ -6318,6 +6382,7 @@ fn build_notes_xml(
              \u{20}xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"\
              \u{20}xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"",
         ));
+        push_wps_binding(bodies(), &mut out);
     } else if has_link {
         out.push_str(&fam(
             " xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"",

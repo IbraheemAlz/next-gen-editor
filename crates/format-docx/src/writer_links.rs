@@ -104,9 +104,14 @@ pub(super) fn regenerated_links<'a>(
                         out.extend(p.hyperlinks.iter().filter(|h| is_external(h)));
                     }
                     for o in &p.inline_objects {
-                        if let InlineKind::TextBox { story, .. } = &o.kind
-                            && (super::text_box_rewritten(story) || story.source_xml.is_none())
-                        {
+                        let from_model = match &o.kind {
+                            InlineKind::TextBox { story, .. } => {
+                                super::text_box_rewritten(story) || story.source_xml.is_none()
+                            }
+                            /* Issue #581 — the texts of a drawing. */
+                            _ => o.source_xml.is_none(),
+                        };
+                        for story in o.stories().filter(|_| from_model) {
                             walk(&story.body, plan, out);
                         }
                     }

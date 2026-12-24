@@ -344,42 +344,14 @@ impl Vml<'_> {
                 Some((fraction(x).unwrap_or(0.0), fraction(y).unwrap_or(0.0)))
             });
             let (x, y) = at.unwrap_or((0.0, 0.0));
-            return ShapeFill::Gradient(Box::new(ShapeGradient {
-                stops: vec![(0, second), (FULL_SCALE, first)],
-                run: GradientRun::Radial {
-                    x: (x * FULL_SCALE as f64) as i64,
-                    y: (y * FULL_SCALE as f64) as i64,
-                },
-            }));
+            return ShapeFill::Gradient(Box::new(gradient_around(first, second, x, y)));
         }
-        /* The colours run from the bottom up, turned counter-clockwise by
-        `angle`; `focus` is where the second colour stands. */
-        let angle = d.number("angle").unwrap_or(0).rem_euclid(360);
+        let angle = d.number("angle").unwrap_or(0);
         let focus = d
             .attr("focus")
             .and_then(|f| f.trim().trim_end_matches('%').parse::<f64>().ok())
-            .unwrap_or(0.0)
-            .clamp(-100.0, 100.0);
-        let stops = match focus as i64 {
-            0 => vec![(0, second), (FULL_SCALE, first)],
-            100 | -100 => vec![(0, first), (FULL_SCALE, second)],
-            f => {
-                let at = f.rem_euclid(100) * FULL_SCALE / 100;
-                let (edge, middle) = if f > 0 {
-                    (first, second)
-                } else {
-                    (second, first)
-                };
-                vec![(0, edge), (at, middle), (FULL_SCALE, edge)]
-            }
-        };
-        ShapeFill::Gradient(Box::new(ShapeGradient {
-            stops,
-            run: GradientRun::Linear {
-                angle: (90 - angle).rem_euclid(360) * 60_000,
-                scaled: false,
-            },
-        }))
+            .unwrap_or(0.0);
+        ShapeFill::Gradient(Box::new(gradient_along(first, second, angle, focus as i64)))
     }
 
     fn line(&self, s: &Node, kind: Option<&Node>) -> Option<ShapeLine> {
@@ -666,10 +638,50 @@ fn arrow(detail: &dyn Fn(&str) -> Option<String>, which: &str) -> Option<ArrowHe
     })
 }
 
-/// The preset a shape type number of Word's own (`#_x0000_t13`) stands for
-/// ([MS-ODRAW] 2.4.24, `MSOSPT`).
+/// Office's gradient between two colours (VML and the binary format): it runs
+/// from the bottom up, turned counter-clockwise by `angle` degrees; `focus` (a
+/// percentage) is where the second colour stands.
+pub fn gradient_along(first: [u8; 4], second: [u8; 4], angle: i64, focus: i64) -> ShapeGradient {
+    let stops = match focus.clamp(-100, 100) {
+        0 => vec![(0, second), (FULL_SCALE, first)],
+        100 | -100 => vec![(0, first), (FULL_SCALE, second)],
+        f => {
+            let at = f.rem_euclid(100) * FULL_SCALE / 100;
+            let (edge, middle) = if f > 0 {
+                (first, second)
+            } else {
+                (second, first)
+            };
+            vec![(0, edge), (at, middle), (FULL_SCALE, edge)]
+        }
+    };
+    ShapeGradient {
+        stops,
+        run: GradientRun::Linear {
+            angle: (90 - angle.rem_euclid(360)).rem_euclid(360) * 60_000,
+            scaled: false,
+        },
+    }
+}
+
+/// The same outwards from a point of the box, given as shares of its sides.
+pub fn gradient_around(first: [u8; 4], second: [u8; 4], x: f64, y: f64) -> ShapeGradient {
+    ShapeGradient {
+        stops: vec![(0, second), (FULL_SCALE, first)],
+        run: GradientRun::Radial {
+            x: (x * FULL_SCALE as f64) as i64,
+            y: (y * FULL_SCALE as f64) as i64,
+        },
+    }
+}
+
+/// The preset a shape type number of Word's own (`#_x0000_t13`) stands for.
 fn preset_of_type(id: &str) -> Option<&'static str> {
-    let n: usize = id.rsplit_once("_t")?.1.parse().ok()?;
+    preset_by_number(id.rsplit_once("_t")?.1.parse().ok()?)
+}
+
+/// The same by the number alone ([MS-ODRAW] 2.4.24, `MSOSPT`).
+pub fn preset_by_number(n: usize) -> Option<&'static str> {
     #[rustfmt::skip]
     const NAMES: [(usize, &[&str]); 12] = [
         (1, &["rect", "roundRect", "ellipse", "diamond", "triangle", "rtTriangle", "parallelogram",

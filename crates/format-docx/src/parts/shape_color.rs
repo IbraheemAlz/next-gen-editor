@@ -206,8 +206,9 @@ impl ShapeTheme {
                     .unwrap_or(0.0)
                     .clamp(0.0, 1.0)
             };
-            let middle =
-                |a: &str, b: &str| ((edge(a) + 1.0 - edge(b)) / 2.0 * FULL_SCALE as f64) as i64;
+            let middle = |a: &str, b: &str| {
+                ((edge(a) + 1.0 - edge(b)) / 2.0 * FULL_SCALE as f64).round() as i64
+            };
             GradientRun::Radial {
                 x: middle("l", "r"),
                 y: middle("t", "b"),
@@ -340,22 +341,31 @@ fn picture_fill(f: &Node, media: &HashMap<String, String>) -> ShapeFill {
     })
 }
 
+/// `<a:prstDash val>`: lengths alternately drawn and left out, in line widths.
+const PRESET_DASHES: [(&str, &[i64]); 10] = [
+    ("dot", &[1, 3]),
+    ("dash", &[4, 3]),
+    ("lgDash", &[8, 3]),
+    ("dashDot", &[4, 3, 1, 3]),
+    ("lgDashDot", &[8, 3, 1, 3]),
+    ("lgDashDotDot", &[8, 3, 1, 3, 1, 3]),
+    ("sysDash", &[3, 1]),
+    ("sysDot", &[1, 1]),
+    ("sysDashDot", &[3, 1, 1, 1]),
+    ("sysDashDotDot", &[3, 1, 1, 1, 1, 1]),
+];
+
 /// `<a:prstDash val>` in thousandths of the line's width.
-pub(crate) fn preset_dash(val: &str) -> Option<Vec<i64>> {
-    let units: &[i64] = match val {
-        "dot" => &[1, 3],
-        "dash" => &[4, 3],
-        "lgDash" => &[8, 3],
-        "dashDot" => &[4, 3, 1, 3],
-        "lgDashDot" => &[8, 3, 1, 3],
-        "lgDashDotDot" => &[8, 3, 1, 3, 1, 3],
-        "sysDash" => &[3, 1],
-        "sysDot" => &[1, 1],
-        "sysDashDot" => &[3, 1, 1, 1],
-        "sysDashDotDot" => &[3, 1, 1, 1, 1, 1],
-        _ => return None,
-    };
+pub fn preset_dash(val: &str) -> Option<Vec<i64>> {
+    let (_, units) = PRESET_DASHES.iter().find(|(name, _)| *name == val)?;
     Some(units.iter().map(|u| u * 1_000).collect())
+}
+
+/// The preset that reads as `dash` in a line with these caps.
+pub(crate) fn preset_dash_name(dash: &[i64], cap: ShapeLineCap) -> Option<&'static str> {
+    let reads = |name: &str| preset_dash(name).is_some_and(|d| capped(d, cap) == dash);
+    let mut names = PRESET_DASHES.iter().map(|(name, _)| *name);
+    names.find(|name| reads(name))
 }
 
 fn custom_dash(d: &Node) -> Vec<i64> {
@@ -374,7 +384,7 @@ fn custom_dash(d: &Node) -> Vec<i64> {
 
 /// A dash is as long as its pattern says INCLUDING the caps that round or
 /// square it off: the pen draws it one line width shorter.
-pub(crate) fn capped(dash: Vec<i64>, cap: ShapeLineCap) -> Vec<i64> {
+pub fn capped(dash: Vec<i64>, cap: ShapeLineCap) -> Vec<i64> {
     if cap == ShapeLineCap::Flat {
         return dash;
     }

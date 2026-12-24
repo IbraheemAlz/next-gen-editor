@@ -22,7 +22,7 @@ pub(crate) mod shape;
 pub(crate) mod shape_color;
 mod shape_text;
 mod shape_tree;
-mod shape_vml;
+pub(crate) mod shape_vml;
 pub mod styles;
 pub mod table;
 pub mod textbox;

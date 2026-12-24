@@ -65,6 +65,14 @@ pub use writer::{
     build_minimal_docx, save_docx, save_docx_with_notes, write_docx, write_docx_with_notes,
 };
 
+/// What the drawings of a legacy `.doc` (`format-doc`, issue #581) share with
+/// the DrawingML and VML readers: they say the same things in other bytes.
+pub mod shapes {
+    pub use crate::parts::shape::{Space, is_plain_box};
+    pub use crate::parts::shape_color::{capped, preset_dash};
+    pub use crate::parts::shape_vml::{gradient_along, gradient_around, preset_by_number};
+}
+
 /// Issue #213 — build a clipboard `.docx` fragment for `doc`, and — when
 /// the source document carries a retained package (`DocumentTree::
 /// source_package`, issue #134) — additively splice its `styles.xml` /

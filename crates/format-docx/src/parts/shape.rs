@@ -16,6 +16,7 @@ use super::shape_color::{ShapeTheme, percent};
 use super::shape_tree::{Node, parse};
 use super::shape_vml::{self, VmlTypes};
 use super::textbox;
+use crate::opc::archive::resolve_hyperlinks;
 use crate::schema::grab_bag::NamespaceScope;
 use crate::schema::measure::{EMU_EXTENT, MeasureSpec, attr_angle, attr_emu};
 use crate::style_resolver::StyleResolver;
@@ -57,6 +58,8 @@ pub(crate) struct PartScope<'a> {
     pub numbering: &'a NumberingDefinitions,
     /// `r:embed` → media key, of the part the shapes are in.
     pub media: &'a HashMap<String, String>,
+    /// That part's relationships: where the links in its texts lead.
+    pub rels: &'a HashMap<String, String>,
     /// Relationship id → the bytes of a SmartArt drawing part with its own
     /// media keys.
     pub diagram: &'a dyn Fn(&str) -> Option<DiagramPart>,
@@ -269,7 +272,7 @@ fn may_hold_a_shape(source: &[u8]) -> bool {
 
 /// `true` when a text box looks exactly like the rectangle the text-box
 /// painter draws on its own, as large as the object.
-fn is_plain_box(drawing: &Drawing, story: &TextBoxStory) -> bool {
+pub fn is_plain_box(drawing: &Drawing, story: &TextBoxStory) -> bool {
     let [shape] = drawing.shapes.as_slice() else {
         return false;
     };
@@ -324,7 +327,7 @@ impl From<Drawing> for Lowered {
 
 /// A group's place in the drawing and the space its children stand in.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Space {
+pub struct Space {
     /// The group itself, in the drawing's space.
     pub frame: ShapeFrame,
     /// `<a:chOff>` and `<a:chExt>`.
@@ -668,6 +671,7 @@ impl PartScope<'_> {
         if !self.numbering.num_instances.is_empty() {
             resolve_story_markers(&mut blocks, self.numbering);
         }
+        resolve_hyperlinks(&mut blocks, self.rels);
         engine::for_each_image_mut(&mut blocks, &mut |kind| {
             if let InlineKind::Image {
                 rel_id, media_key, ..
