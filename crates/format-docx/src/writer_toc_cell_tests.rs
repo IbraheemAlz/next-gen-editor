@@ -49,16 +49,31 @@ fn cells() -> Vec<(&'static str, String, &'static [&'static str], &'static str)>
     let first = p(&[&begin, &run("Old\t"), &page("7")]);
     let second = p(&[&run("Older\t"), &page("8")]);
     vec![
-        ("as Word", [first.clone(), second.clone(), p(&[&end])].concat(), &[], ""),
+        (
+            "as Word",
+            [first.clone(), second.clone(), p(&[&end])].concat(),
+            &[],
+            "",
+        ),
         (
             "a title in front, text behind",
-            [p(&[&run("Contents")]), first.clone(), p(&[&end, &run("Mine")])].concat(),
+            [
+                p(&[&run("Contents")]),
+                first.clone(),
+                p(&[&end, &run("Mine")]),
+            ]
+            .concat(),
             &["Contents"],
             "Mine",
         ),
         (
             "the field begins behind words",
-            [p(&[&run("List: "), &begin, &run("Old")]), second, p(&[&end])].concat(),
+            [
+                p(&[&run("List: "), &begin, &run("Old")]),
+                second,
+                p(&[&end]),
+            ]
+            .concat(),
             &["List: "],
             "",
         ),
@@ -109,7 +124,9 @@ fn a_letter_in_the_cell_is_all_that_changes() {
             .push(PathStep::Block(entry));
         let text = &archive.document.paragraph_at_path(&at).expect("it").text;
         let old = text.find("Old").expect("the entry") as u32;
-        let typed = archive.document.insert_text(LogicalPos::new(at, old + 1), "X");
+        let typed = archive
+            .document
+            .insert_text(LogicalPos::new(at, old + 1), "X");
         let (again, saved_xml, _) = saved(&archive, &typed);
         assert_eq!(saved_xml, xml.replacen("Old", "OXld", 1), "{what}");
         assert!(again.toc_regions()[0].closed, "{what}");

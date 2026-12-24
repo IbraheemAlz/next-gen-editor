@@ -2084,7 +2084,7 @@ Moved to `.claude/rules/doc-import.md`.
   updates them all, `with_updated_tocs`, the last one first so that no path
   ahead of it moves, plain and under review. A cell merged over is not walked.
   The reader reads the paragraphs of a cell one by one, so a list that ends in
-  a later one is read once more with them (`read_tocs_whole`); any other field
+  a later one (`tocs_in_markup`) is read once more with them; any other field
   over the paragraphs of a cell stays runs of markup. The page number stands at
   the edge of the section's column also in a cell, as in Word for the web.
 - **`\s Name` puts the number of the `SEQ Name` in front of the page, with the

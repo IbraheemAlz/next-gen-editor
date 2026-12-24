@@ -20,8 +20,9 @@ use crate::content_control::Head;
 use crate::control_split::ControlCut;
 use crate::nesting::for_each_paragraph_nested;
 use crate::{
-    Block, BlockPath, DocumentTree, Field, FieldSpan, InlineKind, MAX_TABLE_NESTING, Paragraph,
-    SourceMarker, StoryRef, Vector, mutate_paragraph_in_top, mutate_paragraph_in_vec,
+    Block, BlockPath, DocumentTree, Field, FieldInstruction, FieldSpan, InlineKind,
+    MAX_TABLE_NESTING, Paragraph, SourceMarker, StoryRef, Vector, mutate_paragraph_in_top,
+    mutate_paragraph_in_vec,
 };
 
 /// What a piece of a field is to it.
@@ -99,6 +100,59 @@ fn parts_of(marker: &SourceMarker) -> Vec<Part> {
         _ => None,
     };
     (0..markup.nodes.len()).filter_map(part).collect()
+}
+
+/// What the runs of `marker` say of the code of a field.
+fn code_in(marker: &SourceMarker) -> String {
+    let markup = Head::of_field(&marker.xml);
+    let texts = (0..markup.nodes.len()).filter(|i| markup.name(*i) == b"instrText");
+    texts.map(|i| markup.text(i)).collect()
+}
+
+/// Issue #1147 — the first and the last paragraph of every table of contents
+/// among `blocks` whose ends are markup still, as those of a table cell are
+/// when a file is read. Two that share a paragraph count as one.
+pub fn tocs_in_markup(blocks: &[Block]) -> Vec<(usize, usize)> {
+    /* Of every field that has begun: where, and its code so far. */
+    let mut open: Vec<(usize, String)> = Vec::new();
+    let mut found: Vec<(usize, usize)> = Vec::new();
+    for (b, block) in blocks.iter().enumerate() {
+        let Some(p) = block.as_paragraph() else {
+            /* No table stands in the result of one. */
+            open.clear();
+            continue;
+        };
+        for marker in p.source_markup.iter().flat_map(|m| &m.markers) {
+            let parts = parts_of(marker);
+            for part in &parts {
+                match part {
+                    Part::Begin => open.push((b, String::new())),
+                    Part::Code => {}
+                    Part::End => {
+                        let Some((mut first, code)) = open.pop() else {
+                            continue;
+                        };
+                        if first == b || FieldInstruction::parse(&code).keyword != "TOC" {
+                            continue;
+                        }
+                        while let Some(&(from, to)) = found.last()
+                            && to >= first
+                        {
+                            first = first.min(from);
+                            found.pop();
+                        }
+                        found.push((first, b));
+                    }
+                }
+            }
+            if parts.contains(&Part::Code)
+                && let Some((_, code)) = open.last_mut()
+            {
+                code.push_str(&code_in(marker));
+            }
+        }
+    }
+    found
 }
 
 /// What is left of the field a piece belongs to.

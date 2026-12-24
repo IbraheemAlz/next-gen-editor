@@ -462,8 +462,7 @@ impl DocumentTree {
                 Some(look) => look.write(c.number, language),
                 None => p.text.get(f.start as usize..f.end as usize)?.to_owned(),
             };
-            let (path, offset) =
-                self.place_in_body(&c.story, &LogicalPos::new(c.path, f.start))?;
+            let (path, offset) = self.place_in_body(&c.story, &LogicalPos::new(c.path, f.start))?;
             Some((LogicalPos::new(path, offset), number))
         };
         let mut out: Vec<_> = counted.into_iter().filter_map(numbered).collect();
