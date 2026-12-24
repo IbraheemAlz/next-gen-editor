@@ -2351,6 +2351,13 @@ impl Engine {
         self.mutation_seq as f64
     }
 
+    /// Issue #1418 — a word is being composed (an input method has it open).
+    /// No snapshot holds it, so the worker takes none meanwhile: behind one the
+    /// end of the composition finds nothing to commit, and the word is gone.
+    pub fn composing(&self) -> bool {
+        self.composition.is_some()
+    }
+
     /// Issue #47 — moves whenever the page shows another text: with every
     /// change of the document and with every switch of the markup view (which
     /// is no change). What mirrors the page, not the document, follows it: the

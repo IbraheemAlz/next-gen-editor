@@ -2736,6 +2736,7 @@ async function takeSnapshot(seq: number): Promise<void> {
     const hides = snap.aloneNextSnapshot && sealing().sealed === true;
     await takeSnapshotFlow(seq, snap, {
         hasEngine: () => engine !== null,
+        composing: () => engine?.composing() === true,
         engineSnapshot: (at, known) =>
             dispatch({
                 type: 'SNAPSHOT',

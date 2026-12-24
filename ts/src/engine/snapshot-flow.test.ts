@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
     newSnapshotState,
     planSnapshotPackage,
+    snapshotDue,
     takeSnapshotFlow,
     type SnapshotFlowDeps,
     type SnapshotReply,
@@ -297,5 +298,28 @@ describe('takeSnapshotFlow', () => {
             await takeSnapshotFlow(1, h.state, h.deps);
             expect(h.persisted[0]!.pkg).toEqual({ hash: 'h1' });
         });
+    });
+});
+
+describe('a word that is being composed (#1418)', () => {
+    it('no snapshot is taken until it is finished, and then at once', async () => {
+        const h = harness();
+        let composing = true;
+        h.deps.composing = () => composing;
+        expect(await takeSnapshotFlow(200, h.state, h.deps)).toBe('composing');
+        expect(h.persisted).toEqual([]);
+        expect(h.failures).toEqual([]);
+        /* The one that was due still is. */
+        expect(snapshotDue(h.state, 201, 200)).toBe(true);
+        composing = false;
+        expect(await takeSnapshotFlow(201, h.state, h.deps)).toBe('persisting');
+        expect(h.persisted.map((p) => p.seq)).toEqual([201]);
+    });
+
+    it('the one that hides what the log says in the clear does not wait', async () => {
+        const h = harness();
+        h.deps.composing = () => true;
+        h.state.aloneNextSnapshot = true;
+        expect(await takeSnapshotFlow(3, h.state, h.deps)).toBe('persisting');
     });
 });

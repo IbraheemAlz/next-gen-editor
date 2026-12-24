@@ -8,6 +8,9 @@
  *
  * What lives here, and nowhere else:
  *   - skip a position already snapshotted (`seq <= lastSnapshotAt`);
+ *   - none while a word is being composed (#1418): a snapshot does not hold it,
+ *     and the rows behind one could not make it again. The next command that is
+ *     logged, the end of the composition at the latest, asks again;
  *   - which package hash the engine may skip shipping (`known`): a
  *     COMMITTED one, or one whose bytes the worker still holds (#314);
  *   - which package rides in THIS write: the bytes the engine shipped, the
@@ -79,6 +82,8 @@ export interface SnapshotReply {
 export interface SnapshotFlowDeps {
     /** `false` while no engine is constructed. */
     hasEngine(): boolean;
+    /** Issue #1418 - an input method has a word open (`Engine::composing`). */
+    composing?(): boolean;
     /** The `SNAPSHOT` dispatch (detached package, `known_package_hash`). */
     engineSnapshot(seq: number, known: string | undefined): Promise<SnapshotReply>;
     /** Issue #1150 - a part the document has and that is not among `stored`. */
@@ -100,6 +105,7 @@ export interface SnapshotFlowDeps {
 /** What one call did (the worker ignores it; the tests read it). */
 export type SnapshotOutcome =
     | 'skipped'
+    | 'composing'
     | 'engine-failed'
     | 'dispatch-threw'
     | 'persisting';
@@ -157,6 +163,8 @@ export async function takeSnapshotFlow(
     deps: SnapshotFlowDeps,
 ): Promise<SnapshotOutcome> {
     if (!deps.hasEngine() || seq <= state.lastSnapshotAt) return 'skipped';
+    /* The one that takes the readable rows out of the log (#446) waits for nothing. */
+    if (!state.aloneNextSnapshot && deps.composing?.() === true) return 'composing';
     state.lastTriedAt = seq;
     const warn = deps.warn ?? (() => undefined);
     try {

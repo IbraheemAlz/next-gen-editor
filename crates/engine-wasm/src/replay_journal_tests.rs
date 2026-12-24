@@ -1227,3 +1227,28 @@ fn an_undo_with_nothing_to_take_back_is_no_loss() {
     let (_, refused, layout_dependent, _) = counts(&evt);
     assert_eq!((refused, layout_dependent), (0, 0), "{evt:?}");
 }
+
+/// Issue #1418 — a snapshot taken while a word is composed does not hold it,
+/// and behind that base its end commits nothing. So the engine says that one
+/// is open (the worker waits), and from the base in front of it the rows make
+/// the word again.
+#[test]
+fn a_word_is_made_again_from_the_base_in_front_of_its_composition() {
+    let mut s = Session::new(tests::test_engine_with_doc(DocumentTree::from_text("")));
+    s.run(open_text("line "));
+    let before = s.e.snapshot_bytes().expect("a snapshot");
+    let behind = s.journal.len();
+    assert!(!s.e.composing());
+    s.run(Command::BeginComposition { at: None });
+    s.run(Command::UpdateComposition {
+        text: "ka".to_string(),
+        target_range: None,
+    });
+    assert!(s.e.composing(), "no snapshot now");
+    s.run(Command::EndComposition { commit: true });
+    assert!(!s.e.composing());
+    let live = s.text();
+    assert!(live.contains("ka"), "{live:?}");
+    let (cold, _) = recover_from(&before, &s.journal[behind..]);
+    assert_eq!(cold.undo.current().to_plain_text(), live);
+}
