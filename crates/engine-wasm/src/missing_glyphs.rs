@@ -1,5 +1,5 @@
-//! Issues #861 / #763 / #474 — tell the shell what no loaded face draws: a
-//! character, or the bold / italic of a family.
+//! Issues #861 / #763 / #474 / #1196 — tell the shell what no loaded face
+//! draws: a character, the bold / italic of a family, or a family.
 //!
 //! The symbols and emoji faces are not loaded at boot, nor any bold or italic
 //! file. The layout names every character it had to paint as the visible
@@ -59,9 +59,12 @@ impl Engine {
         let mut seen = HashSet::new();
         let doc = self.undo.current().without_hidden_text();
         doc.for_each_paragraph_anywhere(&mut |para| note_paragraph(para, &stack, &mut seen));
-        /* Issue #474 — its bold and italic text. */
+        /* Issues #474 / #1196 — its bold and italic text, and its fonts. */
+        let mut families: HashSet<String> = HashSet::new();
         visit_document_faces(&doc, &mut |script, face| {
-            if face.bold || face.italic {
+            let family = face.font_family.filter(|f| !families.contains(*f));
+            if family.is_some() || face.bold || face.italic {
+                families.extend(family.map(String::from));
                 layout::text_face(&stack, script, face.font_family, face.bold, face.italic);
             }
         });
@@ -94,12 +97,19 @@ impl Engine {
                 italic: s.italic,
             })
             .collect();
-        let any = !text.is_empty() || !emoji.is_empty() || !styles.is_empty();
+        let families: Vec<String> = named
+            .families
+            .into_iter()
+            .filter(|f| self.reported_missing.families.insert(f.clone()))
+            .collect();
+        let any =
+            !(text.is_empty() && emoji.is_empty() && styles.is_empty() && families.is_empty());
         any.then_some(Event::MissingGlyphs {
             text,
             emoji,
             emoji_clusters,
             styles,
+            families,
         })
     }
 }

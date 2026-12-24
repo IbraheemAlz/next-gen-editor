@@ -13,7 +13,7 @@ const MONO: &str = "liberation-mono";
 const NASKH: &str = "noto-naskh";
 
 /// The editor as the shell starts it: regular faces, ids of the manifest.
-fn editor(doc: DocumentTree) -> Engine {
+pub(crate) fn editor(doc: DocumentTree) -> Engine {
     let mut e = engine_with(doc);
     e.fonts.clear();
     if let Some(cfg) = e.layout_cfg.as_mut() {
@@ -48,13 +48,13 @@ fn priority(script: bridge::Script, ids: &[&str]) -> bridge::FontPriority {
     }
 }
 
-fn ok(e: &mut Engine, cmd: Command) -> Event {
+pub(crate) fn ok(e: &mut Engine, cmd: Command) -> Event {
     let evt = apply(e, cmd);
     assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
     evt
 }
 
-fn load(e: &mut Engine, id: &str, file: &str) {
+pub(crate) fn load(e: &mut Engine, id: &str, file: &str) {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../ts/public/fonts");
     let bytes = std::fs::read(format!("{dir}/{file}.ttf")).expect("a shipped font");
     let id = id.to_string();
@@ -62,7 +62,7 @@ fn load(e: &mut Engine, id: &str, file: &str) {
 }
 
 /// Opens `bytes` with only the first pages laid out, as the shell does.
-fn open(e: &mut Engine, bytes: Vec<u8>) {
+pub(crate) fn open(e: &mut Engine, bytes: Vec<u8>) {
     ok(
         e,
         Command::OpenDocument {
@@ -83,7 +83,7 @@ fn saved(e: &mut Engine) -> Vec<u8> {
     }
 }
 
-fn type_text(e: &mut Engine, text: &str) {
+pub(crate) fn type_text(e: &mut Engine, text: &str) {
     let text = text.to_string();
     ok(e, Command::InsertText { at: None, text });
 }
@@ -125,7 +125,7 @@ fn asked(e: &mut Engine) -> Vec<MissingStyle> {
 }
 
 /// `(face, made-up bold, made-up italic)` of every run of the first page.
-fn drawn(e: &Engine) -> Vec<(String, bool, bool)> {
+pub(crate) fn drawn(e: &Engine) -> Vec<(String, bool, bool)> {
     let (pages, ..) = e.build_pages(1.0, false, None).expect("layout");
     let mut runs: Vec<_> = pages[0]
         .blocks
@@ -139,7 +139,7 @@ fn drawn(e: &Engine) -> Vec<(String, bool, bool)> {
     runs
 }
 
-fn face(id: &str, bold: bool, italic: bool) -> (String, bool, bool) {
+pub(crate) fn face(id: &str, bold: bool, italic: bool) -> (String, bool, bool) {
     (id.to_string(), bold, italic)
 }
 
@@ -149,11 +149,11 @@ fn fingerprint(e: &Engine) -> u64 {
 }
 
 /// `<w:r>` with `rpr` around `text`.
-fn run(rpr: &str, text: &str) -> String {
+pub(crate) fn run(rpr: &str, text: &str) -> String {
     format!("<w:r><w:rPr>{rpr}</w:rPr><w:t xml:space=\"preserve\">{text}</w:t></w:r>")
 }
 
-fn fonts(family: &str) -> String {
+pub(crate) fn fonts(family: &str) -> String {
     format!("<w:rFonts w:ascii=\"{family}\" w:hAnsi=\"{family}\" w:cs=\"{family}\"/>")
 }
 
@@ -341,10 +341,17 @@ fn the_family_is_shown_not_the_file() {
         end: at.clone(),
     };
     let evt = ok(&mut e, Command::SetSelection { range, caret: at });
-    let Event::SelectionChanged { slot_formats, .. } = evt else {
+    let Event::SelectionChanged {
+        slot_formats,
+        resolved_font_latin,
+        ..
+    } = evt
+    else {
         panic!("{evt:?}");
     };
+    /* Issue #791 — in the box and in its tooltip. */
     assert_eq!(slot_formats.latin.font_family, SANS);
+    assert_eq!(resolved_font_latin, "Liberation Sans");
 
     let times = run(&format!("{}<w:b/>", fonts("Times New Roman")), "Times");
     open(&mut e, docx_with_body(&format!("<w:p>{times}</w:p>")));

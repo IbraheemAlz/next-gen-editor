@@ -1058,6 +1058,12 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[tsify(optional)]
         styles: Vec<MissingStyle>,
+        /// Issue #1196 - the font families the document names, as it spells
+        /// them, that no loaded face is of: their text is drawn in another
+        /// font. Additive: skipped on the wire when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[tsify(optional)]
+        families: Vec<String>,
     },
 
     /// Issue #858 — the document holds a formula, on whatever page, and no

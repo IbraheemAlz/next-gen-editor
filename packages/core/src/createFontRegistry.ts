@@ -37,6 +37,8 @@
  *     family has no such file loaded. The registry fetches the ones the
  *     family's row declares (`styles`, `styleFaces.ts`), all of a report
  *     together, and repaints once; never at boot either.
+ *   - named fonts (issue #1196): so does a font of `fonts` that a document, a
+ *     paste or a watermark names and nobody has loaded (`namedFaces.ts`).
  *   - `loadMathFont()` (JIT, issue #858) loads the manifest's `math` face, the
  *     one formulas are set in, and repaints. The registry calls it itself when
  *     the engine has a formula and no such face (`MATH_FONT_WANTED`), and
@@ -70,6 +72,7 @@ import {
     type OnDemandFont,
     type OnDemandPlan,
 } from './onDemandFonts';
+import { namedFaces } from './namedFaces';
 import { planStyles, styleFaces, type FontStyles, type StyleFace } from './styleFaces';
 import type { Command, Event, FontPriority } from './types';
 
@@ -490,16 +493,18 @@ export function createFontRegistry(
             const fresh = (id: string): boolean => !asked.has(id);
             const load = planFor(report.missing, closed).load.filter(fresh);
             const failed = (id: string): boolean => states[id] === 'error';
-            const styles = planStyles(report.missing.styles ?? [], styled, failed).filter(fresh);
-            for (const id of [...load, ...styles]) asked.add(id);
+            const styles = planStyles(report.missing.styles ?? [], styled, failed);
+            const named = namedFaces(report.missing.families ?? [], manifest.fonts);
+            const text = [...named, ...styles].filter((id) => fresh(id) && states[id] !== 'loaded');
+            for (const id of [...load, ...text]) asked.add(id);
             /* The symbols are painted at once: they are not to wait for the
-             * emoji, larger files, nor one of those for the others. The files
-             * of a family are of one size, and each of them moves the lines:
+             * emoji, larger files, nor one of those for the others. The faces
+             * text is set in are of one size, and each of them moves the lines:
              * one paint. */
             const missed = (
-                await Promise.all([...load.map((id) => bring(id)), bring(...styles)])
+                await Promise.all([...load.map((id) => bring(id)), bring(...text)])
             ).flat();
-            brought ||= missed.length < load.length + styles.length;
+            brought ||= missed.length < load.length + text.length;
             if (missed.length === 0) break;
             const arrived = load.filter((id) => !missed.includes(id));
             closed = new Set([...asked].filter((id) => !arrived.includes(id)));

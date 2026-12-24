@@ -187,11 +187,15 @@ fn load_symbols(e: &mut Engine) {
     );
 }
 
+/// The characters and the emoji the shell is told of, if any.
 fn reported(e: &mut Engine) -> Option<(String, String)> {
-    e.missing_glyphs_event().map(|evt| match evt {
-        Event::MissingGlyphs { text, emoji, .. } => (text, emoji),
+    match e.missing_glyphs_event()? {
+        Event::MissingGlyphs { text, emoji, .. } => {
+            let any = !text.is_empty() || !emoji.is_empty();
+            any.then_some((text, emoji))
+        }
         other => panic!("{other:?}"),
-    })
+    }
 }
 
 /// Issue #763 — typing a character no loaded face draws names it to the

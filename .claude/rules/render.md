@@ -413,6 +413,10 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
     signs, and a page must not depend on which file came first.
   - What a user reads (the font box, the replaced fonts) is the family:
     `FontStack::regular_face`, never the id of a style file.
+  - A family that no loaded face is of is named the same way
+    (`MissingGlyphs.families`, issue #1196): a font of the list that the boot
+    does not load (Cairo) comes for a document, a paste or a watermark that
+    names it (`namedFaces`), and again after a crash.
   - `tools/harness-fonts/tests/style_faces.rs` checks each file against its
     regular face (family, characters, line height). The page images load the
     same files (`ts/src/harness/case-styles.ts`); the native harnesses have

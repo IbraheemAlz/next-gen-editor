@@ -37076,6 +37076,10 @@ mod emoji_parts_tests;
 #[cfg(test)]
 mod style_faces_tests;
 
+/// Issue #1196 — a font a document names and nobody has loaded.
+#[cfg(test)]
+mod named_fonts_tests;
+
 #[cfg(test)]
 mod picked_font_tests;
 
