@@ -133,7 +133,8 @@ const WrapChoices: Component<{ menu: MenuController }> = (props) => {
 
 export const WrapTextMenu: Component = () => {
     const tools = pictureToolsFor(useEngine());
-    const gate = protectionGate(createEditorState(), 'setImageWrap');
+    const state = createEditorState();
+    const gate = protectionGate(state, 'setImageWrap');
     const menu = createMenu();
     return (
         <div class="nge-menu-button">
@@ -157,7 +158,8 @@ export const WrapTextMenu: Component = () => {
  *  object itself: the same choices. Not where there is nothing to choose. */
 export const LayoutOptionsButton: Component = () => {
     const tools = pictureToolsFor(useEngine());
-    const gate = protectionGate(createEditorState(), 'setImageWrap');
+    const state = createEditorState();
+    const gate = protectionGate(state, 'setImageWrap');
     const menu = createMenu();
     /* It stands on the page, outside the ribbon's rounds of the focus. */
     createEffect(on(menu.open, (open) => open || focusEditorInput(), { defer: true }));
@@ -186,7 +188,8 @@ export const LayoutOptionsButton: Component = () => {
  *  it is no press outside the picture. */
 export const CropButton: Component = () => {
     const tools = pictureToolsFor(useEngine());
-    const gate = protectionGate(createEditorState(), 'setImageFraming');
+    const state = createEditorState();
+    const gate = protectionGate(state, 'setImageFraming');
     return (
         <button
             class="nge-btn"
@@ -220,7 +223,8 @@ const TURNS: readonly { label: string; icon: IconName; next: (f: Framing) => Fra
 
 export const RotateMenu: Component = () => {
     const tools = pictureToolsFor(useEngine());
-    const gate = protectionGate(createEditorState(), 'setImageFraming');
+    const state = createEditorState();
+    const gate = protectionGate(state, 'setImageFraming');
     const menu = createMenu();
     const turn = (next: (f: Framing) => Framing): void => {
         menu.close();
@@ -271,7 +275,8 @@ export const RotateMenu: Component = () => {
 export const PictureSizeBoxes: Component = () => {
     const cmd = createEditorCommands();
     const tools = pictureToolsFor(useEngine());
-    const gate = protectionGate(createEditorState(), 'resizeImage');
+    const state = createEditorState();
+    const gate = protectionGate(state, 'resizeImage');
     const locked = () => !tools.picture() || gate.locked();
     const points = (side: 'width_emu' | 'height_emu'): number | undefined => {
         const emu = tools.picture()?.size[side];
@@ -317,7 +322,8 @@ export const PictureSizeBoxes: Component = () => {
 /** Word's "Size and Position". */
 export const PictureSizeButton: Component = () => {
     const tools = pictureToolsFor(useEngine());
-    const gate = protectionGate(createEditorState(), 'setImageFraming');
+    const state = createEditorState();
+    const gate = protectionGate(state, 'setImageFraming');
     const [open, setOpen] = createSignal(false);
     return (
         <>
@@ -342,7 +348,8 @@ export const PictureSizeButton: Component = () => {
 export const ResetPictureButton: Component = () => {
     const cmd = createEditorCommands();
     const tools = pictureToolsFor(useEngine());
-    const gate = protectionGate(createEditorState(), 'setImageFraming');
+    const state = createEditorState();
+    const gate = protectionGate(state, 'setImageFraming');
     const reset = async (): Promise<void> => {
         tools.finishCrop();
         const p = tools.picture();
@@ -372,7 +379,8 @@ export const ResetPictureButton: Component = () => {
 /** Issue #896. */
 export const AltTextButton: Component = () => {
     const tools = pictureToolsFor(useEngine());
-    const gate = protectionGate(createEditorState(), 'setImageAltText');
+    const state = createEditorState();
+    const gate = protectionGate(state, 'setImageAltText');
     const [open, setOpen] = createSignal(false);
     return (
         <>

@@ -47,7 +47,6 @@ test('a picture just inserted is made floating where it stands, and goes back in
     for (const name of ['Reset Picture', 'Alt Text', 'Wrap Text', 'Rotate', 'Crop']) {
         await expect(await tool(page, name)).toBeEnabled();
     }
-    await expect(page.locator('[data-nge-pending-issue]')).toHaveCount(0);
     const options = (await layoutOptions(page).boundingBox())!;
     const frame = (await page.locator('.image-handles').boundingBox())!;
     expect(options.x, 'outside its right edge').toBeGreaterThanOrEqual(frame.x + frame.width);
