@@ -17,6 +17,7 @@ use bridge::{
 };
 use engine::{DropCapSettings, DropCapSite, DropCapSize, Paragraph};
 use layout::LineBox;
+use std::ops::Range;
 use text_pipeline::FontStack;
 
 /// Word's "Lines to drop" of a new drop cap.
@@ -170,15 +171,27 @@ impl Engine {
         }
     }
 
-    /// `Command::SetDropCap`.
+    /// What the selection holds of the paragraph at `path`, `None` when it
+    /// reaches out of it.
+    fn selected_of(&self, path: &BlockPath) -> Option<Range<u32>> {
+        let sel = self.selection.as_ref()?;
+        let (a, b) = (&sel.anchor, &sel.caret);
+        let inside = a.path == *path && b.path == *path && a != b;
+        inside.then(|| a.offset.min(b.offset)..a.offset.max(b.offset))
+    }
+
+    /// `Command::SetDropCap`; `live`: at the selection, whose letters a new
+    /// one takes (issue #1268).
     pub(crate) fn do_set_drop_cap(
         &mut self,
         at: LogicalPos,
+        live: bool,
         want: BridgeDropCap,
         measured: Option<DropCapMeasure>,
     ) -> Event {
         let doc = self.undo.current().clone();
-        let site = doc.drop_cap_site(&bridge_path_to_engine(&at.path));
+        let selected = self.selected_of(&at.path).filter(|_| live);
+        let site = doc.drop_cap_site_of(&bridge_path_to_engine(&at.path), selected);
         let has = settings_to_bridge(self, site.as_ref().and_then(|s| s.current.as_ref()));
         let (family, _) = self.picked_font(want.font_family.as_deref(), None);
         let want = BridgeDropCap {

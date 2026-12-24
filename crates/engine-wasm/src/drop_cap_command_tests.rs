@@ -601,3 +601,50 @@ fn the_text_beside_the_letter_is_clicked_and_walked_like_any_other() {
         assert!((mark.y + mark.h - edge(2) - body.lines[2].height).abs() < 0.01);
     }
 }
+
+/// Issue #1268 — the word that is selected is dropped as a whole, in one step,
+/// and a recovery that has no fonts makes the same of it. A place somebody
+/// names takes one letter, whatever is selected.
+#[test]
+fn a_selected_word_is_dropped_as_a_whole() {
+    let word = "كان".len();
+    let texts = |e: &Engine| -> Vec<String> {
+        let doc = e.undo.current();
+        let all = 0..doc.blocks.len();
+        all.map(|i| doc.nth_paragraph(i as u32).unwrap().text.clone())
+            .collect()
+    };
+    let mut e = engine(ARABIC, |_| {});
+    let base = e.undo.current().clone();
+    let depth = e.undo.depth();
+    /* Ctrl+Shift+arrow takes the space along. */
+    let (from, to) = (bpos_top(1, 0), bpos_top(1, word as u32 + 1));
+    select(&mut e, from.clone(), to.clone());
+    let live = Command::SetDropCap {
+        at: None,
+        drop_cap: cap(DropCapKind::Dropped),
+        measured: None,
+    };
+    apply(&mut e, live.clone());
+    let capped = texts(&e);
+    assert_eq!(capped, ["before", "كان", &ARABIC[word..], "after"]);
+    assert_eq!(e.undo.depth(), depth + 1);
+    assert_eq!(ends(&e), (bpos_top(2, 0), bpos_top(2, 0)));
+    let pages = pages_of(&e);
+    assert_eq!(paragraphs(&pages[0])[1].lines.len(), 1, "on one line");
+
+    let entry = e.journal_entry_for(&live, true);
+    let mut cold = tests::test_engine_with_doc(DocumentTree::from_text(""));
+    cold.undo = UndoStack::new(base, 100);
+    cold.layout_cfg = None;
+    cold.fonts.clear();
+    select(&mut cold, from.clone(), to.clone());
+    block_on(cold.apply(entry));
+    assert_eq!(texts(&cold), capped);
+
+    apply(&mut e, Command::Undo);
+    assert_eq!(texts(&e)[1], ARABIC);
+    select(&mut e, from, to);
+    apply(&mut e, set(1, cap(DropCapKind::Dropped)));
+    assert_eq!(texts(&e)[1], "ك", "a place of its own");
+}

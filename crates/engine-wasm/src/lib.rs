@@ -12994,7 +12994,10 @@ impl Engine {
                 at,
                 drop_cap,
                 measured,
-            } => self.at_shown_paragraph(at, |e, at| e.do_set_drop_cap(at, drop_cap, measured)),
+            } => {
+                let live = at.is_none();
+                self.at_shown_paragraph(at, |e, at| e.do_set_drop_cap(at, live, drop_cap, measured))
+            }
 
             // Sprint 5 (UI Edition) — list toggle. Off path mutates
             // the model; Bullet / Number return Error until the
@@ -22504,7 +22507,7 @@ impl Engine {
                 None => self.selection_changed(),
             },
             CollapsedDelete::PutLetterBack(_) => {
-                self.do_set_drop_cap(sel.caret, bridge::BridgeDropCap::default(), None)
+                self.do_set_drop_cap(sel.caret, false, bridge::BridgeDropCap::default(), None)
             }
             /* Issue #570 — the first press next to a field selects it. */
             CollapsedDelete::SelectField(lo, hi) => self.select_for_field_delete(lo, hi, forward),
