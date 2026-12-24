@@ -1604,3 +1604,8 @@ mirror describes. */
 #[path = "test_fixtures_lists_headings.rs"]
 mod lists_headings;
 pub use lists_headings::*;
+
+/* Issue #859 — charts. */
+#[path = "test_fixtures_chart.rs"]
+mod chart;
+pub use chart::*;

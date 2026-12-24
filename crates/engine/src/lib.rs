@@ -63,6 +63,7 @@ mod backspace;
 #[cfg(test)]
 mod backspace_tests;
 mod block_remap;
+pub mod chart;
 pub use block_remap::CellMove;
 /// Issue #459 - the 22-inch bound on drawing extents and offsets.
 mod emu_bounds;
@@ -569,6 +570,11 @@ pub struct DocumentTree {
     /// theme-less snapshot encodes byte-identically to a pre-#355 one.
     #[serde(with = "theme::arc_option", skip_serializing_if = "Option::is_none")]
     pub theme: Option<std::sync::Arc<DocumentTheme>>,
+    /// Issue #859 — the document's charts by part name, parsed once from
+    /// the source package (see [`chart`]). Derived: never serialized, a
+    /// restored snapshot rebuilds it from the package it re-attaches.
+    #[serde(skip)]
+    pub charts: Option<std::sync::Arc<chart::ChartTable>>,
     /// Issue #487 — the run formatting of the document's `LineNumber`
     /// CHARACTER style (`<w:style w:type="character">` named
     /// `line number`, id `LineNumber` in Word's own files), its `basedOn`
@@ -7315,6 +7321,7 @@ impl DocumentTree {
             document_envelope: Default::default(),
             source_package: None,
             theme: None,
+            charts: None,
         }
     }
 
@@ -7373,6 +7380,7 @@ impl DocumentTree {
             document_envelope: Default::default(),
             source_package: None,
             theme: None,
+            charts: None,
         }
     }
 
@@ -7433,6 +7441,7 @@ impl DocumentTree {
             document_envelope: Default::default(),
             source_package: None,
             theme: None,
+            charts: None,
         }
     }
 
@@ -7473,6 +7482,7 @@ impl DocumentTree {
             document_envelope: Default::default(),
             source_package: None,
             theme: None,
+            charts: None,
         }
     }
 
@@ -7513,6 +7523,7 @@ impl DocumentTree {
             document_envelope: Default::default(),
             source_package: None,
             theme: None,
+            charts: None,
         }
     }
 
@@ -7606,6 +7617,7 @@ impl DocumentTree {
             document_envelope: Default::default(),
             source_package: None,
             theme: None,
+            charts: None,
         }
     }
 
@@ -8681,6 +8693,7 @@ impl DocumentTree {
                 document_envelope: self.document_envelope.clone(),
                 source_package: self.source_package.clone(),
                 theme: self.theme.clone(),
+                charts: self.charts.clone(),
             };
             return out.with_minted_list_markers(Some(&minted));
         }
@@ -8834,6 +8847,7 @@ impl DocumentTree {
             document_envelope: self.document_envelope.clone(),
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
+            charts: self.charts.clone(),
         };
         if let Some(e) = edit {
             out.remap_text_edit_record(&target, e);
@@ -9103,6 +9117,7 @@ impl DocumentTree {
             document_envelope: self.document_envelope.clone(),
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
+            charts: self.charts.clone(),
         }
     }
 
@@ -9272,6 +9287,7 @@ impl DocumentTree {
             document_envelope: split.document_envelope.clone(),
             source_package: split.source_package.clone(),
             theme: split.theme.clone(),
+            charts: split.charts.clone(),
         }
     }
 
@@ -9388,6 +9404,7 @@ impl DocumentTree {
             document_envelope: self.document_envelope.clone(),
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
+            charts: self.charts.clone(),
         }
     }
 
@@ -9487,6 +9504,7 @@ impl DocumentTree {
             document_envelope: self.document_envelope.clone(),
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
+            charts: self.charts.clone(),
         };
         (doc, new_id)
     }
@@ -9567,6 +9585,7 @@ impl DocumentTree {
             document_envelope: self.document_envelope.clone(),
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
+            charts: self.charts.clone(),
         };
         Some((doc, new_id))
     }
@@ -9654,6 +9673,7 @@ impl DocumentTree {
             document_envelope: self.document_envelope.clone(),
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
+            charts: self.charts.clone(),
         }
     }
 
@@ -9695,6 +9715,7 @@ impl DocumentTree {
             document_envelope: self.document_envelope.clone(),
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
+            charts: self.charts.clone(),
         }
     }
 
@@ -10022,6 +10043,7 @@ impl DocumentTree {
             document_envelope: self.document_envelope.clone(),
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
+            charts: self.charts.clone(),
         }
         /* Issue #630 — a re-cascade can bind / unbind lists (a style's
         `<w:numPr>`): re-stamp the markers. */
@@ -10319,6 +10341,7 @@ impl DocumentTree {
             document_envelope: self.document_envelope.clone(),
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
+            charts: self.charts.clone(),
         };
         (Some(toggled), Some(num_id))
     }
@@ -10410,6 +10433,7 @@ impl DocumentTree {
             document_envelope: self.document_envelope.clone(),
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
+            charts: self.charts.clone(),
         })
     }
 
@@ -10476,6 +10500,7 @@ impl DocumentTree {
             document_envelope: self.document_envelope.clone(),
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
+            charts: self.charts.clone(),
         };
         Some(cleared.with_list_markers_refreshed())
     }
@@ -10638,6 +10663,7 @@ impl DocumentTree {
             document_envelope: self.document_envelope.clone(),
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
+            charts: self.charts.clone(),
         };
         if let Some(e) = edit {
             out.remap_text_edit_record(&target, e);
@@ -10705,6 +10731,7 @@ impl DocumentTree {
             document_envelope: self.document_envelope.clone(),
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
+            charts: self.charts.clone(),
         }
     }
 
@@ -11076,6 +11103,7 @@ impl DocumentTree {
                 document_envelope: self.document_envelope.clone(),
                 source_package: self.source_package.clone(),
                 theme: self.theme.clone(),
+                charts: self.charts.clone(),
             };
             if let Some(e) = edit {
                 out.remap_text_edit_record(&start.path, e);
@@ -11221,6 +11249,7 @@ impl DocumentTree {
             document_envelope: self.document_envelope.clone(),
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
+            charts: self.charts.clone(),
         };
         /* Issue #252 — the merge removed blocks `sp+1..=ep` and spliced
         `ep`'s tail onto `sp`: anchors follow their text. */
@@ -11334,6 +11363,7 @@ impl DocumentTree {
                 document_envelope: self.document_envelope.clone(),
                 source_package: self.source_package.clone(),
                 theme: self.theme.clone(),
+                charts: self.charts.clone(),
             };
         }
         let Some(p) = self.paragraph_at_path(&at.path) else {
@@ -11395,6 +11425,7 @@ impl DocumentTree {
             document_envelope: self.document_envelope.clone(),
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
+            charts: self.charts.clone(),
         };
         /* Issue #152 — the right half is a new block: comment anchors
         behind the split point (and in every later block) follow it. */
@@ -11550,6 +11581,7 @@ impl DocumentTree {
                     document_envelope: self.document_envelope.clone(),
                     source_package: self.source_package.clone(),
                     theme: self.theme.clone(),
+                    charts: self.charts.clone(),
                 }
                 .with_list_markers_refreshed(),
                 caret,
@@ -11607,6 +11639,7 @@ impl DocumentTree {
                 document_envelope: self.document_envelope.clone(),
                 source_package: self.source_package.clone(),
                 theme: self.theme.clone(),
+                charts: self.charts.clone(),
             }
             .with_list_markers_refreshed(),
             caret,
@@ -11835,6 +11868,7 @@ impl DocumentTree {
                 document_envelope: self.document_envelope.clone(),
                 source_package: self.source_package.clone(),
                 theme: self.theme.clone(),
+                charts: self.charts.clone(),
             }
             .with_list_markers_refreshed(),
             caret,
@@ -12131,6 +12165,7 @@ impl DocumentTree {
             document_envelope: self.document_envelope.clone(),
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
+            charts: self.charts.clone(),
         };
         /* Issue #152 — later blocks slid up by one. */
         if removed {
@@ -19141,6 +19176,7 @@ mod tests {
             document_envelope: Default::default(),
             source_package: None,
             theme: None,
+            charts: None,
         };
         let d = d.set_cell_shading(BlockPath::top(1), 0, 0, Some([0xFF, 0, 0, 0xFF]));
         let t = d.blocks[1].as_table().unwrap();

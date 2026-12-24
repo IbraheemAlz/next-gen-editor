@@ -635,6 +635,7 @@ fn read_docx_scoped(
             /* Issue #188 / #78 — part-local picture rels. */
             let keys = register_part_media(&other_entries, &entry, &part_rels, &mut media);
             stamp_media_keys(blocks, &keys);
+            crate::parts::chart::stamp_part_charts(blocks, &other_entries, &entry, &part_rels);
         }
     }
     document = document.with_header_footer_parts(headers, footers);
@@ -653,6 +654,13 @@ fn read_docx_scoped(
         .map(|b| {
             let mut b = resolve_hyperlinks_block(b, &rels);
             stamp_media_keys(std::slice::from_mut(&mut b), &body_media_keys);
+            /* Issue #859 — a chart object names its chart part. */
+            crate::parts::chart::stamp_part_charts(
+                std::slice::from_mut(&mut b),
+                &other_entries,
+                &part_names.main,
+                &rels,
+            );
             b
         })
         .collect();
@@ -767,6 +775,12 @@ fn read_docx_scoped(
                 .map(|b| resolve_hyperlinks_block(b, &part_rels))
                 .collect();
             stamp_media_keys(&mut story.body, &note_media_keys);
+            crate::parts::chart::stamp_part_charts(
+                &mut story.body,
+                &other_entries,
+                entry,
+                &part_rels,
+            );
             stories.insert(story.id, story);
         }
         match kind {
@@ -857,6 +871,21 @@ fn read_docx_scoped(
         settings_part.as_ref(),
     )
     .map(std::sync::Arc::new);
+
+    /* Issue #859 — the charts the objects name, each part parsed once with
+    the theme's colours and fonts decided. */
+    let mut chart_parts = std::collections::BTreeSet::new();
+    document.chart_parts(&mut chart_parts);
+    document.charts = crate::parts::chart::read_chart_table(
+        &chart_parts,
+        |name| {
+            other_entries
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, b)| b.as_slice())
+        },
+        document.theme.as_deref(),
+    );
 
     /* Issue #77 — `docProps/core.xml` rides `other_entries` verbatim;
     the typed read lifts `<dc:creator>` so `AUTHOR` fields resolve. */
