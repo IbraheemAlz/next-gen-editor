@@ -16415,8 +16415,8 @@ impl Engine {
     /// `profile` selects the output (D5.4 / issue #28 / issue #210): the
     /// `Command::ExportPdf` dispatch maps its wire-level `PdfConformance`
     /// 1:1 onto `format_pdf::PdfProfile` before calling this. `Plain` is
-    /// what File > Print asks for (issue #849): no conformance rule drops a
-    /// CMYK picture from the paper.
+    /// what File > Print asks for (issue #849): the inks of a CMYK picture go
+    /// to the printer as they are.
     ///
     /// Issue #190 — what the exporter left out rides the reply
     /// (`PdfExported::notes`, [`export_report::bridge_export_notes`]).

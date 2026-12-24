@@ -993,11 +993,11 @@ export const ARABIC: Words = {
         few: '{n} صور بتنسيق لا يمكن لملف PDF أن يحمله.',
         other: '{n} صورة بتنسيق لا يمكن لملف PDF أن يحمله.',
     },
-    '{n} pictures use colours or a compression this kind of PDF cannot carry (CMYK, for example).': {
-        one: 'صورة واحدة بألوان أو بضغط لا يمكن لهذا النوع من ملفات PDF أن يحملها (مثل CMYK).',
-        two: 'صورتان بألوان أو بضغط لا يمكن لهذا النوع من ملفات PDF أن يحملها (مثل CMYK).',
-        few: '{n} صور بألوان أو بضغط لا يمكن لهذا النوع من ملفات PDF أن يحملها (مثل CMYK).',
-        other: '{n} صورة بألوان أو بضغط لا يمكن لهذا النوع من ملفات PDF أن يحملها (مثل CMYK).',
+    '{n} pictures use colours or a compression a PDF cannot carry (a JPEG with 12 bits, for example).': {
+        one: 'صورة واحدة بألوان أو بضغط لا يمكن لملف PDF أن يحملها (مثل JPEG بعمق 12 بت).',
+        two: 'صورتان بألوان أو بضغط لا يمكن لملف PDF أن يحملها (مثل JPEG بعمق 12 بت).',
+        few: '{n} صور بألوان أو بضغط لا يمكن لملف PDF أن يحملها (مثل JPEG بعمق 12 بت).',
+        other: '{n} صورة بألوان أو بضغط لا يمكن لملف PDF أن يحملها (مثل JPEG بعمق 12 بت).',
     },
     '{n} pictures are damaged and could not be read.': {
         one: 'صورة واحدة تالفة تعذّرت قراءتها.',

@@ -1964,9 +1964,8 @@ pub enum ExportNoteKind {
     /// [`ExportNote::formats`] names them.
     PictureFormatUnsupported,
     /// A picture in a known format, stored in a way this kind of PDF cannot
-    /// carry: CMYK colours under PDF/A, PDF/X or PDF/UA (their output
-    /// intent is sRGB), a lossless / arithmetic / 12-bit JPEG, a 16-bit
-    /// BMP, a palette TIFF.
+    /// carry: a lossless / arithmetic / 12-bit JPEG, a 16-bit BMP, a palette
+    /// TIFF.
     PictureEncodingUnsupported,
     /// A picture whose data is truncated or corrupt.
     PictureDamaged,

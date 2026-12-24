@@ -3284,9 +3284,9 @@ pub struct ClientCapabilities {
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub enum PdfConformance {
     /// Issue #849 — no conformance target: an ordinary PDF, what File >
-    /// Print hands to the browser's print dialog. A conforming profile
-    /// refuses what its colour rules forbid (a CMYK JPEG is left out of
-    /// every one of them); a page that is only printed must not lose it.
+    /// Print hands to the browser's print dialog. The colours of a CMYK
+    /// picture go to the printer as they are; a conforming profile says how
+    /// they look in sRGB (issue #192).
     Plain,
     A1b,
     A2u,
