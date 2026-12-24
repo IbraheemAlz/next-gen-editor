@@ -127,7 +127,9 @@ discipline.
     pageWidthAt100)`) and `FitRequestLedger` (the asks really in flight: each
     is dropped when its zoom lands or its dispatch settles, a new fit is
     compared with the zoom the engine will END on, a zoom nobody asked for
-    ends the mode). e2e: `ts/e2e/zoom-sync.spec.ts` holds every `PAINTED`
+    ends the mode). What the other controls ask for goes out one by one
+    (`zoomAsks.ts`, #1366): "+" and "-" count from the zoom asked for last, not
+    from the one shown. e2e: `ts/e2e/zoom-sync.spec.ts` holds every `PAINTED`
     (wrap `__engineClient.subscribers`) to open the stale window on purpose.
   - `src/types.ts` — re-exports every bridge type from the wasm-pack
     output plus the `EngineClientLike` + `EngineClientSnapshots`

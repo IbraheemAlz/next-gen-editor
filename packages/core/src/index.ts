@@ -432,6 +432,7 @@ export type {
     LineNumberingPatch,
     LineNumberRestart,
     NoteNumbering,
+    NotesToConvert,
     BridgeDropCap,
     DropCapKind,
     DropCapMeasure,

@@ -34,7 +34,7 @@ import { numberingHere, type NumberingHere } from './listNumbers';
 import type { MenuEdge } from './menuNav';
 import { beside, placeList, under, type Anchor } from './menuPlace';
 import { MenuRowItem, type MenuRow } from './MenuRow';
-import { pageMenu, type PageMenuRow, type PagePlace } from './pageMenuModel';
+import { noteKind, pageMenu, type PageMenuRow, type PagePlace } from './pageMenuModel';
 import { PictureSizeDialog } from './PictureSizeDialog';
 import { WrapChoices } from './PictureTabTools';
 import { pictureToolsFor } from './pictureToolsState';
@@ -94,9 +94,9 @@ export const PageMenu: Component<PageMenuProps> = (props) => {
             JSON.stringify(range?.start) === JSON.stringify(range?.end)
         );
     };
-    /** Whether the reference of a note is at the pressed point, or beside the
-     *  caret. The engine is asked as for the tip of a resting pointer. */
-    const noteAt = async (at: Anchor): Promise<boolean> => {
+    /** The note whose reference is at the pressed point, or beside the caret.
+     *  The engine is asked as for the tip of a resting pointer. */
+    const noteAt = async (at: Anchor): Promise<PagePlace['note']> => {
         const cards = [...document.querySelectorAll<HTMLElement>('[data-page-index]')];
         const ratio = deviceRatioFor(state.zoom(), window.devicePixelRatio || 1);
         const y = (at.top + at.bottom) / 2;
@@ -114,9 +114,11 @@ export const PageMenu: Component<PageMenuProps> = (props) => {
                 x: (x - left) * ratio,
                 y: (y - top) * ratio,
             });
-            if (evt.type === 'LINK_TARGET' && evt.note?.text) return true;
+            if (evt.type === 'LINK_TARGET' && evt.note) {
+                return evt.note.endnote ? 'Endnote' : 'Footnote';
+            }
         }
-        return false;
+        return undefined;
     };
 
     /** What is selected, and what stands there. */
@@ -167,7 +169,7 @@ export const PageMenu: Component<PageMenuProps> = (props) => {
         const evt = await cmd.getLinkContext();
         const changes = state.hasChanges() ? ((await engine.revisionsSnapshot?.()) ?? []) : [];
         const inText = justCaret() && state.editingStory() === undefined;
-        const note = inText && (await noteAt(anchor()));
+        const note = inText ? await noteAt(anchor()) : undefined;
         const range = state.selection();
         const kind = state.selectionKind();
         if (ask !== asked) return;
@@ -312,6 +314,7 @@ export const PageMenu: Component<PageMenuProps> = (props) => {
     const cannotDecide = reason(protectionGate(state, 'resolveSelectedChanges'));
     const cannotNumber = reason(protectionGate(state, 'setListNumbering'));
     const cannotUpdate = reason(protectionGate(state, 'updateFields'));
+    const cannotConvert = reason(protectionGate(state, 'convertNotes'));
     const nothingSelected = (): string | undefined =>
         justCaret() ? t('Select text or a picture first') : undefined;
 
@@ -324,6 +327,7 @@ export const PageMenu: Component<PageMenuProps> = (props) => {
     const decide = (accept: boolean) => cmd.resolveSelectedChanges(accept, here()?.decide?.ids);
     const area = () => here()?.story;
     const inNote = () => area() === 'Footnote' || area() === 'Endnote';
+    const isEndnote = () => noteKind(here() ?? {}) === 'Endnote';
 
     const rows: Record<Exclude<PageMenuRow, 'table' | 'wrap'>, () => MenuRow> = {
         cut: () => ({
@@ -481,6 +485,12 @@ export const PageMenu: Component<PageMenuProps> = (props) => {
             icon: 'footnote',
             keys: key('F8'),
             run: () => cmd.goToNote(),
+        }),
+        'convert-note': () => ({
+            label: isEndnote() ? 'Convert to footnote' : 'Convert to endnote',
+            icon: isEndnote() ? 'footnote' : 'endnote',
+            why: cannotConvert,
+            run: () => cmd.convertNotes('This'),
         }),
         'edit-band': () => ({
             label: here()?.band === 'Footer' ? 'Edit footer' : 'Edit header',

@@ -589,6 +589,38 @@ fn past_a_floating_picture_between_two_lines() {
     all_well(walked);
 }
 
+/// The end of a selection stays off hidden text (#857): beside words that are
+/// read two ways the next press goes on past it all the same.
+#[test]
+fn shift_goes_on_past_hidden_text() {
+    let mut walked = Vec::new();
+    for (text, rtl) in [("abc العربية def", false), ("سعر Word هنا", true)] {
+        let ends = text.char_indices().map(|(at, _)| at).chain([text.len()]);
+        for at in ends {
+            let mut e = engine_with(DocumentTree::from_text(""));
+            typed(&mut e, &format!("{}xyz{}", &text[..at], &text[at..]));
+            read_all(&mut e, rtl);
+            let [from, to] = [at, at + 3].map(|o| to_engine_pos(bpos_top(0, o as u32)));
+            let hidden = SpanStyle {
+                vanish: Some(true),
+                ..Default::default()
+            };
+            let mut e = engine_with(e.undo.current().apply_style(from, to, hidden));
+            let (on, back) = match rtl {
+                true => (MoveDirection::Left, MoveDirection::Right),
+                false => (MoveDirection::Right, MoveDirection::Left),
+            };
+            let mut both_ways = || {
+                let held = walk(&mut e, on, true)?;
+                to_the_end(&e, &held[held.len() - 1], on)?;
+                walk(&mut e, back, true).map(|_| ())
+            };
+            walked.push(both_ways().map_err(|why| format!("hidden at {at} of {text:?}: {why}")));
+        }
+    }
+    all_well(walked);
+}
+
 /// Runs marked at random, as another program may have left them.
 fn marked_anyhow(r: &mut Rng, mut doc: DocumentTree) -> DocumentTree {
     for block in 0..doc.blocks.len() {

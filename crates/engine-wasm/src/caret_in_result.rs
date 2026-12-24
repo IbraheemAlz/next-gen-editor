@@ -6,6 +6,10 @@
 //! letter of it. The caret leaves the field with the next command that moves
 //! it; behind the result also with the first space that begins a new word: an
 //! update throws a result away, and must not take the user's next sentence.
+//!
+//! Issue #1350 — a date of an earlier day says today's by itself, and what one
+//! corrects is what one sees: before an edit between two of its letters that
+//! text takes the place of the stored one ([`Engine::with_what_is_shown`]).
 
 use ::serde::{Deserialize, Serialize};
 use engine::{ResultEdge, Struck};
@@ -31,6 +35,30 @@ pub(crate) struct InResult {
     /// Text was typed on at the end of a result, and all of it went into it:
     /// the spaces left.
     typed: std::cell::Cell<Option<u32>>,
+    /// The running command put the day or the time it is into the document.
+    read_clock: bool,
+}
+
+/// The result of a field, and the text the page shows in its place.
+struct ShownResult {
+    path: BridgeBlockPath,
+    start: u32,
+    end: u32,
+    text: String,
+}
+
+impl ShownResult {
+    /// Move `at`, a place in the stored text, to where the page draws it.
+    fn follow(&self, at: &mut BridgeLogicalPos) {
+        if at.path != self.path || at.offset <= self.start {
+            return;
+        }
+        let len = self.text.len() as u32;
+        at.offset = match at.offset.checked_sub(self.end) {
+            Some(behind) => self.start + len + behind,
+            None => self.start + engine::snap_offset(&self.text, at.offset - self.start),
+        };
+    }
 }
 
 /// The document of the selection and the selection, before a deletion.
@@ -47,6 +75,83 @@ impl InResult {
 }
 
 impl Engine {
+    /// Whether the command that just ran put the day or the time it is into
+    /// the document, though it brings none (`CommandMeta::reads_clock`): its
+    /// row in the journal says which clock was in force.
+    pub(crate) fn edit_read_clock(&self) -> bool {
+        self.in_result.read_clock
+    }
+
+    /// Issue #1350 — ahead of `cmd`: when it edits the text between two letters
+    /// of a result the page shows by itself, the document gets what is shown.
+    /// Nobody sees that and no undo step tells of it: the page says the same
+    /// before and after, and a save would have written it. Answers `cmd`, the
+    /// places it names in the new text.
+    pub(crate) fn with_what_is_shown(&mut self, mut cmd: Command) -> Command {
+        self.in_result.read_clock = false;
+        let edits = cmd.meta().reach == bridge::Reach::Text
+            || cmd.kind() == bridge::CommandKind::BeginComposition;
+        if !edits || self.composition.is_some() || self.field_code_view {
+            return cmd;
+        }
+        /* One after the other: the ends can stand in two dates. */
+        for first in [true, false] {
+            let named = match &cmd {
+                Command::DeleteRange { range } | Command::ReplaceRange { range, .. } => {
+                    Some((&range.start, &range.end))
+                }
+                _ => self.selection.as_ref().map(|s| (&s.anchor, &s.caret)),
+            };
+            let Some(at) = named.map(|(a, b)| if first { a } else { b }.clone()) else {
+                return cmd;
+            };
+            let Some(shown) = self.store_shown_result(&at) else {
+                continue;
+            };
+            if let Some(selection) = &mut self.selection {
+                shown.follow(&mut selection.anchor);
+                shown.follow(&mut selection.caret);
+            }
+            if let Some(mark) = &mut self.mark_selection {
+                shown.follow(&mut mark.ends.0);
+                shown.follow(&mut mark.ends.1);
+            }
+            if let Command::DeleteRange { range } | Command::ReplaceRange { range, .. } = &mut cmd {
+                shown.follow(&mut range.start);
+                shown.follow(&mut range.end);
+            }
+        }
+        cmd
+    }
+
+    /// The result `at` stands in, when the document has another text there
+    /// than the page: it has the page's now.
+    fn store_shown_result(&mut self, at: &BridgeLogicalPos) -> Option<ShownResult> {
+        let path = bridge_to_engine_path(at.path.clone());
+        let env = self.field_env();
+        let (index, shown, by_clock) = self.with_selection_doc(|d| {
+            let p = d.paragraph_at_path(&path)?;
+            let (index, field) = p.correctable_field_at(at.offset)?;
+            let typed = field.typed();
+            let text = typed.evaluate_in(&env.with_language(d.field_language(p, field)));
+            let text = text.filter(|text| !text.is_empty())?;
+            let shown = ShownResult {
+                path: at.path.clone(),
+                start: field.start,
+                end: field.end,
+                text,
+            };
+            use engine::TypedField::{Date, Time};
+            Some((index, shown, matches!(typed, Date { .. } | Time { .. })))
+        })?;
+        let story = self.active_story.part().unwrap_or_default();
+        let doc = self.undo.current();
+        let doc = doc.with_stored_result((&story, &path, index), &shown.text)?;
+        self.undo.replace_current(doc);
+        self.in_result.read_clock |= by_clock;
+        Some(shown)
+    }
+
     /// The end of a result the caret is in, while it stands there.
     pub(crate) fn caret_in_result(&self) -> Option<&CaretInResult> {
         let c = self.in_result.caret.as_ref()?;
@@ -204,4 +309,4 @@ impl Engine {
 
 #[cfg(test)]
 #[path = "caret_in_result_tests.rs"]
-mod tests;
+pub(crate) mod tests;

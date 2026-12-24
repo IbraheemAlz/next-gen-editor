@@ -90,6 +90,7 @@ mod changed_stories;
 mod chart;
 mod chart_commands;
 mod column_breaks;
+mod whole_results;
 use chart::{chart_description, chart_key, chart_picture, restore_charts};
 mod comment_edit;
 /// Issue #1163 — what is drawn over commented text.
@@ -139,6 +140,7 @@ mod live_place;
 mod mark_selection;
 mod missing_glyphs;
 mod mixed_look;
+mod note_convert;
 mod note_nav;
 mod note_numbers;
 mod note_options;
@@ -227,6 +229,8 @@ mod foreign_pictures;
 /// the formatting keys.
 mod format_commands;
 mod formula;
+/// Issue #1240 — paragraphs and rows past what stands beside them.
+mod move_paragraphs;
 mod own_style_commands;
 #[cfg(test)]
 mod own_style_commands_tests;
@@ -1465,16 +1469,19 @@ enum StoryTarget {
 impl StoryTarget {
     /// The part of the package this story is written in: the ids in its
     /// markup are the ids of that part.
-    fn package_part(&self) -> format_docx::StoryPart {
-        use engine::{NoteKind, StoryRoot};
+    fn package_part(&self, doc: &DocumentTree) -> format_docx::StoryPart {
+        use engine::{NoteAnchor, NoteKind, StoryRoot};
         use format_docx::StoryPart;
         /* A text box is part of the paragraph it stands in. */
         match self.part().map(|story| story.root) {
             None | Some(StoryRoot::Body) => StoryPart::Body,
             Some(StoryRoot::Header(rid)) => StoryPart::Header(rid),
             Some(StoryRoot::Footer(rid)) => StoryPart::Footer(rid),
-            Some(StoryRoot::Note(NoteKind::Footnote, _)) => StoryPart::Footnotes,
-            Some(StoryRoot::Note(NoteKind::Endnote, _)) => StoryPart::Endnotes,
+            /* A converted note, of the one it was read from. */
+            Some(StoryRoot::Note(kind, id)) => match doc.note_rows(NoteAnchor::to_note(kind, id)) {
+                NoteKind::Footnote => StoryPart::Footnotes,
+                NoteKind::Endnote => StoryPart::Endnotes,
+            },
         }
     }
 
@@ -2359,6 +2366,14 @@ impl Engine {
     /// in the command's journal row.
     pub fn review_clock(&self) -> Option<String> {
         self.review.clock.read()
+    }
+
+    /// Issue #1350 — whether the command that just ran read the clock in force
+    /// (`SetRenderDate`) without bringing one: it corrected a date that says
+    /// today's by itself. The worker keeps the clock in the command's journal
+    /// row.
+    pub fn read_clock(&self) -> bool {
+        self.edit_read_clock()
     }
 
     /// Issue #557 — the live selection as the `Event::SelectionChanged` a
@@ -11963,6 +11978,8 @@ impl Engine {
         let cmd = self.resolve_tab_key(cmd);
         let cmd = self.resolve_enter_on_box(cmd);
         let cmd = self.resolve_step_out(cmd);
+        /* Issue #1350 — what one corrects is what one sees. */
+        let cmd = self.with_what_is_shown(cmd);
         /* Issue #893 — a keystroke that ends an address makes it a link, in
         a step of its own. */
         let address = self.address_ended_by(&cmd);
@@ -12941,6 +12958,7 @@ impl Engine {
             Command::ApplyFormattingPatches { patches } => {
                 self.apply_formatting("ApplyFormattingPatches", None, &patches)
             }
+            Command::MoveParagraphs { up } => self.do_move_paragraphs(up),
             Command::SetPictureWatermark {
                 image,
                 scale,
@@ -12978,6 +12996,7 @@ impl Engine {
             Command::SetMarkupView { view } => self.do_set_markup_view(view),
             Command::GoToChange { to } => self.do_go_to_change(to),
             Command::GoToNote => self.do_go_to_note(),
+            Command::ConvertNotes { notes } => self.do_convert_notes(notes),
             Command::GetParagraphProperties => self.do_get_paragraph_properties(),
             Command::SetParagraphProperties { range, patch } => {
                 self.over_selection(range, |e, r| e.do_set_paragraph_properties(r, patch))
@@ -17493,8 +17512,13 @@ impl Engine {
     /// A document whose fields are all current is left untouched (no
     /// undo entry, nothing dirtied).
     fn do_update_fields(&mut self) -> Event {
+        /* Issue #1351 — a result Enter has cut is one again, in the same step. */
+        let joined = self.join_cut_results();
+        if joined {
+            self.undo.coalesce_next_push();
+        }
         let (new_doc, changed) = self.restamped_document(true);
-        if !changed {
+        if !changed && !joined {
             self.announce(AnnouncementPriority::Polite, "Fields are up to date");
             return self.selection_changed();
         }
@@ -23542,7 +23566,7 @@ impl Engine {
         let labels = || self.taken_note_markers();
         /* Issue #968 — a shape, a chart, a text box, a form field as the
         `.docx` markup of the story they stand in. */
-        let from = self.active_story.package_part();
+        let from = self.active_story.package_part(source);
         let objects = format_docx::ObjectCopier::new(source, &from);
         /* Issue #1086 — the notes it refers to. */
         let notes = source.copied_notes(&block_slice, false);
@@ -37971,6 +37995,9 @@ mod strike_line_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod whole_pixel_tests;
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod note_convert_tests;
+
 /// Issue #133 — between a reference and its note.
 #[cfg(test)]
 mod note_nav_tests;
@@ -39818,6 +39845,9 @@ mod review_section_tests;
 /// ... of a sorted table (issue #1095).
 #[cfg(test)]
 mod review_sort_tests;
+
+#[cfg(test)]
+mod move_paragraphs_tests;
 
 /// ... of fields brought up to date and of field codes (issue #1095).
 #[cfg(test)]

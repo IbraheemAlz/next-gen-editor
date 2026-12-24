@@ -167,3 +167,48 @@ fn enter_in_a_date_and_backspace() {
     let gone = gone.with_whole_fields(&cut);
     assert!(para(&gone, 0).fields.is_empty() || !para(&gone, 1).fields.is_empty());
 }
+
+/// Issue #1351 — what an update writes anew is one paragraph first; places
+/// behind the marks that go are where their text is.
+#[test]
+fn the_marks_in_a_result_go_ahead_of_an_update() {
+    let text = |text: &str| {
+        Block::Paragraph(Paragraph {
+            text: text.into(),
+            ..Paragraph::default()
+        })
+    };
+    let doc = DocumentTree::from_blocks([text("Above"), Block::Paragraph(today()), text("Below")]);
+    let top = |b: u32, at: u32| LogicalPos::new(BlockPath::top(b), at);
+    let cut = doc.split_paragraph(top(1, 12)).split_paragraph(top(2, 9));
+    assert_eq!(cut.blocks.len(), 5);
+    let (whole, joined) = cut.with_whole_results(|_, _| true).expect("a cut date");
+    assert_eq!(whole.blocks.len(), 3);
+    assert_eq!(
+        whole.nth_paragraph(1).map(shown),
+        Some(vec!["[24 2026]".into()])
+    );
+    let now = |b: u32, at: u32| {
+        let mut at = top(b, at);
+        joined.iter().for_each(|one| one.follow(&mut at));
+        at
+    };
+    assert_eq!(now(0, 3), top(0, 3));
+    assert_eq!(now(1, 4), top(1, 4));
+    assert_eq!(now(2, 4), top(1, 12), "between");
+    assert_eq!(now(3, 5), top(1, 17), "behind the date");
+    assert_eq!(now(4, 2), top(2, 2));
+
+    /* Not one nobody writes, a locked one, or one with a tracked change. */
+    assert!(cut.with_whole_results(|_, _| false).is_none());
+    assert!(doc.with_whole_results(|_, _| true).is_none());
+    let mut p = today();
+    p.fields[0].source = Some(Box::new(FieldSource {
+        locked: true,
+        ..FieldSource::default()
+    }));
+    let locked = DocumentTree::from_blocks([Block::Paragraph(p)]).split_paragraph(top(0, 12));
+    assert!(locked.with_whole_results(|_, _| true).is_none());
+    let changed = cut.tracked_insert_text(top(2, 2), "x", "A".into(), "".into());
+    assert!(changed.with_whole_results(|_, _| true).is_none());
+}

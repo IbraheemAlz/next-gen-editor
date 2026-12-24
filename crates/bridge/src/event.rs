@@ -1327,6 +1327,9 @@ pub struct ChapterNumber {
 pub struct NoteTip {
     /// The note's text, a line per paragraph; a long one is cut.
     pub text: String,
+    /// Issue #1340 — an endnote, else a footnote.
+    #[serde(default)]
+    pub endnote: bool,
     /// The reference, as `LinkInfo.rect`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]

@@ -31,8 +31,9 @@ pub(super) struct Places {
     pub children: Vec<Child>,
     /// The picture's own `<a:blip>`, whole.
     pub blip: Option<Range<usize>>,
-    /// Its `<a:srcRect>` tag.
+    /// Its `<a:srcRect>` tag, and the `<a:fillRect>` it is stretched over.
     pub src_rect: Option<Range<usize>>,
+    pub fill_rect: Option<Range<usize>>,
     /// The tag of its `<pic:spPr>` (a shape's `<wps:spPr>`, a group's
     /// `<wpg:grpSpPr>`), of the `<a:xfrm>` in it, and of that one's
     /// `<a:ext>`.
@@ -120,6 +121,7 @@ impl Places {
                 return;
             }
             [b"pic:blipFill", b"a:srcRect"] => &mut self.src_rect,
+            [b"pic:blipFill", b"a:stretch", b"a:fillRect"] => &mut self.fill_rect,
             [p] if own(p) => {
                 self.group = *object == b"wpg:wgp";
                 &mut self.properties
