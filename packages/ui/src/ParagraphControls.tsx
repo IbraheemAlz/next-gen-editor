@@ -27,6 +27,7 @@ import {
 } from '@nge/core';
 import { createDraftInput } from './createDraftInput';
 import { focusEditorInput } from './focus';
+import { leaveOnPress } from './leaveOnPress';
 import { protectionGate } from './protectionGate';
 import { MAX_SPACING_PT, SPACING_STEP_PT, formatSpacingPt, parseSpacingPt } from './spacingPt';
 import './ParagraphControls.css';
@@ -83,6 +84,7 @@ const SpacingBox: Component<{
         const engine = formatSpacingPt(props.value);
         if (!draft.editing() && el) el.value = engine;
     });
+    leaveOnPress(() => el, draft.editing);
     /* Enter and Escape give the focus back themselves: the `change` their
        blur() fires must not apply the text again (Enter) or at all (Escape). */
     let handingBack = false;
