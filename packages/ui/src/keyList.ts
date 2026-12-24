@@ -186,6 +186,11 @@ export function keyGroups(
             title: 'A selected picture or shape',
             rows: [
                 row(
+                    'Select the one beside the caret',
+                    ['shift', 'ArrowLeft'],
+                    ['shift', 'ArrowRight'],
+                ),
+                row(
                     'Move it, when text flows around it',
                     ['none', 'ArrowLeft'],
                     ['none', 'ArrowRight'],

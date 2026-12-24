@@ -46,6 +46,7 @@ export type {
     CellTextDirection,
     CellMarginSides,
     LineDistance,
+    ParagraphBordersPatch,
     ParagraphPropertiesPatch,
     ParagraphSetting,
     ParagraphSortKey,
@@ -258,8 +259,17 @@ export interface CommandObserver {
 export interface EngineClientLike {
     dispatch(cmd: Command, transfer?: Transferable[]): Promise<Event>;
     subscribe(fn: (e: Event) => void): () => void;
+    /** Begins a session. After a start that failed it can be called again, with
+     *  another canvas (issue #1272). */
     init(canvas: OffscreenCanvas): Promise<void>;
+    /** Brings the document of this session back, after a crash. */
     recover(canvas: OffscreenCanvas): Promise<void>;
+    /**
+     * Issue #1272 - optional: the engine is gone, by a crash (`trap`) or to be
+     * started anew, and waits for `recover()` on a fresh canvas. Whoever owns
+     * the canvas sets this: `EditorSurface`, or a host with one of its own.
+     */
+    onCrash?: (cause: NonNullable<RecoveryReport['cause']>) => void;
     readonly crossOriginIsolated: boolean;
     readonly renderer: string;
     /**
@@ -405,6 +415,9 @@ export interface EngineClientLike {
      */
     readonly lastRecovery?: RecoveryReport | undefined;
     onRecovery?(fn: (report: RecoveryReport) => void): () => void;
+    /** Issue #1386 - optional: the last report again, with the `lostCommands` that
+     *  turned out to be lost only after it. */
+    onMoreLost?(fn: (report: RecoveryReport) => void): () => void;
     /**
      * Issue #486 - optional: `performance.now()` at which the most recent
      * selection-moving command (`CommandMeta.moves_selection`) was handed

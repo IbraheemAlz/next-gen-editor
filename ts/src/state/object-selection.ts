@@ -18,11 +18,6 @@ export interface SelectedObject {
     path: BlockPath;
     at: number;
     story: ActiveStory | undefined;
-    /** Its paragraph runs right to left. */
-    rtl: boolean;
-    /** Selected only because it was just put in (issue #789): a paste goes
-     *  behind it instead of replacing it. */
-    inserted: boolean;
 }
 
 /** What the page shows: the handles of an object, the caret or the selected
@@ -38,8 +33,6 @@ function objectOf(evt: Extract<Event, { type: 'SELECTION_CHANGED' }>): SelectedO
         path: evt.range.start.path,
         at: evt.range.start.offset,
         story: story && { area: story.area, rid: story.rid },
-        rtl: evt.paragraph_direction === 'Rtl',
-        inserted: evt.selection_kind.inserted === true,
     };
 }
 
@@ -69,7 +62,7 @@ export class ObjectSelection implements CommandObserver {
         if (cmd.type === 'SELECT_OBJECT') {
             const { path, at, story_area: area, story_rid: rid = '' } = cmd;
             const story = area && { area, rid };
-            this.set({ path, at, story, rtl: false, inserted: false });
+            this.set({ path, at, story });
         } else if (typeof this.shown === 'object') {
             this.leaving = cmd;
             this.set('waiting');

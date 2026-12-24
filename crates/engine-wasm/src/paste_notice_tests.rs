@@ -200,6 +200,7 @@ fn insert_png_at(e: &mut Engine, at: BridgeLogicalPos) -> Event {
             },
             fit: bridge::ImageFit::FitWidth,
             more: Vec::new(),
+            pasted: false,
         },
     )
 }
@@ -226,7 +227,10 @@ fn a_picture_inserted_at_the_live_selection_replaces_it_in_one_undo_step() {
     assert_eq!((range.start, range.end), (pos(0, 1), pos(0, 4)));
     assert_eq!(
         selection_kind,
-        bridge::SelectionKind::Object { inserted: true }
+        bridge::SelectionKind::Object {
+            inserted: true,
+            marked: false
+        }
     );
     ok(&mut e, Command::Undo);
     assert_eq!(first_text(&e), "abcdef");

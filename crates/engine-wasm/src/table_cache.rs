@@ -793,10 +793,15 @@ pub(crate) fn cached_table_tree_is_consistent(
     for (ri, (row_box, row)) in cached.rows.iter().zip(&table.rows).enumerate() {
         let props = styled.format.row(ri);
         let exact = matches!(props.height, Some(engine::RowHeight::Exact { twips }) if twips > 0);
+        let at_least = match props.height {
+            Some(engine::RowHeight::AtLeast { twips }) => twips_to_layout_px(twips, scale),
+            _ => 0.0,
+        };
         if row_box.header != props.header
             || row_box.cant_split != stays_whole(&props)
             || row_box.keep_next != keeps_with_next(row)
             || row_box.exact_height != exact
+            || row_box.at_least.to_bits() != at_least.to_bits()
             || row_box.border_below.to_bits() != styled.rooms.below(ri).to_bits()
             || [row_box.border_opening, row_box.border_closing] != styled.rooms.part(ri)
             || row_box.spaced != styled.format.is_spaced()

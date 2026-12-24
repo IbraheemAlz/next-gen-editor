@@ -247,7 +247,7 @@ mod direct_borders;
 /// What one sets by hand, and what stays of it in the document (#1143, #1146,
 /// #1199).
 mod direct_format;
-pub use direct_borders::{BorderEdges, BordersApart};
+pub use direct_borders::{BorderEdges, BordersApart, BordersPatch};
 /// Issue #1133 — a paragraph mark in the result of a field.
 mod cut_fields;
 pub use cut_fields::JoinedResult;
@@ -858,6 +858,7 @@ pub use theme::{
     ThemeFonts,
 };
 pub use toc::{TocEntry, TocHeading, TocPlace};
+pub use whole_fields::tocs_in_markup;
 
 /// Top-level document block (Phase 5 PR 1). Tables sit alongside
 /// paragraphs in the body; future block variants (Phase 7 floating
@@ -16542,6 +16543,9 @@ pub struct UndoStack {
     /// ([`UndoStack::from_history`]), where both are one step.
     #[serde(skip)]
     rest_of_first: Option<u64>,
+    /// Issue #1428 — see [`UndoStack::stepped`].
+    #[serde(skip)]
+    stepped: bool,
     /// Issue #47 — the document [`UndoStack::show`] put in front of the
     /// current one, and the tag of its [`UndoStack::revision`].
     #[serde(skip)]
@@ -16569,6 +16573,7 @@ impl UndoStack {
             step_ids: vec![next_undo_step_id()],
             coalesce: false,
             rest_of_first: None,
+            stepped: false,
             shown: None,
             has_dropped: false,
         }
@@ -16661,6 +16666,12 @@ impl UndoStack {
     /// that armed it did not push (refused, or a no-op).
     pub fn end_coalesce(&mut self) {
         self.coalesce = false;
+    }
+
+    /// Whether the command at work continues the current step
+    /// ([`Self::coalesce_next_push`]) and has pushed nothing yet.
+    pub fn is_coalescing(&self) -> bool {
+        self.coalesce
     }
 
     /// Issues #690 / #672 — the ONE commit for a mutation that may
@@ -16758,21 +16769,27 @@ impl UndoStack {
     }
 
     pub fn undo(&mut self) -> bool {
-        if self.cursor == 0 || self.refuses_edits() {
-            return false;
+        self.stepped = self.can_undo() && !self.refuses_edits();
+        if self.stepped {
+            self.cursor -= 1;
+            self.revision += 1;
         }
-        self.cursor -= 1;
-        self.revision += 1;
-        true
+        self.stepped
     }
 
     pub fn redo(&mut self) -> bool {
-        if self.cursor + 1 >= self.snapshots.len() || self.refuses_edits() {
-            return false;
+        self.stepped = self.can_redo() && !self.refuses_edits();
+        if self.stepped {
+            self.cursor += 1;
+            self.revision += 1;
         }
-        self.cursor += 1;
-        self.revision += 1;
-        true
+        self.stepped
+    }
+
+    /// Issue #1428 — whether the last [`Self::undo`] or [`Self::redo`] had a
+    /// step to take.
+    pub fn stepped(&self) -> bool {
+        self.stepped
     }
 
     pub fn can_undo(&self) -> bool {
@@ -16800,25 +16817,35 @@ impl UndoStack {
         self.cap
     }
 
-    /// Issue #85 — the most recent `max_entries` snapshots plus the cursor
-    /// remapped into that window, for crash-recovery persistence. The
-    /// window always contains the current document (the cursor entry),
-    /// even when a long redo branch would otherwise push it out; entries
-    /// older than the window are the ones recovery forgets.
-    pub fn history_window(&self, max_entries: usize) -> (Vec<DocumentTree>, usize) {
-        let lo = self.window_start(max_entries);
-        (self.snapshots[lo..].to_vec(), self.cursor - lo)
+    /// Issue #85 — the current document with at most `behind` steps behind it
+    /// and `ahead` in front of it (what Redo brings back), oldest first, and
+    /// where it stands among them: what a crash-recovery snapshot persists.
+    /// Issue #1428 — it has an end on both sides: after a run of Undo every
+    /// step in front came along, up to the cap, each of them a whole document.
+    pub fn history_window(&self, behind: usize, ahead: usize) -> (Vec<DocumentTree>, usize) {
+        let window = self.window(behind, ahead);
+        let cursor = self.cursor - window.start;
+        (self.snapshots[window].to_vec(), cursor)
     }
 
     /// Issue #774 — the step ids of [`Self::history_window`]'s entries
     /// (same length, same order), so a caller can persist side data keyed
     /// on them beside the window. `None` only for a stack deserialized
     /// without ids.
-    pub fn history_window_steps(&self, max_entries: usize) -> Vec<Option<u64>> {
-        let lo = self.window_start(max_entries);
-        (lo..self.snapshots.len())
+    pub fn history_window_steps(&self, behind: usize, ahead: usize) -> Vec<Option<u64>> {
+        self.window(behind, ahead)
             .map(|i| self.step_ids.get(i).copied())
             .collect()
+    }
+
+    /// The documents Undo leads to, the nearest first.
+    pub fn behind(&self) -> impl Iterator<Item = &DocumentTree> {
+        self.snapshots[..self.cursor].iter().rev()
+    }
+
+    /// The documents Redo leads to, the nearest first.
+    pub fn ahead(&self) -> impl Iterator<Item = &DocumentTree> {
+        self.snapshots.iter().skip(self.cursor + 1)
     }
 
     /// Issue #774 — the id of the step at `index` (oldest first), for
@@ -16828,10 +16855,10 @@ impl UndoStack {
         self.step_ids.get(index).copied()
     }
 
-    /// The first entry [`Self::history_window`] keeps.
-    fn window_start(&self, max_entries: usize) -> usize {
-        let len = self.snapshots.len();
-        len.saturating_sub(max_entries.max(1)).min(self.cursor)
+    /// The entries of [`Self::history_window`].
+    fn window(&self, behind: usize, ahead: usize) -> std::ops::Range<usize> {
+        let end = self.cursor.saturating_add(ahead).saturating_add(1);
+        self.cursor.saturating_sub(behind)..end.min(self.snapshots.len())
     }
 
     /// Issue #687 — the index, in a persisted window of `len` entries
@@ -16870,6 +16897,7 @@ impl UndoStack {
             step_ids,
             coalesce: false,
             rest_of_first: None,
+            stepped: false,
             shown: None,
             has_dropped: false,
         }
@@ -21723,9 +21751,12 @@ mod undo_history_tests {
         assert!(b.undo());
         assert!(b.undoes_less() && b.undo() && b.undoes_less());
         assert_eq!(text(b.current()), "base");
+        /* Issue #1428 — a step that was none is known as none. */
+        assert!(b.stepped() && !b.undo() && !b.stepped());
+        assert!(b.redo() && b.stepped());
         /* A window's step ids are aligned with its entries. */
-        let (win, _) = s.history_window(2);
-        let ids = s.history_window_steps(2);
+        let (win, _) = s.history_window(1, 0);
+        let ids = s.history_window_steps(1, 0);
         assert_eq!(win.len(), ids.len());
         assert_eq!(ids.last().copied().flatten(), s.current_step());
         assert_eq!(s.step_at(s.depth() as usize - 1), s.current_step());
@@ -21734,7 +21765,7 @@ mod undo_history_tests {
     #[test]
     fn history_window_keeps_the_newest_entries_and_remaps_the_cursor() {
         let s = stack_with(9, 100); /* entries "0".."9", cursor 9 */
-        let (win, cursor) = s.history_window(4);
+        let (win, cursor) = s.history_window(3, 3);
         assert_eq!(win.len(), 4);
         assert_eq!(text(&win[0]), "6");
         assert_eq!(text(&win[3]), "9");
@@ -21742,25 +21773,37 @@ mod undo_history_tests {
         assert_eq!(text(&win[cursor]), text(s.current()));
     }
 
+    /// Issue #1428 — after a run of Undo the window has an end in front of the
+    /// current document too.
     #[test]
-    fn history_window_never_drops_the_current_document_behind_a_redo_branch() {
-        let mut s = stack_with(9, 100);
-        for _ in 0..6 {
+    fn history_window_has_an_end_in_front_of_the_current_document() {
+        let mut s = stack_with(99, 100);
+        for _ in 0..60 {
             assert!(s.undo());
         }
-        assert_eq!(text(s.current()), "3");
-        /* A 4-entry window from the top would be "6".."9" — none of them
-        current. The window must slide down to include the cursor. */
-        let (win, cursor) = s.history_window(4);
-        assert_eq!(text(&win[cursor]), "3");
-        assert_eq!(cursor, 0);
-        assert_eq!(text(win.last().unwrap()), "9", "redo branch survives");
+        assert_eq!(text(s.current()), "39");
+        let texts = |behind, ahead| {
+            let (win, cursor) = s.history_window(behind, ahead);
+            assert_eq!(text(&win[cursor]), "39");
+            assert_eq!(s.history_window_steps(behind, ahead).len(), win.len());
+            assert_eq!(
+                s.history_window_steps(behind, ahead)[cursor],
+                s.current_step()
+            );
+            win.iter().map(|d| text(d).to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(texts(0, 0), ["39"]);
+        assert_eq!(texts(2, 1), ["37", "38", "39", "40"]);
+        assert_eq!(texts(usize::MAX, usize::MAX).len(), 100);
+        assert_eq!(s.behind().map(text).next(), Some("38"));
+        assert_eq!(s.ahead().map(text).next(), Some("40"));
+        assert_eq!((s.behind().count(), s.ahead().count()), (39, 60));
     }
 
     #[test]
     fn history_window_with_fewer_entries_than_max_returns_everything() {
         let s = stack_with(2, 100);
-        let (win, cursor) = s.history_window(16);
+        let (win, cursor) = s.history_window(15, 15);
         assert_eq!(win.len(), 3);
         assert_eq!(cursor, 2);
     }
@@ -21768,7 +21811,7 @@ mod undo_history_tests {
     #[test]
     fn from_history_round_trips_a_window_and_keeps_undo_redo_working() {
         let s = stack_with(9, 100);
-        let (win, cursor) = s.history_window(4);
+        let (win, cursor) = s.history_window(3, 0);
         let mut r = UndoStack::from_history(win, cursor, 100);
         assert_eq!(text(r.current()), "9");
         assert_eq!(r.depth(), 4);
