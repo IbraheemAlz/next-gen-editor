@@ -53,15 +53,17 @@ const DOCUMENT = ((): string => {
 })();
 
 /** The same with the paragraph of the cropped flag in a cell whose text runs
- *  up. */
+ *  up. Its margins of 10 pt hold the border, which has no room in the line
+ *  (issue #1276). */
+const MARGINS = ['top', 'left', 'bottom', 'right'].map((s) => `<w:${s} w:w="200" w:type="dxa"/>`);
 const IN_TURNED_TEXT = DOCUMENT.replace(
     /<w:p><w:r><w:t xml:space="preserve">Cropped .*?<\/w:p>/s,
     (paragraph) =>
         '<w:tbl><w:tblPr><w:tblLayout w:type="fixed"/></w:tblPr>' +
-        '<w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid>' +
-        '<w:tr><w:trPr><w:trHeight w:val="3400"/></w:trPr><w:tc><w:tcPr>' +
-        '<w:tcW w:w="4000" w:type="dxa"/><w:textDirection w:val="btLr"/></w:tcPr>' +
-        `${paragraph}</w:tc></w:tr></w:tbl>`,
+        '<w:tblGrid><w:gridCol w:w="5000"/></w:tblGrid>' +
+        '<w:tr><w:trPr><w:trHeight w:val="3800"/></w:trPr><w:tc><w:tcPr>' +
+        `<w:tcW w:w="5000" w:type="dxa"/><w:tcMar>${MARGINS.join('')}</w:tcMar>` +
+        `<w:textDirection w:val="btLr"/></w:tcPr>${paragraph}</w:tc></w:tr></w:tbl>`,
 );
 
 async function opened(page: Page, xml: string): Promise<Framed[]> {
@@ -160,7 +162,7 @@ async function savedWith(page: Page, i: number, deg: number, xml: string): Promi
 test('a picture with a border keeps its crop when it is turned, and both when it is cropped again', async ({
     page,
 }) => {
-    test.setTimeout(60_000);
+    test.slow();
     const before = (await opened(page, DOCUMENT))[IN_LINE]!;
     await shows(page, IN_LINE, HALVES);
 
@@ -188,7 +190,7 @@ test('a picture with a border keeps its crop when it is turned, and both when it
 });
 
 test('so does one that floats, tilted and mirrored', async ({ page }) => {
-    test.setTimeout(60_000);
+    test.slow();
     await opened(page, DOCUMENT);
     expect(await turn(page, FLOATING)).toBe(30);
     await shows(page, FLOATING, mirrored(HALVES));
@@ -203,7 +205,7 @@ test('so does one that floats, tilted and mirrored', async ({ page }) => {
 });
 
 test('and one in text that runs up, which turns it as well', async ({ page }) => {
-    test.setTimeout(60_000);
+    test.slow();
     await opened(page, IN_TURNED_TEXT);
     expect(await turn(page, IN_LINE), 'as it is seen').toBe(270);
     await shows(page, IN_LINE, HALVES);
