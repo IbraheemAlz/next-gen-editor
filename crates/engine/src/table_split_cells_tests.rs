@@ -284,7 +284,7 @@ fn a_cell_over_several_rows_shares_them() {
     assert_eq!(
         shape(table(&out, &path)),
         [
-            vec!["1vtall|||", "1"],
+            vec!["1vtall", "1"],
             vec!["1^", "1"],
             vec!["1v", "1"],
             vec!["1^", "1"],
