@@ -10529,6 +10529,18 @@ fn selection_rects_geom(
     start: &BridgeLogicalPos,
     end: &BridgeLogicalPos,
 ) -> Vec<BridgeRect> {
+    covered_rects(geom, start, end, |_, _| false)
+}
+
+/// [`selection_rects_geom`]; `marked`: which lines without anything to see are
+/// shown by their mark ([`LineGeom::mark_box`]), told how their paragraph lies
+/// to the one `end` is in.
+fn covered_rects(
+    geom: &[LineGeom],
+    start: &BridgeLogicalPos,
+    end: &BridgeLogicalPos,
+    marked: impl Fn(&LineGeom, core::cmp::Ordering) -> bool,
+) -> Vec<BridgeRect> {
     use core::cmp::Ordering;
     /* Cross-container selection (Backlog table-trap bug; issue #615). A
     linear range that brackets a table (body text before it to body text
@@ -10569,6 +10581,10 @@ fn selection_rects_geom(
             && (cmp_end == Ordering::Less || end.offset >= line.end_byte);
         if whole_line && let Some(depth) = crossed_cell(&line.path) {
             rects.extend(cells.first_of(line, depth));
+            continue;
+        }
+        if whole_line && line.is_blank() && marked(line, cmp_end) {
+            rects.push(line.mark_box());
             continue;
         }
         let lo = if cmp_start == Ordering::Equal {
@@ -19490,7 +19506,8 @@ impl Engine {
                 if start == end {
                     Vec::new()
                 } else {
-                    selection_rects_geom(&geom, &start, &end)
+                    let last = self.includes_its_mark(&start, &end);
+                    mark_selection::selected_rects(&geom, &start, &end, last)
                 }
             }
             /* The handles show it. */

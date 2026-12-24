@@ -543,3 +543,52 @@ fn a_recovery_replays_the_drag_with_its_mark() {
     assert_eq!(mark_size(&back, &at), Some(SMALL));
     assert_eq!(save(&mut back), save(&mut live));
 }
+
+/// What is coloured of the selection from `a` to `b`: how wide, and where the
+/// caret of an empty line would stand.
+fn coloured(e: &mut Engine, a: BridgeLogicalPos, b: BridgeLogicalPos) -> Vec<BridgeRect> {
+    let range = BridgeLogicalRange {
+        start: a,
+        end: b.clone(),
+    };
+    match apply(e, Command::SetSelection { range, caret: b }) {
+        Event::SelectionChanged { rects, .. } => rects,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A selected blank line shows its mark, or it looks as if it was not
+/// selected; one the selection only ends in is not.
+#[test]
+fn a_selected_blank_line_can_be_seen() {
+    let right = "<w:p><w:pPr><w:bidi/></w:pPr></w:p>";
+    let twice = "<w:p><w:r><w:t>one</w:t><w:br/><w:br/><w:t>two</w:t></w:r></w:p>";
+    let mut e = open(&doc_of(
+        &[&p("one"), "<w:p/>", right, twice, "<w:p/>"].concat(),
+    ));
+    let starts: Vec<_> = {
+        let geom = e.document_geometry().expect("geometry");
+        geom.iter().map(|l| (l.start_x, l.height)).collect()
+    };
+    let rects = coloured(&mut e, bpos_top(0, 0), bpos_top(4, 0));
+    assert_eq!(rects.len(), 6, "{rects:?}");
+    let mark = |line: usize| (rects[line].x, rects[line].x + rects[line].w);
+    let expected = |line: usize| (starts[line].0, starts[line].1 / 2.0);
+    let (x, w) = expected(1);
+    assert_eq!(mark(1), (x, x + w), "an empty paragraph");
+    let (x, w) = expected(2);
+    assert_eq!(mark(2), (x - w, x), "one from right to left");
+    let (x, w) = expected(4);
+    assert_eq!(mark(4), (x, x + w), "a line break alone");
+    let text = |line: usize| rects[line].w > 2.0 * expected(line).1;
+    assert!(text(0) && text(3) && text(5), "{rects:?}");
+
+    /* Up to the start of an empty paragraph: that one is not selected. */
+    assert_eq!(coloured(&mut e, bpos_top(0, 3), bpos_top(1, 0)).len(), 0);
+    assert_eq!(coloured(&mut e, bpos_top(1, 0), bpos_top(2, 0)).len(), 1);
+    /* Select All has the mark of the last one too. */
+    match apply(&mut e, Command::SelectAll) {
+        Event::SelectionChanged { rects, .. } => assert_eq!(rects.len(), 7, "{rects:?}"),
+        other => panic!("{other:?}"),
+    }
+}

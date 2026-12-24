@@ -16,12 +16,48 @@ pub(super) fn is_on_mark(geom: &[LineGeom], x: f32, y: f32) -> bool {
     let Some(line) = nearest_line(geom, x, y) else {
         return false;
     };
-    let half = line.height / 4.0;
+    let half = line.mark_width() / 2.0;
     let stops = line.slots.iter().map(|s| s.x);
     if line.rtl {
         x <= stops.fold(line.start_x, f32::min) - half
     } else {
         x >= stops.fold(line.start_x, f32::max) + half
+    }
+}
+
+/// What is coloured of the selection `[start, end]`: its text, and of a line
+/// without any the mark, or nobody saw that a blank line is selected. `last`:
+/// the selection holds the mark of the paragraph it ends in.
+pub(super) fn selected_rects(
+    geom: &[LineGeom],
+    start: &BridgeLogicalPos,
+    end: &BridgeLogicalPos,
+    last: bool,
+) -> Vec<BridgeRect> {
+    covered_rects(geom, start, end, |line, to_end| {
+        last || to_end.is_lt() || line.start_byte < line.end_byte
+    })
+}
+
+impl LineGeom {
+    /// What the mark of a paragraph takes behind its text.
+    fn mark_width(&self) -> f32 {
+        self.height / 2.0
+    }
+
+    /// Nothing of the line can be seen: an empty paragraph, a line that is a
+    /// line break alone.
+    pub(super) fn is_blank(&self) -> bool {
+        let x = self.slots.first().map_or(self.start_x, |s| s.x);
+        self.slots.iter().all(|s| s.x == x)
+    }
+
+    /// Where the mark of a line without text would stand.
+    pub(super) fn mark_box(&self) -> BridgeRect {
+        let w = self.mark_width();
+        let (x, y) = (self.start_x - if self.rtl { w } else { 0.0 }, self.y_top);
+        let h = self.height;
+        self.on_page(BridgeRect { x, y, w, h })
     }
 }
 
