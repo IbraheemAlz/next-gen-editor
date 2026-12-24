@@ -160,7 +160,11 @@ test('a list marker paints: the Wingdings check mark U+F0FC is ✔, from the sym
     test.setTimeout(60_000);
     await boot(page);
     await openThroughFileMenu(page, bulletDocx(LIST_ITEM, numberingXml('\uF0FC', 'Wingdings')));
-    expect(await page.evaluate(() => (window as any).__fontRegistry.settled())).toBe(true);
+    /* Fetched (in time or not is no matter), then painted with. */
+    await expect
+        .poll(() => page.evaluate(() => (window as any).__fontRegistry.isLoaded('noto-symbols2')))
+        .toBe(true);
+    await page.evaluate(() => (window as any).__fontRegistry.settled());
     const check = await gutter(page);
     expect(check.ink).toBeGreaterThan(8);
     /* An unrelated character without a face still is the box: other ink. */

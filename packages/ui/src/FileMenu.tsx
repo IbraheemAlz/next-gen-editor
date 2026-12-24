@@ -247,9 +247,12 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
      * document; `printFlow.ts` owns the states, `printSurface.ts` the frame. */
     const [print, setPrint] = createSignal<PrintState>({ phase: 'idle' });
     /* Issue #763 - a symbols or emoji face still on its way belongs in the
-     * file and on the paper too: without it both would hold boxes. */
+     * file and on the paper too: without it both would hold boxes. With none
+     * on its way the command goes out in this very task: the PDF is of the
+     * page as it was when it was asked for (#849), and a command sent a
+     * moment later would take the next keystrokes along. */
     const exportPdf = async (conformance: PdfConformance) => {
-        await fonts.settled();
+        if (fonts.loading()) await fonts.settled();
         return cmd.exportPdf(conformance);
     };
     const printing = createPrintFlow({

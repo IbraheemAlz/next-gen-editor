@@ -80,9 +80,12 @@ describe('FontRegistry on demand (#763)', () => {
 
     it('loads what a report needs, then repaints once', async () => {
         const { registry, miss, asked } = harness();
+        expect(registry.loading()).toBe(false);
         expect(await registry.settled()).toBe(false);
         miss('✔①', '😀');
+        expect(registry.loading()).toBe(true);
         expect(await registry.settled()).toBe(true);
+        expect(registry.loading()).toBe(false);
         expect(asked().sort()).toEqual(['REQUEST_PAINT', 'emoji', 'more', 'symbols']);
         expect(asked().at(-1)).toBe('REQUEST_PAINT');
         expect(await registry.settled()).toBe(false);
