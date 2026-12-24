@@ -142,6 +142,13 @@ describe('own fonts (#1307)', () => {
         await other.registry.bringFont('big-house');
         expect(other.engine.size).toBe(1);
         expect(other.sent.at(-1)).toBe('REQUEST_PAINT');
+
+        /* Letters no other font has: it may be the one (#907). */
+        const chinese = page();
+        await chinese.registry.loadDefaults();
+        chinese.emit({ type: 'MISSING_GLYPHS', text: '中', emoji: '', families: [], styles: [] });
+        expect(await chinese.registry.settled()).toBe(true);
+        expect(chinese.engine.size).toBe(1);
     });
 
     it('lists the fonts of the document first, and forgets them with it (#1306)', async () => {

@@ -19,7 +19,8 @@ paths:
   random (`NGE_FONT_ROUNDS`).
 - **A variable font is drawn in the style it opens with;** bold is thickened (the axis would have to reach shaping, outlines, PDF).
 - **The user's files** (`ownFonts.ts`) are in a database of the browser, never in the event log, and load with the first fonts
-  (16 MB, larger ones when named). `LOAD_FONT` without bytes takes a font away. Neither names nor files go into telemetry,
-  warnings or a saved document; the ids are random. A list row has the engine's id, a command gets the NAME (`nameOf`).
+  (16 MB; larger ones when a text names them or no other font has a letter). `LOAD_FONT` without bytes takes a font away.
+  Neither names nor files go into telemetry, warnings or a saved document; the ids are random. A list row has the engine's
+  id, a command gets the NAME (`nameOf`).
 - **PDF:** `rights()` (`fsType`) decides: in part, whole, or laid out in the substitute with a `FontNotEmbeddable` note
   (`Engine::export_pdf`); so does `format_pdf::can_embed` (no `glyf`, no `CFF `).

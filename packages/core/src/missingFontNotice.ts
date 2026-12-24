@@ -63,7 +63,9 @@ export function missingFontNotice(chars: string): RecoveryNotice | undefined {
         detail:
             `This document has ${what}. No font for it is loaded, so it is shown as boxes; ` +
             'the text itself is kept and saved.',
-        action: 'Another application that has the font, such as Word, shows it in the saved file.',
+        action:
+            'If you have a font file for it, add it with “Add a font…” at the end of the font list. ' +
+            'Another application that has the font, such as Word, shows it in the saved file.',
     };
 }
 

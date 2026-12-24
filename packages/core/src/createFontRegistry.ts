@@ -45,9 +45,9 @@
  *   - the document's own fonts (issue #1306) are in the engine with it: the
  *     registry only lists them (`documentFonts()`, from `DOCUMENT_FONTS`).
  *   - the user's own (issue #1307, `ownFonts.ts`) come out of the browser's
- *     store: at the start, the largest when a text names them. Both stand under
- *     the editor's fonts in a list (`groups()`), and a command calls them by
- *     name (`nameOf()`).
+ *     store: at the start, the largest when a text names them or has letters no
+ *     other font draws (#907). Both stand under the editor's fonts in a list
+ *     (`groups()`), and a command calls them by name (`nameOf()`).
  *   - `loadMathFont()` (JIT, issue #858) loads the manifest's `math` face, the
  *     one formulas are set in, and repaints. The registry calls it itself when
  *     the engine has a formula and no such face (`MATH_FONT_WANTED`), and
@@ -606,9 +606,14 @@ export function createFontRegistry(
          * one that is loaded has the engine name what it did not draw. */
         for (let closed = new Set(asked); mine === epoch; ) {
             report.closed = closed;
-            publishUnavailable();
             const fresh = (id: string): boolean => !asked.has(id);
-            const load = planFor(report.missing, closed).load.filter(fresh);
+            const plan = planFor(report.missing, closed);
+            const load = plan.load.filter(fresh);
+            /* What no font here has may be in one of the user's. */
+            const waiting = (plan.unavailable === '' ? [] : own.faces())
+                .map((f) => f.id)
+                .filter((id) => fresh(id) && states[id] !== 'loaded');
+            if (waiting.length === 0) publishUnavailable();
             const failed = (id: string): boolean => states[id] === 'error';
             const styles = planStyles(report.missing.styles ?? [], styled, failed);
             /* Issue #1307 — the user's own file of a family before the one of
@@ -618,7 +623,9 @@ export function createFontRegistry(
                 own.of(family).filter((id) => fresh(id) && states[id] !== 'loaded');
             const others = families.filter((family) => mineOf(family).length === 0);
             const named = [...families.flatMap(mineOf), ...namedFaces(others, manifest.fonts)];
-            const text = [...named, ...styles].filter((id) => fresh(id) && states[id] !== 'loaded');
+            const text = [...new Set([...waiting, ...named, ...styles])].filter(
+                (id) => fresh(id) && states[id] !== 'loaded',
+            );
             for (const id of [...load, ...text]) asked.add(id);
             /* The symbols are painted at once: they are not to wait for the
              * emoji, larger files, nor one of those for the others. The faces

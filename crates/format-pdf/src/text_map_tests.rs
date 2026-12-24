@@ -64,11 +64,11 @@ fn span(text: &str, family: &str) -> StyleSpan {
 
 /// One paragraph to lay out: text, face id, direction, alignment, width.
 pub(super) struct Para<'a> {
-    text: &'a str,
+    pub(super) text: &'a str,
     pub(super) face: &'a str,
-    rtl: bool,
-    justify: bool,
-    width: f32,
+    pub(super) rtl: bool,
+    pub(super) justify: bool,
+    pub(super) width: f32,
 }
 
 impl<'a> Para<'a> {
