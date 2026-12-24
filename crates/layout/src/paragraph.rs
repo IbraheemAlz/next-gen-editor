@@ -713,11 +713,7 @@ pub fn layout_paragraph_wrapped_with_cap(
     let box_x0 = leading_off;
     let box_x1 = leading_off + content_width;
     let widths = LineWidths::of(&cfg, content_width);
-    let band_h = if cfg.line_height > 0.5 {
-        cfg.line_height
-    } else {
-        12.0
-    };
+    let band_h = crate::wrap::nominal_band(cfg.line_height);
     let min_seg = MIN_SEGMENT_LINE_HEIGHTS * band_h;
     let filler = LineFiller::new(&cfg);
     let soft = soft_break_segments(cfg.text);

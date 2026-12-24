@@ -119,6 +119,31 @@ pub fn segments_for_band(
     out
 }
 
+/// The height a wrapped line is first tried with, from the paragraph's
+/// nominal line height.
+pub(crate) fn nominal_band(line_height: f32) -> f32 {
+    if line_height > 0.5 { line_height } else { 12.0 }
+}
+
+/// Issue #870 — whether one of `cuts` meets a line of a paragraph that is
+/// `whole` when it is laid out without them. When none does, it is laid out
+/// with them like that too, and nobody has to do it again. `line_height` is
+/// the paragraph's nominal one, `outside` how far its text may stand out of
+/// its column on either side.
+pub fn cuts_meet(
+    cuts: &[WrapCutout],
+    whole: &ParagraphBox,
+    line_height: f32,
+    outside: f32,
+) -> bool {
+    let band = nominal_band(line_height);
+    let last = whole.lines.last();
+    let bottom = last.map_or(0.0, |l| l.origin.y + l.height.max(band));
+    let (left, right) = (-outside, whole.size.width + outside);
+    cuts.iter()
+        .any(|c| c.intersects_band(0.0, bottom) && c.x1 > left && c.x0 < right)
+}
+
 /// Where the band situation next changes below `y0`: the lowest bottom
 /// edge among the cutouts intersecting `[y0, y1)`. `None` when no cutout
 /// touches the band. Always `> y0`, so a composer that skips a blocked

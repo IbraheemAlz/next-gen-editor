@@ -7547,8 +7547,8 @@ fn empty_paragraph_mark(
 /// Lay out one engine paragraph from scratch (no cache), cut by the
 /// issue #82 wrap `cuts` (paragraph-box space; empty ⇒ the plain
 /// composer, byte-identical to the pre-#82 path). The body build calls
-/// this directly for a paragraph the wrap plan cuts — those layouts
-/// depend on page geometry the LRU key does not see, so they never
+/// this directly for a paragraph a cutout meets ([`cuts_meet`]) — those
+/// layouts depend on page geometry the LRU key does not see, so they never
 /// enter the cache.
 fn layout_paragraph_wrapped_uncached(
     para: &engine::Paragraph,
@@ -7562,6 +7562,27 @@ fn layout_paragraph_wrapped_uncached(
     with_paragraph_config(para, fonts, cfg, scale, max_width, sctx, |para_cfg| {
         lay_out_wrapped(para_cfg, cuts)
     })
+}
+
+/// Issue #870 — whether one of `cuts` meets a line of `para`, which is
+/// `whole` without them ([`layout::cuts_meet`]).
+fn cuts_meet(
+    cuts: &[layout::WrapCutout],
+    whole: &ParagraphBox,
+    para: &engine::Paragraph,
+    fonts: &FontStack,
+    cfg: &RenderConfig,
+    scale: f32,
+    sctx: StyleContext,
+) -> bool {
+    if cuts.is_empty() {
+        return false;
+    }
+    let (start, end, first, hanging) = effective_layout_indents(para, scale);
+    let outside = (-start).max(0.0) + (-end).max(0.0) + first.abs() + hanging.abs();
+    let base_direction = resolve_base_direction(para, cfg, sctx);
+    let (line_height, ..) = paragraph_line_rule(para, cfg, scale, sctx, fonts, base_direction);
+    layout::cuts_meet(cuts, whole, line_height, outside)
 }
 
 /// Issue #460 — bytes `range` of one engine paragraph (a fragment that
@@ -15036,20 +15057,10 @@ impl Engine {
                                 },
                                 cuts,
                             )
-                        } else if !cuts.is_empty() {
-                            layout_paragraph_wrapped_uncached(
-                                para,
-                                &font_stack,
-                                &cfg,
-                                scale,
-                                pag.column_width(),
-                                sctx,
-                                cuts,
-                            )
                         } else {
                             /* Issue #51/#34 — same shared LRU-backed
                             layout the table cells use. */
-                            layout_paragraph_cached(
+                            let whole = layout_paragraph_cached(
                                 para,
                                 &font_stack,
                                 &cfg,
@@ -15057,7 +15068,22 @@ impl Engine {
                                 pag.column_width(),
                                 sctx,
                                 &mut cache,
-                            )
+                            );
+                            /* Issue #870 — the plan names every float of the
+                            page; most stand beside other paragraphs. */
+                            if cuts_meet(cuts, &whole, para, &font_stack, &cfg, scale, sctx) {
+                                layout_paragraph_wrapped_uncached(
+                                    para,
+                                    &font_stack,
+                                    &cfg,
+                                    scale,
+                                    pag.column_width(),
+                                    sctx,
+                                    cuts,
+                                )
+                            } else {
+                                whole
+                            }
                         };
                         let (mut before_px, after_px) = paragraph_gap::gaps_px(
                             para,
@@ -38650,3 +38676,6 @@ mod geometry_window_tests;
 
 #[cfg(test)]
 mod incremental_layout_tests;
+
+#[cfg(test)]
+mod float_cache_tests;

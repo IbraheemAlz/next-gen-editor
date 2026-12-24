@@ -12,6 +12,8 @@ mod char_fx;
 pub mod column_flow;
 #[cfg(test)]
 mod column_flow_tests;
+#[cfg(test)]
+mod cuts_meet_tests;
 pub mod decor;
 pub mod drawing;
 pub mod floats;
@@ -106,6 +108,6 @@ pub use watchdog::{
     verify_prefix, verify_prefix_open,
 };
 pub use wrap::{
-    FloatKey, WrapConvergence, WrapCutout, WrapPlan, WrapVerdict, cutouts_for_float, derive_plan,
-    float_key, next_band_edge, plans_equal, segments_for_band,
+    FloatKey, WrapConvergence, WrapCutout, WrapPlan, WrapVerdict, cutouts_for_float, cuts_meet,
+    derive_plan, float_key, next_band_edge, plans_equal, segments_for_band,
 };
