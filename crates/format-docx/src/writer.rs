@@ -2638,10 +2638,14 @@ enum MarkInRole<'a> {
 
 /// Issue #357 — the wrapper markers the bidi controls of `text` stand for
 /// (`engine::run_content`): each LRE / RLE / LRO / RLO opens a
-/// `<w:dir>` / `<w:bdo>` at its offset, each U+202C closes the innermost
-/// open one. Ids count down from `u32::MAX` (source content-control ids
-/// are byte offsets of a part, far below). An unmatched pop is dropped and
-/// an unclosed opener closes at the paragraph end (the pairing does it).
+/// `<w:dir>` / `<w:bdo>`, each U+202C closes the innermost open one. A
+/// wrapper stands between its two characters, so the text itself says what
+/// is around what: a hyperlink, a field or a tracked change that covers the
+/// opening character is around the wrapper, one that begins behind it is
+/// inside (issue #458). Ids count down from `u32::MAX` (source
+/// content-control ids are byte offsets of a part, far below). An unmatched
+/// pop is dropped and an unclosed opener closes at the paragraph end (the
+/// pairing does it).
 fn bidi_wrapper_markers(text: &str) -> Vec<MarkIn<'static>> {
     use engine::run_content::{BidiWrapper, POP_DIRECTIONAL};
     let mut out = Vec::new();
@@ -2656,7 +2660,7 @@ fn bidi_wrapper_markers(text: &str) -> Vec<MarkIn<'static>> {
                 BidiWrapper::Bdo { rtl: false } => (b"<w:bdo w:val=\"ltr\">", b"</w:bdo>"),
             };
             out.push(MarkIn {
-                at,
+                at: at + ch.len_utf8(),
                 xml,
                 role: MarkInRole::Open {
                     id: next_id,
@@ -2770,11 +2774,15 @@ fn positioned_markers<'a>(para: &'a Paragraph, wrappers: &[(usize, usize)]) -> V
         }
     }
     /* Issue #357 — the `<w:dir>` / `<w:bdo>` wrappers the paragraph's
-    bidi controls stand for, merged in offset order (stable: at one
-    offset the source markers go first). */
+    bidi controls stand for, merged in offset order: what the source had at
+    an offset stood behind the start and in front of the end there. */
     let bidi = bidi_wrapper_markers(&para.text);
     if !bidi.is_empty() {
-        kept.extend(bidi);
+        let (starts, ends): (Vec<_>, Vec<_>) = bidi
+            .into_iter()
+            .partition(|mk| matches!(mk.role, MarkInRole::Open { .. }));
+        kept.splice(0..0, starts);
+        kept.extend(ends);
         kept.sort_by_key(|mk| mk.at);
     }
     if kept.is_empty() {

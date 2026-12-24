@@ -173,8 +173,11 @@ pub fn is_inline_marker(qname: &[u8]) -> bool {
             | b"w:moveToRangeStart"
             | b"w:moveToRangeEnd"
             /* Only ever reached for the EMPTY form: a result-less
-            `<w:fldSimple …/>` produces no field in the model. */
+            `<w:fldSimple …/>` produces no field in the model, a smart tag
+            or custom XML element around nothing no wrapper (issue #450). */
             | b"w:fldSimple"
+            | b"w:smartTag"
+            | b"w:customXml"
     )
 }
 
