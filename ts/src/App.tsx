@@ -6,7 +6,7 @@
  * `VITE_NGE_DEV_HOOKS=1` builds (`dev-hooks.ts`); live validation against
  * a built bundle needs that flag too. Document state lives in the engine (§9) —
  * App holds only UI signals. */
-import { batch, createEffect, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
+import { batch, createEffect, createSignal, For, onCleanup, onMount, Show, untrack } from 'solid-js';
 import { EditorCanvas } from './components/EditorCanvas';
 import { ExtraPageCanvas } from './components/ExtraPageCanvas';
 import { CaretOverlay } from './components/CaretOverlay';
@@ -286,8 +286,9 @@ export function App() {
        about, which is still selected. So a key that is nobody's (#1155) waits
        until something has the focus again. */
     let answering = false;
+    /* Somebody's effect may be what moves the focus: `booting` is not its. */
     const onFocusIn = (): void => {
-        if (!booting()) answering = false;
+        if (!untrack(booting)) answering = false;
     };
     document.addEventListener('focusin', onFocusIn);
     onCleanup(() => document.removeEventListener('focusin', onFocusIn));
