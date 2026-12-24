@@ -2424,8 +2424,9 @@ pub enum Command {
     /// step, none where there is no such note. In review mode the old
     /// reference is struck and the new one inserted. Answers
     /// `SelectionChanged`; an open note stays open as what it is now. Refused
-    /// with `NoSuchTarget`: `This` with no note at the caret; with
-    /// `ControlContentLocked`: only notes whose reference a control locks.
+    /// with `NoSuchTarget`: `This` with no note at the caret, or only notes
+    /// whose reference is struck already; with `ControlContentLocked`: only
+    /// notes whose reference a control locks.
     ConvertNotes {
         notes: NotesToConvert,
     },

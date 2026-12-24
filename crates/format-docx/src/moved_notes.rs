@@ -62,7 +62,7 @@ pub(crate) fn plan(
             .collect();
         let mut moved: Vec<NoteAnchor> = doc.notes_dirty.moved.iter().copied().collect();
         moved.retain(|note| note.kind == kind && referred.contains(note));
-        moved.sort_unstable_by_key(|note| note.id);
+        engine::sort::by_key(&mut moved, |note| note.id);
         if there.is_empty() || moved.is_empty() {
             continue;
         }
@@ -84,7 +84,8 @@ pub(crate) fn plan(
             };
             let mut body = story.body.clone();
             let mut any = false;
-            each_markup(&mut body, &mut |xml| {
+            let own = |key: &str| doc.media.contains_key(key);
+            each_markup(&mut body, &own, &mut |xml| {
                 for (place, id) in ids_in(xml) {
                     let Some((row, entry)) = there.get(&id) else {
                         continue;
@@ -206,8 +207,8 @@ impl FreeIds {
 }
 
 /// Everything `blocks` keep of the file as bytes, tables and text boxes in
-/// them included.
-fn each_markup(blocks: &mut [Block], f: &mut dyn FnMut(&mut [u8])) {
+/// them included. A picture put in since names no row yet: `own` knows its key.
+fn each_markup(blocks: &mut [Block], own: &dyn Fn(&str) -> bool, f: &mut dyn FnMut(&mut [u8])) {
     let around = |beside: &mut Option<Box<BodyPassthrough>>, f: &mut dyn FnMut(&mut [u8])| {
         for beside in beside.iter_mut() {
             for part in beside.before.iter_mut().chain(&mut beside.after) {
@@ -241,14 +242,20 @@ fn each_markup(blocks: &mut [Block], f: &mut dyn FnMut(&mut [u8])) {
                     }
                 }
                 for object in &mut p.inline_objects {
-                    /* Issue #1237 - never the file another one replaced. */
-                    if let Some(named) = naming_its_file(object) {
+                    let put_in = matches!(
+                        &object.kind,
+                        InlineKind::Image { rel_id: key, media_key: None, .. } if own(key)
+                    );
+                    /* Issue #1237 - in the place of another one it has that
+                    one's bytes: the link on it goes along, its file not. */
+                    if put_in && let Some(named) = naming_its_file(object) {
                         *object = named;
                     }
                     if let Some(xml) = &mut object.source_xml {
                         f(xml);
                     }
                     match &mut object.kind {
+                        InlineKind::Image { .. } if put_in => {}
                         InlineKind::Image { rel_id, .. } => {
                             let mut said = format!("<a r:id=\"{rel_id}\">").into_bytes();
                             f(&mut said);

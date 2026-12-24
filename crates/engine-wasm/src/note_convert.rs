@@ -46,7 +46,13 @@ impl Engine {
             doc, now, inserted, ..
         } = match made {
             Ok(Some(made)) => made,
-            Ok(None) => return self.selection_changed(),
+            Ok(None) if asked.is_empty() => return self.selection_changed(),
+            Ok(None) => {
+                return Event::error_kind(
+                    bridge::ErrorKind::NoSuchTarget,
+                    format!("{NAME}: every reference is struck already"),
+                );
+            }
             Err(_) => {
                 let why = engine::content_control::ControlRefusal::ContentLocked;
                 return self.refuse_control_edit(NAME, None, why);

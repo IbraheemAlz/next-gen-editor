@@ -27,7 +27,8 @@
 //! wherever it stands now; the rest is compared place by place. A number put
 //! in the place of another takes over what its author said about that one (a
 //! page number filled in anew): alone in its paragraph it has no other text to
-//! go by.
+//! go by. The text of a footnote that became an endnote was there in that
+//! kind's style (issue #1340, [`Edit::held_in_style`]).
 //!
 //! **In review mode** a changed mark of text that was there is a tracked
 //! formatting change (`<w:rPrChange>`), so rejecting everything gives back
@@ -110,18 +111,28 @@ impl DocumentTree {
                 .chain(before.endnote_stories.values())
         };
         let stories = LazyCell::new(|| Held::of(stories().flat_map(|n| &n.body)));
-        let notes = |was: &Notes, now: &Notes| {
+        let notes = |kind: NoteKind, was: &Notes, now: &Notes| {
+            let other = before.style_answering_to(kind.other().text_style());
+            let moved = |p: &Paragraph| stories.has(p) || edit.held_in_style(&stories, p, other);
             let note = |(id, was, now): (&i32, Option<&NoteStory>, &NoteStory)| {
                 let changed = match was {
                     Some(was) => edit.story(&was.body, &now.body),
-                    None => edit.within(&|p| stories.has(p)).story(&[], &now.body),
+                    None => edit.within(&moved).story(&[], &now.body),
                 };
                 Some((*id, changed?))
             };
             now.written_since(was).filter_map(note).collect::<Vec<_>>()
         };
-        let footnotes = notes(&before.footnote_stories, &self.footnote_stories);
-        let endnotes = notes(&before.endnote_stories, &self.endnote_stories);
+        let footnotes = notes(
+            NoteKind::Footnote,
+            &before.footnote_stories,
+            &self.footnote_stories,
+        );
+        let endnotes = notes(
+            NoteKind::Endnote,
+            &before.endnote_stories,
+            &self.endnote_stories,
+        );
 
         if let Some(blocks) = blocks {
             self.blocks = blocks;
@@ -399,6 +410,16 @@ impl Edit<'_> {
     /// The same edit in a part of the tree that held what `held` knows.
     fn within<'b>(&'b self, held: &'b dyn Fn(&Paragraph) -> bool) -> Edit<'b> {
         Edit { held, ..*self }
+    }
+
+    /// Whether `held` has `p` in the paragraph style `style`, one that says
+    /// the same about the direction of its runs.
+    fn held_in_style(&self, held: &Held, p: &Paragraph, style: Option<&str>) -> bool {
+        let was = Paragraph {
+            style_id: style.map(str::to_owned),
+            ..p.clone()
+        };
+        self.was.runs(&was).rtl == self.now.runs(p).rtl && held.has(&was)
     }
 
     /* ---- what differs ---- */
