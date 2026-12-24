@@ -167,6 +167,10 @@ pub use format_steps::{AlignTo, FONT_SIZE_LIST, FontSizeStep};
 mod change_steps;
 #[cfg(test)]
 mod change_steps_tests;
+mod changed_places;
+#[cfg(test)]
+mod changed_places_tests;
+pub use changed_places::ALL_CHANGED;
 /// Issue #630 — the list a paragraph is in: its own `<w:numPr>`, else
 /// its style's.
 #[cfg(test)]
@@ -5365,6 +5369,12 @@ pub struct Paragraph {
     /// clones constantly.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mark_style: Option<Box<SpanStyle>>,
+    /// Issue #47 — only in a document a review view shows: the places (bytes
+    /// of `text`) a change was, now that the view shows it as decided. The
+    /// stored document has none ([`Self::changed_places`] reads its tracked
+    /// changes); derived, never saved.
+    #[serde(skip)]
+    pub changed: Vec<(u32, u32)>,
 }
 
 /// Issue #303 — snapshot encoding of a paragraph mark's tracked changes
@@ -5824,6 +5834,7 @@ impl Paragraph {
             each run's recorded `<w:rPr>` against the new style. */
             source_markup: self.source_markup.clone(),
             mark_revisions: self.mark_revisions.clone(),
+            changed: Vec::new(),
             mark_style: self.mark_style.clone(),
         }
     }
@@ -6090,6 +6101,7 @@ impl Paragraph {
             source_markup: markup,
             /* Issue #262 — the paragraph mark is untouched. */
             mark_revisions: self.mark_revisions.clone(),
+            changed: Vec::new(),
             mark_style: self.mark_style.clone(),
         };
         out.remap_range_overlays(TextEdit {
@@ -6245,6 +6257,7 @@ impl Paragraph {
                 source_markup: markup_left,
                 /* Issue #262 — a fresh mark for the left half. */
                 mark_revisions: Vec::new(),
+                changed: Vec::new(),
                 mark_style: left_mark,
             },
             Paragraph {
@@ -6275,6 +6288,7 @@ impl Paragraph {
                 source_markup: markup_right,
                 /* Issue #262 — the original mark ends the right half. */
                 mark_revisions: self.mark_revisions.clone(),
+                changed: Vec::new(),
                 mark_style: right_mark,
             },
         );
@@ -6436,6 +6450,7 @@ impl Paragraph {
             /* Issue #262 — the head's mark is the one deleted: the
             surviving mark (and its tracked change) is the tail's. */
             mark_revisions: other.mark_revisions.clone(),
+            changed: Vec::new(),
             mark_style: fmt.mark_style.clone(),
         }
     }
@@ -8193,6 +8208,7 @@ impl DocumentTree {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         }));
         Self {
@@ -8255,6 +8271,7 @@ impl DocumentTree {
                 body_xml: None,
                 source_markup: None,
                 mark_revisions: Vec::new(),
+                changed: Vec::new(),
                 mark_style: None,
             }));
         }
@@ -18717,6 +18734,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         /* Issue #598 — a word carries its trailing space (memo §6). */
@@ -18750,6 +18768,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         assert_eq!(p.word_bounds(4), (0, 11));
@@ -18779,6 +18798,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         assert_eq!(p.word_bounds(0), (0, 0));
@@ -18886,6 +18906,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         assert_eq!(p.next_offset(0), 1);
@@ -18929,6 +18950,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         /* Forward from 'a' jumps over the whole يً cluster, not just 'ي'. */
@@ -19429,6 +19451,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         let doc = DocumentTree::from_rich_paragraphs([para]);
@@ -19479,6 +19502,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         }];
         let (out, caret) = doc.insert_rich(
@@ -19527,6 +19551,7 @@ mod tests {
                 body_xml: None,
                 source_markup: None,
                 mark_revisions: Vec::new(),
+                changed: Vec::new(),
                 mark_style: None,
             },
             Paragraph {
@@ -19553,6 +19578,7 @@ mod tests {
                 body_xml: None,
                 source_markup: None,
                 mark_revisions: Vec::new(),
+                changed: Vec::new(),
                 mark_style: None,
             },
         ];

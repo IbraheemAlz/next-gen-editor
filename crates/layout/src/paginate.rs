@@ -4201,6 +4201,11 @@ pub fn split_paragraph_owned(
         .map(|l| l.origin.y + l.height)
         .unwrap_or(0.0);
     let (head_pb, tail_pb) = split_page_breaks(&para.page_break_after_line, split_idx);
+    let tail_start = tail_lines.first().map_or(0, |l| l.source_start);
+    let (head_marks, tail_marks) = match para.review_mark.take() {
+        Some(marks) => marks.split_at(tail_start),
+        None => (None, None),
+    };
     let mut tail = ParagraphBox {
         origin: Point { x: 0.0, y: 0.0 },
         size: Size {
@@ -4229,8 +4234,7 @@ pub fn split_paragraph_owned(
             page_break_before: false,
             ..para.flow
         },
-        /* Issue #262 — the paragraph mark ends the tail. */
-        review_mark: para.review_mark,
+        review_mark: tail_marks,
     };
     let mut head = ParagraphBox {
         size: Size {
@@ -4245,7 +4249,7 @@ pub fn split_paragraph_owned(
             space_after: 0.0,
             ..para.flow
         },
-        review_mark: None,
+        review_mark: head_marks,
         ..para
     };
     if borders.is_some() {
@@ -5919,6 +5923,7 @@ mod tests {
                 border_above: 0.0,
                 border_below: 0.0,
                 closed: false,
+                changed: false,
             });
             y += h;
         }
@@ -7505,6 +7510,7 @@ mod tests {
             border_above: 0.0,
             border_below: 0.0,
             closed: false,
+            changed: false,
         }
     }
 
@@ -7842,6 +7848,7 @@ mod tests {
             border_above: 0.0,
             border_below: 0.0,
             closed: false,
+            changed: false,
         }
     }
 
@@ -8035,6 +8042,7 @@ mod tests {
             border_above: 0.0,
             border_below: 0.0,
             closed: false,
+            changed: false,
         }
     }
 

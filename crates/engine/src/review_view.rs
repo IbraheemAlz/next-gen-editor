@@ -68,7 +68,10 @@ impl ReviewLens {
     /// `doc` through `view`; `None` when that is `doc` itself.
     pub fn new(doc: &DocumentTree, view: ReviewView) -> Option<Self> {
         let accept = view.resolution().filter(|_| doc.has_revisions())?;
-        let (shown, map) = doc.resolve_revisions_mapped(accept, &RevisionPick::All);
+        let (mut shown, map) = doc.resolve_revisions_mapped(accept, &RevisionPick::All);
+        if view == ReviewView::SimpleMarkup {
+            crate::changed_places::mark(doc, &mut shown, &map);
+        }
         Some(Self {
             shown: Arc::new(shown),
             map,

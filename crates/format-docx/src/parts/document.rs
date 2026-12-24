@@ -3881,6 +3881,7 @@ pub(crate) fn parse_document_xml_with_events(
                             body_xml: envelopes.take_before(),
                             source_markup,
                             mark_revisions: std::mem::take(&mut para_mark_revisions),
+                            changed: Vec::new(),
                             mark_style: para_mark_style.take(),
                         }));
                         envelopes.note_block_end(p_end_byte);

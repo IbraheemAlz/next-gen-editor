@@ -141,15 +141,20 @@ impl Engine {
         if class.admitted_in_original_view() {
             return None;
         }
+        self.end_refused_commit(cmd);
+        Some(self.original_view_refusal(cmd.kind().name()))
+    }
+
+    /// The answer to an edit while the original is shown.
+    pub(crate) fn original_view_refusal(&mut self, command: &str) -> Event {
         let message =
             "The original is shown, without its changes. Choose another markup view to edit.";
         self.announce(AnnouncementPriority::Assertive, message);
-        self.end_refused_commit(cmd);
-        Some(Event::Error {
-            message: format!("{}: {message}", cmd.kind().name()),
+        Event::Error {
+            message: format!("{command}: {message}"),
             kind: Some(bridge::ErrorKind::OriginalView),
             command: None,
-        })
+        }
     }
 
     /// A refused IME commit must not leave its preview painted.

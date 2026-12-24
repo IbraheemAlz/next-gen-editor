@@ -58,6 +58,7 @@ mod bookmarks;
 mod captions;
 /// Issue #256 — a page break in a table cell does nothing.
 mod cell_breaks;
+mod change_bars;
 mod chart;
 mod column_breaks;
 use chart::{chart_description, chart_key, chart_picture, restore_charts};
@@ -1990,6 +1991,14 @@ impl Engine {
         self.mutation_seq as f64
     }
 
+    /// Issue #47 — moves whenever the page shows another text: with every
+    /// change of the document and with every switch of the markup view (which
+    /// is no change). What mirrors the page, not the document, follows it: the
+    /// accessibility tree, the headings, the matches of a search.
+    pub fn page_text_seq(&self) -> f64 {
+        self.page_revision() as f64
+    }
+
     /// Issue #231 — the engine's own "a repaint just produced fresh page
     /// geometry" signal (see the `paint_geometry_seq` field): a monotonic
     /// counter bumped once per completed `render_document` call,
@@ -2075,6 +2084,17 @@ impl Engine {
     pub fn comments_snapshot(&self) -> Result<JsValue, JsValue> {
         serde_wasm_bindgen::to_value(&comment_rows(self.undo.current()))
             .map_err(|e| JsValue::from_str(&format!("encode comments: {e}")))
+    }
+
+    /// Issue #47 — the `Event::ChangeBars` broadcast: the bars beside the
+    /// changed lines of the laid-out pages, or `undefined` when no change or
+    /// a view without bars shows none. Read like [`Self::comment_highlights`].
+    pub fn change_bars(&mut self) -> Result<JsValue, JsValue> {
+        match self.change_bars_event() {
+            Some(evt) => serde_wasm_bindgen::to_value(&evt)
+                .map_err(|e| JsValue::from_str(&format!("encode change bars: {e}"))),
+            None => Ok(JsValue::UNDEFINED),
+        }
     }
 
     /// Issue #387 — the `Event::CommentHighlights` broadcast for the
@@ -6532,6 +6552,7 @@ fn layout_table_box_uncached(
     let (format, rooms) = (&styled_table.format, &styled_table.rooms);
     let table_width = table_width_of(&columns, rooms.inside(available_width_px));
     for (ri, row) in table.rows.iter().enumerate() {
+        let row_tint = change_bars::row_tint(row);
         let mut cells_out: Vec<TableCellBox> = Vec::with_capacity(row.cells.len());
         let mut x = 0.0_f32;
         let mut row_height = 0.0_f32;
@@ -6579,7 +6600,7 @@ fn layout_table_box_uncached(
                 grid_span: cell.props.grid_span.max(1),
                 v_merge: cell.props.v_merge,
                 borders: styled.map(|f| f.borders.clone()).unwrap_or_default(),
-                shading: styled.and_then(|f| f.shading),
+                shading: row_tint.or(styled.and_then(|f| f.shading)),
                 content: inner_blocks,
                 padding_left: pad.start,
                 padding_top: pad.top,
@@ -6662,6 +6683,7 @@ fn layout_table_box_uncached(
             border_above: rooms.above(ri),
             border_below: rooms.below(ri),
             closed: false,
+            changed: !row.props.revisions.is_empty(),
         });
         y += row_height;
     }
@@ -14176,6 +14198,7 @@ impl Engine {
             .3
             .degradations
             .extend(nested_notes.into_iter().map(bridge_degradation));
+        self.mark_changed_lines(&mut built.0, &built.2, &doc);
         Ok(built)
     }
 
@@ -20597,6 +20620,10 @@ impl Engine {
         let section_idx = self.section_index_of_block(section_block);
         let section = self.section_for_block_cached(section_block);
         let resolved = self.resolved_hf_rid(section_idx, is_header, role);
+        /* A page without a header gets one when it is entered: an edit. */
+        if resolved.is_none() && self.review.view == engine::ReviewView::Original {
+            return self.original_view_refusal("EnterHeaderFooter");
+        }
         /* Issue #728 — past every refusal: a live composition commits in
         its own story before the band is materialized and entered. */
         self.flush_composition_for_story_switch();
@@ -26587,6 +26614,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         let a = para("hello world");
@@ -26745,6 +26773,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         /* Compose 3 bytes at offset 3 — splits the one committed span. */
@@ -26785,6 +26814,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         let spans = composition_layout_spans(&p, empty_sctx(), 3, "im", &p.style_at(3), 16.0, 1.0);
@@ -28190,6 +28220,7 @@ mod tests {
                 body_xml: None,
                 source_markup: None,
                 mark_revisions: Vec::new(),
+                changed: Vec::new(),
                 mark_style: None,
             })],
             source_markup: None,

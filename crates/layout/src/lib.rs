@@ -8,6 +8,7 @@ mod bar_tabs;
 pub mod border_paint;
 pub mod boxes;
 mod break_rules;
+pub mod change_bars;
 mod char_fx;
 pub mod column_flow;
 #[cfg(test)]
@@ -62,9 +63,9 @@ pub use boxes::{
     FloatGlyph, FloatOffsetPx, FloatSpec, FloatWrap, FontId, FootnoteEntry, GapRule,
     HeaderFooterBox, LayoutBlock, LayoutField, LineBox, LineHyphen, LineSegment, MarkerBox,
     NoteBand, PageBorderBox, PageBox, PageDecor, ParaFlow, ParagraphBox, PictureFrame, Point,
-    PositionedGlyph, Size, SpanFace, SpanFx, StackCursor, StyleSpan, TabLeaderKind, TableBox,
-    TableCellBox, TableRowBox, TextAttrs, TextBoxFrame, TextBoxGlyph, VisualRun, WrapSide,
-    stacked_height,
+    PositionedGlyph, ReviewMarks, Size, SpanFace, SpanFx, StackCursor, StyleSpan, TabLeaderKind,
+    TableBox, TableCellBox, TableRowBox, TextAttrs, TextBoxFrame, TextBoxGlyph, VisualRun,
+    WrapSide, stacked_height,
 };
 pub use break_rules::{BreakRules, INERT_BREAK};
 pub use column_flow::{ColumnReflow, refit_fragment};
