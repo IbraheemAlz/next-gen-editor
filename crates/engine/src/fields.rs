@@ -969,6 +969,29 @@ impl FieldEnv {
         }))
     }
 
+    /// Whether both tell the fields the same, but for the times of the file:
+    /// every save moves one of them (issue #1068), and few documents show any
+    /// ([`DocumentTree::shows_file_times`]).
+    pub fn same_but_for_the_file(&self, other: &Self) -> bool {
+        let Self {
+            page,
+            date,
+            clock,
+            second,
+            document_name,
+            author,
+            file: _,
+            language,
+        } = self;
+        *page == other.page
+            && *date == other.date
+            && *clock == other.clock
+            && *second == other.second
+            && *document_name == other.document_name
+            && *author == other.author
+            && *language == other.language
+    }
+
     /// Copy of `self` with the page context replaced.
     pub fn with_page(&self, current: Option<(u32, String)>, total: Option<u32>) -> FieldEnv {
         let mut env = self.clone();
@@ -1447,14 +1470,24 @@ impl DocumentTree {
     /// cells, referenced or unreferenced parts, notes, text boxes) carries a
     /// field overlay.
     pub fn has_any_fields(&self) -> bool {
+        self.has_field(&|_| true)
+    }
+
+    /// Issue #1068 — whether one of them shows when the file was made, saved or
+    /// printed: a save moves that, and nothing else the pages show.
+    pub fn shows_file_times(&self) -> bool {
+        self.has_field(&|f| matches!(f.typed(), TypedField::Date { of, .. } if of != DateOf::Now))
+    }
+
+    fn has_field(&self, asked: &dyn Fn(&Field) -> bool) -> bool {
         let mut found = false;
-        for_each_paragraph_deep(&self.blocks, &mut |_, p| found |= holds_fields(p));
+        for_each_paragraph_deep(&self.blocks, &mut |_, p| found |= holds_field(p, asked));
         let notes = self.footnote_stories.values();
         let notes = notes.chain(self.endnote_stories.values());
         let notes = notes.map(|story| &story.body);
         let parts = self.headers.values().chain(self.footers.values());
         for blocks in parts.chain(notes) {
-            for_each_paragraph_deep_slice(blocks, &mut |_, p| found |= holds_fields(p));
+            for_each_paragraph_deep_slice(blocks, &mut |_, p| found |= holds_field(p, asked));
         }
         found
     }
@@ -2060,18 +2093,18 @@ impl Paragraph {
     }
 }
 
-/// Whether `p` has a field, or a text box anchored in it does. A box stands
-/// in a box as deep as the readers let it.
-fn holds_fields(p: &Paragraph) -> bool {
+/// Whether `p` has a field that is `asked` for, or a text box anchored in it
+/// does. A box stands in a box as deep as the readers let it.
+fn holds_field(p: &Paragraph, asked: &dyn Fn(&Field) -> bool) -> bool {
     let in_box = |io: &InlineObject| match &io.kind {
         InlineKind::TextBox { story, .. } => {
             let mut found = false;
-            for_each_paragraph_deep_slice(&story.body, &mut |_, p| found |= holds_fields(p));
+            for_each_paragraph_deep_slice(&story.body, &mut |_, p| found |= holds_field(p, asked));
             found
         }
         _ => false,
     };
-    !p.fields.is_empty() || p.inline_objects.iter().any(in_box)
+    p.fields.iter().any(asked) || p.inline_objects.iter().any(in_box)
 }
 
 fn map_paragraphs_deep(
@@ -2199,6 +2232,27 @@ mod tests {
         assert_eq!(shown("DATE \\@ \"yyyy\""), some("2027"), "the clock's");
         let two = field(0, 1, "CREATEDATE \\h \\u").typed();
         assert!(matches!(two, TypedField::Other { .. }), "{two:?}");
+    }
+
+    /// Issue #1068 — DATE asks the clock, the other three the file, wherever
+    /// they stand.
+    #[test]
+    fn a_document_shows_a_time_of_the_file_when_a_field_asks_for_one() {
+        let holding = |code: &str| {
+            Block::Paragraph(Paragraph {
+                text: "x".into(),
+                fields: vec![field(0, 1, code)],
+                ..Default::default()
+            })
+        };
+        let mut doc = DocumentTree::from_text("x");
+        assert!(!doc.shows_file_times());
+        doc.blocks[0] = holding("DATE \\@ \"yyyy\"");
+        assert!(doc.has_any_fields() && !doc.shows_file_times());
+        for code in ["CREATEDATE", "savedate \\@ \"yyyy\"", "PRINTDATE"] {
+            let doc = doc.with_updated_header_part("rH", vec![holding(code)]);
+            assert!(doc.shows_file_times(), "{code}");
+        }
     }
 
     #[test]

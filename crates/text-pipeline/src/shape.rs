@@ -5,8 +5,9 @@
 
 use crate::fonts::LoadedFont;
 use rustybuzz::ttf_parser::Tag;
-use rustybuzz::{BufferClusterLevel, Direction, Feature, UnicodeBuffer};
+use rustybuzz::{BufferClusterLevel, Direction, Face, Feature, Script, ShapePlan, UnicodeBuffer};
 use std::ops::Range;
+use std::sync::{Arc, Mutex, PoisonError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShapingDirection {
@@ -98,6 +99,54 @@ pub fn continues_cluster(c: char) -> bool {
     )
 }
 
+/// Issue #1287 — what the shaper reads out of a face's tables before it looks
+/// at a text (which lookups a script, a direction and a set of features ask
+/// for), kept with the face. It costs more than shaping a word, and a text in
+/// many looks is shaped letter by letter.
+#[derive(Default)]
+pub(crate) struct ShapePlans(Mutex<Vec<(PlanKey, Arc<ShapePlan>)>>);
+
+type PlanKey = (Direction, Script, Vec<Feature>);
+
+/// How many plans a face keeps: two directions, a few scripts, pairs and
+/// ligatures on or off.
+const KEPT_PLANS: usize = 24;
+
+impl ShapePlans {
+    /// The plan `rustybuzz::shape` would make for `buffer`, whose script and
+    /// direction are known.
+    fn of(&self, face: &Face<'_>, buffer: &UnicodeBuffer, features: &[Feature]) -> Arc<ShapePlan> {
+        let (direction, script) = (buffer.direction(), buffer.script());
+        let make = || {
+            let script = (script != rustybuzz::script::UNKNOWN).then_some(script);
+            #[cfg(test)]
+            PLANS_MADE.set(PLANS_MADE.get() + 1);
+            Arc::new(ShapePlan::new(face, direction, script, None, features))
+        };
+        /* A plan for a part of one buffer serves no other text. */
+        if features.iter().any(|f| f.start != 0 || f.end != u32::MAX) {
+            return make();
+        }
+        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let same = |k: &PlanKey| k.0 == direction && k.1 == script && k.2 == features;
+        if let Some((_, plan)) = kept.iter().find(|(key, _)| same(key)) {
+            return Arc::clone(plan);
+        }
+        let plan = make();
+        if kept.len() == KEPT_PLANS {
+            kept.remove(0);
+        }
+        kept.push(((direction, script, features.to_vec()), Arc::clone(&plan)));
+        plan
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many plans were made: what shaping costs beside the glyphs.
+    static PLANS_MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Shape `text` with `font` for the given base direction at the given pixel size.
 ///
 /// Returns glyphs in **visual order** (left-to-right on screen for both LTR and RTL),
@@ -141,7 +190,8 @@ pub fn shape_text_in_context(
     /* Infer script + language from the input codepoints unless caller has set them. */
     buffer.guess_segment_properties();
     let features = switched_off(&context, text.len() as u32);
-    let glyph_buf = rustybuzz::shape(face, &features, buffer);
+    let plan = font.shape_plans().of(face, &buffer, &features);
+    let glyph_buf = rustybuzz::shape_with_plan(face, &plan, buffer);
     let infos = glyph_buf.glyph_infos();
     let positions = glyph_buf.glyph_positions();
 
@@ -169,6 +219,10 @@ pub fn shape_text_in_context(
         total_advance: total,
     }
 }
+
+#[cfg(test)]
+#[path = "shape_plan_tests.rs"]
+mod shape_plan_tests;
 
 #[cfg(test)]
 mod tests {

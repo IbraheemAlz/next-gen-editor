@@ -21,6 +21,8 @@ pub mod emoji;
 pub mod fonts;
 #[cfg(test)]
 mod glyph_limit_tests;
+#[cfg(test)]
+mod glyph_place_tests;
 pub mod hyphenate;
 pub mod justify;
 pub mod justify_kashida;

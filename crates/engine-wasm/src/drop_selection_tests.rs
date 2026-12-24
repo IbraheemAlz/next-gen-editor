@@ -288,6 +288,49 @@ fn a_header_keeps_it_in_the_header() {
     one_step(&mut e, "Report draft 2026", was);
 }
 
+/// ... and so do a note and a text box. The body is not touched.
+#[test]
+fn notes_and_text_boxes_keep_it_too() {
+    let body = |e: &Engine| {
+        let doc = e.undo.current();
+        doc.blocks.iter().map(words).collect::<Vec<_>>()
+    };
+    let at = Some(bpos_top(0, 6));
+    let text_box = Command::InsertTextBox {
+        at: at.clone(),
+        width_emu: 1_828_800,
+        height_emu: 914_400,
+    };
+    for enter in [
+        Command::InsertFootnote { at: at.clone() },
+        Command::InsertEndnote { at },
+        text_box,
+    ] {
+        let mut e = open(&with_a_table());
+        run(&mut e, enter);
+        assert!(e.active_story.part().is_some());
+        run(
+            &mut e,
+            Command::InsertText {
+                at: None,
+                text: "Report draft 2026".into(),
+            },
+        );
+        let (before, around) = (read(&e), body(&e));
+        let start = before.find("Report").expect("the text") as u32;
+        select(&mut e, bpos_top(0, start + 7), bpos_top(0, start + 13));
+        let was = ends(&e);
+        run(&mut e, drop_at(bpos_top(0, start), false));
+        assert_eq!(
+            read(&e),
+            before.replace("Report draft 2026", "draft Report 2026")
+        );
+        assert_eq!(selected(&mut e), "draft ");
+        assert_eq!(body(&e), around);
+        one_step(&mut e, &before, was);
+    }
+}
+
 /// Reject All is the package before, byte for byte; Accept All is the document
 /// a drag makes without review mode.
 #[test]

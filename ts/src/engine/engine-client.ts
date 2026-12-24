@@ -128,6 +128,8 @@ type WorkerReply = LogNote & {
     tailDropped?: boolean;
     /** Issue #315 — RECOVER reply: see `RecoveryInfo.baseSnapshotAt`. */
     baseTakenAt?: number;
+    /** Issue #1427 — RECOVER reply: the row its base stands at. */
+    baseSeq?: number;
     /** Issue #390 — RECOVER reply: see `RecoveryInfo.journalGap`. */
     journalGap?: number;
     /** Issue #503 — RECOVER reply: see `RecoveryInfo.boundsRepaired`. */
@@ -517,6 +519,8 @@ export class EngineClient {
     /** Issue #837 - the requests of `OUT_OF_TURN` that wait for their answer. */
     private outOfTurn = new Set<number>();
     private pendingWrites = 0;
+    /** Issue #1436 - see `editsInFlight`. */
+    private pendingEdits = 0;
     /** Issue #260 — request ids of in-flight write commands (`isWrite`). */
     private writeIds = new Set<number>();
     /** Issue #260 — bumped as each write's reply arrives (before the reply
@@ -579,11 +583,15 @@ export class EngineClient {
      *  crash. In this page's memory only. */
     private passwords = new KnownPasswords();
     private passwordState: FilePasswordState = 'None';
+    /** Issue #1370 - the log that is coming back is encrypted, and no engine has
+     *  said yet whether its document still has a password. */
+    private secretComing = false;
     /** Issue #388 - a reload that carries the document was prepared: the
      *  document is not at risk, so the unload guard stays quiet. */
     private carryOverPrepared = false;
-    /** Issue #1370 - and the worker did not come to an end for it. */
-    private carriedFromHang = false;
+    /** Issue #1370 - and the worker did not come to an end for it: the command it
+     *  hangs in. */
+    private hangsIn: SentCommand | undefined;
     /** Issue #388 - the previous session waiting for a decision. */
     private previous: PreviousSession[] = [];
     /** Issue #443 - this tab, and what looks for closed ones while it runs. */
@@ -704,14 +712,15 @@ export class EngineClient {
             !this.mark.clean ||
             mine.some(changesDocument) ||
             (unknown >= 0 && this.recoveryPending !== undefined);
-        if (this.carriedFromHang) left.firstIsFatal = true;
+        /* Unless it was only slow, and has answered by now. */
+        const [first] = this.inflightCommands.values();
+        if (first !== undefined && first === this.hangsIn) left.firstIsFatal = true;
         if (!unsaved || !hasChanges(left)) {
             this.staysOpen();
             return false;
         }
         /* As secret as the document was then, or is by now. */
-        const sealed =
-            sealedFor(this.passwordState).sealed ?? left.rows.some((row) => row.sealed === true);
+        const sealed = this.isSecret || left.rows.some((row) => row.sealed === true);
         leavePageNote(this.logDb, this.logSession, left, sealed);
         this.getReadyToSeal();
         return true;
@@ -721,10 +730,14 @@ export class EngineClient {
         if (this.logSession !== undefined) dropPageNote(this.logDb, this.logSession);
     }
 
+    private get isSecret(): boolean {
+        return this.secretComing || sealedFor(this.passwordState).sealed === true;
+    }
+
     /** Issue #1370 - a note about a document with a password is encrypted, and a
      *  page that goes cannot wait for that. */
     private getReadyToSeal(): void {
-        if (!sealedFor(this.passwordState).sealed) return;
+        if (!this.isSecret) return;
         void readyToSealNow().catch((e: unknown) =>
             console.warn('[recovery] what is typed last could not be kept', e),
         );
@@ -1060,10 +1073,15 @@ export class EngineClient {
      *  leaves them to the next one (#1273). */
     typedAhead: () => ReadonlyArray<Command | undefined> = () => [];
 
-    /** Issue #388 - whether closing the page now would lose edits: the
-     *  document differs from the last save and no carry-over is prepared. */
+    /** Issue #1436 - how many of them are for another document that is on its
+     *  way: they go with the page, but change nothing in this one. */
+    typedForNext: () => number = () => 0;
+
+    /** Issue #388 - whether closing the document now would lose edits: it
+     *  differs from the last save and no carry-over is prepared. */
     get hasUnsavedChanges(): boolean {
-        return this.typedAhead().length > 0 || (!this.mark.clean && !this.carryOverPrepared);
+        const typed = this.typedAhead().length > this.typedForNext();
+        return typed || (!this.mark.clean && !this.carryOverPrepared);
     }
 
     /** Issue #1370 - whether the engine still has changes to make: the mark is
@@ -1163,7 +1181,7 @@ export class EngineClient {
             /* The rows of another session count from 1 as well (#1128). */
             if (!this.isOurs(await loadLogSession())) return false;
             /* Issue #446 - as the worker writes them. */
-            const now = sealedFor(this.passwordState);
+            const now = this.isSecret ? { sealed: true as const } : {};
             for (const { seq, cmd, ...keeping } of held) {
                 await appendCommand(seq, cmd, { ...keeping, ...now });
             }
@@ -1516,7 +1534,7 @@ export class EngineClient {
     async prepareCarryOver(): Promise<void> {
         let restart: (() => void) | undefined;
         let whole = true;
-        let hangs = false;
+        let hangsIn: SentCommand | undefined;
         if (!this.recoveryPending && !this.recovering && !this.retiring) {
             this.retiring = true;
             const generation = this.generations;
@@ -1529,7 +1547,7 @@ export class EngineClient {
             /* A worker that says so goes on: there is none to start again. */
             if (retired.unlogged) whole = false;
             else {
-                hangs = !retired.ok;
+                if (!retired.ok && this.firstWaiting) [hangsIn] = this.inflightCommands.values();
                 restart = () => {
                     if (this.recovering || this.generations !== generation) return;
                     this.respawnAfterRetire('engine-reload', retired.ok);
@@ -1541,7 +1559,7 @@ export class EngineClient {
         if (whole) whole = await this.storeTail();
         writeCarryOver(this.documentId, this.logSession);
         this.carryOverPrepared = whole;
-        this.carriedFromHang = hangs;
+        this.hangsIn = hangsIn;
         this.watchCarryOver(restart);
     }
 
@@ -1573,7 +1591,8 @@ export class EngineClient {
         };
         const abandon = (): void => {
             stop();
-            this.carryOverPrepared = this.carriedFromHang = false;
+            this.carryOverPrepared = false;
+            this.hangsIn = undefined;
             try {
                 g.sessionStorage?.removeItem(CARRY_OVER_KEY);
             } catch {
@@ -1796,6 +1815,8 @@ export class EngineClient {
         const stored = found && this.isOurs(found.session) ? found : undefined;
         if (stored) this.logSession = stored.session;
         const recoveryLog = stored ?? emptyRecoveryLog();
+        this.secretComing = recoveryLog.secret === true;
+        this.getReadyToSeal();
         if (FROM_ANOTHER_PAGE.has(cause)) this.documentName = recoveryLog.documentName;
         /* Issue #1370 - and what the page that wrote the log had besides: once, or
            it would take the place of what this page has by now. */
@@ -1852,6 +1873,7 @@ export class EngineClient {
                 journalGapSeqs: recoveryLog.journalGapSeqs,
                 passwords: this.passwords.all(),
                 unstored: tail.unstored,
+                ...(tail.recoveredFrom === undefined ? {} : { recoveredFrom: tail.recoveredFrom }),
                 ...(tail.unsaved || !this.mark.clean ? { unsaved: true } : {}),
                 ...(this.mockBackend ? { mockBackend: this.mockBackend } : {}),
                 ...(this.probesGpu ? { probeGpu: true } : {}),
@@ -1878,7 +1900,8 @@ export class EngineClient {
         /* Issue #98 - no engine writes them now, and the user may load the page anew. */
         if (!r.ok && !this.engineUp) void this.storeTail();
         if (!r.ok) throw new Error(r.error);
-        this.tail.handedOver(tail);
+        this.tail.handedOver(tail, r.baseSeq);
+        this.secretComing = false;
         if (tail.unsaved) this.mark = { clean: false };
         this.activeRenderer = r.renderer ?? 'canvas2d';
         if (r.crossOriginIsolated !== undefined) this.workerIsolated = r.crossOriginIsolated;
@@ -2090,7 +2113,9 @@ export class EngineClient {
         }
         /* Issue #650 - counted when POSTED (the worker runs commands in
            order), before the first await below. */
-        if (meta.moves_selection || meta.mutates_doc) this.stateWritesSent += 1;
+        const edits = meta.moves_selection || meta.mutates_doc ? 1 : 0;
+        this.stateWritesSent += edits;
+        this.pendingEdits += edits;
         if (meta.mutates_doc) this.documentWritesSent += 1;
         if (write) this.pendingWrites += 1;
         const settleOpen = meta.new_document ? this.trackOpen() : undefined;
@@ -2116,6 +2141,7 @@ export class EngineClient {
             }
         } finally {
             if (write) this.pendingWrites -= 1;
+            this.pendingEdits -= edits;
             settleOpen?.();
         }
         if (!r.ok) throw new Error(r.error);
@@ -2205,6 +2231,12 @@ export class EngineClient {
      *  the synchronous clipboard cache must not be trusted. */
     get writesInFlight(): number {
         return this.pendingWrites;
+    }
+
+    /** Issue #1436 - those of them that are no scroll, zoom or font: they may
+     *  move the selection or change the document. */
+    get editsInFlight(): number {
+        return this.pendingEdits;
     }
 
     /** Issue #260 — a counter that moves whenever a write command (any

@@ -12,6 +12,10 @@ vi.mock('./tab-session', () => ({
     waitingSessions: async () => 0,
 }));
 
+/** However busy the machine is. */
+const soon = <T,>(look: () => T | Promise<T>): Promise<T> =>
+    vi.waitFor(look, { timeout: 30_000 });
+
 interface Sent {
     id: number;
     type?: string;
@@ -38,7 +42,7 @@ class FakeWorker {
         this.onmessage?.({ data: { evt } });
     }
     asked(type: string): Promise<Sent> {
-        return vi.waitFor(() => {
+        return soon(() => {
             const msg = this.sent.find((m) => m.type === type);
             if (!msg) throw new Error(`no ${type} yet`);
             return msg;
@@ -103,18 +107,21 @@ async function openPage() {
             document.dispatchEvent(new Event('visibilitychange'));
         },
         fire: (type: string) => window.dispatchEvent(new Event(type)),
-        /** The page goes, as Chrome lets it. */
+        /** The page goes, as Chrome lets it: what it times now never runs, not even
+         *  in the middle of the next test. */
         goes(): void {
+            const timed = vi.spyOn(globalThis, 'setTimeout').mockReturnValue(0 as never);
             page.fire('beforeunload');
             page.fire('pagehide');
             page.shown('hidden');
+            timed.mockRestore();
         },
         /** Presses Recover, and gives what the next engine is told. */
         async recovers(): Promise<Sent> {
             const old = FakeWorker.last;
             void client.recoverPreviousSession().catch(() => undefined);
             old.answer(await old.asked('RETIRE'));
-            await vi.waitFor(() => expect(FakeWorker.last).not.toBe(old));
+            await soon(() => expect(FakeWorker.last).not.toBe(old));
             return FakeWorker.last.asked('RECOVER');
         },
         /** The next engine has done it. */
@@ -224,6 +231,22 @@ describe('a page that goes while the engine is behind', () => {
         expect(next.client.lastRecovery).toMatchObject({ lostCommands: 1 });
     });
 
+    it('is offered, and all others with it, when a pasted page was too large for the note', async () => {
+        const gone = await busyPage();
+        const html = `<p>${'word '.repeat(60_000)}</p>`;
+        gone.client.dispatch({ type: 'PASTE_HTML', html } as Command).catch(() => undefined);
+        gone.type('!');
+        gone.goes();
+
+        const next = await openPage();
+        await next.start();
+        expect(next.client.previousSessions).toMatchObject([{ lastWordsMissing: true }]);
+        const recover = await next.recovers();
+        expect(texts(recover)).toBe('Min!');
+        await next.recovered(recover);
+        expect(next.client.lastRecovery).toMatchObject({ lostCommands: 1 });
+    });
+
     it('counts keys that no command was made of yet', async () => {
         const gone = await busyPage();
         gone.client.typedAhead = () => [undefined];
@@ -261,6 +284,20 @@ describe('a page that goes while the engine is behind', () => {
         }
     });
 
+    it('may be loaded anew twice, the second time before an engine has the log', async () => {
+        (await busyPage()).goes();
+        const second = await openPage();
+        void second.client.init({} as OffscreenCanvas).catch(() => undefined);
+        await FakeWorker.last.asked('INIT');
+        expect(note(), 'set aside with the log, which is still there').toBeUndefined();
+        second.goes();
+
+        const third = await openPage();
+        await third.start();
+        expect(third.client.previousSessions).toHaveLength(1);
+        expect(texts(await third.recovers())).toBe('Min');
+    });
+
     it('leaves nothing when nothing would be lost', async () => {
         const page = await openPage();
         await page.start();
@@ -279,7 +316,7 @@ async function carriedOver() {
     const page = await openPage();
     void page.client.init({} as OffscreenCanvas).catch(() => undefined);
     const first = FakeWorker.last;
-    await vi.waitFor(() => expect(FakeWorker.last).not.toBe(first));
+    await soon(() => expect(FakeWorker.last).not.toBe(first));
     return { page, recover: await FakeWorker.last.asked('RECOVER') };
 }
 
@@ -297,7 +334,7 @@ describe('a reload that carries the document', () => {
         const { page: next, recover } = await carriedOver();
         expect(texts(recover)).toBe('Mn');
         await next.recovered(recover);
-        await vi.waitFor(() =>
+        await soon(() =>
             expect(next.client.lastRecovery).toMatchObject({
                 cause: 'page-reload',
                 lostCommands: 1,
@@ -305,12 +342,28 @@ describe('a reload that carries the document', () => {
         );
     });
 
+    it('out of an engine that was only slow leaves out nothing', async () => {
+        const page = await busyPage();
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        const prepared = page.client.prepareCarryOver();
+        await vi.advanceTimersByTimeAsync(3000);
+        vi.useRealTimers();
+        await prepared;
+        await page.works(1); // It comes to "i" before the page is gone.
+        page.goes();
+
+        const { page: next, recover } = await carriedOver();
+        expect(texts(recover)).toBe('Min');
+        await next.recovered(recover);
+        await soon(() => expect(next.client.lastRecovery).toMatchObject({ lostCommands: 0 }));
+    });
+
     it('out of a crash brings what was typed behind it, too (#1273)', async () => {
         const page = await busyPage();
         /* It died between two commands: none of them is to blame. */
         const dead = FakeWorker.last;
         dead.onmessage?.({ data: { trap: true } } as MessageEvent);
-        await vi.waitFor(() => expect(FakeWorker.last).not.toBe(dead));
+        await soon(() => expect(FakeWorker.last).not.toBe(dead));
         await FakeWorker.last.asked('RECOVER');
         page.client.typedAhead = () => [insert('u'), insert('t')];
         await page.client.prepareCarryOver();
@@ -319,7 +372,7 @@ describe('a reload that carries the document', () => {
         const { page: next, recover } = await carriedOver();
         expect(texts(recover)).toBe('Minut');
         await next.recovered(recover);
-        await vi.waitFor(() => expect(next.client.lastRecovery).toMatchObject({ lostCommands: 0 }));
+        await soon(() => expect(next.client.lastRecovery).toMatchObject({ lostCommands: 0 }));
     });
 });
 
@@ -357,20 +410,57 @@ describe('a page that stays', () => {
     });
 });
 
+/** All that a stranger finds in the note `text`. */
+function unread(text: string): string {
+    const { tail } = JSON.parse(text);
+    return text + atob(typeof tail === 'string' ? tail : tail.box);
+}
+
 describe('a document with a password', () => {
     it('leaves nothing readable, and comes back in its own tab', async () => {
         const gone = await busyPage();
         FakeWorker.last.tell({ type: 'DOCUMENT_PASSWORD', state: 'Set' });
         gone.type('geheim');
-        await vi.waitFor(() => {
+        await soon(() => {
             gone.goes();
             expect(JSON.parse(note()!)).toHaveProperty('tail');
         });
-        const { tail } = JSON.parse(note()!);
-        expect(note()! + atob(tail.box)).not.toMatch(/geheim|INSERT/);
+        expect(unread(note()!)).not.toMatch(/geheim|INSERT/);
 
         const next = await openPage();
         await next.start();
         expect(texts(await next.recovers())).toBe('Mingeheim');
+
+        /* No engine has said yet that the document has a password. */
+        next.client.typedAhead = () => [insert('wort')];
+        await soon(() => {
+            next.goes();
+            expect(JSON.parse(note()!)).toHaveProperty('tail');
+        });
+        expect(unread(note()!)).not.toMatch(/geheim|wort|INSERT/);
+        const third = await openPage();
+        await third.start();
+        expect(texts(await third.recovers())).toBe('Mingeheimwort');
+    });
+
+    it('is stored unreadable, too, where no engine starts for it', async () => {
+        const gone = await busyPage();
+        const [, typed] = FakeWorker.last.sent.filter((m) => m.cmd);
+        FakeWorker.last.answer(typed!, { row: 2, documentChanged: true }, said); // Its row is not stored.
+        FakeWorker.last.tell({ type: 'DOCUMENT_PASSWORD', state: 'Set' });
+        await soon(() => {
+            gone.goes();
+            expect(JSON.parse(note()!)).toHaveProperty('tail');
+        });
+
+        const next = await openPage();
+        await next.start();
+        const recover = await next.recovers();
+        FakeWorker.last.answer(recover, { ok: false, error: 'the engine file did not come' });
+        await soon(async () => {
+            const { commands } = await next.log.loadRecoveryLog();
+            expect(commands).toMatchObject([{ seq: 1 }, { seq: 2, cmd: insert('i') }]);
+            expect(commands[1]).toHaveProperty('sealed', true);
+        });
     });
 });

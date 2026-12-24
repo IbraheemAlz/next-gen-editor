@@ -24,7 +24,7 @@ fn stack() -> FontStack {
     FontStack::from_faces(faces.into_iter().collect(), "lib")
 }
 
-fn paragraph(
+pub(super) fn paragraph(
     text: &str,
     objects: &[InlineObjectInfo],
     highlight: Option<[u8; 4]>,
@@ -70,7 +70,7 @@ fn paragraph(
     })
 }
 
-fn page(blocks: Vec<LayoutBlock>, floats: Vec<FloatBox>) -> PageBox {
+pub(super) fn page(blocks: Vec<LayoutBlock>, floats: Vec<FloatBox>) -> PageBox {
     PageBox {
         size: Size {
             width: 500.0,

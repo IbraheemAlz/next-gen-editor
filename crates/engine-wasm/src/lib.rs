@@ -224,7 +224,7 @@ mod cell_flow;
 mod cell_paste;
 /// Issue #865 — drop caps by command.
 mod drop_cap_commands;
-/// Issue #1240 — paragraphs and rows past what stands beside them.
+/// Issue #1239 — the selected text dragged to another place.
 mod drop_selection;
 /// Issue #459 — the command-boundary EMU range guard (picture extents and
 /// offsets stay inside Word's 22 in).
@@ -237,6 +237,7 @@ mod foreign_pictures;
 /// the formatting keys.
 mod format_commands;
 mod formula;
+/// Issue #1240 — paragraphs and rows past what stands beside them.
 mod move_paragraphs;
 mod own_style_commands;
 #[cfg(test)]
@@ -612,7 +613,9 @@ struct EngineSnapshotV1 {
     /// recorded), with the typing burst the CURRENT step still collects:
     /// a recovered session undoes to the same carets and continues a burst
     /// exactly as the live one would have (a replayed keystroke amends the
-    /// restored step instead of pushing one). Empty when no entry has
+    /// restored step instead of pushing one; behind a cut history that holds
+    /// this step alone it pushes the rest of it, which
+    /// [`UndoStack::undoes_less`] knows, #1427). Empty when no entry has
     /// carets (and in pre-#774 snapshots), so those bytes are unchanged.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     undo_carets: Vec<Option<UndoCarets>>,
@@ -628,8 +631,8 @@ struct EngineSnapshotV1 {
     /// where the live one did. Absent when there is none.
     #[serde(skip_serializing_if = "Option::is_none")]
     caret_in_result: Option<caret_in_result::CaretInResult>,
-    /// Issue #127 — what the file says of itself ([`file_says`]). Absent when
-    /// it says nothing, or the package does.
+    /// Issue #127 — what the file says of itself ([`file_says`]). Absent while
+    /// an opened file and the history say it all.
     #[serde(skip_serializing_if = "Option::is_none")]
     file_says: Option<file_says::FileSays>,
     /// Issue #1150 — the pictures the documents name and the larger parts of
@@ -2368,9 +2371,12 @@ impl Engine {
 
     /// Issue #1418 — a word is being composed (an input method has it open).
     /// No snapshot holds it, so the worker takes none meanwhile: behind one the
-    /// end of the composition finds nothing to commit, and the word is gone.
+    /// end of the composition finds nothing to commit, and the word is gone. Nor
+    /// does one hold that a change of the story committed it already
+    /// (`composition_flushed`): behind that one the browser's own end of it
+    /// would commit it once more, in the other story.
     pub fn composing(&self) -> bool {
-        self.composition.is_some()
+        self.composition.is_some() || self.composition_flushed
     }
 
     /// Issue #47 — moves whenever the page shows another text: with every
@@ -11055,18 +11061,18 @@ fn push_run(
     text_end: &mut u32,
     text: &str,
     (s, e): (u32, u32),
-    style: &SpanStyle,
+    (style, theme): (&SpanStyle, Option<&engine::DocumentTheme>),
     facts: &a11y_review::RunFacts,
 ) {
     if s >= e {
         return;
     }
+    let piece = &text[s as usize..e as usize];
     let run = A11yRun {
         /* Issue #730 — a run in a symbol font reads as the characters
         its codes stand for (U+F0B7 in Symbol: `•`); the stored text
         is untouched. */
-        text: engine::run_content::displayed_run_text(Some(style), &text[s as usize..e as usize])
-            .into_owned(),
+        text: engine::run_content::displayed_run_text(Some(style), piece).into_owned(),
         bold: style.bold.unwrap_or(false),
         italic: style.italic.unwrap_or(false),
         underline: style
@@ -11078,9 +11084,12 @@ fn push_run(
         link: facts.link.clone(),
         change: facts.change.clone(),
         comments: facts.comments.clone(),
+        languages: text_language::beyond_letters(style, theme, piece),
     };
     let reads_like = |r: &A11yRun| {
-        (r.bold, r.italic, r.underline) == (run.bold, run.italic, run.underline) && facts.of(r)
+        (r.bold, r.italic, r.underline) == (run.bold, run.italic, run.underline)
+            && facts.of(r)
+            && text_language::same_voice(&r.languages, &run.languages, piece)
     };
     match runs.last_mut() {
         Some(last) if *text_end == s && reads_like(last) => last.text.push_str(&run.text),
@@ -11108,7 +11117,8 @@ fn push_run(
 /// Heading 1. Without one, direct formatting.
 ///
 /// Issue #1323 — `comments` are the threads on the text; a run ends where they
-/// do, and where a tracked change does.
+/// do, and where a tracked change does. Issue #1362 — and where the language
+/// changes.
 fn a11y_runs(
     para: &engine::Paragraph,
     subs: &[A11ySentinelMark],
@@ -11120,6 +11130,7 @@ fn a11y_runs(
         (Some(s), Some(b)) => s.text_style(b, own),
         _ => own.cloned().unwrap_or_default(),
     };
+    let theme = sctx.and_then(|s| s.theme);
     let len = para.text.len() as u32;
     let mut runs: Vec<A11yRun> = Vec::new();
     let links = para.followed_links();
@@ -11145,9 +11156,10 @@ fn a11y_runs(
                     &mut text_end,
                     &para.text,
                     (cursor, m.at),
-                    style,
+                    (style, theme),
                     &facts,
                 );
+                let read = m.object.as_ref().and_then(|o| o.alt.as_ref());
                 runs.push(A11yRun {
                     text: m.text.clone(),
                     bold: style.bold.unwrap_or(false),
@@ -11161,6 +11173,7 @@ fn a11y_runs(
                     link: facts.link.clone(),
                     change: facts.change.clone(),
                     comments: facts.comments.clone(),
+                    languages: text_language::beyond_letters(style, theme, read.unwrap_or(&m.text)),
                 });
                 let stood_for = para.text[m.at as usize..].chars().next();
                 cursor = (m.at + stood_for.map_or(0, char::len_utf8) as u32).min(e);
@@ -11170,7 +11183,7 @@ fn a11y_runs(
                 &mut text_end,
                 &para.text,
                 (cursor, e),
-                style,
+                (style, theme),
                 &facts,
             );
         }
@@ -14293,11 +14306,12 @@ impl Engine {
             let state_before = self.replay_state_key();
             let audit_before = self.layout_audit.counts();
             /* Issue #1427 — this Undo took a step back live that the base
-            does not hold: here it takes nothing back. */
+            does not hold, or not from its beginning: here it takes back
+            nothing, or less. */
             let behind_history = history_cut
                 && !tail_replaced_document
                 && matches!(cmd, Command::Undo)
-                && !self.undo.can_undo();
+                && self.undo.undoes_less();
             let reply = Box::pin(self.apply(cmd)).await;
             let audit = self.layout_audit.counts();
             /* Issue #503 - the replay goes through the same guards as a
@@ -14487,10 +14501,7 @@ impl Engine {
             markup_view: self.markup_view(),
             file_has_password: self.file_password != file_password::FilePassword::None,
             caret_in_result: self.caret_in_result().cloned(),
-            file_says: self.file_says.captured(
-                self.mutation_seq,
-                self.undo.current().source_package.is_some(),
-            ),
+            file_says: self.file_says.captured(self.mutation_seq, undo_cursor > 0),
             parts: Default::default(),
         }
     }
@@ -20336,7 +20347,9 @@ impl Engine {
             .or(speaks)
             .unwrap_or(engine::LangSlot::Latin);
         CaretStyle {
-            language: full.language(slot, doc.theme.as_deref().map(|t| &t.font_lang)),
+            language: full
+                .language(slot, doc.theme.as_deref().map(|t| &t.font_lang))
+                .to_owned(),
             full,
             direct,
             char_style,
@@ -27330,6 +27343,7 @@ mod tests {
                 link: None,
                 change: None,
                 comments: Vec::new(),
+                languages: Vec::new(),
             }],
         })
     }
@@ -39850,6 +39864,8 @@ mod a11y_nested_table_tests;
 mod a11y_review_tests;
 #[cfg(test)]
 mod caret_reading_tests;
+#[cfg(test)]
+mod voice_language_tests;
 
 /// Epic #555 — the navigation rows of the cursor matrix: selection
 /// collapse, the wrap-point line hint, the column-true vertical probe,

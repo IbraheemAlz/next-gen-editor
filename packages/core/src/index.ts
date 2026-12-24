@@ -69,6 +69,8 @@ export type {
     FormatShortcutId,
     KeyChord,
 } from './formatShortcuts';
+/* Issue #1239 - the press that opens the menu of the page. */
+export { forMenu } from './menuPress';
 /* Issue #1267 - Ctrl and a Shift key turn the paragraph. */
 export { DIRECTION_KEYS, DirectionKeys, withDirectionKey, writesFromTheRight } from './directionKeys';
 export type { DirectionKeyEvent } from './directionKeys';
