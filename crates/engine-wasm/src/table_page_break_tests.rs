@@ -257,3 +257,58 @@ fn tables_in_tables_lose_nothing_at_a_page_end() {
         }
     }
 }
+
+/// `rows` from the top of the page, then `below`, a paragraph. Of each page the
+/// rows by their number and the lines of text.
+fn rows_and_text(rows: &[String], below: &str) -> Vec<(Vec<u32>, usize)> {
+    let table = body(0, rows);
+    /* Without the empty paragraph `look_table` puts behind it. */
+    let table = table.strip_suffix("<w:p/>").expect("a paragraph");
+    let body = format!("{table}{below}");
+    let laid = pages_at(&open(&table_look_docx(&body, "", 15)), 1.0);
+    laid.iter()
+        .map(|page| {
+            let tables = page.blocks.iter().filter_map(LayoutBlock::as_table);
+            let rows = tables.flat_map(|t| &t.rows).filter(|r| !r.repeated);
+            let text = page.blocks.iter().filter_map(LayoutBlock::as_paragraph);
+            (
+                rows.map(|r| r.source_row).collect(),
+                text.map(|p| p.lines.len()).sum(),
+            )
+        })
+        .collect()
+}
+
+/// Issue #1310 — "Source: ..." below a table does not go to the next page alone
+/// where the last row says "Keep with next": the row, or all that say so, go
+/// along.
+#[test]
+fn the_last_row_goes_on_with_the_text_below_the_table() {
+    let source = look_para("Source: the office");
+    /* 58 rows fill the page. */
+    let page = |kept: usize| rows_and_text(&rows(58, |r| r + kept >= 58), &source);
+    assert_eq!(page(0), [(Vec::from_iter(0..58), 0), (vec![], 1)]);
+    assert_eq!(page(1), [(Vec::from_iter(0..57), 0), (vec![57], 1)]);
+    assert_eq!(
+        page(4),
+        [(Vec::from_iter(0..54), 0), (vec![54, 55, 56, 57], 1)]
+    );
+    /* No page holds 58 rows and the line below them: they break like others. */
+    assert_eq!(page(58), page(0));
+}
+
+/// The heading row stands over the rows that went along.
+#[test]
+fn the_row_that_goes_on_has_its_heading_row() {
+    let mut rows = rows(58, |r| r == 57);
+    let heading = [look_cell("", "head"), look_cell("", "b")];
+    rows[0] = look_row("<w:tblHeader/>", &heading);
+    let body = format!("{}{}", body(0, &rows), look_para("Source: the office"));
+    let laid = pages_at(&open(&table_look_docx(&body, "", 15)), 1.0);
+    let parts = tables(&laid);
+    let rows = |t: &TableBox| t.rows.iter().map(|r| r.source_row).collect::<Vec<_>>();
+    assert_eq!(rows(parts[1]), [0, 57]);
+    assert!(parts[1].rows[0].repeated);
+    let below = laid[1].blocks.last().and_then(LayoutBlock::as_paragraph);
+    assert!(below.is_some_and(|p| p.origin.y >= parts[1].size.height - 0.01));
+}

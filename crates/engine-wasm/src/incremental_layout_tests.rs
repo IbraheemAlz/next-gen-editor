@@ -1128,3 +1128,63 @@ fn a_layout_reads_the_notes_of_the_document_once() {
         assert_eq!(WALKS.with(std::cell::Cell::get), before + 1);
     }
 }
+
+/// Issue #1310 — the last row of a table goes along with the text below it, so
+/// what happens to that text, or to the table, changes the page in front too.
+#[test]
+fn a_row_that_goes_on_with_the_text_below_is_laid_out_as_in_full() {
+    use format_docx::test_fixtures::*;
+    let row = |r: usize| {
+        let cell = look_cell("", &format!("r{r}"));
+        let keeps = cell.replacen("<w:p>", "<w:p><w:pPr><w:keepNext/></w:pPr>", 1);
+        look_row("", &[if r > 27 { keeps } else { cell }])
+    };
+    let rows: Vec<String> = (0..30).map(row).collect();
+    let fixed = "<w:tblLayout w:type=\"fixed\"/>";
+    let lines = |n: usize| -> String { (0..n).map(|i| look_para(&format!("line {i}"))).collect() };
+    let table = look_table(fixed, &[3000], &rows);
+    let source = look_para("Source: the office");
+    let body = format!("{}{table}{source}{}", lines(24), lines(90));
+    let doc = table_geometry_tests::open(&table_look_docx(&body, "", 15));
+    let mut twins = Twins::new(doc.undo.current().clone(), 1.0e9);
+    let at = |idx: u32| BridgeLogicalPos {
+        path: BridgeBlockPath {
+            steps: vec![BridgePathStep::Block { idx }],
+        },
+        offset: 0,
+    };
+    let caret = |idx: u32| select(at(idx), at(idx));
+    let parts = |t: &Twins| -> Vec<usize> {
+        let (pages, ..) = t.quick.build_pages(1.0, false, None).expect("lays out");
+        let tables = pages.iter().flat_map(|p| p.blocks.iter());
+        tables
+            .filter_map(LayoutBlock::as_table)
+            .map(|t| t.rows.len())
+            .collect()
+    };
+    let mut seen = vec![parts(&twins)];
+    /* The table goes down line by line over the end of the page. */
+    twins.apply(&caret(3), "the caret");
+    for i in 0..12 {
+        twins.apply(&Command::SplitParagraph { at: None }, &format!("line {i}"));
+        seen.push(parts(&twins));
+    }
+    for i in 0..12 {
+        twins.apply(&Command::Undo, &format!("undo {i}"));
+    }
+    /* The text below it gets longer, and shorter again. */
+    twins.apply(&caret(25), "below");
+    for i in 0..6 {
+        twins.apply(
+            &type_text(&"many more words ".repeat(9)),
+            &format!("text {i}"),
+        );
+        seen.push(parts(&twins));
+    }
+    twins.apply(&Command::Undo, "the text back");
+    seen.dedup();
+    assert!(
+        seen.contains(&vec![30]) && seen.contains(&vec![28, 2]),
+        "{seen:?}"
+    );
+}

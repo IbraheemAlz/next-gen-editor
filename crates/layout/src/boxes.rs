@@ -1107,9 +1107,39 @@ pub struct ParaFlow {
     pub ends_cell: bool,
 }
 
+impl ParaFlow {
+    /// Issues #95 / #172 — how many lines of a paragraph of `n` stay above a
+    /// page break that has room for `k` of them. `<w:keepLines/>`: all or none.
+    /// Widow control: no line stands alone on either side; the last one takes
+    /// the one above it along, and a paragraph without two lines for each side
+    /// goes on whole (`0`).
+    pub fn lines_above(&self, k: usize, n: usize) -> usize {
+        if k >= n {
+            return n;
+        }
+        if self.keep_lines {
+            return 0;
+        }
+        if !self.widow_control {
+            return k;
+        }
+        let above = k.saturating_sub(usize::from(n - k == 1));
+        if above < 2 { 0 } else { above }
+    }
+}
+
 impl ParagraphBox {
     /// Sentinel for a paragraph not associated with a source-doc text.
     pub const NO_SOURCE_ID: u32 = u32::MAX;
+
+    /// How high its first lines are, those that no page break parts
+    /// ([`ParaFlow::lines_above`]).
+    pub(crate) fn least_above_break(&self) -> f32 {
+        let n = self.lines.len();
+        let least = (1..n).find(|&k| self.flow.lines_above(k, n) > 0);
+        let last = least.unwrap_or(n).checked_sub(1);
+        last.map_or(0.0, |i| self.lines[i].origin.y + self.lines[i].needs())
+    }
 
     /// Issue #857 — the box of a hidden paragraph: no line, no height. It
     /// only keeps a container's boxes parallel to its model blocks; whoever

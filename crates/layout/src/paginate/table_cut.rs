@@ -68,6 +68,67 @@ pub(super) fn rows_near(group: &[TableRowBox], avail: f32) -> usize {
     (reach.count() + 1).min(group.len())
 }
 
+/// The parts of `table` on both sides of a page break in front of row `cut`;
+/// nothing goes on when that is its end. The table's own lines close the upper
+/// one. The lower one stands under `repeat`, copies of the heading rows, or is
+/// opened by those lines. `in_group`: the caller has parted the cells merged
+/// over the cut ([`part_merged_cells`]), whose heights follow from their part.
+///
+/// Issue #666 — the rows move into the parts, none is copied.
+pub(super) fn page_parts(
+    table: TableBox,
+    cut: usize,
+    repeat: Vec<TableRowBox>,
+    in_group: bool,
+    scale: f32,
+) -> (TableBox, Option<TableBox>) {
+    let TableBox {
+        size,
+        columns,
+        rows: mut above,
+        outer_borders,
+        placement_dx,
+        origin,
+    } = table;
+    let rest = above.split_off(cut.min(above.len()));
+    let part = |mut rows: Vec<TableRowBox>, origin: Point| TableBox {
+        origin,
+        size: Size {
+            width: size.width,
+            height: restack_rows(&mut rows),
+        },
+        columns: columns.clone(),
+        rows,
+        outer_borders: outer_borders.clone(),
+        placement_dx,
+    };
+    if in_group {
+        recompute_vmerge_spans(&mut above);
+    }
+    close_last_row(&mut above, &outer_borders);
+    let above = part(above, origin);
+    if rest.is_empty() {
+        return (above, None);
+    }
+    let copies = repeat.len();
+    let mut below = repeat;
+    for row in &mut below {
+        row.repeated = true;
+    }
+    below.extend(rest);
+    let (headings, body) = below.split_at_mut(copies);
+    if let Some(first) = body.first_mut() {
+        match headings.last() {
+            Some(heading) => first.stand_under(heading, scale),
+            None => first.open(&outer_borders),
+        }
+    }
+    if in_group {
+        recompute_vmerge_spans(&mut below);
+    }
+    (above, Some(part(below, Point::default())))
+}
+
 impl Paginator<'_> {
     /// Issue #156 — the unit in front of which the table breaks when unit `k`
     /// is the first that does not land whole and rows there ask to stay with
