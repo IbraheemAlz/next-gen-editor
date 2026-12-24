@@ -260,6 +260,8 @@ pub(super) fn patch_settings_xml(
         let element = settings.protection.as_ref();
         changed.push((PROTECTION, element.map(|p| protection_xml(p, strict))));
     }
+    /* What goes in at one place goes in in the order of the schema. */
+    engine::sort::by_key(&mut changed, |(qname, _)| rank(qname.as_bytes()));
     let sources = [&source.footnote_props, &source.endnote_props];
     let named = [&source.footnote_separators, &source.endnote_separators];
     let unnamed = [0, 1].map(|kind| {

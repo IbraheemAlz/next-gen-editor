@@ -234,6 +234,27 @@ fn two_toggles_sharing_an_anchor_keep_their_rank_order() {
     );
 }
 
+/// Issue #447: the protection is no toggle, and its place is between two of
+/// them (CT_Settings, ECMA-376 Part 1 §17.15.1.78).
+#[test]
+fn a_protection_stands_between_the_toggles_it_shares_an_anchor_with() {
+    let xml = format!(r#"<w:settings xmlns:w="{W}"><w:zoom/><w:compat/></w:settings>"#);
+    let live = DocumentSettings {
+        protection: protected(ProtectionEdit::Forms, None).protection,
+        ..settings(true, true, false)
+    };
+    let out = patch(&xml, &live).expect("patched");
+    let place = |name: &str| out.find(name).unwrap_or_else(|| panic!("{name}: {out}"));
+    let order = [
+        "<w:zoom/>",
+        "<w:trackRevisions/>",
+        "<w:documentProtection ",
+        "<w:evenAndOddHeaders/>",
+        "<w:compat/>",
+    ];
+    assert!(order.map(place).is_sorted(), "{out}");
+}
+
 #[test]
 fn a_removed_neighbour_does_not_disturb_an_insertion() {
     /* mirrorMargins goes, trackRevisions lands where it ended. */
