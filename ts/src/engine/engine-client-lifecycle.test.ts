@@ -637,6 +637,23 @@ describe('Recover previous document (#649)', () => {
         expect(client.previousSessions).toMatchObject([{ replaced: true }]);
     });
 
+    it('a discarded offer goes at once, and is back when it could not be deleted', async () => {
+        let refuse: (e: Error) => void = () => undefined;
+        const deletion = vi
+            .spyOn(eventLog, 'discardArchive')
+            .mockImplementationOnce(() => new Promise((_, no) => (refuse = no)));
+        const stuck = client.discardPreviousSession(oldId);
+        expect(client.previousSessions).toEqual([]);
+        refuse(new Error('disk'));
+        await expect(stuck).rejects.toThrow('disk');
+        expect(client.previousSessions.map((s) => s.id)).toEqual([oldId]);
+
+        deletion.mockRestore();
+        await client.discardPreviousSession();
+        expect(client.previousSessions).toEqual([]);
+        expect(await eventLog.listArchive()).toEqual([]);
+    });
+
     it('a full ring never evicts the entry being recovered to make room for the current session', async () => {
         for (const t of ['s2', 's3']) {
             await eventLog.openEventLog('doc');

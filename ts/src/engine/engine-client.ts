@@ -906,12 +906,22 @@ export class EngineClient {
     }
 
     /** Issue #388 - the banner's "Discard": drop an archived session
-     *  (issue #426: `id` picks the ring entry; default the newest). */
+     *  (issue #426: `id` picks the ring entry; default the newest). The offer
+     *  goes at once: on a busy disk the browser took more than a minute to
+     *  delete it. When it cannot be deleted the offer is back, and the caller
+     *  hears why. */
     async discardPreviousSession(id?: string): Promise<void> {
-        const target = id ?? this.previous[0]?.id;
+        const before = this.previous;
+        const target = id ?? before[0]?.id;
         if (target === undefined) return;
-        await discardArchive(target);
-        this.setPrevious(await listArchive().catch(() => []));
+        this.setPrevious(before.filter((p) => p.id !== target));
+        try {
+            await discardArchive(target);
+        } catch (e: unknown) {
+            this.setPrevious(await listArchive().catch(() => before));
+            throw e;
+        }
+        this.setPrevious(await listArchive().catch(() => this.previous));
     }
 
     /** Issue #426 - the banner's "Dismiss": record that the offered
