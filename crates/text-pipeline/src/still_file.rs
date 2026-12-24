@@ -299,7 +299,7 @@ fn quadratic(c: [[f32; 2]; 4], contour: &mut Vec<Point>) {
 }
 
 /// A font file of `tables`, which stand in the order of their names.
-fn font_file(tables: Vec<([u8; 4], Vec<u8>)>) -> Option<Vec<u8>> {
+pub(crate) fn font_file(tables: Vec<([u8; 4], Vec<u8>)>) -> Option<Vec<u8>> {
     let count = u16::try_from(tables.len()).ok().filter(|&n| n > 0)?;
     let halvings = count.ilog2();
     let range = 16_u16 << halvings;

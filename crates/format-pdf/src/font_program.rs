@@ -54,8 +54,9 @@ pub(crate) enum Outlines {
 
 impl Outlines {
     /// Detect the flavour from table presence (`glyf` wins, as in the
-    /// subsetter itself). Anything else — a `CFF2` variable font, a
-    /// bitmap-only face — keeps the TrueType path it has always taken.
+    /// subsetter itself). Anything else — a bitmap-only face — keeps the
+    /// TrueType path it has always taken; of a `CFF2` font only the TrueType
+    /// file made of it comes here.
     pub(crate) fn detect(data: &[u8]) -> Self {
         if sfnt_table(data, *b"glyf").is_none() && sfnt_table(data, *b"CFF ").is_some() {
             Self::Cff

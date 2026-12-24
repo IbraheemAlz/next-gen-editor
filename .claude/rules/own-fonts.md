@@ -1,7 +1,7 @@
 ---
 description: Fonts inside a document, font files of one's own and those of the computer serve only the text that names them.
 paths:
-  - "crates/text-pipeline/src/named_face*.rs"
+  - "crates/text-pipeline/src/{named_face,instance,still_file}*.rs"
   - "crates/engine-wasm/src/document_fonts*.rs"
   - "crates/format-docx/src/parts/embedded_fonts*.rs"
   - "packages/core/src/{createFontRegistry,ownFonts,ownFontStore,localFonts}.ts"
@@ -22,7 +22,12 @@ paths:
   `MAX_PICTURE_PX` is not taken (`pictures_fit`, asked when the font is parsed, so that the user hears of it). A check of a
   whole font looks at each letter once: ttf-parser searches the index of `CBDT` from the front for every letter. So does
   `composite::letters_end` (issue #1435): a letter made of letters is counted with all of them, or it is read 2^33 times.
-- **A variable font is drawn in the style it opens with;** bold is thickened (the axis would have to reach shaping, outlines, PDF).
+- **Each style of a variable font is a face of its own (issue #1329):** `LoadedFont::other_styles` (`instance.rs`) makes them
+  of the same bytes with an id (`cairo:bold`), a serial and coordinates of their own, so the resolver, the caches and "a
+  style is missing" have no rule about axes. Plain is `wght` 400 whatever the file opens with, bold 700, italic `ital` or
+  `slnt`; a bold FILE wins. `take_face` / `drop_face` (`document_fonts.rs`) take them in and away with the font. Whoever
+  reads the bytes of a face passes its `coords()` on. A PDF has no axes: `still_file` writes a TrueType file of the
+  letters shown. A font whose changes would cost too much (`instance::varies`) is drawn as it opens, and thickened.
 - **The user's files** (`ownFonts.ts`) are in a database of the browser, never in the event log, and load with the first fonts
   (16 MB; larger ones when a text names them or no other font has a letter). `LOAD_FONT` without bytes takes a font away.
   Neither names nor files go into telemetry, warnings or a saved document; the ids are random. A list row has the engine's
@@ -33,4 +38,7 @@ paths:
   computer's. The bar speaks of the fonts a document was OPENED with, never of typed text or a stand-in of the same widths.
   Playwright starts Chrome without the API; `computer-fonts.spec.ts` brings a stand-in.
 - **PDF:** `rights()` (`fsType`) decides: in part, whole, or laid out in the substitute with a `FontNotEmbeddable` note
-  (`Engine::export_pdf`); so does `format_pdf::can_embed` (no `glyf`, no `CFF `).
+  (`Engine::export_pdf`); so does `format_pdf::can_embed` (no outlines).
+- **Text no font has (issue #907):** the bar takes a font file itself (`AddFontFiles`), in every browser; a `.ttc` gives all its
+  fonts (`fontsIn`). A file that does not have the letters is said to (`fontFilesNotice`), after `settled()`: until then the
+  notice stays as it was, and the button in it keeps the focus.

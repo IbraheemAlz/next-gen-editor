@@ -45,7 +45,7 @@ fn an_opened_document_names_the_fonts_that_are_not_loaded() {
     assert_eq!(named(&mut e), [""; 0]);
 
     /* The next document asks anew. */
-    e.fonts.remove(CAIRO);
+    e.drop_face(CAIRO);
     open(
         &mut e,
         docx_with_body(&format!("<w:p>{}</w:p>", cairo_run("text"))),

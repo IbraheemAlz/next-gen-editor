@@ -170,3 +170,35 @@ fn a_giant_outline_is_cut_and_stops_nothing() {
     all.push(&[many.clone(), many]);
     assert_eq!(all.places[2], all.places[3]);
 }
+
+/// Fonts of Adobe's kind keep cubic outlines, in `CFF2`.
+#[test]
+fn the_axes_of_cubic_outlines_move_them_too() {
+    let file = crate::test_fonts::cubic(CAIRO);
+    let plain = LoadedFont::parse("serif".into(), file).expect("a font");
+    let styles = plain.other_styles();
+    let bold = styles.iter().find(|style| style.id() == "serif:bold");
+    let bold = bold.expect("the bold");
+    let h = plain.glyph_id('H').expect("H");
+    let wide = |font: &LoadedFont| {
+        let points = points(font, h);
+        let across = points.iter().flatten().map(|&([x, _], _)| x);
+        (across.clone().min(), across.max())
+    };
+    assert_eq!(wide(&plain), (Some(100), Some(300)));
+    let more = 100.0 * f32::from(bold.coords()[0]) / 16384.0;
+    assert!(more > 30.0, "{more}");
+    let edges = (Some(100), Some(300 + more.round() as i32));
+    assert_eq!(wide(bold), edges);
+    /* What measures the ink says the same. */
+    let ink = bold.glyph_extents(h).right * f32::from(bold.units_per_em());
+    assert!((ink - (300.0 + more)).abs() < 1.5, "{ink}");
+    assert!(bold.rasterize_glyph(h, 40.0).is_ok());
+    for (style, edges) in [(&plain, wide(&plain)), (bold, edges)] {
+        assert!(!style.stands_in_its_file() && style.draws_letters());
+        let still = style.still_file(None).expect("a file");
+        let still = LoadedFont::parse("still".into(), still).expect("a font");
+        assert!(still.stands_in_its_file());
+        assert_eq!(wide(&still), edges);
+    }
+}

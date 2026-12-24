@@ -53,7 +53,7 @@ impl Engine {
     }
 
     /// The font `id` goes, with the styles that were made from it.
-    fn drop_face(&mut self, id: &str) {
+    pub(crate) fn drop_face(&mut self, id: &str) {
         self.fonts.remove(id);
         self.fonts.retain(|_, face| face.style_of() != Some(id));
     }
