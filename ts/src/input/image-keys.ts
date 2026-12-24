@@ -5,11 +5,12 @@
  * nothing here and go their ordinary way: a letter, Enter or an input method
  * puts its text behind the picture (Word for the web, issue #780), Delete and
  * Backspace remove it as one undo step, a formatting key is about its
- * paragraph, copy, cut and paste are about the picture. The arrows, Home, End
- * and Escape leave it from its own place in the text, with Shift they take
- * more than it: that too the engine decides, because it may have selected the
- * picture in a key this page has not heard the answer to (Shift+Right,
- * Shift+Right). What is left are the keys that do something on the PAGE:
+ * paragraph, copy, cut and paste are about the picture. The arrows, Home and
+ * End leave it from its own place in the text, with Shift they take more than
+ * it, and Escape leaves one that floats or stands beside the body: that too the
+ * engine decides, because it may have selected the picture in a key this page
+ * has not heard the answer to (Shift+Right, Shift+Right). What is left are the
+ * keys that do something on the PAGE:
  *
  *   - Issue #853 — the arrows move a FLOATING picture by a step, with Ctrl by
  *     one pixel; it stays selected. It has no place in a line to leave.

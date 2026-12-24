@@ -411,7 +411,6 @@ test.describe('with a picture selected, typing and Enter act AFTER it (#780)', (
  * would show in front of the first `aa`. */
 test.describe('with a picture selected, Tab, PageDown and Ctrl+V act on the picture (#789)', () => {
     const PIC = '\u{FFFC}';
-    const PIC_BYTES = 3;
     const LINES = [`a1${PIC}b1`, `a2${PIC}b2`, `a3${PIC}b3`];
 
     test.beforeEach(async ({ page, context }) => {
@@ -485,7 +484,6 @@ test.describe('with a picture selected, Tab, PageDown and Ctrl+V act on the pict
             text: Array.from({ length: 300 }, (_, i) => `line ${i}`).join('\n'),
         });
         for (const [i, direction] of (['DocHome', 'DocEnd'] as const).entries()) {
-            await page.keyboard.press('Escape');
             await dispatch(page, { type: 'MOVE_CARET', direction, extend: false });
             await settle(page);
             await insertPng(page, RED, { width: 120, height: 60 });
@@ -596,12 +594,12 @@ test.describe('with a picture selected, Tab, PageDown and Ctrl+V act on the pict
         );
     }
 
-    /* Two screenshots in a row: the first one wears the handles because it was
-       just put in (#506), and the second paste must not take its place. Word's
-       caret is behind a new picture (K1). Between the pastes nothing reads the
-       text: `textWithPictures` selects the whole document, which a paste still
-       on its way would replace. */
-    test('a picture that was only just put in is kept: the next paste goes behind it', async ({
+    /* Issue #965 - two in a row: the first one is selected, so the second takes
+       its place, as in Word for the web (measured with Insert > Pictures). With
+       the caret behind the first, Right, both stay. Between the pastes nothing
+       reads the text: `textWithPictures` selects the whole document, which a
+       paste still on its way would replace. */
+    test('the next picture takes the place of one only just put in, behind Right it follows it', async ({
         page,
     }) => {
         const handles = page.locator('.image-handles');
@@ -611,36 +609,41 @@ test.describe('with a picture selected, Tab, PageDown and Ctrl+V act on the pict
         await page.keyboard.press('Control+v');
         await waitForImages(page, 4);
         await expect(handles).toHaveCount(1);
+        /** How wide the pictures at the end are, in px, in the order of the text. */
+        const widths = async (): Promise<number[]> =>
+            (await images(page))
+                .slice(3)
+                .sort((a, b) => a.at - b.at)
+                .map((im) => Math.round((im.width_emu * 96) / 914_400));
         await copyScreenshot(page, GREEN, 40);
         await page.keyboard.press('Control+v');
-        const pasted = (await waitForImages(page, 5)).slice(3).sort((a, b) => a.at - b.at);
-        expect(pasted.map((im) => Math.round((im.width_emu * 96) / 914_400))).toEqual([80, 40]);
-        await expectPainted(page, pasted[0]!.rect, RED);
-        await expectPainted(page, pasted[1]!.rect, GREEN);
-
-        /* Text goes behind it as well. */
-        await page.evaluate(() => navigator.clipboard.writeText('T'));
+        await expect.poll(widths, 'the second takes the place').toEqual([40]);
+        await expect(handles).toHaveCount(1);
+        await page.keyboard.press('ArrowRight');
+        await expect(handles).toHaveCount(0);
+        await copyScreenshot(page, RED, 80);
         await page.keyboard.press('Control+v');
+        await expect.poll(widths, 'behind the first').toEqual([40, 80]);
+        const pasted = (await images(page)).slice(3).sort((a, b) => a.at - b.at);
+        await expectPainted(page, pasted[0]!.rect, GREEN);
+        await expectPainted(page, pasted[1]!.rect, RED);
+
+        /* Out of a file it is the same, one step each. */
+        await expect(handles).toHaveCount(1);
+        await insertPng(page, GREEN, { width: 120, height: 60 });
+        await expect.poll(widths).toEqual([40, 120]);
+        await page.keyboard.press('Control+z');
+        await expect.poll(widths).toEqual([40, 80]);
+        await expect(handles, 'the one it replaced is selected again').toHaveCount(1);
+
+        /* Text takes its place as well. */
+        await page.evaluate(() => navigator.clipboard.writeText('T'));
+        await page.keyboard.press('Control+Shift+v');
         await expect(lastLine).toContainText('T');
         await expect(handles).toHaveCount(0);
         expect(await caretBox(page), 'the caret is back').not.toBeNull();
-
-        /* And behind a picture from the toolbar, pasted unformatted. */
-        await insertPng(page, RED, { width: 120, height: 60 });
-        await waitForImages(page, 6);
-        await expect(handles).toHaveCount(1);
-        await page.evaluate(() => navigator.clipboard.writeText('U'));
-        await page.keyboard.press('Control+Shift+v');
-        await expect(lastLine).toContainText('U');
-        const all = [LINES[0], LINES[1], `a3${PIC}b3${PIC}${PIC}T${PIC}U`].join('\n');
+        const all = [LINES[0], LINES[1], `a3${PIC}b3${PIC}T`].join('\n');
         expect(await textWithPictures(page)).toBe(all);
-
-        /* Clicked, that same picture is replaced. */
-        const toolbar = (await images(page)).find((im) => im.at === 'a3b3T'.length + 3 * PIC_BYTES);
-        await clickPicture(page, toolbar!.rect);
-        await page.keyboard.press('Control+v');
-        await waitForImages(page, 5);
-        expect(await textWithPictures(page)).toBe(all.replace(`T${PIC}U`, 'TUU'));
     });
 
     test('a pasted picture takes the selected one\'s place; an empty clipboard changes nothing', async ({

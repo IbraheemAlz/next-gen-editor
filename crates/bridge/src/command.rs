@@ -333,8 +333,11 @@ pub enum Command {
     /// live selection says the same (journals of before hold it); any other
     /// `at` inserts there and leaves the selection where it is. `more` are
     /// further pictures, each behind the one before (several files dropped
-    /// at once). `pasted`: they come off the clipboard, so they take the place
-    /// of a selected picture like every paste, where an insert goes behind it.
+    /// at once). A selected picture in the line they take the place of, also
+    /// one that was only just put in (issue #965, as in Word for the web).
+    /// `pasted`: they come off the clipboard, and like every paste they take
+    /// the place of any object, where an insert goes behind a shape, a text
+    /// box and a picture that floats.
     InsertImage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]

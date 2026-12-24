@@ -156,14 +156,7 @@ pub(super) fn kind(e: &Engine) -> SelectionKind {
     e.selection.as_ref().expect("a selection").kind.clone()
 }
 
-pub(super) const CLICKED: SelectionKind = SelectionKind::Object {
-    inserted: false,
-    marked: false,
-};
-pub(super) const PUT_IN: SelectionKind = SelectionKind::Object {
-    inserted: true,
-    marked: false,
-};
+pub(super) const CLICKED: SelectionKind = SelectionKind::Object { marked: false };
 
 /// The offsets of a selection inside one paragraph.
 pub(super) fn ends(e: &Engine) -> (u32, u32) {
@@ -315,6 +308,10 @@ fn what_is_put_in_goes_behind_the_selected_picture() {
     let mut refused = Vec::new();
     for name in PLACES {
         for insert in inserts() {
+            /* A picture takes its place: `object_by_keys_tests`. */
+            if insert.kind() == CommandKind::InsertImage {
+                continue;
+            }
             let with = |select: &dyn Fn(&Place) -> Command| {
                 session(name, |at| vec![select(at), insert.clone()])
             };
@@ -486,11 +483,10 @@ pub(super) fn line(e: &Engine, path: &BridgeBlockPath) -> String {
     e.with_selection_doc(text)
 }
 
-/// Issue #789 — a paste takes the place of a picture the user selected; one
-/// that is selected only because it was just put in stays, and the paste
-/// follows it.
+/// Issue #789 — a paste takes the place of the selected picture; also of one
+/// that was only just put in (issue #965).
 #[test]
-fn a_paste_replaces_the_picture_or_follows_one_just_put_in() {
+fn a_paste_replaces_the_picture() {
     for name in PLACES {
         for cmd in paste("new") {
             let (mut e, _) = session(name, |at| vec![at.select(), cmd.clone()]);
@@ -511,31 +507,21 @@ fn a_paste_replaces_the_picture_or_follows_one_just_put_in() {
             vec![at.text(0, 0), inserts()[2].clone(), cmd.clone()]
         });
         let path = BridgeBlockPath::top(1);
-        assert_eq!(line(&e, &path), "\u{FFFC}newab\u{FFFC}cd", "{cmd:?}");
+        assert_eq!(line(&e, &path), "newab\u{FFFC}cd", "{cmd:?}");
         ok(&mut e, Command::Undo);
         assert_eq!(line(&e, &path), "\u{FFFC}ab\u{FFFC}cd", "{cmd:?}");
-        /* The user goes back to it: now it is theirs. */
-        ok(
-            &mut e,
-            Command::SelectObject {
-                path: path.clone(),
-                at: 0,
-                story_area: None,
-                story_rid: String::new(),
-            },
-        );
-        ok(&mut e, cmd.clone());
-        assert_eq!(line(&e, &path), "newab\u{FFFC}cd", "{cmd:?}");
+        assert_eq!((kind(&e), ends(&e)), (CLICKED, (0, LEN)), "{cmd:?}");
     }
 }
 
 /// Insert > Picture leaves the picture selected, as a click on it does; a
-/// second one goes behind it, and Undo / Redo select what they bring back.
+/// second one takes its place (issue #965), and Undo / Redo select what they
+/// bring back.
 #[test]
 fn a_picture_just_put_in_is_selected() {
     let picture = || inserts()[2].clone();
     let (mut e, reply) = session("body", |at| vec![at.text(0, 0), picture()]);
-    assert_eq!((kind(&e), ends(&e)), (PUT_IN, (0, LEN)));
+    assert_eq!((kind(&e), ends(&e)), (CLICKED, (0, LEN)));
     let Event::SelectionChanged { range, caret, .. } = reply else {
         panic!("{reply:?}");
     };
@@ -547,10 +533,14 @@ fn a_picture_just_put_in_is_selected() {
     ok(&mut e, Command::Redo);
     assert_eq!((kind(&e), ends(&e)), (CLICKED, (0, LEN)));
 
-    let (e, _) = session("body", |at| vec![at.text(0, 0), picture(), picture()]);
+    let (mut e, _) = session("body", |at| vec![at.text(0, 0), picture(), picture()]);
     let path = BridgeBlockPath::top(1);
-    assert_eq!(line(&e, &path), "\u{FFFC}\u{FFFC}ab\u{FFFC}cd");
-    assert_eq!((kind(&e), ends(&e)), (PUT_IN, (LEN, 2 * LEN)));
+    assert_eq!(line(&e, &path), "\u{FFFC}ab\u{FFFC}cd");
+    assert_eq!((kind(&e), ends(&e)), (CLICKED, (0, LEN)));
+    ok(&mut e, Command::Undo);
+    assert_eq!((kind(&e), ends(&e)), (CLICKED, (0, LEN)), "the first one");
+    ok(&mut e, Command::Undo);
+    assert_eq!(line(&e, &path), "ab\u{FFFC}cd", "one step each");
 
     /* Put in elsewhere, by a place of its own: the selection stays. */
     let (e, _) = session("body", |at| {
@@ -610,7 +600,7 @@ fn an_insert_that_does_nothing_leaves_the_picture_selected() {
     let (e, reply) = session("body", |at| {
         vec![at.text(0, 0), inserts()[2].clone(), nothing.clone()]
     });
-    assert_eq!((kind(&e), ends(&e)), (PUT_IN, (0, LEN)));
+    assert_eq!((kind(&e), ends(&e)), (CLICKED, (0, LEN)));
     let Event::SelectionChanged {
         selection_kind,
         range,
@@ -619,7 +609,7 @@ fn an_insert_that_does_nothing_leaves_the_picture_selected() {
     else {
         panic!("{reply:?}");
     };
-    assert_eq!((selection_kind, range.start.offset), (PUT_IN, 0));
+    assert_eq!((selection_kind, range.start.offset), (CLICKED, 0));
 }
 
 /// Only a picture of the story being edited, at its own place.

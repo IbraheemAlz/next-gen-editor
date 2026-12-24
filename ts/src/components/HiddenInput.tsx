@@ -322,10 +322,10 @@ export function HiddenInput(props: {
             return;
         }
 
-        /* Escape goes one step out of what the caret is in: a selected picture,
-           an equation (issue #898), the text of a text box and then the box
-           (#167), a note, back to its reference (#133), a header or footer
-           (#39). The engine says which:
+        /* Escape goes one step out of what the caret is in: a selected picture
+           that floats, an equation (issue #898), the text of a text box and
+           then the box (#167), a note, back to its reference (#133), a header
+           or footer (#39). The engine says which:
            the page may not have heard yet that the note is there. Lives HERE,
            not on a second window-level listener: Dialog.tsx's own Escape handler
            doesn't stopPropagation, so a global one would leave the header, too,

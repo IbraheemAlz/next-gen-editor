@@ -109,9 +109,14 @@ test('Shift and an arrow select the picture, and go on in the text', async ({ pa
     expect(await after(page, 'ArrowLeft')).toBe('LINEAR 4-4');
     await after(page, 'Shift+ArrowRight');
     expect(await after(page, 'ArrowRight')).toBe('LINEAR 7-7');
+
+    /* Escape changes nothing: the letter goes behind the picture. */
     await after(page, 'Shift+ArrowLeft');
-    expect(await after(page, 'Escape')).toBe('LINEAR 4-4');
-    await shown(page, false);
+    expect(await after(page, 'Escape')).toBe('OBJECT 4-7');
+    await shown(page, true);
+    await page.keyboard.type('X');
+    await settle(page);
+    expect(outline(await savedXml(page))[0]).toBe('one [picture]X two');
 });
 
 test('in Arabic text the arrows point the other way', async ({ page }) => {
@@ -137,7 +142,7 @@ test('keys pressed faster than the answers mean the same', async ({ page }) => {
         ['a letter goes behind it', [take, typed('X')], ['one [picture]X two', 'after']],
         ['two steps, then a letter', [take, take, typed('X')], ['one X two', 'after']],
         ['Delete', [take, { key: 'Delete' }], ['one  two', 'after']],
-        ['Escape, then a letter', [take, { key: 'Escape' }, typed('X')], ['one X[picture] two', 'after']],
+        ['Escape, then a letter', [take, { key: 'Escape' }, typed('X')], ['one [picture]X two', 'after']],
         ['back, then a letter', [take, { key: 'ArrowLeft' }, typed('X')], ['one X[picture] two', 'after']],
     ] as Array<[string, BurstStep[], string[]]>) {
         await start(page, LTR + AFTER);
@@ -210,7 +215,7 @@ test('with the keys alone: the Picture tab, another picture, its width, its word
     await expect(handles(page)).toHaveCount(1);
 
     /* And back in the text, in front of the picture. */
-    await page.keyboard.press('Escape');
+    await page.keyboard.press('ArrowLeft');
     await page.keyboard.type('!');
     await settle(page);
     const xml = await savedXml(page);
