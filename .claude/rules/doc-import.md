@@ -2,9 +2,11 @@
 description: Opening legacy Word 97-2003 files (.doc) — a read-only importer into the same document tree.
 paths:
   - "crates/format-doc/**"
+  - "crates/engine-wasm/src/doc_form_tests.rs"
   - "crates/engine-wasm/src/doc_open_tests.rs"
   - "crates/engine-wasm/src/doc_review_tests.rs"
   - "fuzz/src/doc_gen.rs"
+  - "fuzz/src/doc_gen/**"
   - "ts/e2e/helpers/doc.ts"
   - "ts/e2e/helpers/doc-password.ts"
   - "ts/e2e/open-doc.spec.ts"
@@ -170,4 +172,5 @@ paths:
   and the e2e (`ts/e2e/helpers/doc.ts`) build their `.doc` images in
   memory (`format_doc::test_builder`); the only committed `.doc` bytes are
   the fuzz seeds, written by `fuzz/examples/regen-seeds` and pinned by a
-  fuzz-crate test.
+  fuzz-crate test. A property code the importer newly reads joins the
+  generator's list (`fuzz/src/doc_gen/beside.rs`) and `dictionaries/doc.dict`.

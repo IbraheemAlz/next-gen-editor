@@ -2,7 +2,7 @@
 # `docx_roundtrip`) — issue #358. Passed as `-dict=dictionaries/docx.dict`
 # by `.github/workflows/fuzz-nightly.yml`. Entries stay <= 64 bytes
 # (libFuzzer skips longer words); `engine_fuzz::tests::
-# docx_dictionary_is_well_formed` checks the syntax on stable.
+# dictionaries_are_well_formed` checks the syntax on stable.
 #
 # Names and values are WordprocessingML / DrawingML / Markup Compatibility
 # vocabulary from ECMA-376 (Part 1 §17, §20; Part 3) — no foreign XML.

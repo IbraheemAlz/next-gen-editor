@@ -1,36 +1,45 @@
 //! What stands beside the text of a generated `.doc` (issue #583): notes,
-//! comments, shapes, pictures, headers, lists, bookmarks, the document's
-//! properties and formatting of every kind, each whole and well placed but
-//! with values of the input's choosing. The byte overwrites of
+//! comments, shapes, pictures, headers, lists, bookmarks, form fields, the
+//! document's properties and formatting of every kind, each whole and well
+//! placed but with values of the input's choosing. The byte overwrites of
 //! [`super::spliced`] then damage them.
 
 use arbitrary::Unstructured;
-use format_doc::test_builder::art::{ShapeSpec, inline_picture, picture};
+use format_doc::test_builder::art::{DrawingsSpec, ShapeSpec, array, inline_picture, picture};
+use format_doc::test_builder::forms::{First, data, field};
 use format_doc::test_builder::lists::{LevelSpec, ListsSpec};
 use format_doc::test_builder::stories::{BookmarkSpec, CommentSpec, NoteSpec};
-use format_doc::test_builder::{DocSpec, Para, Run, run, sprm};
+use format_doc::test_builder::{DocSpec, Encoding, Para, PieceSpec, Run, prm1, run, sprm};
 
 /// What the input has not used yet; zeros once it is used up.
 struct Choice<'a, 'b>(&'a mut Unstructured<'b>);
 
-/// Every property [MS-ODRAW] the importer reads, and two it does not.
-const PROPS: [u16; 34] = [
-    0x0004, 0x0081, 0x0082, 0x0083, 0x0084, 0x0087, 0x00BF, 0x0100, 0x0101, 0x0102, 0x0103, 0x0104,
-    0x0181, 0x0182, 0x01BF, 0x01C0, 0x01CB, 0x01FF, 0x0380, 0x0381, 0x0383, 0x0384, 0x0385, 0x0386,
-    0x0387, 0x038F, 0x0390, 0x0391, 0x0392, 0x053F, 0x8383, 0xC380, 0x0145, 0x0FFF,
+/// Every property [MS-ODRAW] the importer reads as a number, and at the end
+/// some that do not mean what they say.
+#[rustfmt::skip]
+const PROPS: [u16; 65] = [
+    0x0004, 0x0081, 0x0082, 0x0083, 0x0084, 0x0087, 0x0088, 0x00BF, 0x00C5, 0x00FF, 0x0100, 0x0101,
+    0x0102, 0x0103, 0x0104, 0x0140, 0x0141, 0x0142, 0x0143, 0x0144, 0x0147, 0x0148, 0x0149, 0x014A,
+    0x0180, 0x0181, 0x0182, 0x0183, 0x0184, 0x0186, 0x018B, 0x018C, 0x018D, 0x018E, 0x01BF, 0x01C0,
+    0x01C1, 0x01CB, 0x01CE, 0x01D0, 0x01D1, 0x01D2, 0x01D3, 0x01D4, 0x01D5, 0x01D6, 0x01D7, 0x01FF,
+    0x0380, 0x0381, 0x0383, 0x0384, 0x0385, 0x0386, 0x0387, 0x038F, 0x0390, 0x0391, 0x0392, 0x03BF,
+    0x053F, 0x8383, 0xC380, 0x8145, 0x0FFF,
 ];
 
 /// Property modifiers of paragraphs, runs and rows that the importer reads,
-/// of every size of operand.
-const SPRMS: [u16; 71] = [
+/// of every size of operand; the last rows are who inserted, deleted and
+/// formatted what (issue #1081), frames, effects of letters and tables.
+#[rustfmt::skip]
+pub(crate) const SPRMS: [u16; 106] = [
     0x2403, 0x2461, 0x2405, 0x2406, 0x2407, 0x2431, 0x240C, 0x242A, 0x2416, 0x2417, 0x2441, 0x246D,
     0x245B, 0x245C, 0x2640, 0x260A, 0x460B, 0x4600, 0x840E, 0x840F, 0x8411, 0x845D, 0x845E, 0x8460,
     0x6412, 0xA413, 0xA414, 0x6424, 0x6425, 0x6426, 0x6427, 0x6428, 0xC64E, 0xC64F, 0xC650, 0xC651,
     0xC652, 0xC64D, 0x442D, 0xC60D, 0xC615, 0x0835, 0x083C, 0x2A3E, 0x4A43, 0x4A4F, 0x4A30, 0x6870,
-    0x6A03, 0x6A09, 0x0855, 0x0806, 0xCA71, 0x4866, 0x8840, 0x4852, 0x4845, 0xD608,
-    /* Issue #1081 — who inserted, deleted and formatted what. */
-    0x0800, 0x0801, 0x4804, 0x4863, 0x6805, 0x6864, 0x2A83, 0xCA89, 0xCA57, 0x2664, 0xC66F, 0x3668,
-    0xD667,
+    0x6A03, 0x6A09, 0x0855, 0x0806, 0xCA71, 0x4866, 0x8840, 0x4852, 0x4845, 0xD608, 0x0800, 0x0801,
+    0x4804, 0x4863, 0x6805, 0x6864, 0x2A83, 0xCA89, 0xCA57, 0x2664, 0xC66F, 0x3668, 0xD667, 0x2423,
+    0x2430, 0x261B, 0x442B, 0x442C, 0x8418, 0x8419, 0x841A, 0x842E, 0x842F, 0x0838, 0x0839, 0x0854,
+    0x0858, 0x2A53, 0x3615, 0x5400, 0x548A, 0x5624, 0x7629, 0x9601, 0x9602, 0xD605, 0xD609, 0xD612,
+    0xD613, 0xD620, 0xD632, 0xD633, 0xD634, 0xD635, 0xD639, 0xD670, 0xF614, 0xF636,
 ];
 
 /// The modifiers among them whose operand names an author, seven bytes long.
@@ -126,7 +135,63 @@ impl Choice<'_, '_> {
             cp,
             rect: [(); 4].map(|_| self.number()),
             place: self.0.arbitrary().unwrap_or(0),
+            ..ShapeSpec::default()
         }
+    }
+
+    /// What `shape` is when it is no picture: its kind, the outline it brings
+    /// along, the shapes in it (issue #581).
+    fn drawn(&mut self, shape: &mut ShapeSpec, depth: u8) {
+        shape.form = match self.byte() % 4 {
+            0 => None,
+            _ => Some(u16::from(self.byte())),
+        };
+        if self.byte() % 4 == 1 {
+            shape.data = [(0x0145, 0xFFF0), (0x0145, 8), (0x0146, 2), (0x0156, 8)]
+                .map(|(id, size)| {
+                    let elements: Vec<u8> = (0..self.below(64)).map(|_| self.byte()).collect();
+                    (id, array(size, &elements))
+                })
+                .into();
+        }
+        if depth < 3 && self.byte() % 4 == 1 {
+            shape.space = [(); 4].map(|_| self.number());
+            for i in 0..self.below(4) {
+                let mut member = self.shape(8 * shape.id + i, 0);
+                self.drawn(&mut member, depth + 1);
+                shape.members.push(member);
+            }
+        }
+    }
+
+    /// A paragraph with a form field (issue #1083), whose data goes behind
+    /// what is in `stream`.
+    fn form_field(&mut self, stream: &mut Vec<u8>) -> Para {
+        const CODES: [&str; 4] = ["FORMTEXT", "FORMCHECKBOX", "FORMDROPDOWN", "PAGE"];
+        const TEXTS: [&str; 4] = ["", "Name \"1\"", "<&\u{1}\u{FFFF}", "مرحبا"];
+        let which = self.below(4) as usize;
+        let mut text = || TEXTS[self.below(4) as usize];
+        let (name, texts) = (text(), [text(), text(), text()]);
+        let entries = [text(), text(), text()];
+        let kind = match self.byte() % 4 {
+            0 => self.byte().into(),
+            _ => which as u16,
+        };
+        let first = match which {
+            0 => First::Text(TEXTS[self.below(4) as usize]),
+            _ => First::State(self.byte().into()),
+        };
+        let sizes = [self.byte(), self.byte()].map(u16::from);
+        let bits = u16::from(self.byte()) << 8 | u16::from(self.byte()) << 2 | kind;
+        let mut own = data(bits, sizes, name, first, texts, &entries);
+        if self.byte() % 4 == 1 {
+            let at = self.below(own.len() as u32) as usize;
+            own[at] = self.byte();
+        }
+        let at = stream.len();
+        stream.extend(own);
+        let result = TEXTS[self.below(4) as usize];
+        Para::new(field(CODES[which], at, result), self.formatting())
     }
 
     fn picture(&mut self) -> Vec<u8> {
@@ -149,6 +214,45 @@ impl Choice<'_, '_> {
         };
         (0..count).map(level).collect()
     }
+}
+
+/// The text of `spec` in pieces of any length, stored in any order, each with
+/// properties of its own (2.9.214 `Prm`), formatted on pages that hold few
+/// runs; now and then a piece the file has no text for, or a run no page tells
+/// of (issue #583).
+pub(super) fn scatter(u: &mut Unstructured<'_>, spec: &mut DocSpec) {
+    let mut left = spec.ccp_total();
+    let mut u = Choice(u);
+    spec.prcs = (0..u.below(5)).map(|_| u.formatting()).collect();
+    while left > 0 {
+        let cps = match spec.pieces.len() {
+            7 => left,
+            _ => 1 + u.below(left),
+        };
+        left -= cps;
+        let prm = match u.byte() % 4 {
+            0 => 0,
+            1 => u.number() as u16,
+            _ => prm1(u.below(5) as u16),
+        };
+        spec.pieces.push(PieceSpec {
+            cps,
+            encoding: Encoding::Utf16,
+            prm,
+        });
+    }
+    let count = spec.pieces.len();
+    let first = u.below(count.max(1) as u32) as usize;
+    spec.physical_order = (0..count).map(|i| (i + first) % count).collect();
+    if u.byte() % 2 == 1 {
+        spec.physical_order.reverse();
+    }
+    if u.byte() % 8 == 1 {
+        spec.lost_pieces = vec![first];
+    }
+    spec.runs_per_page = u.below(4) as usize;
+    spec.gaps = u.byte() % 4 == 1;
+    spec.fast_saved = true;
 }
 
 /// `paragraphs` behind one that refers to what `which` asks for: bit 0 notes,
@@ -250,18 +354,44 @@ pub(super) fn beside(u: &mut Unstructured<'_>, which: u8, paragraphs: Vec<Para>)
         }];
         spec.dop = (0..u.below(620)).map(|_| u.byte()).collect();
     }
+    /* Last, so that what an input meant before it still means. */
+    let DrawingsSpec {
+        shapes,
+        header_shapes,
+        ..
+    } = &mut spec.drawings;
+    for shape in shapes.iter_mut().chain(header_shapes) {
+        u.drawn(shape, 0);
+    }
+    if u.byte() % 2 == 1 {
+        let form = u.form_field(&mut spec.data);
+        spec.paragraphs.push(form);
+    }
     spec
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use format_doc::test_builder::streams;
+
+    const N: usize = 200;
+
+    fn inputs() -> impl Iterator<Item = Vec<u8>> {
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut byte = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as u8
+        };
+        (0..N).map(move |_| (0..900).map(|_| byte()).collect())
+    }
 
     /// Undamaged, what the generator puts beside the text is read: every kind
     /// of it reaches the document in a good part of the images.
     #[test]
     fn what_stands_beside_the_text_reaches_the_document() {
-        const N: usize = 200;
         let kinds = [
             "notes",
             "comments",
@@ -270,17 +400,8 @@ mod tests {
             "headers",
             "lists",
         ];
-        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
         let mut found = [0usize; 6];
-        for _ in 0..N {
-            let data: Vec<u8> = (0..900)
-                .map(|_| {
-                    state ^= state << 13;
-                    state ^= state >> 7;
-                    state ^= state << 17;
-                    state as u8
-                })
-                .collect();
+        for data in inputs() {
             let text = vec![Para::plain("one"), Para::plain("two")];
             let spec = beside(&mut Unstructured::new(&data), 0xFF, text);
             let Ok(import) = format_doc::read_doc(&format_doc::test_builder::build(&spec)) else {
@@ -309,5 +430,36 @@ mod tests {
         for (kind, n) in kinds.iter().zip(found) {
             assert!(n * 5 >= N, "only {n} of {N} images show {kind}: {found:?}");
         }
+    }
+
+    /// Scattered over pieces and pages, a text is still read, and what its
+    /// pieces say about it reaches the document.
+    #[test]
+    fn a_scattered_text_reaches_the_document() {
+        let (mut read, mut paged, mut formatted) = (0, 0, 0);
+        let shown = |spec: &DocSpec| {
+            let import = format_doc::read_doc(&format_doc::test_builder::build(spec));
+            import.ok().map(|i| format!("{:?}", i.document.blocks))
+        };
+        for data in inputs() {
+            let mut u = Unstructured::new(&data);
+            let text = vec![Para::plain("one two three"), Para::plain("four five")];
+            let mut spec = beside(&mut u, 0x80, text);
+            scatter(&mut u, &mut spec);
+            /* A page is 512 bytes: three for what is in front of the
+            formatting, one each for that of letters and paragraphs. */
+            paged += usize::from(streams(&spec).0.len() > 5 * 512);
+            let with = shown(&spec);
+            read += usize::from(with.is_some());
+            for piece in &mut spec.pieces {
+                piece.prm = 0;
+            }
+            formatted += usize::from(with.is_some() && with != shown(&spec));
+        }
+        let reached = [read, paged, formatted];
+        assert!(
+            reached.iter().all(|n| n * 5 >= N),
+            "of {N} only {reached:?}"
+        );
     }
 }
