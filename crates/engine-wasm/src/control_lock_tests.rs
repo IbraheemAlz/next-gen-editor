@@ -668,14 +668,16 @@ fn the_line_around_a_control_can_be_aligned_from_outside_it() {
     let source = saved(&mut e);
     let before = sdt_bytes(&source, RUN);
     let mut wrong = Vec::new();
-    for place in [at(1, None, 0, 4), at(1, None, 2, 2), at(1, None, 18, 20)] {
+    /* The last one stands in front of the control's first word. */
+    let caret = |offset| at(1, None, offset, offset);
+    for place in [at(1, None, 0, 4), caret(2), at(1, None, 18, 20), caret(6)] {
         for cmd in on_paragraphs(place) {
             select(&mut e, place);
             let step = e.undo.current_step();
             let evt = send(&mut e, &cmd);
-            /* This one clears the characters of the whole paragraph too. */
-            let whole = place.from == place.to && cmd["scope"] == "All";
-            if locked(&evt) != whole {
+            /* Clearing (#905) and painting are about the word at the caret too. */
+            let of_the_word = cmd["scope"] == "All" || cmd["type"] == "PASTE_FORMATTING";
+            if locked(&evt) != (place.from == 6 && of_the_word) {
                 wrong.push(format!("{place:?}: {cmd}: {}", brief(&evt)));
             }
             assert_eq!(sdt_bytes(&saved(&mut e), RUN), before, "{cmd}");
