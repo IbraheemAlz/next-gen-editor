@@ -38,6 +38,9 @@ pub struct ParagraphRun {
     pub container: Vec<PathStep>,
     pub from: u32,
     pub to: u32,
+    /// The page shows every change as accepted: a paragraph whose mark is
+    /// struck is one line with the next ([`DocumentTree::whole_lines`]).
+    pub accepted: bool,
 }
 
 impl ParagraphRun {
@@ -66,6 +69,9 @@ pub enum RunRefusal {
     Field,
     /// No key, more than three, or a separator that is no text.
     BadKeys,
+    /// A paragraph whose mark is struck would come in front of text it is not
+    /// in front of now, and be one line with that.
+    StruckMark,
 }
 
 /// The fields of `p`: the bytes between the separators. One that is tracked
@@ -156,6 +162,7 @@ impl DocumentTree {
             container: s[..d].to_vec(),
             from: *from,
             to: to - u32::from(unreached),
+            accepted: false,
         };
         self.block_at(&run.path(run.to)).is_some().then_some(run)
     }

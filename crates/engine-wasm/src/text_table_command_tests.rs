@@ -1,11 +1,15 @@
 //! Issue #921 — paragraphs sorted through `Engine::apply`: in the body, in a
 //! cell and in a header, one undo step each, and what is refused.
 
-use super::review_record_tests::{A4, assert_same_package, open, p, parts, save, track};
+use super::review_record_tests::{
+    A4, assert_same_package, open, p, parts, save, struck_mark, track,
+};
 use super::table_delete_command_tests::{at, grid, select};
 use super::*;
 use crate::story_tab_tests::apply;
-use bridge::{ErrorKind, ParagraphSortKey, TableSortKind, TextFieldsReport, TextSeparator};
+use bridge::{
+    ErrorKind, MarkupView, ParagraphSortKey, TableSortKind, TextFieldsReport, TextSeparator,
+};
 use format_docx::test_fixtures as fixtures;
 
 const WHOLE: ParagraphSortKey = ParagraphSortKey {
@@ -205,4 +209,29 @@ fn the_fields_of_the_selected_paragraphs_are_counted() {
         other: None,
     };
     assert_eq!(fields, Some(one));
+}
+
+/// Issue #1409 — a line of the page that is several paragraphs of the file,
+/// whose marks are struck, is sorted as the one line it is.
+#[test]
+fn a_line_of_several_paragraphs_is_sorted_as_one() {
+    let body = p("Title") + &struck_mark("Zebra ") + &p("apple") + &p("Mango");
+    let sorted = |view, (from, to): (u32, u32), header| {
+        let mut e = open(&docx(&body));
+        let evt = apply(&mut e, Command::SetMarkupView { view });
+        assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
+        select(&mut e, pos(from, 1), pos(to, 1));
+        let evt = sort(&mut e, &[WHOLE], header);
+        assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
+        texts(&e)
+    };
+    let line = ["Title", "Mango", "Zebra ", "apple"];
+    for view in [MarkupView::NoMarkup, MarkupView::SimpleMarkup] {
+        assert_eq!(sorted(view, (1, 3), false), line, "{view:?}");
+        /* From its second half on: the page has no such place to begin at. */
+        assert_eq!(sorted(view, (2, 3), false), line, "{view:?}");
+        assert_eq!(sorted(view, (0, 3), true), line, "{view:?}");
+    }
+    let all = ["Title", "apple", "Mango", "Zebra "];
+    assert_eq!(sorted(MarkupView::AllMarkup, (1, 3), false), all);
 }

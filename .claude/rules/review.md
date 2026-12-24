@@ -69,6 +69,10 @@ paths:
   join follows or a section ends there: `Paragraph::take_over_mark` (#1216). A
   new paragraph that runs on in an old one takes nothing of its look away:
   `settle_joined_props`, in the join (#1219).
+- **A line of the page may be several paragraphs of the file** whose marks are
+  struck. What moves or sorts lines takes whole ones (`DocumentTree::whole_lines`,
+  `ParagraphRun::accepted`, #1409) and is refused where a struck mark would come
+  in front of other text.
 - **One command, one time** (`command_clock.rs`, #831): the command's row of the
   journal says it (`recordedAt`), so a replay records at the same time and finds
   again what a decision of the same stretch was about.

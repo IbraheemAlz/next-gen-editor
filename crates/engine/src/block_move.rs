@@ -4,8 +4,9 @@
 //!
 //! What cannot be torn apart is passed, and moves, in one piece: a table, the
 //! blocks or rows inside a content control the selection is not in, a field
-//! over several paragraphs (a table of contents), a drop cap and its text, rows
-//! with a cell merged over them. The edge of a control the selection IS in is a wall like the edge of
+//! over several paragraphs (a table of contents), a drop cap and its text, a
+//! line made of several paragraphs whose marks are struck (#1409), rows with a
+//! cell merged over them. The edge of a control the selection IS in is a wall like the edge of
 //! a cell. At the first and the last place nothing happens.
 
 use std::collections::HashSet;
@@ -148,7 +149,11 @@ impl DocumentTree {
             return Ok(None);
         };
         let fields = fields_over(&blocks);
-        let joined = |n: usize| fields[n] || is_drop_cap(blocks[n], blocks.get(n + 1).copied());
+        let joined = |n: usize| {
+            fields[n]
+                || is_drop_cap(blocks[n], blocks.get(n + 1).copied())
+                || self.one_line(run, n as u32)
+        };
         let past = pass(&blocks, (run.from, run.to), up, joined, |_| false);
         let Some((pass, moving)) = past else {
             return Ok(None);
@@ -174,6 +179,9 @@ impl DocumentTree {
         let Some(mut out) = self.blocks_in_order(&places, &order, &around) else {
             return Ok(None);
         };
+        if !out.keeps_lines(self, &places) {
+            return Err(RunRefusal::StruckMark);
+        }
         if ends_in_table {
             out.end_with_paragraph(run);
         }

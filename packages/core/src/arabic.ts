@@ -3044,6 +3044,8 @@ export const ENGINE_ARABIC: Words = {
         'يمتد جدول محتويات أو حقل آخر على عدة فقرات من النص، ولذلك لا يمكن تحويلها',
     'a table of contents or another field runs over several of the paragraphs, they cannot be sorted':
         'يمتد جدول محتويات أو حقل آخر على عدة فقرات من النص، ولذلك لا يمكن فرزها',
+    'a deleted paragraph mark would join them with other text; accept or reject the changes first':
+        'ستندمج مع نص آخر بسبب علامة فقرة محذوفة. اقبل التغييرات أو ارفضها أولًا',
     'tracked paragraphs or rows cannot be converted; accept or reject the changes first':
         'لا يمكن تحويل فقرات أو صفوف فيها تغييرات متعقبة. اقبل التغييرات أو ارفضها أولًا',
     'a content control would be torn apart; select all of it, or the text beside it':
