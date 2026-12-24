@@ -376,10 +376,20 @@ impl DocumentTree {
             })
     }
 
-    /// Every paragraph the document holds, in no particular order: body,
+    /// Every paragraph the document holds, in no particular order
+    /// ([`Self::for_each_block_anywhere`]).
+    pub fn for_each_paragraph_anywhere<'a>(&'a self, f: &mut impl FnMut(&'a Paragraph)) {
+        self.for_each_block_anywhere(&mut |block| {
+            if let Block::Paragraph(p) = block {
+                f(p);
+            }
+        });
+    }
+
+    /// Every block the document holds, in no particular order: body,
     /// headers, footers and notes, each with its table cells and the text
     /// boxes it anchors, at any depth. Iterative, like the checks above.
-    pub fn for_each_paragraph_anywhere<'a>(&'a self, f: &mut impl FnMut(&'a Paragraph)) {
+    pub(crate) fn for_each_block_anywhere<'a>(&'a self, f: &mut dyn FnMut(&'a Block)) {
         let parts = self.headers.values().chain(self.footers.values()).flatten();
         let notes = self
             .footnote_stories
@@ -388,11 +398,9 @@ impl DocumentTree {
             .flat_map(|n| &n.body);
         let mut work: Vec<&'a Block> = self.blocks.iter().chain(parts).chain(notes).collect();
         while let Some(block) = work.pop() {
+            f(block);
             match block {
-                Block::Paragraph(p) => {
-                    f(p);
-                    work.extend(text_box_stories(p).flatten());
-                }
+                Block::Paragraph(p) => work.extend(text_box_stories(p).flatten()),
                 Block::Table(t) => {
                     let cells = t.rows.iter().flat_map(|r| &r.cells);
                     work.extend(cells.flat_map(|c| &c.blocks));

@@ -757,7 +757,9 @@ paths:
   respells one the document already has. Never look a built-in up by its id
   alone: Word stores its names in English but not its ids (an Arabic Word's
   `Table Grid` is `a3`), so ask `DocumentTree::table_style_for` and
-  `builtin_table_style_of`. A table the editor inserts is
+  `builtin_table_style_of`. A table may name a built-in that its file does not
+  define, and shows without it: the definition we bring stands under a free id
+  then (`TableGrid1`, #1331), or that table would get its lines. A table the editor inserts is
   Word's: style `TableGrid`, `<w:tblLook>` 04A0, a `<w:tcW>` per cell, no
   direct borders.
   Word for the web's "Table Grid" (base borders + base pPr, no part) is
