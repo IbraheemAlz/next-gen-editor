@@ -175,3 +175,25 @@ fn a_table_ends_where_no_cell_may_be_added_any_more() {
     assert_eq!(t.rows[2_049].cells.len(), 1);
     assert_eq!(t.rows[5_000].cells.len(), 1);
 }
+
+/// A web page's cell may hold a table and nothing else. Word's never does: a
+/// file with such a cell does not open there.
+#[test]
+fn a_cell_ends_with_a_paragraph_behind_a_table_inside_it() {
+    let blocks = paste(
+        "<table><tr><td><table><tr><td>in</td></tr></table></td>\
+         <td><table><tr><td>two</td></tr></table>behind</td></tr></table>",
+    );
+    let shape = |cell: &TableCell| -> Vec<Option<String>> {
+        cell.blocks
+            .iter()
+            .map(|b| match b {
+                Block::Paragraph(p) => Some(p.text.clone()),
+                Block::Table(_) => None,
+            })
+            .collect()
+    };
+    let cells = &table(&blocks).rows[0].cells;
+    assert_eq!(shape(&cells[0]), [None, Some(String::new())]);
+    assert_eq!(shape(&cells[1]), [None, Some("behind".into())]);
+}
