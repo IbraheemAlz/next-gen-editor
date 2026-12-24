@@ -148,7 +148,12 @@ fn places(patches: &[A11yPatch]) -> Vec<String> {
 fn text_somebody_put_in_or_struck_says_so() {
     let mut e = with_text("one two three");
     let (author, date) = ("Omar".to_owned(), String::new());
-    ok(&mut e, Command::SetReviewIdentity { author, date });
+    let identity = Command::SetReviewIdentity {
+        author,
+        date,
+        next_only: false,
+    };
+    ok(&mut e, identity);
     ok(&mut e, Command::ToggleTrackChanges { enabled: true });
     ok(&mut e, select(top(0, 4), top(0, 4)));
     typed(&mut e, "new ");
