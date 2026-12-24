@@ -12,7 +12,8 @@ use quick_xml::reader::Reader;
 
 #[derive(Debug, Clone, Default)]
 pub struct SettingsPart {
-    /// `<w:defaultTabStop w:val="N"/>` — twips. `None` when absent.
+    /// `<w:defaultTabStop w:val="N"/>` — twips. `None` when absent. Laid
+    /// out through `DocumentSettings::default_tab_stop_twips` (issue #639).
     pub default_tab_stop_twips: Option<u32>,
     /// `<w:evenAndOddHeaders/>` — Phase 2 audit. Toggle element; when
     /// `true`, even pages should render the `Even` header / footer

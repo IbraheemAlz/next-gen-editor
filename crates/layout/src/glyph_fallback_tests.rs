@@ -82,6 +82,7 @@ fn line(fonts: &FontStack, text: &str, spans: &[StyleSpan], rtl: bool) -> LineBo
         marker_text: None,
         px_size_for_marker: PX,
         tab_stops_px: &[],
+        default_tab_px: crate::tabs::DEFAULT_TAB_GRID_PT,
         font_line: None,
         hyphenation: None,
     };

@@ -76,6 +76,7 @@ fn glyphs_at(fonts: &FontStack, text: &str, at: usize) -> Vec<(u16, f32)> {
         marker_text: None,
         px_size_for_marker: 24.0,
         tab_stops_px: &[],
+        default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
         font_line: None,
         hyphenation: None,
     });

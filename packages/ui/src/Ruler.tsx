@@ -83,8 +83,8 @@ const TAB_CYCLE: BridgeTabKind[] = ['Left', 'Center', 'Right', 'Decimal'];
 
 function nextKind(k: BridgeTabKind): BridgeTabKind {
     const i = TAB_CYCLE.indexOf(k);
-    /* Beyond `Decimal` wraps to `Left`; `Clear` is engine-side and
-    not part of the UI cycle. */
+    /* Beyond `Decimal` wraps to `Left`; `Clear` and `Bar` come from a
+    document and are not part of the UI cycle. */
     return TAB_CYCLE[(i + 1) % TAB_CYCLE.length] ?? 'Left';
 }
 
@@ -100,6 +100,8 @@ function tabLabel(k: BridgeTabKind): string {
             return 'D';
         case 'Clear':
             return '–';
+        case 'Bar':
+            return '|';
         default:
             return 'L';
     }
@@ -116,6 +118,8 @@ function tabKindName(k: BridgeTabKind): string {
             return 'Right';
         case 'Decimal':
             return 'Decimal';
+        case 'Bar':
+            return 'Bar';
         default:
             return 'Left';
     }

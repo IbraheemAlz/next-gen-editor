@@ -1331,6 +1331,14 @@ pub struct DocumentSettings {
     /// yet); absent from snapshots while off.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub mirror_margins: bool,
+    /// Issue #639 — `<w:defaultTabStop w:val>` (ECMA-376 §17.15.1.25),
+    /// twips: the distance between the automatic tab stops, the ones a tab
+    /// goes to once it is past every custom stop of its paragraph. `None`
+    /// = the element is absent. Read it through
+    /// [`Self::default_tab_stop_twips`], never raw. Read-only ingest (the
+    /// part passes through); absent from snapshots while unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_tab_stop: Option<u32>,
 }
 
 impl DocumentSettings {
@@ -1341,6 +1349,24 @@ impl DocumentSettings {
     pub fn hyphenation_zone_twips(&self) -> u32 {
         self.hyphenation_zone
             .unwrap_or(Self::DEFAULT_HYPHENATION_ZONE)
+    }
+
+    /// Issue #639 — the automatic tab stops of a document whose settings
+    /// name no `<w:defaultTabStop>`: every 720 twips (½ inch), ECMA-376
+    /// §17.15.1.25.
+    pub const DEFAULT_TAB_STOP: u32 = 720;
+
+    /// Issue #639 — THE distance between automatic tab stops, in twips:
+    /// the document's own when it is a usable grid, else Word's default.
+    /// A zero-wide grid holds no stop at all, so it reads as unset; the
+    /// upper bound is Word's own for a tab position, 22 in
+    /// ([`point_bounds::MAX_POINT_FIELD_TWIPS`]). Always in
+    /// `1..=31_680`: a caller may divide by it.
+    pub fn default_tab_stop_twips(&self) -> u32 {
+        self.default_tab_stop
+            .filter(|&t| t > 0)
+            .unwrap_or(Self::DEFAULT_TAB_STOP)
+            .min(point_bounds::MAX_POINT_FIELD_TWIPS as u32)
     }
 }
 
@@ -1358,6 +1384,7 @@ impl Default for DocumentSettings {
             protection: None,
             track_revisions: false,
             mirror_margins: false,
+            default_tab_stop: None,
         }
     }
 }
@@ -3987,6 +4014,9 @@ pub enum TabKind {
     /// `<w:clear>` — explicit "no tab at this position", used to defeat
     /// an inherited tab stop from the style cascade.
     Clear,
+    /// Issue #808 — `bar`: no stop at all but a vertical rule at this
+    /// position (ECMA-376 §17.18.84). A tab never goes to it.
+    Bar,
 }
 
 /// alignment / indent / spacing / direction / line-height subset.

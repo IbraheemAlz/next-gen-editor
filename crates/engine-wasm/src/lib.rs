@@ -3765,6 +3765,22 @@ impl<'a> StyleContext<'a> {
         }
     }
 
+    /// Issue #639 — the document's `<w:defaultTabStop>`, twips
+    /// ([`engine::DocumentSettings::default_tab_stop_twips`]).
+    fn default_tab_twips(&self) -> u32 {
+        self.settings
+            .map_or(engine::DocumentSettings::DEFAULT_TAB_STOP, |s| {
+                s.default_tab_stop_twips()
+            })
+    }
+
+    /// Issue #639 — the distance between automatic tab stops as the layout
+    /// takes it (`ParagraphConfig::default_tab_px`): scaled like every other
+    /// measure.
+    fn default_tab_px(&self, scale: f32) -> f32 {
+        twips_to_layout_px(self.default_tab_twips() as i32, scale)
+    }
+
     /// Issue #355 — the layout font ids for a cascade-merged run style:
     /// `(Latin slot, complex-script slot)`, theme bindings resolved
     /// through the document theme (`SpanStyle::resolve_font`). The Latin
@@ -4629,6 +4645,7 @@ fn layout_note_paragraph_with_composition(
         px_size_for_marker: cfg.px_size * scale,
         inline_objects: &infos,
         tab_stops_px: &tab_stops_to_layout_px(&para.props.tab_stops, scale),
+        default_tab_px: sctx.default_tab_px(scale),
         font_line,
         hyphenation: None,
     })
@@ -5308,6 +5325,7 @@ fn lay_out_header_footer_box(
                     px_size_for_marker: cfg.px_size * scale,
                     inline_objects: &inline_infos,
                     tab_stops_px: &tab_stops_to_layout_px(&para.props.tab_stops, scale),
+                    default_tab_px: sctx.default_tab_px(scale),
                     font_line,
                     hyphenation: None,
                 });
@@ -5752,11 +5770,10 @@ fn effective_layout_indents(para: &engine::Paragraph, scale: f32) -> (f32, f32, 
 
 /// Audit gap A.M3 / L2.1 (#6) — convert `engine::TabStop` positions
 /// (pt at scale=1) into `(device-px, layout::paragraph::TabKind)`
-/// pairs the layout pass consumes. `Clear` kinds drop here (the
-/// layout treats absence as "no stop"; clear-of-inherited only
-/// matters for the cascade resolver, not the line builder). Sorted
-/// ascending by position so `next_tab_stop_after`'s `min_by` scan is
-/// monotonic.
+/// pairs the layout pass consumes. `Clear` and `Bar` kinds drop here:
+/// neither is a stop (clear-of-inherited only matters for the cascade
+/// resolver; a bar is a rule a tab passes, issue #808). Sorted ascending
+/// by position.
 fn tab_stops_to_layout_px(
     stops: &[engine::TabStop],
     scale: f32,
@@ -5769,7 +5786,7 @@ fn tab_stops_to_layout_px(
                 engine::TabKind::Center => layout::paragraph::TabKind::Center,
                 engine::TabKind::Right => layout::paragraph::TabKind::Right,
                 engine::TabKind::Decimal => layout::paragraph::TabKind::Decimal,
-                engine::TabKind::Clear => return None,
+                engine::TabKind::Clear | engine::TabKind::Bar => return None,
             };
             /* Issue #81 — the stop's leader rides to the renderer. */
             let leader = match s.leader {
@@ -7192,6 +7209,7 @@ fn with_paragraph_config<R>(
         px_size_for_marker: cfg.px_size * scale,
         inline_objects: &inline_infos,
         tab_stops_px: &tab_stops_to_layout_px(&para.props.tab_stops, scale),
+        default_tab_px: sctx.default_tab_px(scale),
         font_line,
         hyphenation: hyphenation.as_ref(),
     };
@@ -14042,6 +14060,7 @@ impl Engine {
                                     px_size_for_marker: cfg.px_size * scale,
                                     inline_objects: &[],
                                     tab_stops_px: &tab_stops_px,
+                                    default_tab_px: sctx.default_tab_px(scale),
                                     font_line,
                                     hyphenation: None,
                                 },
@@ -17460,6 +17479,7 @@ impl Engine {
                         engine::TabKind::Right => bridge::BridgeTabKind::Right,
                         engine::TabKind::Decimal => bridge::BridgeTabKind::Decimal,
                         engine::TabKind::Clear => bridge::BridgeTabKind::Clear,
+                        engine::TabKind::Bar => bridge::BridgeTabKind::Bar,
                     },
                     leader: Some(match s.leader {
                         engine::TabLeader::None => bridge::BridgeTabLeader::None,
@@ -22067,6 +22087,7 @@ impl Engine {
                     bridge::BridgeTabKind::Right => engine::TabKind::Right,
                     bridge::BridgeTabKind::Decimal => engine::TabKind::Decimal,
                     bridge::BridgeTabKind::Clear => engine::TabKind::Clear,
+                    bridge::BridgeTabKind::Bar => engine::TabKind::Bar,
                 },
                 leader: s.leader.map(|l| match l {
                     bridge::BridgeTabLeader::None => engine::TabLeader::None,
@@ -26221,6 +26242,7 @@ mod tests {
                 px_size_for_marker: 12.0,
                 inline_objects: &[],
                 tab_stops_px: &[],
+                default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
                 font_line: None,
                 hyphenation: None,
             })
@@ -26287,6 +26309,7 @@ mod tests {
             px_size_for_marker: 12.0,
             inline_objects: &[],
             tab_stops_px: &[],
+            default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
             font_line: None,
             hyphenation: None,
         });
@@ -26333,6 +26356,7 @@ mod tests {
             px_size_for_marker: 16.0,
             inline_objects: &[],
             tab_stops_px: &[],
+            default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
             font_line: None,
             hyphenation: None,
         });
@@ -26381,6 +26405,7 @@ mod tests {
             px_size_for_marker: 12.0,
             inline_objects: &[],
             tab_stops_px: &[],
+            default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
             font_line: None,
             hyphenation: None,
         });
@@ -26464,6 +26489,7 @@ mod tests {
                 px_size_for_marker: 12.0,
                 inline_objects: &[],
                 tab_stops_px: &[],
+                default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
                 font_line: None,
                 hyphenation: None,
             });
@@ -26527,6 +26553,7 @@ mod tests {
             px_size_for_marker: 12.0,
             inline_objects: &[],
             tab_stops_px: &[],
+            default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
             font_line: None,
             hyphenation: None,
         });
@@ -37200,3 +37227,9 @@ mod field_cell_tests;
 /// Issues #751 / #793 — the clock a field update read is replayed with it.
 #[cfg(all(test, feature = "fuzz-native"))]
 mod field_clock_tests;
+
+/* Issues #639 / #807 / #808 - tab stops: the document's own automatic
+grid, where a tab starts, and the breaker that knows its advance, against
+Word's print rendering of the same page. */
+#[cfg(test)]
+mod tab_layout_tests;

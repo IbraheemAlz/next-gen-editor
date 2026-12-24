@@ -388,6 +388,8 @@ pub(crate) fn paragraph_layout_key(
         theme: _,
         theme_key,
         note_self_mark,
+        // The two settings a paragraph lays out with, hashed below: the
+        // automatic tab grid (#639) and automatic hyphenation (#326).
         settings: _,
         // Issue #356 — read only by the table layout, which lays out a
         // cell paragraph with its layered properties
@@ -397,6 +399,9 @@ pub(crate) fn paragraph_layout_key(
         para_defaults: _,
     } = sctx;
     theme_key.hash(&mut h);
+    /* Issue #639 — the document's automatic tab grid (`scale` is hashed
+    below). */
+    sctx.default_tab_twips().hash(&mut h);
     /* Issue #370 — an EMPTY paragraph's line is sized by its mark (the
     pilcrow's size / face). Mixed in only for empty paragraphs, so every
     paragraph with text keeps its key. */
