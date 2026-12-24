@@ -14,7 +14,7 @@ use crate::boxes::{
     LineBox, LineSegment, ParagraphBox, Point, PositionedGlyph, ReadsAs, Size, SpanFace, StyleSpan,
     TextAttrs, VisualRun,
 };
-use crate::break_rules::{BreakRules, is_justify_space};
+use crate::break_rules::{BreakRules, SpaceShares, is_justify_space};
 use crate::check_box;
 use crate::clear_break::Cleared;
 use crate::format_marks::ParagraphSource;
@@ -2965,10 +2965,9 @@ fn justify_ended_line(
     cfg: &ParagraphConfig<'_>,
     last_tab: Option<PlacedTab>,
 ) -> bool {
-    let kashida = broke.then_some(cfg.fonts);
     let stretches = broke
         || (cfg.breaks.stretches(line, cfg.text) && !last_tab.is_some_and(|t| t.is_aligned()));
-    stretches && justify_line(line, width, cfg.text, kashida, last_tab)
+    stretches && justify_line(line, width, cfg.text, cfg.fonts, broke, last_tab)
 }
 
 /// Issue #1241 — `line` took one word more than fits `width`: the spaces
@@ -2982,7 +2981,7 @@ fn squeeze_line(
     let (slots, hang) = justify_slots(line, cfg.text, last_tab);
     let over = (line.width - hang) - width;
     if over > 0.0 {
-        distribute_to_spaces(line, &slots, -over);
+        distribute_to_spaces(line, &slots, -over, cfg.fonts);
         line.width = line_advance(&line.runs);
     }
 }
@@ -3007,7 +3006,7 @@ fn justify_slots(
 
 /// Pick a justify strategy for the line — Kashida for Arabic, spaces for Latin,
 /// a weighted split for mixed — and stretch the line to `target_width`. Without
-/// `kashida` (the faces its strokes are drawn from) only spaces stretch.
+/// `kashida` only spaces stretch.
 ///
 /// Issue #808 — only the text behind the line's last tab stretches, as in
 /// Word: what stands in front of a tab keeps its place, and a tab is never
@@ -3020,7 +3019,8 @@ fn justify_line(
     line: &mut LineBox,
     target_width: f32,
     source_text: &str,
-    kashida: Option<&FontStack>,
+    fonts: &FontStack,
+    kashida: bool,
     last_tab: Option<PlacedTab>,
 ) -> bool {
     let (slots, hang) = justify_slots(line, source_text, last_tab);
@@ -3037,7 +3037,7 @@ fn justify_line(
     }
 
     let arabic_count = slots.iter().filter(|s| s.arabic).count();
-    let mode = if arabic_count == 0 || kashida.is_none() {
+    let mode = if arabic_count == 0 || !kashida {
         JustifyMode::Space
     } else if arabic_count == slots.len() {
         JustifyMode::Kashida
@@ -3048,11 +3048,9 @@ fn justify_line(
     let mut capped = false;
     match mode {
         JustifyMode::None => {}
-        JustifyMode::Space => distribute_to_spaces(line, &slots, extra),
+        JustifyMode::Space => distribute_to_spaces(line, &slots, extra, fonts),
         JustifyMode::Kashida => {
-            if let Some(fonts) = kashida {
-                capped = distribute_to_kashida_points(line, source_text, from, extra, fonts);
-            }
+            capped = distribute_to_kashida_points(line, source_text, from, extra, fonts);
         }
         JustifyMode::Mixed => {
             let space_count = slots.iter().filter(|s| is_justify_space(s.ch)).count();
@@ -3063,10 +3061,8 @@ fn justify_line(
             };
             /* Spaces first: `distribute_to_kashida_points` inserts Tatweel
             glyphs, which would shift the space slots' glyph indices. */
-            distribute_to_spaces(line, &slots, extra - arabic_share);
-            if let Some(fonts) = kashida {
-                capped = distribute_to_kashida_points(line, source_text, from, arabic_share, fonts);
-            }
+            distribute_to_spaces(line, &slots, extra - arabic_share, fonts);
+            capped = distribute_to_kashida_points(line, source_text, from, arabic_share, fonts);
         }
     }
 
@@ -3080,24 +3076,36 @@ fn justify_line(
 /// them, each a glyph to keep and to paint, and nobody sees one.
 const MAX_LINE_STROKES: usize = 500;
 
-/// Distribute `extra` width evenly across the line's inter-word spaces: the
-/// U+0020s ([`is_justify_space`], issue #603). A line without one keeps its
-/// width.
-fn distribute_to_spaces(line: &mut LineBox, slots: &[JustifySlot], extra: f32) {
-    let targets: Vec<usize> = slots
-        .iter()
-        .enumerate()
-        .filter(|(_, s)| is_justify_space(s.ch))
-        .map(|(i, _)| i)
-        .collect();
-    if targets.is_empty() {
+/// Give the line's inter-word spaces, the U+0020s ([`is_justify_space`], issue
+/// #603), the room `extra`, less than nothing when they are squeezed: each its
+/// share by how wide a space of its text is ([`SpaceShares`], issue #1363). A
+/// line without one keeps its width.
+fn distribute_to_spaces(line: &mut LineBox, slots: &[JustifySlot], extra: f32, fonts: &FontStack) {
+    let spaces: Vec<&JustifySlot> = slots.iter().filter(|s| is_justify_space(s.ch)).collect();
+    let mut widths: Vec<f32> = Vec::with_capacity(spaces.len());
+    for (i, s) in spaces.iter().enumerate() {
+        widths.push(match i.checked_sub(1) {
+            Some(last) if spaces[last].run == s.run => widths[last],
+            _ => space_width(&line.runs[s.run], fonts),
+        });
+    }
+    let Some(shares) = SpaceShares::of(&widths, extra) else {
         return;
+    };
+    for (s, width) in spaces.into_iter().zip(widths) {
+        line.runs[s.run].glyphs[s.glyph].x_advance += shares.at(width);
     }
-    let per = extra / targets.len() as f32;
-    for i in targets {
-        let s = &slots[i];
-        line.runs[s.run].glyphs[s.glyph].x_advance += per;
-    }
+}
+
+/// How wide a space of `run` is by itself. The one on the line may be kerned
+/// with the letter behind it, which says nothing about its share of the room.
+fn space_width(run: &VisualRun, fonts: &FontStack) -> f32 {
+    let face = fonts.face(&run.font);
+    let space = face.and_then(|face| face.glyph_metrics(' ', run.attrs.px_size).ok());
+    let fx = &run.attrs.fx;
+    space.map_or(0.0, |space| {
+        (space.advance_width * fx.x_scale + fx.spacing_px).max(0.0)
+    })
 }
 
 /// Issue #700 — one shaped cluster of a line, the unit Kashida scoring

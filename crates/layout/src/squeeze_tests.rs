@@ -1,9 +1,10 @@
 //! Issue #1241 — a justified line squeezes its spaces to take one more word:
 //! Word's own line ends (its PDF of `tools/layout-compare`, `make_probes.py`,
-//! `justify`), in points. And the number of a note stays with its word.
+//! `justify`), in points. The number of a note stays with its word, and spaces
+//! of different widths share the room of a line as Word shares it (#1363).
 
 use crate::boxes::{LineBox, ParagraphBox, StyleSpan};
-use crate::break_rules::takes_by_squeezing;
+use crate::break_rules::{SpaceShares, takes_by_squeezing};
 use crate::paragraph::{
     InlineObjectInfo, InlineObjectInfoKind, ParagraphConfig, SUPERSCRIPT_RAISE, SUPERSCRIPT_SCALE,
     layout_paragraph, layout_paragraph_fragment,
@@ -381,4 +382,114 @@ fn the_number_of_a_note_stays_with_its_word() {
         left("bbbb!\u{FFFC}", two / 3.0, "1").replace('|', ""),
         "bbbb!#"
     );
+}
+
+/// Issue #1363 — lines of Word's own page (`justify-more`, part `two sizes`):
+/// how many spaces of 8 and of 14 pt text they hold, the room all of them
+/// shared, and what one of each size got. The page stands on a grid of a
+/// quarter point.
+#[test]
+fn a_space_gets_what_word_gives_it() {
+    for (small, large, room, at_8, at_14) in [
+        (5, 8, -5.65, -0.28, -0.53),
+        (14, 5, -5.55, -0.24, -0.45),
+        (13, 4, 5.29, 0.26, 0.47),
+        (4, 8, 9.00, 0.52, 0.86),
+        (4, 8, 12.58, 0.68, 1.23),
+        (4, 9, 19.69, 0.95, 1.76),
+        (8, 5, 20.43, 1.28, 2.04),
+        (9, 7, 29.04, 1.49, 2.23),
+        (4, 7, 29.76, 2.27, 2.96),
+        (6, 7, 47.87, 3.27, 4.04),
+    ] {
+        let mut widths = vec![2.0; small];
+        widths.resize(small + large, 3.5);
+        let shares = SpaceShares::of(&widths, room).expect("spaces");
+        for (width, word) in [(2.0, at_8), (3.5, at_14)] {
+            let ours = shares.at(width);
+            assert!((ours - word).abs() < 0.08, "{room}: {ours}, Word {word}");
+        }
+    }
+    assert_eq!(SpaceShares::of(&[], 3.0), None);
+    /* Nothing changes for spaces of one width, not in the last bit. */
+    let alike = SpaceShares::of(&[3.0; 7], 5.3).expect("spaces");
+    assert_eq!(alike.at(3.0).to_bits(), (5.3_f32 / 7.0).to_bits());
+}
+
+/// What the spaces of the first line of `text` gain, `at` being where the text
+/// changes from 8 to 14 px: the line `first`, `room` wider than its ink. The
+/// lines have to end where the test says.
+fn gains(first: &str, at: usize, room: f32) -> Vec<f32> {
+    let text = format!("{first} incomprehensibilities and more");
+    let [plain] = spans(&text);
+    let span = |start: usize, end: usize, px_size| StyleSpan {
+        start: start as u32,
+        end: end as u32,
+        px_size,
+        ..plain.clone()
+    };
+    let (fonts, spans) = (stack(), [span(0, at, 8.0), span(at, text.len(), 14.0)]);
+    let lay = |width: f32, alignment| {
+        layout_paragraph(ParagraphConfig {
+            alignment,
+            ..cfg(&text, width, &fonts, &spans, LTR)
+        })
+    };
+    let ink = {
+        let alone = lay(10_000.0, Alignment::Start);
+        let glyphs = alone.lines[0].runs.iter().flat_map(|r| {
+            let start = r.source_range.start;
+            r.glyphs.iter().map(move |g| (start + g.cluster, g))
+        });
+        let ink = glyphs.filter(|(byte, _)| (*byte as usize) < first.len());
+        ink.map(|(_, g)| g.x_advance).sum::<f32>()
+    };
+    let p = lay(ink + room, Alignment::Justify);
+    assert_eq!(lines(&p, &text)[0], first);
+    let natural = |byte: usize| if byte < at { 2.0 } else { 3.5 };
+    let bytes = first.match_indices(' ').map(|(byte, _)| byte);
+    let line = gaps(&p.lines[0], &text);
+    assert!((p.lines[0].width - 3.5 - ink - room).abs() < 0.01, "full");
+    line.iter()
+        .zip(bytes)
+        .map(|(g, b)| g - natural(b))
+        .collect()
+}
+
+/// A line of two sizes gives its wide spaces more, and takes more from them;
+/// what goes beyond half of their widths is shared alike.
+#[test]
+fn the_spaces_of_two_sizes_share_by_their_widths() {
+    let first = "one two three four five six seven eight";
+    let at = first.find("five").expect("the larger text");
+    /* Four spaces of 2 and three of 3.5: 18.5 together. */
+    for (room, small, large) in [
+        (-1.85, -0.2, -0.35),
+        (3.7, 0.4, 0.7),
+        (9.25, 1.0, 1.75),
+        (9.25 + 7.0, 2.0, 2.75),
+    ] {
+        let gained = gains(first, at, room);
+        let want = [small, small, small, small, large, large, large];
+        let near = gained.iter().zip(want).all(|(g, w)| (g - w).abs() < 0.01);
+        assert!(
+            gained.len() == 7 && near,
+            "{room}: {gained:?}, not {want:?}"
+        );
+    }
+}
+
+/// A space that is kerned with the letter behind it is no narrower space: in a
+/// line of one look every space gains the same.
+#[test]
+fn a_kerned_space_gains_what_the_others_gain() {
+    let first = "one Avenue two Alleys three ways";
+    let text = format!("{first} incomprehensibilities and more");
+    let ragged = gaps(&lay(first, 10_000.0, LTR).lines[0], first);
+    assert!(ragged.iter().any(|g| *g < 2.95), "kerned: {ragged:?}");
+    let full = lay(&text, wide(first, LTR) + 6.0, LTR);
+    assert_eq!(lines(&full, &text)[0], first);
+    for (after, before) in gaps(&full.lines[0], &text).iter().zip(ragged) {
+        assert!((after - before - 1.2).abs() < 0.01, "{after} {before}");
+    }
 }

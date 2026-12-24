@@ -123,7 +123,7 @@ fn justified(fonts: &FontStack, text: &str, extra: f32) -> LineBox {
     let cfg = config(fonts, text, &spans, Alignment::Justify, 10_000.0);
     let mut line = build_line(&cfg, &paragraph_bidi(&cfg), 0, text.len());
     let target = line.width + extra;
-    justify_line(&mut line, target, text, Some(fonts), None);
+    justify_line(&mut line, target, text, fonts, true, None);
     line
 }
 

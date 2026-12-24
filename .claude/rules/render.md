@@ -157,7 +157,9 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   are SQUEEZED when that takes one more word on the line (#1241, measured on
   2,800 line ends; compatibility mode 15): each by at most a quarter, and by
   less than half of what it would gain without the word
-  (`break_rules::takes_by_squeezing`, the last line too). A soft break
+  (`break_rules::takes_by_squeezing`, the last line too). Spaces of different
+  widths share the room of a line by their widths up to half of them, the rest
+  alike (`break_rules::SpaceShares`, #1363, measured). A soft break
   (U+2028, `<w:cr/>`) stretches the line it ends like a wrapped one, at its
   spaces only (no Kashida), unless `<w:doNotExpandShiftReturn/>`
   (`DocumentSettings::do_not_expand_shift_return`); what a break character
