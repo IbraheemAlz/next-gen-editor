@@ -1341,6 +1341,7 @@ impl Painter<'_> {
             marker_text: None,
             px_size_for_marker: px,
             tab_stops_px: &[],
+            default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT * u,
             font_line: Some(layout::FontLinePitch {
                 multiple: 1.0,
                 at_least: 0.0,

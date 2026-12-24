@@ -102,6 +102,13 @@ export const ERROR_KIND_PRESENTATION: Record<ErrorKind, 'toast' | 'own'> = {
     Protected: 'own',
 };
 
+/** What a surface that stays open on a refusal (a dialog) says about it: the
+ *  toast's sentence, else the engine's own without its `<Command>: `. */
+export function refusalText(error: { kind?: ErrorKind | undefined; message: string }): string {
+    const copy = error.kind === undefined ? undefined : ERROR_TOAST_COPY[error.kind];
+    return copy ?? error.message.replace(/^[A-Za-z][A-Za-z0-9]*: /, '');
+}
+
 export interface ErrorToastProps {
     /** Auto-dismiss delay in ms (default 4000). */
     durationMs?: number;
@@ -120,10 +127,7 @@ export function toastMessageFor(
 ): string | undefined {
     if (!error || error.kind === undefined) return undefined;
     const text = copy[error.kind];
-    if (text === undefined && error.kind === 'Protected') {
-        return error.message.replace(/^[A-Za-z][A-Za-z0-9]*: /, '');
-    }
-    return text;
+    return text === undefined && error.kind === 'Protected' ? refusalText(error) : text;
 }
 
 export const ErrorToast: Component<ErrorToastProps> = (props) => {

@@ -1,0 +1,125 @@
+/**
+ * MarginsMenu — Word's Layout > Margins: Normal, Narrow, Moderate, Wide,
+ * Office 2003 Default, then "Custom Margins" (the Page Setup dialog, which
+ * the owner opens). A choice sets the four margins of the section containing
+ * the caret (`Command::SetPageMargins`). Word for the web has no mirrored
+ * margins here (issue #610).
+ */
+import { createMemo, For, Show, type Component } from 'solid-js';
+import { createEditorCommands, createEditorState } from '@nge/core';
+import { createMenu } from './createMenu';
+import { MarginsIcon } from './layoutIcons';
+import {
+    MARGIN_PRESETS,
+    marginsFit,
+    sameMargins,
+    sectionMargins,
+    type Margins,
+} from './marginPresets';
+import { measureLabel } from './measure';
+import { protectionGate } from './protectionGate';
+import './LayoutMenu.css';
+
+export interface MarginsMenuProps {
+    /** "Custom Margins" was chosen. */
+    onCustom: () => void;
+}
+
+const inches = (pt: number) => measureLabel(pt, 'in');
+
+export const MarginsMenu: Component<MarginsMenuProps> = (props) => {
+    const cmd = createEditorCommands();
+    const state = createEditorState();
+    const menu = createMenu();
+    const gate = protectionGate(state, 'setPageMarginsAtCaret');
+
+    const section = createMemo(() =>
+        state.editingStory() === undefined ? state.sectionGeometry() : undefined,
+    );
+
+    const choose = async (m: Margins) => {
+        menu.close();
+        await cmd.setPageMarginsAtCaret(m.top, m.right, m.bottom, m.left);
+    };
+
+    return (
+        <div class="nge-layout-menu">
+            <button
+                class="nge-btn nge-layout__btn"
+                type="button"
+                title={gate.title('Set the margins of the section')}
+                disabled={section() === undefined || gate.locked()}
+                {...menu.trigger}
+            >
+                <MarginsIcon
+                    margins={{ top: 90, right: 90, bottom: 90, left: 90 }}
+                    size={16}
+                />
+                <span>Margins</span>
+                <span aria-hidden="true">▾</span>
+            </button>
+            <Show when={menu.open() ? section() : undefined}>
+                {(g) => (
+                    <ul class="nge-layout-menu__list" {...menu.list}>
+                        <For each={MARGIN_PRESETS}>
+                            {(p) => {
+                                const m = p.margins;
+                                const fits = () => marginsFit(g(), m);
+                                return (
+                                    <li role="none">
+                                        <button
+                                            role="menuitemradio"
+                                            aria-checked={sameMargins(sectionMargins(g()), m)}
+                                            class="nge-layout-menu__item nge-layout-menu__item--icon"
+                                            type="button"
+                                            disabled={!fits()}
+                                            title={
+                                                fits()
+                                                    ? undefined
+                                                    : 'These margins leave no room for text on this page'
+                                            }
+                                            onClick={() => void choose(m)}
+                                        >
+                                            <MarginsIcon margins={m} />
+                                            <span class="nge-layout-menu__stack">
+                                                <span class="nge-layout-menu__name">{p.label}</span>
+                                                {/* <bdi>: the inch mark stays behind its
+                                                    number in a right-to-left host. */}
+                                                <span class="nge-layout-menu__aside nge-layout-menu__measures">
+                                                    <span><bdi>Top: {inches(m.top)}</bdi></span>{' '}
+                                                    <span><bdi>Bottom: {inches(m.bottom)}</bdi></span>{' '}
+                                                    <span><bdi>Left: {inches(m.left)}</bdi></span>{' '}
+                                                    <span><bdi>Right: {inches(m.right)}</bdi></span>
+                                                </span>
+                                            </span>
+                                        </button>
+                                    </li>
+                                );
+                            }}
+                        </For>
+                        <li role="separator" class="nge-layout-menu__sep" />
+                        <li role="none">
+                            <button
+                                role="menuitem"
+                                class="nge-layout-menu__item nge-layout-menu__item--icon"
+                                type="button"
+                                onClick={() => {
+                                    menu.close();
+                                    props.onCustom();
+                                }}
+                            >
+                                <MarginsIcon margins={{ top: 0, right: 0, bottom: 0, left: 0 }} />
+                                <span class="nge-layout-menu__stack">
+                                    <span class="nge-layout-menu__name">Custom Margins</span>
+                                    <span class="nge-layout-menu__aside">
+                                        Define custom margins
+                                    </span>
+                                </span>
+                            </button>
+                        </li>
+                    </ul>
+                )}
+            </Show>
+        </div>
+    );
+};

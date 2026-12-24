@@ -1,0 +1,62 @@
+/**
+ * MeasureField — a length in a dialog: a number input that shows `value`
+ * (points) in the dialog's unit.
+ *
+ * It commits on blur, Enter or a step (the input's `change`), never while the
+ * user is still typing: the fields of a dialog can depend on each other, and
+ * the "1" of "1.5" must not move them. What it commits is the EDIT; a field
+ * nobody touched never writes its rounded text back (`measure.ts`).
+ *
+ * An entry that is no number, or outside `min ..= max`, goes back to the
+ * value the field had, as in Word's dialogs, and is reported through
+ * `onReject` so the dialog can say what it takes.
+ */
+import type { Component } from 'solid-js';
+import { MEASURE_STEP, measureText, readMeasure, type MeasureUnit } from './measure';
+
+export interface MeasureFieldProps {
+    /** The length in points; `undefined` = an empty, disabled field. */
+    value: number | undefined;
+    unit: MeasureUnit;
+    /** The accepted range, points. */
+    min: number;
+    max: number;
+    id?: string | undefined;
+    /** Accessible name, when no `<label for>` names the field. */
+    label?: string | undefined;
+    title?: string | undefined;
+    disabled?: boolean | undefined;
+    /** The field the dialog opens on. */
+    autofocus?: boolean | undefined;
+    onCommit: (pt: number) => void;
+    onReject?: (() => void) | undefined;
+}
+
+export const MeasureField: Component<MeasureFieldProps> = (props) => {
+    const text = () => (props.value === undefined ? '' : measureText(props.value, props.unit));
+    return (
+        <input
+            id={props.id}
+            class="nge-form__input"
+            type="number"
+            aria-label={props.label}
+            title={props.title}
+            min={measureText(props.min, props.unit)}
+            max={measureText(props.max, props.unit)}
+            step={MEASURE_STEP[props.unit]}
+            value={text()}
+            disabled={props.disabled === true || props.value === undefined}
+            autofocus={props.autofocus === true}
+            onChange={(e) => {
+                const input = e.currentTarget;
+                if (input.value !== text()) {
+                    const pt = readMeasure(input.value, props.unit, props.min, props.max);
+                    if (pt === undefined) props.onReject?.();
+                    else props.onCommit(pt);
+                }
+                /* Whatever became of it, the field shows the value. */
+                input.value = text();
+            }}
+        />
+    );
+};

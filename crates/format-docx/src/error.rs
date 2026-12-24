@@ -97,7 +97,9 @@ pub enum DocxWarning {
     InvalidMeasure { attr: String, value: String },
     /// Issue #349 — a measure attribute held a finite `value` outside its
     /// spec range; the model uses it clamped to `twips`. The source bytes
-    /// are kept.
+    /// are kept. A LIST or COUNT past its bound reports here too, `twips`
+    /// carrying the count that is kept: `attr` `w:tabs` (#503), `w:cols` and
+    /// `w:cols/@w:num` (#729).
     MeasureClamped {
         attr: String,
         value: String,
@@ -204,8 +206,14 @@ impl DocxWarning {
             DocxWarning::InvalidMeasure { attr, value } => format!("{attr} = \"{value}\""),
             /* Issue #503 (residue): a tab-stop LIST longer than Word's 64
             keeps its first 64 - `twips` carries the kept count. */
-            DocxWarning::MeasureClamped { attr, value, twips } if attr == "w:tabs" => {
+            DocxWarning::MeasureClamped { attr, value, twips }
+                if matches!(attr.as_str(), "w:tabs" | "w:cols") =>
+            {
                 format!("{attr} holds {value}; the first {twips} are kept")
+            }
+            /* Issue #729 — a column COUNT, not a length. */
+            DocxWarning::MeasureClamped { attr, value, twips } if attr == "w:cols/@w:num" => {
+                format!("{attr} = \"{value}\" → {twips} columns")
             }
             DocxWarning::MeasureClamped { attr, value, twips } => {
                 format!("{attr} = \"{value}\" → {twips} twips")

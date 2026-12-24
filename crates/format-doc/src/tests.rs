@@ -308,6 +308,89 @@ fn every_section_brings_its_page_setup() {
     assert_eq!(engine::first_point_field_beyond_bound(doc), None);
 }
 
+/// The section properties a document of one paragraph gets from `sepx`.
+fn section_of(sepx: Vec<u8>) -> engine::SectionProps {
+    let doc = import(&DocSpec {
+        sections: vec![(2, sepx)],
+        ..DocSpec::new(vec![Para::plain("x")])
+    })
+    .document;
+    assert_eq!(engine::first_point_field_beyond_bound(&doc), None);
+    doc.body_section
+}
+
+/// Issue #729 — the text columns of a section, its direction and its
+/// gutter. A Word 97-2003 document in two columns opened as one, silently.
+#[test]
+fn a_section_brings_its_columns_direction_and_gutter() {
+    let col = |width_pt, space_pt| engine::ColumnDef { width_pt, space_pt };
+    /* Two equal columns, half an inch apart by default. */
+    let two = section_of(sprm::columns(1));
+    assert_eq!(two.columns, engine::ColumnSpec::equal(2, 36.0));
+    let two = section_of(cat(&[
+        sprm::columns(1),
+        sprm::column_gap(288),
+        sprm::line_between(true),
+        sprm::rtl_section(true),
+    ]));
+    assert_eq!((two.columns.count, two.columns.gutter_pt), (2, 14.4));
+    assert!(two.columns.equal_width && two.columns.separator && two.bidi);
+
+    /* Word's "Left" preset: a width per column, the space after it. */
+    let left = section_of(cat(&[
+        sprm::columns(1),
+        sprm::evenly_spaced(false),
+        sprm::column_width(0, 2640),
+        sprm::column_space(0, 720),
+        sprm::column_width(1, 6000),
+        sprm::gutter(720, true),
+    ]));
+    assert_eq!(left.columns.cols, vec![col(132.0, 36.0), col(300.0, 0.0)]);
+    assert!(!left.columns.equal_width && !left.columns.separator && !left.bidi);
+    assert_eq!(
+        (left.geometry.gutter, left.geometry.rtl_gutter),
+        (36.0, true)
+    );
+
+    /* The widths count only while the columns are not evenly spaced and
+    only when every column has one. */
+    let widths = [sprm::column_width(0, 2640), sprm::column_width(1, 6000)];
+    let even = section_of(cat(&[sprm::columns(1), cat(&widths)]));
+    assert_eq!(even.columns, engine::ColumnSpec::equal(2, 36.0));
+    let partial = section_of(cat(&[
+        sprm::columns(2),
+        sprm::evenly_spaced(false),
+        cat(&widths),
+    ]));
+    assert_eq!(partial.columns, engine::ColumnSpec::equal(3, 36.0));
+
+    /* One column keeps the space the next ones would have. */
+    let one = section_of(sprm::columns(0));
+    assert_eq!(one.columns, engine::ColumnSpec::default());
+    let one = section_of(cat(&[sprm::columns(0), sprm::column_gap(288)]));
+    assert_eq!(one.columns, engine::ColumnSpec::equal(1, 14.4));
+}
+
+/// Issue #729 — more columns than Word lays out are held to the limit of
+/// the model at this door too, and so is every measure of the list.
+#[test]
+fn a_column_count_past_words_limit_is_held() {
+    for operand in [44, 45, 299, u16::MAX] {
+        let s = section_of(sprm::columns(operand));
+        assert_eq!(s.columns.column_count(), engine::MAX_COLUMNS, "{operand}");
+    }
+    let mut sepx = vec![sprm::columns(u16::MAX), sprm::evenly_spaced(false)];
+    for i in 0..=u8::MAX {
+        sepx.push(sprm::column_width(i, u16::MAX));
+        sepx.push(sprm::column_space(i, u16::MAX));
+    }
+    sepx.push(sprm::gutter(u16::MAX, false));
+    let s = section_of(cat(&sepx));
+    assert_eq!(s.columns.cols.len(), engine::MAX_COLUMNS);
+    assert!(s.columns.cols.iter().all(|c| c.width_pt == 1584.0));
+    assert_eq!(s.geometry.gutter, 1584.0);
+}
+
 #[test]
 fn out_of_range_measures_are_held_to_word_bounds() {
     let spec = DocSpec {
@@ -337,15 +420,15 @@ fn out_of_range_measures_are_held_to_word_bounds() {
 #[test]
 fn special_characters_map_onto_the_model() {
     /* tab, vertical tab (line break), page break, non-breaking and
-    optional hyphen, a picture anchor, a stray control character and a
-    noncharacter. */
-    let text = "a\tb\u{B}c\u{C}d\u{1E}e\u{1F}f\u{1}g\u{3}h\u{FFFF}i";
+    optional hyphen, a picture anchor, a stray control character, a
+    noncharacter and a column break. */
+    let text = "a\tb\u{B}c\u{C}d\u{1E}e\u{1F}f\u{1}g\u{3}h\u{FFFF}i\u{E}j";
     let spec = DocSpec::new(vec![Para::plain(text)]);
     let out = import(&spec);
     let p = paragraphs(&out.document)[0].clone();
     assert_eq!(
         p.text,
-        format!("a\tb{LINE_BREAK}c{PAGE_BREAK}d\u{2011}e\u{AD}fgh\u{FFFD}i")
+        format!("a\tb{LINE_BREAK}c{PAGE_BREAK}d\u{2011}e\u{AD}fgh\u{FFFD}i{LINE_BREAK}j")
     );
     assert!(
         p.text
