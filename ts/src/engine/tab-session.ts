@@ -48,8 +48,10 @@ import {
     listSecondaryDbs,
     noteGaveWay,
     restoreArchive,
+    takeUpPageNote,
     type ArchiveInfo,
 } from './event-log';
+import { dropPageNote } from './page-note';
 import { ANSWER_MS, SESSION_MS, within } from './time-limit';
 
 const TAB_KEY = 'nge.tab';
@@ -487,6 +489,7 @@ async function sweepWhile(
         if (!(await isStillGone(tokenOf(name)))) return;
         await deleteLogDb(name);
         globalThis.localStorage?.removeItem(BEAT_PREFIX + tokenOf(name));
+        dropPageNote(name);
     };
     const setAside = ({ name, closedAt }: ClosedLog): Promise<string> =>
         archiveLog(name, { closedAt, empty: name === PRIMARY_DB });
@@ -494,6 +497,7 @@ async function sweepWhile(
     for (const log of gone) {
         if (turn.over) return 0;
         try {
+            await takeUpPageNote(log.name);
             const status = await inspectActiveLog(log.name);
             const unsaved = status.clean === false && status.hasContent;
             if (unsaved && (await isLogReadable(log.name))) {

@@ -11,9 +11,13 @@
  * `attachUnloadGuard(client, { enabled: false })`, or a build with
  * `VITE_NGE_UNLOAD_GUARD=0`. A reload that carries the document
  * (`prepareCarryOver`, the crash overlay's "Reload page") is not
- * guarded - the client reports no unsaved changes while one is prepared. */
+ * guarded - the client reports no unsaved changes while one is prepared.
+ *
+ * Issue #1370 - a change the engine has not come to counts as well: nobody can
+ * wait for its answer here. */
 export interface UnloadGuardClient {
     readonly hasUnsavedChanges: boolean;
+    readonly changesUnderWay?: boolean;
 }
 
 export interface UnloadGuardOptions {
@@ -29,7 +33,7 @@ export function attachUnloadGuard(
     const enabled = options.enabled ?? import.meta.env.VITE_NGE_UNLOAD_GUARD !== '0';
     if (!enabled) return () => undefined;
     const onBeforeUnload = (e: BeforeUnloadEvent): void => {
-        if (!client.hasUnsavedChanges) return;
+        if (!client.hasUnsavedChanges && !client.changesUnderWay) return;
         /* The legacy `returnValue` assignment is what makes Chrome prompt;
            the text itself is never shown. */
         e.preventDefault();

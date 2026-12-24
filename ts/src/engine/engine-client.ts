@@ -36,6 +36,7 @@ import {
     clearRendererStreak,
     deleteGivenUp,
     discardArchive,
+    dropPageTail,
     inspectActiveLog,
     isLogReadable,
     listArchive,
@@ -52,6 +53,7 @@ import {
     restoreArchive,
     saveRendererPref,
     saveRendererStreak,
+    takeUpPageNote,
     type ArchiveInfo,
     type LogStart,
     type RecoveryLog,
@@ -59,8 +61,15 @@ import {
 } from './event-log';
 import { foldDownload, foldReply, foldWritten, type CleanMark } from './clean-state';
 import { KnownPasswords, sealedFor } from './file-passwords';
-import { setRowKey, tabRowKey, type RowKey } from './sealed-rows';
-import { LogTail, type LogNote, type SentCommand } from './log-tail';
+import { readyToSealNow, setRowKey, tabRowKey, type RowKey } from './sealed-rows';
+import { changesDocument, LogTail, type LogNote, type SentCommand } from './log-tail';
+import {
+    dropPageNote,
+    hasChanges,
+    leavePageNote,
+    readPageNote,
+    whenPageGoes,
+} from './page-note';
 import {
     claimTabSession,
     keepSweeping,
@@ -671,6 +680,49 @@ export class EngineClient {
                 }
             }
         });
+        whenPageGoes(
+            () => this.leaveTail(),
+            () => this.staysOpen(),
+        );
+    }
+
+    /** Issue #1370 - the page may be about to go: the next one gets what no log
+     *  has. Whether there is any of it. */
+    private leaveTail(): boolean {
+        /* Whose log it is, is not settled yet: a note there is another page's. */
+        if (this.logSession === undefined) return false;
+        const left = this.tail.leave(this.inflightCommands.values());
+        /* What is typed behind an open is not about the document in this log. */
+        const opens = left.unrun.findIndex(({ cmd }) => commandMeta(cmd.type).new_document);
+        const mine = opens < 0 ? left.unrun : left.unrun.slice(0, opens);
+        const waits = this.typedAhead();
+        const unsaved =
+            !this.mark.clean ||
+            mine.some(changesDocument) ||
+            (waits && this.recoveryPending !== undefined);
+        /* Nobody knows what the keys in the queue would have done. */
+        if (waits) left.lost += 1;
+        if (!unsaved || !hasChanges(left)) {
+            dropPageNote(this.logDb);
+            return false;
+        }
+        const sealed = sealedFor(this.passwordState).sealed === true;
+        leavePageNote(this.logDb, this.logSession, left, sealed);
+        this.getReadyToSeal();
+        return true;
+    }
+
+    private staysOpen(): void {
+        if (this.logSession !== undefined) dropPageNote(this.logDb);
+    }
+
+    /** Issue #1370 - a note about a document with a password is encrypted, and a
+     *  page that goes cannot wait for that. */
+    private getReadyToSeal(): void {
+        if (!sealedFor(this.passwordState).sealed) return;
+        void readyToSealNow().catch((e: unknown) =>
+            console.warn('[recovery] what is typed last could not be kept', e),
+        );
     }
 
     /** Issue #240 — write the streak for the generation now running (or
@@ -790,6 +842,9 @@ export class EngineClient {
         });
         this.logDb = session?.db ?? PRIMARY_DB;
         setActiveLogDb(this.logDb);
+        await within(ANSWER_MS, 'the last changes', takeUpPageNote()).catch((e: unknown) =>
+            console.warn('[recovery] what the last page left could not be read', e),
+        );
         this.tab = session;
         if (session) this.sweeper = keepSweeping(session, () => this.publishArchive());
         /* Issue #240 — honour a crash loop that spanned reloads / tab
@@ -886,7 +941,8 @@ export class EngineClient {
     private newLog(): LogStart {
         const session = newId();
         this.logSession = session;
-        return { session, unread: this.logUnread };
+        const note = this.logUnread ? readPageNote(this.logDb) : undefined;
+        return { session, unread: this.logUnread, ...(note ? { note } : {}) };
     }
 
     /** Issue #1128 - whether the log of `session` is the one this page writes. One
@@ -1005,6 +1061,14 @@ export class EngineClient {
      *  document differs from the last save and no carry-over is prepared. */
     get hasUnsavedChanges(): boolean {
         return this.typedAhead() || (!this.mark.clean && !this.carryOverPrepared);
+    }
+
+    /** Issue #1370 - whether the engine still has changes to make: the mark is
+     *  folded from its answers. Of a document that is on its way nobody knows. */
+    get changesUnderWay(): boolean {
+        const sent = [...this.inflightCommands.values()];
+        const opened = sent.findLastIndex(({ cmd }) => commandMeta(cmd.type).new_document);
+        return sent.slice(opened + 1).some(changesDocument);
     }
 
     /**
@@ -1726,6 +1790,12 @@ export class EngineClient {
         if (stored) this.logSession = stored.session;
         const recoveryLog = stored ?? emptyRecoveryLog();
         if (FROM_ANOTHER_PAGE.has(cause)) this.documentName = recoveryLog.documentName;
+        /* Issue #1370 - and what the page that wrote the log had besides. */
+        if (FROM_ANOTHER_PAGE.has(cause) && recoveryLog.pageTail) {
+            this.tail.takeUp(recoveryLog.pageTail);
+            await within(ANSWER_MS, 'the log', dropPageTail()).catch(() => undefined);
+            if (turn !== this.recoveryTurn) throw new Error('a newer recovery took over');
+        }
         /* Issue #98 - and what only this page has: the rows that were on their
            way into the storage, the commands the engine never came to. Where
            nothing is stored at all, a page that holds every row since the start
@@ -2318,7 +2388,10 @@ export class EngineClient {
         if (msg.evt?.type === 'CHECKPOINT_STATE' && msg.id === undefined) {
             this.onCheckpointState(msg.evt);
         }
-        if (msg.evt?.type === 'DOCUMENT_PASSWORD') this.passwordState = msg.evt.state;
+        if (msg.evt?.type === 'DOCUMENT_PASSWORD') {
+            this.passwordState = msg.evt.state;
+            this.getReadyToSeal();
+        }
         const sent = msg.id === undefined ? undefined : this.inflightCommands.get(msg.id);
         /* Issue #445 - a password that was refused is nobody's: a replay must not
            look for it. */
