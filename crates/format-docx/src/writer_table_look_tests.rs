@@ -7,8 +7,8 @@ use super::*;
 use crate::opc::archive::read_docx;
 use crate::test_fixtures::*;
 use engine::{
-    Alignment, BlockPath, CellMargins, CellWidth, DocumentTree, RowHeight, StyledRowProps,
-    StyledTableProps, Table, TableLayout, TableRegion, VerticalAlign,
+    Alignment, BlockPath, CellBorders, CellMargins, CellWidth, DocumentTree, RowHeight,
+    StyledRowProps, StyledTableProps, Table, TableLayout, TableRegion, VerticalAlign,
 };
 
 /// `body` read, and its `document.xml`.
@@ -326,4 +326,108 @@ fn where_a_table_stands_keeps_its_spelling() {
     );
     let xml = saved(&archive, |t| t.props.alignment = Some(Alignment::End));
     assert!(xml.contains("<w:jc w:val=\"end\"/>"), "{xml}");
+}
+
+/// Issue #988 — the lines across a cell are read, stay in the file and stay
+/// beside an edit of the cell; a border keeps the theme colour it names
+/// until its colour changes.
+#[test]
+fn lines_across_a_cell_stay_beside_an_edit_of_it() {
+    let (source, archive) = open(&crossed_cells_body(""));
+    let b = |r: usize| {
+        table(&archive.document).rows[r].cells[0]
+            .props
+            .borders
+            .clone()
+    };
+    let line = |b: Option<CellBorders>| b.and_then(|b| b.tl2br).expect("a line");
+    assert_eq!(line(b(0)).size_eighth_pt, 8);
+    assert_eq!(line(b(0)).color, Some([0xFF, 0, 0, 0xFF]));
+    let merged = b(1).expect("borders");
+    assert_eq!(merged.tl2br, None);
+    assert_eq!(merged.tr2bl.unwrap().style, engine::BorderStyle::Double);
+    untouched(&source, &archive);
+
+    /* A fill: nothing else in the cell's properties moves. */
+    let shade = |t: &mut Table| t.rows[0].cells[0].props.shading = Some([1, 2, 3, 255]);
+    let after = "w:color=\"0000FF\"/></w:tcBorders>";
+    let shd = "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"010203\"/>";
+    assert_eq!(
+        saved(&archive, shade),
+        source.replacen(after, &format!("{after}{shd}"), 1)
+    );
+
+    /* Another border of the cell. */
+    let edges = |t: &mut Table, edit: &dyn Fn(&mut CellBorders)| {
+        edit(t.rows[0].cells[0].props.borders.as_mut().unwrap());
+    };
+    let xml = saved(&archive, |t| {
+        edges(t, &|b| {
+            b.top = Some(engine::BorderStroke {
+                size_eighth_pt: 12,
+                ..Default::default()
+            })
+        })
+    });
+    let top = "<w:tcBorders><w:top w:val=\"single\" w:sz=\"12\"/>";
+    assert_eq!(xml, source.replacen("<w:tcBorders>", top, 1));
+
+    /* The line itself: thicker in the same colour, then in another one. */
+    let xml = saved(&archive, |t| {
+        edges(t, &|b| b.tl2br.as_mut().unwrap().size_eighth_pt = 16)
+    });
+    assert_eq!(
+        xml,
+        source.replacen(
+            "<w:tl2br w:val=\"single\" w:sz=\"8\"",
+            "<w:tl2br w:val=\"single\" w:sz=\"16\"",
+            1
+        )
+    );
+    let xml = saved(&archive, |t| {
+        edges(t, &|b| {
+            b.tl2br.as_mut().unwrap().color = Some([0, 0, 0, 255])
+        })
+    });
+    let theme = " w:color=\"FF0000\" w:themeColor=\"accent2\" w:themeTint=\"99\"";
+    assert_eq!(xml, source.replacen(theme, " w:color=\"000000\"", 1));
+}
+
+/// The margins of a cell are a set of the same kind: the sides an edit left
+/// alone keep their spelling.
+#[test]
+fn a_changed_margin_leaves_the_others_as_they_were_written() {
+    let start = "<w:start w:w=\"4mm\" w:type=\"dxa\"/>";
+    let margins = format!(
+        "<w:tcMar><w:top w:w=\"60\" w:type=\"dxa\"/>{start}\
+         <w:end w:w=\"80\" w:type=\"dxa\"/></w:tcMar>"
+    );
+    let rows = [look_row("", &[look_cell(&margins, "a")])];
+    let (source, archive) = open(&look_table("", &[3000], &rows));
+    let own = |t: &mut Table| t.rows[0].cells[0].props.cell_margins.unwrap();
+    let xml = saved(&archive, |t| {
+        t.rows[0].cells[0].props.cell_margins = Some(CellMargins {
+            top_twips: Some(120),
+            ..own(t)
+        });
+    });
+    assert_eq!(xml, source.replacen("w:w=\"60\"", "w:w=\"120\"", 1));
+}
+
+/// A table style can draw them in the cells of a region.
+#[test]
+fn a_table_style_draws_lines_across_the_cells_of_a_region() {
+    let style = "<w:style w:type=\"table\" w:styleId=\"X\"><w:name w:val=\"X\"/>\
+         <w:tblStylePr w:type=\"nwCell\"><w:tcPr><w:tcBorders>\
+         <w:tl2br w:val=\"dashed\" w:sz=\"6\" w:space=\"0\" w:color=\"00FF00\"/>\
+         </w:tcBorders></w:tcPr></w:tblStylePr></w:style>";
+    let row = || look_row("", &[look_cell("", "a"), look_cell("", "b")]);
+    let tbl_pr = "<w:tblStyle w:val=\"X\"/><w:tblLook w:firstRow=\"1\" w:firstColumn=\"1\"/>";
+    let body = look_table(tbl_pr, &[1500, 1500], &[row(), row()]);
+    let (_, archive) = open_styled(&body, style);
+    let doc = &archive.document;
+    let format = engine::resolve_table_format(table(doc), &doc.table_styles);
+    let drawn = |r, c| format.cell(r, c).unwrap().borders.tl2br.clone();
+    assert_eq!(drawn(0, 0).unwrap().style, engine::BorderStyle::Dashed);
+    assert_eq!((drawn(0, 1), drawn(1, 0)), (None, None));
 }

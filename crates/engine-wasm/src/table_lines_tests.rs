@@ -177,3 +177,143 @@ fn a_pdf_closes_and_opens_a_table_at_a_page_break_too() {
         assert!(path.matches(" m\n").count() >= 4, "{path}");
     }
 }
+
+/// What is drawn in a turned system on `page`: the clip and the system's
+/// corner, both from the corner of the text area, its x axis times 85, and
+/// the rectangles in it.
+type Turned = ([f32; 4], [f32; 2], [f32; 2], Vec<[f32; 4]>);
+
+fn turned(page: &PageBox) -> Vec<Turned> {
+    use render::scene::DisplayCmd::*;
+    let (x, y) = (f64::from(page.margins.left), f64::from(page.margins.top));
+    let round = |v: f64| ((v * 100.0).round() / 100.0) as f32;
+    let scene = render::scene::build_document_scene(std::slice::from_ref(page), 0.0);
+    let mut out: Vec<Turned> = Vec::new();
+    for w in scene.cmds.windows(2) {
+        if let [PushClip { rect: r }, PushTransform(t)] = w {
+            let [a, b, _, _, e, f] = t.as_coeffs();
+            out.push((
+                [r.x0 - x, r.y0 - y, r.x1 - x, r.y1 - y].map(round),
+                [e - x, f - y].map(round),
+                [a * 85.0, b * 85.0].map(round),
+                Vec::new(),
+            ));
+        }
+        if let ([PushTransform(_), FillRect { rect, .. }] | [FillRect { rect, .. }, PopTransform]) =
+            w
+        {
+            let r = [rect.x0, rect.y0, rect.x1, rect.y1].map(round);
+            let into = &mut out.last_mut().unwrap().3;
+            if into.last() != Some(&r) {
+                into.push(r);
+            }
+        }
+    }
+    out
+}
+
+/// Issue #988 — the lines across a cell end in its corners; a merged cell
+/// has one through all its rows. Left and right are the page's, in a
+/// right-to-left table too.
+#[test]
+fn lines_across_a_cell_go_from_corner_to_corner() {
+    let first = [0.0, 0.0, 75.0, 40.0];
+    let merged = [0.0, 40.0, 75.0, 80.0];
+    let down = |clip: [f32; 4], lines: &[[f32; 4]]| -> Turned {
+        (clip, [clip[0], clip[1]], [75.0, 40.0], lines.to_vec())
+    };
+    let up = |clip: [f32; 4], lines: &[[f32; 4]]| -> Turned {
+        (clip, [clip[0], clip[3]], [75.0, -40.0], lines.to_vec())
+    };
+    let double = [[0.0, -1.5, 85.0, -0.5], [0.0, 0.5, 85.0, 1.5]];
+    let want = |first: [f32; 4], merged: [f32; 4]| {
+        vec![
+            down(first, &[[0.0, -0.5, 85.0, 0.5]]),
+            up(first, &[[0.0, -0.25, 85.0, 0.25]]),
+            up(merged, &double),
+        ]
+    };
+    let scale = 4.0;
+    let at = |body: &str| {
+        /* Four units a point: no line is thinner than a pixel. */
+        let page = &pages_at(&open(&table_look_docx(body, "", 15)), scale)[0];
+        let small = |v: &f32| (v / scale * 100.0).round() / 100.0;
+        let lines = turned(page).into_iter().map(|(clip, corner, axis, rects)| {
+            let rects = rects.iter().map(|r| r.each_ref().map(small)).collect();
+            (
+                clip.each_ref().map(small),
+                corner.each_ref().map(small),
+                axis,
+                rects,
+            )
+        });
+        lines.collect::<Vec<Turned>>()
+    };
+    assert_eq!(at(&crossed_cells_body(FIXED)), want(first, merged));
+    /* Mirrored at the right margin: the cells swap places, not corners. */
+    let right = |[x0, y0, x1, y1]: [f32; 4]| [x0 + 376.3, y0, x1 + 376.3, y1];
+    let rtl = crossed_cells_body(&format!("<w:bidiVisual/>{FIXED}"));
+    assert_eq!(at(&rtl), want(right(first), right(merged)));
+}
+
+/// Cells that stand apart have them inside their own boxes, and a page break
+/// gives each part of a merged cell its own.
+#[test]
+fn lines_across_a_cell_end_at_its_box_and_at_a_page_break() {
+    let across =
+        "<w:tcPr><w:tcBorders><w:tl2br w:val=\"single\" w:sz=\"8\"/></w:tcBorders></w:tcPr>";
+    let body = spaced_cells_body(FIXED, 1).replacen("<w:tcPr></w:tcPr>", across, 1);
+    let lines = turned(&pages(&body)[0]);
+    assert_eq!(lines.len(), 1);
+    /* The box of `cells_that_stand_apart_have_a_box_each_inside_the_frame`. */
+    assert_eq!(lines[0].0, [5.0, 5.0, 73.5, 19.0]);
+
+    let merged = |n: usize| {
+        let start = "<w:vMerge w:val=\"restart\"/>\
+             <w:tcBorders><w:tl2br w:val=\"single\" w:sz=\"8\"/></w:tcBorders>";
+        let tc_pr = if n == 1 { start } else { "<w:vMerge/>" };
+        look_row("", &[look_cell(tc_pr, ""), look_cell("", &format!("b{n}"))])
+    };
+    let rows: Vec<String> = (1..=70).map(merged).collect();
+    let pages = pages(&look_table(FIXED, &[1500, 1500], &rows));
+    let parts: Vec<Vec<Turned>> = pages.iter().map(turned).collect();
+    assert_eq!(parts.iter().map(Vec::len).collect::<Vec<_>>(), [1, 1]);
+    let boxes = [parts[0][0].0, parts[1][0].0];
+    assert_eq!(boxes.map(|b| (b[0], b[1], b[2])), [(0.0, 0.0, 75.0); 2]);
+    assert!(boxes[0][3] > 600.0 && boxes[1][3] > 100.0, "{boxes:?}");
+}
+
+/// The PDF draws them the same way: the cell's box as the clip, the system
+/// turned along the diagonal (upwards on the page), one line in it.
+#[test]
+fn a_pdf_draws_the_lines_across_a_cell_too() {
+    let e = open(&table_look_docx(&crossed_cells_body(FIXED), "", 15));
+    let Event::PdfExported { bytes, .. } = e.do_export_pdf(format_pdf::PdfProfile::Plain) else {
+        panic!("exports");
+    };
+    let page = format_pdf::test_support::content_streams(&bytes)
+        .iter()
+        .map(|s| String::from_utf8_lossy(s).into_owned())
+        .find(|s| s.contains("1 0 0 RG"))
+        .expect("a red line");
+    let red = &page[..page.find("1 0 0 RG").unwrap()];
+    let turned: Vec<&str> = red.lines().rev().take(4).collect();
+    let numbers =
+        |line: &str| -> Vec<f32> { line.split(' ').filter_map(|v| v.parse().ok()).collect() };
+    /* `x y 75 40 re W n`, then the matrix. */
+    let matrix = numbers(turned[0]);
+    let want = [75.0 / 85.0, -40.0 / 85.0, 40.0 / 85.0, 75.0 / 85.0];
+    for (got, want) in matrix.iter().zip(want) {
+        assert!((got - want).abs() < 1e-4, "{matrix:?}");
+    }
+    assert_eq!((turned[1], turned[2]), ("n", "W"));
+    let clip = numbers(turned[3]);
+    assert_eq!(clip[2..], [75.0, 40.0]);
+    assert_eq!((matrix[4], matrix[5]), (clip[0], clip[1] + 40.0));
+    let line = page.split("1 0 0 RG\n").nth(1).unwrap();
+    assert!(
+        line.starts_with("1 w\n0 0 m\n85 0 l\nS\nQ\n"),
+        "{}",
+        &line[..60]
+    );
+}

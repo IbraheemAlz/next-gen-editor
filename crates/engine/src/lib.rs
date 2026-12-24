@@ -5096,6 +5096,8 @@ pub(crate) fn merged_borders(
             right: p.right.or(b.right),
             inside_h: p.inside_h.or(b.inside_h),
             inside_v: p.inside_v.or(b.inside_v),
+            tl2br: p.tl2br.or(b.tl2br),
+            tr2bl: p.tr2bl.or(b.tr2bl),
         }),
         (b, None) => b,
         (None, p) => p,
@@ -6666,6 +6668,14 @@ pub struct CellBorders {
     pub right: Option<BorderStroke>,
     pub inside_h: Option<BorderStroke>,
     pub inside_v: Option<BorderStroke>,
+    /// Issue #988 — the lines across a cell (`<w:tl2br>`, `<w:tr2bl>`, only
+    /// in `<w:tcBorders>`), from its top left and its top right corner. They
+    /// say left and right of the page, in a right-to-left table too: MS-DOC's
+    /// `TableBrcOperand` calls the side borders "logical" and these not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tl2br: Option<BorderStroke>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tr2bl: Option<BorderStroke>,
 }
 
 /// `<w:tblCellMar>` (table default) or `<w:tcMar>` (per-cell override)
@@ -14689,6 +14699,7 @@ pub fn default_word_borders() -> CellBorders {
         right: Some(s.clone()),
         inside_h: Some(s.clone()),
         inside_v: Some(s),
+        ..CellBorders::default()
     }
 }
 

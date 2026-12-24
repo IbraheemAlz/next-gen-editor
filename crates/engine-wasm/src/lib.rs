@@ -25563,6 +25563,7 @@ fn bridge_to_engine_borders(b: bridge::BridgeCellBorders) -> engine::CellBorders
         right: b.right.map(bridge_to_engine_stroke),
         inside_h: None,
         inside_v: None,
+        ..engine::CellBorders::default()
     }
 }
 

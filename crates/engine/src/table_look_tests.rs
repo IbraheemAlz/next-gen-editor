@@ -25,6 +25,7 @@ fn red_and_blue() -> CellBorders {
         right: line(24, RED),
         inside_h: line(8, BLUE),
         inside_v: line(8, BLUE),
+        ..CellBorders::default()
     }
 }
 
@@ -142,4 +143,82 @@ fn the_lines_of_the_table_are_told_from_the_cells_own() {
     assert_eq!([lines(0, 0), lines(1, 0)], [[true; 2]; 2]);
     assert_eq!(lines(1, 1), [true, false]);
     assert_eq!(colours(&format.frame), [Some(RED); 4]);
+}
+
+/// Issue #988 — the lines across a cell are the cell's: its own over its
+/// style's, `none` too; neither a neighbour nor the table has a say.
+#[test]
+fn a_cell_draws_its_own_lines_across_over_its_styles() {
+    let part = |b: CellBorders| TableStylePart {
+        borders: Some(b),
+        ..TableStylePart::default()
+    };
+    let across = |tl2br, tr2bl| CellBorders {
+        tl2br,
+        tr2bl,
+        ..CellBorders::default()
+    };
+    let mut style = TableStyle::default();
+    style.parts.insert(
+        TableRegion::WholeTable,
+        part(across(line(4, RED), line(4, RED))),
+    );
+    style
+        .parts
+        .insert(TableRegion::FirstRow, part(across(line(8, BLUE), None)));
+    let mut d = doc(2, 2, |t| {
+        t.props.table_style_id = Some("X".into());
+        t.rows[1].cells[0].props.borders = Some(across(
+            Some(BorderStroke {
+                style: BorderStyle::None,
+                ..BorderStroke::default()
+            }),
+            line(12, GREEN),
+        ));
+    });
+    d.table_styles.insert("X".into(), style);
+    let t = table(&d);
+    let format = resolve_table_format(t, &d.table_styles);
+    let shown = |r, c| {
+        let b = &format.cell(r, c).unwrap().borders;
+        [&b.tl2br, &b.tr2bl].map(|l| l.as_ref().map(|s| (s.style.clone(), s.size_eighth_pt)))
+    };
+    let single = |sz| Some((BorderStyle::Single, sz));
+    assert_eq!(shown(0, 1), [single(8), single(4)]);
+    assert_eq!(shown(1, 1), [single(4), single(4)]);
+    assert_eq!(shown(1, 0), [Some((BorderStyle::None, 0)), single(12)]);
+    let (with, without) = resolve_cell_borders(t, 1, 0, &d.table_styles).unwrap();
+    assert_eq!(with.tr2bl, line(12, GREEN));
+    assert_eq!(without.tr2bl, line(4, RED));
+
+    /* Copied into a document without the style, the cell looks the same. */
+    let (html, copy) = pasted(&d);
+    assert!(
+        html.contains("mso-diagonal-up:2px solid #008000;"),
+        "{html}"
+    );
+    let own = |r: usize, c: usize| copy.rows[r].cells[c].props.borders.clone().unwrap();
+    assert_eq!(own(1, 0).tr2bl, line(12, GREEN));
+    assert_eq!(own(1, 0).tl2br.unwrap().style, BorderStyle::None);
+    assert_eq!(own(0, 0).tl2br, line(8, BLUE));
+}
+
+/// What Word puts on the clipboard: widths in points, lines across a cell
+/// under names of its own.
+#[test]
+fn a_cell_copied_in_word_keeps_its_lines() {
+    let html = "<table><tr><td style='border:solid windowtext 1.0pt;\
+         border-left:none;mso-diagonal-down:.5pt solid windowtext;\
+         mso-diagonal-up:2.25pt double red'>a</td></tr></table>";
+    let blocks = crate::html::from_html_blocks(html);
+    let b = blocks[0].as_table().unwrap().rows[0].cells[0]
+        .props
+        .borders
+        .clone()
+        .unwrap();
+    let look = |l: Option<BorderStroke>| l.map(|s| (s.style, s.size_eighth_pt, s.color));
+    assert_eq!(look(b.top), Some((BorderStyle::Single, 8, None)));
+    assert_eq!(b.left, None);
+    assert_eq!(look(b.tl2br), Some((BorderStyle::Single, 4, None)));
+    assert_eq!(look(b.tr2bl), Some((BorderStyle::Double, 18, Some(RED))));
 }

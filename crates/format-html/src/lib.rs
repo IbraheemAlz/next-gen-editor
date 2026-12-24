@@ -43,8 +43,8 @@
 
 use engine::html::{OpenLists, list_tag, number_attributes};
 use engine::{
-    Block, BorderStyle, CellBorders, DocumentTree, FontFamily, InlineKind, InlineObject, Paragraph,
-    SpanStyle, StyleRun, Table, TextDirection, UnderlineStyle,
+    Block, DocumentTree, FontFamily, InlineKind, InlineObject, Paragraph, SpanStyle, StyleRun,
+    Table, TextDirection, UnderlineStyle,
 };
 use std::collections::HashMap;
 
@@ -748,42 +748,8 @@ fn cell_inline_style(format: &engine::CellFormat) -> String {
     if let Some(shade) = format.shading {
         css.push_str(&format!("background-color:{};", color_to_hex(shade)));
     }
-    emit_border_edges(&format.borders, &mut css);
+    engine::html::push_cell_lines_css(&format.borders, &mut css);
     css
-}
-
-fn emit_border_edges(b: &CellBorders, css: &mut String) {
-    for (edge, name) in [
-        (&b.top, "top"),
-        (&b.left, "left"),
-        (&b.bottom, "bottom"),
-        (&b.right, "right"),
-    ] {
-        if let Some(stroke) = edge {
-            let style_token = border_css_style(&stroke.style);
-            if style_token == "none" {
-                css.push_str(&format!("border-{name}:none;"));
-                continue;
-            }
-            let px = (f32::from(stroke.size_eighth_pt)) / 6.0;
-            let color = stroke
-                .color
-                .map(color_to_hex)
-                .unwrap_or_else(|| "#000000".to_string());
-            css.push_str(&format!("border-{name}:{px}px {style_token} {color};"));
-        }
-    }
-}
-
-fn border_css_style(style: &BorderStyle) -> &'static str {
-    match style {
-        BorderStyle::Single => "solid",
-        BorderStyle::Double => "double",
-        BorderStyle::Dotted => "dotted",
-        BorderStyle::Dashed => "dashed",
-        BorderStyle::None => "none",
-        BorderStyle::Other(_) => "solid",
-    }
 }
 
 /* --------------------------------------------------------------------- */

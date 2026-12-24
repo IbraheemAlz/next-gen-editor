@@ -3141,12 +3141,36 @@ fn emit_table_borders(
                     cell.decor_clip(),
                 );
             });
+            for line in cell.diagonals([row_x, row_y]) {
+                stroke_diagonal(content, page_h, cell, [row_x, row_y], &line);
+            }
         }
     }
     /* The table's own lines over what its cells hold, as the scene does. */
     stroke_borders(content, page_h, |emit| {
         layout::table_border_pieces(t, [tx, ty], layout::BorderUnits::PDF, emit);
     });
+}
+
+/// Issue #988 — a line across `cell`, whose row begins at `row`: the pieces
+/// the scene draws, in the same turned system, cut at the cell's frame.
+fn stroke_diagonal(
+    content: &mut Content,
+    page_h: f32,
+    cell: &layout::TableCellBox,
+    row: [f32; 2],
+    line: &layout::CellDiagonal<'_>,
+) {
+    content.save_state();
+    cell_rect(content, page_h, cell, row[0], row[1]);
+    content.clip_nonzero();
+    content.end_path();
+    let ([c, s], [x, y]) = (line.axis, line.origin);
+    content.transform([c, -s, s, c, x, page_h - y]);
+    stroke_borders(content, 0.0, |emit| {
+        line.pieces(layout::BorderUnits::PDF, emit);
+    });
+    content.restore_state();
 }
 
 /// Issue #487 — stroke what `pieces` emits: border pieces of THE border

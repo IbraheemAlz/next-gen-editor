@@ -263,6 +263,7 @@ fn the_sides_of_a_row_have_the_table_s_outer_lines() {
         right: Some(outer.clone()),
         inside_h: Some(inner.clone()),
         inside_v: Some(inner.clone()),
+        ..CellBorders::default()
     });
     let format = resolve_table_format(&t, &Default::default());
     let sides = |r: usize, c: usize| {

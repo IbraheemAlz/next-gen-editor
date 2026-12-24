@@ -14,6 +14,7 @@
 
 use crate::error::{DocxError, DocxWarning};
 use crate::parts::document::{BlockPlace, CommentEvent, is_block_level_marker, misplaced_block};
+use crate::parts::styles::set_border_edge;
 use crate::schema::block_envelope::{BlockEnvelopes, PassthroughSlot};
 use crate::schema::ct_ppr::parse_jc;
 use crate::schema::ct_rpr::{attr_val, parse_hex_color, toggle_on};
@@ -1394,6 +1395,19 @@ impl LooseProps {
         );
     }
 
+    /// Read the start tag `e` inside the elements `open`.
+    fn open(&mut self, e: &BytesStart, open: &[Vec<u8>]) {
+        handle_property_start(
+            e.name().as_ref(),
+            e,
+            &mut Vec::new(),
+            &mut self.table,
+            &mut self.row,
+            &mut self.cell,
+            open,
+        );
+    }
+
     pub(crate) fn into_parts(self) -> (TableProperties, RowProperties, CellProperties) {
         (
             self.table,
@@ -1404,26 +1418,42 @@ impl LooseProps {
 }
 
 /// Issue #668 — what ONE `<w:tblPr>` / `<w:trPr>` / `<w:tcPr>` child
-/// (`parent`) says to the model: `xml` (a single empty element) read by
-/// the walk's own handler into default table / row / cell properties.
-/// `None` for anything else. The writer's source-twin adoption compares a
-/// twin's reading with the regenerated child's.
+/// (`parent`) says to the model: `xml` (one element, issue #988 with the
+/// empty ones inside it) read by the walk's own handlers into default table
+/// / row / cell properties. `None` for anything else, a `<w:tcPrChange>`
+/// among them. The writer's source-twin adoption compares a twin's reading
+/// with the regenerated child's.
 pub(crate) fn fold_property_child(
     parent: &[u8],
     xml: &[u8],
 ) -> Option<(TableProperties, RowProperties, CellProperties)> {
     let mut reader = Reader::from_reader(xml);
+    reader.config_mut().trim_text(true);
     let mut buf = Vec::new();
     let mut read = LooseProps::default();
-    match reader.read_event_into(&mut buf).ok()? {
-        Event::Empty(e) => read.read(e.name().as_ref(), &e, parent),
-        _ => return None,
+    let mut open = vec![parent.to_vec()];
+    let mut elements = 0;
+    loop {
+        elements += usize::from(open.len() == 1);
+        match reader.read_event_into(&mut buf).ok()? {
+            Event::Empty(e) => read.read(e.name().as_ref(), &e, open.last()?),
+            Event::Start(e) => {
+                if open.len() > 1 {
+                    return None;
+                }
+                read.open(&e, &open);
+                open.push(e.name().as_ref().to_vec());
+            }
+            Event::End(_) => {
+                open.pop();
+            }
+            Event::Eof => break,
+            _ => return None,
+        }
+        buf.clear();
     }
-    buf.clear();
-    if !matches!(reader.read_event_into(&mut buf).ok()?, Event::Eof) {
-        return None;
-    }
-    Some(read.into_parts())
+    /* The element and the end of the text. */
+    (elements == 2).then(|| read.into_parts())
 }
 
 /// Shared between Start + Empty event handlers — every per-cell /
@@ -1495,16 +1525,7 @@ fn handle_property_inner(
     if let Some(cell) = cur_cell.as_mut()
         && parent == b"w:tcBorders"
     {
-        let edge = match name {
-            b"w:top" => Some(&mut cell.props.borders.as_mut().unwrap().top),
-            b"w:left" | b"w:start" => Some(&mut cell.props.borders.as_mut().unwrap().left),
-            b"w:bottom" => Some(&mut cell.props.borders.as_mut().unwrap().bottom),
-            b"w:right" | b"w:end" => Some(&mut cell.props.borders.as_mut().unwrap().right),
-            _ => None,
-        };
-        if let Some(edge_slot) = edge {
-            *edge_slot = Some(parse_border_stroke(e));
-        }
+        set_border_edge(&mut cell.props.borders, name, e);
         return;
     }
     /* Row-scoped properties (under `<w:trPr>`). */
@@ -1602,21 +1623,8 @@ fn handle_property_inner(
         return;
     }
     /* Table-level borders. */
-    if parent == b"w:tblBorders"
-        && let Some(b) = props.borders.as_mut()
-    {
-        let edge = match name {
-            b"w:top" => Some(&mut b.top),
-            b"w:left" | b"w:start" => Some(&mut b.left),
-            b"w:bottom" => Some(&mut b.bottom),
-            b"w:right" | b"w:end" => Some(&mut b.right),
-            b"w:insideH" => Some(&mut b.inside_h),
-            b"w:insideV" => Some(&mut b.inside_v),
-            _ => None,
-        };
-        if let Some(slot) = edge {
-            *slot = Some(parse_border_stroke(e));
-        }
+    if parent == b"w:tblBorders" {
+        set_border_edge(&mut props.borders, name, e);
     }
 }
 

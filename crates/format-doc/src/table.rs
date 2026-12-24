@@ -404,9 +404,17 @@ fn cell(
 ) -> TableCell {
     let def = defs.get(first).cloned().unwrap_or_default();
     let last = end.checked_sub(1).and_then(|i| defs.get(i));
-    let [top, left, bottom, right] = def.borders.clone();
+    let [top, left, bottom, right, tl2br, tr2bl] = def.borders.clone();
     let right = last.map_or(right, |l| l.borders[3].clone());
-    let any = top.is_some() || left.is_some() || bottom.is_some() || right.is_some();
+    let borders = CellBorders {
+        top,
+        left,
+        bottom,
+        right,
+        tl2br,
+        tr2bl,
+        ..CellBorders::default()
+    };
     let width = match def.preferred_width() {
         Some(w @ (CellWidth::Pct(_) | CellWidth::Auto)) => Some(w),
         preferred => geometric
@@ -422,14 +430,7 @@ fn cell(
                 _ => VMergeRole::None,
             },
             width,
-            borders: any.then_some(CellBorders {
-                top,
-                left,
-                bottom,
-                right,
-                inside_h: None,
-                inside_v: None,
-            }),
+            borders: (borders != CellBorders::default()).then_some(borders),
             shading: def.shading.flatten(),
             v_align: match def.v_align {
                 1 => VerticalAlign::Center,

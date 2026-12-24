@@ -4369,6 +4369,8 @@ fn emit_cell_borders(elem: &str, b: &CellBorders, out: &mut String) {
     emit_border_edge("w:right", &b.right, out);
     emit_border_edge("w:insideH", &b.inside_h, out);
     emit_border_edge("w:insideV", &b.inside_v, out);
+    emit_border_edge("w:tl2br", &b.tl2br, out);
+    emit_border_edge("w:tr2bl", &b.tr2bl, out);
     out.push_str(&format!("</{elem}>"));
 }
 

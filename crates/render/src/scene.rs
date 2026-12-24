@@ -780,11 +780,27 @@ fn paint_table(
             } else {
                 paint_blocks(&cell.content, content_x, content_y, host, units, cmds);
             }
+            for line in cell.diagonals([row_x, row_y]) {
+                paint_diagonal(&line, units, cmds);
+            }
         }
     }
     /* The lines go over the content; `layout::table_border` knows how they
     cross. */
     layout::table_border_pieces(t, [tx, ty], units, &mut |p| push_border_piece(p, cmds));
+}
+
+/// Issue #988 — a line across a cell, cut at the cell's frame.
+fn paint_diagonal(line: &layout::CellDiagonal<'_>, units: BorderUnits, cmds: &mut Vec<DisplayCmd>) {
+    let [c, s] = line.axis.map(f64::from);
+    let [x, y] = line.origin.map(f64::from);
+    cmds.push(DisplayCmd::PushClip {
+        rect: rect_of(line.clip),
+    });
+    cmds.push(DisplayCmd::PushTransform(Affine::new([c, s, -s, c, x, y])));
+    line.pieces(units, &mut |p| push_border_piece(p, cmds));
+    cmds.push(DisplayCmd::PopTransform);
+    cmds.push(DisplayCmd::PopClip);
 }
 
 /// Issue #487 — one piece of a border (`layout::border_paint`, shared with

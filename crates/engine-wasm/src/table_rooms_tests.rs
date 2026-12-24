@@ -30,6 +30,7 @@ fn borders(token: &str, outer: u16, inner: u16) -> Option<engine::CellBorders> {
         right: stroke(token, outer),
         inside_h: stroke(token, inner),
         inside_v: stroke(token, inner),
+        ..engine::CellBorders::default()
     })
 }
 

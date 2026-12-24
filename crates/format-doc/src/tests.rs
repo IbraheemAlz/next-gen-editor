@@ -824,6 +824,36 @@ fn cell_shading_alignment_and_borders_come_from_the_row_mark() {
     assert!(y.borders.is_none());
 }
 
+/// Issue #988 — `bordersToApply` 0x10 and 0x20 are the lines across a cell.
+#[test]
+fn lines_across_a_cell_come_from_the_row_mark() {
+    let spec = DocSpec::new(vec![
+        Para::cell("x", Vec::new()),
+        Para::cell("y", Vec::new()),
+        Para::row_end(cat(&[
+            sprm::def_table(&[0, 1000, 2000], &[Tc::default(), Tc::default()]),
+            sprm::set_brc(0, 1, 0x10, 12, [0xFF, 0, 0]),
+            sprm::set_brc(1, 2, 0x20 | 0x01, 4, [0, 0, 0xFF]),
+        ])),
+    ]);
+    let doc = import(&spec).document;
+    let cells = &table_at(&doc, 0).rows[0].cells;
+    let look =
+        |b: &Option<engine::BorderStroke>| b.as_ref().map(|s| (s.size_eighth_pt, s.color.unwrap()));
+    let x = cells[0].props.borders.as_ref().expect("a line");
+    let y = cells[1].props.borders.as_ref().expect("two lines");
+    let red = Some((12, [0xFF, 0, 0, 255]));
+    let blue = Some((4, [0, 0, 0xFF, 255]));
+    assert_eq!(
+        [look(&x.tl2br), look(&x.tr2bl), look(&x.top)],
+        [red, None, None]
+    );
+    assert_eq!(
+        [look(&y.tl2br), look(&y.tr2bl), look(&y.top)],
+        [None, blue, blue]
+    );
+}
+
 /// A row mark whose table sprms do not fit its FKP page keeps them in the
 /// Data stream behind a `sprmPHugePapx` (2.6.2).
 #[test]

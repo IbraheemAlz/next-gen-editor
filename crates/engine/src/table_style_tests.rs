@@ -354,6 +354,7 @@ fn table_borders_map_to_perimeter_and_inside_edges() {
         right: Some(outer.clone()),
         inside_h: Some(inner.clone()),
         inside_v: Some(inner.clone()),
+        ..CellBorders::default()
     });
     let f = resolve_table_format(&t, &HashMap::new());
     let b = &f.cell(0, 1).unwrap().borders;
@@ -409,6 +410,7 @@ fn region_borders_map_to_the_region_and_beat_table_borders_across_an_edge() {
                 right: Some(dark.clone()),
                 inside_h: Some(nil.clone()),
                 inside_v: Some(nil.clone()),
+                ..CellBorders::default()
             }),
             ..Default::default()
         },
@@ -422,6 +424,7 @@ fn region_borders_map_to_the_region_and_beat_table_borders_across_an_edge() {
             right: Some(light.clone()),
             inside_h: Some(light.clone()),
             inside_v: Some(light.clone()),
+            ..CellBorders::default()
         }),
         parts,
         ..Default::default()
@@ -671,6 +674,7 @@ fn new_cells_in_a_styled_table_take_no_direct_borders() {
         right: Some(stroke(4, [0x8E, 0xAA, 0xDB, 255])),
         inside_h: Some(stroke(4, [0x8E, 0xAA, 0xDB, 255])),
         inside_v: Some(stroke(4, [0x8E, 0xAA, 0xDB, 255])),
+        ..CellBorders::default()
     });
     let mut doc = doc_with(grid_table(3, 2, Some("All"), all_on()));
     doc.table_styles = styles(vec![style]);
@@ -713,6 +717,7 @@ fn new_cells_copy_their_neighbours_direct_cell_formatting() {
         right: Some(stroke(8, [255, 0, 0, 255])),
         inside_h: None,
         inside_v: None,
+        ..CellBorders::default()
     };
     let mut table = grid_table(2, 2, None, TableLook::default());
     for row in &mut table.rows {

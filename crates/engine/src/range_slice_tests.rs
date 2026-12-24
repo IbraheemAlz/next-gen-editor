@@ -241,6 +241,7 @@ fn formatted() -> (DocumentTree, Table) {
             right: blue(),
             inside_h: blue(),
             inside_v: blue(),
+            ..CellBorders::default()
         }),
         ..Default::default()
     };

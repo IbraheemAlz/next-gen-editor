@@ -100,6 +100,27 @@ pub fn spaced_cells_body(tbl_pr: &str, rows: usize) -> String {
     look_table(&tbl_pr, &[1500, 1500], &rows)
 }
 
+/// Issue #988 — lines across cells of 75 x 40 pt, whose diagonal is 85 pt
+/// long: a red one of 1 pt (named by the theme too) and a blue one of 0.5 pt
+/// in the first cell, a red double one through a cell merged over two rows.
+pub fn crossed_cells_body(tbl_pr: &str) -> String {
+    let high = |twips: u32| format!("<w:trHeight w:val=\"{twips}\" w:hRule=\"exact\"/>");
+    let both = "<w:tcBorders><w:tl2br w:val=\"single\" w:sz=\"8\" w:space=\"0\" \
+         w:color=\"FF0000\" w:themeColor=\"accent2\" w:themeTint=\"99\"/>\
+         <w:tr2bl w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"0000FF\"/></w:tcBorders>";
+    let merged = "<w:vMerge w:val=\"restart\"/><w:tcBorders>\
+         <w:tr2bl w:val=\"double\" w:sz=\"8\" w:space=\"0\" w:color=\"FF0000\"/></w:tcBorders>";
+    let rows = [
+        look_row(&high(800), &[look_cell(both, "a1"), look_cell("", "b1")]),
+        look_row(&high(400), &[look_cell(merged, "a2"), look_cell("", "b2")]),
+        look_row(
+            &high(400),
+            &[look_cell("<w:vMerge/>", ""), look_cell("", "b3")],
+        ),
+    ];
+    look_table(tbl_pr, &[1500, 1500], &rows)
+}
+
 /// `<w:tblBorders>` with single lines: the outer ones `outer` eighths of a
 /// point thick and red, the inner ones `inner` and blue; none for 0.
 pub fn look_borders(outer: u16, inner: u16) -> String {
@@ -163,4 +184,63 @@ pub fn styled_look_body(tbl_pr: &str, tr_pr: &str, tc_pr: &str, rows: usize) -> 
     let tbl_pr =
         format!("<w:tblStyle w:val=\"Look\"/>{tbl_pr}<w:tblLook w:val=\"0020\" w:firstRow=\"1\"/>");
     look_table(&tbl_pr, &[2000, 2000], &rows)
+}
+
+/// The page of the `table-lines` image: lines across cells, also merged ones
+/// and right to left; fills that touch; ten rows of thin lines; cells that
+/// stand apart; rows with skipped columns; thick lines.
+pub fn table_lines_docx() -> Vec<u8> {
+    let lines = |outer: u16, inner: u16| format!("{}{LOOK_MARGINS}", look_borders(outer, inner));
+    let filled = |fill: &str, text: &str| {
+        let shd = format!("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{fill}\"/>");
+        look_cell(&shd, text)
+    };
+    let banner = |n: usize| {
+        let fill = if n == 0 { "4472C4" } else { "D9E2F3" };
+        look_row("", &["x", "y", "z"].map(|t| filled(fill, t)))
+    };
+    let edge = |name: &str, val: &str| {
+        format!("<w:{name} w:val=\"{val}\" w:sz=\"4\" w:space=\"0\" w:color=\"000000\"/>")
+    };
+    let thin = format!(
+        "<w:tblBorders>{}{}{}{}{}{}</w:tblBorders>{LOOK_MARGINS}",
+        edge("top", "single"),
+        edge("left", "single"),
+        edge("bottom", "single"),
+        edge("right", "single"),
+        edge("insideH", "dotted"),
+        edge("insideV", "dashed"),
+    );
+    let thin_rows: Vec<String> = (1..=10)
+        .map(|n| {
+            look_row(
+                "",
+                &[look_cell("", &format!("row {n}")), look_cell("", "b")],
+            )
+        })
+        .collect();
+    let body = [
+        crossed_cells_body(&lines(8, 8)),
+        crossed_cells_body(&format!("<w:bidiVisual/>{}", lines(8, 8))),
+        look_table(
+            LOOK_MARGINS,
+            &[1373, 1511, 1277],
+            &[banner(0), banner(1), banner(2)],
+        ),
+        look_table(&thin, &[1373, 1511], &thin_rows),
+        spaced_cells_body("", 2).replace(
+            "<w:tcPr></w:tcPr>",
+            "<w:tcPr><w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"D9E2F3\"/></w:tcPr>",
+        ),
+        skipped_columns_body(&lines(8, 8)),
+        look_table(
+            &lines(96, 24),
+            &[2000, 2000],
+            &[look_row(
+                "",
+                &["12 pt", "outside"].map(|t| look_cell("", t)),
+            )],
+        ),
+    ];
+    table_look_docx(&body.concat(), "", 15)
 }

@@ -651,6 +651,9 @@ impl Lower<'_> {
                 right,
                 inside_h,
                 inside_v,
+                /* None of these styles draws a line across a cell. */
+                tl2br: _,
+                tr2bl: _,
             } = &mut out;
             for (bit, slot) in [
                 (TOP, top),

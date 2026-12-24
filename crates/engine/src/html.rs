@@ -39,13 +39,33 @@ fn eighth_pt_to_css_px(eighth_pt: u16) -> f32 {
     (eighth_pt as f32) / 6.0
 }
 
-/// Issue #503 (residue): a pasted CSS width is clamped into Word's
-/// 1/4 pt ..= 6 pt (`engine::border_bounds`) - `0` would round-trip as
-/// "no border", and `border: 1e30px solid` is not a line Word can draw.
-/// `px` is finite (the caller drops a `NaN` / `inf` token).
-fn css_px_to_eighth_pt(px: f32) -> u16 {
-    let eighths = (px * 6.0).round().clamp(0.0, f32::from(u16::MAX)) as u16;
-    crate::clamp_border_eighth_pt(&BorderStyle::Single, eighths)
+/// The width in a CSS border shorthand: a length (Word writes points) or a
+/// keyword; `None` for anything else. Issue #503 (residue): it is clamped
+/// into the range of `engine::border_bounds` - `0` would round-trip as "no
+/// border", and `border: 1e30px solid` is not a line Word can draw.
+fn css_border_width(token: &str) -> Option<u16> {
+    let token = token.to_ascii_lowercase();
+    let eighths = match token.as_str() {
+        "thin" => 6.0,
+        "medium" => 18.0,
+        "thick" => 30.0,
+        "0" => 0.0,
+        _ => [
+            ("px", 6.0),
+            ("pt", 8.0),
+            ("pc", 96.0),
+            ("in", 576.0),
+            ("cm", 576.0 / 2.54),
+            ("mm", 57.6 / 2.54),
+        ]
+        .iter()
+        .find_map(|&(unit, per)| {
+            let n: f32 = token.strip_suffix(unit)?.parse().ok()?;
+            n.is_finite().then_some(n * per)
+        })?,
+    };
+    let eighths = eighths.round().clamp(0.0, f32::from(u16::MAX)) as u16;
+    Some(crate::clamp_border_eighth_pt(&BorderStyle::Single, eighths))
 }
 
 /// CSS `border-style` token for an OOXML border style.
@@ -850,6 +870,23 @@ pub(crate) fn border_css(stroke: &BorderStroke) -> String {
     format!("{px}px {style} {color}")
 }
 
+/// The lines of a cell as CSS. A line across it (issue #988) has no CSS of
+/// its own: Word and Excel write and read these two names.
+pub fn push_cell_lines_css(b: &CellBorders, css: &mut String) {
+    for (property, stroke) in [
+        ("border-top", &b.top),
+        ("border-left", &b.left),
+        ("border-bottom", &b.bottom),
+        ("border-right", &b.right),
+        ("mso-diagonal-down", &b.tl2br),
+        ("mso-diagonal-up", &b.tr2bl),
+    ] {
+        if let Some(stroke) = stroke {
+            css.push_str(&format!("{property}:{};", border_css(stroke)));
+        }
+    }
+}
+
 /// CSS declarations for a cell's shading + per-edge borders, its vertical
 /// alignment and (issue #716) a fixed width. Returns `None` when the cell
 /// carries no styling (avoid an empty `style=""`).
@@ -861,16 +898,7 @@ fn cell_style_attr(props: &CellProperties) -> Option<String> {
         css.push_str(&format!("background-color:{};", color_to_hex(shade)));
     }
     if let Some(borders) = &props.borders {
-        for (edge, side) in [
-            (&borders.top, "top"),
-            (&borders.left, "left"),
-            (&borders.bottom, "bottom"),
-            (&borders.right, "right"),
-        ] {
-            if let Some(stroke) = edge {
-                css.push_str(&format!("border-{side}:{};", border_css(stroke)));
-            }
-        }
+        push_cell_lines_css(borders, &mut css);
     }
     match props.v_align {
         crate::VerticalAlign::Top => {}
@@ -2238,7 +2266,7 @@ fn parse_img(body: &str, target: &mut HtmlTarget<'_>) -> Option<InlineObject> {
     })
 }
 
-/// Parse one CSS `border-X: Wpx STYLE COLOR;` shorthand into a
+/// Parse one CSS `border-X: W STYLE COLOR;` shorthand into a
 /// `BorderStroke`. Lenient: missing tokens default; `none` style returns
 /// `None` (caller represents "no border" by absence on `CellBorders`).
 pub(crate) fn parse_border_shorthand(v: &str) -> Option<BorderStroke> {
@@ -2250,12 +2278,8 @@ pub(crate) fn parse_border_shorthand(v: &str) -> Option<BorderStroke> {
     let mut style: Option<BorderStyle> = None;
     let mut color: Option<[u8; 4]> = None;
     for tok in parts {
-        if let Some(num) = tok
-            .strip_suffix("px")
-            .and_then(|s| s.parse::<f32>().ok())
-            .filter(|n| n.is_finite())
-        {
-            size_eighth_pt = Some(css_px_to_eighth_pt(num));
+        if let Some(width) = css_border_width(tok) {
+            size_eighth_pt = Some(width);
         } else if let Some(c) = css_color_value(tok) {
             /* Issue #781 - `transparent` / `windowtext` are colours too:
             never read as the line style. */
@@ -2309,6 +2333,14 @@ fn parse_cell_style(css: &str) -> CellProperties {
             }
             "border-right" => {
                 borders.right = parse_border_shorthand(v);
+                any_border = true;
+            }
+            "mso-diagonal-down" => {
+                borders.tl2br = parse_border_shorthand(v);
+                any_border = true;
+            }
+            "mso-diagonal-up" => {
+                borders.tr2bl = parse_border_shorthand(v);
                 any_border = true;
             }
             "border" => {
@@ -4081,8 +4113,12 @@ mod tests {
         /* A non-finite number is no width: the 4-eighth default. */
         assert_eq!(width("NaNpx"), 4);
         assert_eq!(width("infpx"), 4);
-        assert_eq!(css_px_to_eighth_pt(f32::MAX), 48);
-        assert_eq!(css_px_to_eighth_pt(f32::MIN), 2);
+        /* Issue #988 - Word writes points, others any CSS length. */
+        assert_eq!(width("1.0pt"), 8);
+        assert_eq!(width(".5PT"), 4);
+        assert_eq!(width("1mm"), 23);
+        assert_eq!(width("thin"), 6);
+        assert_eq!(width("1e30pt"), 48);
     }
 
     /// Shading and the OOXML border eighth-point stroke survive within

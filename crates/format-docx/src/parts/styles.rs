@@ -699,9 +699,10 @@ fn apply_gallery_child(name: &[u8], e: &BytesStart, cur_style: &mut Option<Style
     true
 }
 
-/// Issue #356 — one `<w:tblBorders>` / `<w:tcBorders>` edge child into
-/// `borders` (logical `start` / `end` = left / right, as on a cell).
-fn set_border_edge(borders: &mut Option<CellBorders>, edge: &[u8], e: &BytesStart) {
+/// Issue #356 — one `<w:tblBorders>` / `<w:tcBorders>` edge child, of a
+/// table style, a table or a cell, into `borders` (logical `start` / `end` =
+/// left / right).
+pub(crate) fn set_border_edge(borders: &mut Option<CellBorders>, edge: &[u8], e: &BytesStart) {
     let b = borders.get_or_insert_with(CellBorders::default);
     let slot = match edge {
         b"w:top" => &mut b.top,
@@ -710,6 +711,8 @@ fn set_border_edge(borders: &mut Option<CellBorders>, edge: &[u8], e: &BytesStar
         b"w:right" | b"w:end" => &mut b.right,
         b"w:insideH" => &mut b.inside_h,
         b"w:insideV" => &mut b.inside_v,
+        b"w:tl2br" => &mut b.tl2br,
+        b"w:tr2bl" => &mut b.tr2bl,
         _ => return,
     };
     *slot = Some(parse_border_stroke(e));

@@ -8,6 +8,7 @@ mod bar_tabs;
 pub mod border_paint;
 pub mod boxes;
 mod break_rules;
+mod cell_diagonal;
 mod char_fx;
 pub mod column_flow;
 #[cfg(test)]
@@ -68,6 +69,7 @@ pub use boxes::{
     stacked_height,
 };
 pub use break_rules::{BreakRules, INERT_BREAK};
+pub use cell_diagonal::CellDiagonal;
 pub use column_flow::{ColumnReflow, refit_fragment};
 pub use drawing::{
     DrawingBox, DrawingImage, DrawingItem, DrawingText, FramedPicture, InlinePicture,

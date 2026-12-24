@@ -56,8 +56,8 @@ pub fn clamp_border_eighth_pt(style: &BorderStyle, size: u16) -> u16 {
     size.clamp(lo, hi)
 }
 
-/// The six edges of a [`CellBorders`], named as the `.docx` spells them.
-fn edges_mut(b: &mut CellBorders) -> [&mut Option<BorderStroke>; 6] {
+/// The lines of a [`CellBorders`], named as the `.docx` spells them.
+fn edges_mut(b: &mut CellBorders) -> [&mut Option<BorderStroke>; 8] {
     [
         &mut b.top,
         &mut b.left,
@@ -65,10 +65,12 @@ fn edges_mut(b: &mut CellBorders) -> [&mut Option<BorderStroke>; 6] {
         &mut b.right,
         &mut b.inside_h,
         &mut b.inside_v,
+        &mut b.tl2br,
+        &mut b.tr2bl,
     ]
 }
 
-fn edges(b: &CellBorders) -> [(&'static str, &Option<BorderStroke>); 6] {
+fn edges(b: &CellBorders) -> [(&'static str, &Option<BorderStroke>); 8] {
     [
         ("top", &b.top),
         ("left", &b.left),
@@ -76,6 +78,8 @@ fn edges(b: &CellBorders) -> [(&'static str, &Option<BorderStroke>); 6] {
         ("right", &b.right),
         ("insideH", &b.inside_h),
         ("insideV", &b.inside_v),
+        ("tl2br", &b.tl2br),
+        ("tr2bl", &b.tr2bl),
     ]
 }
 

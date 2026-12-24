@@ -34,8 +34,9 @@ use crate::{
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-/// The four edges a cell paints, by name.
-const EDGES: [&str; 4] = ["top", "left", "bottom", "right"];
+/// The lines a cell paints, by name: its four edges and (issue #988) the two
+/// across it.
+const EDGES: [&str; 6] = ["top", "left", "bottom", "right", "tl2br", "tr2bl"];
 /// A table's own borders: its perimeter and the lines between its cells.
 const TABLE_EDGES: [&str; 6] = ["top", "left", "bottom", "right", "inside-h", "inside-v"];
 
@@ -45,6 +46,8 @@ fn edge<'b>(b: &'b CellBorders, name: &str) -> &'b Option<BorderStroke> {
         "left" => &b.left,
         "bottom" => &b.bottom,
         "right" => &b.right,
+        "tl2br" => &b.tl2br,
+        "tr2bl" => &b.tr2bl,
         "inside-h" => &b.inside_h,
         _ => &b.inside_v,
     }
@@ -56,6 +59,8 @@ fn edge_mut<'b>(b: &'b mut CellBorders, name: &str) -> &'b mut Option<BorderStro
         "left" => &mut b.left,
         "bottom" => &mut b.bottom,
         "right" => &mut b.right,
+        "tl2br" => &mut b.tl2br,
+        "tr2bl" => &mut b.tr2bl,
         "inside-h" => &mut b.inside_h,
         _ => &mut b.inside_v,
     }
@@ -153,7 +158,7 @@ fn read_margins(v: &str) -> CellMargins {
 /// the stroke the CSS gave that edge.
 fn read_line(b: &mut CellBorders, key: &str, token: &str) {
     if let Some(name) = key.strip_prefix("line-")
-        && TABLE_EDGES.contains(&name)
+        && (TABLE_EDGES.contains(&name) || EDGES.contains(&name))
         && let Some(stroke) = edge_mut(b, name)
     {
         stroke.style = BorderStyle::from_token(token);

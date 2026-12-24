@@ -166,3 +166,41 @@ pub(crate) fn run_styled_table_roundtrip() -> Result<()> {
     println!("[roundtrip] step 283 OK — a table keeps its style's margins, place and rows");
     Ok(())
 }
+
+/// Step 284, issue #988: the lines across a cell (`<w:tl2br>`, `<w:tr2bl>`)
+/// stay as they were written beside a new fill and a new border.
+pub(crate) fn run_crossed_cells_roundtrip() -> Result<()> {
+    let (source, archive) = open(&crossed_cells_body(""), "")?;
+    untouched_and_typed_in(&source, &archive, (0, 0), "a1").context("step 284a")?;
+    let path = BlockPath::top(0);
+    let shaded = archive
+        .document
+        .try_set_cell_shading(path.clone(), 0, 0, Some([0, 0x80, 0, 255]))
+        .context("step 284b: no fill")?;
+    let (xml, _) = save(&archive, &shaded)?;
+    let shd = "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"008000\"/>";
+    ensure!(
+        xml.replacen(shd, "", 1) == source,
+        "step 284b: more than the fill changed: {xml}"
+    );
+    let borders = engine::CellBorders {
+        top: Some(engine::default_word_stroke()),
+        ..Default::default()
+    };
+    let ruled = archive
+        .document
+        .try_set_cell_borders(path, 0, 0, borders)
+        .context("step 284c: no border")?;
+    let (xml, back) = save(&archive, &ruled)?;
+    ensure!(
+        xml.contains("w:color=\"FF0000\" w:themeColor=\"accent2\" w:themeTint=\"99\"/><w:tr2bl "),
+        "step 284c: {xml}"
+    );
+    let own = table(&back)?.rows[0].cells[0].props.borders.clone();
+    ensure!(
+        own.is_some_and(|b| b.top.is_some() && b.tl2br.is_some() && b.tr2bl.is_some()),
+        "step 284c: a line is lost: {xml}"
+    );
+    println!("[roundtrip] step 284 OK — the lines across a cell stay beside an edit of it");
+    Ok(())
+}

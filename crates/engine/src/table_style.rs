@@ -495,7 +495,8 @@ pub struct CellFormat {
     /// regions'.
     pub shading: Option<[u8; 4]>,
     /// The four edges the cell paints (logical: `left` = start), table
-    /// perimeter included; `inside_h` / `inside_v` are always `None`.
+    /// perimeter included, and the lines across it; `inside_h` / `inside_v`
+    /// are always `None`.
     pub borders: CellBorders,
     /// Issue #923 — whether the top / the bottom one is a line of the table
     /// (`<w:tblBorders>`) and no border of a region or of the cell itself:
@@ -830,6 +831,30 @@ impl TableStyleScope {
         }
     }
 
+    /// Issue #988 — the lines across a cell in `regions` whose own
+    /// `<w:tcBorders>` are `own`. They belong to the cell alone: no
+    /// neighbour and no line of the table has a say.
+    fn with_diagonals(
+        &self,
+        regions: RegionSet,
+        own: Option<&CellBorders>,
+        edges: CellBorders,
+    ) -> CellBorders {
+        let said = || {
+            self.parts_in(regions)
+                .filter_map(|p| p.borders.as_ref())
+                .chain(own)
+        };
+        let last = |line: fn(&CellBorders) -> &Option<BorderStroke>| {
+            said().filter_map(|b| line(b).as_ref()).last().cloned()
+        };
+        CellBorders {
+            tl2br: last(|b| &b.tl2br),
+            tr2bl: last(|b| &b.tr2bl),
+            ..edges
+        }
+    }
+
     /// The paragraph / run layer of a cell in `regions`.
     fn layer(&self, regions: RegionSet) -> TableCellLayer {
         let Some(parts) = self.parts() else {
@@ -928,14 +953,14 @@ pub fn resolve_cell_borders(
     let edges = |own: Option<&CellBorders>| {
         let [top, left, bottom, right] =
             cell_edges(&scope.grid, pos, regions, parts, &table_borders, own);
-        CellBorders {
+        let edges = CellBorders {
             top: top.stroke,
             left: left.stroke,
             bottom: bottom.stroke,
             right: right.stroke,
-            inside_h: None,
-            inside_v: None,
-        }
+            ..CellBorders::default()
+        };
+        scope.with_diagonals(regions, own, edges)
     };
     Some((edges(own), edges(None)))
 }
@@ -1080,14 +1105,15 @@ pub fn resolve_table_format(table: &Table, styles: &HashMap<String, TableStyle>)
         for (ci, format) in row.iter_mut().enumerate() {
             let [top, left, bottom, right] = std::mem::take(&mut edges[ri][ci]);
             format.table_lines = [&top, &bottom].map(|e| e.source == EdgeSource::Table);
-            format.borders = CellBorders {
+            let edges = CellBorders {
                 top: top.stroke,
                 left: left.stroke,
                 bottom: bottom.stroke,
                 right: right.stroke,
-                inside_h: None,
-                inside_v: None,
+                ..CellBorders::default()
             };
+            let own = table.rows[ri].cells[ci].props.borders.as_ref();
+            format.borders = scope.with_diagonals(format.regions, own, edges);
         }
     }
     let row_formats = table
