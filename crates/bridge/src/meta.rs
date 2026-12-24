@@ -428,6 +428,9 @@ impl CommandMeta {
         CommandMeta { text, ..self }
     }
 
+    /// Every command does all it says now; the next one that does not says so
+    /// with this.
+    #[allow(dead_code)]
     const fn partial(self, issue: u32) -> Self {
         CommandMeta {
             status: CommandStatus::Partial { issue },
@@ -556,7 +559,7 @@ command_meta! {
     MoveImage { .. } => M::FORMAT ; (),
     // Issue #137 — an inline picture has no wrap mode until inline →
     // floating conversion ships (ImageWrapPicker's "Engine pending" badge).
-    SetImageWrap { .. } => M::FORMAT.partial(137) ; (),
+    SetImageWrap { .. } => M::FORMAT.journal_resolved() ; (),
     SetSelection { .. } => M::SELECT ; (),
     ExtendSelection { .. } => M::SELECT ; (),
     // Issue #387 — Word / Docs keep the view on Ctrl+A.
@@ -1318,6 +1321,7 @@ mod tests {
         assert_eq!(
             resolved,
             [
+                K::SetImageWrap,
                 K::MoveCaret,
                 K::PlaceCaretAtPoint,
                 K::ExtendSelectionToPoint,
@@ -1341,11 +1345,12 @@ mod tests {
         );
         for k in &resolved {
             let m = k.meta();
-            /* Issues #864 / #1050 — these carry what they read off the
+            /* Issues #864 / #1050 / #137 — these carry what they read off the
             layout; issue #47 — a decision the change it was about. */
             let carries = matches!(
                 k,
-                K::DistributeTable
+                K::SetImageWrap
+                    | K::DistributeTable
                     | K::AutoFitTable
                     | K::InsertPageNumbers
                     | K::ResolveSelectedChanges

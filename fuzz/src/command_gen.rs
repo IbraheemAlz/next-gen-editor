@@ -2074,9 +2074,15 @@ fn gen_image_command(u: &mut Unstructured) -> Option<Command> {
                         ImageWrapMode::TopAndBottom,
                         ImageWrapMode::BehindText,
                         ImageWrapMode::InFrontOfText,
+                        ImageWrapMode::Inline,
                     ])
                     .ok()?,
                 story: story_chain(u),
+                /* Issue #137 - measured by the engine, or as a journal says. */
+                place: match u.ratio(1, 4).unwrap_or(false) {
+                    true => u.arbitrary().ok(),
+                    false => None,
+                },
             }
         }
     })

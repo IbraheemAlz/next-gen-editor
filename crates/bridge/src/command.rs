@@ -358,12 +358,13 @@ pub enum Command {
         #[serde(default)]
         story: Vec<TextBoxHop>,
     },
-    /// Issue #82 — set the text-wrap mode of the FLOATING image anchored
-    /// at `(path, at)` (Word's "Wrap Text" menu): the body text is cut
-    /// around it per the mode on the next layout. Side rule, distances
-    /// and an existing wrap polygon are kept. Replies `Event::Error` when
-    /// the address holds no floating image (inline ↔ floating conversion
-    /// is not a wrap mode).
+    /// Issue #82 — how the text goes with the picture anchored at
+    /// `(path, at)` (Word's "Wrap Text" menu). Of a floating one the side
+    /// rule, the distances and an existing wrap polygon are kept. Issue #137
+    /// — from the line of text to floating the picture stays where it stands
+    /// on the page, its anchor at its place in the text; with
+    /// `ImageWrapMode::Inline` a floating one goes to its anchor. Refused
+    /// (`UnsupportedHere`) where `ImageRect::can_float` is `false`.
     SetImageWrap {
         path: BlockPath,
         at: u32,
@@ -372,6 +373,13 @@ pub enum Command {
         /// `ImageRect.story` of the picture); empty / absent ⇒ the body.
         #[serde(default)]
         story: Vec<TextBoxHop>,
+        /// Issue #137 — where a picture that leaves the line of text stood,
+        /// from its column's left edge and its paragraph's top. The engine
+        /// measures it; a crash-recovery journal carries it, since a replay
+        /// has no layout. Leave it out.
+        #[serde(default)]
+        #[tsify(optional)]
+        place: Option<PictureOffset>,
     },
 
     /* Selection */

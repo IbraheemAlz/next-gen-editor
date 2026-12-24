@@ -131,3 +131,4 @@ paths:
   (`try_tracked_delete_range_rows`). A rectangle that is not the whole table marks
   only its own cells' text, whichever key (#618, `tracked_delete_cell_rect`).
   Spec: UX_BEHAVIOR_SPEC §IV.3 / §IV.10 / §IV.11.
+- **A floating object is stepped over like hidden text (issue #987).** `CaretWalk::steps` is the text of a paragraph without the places of its floating objects; the arrows, Backspace / Delete (`collapsed_delete_plan`), whole words and the ends of a selection inside one paragraph read it. The caret rests in FRONT of such an object (`before_floats`), so Home and an arrow leave it at one place. The object goes when it is selected itself, or with its paragraph's mark. Native: `floating_steps_tests.rs`; e2e: `floating-object-keys.spec.ts`.

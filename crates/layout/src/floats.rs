@@ -73,41 +73,47 @@ pub fn resolve_page_floats(page: &PageBox) -> Vec<FloatBox> {
                 );
             }
             LayoutBlock::Table(t) => {
-                collect_table_floats(page, t, content_x, content_y, block_idx, &mut out);
+                let anchor = |cell| FloatAnchorRef::Body {
+                    block: block_idx,
+                    cell: Some(cell),
+                };
+                collect_table_floats(page, t, (content_x, content_y), &anchor, &mut out);
             }
         }
     }
-    if let Some(hf) = &page.header {
-        let band_top = page.header_band_top();
-        for (block, b) in hf.blocks.iter().enumerate() {
-            if let LayoutBlock::Paragraph(p) = b {
-                collect_paragraph_floats(
+    type InBand = fn(usize, Option<CellAnchorRef>) -> FloatAnchorRef;
+    let bands: [(_, _, InBand); 2] = [
+        (&page.header, page.header_band_top(), |block, cell| {
+            FloatAnchorRef::Header { block, cell }
+        }),
+        (&page.footer, page.footer_band_top(), |block, cell| {
+            FloatAnchorRef::Footer { block, cell }
+        }),
+    ];
+    for (band, band_top, anchor) in bands {
+        let Some(band) = band else {
+            continue;
+        };
+        for (i, b) in band.blocks.iter().enumerate() {
+            match b {
+                LayoutBlock::Paragraph(p) => collect_paragraph_floats(
                     page,
                     p,
                     content_x,
                     band_top,
                     content_x,
                     content_w,
-                    FloatAnchorRef::Header { block },
+                    anchor(i, None),
                     &mut out,
-                );
-            }
-        }
-    }
-    if let Some(hf) = &page.footer {
-        let band_top = page.footer_band_top();
-        for (block, b) in hf.blocks.iter().enumerate() {
-            if let LayoutBlock::Paragraph(p) = b {
-                collect_paragraph_floats(
+                ),
+                /* Issue #137 — a letterhead is often a table. */
+                LayoutBlock::Table(t) => collect_table_floats(
                     page,
-                    p,
-                    content_x,
-                    band_top,
-                    content_x,
-                    content_w,
-                    FloatAnchorRef::Footer { block },
+                    t,
+                    (content_x, band_top),
+                    &|cell| anchor(i, Some(cell)),
                     &mut out,
-                );
+                ),
             }
         }
     }
@@ -212,13 +218,13 @@ pub fn story_frame_page(blocks: Vec<LayoutBlock>, size: Size, page_number: u32) 
 
 /// Floats anchored in a table's cell paragraphs. The cell content box
 /// stands in for the "column" frame (Word's `layoutInCell` semantics);
-/// page / margin frames are unchanged.
+/// page / margin frames are unchanged. `(base_x, base_y)` is the origin of
+/// the blocks the table stands among, `anchor` names a paragraph of it.
 fn collect_table_floats(
     page: &PageBox,
     table: &TableBox,
-    base_x: f32,
-    base_y: f32,
-    block_idx: usize,
+    (base_x, base_y): (f32, f32),
+    anchor: &dyn Fn(CellAnchorRef) -> FloatAnchorRef,
     out: &mut Vec<FloatBox>,
 ) {
     let tx = base_x + table.origin.x;
@@ -233,10 +239,11 @@ fn collect_table_floats(
             let cell_x = row_x + cell.origin.x + cell.padding_left;
             let cell_y = row_y + cell.origin.y + cell.padding_top;
             let cell_w = (cell.size.width - cell.padding_left - cell.padding_right).max(0.0);
+            let (source_row, source_col) = row.source_cell(c);
             for (inner, content) in cell.content.iter().enumerate() {
                 let LayoutBlock::Paragraph(p) = content else {
-                    /* Nested tables: out of scope for the first cut —
-                    their floats are neither positioned nor painted. */
+                    /* Nested tables (issue #1100): their floats are neither
+                    positioned nor painted. */
                     continue;
                 };
                 collect_paragraph_floats(
@@ -246,14 +253,12 @@ fn collect_table_floats(
                     cell_y,
                     cell_x,
                     cell_w,
-                    FloatAnchorRef::Body {
-                        block: block_idx,
-                        cell: Some(CellAnchorRef {
-                            row: r,
-                            col: c,
-                            inner,
-                        }),
-                    },
+                    anchor(CellAnchorRef {
+                        row: r,
+                        col: c,
+                        inner,
+                        source: (source_row, source_col, cell.content_offset + inner as u32),
+                    }),
                     out,
                 );
             }
@@ -907,7 +912,10 @@ mod tests {
         let mut hidden = float_at(200.0, 700.0);
         hidden.hidden = true;
         let mut header = float_at(200.0, 700.0);
-        header.anchor = FloatAnchorRef::Header { block: 0 };
+        header.anchor = FloatAnchorRef::Header {
+            block: 0,
+            cell: None,
+        };
         let mut floats = vec![
             /* Above the limit. */
             float_at(200.0, 500.0),

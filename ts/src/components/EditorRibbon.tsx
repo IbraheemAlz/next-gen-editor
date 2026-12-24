@@ -6,11 +6,12 @@
  * used every day, into the group's `more` when it is not. `keep` says which
  * group stays whole the longest in a narrow window.
  */
-import type { Component } from 'solid-js';
+import { Show, type Component } from 'solid-js';
 import { createEditorState } from '@nge/core';
 import {
     AlignmentButtons,
     AllRevisionsButtons,
+    AltTextButton,
     BoldItalicButtons,
     BookmarkButton,
     BreaksMenu,
@@ -24,6 +25,7 @@ import {
     ColorPickers,
     ColumnsMenu,
     CommentTools,
+    CropButton,
     CrossReferenceButton,
     DirectionButtons,
     DropCapMenu,
@@ -67,10 +69,13 @@ import {
     ParagraphBordersButton,
     ParagraphShadingButton,
     PictureSizeBoxes,
+    PictureSizeButton,
     RemoveListButton,
+    ResetPictureButton,
     Ribbon,
     RibbonGroup,
     RibbonTab,
+    RotateMenu,
     RulerButton,
     ShowCommentsButton,
     SortButton,
@@ -93,7 +98,6 @@ import {
     WrapTextMenu,
     ZoomMenu,
     type FileMenuProps,
-    type PictureTarget,
 } from '@nge/ui';
 import type { ImageRectCss } from '../state/engine-store';
 
@@ -109,10 +113,8 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
     /* A shape has no picture file behind it. */
     const isPicture = () => (props.selectedObject()?.mediaKey ?? '') !== '';
     const isShape = () => props.selectedObject()?.mediaKey === '';
-    const target = (): PictureTarget | undefined => {
-        const object = props.selectedObject();
-        return object && { ...object, keepsProportions: isPicture() };
-    };
+    /* Word's horizontal line has a size and nothing else. */
+    const isDrawing = () => isShape() && !props.selectedObject()?.line;
 
     return (
         <Ribbon
@@ -344,11 +346,24 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
             </RibbonTab>
 
             <RibbonTab label="Picture" when={isPicture()}>
-                <RibbonGroup label="Arrange" icon={<Icon name="wrap-square" />} keep={1}>
-                    <WrapTextMenu image={target} />
+                <RibbonGroup label="Adjust" icon={<Icon name="picture-reset" />} keep={1}>
+                    <ResetPictureButton />
                 </RibbonGroup>
-                <RibbonGroup label="Size" icon={<Icon name="page-size" />}>
-                    <PictureSizeBoxes image={target} />
+                <RibbonGroup label="Accessibility" icon={<Icon name="alt-text" />} keep={2}>
+                    <AltTextButton />
+                </RibbonGroup>
+                <RibbonGroup label="Arrange" icon={<Icon name="wrap-square" />} keep={4}>
+                    <WrapTextMenu />
+                    <RotateMenu />
+                </RibbonGroup>
+                <RibbonGroup
+                    label="Size"
+                    icon={<Icon name="picture-size" />}
+                    keep={3}
+                    more={<PictureSizeButton />}
+                >
+                    <CropButton />
+                    <PictureSizeBoxes />
                 </RibbonGroup>
                 <RibbonGroup label="Caption" icon={<Icon name="caption" />}>
                     <CaptionButton />
@@ -356,8 +371,21 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
             </RibbonTab>
 
             <RibbonTab label="Shape" when={isShape()}>
-                <RibbonGroup label="Size" icon={<Icon name="page-size" />}>
-                    <PictureSizeBoxes image={target} />
+                <Show when={isDrawing()}>
+                    <RibbonGroup label="Accessibility" icon={<Icon name="alt-text" />} keep={1}>
+                        <AltTextButton />
+                    </RibbonGroup>
+                    <RibbonGroup label="Arrange" icon={<Icon name="wrap-square" />} keep={3}>
+                        <WrapTextMenu />
+                    </RibbonGroup>
+                </Show>
+                <RibbonGroup
+                    label="Size"
+                    icon={<Icon name="picture-size" />}
+                    keep={2}
+                    more={<PictureSizeButton />}
+                >
+                    <PictureSizeBoxes />
                 </RibbonGroup>
             </RibbonTab>
 

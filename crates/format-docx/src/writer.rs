@@ -3208,14 +3208,13 @@ fn emit_inline_object(
             `<w:object>`): byte-for-byte while the model agrees with it.
             An object without a picture (a shape, chart, OLE object) has
             no typed regeneration and is ALWAYS written from its bytes —
-            never dropped; a shape with the size and place it was given
-            (issue #856). Issue #358 — bytes that are not UTF-8 (junk the
+            never dropped —, with the size and place it was given (issues
+            #856 / #137). Issue #358 — bytes that are not UTF-8 (junk the
             reader never decoded) are written lossily instead of dropping
             the object. */
             let current = |bytes: &[u8]| preserved_drawing_is_current(obj, bytes);
-            let opaque = rel_id.is_empty() && obj.drawing.is_none();
             if let Some(bytes) = obj.source_xml.as_deref()
-                && (opaque || current(bytes))
+                && current(bytes)
             {
                 open_source_run(style, src, out);
                 out.push_str(&String::from_utf8_lossy(bytes));
@@ -3238,7 +3237,7 @@ fn emit_inline_object(
                 return;
             }
             if rel_id.is_empty() {
-                /* A shape changed in a way the patch cannot express (VML:
+                /* An object changed in a way the patch cannot express (VML:
                 issue #941) keeps its old bytes. One that never had any
                 (issue #581, an importer's) is written from its model. No
                 picture, no bytes and no drawing (a pre-#119 snapshot, or a

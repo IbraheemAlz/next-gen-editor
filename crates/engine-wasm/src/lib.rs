@@ -3833,18 +3833,29 @@ fn float_host_path(paths: &[EngineBlockPath], f: &layout::FloatBox) -> Option<En
             let bp = paths.get(block)?;
             match cell {
                 None => Some(bp.clone()),
-                Some(c) => Some(
-                    EngineBlockPath::top(bp.last_block_index()?)
-                        .push(EnginePathStep::Cell {
-                            row: c.row as u32,
-                            col: c.col as u32,
-                        })
-                        .push(EnginePathStep::Block(c.inner as u32)),
-                ),
+                Some(c) => Some(cell_host_path(bp.last_block_index()?, c)),
             }
         }
         layout::FloatAnchorRef::Header { .. } | layout::FloatAnchorRef::Footer { .. } => None,
     }
+}
+
+/// The paragraph a float of a header or footer band is anchored in, rooted in
+/// that part (issue #573; in a cell since issue #137).
+fn band_host_path(f: &layout::FloatBox) -> EngineBlockPath {
+    match f.anchor.place() {
+        (block, None) => EngineBlockPath::top(block as u32),
+        (block, Some(c)) => cell_host_path(block as u32, c),
+    }
+}
+
+/// The document's address of a paragraph in a cell of the table `table`: the
+/// laid-out table may be a part of a split one.
+fn cell_host_path(table: u32, c: layout::CellAnchorRef) -> EngineBlockPath {
+    let (row, col, block) = c.source;
+    EngineBlockPath::top(table)
+        .push(EnginePathStep::Cell { row, col })
+        .push(EnginePathStep::Block(block))
 }
 
 /// Issue #83 — content key of a text box: the story (through its
@@ -8455,16 +8466,20 @@ fn collect_table_line_geom_at(
 /// and its width is the reserved glyph advance — issue #191: of a turned
 /// picture that is the bounding box, and the rect is the frame centred in it.
 /// Coordinates are absolute device px, matching `LineGeom` /
-/// `SelectionChanged.rects`.
+/// `SelectionChanged.rects`. `column_x` is the left edge of the column the
+/// paragraph flows in: with the paragraph's top the corner a picture is
+/// measured from once it floats (issue #137; `layout::floats`, the frames
+/// `column` and `paragraph`).
 fn collect_paragraph_image_rects(
     para_box: &ParagraphBox,
-    parent_origin_x: f32,
+    (parent_origin_x, column_x): (f32, f32),
     parent_origin_y: f32,
     path: &BridgeBlockPath,
     out: &mut Vec<bridge::ImageRect>,
 ) {
     let para_x = parent_origin_x + para_box.origin.x;
     let para_y = parent_origin_y + para_box.origin.y;
+    let para_top = para_y + para_box.text_top();
     for line in &para_box.lines {
         let line_x = para_x + line.origin.x;
         let baseline = para_y + line.origin.y + line.baseline;
@@ -8496,8 +8511,9 @@ fn collect_paragraph_image_rects(
                         width_emu: 0,
                         height_emu: 0,
                         floating: false,
-                        frame_x: 0.0,
-                        frame_y: 0.0,
+                        frame_x: column_x,
+                        frame_y: para_top,
+                        can_float: true,
                         aligned_h: false,
                         aligned_v: false,
                         wrap: None,
@@ -8547,6 +8563,7 @@ fn float_image_rect(
         floating: true,
         frame_x: base.0 + f.frame_origin.x,
         frame_y: base.1 + f.frame_origin.y,
+        can_float: true,
         aligned_h: false,
         aligned_v: false,
         wrap: None,
@@ -8591,7 +8608,7 @@ fn collect_band_image_rects(
             LayoutBlock::Paragraph(p) => {
                 collect_paragraph_image_rects(
                     p,
-                    content_x,
+                    (content_x, content_x),
                     band_top,
                     &BridgeBlockPath::top(i as u32),
                     out,
@@ -8609,19 +8626,16 @@ fn collect_band_image_rects(
         }
     }
     for f in &page.floats {
-        let block = match (f.anchor, header) {
-            (layout::FloatAnchorRef::Header { block }, true)
-            | (layout::FloatAnchorRef::Footer { block }, false) => block,
-            _ => continue,
+        let here = match f.anchor {
+            layout::FloatAnchorRef::Header { .. } => header,
+            layout::FloatAnchorRef::Footer { .. } => !header,
+            layout::FloatAnchorRef::Body { .. } => false,
         };
-        if f.text_box.is_some() {
+        if !here || f.text_box.is_some() {
             continue;
         }
-        out.push(float_image_rect(
-            f,
-            BridgeBlockPath::top(block as u32),
-            (0.0, page_top),
-        ));
+        let path = engine_to_bridge_path(band_host_path(f));
+        out.push(float_image_rect(f, path, (0.0, page_top)));
     }
     let area = if header {
         bridge::HeaderFooterArea::Header
@@ -8658,7 +8672,8 @@ fn collect_text_box_image_rects(
     for (i, block) in tb.blocks.iter().enumerate() {
         match block {
             LayoutBlock::Paragraph(p) => {
-                collect_paragraph_image_rects(p, cx, cy, &BridgeBlockPath::top(i as u32), out);
+                let path = BridgeBlockPath::top(i as u32);
+                collect_paragraph_image_rects(p, (cx, cx), cy, &path, out);
             }
             LayoutBlock::Table(t) => {
                 collect_table_image_rects(t, i as u32, cx + t.origin.x, cy + t.origin.y, out);
@@ -9242,7 +9257,7 @@ fn step_left(doc: &DocumentTree, pos: BridgeLogicalPos) -> BridgeLogicalPos {
     use unicode_segmentation::UnicodeSegmentation;
     let walk = CaretWalk::of(doc);
     let engine_path = bridge_to_engine_path(pos.path.clone());
-    if let Some(seen) = walk.text(&engine_path) {
+    if let Some(seen) = walk.steps(&engine_path) {
         let off = seen.to_visible(pos.offset) as usize;
         if off > 0 {
             let target = seen
@@ -9347,7 +9362,7 @@ fn line_end(engine: &Engine, caret: &BridgeLogicalPos, extend: bool) -> Option<B
 fn step_paragraph(doc: &DocumentTree, pos: BridgeLogicalPos, forward: bool) -> BridgeLogicalPos {
     let walk = CaretWalk::of(doc);
     let engine_path = bridge_to_engine_path(pos.path.clone());
-    let Some(seen) = walk.text(&engine_path) else {
+    let Some(seen) = walk.steps(&engine_path) else {
         return pos;
     };
     if forward {
@@ -9372,7 +9387,7 @@ fn step_paragraph(doc: &DocumentTree, pos: BridgeLogicalPos, forward: bool) -> B
 fn step_word_left(doc: &DocumentTree, pos: BridgeLogicalPos) -> BridgeLogicalPos {
     let walk = CaretWalk::of(doc);
     let engine_path = bridge_to_engine_path(pos.path.clone());
-    let Some(seen) = walk.text(&engine_path) else {
+    let Some(seen) = walk.steps(&engine_path) else {
         return pos;
     };
     let off = (seen.to_visible(pos.offset) as usize).min(seen.text.len());
@@ -9397,7 +9412,7 @@ fn step_word_left(doc: &DocumentTree, pos: BridgeLogicalPos) -> BridgeLogicalPos
 fn step_word_right(doc: &DocumentTree, pos: BridgeLogicalPos) -> BridgeLogicalPos {
     let walk = CaretWalk::of(doc);
     let engine_path = bridge_to_engine_path(pos.path.clone());
-    let Some(seen) = walk.text(&engine_path) else {
+    let Some(seen) = walk.steps(&engine_path) else {
         return pos;
     };
     let off = (seen.to_visible(pos.offset) as usize).min(seen.text.len());
@@ -9421,7 +9436,7 @@ fn step_right(doc: &DocumentTree, pos: BridgeLogicalPos) -> BridgeLogicalPos {
     use unicode_segmentation::UnicodeSegmentation;
     let walk = CaretWalk::of(doc);
     let engine_path = bridge_to_engine_path(pos.path.clone());
-    if let Some(seen) = walk.text(&engine_path) {
+    if let Some(seen) = walk.steps(&engine_path) {
         let off = seen.to_visible(pos.offset) as usize;
         if off < seen.text.len() {
             let target = seen
@@ -12042,7 +12057,8 @@ impl Engine {
                 at,
                 wrap,
                 story,
-            } => self.do_set_image_wrap(path, at, wrap, story),
+                place,
+            } => self.do_set_image_wrap(path, at, wrap, story, place),
             Command::SetImageFraming {
                 path,
                 at,
@@ -17438,9 +17454,10 @@ impl Engine {
                 };
                 match layout_block {
                     LayoutBlock::Paragraph(para_box) => {
+                        let column_x = content_x + page.column_band_of(i).x;
                         collect_paragraph_image_rects(
                             para_box,
-                            content_x,
+                            (content_x, column_x),
                             content_y,
                             &engine_to_bridge_path(path.clone()),
                             &mut out,
@@ -17470,33 +17487,14 @@ impl Engine {
                 if f.text_box.is_some() {
                     continue;
                 }
-                let path = match f.anchor {
-                    layout::FloatAnchorRef::Body { block, cell } => {
-                        let Some(bp) = paths.get(block) else {
-                            continue;
-                        };
-                        match cell {
-                            None => engine_to_bridge_path(bp.clone()),
-                            Some(c) => BridgeBlockPath {
-                                steps: vec![
-                                    BridgePathStep::Block {
-                                        idx: bp.last_block_index().unwrap_or(0),
-                                    },
-                                    BridgePathStep::Cell {
-                                        row: c.row as u32,
-                                        col: c.col as u32,
-                                    },
-                                    BridgePathStep::Block {
-                                        idx: c.inner as u32,
-                                    },
-                                ],
-                            },
-                        }
-                    }
-                    layout::FloatAnchorRef::Header { .. }
-                    | layout::FloatAnchorRef::Footer { .. } => continue,
+                let Some(host) = float_host_path(paths, f) else {
+                    continue;
                 };
-                out.push(float_image_rect(f, path, (0.0, page_top)));
+                out.push(float_image_rect(
+                    f,
+                    engine_to_bridge_path(host),
+                    (0.0, page_top),
+                ));
             }
             /* Issue #206 — pictures inside text-box stories (and inside a
             box nested in one): the box frames were laid out with the
@@ -17599,6 +17597,7 @@ impl Engine {
                 /* Issue #860 — the object is as wide as its text line; what
                 is selected and resized is the bar in it. */
                 im.line = true;
+                im.can_float = false;
                 let scale = self.scale();
                 let (x, width) = l.bar(im.rect.w, scale);
                 im.rect.x += x;
@@ -19215,13 +19214,12 @@ impl Engine {
             if let Some(line) = line {
                 let current_x = slot_x_for_byte(line, caret.offset);
                 if let Some(byte) = neighbor_slot_byte_by_x(&line.slots, current_x, going_right) {
-                    return (
-                        BridgeLogicalPos {
-                            path: caret.path.clone(),
-                            offset: byte,
-                        },
-                        affinity,
-                    );
+                    let stop = BridgeLogicalPos {
+                        path: caret.path.clone(),
+                        offset: byte,
+                    };
+                    let stop = self.with_selection_doc(|d| CaretWalk::of(d).before_floats(stop));
+                    return (stop, affinity);
                 }
             }
         }
@@ -22319,15 +22317,17 @@ impl Engine {
         if !forward {
             let path = bridge_to_engine_path(caret.path.clone());
             /* Issue #857 — its visible start: text hidden in front of the
-            caret does not make it another place. */
+            caret does not make it another place, nor does a floating object
+            anchored there (issue #987). */
             let at_start = walk
-                .text(&path)
+                .steps(&path)
                 .is_some_and(|t| t.to_visible(caret.offset) == 0);
             if at_start && doc.backspace_outdents_at(&path) {
                 return CollapsedDelete::Outdent(path);
             }
         }
-        if let Some(site) = doc.drop_cap_joined_at(&to_engine_pos(caret.clone()), forward) {
+        let place = to_engine_pos(walk.before_floats(caret.clone()));
+        if let Some(site) = doc.drop_cap_joined_at(&place, forward) {
             return CollapsedDelete::PutLetterBack(Box::new(site));
         }
         let (start, end) = match Self::delete_target_in(doc, code_view, caret, forward, by_word) {
@@ -22400,10 +22400,10 @@ impl Engine {
         let engine_path = bridge_to_engine_path(caret.path.clone());
         let stored = doc.paragraph_at_path(&engine_path)?;
         /* Issue #857 — a step reads the text a reader sees, and its range
-        starts and ends beside what it takes: hidden text at the caret is
-        no part of it ([`hidden_view::CaretWalk::pieces`] leaves out what
-        lies inside). */
-        let seen = CaretWalk::of(doc).text(&engine_path)?;
+        starts and ends beside what it takes: hidden text at the caret, or
+        a floating object anchored there (issue #987), is no part of it
+        ([`hidden_view::CaretWalk::pieces`] leaves out what lies inside). */
+        let seen = CaretWalk::of(doc).steps(&engine_path)?;
         let para = seen.paragraph(stored);
         let at = seen.to_visible(caret.offset);
         let on = |offset: u32, side: SeamSide| BridgeLogicalPos {
@@ -24689,47 +24689,6 @@ impl Engine {
         };
         self.commit_image_edit(&hops, |d| {
             d.try_move_floating_image_at(&epath, at, offset_h_emu, offset_v_emu)
-        })
-    }
-
-    /// `Command::SetImageWrap` (issue #82) — set the text-wrap mode of
-    /// the floating image at `(path, at)`
-    /// ([`engine::DocumentTree::set_floating_image_wrap_at`]). The wrap
-    /// contract rides the sentinel glyph, so the paragraph layout LRU is
-    /// cleared before the re-pagination (which runs the wrap loop). An
-    /// address that holds no floating image is an honest `Event::Error`.
-    /// Issue #206 — `story` addresses a picture inside a text-box story
-    /// (the box story's own wrap loop re-runs on the next layout).
-    fn do_set_image_wrap(
-        &mut self,
-        path: BridgeBlockPath,
-        at: u32,
-        wrap: bridge::ImageWrapMode,
-        story: Vec<bridge::TextBoxHop>,
-    ) -> Event {
-        use bridge::ImageWrapMode as M;
-        let epath = bridge_to_engine_path(path);
-        let hops = match self.resolve_story_image("SetImageWrap", &story, &epath, at) {
-            Ok((hops, Some(io))) if io.is_floating() => hops,
-            Ok(_) => {
-                return Event::error_kind(
-                    bridge::ErrorKind::NoSuchTarget,
-                    "SetImageWrap: no floating image at that address — an inline image \
-                              flows with the text and has no wrap mode (issue #82)",
-                );
-            }
-            Err(e) => return *e,
-        };
-        let (kind, behind) = match wrap {
-            M::Square => (engine::WrapKind::Square, false),
-            M::Tight => (engine::WrapKind::Tight, false),
-            M::Through => (engine::WrapKind::Through, false),
-            M::TopAndBottom => (engine::WrapKind::TopAndBottom, false),
-            M::BehindText => (engine::WrapKind::None, true),
-            M::InFrontOfText => (engine::WrapKind::None, false),
-        };
-        self.commit_image_edit(&hops, |d| {
-            d.try_set_floating_image_wrap_at(&epath, at, kind, behind)
         })
     }
 
@@ -30976,6 +30935,7 @@ mod tests {
                 at: before.at,
                 wrap: bridge::ImageWrapMode::TopAndBottom,
                 story: story.clone(),
+                place: None,
             },
         );
         assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
@@ -31201,10 +31161,11 @@ mod tests {
     }
 
     /// `Command::SetImageWrap` switches the mode (one undo step), the
-    /// behind / in-front modes stop cutting text, the image rect reports
-    /// the new mode, and an inline image is an honest error.
+    /// behind / in-front modes stop cutting text, and the image rect reports
+    /// the new mode. (Out of the line of text and back:
+    /// `picture_wrap_tests`.)
     #[test]
-    fn set_image_wrap_dispatch_switches_modes_and_rejects_inline() {
+    fn set_image_wrap_dispatch_switches_modes() {
         let mut engine = test_engine_with_doc(wrapped_image_doc(
             engine::WrapKind::None,
             engine::VRelativeFrom::Paragraph,
@@ -31231,7 +31192,8 @@ mod tests {
             (bridge::ImageWrapMode::BehindText, false),
             (bridge::ImageWrapMode::InFrontOfText, false),
         ] {
-            let evt = engine.do_set_image_wrap(BridgeBlockPath::top(0), 0, mode, Vec::new());
+            let path = BridgeBlockPath::top(0);
+            let evt = engine.do_set_image_wrap(path, 0, mode, Vec::new(), None);
             assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
             assert_eq!(engine.image_geometry().expect("g")[0].wrap, Some(mode));
             /* Top-and-bottom skips whole bands: no segments, but the text
@@ -31249,14 +31211,6 @@ mod tests {
             Some(bridge::ImageWrapMode::BehindText),
             "undo is one step"
         );
-        let mut inline = test_engine_with_doc(inline_image_doc());
-        let evt = inline.do_set_image_wrap(
-            BridgeBlockPath::top(0),
-            0,
-            bridge::ImageWrapMode::Square,
-            Vec::new(),
-        );
-        assert!(matches!(evt, Event::Error { .. }), "{evt:?}");
     }
 
     /// Top-and-bottom wrap moves the text under the image down past it.
@@ -38788,6 +38742,14 @@ mod page_margin_tests;
 every story. */
 #[cfg(test)]
 mod picture_command_tests;
+
+/* Issue #137 - Word's Wrap Text menu from both sides. */
+#[cfg(test)]
+mod picture_wrap_tests;
+
+/* Issue #987 - the keys step over a floating object. */
+#[cfg(test)]
+mod floating_steps_tests;
 
 #[cfg(test)]
 mod picture_insert_tests;
