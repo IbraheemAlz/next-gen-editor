@@ -227,7 +227,9 @@ mod turned_lines;
 mod typed_links;
 /// Issue #774 — a typing / deleting burst is ONE undo step.
 mod undo_burst;
+mod vertical_walk;
 use undo_burst::OpenBurst;
+use vertical_walk::{next_line, reachable_at_x, vertical_target};
 
 #[wasm_bindgen(start)]
 pub fn boot() {
@@ -1535,6 +1537,8 @@ struct LineGeom {
     /// [`nearest_line`] resolves the innermost cell under the pointer
     /// first, and only then a line inside it. Empty outside tables.
     cells: Vec<HitRect>,
+    /// The merged cells without text that reach over the rows of `cells`.
+    blanks: Vec<Blank>,
     /// Issue #255 — the line is not painted: a cell that does not grow with
     /// its text ends above it. How many steps of `path` name that cell.
     cut_by: Option<usize>,
@@ -7284,6 +7288,7 @@ impl<'t> TablePlan<'t> {
             cells: cells_out.into(),
             header: props.header,
             cant_split: stays_whole(&props),
+            keep_next: keeps_with_next(row),
             source_row: ri as u32,
             first_paragraph: 0,
             exact_height,
@@ -7393,6 +7398,18 @@ impl<'t> TablePlan<'t> {
 /// an exact height (only a row that may grow can continue).
 fn stays_whole(row: &engine::RowFormat) -> bool {
     row.cant_split || matches!(row.height, Some(engine::RowHeight::Exact { .. }))
+}
+
+/// Issue #156 — whether the row stays on the page of the next one: "Keep with
+/// next" of the first paragraph in it (that of a cell merged from above is not
+/// shown).
+fn keeps_with_next(row: &engine::TableRow) -> bool {
+    let covered = |c: &&engine::TableCell| c.props.v_merge == engine::VMergeRole::Continue;
+    let first = row.cells.iter().find(|c| !covered(c)).or(row.cells.first());
+    let first = first.and_then(|c| c.blocks.first());
+    first
+        .and_then(engine::Block::as_paragraph)
+        .is_some_and(|p| p.props.keep_next_on())
 }
 
 /// Audit gap A.M8 — autofit two-pass column distribution.
@@ -8652,6 +8669,16 @@ fn nearest_line(geom: &[LineGeom], x: f32, y: f32) -> Option<&LineGeom> {
     nearest(false).or_else(|| nearest(true))
 }
 
+/// A merged cell none of whose text is on the page: it ended, or it goes on,
+/// on another one. It has no line, so the ones beside it speak for it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Blank {
+    /// The row it reaches over: that of this one of [`LineGeom::cells`].
+    level: usize,
+    x0: f32,
+    x1: f32,
+}
+
 /// Where [`collect_paragraph_line_geom`] puts a paragraph box's lines and
 /// what they hit-test over.
 struct LineFrame<'a> {
@@ -8671,8 +8698,9 @@ struct LineFrame<'a> {
     /// first / last row.
     claim: (f32, f32),
     /// Issue #568 — the enclosing table cells, outermost first
-    /// ([`LineGeom::cells`]).
+    /// ([`LineGeom::cells`]), and [`LineGeom::blanks`].
     cells: &'a [HitRect],
+    blanks: &'a [Blank],
 }
 
 /// The `(above, below)` claim of a block that owns nothing beyond its box.
@@ -8839,6 +8867,7 @@ fn collect_paragraph_line_geom(
             band_top,
             band_bottom,
             cells: frame.cells.to_vec(),
+            blanks: frame.blanks.to_vec(),
             cut_by: None,
             column: line_columns::LineColumn::default(),
             baseline: line_y + line.baseline,
@@ -8852,6 +8881,26 @@ fn collect_paragraph_line_geom(
     }
 }
 
+/// Which lines of a table are asked for.
+#[derive(Clone, Copy)]
+struct TableLines<'a> {
+    /// Those in the copies of heading rows too: for whoever marks a text
+    /// wherever it is seen (Find). A caret knows none of them
+    /// ([`TableBox::own_rows`], issue #1072).
+    copies: bool,
+    faces: &'a FaceMap,
+}
+
+impl<'a> TableLines<'a> {
+    /// The ones a caret can be on.
+    fn of(faces: &'a FaceMap) -> Self {
+        Self {
+            copies: false,
+            faces,
+        }
+    }
+}
+
 /// Walk a table's rows/cells and emit `LineGeom`s for every paragraph
 /// inside a cell — and, issue #377, inside every table nested in a
 /// cell. Continue cells are skipped — their visual content is owned by
@@ -8859,9 +8908,8 @@ fn collect_paragraph_line_geom(
 fn collect_table_line_geom(
     table_box: &TableBox,
     table_block_idx: u32,
-    table_origin_x: f32,
-    table_origin_y: f32,
-    faces: &FaceMap,
+    origin: (f32, f32),
+    asked: TableLines<'_>,
     out: &mut Vec<LineGeom>,
 ) {
     collect_table_line_geom_at(
@@ -8869,12 +8917,34 @@ fn collect_table_line_geom(
         &[BridgePathStep::Block {
             idx: table_block_idx,
         }],
-        table_origin_x,
-        table_origin_y,
-        &[],
-        faces,
+        origin,
+        (&[], &[]),
+        asked,
         out,
     );
+}
+
+/// Where in its table each merged cell of `table_box` lies that has no text
+/// there ([`Blank`]).
+fn without_text(table_box: &TableBox) -> Vec<HitRect> {
+    let rows = table_box.rows.iter();
+    rows.filter(|r| r.cells.facts().starts_merge)
+        .flat_map(|row| {
+            let merged = |c: &&TableCellBox| {
+                c.v_merge == engine::VMergeRole::Restart && c.content.is_empty()
+            };
+            row.cells.iter().filter(merged).map(|c| {
+                let x0 = row.origin.x + c.origin.x;
+                let y0 = row.origin.y + c.origin.y;
+                HitRect {
+                    x0,
+                    y0,
+                    x1: x0 + c.size.width,
+                    y1: y0 + c.size.height,
+                }
+            })
+        })
+        .collect()
 }
 
 /// Issue #377 — [`collect_table_line_geom`] for a table whose path is
@@ -8901,19 +8971,29 @@ fn collect_table_line_geom(
 fn collect_table_line_geom_at(
     table_box: &TableBox,
     table_path: &[BridgePathStep],
-    table_origin_x: f32,
-    table_origin_y: f32,
-    enclosing: &[HitRect],
-    faces: &FaceMap,
+    (table_x, table_y): (f32, f32),
+    (enclosing, blanks): (&[HitRect], &[Blank]),
+    asked: TableLines<'_>,
     out: &mut Vec<LineGeom>,
 ) {
     let level = u32::try_from(enclosing.len()).unwrap_or(u32::MAX);
     if level.saturating_add(1) >= MAX_TABLE_LAYOUT_DEPTH {
         return;
     }
-    for row in &table_box.rows {
-        let row_x = table_origin_x + row.origin.x;
-        let row_y = table_origin_y + row.origin.y;
+    let empty = without_text(table_box);
+    let rows = table_box.rows.iter();
+    for row in rows.filter(|r| asked.copies || !r.repeated) {
+        let row_x = table_x + row.origin.x;
+        let row_y = table_y + row.origin.y;
+        let mut blanks = blanks.to_vec();
+        let over = |cell: &&HitRect| {
+            cell.y0 < row.origin.y + row.size.height - 0.5 && row.origin.y + 0.5 < cell.y1
+        };
+        blanks.extend(empty.iter().filter(over).map(|cell| Blank {
+            level: enclosing.len(),
+            x0: table_x + cell.x0,
+            x1: table_x + cell.x1,
+        }));
         for (c, cell) in row.cells.iter().enumerate() {
             if cell.v_merge == engine::VMergeRole::Continue {
                 continue;
@@ -8987,18 +9067,18 @@ fn collect_table_line_geom_at(
                             width: right - left,
                             claim: claims.get(block_idx).copied().unwrap_or(NO_CLAIM),
                             cells: &cells,
+                            blanks: &blanks,
                         },
                         &BridgeBlockPath { steps },
-                        faces,
+                        asked.faces,
                         out,
                     ),
                     LayoutBlock::Table(inner) => collect_table_line_geom_at(
                         inner,
                         &steps,
-                        content_x + inner.origin.x,
-                        content_y + inner.origin.y,
-                        &cells,
-                        faces,
+                        (content_x + inner.origin.x, content_y + inner.origin.y),
+                        (&cells, &blanks),
+                        asked,
                         out,
                     ),
                 }
@@ -9531,123 +9611,6 @@ fn neighbor_slot_byte_by_x(slots: &[CaretSlot], current_x: f32, going_right: boo
             .max_by(|a, b| a.x.partial_cmp(&b.x).unwrap_or(Ordering::Equal))
     };
     candidate.map(|s| s.byte)
-}
-
-/// Epic #555 (cursor memo §4) — which lines a vertical probe at `x` can
-/// land on. The probe re-runs the click hit-test at the sticky x, and
-/// inside a table that resolves the cell in the grid column under `x`
-/// (the nearest one when `x` is over none), never a neighbour that merely
-/// has a line at that height (a taller cell of the same row). So a line
-/// inside a table cell is reachable only when its cell is, among the
-/// cells of its row, the one nearest to `x` — at every nesting level;
-/// lines outside tables always are. A cell's extent is the union of its
-/// lines' reaches across the page ([`LineGeom::across`]), measured from the
-/// edge of the page column each line is in: a table goes on in the next one
-/// with its cells at the same places (`line_columns`). `x_in` is the x to
-/// probe a line at.
-fn reachable_at_x(geom: &[LineGeom], x_in: impl Fn(&LineGeom) -> f32) -> Vec<bool> {
-    type Key = Vec<(u8, u32, u32)>;
-    let key = |steps: &[BridgePathStep]| -> Key {
-        steps
-            .iter()
-            .map(|s| match *s {
-                BridgePathStep::Block { idx } => (0, idx, 0),
-                BridgePathStep::Cell { row, col } => (1, row, col),
-            })
-            .collect()
-    };
-    let is_cell = |s: &BridgePathStep| matches!(s, BridgePathStep::Cell { .. });
-    if !geom.iter().any(|l| l.path.steps.iter().any(is_cell)) {
-        return vec![true; geom.len()];
-    }
-    let dist = |x: f32, (lo, hi): (f32, f32)| (lo - x).max(x - hi).max(0.0);
-    /* Every cell's x extent, keyed by its path through its Cell step. */
-    let mut cells: HashMap<Key, (f32, f32)> = HashMap::new();
-    for l in geom {
-        for (i, step) in l.path.steps.iter().enumerate() {
-            if is_cell(step) {
-                let e = cells
-                    .entry(key(&l.path.steps[..=i]))
-                    .or_insert((f32::INFINITY, f32::NEG_INFINITY));
-                let (lo, hi) = l.across();
-                e.0 = e.0.min(l.column.edge_x(lo));
-                e.1 = e.1.max(l.column.edge_x(hi));
-            }
-        }
-    }
-    /* Per row (the table's path + the row index): its cells. */
-    let mut rows: HashMap<(Key, u32), Vec<(f32, f32)>> = HashMap::new();
-    for (cell, extent) in &cells {
-        if let Some((&(_, row, _), table)) = cell.split_last() {
-            rows.entry((table.to_vec(), row)).or_default().push(*extent);
-        }
-    }
-    geom.iter()
-        .map(|l| {
-            let x = l.column.edge_x(x_in(l));
-            l.cut_by.is_none()
-                && l.path.steps.iter().enumerate().all(|(i, step)| {
-                    let BridgePathStep::Cell { row, .. } = *step else {
-                        return true;
-                    };
-                    let d = cells
-                        .get(&key(&l.path.steps[..=i]))
-                        .map_or(0.0, |e| dist(x, *e));
-                    let near = rows
-                        .get(&(key(&l.path.steps[..i]), row))
-                        .into_iter()
-                        .flatten()
-                        .fold(d, |near, e| near.min(dist(x, *e)));
-                    d <= near + 0.5
-                })
-        })
-        .collect()
-}
-
-/// Boundary escape — when the vertical scan finds nothing AND the caret
-/// sits inside a table cell, hop out to the body paragraph adjacent to
-/// the table. Without this, pressing Up at the top row / Down at the
-/// bottom row with no body line on the correct side of the table TRAPS
-/// the caret inside the table (the scan needs a geom line to land on,
-/// and it filters lines by strict y-side relative to `cur_line` — if the
-/// only candidate is on the wrong y-side, it is rejected).
-/// `insert_table` appends a trailing paragraph so Down usually finds it
-/// through the scan; this fallback covers the residual cases (geometry
-/// rounding misattributing the trailing line's `y_top`, or a top-of-doc
-/// table whose only escape route is below).
-fn table_exit_line<'a>(
-    geom: &'a [LineGeom],
-    cur_line: &LineGeom,
-    going_up: bool,
-) -> Option<&'a LineGeom> {
-    let block_idx = |l: &LineGeom| match l.path.steps.first() {
-        Some(BridgePathStep::Block { idx }) => Some(*idx),
-        _ => None,
-    };
-    let in_cell = |l: &LineGeom| matches!(l.path.steps.get(1), Some(BridgePathStep::Cell { .. }));
-    let t_idx = block_idx(cur_line)?;
-    if !in_cell(cur_line) {
-        return None;
-    }
-    geom.iter()
-        .filter(|l| {
-            /* Body lines (no Cell step) whose top-level block index sits
-            on the correct side of the current table. */
-            !in_cell(l)
-                && match block_idx(l) {
-                    Some(i) if going_up => i < t_idx,
-                    Some(i) => i > t_idx,
-                    None => false,
-                }
-        })
-        .min_by(|a, b| {
-            /* Going up → the last line above the table (the GREATEST
-            y_top); going down → the first line below it (the SMALLEST). */
-            let key = |l: &&LineGeom| if going_up { -l.y_top } else { l.y_top };
-            key(a)
-                .partial_cmp(&key(b))
-                .unwrap_or(core::cmp::Ordering::Equal)
-        })
 }
 
 /// Caret slot whose `x` is closest to `target_x` (Backlog #14, ideal-x snap).
@@ -17991,6 +17954,7 @@ impl Engine {
                             width: content_w,
                             claim: claims.get(i).copied().unwrap_or(NO_CLAIM),
                             cells: &[],
+                            blanks: &[],
                         },
                         &BridgeBlockPath {
                             steps: vec![BridgePathStep::Block { idx: i as u32 }],
@@ -18007,9 +17971,11 @@ impl Engine {
                     collect_table_line_geom(
                         table_box,
                         i as u32,
-                        content_x + table_box.origin.x,
-                        band_top + table_box.origin.y,
-                        &self.fonts,
+                        (
+                            content_x + table_box.origin.x,
+                            band_top + table_box.origin.y,
+                        ),
+                        TableLines::of(&self.fonts),
                         &mut geom,
                     );
                 }
@@ -19029,7 +18995,7 @@ impl Engine {
                         .map_or(0.0, |line| slot_x_for_byte(line, sel.caret.offset)),
                 });
                 let target: Option<&LineGeom> = match cur {
-                    Some(cur) => line_columns::vertical_target(&geom, cur, ideal, going_up),
+                    Some(cur) => vertical_target(&geom, cur, ideal, going_up),
                     /* Fallback to first line when current isn't found
                     (defensive — caret should always sit on a geom line). */
                     None if going_up => geom.last(),
@@ -20695,6 +20661,7 @@ impl Engine {
                                     width: entry.width,
                                     claim: claims.get(j).copied().unwrap_or(NO_CLAIM),
                                     cells: &[],
+                                    blanks: &[],
                                 },
                                 &BridgeBlockPath {
                                     steps: vec![BridgePathStep::Block { idx }],
@@ -20705,9 +20672,8 @@ impl Engine {
                             LayoutBlock::Table(table_box) => collect_table_line_geom(
                                 table_box,
                                 idx,
-                                entry_x + table_box.origin.x,
-                                entry_top + table_box.origin.y,
-                                &self.fonts,
+                                (entry_x + table_box.origin.x, entry_top + table_box.origin.y),
+                                TableLines::of(&self.fonts),
                                 &mut geom,
                             ),
                         }
@@ -21059,6 +21025,7 @@ impl Engine {
                                 width: size.width,
                                 claim: claims.get(j).copied().unwrap_or(NO_CLAIM),
                                 cells: &[],
+                                blanks: &[],
                             },
                             &BridgeBlockPath {
                                 steps: vec![BridgePathStep::Block { idx }],
@@ -21069,9 +21036,8 @@ impl Engine {
                         LayoutBlock::Table(table_box) => collect_table_line_geom(
                             table_box,
                             idx,
-                            cx + table_box.origin.x,
-                            cy + table_box.origin.y,
-                            &self.fonts,
+                            (cx + table_box.origin.x, cy + table_box.origin.y),
+                            TableLines::of(&self.fonts),
                             &mut geom,
                         ),
                     }
@@ -26587,6 +26553,7 @@ mod tests {
             band_top: 5.0,
             band_bottom: 25.0,
             cells: Vec::new(),
+            blanks: Vec::new(),
             cut_by: None,
             column: Default::default(),
             baseline: 21.0,
@@ -26637,6 +26604,7 @@ mod tests {
             band_top: 5.0,
             band_bottom: 25.0,
             cells: Vec::new(),
+            blanks: Vec::new(),
             cut_by: None,
             column: Default::default(),
             baseline: 21.0,
@@ -26680,6 +26648,7 @@ mod tests {
             band_top: 100.0,
             band_bottom: 124.0,
             cells: Vec::new(),
+            blanks: Vec::new(),
             cut_by: None,
             column: Default::default(),
             baseline: 119.2,
@@ -27557,6 +27526,7 @@ mod tests {
             band_top: 0.0,
             band_bottom: 20.0,
             cells: Vec::new(),
+            blanks: Vec::new(),
             cut_by: None,
             column: Default::default(),
             baseline: 16.0,
@@ -34340,7 +34310,8 @@ mod tests {
     /// with its `<w:tblHeader>` row repeated on every page, reports no
     /// degradation, and every fragment's geometry maps back to the MODEL
     /// row (`TableRowBox::source_row`): body rows 1..=120 appear exactly
-    /// once and in order across the pages, the header clones map to row 0.
+    /// once and in order across the pages, the header clones map to row 0 for
+    /// Find and to nothing for a caret (issue #1072).
     #[test]
     fn split_table_fragments_map_geometry_to_model_rows() {
         let mut d = DocumentTree::from_text("intro");
@@ -34357,15 +34328,20 @@ mod tests {
         let engine = test_engine_with_doc(d);
         let (pages, _, _, info) = engine.build_pages(1.0, false, None).expect("pages");
         assert!(info.degradations.is_empty(), "{:?}", info.degradations);
-        let mut fragments = 0usize;
-        let mut rows_seen: Vec<u32> = Vec::new();
-        for page in &pages {
-            for b in &page.blocks {
-                let LayoutBlock::Table(tb) = b else { continue };
+        let faces = FaceMap::new();
+        for copies in [true, false] {
+            let mut fragments = 0usize;
+            let mut rows_seen: Vec<u32> = Vec::new();
+            for tb in pages.iter().flat_map(|p| &p.blocks) {
+                let LayoutBlock::Table(tb) = tb else { continue };
                 fragments += 1;
                 assert!(tb.rows[0].header, "every fragment opens with the header");
                 let mut out = Vec::new();
-                collect_table_line_geom(tb, 1, 0.0, 0.0, &FaceMap::new(), &mut out);
+                let asked = TableLines {
+                    copies,
+                    ..TableLines::of(&faces)
+                };
+                collect_table_line_geom(tb, 1, (0.0, 0.0), asked, &mut out);
                 for g in &out {
                     match g.path.steps.get(1) {
                         Some(BridgePathStep::Cell { row, .. }) => rows_seen.push(*row),
@@ -34373,15 +34349,15 @@ mod tests {
                     }
                 }
             }
+            assert!(fragments >= 3, "120 rows span several pages ({fragments})");
+            let body: Vec<u32> = rows_seen.iter().copied().filter(|&r| r != 0).collect();
+            assert_eq!(body, (1..=120).collect::<Vec<u32>>());
+            assert_eq!(
+                rows_seen.iter().filter(|&&r| r == 0).count(),
+                if copies { fragments } else { 1 },
+                "all header lines map to model row 0"
+            );
         }
-        assert!(fragments >= 3, "120 rows span several pages ({fragments})");
-        let body: Vec<u32> = rows_seen.iter().copied().filter(|&r| r != 0).collect();
-        assert_eq!(body, (1..=120).collect::<Vec<u32>>());
-        assert_eq!(
-            rows_seen.iter().filter(|&&r| r == 0).count(),
-            fragments,
-            "one header line per fragment, all mapped to model row 0"
-        );
     }
 
     /// Recorded on the pre-#87 adapter via `--nocapture`. Issue #329 — the
@@ -37963,6 +37939,8 @@ mod table_place_tests;
 /// Issue #1053 — cells merged over several rows.
 #[cfg(test)]
 mod merged_cell_layout_tests;
+#[cfg(test)]
+mod table_page_break_tests;
 
 /// Issue #558 — the default character style formats runs naming none
 /// (spans, the paragraph mark, the caret read-back, layout).
@@ -39629,6 +39607,8 @@ mod table_markup_tests;
 
 #[cfg(test)]
 mod geometry_window_tests;
+#[cfg(test)]
+mod vertical_walk_tests;
 
 /// Issue #1261 — the switch of the formatting marks.
 #[cfg(test)]

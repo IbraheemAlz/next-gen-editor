@@ -1487,6 +1487,9 @@ pub struct TableRowBox {
     /// flag. The layout pass also sets it for `<w:trHeight
     /// w:hRule="exact">` rows: an exact-height row never breaks.
     pub cant_split: bool,
+    /// Issue #156 — the row stays on the page of the next one: its first
+    /// paragraph says "Keep with next".
+    pub keep_next: bool,
     /// Issue #91 — index of the model row (`engine::Table::rows`) this
     /// box renders. Equal to the row's position in an unsplit table; a
     /// continuation fragment re-bases its rows and a repeated header
@@ -1600,6 +1603,15 @@ pub struct TableCellBox {
     /// Issue #1061 — its text is turned: `content` lies in a space of its own
     /// ([`Self::content_transform`]).
     pub turn: Option<crate::cell_turn::CellTurn>,
+}
+
+impl TableBox {
+    /// The rows without the copies of heading rows a page repeats. Word locks
+    /// those (a heading row is changed on the first page of its table), so no
+    /// caret, click or selection knows them (issue #1072).
+    pub fn own_rows(&self) -> impl DoubleEndedIterator<Item = &TableRowBox> + Clone {
+        self.rows.iter().filter(|r| !r.repeated)
+    }
 }
 
 impl TableRowBox {

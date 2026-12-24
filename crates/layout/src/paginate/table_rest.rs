@@ -81,7 +81,8 @@ impl Paginator<'_> {
     /// Give the table in the flow the rows its next page may ask about: more
     /// than fit any page of the section, and behind them one more group of
     /// rows that merges tie together. So whatever the page takes, something
-    /// goes on, and the last group is whole.
+    /// goes on, and the last group is whole. Rows that keep with the next one
+    /// (issue #156) come up to the one that does not, or a page of them.
     pub(super) fn next_rows(&mut self, t: &mut TableBox) {
         if self.rest.is_empty() {
             return;
@@ -89,17 +90,19 @@ impl Paginator<'_> {
         let page = self.geometry.content_height() + 1.0;
         let mut height: f32 = t.rows.iter().map(|r| r.size.height).sum();
         let mut behind = false;
+        let mut keeps = t.rows.last().is_some_and(|r| r.keep_next);
         while let Some(next) = self.rest.rows.last() {
             if !next.cells.facts().continues_merge {
                 if behind {
                     break;
                 }
-                behind = height > page;
+                behind = height > page && (!keeps || height > 2.0 * page);
             }
             let Some(row) = self.rest.next() else {
                 break;
             };
             height += row.size.height;
+            keeps = row.keep_next;
             t.rows.push(row);
         }
         t.size.height = restack_rows(&mut t.rows);

@@ -19,7 +19,7 @@ use line_columns::LineColumn;
 use std::ops::Range;
 
 /// Lines whose distances differ by less than this count as equally far
-/// ([`line_columns::next_line`] lets the sticky x decide between them).
+/// ([`next_line`] lets the sticky x decide between them).
 const EQUALLY_FAR_PX: f32 = 1.0;
 
 #[cfg(test)]
@@ -101,7 +101,7 @@ impl Engine {
     }
 
     /// The lines an Up / Down press from the line `caret` is on can land on
-    /// ([`line_columns::vertical_target`]).
+    /// ([`vertical_target`]).
     pub(super) fn geometry_beside_caret(
         &self,
         caret: &BridgeLogicalPos,
@@ -129,7 +129,7 @@ impl Engine {
             |lines| {
                 let cur = caret_line(lines, caret, hint)?;
                 /* Not the way out of a table: it looks at both sides. */
-                let to = line_columns::next_line(lines, cur, ideal, going_up)?;
+                let to = next_line(lines, cur, ideal, going_up)?;
                 /* The columns of the caret's page come before any other
                 page, wherever on it they end. */
                 Some(match to.column.page() == cur.column.page() {
@@ -329,6 +329,7 @@ impl Engine {
                             width: band.width,
                             claim: claims.get(i).copied().unwrap_or(NO_CLAIM),
                             cells: &[],
+                            blanks: &[],
                         },
                         &engine_to_bridge_path(path.clone()),
                         &self.fonts,
@@ -339,9 +340,11 @@ impl Engine {
                     collect_table_line_geom(
                         table_box,
                         path.last_block_index().unwrap_or(0),
-                        content_x + table_box.origin.x,
-                        content_y + table_box.origin.y,
-                        &self.fonts,
+                        (
+                            content_x + table_box.origin.x,
+                            content_y + table_box.origin.y,
+                        ),
+                        TableLines::of(&self.fonts),
                         out,
                     );
                 }
