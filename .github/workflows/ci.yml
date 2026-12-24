@@ -330,8 +330,8 @@ jobs:
     # every harness that failed. The job still never blocks the workflow.
     continue-on-error: true
     # Bound the runtime — visual-diff alone runs in ~1 min on a clean
-    # runner, pdf-validate (issue #258) under 15 s more (measured ~9 s
-    # locally: 6 tier-a documents, browser export + structural checks),
+    # runner, pdf-validate (issues #258 / #322) about 20 s more for each of
+    # its three profiles (10 tier-a documents, browser export + checks),
     # plus (issue #393) the veraPDF install (cached after the first run;
     # ~30 s cold) and the browserless `--native` pass. The 12-min cap
     # catches dev-server boot stalls without letting the whole job burn
@@ -505,13 +505,15 @@ jobs:
       - name: Run pdf-validate harness
         id: pdf-validate
         continue-on-error: true
-        # Issue #258 — the tier-a corpus (6 documents: TOC leaders, inline
-        # images, a bordered/shaded table, justified Arabic Kashida,
-        # footnotes + endnotes, a text box) exported through the real
-        # engine and checked for the PDF/A-1b structural markers
-        # `crates/format-pdf` must emit, then (issue #393) validated by
-        # the real veraPDF installed above - `--strict` makes a missing
-        # veraPDF a failure instead of a silent skip. The job stays
+        # Issues #258 / #322 — the tier-a corpus (10 documents: TOC leaders,
+        # pictures of six formats, one in printing colours, a table with
+        # borders and one from right to left, justified Arabic Kashida, notes,
+        # a text box, a floating picture, sections with their own bands)
+        # exported through the real engine as PDF/A-1b, PDF/A-2u and PDF/X-3,
+        # checked for the structural markers `crates/format-pdf` must emit,
+        # then (issue #393) validated by the real veraPDF installed above (it
+        # knows no PDF/X) - `--strict` makes a missing veraPDF a failure
+        # instead of a silent skip. The job stays
         # non-blocking regardless (see the job header); issue #698 makes a
         # failure loud (annotation + summary) and the harness itself refuses
         # to fall back to the seeded document when `CI` is set and the
@@ -519,15 +521,19 @@ jobs:
         #
         # Issues #470 / #486 - see the visual-diff step: the harness boots
         # (and stops) its own Vite through `ensureDevServer`; no server or
-        # `URL` pin here, and the boot is inside the 60 s `timeout`.
+        # `URL` pin here, and the boot is inside the 60 s `timeout` of a profile.
         run: |
           set +e -u -o pipefail
           LOG="$RUNNER_TEMP/pdf-validate.log"
-          timeout 60 node tools/pdf-validate/run.mjs --corpus tier-a --profile 1b --strict 2>&1 | tee "$LOG"
-          PV=${PIPESTATUS[0]}
-          echo "pdf-validate exit=$PV"
-          if [ "$PV" -ne 0 ]; then
-            node tools/lib/ci-report.mjs failed pdf-validate "tier-a / PDF/A-1b exit $PV" "$LOG"
+          BAD=""
+          for profile in 1b 2u x3; do
+            timeout 60 node tools/pdf-validate/run.mjs --corpus tier-a --profile "$profile" --strict 2>&1 | tee -a "$LOG"
+            PV=${PIPESTATUS[0]}
+            echo "pdf-validate $profile exit=$PV"
+            [ "$PV" -eq 0 ] || BAD="$BAD $profile (exit $PV)"
+          done
+          if [ -n "$BAD" ]; then
+            node tools/lib/ci-report.mjs failed pdf-validate "tier-a:$BAD" "$LOG"
             exit 1
           fi
 

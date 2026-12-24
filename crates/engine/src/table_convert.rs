@@ -189,9 +189,27 @@ fn take_out(item: &mut Paragraph, ids: &HashSet<u32>, around: &mut BodyPassthrou
     }
 }
 
+impl Table {
+    /// A table like this one that has only `rows` of it; the envelopes around
+    /// it are the caller's.
+    pub(crate) fn with_rows(&self, rows: Vector<TableRow>) -> Self {
+        let mut part = Self {
+            grid: self.grid.clone(),
+            props: self.props.clone(),
+            rows,
+            dirty: true,
+            source_xml: None,
+            body_xml: None,
+            source_markup: self.source_markup.clone(),
+        };
+        part.heal_orphan_continuations();
+        part
+    }
+}
+
 /// Whether a content control around rows holds some of rows `from ..= to` and
 /// others as well.
-fn control_crosses(rows: &Vector<TableRow>, from: usize, to: usize) -> bool {
+pub(crate) fn control_crosses(rows: &Vector<TableRow>, from: usize, to: usize) -> bool {
     let torn = |a: usize, b: usize| a <= to && b >= from && !(from <= a && b <= to);
     let mut open: Vec<(u32, usize)> = Vec::new();
     for (r, around) in rows.iter().map(TableRow::envelope).enumerate() {
@@ -473,19 +491,7 @@ impl DocumentTree {
             lines.blocks.push(Block::Paragraph(self.new_paragraph()));
         }
         let text = lines.blocks.len() as u32;
-        let part = |rows: Vector<TableRow>| {
-            let mut part = Table {
-                grid: table.grid.clone(),
-                props: table.props.clone(),
-                rows,
-                dirty: true,
-                source_xml: None,
-                body_xml: None,
-                source_markup: table.source_markup.clone(),
-            };
-            part.heal_orphan_continuations();
-            Block::Table(part)
-        };
+        let part = |rows: Vector<TableRow>| Block::Table(table.with_rows(rows));
         let mut blocks = Vec::with_capacity(lines.blocks.len() + 2);
         if from > 0 {
             blocks.push(part(table.rows.part(0..from)));
@@ -544,7 +550,7 @@ impl DocumentTree {
     /// `blocks` instead of the `removed` ones at `at` of `container`, with
     /// the envelopes around those on them already. `moved` says where a
     /// position in one of those is now; the ends of comments follow it.
-    fn with_run_replaced(
+    pub(crate) fn with_run_replaced(
         &self,
         container: &[PathStep],
         at: u32,

@@ -64,6 +64,15 @@ pub enum DrawingItem {
     /// Issue #942 — a shadow: fills of one colour, the largest first, whose
     /// transparencies add up to its soft edge.
     Shadow(Vec<Arc<PathItem>>),
+    /// Issue #1372 — a line with square ends on `[x, y, width, height]`. On a
+    /// screen it covers whole pixels ([`crate::BorderUnits::line`]) like the
+    /// lines of a table; elsewhere it is its [`rule_path`].
+    Rule([f32; 4], [u8; 4]),
+}
+
+/// A [`DrawingItem::Rule`] as the path it covers.
+pub fn rule_path([x, y, w, h]: [f32; 4], color: [u8; 4]) -> PathItem {
+    PathItem::filled(crate::VectorPath::rect(x, y, w, h), color)
 }
 
 /// A picture inside a drawing (`<pic:pic>` in a group).

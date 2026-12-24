@@ -128,25 +128,23 @@ fn blank_places_are_counted_per_kind() {
     );
 }
 
-/// Issue #849 - what is printed is an ordinary PDF: no output intent, so a
-/// CMYK picture reaches the paper. The archival profile leaves it out and
-/// says so.
+/// Issues #849 / #192 - a photo in the inks of a printing house (CMYK) is on
+/// the paper and in every kind of PDF, with nothing to say about it.
 #[test]
-fn a_cmyk_picture_is_printed_and_noted_by_a_conforming_export() {
+fn a_cmyk_picture_is_in_every_kind_of_pdf() {
     let cmyk = test_images::jpeg(16, 8, 4);
     let mut e = tests::test_engine_with_doc(doc_with("x", vec![blob("image/jpeg", cmyk.clone())]));
-    let holds = |pdf: &[u8]| pdf.windows(cmyk.len()).any(|w| w == cmyk);
-
-    let (printed, _, notes) = export(&mut e, PdfConformance::Plain);
-    assert_eq!(notes, vec![], "nothing is missing from the paper");
-    assert!(holds(&printed), "the picture is in the printed PDF");
-
-    let (archived, _, notes) = export(&mut e, PdfConformance::A1b);
-    assert_eq!(
-        notes,
-        vec![note(ExportNoteKind::PictureEncodingUnsupported, 1, &[])]
-    );
-    assert!(!holds(&archived));
+    for conformance in [
+        PdfConformance::Plain,
+        PdfConformance::A1b,
+        PdfConformance::A2u,
+        PdfConformance::X3,
+    ] {
+        let (pdf, _, notes) = export(&mut e, conformance);
+        assert_eq!(notes, vec![], "{conformance:?}");
+        let holds = pdf.windows(cmyk.len()).any(|w| w == cmyk);
+        assert!(holds, "{conformance:?}: the picture is missing");
+    }
 }
 
 /// The accessible export's own warning: a picture without alternative

@@ -5936,8 +5936,11 @@ fn write_docx_parts(
                 .extend(rows.iter().map(|row| NewRel {
                     id: row.id.as_str().into(),
                     rel_type: fam(&row.rel_type),
-                    target: crate::media_plan::target_from(&part_name, &row.entry).into(),
-                    external: false,
+                    target: match row.external {
+                        true => row.entry.as_str().into(),
+                        false => crate::media_plan::target_from(&part_name, &row.entry).into(),
+                    },
+                    external: row.external,
                     named: true,
                 }));
         }

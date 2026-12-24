@@ -97,6 +97,10 @@ paths:
   write and read it; `clipboard/filter.rs` says what markup may come in. Pasted markup names PART names, never
   relationship ids. Two objects never share a chart or diagram part: a cut one keeps its part, a copied chart
   gets its own, a copy of SmartArt or OLE is refused and told (`PictureSkipReason::Drawing`).
+- **The address of a linked picture stays in the page (#225, #1236).** Only `own_html` has it, and a paste looks for the
+  SAME address among the rows of its own document (`Package::linked_pictures`) and names that row
+  (`/word/document.xml#rId7`), which a save turns into a row of the part the picture stands in (`PlannedRow::external`).
+  No such row: it stays out, told as `LinkedFile`. So nothing a page writes becomes an address for Word to open.
 - **A paste goes into the story being edited** (`HtmlTarget::landing_in`), and `PastePlace` is the one list of what
   a story cannot hold: in a note and in a text box everything stands in the line (`clipboard/filter.rs` `in_line`),
   a text box there and a shape in a text box become their text, told as `PictureSkipReason::TextBox` / `Drawing`.

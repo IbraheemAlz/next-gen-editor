@@ -85,10 +85,20 @@ impl Leaving {
         if let Some(mark) = para.mark_style.as_deref_mut() {
             left |= self.text(mark);
         }
-        for was in para.revisions.iter_mut().chain(&mut para.mark_revisions) {
-            if let Some(was) = &mut was.prev_attrs {
-                left |= self.text(was);
+        /* The bytes a record was read from name the style too. A mark has none:
+        its record is written from the model. */
+        let mut renamed = Vec::new();
+        for was in &mut para.revisions {
+            if was.prev_attrs.as_mut().is_some_and(|was| self.text(was)) {
+                renamed.push((was.start, was.end));
             }
+        }
+        for (start, end) in renamed {
+            crate::revisions::drop_format_change_records(para, start, end);
+            left = true;
+        }
+        for was in &mut para.mark_revisions {
+            left |= was.prev_attrs.as_mut().is_some_and(|was| self.text(was));
         }
         left
     }
