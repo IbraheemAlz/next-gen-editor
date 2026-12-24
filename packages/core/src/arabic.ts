@@ -597,6 +597,7 @@ export const ARABIC: Words = {
         'المسطرة فوق الصفحة: المسافات البادئة وعلامات الجدولة',
     Ruler: 'المسطرة',
     'Formatting Marks': 'علامات التنسيق',
+    'Show or hide the formatting marks': 'إظهار علامات التنسيق أو إخفاؤها',
     'Breaks, spaces, tabs and paragraph ends on the page; never printed':
         'الفواصل والمسافات وعلامات الجدولة ونهايات الفقرات على الصفحة؛ ولا تُطبع أبدًا',
     Light: 'فاتح',
