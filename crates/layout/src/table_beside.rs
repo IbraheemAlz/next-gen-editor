@@ -103,7 +103,7 @@ impl SideTable {
             FloatOffsetPx::Px(y) => y,
             _ => 0.0,
         };
-        self.place.by_text().then(|| y + self.table.size.height)
+        self.place.by_text().then_some(y + self.table.size.height)
     }
 }
 

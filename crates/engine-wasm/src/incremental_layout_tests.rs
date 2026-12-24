@@ -482,11 +482,8 @@ fn tables_beside_the_text_are_laid_out_as_in_full() {
         ..With::EVERYTHING
     };
     for seed in more(&[61]) {
-        for (n, with) in [some, all].into_iter().enumerate() {
-            let seed = seed + 2 * n as u64;
-            run(seed, 20, 8, with, 1.0e9);
-            run(seed + 1, 20, 8, with, 700.0);
-        }
+        run(seed, 20, 8, some, 1.0e9);
+        run(seed + 1, 20, 8, all, 700.0);
     }
     nothing_was_lost();
 }

@@ -5,9 +5,8 @@
 //! The paginator puts it on that one's page (`layout::table_beside`), where it
 //! is a block like any other.
 //!
-//! In the flow, as if the file said nothing of a place, stay:
-//! * a table higher than the text of a page: its rows go from page to page
-//!   (Word lets one beside the text do that too: #1351);
+//! In the flow, as if the file said nothing of a place, stay (#1364):
+//! * a table higher than the text of a page: its rows go from page to page;
 //! * one with notes in its cells: they are reserved with the lines of the flow;
 //! * one no paragraph of its section comes behind (an ordinary table is in
 //!   between), or one that parts two paragraphs of one border box;

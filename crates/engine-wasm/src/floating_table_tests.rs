@@ -296,6 +296,43 @@ fn tables_that_may_not_overlap_stand_below_each_other() {
     near(b[1], a[3]);
 }
 
+/// A form of many files: tables as wide as the text, an empty paragraph behind
+/// each. The empty line finds no room beside its table and goes below it, and
+/// the next table with it.
+#[test]
+fn an_empty_paragraph_goes_below_a_table_as_wide_as_the_text() {
+    let place = placed(concat!(
+        r#"w:leftFromText="180" w:rightFromText="180" w:vertAnchor="text" "#,
+        r#"w:horzAnchor="margin" w:tblpXSpec="center" w:tblpY="1""#
+    ));
+    let wide = |rows: usize| {
+        let narrow = table(&place, "", rows);
+        let cells = narrow.replace(r#""2000""#, r#""4500""#);
+        cells.replace(r#""4000""#, r#""9000""#)
+    };
+    for bidi in ["", "<w:pPr><w:bidi/></w:pPr>"] {
+        let empty = format!("<w:p>{bidi}</w:p>");
+        let body = format!("{}{empty}{}{empty}{}", wide(3), wide(2), paragraph("below"));
+        let page = pages_of(&open(&body)).remove(0);
+        let t = tables(&page);
+        assert_eq!(t.len(), 2);
+        let l = lines(&page);
+        assert!(l[0][1] >= t[0][3] - 0.5, "the first empty line {l:?} {t:?}");
+        assert!(t[1][1] >= l[0][1] - 0.5, "the second table {l:?} {t:?}");
+        assert!(
+            l[1][1] >= t[1][3] - 0.5,
+            "the second empty line {l:?} {t:?}"
+        );
+        assert!(l[2][1] >= l[1][3] - 0.5, "the text {l:?} {t:?}");
+    }
+    /* Beside a narrow one it stays, next to it. */
+    let body = format!("{}<w:p/>{}", table(&place, "", 3), paragraph("below"));
+    let page = pages_of(&open(&body)).remove(0);
+    let (t, l) = (tables(&page)[0], lines(&page));
+    near(l[0][1], t[1]);
+    assert!(l[0][2] <= t[0] || l[0][0] >= t[2], "{l:?} {t:?}");
+}
+
 /// A table of the flow begins below one it would lie over.
 #[test]
 fn a_table_in_the_flow_begins_below_it() {
