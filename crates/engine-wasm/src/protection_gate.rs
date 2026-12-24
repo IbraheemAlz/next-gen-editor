@@ -28,9 +28,10 @@
 //!   - while a header / footer / note / text-box story is active, a class
 //!     passes only by [`bridge::ProtectionClass::admitted_in_story_by`]:
 //!     `trackedChanges` admits text edits and run formatting (recorded there
-//!     too, issue #368), every other mode refuses every non-exempt command
-//!     (story content is never form content, and comments live in the
-//!     body).
+//!     too, issue #368), and a comment answers to the mode as in the body
+//!     (it is named by its id, issue #1166; a NEW one is refused by the
+//!     story gate). Everything else non-exempt is refused: story content is
+//!     never form content.
 //!
 //! The gate is the engine-side truth; the shell badges the mode
 //! (`SelectionChanged.protection`) and toasts the refusal.

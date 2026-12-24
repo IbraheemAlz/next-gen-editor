@@ -896,6 +896,10 @@ export interface EditorCommands {
         text: string,
         author: string,
     ): Promise<Event>;
+    /** Issue #1180 — replaces the text of a comment or a reply, one
+     *  paragraph per line; author, date, place and thread stay. One undo
+     *  step, none when it says that already. */
+    editComment(id: number, text: string): Promise<Event>;
 
     /* Styles (Sprint 12 #11). Dispatches `APPLY_STYLE` — the engine
      * sets `<w:pStyle>` and cascades the style's `<w:pPr>`; the text
@@ -1560,6 +1564,7 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                 text,
                 author,
             }),
+        editComment: (id, text) => dispatch({ type: 'EDIT_COMMENT', id, text }),
         /* Issue #748 — no explicit range: the ENGINE binds its live
            selection (never the mirror, which lags a keystroke). */
         applyStyle: (styleId, range) =>

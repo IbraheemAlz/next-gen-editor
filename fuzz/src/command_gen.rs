@@ -2516,6 +2516,7 @@ classify_variants! {
     SortParagraphs { .. } => true, // gen_table_command (#921)
     GetTextFields { .. } => false,
     GoToNote => true, // gen_note_command (#133)
+    EditComment { .. } => false,
 }
 
 thread_local! {
@@ -3318,7 +3319,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 174;
+        const EXPECTED_VARIANT_COUNT: usize = 175;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,
