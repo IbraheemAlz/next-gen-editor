@@ -496,7 +496,7 @@ fn linked(text: &str) -> Block {
             start: 0,
             end: text.len() as u32,
             target: "https://example.com/a".into(),
-            attrs: Vec::new(),
+            ..Default::default()
         }],
         ..Paragraph::default()
     })

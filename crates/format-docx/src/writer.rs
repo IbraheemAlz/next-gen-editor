@@ -115,7 +115,7 @@ mod wrapper_sides;
 mod comments;
 
 use change_tags::ChangeTags;
-use links::{LinkIds, any_paragraph, has_external_link, open_hyperlink};
+use links::{LinkIds, any_paragraph, has_link_row, open_hyperlink};
 use roots::RootAttrs;
 
 /// Standard OOXML document namespace boilerplate (matches what Word emits).
@@ -171,7 +171,7 @@ fn paragraph_has_image(p: &Paragraph) -> bool {
 /// or the trailing body section) references a header/footer part. The
 /// emitted `<w:headerReference r:id>` needs `xmlns:r` at the root — and
 /// so do the passthrough bytes of a CLEAN marker paragraph whose
-/// `source_xml` carries the reference, mirroring [`has_external_link`]'s
+/// `source_xml` carries the reference, mirroring [`has_link_row`]'s
 /// dirty-or-not rationale. Markers are top-level-only, so no cell
 /// descent.
 fn doc_has_section_hf_refs(doc: &DocumentTree) -> bool {
@@ -2241,7 +2241,7 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
     hyperlink open emits *before* the revision open at any shared
     boundary and the hyperlink close emits *after* the revision close —
     the reverse of the field/revision relationship above. */
-    let mut sorted_hyperlinks: Vec<&Hyperlink> = para.hyperlinks.iter().collect();
+    let mut sorted_hyperlinks: Vec<&Hyperlink> = links::link_elements(para).collect();
     engine::sort::by(&mut sorted_hyperlinks, |a, b| {
         a.start.cmp(&b.start).then(b.end.cmp(&a.end))
     });
@@ -2458,7 +2458,10 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
         {
             match form_field_xml(obj, in_del) {
                 Some(runs) => out.push_str(&runs),
-                None => emit_inline_object(obj, &style_at(lo), src, out, hyperlink_rel_map),
+                None => {
+                    let own_link = links::own_link_row(para, obj.at, hyperlink_rel_map);
+                    emit_inline_object(obj, &style_at(lo), src, out, hyperlink_rel_map, own_link);
+                }
             }
             /* Skip to the byte after the anchor's UTF-8 length — the
             object consumes the full anchor character. The cut set
@@ -2655,9 +2658,7 @@ fn wrapping_revisions(para: &Paragraph) -> Vec<Revision> {
     if !para.revisions.iter().any(|r| r.kind.wraps_text()) {
         return Vec::new();
     }
-    let mut edges: Vec<u32> = para
-        .hyperlinks
-        .iter()
+    let mut edges: Vec<u32> = links::link_elements(para)
         .filter(|h| h.start < h.end)
         .flat_map(|h| [h.start, h.end])
         .collect();
@@ -2692,8 +2693,7 @@ fn wrapping_revisions(para: &Paragraph) -> Vec<Revision> {
 fn wrapper_ranges(para: &Paragraph) -> Vec<(usize, usize)> {
     let len = para.text.len();
     let clamp = |a: u32, b: u32| ((a as usize).min(len), (b as usize).min(len));
-    para.hyperlinks
-        .iter()
+    links::link_elements(para)
         .map(|h| clamp(h.start, h.end))
         .chain(
             wrapping_revisions(para)
@@ -3245,7 +3245,7 @@ fn simple_field_nests(f: &Field, para: &Paragraph) -> bool {
     let outer_ok = |ws: u32, we: u32| {
         ws >= we || we <= fs || ws >= fe || (ws <= fs && fe <= we) || (fs < ws && we < fe)
     };
-    para.hyperlinks.iter().all(|h| outer_ok(h.start, h.end))
+    links::link_elements(para).all(|h| outer_ok(h.start, h.end))
         && para
             .revisions
             .iter()
@@ -3338,13 +3338,20 @@ fn run_leaf_element(ch: char) -> Option<&'static str> {
 /// anchor for `InlineObject` in a paragraph's `text`).
 const OBJECT_REPLACE_UTF8: &str = "\u{FFFC}";
 
+/// `own_link`: the relationship and the address of the link the object has
+/// itself (issue #894); its bytes are written to say so.
 fn emit_inline_object(
     obj: &InlineObject,
     style: &SpanStyle,
     src: Option<RunSource<'_>>,
     out: &mut String,
     hyperlink_rel_map: &LinkIds,
+    own_link: Option<(&str, &str)>,
 ) {
+    let linked = |xml: Cow<'_, str>| {
+        let changed = own_link.and_then(|(row, address)| engine::with_link_row(&xml, row, address));
+        changed.unwrap_or_else(|| xml.into_owned())
+    };
     match &obj.kind {
         /* Issue #83 — a text box re-emits its container: verbatim when
         clean, story-regenerated when dirty, synthesized when engine-
@@ -3402,7 +3409,7 @@ fn emit_inline_object(
                 && current(bytes)
             {
                 open_source_run(style, src, out);
-                out.push_str(&String::from_utf8_lossy(bytes));
+                out.push_str(&linked(String::from_utf8_lossy(bytes)));
                 out.push_str("</w:r>");
                 return;
             }
@@ -3417,7 +3424,7 @@ fn emit_inline_object(
                 .filter(|p| current(p.as_bytes()))
             {
                 open_source_run(style, src, out);
-                out.push_str(&patched);
+                out.push_str(&linked(patched.into()));
                 out.push_str("</w:r>");
                 return;
             }
@@ -3440,7 +3447,7 @@ fn emit_inline_object(
                 if let Some(xml) = xml {
                     open_source_run(style, src, out);
                     let start = out.len();
-                    out.push_str(&xml);
+                    out.push_str(&linked(xml.into()));
                     drawing_ids::mint(obj, out, start);
                     out.push_str("</w:r>");
                 }
@@ -3455,7 +3462,7 @@ fn emit_inline_object(
             }
             /* Issue #896 — a drawing made here says what the picture said
             about itself before: its description, the decorative mark. */
-            let doc_pr = obj.doc_pr_xml();
+            let doc_pr = linked(obj.doc_pr_xml());
             let doc_pr = fam(&doc_pr);
             let size = (*width_emu, *height_emu);
             let start = out.len();
@@ -3577,7 +3584,7 @@ pub(crate) fn object_runs(
         },
     );
     let mut out = String::new();
-    emit_inline_object(object, &SpanStyle::default(), None, &mut out, &ids);
+    emit_inline_object(object, &SpanStyle::default(), None, &mut out, &ids, None);
     let addresses = rows
         .into_iter()
         .map(|r| (r.id.into_owned(), r.target.into_owned()));
@@ -4726,7 +4733,7 @@ fn build_document_xml_with_root(
     }
     let root_attrs = root_attrs.as_slice();
     let has_images = has_text_box || any_paragraph(&top, &paragraph_has_image);
-    let has_rels = any_paragraph(&top, &has_external_link) || doc_has_section_hf_refs(doc);
+    let has_rels = any_paragraph(&top, &has_link_row) || doc_has_section_hf_refs(doc);
     /* Issue #112 — a document read from `.docx` carries its source
     prolog, root start tag, `<w:body>` tag and tail on the tree; re-emit
     them verbatim (adding only a binding the body actually USES that the
@@ -6373,7 +6380,7 @@ fn build_hf_xml(
     needs `wps` (as in the main part). */
     let has_image = any_paragraph(blocks, &paragraph_has_image)
         || crate::parts::textbox::blocks_have_text_box(blocks);
-    let has_link = any_paragraph(blocks, &has_external_link);
+    let has_link = any_paragraph(blocks, &has_link_row);
     let tag = if header { "w:hdr" } else { "w:ftr" };
     let mut out = String::with_capacity(512);
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n");
@@ -6444,7 +6451,7 @@ fn build_notes_xml(
         .iter()
         .any(|(_, s)| crate::parts::textbox::blocks_have_text_box(&s.body));
     let has_image = has_text_box || any_paragraph(bodies(), &paragraph_has_image);
-    let has_link = any_paragraph(bodies(), &has_external_link);
+    let has_link = any_paragraph(bodies(), &has_link_row);
     let mut out = String::with_capacity(1024);
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n");
     out.push('<');

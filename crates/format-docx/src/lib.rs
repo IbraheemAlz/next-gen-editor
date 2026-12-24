@@ -20,6 +20,9 @@
 mod builtin_table_styles_tests;
 mod clipboard;
 pub mod error;
+/// Issue #191 — crop, rotation and flips through read, save, resize, drag.
+#[cfg(test)]
+mod external_picture_tests;
 mod gone_parts;
 mod media_plan;
 pub mod opc;
@@ -34,9 +37,10 @@ mod page_theme_color_tests;
 #[cfg(test)]
 mod part_scope_tests;
 pub mod parts;
-/// Issue #191 — crop, rotation and flips through read, save, resize, drag.
 #[cfg(test)]
 mod picture_framing_tests;
+#[cfg(test)]
+mod picture_parts_tests;
 /// Issue #934 — a picture watermark set here.
 #[cfg(test)]
 mod picture_watermark_tests;

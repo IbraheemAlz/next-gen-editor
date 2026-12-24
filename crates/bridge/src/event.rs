@@ -653,8 +653,10 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         replaced: Option<ReplaceReport>,
-        /// Issue #846 — the link the collapsed caret touches (its text or
-        /// either end). Additive: skipped on the wire when there is none.
+        /// Issue #846 — the link or cross-reference the collapsed caret
+        /// touches (its text or either end), or the selected picture is in
+        /// or has itself (issue #894). Additive: skipped on the wire when
+        /// there is none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         link_at_caret: Option<LinkInfo>,
@@ -856,10 +858,15 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         text: Option<String>,
+        /// Issue #1035 — no link to edit, but the cross-reference the caret
+        /// is in: it can be followed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        reference: Option<LinkInfo>,
     },
 
     /// Issue #149 — reply to [`crate::Command::ResolveLinkAtPoint`]; no
-    /// `link` when the point is on none.
+    /// `link` when the point is on none (nor on a cross-reference, #1035).
     LinkTarget {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
@@ -1231,7 +1238,8 @@ pub struct NoteTip {
     pub rect: Option<Rect>,
 }
 
-/// Issues #846 / #149 — one link of the document.
+/// Issues #846 / #149 / #1035 — one link of the document, or a
+/// cross-reference that can be followed like one.
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq)]
 pub struct LinkInfo {
     /// Its paragraph, in the story the link is in.
@@ -1246,11 +1254,18 @@ pub struct LinkInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub tooltip: Option<String>,
-    /// The part of the link on the line of the caret or the pointer, in
-    /// absolute document device px (as `SelectionChanged.rects`).
+    /// The part of the link on the line of the caret or the pointer, or the
+    /// selected or floating picture that has it, in absolute document device
+    /// px (as `SelectionChanged.rects`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub rect: Option<Rect>,
+    /// Issue #1035 — a cross-reference: it is followed like a link, but its
+    /// field decides what it says and where it leads, so no link command
+    /// changes it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[tsify(optional)]
+    pub reference: bool,
 }
 
 /// Issue #149 — what following a link does.

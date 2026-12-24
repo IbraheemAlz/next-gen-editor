@@ -32,7 +32,7 @@ use crate::html_list_read::{
 use crate::html_note::{self, NoteTexts};
 pub use crate::html_note::{CopiedNote, PastedNote};
 use crate::html_object::{self, ObjectReader, ObjectWriter, Objects};
-use crate::html_para::{MsoList, PStyle, STYLE_NAME, declared_direction, implied_mark};
+use crate::html_para::{Dir, MsoList, PStyle, STYLE_NAME, declared_direction, implied_mark};
 use crate::html_para_look::{Standing, push_look};
 use crate::html_reader::{MAX_READ_AGAIN, Source, read_html};
 use crate::html_run::push_mark;
@@ -1957,9 +1957,8 @@ pub struct HtmlDocument {
 /// becomes text) through the same parser the rich paste uses — paragraphs,
 /// tables, styles, `dir` / CSS `direction` on block containers. A
 /// document-level `dir` on `<body>` / `<html>` is inherited by every
-/// paragraph (table cells included) that declares none itself; an explicit
-/// `dir="auto"` paragraph inside an RTL body is indistinguishable from an
-/// undeclared one here and inherits too.
+/// paragraph (table cells included) that declares none itself, and by one of
+/// `dir="auto"` without a letter.
 pub fn from_html_document(html: &str) -> HtmlDocument {
     let direction = page_direction(html);
     /* What the page says beyond the look its document will have. */
@@ -2003,7 +2002,7 @@ fn page_direction(html: &str) -> Option<TextDirection> {
             break;
         }
     }
-    says[1].or(says[0]).flatten()
+    says[1].or(says[0]).and_then(Dir::fixed)
 }
 
 /// Give every paragraph in `block` (recursively through table cells) that
@@ -3086,8 +3085,9 @@ mod tests {
                 Some(TextDirection::Rtl),
                 Some(TextDirection::Ltr),
                 None,
-                None
-            ]
+                Some(TextDirection::Ltr),
+            ],
+            "issue #398: `auto` is that of its first letter"
         );
         assert_eq!(
             parsed[0].direct_overrides.direction,

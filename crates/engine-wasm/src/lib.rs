@@ -170,6 +170,8 @@ mod shape_layout;
 mod text_box_fit;
 mod text_box_object;
 mod text_effects;
+/// Issue #398 — the encoding of a text file.
+mod text_file;
 pub(crate) use paragraph_cache_key::paragraph_layout_key;
 /// Issue #503 (residue) - the command-boundary border stroke width guard
 /// (`2..=96` eighths of a point, Word's 1/4 pt ..= 12 pt).
@@ -3573,10 +3575,11 @@ fn apply_hyperlink_overlay(
 ) -> Vec<StyleSpan> {
     /* Issue #81 — an internal `w:anchor` link (a TOC entry) renders in
     the run's own formatting, as Word does: its look comes from the
-    paragraph / run styles, not from being a link. */
+    paragraph / run styles, not from being a link. The link of an object
+    itself (issue #894) gives nothing a look. */
     let external: Vec<engine::Hyperlink> = hyperlinks
         .iter()
-        .filter(|h| !h.target.starts_with('#'))
+        .filter(|h| !h.target.starts_with('#') && !h.in_drawing)
         .cloned()
         .collect();
     let hyperlinks = external.as_slice();
@@ -10828,29 +10831,6 @@ fn docx_name_for_legacy(name: &str) -> String {
     }
 }
 
-/// Issue #339 — decode a `.txt` / `.html` file's bytes: a UTF-8 BOM is
-/// dropped, a UTF-16 LE / BE BOM selects UTF-16, everything else is UTF-8
-/// with invalid sequences replaced by U+FFFD (no `encoding_rs` in the tree,
-/// so legacy code pages — cp1252, cp1256 — are not detected).
-fn decode_text_file(bytes: &[u8]) -> String {
-    fn utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> String {
-        let units = bytes.chunks_exact(2).map(|c| unit([c[0], c[1]]));
-        char::decode_utf16(units)
-            .map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER))
-            .collect()
-    }
-    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
-        return String::from_utf8_lossy(rest).into_owned();
-    }
-    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
-        return utf16(rest, u16::from_le_bytes);
-    }
-    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
-        return utf16(rest, u16::from_be_bytes);
-    }
-    String::from_utf8_lossy(bytes).into_owned()
-}
-
 /// Issue #339 — one paragraph per line (`\r\n`, `\n` or `\r`). A single
 /// trailing line break ends the last line rather than opening an empty
 /// paragraph (the POSIX text-file convention); an empty file is one empty
@@ -11091,7 +11071,7 @@ fn a11y_runs(
     };
     let len = para.text.len() as u32;
     let mut runs: Vec<A11yRun> = Vec::new();
-    let links = para.links();
+    let links = para.followed_links();
     let mut text_end = 0;
     let mut push = |s: u32, e: u32, style: &SpanStyle| {
         /* Issue #857 — hidden text is not read out. */
@@ -11226,7 +11206,9 @@ fn a11y_inline_marks(
                 let (name, descr) = io.image_label().unwrap_or((None, None));
                 /* Issue #859 — a chart nobody described says its kind and
                 title, not "Chart 1". */
-                let name = chart_description(&io.kind, charts).or(name);
+                let name = chart_description(&io.kind, charts)
+                    .or_else(|| io.external_picture())
+                    .or(name);
                 /* Issue #896 — a decorative one says nothing, as in the PDF. */
                 let shown = !io.is_decorative();
                 marks.push(A11ySentinelMark {
@@ -12486,7 +12468,7 @@ impl Engine {
                     /* Issue #467 — a file's control characters are
                     repaired, never refused (the user cannot retype a
                     byte): the same table as typed text. */
-                    let text = decode_text_file(&bytes);
+                    let text = text_file::read(&bytes, matches!(format, DocFormat::Html));
                     let text = engine::text_input::sanitize_input_text_lossy(&text);
                     let mut warnings = Vec::new();
                     let doc = if matches!(format, DocFormat::Html) {
@@ -18018,6 +18000,14 @@ impl Engine {
     /// only the active story's drawings are hit-testable), on the story's
     /// anchor page, tagged `story_area` + `story_rid`.
     fn image_geometry(&self) -> Result<Vec<bridge::ImageRect>, Box<Event>> {
+        self.image_geometry_on(None)
+    }
+
+    /// [`Self::image_geometry`], or of the pages `only` alone.
+    fn image_geometry_on(
+        &self,
+        only: Option<std::ops::Range<usize>>,
+    ) -> Result<Vec<bridge::ImageRect>, Box<Event>> {
         let target_y = Some(self.lazy_layout.min_target_y * self.scale());
         self.ensure_layout_snapshot(self.scale(), false, target_y)?;
         let snap_cell = self.layout_snapshot.borrow();
@@ -18055,6 +18045,10 @@ impl Engine {
         let mut out: Vec<bridge::ImageRect> = Vec::new();
         let mut page_top: f32 = 0.0;
         for (pi, page) in pages.iter().enumerate() {
+            if only.as_ref().is_some_and(|only| !only.contains(&pi)) {
+                page_top += page.size.height + gap;
+                continue;
+            }
             /* Issue #1163 — asked after every key: of the pages without a
             picture nothing is read. */
             if snap.facts[pi].pictures {
@@ -37821,9 +37815,17 @@ mod nested_table_flow_tests;
 #[cfg(test)]
 mod insert_table_at_caret_tests;
 
+/// Issue #225 — pictures whose file is not in the document.
+#[cfg(test)]
+mod external_picture_tests;
+/// Issue #1035 — following a cross-reference.
+#[cfg(test)]
+mod follow_reference_tests;
 /// Issues #846 / #149 / #850 — links and the document's outline.
 #[cfg(test)]
 mod link_tests;
+#[cfg(test)]
+mod picture_link_tests;
 
 /// Issue #919 — cell margins.
 #[cfg(test)]
