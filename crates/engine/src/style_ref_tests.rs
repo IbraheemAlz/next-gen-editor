@@ -318,3 +318,19 @@ fn what_nobody_sees_is_no_title() {
         .expect("a paragraph");
     assert_eq!(updated(&with_field(&doc, 2, "STYLEREF 1"), 2), NO_TEXT);
 }
+
+/// Issue #1414 — each spelling of a name has a list of all texts of the style.
+#[test]
+fn many_spellings_of_a_name_make_some_lists() {
+    let codes: Vec<String> = (0..100)
+        .map(|i| format!("STYLEREF \"Heading1,x{i}\""))
+        .collect();
+    let codes: Vec<&str> = codes.iter().map(String::as_str).collect();
+    let texts = asked(&with_header(numbered_chapters(), &codes)).expect("a header asks");
+    assert_eq!(texts.lists.len(), MAX_LISTS);
+    assert_eq!(
+        texts.codes().len(),
+        MAX_LISTS,
+        "the others keep their result"
+    );
+}

@@ -357,6 +357,13 @@ fn band_codes(doc: &DocumentTree) -> Vec<StyleRef> {
     out
 }
 
+/// Issue #1414 — for how many spellings of a style's name the texts of the
+/// document are listed. A list has every paragraph of the style, and `Normal,1`,
+/// `Normal,2` ... name the same one: 5,300 fields in a header, 15 KB of a file,
+/// took 2 GB. A field behind them keeps the result it has in the file, as one
+/// that names an unknown style does. No header names 64 styles.
+const MAX_LISTS: usize = 64;
+
 impl StyledTexts {
     /// `None` when no page of `doc`, whose `sections` they are, asks for any.
     pub fn of_pages(doc: &DocumentTree, sections: &[Section]) -> Option<Self> {
@@ -379,6 +386,9 @@ impl StyledTexts {
                 continue;
             }
             if out.list(&code).is_none() {
+                if out.lists.len() == MAX_LISTS {
+                    continue;
+                }
                 let Some(ids) = StyleIds::named(doc, &code.style) else {
                     continue;
                 };
