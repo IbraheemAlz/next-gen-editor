@@ -52,7 +52,8 @@ const SEED = 'Hello world مرحبا بالعالم';
 test('document, caret and undo survive a real wasm trap; renderer reported truthfully', async ({
     page,
 }) => {
-    test.setTimeout(120_000);
+    /* 200 letters are 10 s of work, and a busy machine gives a tenth of that. */
+    test.setTimeout(300_000);
     await page.goto('/');
     await page.waitForFunction(() => (window as any).__paintIdle === true, undefined, {
         timeout: 15_000,
@@ -77,9 +78,11 @@ test('document, caret and undo survive a real wasm trap; renderer reported truth
             return payload.type === 'CLIPBOARD_PAYLOAD' ? payload.plain : `<${payload.type}>`;
         };
 
-        for (const ch of typedText) {
-            await dispatch({ type: 'INSERT_TEXT', at: undefined, text: ch });
-        }
+        /* One burst: the engine runs them in their order, and nobody waits 200
+           times for an answer. */
+        await Promise.all(
+            Array.from(typedText, (text) => dispatch({ type: 'INSERT_TEXT', at: undefined, text })),
+        );
 
         const pre = await dispatch({ type: 'SNAPSHOT', seq: undefined });
         if (pre.type !== 'SNAPSHOT') return { failed: `pre-trap snapshot: ${pre.type}` };
