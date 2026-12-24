@@ -627,6 +627,9 @@ function enqueue<T>(task: () => Promise<T>): Promise<T> {
 const canvasRepaint = new CanvasRepaint(enqueue, async () => {
     try {
         await repaintAllPages();
+        /* Issue #1389 - the engine names the bars of the pages that have a
+           canvas: a page that got one now has its bars from here on. */
+        broadcastChangeBars();
         pictures.look();
     } catch (e: unknown) {
         console.error('[worker] page-canvas repaint failed', e);
