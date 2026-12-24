@@ -17,8 +17,9 @@ use crate::html_tags::{attr, raw_attr};
 use crate::point_bounds::MAX_POINT_FIELD_TWIPS;
 use crate::{
     Alignment, Block, BorderStroke, BorderStyle, CellBorders, CellMargins, CellProperties,
-    CellWidth, Paragraph, ResolvedCellMargins, RowHeight, RowProperties, Table, TableCell,
-    TableLayout, TableProperties, TableRow, TextDirection, VMergeRole, VerticalAlign, html_table,
+    CellWidth, DocumentTree, Paragraph, ResolvedCellMargins, RowHeight, RowProperties, Table,
+    TableCell, TableLayout, TableProperties, TableRow, TextDirection, VMergeRole, VerticalAlign,
+    html_table,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -113,6 +114,8 @@ struct CellBuild {
 struct RowBuild {
     props: RowProperties,
     cells: Vec<TableCell>,
+    /// What a cell the markup does not write holds.
+    blank: Rc<Paragraph>,
     /// The grid column the next cell starts in.
     at: usize,
     /// Columns skipped behind the last cell so far.
@@ -126,11 +129,20 @@ struct RowBuild {
 }
 
 impl RowBuild {
+    /// A cell the markup does not write.
+    fn covered(&self, props: CellProperties) -> TableCell {
+        TableCell {
+            props,
+            blocks: vec![Block::Paragraph(Paragraph::clone(&self.blank))],
+            source_markup: None,
+        }
+    }
+
     /// Put a cell where the row is.
     fn push(&mut self, cell: TableCell, columns: usize) {
         if self.skipped > 0 {
             /* A row skips columns at its ends only: these are a cell. */
-            self.cells.push(covered_cell(CellProperties {
+            self.cells.push(self.covered(CellProperties {
                 grid_span: self.skipped as u8,
                 ..CellProperties::default()
             }));
@@ -172,6 +184,8 @@ pub(crate) struct TableBuild {
     asked: Vec<Option<Width>>,
     rows: Vec<TableRow>,
     row: Option<RowBuild>,
+    /// An empty paragraph as the target's styles make it (issue #629).
+    blank: Rc<Paragraph>,
     spans: Vec<Option<OpenRowSpan>>,
     /// Grid columns of the widest row.
     wide: usize,
@@ -242,6 +256,11 @@ impl TableBuild {
             asked: Vec::new(),
             rows: Vec::new(),
             row: None,
+            blank: Rc::new(
+                target
+                    .document()
+                    .map_or_else(Paragraph::default, DocumentTree::new_paragraph),
+            ),
             spans: Vec::new(),
             wide: 0,
             cell: None,
@@ -308,6 +327,7 @@ impl TableBuild {
         self.row = Some(RowBuild {
             props,
             cells: Vec::new(),
+            blank: Rc::clone(&self.blank),
             at: 0,
             skipped: 0,
             looks,
@@ -334,7 +354,7 @@ impl TableBuild {
                     self.spans.clear();
                     break;
                 }
-                row.push(covered_cell(CellProperties::default()), 1);
+                row.push(row.covered(CellProperties::default()), 1);
             }
             self.cover(&mut row);
         }
@@ -365,7 +385,7 @@ impl TableBuild {
             if merge.rows_left == 0 {
                 self.spans[row.at] = None;
             }
-            row.push(covered_cell(props), span);
+            row.push(row.covered(props), span);
         }
     }
 
@@ -484,7 +504,7 @@ impl TableBuild {
         Some(Table {
             grid,
             props: self.props,
-            rows: self.rows,
+            rows: self.rows.into(),
             /* Pasted tables are engine-synthesised — no source bytes. */
             dirty: true,
             source_xml: None,
@@ -522,15 +542,6 @@ impl TableBuild {
         }
         .max(least);
         known.into_iter().map(|w| w.unwrap_or(even)).collect()
-    }
-}
-
-/// A cell the markup does not write.
-fn covered_cell(props: CellProperties) -> TableCell {
-    TableCell {
-        props,
-        blocks: vec![Block::Paragraph(Paragraph::default())],
-        source_markup: None,
     }
 }
 

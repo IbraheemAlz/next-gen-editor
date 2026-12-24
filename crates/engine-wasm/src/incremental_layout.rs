@@ -24,6 +24,7 @@
 
 use super::*;
 use block_paths::BlockPaths;
+use kept_table::KeptTables;
 use layout::FlowPoint;
 use page_facts::PageFacts;
 use std::collections::HashSet;
@@ -37,6 +38,7 @@ pub(super) struct LayoutMemory {
     passes: Vec<Pass>,
     /// The notes laid out so far, by content width.
     note_tables: HashMap<u32, NoteTable>,
+    kept_tables: KeptTables,
 }
 
 /// Everything a layout is made of besides the wrap plan and its depth.
@@ -182,6 +184,7 @@ pub(super) struct Reuse {
     /// The document is the same: only the depth differs.
     unchanged: bool,
     note_tables: HashMap<u32, NoteTable>,
+    kept_tables: KeptTables,
     passes: Vec<Pass>,
     run: Run,
     lost: Option<Lost>,
@@ -568,6 +571,7 @@ impl Reuse {
             old_sections: 0,
             unchanged: false,
             note_tables: HashMap::new(),
+            kept_tables: KeptTables::default(),
             passes: Vec::new(),
             run: Run::default(),
             lost: None,
@@ -583,6 +587,7 @@ impl Reuse {
             reuse.old_sections = last.inputs.sections.len();
             reuse.change = Some(change);
             reuse.note_tables = last.note_tables;
+            reuse.kept_tables = last.kept_tables;
             reuse.old = last.passes.into_iter().map(Some).collect();
         }
         reuse
@@ -591,6 +596,11 @@ impl Reuse {
     /// The same layout, made in full.
     fn afresh(self) -> Self {
         Self::new(self.inputs, None)
+    }
+
+    /// Issue #1071 — the long tables of the last layout.
+    pub(super) fn kept_tables(&mut self) -> &mut KeptTables {
+        &mut self.kept_tables
     }
 
     pub(super) fn is_lost(&self) -> bool {
@@ -919,7 +929,7 @@ impl Reuse {
         self.run.changed = changed;
         let mut pass = std::mem::take(&mut self.run.new);
         notes.pages.append(&mut pass.page_notes);
-        notes.pages.sort_by_key(|(page, _)| *page);
+        engine::sort::by_key(&mut notes.pages, |(page, _)| *page);
         pass.page_notes = notes.pages.clone();
         pass.flow_notes = notes.flow.clone();
         pass.sink_notes = notes.sink.clone();
@@ -958,7 +968,7 @@ impl Reuse {
         if let Some(old) = &self.run.old {
             let kept = old.frame_notes.iter();
             fresh.extend(kept.filter(|n| !unframed.contains(&(n.page as usize))));
-            fresh.sort_by_key(|n| n.page);
+            engine::sort::by_key(&mut fresh, |n| n.page);
         }
         if let Some(pass) = self.passes.last_mut() {
             pass.framed = true;
@@ -1038,6 +1048,7 @@ impl Reuse {
             inputs: self.inputs,
             passes: self.passes,
             note_tables: self.note_tables,
+            kept_tables: self.kept_tables,
         });
         let laid = Laid {
             pages: std::mem::take(&mut built.0),

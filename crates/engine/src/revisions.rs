@@ -19,6 +19,7 @@
 //! (issues #250 / #252 / #253).
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use crate::nesting::{MAX_TABLE_NESTING, for_each_paragraph_nested};
 use crate::resolve_map::{BlockFate, ResolveMap, StoryMap};
@@ -27,7 +28,7 @@ use crate::stories::{StoryRef, push_story};
 use crate::text_remap::TextEdit;
 use crate::{
     Block, BlockPath, CellMove, DocumentTree, Paragraph, PathStep, Revision, RevisionKind,
-    SpanStyle, StyleRun, delete_block_at_path, envelope, mutate_paragraph_in_top,
+    SpanStyle, StyleRun, Table, delete_block_at_path, envelope, mutate_paragraph_in_top,
     parent_container_len, replace_block_in_top,
 };
 
@@ -696,8 +697,24 @@ fn blocks_have_revisions(blocks: &[&Block]) -> bool {
     any || blocks.iter().any(|b| block_has_row_revisions(b))
 }
 
-/// Whether `block`, or a text box in it, carries a tracked change: a body
-/// has one where one of its blocks has ([`crate::ChangeTally`]).
+/// How many paragraphs or rows `block` is that carry a tracked change
+/// ([`crate::ChangeTally`]): a body has one where one of its blocks has.
+pub(crate) fn changes_in(block: &Block) -> u32 {
+    let Block::Table(t) = block else {
+        return u32::from(block_has_revisions(block));
+    };
+    let changed = t.rows.iter_shared().filter(|row| {
+        let mut rows = crate::Vector::new();
+        rows.push_shared(Arc::clone(row));
+        block_has_revisions(&Block::Table(Table {
+            rows,
+            ..Table::default()
+        }))
+    });
+    changed.count() as u32
+}
+
+/// Whether `block`, or a text box in it, carries a tracked change.
 pub(crate) fn block_has_revisions(block: &Block) -> bool {
     let mut stories = Vec::new();
     push_story(StoryRef::body(), vec![block], &mut stories);
@@ -928,7 +945,7 @@ pub(crate) fn restyle(para: &mut Paragraph, s: u32, e: u32, style: &SpanStyle) {
             style: style.clone(),
         });
     }
-    spans.sort_by_key(|r| r.start);
+    crate::sort::by_key(&mut spans, |r| r.start);
     para.spans = spans;
     para.dirty = true;
 }

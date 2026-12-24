@@ -109,6 +109,10 @@ paths:
     all `timeout-*` artifacts folded into ONE issue (deduped on the smallest
     reproducer's sha256) and the overflow listed in the last issue's body.
     A finding never turns the job red; only infrastructure errors do.
+- **A gate that ran nothing is red (issue #699).** `tools/lib/gated-tests.mjs` finds the `fuzz-native` tests in the
+  source and fails when one did not run; a corpus summary that is missing or empty is an error, not "no finding". A
+  red nightly is a broken harness (findings are filed); a flaky e2e test is a warning with a table. `pages.yml`
+  publishes the newest commit of `main` whose `ci` run is green.
 - **CI.** A **non-blocking** `qa-harness` job in `ci.yml` runs the
   `tools/visual-diff --tier A` farm — non-blocking because golden
   pixel-reproducibility on the GitHub runner is unproven across machines;

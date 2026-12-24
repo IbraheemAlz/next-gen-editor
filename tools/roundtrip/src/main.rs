@@ -33,6 +33,7 @@ mod char_effects;
 mod char_styles;
 mod charts;
 mod clipboard;
+mod comment_parts;
 mod comments;
 mod complex_script;
 mod content_controls;
@@ -590,6 +591,9 @@ fn run_default() -> Result<()> {
     style_tabs::run_style_tabs_roundtrip()?;
     /* Step 324 — issue #1080: a section's vertical alignment. */
     page_setup::run_vertical_alignment_roundtrip()?;
+    /* Step 330 — issues #1180 / #1181 / #386 / #1141 / #385: the comments
+    parts. */
+    comment_parts::run_comment_parts_roundtrip()?;
     /* Step 220 — issue #862: content controls and their values. */
     content_controls::run_content_controls_roundtrip()?;
 
@@ -5972,8 +5976,8 @@ fn jc_tblind_table(tbl_pr: &str, a: &str, b: &str) -> String {
 /// the writer's canonical shape (CT_TblPrBase order: tblW, jc, tblInd,
 /// tblLayout) so a regenerated table is byte-identical to its source.
 const JC_TBLIND_CENTER: &str = r#"<w:tblPr><w:tblW w:w="4000" w:type="dxa"/><w:jc w:val="center"/><w:tblLayout w:type="fixed"/></w:tblPr>"#;
-const JC_TBLIND_END: &str = r#"<w:tblPr><w:tblW w:w="4000" w:type="dxa"/><w:jc w:val="end"/><w:tblLayout w:type="fixed"/></w:tblPr>"#;
-const JC_TBLIND_INDENT: &str = r#"<w:tblPr><w:tblW w:w="4000" w:type="dxa"/><w:jc w:val="start"/><w:tblInd w:w="720" w:type="dxa"/><w:tblLayout w:type="fixed"/></w:tblPr>"#;
+const JC_TBLIND_END: &str = r#"<w:tblPr><w:tblW w:w="4000" w:type="dxa"/><w:jc w:val="right"/><w:tblLayout w:type="fixed"/></w:tblPr>"#;
+const JC_TBLIND_INDENT: &str = r#"<w:tblPr><w:tblW w:w="4000" w:type="dxa"/><w:jc w:val="left"/><w:tblInd w:w="720" w:type="dxa"/><w:tblLayout w:type="fixed"/></w:tblPr>"#;
 
 /// Issue #173 fixture: a centred, an end-aligned and a start-aligned +
 /// 720-twip-indented fixed-width table, separated by paragraphs (Word

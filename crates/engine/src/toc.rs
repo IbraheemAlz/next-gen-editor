@@ -73,6 +73,8 @@ pub struct TocRegion {
     /// Index of the Tail overlay in the last paragraph's `fields` (`0` for an
     /// open region).
     pub tail_index: usize,
+    /// Issue #1205 — its field is locked: it is never regenerated either.
+    pub locked: bool,
     /// Issue #696 — the field `end`'s byte offset in the `last`
     /// paragraph (`0` for an open region).
     pub tail_end: u32,
@@ -85,6 +87,13 @@ pub struct TocRegion {
     /// paragraph — text, style, overlays, mark — and it is collected as a
     /// heading like any body paragraph.
     pub tail_kept: bool,
+}
+
+impl TocRegion {
+    /// Whether an update builds it anew.
+    fn is_updated(&self) -> bool {
+        self.closed && !self.locked
+    }
 }
 
 /// Where an entry's page number is read: the byte `offset` of the
@@ -412,6 +421,7 @@ impl DocumentTree {
                             head_start: f.start.min(p.text.len() as u32),
                             instruction: f.instruction.clone(),
                             closed: false,
+                            locked: f.is_locked(),
                             tail_index: 0,
                             tail_end: 0,
                             tail_kept: false,
@@ -610,7 +620,7 @@ impl DocumentTree {
     pub fn toc_places(&self) -> BTreeMap<TocPlace, LogicalPos> {
         self.toc_regions()
             .iter()
-            .filter(|r| r.closed)
+            .filter(|r| r.is_updated())
             .flat_map(|r| self.toc_headings(&Self::toc_switches_of(r)))
             .map(|h| (h.place, h.at))
             .collect()
@@ -649,7 +659,7 @@ impl DocumentTree {
         let mut changed = false;
         let mut taken = self.bookmark_names();
         let mut next_id: u64 = 1;
-        for r in regions.iter().filter(|r| r.closed) {
+        for r in regions.iter().filter(|r| r.is_updated()) {
             for h in doc.toc_headings(&Self::toc_switches_of(r)) {
                 let marked = |p: &Paragraph| p.bookmarks.iter().any(|b| is_toc_bookmark(&b.name));
                 if doc.paragraph_at_path(&h.at.path).is_none_or(marked) {
@@ -678,7 +688,7 @@ impl DocumentTree {
             /* As it is now: one that ends where the next one begins ends in a
             paragraph that has just been rebuilt. */
             let region = |doc: &DocumentTree| doc.toc_regions().into_iter().nth(n);
-            let Some(mut r) = region(&doc).filter(|r| r.closed) else {
+            let Some(mut r) = region(&doc).filter(TocRegion::is_updated) else {
                 continue;
             };
             let sw = Self::toc_switches_of(&r);
@@ -897,7 +907,8 @@ impl DocumentTree {
         };
         /* The first paragraph: the kept prefix, then the first entry. */
         let prefix_len = prefix.text.len() as u32;
-        let mut p0 = with_paragraph_format_of(prefix.concat(&paras[0]), &paras[0]);
+        /* A kept piece joins a fresh entry, which keeps its look. */
+        let mut p0 = prefix.concat(&paras[0]).with_look_of(&paras[0]);
         p0.fields.push(Field {
             start: prefix_len,
             end: p0.text.len() as u32,
@@ -942,7 +953,7 @@ impl DocumentTree {
                 source: t.source,
             });
         }
-        let whole = with_paragraph_format_of(entry.concat(&mark), entry);
+        let whole = entry.concat(&mark).with_look_of(entry);
         *entry = whole;
         for p in paras.iter_mut() {
             field_ends::sort(&mut p.fields);
@@ -1176,19 +1187,6 @@ fn inserted_by(result: &[&Paragraph]) -> Option<(String, String)> {
     by
 }
 
-/// `p` with `fmt`'s paragraph formatting — what a fresh TOC entry keeps
-/// when a kept piece is merged into it (`concat` keeps the head's).
-fn with_paragraph_format_of(mut p: Paragraph, fmt: &Paragraph) -> Paragraph {
-    p.props = fmt.props.clone();
-    p.style_id = fmt.style_id.clone();
-    p.direct_overrides = fmt.direct_overrides.clone();
-    p.list_item = fmt.list_item;
-    p.resolved_marker = fmt.resolved_marker.clone();
-    p.resolved_list_indent = fmt.resolved_list_indent;
-    p.mark_style = fmt.mark_style.clone();
-    p
-}
-
 /// Issue #696 — the bookmarks a replaced TOC result held: the modeled
 /// (`_Toc*`) ones, and every verbatim `<w:bookmarkStart>` /
 /// `<w:bookmarkEnd>` source marker (user bookmarks, `_Ref*` targets).
@@ -1277,7 +1275,7 @@ fn same_result(old: &[&Paragraph], fresh: &[Paragraph]) -> bool {
                 (f.span, f.instruction.trim().to_string(), s, e)
             })
             .collect();
-        v.sort_by(|a, b| (a.2, a.3, &a.1).cmp(&(b.2, b.3, &b.1)));
+        crate::sort::by(&mut v, |a, b| (a.2, a.3, &a.1).cmp(&(b.2, b.3, &b.1)));
         v
     }
     /* Issue #1111 — where an entry has the stop for its number itself, it is
@@ -1722,23 +1720,17 @@ mod tests {
         let (re, changed) = orphan.regenerate_tocs(&|_| Some("9".into()));
         assert!(!changed);
         assert_eq!(re.blocks.len(), out.blocks.len());
-        /* Selecting from mid-first-entry into the body and deleting keeps
-        the field whole (issue #1171): F9 rebuilds it in front of the body
-        text that is left. */
+        /* Selecting from mid-first-entry into the body and deleting
+        merges an orphan Head into body text — which survives F9. */
         let merged = out.delete_range(
             LogicalPos::new(BlockPath::top(0), 4),
             LogicalPos::new(BlockPath::top(5), 2),
         );
         let (re, _) = merged.regenerate_tocs(&|_| Some("9".into()));
-        let r = &re.toc_regions()[0];
-        assert_eq!((r.first, r.last, r.tail_end, r.closed), (0, 4, 0, true));
-        let text = |b| {
-            re.paragraph_at_path(&BlockPath::top(b))
-                .unwrap()
-                .text
-                .as_str()
-        };
-        assert_eq!((text(0), text(4)), ("Background\t9", &"Introduction"[2..]));
+        assert_eq!(
+            re.paragraph_at_path(&BlockPath::top(0)).unwrap().text,
+            "Introduction"[..4].to_string() + &"Introduction"[2..]
+        );
     }
 
     #[test]

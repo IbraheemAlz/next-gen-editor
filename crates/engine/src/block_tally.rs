@@ -1,14 +1,15 @@
 //! Issue #1148 — answers about a whole document that are asked for after
 //! every key (does it hold a tracked change, how many pictures), kept from one
-//! state of it to the next: only the blocks the two states do not share are
-//! read ([`Vector::common_ends`]).
+//! state of it to the next: only what the two do not share is read, blocks and
+//! the rows of a table ([`Vector::changed_since`]).
 
 use std::collections::HashMap;
+use std::ops::Range;
 
-use crate::revisions::block_has_revisions;
-use crate::{Block, DocumentTree, NoteStory, Shared, Vector, inline_images_in};
+use crate::revisions::{block_has_revisions, changes_in};
+use crate::{Block, DocumentTree, NoteStory, Shared, Table, Vector, inline_images_in};
 
-/// A number summed over the blocks of a body.
+/// A number summed over the blocks of a body, that of a table over its rows.
 pub struct BlockTally {
     of: fn(&Block) -> u32,
     /// What `sum` is of. Held, so that a block in it keeps its identity.
@@ -31,19 +32,36 @@ impl BlockTally {
     }
 
     pub fn sum(&mut self, blocks: &Vector<Block>) -> u32 {
-        if self.blocks.ptr_eq(blocks) {
-            return self.sum;
+        let (new, old) = blocks.changed_since(&self.blocks);
+        let twins = new.len() == old.len();
+        let count = |sum: u32, block: &Block| sum.saturating_add((self.of)(block));
+        let (mut gone, mut come) = (0, 0);
+        if twins {
+            for (old, new) in self.blocks.range(old).zip(blocks.range(new)) {
+                if let (Block::Table(t), Block::Table(u)) = (old, new) {
+                    let (new, old) = u.rows.changed_since(&t.rows);
+                    gone = count(gone, &rows_of(t, old));
+                    come = count(come, &rows_of(u, new));
+                } else {
+                    gone = count(gone, old);
+                    come = count(come, new);
+                }
+            }
+        } else {
+            gone = self.blocks.range(old).fold(gone, count);
+            come = blocks.range(new).fold(come, count);
         }
-        let (front, back) = self.blocks.common_ends(blocks);
-        let back = back.min(self.blocks.len().min(blocks.len()) - front);
-        let between = |list: &Vector<Block>| {
-            let changed = list.iter_from(front).take(list.len() - front - back);
-            changed.map(self.of).fold(0, u32::saturating_add)
-        };
-        self.sum = (self.sum - between(&self.blocks)).saturating_add(between(blocks));
+        self.sum = (self.sum - gone).saturating_add(come);
         self.blocks = blocks.clone();
         self.sum
     }
+}
+
+fn rows_of(t: &Table, rows: Range<usize>) -> Block {
+    Block::Table(Table {
+        rows: t.rows.part(rows),
+        ..Table::default()
+    })
 }
 
 /// Whether a document holds a tracked change
@@ -62,7 +80,7 @@ type Beside = (
 impl Default for ChangeTally {
     fn default() -> Self {
         ChangeTally {
-            body: BlockTally::new(|b| u32::from(block_has_revisions(b))),
+            body: BlockTally::new(changes_in),
             beside: None,
         }
     }

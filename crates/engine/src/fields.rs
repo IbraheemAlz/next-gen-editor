@@ -572,6 +572,9 @@ impl Field {
     /// through it ([`TypedField::evaluate_in`] for a caller that already
     /// dispatched the keyword).
     pub fn evaluate_in(&self, env: &FieldEnv) -> Option<String> {
+        if self.is_locked() {
+            return None;
+        }
         self.typed().evaluate_in(env)
     }
 }
@@ -621,18 +624,21 @@ impl TypedField {
 }
 
 /// The markup around a result of `instruction`, every run marked `<w:rtl/>`.
-fn right_to_left_code(instruction: &str) -> crate::FieldSource {
+fn right_to_left_code(instruction: &str, locked: bool) -> crate::FieldSource {
     let run = |content: &str| format!("<w:r><w:rPr><w:rtl/></w:rPr>{content}</w:r>");
     let mark = |kind: &str| run(&format!("<w:fldChar w:fldCharType=\"{kind}\"/>"));
+    let begin = match locked {
+        true => run("<w:fldChar w:fldCharType=\"begin\" w:fldLock=\"1\"/>"),
+        false => mark("begin"),
+    };
     let mut code = String::from("<w:instrText xml:space=\"preserve\">");
     crate::html::escape_text_into(instruction, &mut code);
     code.push_str("</w:instrText>");
     crate::FieldSource {
         instruction: instruction.to_string(),
-        open: [mark("begin"), run(&code), mark("separate")]
-            .concat()
-            .into_bytes(),
+        open: [begin, run(&code), mark("separate")].concat().into_bytes(),
         close: mark("end").into_bytes(),
+        locked,
     }
 }
 
@@ -1046,7 +1052,7 @@ impl Paragraph {
             return self.clone();
         }
         let mut order: Vec<usize> = self.code_view_field_indices();
-        order.sort_by_key(|&i| std::cmp::Reverse(self.fields[i].start));
+        crate::sort::by_key(&mut order, |&i| std::cmp::Reverse(self.fields[i].start));
         let mut para = self.clone();
         for i in order {
             let f = &self.fields[i];
@@ -1083,7 +1089,7 @@ impl Paragraph {
             without building it on every caret mapping (issue #697). */
             .map(|f| (f.start, f.end, f.instruction.len() as u32 + 4))
             .collect();
-        v.sort_by_key(|t| t.0);
+        crate::sort::by_key(&mut v, |t| t.0);
         v
     }
 
@@ -1242,7 +1248,8 @@ impl DocumentTree {
         if right_to_left {
             crate::mutate_paragraph_in_top(&mut self.blocks, path, |p| {
                 if let Some(f) = p.fields.get_mut(index) {
-                    f.source = Some(Box::new(right_to_left_code(&f.instruction)));
+                    let code = right_to_left_code(&f.instruction, f.is_locked());
+                    f.source = Some(Box::new(code));
                 }
             });
         }
@@ -1333,7 +1340,7 @@ impl DocumentTree {
             next.remap_text_edit_record(path, *edit);
         }
         let mut header_rids: Vec<&String> = self.headers.keys().collect();
-        header_rids.sort();
+        crate::sort::natural(&mut header_rids);
         for rid in header_rids {
             let blocks = &self.headers[rid];
             let src: Vector<Block> = blocks.iter().cloned().collect();
@@ -1356,7 +1363,7 @@ impl DocumentTree {
             }
         }
         let mut footer_rids: Vec<&String> = self.footers.keys().collect();
-        footer_rids.sort();
+        crate::sort::natural(&mut footer_rids);
         for rid in footer_rids {
             let blocks = &self.footers[rid];
             let src: Vector<Block> = blocks.iter().cloned().collect();
@@ -1548,7 +1555,7 @@ fn restamp_table(
 /// start first). The ONE rule for every result splice: the F9 / save
 /// restamp and the layout-clone substitution.
 pub fn field_splice_order<T>(mut subs: Vec<(u32, u32, T)>) -> Vec<(u32, u32, T)> {
-    subs.sort_by_key(|(s, e, _)| (*s, std::cmp::Reverse(*e)));
+    crate::sort::by_key(&mut subs, |(s, e, _)| (*s, std::cmp::Reverse(*e)));
     let mut keep: Vec<(u32, u32, T)> = Vec::with_capacity(subs.len());
     for sub in subs {
         if !keep.iter().any(|(s, e, _)| sub.0 < *e && *s < sub.1) {
@@ -1570,10 +1577,10 @@ fn restamp_paragraph(
     }
     /* Resolve against the ORIGINAL paragraph (stable indices + ranges). */
     let mut subs: Vec<(u32, u32, String)> = Vec::new();
-    for (i, f) in p.fields.iter().enumerate() {
-        /* Issue #81 — multi-paragraph fields regenerate structurally
-        (`DocumentTree::regenerate_tocs`), never by a string splice. */
-        if f.start >= f.end || !f.is_local() {
+    /* Issue #81 — multi-paragraph fields regenerate structurally
+    (`DocumentTree::regenerate_tocs`), never by a string splice. */
+    for (i, f) in p.live_fields() {
+        if f.start >= f.end {
             continue;
         }
         if let Some(v) = resolve(path, i, f, p)
@@ -1641,6 +1648,22 @@ fn for_each_paragraph_deep_slice(blocks: &[Block], f: &mut impl FnMut(BlockPath,
 }
 
 impl Paragraph {
+    /// Issue #1205 — the local fields whose value is worked out, by index:
+    /// not one that is locked, and none in the result of a locked one, which
+    /// stays as it is (ECMA-376 §17.16.18).
+    pub fn live_fields(&self) -> impl Iterator<Item = (usize, &Field)> {
+        let locked = self.fields.iter().filter(|f| f.is_local() && f.is_locked());
+        let mut locked: Vec<(u32, u32)> = locked.map(|f| (f.start, f.end)).collect();
+        /* Of ranges inside each other the outermost, in order. */
+        crate::sort::by_key(&mut locked, |&(start, end)| (start, std::cmp::Reverse(end)));
+        locked.dedup_by(|next, kept| next.1 <= kept.1);
+        self.fields.iter().enumerate().filter(move |(_, f)| {
+            let outer = locked.partition_point(|&(start, _)| start <= f.start);
+            let within = outer.checked_sub(1).is_some_and(|i| f.end <= locked[i].1);
+            f.is_local() && !within
+        })
+    }
+
     /// Where the byte `offset` is in `updated`, the same paragraph with other
     /// results in its fields: as far behind the last field in front of it.
     pub fn offset_after_update(&self, updated: &Paragraph, offset: u32) -> u32 {

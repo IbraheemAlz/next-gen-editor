@@ -71,6 +71,8 @@ pub(crate) struct ComposedLine {
     /// reading direction: the tab of its own it leads in with, and the number
     /// in front of that.
     pub lead: f32,
+    /// [`LineFit::needs`].
+    pub needs: Option<f32>,
 }
 
 /// What [`LineFiller::fill`] settled on for one line.
@@ -82,6 +84,10 @@ pub(crate) struct LineFit {
     tabs: Vec<PlacedTab>,
     width: f32,
     to_margin: bool,
+    /// Issue #1071 — the line takes all the text up to `hi`, none of it a
+    /// tab, and does so in every line at least this wide: each test it passed
+    /// asked whether a part of this advance fits.
+    needs: Option<f32>,
 }
 
 impl LineFit {
@@ -95,6 +101,7 @@ impl LineFit {
             tabs: Vec::new(),
             width: frame.width,
             to_margin: false,
+            needs: None,
         }
     }
 }
@@ -137,6 +144,7 @@ impl Filling {
             width: self.frame.width,
             to_margin: false,
             tabs: self.tabs,
+            needs: None,
         }
     }
 
@@ -149,6 +157,7 @@ impl Filling {
             width,
             to_margin: width > self.frame.width,
             tabs: self.tabs,
+            needs: None,
         }
     }
 }
@@ -298,7 +307,11 @@ impl<'c, 'a> LineFiller<'c, 'a> {
                 f.tabs.push(placed);
             }
         }
-        Some(f.end(hi, LineHyphen::None))
+        let needs = f.tabs.is_empty().then_some(f.advance);
+        Some(LineFit {
+            needs,
+            ..f.end(hi, LineHyphen::None)
+        })
     }
 
     /// Issue #1160 — whether the ink of the text `[from..to)` is wider than
@@ -460,6 +473,7 @@ impl<'c, 'a> LineFiller<'c, 'a> {
             to_margin: fit.to_margin,
             last_tab,
             lead,
+            needs: fit.needs,
         }
     }
 
@@ -474,6 +488,7 @@ impl<'c, 'a> LineFiller<'c, 'a> {
             to_margin: false,
             last_tab: None,
             lead: blank_lead(&self.rules, frame),
+            needs: None,
         }
     }
 }

@@ -272,7 +272,7 @@ fn a_tall_merged_cell_is_pasted_in_one_pass() {
     source.rows[0].cells[0].props.v_merge = VMergeRole::Restart;
     source.rows[1].cells[0].props.v_merge = VMergeRole::Continue;
     let covered = source.rows[1].clone();
-    source.rows.resize(30_000, covered);
+    source.rows.extend(std::iter::repeat_n(covered, 29_998));
     let (out, _) = paste(&doc("o", 1, 1), (0, 0), &source);
     let spans = table(&out).row_spans();
     assert_eq!((spans.len(), spans[0][0]), (30_000, 30_000));

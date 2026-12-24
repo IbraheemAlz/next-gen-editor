@@ -340,6 +340,8 @@ fn something(rng: &mut Rng, doc: &DocumentTree) -> Vec<Command> {
 }
 
 fn run(seed: u64, blocks: usize, steps: usize, with: With, depth: f32) {
+    /* Issue #1071 — of small tables too, only the changed rows. */
+    kept_table::SHORTEST.with(|n| n.set(2));
     let mut rng = Rng::new(seed);
     let doc = varied_document(&mut rng, blocks, with);
     let mut twins = Twins::new(doc, depth);
@@ -485,6 +487,11 @@ fn a_letter_in_a_review_view_lays_out_its_own_pages() {
         doc = doc.tracked_delete_range(at(5), at(11), who.into(), when.into());
         doc = doc.tracked_insert_text(at(20), "new ", who.into(), when.into());
     }
+    let start = EnginePos::new(EngineBlockPath::top(0), 0);
+    let head = DocumentTree::from_text("header");
+    let head = head.tracked_insert_text(start, "new ", who.into(), when.into());
+    doc.headers.insert("rId9".into(), head.blocks.to_vec());
+    doc.body_section.header_refs.default = Some("rId9".into());
     /* In the third one nothing is edited. */
     for view in [MarkupView::SimpleMarkup, MarkupView::NoMarkup] {
         let mut e = test_engine_with_doc(doc.clone());
@@ -613,9 +620,8 @@ fn a_layout_with_a_held_float_is_made_in_full() {
 #[test]
 fn boxes_of_borders_are_laid_out_as_in_full() {
     let line = bridge::BridgeBorderStroke {
-        style: bridge::BridgeBorderStyle::Single,
         size_eighth_pt: 96,
-        color: None,
+        ..Default::default()
     };
     for seed in more(&[2]) {
         let mut rng = Rng::new(seed);
@@ -631,10 +637,12 @@ fn boxes_of_borders_are_laid_out_as_in_full() {
                 left: edge.clone(),
                 bottom: edge.clone(),
                 right: edge,
+                between: None,
             };
             let cmd = Command::SetParagraphBorders {
                 range: Some(range_at(&at)),
                 borders,
+                edges: None,
             };
             twins.apply(&cmd, &format!("seed {seed} step {step}"));
         }

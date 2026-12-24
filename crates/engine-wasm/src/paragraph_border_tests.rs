@@ -61,7 +61,8 @@ fn cell_doc(cell: Vec<engine::Block>) -> DocumentTree {
                 ..Default::default()
             }],
             ..Default::default()
-        }],
+        }]
+        .into(),
         ..Default::default()
     };
     doc_of(vec![
@@ -390,9 +391,8 @@ fn a_border_set_by_command_keeps_off_the_text() {
     let bare = engine.document_geometry().expect("geometry");
     let edge = || {
         Some(bridge::BridgeBorderStroke {
-            style: bridge::BridgeBorderStyle::Single,
             size_eighth_pt: 8,
-            color: None,
+            ..Default::default()
         })
     };
     let evt = engine.do_set_paragraph_borders(
@@ -405,7 +405,9 @@ fn a_border_set_by_command_keeps_off_the_text() {
             left: edge(),
             bottom: edge(),
             right: edge(),
+            between: None,
         },
+        None,
     );
     assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
     let shown = engine.undo.current().blocks[0]

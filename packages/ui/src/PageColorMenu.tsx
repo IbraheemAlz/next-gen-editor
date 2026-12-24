@@ -1,27 +1,17 @@
 /**
  * PageColorMenu — the colour of every page (issue #860), Word's Layout ->
- * Page Color: ten theme colours with five shades each, ten standard colours,
- * "No Color" and "More Colors…". One `SET_PAGE_COLOR` per choice, so one undo
- * step. The colour in use is the checked item.
- *
- * The keyboard model is `createMenu`'s; inside the swatches the arrows move
- * by row and column.
+ * Page Color: the palette, "No Color" and "More Colors…". One
+ * `SET_PAGE_COLOR` per choice, so one undo step. The colour in use is the
+ * checked item. The keyboard model is `createMenu`'s.
  */
-import { createSignal, For, Show, type Component } from 'solid-js';
+import { createSignal, Show, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState } from '@nge/core';
+import { ColorPalette } from './ColorPalette';
 import { createMenu } from './createMenu';
 import { Dialog } from './Dialog';
 import { focusEditorInput } from './focus';
 import { Chevron, Icon } from './icons';
-import {
-    fromHex,
-    gridStep,
-    PALETTE_COLUMNS,
-    STANDARD_COLORS,
-    THEME_COLORS,
-    toHex,
-    type PaletteColor,
-} from './pagePalette';
+import { fromHex, toHex, type PaletteColor } from './pagePalette';
 import { protectionGate } from './protectionGate';
 import './PageMarks.css';
 
@@ -39,49 +29,14 @@ export const PageColorMenu: Component = () => {
         return c === undefined ? undefined : toHex(c);
     };
 
-    const pick = async (hex: string | undefined) => {
-        const color = hex === undefined ? undefined : fromHex(hex);
-        if (hex !== undefined && color === undefined) return;
+    const pick = async (picked: Pick<PaletteColor, 'hex' | 'theme'> | undefined) => {
+        const color = picked && fromHex(picked.hex);
+        if (picked && !color) return;
         menu.close();
         setMore(false);
-        await cmd.setPageColor(color);
+        await cmd.setPageColor(color, picked?.theme);
         focusEditorInput();
     };
-
-    const onGridKey = (e: KeyboardEvent & { currentTarget: HTMLElement }) => {
-        const items = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('button'));
-        const at = items.indexOf(e.target as HTMLElement);
-        const rtl = getComputedStyle(e.currentTarget).direction === 'rtl';
-        const to = gridStep(e.key, at, items.length, PALETTE_COLUMNS, rtl);
-        /* Past the first / last row the menu's own arrows go on. */
-        if (at < 0 || to === undefined) return;
-        e.preventDefault();
-        e.stopPropagation();
-        items[to]?.focus();
-    };
-
-    /* One palette, one checked item: a colour that is in it twice (Orange)
-       is checked where it comes first. */
-    const checked = () => [...THEME_COLORS, ...STANDARD_COLORS].find((c) => c.hex === current());
-
-    const Swatches: Component<{ colors: readonly PaletteColor[]; label: string }> = (p) => (
-        <div class="nge-page-color__grid" role="group" aria-label={p.label} onKeyDown={onGridKey}>
-            <For each={p.colors}>
-                {(c) => (
-                    <button
-                        class="nge-page-color__swatch"
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={checked() === c}
-                        aria-label={c.name}
-                        title={c.name}
-                        style={{ 'background-color': c.hex }}
-                        onClick={() => void pick(c.hex)}
-                    />
-                )}
-            </For>
-        </div>
-    );
 
     return (
         <div class="nge-menu-button">
@@ -99,14 +54,7 @@ export const PageColorMenu: Component = () => {
             </button>
             <Show when={menu.open()}>
                 <div class="nge-menu" {...menu.list}>
-                    <div class="nge-menu__heading" aria-hidden="true">
-                        Theme Colors
-                    </div>
-                    <Swatches colors={THEME_COLORS} label="Theme Colors" />
-                    <div class="nge-menu__heading" aria-hidden="true">
-                        Standard Colors
-                    </div>
-                    <Swatches colors={STANDARD_COLORS} label="Standard Colors" />
+                    <ColorPalette inMenu hex={current()} onPick={(color) => void pick(color)} />
                     <div role="separator" class="nge-menu__separator" />
                     <button
                         role="menuitemradio"
@@ -146,7 +94,7 @@ export const PageColorMenu: Component = () => {
                             class="nge-btn nge-btn--primary"
                             type="button"
                             disabled={fromHex(draft()) === undefined}
-                            onClick={() => void pick(draft())}
+                            onClick={() => void pick({ hex: draft() })}
                         >
                             OK
                         </button>
@@ -169,7 +117,7 @@ export const PageColorMenu: Component = () => {
                             onKeyDown={(e) => {
                                 if (e.key !== 'Enter') return;
                                 e.preventDefault();
-                                void pick(draft());
+                                void pick({ hex: draft() });
                             }}
                         />
                     </label>

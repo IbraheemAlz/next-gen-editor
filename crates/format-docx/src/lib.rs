@@ -27,6 +27,8 @@ mod page_background;
 /// save and edit.
 #[cfg(test)]
 mod page_marks_tests;
+#[cfg(test)]
+mod page_theme_color_tests;
 /// Issue #222 — a picture pasted into another part of the package.
 #[cfg(test)]
 mod part_scope_tests;
@@ -36,6 +38,8 @@ pub mod parts;
 mod picture_framing_tests;
 pub mod reader;
 #[cfg(test)]
+mod reader_block_marks_tests;
+#[cfg(test)]
 mod reader_block_placement_tests;
 #[cfg(test)]
 mod reader_hardening_tests;
@@ -43,6 +47,8 @@ mod reader_hardening_tests;
 mod reader_well_formed_tests;
 mod restored_settings;
 pub mod schema;
+#[cfg(test)]
+mod schema_required_tests;
 pub mod style_resolver;
 #[cfg(test)]
 mod style_tabs_tests;
@@ -54,6 +60,8 @@ written back. */
 mod tab_stop_tests;
 #[doc(hidden)]
 pub mod test_fixtures;
+#[cfg(test)]
+mod text_color_tests;
 #[cfg(test)]
 mod text_ground_tests;
 #[cfg(test)]

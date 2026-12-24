@@ -525,6 +525,20 @@ fn layout_paragraph_in(
         }
     }
 
+    /* Issue #1071 — in a cell of another width the same line stands
+    elsewhere, unless something else measures from the edges too. */
+    let bare = fragment.is_none()
+        && number.is_none()
+        && cfg.inline_objects.is_empty()
+        && cfg.tab_stops_px.is_empty()
+        && [cfg.indent_start_px, cfg.indent_end_px, widths.offset(0)] == [0.0; 3];
+    let fits_from = match &composed[..] {
+        [] => Some(0.0),
+        [only] => only.needs.map(|needs| needs.max(only.line.width)),
+        _ => None,
+    }
+    .filter(|_| bare);
+
     let rtl = matches!(cfg.base_direction, ShapingDirection::Rtl);
     /* Leading-edge offset: distance from the box's logical-left edge (in
     layout coords, `origin.x = 0`) to the line's leading content edge. For
@@ -555,6 +569,7 @@ fn layout_paragraph_in(
             to_margin,
             last_tab: _,
             lead,
+            needs: _,
         } = composed;
         if i == 0 {
             first_lead = lead;
@@ -700,12 +715,34 @@ fn layout_paragraph_in(
         shading: None,
         bars: Vec::new(),
         keep_next: false,
-        flow: crate::boxes::ParaFlow::default(),
+        flow: crate::boxes::ParaFlow {
+            fits_from,
+            ..Default::default()
+        },
         review_mark: None,
     };
     WrappedParagraph {
         paragraph,
         degraded: strokes_capped.then_some(DegradeReason::KashidaCapped),
+    }
+}
+
+impl ParagraphBox {
+    /// Issue #1071 — whether [`Self::move_to_width`] makes of it what laying
+    /// it out in a column `width` wide does.
+    pub fn stands_in(&self, width: f32) -> bool {
+        self.flow.fits_from.is_some_and(|least| least <= width)
+            && self.borders.is_none()
+            && self.shading.is_none()
+            && self.bars.is_empty()
+    }
+
+    /// Stand in a column `width` wide, which [`Self::stands_in`] says it can.
+    pub fn move_to_width(&mut self, width: f32) {
+        self.size.width = width;
+        for line in &mut self.lines {
+            line.origin.x = text_origin_x(line, 0.0, 0.0, width, self.direction);
+        }
     }
 }
 
@@ -1059,6 +1096,7 @@ fn compose_band(
             to_margin,
             last_tab,
             lead,
+            needs: _,
         } = composed;
         let paragraph_last = ended_paragraph && k == last_in_band;
         if cfg.alignment == Alignment::Justify && !paragraph_last {

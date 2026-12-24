@@ -57,7 +57,7 @@ fn read<'a>(blocks: &[&'a Block]) -> Vec<Reading<'a>> {
                 });
             }
         }
-        boxes[first..].sort_by_key(|b| b.at);
+        crate::sort::by_key(&mut boxes[first..], |b| b.at);
     });
     out.into_iter()
         .map(|(hasher, boxes)| Reading {

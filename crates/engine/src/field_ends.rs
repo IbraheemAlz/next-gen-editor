@@ -9,7 +9,7 @@
 //! readers put them down as they meet the marks, and whoever moves overlays
 //! does it through this module.
 
-use crate::{Block, Field, FieldSpan, Paragraph};
+use crate::{Field, FieldSpan, Paragraph, sort};
 
 impl Field {
     /// Where a field is in its paragraph; the end of one over several
@@ -24,7 +24,7 @@ impl Field {
 
 /// `fields` by their places, those at one place in the order they had.
 pub(crate) fn sort(fields: &mut [Field]) {
-    fields.sort_by_key(Field::place);
+    sort::by_key(fields, Field::place);
 }
 
 /// The ends among `fields`, by index, in the order they are read.
@@ -32,7 +32,7 @@ pub(crate) fn in_order(fields: &[Field]) -> Vec<usize> {
     let mut ends: Vec<usize> = (0..fields.len())
         .filter(|&i| !fields[i].is_local())
         .collect();
-    ends.sort_by_key(|&i| fields[i].place());
+    sort::by_key(&mut ends, |&i| fields[i].place());
     ends
 }
 
@@ -183,64 +183,20 @@ pub(crate) fn delete(fields: &[Field], s: u32, e: u32) -> Vec<Field> {
     out
 }
 
-/// The ends a deletion over several paragraphs would tear off: it reaches
-/// from byte `from` of `first` over `between` to byte `to` of `last`, and the
-/// other end of their fields lies outside. They stay as well, at the end of
-/// what is left of `first`: a field without its `end` swallows what follows in
-/// the saved file and is never updated again.
-pub(crate) fn torn_off<'a>(
-    (first, from): (&'a Paragraph, u32),
-    between: impl Iterator<Item = &'a Block>,
-    (last, to): (&'a Paragraph, u32),
-) -> Vec<Field> {
-    let ends = |p: &'a Paragraph| in_order(&p.fields).into_iter();
-    let (from, to) = (first.snap_offset(from), last.snap_offset(to));
-    let (after_from, after_to) = (behind(&first.fields, from), behind(&last.fields, to));
-    let reached = ends(first)
-        .filter(|&i| after_from.has(i))
-        .map(|i| &first.fields[i])
-        .chain(
-            between
-                .filter_map(Block::as_paragraph)
-                .flat_map(|p| ends(p).map(|i| &p.fields[i])),
-        )
-        .chain(
-            ends(last)
-                .filter(|&i| !after_to.has(i))
-                .map(|i| &last.fields[i]),
-        );
-    let (mut out, mut open) = (Vec::new(), Vec::new());
-    for f in reached {
-        if f.span == Some(FieldSpan::Head) {
-            open.push(f);
-        } else if open.pop().is_none() {
-            out.push(f);
-        }
-    }
-    let kept = |f: &Field| Field {
-        start: if f.span == Some(FieldSpan::Head) {
-            from
-        } else {
-            0
-        },
-        end: from,
-        ..f.clone()
-    };
-    out.into_iter().chain(open).map(kept).collect()
+/// The ends of `p` with their index in its fields, in the order they are read.
+pub(crate) fn of(p: &Paragraph) -> Vec<(usize, Field)> {
+    let ends = in_order(&p.fields).into_iter();
+    ends.map(|i| (i, p.fields[i].clone())).collect()
 }
 
-/// The ends of `p` with their index in its fields, in the order they are read,
-/// taken out of it.
+/// The ends of `p` ([`of`]), taken out of it.
 pub(crate) fn take(p: &mut Paragraph) -> Vec<(usize, Field)> {
-    let ends = in_order(&p.fields)
-        .into_iter()
-        .map(|i| (i, p.fields[i].clone()))
-        .collect();
+    let ends = of(p);
     p.fields.retain(Field::is_local);
     ends
 }
 
-/// Puts `ends` ([`take`]) into `p`, whose text begins at byte `from` of the one
+/// Puts `ends` ([`of`]) into `p`, whose text begins at byte `from` of the one
 /// they were taken out of.
 pub(crate) fn put(p: &mut Paragraph, ends: Vec<(usize, Field)>, from: u32) {
     let len = p.text.len() as u32;

@@ -244,8 +244,9 @@ paths:
   any other text path of a header is WordArt somebody placed
   (`Watermark::word_art`), and the watermark commands leave it alone. The page
   colour is two facts in two parts,
-  `<w:background w:color>` (`page_background.rs`) and the
-  `displayBackgroundShape` toggle; a `<v:background>` fill (picture, gradient)
+  `<w:background w:color>` (`page_background.rs`; a `w:themeColor` beside it is
+  `DocumentSettings::page_color_theme` and wins over the cached RGB, #938) and
+  the `displayBackgroundShape` toggle; a `<v:background>` fill (picture, gradient)
   is kept in the file and not drawn (#935). A floating VML picture
   (`v:imagedata` in an absolutely placed shape: Word's picture watermark) is a
   picture with an anchor (`page_vml::picture_anchor`), its washout
@@ -350,7 +351,8 @@ paths:
   clamps `border: Npx` (a non-finite number is no width), `engine-wasm`
   `border_guard` REFUSES (`OutOfRange`, field named) a stroke width outside
   the range on `SetCellBorders` / `SetParagraphBorders`
-  (`borders.<edge>.size_eighth_pt`) and `point_guard` a `SetTabStops` list
+  (`borders.<edge>.size_eighth_pt`), a distance over 31 pt with it, and
+  `point_guard` a `SetTabStops` list
   over 64 (`stops (tab stop count)`), and `repair_bounds` clamps / truncates on
   restore. `first_point_field_beyond_bound` now covers both, so every
   `rpc_command` / `snapshot_decode` / `docx_reader` invariant holds them. A NEW
@@ -454,10 +456,19 @@ paths:
   `engine::StyleCascade::set_direct_borders`): an edge left as shown keeps
   what the paragraph had (its stroke with `w:space` / `w:shadow` /
   `w:frame`, or inheritance), an edge set to the style's inherits, a
-  cleared style edge is Word's explicit `w:val="none"`, `<w:between>`
-  stays; `props.borders` is the cascade's answer. So `ApplyStyle` /
-  `ModifyStyle` keep them and the writer has them; the picker's read-back
-  reports painted edges only.
+  cleared style edge is Word's explicit `w:val="none"`; `props.borders` is
+  the cascade's answer. So `ApplyStyle` / `ModifyStyle` keep them and the
+  writer has them; the picker's read-back reports painted edges only.
+- **A border tool never writes what the user did not set (issue #657).** The
+  command names its edges (`edges`); the others stay every paragraph's own.
+  `BridgeBorderStyle` has every line style of `ST_Border`, a variant's name IS
+  the token but for its first letter (`engine-wasm/src/border_wire.rs`, the one
+  conversion, no table), and a picture border is `Art`: read back, never asked
+  for, an edge sent with it stays. Over several paragraphs `borders_apart` says
+  where the lines differ (`paragraph_borders_mixed`) and where only the distance
+  does (no `space_pt`). The distance (0 to 31 pt) and the line between two
+  paragraphs (`between`) are in the same command (#824). The dialog's rules are
+  `packages/ui/src/borderDraft.ts`.
 - **Paragraph spacing cascades per gap, zeros included (issue #623).**
   `w:before` / `w:after` each come from the last level that NAMES them
   (§17.3.1.33), and an explicit `"0"` names one: the reader records it
@@ -471,14 +482,14 @@ paths:
   auto_spacing`, tri-state each) cascade the same way and win over the
   number beside them (`gaps_twips`), except under
   `<w:doNotUseHTMLParagraphAutoSpacing/>`; `<w:contextualSpacing>` is
-  `contextual_spacing`, read-only like `widowControl` (the direct element
-  rides the bag, a style emits it) — issue #818.
-- **The `<w:pPr>` children the model reads and never writes have ONE list
+  `contextual_spacing`, written like `widowControl` (#840, below) — issue #818.
+- **The `<w:pPr>` children the model reads and keeps as bytes have ONE list
   (issue #840): `ct_ppr::ppr_child_is_read_only`** (`outlineLvl`,
   `suppressAutoHyphens`, `suppressLineNumbers`, `contextualSpacing`,
   `widowControl`). Their bytes ride the paragraph's grab bag, their value
-  joins its direct properties, and the writer clears the field before it
-  spells the pPr. A read-only arm of `apply_ppr` missing from the list is
+  joins its direct properties, and the writer spells the direct value only
+  where no bag does (`writer::keep_own_values`: a pasted paragraph, one read
+  from a `.doc`, #1103), never an inherited one. A read-only arm of `apply_ppr` missing from the list is
   read from a STYLE and skipped in the paragraph: an own
   `<w:widowControl w:val="0"/>` kept Word's default "on". Harness:
   `tools/roundtrip` step 241.
@@ -490,6 +501,13 @@ paths:
   `Indent::without_inherited` leaves each inherited part out. A command's
   zero (the ruler, Backspace out of a list, a list moved to the margin) is
   spelled only where it holds an inherited indent off (`Indent::zeros_over`).
+- **An indent is written `w:left` / `w:right`, an alignment `left` / `right`
+  (issue #1203; `writer::{ind_xml, jc_val}`, paragraphs, styles, list levels,
+  tables).** They mean the leading and the trailing side, right-to-left
+  included, and Word for the web reads nothing else in a Transitional file:
+  with `w:start` / `jc="end"` lists stood without indent and right-aligned
+  text at the left (measured 2026-12-24). A Strict package gets `start` /
+  `end`. The reader takes both; where a file has both, `w:left` counts.
 - **A changed `<w:spacing>` / `<w:ind>` is spliced attribute by attribute
   (issues #819 / #815, `ppr_splice::leave_to_cascade`).** What the source
   did not spell and the edit did not change stays with the cascade: a line
@@ -752,7 +770,8 @@ The `tools/roundtrip/` harness asserts:
   bag and the run's character style stay), and a Word built-in style the table
   lacks (`Heading1`–`9`, `Title`, `Subtitle`, `Normal`) is materialized from
   Word's definition first (issue #785, `engine::builtin_styles`,
-  `styles_dirty`). The writer re-emits the bag fragment while
+  `styles_dirty`), bound to the document's theme where it has one (#795: a new
+  definition is a `Tone` or `in_heading_fonts`, never an RGB). The writer re-emits the bag fragment while
   `mark_rpr_style(fragment) == mark_style` (also a condition of the
   verified pPr passthrough), else regenerates it from `mark_style` keeping
   the fragment's unmodeled children (`unmodeled_rpr_children`) and the
@@ -939,8 +958,8 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   into direct formatting); a changed child is re-emitted from the live
   model, an empty one keeping the source twin's unowned attributes
   (`w:theme*` dropped; `<w:spacing>` keeps `*Lines`
-  only beside an unchanged before / after; `<w:ind>` keeps the `w:left`
-  spelling, an unchanged `*Chars` and an explicit `"0"` that is still 0); `<w:pBdr>` splices edge by edge,
+  only beside an unchanged before / after; `<w:ind>` keeps an unchanged
+  `*Chars` and an explicit `"0"` that is still 0); `<w:pBdr>` splices edge by edge,
   `<w:tabs>` stop by stop (keyed by `w:pos`); a removed child goes, a new
   one is inserted at its rank; whitespace stays with the child it
   precedes. A section-mark paragraph's pPr is recorded too (never
@@ -1398,6 +1417,12 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   equals `FieldSource::instruction` and outside a `<w:del>`; a
   `<w:fldSimple>` only while its element nests with every regenerated
   wrapper (`simple_field_nests`), else the complex form.
+- **A locked field (`w:fldLock`, Ctrl+F11 in Word) shows what it has (#1205).**
+  Whoever works fields out (page, save, F9, Find) walks
+  `Paragraph::live_fields`, never `p.fields`: it leaves out a locked one and
+  what stands in its result (ECMA-376 §17.16.18). The lock is
+  `FieldSource::locked`; a changed code keeps it, a locked `SEQ` still counts. In
+  a `.doc` it is a bit of the part's `Plcfld` (`format-doc` `anchors.rs`).
 - **Field results are replaced, never their neighbours (issues #695 /
   #696 / #697).** DATE / TIME pictures render through ONE renderer,
   `fields::render_date_time_picture` (ECMA-376 §17.16.4.1: `d`…`dddd`,
@@ -1428,10 +1453,10 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   `Paragraph::fields` tells the end of one field and the begin of the next
   from one field that shows nothing. Read them with `in_order`, sort with
   `field_ends::sort` (never by `start`), and move them only through
-  `make_room` / `split` / `delete` / `drop_emptied` / `torn_off` (a deletion
-  over paragraphs keeps an end whose other end it does not reach). Text put
-  in at such a place stands behind the ends of the fields before it and in
-  front of the begins of those behind it.
+  `make_room` / `split` / `delete` / `drop_emptied`, or `take` and `put`.
+  Text put in at such a place stands behind the ends of the fields before it
+  and in front of the begins of those behind it. Whether a field that lost an
+  end stays one is asked in `whole_fields.rs` (#1177: what is left is text).
 - **Field phases (issue #350).** Text (`<w:t>`, `<w:delText>`, tabs,
   breaks) never enters the visible paragraph while any open field is in
   its instruction part (`field_code_hidden`) — a nested field's RESULT
@@ -1711,8 +1736,8 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   regenerated `w:hAnsi`); a
   changed `<w:rFonts>` / `<w:u>` keeps its unowned attributes
   (`w:eastAsia`, `w:hint`, `w:color`); a source child the model reads as
-  nothing (`<w:rFonts w:hint="cs"/>`, `<w:color w:val="auto"/>`) is
-  re-emitted. `<w:rStyle>` is never resurrected.
+  nothing (`<w:rFonts w:hint="cs"/>`) is re-emitted (`w:color auto` is a
+  value, #1070). `<w:rStyle>` is never resurrected.
 - `raw_font_family` (a family the registry does not ship) follows the
   chosen `font_slot` like `font_family` does (issue #424): a
   complex-script-only edit writes it to `w:cs` and leaves the Latin
@@ -1844,6 +1869,12 @@ Moved to `.claude/rules/doc-import.md`.
 - A TOC written as `<w:fldSimple>` or without a `separate` is read as Head +
   Tail like any other. Text typed at the closing mark follows it, a decided
   revision keeps it (#984).
+- **A field over several paragraphs is whole, or it is text** (#1177): ONE rule,
+  `engine/src/whole_fields.rs`, asked by `push_edit` and by a decided revision,
+  so no command looks for itself. What lost an end, or all between its ends,
+  loses the rest of its marks; an end exactly at the edge of a deletion stays;
+  what a file brought half stays half. In a table cell such a field is two runs
+  of markup (`keep_open_fields`), which the same rule reads.
 - **A table of figures is a `TOC` with `\c`** (or `\a`: without label and
   number): `TocSwitches::captions`. Same collector, builder and resolver as the
   table of contents; entries in `table of figures` (`TableofFigures`). Captions

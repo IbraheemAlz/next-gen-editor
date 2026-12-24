@@ -41,7 +41,8 @@ fn one_sided(bidi_visual: bool) -> Table {
         rows: vec![TableRow {
             cells: vec![cell],
             ..Default::default()
-        }],
+        }]
+        .into(),
         ..Default::default()
     }
 }
@@ -263,4 +264,26 @@ fn the_merges_of_a_table_are_read_in_one_pass() {
         (spans.len(), spans[0][0], spans[59_999][0]),
         (60_000, 60_000, 0)
     );
+}
+
+/// A web page's cell may hold a table and nothing else. Word's never does: a
+/// file with such a cell does not open there.
+#[test]
+fn a_cell_ends_with_a_paragraph_behind_a_table_inside_it() {
+    let blocks = paste(
+        "<table><tr><td><table><tr><td>in</td></tr></table></td>\
+         <td><table><tr><td>two</td></tr></table>behind</td></tr></table>",
+    );
+    let shape = |cell: &TableCell| -> Vec<Option<String>> {
+        cell.blocks
+            .iter()
+            .map(|b| match b {
+                Block::Paragraph(p) => Some(p.text.clone()),
+                Block::Table(_) => None,
+            })
+            .collect()
+    };
+    let cells = &table(&blocks).rows[0].cells;
+    assert_eq!(shape(&cells[0]), [None, Some(String::new())]);
+    assert_eq!(shape(&cells[1]), [None, Some("behind".into())]);
 }

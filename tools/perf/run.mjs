@@ -22,9 +22,12 @@
  * free for the next key. What a key costs follows from what it changes and
  * from the pages on screen, never from the length of the document: --strict
  * gates both the time (`PINS`) and the ratio of the two states
- * (`LONG_DOC_GROWTH`), which does not depend on the machine. The same keys in
- * a table of 5,000 rows (`table-5000r.docx`), which is one block and still
- * laid out whole for every edit in it.
+ * (`LONG_DOC_GROWTH`), which does not depend on the machine. So do a click
+ * and one step of a drag on that page (issue #1144). The same keys
+ * (issue #1071) in a table of 5,000 rows (`table-5000r.docx`), which is one
+ * block, and in the paragraph above it, with the wasm heap a hundred undo
+ * steps leave behind. Its columns state no width, so a letter in the widest
+ * cell moves every one of them: the dearest letter there is.
  *
  * Usage:
  *   node run.mjs                    — report only, Tier-2 budgets
@@ -132,7 +135,19 @@ const PINS = {
        Re-pin by the rule above. */
     longDocLetterP50Ms: 30,
     longDocArrowP50Ms: 20,
+    /* Issue #1071 - the same around row 4,000 of `table-5000r.docx`, and a
+       letter in the paragraph above that table:
+       load 60-79      : letter 33.9 · arrow 16.8 · above 46.8 · 253 / 277 MiB
+       load 78-110     : letter 59.4 · arrow 20.4 · above 55.1 · 252 / 278 MiB
+                         (the letter in 500 pages took 48.5 in that run)
+       before #1071    : letter 742 (forty rounds ran out of memory) */
+    longTableLetterP50Ms: 60,
+    longTableArrowP50Ms: 30,
+    aboveTableLetterP50Ms: 75,
 };
+/* ... and the wasm heap the forty rounds may leave behind, with eighty undo
+   steps on the stack. */
+const LONG_TABLE_HEAP_MB = 300;
 
 /* Issue #922 - rounds of the six keys timed in each long document. */
 const LONG_ROUNDS = 40;
@@ -141,9 +156,6 @@ const LONG_ROUNDS = 40;
    8 ms (then, before #922: 138 ms against 15, 123 against 5). */
 const LONG_DOC_GROWTH = { factor: 2, plusMs: 8 };
 const NOMINAL_LONG_PAGES = 500;
-/* The table is reported, not gated: it is still laid out whole (#1071).
-   Every undo step keeps a copy of it: forty rounds run out of memory. */
-const LONG_TABLE_ROUNDS = 6;
 const LONG_KEYS = {
     letter: { type: 'INSERT_TEXT', text: 'x' },
     arrow: { type: 'MOVE_CARET', direction: 'Right', extend: false },
@@ -152,6 +164,17 @@ const LONG_KEYS = {
     Backspace: { type: 'DELETE_AT_CARET', forward: false, by_word: false },
     undo: { type: 'UNDO' },
 };
+/* Issue #1071 - above the table: neither key that moves the caret, which
+   would end up in it. */
+const { arrow: _arrow, down: _down, ...EDIT_KEYS } = LONG_KEYS;
+/* Issue #1144 - and with the pointer: one step of a drag from the caret, then
+   a click, which leaves a caret for the next letter. Held to the ratio alone:
+   no pin has been measured. `page` counts from 1. */
+const keysAndPointer = (page) => ({
+    ...LONG_KEYS,
+    drag: { type: 'EXTEND_SELECTION_TO_POINT', page: page - 1, at: { x: 400, y: 520 } },
+    click: { type: 'PLACE_CARET_AT_POINT', page: page - 1, at: { x: 300, y: 500 } },
+});
 
 function percentile(samples, p) {
     const sorted = [...samples].sort((a, b) => a - b);
@@ -162,11 +185,12 @@ function percentile(samples, p) {
 /**
  * Issue #922 — type in a long document: open `file` in a page of its own, lay
  * it out to its end (`whole`) or leave it at its first pages, put the caret
- * where `caret` says (a command, given the page count) and time each of
- * `LONG_KEYS` until the engine has answered it AND is free again (a `PING`
- * behind it): the next key waits for that, not for the reply alone.
+ * where `caret` says and time each of `keys` (commands, both given the page
+ * count) until the engine has answered it AND is free again (a `PING`
+ * behind it): the next key waits for that, not for the reply alone. `heapMb`
+ * is the wasm heap at the end, `undoSteps` what it holds.
  */
-async function keysInLongDocument(browser, origin, file, { whole, caret, rounds }) {
+async function keysInLongDocument(browser, origin, file, { whole, caret, rounds, keys }) {
     const context = await browser.newContext();
     const page = await context.newPage();
     try {
@@ -191,10 +215,10 @@ async function keysInLongDocument(browser, origin, file, { whole, caret, rounds 
             },
             { bytes: Array.from(readFileSync(file)), whole },
         );
-        if (pages === null) return { pages, samples: null };
+        if (pages === null) return { pages, samples: null, heapMb: null };
         /* The shell mounts its page cards and paints what is on screen. */
         await page.waitForTimeout(whole ? 3000 : 1500);
-        const samples = await page.evaluate(
+        const timed = await page.evaluate(
             async ({ caret, keys, rounds }) => {
                 const send = async (cmd) => {
                     const reply = await window.__dispatch(cmd);
@@ -212,11 +236,16 @@ async function keysInLongDocument(browser, origin, file, { whole, caret, rounds 
                         if (round > 0) samples[name].push(performance.now() - start);
                     }
                 }
-                return samples;
+                const stats = await window.__dispatch({ type: 'REQUEST_STATS' });
+                return {
+                    samples,
+                    heapMb: stats.wasm_heap_bytes / (1024 * 1024),
+                    undoSteps: stats.undo_stack_depth,
+                };
             },
-            { caret: caret(pages), keys: LONG_KEYS, rounds },
+            { caret: caret(pages), keys: keys(pages), rounds },
         );
-        return { pages, samples };
+        return { pages, ...timed };
     } finally {
         await context.close();
     }
@@ -375,24 +404,37 @@ try {
     }
 
     /* --- Issue #922: typing in a long document --- */
-    const onPage = (pages) => ({ type: 'GO_TO_PAGE', page: Math.max(1, Math.floor((pages * 4) / 5)) });
+    const far = (pages) => Math.max(1, Math.floor((pages * 4) / 5));
+    const onPage = (pages) => ({ type: 'GO_TO_PAGE', page: far(pages) });
+    const pointerToo = (pages) => keysAndPointer(far(pages));
     longDoc = {
         first: await keysInLongDocument(browser, ORIGIN, LONG_DOC, {
             whole: false,
             caret: onPage,
             rounds: LONG_ROUNDS,
+            keys: pointerToo,
         }),
         all: await keysInLongDocument(browser, ORIGIN, LONG_DOC, {
             whole: true,
             caret: onPage,
             rounds: LONG_ROUNDS,
+            keys: pointerToo,
         }),
     };
-    longTable = await keysInLongDocument(browser, ORIGIN, LONG_TABLE, {
-        whole: true,
-        caret: onPage,
-        rounds: LONG_TABLE_ROUNDS,
-    });
+    longTable = {
+        inside: await keysInLongDocument(browser, ORIGIN, LONG_TABLE, {
+            whole: true,
+            caret: onPage,
+            rounds: LONG_ROUNDS,
+            keys: () => LONG_KEYS,
+        }),
+        above: await keysInLongDocument(browser, ORIGIN, LONG_TABLE, {
+            whole: true,
+            caret: () => ({ type: 'GO_TO_PAGE', page: 1 }),
+            rounds: LONG_ROUNDS,
+            keys: () => EDIT_KEYS,
+        }),
+    };
 } finally {
     await browser.close();
     await devServer.stop();
@@ -455,14 +497,16 @@ const keyTimes = (samples) =>
 for (const [name, run] of [
     ['500p, first pages (#922)  ', longDoc?.first],
     ['500p, all pages (#922)    ', longDoc?.all],
-    ['5,000-row table (#922)    ', longTable],
+    ['5,000-row table (#1071)   ', longTable?.inside],
+    ['above that table (#1071)  ', longTable?.above],
 ]) {
     if (!run) continue;
     console.log(
         `[perf] ${name}: ` +
             (run.samples === null
                 ? 'did not open or did not lay out as asked'
-                : `${run.pages} pages · p50 ms ${keyTimes(run.samples)}`),
+                : `${run.pages} pages · p50 ms ${keyTimes(run.samples)} · ` +
+                  `${run.heapMb.toFixed(0)} MiB, ${run.undoSteps} undo steps`),
     );
 }
 
@@ -527,6 +571,8 @@ if (longDoc !== null) {
         for (const [key, pin] of [
             ['letter', PINS.longDocLetterP50Ms],
             ['arrow', PINS.longDocArrowP50Ms],
+            ['drag', Infinity],
+            ['click', Infinity],
         ]) {
             const few = percentile(first.samples[key], 50);
             const whole = percentile(all.samples[key], 50);
@@ -543,12 +589,32 @@ if (longDoc !== null) {
     }
 }
 
+/* Issue #1071 - a key in a table of 5,000 rows, and above it. */
+if (longTable !== null) {
+    for (const [name, run, pins] of [
+        ['in the 5,000-row table', longTable.inside, { letter: PINS.longTableLetterP50Ms, arrow: PINS.longTableArrowP50Ms }],
+        ['above the 5,000-row table', longTable.above, { letter: PINS.aboveTableLetterP50Ms }],
+    ]) {
+        if (run.samples === null) {
+            breaches.push(`${name}: did not open or did not lay out as asked`);
+            continue;
+        }
+        for (const [key, pin] of Object.entries(pins)) {
+            const took = percentile(run.samples[key], 50);
+            if (took >= pin) breaches.push(`${key} ${name} p50 ${took.toFixed(1)}ms (pin ${pin}ms)`);
+        }
+        if (run.heapMb >= LONG_TABLE_HEAP_MB) {
+            breaches.push(`${name}: ${run.heapMb.toFixed(0)} MiB of wasm heap (pin ${LONG_TABLE_HEAP_MB} MiB)`);
+        }
+    }
+}
+
 if (breaches.length) {
     console.error(`[perf] OVER ${hardware} BUDGET — ${breaches.join('; ')}`);
     process.exit(strict ? 1 : 0);
 }
 console.log(
     `[perf] PASS — cold start, worker boot, SAB, command burst, insert p95 and open-doc within ${hardware} budgets; ` +
-        'table-heavy repaint p95 and the keys in a 500-page document within their pins',
+        'table-heavy repaint p95 and the keys in a 500-page document and a 5,000-row table within their pins',
 );
 process.exit(0);

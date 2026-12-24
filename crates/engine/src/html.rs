@@ -25,6 +25,7 @@ use crate::html_grid::Fill;
 use crate::html_hidden::displayed;
 pub use crate::html_inline::{InlineWriter, push_inline};
 pub use crate::html_list::{OpenLists, list_tag, number_attributes};
+use crate::html_list_level::{LevelLook, push_level_look, sheet_levels};
 use crate::html_list_read::{
     FragmentList, FragmentLists, InItem, ItemTag, ListElement, ListTag, Wanted,
 };
@@ -773,11 +774,13 @@ fn emit_blocks_into(blocks: &[Block], w: &mut Writer<'_>, out: &mut String) {
         let mut attributes = |own: bool, out: &mut String| {
             out.push_str(&format!(" data-nge-list=\"{}\"", item.num_id));
             w.push_list_id(item.num_id, out);
-            if own
-                && tag == "ol"
-                && let Some(doc) = w.source
-            {
-                out.push_str(&number_attributes(doc, p, item));
+            if own && let Some(doc) = w.source {
+                if tag == "ol" {
+                    out.push_str(&number_attributes(doc, p, item));
+                }
+                if let Some(level) = doc.numbering.level_for(item.num_id, item.ilvl) {
+                    push_level_look(level, out);
+                }
             }
         };
         lists.next_item(item, tag, rtl, &mut attributes, out);
@@ -816,19 +819,21 @@ pub struct ClipboardHtml {
 /// bulleted (`<ul>`) or numbered (`<ol>`) and which paragraphs are
 /// headings (`<h1>`…`<h6>`).
 pub fn to_clipboard_html(blocks: &[Block], source: &crate::DocumentTree) -> ClipboardHtml {
-    clipboard_html(blocks, source, None, &[])
+    clipboard_html(blocks, source, None, &[], &|| source.note_markers())
 }
 
 /// Issue #968 — [`to_clipboard_html`] with `objects` to write what HTML has no
-/// element for, and (issue #1086) the `notes` that go along
-/// ([`crate::DocumentTree::copied_notes`]).
+/// element for, (issue #1086) the `notes` that go along
+/// ([`crate::DocumentTree::copied_notes`]) and `labels`: the numbers the notes
+/// have on the page (#238).
 pub fn to_clipboard_html_with(
     blocks: &[Block],
     source: &crate::DocumentTree,
     objects: &dyn ObjectWriter,
     notes: &[CopiedNote],
+    labels: crate::NoteLabels,
 ) -> ClipboardHtml {
-    clipboard_html(blocks, source, Some(objects), notes)
+    clipboard_html(blocks, source, Some(objects), notes, labels)
 }
 
 fn clipboard_html(
@@ -836,10 +841,12 @@ fn clipboard_html(
     source: &crate::DocumentTree,
     objects: Option<&dyn ObjectWriter>,
     notes: &[CopiedNote],
+    labels: crate::NoteLabels,
 ) -> ClipboardHtml {
     let in_notes = [crate::NoteKind::Footnote, crate::NoteKind::Endnote]
         .map(|kind| (kind, objects.map(|write| write.in_notes(kind))));
     let mut w = Writer {
+        labels: Some(labels),
         source: Some(source),
         objects: Objects::new(objects),
         embed: true,
@@ -905,7 +912,8 @@ struct Writer<'a> {
     /// The lists whose `data-nge-list-id` is written: their first element
     /// carries it.
     named: Vec<u32>,
-    /// What the document shows for its notes, once one is copied.
+    /// What the document shows for its notes, asked once one is copied.
+    labels: Option<crate::NoteLabels<'a>>,
     markers: OnceCell<HashMap<crate::NoteAnchor, String>>,
     /// Issue #1086 — the notes that are written behind the text.
     notes: &'a [CopiedNote],
@@ -937,6 +945,7 @@ impl Writer<'_> {
     fn pointers_only() -> Self {
         Writer {
             source: None,
+            labels: None,
             objects: Objects::new(None),
             embed: false,
             budget: 0,
@@ -954,8 +963,8 @@ impl Writer<'_> {
 
     /// The number the note `at` shows.
     fn note_marker(&self, at: crate::NoteAnchor) -> String {
-        let shown = self.source.and_then(|doc| {
-            let markers = self.markers.get_or_init(|| doc.note_markers());
+        let shown = self.labels.and_then(|labels| {
+            let markers = self.markers.get_or_init(labels);
             markers.get(&at).cloned()
         });
         shown.unwrap_or_else(|| at.id.to_string())
@@ -1033,65 +1042,6 @@ impl Embedded {
 /// `&` — a link's `?a=1&amp;b=2` is `?a=1&b=2`).
 pub(crate) fn extract_attr(body: &str, name: &str) -> Option<String> {
     attr(body, name).map(std::borrow::Cow::into_owned)
-}
-
-/// Issue #749 — the number format of every Word list level the fragment's
-/// `<style>` sheets declare: `(list, level) -> format` from `@list l0:level1
-/// { mso-level-number-format: alpha-lower; … }`; `None` for one that has no
-/// name here. A level the sheet does not declare is numbered.
-fn mso_list_kinds(sheets: &[&str]) -> HashMap<(u32, u8), Option<NumFmt>> {
-    let mut kinds = HashMap::new();
-    for css in sheets {
-        read_list_rules(css, &mut kinds);
-    }
-    kinds
-}
-
-/// [`mso_list_kinds`] over one style sheet's text.
-fn read_list_rules(css: &str, kinds: &mut HashMap<(u32, u8), Option<NumFmt>>) {
-    let mut rest = css;
-    while let Some(at) = find_ci(rest, "@list") {
-        rest = &rest[at + "@list".len()..];
-        let Some(open) = rest.find('{') else {
-            break;
-        };
-        let selector = rest[..open].trim().to_ascii_lowercase();
-        let close = rest[open..].find('}').map_or(rest.len(), |c| open + c);
-        let block = &rest[open + 1..close];
-        rest = &rest[close..];
-        /* `l0:level1` — a list-wide rule (`l0`) says nothing of a level. */
-        let Some((list, level)) = selector.split_once(':') else {
-            continue;
-        };
-        let (Some(list), Some(level)) = (
-            list.trim()
-                .strip_prefix('l')
-                .and_then(|n| n.parse::<u32>().ok()),
-            level
-                .trim()
-                .strip_prefix("level")
-                .and_then(|n| n.parse::<u8>().ok()),
-        ) else {
-            continue;
-        };
-        let format = block.split(';').find_map(|decl| {
-            let (k, v) = decl.split_once(':')?;
-            k.trim()
-                .eq_ignore_ascii_case("mso-level-number-format")
-                .then(|| v.trim().to_ascii_lowercase())
-        });
-        /* Word leaves its default, decimal, out. */
-        let format = match format.as_deref() {
-            None | Some("arabic") => Some(NumFmt::Decimal),
-            Some("bullet" | "image") => Some(NumFmt::Bullet),
-            Some("alpha-lower") => Some(NumFmt::LowerLetter),
-            Some("alpha-upper") => Some(NumFmt::UpperLetter),
-            Some("roman-lower") => Some(NumFmt::LowerRoman),
-            Some("roman-upper") => Some(NumFmt::UpperRoman),
-            Some(_) => None,
-        };
-        kinds.insert((list, level), format);
-    }
 }
 
 /// Byte index of the first ASCII-case-insensitive `needle` in `hay`.
@@ -1247,10 +1197,8 @@ fn picture_skip(body: &str, src: Option<&str>, refusal: Option<DataUriRefusal>) 
 ///   is kept where it is the target's own (issue #970,
 ///   `data-nge-list-id`) and of the same kind at that level (a paste back
 ///   into the same document continues its list); otherwise the target gets
-///   a list of the item's kind through
-///   [`crate::numbering::NumberingDefinitions::start_new_list`] —
-///   the definition the Bullets / Numbering commands use — once per list
-///   of the fragment;
+///   a list of its own, once per list of the fragment: the levels of a new
+///   one, in the look of its source ([`crate::html_list_level`], #1063);
 /// - paragraph formatting: every parsed paragraph's resolved `props` are
 ///   re-derived through the target's style cascade (its style id — a
 ///   heading's `HeadingN` — then what the markup set directly), as for any
@@ -1285,9 +1233,6 @@ pub struct HtmlTarget<'a> {
     pub(crate) place: PastePlace,
     /// The fragment's lists there.
     lists: FragmentLists,
-    /// Issue #749 — the number formats of the fragment's Word list levels
-    /// ([`mso_list_kinds`]).
-    mso_lists: HashMap<(u32, u8), Option<NumFmt>>,
     /// Issues #801 / #1085 — the target with the built-in styles the fragment
     /// needs.
     styled: Option<crate::DocumentTree>,
@@ -1459,7 +1404,6 @@ impl<'a> HtmlTarget<'a> {
             room: None,
             place: PastePlace::Body,
             lists: FragmentLists::default(),
-            mso_lists: HashMap::new(),
             styled: None,
             character_styles: HashMap::new(),
             paragraph_styles: HashMap::new(),
@@ -1479,7 +1423,7 @@ impl<'a> HtmlTarget<'a> {
                 None => skipped.push((why, 1)),
             }
         }
-        skipped.sort();
+        crate::sort::natural(&mut skipped);
         HtmlAdoption {
             media: self.media.added,
             charts: self.charts,
@@ -1516,8 +1460,8 @@ impl<'a> HtmlTarget<'a> {
     /// What a paragraph of the list `mso` asks for (issue #749): the level is
     /// Word's (1-based), the format its style sheet's.
     pub(crate) fn word_item(&self, mso: MsoList) -> Wanted {
-        let format = self.mso_lists.get(&(mso.list, mso.level));
-        let format = format.cloned().flatten();
+        let look = self.lists.sheet.get(&(mso.list, mso.level));
+        let format = look.and_then(|look| look.format.clone());
         let ordered = format != Some(NumFmt::Bullet);
         Wanted {
             source: FragmentList::Word {
@@ -1527,6 +1471,8 @@ impl<'a> HtmlTarget<'a> {
             ordered,
             level: mso.level - 1,
             format: format.filter(|_| ordered),
+            /* The sheet has every level of the list. */
+            look: LevelLook::default(),
             number: None,
         }
     }
@@ -1927,7 +1873,7 @@ fn adopt_html(html: &str, source: Source, target: &mut HtmlTarget<'_>) -> Vec<Bl
     let sheets = style_sheets(html);
     /* Issue #749 — the list levels Word's `@list` rules declare. */
     if target.numbering.is_some() {
-        target.mso_lists = mso_list_kinds(&sheets);
+        target.lists.sheet = sheet_levels(&sheets);
     }
     let sheet = Sheet::new(&sheets);
     let html = displayed(html, &sheet);
@@ -2645,7 +2591,7 @@ mod tests {
         Table {
             grid: vec![6765],
             props: TableProperties::default(),
-            rows: vec![row],
+            rows: vec![row].into(),
             dirty: true,
             source_xml: None,
             body_xml: None,
@@ -3639,7 +3585,8 @@ mod tests {
                     cell("f", 2, VMergeRole::None),
                     cell("", 1, VMergeRole::Continue),
                 ]),
-            ],
+            ]
+            .into(),
             dirty: true,
             source_xml: None,
             body_xml: None,

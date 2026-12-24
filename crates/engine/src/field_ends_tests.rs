@@ -61,7 +61,7 @@ fn shown(doc: &DocumentTree) -> Vec<String> {
                 None => {}
             }
         }
-        ends.sort_by_key(|(at, _)| *at);
+        crate::sort::by_key(&mut ends, |(at, _)| *at);
         let mut out = p.text.clone();
         for (at, sign) in ends.into_iter().rev() {
             out.insert(at as usize, sign);
@@ -264,8 +264,8 @@ fn a_field_that_shows_nothing_stays_whole() {
     assert_eq!(shown(&doc.delete_range(at(0, 0), at(0, 8))), [""]);
 }
 
-/// A deletion over several paragraphs keeps an end whose other end it does
-/// not reach, and takes a field that lies in it whole.
+/// A deletion over several paragraphs up to an end of a field, over one of its
+/// two ends (issue #1177: the rest is text) and over all of it.
 #[test]
 fn a_deletion_over_paragraphs_never_opens_a_field() {
     let doc = doc_of(vec![
@@ -275,15 +275,31 @@ fn a_deletion_over_paragraphs_never_opens_a_field() {
         para("Words", "", vec![tail(0)]),
         para("More", "", vec![]),
     ]);
-    let cut = |a, b| shown(&doc.delete_range(a, b));
-    assert_eq!(
-        cut(at(2, 0), at(3, 2)),
-        ["Title", "⟨One\t1", "⟩rds", "More"]
-    );
-    assert_eq!(cut(at(1, 3), at(4, 2)), ["Title", "⟨One⟩re"]);
-    assert_eq!(cut(at(0, 2), at(2, 3)), ["Ti⟨\t2", "⟩Words", "More"]);
+    let cut = |a, b| shown(&doc.delete_range(a, b).with_whole_fields(&doc));
+    assert_eq!(cut(at(1, 2), at(3, 0)), ["Title", "⟨On⟩Words", "More"]);
+    assert_eq!(cut(at(2, 0), at(3, 2)), ["Title", "One\t1", "rds", "More"]);
+    assert_eq!(cut(at(1, 3), at(4, 2)), ["Title", "Onere"]);
+    assert_eq!(cut(at(0, 2), at(2, 3)), ["Ti\t2", "Words", "More"]);
     assert_eq!(cut(at(0, 2), at(3, 2)), ["Tirds", "More"]);
     assert_eq!(cut(at(0, 5), at(3, 0)), ["TitleWords", "More"]);
+
+    /* Two fields that meet: up to that place, from it, and over one of them. */
+    let doc = thesis();
+    let cut = |a, b| shown(&doc.delete_range(a, b).with_whole_fields(&doc));
+    let rest = ["Introduction", "Figure 1 A map"];
+    let is = |lines: &[&str]| -> Vec<String> {
+        lines.iter().chain(&rest).map(|l| l.to_string()).collect()
+    };
+    assert_eq!(cut(at(0, 3), at(1, 0)), is(&["⟨Old⟩⟨Figure 9 Old\t3", "⟩"]));
+    assert_eq!(cut(at(1, 0), at(2, 0)), is(&["⟨Old\t1", "⟩"]));
+    assert_eq!(cut(at(0, 0), at(1, 0)), is(&["⟨Figure 9 Old\t3", "⟩"]));
+    /* The begin of the one and the end of the other are one field again. */
+    assert_eq!(cut(at(0, 3), at(1, 6)), is(&["⟨Old 9 Old\t3", "⟩"]));
+    /* One that shows nothing, where a deletion begins. */
+    let bare = vec![head(3, 3, CONTENTS), tail(3)];
+    let doc = doc_of(vec![para("One", "", bare), para("Two", "", vec![])]);
+    let cut = doc.delete_range(at(0, 3), at(1, 1));
+    assert_eq!(shown(&cut.with_whole_fields(&doc)), ["One⟨⟩wo"]);
 }
 
 /// The list of figures is put in behind the contents: Word ends them in the

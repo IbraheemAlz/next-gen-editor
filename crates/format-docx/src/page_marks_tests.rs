@@ -130,9 +130,12 @@ fn the_page_colour_changes_two_elements() {
     let docx = page_marks_docx();
     let doc = open(&docx);
     let blue = doc
-        .try_set_page_color(Some([0xDD, 0xEB, 0xF7]))
+        .try_set_page_color(Some([0xDD, 0xEB, 0xF7]), None)
         .expect("a change");
-    assert!(blue.try_set_page_color(Some([0xDD, 0xEB, 0xF7])).is_none());
+    assert!(
+        blue.try_set_page_color(Some([0xDD, 0xEB, 0xF7]), None)
+            .is_none()
+    );
     let out = saved(&blue);
     assert_eq!(
         part(&out, "word/document.xml"),
@@ -142,7 +145,7 @@ fn the_page_colour_changes_two_elements() {
         part(&out, "word/settings.xml"),
         part(&docx, "word/settings.xml")
     );
-    let none = blue.try_set_page_color(None).expect("a change");
+    let none = blue.try_set_page_color(None, None).expect("a change");
     let out = saved(&none);
     assert_eq!(
         part(&out, "word/document.xml"),
@@ -153,7 +156,7 @@ fn the_page_colour_changes_two_elements() {
     /* A document that had neither. */
     let plain = open(&docx_with_body("<w:p><w:r><w:t>Text</w:t></w:r></w:p>"));
     let colored = plain
-        .try_set_page_color(Some([1, 2, 0xAB]))
+        .try_set_page_color(Some([1, 2, 0xAB]), None)
         .expect("change");
     let out = saved(&colored);
     let xml = part(&out, "word/document.xml");
@@ -231,7 +234,21 @@ fn a_new_watermark_is_the_shape_word_writes() {
     }
     ids.dedup();
     assert_eq!(ids.len(), 3, "shape ids are apart");
-    assert_eq!(names(&out).len(), names(&docx).len() + 1, "one header");
+    /* One header, and the part that defines its style (#1069): this package
+    has no `styles.xml`. The text of the body looks as before. */
+    let source = names(&docx);
+    let mut added = names(&out);
+    added.retain(|n| !source.contains(n));
+    assert_eq!(added, ["word/header4.xml", "word/styles.xml"]);
+    assert!(part(&out, "word/header4.xml").contains("<w:pStyle w:val=\"Header\"/>"));
+    assert!(part(&out, "word/styles.xml").contains("w:styleId=\"Header\""));
+    assert_eq!(back.style_defaults, doc.style_defaults);
+    assert_eq!(back.style_run_defaults, doc.style_run_defaults);
+    let looks = |d: &DocumentTree| -> Vec<_> {
+        let paragraphs = d.blocks.iter().filter_map(|b| b.as_paragraph());
+        paragraphs.map(|p| p.props.clone()).collect()
+    };
+    assert_eq!(looks(&back), looks(&doc));
 
     /* And away again: the text of the headers stays. */
     let gone = back.try_set_watermark(None).expect("a change");

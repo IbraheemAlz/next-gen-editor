@@ -32,9 +32,9 @@
 
 use crate::html_note::CopiedNote;
 use crate::{
-    Block, BlockPath, CellWidth, DocumentTree, FieldSpan, HiddenText, InlineKind, InlineObject,
-    LogicalPos, Paragraph, PathStep, RangeTarget, SpanStyle, Table, TableCell, TableRow,
-    VMergeRole, for_each_image_mut, row_extents, strip_section_marker,
+    Block, BlockPath, CellWidth, DocumentTree, HiddenText, InlineKind, InlineObject, LogicalPos,
+    Paragraph, PathStep, RangeTarget, SpanStyle, Table, TableCell, TableRow, VMergeRole,
+    for_each_image_mut, row_extents, strip_section_marker, whole_fields,
 };
 use std::collections::HashMap;
 
@@ -111,31 +111,6 @@ pub(crate) fn amount(blocks: &[Block]) -> (usize, usize) {
         }
     };
     blocks.iter().map(one).fold((0, 0), sum)
-}
-
-/// A field over several of `blocks` of which the cut left one end is text.
-fn drop_half_fields(blocks: &mut [Block]) {
-    let mut heads = Vec::new();
-    let mut whole = std::collections::HashSet::new();
-    for (i, block) in blocks.iter().enumerate() {
-        let Block::Paragraph(p) = block else { continue };
-        for n in crate::field_ends::in_order(&p.fields) {
-            if p.fields[n].span == Some(FieldSpan::Head) {
-                heads.push((i, n));
-            } else if let Some(head) = heads.pop() {
-                whole.extend([head, (i, n)]);
-            }
-        }
-    }
-    for (i, block) in blocks.iter_mut().enumerate() {
-        if let Block::Paragraph(p) = block {
-            let mut n = 0;
-            p.fields.retain(|f| {
-                n += 1;
-                f.is_local() || whole.contains(&(i, n - 1))
-            });
-        }
-    }
 }
 
 /// The part of a table a range reaches: rows `r0..=r1` by grid columns
@@ -252,7 +227,7 @@ fn push_table(t: &Table, cut: &TableCutout<'_>, rows: Vec<TableRow>, out: &mut V
     let mut table = Table {
         grid,
         props,
-        rows,
+        rows: rows.into(),
         dirty: true,
         source_xml: None,
         body_xml: None,
@@ -331,7 +306,6 @@ impl DocumentTree {
             None => {
                 let block = |i: usize| self.blocks.get(i);
                 self.slice_into(&hidden, &block, targets, 0, inside_table, &mut out);
-                drop_half_fields(&mut out);
             }
             Some((PathStep::Cell { row, col }, table)) => {
                 let table = BlockPath {
@@ -347,6 +321,7 @@ impl DocumentTree {
             }
             Some((PathStep::Block(_), _)) => {}
         }
+        whole_fields::drop_halves(&mut out);
         out
     }
 

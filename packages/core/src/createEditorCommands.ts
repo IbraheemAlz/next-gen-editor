@@ -21,7 +21,7 @@
  * mirrored selection, which is one reply behind.
  */
 import { useEngine, useDocumentDefaults, type EngineHandle } from './EngineProvider';
-import { revealCaretPage } from './createCaretReveal';
+import { holdCaret, holdThroughZoom, revealCaretPage } from './createCaretReveal';
 import { clearOpenWarnings } from './createEditorState';
 import { beginZoomAnchor } from './createZoomAnchor';
 import { formatPainterFor } from './formatPainter';
@@ -60,6 +60,7 @@ import type {
     BridgeWatermark,
     PageNumberPlace,
     Color,
+    BorderEdges,
     BridgeCellBorders,
     TablePropertiesPatch,
     TableAutoFit,
@@ -67,6 +68,7 @@ import type {
     ParagraphSortKey,
     TableSortKey,
     TextSeparator,
+    ThemeColor,
     BridgeTabStop,
     InsertSide,
     PageOrientation,
@@ -362,6 +364,9 @@ export interface EditorCommands {
      */
     setSlotFormat(slot: FontSlot, format: SlotFormatPatch, range?: LogicalRange): Promise<Event>;
     setColor(r: number, g: number, b: number, a?: number, range?: LogicalRange): Promise<Event>;
+    /** Issue #938 — a colour of the document's theme for the selected text (or
+     *  for what is typed next): the file refers to the theme. */
+    setTextThemeColor(color: ThemeColor): Promise<Event>;
     setHighlight(r: number, g: number, b: number, a?: number, range?: LogicalRange): Promise<Event>;
     /** `<w:caps/>` — render every glyph uppercase. */
     setCaps(value: boolean, range?: LogicalRange): Promise<Event>;
@@ -540,8 +545,10 @@ export interface EditorCommands {
      *  right-to-left table (#779). No shell mirror is read, so a click
      *  followed at once by the toolbar inserts at the clicked caret. */
     insertTableAtCaret(rows: number, cols: number): Promise<Event>;
-    /** Issue #860 — the colour of every page; `undefined` takes it away. */
-    setPageColor(color: Color | undefined): Promise<Event>;
+    /** Issue #860 — the colour of every page; `undefined` takes it away.
+     *  Issue #938 — with `theme` it is that colour of the document's theme,
+     *  whatever `color` says. */
+    setPageColor(color: Color | undefined, theme?: ThemeColor): Promise<Event>;
     /** Issue #860 — the text watermark behind every page, in place of the
      *  one there is; `undefined` only takes that away. */
     setWatermark(watermark: BridgeWatermark | undefined): Promise<Event>;
@@ -686,6 +693,9 @@ export interface EditorCommands {
      *  selection is restored (clamped). Issue #80: also leaves a
      *  footnote / endnote story. */
     exitHeaderFooter(): Promise<Event>;
+    /** Issue #133 — from the note reference at the caret into its note, and
+     *  from a note back behind its reference. */
+    goToNote(): Promise<Event>;
     /** Issue #70 — Word's "Link to Previous" for the ACTIVE story's
      *  slot: `false` forks a private copy owned by the story's
      *  section; `true` clears the slot so it inherits again
@@ -765,9 +775,13 @@ export interface EditorCommands {
      *  a click outside the box or `exitHeaderFooter()` returns to the
      *  body. */
     insertTextBox(widthEmu?: number, heightEmu?: number, at?: LogicalPos): Promise<Event>;
+    /** `edges`: the ones the command is about (issue #657); the others stay
+     *  every paragraph's own. Without it: the four sides, and the line
+     *  between paragraphs when `borders` has one. */
     setParagraphBorders(
         borders: BridgeCellBorders,
         range?: LogicalRange,
+        edges?: BorderEdges,
     ): Promise<Event>;
     clearParagraphBorders(range?: LogicalRange): Promise<Event>;
 
@@ -882,6 +896,10 @@ export interface EditorCommands {
         text: string,
         author: string,
     ): Promise<Event>;
+    /** Issue #1180 — replaces the text of a comment or a reply, one
+     *  paragraph per line; author, date, place and thread stay. One undo
+     *  step, none when it says that already. */
+    editComment(id: number, text: string): Promise<Event>;
 
     /* Styles (Sprint 12 #11). Dispatches `APPLY_STYLE` — the engine
      * sets `<w:pStyle>` and cascades the style's `<w:pPr>`; the text
@@ -909,6 +927,9 @@ export interface EditorCommands {
      *  Read-only; the reply also feeds `createEditorState().styleGallery()`
      *  and `.characterStyleGallery()`. */
     getStyleGallery(): Promise<Event>;
+    /** Issue #938 — the theme colours a palette offers for this document;
+     *  `createThemeColors()` holds them. Read-only. */
+    getThemeColors(): Promise<Event>;
 
     /* Page setup (Sprint 4 UI Edition). All margin units are points.
      *
@@ -1067,6 +1088,15 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
     const dispatch = (cmd: Command, transfer: Transferable[] = []) =>
         engine.dispatch(cmd, transfer);
 
+    /* Issue #1112 - other paper moves every line of the document: the caret
+       one was looking at stays in the window. */
+    const setPaper = async (cmd: Command): Promise<Event> => {
+        const keep = holdCaret(engine);
+        const evt = await dispatch(cmd);
+        keep?.();
+        return evt;
+    };
+
     /* `undefined` range (never `null` — tsify renders `Option<T>` as
      * `T | undefined`) makes the ENGINE resolve its authoritative live
      * selection, so a stale UI mirror can never misbind formatting. The
@@ -1097,7 +1127,7 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
            scrolls (`createZoomAnchor`) remembers what the user looks at
            before the page cards resize, and puts it back after the repaint. */
         setZoom: (scale) => {
-            beginZoomAnchor(engine, scale);
+            if (!holdThroughZoom(engine, scale)) beginZoomAnchor(engine, scale);
             return dispatch({ type: 'SET_ZOOM', scale });
         },
         setDeviceScale: (scale) => dispatch({ type: 'SET_DEVICE_SCALE', scale }),
@@ -1149,6 +1179,7 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
             return fmt(patch, range);
         },
         setColor: (r, g, b, a = 255, range) => fmt({ color: { r, g, b, a } }, range),
+        setTextThemeColor: (color) => dispatch({ type: 'SET_TEXT_THEME_COLOR', color }),
         setHighlight: (r, g, b, a = 255, range) =>
             fmt({ bg_color: { r, g, b, a } }, range),
         setCaps: (value, range) => fmt({ caps: value }, range),
@@ -1261,7 +1292,12 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
             dispatch({ type: 'INSERT_TABLE', at, rows, cols }),
         insertTableAtCaret: (rows, cols) =>
             dispatch({ type: 'INSERT_TABLE_AT_CARET', rows, cols }),
-        setPageColor: (color) => dispatch({ type: 'SET_PAGE_COLOR', color }),
+        setPageColor: (color, theme) =>
+            dispatch(
+                theme
+                    ? { type: 'SET_PAGE_COLOR', color, theme }
+                    : { type: 'SET_PAGE_COLOR', color },
+            ),
         setWatermark: (watermark) =>
             dispatch({ type: 'SET_WATERMARK', watermark }),
         insertHorizontalLine: () => dispatch({ type: 'INSERT_HORIZONTAL_LINE' }),
@@ -1339,9 +1375,9 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
             dispatch({ type: 'GET_TEXT_FIELDS', ...(other === undefined ? {} : { other }) }),
 
         setColumns: (at, count, gutter_pt, options) =>
-            dispatch({ type: 'SET_COLUMNS', at, count, gutter_pt, ...options }),
+            setPaper({ type: 'SET_COLUMNS', at, count, gutter_pt, ...options }),
         setColumnsAtCaret: (count, gutter_pt = 36, options) =>
-            dispatch({
+            setPaper({
                 type: 'SET_COLUMNS',
                 count,
                 gutter_pt,
@@ -1359,6 +1395,7 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
         enterHeaderFooter: (page, area) =>
             dispatch({ type: 'ENTER_HEADER_FOOTER', page, area }),
         exitHeaderFooter: () => dispatch({ type: 'EXIT_HEADER_FOOTER' }),
+        goToNote: () => dispatch({ type: 'GO_TO_NOTE' }),
         setHeaderFooterLink: (linked) =>
             dispatch({ type: 'SET_HEADER_FOOTER_LINK', linked }),
         setTitlePage: (enabled) => dispatch({ type: 'SET_TITLE_PAGE', enabled }),
@@ -1421,11 +1458,12 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                 width_emu: widthEmu,
                 height_emu: heightEmu,
             }),
-        setParagraphBorders: (borders, range) =>
+        setParagraphBorders: (borders, range, edges) =>
             dispatch({
                 type: 'SET_PARAGRAPH_BORDERS',
                 ...over(range),
                 borders,
+                ...(edges ? { edges } : {}),
             }),
         toggleList: (kind, range) =>
             dispatch({
@@ -1526,6 +1564,7 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                 text,
                 author,
             }),
+        editComment: (id, text) => dispatch({ type: 'EDIT_COMMENT', id, text }),
         /* Issue #748 — no explicit range: the ENGINE binds its live
            selection (never the mirror, which lags a keystroke). */
         applyStyle: (styleId, range) =>
@@ -1539,9 +1578,10 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
         modifyStyle: (styleId, properties) =>
             dispatch({ type: 'MODIFY_STYLE', style_id: styleId, properties }),
         getStyleGallery: () => dispatch({ type: 'GET_STYLE_GALLERY' }),
+        getThemeColors: () => dispatch({ type: 'GET_THEME_COLORS' }),
 
         setPageMargins: (at, top_pt, right_pt, bottom_pt, left_pt) =>
-            dispatch({
+            setPaper({
                 type: 'SET_PAGE_MARGINS',
                 at,
                 top_pt,
@@ -1550,7 +1590,7 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                 left_pt,
             }),
         setPageMarginsAtCaret: (top_pt, right_pt, bottom_pt, left_pt) =>
-            dispatch({
+            setPaper({
                 type: 'SET_PAGE_MARGINS',
                 top_pt,
                 right_pt,
@@ -1558,9 +1598,9 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                 left_pt,
             }),
         setPageOrientation: (at, orientation) =>
-            dispatch({ type: 'SET_PAGE_ORIENTATION', at, orientation }),
+            setPaper({ type: 'SET_PAGE_ORIENTATION', at, orientation }),
         setPageOrientationAtCaret: (orientation) =>
-            dispatch({ type: 'SET_PAGE_ORIENTATION', orientation }),
+            setPaper({ type: 'SET_PAGE_ORIENTATION', orientation }),
         setSectionDirection: (at, direction) =>
             dispatch({ type: 'SET_SECTION_DIRECTION', at, direction }),
         setSectionDirectionAtCaret: (direction) =>
@@ -1590,8 +1630,8 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                 ...placed(at),
                 drop_cap: dropCap,
             }),
-        setPageSetup: (at, setup) => dispatch(pageSetupCommand(setup, at)),
-        setPageSetupAtCaret: (setup) => dispatch(pageSetupCommand(setup)),
+        setPageSetup: (at, setup) => setPaper(pageSetupCommand(setup, at)),
+        setPageSetupAtCaret: (setup) => setPaper(pageSetupCommand(setup)),
         setControlValue: (at, value) => dispatch({ type: 'SET_CONTROL_VALUE', at, value }),
 
         clearParagraphBorders: (range) =>
@@ -1604,6 +1644,7 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                     bottom: undefined,
                     right: undefined,
                 },
+                edges: { top: true, left: true, bottom: true, right: true, between: true },
             }),
 
         openDocument: async (bytes, name, opts) => {

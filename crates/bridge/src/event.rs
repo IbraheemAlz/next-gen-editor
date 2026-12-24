@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use tsify_next::Tsify;
 
 use crate::command::{
-    BridgeCellBorders, BridgeDropCap, BridgeTabStop, FontSlot, HeaderFooterArea, LineNumberRestart,
-    ListKind, PageBorderPages, PageOrientation, PageVerticalAlignment,
+    BorderEdges, BridgeCellBorders, BridgeDropCap, BridgeTabStop, FontSlot, HeaderFooterArea,
+    LineNumberRestart, ListKind, PageBorderPages, PageOrientation, PageVerticalAlignment,
 };
 use crate::common::{
     Alignment, BlockPath, BridgeColumn, BridgePageMarks, Color, ControlState, Direction, DocFormat,
@@ -508,6 +508,13 @@ pub enum Event {
         /// colour from the live document (mirrors how `cell_properties`
         /// feeds the cell border editor) instead of always opening blank.
         paragraph_borders: Option<BridgeCellBorders>,
+        /// Issue #657 — the edges where the selected paragraphs have other
+        /// lines, or some have none. Absent: they agree, or there is one
+        /// paragraph. One line at several distances from the text is no edge
+        /// of these: its `space_pt` in `paragraph_borders` is absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        paragraph_borders_mixed: Option<BorderEdges>,
         /// Phase 3 (#39) — the active header/footer story, or `None` in
         /// body mode. While `Some`, `range`/`caret`/`rects` (and every
         /// caret-relative command) are expressed in STORY space — paths
@@ -846,6 +853,10 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         link: Option<LinkInfo>,
+        /// Issue #133 — the note whose reference is there.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        note: Option<NoteTip>,
     },
 
     /// Issue #845 — reply to [`crate::Command::Find`].
@@ -899,6 +910,13 @@ pub enum Event {
         /// The seven "Table colour" swatches (CSS): neutral, accents 1–6.
         swatches: Vec<String>,
         tiles: Vec<crate::TableStyleTile>,
+    },
+
+    /// Issue #938 — reply to [`crate::Command::GetThemeColors`]: the palette
+    /// row by row, ten colours in each, the theme's own first and five rows
+    /// of their shades. A document without a theme is offered Office's.
+    ThemeColors {
+        swatches: Vec<crate::ThemeSwatch>,
     },
 
     /// Reply to `Command::GetSelectionAsClipboard` — the selection as
@@ -1130,6 +1148,17 @@ pub struct CaptionLabel {
     pub below: Vec<String>,
 }
 
+/// Issue #133 — what a pointer resting on a note's reference is shown.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq)]
+pub struct NoteTip {
+    /// The note's text, a line per paragraph; a long one is cut.
+    pub text: String,
+    /// The reference, as `LinkInfo.rect`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub rect: Option<Rect>,
+}
+
 /// Issues #846 / #149 — one link of the document.
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq)]
 pub struct LinkInfo {
@@ -1196,6 +1225,12 @@ pub struct StyleGalleryEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub character_half: Option<String>,
+    /// Issue #844 — the built-in id by which a command names this paragraph
+    /// style, whatever its own id is: `Heading1` for the `berschrift1` of a
+    /// German document. Absent for a style that is no Word built-in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub builtin_id: Option<String>,
     /// The style's resolved text formatting for a preview (for a latent
     /// entry, the Word definition applying it materializes, #785).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1365,8 +1400,8 @@ error_kinds! {
     /// The command is body-only (or text-box-only) and a note, text box,
     /// header or footer is being edited.
     InStory,
-    /// The command is not supported inside a table cell (fields, notes,
-    /// text boxes, page / section breaks).
+    /// The command is not supported inside a table cell (text boxes,
+    /// section breaks).
     InTableCell,
     /// `SetFieldInstruction` found no field at the caret.
     NoFieldAtCaret,
@@ -1606,6 +1641,9 @@ pub enum PictureSkipReason {
     /// Issue #1084 - a text box pasted into a text box or a note, which hold
     /// none (as in Word); its text is pasted.
     TextBox,
+    /// Issue #1120 - a picture pasted into a content control that holds text
+    /// alone.
+    TextOnly,
 }
 
 /// Issue #616 - `count` pictures of one paste that did not come across for
@@ -2653,7 +2691,7 @@ pub struct A11yCell {
 /// One incremental patch to the mirrored accessibility tree (Backlog #10).
 ///
 /// Patches in a delta apply in order against the current node list: a
-/// `Shift` first, then every `Update`, then either the `Insert`s (ascending
+/// `Shift` first, then every `Update`, `UpdateRegion` and `Rows`, then either the `Insert`s (ascending
 /// index) or the `Remove`s — a prefix/suffix diff only ever grows or shrinks one contiguous
 /// region, so a single delta never mixes inserts and removes — and last the
 /// `Relabel`s, whose indices are therefore those of the final list.
@@ -2667,6 +2705,25 @@ pub enum A11yPatch {
     /// Replace the node at `index` in place — its content or structure
     /// changed (the common case: a keystroke lands in one paragraph).
     Update { index: u32, node: A11yNode },
+    /// Issue #216 — replace one region inside the node at `index`, a table or
+    /// a header / footer part of which nothing else changed: the note or the
+    /// text box whose [`A11yNote::id`] / [`A11yTextBox::id`] is `id`, wherever
+    /// it stands in there. A letter typed in the note of a cell says that note,
+    /// not its table.
+    UpdateRegion {
+        index: u32,
+        id: String,
+        node: A11yNode,
+    },
+    /// Issue #1071 — other rows in the table at `index`: `rows` stand where
+    /// the `removed` ones from row `from` on stood. The cells of the rows
+    /// behind them ([`A11yCell::row`]) move with the count.
+    Rows {
+        index: u32,
+        from: u32,
+        removed: u32,
+        rows: Vec<A11yRow>,
+    },
     /// Insert a new node at `index`, shifting later nodes down.
     Insert { index: u32, node: A11yNode },
     /// Remove the node at `index`, shifting later nodes up.

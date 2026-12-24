@@ -122,6 +122,7 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     SET_IMAGE_FRAMING: 'setImageFraming',
     GET_PICTURE_DETAILS: 'getPictureDetails',
     SET_IMAGE_ALT_TEXT: 'setImageAltText',
+    GO_TO_NOTE: 'goToNote',
     DELETE_TABLE: 'deleteTable',
     INSERT_ROW: 'insertRow',
     DELETE_ROW: 'deleteRow',
@@ -217,10 +218,14 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     DELETE_TABLE_SELECTION: 'deleteTableSelection',
     SORT_PARAGRAPHS: 'sortParagraphs',
     GET_TEXT_FIELDS: 'getTextFields',
+    EDIT_COMMENT: 'editComment',
     /* ---- Review: views and steps (#47 / #67) ---------------------------- */
     SET_MARKUP_VIEW: 'setMarkupView',
     GO_TO_CHANGE: 'goToChange',
     RESOLVE_SELECTED_CHANGES: 'resolveSelectedChanges',
+    /* ---- Theme colours (#938) -------------------------------------------- */
+    GET_THEME_COLORS: 'getThemeColors',
+    SET_TEXT_THEME_COLOR: 'setTextThemeColor',
 };
 
 /** What a facade member dispatches: live command types, `'host'` (a host
@@ -262,6 +267,7 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         setFontSize: ['APPLY_FORMATTING'],
         setSlotFormat: ['APPLY_FORMATTING'],
         setColor: ['APPLY_FORMATTING'],
+        setTextThemeColor: ['SET_TEXT_THEME_COLOR'],
         setHighlight: ['APPLY_FORMATTING'],
         setCaps: ['APPLY_FORMATTING'],
         setSmallCaps: ['APPLY_FORMATTING'],
@@ -360,10 +366,12 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         deleteComment: ['DELETE_COMMENT'],
         resolveComment: ['RESOLVE_COMMENT'],
         replyToComment: ['REPLY_TO_COMMENT'],
+        editComment: ['EDIT_COMMENT'],
         applyStyle: ['APPLY_STYLE'],
         applyCharacterStyle: ['APPLY_CHARACTER_STYLE'],
         modifyStyle: ['MODIFY_STYLE'],
         getStyleGallery: ['GET_STYLE_GALLERY'],
+        getThemeColors: ['GET_THEME_COLORS'],
         getTableProperties: ['GET_TABLE_PROPERTIES'],
         applyTableStyle: ['APPLY_TABLE_STYLE'],
         getTableStyleGallery: ['GET_TABLE_STYLE_GALLERY'],
@@ -401,4 +409,5 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         pastePlain: ['PASTE_PLAIN'],
         pasteHtml: ['PASTE_HTML'],
         raw: 'raw',
+        goToNote: ['GO_TO_NOTE'],
     };
