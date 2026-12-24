@@ -321,7 +321,9 @@ pub const CHART_NAMES: [&str; 10] = [
 /// Ten charts, two in a row: columns, stacked bars (Arabic title), 100 %
 /// columns with the legend on the right, lines, a pie with its percentages,
 /// stacked areas, a doughnut, a scatter chart, columns with data labels over
-/// long category names, and a kind the editor does not draw.
+/// long category names, and a kind the editor does not draw. Its paragraphs
+/// say that they stand close: the package has no styles part, and with the
+/// spacing Word gives such a file the fifth row is on the next page.
 pub fn charts_docx() -> Vec<u8> {
     let charts = [
         chart_part_xml(
@@ -363,17 +365,16 @@ pub fn charts_docx() -> Vec<u8> {
         ),
         chart_part_xml(Some("Surface"), &surface_plot_xml(), Some("b")),
     ];
-    let mut body = format!("<w:p><w:r><w:t>{}</w:t></w:r></w:p>", CHART_TEXTS[0]);
+    let close = r#"<w:p><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>"#;
+    let text = |t: &str| format!("{close}<w:r><w:t>{t}</w:t></w:r></w:p>");
+    let mut body = text(CHART_TEXTS[0]);
     for row in 0..charts.len() / 2 {
-        body.push_str("<w:p>");
+        body.push_str(close);
         for col in 1..=2 {
             body.push_str(&chart_run_xml(row * 2 + col, 2_800_000, 1_650_000));
         }
         body.push_str("</w:p>");
     }
-    body.push_str(&format!(
-        "<w:p><w:r><w:t>{}</w:t></w:r></w:p>",
-        CHART_TEXTS[1]
-    ));
+    body.push_str(&text(CHART_TEXTS[1]));
     docx_with_charts(&body, &charts)
 }

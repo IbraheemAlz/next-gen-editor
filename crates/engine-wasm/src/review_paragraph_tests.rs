@@ -3,11 +3,12 @@
 //! again, and every paragraph command inside a header or a footer.
 
 use super::review_record_tests::{
-    A4, assert_same_package, caret, check, done, open, p, parts, save, track,
+    A4, assert_reads_the_same, assert_same_package, caret, check, done, open, p, parts, save, track,
 };
 use super::*;
 use crate::story_tab_tests::apply;
 use bridge::{HeaderFooterArea as Area, ListNumbering, SelectionFormat};
+use engine::RevisionKind;
 use format_docx::test_fixtures as fixtures;
 
 const BACKSPACE: Command = Command::DeleteAtCaret {
@@ -181,6 +182,94 @@ fn a_rejected_enter_leaves_the_mark_as_it_looked() {
     }
 }
 
+/// Bold and bold again is no change, on text and on a mark: nothing is left
+/// of it, not even an explicit "not bold".
+#[test]
+fn a_look_that_is_back_leaves_nothing_behind() {
+    let bold_first = "<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Bold</w:t></w:r></w:p>";
+    let source = fixtures::settings_docx(&(p("Plain.") + bold_first), A4, "", "");
+    let before = parts(&save(&mut open(&source)));
+    let toggle = |e: &mut Engine, start: BridgeLogicalPos, end: BridgeLogicalPos| {
+        let caret = end.clone();
+        let range = BridgeLogicalRange { start, end };
+        done(apply(e, Command::SetSelection { range, caret }));
+        let attr = bridge::FormattingToggle::Bold;
+        let cmd = Command::ToggleFormatting {
+            attr,
+            underline_style: None,
+        };
+        done(apply(e, cmd));
+    };
+    let mut e = open(&source);
+    track(&mut e, true);
+    for _ in 0..2 {
+        toggle(&mut e, bpos_top(0, 1), bpos_top(1, 0));
+    }
+    assert!(e.undo.stored().revision_entries().is_empty());
+    assert_reads_the_same(&before, &parts(&save(&mut e)), "bold and back");
+    /* The selected text is bold, so the button takes bold away: of the
+    letter, and of a mark that never was. */
+    toggle(&mut e, bpos_top(0, 6), bpos_top(1, 1));
+    done(apply(&mut e, Command::RejectAllRevisions));
+    assert_reads_the_same(&before, &parts(&save(&mut e)), "taken back");
+}
+
+/// Only the Enter is taken back: a bold that is pending on the paragraph's own
+/// mark shows as before, and is still pending.
+#[test]
+fn rejecting_an_enter_alone_keeps_a_pending_bold_mark() {
+    let source = fixtures::settings_docx(&(p("One paragraph.") + &p("Next.")), A4, "", "");
+    let bold_mark_of = |e: &mut Engine, block: u32| {
+        let range = BridgeLogicalRange {
+            start: bpos_top(block, 1),
+            end: bpos_top(block + 1, 1),
+        };
+        let caret = range.end.clone();
+        done(apply(e, Command::SetSelection { range, caret }));
+        let attr = bridge::FormattingToggle::Bold;
+        let underline_style = None;
+        done(apply(
+            e,
+            Command::ToggleFormatting {
+                attr,
+                underline_style,
+            },
+        ));
+    };
+    for enter_first in [true, false] {
+        let mut e = open(&source);
+        track(&mut e, true);
+        if !enter_first {
+            bold_mark_of(&mut e, 0);
+        }
+        caret(&mut e, 0, 4);
+        done(apply(&mut e, Command::SplitParagraph { at: None }));
+        if enter_first {
+            bold_mark_of(&mut e, 1);
+        }
+        let enter = e
+            .undo
+            .stored()
+            .revision_entries()
+            .iter()
+            .find(|r| r.revision.kind == RevisionKind::Insert)
+            .map(|r| r.id);
+        let cmd = Command::RejectRevision {
+            block: 0,
+            start: 0,
+            end: 0,
+            revision_id: enter,
+        };
+        done(apply(&mut e, cmd));
+        let first = e.undo.stored().nth_paragraph(0).unwrap();
+        assert_eq!(first.text, "One paragraph.");
+        let bold = first.mark_style.as_ref().and_then(|m| m.bold);
+        assert_eq!(bold, Some(true), "enter first: {enter_first}");
+        let pending: Vec<_> = first.mark_revisions.iter().map(|r| r.kind).collect();
+        assert_eq!(pending, [RevisionKind::FormatChange]);
+    }
+}
+
 /// Arabic typed over a whole paragraph turns it right-to-left, as without
 /// review mode: what is marked as deleted is no text it keeps.
 #[test]
@@ -199,4 +288,71 @@ fn a_paragraph_typed_over_in_arabic_turns() {
         let direction = doc.nth_paragraph(0).and_then(|p| p.props.direction);
         assert_eq!(direction, Some(engine::TextDirection::Rtl));
     });
+}
+
+/// The reviewer's own Enter at the start of a paragraph, typed at and deleted
+/// again: the paragraph's mark is its own one, not the bold new one.
+#[test]
+fn a_deleted_enter_at_the_start_leaves_the_mark_alone() {
+    let bold_first = "<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Bold</w:t></w:r></w:p>";
+    let source = fixtures::settings_docx(&(bold_first.to_string() + &p("Next.")), A4, "", "");
+    let before = parts(&save(&mut open(&source)));
+    let mut e = open(&source);
+    track(&mut e, true);
+    caret(&mut e, 0, 0);
+    done(apply(&mut e, Command::SplitParagraph { at: None }));
+    caret(&mut e, 0, 0);
+    let text = "x".to_string();
+    done(apply(&mut e, Command::InsertText { at: None, text }));
+    let range = BridgeLogicalRange {
+        start: bpos_top(0, 1),
+        end: bpos_top(1, 0),
+    };
+    let caret = range.end.clone();
+    done(apply(&mut e, Command::SetSelection { range, caret }));
+    done(apply(&mut e, BACKSPACE));
+    assert_eq!(e.undo.stored().nth_paragraph(0).unwrap().text, "xBold");
+    done(apply(&mut e, Command::RejectAllRevisions));
+    assert_reads_the_same(&before, &parts(&save(&mut e)), "taken back");
+}
+
+/// Text marked as deleted is no text a paragraph keeps, however the deletions
+/// lie: apart, over each other, in any order, any number of them.
+#[test]
+fn deleted_text_is_no_text_a_paragraph_keeps() {
+    let deleted = |text: &str, stretches: &[(u32, u32)]| engine::Paragraph {
+        text: text.into(),
+        revisions: stretches
+            .iter()
+            .map(|&(start, end)| engine::Revision {
+                start,
+                end,
+                kind: RevisionKind::Delete,
+                author: "a".into(),
+                date: String::new(),
+                id: None,
+                prev_attrs: None,
+                move_name: None,
+            })
+            .collect(),
+        ..Default::default()
+    };
+    type Stretches = &'static [(u32, u32)];
+    let cases: [(Stretches, usize, bool); 8] = [
+        (&[], 0, false),
+        (&[(0, 8)], 0, true),
+        (&[(0, 7)], 0, false),
+        (&[(6, 8), (0, 2), (3, 5)], 0, true),
+        (&[(0, 8), (1, 2)], 0, true),
+        (&[(3, 4), (0, 2)], 0, false),
+        (&[(6, 8)], 5, true),
+        (&[(6, 8)], 4, false),
+    ];
+    for (stretches, from, none_left) in cases {
+        let para = deleted("ab cd ef", stretches);
+        assert_eq!(keeps_no_text(&para, from), none_left, "{stretches:?}");
+    }
+    let many: Vec<(u32, u32)> = (0..100_000).map(|i| (i, i + 1)).collect();
+    let long = "a".repeat(many.len());
+    assert!(keeps_no_text(&deleted(&long, &many), 0));
 }

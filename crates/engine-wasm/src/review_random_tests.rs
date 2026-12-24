@@ -151,9 +151,30 @@ fn any_edits_can_be_taken_back_or_kept() {
             let (start, end) = ordered(sel.anchor, sel.caret);
             done(apply(&mut e, select(BridgeLogicalRange { start, end })));
 
+            let shown = page(&e);
+            let same = [from, to].iter().all(|i| {
+                let own = |doc: &DocumentTree| {
+                    let p = doc.nth_paragraph(*i as u32)?;
+                    let bold = p.mark_style.as_ref().and_then(|m| m.bold);
+                    let types = bold.filter(|bold| p.text.is_empty() && *bold);
+                    Some((p.list_item, p.shown_indent(), types))
+                };
+                own(&shown) == own(&doc)
+            });
             let cmd = match command(&mut rng) {
-                /* Over a selection of two looks the second pasted line looks
-                different with and without review mode: not its business. */
+                /* Of two joined paragraphs another one can stay in review
+                mode, and what these do hangs on its list, its indent or the
+                look typed into it. */
+                Command::SplitParagraph { .. }
+                | Command::DeleteAtCaret { .. }
+                | Command::InsertText { .. }
+                | Command::PastePlain { .. }
+                    if !same =>
+                {
+                    continue;
+                }
+                /* Issue #1094: without review mode the last line looks like the
+                text behind the selection. */
                 Command::PastePlain { .. } if range.start != range.end => {
                     Command::SplitParagraph { at: None }
                 }

@@ -226,6 +226,9 @@ mod count_tests;
 mod field_audit_tests;
 #[cfg(test)]
 mod html_field_tests;
+/// Issue #718 — each look of a run through a copy and a paste.
+#[cfg(test)]
+mod html_look_tests;
 /// Issues #781 / #749 — other word processors' clipboard HTML.
 #[cfg(test)]
 mod html_paste_tests;

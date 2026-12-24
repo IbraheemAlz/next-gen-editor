@@ -11,6 +11,7 @@ use crate::html_tags::attr;
 use crate::html_text::push_text;
 use crate::{Block, DocumentTree, Field, FieldSource, ImageBlob};
 use crate::{InlineKind, InlineObject, Paragraph};
+use std::cell::Cell;
 use std::sync::Arc;
 
 /// The object an element stands for; empty for one that cannot travel.
@@ -19,8 +20,9 @@ pub(crate) const OBJECT: &str = "data-nge-object";
 /// What is set for the text form field whose text an element holds.
 const FORM: &str = "data-nge-form";
 
-/// The most objects of one copy that travel: more of them are a document,
-/// which is sent as a file.
+/// The most objects and form fields of one copy that travel: more of them are
+/// a document, which is sent as a file. A paste reads no more either: a few
+/// bytes of a page can stand for a large one.
 const MAX_OBJECTS: usize = 500;
 
 /// The most bytes the settings of a form field are.
@@ -59,12 +61,20 @@ pub struct PastedObject {
 /// What the writer of a copy knows of its objects.
 pub(crate) struct Objects<'a> {
     write: Option<&'a dyn ObjectWriter>,
-    written: usize,
+    written: Cell<usize>,
 }
 
 impl<'a> Objects<'a> {
     pub(crate) fn new(write: Option<&'a dyn ObjectWriter>) -> Self {
-        Objects { write, written: 0 }
+        let written = Cell::new(0);
+        Objects { write, written }
+    }
+
+    /// Whether one more may travel.
+    fn one_more(&self) -> bool {
+        let written = self.written.get();
+        self.written.set(written + 1);
+        written < MAX_OBJECTS
     }
 
     /// Open the element around `object`, with the object in it as long as it
@@ -78,11 +88,11 @@ impl<'a> Objects<'a> {
         let Some(write) = self.write else {
             return false;
         };
-        let bytes = (self.written < MAX_OBJECTS)
+        let bytes = self
+            .one_more()
             .then(|| write.object(object))
             .flatten()
             .filter(|bytes| bytes.len() <= *budget);
-        self.written += 1;
         let value = bytes.map(|bytes| {
             *budget -= bytes.len();
             crate::base64::encode(&bytes)
@@ -98,6 +108,7 @@ impl<'a> Objects<'a> {
         let mut out = String::new();
         if field.keyword() == "FORMTEXT"
             && let (Some(write), Some(source)) = (self.write, field.source.as_deref())
+            && self.one_more()
             && let Some(bytes) = write.form(source).filter(|bytes| bytes.len() <= MAX_FORM)
         {
             push_attr(&mut out, FORM, &crate::base64::encode(&bytes));
@@ -159,16 +170,23 @@ pub fn travels_whole(kind: &InlineKind) -> bool {
 }
 
 impl HtmlTarget<'_> {
+    /// What the attribute `payload` holds, `most` bytes of it; `None` when
+    /// this paste has read as many as it may.
+    fn payload(&mut self, payload: &str, most: usize) -> Option<Vec<u8>> {
+        self.carried += 1;
+        (self.carried <= MAX_OBJECTS && payload.len() / 4 * 3 <= most)
+            .then(|| crate::base64::decode(payload.trim()))
+            .flatten()
+            .filter(|bytes| !bytes.is_empty())
+    }
+
     /// The object the element of the tag `body` carries. `None`: its text is
     /// all that is pasted, and where it is meant to be one the paste says so.
     pub(crate) fn carried_object(&mut self, body: &str) -> Option<InlineObject> {
         let payload = attr(body, OBJECT)?;
         let read = self.objects?;
-        let most = crate::media::MAX_CLIPBOARD_MEDIA_BYTES;
-        let pasted = (payload.len() / 4 * 3 <= most)
-            .then(|| crate::base64::decode(payload.trim()))
-            .flatten()
-            .filter(|bytes| !bytes.is_empty())
+        let pasted = self
+            .payload(&payload, crate::media::MAX_CLIPBOARD_MEDIA_BYTES)
             .and_then(|bytes| read.object(&bytes, &|name| self.media.holds(name)));
         let Some(mut pasted) = pasted else {
             self.media.skipped.push(PictureSkip::Drawing);
@@ -188,10 +206,10 @@ impl HtmlTarget<'_> {
 
     /// What the element of the tag `body` says is set for the form field in
     /// it, when its code is `code`.
-    pub(crate) fn carried_form(&self, body: &str, code: &str) -> Option<Box<FieldSource>> {
-        let payload = attr(body, FORM).filter(|payload| payload.len() / 4 * 3 <= MAX_FORM)?;
-        let bytes = crate::base64::decode(payload.trim())?;
-        let form = self.objects?.form(&bytes)?;
+    pub(crate) fn carried_form(&mut self, body: &str, code: &str) -> Option<Box<FieldSource>> {
+        let payload = attr(body, FORM)?;
+        let read = self.objects?;
+        let form = read.form(&self.payload(&payload, MAX_FORM)?)?;
         form.is_current(code).then(|| Box::new(form))
     }
 }
@@ -208,5 +226,44 @@ fn for_each_paragraph_mut(blocks: &mut [Block], f: &mut impl FnMut(&mut Paragrap
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Counts what it is given to read, and takes nothing.
+    struct Counts(Cell<usize>);
+
+    impl ObjectReader for Counts {
+        fn object(&self, _: &[u8], _: &dyn Fn(&str) -> bool) -> Option<PastedObject> {
+            self.0.set(self.0.get() + 1);
+            None
+        }
+
+        fn form(&self, _: &[u8]) -> Option<FieldSource> {
+            self.0.set(self.0.get() + 1);
+            None
+        }
+    }
+
+    #[test]
+    fn a_paste_reads_no_more_objects_than_a_copy_writes() {
+        let doc = DocumentTree::default();
+        let counts = Counts(Cell::new(0));
+        let mut target = HtmlTarget::new(&doc).with_object_reader(&counts);
+        let one = format!(
+            "<p><span {OBJECT}=\"AAAA\">object</span> \
+             <span data-nge-field=\"FORMTEXT\" {FORM}=\"AAAA\">field</span></p>"
+        );
+        let blocks = crate::html::from_html_blocks_into(&one.repeat(MAX_OBJECTS), &mut target);
+        assert_eq!(counts.0.get(), MAX_OBJECTS);
+        /* The text of the others is still pasted. */
+        let texts = blocks.iter().filter_map(Block::as_paragraph);
+        assert_eq!(
+            texts.filter(|p| p.text == "object field").count(),
+            MAX_OBJECTS
+        );
     }
 }
