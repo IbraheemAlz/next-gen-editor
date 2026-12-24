@@ -1414,7 +1414,7 @@ hard failure so CI catches a new loop instead of a silent recovery.
   from SHOWN glyphs only (a single-glyph cluster's text, first seen wins;
   else the character the face's cmap draws with it; else the cluster's
   leftover text); a cluster whose shown glyphs that map cannot spell
-  (letter + harakah, a glyph shared by different text, Kashida tatweels)
+  (a glyph shared by different text; right to left see #797 below)
   is wrapped in `/Span << /ActualText >>` — after `SemCtx::glyph`, so it
   nests inside a tagged export's sequence. A U+FFFC segment keeps its
   glyph decodes (a note reference uses its marker text). What a run shows
@@ -1431,10 +1431,15 @@ hard failure so CI catches a new loop instead of a silent recovery.
   baseline: what is drawn beside it (a vowel sign, a lifted letter, the alef of
   لا) is a composite glyph with the way in it (`moved_glyphs.rs`, TrueType only),
   with a thousandth of an em of room (pdf.js) and one point down among the letters
-  (PDFium in a heading); (3) an `/ActualText` is turned round with its line too, so
-  a letter and its signs must do without: the harvest gives signs to the glyphs
-  without room, and the order of the signs of one letter does not count
-  (`text_map::same_text`). (1) and (2) change the copy of the face that is subset,
+  (PDFium in a heading); (3) an `/ActualText` is turned round with its line too, and
+  pdf.js cuts the line there, so right-to-left text must do without: the harvest
+  gives signs to the glyphs without room, the order of the signs of one letter does
+  not count (`text_map::same_text`), and what several glyphs draw for ONE letter (the
+  lam of لك in Amiri, a Kashida) is one composite that reads as it
+  (`moved_glyphs::joined`; a joiner, a no-break space too); (4) a letter whose room
+  on the line is far from its own (a twentieth of an em more, a sixth less: spaced
+  text, زي and ذك in Amiri) is a composite with that advance. All of it changes the
+  copy of the face that is subset,
   `/W` and the program alike. Look at a change here with PDFium, pdf.js, poppler
   and MuPDF.
 - Text below the frame of a box is not in the file (`shown_above`), as on the
