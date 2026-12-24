@@ -88,6 +88,7 @@ export const SHELL_ARABIC: Readonly<Record<string, string | ArabicPlural>> = {
     'Open the list of a content control': 'فتح قائمة عنصر تحكم بالمحتوى',
     'This list': 'هذه القائمة',
     'To the ribbon and back': 'إلى الشريط والعودة منه',
+    'Show only the tabs of the ribbon, or all of it': 'إظهار علامات تبويب الشريط فقط، أو الشريط كله',
     'Close a box, or leave a header, note or text box':
         'إغلاق مربع، أو مغادرة رأس الصفحة أو الحاشية أو مربع النص',
 

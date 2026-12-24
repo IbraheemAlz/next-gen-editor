@@ -189,6 +189,7 @@ export function keyGroups(apple = onApple()): readonly KeyGroup[] {
             rows: [
                 row('This list', KEY_LIST_KEY),
                 row('To the ribbon and back', ['ctrl', 'F6']),
+                row('Show only the tabs of the ribbon, or all of it', ['ctrl', 'F1']),
                 row('Close a box, or leave a header, note or text box', ['none', 'Escape']),
             ],
         },
