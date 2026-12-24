@@ -30,6 +30,7 @@ fn what_a_styles_part_leaves_open_is_words_own() {
         (silent.font_size, silent.font_size_cs),
         (Some(10.0), Some(10.0))
     );
+    assert!(!silent.typography.kerns(72.0) && !silent.typography.joins());
 
     let mut font_only = named("Arial");
     complete_run_defaults(&mut font_only);

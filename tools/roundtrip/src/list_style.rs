@@ -194,8 +194,9 @@ pub(super) fn run_list_style_roundtrip() -> Result<()> {
 /// within the list its style chain names.
 ///
 /// a. The markers are the level's; a zero-edit save is byte-identical.
-/// b. Typing in every item and a level change keep each `<w:numPr>` a level
-///    alone, and the re-read is in the same lists.
+/// b. Typing in every item keeps each `<w:numPr>` a level alone, a level changed
+///    to the one of the style leaves none (issue #1199), and the re-read is in
+///    the same lists.
 pub(super) fn run_list_level_roundtrip() -> Result<()> {
     let fixture = list_level_docx();
     let archive = read_docx(&fixture).context("step 75: read")?;
@@ -232,7 +233,7 @@ pub(super) fn run_list_level_roundtrip() -> Result<()> {
         (
             &promoted,
             &promoted_want,
-            LIST_LEVEL_BODY.replacen(r#"<w:ilvl w:val="1"/>"#, r#"<w:ilvl w:val="0"/>"#, 1),
+            LIST_LEVEL_BODY.replacen(r#"<w:numPr><w:ilvl w:val="1"/></w:numPr>"#, "", 1),
         ),
     ] {
         let bytes = write_docx(&archive, doc)?;
@@ -250,7 +251,7 @@ pub(super) fn run_list_level_roundtrip() -> Result<()> {
         }
     }
     println!(
-        "[roundtrip] step 75 OK — a numPr with only a level moves within its style's list and stays a level alone"
+        "[roundtrip] step 75 OK — a numPr with only a level moves within its style's list, stays a level alone, and goes with a level of its own"
     );
     Ok(())
 }

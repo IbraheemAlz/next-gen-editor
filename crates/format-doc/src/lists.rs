@@ -5,6 +5,8 @@
 //! Counting, restarts and the markers are the engine's
 //! (`engine::list_count`), as for a `.docx`.
 
+use std::collections::HashMap;
+
 use engine::SpanStyle;
 use engine::numbering::{
     AbstractNum, LvlAlign, LvlDef, LvlOverride, LvlSuffix, NumFmt, NumInstance,
@@ -98,6 +100,11 @@ fn overrides(
         .ok_or(Damaged)?;
     let mut rest = &b[4 + size..];
     let mut whole = true;
+    /* The place of each list; the first of a number twice given counts. */
+    let mut places = HashMap::new();
+    for (place, id) in ids.iter().enumerate() {
+        places.entry(*id).or_insert(place as u32);
+    }
     for (i, lfo) in heads.chunks_exact(CB_LFO).enumerate() {
         /* What a list changes begins with a position to ignore. */
         let mut changes = Vec::new();
@@ -108,11 +115,11 @@ fn overrides(
         };
         let lsid = u32_at(lfo, 0).unwrap_or(0) as i32;
         /* One that names no list of the document is no list. */
-        if let Some(list) = ids.iter().position(|id| *id == lsid) {
+        if let Some(&abstract_num_id) = places.get(&lsid) {
             let num_id = i as u32 + 1;
             let num = NumInstance {
                 num_id,
-                abstract_num_id: list as u32,
+                abstract_num_id,
                 overrides: changes,
             };
             defs.num_instances.insert(num_id, num);

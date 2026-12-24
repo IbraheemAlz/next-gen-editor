@@ -14,10 +14,10 @@
 //!    of the last layout, and takes the pages behind it.
 //!
 //! What may differ besides the blocks is compared first ([`Inputs`]); a
-//! layout that is not covered (field codes, `eachPage` notes, line numbers, a
-//! composition in a header or a note) is made in full. Which blocks changed
-//! is read off their identity (`engine::Vector`), so whoever changed them
-//! need not say.
+//! layout that is not covered (field codes, `eachPage` notes, line numbers) is
+//! made in full. Which blocks changed is read off their identity
+//! (`engine::Vector`), so whoever changed them need not say. The page while an
+//! IME composes is the layout of one more edited document.
 //!
 //! The rule that everything here keeps: the result is, box for box, the
 //! layout made in full (`incremental_layout_tests`).
@@ -59,8 +59,6 @@ struct Inputs {
     fonts: u64,
     fields: engine::FieldEnv,
     active_empty_part: Option<(String, bool)>,
-    /// The body block that shows a live composition.
-    composed: Option<u32>,
     /// A field shows the number of pages.
     counts_pages: bool,
 }
@@ -423,7 +421,6 @@ impl Inputs {
             fonts,
             fields,
             active_empty_part,
-            composed: _,
             /* A field in a block or in one of the parts compared below. */
             counts_pages: _,
         } = self;
@@ -456,16 +453,8 @@ impl Inputs {
     fn change_from(&self, old: &Self) -> Change {
         let (a, b) = (&old.doc.blocks, &self.doc.blocks);
         let (len_a, len_b) = (a.len(), b.len());
-        let (mut first, back) = a.common_ends(b);
-        for composed in [old.composed, self.composed].into_iter().flatten() {
-            first = first.min(composed as usize);
-        }
-        let mut tail = back.min(len_a - first).min(len_b - first);
-        for (composed, len) in [(old.composed, len_a), (self.composed, len_b)] {
-            if let Some(c) = composed {
-                tail = tail.min(len.saturating_sub(c as usize + 1));
-            }
-        }
+        let (first, back) = a.common_ends(b);
+        let tail = back.min(len_a - first).min(len_b - first);
         let behind = len_b - tail;
         let sctx = StyleContext::of(&self.doc);
         let (first, behind, blocks) = (first as u32, behind as u32, len_b as i64 - len_a as i64);
@@ -1148,7 +1137,12 @@ impl Engine {
         with_composition: bool,
         target_y: Option<f32>,
     ) -> Result<Option<Laid>, Box<Event>> {
-        let Some(inputs) = self.layout_inputs(scale, with_composition) else {
+        let live = || {
+            let doc = self.layout_doc(with_composition);
+            self.live_fields.borrow().over(doc)
+        };
+        let live = (!self.field_code_view).then(live);
+        let Some(inputs) = live.and_then(|live| self.layout_inputs(scale, live)) else {
             self.layout_memory.take();
             return Ok(None);
         };
@@ -1164,7 +1158,6 @@ impl Engine {
             let built = self.build_pages_with(
                 &live,
                 scale,
-                with_composition,
                 target_y,
                 FieldMode::Resolved,
                 BandScope::Editing,
@@ -1175,11 +1168,9 @@ impl Engine {
                     Ok((mut laid, mut memory)) => {
                         /* Issue #1055 — once more, with the values these
                         pages ask for; only their paragraphs changed. */
-                        let settled =
-                            self.settle_live_fields(&live, &mut laid.info, with_composition, round);
-                        if settled.is_some()
-                            && let Some(inputs) = self.layout_inputs(scale, with_composition)
-                        {
+                        let settled = self.settle_live_fields(&live, &mut laid.info, round);
+                        let next = settled.and_then(|live| self.layout_inputs(scale, live));
+                        if let Some(inputs) = next {
                             if let Some(pass) = memory.as_mut().and_then(|m| m.passes.last_mut()) {
                                 pass.pages = laid.pages;
                                 pass.paths = laid.paths;
@@ -1215,21 +1206,13 @@ impl Engine {
         }
     }
 
-    /// What the screen layout is made of, `None` for one the module does not
-    /// cover.
-    fn layout_inputs(&self, scale: f32, with_composition: bool) -> Option<Inputs> {
-        let composition = self.composition.as_ref().filter(|_| with_composition);
-        let in_body = matches!(self.active_story, StoryTarget::Body);
-        if self.field_code_view || composition.is_some() && !in_body {
-            return None;
-        }
+    /// What the screen layout of `live` is made of, `None` for one the module
+    /// does not cover.
+    fn layout_inputs(&self, scale: f32, live: live_fields::LiveDoc) -> Option<Inputs> {
         let cfg = self.layout_cfg.clone()?;
         if !self.fonts.contains_key(&cfg.font_id) {
             return None;
         }
-        let composed = self.composed_block(with_composition);
-        let live = self.layout_doc(with_composition);
-        let live = self.live_fields.borrow().over(live, composed);
         let doc = live.laid.clone();
         let sections = doc.effective_sections();
         if sections.iter().any(|s| s.line_numbering.is_some()) || NumberedByPage::of(&doc).is_some()
@@ -1261,7 +1244,6 @@ impl Engine {
             live,
             sections,
             cfg,
-            composed,
             counts_pages,
         })
     }

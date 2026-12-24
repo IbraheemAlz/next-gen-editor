@@ -93,8 +93,8 @@ fn part_with_pictures(doc: &mut DocumentTree, label: &str, top_emu: i64) -> Vec<
 /// Body: a text line, then a paragraph that STARTS with an inline picture
 /// (`Block(1)` @ 0 — the same address a header picture could have), then
 /// text. Header and footer parts each hold an inline and a floating
-/// picture.
-fn doc() -> DocumentTree {
+/// picture, the header's `top_emu` below the top of the page.
+fn doc_with(top_emu: i64) -> DocumentTree {
     let mut doc = DocumentTree::from_paragraphs([
         "Body text above".to_string(),
         " after the picture".to_string(),
@@ -106,13 +106,17 @@ fn doc() -> DocumentTree {
         914_400,
         457_200,
     );
-    let header = part_with_pictures(&mut doc, "Header ", 228_600);
+    let header = part_with_pictures(&mut doc, "Header ", top_emu);
     let footer = part_with_pictures(&mut doc, "Footer ", 10_400_000);
     doc.headers.insert(HEADER_RID.into(), header);
     doc.footers.insert(FOOTER_RID.into(), footer);
     doc.body_section.header_refs.default = Some(HEADER_RID.into());
     doc.body_section.footer_refs.default = Some(FOOTER_RID.into());
     doc
+}
+
+fn doc() -> DocumentTree {
+    doc_with(228_600)
 }
 
 fn enter(e: &mut Engine, area: HeaderFooterArea) {
@@ -430,4 +434,66 @@ fn a_band_picture_is_deleted_through_its_sentinel_in_one_undo_step() {
     assert_eq!(band_rects(&e).len(), 1, "only the float is left");
     apply(&mut e, Command::Undo);
     assert_eq!(band_rects(&e).len(), 2, "undo brings it back");
+}
+
+/// Issue #602 — the part of the header's float below the header is on the
+/// list of a paint, and on that of a reply without one; the body's own text
+/// takes its place back.
+#[test]
+fn a_paint_names_what_reaches_out_of_the_header() {
+    /* From 1.25 to 1.75 in; the header's text ends in between. */
+    let mut e = tests::test_engine_with_doc(doc_with(1_143_000));
+    let inch = engine::emu_to_pt(914_400) * e.scale();
+    let named = |e: &mut Engine| {
+        let view = BridgeRect {
+            x: 0.0,
+            y: 0.0,
+            w: 100.0,
+            h: 100.0,
+        };
+        let paint = Command::RequestPaint {
+            viewport: view,
+            dirty: None,
+        };
+        let [painted, kept] =
+            [paint, Command::SetViewport { rect: view }].map(|cmd| match apply(e, cmd) {
+                Event::Painted {
+                    band_drawings,
+                    page_content_tops,
+                    ..
+                } => (band_drawings, page_content_tops[0]),
+                other => panic!("{other:?}"),
+            });
+        assert_eq!(painted, kept, "both replies say the same");
+        painted
+    };
+    let (found, top) = named(&mut e);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        (found[0].page, found[0].area),
+        (0, HeaderFooterArea::Header)
+    );
+    let r = &found[0].rect;
+    let ends = [r.x, r.x + r.w, r.y, r.y + r.h];
+    for (got, want) in ends
+        .into_iter()
+        .zip([4.0 * inch, 5.0 * inch, top, 1.75 * inch])
+    {
+        assert!((got - want).abs() < 0.5, "{r:?}, the body from {top}");
+    }
+
+    let start = BridgeLogicalPos {
+        path: BridgeBlockPath::top(0),
+        offset: 0,
+    };
+    apply(
+        &mut e,
+        Command::InsertText {
+            at: Some(start),
+            text: "long words ".repeat(40),
+        },
+    );
+    assert_eq!(named(&mut e).0, [], "lines of the text go across it");
+    apply(&mut e, Command::Undo);
+    assert_eq!(named(&mut e).0, found);
 }

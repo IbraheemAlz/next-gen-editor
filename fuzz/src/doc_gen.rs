@@ -10,11 +10,13 @@
 //! issue #583 — what stands beside the text, [`beside`]), then the rest of the
 //! input overwriting bytes of its streams at input-chosen offsets before the
 //! compound file is assembled. That keeps the random sweep inside the parsers
-//! instead of failing on the container signature. Not generated yet: `Prc`
-//! chains, formatting spread over several FKP pages and gaps between its runs
-//! (issue #583).
+//! instead of failing on the container signature. How text and formatting are
+//! scattered over the file is [`beside::scatter`].
 
 mod beside;
+
+#[cfg(test)]
+pub(crate) use beside::SPRMS;
 
 use arbitrary::Unstructured;
 use format_doc::test_builder::protect::{Protection, Scheme};
@@ -179,7 +181,7 @@ pub fn spliced(data: &[u8]) -> Option<Vec<u8>> {
     /* Issue #575 — a second flag byte (the first one's eight bits are
     taken): bit 0 adds the style sheet and font table, bit 1 (issue #583) a
     third byte for what stands beside the text, bit 2 (issue #582) a password,
-    in the way bits 3 and 4 choose. */
+    in the way bits 3 and 4 choose, bit 5 (issue #583) scatters the text. */
     let more: u8 = u.arbitrary().unwrap_or(0);
     let styled = more & 1 != 0;
     let beside = match more & 2 {
@@ -260,7 +262,9 @@ pub fn spliced(data: &[u8]) -> Option<Vec<u8>> {
     /* Split the text in two UTF-16 pieces stored in reverse order (a
     fast-saved layout), when there is something to split. */
     let total = spec.ccp_total();
-    if flags & 32 != 0 && total >= 2 {
+    if more & 32 != 0 {
+        beside::scatter(&mut u, &mut spec);
+    } else if flags & 32 != 0 && total >= 2 {
         let first = total / 2;
         spec.pieces = vec![
             PieceSpec {

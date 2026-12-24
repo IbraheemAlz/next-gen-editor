@@ -121,7 +121,7 @@ test('an empty line is not bold after Reject All (#1158)', async ({ page }) => {
     expect(await said(page)).toEqual(before);
 });
 
-test.fixme('nor when only the last word in front of the Enter was bold (#1158)', async ({ page }) => {
+test('nor when only the last word in front of the Enter was bold (#1158)', async ({ page }) => {
     await boot(page);
     await openBody(page, para('') + para('text'));
     const before = await said(page);
@@ -157,7 +157,7 @@ test.fixme('Ctrl+Enter in front of a heading, then Backspace, rejected: it is a 
     expect(await said(page)).toEqual(before);
 });
 
-test.fixme('italic switched off again is no formatting, so a style can still make the words italic (#1199)', async ({
+test('italic switched off again is no formatting, so a style can still make the words italic (#1199)', async ({
     page,
 }) => {
     await boot(page);

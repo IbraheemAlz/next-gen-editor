@@ -48,7 +48,7 @@ export const FormatToggle: Component<FormatToggleProps> = (props) => {
             class={`nge-btn nge-btn--icon ${props.class ?? ''}`}
             type="button"
             aria-label={props.label}
-            aria-pressed={isOn()}
+            aria-pressed={isMixed() ? 'mixed' : isOn()}
             data-active={isOn()}
             data-mixed={isMixed()}
             disabled={state.selection() === undefined || gate.locked()}

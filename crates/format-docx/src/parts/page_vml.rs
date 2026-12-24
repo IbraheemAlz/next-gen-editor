@@ -20,6 +20,7 @@
 use crate::parts::textbox::vml_color;
 use crate::schema::drawing::vml_length_emu;
 use crate::schema::measure::{EMU_COORD, css_length_emu, vml_angle};
+use crate::schema::vml_patch::{self, Look};
 use engine::horizontal_line::{HorizontalLine, HorizontalLineAlign, HorizontalLineWidth};
 use engine::watermark::{
     MAX_WATERMARK_CHARS, PICTURE_WATERMARK_NAME, TEXT_WATERMARK_NAME, Watermark, as_watermark,
@@ -141,7 +142,7 @@ pub(crate) fn read(fragment: &[u8]) -> Option<PageVml> {
                 }
                 b"v:textpath" => {
                     if let (Some(s), Some(text)) = (&shape, attr(&e, b"string")) {
-                        return watermark(s, &text, &style_of(&e));
+                        return watermark(fragment, s, &text, &style_of(&e));
                     }
                 }
                 _ => {}
@@ -153,7 +154,7 @@ pub(crate) fn read(fragment: &[u8]) -> Option<PageVml> {
     }
 }
 
-fn watermark(s: &Shape, text: &str, font: &[(String, String)]) -> Option<PageVml> {
+fn watermark(fragment: &[u8], s: &Shape, text: &str, font: &[(String, String)]) -> Option<PageVml> {
     /* A WordArt shape that flows with the text is no watermark. */
     let absolute = get(&s.style, "position").is_some_and(|p| p.eq_ignore_ascii_case("absolute"));
     let (w, h) = (emu(&s.style, "width")?, emu(&s.style, "height")?);
@@ -178,7 +179,11 @@ fn watermark(s: &Shape, text: &str, font: &[(String, String)]) -> Option<PageVml
             .unwrap_or(0),
         word_art: !s.watermark,
     };
-    Some(PageVml::Watermark(w, Box::new(anchor(&s.style))))
+    /* WordArt stands anywhere, and text can run around it. */
+    let placed = vml_patch::look(fragment, (0, 0)).filter(|_| w.word_art);
+    let placed = placed.and_then(|look| look.anchor);
+    let anchor = placed.unwrap_or_else(|| Box::new(anchor(&s.style)));
+    Some(PageVml::Watermark(w, anchor))
 }
 
 /// Issue #934 - where the absolutely placed VML picture with this `style`
@@ -302,6 +307,19 @@ fn escaped(v: &str) -> String {
 /// what keeps the shapes of one package apart. `None` for any other kind.
 pub(crate) fn element(obj: &InlineObject, id: u32) -> Option<String> {
     match &obj.kind {
+        InlineKind::Watermark(w) if w.word_art => {
+            /* The same where it stands. */
+            let stock = watermark_element(w, id);
+            let was = vml_patch::look(stock.as_bytes(), (w.width_emu, w.height_emu));
+            let placed = was.and_then(|was| {
+                let now = Look {
+                    anchor: obj.anchor.clone(),
+                    ..was.clone()
+                };
+                vml_patch::patch(&stock, &was, &now)
+            });
+            Some(placed.unwrap_or(stock))
+        }
         InlineKind::Watermark(w) => Some(watermark_element(w, id)),
         InlineKind::HorizontalLine(l) => Some(line_element(l, id)),
         _ => None,

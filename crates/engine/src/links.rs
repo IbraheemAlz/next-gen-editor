@@ -864,7 +864,7 @@ impl DocumentTree {
         review: Option<ReviewStamp<'_>>,
     ) {
         let mut blocks = self.blocks.clone();
-        let cascade = self.style_cascade();
+        let mut looks = tracked_format::Looks::of(self);
         let _ = mutate_paragraph_in_top(&mut blocks, path, |p| {
             let was = p.clone();
             p.cut_links(lo, hi);
@@ -880,11 +880,7 @@ impl DocumentTree {
                 let restyle = |s| self.changed_look(&was, (lo, hi), look, s);
                 match review {
                     Some(stamp) => {
-                        let seen = tracked_format::Look::new(
-                            &cascade,
-                            &self.style_run_defaults,
-                            p.style_id.as_deref(),
-                        );
+                        let seen = looks.at(path, p.style_id.as_deref());
                         p.record_format_change(lo, hi, stamp.author, stamp.date);
                         *p = p.restyle_text(lo, hi, restyle);
                         p.drop_restored_format_changes(lo, hi, &seen);
