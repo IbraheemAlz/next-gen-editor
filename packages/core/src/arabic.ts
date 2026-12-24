@@ -1099,17 +1099,6 @@ export const ARABIC: Words = {
     'Check sizes and spacing in the recovered document.':
         'تحقق من الأحجام والتباعد في المستند المسترد.',
     'Switched to the compatibility renderer': 'تم التبديل إلى عارض التوافق',
-    'The {from} renderer crashed {n} times in a row, so the editor now draws with {to}. Your document is intact.': {
-        one: 'تعطّل العارض {from}، لذلك يرسم المحرر الآن باستخدام {to}. مستندك سليم.',
-        two:
-            'تعطّل العارض {from} مرتين متتاليتين، لذلك يرسم المحرر الآن باستخدام {to}. مستندك سليم.',
-        few:
-            'تعطّل العارض {from} {n} مرات متتالية، لذلك يرسم المحرر الآن باستخدام {to}. مستندك سليم.',
-        other:
-            'تعطّل العارض {from} {n} مرة متتالية، لذلك يرسم المحرر الآن باستخدام {to}. مستندك سليم.',
-    },
-    'Drawing may be slower. To try the GPU renderer again, use Retry in the Dev HUD (Ctrl+Shift+D).':
-        'قد يكون الرسم أبطأ. لتجربة عارض GPU مرة أخرى، استخدم Retry في Dev HUD (Ctrl+Shift+D).',
     'Your edits are not being recorded': 'لا تُسجَّل تغييراتك',
     'The editor could not write its recovery journal (the browser storage may be full or blocked). If the editor crashes now, recovery will miss your recent edits.':
         'لم يتمكن المحرر من كتابة سجل الاسترداد (ربما امتلأ تخزين المستعرض أو حُظر). إذا تعطّل المحرر الآن فستُفقد أحدث تغييراتك.',
@@ -1427,16 +1416,6 @@ export const ARABIC: Words = {
     'Dark blue': 'أزرق داكن',
     'Dark Blue': 'أزرق داكن',
     Purple: 'أرجواني',
-    'White, Background 1': 'أبيض، خلفية 1',
-    'Black, Text 1': 'أسود، نص 1',
-    'Gray, Background 2': 'رمادي، خلفية 2',
-    'Blue-Gray, Text 2': 'أزرق رمادي، نص 2',
-    'Blue, Accent 1': 'أزرق، تمييز 1',
-    'Orange, Accent 2': 'برتقالي، تمييز 2',
-    'Gray, Accent 3': 'رمادي، تمييز 3',
-    'Gold, Accent 4': 'ذهبي، تمييز 4',
-    'Blue, Accent 5': 'أزرق، تمييز 5',
-    'Green, Accent 6': 'أخضر، تمييز 6',
     'Accent {n}': 'تمييز {n}',
 
     /* The ribbon: References */
@@ -1702,22 +1681,6 @@ export const ARABIC: Words = {
     Symbols: 'الرموز',
 
     /* The shades of a theme colour */
-    'Lighter 5%': 'أفتح 5%',
-    'Lighter 15%': 'أفتح 15%',
-    'Lighter 25%': 'أفتح 25%',
-    'Lighter 35%': 'أفتح 35%',
-    'Lighter 40%': 'أفتح 40%',
-    'Lighter 50%': 'أفتح 50%',
-    'Lighter 60%': 'أفتح 60%',
-    'Lighter 80%': 'أفتح 80%',
-    'Darker 5%': 'أغمق 5%',
-    'Darker 10%': 'أغمق 10%',
-    'Darker 15%': 'أغمق 15%',
-    'Darker 25%': 'أغمق 25%',
-    'Darker 35%': 'أغمق 35%',
-    'Darker 50%': 'أغمق 50%',
-    'Darker 75%': 'أغمق 75%',
-    'Darker 90%': 'أغمق 90%',
 
     /* The shell around the page */
     'Loading editor…': 'جارٍ تحميل المحرر…',
@@ -2245,6 +2208,136 @@ export const ARABIC: Words = {
         'يبقى مربع النص في وضعه حاليًا: لا يمكن بعد تدوير نصه',
     'This cannot be turned': 'لا يمكن تدوير هذا',
     'Turn or mirror it': 'تدويره أو عكسه',
+
+    /* The joined state of December 24: fonts, pictures, renderer, recovery */
+    'The font {names} could not be loaded': 'تعذّر تحميل الخط {names}',
+    'The fonts {names} could not be loaded': {
+        one: 'تعذّر تحميل الخط {names}',
+        two: 'تعذّر تحميل الخطين {names}',
+        other: 'تعذّر تحميل الخطوط {names}',
+    },
+    'The editor keeps asking for the font. Check your internet connection.':
+        'يواصل المحرر طلب الخط. تحقق من اتصالك بالإنترنت.',
+    'The editor keeps asking for the fonts. Check your internet connection.': {
+        one: 'يواصل المحرر طلب الخط. تحقق من اتصالك بالإنترنت.',
+        two: 'يواصل المحرر طلب الخطين. تحقق من اتصالك بالإنترنت.',
+        other: 'يواصل المحرر طلب الخطوط. تحقق من اتصالك بالإنترنت.',
+    },
+    '{n} pictures are too large for the clipboard, and this browser has no copy of them. Copy them again in this browser, then paste.': {
+        one:
+            'صورة واحدة أكبر من سعة الحافظة، ولا توجد نسخة محفوظة في هذا المستعرض. أعد النسخ في هذا المستعرض، ثم الصق.',
+        two:
+            'صورتان أكبر من سعة الحافظة، ولا توجد نسخة محفوظة في هذا المستعرض. أعد النسخ في هذا المستعرض، ثم الصق.',
+        few:
+            '{n} صور أكبر من سعة الحافظة، ولا توجد نسخة محفوظة في هذا المستعرض. أعد النسخ في هذا المستعرض، ثم الصق.',
+        other:
+            '{n} صورة أكبر من سعة الحافظة، ولا توجد نسخة محفوظة في هذا المستعرض. أعد النسخ في هذا المستعرض، ثم الصق.',
+    },
+    '{n} pictures would make the document too large to be opened again (all its pictures together may have 112 MiB).': {
+        one:
+            'إضافة صورة واحدة تجعل المستند أكبر من أن يُفتح مرة أخرى (الحد الأقصى لصوره كلها معًا 112 MiB).',
+        two:
+            'إضافة صورتين تجعل المستند أكبر من أن يُفتح مرة أخرى (الحد الأقصى لصوره كلها معًا 112 MiB).',
+        few:
+            'إضافة {n} صور تجعل المستند أكبر من أن يُفتح مرة أخرى (الحد الأقصى لصوره كلها معًا 112 MiB).',
+        other:
+            'إضافة {n} صورة تجعل المستند أكبر من أن يُفتح مرة أخرى (الحد الأقصى لصوره كلها معًا 112 MiB).',
+    },
+    '{n} pictures cannot stand in a form field that holds only text.': {
+        one: 'لا يمكن وضع صورة واحدة في حقل نموذج لا يقبل إلا النص.',
+        two: 'لا يمكن وضع صورتين في حقل نموذج لا يقبل إلا النص.',
+        few: 'لا يمكن وضع {n} صور في حقل نموذج لا يقبل إلا النص.',
+        other: 'لا يمكن وضع {n} صورة في حقل نموذج لا يقبل إلا النص.',
+    },
+    'The {from} renderer failed {n} times in a row, so the editor now draws with {to}. Your document is intact.': {
+        one: 'تعطّل العارض {from}، لذلك يرسم المحرر الآن باستخدام {to}. مستندك سليم.',
+        two:
+            'تعطّل العارض {from} مرتين متتاليتين، لذلك يرسم المحرر الآن باستخدام {to}. مستندك سليم.',
+        few:
+            'تعطّل العارض {from} {n} مرات متتالية، لذلك يرسم المحرر الآن باستخدام {to}. مستندك سليم.',
+        other:
+            'تعطّل العارض {from} {n} مرة متتالية، لذلك يرسم المحرر الآن باستخدام {to}. مستندك سليم.',
+    },
+    'The GPU renderer is not available here': 'عارض GPU غير متاح هنا',
+    'This browser has no graphics adapter for it, so the editor goes on drawing with {name}. Your document is intact.':
+        'لا يوفّر هذا المستعرض محوّل رسومات له، لذلك يواصل المحرر الرسم باستخدام {name}. مستندك سليم.',
+    'Check whether the browser has graphics acceleration switched on.':
+        'تحقق من أن تسريع الرسومات مشغّل في المستعرض.',
+    'Drawing may be slower. Retry starts the engine with the GPU renderer again and keeps the document.':
+        'قد يكون الرسم أبطأ. يعيد الزر «إعادة المحاولة» تشغيل المحرك بعارض GPU ويحتفظ بالمستند.',
+    'Running on the compatibility renderer': 'يعمل المحرر بعارض التوافق',
+    'The {from} renderer had failed {n} times in a row, so the editor started with {to}.': {
+        one: 'كان العارض {from} قد تعطّل، لذلك بدأ المحرر باستخدام {to}.',
+        two: 'كان العارض {from} قد تعطّل مرتين متتاليتين، لذلك بدأ المحرر باستخدام {to}.',
+        few: 'كان العارض {from} قد تعطّل {n} مرات متتالية، لذلك بدأ المحرر باستخدام {to}.',
+        other: 'كان العارض {from} قد تعطّل {n} مرة متتالية، لذلك بدأ المحرر باستخدام {to}.',
+    },
+    '{n} older ones are kept, too, and offered when you have decided on one of these.': {
+        one: 'هناك مستند أقدم محفوظ أيضًا، ويُعرض عليك بعد أن تقرر بشأن أحد هذه المستندات.',
+        two: 'هناك مستندان أقدم محفوظان أيضًا، ويُعرضان عليك بعد أن تقرر بشأن أحد هذه المستندات.',
+        few: 'هناك {n} مستندات أقدم محفوظة أيضًا، وتُعرض عليك بعد أن تقرر بشأن أحد هذه المستندات.',
+        many: 'هناك {n} مستندًا أقدم محفوظًا أيضًا، وتُعرض عليك بعد أن تقرر بشأن أحد هذه المستندات.',
+        other: 'هناك {n} مستند أقدم محفوظ أيضًا، وتُعرض عليك بعد أن تقرر بشأن أحد هذه المستندات.',
+    },
+    '{n} older ones are gone: only the latest are kept.': {
+        one: 'لم يعد هناك مستند أقدم: يُحتفظ بالأحدث فقط.',
+        two: 'لم يعد مستندان أقدم موجودين: يُحتفظ بالأحدث فقط.',
+        few: 'لم تعد {n} مستندات أقدم موجودة: يُحتفظ بالأحدث فقط.',
+        many: 'لم يعد {n} مستندًا أقدم موجودًا: يُحتفظ بالأحدث فقط.',
+        other: 'لم يعد {n} مستند أقدم موجودًا: يُحتفظ بالأحدث فقط.',
+    },
+    Retry: 'إعادة المحاولة',
+
+    /* Comments */
+    'Edit comment': 'تحرير التعليق',
+    'Edit reply': 'تحرير الرد',
+    Edit: 'تحرير',
+    'Cancel (Esc)': 'إلغاء الأمر (Esc)',
+    'Save ({keys})': 'حفظ ({keys})',
+
+    /* Borders */
+    '{edge}: the paragraphs differ': '{edge}: يختلف بين الفقرات',
+    '{style}, {n} pt': '{style}، {n} نقطة',
+
+    /* The palettes: a colour, its place in the theme, its shade */
+    Gold: 'ذهبي',
+    Teal: 'أزرق مخضر',
+    Pink: 'وردي',
+    'Dark Orange': 'برتقالي داكن',
+    'Dark Gold': 'ذهبي داكن',
+    'Dark Yellow': 'أصفر داكن',
+    'Dark Green': 'أخضر داكن',
+    'Dark Teal': 'أزرق مخضر داكن',
+    'Dark Purple': 'أرجواني داكن',
+    'Dark Pink': 'وردي داكن',
+    'Light Red': 'أحمر فاتح',
+    'Light Orange': 'برتقالي فاتح',
+    'Light Gold': 'ذهبي فاتح',
+    'Light Yellow': 'أصفر فاتح',
+    'Light Teal': 'أزرق مخضر فاتح',
+    'Light Purple': 'أرجواني فاتح',
+    'Light Pink': 'وردي فاتح',
+    'Red-Gray': 'رمادي مائل إلى الأحمر',
+    'Orange-Gray': 'رمادي مائل إلى البرتقالي',
+    'Gold-Gray': 'رمادي مائل إلى الذهبي',
+    'Yellow-Gray': 'رمادي مائل إلى الأصفر',
+    'Green-Gray': 'رمادي مائل إلى الأخضر',
+    'Teal-Gray': 'رمادي مائل إلى الأزرق المخضر',
+    'Blue-Gray': 'أزرق رمادي',
+    'Purple-Gray': 'رمادي مائل إلى الأرجواني',
+    'Pink-Gray': 'رمادي مائل إلى الوردي',
+    'Background 1': 'خلفية 1',
+    'Background 2': 'خلفية 2',
+    'Text 1': 'نص 1',
+    'Text 2': 'نص 2',
+    'Accent 1': 'تمييز 1',
+    'Accent 2': 'تمييز 2',
+    'Accent 3': 'تمييز 3',
+    'Accent 4': 'تمييز 4',
+    'Accent 5': 'تمييز 5',
+    'Accent 6': 'تمييز 6',
+    'Lighter {n}%': 'أفتح {n}%',
+    'Darker {n}%': 'أغمق {n}%',
 };
 
 /** What the engine says to screen readers, with `{places}` for what it puts

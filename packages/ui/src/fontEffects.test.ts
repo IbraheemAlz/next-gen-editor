@@ -6,6 +6,7 @@ import {
     effectsSeed,
     FIRST_SPACING_PT,
     NO_EFFECTS,
+    UNTOUCHED_EFFECTS,
     withWay,
 } from './fontEffects';
 
@@ -52,6 +53,20 @@ describe('the Font dialog effects', () => {
     it("starts a distance at Word's first value and keeps one that is there", () => {
         expect(withWay({ way: 'normal', by: 0 }, 'more', 1)).toEqual({ way: 'more', by: 1 });
         expect(withWay({ way: 'more', by: 4 }, 'less', 1)).toEqual({ way: 'less', by: 4 });
+    });
+
+    /* Issue #917 - "Edit style" opens with nothing said and sends what is. */
+    it('leaves alone what "Edit style" does not touch', () => {
+        const patch = (now: object) =>
+            effectsPatch(UNTOUCHED_EFFECTS, { ...UNTOUCHED_EFFECTS, ...now });
+        expect(patch({})).toBeUndefined();
+        expect(patch({ hidden: false })).toEqual({ hidden: false });
+        expect(patch({ scale: 100 })).toEqual({ scale_pct: 100 });
+        const spacing = withWay(undefined, 'more', FIRST_SPACING_PT);
+        expect(patch({ spacing })).toEqual({ spacing_pt: 1 });
+        expect(patch({ position: withWay(undefined, 'normal', 3) })).toEqual({ position_pt: 0 });
+        expect(effectsProblem(UNTOUCHED_EFFECTS)).toBeNull();
+        expect(effectsProblem({ ...UNTOUCHED_EFFECTS, scale: 601 })).toContain('Scale');
     });
 
     it('refuses what Word refuses', () => {

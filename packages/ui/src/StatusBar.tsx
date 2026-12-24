@@ -28,6 +28,7 @@ import {
     type Component,
 } from 'solid-js';
 import { createEditorCommands, createEditorState } from '@nge/core';
+import { choiceList } from './choiceList';
 import { t, tn } from './language';
 import { PageCounter } from './PageCounter';
 import { ZoomControls } from './ZoomControls';
@@ -143,7 +144,7 @@ export const StatusBar: Component<StatusBarProps> = (props) => {
                         disabled={languageGate.locked()}
                         title={languageGate.title(t('Language of the selected text'))}
                         value={lang()}
-                        onChange={(e) => void applyLanguage(e.currentTarget.value)}
+                        {...choiceList((value) => void applyLanguage(value))}
                     >
                         {LANGUAGES.map((l) => (
                             <option value={l.value}>{t(l.label)}</option>

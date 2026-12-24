@@ -68,7 +68,7 @@ const CAPITAL_WORD = /^\p{Lu}\p{Ll}+/u;
 const CODE =
     /(?:^|\s)(?:nge-|\.|#[\w-]+\b)|--[\w-]+|^[a-z-]+(?: [a-z-]+)*:|\bvar\(|\bcalc\(|=>|^\w+\(|\[[\w-]+\W?=|^\(prefers-|^[a-z]+-\S+ [a-z]+-|^(?:[\da-f]{6} ?)+$/;
 /** Names of keys and of kinds of files are the same in every language. */
-const NAMES = /(?:(?:Ctrl|Shift|Alt|Esc)\b\+?)+(?:F?\d+|[A-Z])?\b|\bF\d+\b|(?<!\w)\.[a-z]+\b/g;
+const NAMES = /(?:(?:Ctrl|Shift|Alt|Esc)\b\+?)+(?:F?\d+|Enter|[A-Z])?\b|\bF\d+\b|(?<!\w)\.[a-z]+\b/g;
 const readsAsWords = (text: string): boolean => LETTERS.test(text.replace(NAMES, ''));
 
 /** A string, however it is written; `${…}` is a space in it. */

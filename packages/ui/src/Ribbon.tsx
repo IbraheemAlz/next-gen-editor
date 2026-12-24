@@ -26,6 +26,10 @@
  *     group's DOM never moves, so its state stays.
  *   - A contextual tab (`when`) appears without opening itself, and Home opens
  *     when the thing it is about is left.
+ *   - The button at the end of the row, Ctrl+F1 and a double click on a tab
+ *     leave only the tabs (issue #1065, `ribbonRow.ts`; the browser keeps it).
+ *     Then a tab brings the row over the page, which stays where it is, until a
+ *     command, a press or a key elsewhere, or Escape.
  *   - The panels of closed tabs stay mounted: a component keeps its keys and
  *     its dialogs (Ctrl+K, Ctrl+D) wherever its button is.
  *
@@ -48,14 +52,18 @@ import {
     Show,
     useContext,
     type Accessor,
+    type Component,
     type JSX,
     type ParentComponent,
 } from 'solid-js';
+import { onApple } from '@nge/core';
+import { keep, kept } from './browserStore';
 import { createMenu } from './createMenu';
 import { focusEditorInput } from './focus';
 import { Chevron, Icon } from './icons';
 import { interfaceLanguage, t } from './language';
 import { keepInWindow } from './keepInWindow';
+import { PopupHost } from './popupHost';
 import {
     fitGroups,
     fitStrip,
@@ -66,6 +74,7 @@ import {
     type GroupWidths,
     type StripFit,
 } from './ribbonModel';
+import { keptRow, rowAfter, rowShows, rowToKeep, type RowEvent } from './ribbonRow';
 import './Ribbon.css';
 
 interface TabEntry {
@@ -77,7 +86,7 @@ interface TabEntry {
 
 interface RibbonApi {
     add(tab: TabEntry): () => void;
-    /** Id of the tab that is open. */
+    /** Id of the tab whose row shows. */
     readonly open: Accessor<string | undefined>;
 }
 
@@ -147,6 +156,32 @@ const isRtl = (el: Element): boolean => getComputedStyle(el).direction === 'rtl'
 const TAKES_FOCUS =
     'input, select, textarea, label, [contenteditable="true"], [role="dialog"] button';
 
+/** The user's choice: the whole ribbon, or its tabs. */
+const KEPT = 'nge.ribbon';
+
+/** Held for another key: they say nothing alone. */
+const MODIFIERS: ReadonlySet<string> = new Set(['Control', 'Shift', 'Alt', 'Meta']);
+
+/** Folds the row away and brings it back. It stands at the end of the row; a
+ *  phone's row has no room for it, but the line of File above the tabs has. */
+const FoldSwitch: Component<{ folded: boolean; away: boolean; onSwitch: () => void }> = (
+    props,
+) => {
+    const title = () => t(props.folded ? 'Keep the ribbon open' : 'Show only the tabs');
+    return (
+        <button
+            class="nge-btn nge-ribbon__switch"
+            type="button"
+            aria-label={title()}
+            title={`${title()} (${onApple() ? '⌘F1' : 'Ctrl+F1'})`}
+            data-away={props.away ? '' : undefined}
+            onClick={() => props.onSwitch()}
+        >
+            <Icon name={props.folded ? 'chevron' : 'chevron-up'} size={16} />
+        </button>
+    );
+};
+
 export interface RibbonProps {
     /** Before the tabs, on every tab: File, undo, redo. */
     start?: JSX.Element;
@@ -179,6 +214,7 @@ export const Ribbon: ParentComponent<RibbonProps> = (props) => {
     const others = createMenu();
 
     let root!: HTMLDivElement;
+    let panel!: HTMLDivElement;
     let strip!: HTMLDivElement;
     let start!: HTMLDivElement;
     let end!: HTMLDivElement;
@@ -244,8 +280,65 @@ export const Ribbon: ParentComponent<RibbonProps> = (props) => {
         buttons.get(id)?.focus();
     };
 
+    const [row, setRow] = createSignal(keptRow(kept('local', KEPT)));
+    const showing = createMemo(() => rowShows(row()));
+    /** `focus`: who has it when the row that had it goes. */
+    const change = (event: RowEvent, focus: 'tab' | 'document' = 'tab') => {
+        const next = rowAfter(row(), event);
+        if (event === 'switch') keep('local', KEPT, rowToKeep(next));
+        if (!rowShows(next) && panel.contains(document.activeElement)) {
+            if (focus === 'tab') goTo(open());
+            else focusEditorInput();
+        }
+        setRow(next);
+    };
+    const choose = (id: string) =>
+        batch(() => {
+            change(showing() && open() === id ? 'same' : 'tab');
+            setChosen(id);
+        });
+
+    createEffect(() => {
+        if (!row().over) return;
+        const onPointerDown = (e: PointerEvent) => {
+            const at = e.target;
+            /* The click on a tab says itself what becomes of the row. */
+            if (at instanceof Element && (panel.contains(at) || at.closest('[role="tab"]'))) return;
+            change('done', 'document');
+        };
+        const onKey = (e: KeyboardEvent) => {
+            if (MODIFIERS.has(e.key)) return;
+            if (e.key === 'Escape' && !e.isComposing && !root.contains(e.target as Node)) {
+                e.preventDefault();
+                e.stopPropagation();
+                change('done');
+                return;
+            }
+            /* A key of the document, or one that gave it the focus. */
+            setTimeout(() => !root.contains(document.activeElement) && change('done'));
+        };
+        const onClick = (e: MouseEvent) => {
+            if (endsPopover(e.target)) setTimeout(() => change('done', 'document'));
+        };
+        document.addEventListener('pointerdown', onPointerDown, true);
+        /* Behind the boxes open in the row, which listen on the window and on
+         * the document, and before the document's own keys. */
+        document.documentElement.addEventListener('keydown', onKey, true);
+        panel.addEventListener('click', onClick);
+        onCleanup(() => {
+            document.removeEventListener('pointerdown', onPointerDown, true);
+            document.documentElement.removeEventListener('keydown', onKey, true);
+            panel.removeEventListener('click', onClick);
+        });
+    });
+
     const onTabsKey = (e: KeyboardEvent) => {
         if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+        if (e.key === 'ArrowDown' && !showing()) {
+            e.preventDefault();
+            change('tab');
+            return;
+        }
         const list = shown();
         const at = list.findIndex((tab) => tab.id === open());
         const to = tabKeyTarget(e.key, at, list.length, isRtl(strip));
@@ -260,12 +353,19 @@ export const Ribbon: ParentComponent<RibbonProps> = (props) => {
     onMount(() => {
         const onComposition = (e: Event) => (composing = e.type === 'compositionstart');
         const onKey = (e: KeyboardEvent) => {
-            if (e.key !== 'F6' || !(e.ctrlKey || e.metaKey) || e.altKey) return;
+            const mine = e.key === 'F6' || (e.key === 'F1' && !e.shiftKey);
+            if (!mine || !(e.ctrlKey || e.metaKey) || e.altKey) return;
             if (document.querySelector('[aria-modal="true"]') !== null) return;
             e.preventDefault();
             e.stopPropagation();
-            if (root.contains(document.activeElement)) focusEditorInput();
-            else goTo(open());
+            if (e.key === 'F1') {
+                if (!e.repeat) change('switch');
+            } else if (root.contains(document.activeElement)) {
+                focusEditorInput();
+                change('done');
+            } else {
+                goTo(open());
+            }
         };
         const onMouseDown = (e: MouseEvent) => {
             if (composing || !(e.target instanceof Element)) return;
@@ -286,7 +386,8 @@ export const Ribbon: ParentComponent<RibbonProps> = (props) => {
         /* A dialog opened from here stands elsewhere in the page. */
         if (e.key !== 'Escape' || e.defaultPrevented || !root.contains(e.target as Node)) return;
         e.preventDefault();
-        focusEditorInput();
+        if (row().over) change('done');
+        else focusEditorInput();
     };
 
     const api: RibbonApi = {
@@ -294,11 +395,16 @@ export const Ribbon: ParentComponent<RibbonProps> = (props) => {
             setTabs((all) => [...all, tab]);
             return () => setTabs((all) => all.filter((other) => other !== tab));
         },
-        open,
+        open: () => (showing() ? open() : undefined),
     };
 
     return (
-        <div ref={root} class="nge-ribbon" onKeyDown={onRootKey}>
+        <div
+            ref={root}
+            class="nge-ribbon"
+            data-folded={row().folded ? '' : undefined}
+            onKeyDown={onRootKey}
+        >
             <div
                 ref={strip}
                 class="nge-ribbon__strip"
@@ -327,11 +433,15 @@ export const Ribbon: ParentComponent<RibbonProps> = (props) => {
                                     role="tab"
                                     id={`${tab.id}-tab`}
                                     aria-controls={tab.id}
-                                    aria-selected={open() === tab.id}
+                                    aria-selected={showing() && open() === tab.id}
+                                    aria-expanded={
+                                        row().folded ? row().over && open() === tab.id : undefined
+                                    }
                                     tabindex={open() === tab.id ? 0 : -1}
                                     data-contextual={tab.contextual ? '' : undefined}
                                     data-away={inStrip().has(tab.id) ? undefined : ''}
-                                    onClick={() => setChosen(tab.id)}
+                                    onClick={() => choose(tab.id)}
+                                    onDblClick={() => change('switch')}
                                 >
                                     {tab.label}
                                 </button>
@@ -363,7 +473,7 @@ export const Ribbon: ParentComponent<RibbonProps> = (props) => {
                                                 role="menuitem"
                                                 onClick={() => {
                                                     others.close();
-                                                    setChosen(tab.id);
+                                                    choose(tab.id);
                                                 }}
                                             >
                                                 {tab.label}
@@ -377,9 +487,26 @@ export const Ribbon: ParentComponent<RibbonProps> = (props) => {
                 </div>
                 <div ref={end} class="nge-ribbon__end">
                     {props.end}
+                    <FoldSwitch
+                        folded={row().folded}
+                        away={!stripFit().stacked}
+                        onSwitch={() => change('switch')}
+                    />
                 </div>
             </div>
-            <RibbonContext.Provider value={api}>{props.children}</RibbonContext.Provider>
+            <div
+                ref={panel}
+                class="nge-ribbon__panel"
+                data-over={row().over ? '' : undefined}
+                hidden={!showing()}
+            >
+                <RibbonContext.Provider value={api}>{props.children}</RibbonContext.Provider>
+                <FoldSwitch
+                    folded={row().folded}
+                    away={stripFit().stacked}
+                    onSwitch={() => change('switch')}
+                />
+            </div>
         </div>
     );
 };
@@ -467,7 +594,9 @@ export const RibbonTab: ParentComponent<RibbonTabProps> = (props) => {
             aria-labelledby={`${id}-tab`}
             hidden={!isOpen()}
         >
-            <RowContext.Provider value={api}>{props.children}</RowContext.Provider>
+            <PopupHost.Provider value={isOpen}>
+                <RowContext.Provider value={api}>{props.children}</RowContext.Provider>
+            </PopupHost.Provider>
         </div>
     );
 };

@@ -28,7 +28,8 @@ fn table(cells: Vec<Vec<Block>>) -> Block {
                 })
                 .collect(),
             ..Default::default()
-        }],
+        }]
+        .into(),
         ..Default::default()
     })
 }
@@ -844,7 +845,7 @@ fn text_a_table_style_hides_is_not_found() {
     };
     let mut hides_first = Table {
         grid: vec![2000],
-        rows: vec![row("cat one"), row("cat two")],
+        rows: vec![row("cat one"), row("cat two")].into(),
         ..Default::default()
     };
     hides_first.props.table_style_id = Some("T".into());
