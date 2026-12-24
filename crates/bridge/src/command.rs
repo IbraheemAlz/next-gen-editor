@@ -1973,9 +1973,10 @@ pub enum Command {
     GoToNote,
     /// Issues #1221 / #1223 — give the list of every selected item the format
     /// `format`: a marker for the level of the outermost selected item, or
-    /// markers for all levels. The whole list changes, not the selected items
-    /// alone, and no other list does, one over the same definition included.
-    /// A paragraph in no list joins the neighbouring list that shows this
+    /// markers for all levels. A bare caret changes the whole list, a
+    /// selection its items alone, which leave for a list of their own; no
+    /// other list changes, one over the same definition included. These items
+    /// and a paragraph in no list join the neighbouring list that shows this
     /// format already, else a new one ([`Command::ToggleList`]'s rule). One
     /// undo step, none when all of it is so already. Refused with
     /// `InvalidArgument`: an unknown number format, a marker that is empty or
@@ -1989,6 +1990,17 @@ pub enum Command {
     /// Issue #1221 — the format of the list the caret is in, for the menus
     /// that offer them. A pure read; replies [`crate::Event::Numbering`].
     GetNumbering,
+    /// Issue #1224 — number the headings, `1`, `1.1`, `1.1.1`, or take their
+    /// numbers off (`numbers` absent). The heading STYLES get them, so every
+    /// heading has its own, one made later too, and a change is no tracked
+    /// one, as with [`Command::ModifyStyle`]. One undo step, none when it is so
+    /// already. A word longer than Word's level text, or with a `%1` in it, is
+    /// refused with `InvalidArgument`.
+    SetHeadingNumbers {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        numbers: Option<HeadingNumbers>,
+    },
 }
 
 /// Issue #1050 — where in a header or footer the page number stands.
@@ -2438,6 +2450,37 @@ pub enum ListNumbering {
     /// definition, or both bulleted / both decimal): the item and the rest
     /// of its list are rebound to that list's numId.
     Continue,
+    /// Issue #1222 — as `Restart`, with the number `value` at the item, 0 to
+    /// 32767; any other is refused with `OutOfRange`.
+    StartAt { value: u32 },
+}
+
+/// Issue #1224 — how the headings number themselves
+/// ([`Command::SetHeadingNumbers`]).
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub struct HeadingNumbers {
+    /// What stands in front of the number of a Heading 1, `Chapter`; empty for
+    /// nothing. The deeper ones have none.
+    #[serde(default)]
+    pub word: String,
+    /// In the digits Arabic text is written with, `١`.
+    #[serde(default)]
+    pub arabic_digits: bool,
+}
+
+/// Issue #1224 — what the headings show ([`crate::Event::Numbering`]).
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum HeadingNumbering {
+    /// No numbers.
+    #[default]
+    Off,
+    /// Those [`Command::SetHeadingNumbers`] gives.
+    Own { numbers: HeadingNumbers },
+    /// Numbers of the document's own.
+    Other,
 }
 
 /// Issue #1221 — a list format: what [`Command::SetListFormat`] gives, and
@@ -2464,23 +2507,30 @@ pub enum ListFormat {
     Levels { scheme: ListScheme },
 }
 
+/// Issue #1221 — a format of the document's lists ([`crate::Event::Numbering`]).
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub struct ListFormatInUse {
+    pub format: ListFormat,
+    /// What its first three items show.
+    pub first: Vec<String>,
+}
+
 /// Issue #1223 — the markers of a list's levels, by its first three.
 #[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ListScheme {
-    /// `1.` `a.` `i.`: what the list button gives.
-    Letters,
+    /// `1.` `1.1.` `1.1.1.`
+    Outline,
     /// `1)` `a)` `i)`
     Brackets,
-    /// `1` `1.1` `1.1.1`
-    Outline,
-    /// `I.` `A.` `1.`
-    Roman,
-    /// `١.` `أ.` `١)`
-    Arabic,
-    /// `١` `١.١` `١.١.١`
+    /// `❖` `➢` `▪`
+    Signs,
+    /// `١.` `١.١.` `١.١.١.`
     ArabicOutline,
+    /// `١)` `أ)` `(١)`
+    Arabic,
 }
 
 /// Sprint 4 (UI Edition) — page orientation enum for

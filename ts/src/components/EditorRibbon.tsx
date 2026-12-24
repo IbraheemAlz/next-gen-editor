@@ -55,6 +55,7 @@ import {
     LineNumbersMenu,
     LineSpacingMenu,
     LinkButton,
+    HeadingNumbersMenu,
     ListButtons,
     MarkupViewMenu,
     NavigationButton,
@@ -162,6 +163,7 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                 </RibbonGroup>
                 <RibbonGroup label="Lists" icon={<Icon name="bullets" />} keep={4}>
                     <ListButtons />
+                    <HeadingNumbersMenu />
                     <IndentButtons />
                 </RibbonGroup>
                 <RibbonGroup

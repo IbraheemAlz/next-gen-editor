@@ -31,7 +31,7 @@ use std::ops::ControlFlow;
 
 use crate::{
     BridgeDropCap, BridgeSpanStylePatch, BridgeStyleProperties, BridgeWatermark, Command,
-    DocumentPlace, FindQuery, ImageBlob, LinkAddress, ListFormat, TextAttrsPatch,
+    DocumentPlace, FindQuery, HeadingNumbers, ImageBlob, LinkAddress, ListFormat, TextAttrsPatch,
 };
 
 /// How a text-bearing field is treated at the input boundary.
@@ -300,6 +300,37 @@ impl TextSlots for BridgeDropCap {
             font_family,
         } = self;
         font_family.visit_text("drop_cap.font_family", TextClass::Line, f)
+    }
+}
+
+/// `SetHeadingNumbers.numbers` (issue #1224): the word goes into
+/// `<w:lvlText>`.
+impl TextSlots for HeadingNumbers {
+    fn visit_text(
+        &mut self,
+        _: &'static str,
+        _: TextClass,
+        f: &mut TextVisitor<'_>,
+    ) -> ControlFlow<()> {
+        let HeadingNumbers {
+            word,
+            arabic_digits: _,
+        } = self;
+        word.visit_text("numbers.word", TextClass::Line, f)
+    }
+}
+
+impl TextSlots for Option<HeadingNumbers> {
+    fn visit_text(
+        &mut self,
+        field: &'static str,
+        class: TextClass,
+        f: &mut TextVisitor<'_>,
+    ) -> ControlFlow<()> {
+        match self {
+            Some(numbers) => numbers.visit_text(field, class, f),
+            None => ControlFlow::Continue(()),
+        }
     }
 }
 

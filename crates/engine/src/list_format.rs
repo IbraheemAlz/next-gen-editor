@@ -2,13 +2,16 @@
 //! arrows beside the two list buttons, and (issue #1223) its schemes for all
 //! levels at once.
 //!
-//! What a choice reaches is Word's: every item of the list the caret is in, on
-//! that item's level; in text that is no list it makes one
+//! What a choice reaches is Word's (measured in Word for the web, 2026-12-24;
+//! [`ListReach`]): a bare caret changes every item of its list, on that item's
+//! level; a selection, however small, takes the items it touches out into a
+//! list of their own, and the rest counts on as if they were not there. In
+//! text that is no list the choice makes one
 //! ([`DocumentTree::try_set_list_format`]).
 //!
-//! The list goes to a fresh `<w:num>` over the definition it had, with the
-//! levels that changed as that num's own (`<w:lvlOverride><w:lvl>`,
-//! [`NumberingDefinitions::list_showing`]):
+//! A list that changes as a whole goes to a fresh `<w:num>` over the definition
+//! it had, with the levels that changed as that num's own
+//! (`<w:lvlOverride><w:lvl>`, [`NumberingDefinitions::list_showing`]):
 //!
 //! - counts belong to the definition, so every number stays the one it was;
 //! - other lists over that definition, or over the levels of a list style, do
@@ -16,20 +19,24 @@
 //! - the paragraphs name the new num, which review mode records (`pPrChange`),
 //!   and rejecting it leads back to the old one, still as it was.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use crate::numbering::{
     ListSynthesisKind, LvlAlign, LvlDef, MAX_LEVEL, NumFmt, NumberingDefinitions, marker_in_font,
     stock_levels_for,
 };
-use crate::{BlockPath, DocumentTree, Indent, SpanStyle};
+use crate::{
+    BlockPath, DateLanguage, DocumentTree, Indent, ListItem, Paragraph, PathStep, SpanStyle,
+};
 
 /// The `w:format` pattern of the digits Arabic text is written with. Word has
 /// no `ST_NumberFormat` for them (its own setting decides how `decimal` is
 /// drawn, [MS-DOCX] 2.4 lists its patterns), so a file says it as every
 /// pattern: `custom`, with `decimal` for whoever does not know it.
 pub const ARABIC_DIGITS: &str = "١, ٢, ٣, ...";
+
+const HOLLOW_BULLET: &str = "◦";
 
 /// What stands in front of the items on one level of a list.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,6 +58,24 @@ pub enum ListFormat {
     Marker(ListMarker),
     /// Every level.
     Scheme(ListScheme),
+}
+
+/// One of the markers of a document's lists
+/// ([`DocumentTree::list_markers_in_use`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListMarkerInUse {
+    pub marker: ListMarker,
+    /// What its first three items show.
+    pub first: Vec<String>,
+}
+
+/// Which items of a list that has some among the chosen paragraphs change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListReach {
+    /// All: a bare caret stands in it.
+    List,
+    /// The chosen ones: text is selected.
+    Items,
 }
 
 /// The places the editor gives a marker: where it stands at the start of the
@@ -80,7 +105,13 @@ impl ListMarker {
     /// marker, or one with the number of another level in it (`1.1`).
     pub fn of(level: &LvlDef) -> Option<Self> {
         if level.num_fmt == NumFmt::Bullet {
-            let text = marker_in_font(level.marker_font.as_deref(), level.lvl_text.clone());
+            let face = level.marker_font.as_deref();
+            /* Word's hollow bullet is the letter o of a typewriter. */
+            let text = if level.lvl_text == "o" && face == Some("Courier New") {
+                HOLLOW_BULLET.to_owned()
+            } else {
+                marker_in_font(face, level.lvl_text.clone())
+            };
             return (!text.is_empty()).then_some(Self::Bullet { text });
         }
         if level.num_fmt == NumFmt::None || level.is_legal {
@@ -95,13 +126,28 @@ impl ListMarker {
         (!marker.quotes_a_level()).then_some(marker)
     }
 
-    /// Does the text around the number quote a level's (`%1`)?
+    /// Does `text` quote the number of a level (`%1`)?
+    pub fn quotes(text: &str) -> bool {
+        let mut pairs = text.as_bytes().windows(2);
+        pairs.any(|pair| pair[0] == b'%' && (b'1'..=b'9').contains(&pair[1]))
+    }
+
+    /// Does the text around the number?
     pub fn quotes_a_level(&self) -> bool {
-        let quotes = |text: &str| {
-            let mut pairs = text.as_bytes().windows(2);
-            pairs.any(|pair| pair[0] == b'%' && (b'1'..=b'9').contains(&pair[1]))
-        };
-        matches!(self, Self::Number { before, after, .. } if quotes(before) || quotes(after))
+        matches!(self, Self::Number { before, after, .. }
+            if Self::quotes(before) || Self::quotes(after))
+    }
+
+    /// What stands in front of item `n` of a list in `language`.
+    fn spelled(&self, n: i32, language: DateLanguage) -> String {
+        match self {
+            Self::Bullet { text } => text.clone(),
+            Self::Number {
+                format,
+                before,
+                after,
+            } => format!("{before}{}{after}", format.spell(n, language)),
+        }
     }
 
     fn place(&self) -> (LvlAlign, i32) {
@@ -177,14 +223,18 @@ impl ListMarker {
         }
     }
 
-    /// The levels of a new list whose items show this marker; the ones inside
-    /// it have those the list button gives.
+    /// The levels of a new list whose items show this marker, in the places
+    /// the list button gives them, with its markers on the deeper ones or
+    /// those of Arabic text.
     fn levels(&self) -> Vec<LvlDef> {
-        let mut levels = if self.is_arabic() {
-            ListScheme::Arabic.levels()
-        } else {
-            stock_levels_for(self.kind())
-        };
+        let mut levels = stock_levels_for(self.kind());
+        if self.is_arabic() {
+            for (level, own) in levels.iter_mut().zip(ListScheme::Arabic.levels()) {
+                if let Some(marker) = Self::of(&own) {
+                    *level = marker.on(level);
+                }
+            }
+        }
         levels[0] = self.on(&levels[0]);
         levels
     }
@@ -195,87 +245,84 @@ fn own_number(ilvl: u8) -> String {
     format!("%{}", ilvl + 1)
 }
 
-/// The markers of all nine levels of a list.
+/// The markers of all nine levels of a list: the three lists with several
+/// levels Word for the web offers in both menus, and two for Arabic text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListScheme {
-    /// `1.` `a.` `i.`: what the list button gives.
-    Letters,
+    /// `1.` `1.1.` `1.1.1.`
+    Outline,
     /// `1)` `a)` `i)`
     Brackets,
-    /// `1` `1.1` `1.1.1`
-    Outline,
-    /// `I.` `A.` `1.`
-    Roman,
-    /// `١.` `أ.` `١)`
-    Arabic,
-    /// `١` `١.١` `١.١.١`
+    /// `❖` `➢` `▪`
+    Signs,
+    /// `١.` `١.١.` `١.١.١.`
     ArabicOutline,
+    /// `١)` `أ)` `(١)`
+    Arabic,
 }
 
 impl ListScheme {
-    pub const ALL: [Self; 6] = [
-        Self::Letters,
-        Self::Brackets,
+    pub const ALL: [Self; 5] = [
         Self::Outline,
-        Self::Roman,
-        Self::Arabic,
+        Self::Brackets,
+        Self::Signs,
         Self::ArabicOutline,
+        Self::Arabic,
     ];
 
-    /// Its levels, the first one first.
+    /// Its levels, the first one first, in the places Word gives them.
     pub fn levels(self) -> Vec<LvlDef> {
-        let decimal = || NumFmt::Decimal;
         let digits = || NumFmt::Custom(ARABIC_DIGITS.to_owned());
         let letters = || NumFmt::Other("arabicAlpha".to_owned());
         let (letter, roman) = (|| NumFmt::LowerLetter, || NumFmt::LowerRoman);
-        let markers: [(NumFmt, &str, &str); 9] = match self {
-            Self::Letters => return stock_levels_for(ListSynthesisKind::Number),
-            Self::Outline => return outline(&decimal()),
+        let number = |format, before: &str, after: &str| ListMarker::Number {
+            format,
+            before: before.to_owned(),
+            after: after.to_owned(),
+        };
+        let markers: [ListMarker; 9] = match self {
+            Self::Outline => return outline(&NumFmt::Decimal),
             Self::ArabicOutline => return outline(&digits()),
+            Self::Signs => {
+                ["❖", "➢", "▪", "•", "♦", "➢", "▪", "•", "♦"].map(|text| ListMarker::Bullet {
+                    text: text.to_owned(),
+                })
+            }
             Self::Brackets => [
-                (decimal(), "", ")"),
-                (letter(), "", ")"),
-                (roman(), "", ")"),
-                (decimal(), "(", ")"),
-                (letter(), "(", ")"),
-                (roman(), "(", ")"),
-                (decimal(), "", "."),
-                (letter(), "", "."),
-                (roman(), "", "."),
-            ],
-            Self::Roman => [
-                (NumFmt::UpperRoman, "", "."),
-                (NumFmt::UpperLetter, "", "."),
-                (decimal(), "", "."),
-                (letter(), "", ")"),
-                (decimal(), "(", ")"),
-                (letter(), "(", ")"),
-                (roman(), "(", ")"),
-                (letter(), "(", ")"),
-                (roman(), "(", ")"),
+                number(NumFmt::Decimal, "", ")"),
+                number(letter(), "", ")"),
+                number(roman(), "", ")"),
+                number(NumFmt::Decimal, "(", ")"),
+                number(letter(), "(", ")"),
+                number(roman(), "(", ")"),
+                number(NumFmt::Decimal, "", "."),
+                number(letter(), "", "."),
+                number(roman(), "", "."),
             ],
             Self::Arabic => [
-                (digits(), "", "."),
-                (letters(), "", "."),
-                (digits(), "", ")"),
-                (letters(), "", ")"),
-                (digits(), "(", ")"),
-                (letters(), "(", ")"),
-                (digits(), "", " -"),
-                (letters(), "", " -"),
-                (digits(), "", "."),
+                number(digits(), "", ")"),
+                number(letters(), "", ")"),
+                number(digits(), "(", ")"),
+                number(letters(), "(", ")"),
+                number(digits(), "", "."),
+                number(letters(), "", "."),
+                number(digits(), "", " -"),
+                number(letters(), "", " -"),
+                number(digits(), "", ")"),
             ],
         };
-        let stock = stock_levels_for(ListSynthesisKind::Number);
-        let levels = markers.into_iter().zip(&stock);
-        levels
-            .map(|((format, before, after), level)| {
-                let marker = ListMarker::Number {
-                    format,
-                    before: before.to_owned(),
-                    after: after.to_owned(),
-                };
-                marker.on(level)
+        (0..)
+            .zip(markers)
+            .map(|(ilvl, marker)| {
+                let mut indent = Indent::default();
+                indent.set_start(360 * (i32::from(ilvl) + 1));
+                indent.set_hanging(360);
+                let mut level = marker.on(&LvlDef {
+                    ilvl,
+                    ..LvlDef::default()
+                });
+                level.indent = indent;
+                level
             })
             .collect()
     }
@@ -295,7 +342,7 @@ fn same_marker(a: &LvlDef, b: &LvlDef) -> bool {
     a.num_fmt == b.num_fmt && a.lvl_text == b.lvl_text
 }
 
-/// `1`, `1.1`, `1.1.1`: every number with those of the levels above it in
+/// `1.`, `1.1.`, `1.1.1.`: every number with those of the levels above it in
 /// front. The places are those of Word's own scheme, the room grows with the
 /// number.
 fn outline(format: &NumFmt) -> Vec<LvlDef> {
@@ -310,7 +357,7 @@ fn outline(format: &NumFmt) -> Vec<LvlDef> {
             LvlDef {
                 ilvl,
                 num_fmt: format.clone(),
-                lvl_text: numbers.join("."),
+                lvl_text: numbers.join(".") + ".",
                 indent,
                 ..LvlDef::default()
             }
@@ -353,13 +400,42 @@ impl ListFormat {
                 changed.collect()
             }
             Self::Scheme(scheme) => {
-                let own = scheme.levels().into_iter().map(|own| LvlDef {
-                    start: level(own.ilvl).map_or(own.start, |shown| shown.start),
-                    ..own
+                let own = scheme.levels().into_iter().map(|own| {
+                    let shown = level(own.ilvl);
+                    LvlDef {
+                        start: shown.map_or(own.start, |shown| shown.start),
+                        style: shown.and_then(|shown| shown.style.clone()),
+                        ..own
+                    }
                 });
                 own.filter(|own| level(own.ilvl) != Some(own)).collect()
             }
         }
+    }
+}
+
+impl ListFormat {
+    /// The levels of a list for items that leave the list `num_id` on the
+    /// levels `used`: those it has there, changed, each from 1.
+    fn on_the_levels_of(
+        &self,
+        defs: &NumberingDefinitions,
+        num_id: u32,
+        used: &BTreeSet<u8>,
+    ) -> Vec<LvlDef> {
+        let mut levels: Vec<LvlDef> = (0..=MAX_LEVEL)
+            .filter_map(|ilvl| defs.level_for(num_id, ilvl).cloned())
+            .collect();
+        let changed = self.changes(used, |ilvl| defs.level_for(num_id, ilvl));
+        for level in &mut levels {
+            if let Some(own) = changed.iter().find(|own| own.ilvl == level.ilvl) {
+                *level = own.clone();
+            }
+            level.start = 1;
+            /* Its items are in it by themselves, whatever their style. */
+            level.style = None;
+        }
+        levels
     }
 }
 
@@ -385,53 +461,132 @@ impl DocumentTree {
     /// Issue #1221 — give the paragraphs `paths` (document order) the list
     /// format `format`:
     ///
-    /// - a list with items among them changes, all of it, on the level of the
-    ///   outermost of those items ([`ListFormat::changes`]);
-    /// - a paragraph in no list joins the list in front of it, among them or
-    ///   behind it that shows this format, else starts a new one — which one
-    ///   is the list button's rule (`list_to_join`).
+    /// - of a list with items among them those change that `reach` says, on
+    ///   the level of the outermost of the chosen ones
+    ///   ([`ListFormat::changes`]);
+    /// - a paragraph in no list, and an item that leaves its list, joins the
+    ///   list in front of it, among them or behind it that shows this format,
+    ///   else starts a new one — which one is the list button's rule
+    ///   (`list_to_join`).
     ///
     /// `None` when all of it is so already.
-    pub fn try_set_list_format(&self, paths: &[BlockPath], format: &ListFormat) -> Option<Self> {
+    pub fn try_set_list_format(
+        &self,
+        paths: &[BlockPath],
+        format: &ListFormat,
+        reach: ListReach,
+    ) -> Option<Self> {
         let mut lists: BTreeMap<u32, BTreeSet<u8>> = BTreeMap::new();
-        let mut plain = Vec::new();
         for path in paths {
-            let item = self.paragraph_at_path(path)?.list_item;
-            /* An item of a list nothing defines shows no marker. */
-            match item.filter(|i| self.numbering.level_for(i.num_id, i.ilvl).is_some()) {
-                Some(item) => {
-                    lists.entry(item.num_id).or_default().insert(item.ilvl);
-                }
-                None => plain.push(path.clone()),
+            if let Some(item) = self.shown_item(path) {
+                lists.entry(item.num_id).or_default().insert(item.ilvl);
             }
         }
+        let shows = |defs: &NumberingDefinitions, num_id: u32, used: &BTreeSet<u8>| {
+            let level = |ilvl| defs.level_for(num_id, ilvl);
+            used.iter().all(|ilvl| level(*ilvl).is_some()) && format.changes(used, level).is_empty()
+        };
+        lists.retain(|num_id, used| !shows(&self.numbering, *num_id, used));
+        /* The items that leave their lists, and the levels of these. */
+        let split: BTreeMap<u32, BTreeSet<u8>> = match reach {
+            ListReach::List => BTreeMap::new(),
+            ListReach::Items => {
+                let stay = self.lists_with_items_beside(paths);
+                let split = lists.iter().filter(|(num_id, _)| stay.contains(num_id));
+                split.map(|(n, used)| (*n, used.clone())).collect()
+            }
+        };
+        lists.retain(|num_id, _| !split.contains_key(num_id));
         let mut changed: Option<Self> = None;
         for (num_id, used) in lists {
             let doc = changed.as_ref().unwrap_or(self);
             let levels = format.changes(&used, |ilvl| doc.numbering.level_for(num_id, ilvl));
-            if levels.is_empty() {
-                continue;
-            }
             let mut numbering = doc.numbering.clone();
             let fresh = Arc::make_mut(&mut numbering).list_showing(num_id, levels)?;
             let mut next = doc.with_list_rebound(num_id, fresh)?;
             next.numbering = numbering;
             changed = Some(next);
         }
-        if !plain.is_empty() {
+        /* Everything else goes into one list. */
+        let mut used: BTreeSet<u8> = split.values().flatten().copied().collect();
+        let mut from = None;
+        let mut loose = Vec::new();
+        for path in paths {
+            match self.shown_item(path) {
+                None => {
+                    used.insert(0);
+                }
+                Some(item) if split.contains_key(&item.num_id) => {
+                    from = from.or(Some(item.num_id));
+                }
+                Some(_) => continue,
+            }
+            loose.push(path.clone());
+        }
+        if !loose.is_empty() {
             let doc = changed.as_ref().unwrap_or(self);
-            let shows = |num_id: u32| {
-                let level = |ilvl| doc.numbering.level_for(num_id, ilvl);
-                format.changes(&BTreeSet::from([0]), level).is_empty() && level(0).is_some()
-            };
             let mut numbering = doc.numbering.clone();
-            let num_id = doc
-                .list_to_join(paths, shows)
-                .unwrap_or_else(|| Arc::make_mut(&mut numbering).start_list_of(format.levels()));
-            if let Some(next) = doc.bound_to_list(&plain, num_id, numbering) {
+            let joins = doc.list_to_join(paths, |num_id| shows(&doc.numbering, num_id, &used));
+            let num_id = joins.unwrap_or_else(|| {
+                let levels = match from {
+                    Some(old) => format.on_the_levels_of(&doc.numbering, old, &used),
+                    None => format.levels(),
+                };
+                Arc::make_mut(&mut numbering).start_list_of(levels)
+            });
+            if let Some(next) = doc.bound_to_list(&loose, num_id, numbering) {
                 return Some(next);
             }
         }
         changed.map(Self::with_list_markers_refreshed)
+    }
+
+    /// The item the paragraph at `path` is; `None` for one of a list nothing
+    /// defines too: it shows no marker.
+    fn shown_item(&self, path: &BlockPath) -> Option<ListItem> {
+        let item = self.paragraph_at_path(path)?.list_item?;
+        let level = self.numbering.level_for(item.num_id, item.ilvl);
+        level.is_some().then_some(item)
+    }
+
+    /// The lists with items that are not among `paths`.
+    fn lists_with_items_beside(&self, paths: &[BlockPath]) -> HashSet<u32> {
+        let chosen: HashSet<&[PathStep]> = paths.iter().map(|p| p.steps.as_slice()).collect();
+        let mut out = HashSet::new();
+        crate::visit_rendered_paragraphs(self.blocks.iter(), &mut Vec::new(), 0, &mut |at, p| {
+            if let Some(item) = p.list_item
+                && !chosen.contains(at)
+            {
+                out.insert(item.num_id);
+            }
+        });
+        out
+    }
+
+    /// The bullets and number formats of the document's lists, each once, in
+    /// the order a reader meets them; not more than `most`. The body first,
+    /// then the headers, footers and notes.
+    pub fn list_markers_in_use(&self, most: usize) -> Vec<ListMarkerInUse> {
+        let mut levels = HashSet::new();
+        let mut out: Vec<ListMarkerInUse> = Vec::new();
+        for (_, blocks) in self.stories() {
+            crate::for_each_paragraph_nested(blocks, &mut |_, p: &Paragraph| {
+                let Some(item) = p.list_item.filter(|_| out.len() < most) else {
+                    return;
+                };
+                if !levels.insert((item.num_id, item.ilvl)) {
+                    return;
+                }
+                let level = self.numbering.level_for(item.num_id, item.ilvl);
+                if let Some(marker) = level.and_then(ListMarker::of)
+                    && !out.iter().any(|used| used.marker == marker)
+                {
+                    let language = self.marker_language(p);
+                    let first = (1..=3).map(|n| marker.spelled(n, language)).collect();
+                    out.push(ListMarkerInUse { marker, first });
+                }
+            });
+        }
+        out
     }
 }

@@ -1973,18 +1973,41 @@ fn gen_note_command(u: &mut Unstructured) -> Option<Command> {
 /// Issues #1221 / #1223 — the format of a list over the live selection or a
 /// curated range: what the menus offer, and what the command refuses.
 fn gen_list_command(u: &mut Unstructured) -> Option<Command> {
-    use bridge::{ListFormat, ListNumbering, ListScheme};
+    use bridge::{HeadingNumbers, ListFormat, ListNumbering, ListScheme};
     let place = |u: &mut Unstructured| u.ratio(1, 2).unwrap_or(false).then(|| range(u));
     let word = |u: &mut Unstructured, of: &[&str]| -> Option<String> {
         Some((*u.choose(of).ok()?).to_owned())
     };
-    Some(match small(u, 9) {
+    Some(match small(u, 11) {
         0 => Command::GetNumbering,
         1 => Command::SetListNumbering {
             at: None,
             mode: *u
-                .choose(&[ListNumbering::Restart, ListNumbering::Continue])
+                .choose(&[
+                    ListNumbering::Restart,
+                    ListNumbering::Continue,
+                    ListNumbering::StartAt { value: 0 },
+                    ListNumbering::StartAt { value: 32_767 },
+                    ListNumbering::StartAt { value: u32::MAX },
+                ])
                 .ok()?,
+        },
+        10 => Command::SetHeadingNumbers { numbers: None },
+        11 => Command::SetHeadingNumbers {
+            numbers: Some(HeadingNumbers {
+                word: word(
+                    u,
+                    &[
+                        "",
+                        "Chapter",
+                        "\u{627}\u{644}\u{641}\u{635}\u{644}",
+                        " ",
+                        "%2",
+                        "%",
+                    ],
+                )?,
+                arabic_digits: bool::arbitrary(u).ok()?,
+            }),
         },
         2 => Command::ChangeListLevel {
             range: place(u),
@@ -2567,6 +2590,7 @@ classify_variants! {
     GoToNote => true, // gen_note_command (#133)
     SetListFormat { .. } => true, // gen_list_command (#1221)
     GetNumbering => true, // gen_list_command (#1221)
+    SetHeadingNumbers { .. } => true, // gen_list_command (#1224)
 }
 
 thread_local! {

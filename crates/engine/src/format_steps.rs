@@ -218,7 +218,7 @@ impl DocumentTree {
             .paragraph_at_path(&start.path)
             .and_then(|p| p.list_item);
         if start == end
-            && self.is_first_list_item(&start.path)
+            && self.level_key_moves_list(&start.path)
             && (more || item.is_some_and(|i| i.ilvl == 0))
         {
             return self.shift_list_indent_at(&start.path, delta);

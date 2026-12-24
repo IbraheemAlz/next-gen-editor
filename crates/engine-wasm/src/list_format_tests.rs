@@ -65,7 +65,15 @@ fn lines(n: usize) -> Engine {
 /// What the menus show: the marker of the caret's item, its list's scheme.
 fn chosen(e: &mut Engine) -> (Option<ListFormat>, Option<ListScheme>) {
     match apply(e, Command::GetNumbering) {
-        Event::Numbering { marker, scheme } => (marker, scheme),
+        Event::Numbering { marker, scheme, .. } => (marker, scheme),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The formats of the document the menus list.
+fn used(e: &mut Engine) -> Vec<ListFormat> {
+    match apply(e, Command::GetNumbering) {
+        Event::Numbering { used, .. } => used.into_iter().map(|own| own.format).collect(),
         other => panic!("{other:?}"),
     }
 }
@@ -97,9 +105,9 @@ fn a_choice_is_one_step_and_shows_in_the_menu() {
         assert_eq!(e.undo.revision(), revision, "chosen already: no step");
     }
     for (scheme, shown) in [
-        (ListScheme::Outline, "1 2 3 |"),
-        (ListScheme::ArabicOutline, "١ ٢ ٣ |"),
-        (ListScheme::Letters, "1. 2. 3. |"),
+        (ListScheme::Outline, "1. 2. 3. |"),
+        (ListScheme::ArabicOutline, "١. ٢. ٣. |"),
+        (ListScheme::Signs, "❖ ❖ ❖ |"),
     ] {
         done(choose(&mut e, ListFormat::Levels { scheme }));
         assert_eq!(markers(&e), shown);
@@ -114,6 +122,39 @@ fn a_choice_is_one_step_and_shows_in_the_menu() {
     caret(&mut e, 3, 0);
     done(choose(&mut e, number("decimal", "", ")")));
     assert_eq!(markers(&e), "1) 2) 3) 4)");
+}
+
+/// Word for the web (measured 2026-12-24): a selection, however small, takes
+/// its items out into a list of their own; the rest counts on.
+#[test]
+fn a_selection_changes_its_items_alone() {
+    let mut e = lines(4);
+    select(&mut e, 0, 3);
+    done(choose(&mut e, number("lowerLetter", "", ")")));
+    let word = |e: &mut Engine, from: u32, to: u32| {
+        let range = BridgeLogicalRange {
+            start: bpos_top(from, 1),
+            end: bpos_top(to, 3),
+        };
+        let caret = range.start.clone();
+        done(apply(e, Command::SetSelection { range, caret }));
+    };
+    let roman = || number("upperRoman", "(", ")");
+    word(&mut e, 1, 1);
+    let depth = e.undo.depth();
+    done(choose(&mut e, roman()));
+    assert_eq!(markers(&e), "a) (I) b) c)");
+    assert_eq!(e.undo.depth(), depth + 1);
+    assert_eq!(chosen(&mut e).0, Some(roman()));
+    assert_eq!(used(&mut e), [number("lowerLetter", "", ")"), roman()]);
+    done(apply(&mut e, Command::Undo));
+    assert_eq!(markers(&e), "a) b) c) d)");
+    word(&mut e, 1, 2);
+    done(choose(&mut e, roman()));
+    assert_eq!(markers(&e), "a) (I) (II) b)");
+    let mut again = open(&save(&mut e));
+    assert_eq!(markers(&again), "a) (I) (II) b)");
+    assert_eq!(used(&mut again), [number("lowerLetter", "", ")"), roman()]);
 }
 
 #[test]
@@ -215,10 +256,18 @@ fn a_choice_is_recorded_in_review_mode() {
             done(choose(e, format.clone()));
         });
     }
-    for source in [fixtures::rich_numbering_docx(), letter()] {
+    for source in [
+        fixtures::rich_numbering_docx(),
+        fixtures::web_numbering_docx(),
+        letter(),
+    ] {
         check(&source, &|e| {
             select(e, 0, 2);
             done(choose(e, outline.clone()));
+        });
+        check(&source, &|e| {
+            select(e, 1, 1);
+            done(choose(e, number("lowerLetter", "(", ")")));
         });
     }
     let header = fixtures::page_margins_docx(1440, 1440, 2, 2);

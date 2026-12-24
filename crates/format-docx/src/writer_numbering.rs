@@ -369,6 +369,9 @@ fn level_children(l: &LvlDef) -> Vec<Gen> {
     if let Some(after) = l.lvl_restart {
         out.push(child_of("w:lvlRestart".into(), val("w:lvlRestart", after)));
     }
+    if let Some(style) = &l.style {
+        out.push(child_of("w:pStyle".into(), val("w:pStyle", style)));
+    }
     if l.is_legal {
         out.push(child_of("w:isLgl".into(), "<w:isLgl/>".into()));
     }
@@ -558,6 +561,9 @@ fn number_attr(xml: &str, name: &[u8]) -> Option<u32> {
     attr_val(&e, name)?.trim().parse().ok()
 }
 
+#[cfg(test)]
+#[path = "writer_heading_numbers_tests.rs"]
+mod heading_numbers_tests;
 #[cfg(test)]
 #[path = "writer_list_choice_tests.rs"]
 mod list_choice_tests;

@@ -281,9 +281,16 @@ mod list_edit_tests;
 /// Issues #1221 / #1223 — the bullet, the number format or the scheme of a
 /// list, chosen.
 mod list_format;
-pub use list_format::{ARABIC_DIGITS, ListFormat, ListMarker, ListScheme};
+pub use list_format::{
+    ARABIC_DIGITS, ListFormat, ListMarker, ListMarkerInUse, ListReach, ListScheme,
+};
+/// Issue #1224 — headings that number themselves.
+mod heading_numbers;
 #[cfg(test)]
 mod list_format_tests;
+pub use heading_numbers::{HeadingNumbering, HeadingNumbers};
+#[cfg(test)]
+mod heading_numbers_tests;
 /// Issues #885 / #886 / #916 — how an item's number looks, where it stands
 /// and whether it shows.
 mod list_look;
@@ -11149,17 +11156,28 @@ impl DocumentTree {
         let paths: Vec<BlockPath> = targets.iter().map(|t| t.path.clone()).collect();
         let mut blocks = self.blocks.clone();
         mutate_format_in_top(&mut blocks, &paths, |k, para| {
-            self.take_out_of_linked_halves(para, &targets[k]);
-            /* Issue #747 — the text takes the style: direct character
-            formatting covering most of the paragraph goes (Word). */
-            *para = para.reset_direct_formatting_for_style();
-            para.style_id = style_id.clone();
-            cascade.recompute(para, &self.style_defaults);
+            self.put_in_style(&cascade, para, &targets[k], style_id.clone());
         })
         /* Issue #630 — a style that binds a list (`List Bullet`, a
         numbered heading) makes its paragraphs list items now: their
         markers are stamped with the rest of the document's. */
         .then(|| self.with_blocks(blocks).with_list_markers_refreshed())
+    }
+
+    /// `para`, of which `target` is chosen, in the paragraph style `style_id`.
+    fn put_in_style(
+        &self,
+        cascade: &StyleCascade,
+        para: &mut Paragraph,
+        target: &RangeTarget,
+        style_id: Option<String>,
+    ) {
+        self.take_out_of_linked_halves(para, target);
+        /* Issue #747 — the text takes the style: direct character
+        formatting covering most of the paragraph goes (Word). */
+        *para = para.reset_direct_formatting_for_style();
+        para.style_id = style_id;
+        cascade.recompute(para, &self.style_defaults);
     }
 
     /// Issue #21 — mutate an existing style definition in-place and
@@ -11266,7 +11284,9 @@ impl DocumentTree {
         }
         /* Issue #630 — a re-cascade can bind / unbind lists (a style's
         `<w:numPr>`): re-stamp the markers. */
-        self.with_list_markers_refreshed()
+        let mut out = self.with_list_markers_refreshed();
+        out.restamp_other_stories();
+        out
     }
 
     /// Sprint 6 (UI Edition) — set `<w:pPr><w:spacing w:line>` as an
@@ -11577,13 +11597,27 @@ impl DocumentTree {
         from the paragraph or from its style. */
         let cascade = self.style_cascade();
         let paths = self.range_paragraph_paths(&start, &end);
-        let changed = mutate_changed_paragraphs_in_top(&mut blocks, &paths, |_, para| {
+        let changed = mutate_changed_paragraphs_in_top(&mut blocks, &paths, |k, para| {
             let Some(item) = para.list_item else {
                 return false;
             };
             let ilvl = (i16::from(item.ilvl) + i16::from(delta)).clamp(0, 8) as u8;
             if ilvl == item.ilvl {
                 return false;
+            }
+            /* Issue #1224 — a heading's level is its style's: a Heading 1 one
+            level deeper is a Heading 2 (Word for the web). */
+            if let Some(style) = self.style_of_level(para, ilvl) {
+                let whole = RangeTarget {
+                    path: paths[k].clone(),
+                    lo: 0,
+                    hi: para.text.len() as u32,
+                    mark: true,
+                };
+                para.direct_overrides.list_item = None;
+                self.put_in_style(&cascade, para, &whole, Some(style.to_owned()));
+                para.resolved_marker = None;
+                return true;
             }
             cascade.bind_list(para, &self.style_defaults, Some(ListItem { ilvl, ..item }));
             /* resolved_marker is re-stamped by the document-wide
@@ -14493,6 +14527,10 @@ impl<'a> StyleCascade<'a> {
             &para.direct_overrides,
         );
         para.list_item = para.props.list_binding();
+        if para.list_item.is_none() {
+            para.resolved_marker = None;
+            para.resolved_list_indent = None;
+        }
         self.recompute_recorded(para, style_defaults);
     }
 

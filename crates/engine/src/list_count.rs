@@ -261,6 +261,45 @@ impl DocumentTree {
         }
         self.blocks = body.into_iter().collect();
     }
+
+    /// [`Self::restamp_lists`] of every story but the body's own paragraphs: a
+    /// style put items into a list, or took them out (issue #1224). A block
+    /// without a text box stays the one it was.
+    pub(crate) fn restamp_other_stories(&mut self) {
+        let defs = self.numbering.clone();
+        if defs.num_instances.is_empty() {
+            return;
+        }
+        let read = self.clone();
+        let language = |p: &Paragraph| read.marker_language(p);
+        for (i, block) in read.blocks.iter().enumerate() {
+            let mut boxes = false;
+            crate::for_each_paragraph_nested([block], &mut |_, p| {
+                boxes |= p
+                    .inline_objects
+                    .iter()
+                    .any(|o| o.stories().next().is_some());
+            });
+            if boxes {
+                let mut stamped = block.clone();
+                let own = std::slice::from_mut(&mut stamped);
+                let mut paragraphs = crate::rendered_paragraphs_mut(own.iter_mut());
+                stamp_text_boxes(&mut paragraphs, &defs, language);
+                self.blocks.set(i, stamped);
+            }
+        }
+        let bands = self.headers.values_mut().chain(self.footers.values_mut());
+        for story in bands {
+            resolve_story_markers(story, &defs, language);
+        }
+        for notes in [&mut self.footnote_stories, &mut self.endnote_stories] {
+            if !notes.is_empty() {
+                for note in notes.values_mut() {
+                    resolve_story_markers(&mut note.body, &defs, language);
+                }
+            }
+        }
+    }
 }
 
 /// [`resolve_markers_in_place`] over a whole story's blocks: its own
@@ -275,6 +314,15 @@ pub fn resolve_story_markers(
 ) {
     let mut paragraphs = crate::rendered_paragraphs_mut(blocks.iter_mut());
     resolve_markers_in_place(&mut paragraphs, defs, language);
+    stamp_text_boxes(&mut paragraphs, defs, language);
+}
+
+/// [`resolve_story_markers`] of the text boxes anchored in `paragraphs`.
+fn stamp_text_boxes(
+    paragraphs: &mut [&mut Paragraph],
+    defs: &NumberingDefinitions,
+    language: impl Fn(&Paragraph) -> DateLanguage + Copy,
+) {
     for object in paragraphs.iter_mut().flat_map(|p| &mut p.inline_objects) {
         for story in object.stories_mut() {
             resolve_story_markers(&mut story.body, defs, language);

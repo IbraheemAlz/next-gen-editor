@@ -156,6 +156,10 @@ pub struct LvlDef {
     /// properties only; anything else of it stays in the part.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub marker_style: Option<Box<SpanStyle>>,
+    /// Issue #1224 — `<w:pStyle>`: the paragraph style this level belongs to
+    /// (`Heading1`), which names it in turn. Absent from snapshots while unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
 }
 
 impl Default for LvlDef {
@@ -173,6 +177,7 @@ impl Default for LvlDef {
             align: LvlAlign::default(),
             tab_stops: Vec::new(),
             marker_style: None,
+            style: None,
         }
     }
 }
@@ -484,6 +489,23 @@ impl NumberingDefinitions {
         );
         self.dirty = true;
         num_id
+    }
+
+    /// Every level a definition or a num has of its own.
+    pub(crate) fn levels_anywhere(&self) -> impl Iterator<Item = &LvlDef> {
+        let of_definitions = self.abstract_nums.values().flat_map(|a| &a.levels);
+        let nums = self.num_instances.values().flat_map(|n| &n.overrides);
+        of_definitions.chain(nums.filter_map(|o| o.lvl.as_ref()))
+    }
+
+    /// [`Self::levels_anywhere`], to be changed.
+    pub(crate) fn levels_anywhere_mut(&mut self) -> impl Iterator<Item = &mut LvlDef> {
+        let of_definitions = self.abstract_nums.values_mut().flat_map(|a| &mut a.levels);
+        let nums = self
+            .num_instances
+            .values_mut()
+            .flat_map(|n| &mut n.overrides);
+        of_definitions.chain(nums.filter_map(|o| o.lvl.as_mut()))
     }
 
     /// Issue #803 — do the nums `a` and `b` share one count (the same

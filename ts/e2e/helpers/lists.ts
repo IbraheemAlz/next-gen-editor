@@ -14,7 +14,9 @@ import { readZipEntry } from './docx';
  *   - a num's `<w:startOverride>` restarts its level once, at the first
  *     paragraph the num puts on a level it overrides;
  *   - a paragraph makes the deeper levels start again, unless their
- *     `<w:lvlRestart>` says 0, or names a level above the paragraph's. */
+ *     `<w:lvlRestart>` says 0, or names a level above the paragraph's;
+ *   - a paragraph that names no list is in the one of its style, on the level
+ *     that names that style (`<w:pStyle>`): numbered headings (issue #1224). */
 
 export interface ListLine {
     text: string;
@@ -28,6 +30,8 @@ interface Level {
     text: string;
     legal: boolean;
     restart: number | undefined;
+    /** The style the level belongs to. */
+    style: string | undefined;
 }
 
 type Levels = Map<number, Level>;
@@ -57,6 +61,7 @@ function readLevels(xml: string): Levels {
             text: attr(lvl, 'lvlText') ?? '',
             legal: legal !== null && !['0', 'false', 'off'].includes(legal[1] ?? '1'),
             restart: num(attr(lvl, 'lvlRestart')),
+            style: attr(lvl, 'pStyle'),
         });
     }
     return levels;
@@ -113,12 +118,29 @@ function spell(n: number, format: string): string {
     }
 }
 
+/** The list the paragraphs of each style are in, `basedOn` followed. */
+function listsOfStyles(xml: string): (style: string | undefined) => { numId?: string; ilvl?: number } {
+    const styles = new Map(elements(xml, 'style').map((s) => [attr(s, 'style', 'styleId') ?? '', s]));
+    const find = (id: string | undefined, name: string, depth = 0): string | undefined => {
+        const own = id === undefined || depth > 20 ? undefined : styles.get(id);
+        return own && (attr(own, name) ?? find(attr(own, 'basedOn'), name, depth + 1));
+    };
+    return (style) => {
+        const numId = find(style, 'numId');
+        const ilvl = num(find(style, 'ilvl'));
+        return { ...(numId === undefined ? {} : { numId }), ...(ilvl === undefined ? {} : { ilvl }) };
+    };
+}
+
 /** The markers Word shows for the body paragraphs of a saved package. */
 export function packageMarkers(zip: Uint8Array): ListLine[] {
     /* What a tracked change says a paragraph WAS is no list it is in. */
     const recorded = /<w:pPrChange[\s\S]*?<\/w:pPrChange>/g;
     const body = readZipEntry(zip, 'word/document.xml').replace(recorded, '');
-    const part = body.includes('<w:numId ') ? readZipEntry(zip, 'word/numbering.xml') : '';
+    const styles = readZipEntry(zip, 'word/styles.xml');
+    const listed = `${body}${styles}`.includes('<w:numId ');
+    const part = listed ? readZipEntry(zip, 'word/numbering.xml') : '';
+    const ofStyle = listsOfStyles(styles);
     const abstracts = new Map<string, Levels>();
     for (const xml of elements(part, 'abstractNum')) {
         abstracts.set(attr(xml, 'abstractNum', 'abstractNumId') ?? '', readLevels(xml));
@@ -144,12 +166,17 @@ export function packageMarkers(zip: Uint8Array): ListLine[] {
     const spent = new Set<string>();
     return elements(body, 'p').map((p) => {
         const text = [...p.matchAll(/<w:t(?: [^>]*)?>([^<]*)<\/w:t>/g)].map((t) => t[1]).join('');
-        const numId = attr(p, 'numId');
+        const style = attr(p, 'pStyle');
+        const inherited = ofStyle(style);
+        const numId = attr(p, 'numId') ?? inherited.numId;
         const list = numId === undefined ? undefined : nums.get(numId);
         const shared = list && abstracts.get(list.abstract);
         if (numId === undefined || !list || !shared) return { text, marker: null };
-        const ilvl = Number(attr(p, 'ilvl') ?? 0);
         const level = (i: number): Level | undefined => list.levels.get(i) ?? shared.get(i);
+        const linked = [0, 1, 2, 3, 4, 5, 6, 7, 8].find(
+            (i) => style !== undefined && level(i)?.style === style,
+        );
+        const ilvl = num(attr(p, 'ilvl')) ?? linked ?? inherited.ilvl ?? 0;
         /* A start inside an override's own <w:lvl> means nothing to Word. */
         const start = (i: number): number => list.starts.get(i) ?? shared.get(i)?.start ?? 0;
 
@@ -178,16 +205,18 @@ export function packageMarkers(zip: Uint8Array): ListLine[] {
 }
 
 /** What the editor shows, read off the accessibility tree: every paragraph's
- *  text and list marker. */
+ *  text and list marker. The number of a heading is part of the heading there. */
 export async function shownMarkers(page: Page): Promise<ListLine[]> {
     return page.evaluate(() =>
-        [...document.querySelectorAll('.a11y-mirror p')].map((p) => ({
-            text: p.textContent ?? '',
-            marker:
-                p.parentElement?.getAttribute('role') === 'listitem'
-                    ? (p.parentElement.querySelector(':scope > .a11y-marker')?.textContent ?? '?').trim()
-                    : null,
-        })),
+        [...document.querySelectorAll('.a11y-mirror p')].map((p) => {
+            const item = p.parentElement?.getAttribute('role') === 'listitem';
+            const own = (item ? p.parentElement! : p).querySelector(':scope > .a11y-marker');
+            const text = p.textContent ?? '';
+            return {
+                text: item || own === null ? text : text.slice(own.textContent!.length),
+                marker: item || own !== null ? (own?.textContent ?? '?').trim() : null,
+            };
+        }),
     );
 }
 

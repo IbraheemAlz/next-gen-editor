@@ -1,32 +1,51 @@
 /**
- * listFormats — the bullets and the number formats the arrows beside the two
- * list buttons offer (issue #1221). Pure, unit-tested.
+ * listFormats — the bullets, the number formats and the lists with several
+ * levels the arrows beside the two list buttons offer (issues #1221 / #1223):
+ * those of Word for the web in its order (measured 2026-12-24), and in a
+ * right-to-left paragraph those of Arabic text in front of them. Pure,
+ * unit-tested.
  */
-import type { ListFormat } from '@nge/core';
+import type { ListFormat, ListFormatInUse, ListScheme } from '@nge/core';
 
-export type NumberFormat = Extract<ListFormat, { type: 'NUMBER' }>;
-
-export interface Bullet {
-    readonly text: string;
-    readonly name: string;
+/** One choice, in a cell of a menu's grid. */
+export interface FormatCell {
+    readonly format: ListFormat;
+    /** What stands in front of its first three items; of a list with several
+     *  levels, one item on each of the first three. */
+    readonly markers: readonly string[];
+    /** The name of a sign. A number says itself. */
+    readonly name?: string;
 }
+
+export const BULLET_COLUMNS = 6;
+export const NUMBER_COLUMNS = 5;
+
+const bullet = (text: string, name: string): FormatCell => ({
+    format: { type: 'BULLET', text },
+    markers: [text],
+    name,
+});
 
 /** Every one is drawn by a face the editor ships. */
-export const BULLETS: readonly Bullet[] = [
-    { text: '•', name: 'Round bullet' },
-    { text: '○', name: 'Hollow bullet' },
-    { text: '■', name: 'Square bullet' },
-    { text: '–', name: 'Dash' },
-    { text: '➤', name: 'Arrow' },
-    { text: '✓', name: 'Check mark' },
+export const BULLETS: readonly FormatCell[] = [
+    bullet('•', 'Round bullet'),
+    bullet('◦', 'Hollow bullet'),
+    bullet('▪', 'Square bullet'),
+    bullet('▫', 'Hollow square'),
+    bullet('★', 'Star'),
+    bullet('→', 'Arrow'),
+    bullet('+', 'Plus sign'),
+    bullet('–', 'Dash'),
+    bullet('♦', 'Diamond'),
+    bullet('◊', 'Hollow diamond'),
+    bullet('❖', 'Four diamonds'),
+    bullet('➢', 'Arrowhead'),
+    bullet('☺', 'Smiling face'),
+    bullet('☹', 'Frowning face'),
+    bullet('✓', 'Check mark'),
+    bullet('×', 'Cross'),
+    bullet('❑', 'Box with a shadow'),
 ];
-
-export interface NumberRow {
-    readonly format: NumberFormat;
-    /** Its first three items. */
-    readonly sample: string;
-    readonly dir: 'ltr' | 'rtl';
-}
 
 /** The pattern of the digits Arabic text is written with, as the engine
  *  spells it (`engine::ARABIC_DIGITS`). */
@@ -44,8 +63,7 @@ const COUNTERS: Readonly<Record<string, readonly string[]>> = {
     arabicAbjad: ['أ', 'ب', 'ج'],
 };
 
-const row = (dir: NumberRow['dir'], format: string, before: string, after: string): NumberRow => ({
-    dir,
+const number = (format: string, before: string, after: string): FormatCell => ({
     format: {
         type: 'NUMBER',
         format,
@@ -53,39 +71,79 @@ const row = (dir: NumberRow['dir'], format: string, before: string, after: strin
         before,
         after,
     },
-    sample: (COUNTERS[format] ?? []).map((n) => before + n + after).join('  '),
+    markers: (COUNTERS[format] ?? []).map((n) => before + n + after),
 });
 
-const LATIN: readonly NumberRow[] = [
-    row('ltr', 'decimal', '', '.'),
-    row('ltr', 'decimal', '', ')'),
-    row('ltr', 'decimal', '(', ')'),
-    row('ltr', 'upperLetter', '', '.'),
-    row('ltr', 'lowerLetter', '', '.'),
-    row('ltr', 'lowerLetter', '', ')'),
-    row('ltr', 'upperRoman', '', '.'),
-    row('ltr', 'lowerRoman', '', '.'),
+const LATIN: readonly FormatCell[] = [
+    ['', '.'] as const,
+    ['', ')'] as const,
+    ['(', ')'] as const,
+].flatMap(([before, after]) =>
+    ['upperRoman', 'upperLetter', 'decimal', 'lowerLetter', 'lowerRoman'].map((format) =>
+        number(format, before, after),
+    ),
+);
+
+const ARABIC: readonly FormatCell[] = [
+    number('custom', '', '.'),
+    number('arabicAlpha', '', '.'),
+    number('arabicAbjad', '', '.'),
+    number('custom', '', ' -'),
+    number('arabicAlpha', '', ' -'),
+    number('custom', '', ')'),
+    number('arabicAlpha', '', ')'),
+    number('arabicAbjad', '', ')'),
+    number('custom', '(', ')'),
+    number('arabicAlpha', '(', ')'),
 ];
 
-const ARABIC: readonly NumberRow[] = [
-    row('rtl', 'custom', '', '.'),
-    row('rtl', 'arabicAlpha', '', '.'),
-    row('rtl', 'arabicAlpha', '', ' -'),
-    row('rtl', 'arabicAbjad', '', '.'),
+/** The number formats for a paragraph of this direction. */
+export const numberCells = (rtl: boolean): readonly FormatCell[] =>
+    rtl ? [...ARABIC, ...LATIN] : LATIN;
+
+const levels = (scheme: ListScheme, markers: string, name?: string): FormatCell => ({
+    format: { type: 'LEVELS', scheme },
+    markers: markers.split(' '),
+    ...(name === undefined ? {} : { name }),
+});
+
+const LEVELS: readonly FormatCell[] = [
+    levels('OUTLINE', '1. 1.1. 1.1.1.'),
+    levels('BRACKETS', '1) a) i)'),
+    levels('SIGNS', '❖ ➢ ▪', 'Four diamonds, arrowhead, square'),
 ];
 
-/** The number formats, those of the paragraph's own script first. */
-export const numberRows = (rtl: boolean): readonly NumberRow[] =>
-    rtl ? [...ARABIC, ...LATIN] : [...LATIN, ...ARABIC];
+const ARABIC_LEVELS: readonly FormatCell[] = [
+    levels('ARABIC_OUTLINE', '١. ١.١. ١.١.١.'),
+    levels('ARABIC', '١) أ) (١)'),
+];
 
-/** Does a list that shows `now` have the format `row` offers? */
-export function isShown(now: ListFormat | undefined, row: ListFormat): boolean {
-    if (now?.type === 'BULLET' && row.type === 'BULLET') return now.text === row.text;
-    if (now?.type !== 'NUMBER' || row.type !== 'NUMBER') return false;
+/** The lists with several levels for a paragraph of this direction. */
+export const levelCells = (rtl: boolean): readonly FormatCell[] =>
+    rtl ? [...ARABIC_LEVELS, ...LEVELS] : LEVELS;
+
+/** The formats the document uses, of the kind the menu is for. */
+export const documentCells = (
+    used: readonly ListFormatInUse[],
+    kind: 'BULLET' | 'NUMBER',
+): readonly FormatCell[] =>
+    used
+        .filter(({ format }) => format.type === kind)
+        .map(({ format, first }) => {
+            const sign = kind === 'BULLET' ? first.slice(0, 1) : undefined;
+            const name = BULLETS.find((own) => own.markers[0] === sign?.[0])?.name;
+            return { format, markers: sign ?? first, ...(name === undefined ? {} : { name }) };
+        });
+
+/** Are these the same choice? */
+export function sameFormat(a: ListFormat | undefined, b: ListFormat): boolean {
+    if (a?.type === 'BULLET' && b.type === 'BULLET') return a.text === b.text;
+    if (a?.type === 'LEVELS' && b.type === 'LEVELS') return a.scheme === b.scheme;
+    if (a?.type !== 'NUMBER' || b.type !== 'NUMBER') return false;
     return (
-        now.format === row.format &&
-        now.pattern === row.pattern &&
-        now.before === row.before &&
-        now.after === row.after
+        a.format === b.format &&
+        a.pattern === b.pattern &&
+        a.before === b.before &&
+        a.after === b.after
     );
 }

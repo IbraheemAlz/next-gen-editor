@@ -14,7 +14,8 @@
 //! 1. **Listed** — every paragraph style but a `w:hidden` one; a
 //!    `w:semiHidden` one only while some paragraph USES it (Word unhides an
 //!    `unhideWhenUsed` style on use, and its Styles pane lists the styles in
-//!    use whatever their flags — the menu has one list, so "in use" wins).
+//!    use whatever their flags — the menu has one list, so "in use" wins),
+//!    and a heading once the level above it is used, as in rule 5.
 //! 2. **Quick** — the gallery section: `w:qFormat`. A document in which no
 //!    paragraph style says `w:qFormat` (LibreOffice writes none) gets
 //!    Word's usual gallery: the styles whose NAME is one of Word's quick
@@ -60,7 +61,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::builtin_styles::{BUILTIN_PARAGRAPH_STYLES, builtin_paragraph_style};
 use crate::char_styles::{DEFAULT_CHARACTER_STYLE, OFFERED_CHARACTER_STYLES};
-use crate::{Block, DocumentTree, Paragraph, SpanStyle, for_each_paragraph_nested};
+use crate::{Block, DocumentTree, Paragraph, ParagraphStyle, SpanStyle, for_each_paragraph_nested};
 
 /// Word's `w:defUIPriority` (every Word template's `<w:latentStyles>`): the
 /// priority of a style that names none and has no built-in exception.
@@ -329,10 +330,23 @@ impl DocumentTree {
         let cascade = self.style_cascade();
         let default_id = cascade.default_style().map(|s| s.id.as_str());
         let any_quick = self.styles.values().any(|s| s.gallery.q_format);
+        let level_in_use = |level: u8| {
+            let name = format!("heading {level}");
+            used.contains(format!("Heading{level}").as_str())
+                || self
+                    .styles
+                    .values()
+                    .any(|s| s.name.eq_ignore_ascii_case(&name) && used.contains(s.id.as_str()))
+        };
+        let is_next_heading = |style: &ParagraphStyle| {
+            let level = heading_level(&style.name).filter(|level| *level > 1);
+            level.is_some_and(|level| level_in_use(level - 1))
+        };
         let mut rows: Vec<(i32, GalleryEntry)> = Vec::new();
         for style in self.styles.values() {
             let g = style.gallery;
-            if g.hidden || (g.semi_hidden && !used.contains(style.id.as_str())) {
+            let waits = g.semi_hidden && !used.contains(style.id.as_str());
+            if g.hidden || (waits && !is_next_heading(style)) {
                 continue;
             }
             let builtin = builtin_entry(&style.name);
@@ -367,14 +381,6 @@ impl DocumentTree {
         a style of its id or of its built-in name (Word stores built-in names
         in English under a localized id: `heading 1` as `berschrift1`). */
         let normal = default_id.unwrap_or("Normal");
-        let level_in_use = |level: u8| {
-            let name = format!("heading {level}");
-            used.contains(format!("Heading{level}").as_str())
-                || self
-                    .styles
-                    .values()
-                    .any(|s| s.name.eq_ignore_ascii_case(&name) && used.contains(s.id.as_str()))
-        };
         for &id in BUILTIN_PARAGRAPH_STYLES.iter() {
             let Some(def) = builtin_paragraph_style(id, normal) else {
                 continue;

@@ -78,6 +78,7 @@ mod field_layout;
 mod geometry_window;
 /// Epic #555 row 2 — caret stops on grapheme cluster boundaries only.
 mod grapheme_slots;
+mod heading_numbers;
 mod hidden_view;
 /// Issue #922 — the screen layout, made from the last one.
 mod incremental_layout;
@@ -11494,7 +11495,7 @@ impl Engine {
             if !shift {
                 let first = collapsed
                     && self.with_selection_doc(|d| {
-                        d.is_first_list_item(&bridge_to_engine_path(start.path.clone()))
+                        d.level_key_moves_list(&bridge_to_engine_path(start.path.clone()))
                     });
                 return if first {
                     Command::ShiftListIndent {
@@ -12316,6 +12317,7 @@ impl Engine {
             } => self.do_sort_paragraphs(keys, separator, header),
             Command::GetTextFields { other } => self.do_get_text_fields(other),
             Command::GetNumbering => self.do_get_numbering(),
+            Command::SetHeadingNumbers { numbers } => self.do_set_heading_numbers(numbers),
             Command::MergeCells {
                 table_path,
                 from_row,
@@ -12533,10 +12535,14 @@ impl Engine {
                     move |d, p| match mode {
                         bridge::ListNumbering::Restart => d.restart_numbering_at(p),
                         bridge::ListNumbering::Continue => d.continue_numbering_at(p),
+                        bridge::ListNumbering::StartAt { value } => {
+                            d.start_numbering_at(p, i32::try_from(value).ok()?)
+                        }
                     },
                     match mode {
                         bridge::ListNumbering::Restart => "Numbering restarted",
                         bridge::ListNumbering::Continue => "Numbering continued",
+                        bridge::ListNumbering::StartAt { .. } => "Number changed",
                     },
                 )
             }),
@@ -37583,6 +37589,10 @@ mod tracked_format_save_tests;
 #[cfg(test)]
 mod revision_address_tests;
 
+/// Issues #1224 / #1222 — numbered headings, and a list that starts at any
+/// number.
+#[cfg(test)]
+mod heading_numbers_tests;
 #[cfg(test)]
 mod list_comment_noop_tests;
 /// Issues #752 / #744 / #778 — Backspace at an item's start, Restart /

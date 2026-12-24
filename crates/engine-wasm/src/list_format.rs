@@ -4,23 +4,25 @@
 
 use bridge::ListScheme as Scheme;
 use engine::numbering::NumFmt;
-use engine::{ListFormat, ListMarker, ListScheme, PageNumFormat};
+use engine::{ListFormat, ListMarker, ListReach, ListScheme, PageNumFormat};
 
 use super::*;
 
 /// The most characters Word takes in the text of a level (`<w:lvlText>`).
-const MAX_LEVEL_TEXT: usize = 31;
+pub(super) const MAX_LEVEL_TEXT: usize = 31;
 /// The most characters of a `w:format` pattern: four numbers in any format.
 const MAX_PATTERN: usize = 64;
 
+/// The most formats of the document a menu shows.
+const MAX_USED: usize = 30;
+
 /// The two schemes tables: the wire's and the model's.
-const SCHEMES: [(Scheme, ListScheme); 6] = [
-    (Scheme::Letters, ListScheme::Letters),
-    (Scheme::Brackets, ListScheme::Brackets),
+const SCHEMES: [(Scheme, ListScheme); 5] = [
     (Scheme::Outline, ListScheme::Outline),
-    (Scheme::Roman, ListScheme::Roman),
-    (Scheme::Arabic, ListScheme::Arabic),
+    (Scheme::Brackets, ListScheme::Brackets),
+    (Scheme::Signs, ListScheme::Signs),
     (Scheme::ArabicOutline, ListScheme::ArabicOutline),
+    (Scheme::Arabic, ListScheme::Arabic),
 ];
 
 /// `format` as the model takes it, or why it is none.
@@ -130,12 +132,18 @@ impl Engine {
             return self.story_vanished();
         };
         let (start, end) = ordered(range.start, range.end);
+        let reach = if start == end {
+            ListReach::List
+        } else {
+            ListReach::Items
+        };
         let paths = self.formatted_paragraphs_in(&doc, &start, &end);
         let changed = doc
-            .try_set_list_format(&paths, &format)
+            .try_set_list_format(&paths, &format, reach)
             .map(|after| self.with_review(|review| after.settle_list_changes(&doc, review)));
         let said = match format {
-            ListFormat::Marker(ListMarker::Bullet { .. }) => "Bullet list",
+            ListFormat::Marker(ListMarker::Bullet { .. })
+            | ListFormat::Scheme(ListScheme::Signs) => "Bullet list",
             _ => "Numbered list",
         };
         self.commit_format(changed, said)
@@ -144,19 +152,36 @@ impl Engine {
     /// `Command::GetNumbering`.
     pub(crate) fn do_get_numbering(&self) -> Event {
         let caret = self.selection.as_ref().map(|s| s.caret.path.clone());
-        let (marker, scheme) = self.with_selection_doc(|d| {
-            let item =
-                caret.and_then(|path| d.paragraph_at_path(&bridge_to_engine_path(path))?.list_item);
+        let (marker, scheme, number) = self.with_selection_doc(|d| {
+            let path = caret.map(bridge_to_engine_path);
+            let item = path
+                .as_ref()
+                .and_then(|p| d.paragraph_at_path(p)?.list_item);
             let Some(item) = item else {
-                return (None, None);
+                return (None, None, None);
             };
             let level = |ilvl| d.numbering.level_for(item.num_id, ilvl);
             let scheme = ListScheme::of(level)
                 .and_then(|shown| SCHEMES.iter().find(|(_, own)| *own == shown))
                 .map(|(wire, _)| *wire);
             let marker = level(item.ilvl).and_then(ListMarker::of);
-            (marker.map(on_the_wire), scheme)
+            let number = path.and_then(|p| d.item_number(&p));
+            (marker.map(on_the_wire), scheme, number)
         });
-        Event::Numbering { marker, scheme }
+        let doc = self.undo.current();
+        let used = doc.list_markers_in_use(MAX_USED);
+        Event::Numbering {
+            marker,
+            scheme,
+            number,
+            headings: heading_numbers::on_the_wire(doc.heading_numbering()),
+            used: used
+                .into_iter()
+                .map(|own| bridge::ListFormatInUse {
+                    format: on_the_wire(own.marker),
+                    first: own.first,
+                })
+                .collect(),
+        }
     }
 }

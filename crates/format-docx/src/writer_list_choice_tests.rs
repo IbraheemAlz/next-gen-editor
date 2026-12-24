@@ -8,11 +8,14 @@ use crate::test_fixtures::{
 };
 use crate::{build_minimal_docx, read_docx};
 use engine::numbering::NumFmt;
-use engine::{ARABIC_DIGITS, BlockPath, DocumentTree, ListFormat, ListMarker, ListScheme};
+use engine::{
+    ARABIC_DIGITS, BlockPath, DocumentTree, ListFormat, ListMarker, ListReach, ListScheme,
+};
 
 fn choose(doc: &DocumentTree, paragraph: u32, format: ListFormat) -> DocumentTree {
     let paths = [BlockPath::top(paragraph)];
-    doc.try_set_list_format(&paths, &format).expect("a change")
+    let changed = doc.try_set_list_format(&paths, &format, ListReach::List);
+    changed.expect("a change")
 }
 
 fn number(format: NumFmt, after: &str) -> ListFormat {
@@ -56,6 +59,38 @@ fn a_choice_adds_one_num() {
     added(&saved(&archive, &doc), &web_numbering_xml());
 }
 
+/// Items that leave their list get a definition and a num, each behind the
+/// last of its kind; every byte of the source stays.
+#[test]
+fn a_selection_adds_a_list() {
+    let archive = read_docx(&web_numbering_docx()).expect("read");
+    let source = web_numbering_xml();
+    let doc = &archive.document;
+    let before = markers(doc);
+    let format = number(NumFmt::UpperRoman, ")");
+    let paths = [BlockPath::top(1)];
+    let doc = doc.try_set_list_format(&paths, &format, ListReach::Items);
+    let doc = doc.expect("a change");
+    assert_ne!(markers(&doc), before);
+    let part = saved(&archive, &doc);
+    let one = |name: &str| {
+        let opening = format!("<w:{name} ");
+        assert_eq!(
+            part.matches(&opening).count(),
+            source.matches(&opening).count() + 1
+        );
+        let closing = format!("</w:{name}>");
+        let from = part.rfind(&opening).expect("the new one");
+        let to = part.rfind(&closing).expect("its end") + closing.len();
+        part[from..to].to_owned()
+    };
+    let (definition, num) = (one("abstractNum"), one("num"));
+    assert!(!num.contains("lvlOverride"), "{num}");
+    assert!(definition.contains("<w:numFmt w:val=\"upperRoman\"/>"));
+    let rest = part.replacen(&definition, "", 1).replacen(&num, "", 1);
+    assert_eq!(rest, source);
+}
+
 /// Word draws a picture bullet in place of the level's text: it goes with
 /// the marker it stood for, and so does the symbol font.
 #[test]
@@ -87,7 +122,7 @@ fn a_list_of_a_list_style_goes_its_own_way() {
     let after = markers(&doc);
     let part = saved(&archive, &doc);
     assert_eq!(part.matches("<w:styleLink ").count(), 1, "{part}");
-    assert!(after.starts_with("1 1.1 1.2 2 "), "{after}");
+    assert!(after.starts_with("1. 1.1. 1.2. 2. "), "{after}");
     assert!(
         before.contains("Article I. Article V. Section 5.01"),
         "{before}"
@@ -106,15 +141,12 @@ fn a_new_list_says_what_it_is() {
     let plain = DocumentTree::from_paragraphs(["one", "two"].map(str::to_owned));
     let part = |format: ListFormat| {
         let both = [BlockPath::top(0), BlockPath::top(1)];
-        let doc = plain.try_set_list_format(&both, &format).expect("a list");
+        let set = |doc: &DocumentTree| doc.try_set_list_format(&both, &format, ListReach::Items);
+        let doc = set(&plain).expect("a list");
         let bytes = build_minimal_docx(&doc).expect("a package");
         let archive = read_docx(&bytes).expect("read");
         assert_eq!(markers(&archive.document), markers(&doc));
-        let again = &archive.document;
-        assert!(
-            again.try_set_list_format(&both, &format).is_none(),
-            "the same list"
-        );
+        assert!(set(&archive.document).is_none(), "the same list");
         let entry = |(name, bytes): &(String, Vec<u8>)| {
             (name == "word/numbering.xml").then(|| String::from_utf8(bytes.clone()).expect("utf-8"))
         };
@@ -139,5 +171,10 @@ fn a_new_list_says_what_it_is() {
     ));
     let outline = part(ListFormat::Scheme(ListScheme::Outline));
     assert!(outline.contains("<w:multiLevelType w:val=\"multilevel\"/>"));
-    assert!(outline.contains("<w:lvlText w:val=\"%1.%2.%3\"/>"));
+    assert!(outline.contains(
+        "<w:lvlText w:val=\"%1.%2.%3.\"/>\
+         <w:pPr><w:ind w:left=\"1224\" w:hanging=\"504\"/></w:pPr>"
+    ));
+    let signs = part(ListFormat::Scheme(ListScheme::Signs));
+    assert!(signs.contains("<w:numFmt w:val=\"bullet\"/><w:lvlText w:val=\"❖\"/>"));
 }
