@@ -279,6 +279,24 @@ describe('clean marker and archived session (#388)', () => {
         expect(await log.restoreArchive()).toBe(false);
     });
 
+    /* Issue #1128 - the worker opens a log the page could not look into. */
+    it('startLog names the session, and sets unsaved edits nobody has seen aside before it clears them', async () => {
+        await dirtySession();
+        await log.startLog('doc-2', { session: 'second', unread: true });
+        const { session, commands } = await log.loadRecoveryLog();
+        expect({ session, commands }).toEqual({ session: 'second', commands: [] });
+        expect((await log.listArchive()).map((e) => e.commandCount)).toEqual([2]);
+
+        /* One the page has dealt with is not set aside a second time. */
+        await dirtySession();
+        await log.startLog('doc-3', { session: 'third', unread: false });
+        expect(await log.listArchive()).toHaveLength(1);
+        /* Nor one that lost nothing. */
+        await log.appendCommand(1, insert('saved'));
+        await log.startLog('doc-4', { session: 'fourth', unread: true });
+        expect(await log.listArchive()).toHaveLength(1);
+    });
+
     it('discardArchive removes an entry; a second archive adds one (ring, #426)', async () => {
         await dirtySession();
         await log.archiveLog();

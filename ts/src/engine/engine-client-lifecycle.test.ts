@@ -763,3 +763,93 @@ describe('Recover previous document (#649)', () => {
         expect(client.previousSessions.map((s) => s.id)).toEqual([oldId]);
     });
 });
+
+/* ---- Issue #1128: a log that could not be opened for this session --------- */
+
+describe('a log that is not this session’s (#1128)', () => {
+    beforeEach(clearArchive);
+
+    /** A client whose engine runs; `opened` is what its worker says of the log. */
+    async function started(opened: boolean): Promise<eventLog.LogStart> {
+        const boot = client.init(canvas());
+        const init = await posted('INIT');
+        worker().reply(init.id, { renderer: 'canvas2d', logOpen: opened });
+        await boot;
+        return init.log as eventLog.LogStart;
+    }
+
+    async function crashed(): Promise<Sent> {
+        const dead = worker();
+        dead.trap();
+        void client.recover(canvas());
+        await vi.waitFor(() => expect(worker()).not.toBe(dead));
+        return posted('RECOVER');
+    }
+
+    it('a crash never brings another session’s document back in the place of this one', async () => {
+        await eventLog.appendCommand(1, insertText('saved last week'));
+        const log = await started(false);
+        expect(log).toMatchObject({ unread: false });
+        const recover = await crashed();
+        expect(recover).toMatchObject({ commands: [], lastSeq: 0, logComplete: false });
+        expect(recover.log, 'the worker still has to open it').toMatchObject({ unread: false });
+    });
+
+    it('the log this session has opened is the one a crash goes on with', async () => {
+        const { session } = await started(true);
+        await eventLog.openEventLog('doc', session);
+        await eventLog.appendCommand(1, insertText('mine'));
+        const recover = await crashed();
+        expect(recover).toMatchObject({ lastSeq: 1, logComplete: true });
+        expect(recover).not.toHaveProperty('log');
+    });
+
+    it('unsaved edits nobody could look at are offered once the worker has the log', async () => {
+        await unsavedSession('unsaved, unread');
+        const unreadable = vi
+            .spyOn(eventLog, 'inspectActiveLog')
+            .mockRejectedValue(new Error('Internal error opening backing store'));
+        const log = await started(false);
+        expect(log).toMatchObject({ unread: true });
+        expect(client.previousSessions).toEqual([]);
+        unreadable.mockRestore();
+
+        /* What the worker does when the browser lets it, and what it says. */
+        await eventLog.startLog('doc', log);
+        worker().onmessage?.({
+            data: { evt: { type: 'CHECKPOINT_STATE', ok: true, failures: 0, journal_failing: false } },
+        });
+        await vi.waitFor(() => expect(client.previousSessions).toHaveLength(1));
+        expect(await activeTexts()).toEqual([]);
+    });
+
+    it('Recover waits while the log has not taken the edits of the current document', async () => {
+        await unsavedSession('kept');
+        await started(false);
+        const offer = client.previousSessions[0]!.id;
+        const typed = client.dispatch(insertText('only in the worker'));
+        worker().reply(worker().sent.at(-1)!.id, {}, { type: 'SELECTION_CHANGED' } as unknown as Event);
+        await typed;
+        const recovering = client.recoverPreviousSession(offer);
+        const live = worker();
+        const retire = await posted('RETIRE');
+        expect(retire).toMatchObject({ keepUnlogged: true });
+        live.onmessage?.({ data: { id: retire.id, ok: false, unlogged: true, error: 'no' } });
+        await expect(recovering).rejects.toThrow(/Save your work first/);
+        expect(live.terminated, 'the document is still there').toBe(false);
+        expect(onCrash).not.toHaveBeenCalled();
+    });
+
+    it('a reload that carries the document does not take up another session', async () => {
+        await started(false);
+        const prepared = client.prepareCarryOver();
+        worker().reply((await posted('RETIRE')).id);
+        await prepared;
+        await eventLog.appendCommand(1, insertText('of another session'));
+        FakeWorker.instances = [];
+        client = new EngineClient('doc', onCrash);
+        void client.init(canvas());
+        await posted('INIT');
+        expect(FakeWorker.instances.some((w) => w.byType('RECOVER'))).toBe(false);
+    });
+});

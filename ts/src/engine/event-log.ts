@@ -199,6 +199,21 @@ export interface RecoveryLog {
      *  worker's best-effort `journal-gap` record); the worker counts the
      *  ones that are still missing after the base it restores. */
     journalGapSeqs: number[];
+    /** Issue #1128 - the session that wrote it. A log that could not be opened
+     *  for a new session still holds the one before. */
+    session: string | undefined;
+}
+
+/** Nothing to recover from. */
+export function emptyRecoveryLog(): RecoveryLog {
+    return {
+        candidates: [{ seq: 0, snapshot: new Uint8Array(0) }],
+        commands: [],
+        lastSeq: 0,
+        logComplete: false,
+        journalGapSeqs: [],
+        session: undefined,
+    };
 }
 
 /** Resolve when an `IDBRequest` succeeds; reject on error. */
@@ -277,13 +292,13 @@ function getDb(name: string = activeDbName): Promise<IDBDatabase> {
  *  tail. Crash recovery WITHIN a session never re-opens the log (the RECOVER
  *  path resumes the sequence past what is persisted), so this clear cannot
  *  eat a live session's history. */
-export async function openEventLog(documentId: string): Promise<void> {
+export async function openEventLog(documentId: string, session: string = newId()): Promise<void> {
     const db = await getDb();
     const tx = db.transaction(['commands', 'snapshots', 'meta', 'packages'], 'readwrite');
     tx.objectStore('commands').clear();
     tx.objectStore('snapshots').clear();
     tx.objectStore('packages').clear();
-    tx.objectStore('meta').put({ id: 'document', documentId, openedAt: Date.now(), session: newId() });
+    tx.objectStore('meta').put({ id: 'document', documentId, openedAt: Date.now(), session });
     tx.objectStore('meta').put({ id: PRUNED_ID, through: 0 } satisfies PrunedRow);
     tx.objectStore('meta').delete(PINNED_ID);
     tx.objectStore('meta').delete(JOURNAL_GAP_ID);
@@ -292,6 +307,24 @@ export async function openEventLog(documentId: string): Promise<void> {
        what is on screen (nothing to lose yet). */
     tx.objectStore('meta').put({ id: CLEAN_ID, clean: true, at: Date.now() } satisfies CleanRow);
     await txDone(tx);
+}
+
+/** Issue #1128 - how the log becomes a session's own. */
+export interface LogStart {
+    session: string;
+    /** It could not be looked into when the page started, so nobody knows what
+     *  it holds. */
+    unread: boolean;
+}
+
+/** Make the log `start.session`'s. Opening it clears it: unsaved edits nobody
+ *  could look at are set aside first. */
+export async function startLog(documentId: string, start: LogStart): Promise<void> {
+    if (start.unread) {
+        const left = await inspectActiveLog();
+        if (left.clean === false && left.hasContent) await archiveLog();
+    }
+    await openEventLog(documentId, start.session);
 }
 
 /* ===================================================================
@@ -437,8 +470,8 @@ export interface ArchiveLogOptions {
     replaced?: boolean;
 }
 
-/** A short id no other row has. */
-function newId(): string {
+/** A short id no other row, and no other session, has. */
+export function newId(): string {
     return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
@@ -779,6 +812,7 @@ export async function loadRecoveryLog(): Promise<RecoveryLog> {
     const prunedReq = tx.objectStore('meta').get(PRUNED_ID);
     const pinnedReq = tx.objectStore('meta').get(PINNED_ID);
     const gapReq = tx.objectStore('meta').get(JOURNAL_GAP_ID);
+    const documentReq = tx.objectStore('meta').get('document');
     const pkgReq = tx.objectStore('packages').getAll();
     await txDone(tx);
     const packages = new Map(
@@ -815,6 +849,7 @@ export async function loadRecoveryLog(): Promise<RecoveryLog> {
         lastSeq: Math.max(commands.at(-1)?.seq ?? 0, newestSnapshotSeq),
         logComplete: prunedThrough === 0,
         journalGapSeqs: (gapReq.result as JournalGapRow | undefined)?.seqs ?? [],
+        session: (documentReq.result as { session?: string } | undefined)?.session,
     };
 }
 
