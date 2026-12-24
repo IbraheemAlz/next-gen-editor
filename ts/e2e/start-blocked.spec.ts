@@ -258,6 +258,8 @@ test.describe('never answered', () => {
         await page.clock.install();
         await leaveOpen(page, FILES.engine);
         await crash(page);
+        /* The dialog lets a recovery take its time (#98). */
+        await page.clock.fastForward(10_000);
         const reload = page.getByRole('button', { name: 'Reload engine' });
         await expect(reload).toBeFocused();
         await page.unroute(FILES.engine);

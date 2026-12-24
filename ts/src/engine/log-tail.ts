@@ -215,6 +215,13 @@ export class LogTail {
         return this.whole;
     }
 
+    /** Whether these are all: a row the page cannot spell is one it cannot store. */
+    get spelled(): boolean {
+        return [...this.rows.values()].every(
+            (row) => row !== undefined && !namesPictures(row.cmd),
+        );
+    }
+
     /** The rows held, for whoever writes them (`EngineClient.storeTail`). */
     get held(): LoggedCommand[] {
         return [...this.rows.values()].flatMap((row) => row ?? []);

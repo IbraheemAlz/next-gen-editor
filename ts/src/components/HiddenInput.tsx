@@ -67,13 +67,23 @@ const PASTE_EVENT_MS = 300;
 /** Keys that lead from one control to the next, or say nothing alone. */
 const MOVES_FOCUS: ReadonlySet<string> = new Set(['Tab', 'Shift', 'Alt', 'AltGraph', 'Escape']);
 
-export function HiddenInput(props: { client: EngineClient; store: EngineStore }) {
+export function HiddenInput(props: {
+    client: EngineClient;
+    store: EngineStore;
+    /** There is an engine, and it has its fonts and pages. */
+    engineReady: boolean;
+}) {
     let ref: HTMLTextAreaElement | undefined;
 
     /* Issue #675 — every command of a key goes through here, so that none
        overtakes a paste that is still reading its data. */
     const order = createPostOrder();
     const post = (cmd: Command): Promise<Event> => order.run(() => props.client.dispatch(cmd));
+    /* Issue #98 — nobody stops typing because the engine crashed: the keys wait
+       for the next one, and its caret stands where the last one's stood. */
+    createEffect(() => (props.engineReady ? order.release() : order.hold()));
+    props.client.typedAhead = () => order.typedAhead;
+    onCleanup(() => (props.client.typedAhead = () => false));
 
     const linkDialog = linkDialogFor(props.client as unknown as EngineHandle);
     /* Issue #789 — Tab / Shift+Tab and PageUp / PageDown with a picture

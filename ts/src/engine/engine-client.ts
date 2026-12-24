@@ -967,10 +967,14 @@ export class EngineClient {
         };
     }
 
+    /** Issue #98 - whether keys wait for an engine to go to (`HiddenInput`). They
+     *  are in no log, and a page that goes takes them along. */
+    typedAhead: () => boolean = () => false;
+
     /** Issue #388 - whether closing the page now would lose edits: the
      *  document differs from the last save and no carry-over is prepared. */
     get hasUnsavedChanges(): boolean {
-        return !this.mark.clean && !this.carryOverPrepared;
+        return this.typedAhead() || (!this.mark.clean && !this.carryOverPrepared);
     }
 
     /**
@@ -1011,12 +1015,13 @@ export class EngineClient {
         this.haltWorker(retired.ok);
         const done = this.recoveryPending!.promise;
         /* Issue #98 - this session is set aside from what is stored of it. */
-        await this.storeTail();
+        const stored = await this.storeTail();
         let setAside: string | undefined;
-        const unsaved = await this.activeLogUnsaved();
+        const unsaved = (!stored && !this.mark.clean) || (await this.activeLogUnsaved());
         /* Issue #1022 - this document gives way to another one, too. */
         if (unsaved || this.onlyDownloaded) {
             try {
+                if (!stored) throw new Error('the event log does not have every edit');
                 const copy = archiveLog(undefined, { leaving: target.id, replaced: !unsaved });
                 setAside = await within(SESSION_MS, 'the copy of the log', copy);
             } catch (e: unknown) {
@@ -1049,23 +1054,27 @@ export class EngineClient {
         return done;
     }
 
-    /** Issue #98 - write what the worker could not, once it is gone. */
-    private async storeTail(): Promise<void> {
-        if (this.tail.held.length === 0) return;
-        const write = async (): Promise<void> => {
+    /** Issue #98 - write what the worker could not, once it is gone. Whether the
+     *  log has all of this document now. */
+    private async storeTail(): Promise<boolean> {
+        const { held, spelled } = this.tail;
+        if (held.length === 0) return spelled;
+        const write = async (): Promise<boolean> => {
             /* The rows of another session count from 1 as well (#1128). */
-            if (!this.isOurs(await loadLogSession())) return;
+            if (!this.isOurs(await loadLogSession())) return false;
             /* Issue #446 - as the worker writes them. */
             const now = sealedFor(this.passwordState);
-            for (const { seq, cmd, ...keeping } of this.tail.held) {
+            for (const { seq, cmd, ...keeping } of held) {
                 await appendCommand(seq, cmd, { ...keeping, ...now });
             }
             if (!this.mark.clean) await writeCleanMarker(false);
+            return spelled;
         };
         try {
-            await within(SESSION_MS, 'the newest changes', write());
+            return await within(SESSION_MS, 'the newest changes', write());
         } catch (e: unknown) {
             console.warn('[recovery] the newest changes could not be stored', e);
+            return false;
         }
     }
 
@@ -1399,6 +1408,9 @@ export class EngineClient {
      * `sessionStorage`; the next boot's `init()` honours it by recovering
      * from the log instead of starting a new session (which would clear
      * it). A plain reload without this call still starts a new session.
+     *
+     * Issue #98 - where the log does not take the document nothing is prepared:
+     * the reload is like any other, and the browser asks before the page goes.
      */
     async prepareCarryOver(): Promise<void> {
         let restart: (() => void) | undefined;
@@ -1407,10 +1419,11 @@ export class EngineClient {
             const generation = this.generations;
             let retired: WorkerReply;
             try {
-                retired = await this.retireWorker();
+                retired = await this.retireWorker(true);
             } finally {
                 this.retiring = false;
             }
+            if (retired.unlogged) return;
             restart = () => {
                 if (this.recovering || this.generations !== generation) return;
                 this.respawnAfterRetire('engine-reload', retired.ok);
@@ -1418,7 +1431,10 @@ export class EngineClient {
         }
         /* Issue #98 - this page is about to go, and its rows with it: also while an
            engine is coming up that would write them, or never comes up. */
-        await this.storeTail();
+        if (!(await this.storeTail())) {
+            restart?.();
+            return;
+        }
         writeCarryOver(this.documentId, this.logSession);
         this.carryOverPrepared = true;
         this.watchCarryOver(restart);
