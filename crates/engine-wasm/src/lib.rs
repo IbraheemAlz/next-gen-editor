@@ -37172,6 +37172,10 @@ mod note_container_tests;
 #[cfg(test)]
 mod cell_note_tests;
 
+/// Issue #216 — the mirror's patches for notes and text boxes in cells.
+#[cfg(test)]
+mod a11y_region_tests;
+
 /// Issues #317 / #181 / #141 — the `#[ignore]`d whole-corpus note-band
 /// probe (one `.docx` per process, driven by `NGE_PROBE_FILE`).
 #[cfg(test)]

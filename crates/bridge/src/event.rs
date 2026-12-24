@@ -2635,7 +2635,7 @@ pub struct A11yCell {
 /// One incremental patch to the mirrored accessibility tree (Backlog #10).
 ///
 /// Patches in a delta apply in order against the current node list: a
-/// `Shift` first, then every `Update`, then either the `Insert`s (ascending
+/// `Shift` first, then every `Update` and `UpdateRegion`, then either the `Insert`s (ascending
 /// index) or the `Remove`s — a prefix/suffix diff only ever grows or shrinks one contiguous
 /// region, so a single delta never mixes inserts and removes — and last the
 /// `Relabel`s, whose indices are therefore those of the final list.
@@ -2649,6 +2649,16 @@ pub enum A11yPatch {
     /// Replace the node at `index` in place — its content or structure
     /// changed (the common case: a keystroke lands in one paragraph).
     Update { index: u32, node: A11yNode },
+    /// Issue #216 — replace one region inside the node at `index`, a table or
+    /// a header / footer part of which nothing else changed: the note or the
+    /// text box whose [`A11yNote::id`] / [`A11yTextBox::id`] is `id`, wherever
+    /// it stands in there. A letter typed in the note of a cell says that note,
+    /// not its table.
+    UpdateRegion {
+        index: u32,
+        id: String,
+        node: A11yNode,
+    },
     /// Insert a new node at `index`, shifting later nodes down.
     Insert { index: u32, node: A11yNode },
     /// Remove the node at `index`, shifting later nodes up.

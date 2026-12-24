@@ -56,3 +56,24 @@ test('typing right behind the click on Footnote lands in the note', async ({ pag
     const cell = mirror.locator('td, [role="cell"]').first();
     await expect(cell.locator('p').first()).toHaveText(/^c1?x$/);
 });
+
+/* Issue #216 — only the note is patched: the table of a screen reader's page
+ * stays the element it was, so the reader keeps its place in it. */
+test('typing in the note of a cell leaves the table of the mirror alone', async ({ page }) => {
+    test.setTimeout(60_000);
+    await boot(page);
+    await tableAtCaret(page);
+    await page.keyboard.type('cell');
+    await (await ribbonTool(page, 'References', 'Insert footnote')).click();
+    await page.keyboard.type('a');
+    await settle(page);
+    const mirror = page.locator('.a11y-mirror');
+    const note = mirror.locator('[role="doc-footnote"]');
+    await expect(note).toContainText('a');
+    await mirror.locator('table').evaluate((t) => ((t as any).__same = true));
+    await page.keyboard.type('bc');
+    await expect(note).toContainText('abc');
+    await expect(note).toHaveAttribute('aria-current', 'true');
+    expect(await mirror.locator('table').evaluate((t) => (t as any).__same)).toBe(true);
+    expect(await note.evaluate((n) => n.closest('td, [role="gridcell"]') !== null)).toBe(true);
+});
