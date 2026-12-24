@@ -239,9 +239,7 @@ paths:
   `<a:xfrm rot flipH flipV>` (VML: `croptop` … and the style's `rotation` /
   `flip`) read into `InlineKind::Image::framing` (`engine::ImageFraming`,
   additive; absent = whole and upright). `width_emu` / `height_emu` are the
-  UNROTATED frame, what `<wp:extent>` says; a producer that wrote the turned
-  frame's bounding box there is recognised by the picture's own `<a:ext>`
-  (`DrawingScan::extent_is_bounds`) and keeps its spelling. Angles are 60 000ths
+  UNROTATED frame, what `<wp:extent>` says (#868, measured). Angles are 60 000ths
   of a degree, CLOCKWISE (`ST_Angle`), folded into one turn; the mirror comes
   before the turn. Crop edges are 1000ths of a percent (Strict `"12.5%"` too), a
   negative one is PADDING (an unpainted margin), held to -10 000 % ..= 100 %

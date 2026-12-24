@@ -178,6 +178,8 @@ mod section_start;
 mod shape_insert;
 mod shape_layout;
 mod shape_look_commands;
+/// Issue #138 — text around the objects of a header, a cell and a text box.
+mod story_wrap;
 mod text_box_fit;
 mod text_box_object;
 mod text_effects;
@@ -230,6 +232,8 @@ mod table_widths;
 /// Issue #467 — the command-boundary text guard (control characters,
 /// noncharacters) every text-bearing command passes through.
 mod text_input_guard;
+/// Issue #123 — the letters over an object behind the text.
+mod text_over;
 /// Issue #921 — paragraphs as records with fields: Sort.
 mod text_table_commands;
 mod turned_lines;
@@ -4080,6 +4084,10 @@ fn nested_text_box_at(f: &layout::FloatBox, at: BridgePoint) -> Option<(EngineBl
     let (origin, _) = f.text_box_content_rect()?;
     let at = (at.x - origin.x, at.y - origin.y);
     let nf = picture_rects::text_box_under(&tb.floats, at, |_| true)?;
+    let at = BridgePoint { x: at.0, y: at.1 };
+    if nf.behind_doc && text_over::letter_in_box(&tb.blocks, at) {
+        return None;
+    }
     /* The nested boxes resolved against the story's pseudo page, whose
     block `i` is story block `i`. */
     let story_paths: Vec<EngineBlockPath> = (0..tb.blocks.len() as u32)
@@ -4207,26 +4215,15 @@ fn flow_box_story(
             plan,
         )
     };
-    let mut plan = layout::WrapPlan::new();
-    let mut blocks = lay(&plan, cache);
+    let mut blocks = lay(&layout::WrapPlan::new(), cache);
     let boxes = sctx.boxes < MAX_TEXT_BOX_LAYOUT_DEPTH;
     if !story_has_frame_float(&story.body, boxes) {
         live.address_stored(&mut blocks, &mut []);
         return (blocks, Vec::new());
     }
-    /* The pseudo page keys its wrap plan by top-level block index; the
-    story's own `source_paragraph_id`s are put back after. */
-    let saved: Vec<Option<u32>> = blocks
-        .iter()
-        .map(|bk| bk.as_paragraph().map(|p| p.source_paragraph_id))
-        .collect();
-    let build = |mut blocks: Vec<LayoutBlock>| {
-        for (i, bk) in blocks.iter_mut().enumerate() {
-            if let LayoutBlock::Paragraph(p) = bk {
-                p.source_paragraph_id = i as u32;
-            }
-        }
+    let page_of = |blocks: Vec<LayoutBlock>| {
         let mut page = layout::story_frame_page(blocks, size, ctx.page_number);
+        page.scale = ctx.scale;
         let mut floats = layout::resolve_page_floats(&page);
         /* Nested text boxes (under the cap) and — issue #197 —
         floating pictures: both are floats of the box story. A box
@@ -4235,31 +4232,11 @@ fn flow_box_story(
         page.floats = floats;
         page
     };
-    let mut page = build(blocks);
-    if page
-        .floats
-        .iter()
-        .any(|nf| nf.wrap.cuts_text() && !nf.hidden)
-    {
-        let mut conv = layout::WrapConvergence::new(ctx.cfg.line_height * ctx.scale);
-        loop {
-            match conv.observe(std::slice::from_mut(&mut page), &plan) {
-                layout::WrapVerdict::Converged | layout::WrapVerdict::Capped => break,
-                layout::WrapVerdict::Continue(next) => {
-                    plan = next;
-                    page = build(lay(&plan, cache));
-                }
-            }
-        }
-        notes.extend(conv.take_notes());
-    }
+    let slab_h = ctx.cfg.line_height * ctx.scale;
+    let mut again = |plan: &layout::WrapPlan| lay(plan, cache);
+    let page = story_wrap::settle(blocks, slab_h, &page_of, &mut again, notes);
     let (mut blocks, mut floats) = (page.blocks, page.floats);
     live.address_stored(&mut blocks, &mut floats);
-    for (bk, id) in blocks.iter_mut().zip(saved) {
-        if let (LayoutBlock::Paragraph(p), Some(id)) = (bk, id) {
-            p.source_paragraph_id = id;
-        }
-    }
     (blocks, floats)
 }
 
@@ -5424,6 +5401,16 @@ struct DropCapCarry {
     frame: ParagraphBox,
 }
 
+/// Where a dropped letter stands, from the top of the paragraph beside it.
+struct LetterPlace {
+    baseline: f32,
+    /// The bottom of its frame.
+    bottom: f32,
+    /// What of the frame is the extra space of a line spacing: it hangs over
+    /// the end of a page as that of the line does ([`LineBox::spare`]).
+    spare: f32,
+}
+
 impl DropCapCarry {
     /// Widest line of the frame (the cap glyphs' advance).
     fn cap_width(&self) -> f32 {
@@ -5455,20 +5442,27 @@ impl DropCapCarry {
         }
     }
 
-    /// The letter's baseline and the bottom of its frame, from the top of
-    /// `anchor`: those of line `w:lines`. A text of fewer lines has none:
-    /// there the letter hangs from the top of the first line's capitals, and
-    /// the line it stands on ends like that one (issue #865).
-    fn place(&self, anchor: &ParagraphBox, fonts: &FontStack) -> Option<(f32, f32)> {
+    /// Where the letter stands: on line `w:lines` of `anchor`. A text of fewer
+    /// lines has none: there the letter hangs from the top of the first line's
+    /// capitals, and the line it stands on ends like that one (issue #865).
+    fn place(&self, anchor: &ParagraphBox, fonts: &FontStack) -> Option<LetterPlace> {
         if let Some(line) = anchor.lines.get(usize::from(self.cap.lines.max(1)) - 1) {
-            return Some((line.origin.y + line.baseline, line.origin.y + line.height));
+            return Some(LetterPlace {
+                baseline: line.origin.y + line.baseline,
+                bottom: line.origin.y + line.height,
+                spare: line.spare,
+            });
         }
         let (first, letter) = (anchor.lines.first()?, self.frame.lines.first()?);
         let capital = |line| drop_cap_commands::capital(fonts, line).map_or(0.0, |(c, _)| c);
         let baseline = first.origin.y + first.baseline - capital(first) + capital(letter);
-        let bottom = baseline + first.height - first.baseline;
-        let frame = first.origin.y + self.frame.text_height();
-        Some((baseline, bottom.max(frame)))
+        let line_end = baseline + first.height - first.baseline;
+        let bottom = line_end.max(first.origin.y + self.frame.text_height());
+        Some(LetterPlace {
+            baseline,
+            bottom,
+            spare: (first.spare - (bottom - line_end)).max(0.0),
+        })
     }
 
     /// The bottom of a letter the text goes around, from the top of `anchor`.
@@ -5476,7 +5470,7 @@ impl DropCapCarry {
         (self.cap.kind == engine::DropCapKind::Drop)
             .then(|| self.place(anchor, fonts))
             .flatten()
-            .map(|(_, bottom)| bottom)
+            .map(|at| at.bottom)
     }
 
     /// The cutout of the anchor paragraph (`drop` only): from the column's
@@ -5525,21 +5519,19 @@ impl DropCapCarry {
         let place = self.place(anchor, fonts);
         let top = anchor.lines.first().map(|l| l.origin.y);
         let single = self.frame.lines.len() == 1;
-        if let (Some((target, bottom)), Some(top), Some(first)) =
-            (place, top, self.frame.lines.first())
-        {
+        if let (Some(at), Some(top), Some(first)) = (place, top, self.frame.lines.first()) {
             /* Word lowers the letter (`w:position`) onto that same line, so
             the letter stands on it, not that much below it. */
             let letter = first.runs.iter().find(|r| !r.glyphs.is_empty());
             let raised = letter.map_or(0.0, |r| r.attrs.baseline_shift_px);
-            let dy = target - (first.origin.y + first.baseline - raised);
+            let dy = at.baseline - (first.origin.y + first.baseline - raised);
             for line in &mut self.frame.lines {
                 line.origin.y += dy;
                 line.origin.x = x;
                 (line.segments, line.segment) = (vec![reach], 0);
                 if single {
                     line.baseline += line.origin.y - top;
-                    (line.origin.y, line.height) = (top, bottom - top);
+                    (line.origin.y, line.height, line.spare) = (top, at.bottom - top, at.spare);
                 }
             }
         }
@@ -5748,10 +5740,9 @@ fn reshape_band_fields(
         for (sb, bb) in spliced.iter_mut().zip(&band.blocks) {
             field_layout::splice_block_fields(sb, bb);
         }
-        let content_w = page.size.width - page.margins.left - page.margins.right;
         if let Some(mut new_band) = build_header_footer_box(
             &spliced,
-            content_w,
+            &layout::BandPlace::on(page, is_header),
             relay.fonts,
             relay.cfg,
             relay.scale,
@@ -5853,7 +5844,7 @@ fn transplant_reshaped_paragraph(
 #[allow(clippy::too_many_arguments)]
 fn build_header_footer_box(
     blocks: &[engine::Block],
-    content_width: f32,
+    place: &layout::BandPlace,
     fonts: &FontStack,
     cfg: &RenderConfig,
     scale: f32,
@@ -5870,7 +5861,7 @@ fn build_header_footer_box(
     }
     Some(lay_out_header_footer_box(
         blocks,
-        content_width,
+        place,
         fonts,
         cfg,
         scale,
@@ -5891,7 +5882,7 @@ fn build_header_footer_box(
 #[allow(clippy::too_many_arguments)]
 fn lay_out_header_footer_box(
     blocks: &[engine::Block],
-    content_width: f32,
+    place: &layout::BandPlace,
     fonts: &FontStack,
     cfg: &RenderConfig,
     scale: f32,
@@ -5899,6 +5890,45 @@ fn lay_out_header_footer_box(
     cache: &mut LayoutCache,
     source_rid: Option<&str>,
 ) -> layout::HeaderFooterBox {
+    let width = place.text_width();
+    let mut lay = |plan: &layout::WrapPlan| {
+        lay_out_band_blocks(
+            blocks,
+            width,
+            fonts,
+            cfg,
+            scale,
+            sctx,
+            cache,
+            composition,
+            plan,
+        )
+    };
+    let mut out = lay(&layout::WrapPlan::new());
+    if story_wrap::holds_objects(blocks, true) {
+        let page_of = |blocks| layout::band_frame_page(blocks, place);
+        out = story_wrap::settle_blocks(out, cfg.line_height * scale, &page_of, &mut lay);
+    }
+    layout::HeaderFooterBox {
+        blocks: out,
+        source_rid: source_rid.map(str::to_string),
+    }
+}
+
+/// The blocks of a header or footer, cut by a wrap `plan` keyed by their
+/// index (issue #138).
+#[allow(clippy::too_many_arguments)]
+fn lay_out_band_blocks(
+    blocks: &[engine::Block],
+    content_width: f32,
+    fonts: &FontStack,
+    cfg: &RenderConfig,
+    scale: f32,
+    sctx: StyleContext,
+    cache: &mut LayoutCache,
+    composition: Option<&CompositionState>,
+    plan: &layout::WrapPlan,
+) -> Vec<LayoutBlock> {
     let mut out: Vec<LayoutBlock> = Vec::with_capacity(blocks.len());
     let mut stack = layout::StackCursor::new(sctx.gap_rule());
     let collapsed = sctx.hidden.collapsed(blocks);
@@ -5934,6 +5964,7 @@ fn lay_out_header_footer_box(
                 time. */
                 let inline_infos =
                     build_inline_object_infos(para, fonts, cfg, scale, content_width, sctx);
+                let cuts = plan.get(&(block_idx as u32)).map_or(&[][..], Vec::as_slice);
                 let line_cfg = ParagraphConfig {
                     text: &para.text,
                     fonts,
@@ -5956,7 +5987,7 @@ fn lay_out_header_footer_box(
                     hyphenation: None,
                     breaks: sctx.break_rules(),
                 };
-                let mut p = lay_out_wrapped(line_cfg, &[]);
+                let mut p = lay_out_wrapped(line_cfg, cuts);
                 /* Phase 2 audit (gap D.1) — propagate field overlays so
                 the paginator can re-evaluate PAGE / NUMPAGES per page.
                 Identical plumbing to the body-paragraph path. */
@@ -5990,10 +6021,7 @@ fn lay_out_header_footer_box(
         stack.place(LayoutBlock::last_shown(&mut out), &mut lb, before, after);
         out.push(lb);
     }
-    layout::HeaderFooterBox {
-        blocks: out,
-        source_rid: source_rid.map(str::to_string),
-    }
+    out
 }
 
 /// Phase 6 — walk a freshly laid-out `TableBox` and stamp every nested
@@ -6891,8 +6919,10 @@ impl<'t> TablePlan<'t> {
             format_marks::end_the_cell(&mut inner_blocks);
             /* The rows make room for a merged cell below. */
             if cell.props.v_merge == engine::VMergeRole::None {
-                let height =
-                    turn.map_or_else(|| layout::stacked_height(&inner_blocks), |t| t.length);
+                let height = turn.map_or_else(
+                    || layout::cell_content_height(&inner_blocks, content_width),
+                    |t| t.length,
+                );
                 row_height = row_height.max(height + pad.top + pad.bottom);
             }
             cells_out.push(TableCellBox {
@@ -8042,12 +8072,16 @@ fn cell_text_width(content_width_px: f32) -> f32 {
 /// the body's ([`layout::StackCursor`]), the first one's before and the
 /// last one's after included: the content is `layout::stacked_height`
 /// tall, which is what the row and `<w:vAlign>` measure.
+///
+/// Issue #138 — `plan`, keyed by the index of a block, cuts the lines beside
+/// the objects that stand in the cell (`story_wrap`).
 fn layout_cell_blocks(
     tl: &mut TableLayout<'_, '_>,
     blocks: &[engine::Block],
     content_width_px: f32,
     depth: u32,
     layer: Option<&engine::TableCellLayer>,
+    plan: &layout::WrapPlan,
 ) -> Vec<LayoutBlock> {
     let mut out: Vec<LayoutBlock> = Vec::with_capacity(blocks.len());
     let mut at = layout::StackCursor::new(tl.sctx.gap_rule());
@@ -8064,7 +8098,8 @@ fn layout_cell_blocks(
                           p: &engine::Paragraph,
                           place: Place<'_>,
                           layer: Option<&engine::TableCellLayer>,
-                          collapsed: bool| {
+                          collapsed: bool,
+                          cuts: Option<&Vec<layout::WrapCutout>>| {
         let sctx = tl.sctx.in_cell(layer);
         if collapsed {
             let width = cell_text_width(content_width_px);
@@ -8072,15 +8107,8 @@ fn layout_cell_blocks(
             return (lb, (0.0, 0.0));
         }
         let p = sctx.cell_paragraph(p);
-        let mut pb = layout_paragraph_cached(
-            &p,
-            tl.fonts,
-            tl.cfg,
-            tl.scale,
-            cell_text_width(content_width_px),
-            sctx,
-            tl.cache,
-        );
+        let width = cell_text_width(content_width_px);
+        let mut pb = story_wrap::paragraph_beside(&p, tl, width, sctx, cuts);
         paragraph_decor::stamp_paragraph_decor(&mut pb, &p, sctx.theme, tl.scale);
         /* Issue #126 — a cell's fields resolve per page like the body's. */
         pb.fields = field_layout::layout_fields(&p, sctx);
@@ -8095,14 +8123,16 @@ fn layout_cell_blocks(
         match b {
             engine::Block::Paragraph(p) => {
                 let gone = collapsed.get(i) == Some(&true);
-                let (lb, spacing) = cell_paragraph(tl, p, Place::in_cell(&at, i), layer, gone);
+                let cuts = plan.get(&(i as u32));
+                let (lb, spacing) =
+                    cell_paragraph(tl, p, Place::in_cell(&at, i), layer, gone, cuts);
                 stack(lb, spacing, &mut out);
             }
             engine::Block::Table(t) if depth >= MAX_TABLE_LAYOUT_DEPTH => {
                 tl.nesting_capped = true;
                 for p in flatten_table_paragraphs(t) {
                     let gone = tl.sctx.hidden.paragraph(p);
-                    let (lb, spacing) = cell_paragraph(tl, p, Place::alone(), None, gone);
+                    let (lb, spacing) = cell_paragraph(tl, p, Place::alone(), None, gone, None);
                     stack(lb, spacing, &mut out);
                 }
             }
@@ -8414,12 +8444,6 @@ fn block_hit_claims(blocks: &[LayoutBlock], container: Option<(f32, f32)>) -> Ve
     let beside = |a: usize, b: usize| {
         !blocks[b].is_collapsed() && boxes[a].0 < boxes[b].1 && boxes[b].0 < boxes[a].1
     };
-    /* Issue #1047 — a drop cap stands beside the paragraph that follows it,
-    and the space above belongs to both. */
-    let is_drop_cap = |b: &LayoutBlock| {
-        b.as_paragraph()
-            .is_some_and(|p| p.size.height == 0.0 && !p.lines.is_empty())
-    };
     let n = boxes.len();
     let mut below = vec![0.0_f32; n];
     for i in 0..n {
@@ -8445,7 +8469,9 @@ fn block_hit_claims(blocks: &[LayoutBlock], container: Option<(f32, f32)>) -> Ve
             },
         };
         let above = match out.last() {
-            Some(&(shared, _)) if is_drop_cap(&blocks[i - 1]) => shared,
+            /* Issue #1047 — a drop cap stands beside the paragraph that
+            follows it, and the space above belongs to both. */
+            Some(&(shared, _)) if blocks[i - 1].is_dropped_letter() => shared,
             _ => above,
         };
         out.push((above, below[i].max(0.0)));
@@ -8842,6 +8868,7 @@ fn collect_paragraph_image_rects(
                         line: false,
                         text_box: false,
                         look: None,
+                        text_over: Vec::new(),
                     });
                 }
                 pen += g.x_advance;
@@ -8892,6 +8919,7 @@ fn float_image_rect(
         line: false,
         text_box: false,
         look: None,
+        text_over: Vec::new(),
     }
 }
 
@@ -8931,6 +8959,7 @@ fn collect_band_image_rects(
         }
     };
     list(true, out);
+    text_over::stamp(&mut out[start..], page, Some(part), page_top);
     for (i, block) in band.blocks.iter().enumerate() {
         match block {
             LayoutBlock::Paragraph(p) => {
@@ -9021,7 +9050,9 @@ fn collect_text_box_image_rects(
             stamp(out.get_mut(start..start + 1).unwrap_or_default());
         }
     };
+    let behind = out.len();
     list(true, out);
+    text_over::stamp_text(&mut out[behind..], &tb.blocks, (cx, cy));
     let start = out.len();
     for (i, block) in tb.blocks.iter().enumerate() {
         match block {
@@ -15100,7 +15131,20 @@ impl Engine {
             /* Phase 6b — resolve header / footer text the parser stashed
             on `doc.headers` / `doc.footers` (keyed by `r:id`) into laid-
             out paragraphs the renderer paints into the margin bands. */
-            let content_w = geom.width - geom.margins.left - geom.margins.right;
+            let place = |is_header: bool| layout::BandPlace {
+                is_header,
+                page: Size {
+                    width: geom.width,
+                    height: geom.height,
+                },
+                margins: geom.margins,
+                offset: match is_header {
+                    true => geom.header_offset,
+                    false => geom.footer_offset,
+                },
+                page_number: 1,
+                scale,
+            };
             let sect_resolved = &resolved_refs[sect_idx];
             let mut lay_band = |slot: Option<&str>,
                                 table: &std::collections::HashMap<String, Vec<engine::Block>>,
@@ -15111,7 +15155,7 @@ impl Engine {
                 if bands == BandScope::Editing && edited_part == Some((rid, is_header)) {
                     return Some(lay_out_header_footer_box(
                         blocks,
-                        content_w,
+                        &place(is_header),
                         &font_stack,
                         &cfg,
                         scale,
@@ -15122,7 +15166,7 @@ impl Engine {
                 }
                 build_header_footer_box(
                     blocks,
-                    content_w,
+                    &place(is_header),
                     &font_stack,
                     &cfg,
                     scale,
@@ -15409,6 +15453,9 @@ impl Engine {
                         (the id `next_para_id` is about to be stamped). */
                         let mut owned_cuts: Vec<layout::WrapCutout> =
                             plan.get(&next_para_id).cloned().unwrap_or_default();
+                        if owned_cuts.contains(&layout::WrapCutout::MOVES_ON) {
+                            pag.leave_letters();
+                        }
                         /* Issue #328 — the paragraph a drop cap anchors
                         to: its first `w:lines` lines wrap around the cap
                         (a left cutout down to the bottom of line N of
@@ -15465,7 +15512,6 @@ impl Engine {
                             scale,
                             sctx,
                         );
-                        let mut cap_bottom = None;
                         /* Issue #328 — push the waiting drop cap first,
                         zero-height, at this paragraph's top (it takes
                         the spacing above), baseline-aligned with line N. */
@@ -15476,7 +15522,6 @@ impl Engine {
                             paragraph_decor::stamp_paragraph_decor(
                                 &mut probe, para, sctx.theme, scale,
                             );
-                            cap_bottom = c.bottom_in_text(&probe, &font_stack);
                             let mut frame = c.into_frame(&probe, &font_stack);
                             frame.flow.auto_before = paragraph_gap::automatic_before(para, sctx);
                             pag.push_block(LayoutBlock::Paragraph(frame), before_px, 0.0);
@@ -15578,10 +15623,7 @@ impl Engine {
                         if cuts.is_empty() && drop_probe.is_none() {
                             column_reflow.register(para_box.source_paragraph_id, block_idx);
                         }
-                        /* Issue #865 — a letter taller than its text: what
-                        follows begins below it. */
-                        let room = cap_bottom.map_or(0.0, |b| b - para_box.size.height);
-                        let gaps = (before_px, after_px.max(room));
+                        let gaps = (before_px, after_px);
                         column_breaks::push(pag, para, para_box, gaps, sctx);
                         processed_blocks += 1;
                     }
@@ -17722,6 +17764,7 @@ impl Engine {
                 im.width_emu = (width * emu_per_px).round() as i64;
                 im.height_emu = l.height_emu;
             }
+            text_over::settle(im);
         }
         Ok(out)
     }
@@ -20563,6 +20606,10 @@ impl Engine {
         let part = band.as_ref().map(|b| &b.part);
         let host = |f: &layout::FloatBox| band_boxes::host_path_in(paths, f, part);
         let f = picture_rects::text_box_under(&page.floats, (at.x, at.y), |f| host(f).is_some())?;
+        /* Issue #123 — a letter over a box behind the text is the text's. */
+        if f.behind_doc && text_over::letter_at(page, part, at) {
+            return None;
+        }
         Some((host(f)?, f.at, nested_text_box_at(f, at)))
     }
 
@@ -37188,6 +37235,10 @@ mod border_scale_tests;
 /// Issue #865 — drop caps by command.
 #[cfg(test)]
 mod drop_cap_command_tests;
+/// Issues #983 / #1192 — what stands behind a letter's text, and the foot of
+/// a page.
+#[cfg(test)]
+mod dropped_letter_tests;
 /// Issue #865 — page borders and line numbers by command.
 #[cfg(test)]
 mod page_decor_command_tests;
@@ -37631,6 +37682,9 @@ mod text_box_object_tests;
 /// entered, edited.
 #[cfg(test)]
 mod text_box_places_tests;
+/// Issue #123 — a press on the letters over an object behind the text.
+#[cfg(test)]
+mod text_over_tests;
 /// Issue #804 — a picture inserted or deleted in review mode.
 #[cfg(test)]
 mod tracked_picture_tests;
