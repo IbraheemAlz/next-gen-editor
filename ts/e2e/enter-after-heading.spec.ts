@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, openTab, ribbonTool, settle } from './helpers/editor';
+import { boot, ribbonTool, settle } from './helpers/editor';
 import { INPUT, press } from './helpers/cells';
 import { outline, paragraphProps, savedXml } from './helpers/outline';
 
@@ -19,9 +19,9 @@ async function heading(page: Page, text: string): Promise<void> {
     await press(page, 'Delete');
     await press(page, 'Control+Alt+Digit1');
     await (await ribbonTool(page, 'Home', 'Align center')).click();
-    await openTab(page, 'Home');
-    await page.locator('.nge-color__trigger[aria-label="Text colour"]').click();
-    await page.locator('.nge-color__popover .nge-color__cell[aria-label="#ff0000"]').click();
+    await (await ribbonTool(page, 'Home', 'Text colour')).click();
+    const colours = page.getByRole('dialog', { name: 'Text colour' });
+    await colours.getByRole('radio', { name: 'Red', exact: true }).click();
     await page.locator(INPUT).focus();
     await page.keyboard.type(text);
     await settle(page);

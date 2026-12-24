@@ -2,7 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { boot, burst, settle } from './helpers/editor';
 import { documentXml, storedDocx } from './helpers/docx';
 import { press } from './helpers/cells';
-import { outline, savedXml } from './helpers/outline';
+import { savedXml } from './helpers/outline';
 import { block, caretRectAt, client, inCell, openDocx, p } from './helpers/tables';
 
 /* Issue #255 - a table row of an exact height does not grow with its text, and
@@ -33,7 +33,11 @@ async function open(page: Page): Promise<void> {
 async function typedInto(page: Page): Promise<string | undefined> {
     await page.keyboard.type('X');
     await settle(page);
-    const found = outline(await savedXml(page)).find((line) => line.includes('X'));
+    /* The cells too, which `outline` leaves out. */
+    const lines = [...(await savedXml(page)).matchAll(/<w:p[ >][\s\S]*?<\/w:p>/g)].map(([xml]) =>
+        [...xml.matchAll(/<w:t(?: [^>]*)?>([^<]*)<\/w:t>/g)].map(([, text]) => text).join(''),
+    );
+    const found = lines.find((line) => line.includes('X'));
     await press(page, 'Control+z');
     return found;
 }

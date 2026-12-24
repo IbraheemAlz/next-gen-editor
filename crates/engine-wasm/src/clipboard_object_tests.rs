@@ -33,12 +33,10 @@ fn select(e: &mut Engine, from: (u32, u32), to: (u32, u32)) {
     ok(e, Command::SetSelection { range, caret });
 }
 
-/// Select the whole document.
+/// Ctrl+A: the last paragraph's mark too, and with it the shapes anchored there
+/// (issue #1105).
 fn select_all(e: &mut Engine) {
-    let blocks = &e.undo.current().blocks;
-    let last = blocks.len() - 1;
-    let end = blocks[last].as_paragraph().expect("a paragraph").text.len();
-    select(e, (0, 0), (last as u32, end as u32));
+    ok(e, Command::SelectAll);
 }
 
 /// What a copy of the selection writes: plain text, HTML, our own HTML.
