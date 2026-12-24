@@ -14,7 +14,7 @@ use crate::boxes::{
     LineBox, LineSegment, ParagraphBox, Point, PositionedGlyph, ReadsAs, Size, SpanFace, StyleSpan,
     TextAttrs, VisualRun,
 };
-use crate::break_rules::{BreakRules, is_justify_space};
+use crate::break_rules::{BreakRules, SpaceShares, is_justify_space};
 use crate::check_box;
 use crate::clear_break::Cleared;
 use crate::format_marks::ParagraphSource;
@@ -785,8 +785,16 @@ pub fn layout_paragraph_wrapped_with_cap(
     cutouts: &[crate::wrap::WrapCutout],
     band_cap: usize,
 ) -> WrappedParagraph {
-    if cutouts.is_empty() || cfg.text.is_empty() {
+    if cutouts.is_empty() {
         return layout_paragraph_in(cfg, None);
+    }
+    if cfg.text.is_empty() {
+        let (content, rtl) = first_line_box(&cfg);
+        let band_h = crate::wrap::nominal_band(cfg.line_height);
+        let least = crate::wrap::MIN_SEGMENT_LINE_HEIGHTS * band_h;
+        let mut whole = layout_paragraph_in(cfg, None);
+        empty_line_beside(&mut whole.paragraph, cutouts, content, (rtl, least));
+        return whole;
     }
     if let Some(shown) = crate::hidden::Shown::of(&cfg) {
         return shown
@@ -934,6 +942,74 @@ pub fn layout_paragraph_wrapped_with_cap(
         degraded: capped
             .then_some(DegradeReason::FloatWrapCapped)
             .or(strokes_capped.then_some(DegradeReason::KashidaCapped)),
+    }
+}
+
+/// Where the first line of a paragraph stands in its box, from its left edge
+/// to its right one, and whether it is read from the right.
+fn first_line_box(cfg: &ParagraphConfig<'_>) -> ((f32, f32), bool) {
+    let rtl = matches!(cfg.base_direction, ShapingDirection::Rtl);
+    let width = (cfg.max_width - cfg.indent_start_px - cfg.indent_end_px).max(0.0);
+    let off = LineWidths::of(cfg, width).offset(0);
+    let left = match rtl {
+        true => cfg.indent_end_px,
+        false => cfg.indent_start_px,
+    };
+    let right = left + width;
+    let line = match rtl {
+        true => (left, (right - off).max(left)),
+        false => ((left + off).min(right), right),
+    };
+    (line, rtl)
+}
+
+/// Issue #185 — a paragraph without text goes around what stands in its column
+/// too: its line is where a letter typed into it would be. Each step goes past
+/// the end of a cutout.
+fn empty_line_beside(
+    p: &mut ParagraphBox,
+    cuts: &[crate::wrap::WrapCutout],
+    (x0, x1): (f32, f32),
+    (rtl, least): (bool, f32),
+) {
+    let Some(line) = p.lines.first_mut() else {
+        return;
+    };
+    let (from, height) = (line.origin, line.height.max(1.0));
+    let mut y = from.y;
+    let part = loop {
+        let all = crate::wrap::segments_for_band(x0, x1, cuts, y, y + height);
+        if all.len() == 1 && all[0].x0 <= x0 && all[0].x1 >= x1 {
+            break None;
+        }
+        let wide = |s: &LineSegment| s.width() >= least;
+        let part = match rtl {
+            true => all.iter().rposition(wide),
+            false => all.iter().position(wide),
+        };
+        if let Some(part) = part {
+            break Some((all, part));
+        }
+        let edge = crate::wrap::next_band_edge(cuts, y, y + height);
+        match edge.filter(|&e| e > y) {
+            Some(edge) => y = edge,
+            None => break None,
+        }
+    };
+    line.origin.y = y;
+    if let Some((all, part)) = part {
+        /* As far along its part as it was along the whole line: at its
+        start, its middle or its end. */
+        let along = ((from.x - x0) / (x1 - x0).max(1.0)).clamp(0.0, 1.0);
+        line.origin.x = all[part].x0 + along * all[part].width();
+        line.segments = all;
+        line.segment = part;
+    }
+    let to = line.origin;
+    p.size.height += to.y - from.y;
+    if let Some(number) = &mut p.marker {
+        number.line.origin.x += to.x - from.x;
+        number.line.origin.y += to.y - from.y;
     }
 }
 
@@ -2430,6 +2506,24 @@ fn line_runs(
     runs
 }
 
+/// The characters `text` a note's mark or a symbol shows, in the look of `span`.
+/// Digits and letters are direction-neutral: shaped left to right, "12" never
+/// comes out as "21" inside an RTL run. Their pairs are kerned where those of
+/// the text are (issue #912: Word sets the 11 of a note at its plain width).
+fn shape_mark(
+    face: &text_pipeline::LoadedFont,
+    text: &str,
+    span: &StyleSpan,
+    px_size: f32,
+) -> text_pipeline::ShapedRun {
+    let unkerned = span.fx.unkerned.then_some(0..text.len() as u32);
+    let context = text_pipeline::ShapeContext {
+        no_kerning: unkerned.as_slice(),
+        ..Default::default()
+    };
+    text_pipeline::shape_text_in_context(face, text, ShapingDirection::Ltr, px_size, context)
+}
+
 /// Issue #80 — shape a note marker (`"1"`, `"iv"`, …) into one
 /// [`VisualRun`] standing in for its U+FFFC anchor. Its size and its height
 /// above the line are the run's, like any text's (issue #1115: Word raises it
@@ -2456,9 +2550,7 @@ fn shape_note_marker(
 ) -> VisualRun {
     let mut glyphs: Vec<PositionedGlyph> = Vec::new();
     if !drawn.is_empty() {
-        /* Digits and letters are direction-neutral; shape them LTR so
-        "12" never comes out as "21" inside an RTL run. */
-        let shaped = shape_text(face, drawn, ShapingDirection::Ltr, sf.px_size);
+        let shaped = shape_mark(face, drawn, span, sf.px_size);
         for g in &shaped.glyphs {
             glyphs.push(PositionedGlyph {
                 id: g.glyph_id as u16,
@@ -2849,7 +2941,7 @@ fn object_advance(
             | InlineObjectInfoKind::Symbol { text: sym },
         ) => {
             let (_, sym_face, sym_text) = symbol_face(fonts, sym, (resolved.id, resolved.face));
-            shape_text(sym_face, &sym_text, ShapingDirection::Ltr, sf.px_size).total_advance
+            shape_mark(sym_face, &sym_text, &piece.span, sf.px_size).total_advance
         }
         Some(InlineObjectInfoKind::Math(math)) => math.width,
         _ => 0.0,
@@ -2965,10 +3057,9 @@ fn justify_ended_line(
     cfg: &ParagraphConfig<'_>,
     last_tab: Option<PlacedTab>,
 ) -> bool {
-    let kashida = broke.then_some(cfg.fonts);
     let stretches = broke
         || (cfg.breaks.stretches(line, cfg.text) && !last_tab.is_some_and(|t| t.is_aligned()));
-    stretches && justify_line(line, width, cfg.text, kashida, last_tab)
+    stretches && justify_line(line, width, cfg.text, cfg.fonts, broke, last_tab)
 }
 
 /// Issue #1241 — `line` took one word more than fits `width`: the spaces
@@ -2982,7 +3073,7 @@ fn squeeze_line(
     let (slots, hang) = justify_slots(line, cfg.text, last_tab);
     let over = (line.width - hang) - width;
     if over > 0.0 {
-        distribute_to_spaces(line, &slots, -over);
+        distribute_to_spaces(line, &slots, -over, cfg.fonts);
         line.width = line_advance(&line.runs);
     }
 }
@@ -3007,7 +3098,7 @@ fn justify_slots(
 
 /// Pick a justify strategy for the line — Kashida for Arabic, spaces for Latin,
 /// a weighted split for mixed — and stretch the line to `target_width`. Without
-/// `kashida` (the faces its strokes are drawn from) only spaces stretch.
+/// `kashida` only spaces stretch.
 ///
 /// Issue #808 — only the text behind the line's last tab stretches, as in
 /// Word: what stands in front of a tab keeps its place, and a tab is never
@@ -3020,7 +3111,8 @@ fn justify_line(
     line: &mut LineBox,
     target_width: f32,
     source_text: &str,
-    kashida: Option<&FontStack>,
+    fonts: &FontStack,
+    kashida: bool,
     last_tab: Option<PlacedTab>,
 ) -> bool {
     let (slots, hang) = justify_slots(line, source_text, last_tab);
@@ -3037,7 +3129,7 @@ fn justify_line(
     }
 
     let arabic_count = slots.iter().filter(|s| s.arabic).count();
-    let mode = if arabic_count == 0 || kashida.is_none() {
+    let mode = if arabic_count == 0 || !kashida {
         JustifyMode::Space
     } else if arabic_count == slots.len() {
         JustifyMode::Kashida
@@ -3048,11 +3140,9 @@ fn justify_line(
     let mut capped = false;
     match mode {
         JustifyMode::None => {}
-        JustifyMode::Space => distribute_to_spaces(line, &slots, extra),
+        JustifyMode::Space => distribute_to_spaces(line, &slots, extra, fonts),
         JustifyMode::Kashida => {
-            if let Some(fonts) = kashida {
-                capped = distribute_to_kashida_points(line, source_text, from, extra, fonts);
-            }
+            capped = distribute_to_kashida_points(line, source_text, from, extra, fonts);
         }
         JustifyMode::Mixed => {
             let space_count = slots.iter().filter(|s| is_justify_space(s.ch)).count();
@@ -3063,10 +3153,8 @@ fn justify_line(
             };
             /* Spaces first: `distribute_to_kashida_points` inserts Tatweel
             glyphs, which would shift the space slots' glyph indices. */
-            distribute_to_spaces(line, &slots, extra - arabic_share);
-            if let Some(fonts) = kashida {
-                capped = distribute_to_kashida_points(line, source_text, from, arabic_share, fonts);
-            }
+            distribute_to_spaces(line, &slots, extra - arabic_share, fonts);
+            capped = distribute_to_kashida_points(line, source_text, from, arabic_share, fonts);
         }
     }
 
@@ -3080,24 +3168,36 @@ fn justify_line(
 /// them, each a glyph to keep and to paint, and nobody sees one.
 const MAX_LINE_STROKES: usize = 500;
 
-/// Distribute `extra` width evenly across the line's inter-word spaces: the
-/// U+0020s ([`is_justify_space`], issue #603). A line without one keeps its
-/// width.
-fn distribute_to_spaces(line: &mut LineBox, slots: &[JustifySlot], extra: f32) {
-    let targets: Vec<usize> = slots
-        .iter()
-        .enumerate()
-        .filter(|(_, s)| is_justify_space(s.ch))
-        .map(|(i, _)| i)
-        .collect();
-    if targets.is_empty() {
+/// Give the line's inter-word spaces, the U+0020s ([`is_justify_space`], issue
+/// #603), the room `extra`, less than nothing when they are squeezed: each its
+/// share by how wide a space of its text is ([`SpaceShares`], issue #1363). A
+/// line without one keeps its width.
+fn distribute_to_spaces(line: &mut LineBox, slots: &[JustifySlot], extra: f32, fonts: &FontStack) {
+    let spaces: Vec<&JustifySlot> = slots.iter().filter(|s| is_justify_space(s.ch)).collect();
+    let mut widths: Vec<f32> = Vec::with_capacity(spaces.len());
+    for (i, s) in spaces.iter().enumerate() {
+        widths.push(match i.checked_sub(1) {
+            Some(last) if spaces[last].run == s.run => widths[last],
+            _ => space_width(&line.runs[s.run], fonts),
+        });
+    }
+    let Some(shares) = SpaceShares::of(&widths, extra) else {
         return;
+    };
+    for (s, width) in spaces.into_iter().zip(widths) {
+        line.runs[s.run].glyphs[s.glyph].x_advance += shares.at(width);
     }
-    let per = extra / targets.len() as f32;
-    for i in targets {
-        let s = &slots[i];
-        line.runs[s.run].glyphs[s.glyph].x_advance += per;
-    }
+}
+
+/// How wide a space of `run` is by itself. The one on the line may be kerned
+/// with the letter behind it, which says nothing about its share of the room.
+fn space_width(run: &VisualRun, fonts: &FontStack) -> f32 {
+    let face = fonts.face(&run.font);
+    let space = face.and_then(|face| face.glyph_metrics(' ', run.attrs.px_size).ok());
+    let fx = &run.attrs.fx;
+    space.map_or(0.0, |space| {
+        (space.advance_width * fx.x_scale + fx.spacing_px).max(0.0)
+    })
 }
 
 /// Issue #700 — one shaped cluster of a line, the unit Kashida scoring

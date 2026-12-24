@@ -467,6 +467,10 @@ impl Plan<'_> {
                 (None, Some(blip)) => edits.insert(blip.end, source_rect(&now.crop)),
                 (None, None) => {}
             }
+            /* The crop is of the whole frame. */
+            if let Some(tag) = &at.fill_rect {
+                edits.set(tag, cropped(&text[tag.clone()], &ImageCrop::default()));
+            }
         }
         let same = (was.rotation, was.flip_h, was.flip_v) == (now.rotation, now.flip_h, now.flip_v);
         match (&at.transform, &at.properties) {
@@ -689,6 +693,7 @@ pub(in crate::schema) mod tests {
             anchor: scan.anchor,
             source_xml: Some(src.as_bytes().to_vec()),
             drawing: None,
+            look: None,
         }
     }
 

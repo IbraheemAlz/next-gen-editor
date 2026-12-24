@@ -24,6 +24,7 @@ import { PageSelectionOverlay } from './PageSelectionOverlay';
 import { CaretOverlay } from './CaretOverlay';
 import { ImageHandlesOverlay } from './ImageHandlesOverlay';
 import { StoryModeOverlay } from './StoryModeOverlay';
+import { TableLinesOverlay } from './TableLinesOverlay';
 import {
     ChangeBars,
     CommentHighlights,
@@ -129,6 +130,7 @@ function PageContent(props: ExtraPageCanvasProps) {
                 pageIdx={props.pageIdx}
             />
             <StoryModeOverlay store={props.store} pageIdx={props.pageIdx} />
+            <TableLinesOverlay pageIdx={props.pageIdx} />
         </>
     );
 }

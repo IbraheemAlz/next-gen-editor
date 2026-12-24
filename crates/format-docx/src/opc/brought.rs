@@ -13,7 +13,7 @@ use crate::opc::content_types::{ContentTypes, DefaultType, OverrideType, parse_c
 use crate::opc::part_names::{PartNames, rels_entry_name};
 use crate::opc::relationships::Relationship;
 use crate::opc::rows::{CONTENT_TYPES_PART, NewRel, NewType, add_content_types, add_relationships};
-use engine::{Block, DocumentTree, InlineKind, SourcePackage};
+use engine::{Block, DocumentTree, InlineKind, NoteAnchor, NoteKind, SourcePackage};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -342,14 +342,15 @@ pub(crate) fn parts_shown(doc: &DocumentTree) -> HashSet<String> {
         };
         story(part, named_ids(blocks, &|_, _| false));
     });
-    for (part, notes) in [
-        (StoryPart::Footnotes, &doc.footnote_stories),
-        (StoryPart::Endnotes, &doc.endnote_stories),
+    for (part, kind) in [
+        (StoryPart::Footnotes, NoteKind::Footnote),
+        (StoryPart::Endnotes, NoteKind::Endnote),
     ] {
-        story(
-            part,
-            named_ids(notes.values().flat_map(|s| &s.body), &|_, _| false),
-        );
+        /* Issue #1340 — a converted note names the rows it was read with. */
+        let kinds = [kind, kind.other()].into_iter();
+        let notes = kinds.flat_map(|kind| doc.note_stories(kind).values());
+        let notes = notes.filter(|s| doc.note_rows(NoteAnchor::to_note(s.kind, s.id)) == kind);
+        story(part, named_ids(notes.flat_map(|s| &s.body), &|_, _| false));
     }
     found
 }

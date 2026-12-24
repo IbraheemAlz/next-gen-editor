@@ -15,7 +15,7 @@
 
 use super::*;
 use lazy_nav::{depth_dist, reachable_line_at_depth};
-use line_columns::LineColumn;
+use line_columns::{BesideText, LineColumn};
 use std::ops::Range;
 
 /// Lines whose distances differ by less than this count as equally far
@@ -324,7 +324,7 @@ impl Engine {
         let content_x = page.margins.left;
         let content_y = page_top + page.margins.top;
         /* Issue #572 — the spacing each block owns (memo §2). */
-        let claims = block_hit_claims(&page.blocks, None);
+        let claims = page_hit_claims(page);
         for (i, (layout_block, path)) in page.blocks.iter().zip(paths).enumerate() {
             let first = out.len();
             let column = page.column_of(i);
@@ -369,8 +369,10 @@ impl Engine {
                     );
                 }
             }
+            let mut column = LineColumn::new(idx, column, content_x);
+            column.beside = BesideText::of(page, i, (content_x, content_y));
             for line in &mut out[first..] {
-                line.column = LineColumn::new(idx, column, content_x);
+                line.column = column;
             }
         }
     }

@@ -9,7 +9,7 @@ paths:
 
 ## Archive handling
 - The reader (`crates/format-docx/src/reader.rs`) stashes **every** non-`word/document.xml` archive entry verbatim in `DocxArchive.other_entries`. The writer (`crates/format-docx/src/writer.rs`) emits those entries byte-identical.
-- Don't re-serialize `[Content_Types].xml`, `_rels/.rels`, `word/_rels/document.xml.rels`, or any media/headers/footers. Pass-through only. ONE thing takes rows and entries out: a note that was deleted (#1117, `gone_parts.rs` over `rows::cut_relationships` / `cut_content_types`), because its picture must not travel on in the file.
+- Don't re-serialize `[Content_Types].xml`, `_rels/.rels`, `word/_rels/document.xml.rels`, or any media/headers/footers. Pass-through only. ONE thing takes rows and entries out: a note that was deleted, or converted into the other part (#1117, #1340, `gone_parts.rs` over `rows::cut_relationships` / `cut_content_types`), because its picture must not travel on in the file.
 - **A new row in either goes through ONE helper, `opc::rows` (issue #636).** `add_relationships(part, xml, &[NewRel])` / `add_content_types(xml, &[NewType])` insert before the root's REAL end tag (tokenized: a self-closing root is opened up, a prefixed one — `<rel:Relationships>`, `<ct:Types>` — gives the new rows its prefix, `</Relationships >` / a comment naming the end tag are no trap); every source byte stays. No readable root = `DocxError::MalformedXml` naming the part, the save refused — never the part unchanged (the body then named an id nothing declared, a new part nothing reached). A row is "already there" by its PARSED value: a relationship the content names (`NewRel::named` — picture, link, header / footer) by its id, an implicit one (comments, notes, settings, styles, numbering) by type + target. Fresh ids come from one `RelIds` counter (never overflows, never repeats). Both parsers read by LOCAL name. A part the save CREATES needs both rows — `write_docx_raw`'s `implicit_parts` is the list; `styles.xml` / `numbering.xml` minted for a package without one used to get neither (only our reader's fixed-name fallback found them). A new picture never takes a media name some row already points at (its part missing). Harness: `tools/roundtrip` step 72; `docx_roundtrip`'s `check_inserted_picture` + seeds `repro_636_*`; e2e `package-rows.spec.ts`.
 - Use `zip = "2"` with `default-features = false, features = ["deflate"]`. Compression method: `Deflated`.
 
@@ -300,6 +300,8 @@ paths:
     (#167). `drawing_patch::is_current` is the ONE question whether bytes still
     describe their object. A NEW field of `engine::Drawing` needs its bound in
     `Drawing::repair_bounds` (exhaustive destructure).
+  - Not read: the theme's own effects (`<a:effectRef>`), the effects of a group,
+    shadows and compound lines of VML and `.doc`, glow, reflection, 3-D (#942).
   - An object with exactly ONE `<w:txbxContent>` stays a text box; one with
     several becomes an atomic object (`InlineKind::Image` with no picture),
     because the story writer puts one story into every `<w:txbxContent>` of
@@ -1707,7 +1709,8 @@ step): `trackRevisions` seeds it on open and `Engine::save_docx_bytes`
 stamps it back (`saved_track_revisions`: under `trackedChanges` protection
 the document's own value is kept). A new owned toggle is one `TOGGLES` row.
 The `<w:footnotePr>` / `<w:endnotePr>` of the whole document go the same way,
-child by child (#1339): the ids of the separators in them stay.
+child by child (#1339): the ids of the separators in them stay, and those this
+save puts into the notes part come behind them (#1263).
 `<w:documentProtection>` (#447 / #1343) is compared and patched the same way,
 in Word's spelling (`w:cryptAlgorithmSid`, `w:hash`; a Strict part has only the
 newer one).
@@ -1986,7 +1989,7 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   document another way (clipboard, HTML, PDF, plain text) omits it.
 - Harness: `tools/roundtrip` steps 145 / 146 (`char_effects.rs`).
 
-## Charts are read, and written only where their numbers were changed (issues #859 / #947)
+## Charts are read, changed where their numbers were, and made (issues #859 / #947)
 
 - `parts::chart` reads `word/charts/*.xml` into `engine::chart::ChartSpec`, held
   to `MAX_CHARTS` / `MAX_CHART_SERIES` / `MAX_CHART_POINTS` /
@@ -2005,7 +2008,7 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   written by hand come in pieces (`LabelPiece`): the text a file keeps for a
   field in them is literally `[VALUE]`, so it is worked out, never shown. Colours
   and fonts are resolved here (theme, `lumMod` …), layout never sees the theme.
-- **"Edit Data" patches, it never writes a chart** (`format-docx::chart_edit`,
+- **"Edit Data" patches, it never rewrites a chart** (`format-docx::chart_edit`,
   `Command::GetChart` / `SetChart`): `markup.rs` knows where every element of the
   part begins and ends, an edit replaces those ranges, so what this editor does
   not know stays. New elements keep the schema's order: Word refuses a chart
@@ -2019,6 +2022,15 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   it in the place of the package's (`saved_file`). So every reader of a chart
   file asks the media FIRST. Two charts over one workbook (a copy): the edited
   one gets its own.
+- **A new chart is an edited one** (`chart_edit/new.rs`, `Command::InsertChart`,
+  `@nge/ui` `ChartsMenu`): the smallest chart and the smallest workbook are made
+  in code and go through the edit of "Edit Data", so how a kind is written stays
+  in one place. Its object names the part by its name in the document
+  (`r:id="/word/charts/nge_chart_1.xml"`); part, rows and content types come with
+  the save (`media_plan`), only while an object names it. A series turned into
+  slices gives them colours (`dPt`), or LibreOffice draws them white; without a
+  theme in the document every colour is spelled out (`spelled_out`), because each
+  program has another theme in mind.
 - Harness: `tools/roundtrip` steps 205-209 (`charts.docx`, `report_charts.docx`,
   built in code by `test_fixtures::charts_docx` / `report_charts_docx`); fuzz:
   `docx_gen::build_chart_docx`, a generator of its own because the committed

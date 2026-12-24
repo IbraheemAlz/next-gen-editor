@@ -16,7 +16,8 @@ use crate::review::{ChangeTarget, MarkupView};
 use crate::shape::{ShapeLookPatch, ShapePreset};
 use crate::table::{
     CellMarginSides, ParagraphSortKey, TableAlignment, TableAutoFit, TableAxis, TableCellsPatch,
-    TableColumnsPatch, TableRowsPatch, TableSortKey, TableStyleOptions, TableWidth, TextSeparator,
+    TableColumnsPatch, TableLine, TableRowsPatch, TableSortKey, TableStyleOptions, TableWidth,
+    TextSeparator,
 };
 
 /// A command issued to the engine. Serialized internally-tagged
@@ -2367,6 +2368,93 @@ pub enum Command {
         #[tsify(optional)]
         passed: bool,
     },
+    /// Issue #947 — Insert > Chart: a new chart that shows `data`, in the line
+    /// of the engine's caret, in place of what is selected, with a workbook in
+    /// the document that says the same. A column chart where `data` names no
+    /// kind. In every story a picture goes into; one undo step; recorded in
+    /// review mode. It is selected then: `SetChart`, `ResizeImage` … take
+    /// over. Refused with `OutOfRange` for more than a chart holds.
+    InsertChart {
+        data: ChartData,
+    },
+    /// Issue #1175 — the tables on page `page` (0-based) of the text that is
+    /// being edited, for the pointer: its lines and its rows and columns.
+    /// Answers [`crate::Event::TableFrames`].
+    GetTableFrames {
+        page: u32,
+    },
+    /// Issue #1175 — a line of the table at `table_path` was dragged by `by`
+    /// twips, in reading direction or down. A line between two columns gives
+    /// one what it takes from the other, the last one makes the last column
+    /// and the table wider or narrower, the line under a row makes the row
+    /// higher or lower. No column gets narrower than its longest word (in a
+    /// fixed table: than a letter needs), no row lower than its text. One undo
+    /// step, none when nothing moves. `measured`: what the engine read off the
+    /// page (the columns' widths, or the row's height, in twips); only its own
+    /// journal fills it.
+    MoveTableLine {
+        table_path: BlockPath,
+        line: TableLine,
+        by: i32,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[tsify(optional)]
+        measured: Vec<i32>,
+    },
+    /// Issue #1175 — the rows or columns `from` to `to` of the table at
+    /// `table_path`, picked beside it with the pointer, are the selection:
+    /// whole cells, whatever is merged into them included. Either end may be
+    /// the greater one, and one past the table's last is the last. All rows
+    /// are the whole table. Replies [`crate::Event::SelectionChanged`].
+    SelectTableLines {
+        table_path: BlockPath,
+        axis: crate::TableAxis,
+        from: u32,
+        to: u32,
+    },
+    /// Issue #1345 — several patches for the selected text (or for what is
+    /// typed next), the later one laid over the earlier, as ONE change: one
+    /// undo step. The Font dialog gives Latin text and complex scripts values
+    /// of their own ([`TextAttrsPatch::font_slot`]). In every other respect
+    /// [`Command::ApplyFormatting`] over the live selection.
+    ApplyFormattingPatches {
+        patches: Vec<TextAttrsPatch>,
+    },
+    /// Issue #1340 — footnotes become endnotes, endnotes footnotes: the text
+    /// with all that stands in it, the references where they are. One undo
+    /// step, none where there is no such note. In review mode the old
+    /// reference is struck and the new one inserted. Answers
+    /// `SelectionChanged`; an open note stays open as what it is now. Refused
+    /// with `NoSuchTarget`: `This` with no note at the caret; with
+    /// `ControlContentLocked`: only notes whose reference a control locks.
+    ConvertNotes {
+        notes: NotesToConvert,
+    },
+    /// Issue #1240 — the selected paragraphs go past the block above (`up`) or
+    /// below them, in the body, a cell or a story; with the selection inside a
+    /// table its rows do. A table is one block, and so is a content control
+    /// around several. The selection goes along. One undo step, none at the
+    /// first or the last place. Answers `SelectionChanged`. Refused with
+    /// `UnsupportedHere` for a paragraph with a section break and for one
+    /// that would tear a field apart, with `CannotTrackChange` in review mode
+    /// for paragraphs and for a row that cannot be recorded.
+    MoveParagraphs {
+        up: bool,
+    },
+}
+
+/// Issue #1340 — the notes [`Command::ConvertNotes`] is about.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum NotesToConvert {
+    /// The open note, else the one whose reference is selected or beside the
+    /// caret, as for [`Command::GoToNote`].
+    This,
+    /// Every footnote.
+    Footnotes,
+    /// Every endnote.
+    Endnotes,
+    /// Every note, each to the other kind.
+    All,
 }
 
 /// Issue #1339 — how the footnotes or the endnotes are numbered: what

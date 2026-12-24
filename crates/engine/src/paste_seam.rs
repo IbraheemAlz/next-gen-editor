@@ -9,8 +9,13 @@
 //! what comes into it, which review mode records like a command's.
 //!
 //! What stands in the target beside its text (runs, bookmarks, content
-//! controls) makes room for a paste as it does for typing.
+//! controls) makes room for a paste as it does for typing. A content control
+//! of the line that several paragraphs go through becomes what Enter makes of
+//! it ([`control_split`], issue #1296): one in the first and one in the last of
+//! them, or one around them all.
 
+use crate::content_control::pairs;
+use crate::control_split::{self, ControlCut, Lifted};
 use crate::para_change::is_mark_rpr_fragment;
 use crate::tracked::mark_change;
 use crate::tracked_format::Look;
@@ -45,6 +50,18 @@ impl Paragraph {
     /// there in review mode, and gone all the same.
     pub(crate) fn says_something(&self) -> bool {
         self.kept_chars().next().is_some()
+    }
+
+    /// Where the struck text at byte `at` ends; `at`, where there is none.
+    fn behind_struck(&self, at: u32) -> u32 {
+        let struck = self.revisions.iter().filter(|r| r.kind.removes_on_accept());
+        let mut struck: Vec<(u32, u32)> = struck.map(|r| (r.start, r.end)).collect();
+        crate::sort::natural(&mut struck);
+        let through = |at: u32, (from, to): (u32, u32)| match from <= at {
+            true => at.max(to),
+            false => at,
+        };
+        struck.into_iter().fold(at, through)
     }
 
     /// `self` with the look of `other`: its style, its own formatting, its
@@ -89,6 +106,18 @@ pub(crate) struct Pasted {
     pub(crate) blocks: Vec<Block>,
     /// Where the paste ends in the last of them.
     pub(crate) caret: u32,
+    /// Where the target was cut in two.
+    pub(crate) cut: u32,
+}
+
+/// The target cut in two where a content control of its line is.
+struct Halves {
+    /// The first pasted paragraph is in it.
+    head: Paragraph,
+    rest: Paragraph,
+    /// The controls that stand around all the paragraphs from now on.
+    around: Lifted,
+    cut: u32,
 }
 
 /// A paste into `target`.
@@ -134,12 +163,19 @@ impl Seam<'_> {
         out
     }
 
-    /// The target with `pasted` put in at `at`.
-    fn inside(&self, at: u32, pasted: &Paragraph) -> Paragraph {
+    /// The target with `pasted` put in at `at`, its look aside, and what
+    /// stands in front of that.
+    fn filled(&self, at: u32, pasted: &Paragraph) -> (Paragraph, Paragraph) {
         let (head, tail) = self.target.split_at(at);
         let mut out = head.concat(pasted).concat(&tail);
-        let len = pasted.text.len() as u32;
         out.source_markup = self.target.markup_with(at, pasted);
+        (out, head)
+    }
+
+    /// The target with `pasted` put in at `at`.
+    fn inside(&self, at: u32, pasted: &Paragraph) -> Paragraph {
+        let (mut out, head) = self.filled(at, pasted);
+        let len = pasted.text.len() as u32;
         /* Issue #1132 — what is pasted into a date is a correction of it. */
         match self.review {
             Some(_) => out.corrected_in_review(&head.fields),
@@ -148,17 +184,62 @@ impl Seam<'_> {
         self.dressed(out, self.target, pasted)
     }
 
+    /// The halves of the target where several blocks pasted at `at`, the first
+    /// of them the paragraph `first`, go through a content control of its line;
+    /// `None`: there is none.
+    fn through_a_control(&self, at: u32, first: Option<&Paragraph>) -> Option<Halves> {
+        let markup = self.target.source_markup.as_deref()?;
+        let there = &markup.markers;
+        let touched = |&(o, c): &(usize, usize)| there[o].at <= at && at <= there[c].at;
+        if !markup.offsets_valid(self.target.text.len()) || !pairs(there).iter().any(touched) {
+            return None;
+        }
+        let new = first.map_or(0, |p| p.text.len() as u32);
+        let mut all = first.map_or_else(|| self.target.clone(), |p| self.filled(at, p).0);
+        all.join_pieces(at + new);
+        let mut cut = at + new;
+        if self.review.is_some() {
+            /* What the paste takes the place of is still there, struck. It
+            stays with the first half, or its control would be in both with
+            nothing in one of them once that is accepted. */
+            let end = all.behind_struck(cut);
+            let there = all.source_markup.as_deref().map_or(&[][..], |m| &m.markers);
+            let begins = pairs(there).into_iter().filter(|p| there[p.0].at == cut);
+            let goes_down = begins.min().is_some_and(|(_, c)| there[c].at > end);
+            if new > 0 || !goes_down {
+                cut = end;
+            }
+        }
+        let mut around = Lifted::default();
+        if let Some((ready, lifted)) = control_split::ready_for_enter(&all, cut) {
+            (all, around) = (ready, lifted);
+        }
+        let (head, mut rest) = all.split_controls_too(cut, ControlCut::Closed);
+        self.doc.name_halves(&head, &mut rest);
+        Some(Halves {
+            head,
+            rest,
+            around,
+            cut: cut - new,
+        })
+    }
+
     /// `head`, what stands in front of the paste, with the first pasted
-    /// paragraph behind it: with nothing in front it is that paragraph.
+    /// paragraph behind it.
     fn first(&self, head: &Paragraph, pasted: &Paragraph) -> Paragraph {
-        let at = head.text.len() as u32;
         let mut out = head.concat(pasted);
-        out.source_markup = head.markup_with(at, pasted);
-        if at > 0 {
+        out.source_markup = head.markup_with(head.text.len() as u32, pasted);
+        self.begun(out, head, pasted)
+    }
+
+    /// `out`, the first paragraph of several, `own` what stands in front of
+    /// the paste in it: with nothing in front it is the first pasted one.
+    fn begun(&self, mut out: Paragraph, own: &Paragraph, pasted: &Paragraph) -> Paragraph {
+        if !own.text.is_empty() {
             if self.review.is_some() {
                 out.mark_revisions.extend(self.target.pending_mark_look());
             }
-            return self.dressed(out, head, pasted);
+            return self.dressed(out, own, pasted);
         }
         if let Some(markup) = out.source_markup.as_deref_mut() {
             let own = pasted.source_markup.as_deref();
@@ -205,22 +286,32 @@ impl DocumentTree {
             return Pasted {
                 blocks: vec![Block::Paragraph(seam.inside(at, only))],
                 caret: at + only.text.len() as u32,
+                cut: at,
             };
         }
         let mut middle = pasted;
         let mut blocks = Vec::with_capacity(pasted.len() + 2);
         let mut rest = target.clone();
-        let mut whole = whole;
+        let (mut whole, mut cut) = (whole, at);
+        let mut around = Lifted::default();
         if !whole {
             let head;
             (head, rest) = target.split_at(at);
-            if let [Block::Paragraph(first), more @ ..] = middle {
+            let mut first = None;
+            if let [Block::Paragraph(p), more @ ..] = middle {
                 middle = more;
                 whole = head.text.is_empty();
-                blocks.push(Block::Paragraph(seam.first(&head, first)));
-            } else {
-                blocks.push(Block::Paragraph(head));
+                first = Some(p);
             }
+            let halves = seam.through_a_control(at, first).map(|halves| {
+                (rest, around, cut) = (halves.rest, halves.around, halves.cut);
+                halves.head
+            });
+            blocks.push(Block::Paragraph(match (first, halves) {
+                (Some(first), Some(made)) => seam.begun(made, &head, first),
+                (Some(first), None) => seam.first(&head, first),
+                (None, made) => made.unwrap_or(head),
+            }));
         }
         let last = match middle {
             [more @ .., Block::Paragraph(last)] => {
@@ -244,6 +335,9 @@ impl DocumentTree {
             None => rest,
         };
         blocks.push(Block::Paragraph(rest));
-        Pasted { blocks, caret }
+        if let [Block::Paragraph(first), .., Block::Paragraph(last)] = &mut blocks[..] {
+            around.stand_around(first, last);
+        }
+        Pasted { blocks, caret, cut }
     }
 }

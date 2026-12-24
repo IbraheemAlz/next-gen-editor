@@ -80,7 +80,6 @@ impl Engine {
         if !self.push_edit_if_changed(changed) {
             return self.selection_changed();
         }
-        self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;

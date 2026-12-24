@@ -106,7 +106,7 @@ test('what is stored of a document with a password cannot be read, and a crash b
     const log = await eventLog(page);
     expect(log.snapshots.length, 'a snapshot is stored').toBeGreaterThan(0);
     expect(log.packages, 'so is the package').toHaveLength(1);
-    const needles = ['Zebra', 'Okapi', 'Top secret', PACKAGE, ENGINE];
+    const needles = ['Zebra', 'Okapi', 'Top secret', 'Secret.docx', PACKAGE, ENGINE];
     expect(await readable(page, needles)).toEqual([]);
 
     expect(await crash(page)).toMatchObject({
@@ -183,9 +183,12 @@ test('a document that gets a password takes what was stored of it out', async ({
         'meta: Zebra',
         ...plain,
     ]);
+    const name = () => readable(page, ['Report.docx']);
+    expect(await name(), 'what it is called (#1258)').toContain('meta: Report.docx');
 
     await encrypt(page, 'Sesame');
     await expect.poll(() => readable(page, needles)).toEqual([]);
+    expect(await name()).toEqual([]);
     await type(page, 'Okapi. ');
     expect(await readable(page, [...needles, 'Okapi'])).toEqual([]);
     expect(await crash(page)).toMatchObject({ restored: true, tailDropped: false });
@@ -198,6 +201,7 @@ test('a document that gets a password takes what was stored of it out', async ({
     await box.getByRole('button', { name: 'Remove password' }).click();
     await expect(box).toBeHidden();
     await expect.poll(() => readable(page, needles)).toEqual(['meta: Zebra', ...plain]);
+    expect(await name()).toContain('meta: Report.docx');
     expect(await crash(page)).toMatchObject({ restored: true, tailDropped: false });
     expect(await documentText(page)).toBe('Okapi. Zebra. The report');
 });

@@ -24,6 +24,62 @@ pub(super) struct LineColumn {
     /// [`PageColumn::inset`], counted from the left edge of the page: the
     /// margins of a page can be the mirrored ones of the page in front.
     inset: f32,
+    /// Issue #185 — of a line in a table beside the text.
+    pub(super) beside: Option<BesideText>,
+}
+
+/// A table beside the text: which block of its page it is, and its edges.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct BesideText {
+    block: usize,
+    left: f32,
+    right: f32,
+    top: f32,
+    bottom: f32,
+}
+
+impl BesideText {
+    /// `(x, y)` is where the text of the page begins.
+    pub(super) fn of(page: &PageBox, block: usize, (x, y): (f32, f32)) -> Option<Self> {
+        let here = page.decor.beside.iter().any(|t| t.block == block);
+        let table = page.blocks.get(block).filter(|_| here)?;
+        let (left, top) = (x + table.origin().x, y + table.origin().y);
+        Some(Self {
+            block,
+            left,
+            right: left + table.size().width,
+            top,
+            bottom: top + table.size().height,
+        })
+    }
+
+    fn is_under(&self, x: f32) -> bool {
+        x >= self.left && x < self.right
+    }
+}
+
+/// The tables beside the text among the lines a vertical key looks at.
+pub(super) struct TablesBeside(Vec<(usize, BesideText)>);
+
+impl TablesBeside {
+    pub(super) fn of(geom: &[LineGeom]) -> Self {
+        let mut all: Vec<_> = geom
+            .iter()
+            .filter_map(|l| Some((l.column.page(), l.column.beside?)))
+            .collect();
+        all.dedup();
+        Self(all)
+    }
+
+    /// Whether `line` is text at the side of one of them that is under `x`:
+    /// the way goes through that table, not through this text.
+    pub(super) fn part_from(&self, line: &LineGeom, x: f32) -> bool {
+        let (top, bottom) = (line.top(), line.top() + line.height);
+        line.column.beside.is_none()
+            && self.0.iter().any(|(page, t)| {
+                *page == line.column.page() && t.is_under(x) && top < t.bottom && t.top < bottom
+            })
+    }
 }
 
 impl LineColumn {
@@ -33,7 +89,22 @@ impl LineColumn {
             left: content_x + column.band.x,
             right: content_x + column.band.right(),
             inset: content_x + column.inset,
+            beside: None,
         }
+    }
+
+    /// Issue #185 — whether Up and Down go from a line of `from` to one of
+    /// this column at `x`: out of the text into a table beside it only where
+    /// `x` is over that table.
+    pub(super) fn opens_at(&self, x: f32, from: &Self) -> bool {
+        let same = (self.order.0, self.beside) == (from.order.0, from.beside);
+        same || self.lies_under(x)
+    }
+
+    /// Whether a step at `x` can come down here: everywhere but in a table
+    /// beside the text that is somewhere else.
+    pub(super) fn lies_under(&self, x: f32) -> bool {
+        self.beside.is_none_or(|t| t.is_under(x))
     }
 
     pub(super) fn page(&self) -> usize {

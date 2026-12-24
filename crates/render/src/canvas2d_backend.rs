@@ -6,6 +6,7 @@
 //! which draw without a display list.
 
 use crate::atlas::GlyphAtlas;
+use crate::canvas2d_cut::{draw_cut, lone_picture};
 use crate::canvas2d_path::{draw_path, trace};
 use crate::canvas2d_text::{Painted, Stamp, merge_run};
 use crate::scene::{DisplayCmd, DisplayList, GlyphRun, Paint, RunGlyph};
@@ -90,14 +91,20 @@ pub fn render_canvas2d(
     /* Issue #169 — the active `PushClip` rects, intersected, so the images
     of text (which ignore the canvas clip) can be cut to them. A clip
     pushed under a transform needs no such help: text there is filled from
-    its outlines, which the canvas clips itself. */
-    let mut push_clips: Vec<Rect> = Vec::new();
+    its outlines, which the canvas clips itself. So is text inside an outline
+    (issue #869, `true`). */
+    let mut push_clips: Vec<(Rect, bool)> = Vec::new();
     /* The active transforms, each folded with the ones around it. */
     let mut transforms: Vec<Affine> = Vec::new();
     let mut painted = Painted::default();
     let mut stamp = Stamp::default();
+    /* The commands that are painted already. */
+    let mut done = 0;
 
-    for cmd in &list.cmds {
+    for (i, cmd) in list.cmds.iter().enumerate() {
+        if i < done {
+            continue;
+        }
         match cmd {
             DisplayCmd::FillRect { rect, paint } => {
                 ctx.set_fill_style_str(&css_color(paint));
@@ -106,8 +113,8 @@ pub fn render_canvas2d(
                     Some(t) => painted.add(t.transform_rect_bbox(*rect), None),
                     /* What a clip leaves of it: nothing else has its colour. */
                     None => {
-                        let shown = push_clips.last().map_or(*rect, |c| c.intersect(*rect));
-                        painted.add(shown, Some(paint_rgb(paint)));
+                        let (shown, cut) = within(&push_clips, *rect);
+                        painted.add(shown, (!cut).then(|| paint_rgb(paint)));
                     }
                 }
             }
@@ -145,6 +152,7 @@ pub fn render_canvas2d(
                     || crate::outline::use_outline(run.px_size)
                     || run.x_scale != 1.0
                     || !transforms.is_empty()
+                    || push_clips.last().is_some_and(|c| c.1)
                     || hit.area() > MAX_RUN_PX
                 {
                     for g in &run.glyphs {
@@ -169,9 +177,9 @@ pub fn render_canvas2d(
                     painted.add(bbox, None);
                     continue;
                 }
-                let within = push_clips.last().map_or(clip, |c| c.intersect(clip));
+                let (shown, _) = within(&push_clips, clip);
                 let rgb = paint_rgb(&run.paint);
-                if let Some(img) = merge_run(run, rgb, &font, atlas, within) {
+                if let Some(img) = merge_run(run, rgb, &font, atlas, shown) {
                     stamp.put(ctx, img, &mut painted)?;
                 }
             }
@@ -207,19 +215,7 @@ pub fn render_canvas2d(
                 Cache miss falls back to a gray placeholder rectangle so
                 the layout still shows the image's footprint. */
                 match resolve_image(media_key, *washout) {
-                    Some(bitmap) if crop.is_none() => {
-                        ctx.draw_image_with_image_bitmap_and_dw_and_dh(
-                            &bitmap,
-                            rect.x0,
-                            rect.y0,
-                            rect.width(),
-                            rect.height(),
-                        )?;
-                    }
-                    /* Issue #191 — a cropped picture: the window the crop
-                    leaves, stretched over the frame. A padding edge covers
-                    no picture: nothing is painted there. */
-                    Some(bitmap) => draw_cropped_image(ctx, &bitmap, rect, crop)?,
+                    Some(bitmap) => draw_image(ctx, &bitmap, rect, crop)?,
                     None => {
                         ctx.set_fill_style_str("#dddddd");
                         ctx.fill_rect(rect.x0, rect.y0, rect.width(), rect.height());
@@ -246,8 +242,43 @@ pub fn render_canvas2d(
                 ctx.begin_path();
                 ctx.rect(rect.x0, rect.y0, rect.width(), rect.height());
                 ctx.clip();
-                let top = push_clips.last().map_or(*rect, |c| c.intersect(*rect));
-                push_clips.push(top);
+                push_clips.push(within(&push_clips, *rect));
+            }
+            DisplayCmd::PushClipPath { item, at } => {
+                let (outline, bounds) = crate::path::clip_outline(item, *at);
+                let rule = crate::path::fill_rule(item);
+                ctx.save();
+                push_clips.push((within(&push_clips, bounds).0, true));
+                if let Some((picture, own, length)) = lone_picture(&list.cmds[i + 1..])
+                    && let DisplayCmd::DrawImage {
+                        rect,
+                        media_key,
+                        crop,
+                        washout,
+                    } = picture
+                    && let Some(bitmap) = resolve_image(media_key, *washout)
+                {
+                    let space = transforms.last().map_or(Affine::IDENTITY, |t| *t);
+                    let area = on_canvas(&transforms, bounds);
+                    let page = Rect::new(0.0, 0.0, canvas.width().into(), canvas.height().into());
+                    draw_cut(
+                        ctx,
+                        (&outline, rule),
+                        [space, space * own],
+                        area.intersect(clip).intersect(page),
+                        |ctx| draw_image(ctx, &bitmap, rect, crop),
+                    )?;
+                    painted.add(area, None);
+                    done = i + 1 + length;
+                    continue;
+                }
+                trace(ctx, &outline);
+                match rule {
+                    peniko::Fill::NonZero => ctx.clip(),
+                    peniko::Fill::EvenOdd => {
+                        ctx.clip_with_canvas_winding_rule(web_sys::CanvasWindingRule::Evenodd);
+                    }
+                }
             }
             DisplayCmd::PopClip => {
                 push_clips.pop();
@@ -270,19 +301,36 @@ pub fn render_canvas2d(
     Ok(())
 }
 
+/// What the innermost of `clips` leaves of `r`, and whether an outline cuts it.
+fn within(clips: &[(Rect, bool)], r: Rect) -> (Rect, bool) {
+    clips
+        .last()
+        .map_or((r, false), |(rect, cut)| (rect.intersect(r), *cut))
+}
+
 /// The canvas px `r` covers under the innermost of `transforms`.
 fn on_canvas(transforms: &[Affine], r: Rect) -> Rect {
     transforms.last().map_or(r, |t| t.transform_rect_bbox(r))
 }
 
-/// Issue #191 — draw the part of `bitmap` that `crop` leaves into the part of
-/// `rect` it covers. Nothing when the crop leaves nothing.
-fn draw_cropped_image(
+/// `bitmap` in the frame `rect`. Issue #191 — of a cropped picture the window
+/// the crop leaves, stretched over the frame: an edge that pads covers no
+/// picture, and a crop that leaves nothing paints nothing.
+fn draw_image(
     ctx: &web_sys::OffscreenCanvasRenderingContext2d,
     bitmap: &web_sys::ImageBitmap,
     rect: &Rect,
     crop: &engine::ImageCrop,
 ) -> Result<(), JsValue> {
+    if crop.is_none() {
+        return ctx.draw_image_with_image_bitmap_and_dw_and_dh(
+            bitmap,
+            rect.x0,
+            rect.y0,
+            rect.width(),
+            rect.height(),
+        );
+    }
     let Some(w) = crop.window() else {
         return Ok(());
     };

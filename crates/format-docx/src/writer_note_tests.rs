@@ -417,6 +417,7 @@ fn a_deleted_note_of_a_new_document_was_never_there() {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             }],
             dirty: true,
             ..Default::default()
@@ -430,5 +431,212 @@ fn a_deleted_note_of_a_new_document_was_never_there() {
         assert_eq!(secrets(&left), [""; 0]);
         assert!(left.keys().eq(&never), "{:?}", left.keys());
         assert!(!never.contains(&notes_part(kind)), "{never:?}");
+    }
+}
+
+/// Issue #1340 — each of `notes` as one of the other kind.
+fn converted(doc: &DocumentTree, notes: &[(NoteKind, u32)]) -> DocumentTree {
+    let notes = notes.iter();
+    let notes = notes.map(|&(kind, id)| engine::NoteAnchor { kind, id });
+    let made = doc.try_convert_notes(&notes.collect(), None);
+    made.expect("nothing is locked").expect("a note").doc
+}
+
+/// The parts and addresses the one note of `kind` that says `word` shows.
+fn shows(doc: &DocumentTree, kind: NoteKind, word: &str) -> Vec<String> {
+    let of = |s: &engine::NoteStory| s.body[0].as_paragraph().cloned();
+    let says = |p: &Paragraph| p.text.contains(word);
+    let notes = doc.note_stories(kind).values().filter_map(of).filter(says);
+    let notes: Vec<Paragraph> = notes.collect();
+    let [note] = &notes[..] else {
+        panic!("{} notes say {word}", notes.len());
+    };
+    let picture = |o: &engine::InlineObject| match &o.kind {
+        InlineKind::Image { media_key, .. } => media_key.clone(),
+        _ => None,
+    };
+    let mut shown: Vec<String> = note.inline_objects.iter().filter_map(picture).collect();
+    shown.extend(note.links().into_iter().map(|link| link.address));
+    shown
+}
+
+const CHART: &str = "word/charts/secret.xml";
+const SECRET_SHOWN: [&str; 3] = [PICTURE, CHART, "https://secret.example/"];
+const OWN_SHOWN: [&str; 2] = ["word/media/own.png", "https://own.example/"];
+/// Under the ids the rows of the note "secret" have in the other part.
+const OWN_ROWS: [(&str, &str, &str); 3] = [
+    ("rId1", "hyperlink", "https://own.example/"),
+    ("rId2", "image", "media/own.png"),
+    ("rId3", "image", "media/nobody.png"),
+];
+
+/// [`secret_docx`] with a note "own" of the other kind behind "one".
+fn with_an_own_note(kind: NoteKind) -> BTreeMap<String, Vec<u8>> {
+    let mut source = secret_docx(kind, "", &[]);
+    let (part, other) = (part_of(kind), part_of(kind.other()));
+    let utf8 = |name: &str| String::from_utf8(source[name].clone()).expect("utf-8");
+    let secret = utf8(&notes_part(kind));
+    let root = secret.find(&format!("<w:{part}s ")).expect("a root");
+    let root = &secret[root..root + secret[root..].find('>').expect("its end") + 1];
+    let own = format!(
+        "{}{}<w:{other} w:id=\"1\"><w:p><w:r><w:t>own</w:t></w:r>{}<w:hyperlink r:id=\"rId1\">\
+         <w:r><w:t>own</w:t></w:r></w:hyperlink></w:p></w:{other}></w:{other}s>",
+        root.replace(&format!("<w:{part}s "), &format!("<w:{other}s ")),
+        note_separators(other, ""),
+        inline_picture_run("rId2")
+    );
+    let body = utf8(DOC_XML);
+    let one = "<w:t>one</w:t></w:r>";
+    assert_eq!(body.matches(one).count(), 1);
+    let body = body.replace(one, &format!("{one}{}", note_reference(other, 1)));
+    source.extend([
+        (DOC_XML.into(), body.into_bytes()),
+        (notes_part(kind.other()), own.into_bytes()),
+        (notes_rels(kind.other()), rels_part(&OWN_ROWS)),
+        (OWN_SHOWN[0].into(), b"own".to_vec()),
+        ("word/media/nobody.png".into(), b"nobody".to_vec()),
+    ]);
+    source
+}
+
+/// A package without its (empty) part for the notes of `kind`.
+fn without_part(
+    mut source: BTreeMap<String, Vec<u8>>,
+    kind: NoteKind,
+) -> BTreeMap<String, Vec<u8>> {
+    source.remove(&notes_part(kind)).expect("the part");
+    for (name, says) in [
+        (
+            CONTENT_TYPES_PART,
+            format!("PartName=\"/{}\"", notes_part(kind)),
+        ),
+        (
+            "word/_rels/document.xml.rels",
+            format!("Target=\"{}s.xml\"", part_of(kind)),
+        ),
+    ] {
+        let xml = String::from_utf8(source[name].clone()).expect("utf-8");
+        let at = xml.find(&says).expect("it is named");
+        let from = xml[..at].rfind('<').expect("a tag");
+        let to = at + xml[at..].find("/>").expect("its end") + 2;
+        source.insert(name.into(), [&xml[..from], &xml[to..]].concat().into());
+    }
+    source
+}
+
+/// Issue #1340 — a converted note is written into the other part with its
+/// picture, its chart and its link, whatever the ids stand for there, and
+/// nothing of it stays in the part it came from.
+#[test]
+fn a_converted_note_takes_what_it_shows_along() {
+    for kind in KINDS {
+        let other = kind.other();
+        let bare = secret_docx(kind, "", &[]);
+        let sources = [
+            without_part(bare.clone(), other),
+            bare,
+            with_an_own_note(kind),
+        ];
+        for (n, source) in sources.iter().enumerate() {
+            let what = format!("{kind:?} {n}");
+            let doc = read(&zipped(source));
+            assert_eq!(parts(&save(&doc)), *source, "{what}: only opened");
+            assert_eq!(shows(&doc, kind, "secret"), SECRET_SHOWN);
+            let own = n == 2;
+            let made = converted(&doc, &[(kind, 2)]);
+            let saved = save(&made);
+            let left = parts(&saved);
+            for name in SECRETS {
+                assert_eq!(left.get(name), source.get(name), "{what}: {name}");
+            }
+            let old = text_of(&saved, &notes_part(kind));
+            assert!(old.contains("Kept") && !old.contains("secret"), "{old}");
+            assert!(
+                !left.contains_key(&notes_rels(kind)),
+                "{what}: its rows went"
+            );
+            let again = read(&saved);
+            assert_eq!(shows(&again, other, "secret"), SECRET_SHOWN, "{what}");
+            assert_eq!(again.media[PICTURE].data, b"secret".to_vec());
+            let charts = |doc: &DocumentTree| doc.charts.as_ref().map(|c| c.len());
+            assert_eq!(charts(&again), charts(&doc), "{what}");
+            if own {
+                assert_eq!(shows(&again, other, "own"), OWN_SHOWN);
+                assert!(left.contains_key("word/media/nobody.png"));
+                let rels = text_of(&saved, &notes_rels(other));
+                for (_, _, target) in OWN_ROWS {
+                    assert_eq!(rels.matches(target).count(), 1, "{rels}");
+                }
+            }
+            assert_eq!(parts(&save(&again)), left, "{what}: a second save");
+
+            /* And back, in the same session and after the file was opened
+            again. */
+            for doc in [made, again] {
+                let ids = doc.notes_referred_to(other).into_iter();
+                let secret = ids.map(|note| note.id).max().expect("a note");
+                let back = save(&converted(&doc, &[(other, secret)]));
+                let left = parts(&back);
+                let names = |parts: &BTreeMap<String, Vec<u8>>| {
+                    let names = parts.keys().filter(|name| **name != notes_part(other));
+                    names.cloned().collect::<Vec<_>>()
+                };
+                assert_eq!(names(&left), names(source), "{what}: back");
+                assert_eq!(shows(&read(&back), kind, "secret"), SECRET_SHOWN);
+                if own {
+                    let rels = &left[&notes_rels(other)];
+                    let row = |xml: &[u8]| xml.windows(4).filter(|w| w == b"rId3").count();
+                    assert_eq!(row(rels), 1, "{what}: its own rows stay");
+                    assert_eq!(shows(&read(&back), other, "own"), OWN_SHOWN);
+                }
+            }
+        }
+    }
+}
+
+/// Both at once: each part gets the rows of the other's notes.
+#[test]
+fn notes_that_change_places_keep_what_they_show() {
+    for kind in KINDS {
+        let other = kind.other();
+        let doc = read(&zipped(&with_an_own_note(kind)));
+        let saved = save(&converted(&doc, &[(kind, 1), (kind, 2), (other, 1)]));
+        let again = read(&saved);
+        assert_eq!(shows(&again, other, "secret"), SECRET_SHOWN);
+        assert_eq!(shows(&again, kind, "own"), OWN_SHOWN);
+        assert_eq!(shows(&again, other, "Kept"), [""; 0]);
+        for (kind, not) in [(kind, "secret"), (other, "own.")] {
+            for name in [notes_part(kind), notes_rels(kind)] {
+                let xml = text_of(&saved, &name);
+                assert!(!xml.is_empty() && !xml.contains(not), "{name}: {xml}");
+            }
+        }
+        assert_eq!(parts(&save(&again)), parts(&saved), "a second save");
+    }
+}
+
+/// A document made here has a part for its converted note alone, with the
+/// styles of its kind.
+#[test]
+fn a_converted_note_of_a_new_document_has_a_part_of_its_own() {
+    for kind in KINDS {
+        let other = kind.other();
+        let (doc, _) = DocumentTree::from_text("word").insert_note_at(at(4), kind);
+        let saved = save(&converted(&doc, &[(kind, 1)]));
+        let left = parts(&saved);
+        assert!(!left.contains_key(&notes_part(kind)), "{:?}", left.keys());
+        let notes = text_of(&saved, &notes_part(other));
+        let part = part_of(other);
+        for says in [
+            format!("<w:{part}Ref/>"),
+            format!("w:val=\"{}\"", other.text_style()),
+            format!("w:val=\"{}\"", other.mark_style()),
+        ] {
+            assert!(notes.contains(&says), "{says}: {notes}");
+        }
+        assert!(!notes.contains(kind.mark_style()), "{notes}");
+        let again = read(&saved);
+        assert_eq!(again.note_stories(other)[&1].body.len(), 1);
+        assert_eq!(save(&again), saved, "a second save changes nothing");
     }
 }

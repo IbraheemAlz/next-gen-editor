@@ -393,14 +393,14 @@ pub(crate) fn shared_envelopes<'a, T: Enveloped + 'a>(
     opened
 }
 
-fn opens(f: &BodyFragment) -> Option<u32> {
+pub(crate) fn opens(f: &BodyFragment) -> Option<u32> {
     match f {
         BodyFragment::Open { id, .. } => Some(*id),
         _ => None,
     }
 }
 
-fn closes(f: &BodyFragment) -> Option<u32> {
+pub(crate) fn closes(f: &BodyFragment) -> Option<u32> {
     match f {
         BodyFragment::Close { id } => Some(*id),
         _ => None,
@@ -456,31 +456,40 @@ impl DocumentTree {
         header: bool,
     ) -> Result<Option<Self>, SortRefusal> {
         let sorted = self.sorted_rows(table_path, rows, keys, header, |_| true)?;
-        let Some((t, SortedRows { range, order })) = sorted else {
-            return Ok(None);
-        };
-        let moved = places_after(t.rows.len(), *range.start(), order.iter().copied());
+        Ok(sorted.and_then(|(t, sorted)| {
+            self.rows_in_order(table_path, &sorted, &shared_envelopes(t.rows.iter()))
+        }))
+    }
+
+    /// The rows of the table at `table_path` in the order `sorted` says, with
+    /// what hangs on them. The envelopes `around` them stay around their
+    /// places.
+    pub(crate) fn rows_in_order(
+        &self,
+        table_path: &BlockPath,
+        SortedRows { range, order }: &SortedRows,
+        around: &HashSet<u32>,
+    ) -> Option<Self> {
+        let count = self.table_at_path(table_path)?.rows.len();
+        let moved = places_after(count, *range.start(), order.iter().copied());
         let container = &table_path.steps;
         let (free, marks) = self.take_up_bookmarks(container, &moved);
-        let Some(mut out) = free.try_mutate_table(table_path.clone(), |t| {
+        let mut out = free.try_mutate_table(table_path.clone(), |t| {
             let mut sorted: Vec<_> = order.iter().map(|r| t.rows[*r].clone()).collect();
-            let shared = shared_envelopes(t.rows.iter());
-            if !shared.is_empty() {
+            if !around.is_empty() {
                 for (row, was) in sorted.iter_mut().zip(t.rows.range(range.clone())) {
-                    take_envelopes(row, was, &shared);
+                    take_envelopes(row, was, around);
                 }
             }
-            t.rows.splice(range, sorted);
+            t.rows.splice(range.clone(), sorted);
             true
-        }) else {
-            return Ok(None);
-        };
+        })?;
         out.move_comments_with_rows(table_path, &moved);
         out = out.set_down_moved_bookmarks(container, &moved, marks, |doc, row, at_end| {
             doc.row_edge(table_path, row, at_end)
         });
         /* List items renumber in the new order. */
-        Ok(Some(out.with_list_markers_refreshed()))
+        Some(out.with_list_markers_refreshed())
     }
 
     /// The table at `table_path` and the order its rows `from ..= to` that
@@ -568,27 +577,44 @@ impl DocumentTree {
         let Some(order) = sorted_order(values.collect(), &descending) else {
             return Ok(None);
         };
-        let count = self.run_container(run).map_or(0, |blocks| blocks.len());
-        let first = run.from as usize + skipped;
-        let moved = places_after(count, first, order.iter().map(|was| first + was));
-        let (mut out, marks) = self.take_up_bookmarks(&run.container, &moved);
-        let Some(blocks) = out.run_container(run) else {
+        let Some(blocks) = self.run_container(run) else {
             return Ok(None);
         };
-        let shared = shared_envelopes(blocks.iter().copied());
-        let sorted: Vec<(u32, Block)> = order
+        let sorted = ParagraphRun {
+            from: run.from + skipped as u32,
+            ..run.clone()
+        };
+        let first = sorted.from as usize;
+        let order: Vec<usize> = order.into_iter().map(|was| first + was).collect();
+        Ok(self.blocks_in_order(&sorted, &order, &shared_envelopes(blocks.iter().copied())))
+    }
+
+    /// The blocks of `run` in `order`, each by its index now, with what hangs
+    /// on them. The envelopes `around` them stay around their places.
+    pub(crate) fn blocks_in_order(
+        &self,
+        run: &ParagraphRun,
+        order: &[usize],
+        around: &HashSet<u32>,
+    ) -> Option<Self> {
+        let count = self.run_container(run)?.len();
+        let first = run.from as usize;
+        let moved = places_after(count, first, order.iter().copied());
+        let (mut out, marks) = self.take_up_bookmarks(&run.container, &moved);
+        let blocks = out.run_container(run)?;
+        let put: Vec<(u32, Block)> = order
             .iter()
-            .enumerate()
-            .filter(|(i, was)| i != *was)
-            .map(|(i, was)| {
-                let mut block = blocks[first + was].clone();
-                if !shared.is_empty() {
-                    take_envelopes(&mut block, blocks[first + i], &shared);
+            .zip(first..)
+            .filter(|(was, now)| *was != now)
+            .map(|(was, now)| {
+                let mut block = blocks[*was].clone();
+                if !around.is_empty() {
+                    take_envelopes(&mut block, blocks[now], around);
                 }
-                ((first + i) as u32, block)
+                (now as u32, block)
             })
             .collect();
-        out.put_in_run(run, sorted);
+        out.put_in_run(run, put);
         let edge = |doc: &Self, block: u32, at_end: bool| {
             let path = run.path(block);
             Some(match at_end {
@@ -598,7 +624,7 @@ impl DocumentTree {
         };
         out.move_comments(&run.container, &moved, edge);
         out = out.set_down_moved_bookmarks(&run.container, &moved, marks, edge);
-        Ok(Some(out.with_list_markers_refreshed()))
+        Some(out.with_list_markers_refreshed())
     }
 
     /// The tree without the bookmarks that begin in one unit (as

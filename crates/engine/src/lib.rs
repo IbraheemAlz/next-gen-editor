@@ -68,6 +68,9 @@ mod persistent;
 pub use persistent::Vector;
 mod shared;
 pub use shared::Shared;
+/// Issue #1337 — the headers and notes beside the body, each shared by itself.
+mod parts;
+pub use parts::Parts;
 mod block_tally;
 pub use block_tally::{BlockTally, ChangeTally};
 /// Issue #776 — a Backspace takes one combining mark, not its letter.
@@ -98,6 +101,8 @@ mod bookmarks;
 pub use bookmarks::{
     BookmarkNameError, BookmarkRange, MAX_BOOKMARK_NAME_CHARS, bookmarks_of, check_bookmark_name,
 };
+/// Issue #1240 — paragraphs and rows past what stands beside them.
+mod block_move;
 /// Issue #866 — captions and the `SEQ` fields that number them.
 mod captions;
 /// Issue #1249 — where places stand after an edit that moved blocks or cells.
@@ -108,6 +113,8 @@ mod clearing_break;
 pub use clearing_break::BreakClear;
 /// Issue #1220 — which section a new header is made in.
 mod band_home;
+/// Issue #1277 — the comments on text that is cut or copied, and pasted.
+mod comment_copy;
 /// Issue #692 — the number of a new comment, and where a comment goes
 /// whose paragraph is gone.
 #[cfg(test)]
@@ -233,6 +240,7 @@ mod direct_format;
 pub use direct_borders::{BorderEdges, BordersApart};
 /// Issue #1133 — a paragraph mark in the result of a field.
 mod cut_fields;
+pub use cut_fields::JoinedResult;
 #[cfg(test)]
 mod direct_borders_tests;
 #[cfg(test)]
@@ -547,6 +555,9 @@ mod table_insert;
 pub use table_insert::TableSeed;
 mod table_paste;
 pub use table_paste::copied_cells;
+/// Issue #185 — the place of a table beside which text runs.
+mod table_position;
+pub use table_position::{TableAnchor, TableOffset, TablePosition, TextDistance};
 /// Issue #924 — what the cells say about the widths of the grid columns.
 mod table_columns;
 /// Issue #986 — the grid columns a row skips.
@@ -565,6 +576,10 @@ mod table_props;
 pub use table_props::{
     AutoFit, CellPropsEdit, ColumnPropsEdit, RowPropsEdit, SharedTableProps, TablePropsEdit,
 };
+/// Issue #1175 — a line of a table that is dragged.
+mod table_lines;
+#[cfg(test)]
+mod table_lines_tests;
 #[cfg(test)]
 mod table_props_tests;
 /// Issue #864 — rows sorted by the text, numbers or dates of columns.
@@ -741,6 +756,8 @@ pub use png_file::png_file;
 #[cfg(test)]
 mod media_sharing_tests;
 mod msgpack;
+mod note_convert;
+pub use note_convert::ConvertedNotes;
 mod note_marks;
 #[cfg(test)]
 mod note_marks_tests;
@@ -754,6 +771,8 @@ mod note_options_tests;
 mod note_orphans;
 #[cfg(test)]
 mod note_orphans_tests;
+mod note_separators;
+pub use note_separators::SeparatorSettings;
 pub mod numbering;
 pub mod package;
 mod page_breaks;
@@ -920,15 +939,13 @@ pub struct DocumentTree {
     /// paginator looks each `Section`'s refs up here and renders the
     /// blocks in the top margin band. `section_end` markers are
     /// meaningless inside a part and are stripped at every write path.
-    #[serde(serialize_with = "crate::snapshot::ser_sorted_map")]
-    pub headers: Shared<std::collections::HashMap<String, Vec<Block>>>,
+    pub headers: Shared<Parts<String, Vec<Block>>>,
     /// Mirror of `headers` for `<w:footerReference>`. Carries the full
     /// block model: style spans, inline objects, hyperlinks, revisions,
     /// `Field` overlays and tables. The paginator's per-page field
     /// evaluator stamps PAGE/NUMPAGES on the laid-out copies these
     /// blocks produce.
-    #[serde(serialize_with = "crate::snapshot::ser_sorted_map")]
-    pub footers: Shared<std::collections::HashMap<String, Vec<Block>>>,
+    pub footers: Shared<Parts<String, Vec<Block>>>,
     /// Phase 7 — image blobs keyed by MEDIA KEY. Issue #188 — the archive
     /// reader keys them by the resolved target entry name
     /// (`word/media/image2.png`), registering the picture rels of every
@@ -951,11 +968,9 @@ pub struct DocumentTree {
     /// unread by this build (serde ignores unknown map keys), and a fresh
     /// default here is the correct reading of an older snapshot — the old
     /// plain-text table was a render cache, never authoritative content.
-    #[serde(serialize_with = "crate::snapshot::ser_sorted_map")]
-    pub footnote_stories: Shared<std::collections::HashMap<i32, NoteStory>>,
+    pub footnote_stories: Shared<Parts<i32, NoteStory>>,
     /// Issue #80 — `word/endnotes.xml` twin of [`Self::footnote_stories`].
-    #[serde(serialize_with = "crate::snapshot::ser_sorted_map")]
-    pub endnote_stories: Shared<std::collections::HashMap<i32, NoteStory>>,
+    pub endnote_stories: Shared<Parts<i32, NoteStory>>,
     /// Issue #80 — document-level `<w:settings><w:footnotePr>`: numbering
     /// format / start / restart rule + position. Section-level
     /// `<w:sectPr><w:footnotePr>` overrides ride [`SectionProps`].
@@ -2031,6 +2046,14 @@ pub struct DocumentSettings {
     /// while unset.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compatibility_mode: Option<u32>,
+    /// Issues #1263 / #1269 — the separators over the footnotes; read them
+    /// through [`Self::separators`]. No command sets them. Absent from
+    /// snapshots while they say nothing.
+    #[serde(skip_serializing_if = "SeparatorSettings::says_nothing")]
+    pub footnote_separators: SeparatorSettings,
+    /// The same over the endnotes.
+    #[serde(skip_serializing_if = "SeparatorSettings::says_nothing")]
+    pub endnote_separators: SeparatorSettings,
     /// Issue #1190 — what editing did to the data parts behind the content
     /// controls: no setting, but undone, recovered and handed to a story's
     /// tree like one. Nothing of it is on a page. Absent from snapshots of a
@@ -2130,6 +2153,8 @@ impl Default for DocumentSettings {
             page_color: None,
             page_color_theme: None,
             compatibility_mode: None,
+            footnote_separators: SeparatorSettings::default(),
+            endnote_separators: SeparatorSettings::default(),
             bound: Shared::default(),
         }
     }
@@ -2281,6 +2306,11 @@ pub struct NotesDirty {
     /// Any other note without a reference was deleted in the editor.
     #[serde(skip_serializing_if = "note_orphans::none")]
     pub orphans: Shared<std::collections::HashSet<NoteAnchor>>,
+    /// Issue #1340 — the notes whose markup names rows of the other kind's
+    /// part: they were read there and converted since
+    /// ([`DocumentTree::note_rows`]).
+    #[serde(skip_serializing_if = "note_orphans::none")]
+    pub moved: Shared<std::collections::HashSet<NoteAnchor>>,
 }
 
 impl NotesDirty {
@@ -4334,6 +4364,18 @@ pub struct InlineObject {
         skip_serializing_if = "Option::is_none"
     )]
     pub drawing: Option<std::sync::Arc<drawing::Drawing>>,
+    /// Issue #1338 — how a PICTURE is shown, read from its `<pic:spPr>`: the
+    /// outline it is cut to, what lies behind it, its border and its shadow. Its
+    /// frame says nothing: size, crop and turn are the picture's own
+    /// ([`InlineKind::Image`]). `None` for a plain picture and for every other
+    /// object. A read-only view like [`Self::drawing`]: a save writes
+    /// [`Self::source_xml`].
+    #[serde(
+        default,
+        with = "drawing::arc_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub look: Option<std::sync::Arc<drawing::Shape>>,
 }
 
 impl InlineObject {
@@ -6732,6 +6774,7 @@ impl Paragraph {
                         anchor: o.anchor.clone(),
                         source_xml: o.source_xml.clone(),
                         drawing: o.drawing.clone(),
+                        look: o.look.clone(),
                     })
                 } else {
                     None
@@ -6906,6 +6949,7 @@ impl Paragraph {
                     anchor: o.anchor.clone(),
                     source_xml: o.source_xml.clone(),
                     drawing: o.drawing.clone(),
+                    look: o.look.clone(),
                 });
             }
         }
@@ -7090,6 +7134,7 @@ impl Paragraph {
                 anchor: o.anchor.clone(),
                 source_xml: o.source_xml.clone(),
                 drawing: o.drawing.clone(),
+                look: o.look.clone(),
             });
         }
         /* Issue #292 — the tail's range overlays through the edit the merge
@@ -7285,6 +7330,7 @@ impl Paragraph {
                 anchor: o.anchor.clone(),
                 source_xml: o.source_xml.clone(),
                 drawing: o.drawing.clone(),
+                look: o.look.clone(),
             })
             .collect();
         out
@@ -7680,6 +7726,11 @@ pub struct TableProperties {
     pub row_band_size: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub col_band_size: Option<u32>,
+    /// Issue #185 — `<w:tblpPr>` with `<w:tblOverlap>`: the table stands
+    /// beside the text. Read-only like [`Self::look`]: the elements ride the
+    /// grab bag. `None`: it stands in the flow.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub position: Option<TablePosition>,
     /// Issue #877 — `<w:tblCellSpacing>`: the space every cell keeps around
     /// its own box (its fill and its four lines), so two cells stand twice
     /// that apart. A row may say otherwise ([`RowProperties::cell_spacing`]).
@@ -9489,17 +9540,14 @@ impl DocumentTree {
     ============================================================ */
 
     /// The story map for `kind`.
-    pub fn note_stories(&self, kind: NoteKind) -> &std::collections::HashMap<i32, NoteStory> {
+    pub fn note_stories(&self, kind: NoteKind) -> &Parts<i32, NoteStory> {
         match kind {
             NoteKind::Footnote => &self.footnote_stories,
             NoteKind::Endnote => &self.endnote_stories,
         }
     }
 
-    fn note_stories_mut(
-        &mut self,
-        kind: NoteKind,
-    ) -> &mut std::collections::HashMap<i32, NoteStory> {
+    fn note_stories_mut(&mut self, kind: NoteKind) -> &mut Parts<i32, NoteStory> {
         match kind {
             NoteKind::Footnote => &mut self.footnote_stories,
             NoteKind::Endnote => &mut self.endnote_stories,
@@ -9510,18 +9558,6 @@ impl DocumentTree {
     /// Word tolerates those; the paginator simply paints no note).
     pub fn note_story(&self, anchor: NoteAnchor) -> Option<&NoteStory> {
         self.note_stories(anchor.kind).get(&(anchor.id as i32))
-    }
-
-    /// The document's special story of `note_type` for `kind` (separator,
-    /// continuation separator, continuation notice), if the part ships one.
-    pub fn special_note(&self, kind: NoteKind, note_type: NoteType) -> Option<&NoteStory> {
-        let mut found: Option<&NoteStory> = None;
-        for s in self.note_stories(kind).values() {
-            if s.note_type == note_type && found.is_none_or(|f| s.id < f.id) {
-                found = Some(s);
-            }
-        }
-        found
     }
 
     /// Every note reference in document order — the single walk the
@@ -9827,6 +9863,7 @@ impl DocumentTree {
             anchor: None,
             source_xml: None,
             drawing: None,
+            look: None,
         });
         let next = next.with_updated_note_story(kind, id as i32, vec![Block::Paragraph(body_para)]);
         (next, id)
@@ -11049,12 +11086,16 @@ impl DocumentTree {
     /// Issue #690 — an id [`Self::has_comment`] does not know leaves the
     /// tree as it is; the engine answers it with a typed error instead.
     pub fn delete_comment(&self, id: u32) -> Self {
-        /* Transitive closure of the thread rooted at `id`. Fixpoint
+        self.delete_comments(&[id])
+    }
+
+    /// [`Self::delete_comment`] for each of `ids`.
+    pub(crate) fn delete_comments(&self, ids: &[u32]) -> Self {
+        /* Transitive closure of the threads rooted at `ids`. Fixpoint
         loop — reply chains are short (Word nests one level, but a
         chain of replies-to-replies still terminates because each
         pass only ever adds ids). */
-        let mut doomed: std::collections::HashSet<u32> = std::collections::HashSet::new();
-        doomed.insert(id);
+        let mut doomed: std::collections::HashSet<u32> = ids.iter().copied().collect();
         loop {
             let before = doomed.len();
             for (cid, def) in &self.comment_defs {
@@ -13070,7 +13111,7 @@ impl DocumentTree {
             let parts = self.pasted_into(&one, at, &pasted, above, None).blocks;
             Some((parts, stamp))
         });
-        let Pasted { blocks, caret } = self.pasted_into(into, offset, &pasted, above, review);
+        let Pasted { blocks, caret, cut } = self.pasted_into(into, offset, &pasted, above, review);
         let like = like.filter(|(parts, _)| parts.len() == blocks.len());
         let (container, idx) = split_block_path(target);
         let last = idx + blocks.len() as u32 - 1;
@@ -13100,7 +13141,7 @@ impl DocumentTree {
         if above {
             out.remap_block_splice(&container, idx, 0, last - idx);
         } else {
-            out.remap_paragraph_split(target, offset);
+            out.remap_paragraph_split(target, cut);
             out.remap_block_splice(&container, idx + 1, 0, last - idx - 1);
         }
         if pasted.len() >= 2 {
@@ -15135,6 +15176,7 @@ fn splice_inline_object(para: &mut Paragraph, offset: u32, kind: InlineKind) -> 
         anchor: None,
         source_xml: None,
         drawing: None,
+        look: None,
     });
     crate::sort::by_key(&mut para.inline_objects, |i| i.at);
     para.dirty = true;
@@ -17103,6 +17145,7 @@ mod tests {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             }],
             ..Default::default()
         }));
@@ -17126,6 +17169,7 @@ mod tests {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             }],
             ..Default::default()
         }));
@@ -17158,6 +17202,7 @@ mod tests {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             }],
             ..Default::default()
         }));
@@ -17197,6 +17242,7 @@ mod tests {
                 anchor: Some(Box::new(anchor)),
                 source_xml: None,
                 drawing: None,
+                look: None,
             }],
             ..Default::default()
         }));
@@ -17283,6 +17329,7 @@ mod tests {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             }],
             ..Default::default()
         }));
@@ -17397,6 +17444,7 @@ mod tests {
             })),
             source_xml: None,
             drawing: None,
+            look: None,
         };
         let bytes = rmp_serde::to_vec_named(&obj).expect("encode");
         let back: InlineObject = rmp_serde::from_slice(&bytes).expect("decode");
@@ -17422,6 +17470,7 @@ mod tests {
                     anchor: None,
                     source_xml: None,
                     drawing: None,
+                    look: None,
                 },
                 InlineObject {
                     at: 3,
@@ -17435,6 +17484,7 @@ mod tests {
                     anchor: None,
                     source_xml: None,
                     drawing: None,
+                    look: None,
                 },
             ],
             ..Default::default()
@@ -17463,6 +17513,7 @@ mod tests {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             });
         }
         let boxed = boxed.with_updated_text_box(&host, at, story.blocks.iter().cloned().collect());
@@ -17492,6 +17543,7 @@ mod tests {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             }];
             p.spans = vec![StyleRun {
                 start: 2,
@@ -17540,6 +17592,7 @@ mod tests {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             }];
             p.spans = vec![StyleRun {
                 start: 2,
@@ -17639,6 +17692,7 @@ mod tests {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             },
             InlineObject {
                 at: 7,
@@ -17649,6 +17703,7 @@ mod tests {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             },
         ];
         let after = d.insert_text(
@@ -18127,6 +18182,7 @@ mod tests {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             });
         }
         let mut with_overlays = inserted;
@@ -21351,6 +21407,7 @@ mod text_box_label_tests {
             }),
             source_xml: None,
             drawing: None,
+            look: None,
         }
     }
 
@@ -21392,6 +21449,7 @@ mod text_box_label_tests {
             anchor: None,
             source_xml: None,
             drawing: None,
+            look: None,
         };
         assert_eq!(pic.text_box_label(), None);
     }
@@ -21419,6 +21477,7 @@ mod image_label_tests {
             }),
             source_xml: source.map(|s| s.as_bytes().to_vec()),
             drawing: None,
+            look: None,
         }
     }
 
@@ -21463,6 +21522,7 @@ mod image_label_tests {
             anchor: None,
             source_xml: None,
             drawing: None,
+            look: None,
         };
         assert_eq!(tb.image_label(), None);
     }

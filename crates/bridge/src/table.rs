@@ -440,3 +440,58 @@ pub struct TablePropertiesReport {
     #[tsify(optional)]
     pub text_direction: Option<CellTextDirection>,
 }
+
+/// Issue #1175 — a line of a table that the pointer can drag
+/// ([`crate::Command::MoveTableLine`]).
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum TableLine {
+    /// The line behind a grid column, in reading direction. Behind the last
+    /// one it is the end of the table.
+    BehindColumn { col: u32 },
+    /// The line under a row.
+    UnderRow { row: u32 },
+}
+
+/// Issue #1175 — a table on one page as the pointer meets it
+/// ([`crate::Event::TableFrames`]). Every place is in device px from the
+/// page's upper left corner; left and right are the page's.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq)]
+pub struct TableFrame {
+    pub table_path: BlockPath,
+    /// Its first column is the rightmost one (`<w:bidiVisual>`).
+    pub rtl: bool,
+    pub left: f32,
+    pub right: f32,
+    /// What stands of its rows on this page, from above.
+    pub rows: Vec<TableFrameRow>,
+}
+
+/// One row of a [`TableFrame`], or the part of it on this page.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq)]
+pub struct TableFrameRow {
+    /// The row of the table; the copy of a heading row names the row it
+    /// repeats.
+    pub row: u32,
+    pub top: f32,
+    pub bottom: f32,
+    /// A heading row's copy on top of a later page.
+    pub repeated: bool,
+    /// Only a part of the row stands here: a page or column break cuts it.
+    /// Nobody drags the line under it.
+    pub cut: bool,
+    pub cells: Vec<TableFrameCell>,
+}
+
+/// One cell of a [`TableFrameRow`].
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq)]
+pub struct TableFrameCell {
+    /// Its first and its last grid column.
+    pub from: u32,
+    pub to: u32,
+    pub left: f32,
+    pub right: f32,
+    /// Merged with the cell below: there is no line between them.
+    pub joined: bool,
+}
