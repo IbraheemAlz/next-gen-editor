@@ -42,7 +42,7 @@ impl Paragraph {
 
     /// Whether it says something itself. The text a paste replaces is still
     /// there in review mode, and gone all the same.
-    fn says_something(&self) -> bool {
+    pub(crate) fn says_something(&self) -> bool {
         self.kept_chars().next().is_some()
     }
 
@@ -66,6 +66,12 @@ impl Paragraph {
         SourceMarkup::note_insert(&mut markup, self.text.len() as u32, at, len);
         markup
     }
+}
+
+/// What the file says of the mark of `p` itself.
+fn of_mark(p: &Paragraph) -> Option<&Vec<u8>> {
+    let bag = p.direct_overrides.grab_bag.as_deref()?;
+    bag.fragments.iter().find(|f| is_mark_rpr_fragment(f))
 }
 
 /// What stands in the place of a paragraph something was pasted into.
@@ -93,8 +99,7 @@ impl Seam<'_> {
         let mut out = piece.with_look_of(pasted);
         /* The mark is the target's: what the file says of it beyond its
         look stays, and its look is stated, or the file's would count. */
-        let bag = self.target.direct_overrides.grab_bag.as_deref();
-        let of_mark = bag.and_then(|b| b.fragments.iter().find(|f| is_mark_rpr_fragment(f)));
+        let of_mark = of_mark(self.target).filter(|f| of_mark(pasted) != Some(*f));
         if let Some(of_mark) = of_mark {
             for props in [&mut out.props, &mut out.direct_overrides] {
                 let bag = props.grab_bag.get_or_insert_default();
@@ -137,8 +142,9 @@ impl Seam<'_> {
             return self.dressed(out, head, pasted);
         }
         if let Some(markup) = out.source_markup.as_deref_mut() {
-            markup.attrs.clear();
-            markup.ppr = None;
+            let own = pasted.source_markup.as_deref();
+            markup.attrs = own.map(|m| m.attrs.clone()).unwrap_or_default();
+            markup.ppr = own.and_then(|m| m.ppr.clone());
         }
         out.with_look_of(pasted)
     }

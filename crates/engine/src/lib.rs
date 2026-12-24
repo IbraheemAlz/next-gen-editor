@@ -134,6 +134,7 @@ pub use columns::{
 /* Issues #920 / #921 — paragraphs as records with fields. */
 mod paragraph_run;
 /// Issues #1114 / #373 — where pasted text meets the paragraph it goes into.
+mod paste_lines;
 mod paste_seam;
 use paste_seam::Pasted;
 #[cfg(test)]
@@ -10013,8 +10014,8 @@ impl DocumentTree {
     /// inserted there the mark takes the formatting without the link's look
     /// (issue #846): the next text is no link. Issue #857 — hidden text
     /// typed there does not hide the mark: the paragraph (and the caret in
-    /// it) would lose its line.
-    pub fn mark_follows_text(&self, para: &BlockPath) -> Self {
+    /// it) would lose its line. `review` records the change of the mark.
+    pub fn mark_follows_text(&self, para: &BlockPath, review: Option<ReviewStamp<'_>>) -> Self {
         let mut blocks = self.blocks.clone();
         let mut changed = false;
         let _ = mutate_paragraph_in_top(&mut blocks, para, |p| {
@@ -10023,6 +10024,9 @@ impl DocumentTree {
             }
             let style = p.mark_of_first_text(p.unlinked_style_at(0, &self.char_styles));
             if style != p.mark_style.as_deref().cloned().unwrap_or_default() {
+                if let Some(stamp) = review {
+                    p.record_mark_format_change(stamp.author, stamp.date);
+                }
                 p.mark_style = Some(Box::new(style));
                 p.dirty = true;
                 changed = true;
@@ -12647,38 +12651,12 @@ impl DocumentTree {
         split.with_list_markers_refreshed()
     }
 
-    /// Insert `text` at `at`, splitting it into separate paragraphs on every
-    /// newline — `\r\n` and bare `\r` are normalized to `\n` first. A `text`
-    /// with no newline behaves exactly like [`DocumentTree::insert_text`].
-    /// Returns the new tree and the caret position at the end of the last
-    /// inserted line (Backlog #12, multi-line paste).
+    /// Insert `text` at `at`, a paragraph for each of its lines, each looking
+    /// like the text typed there ([`Self::paste_lines`]). A `text` with no
+    /// line end behaves exactly like [`DocumentTree::insert_text`]. Returns
+    /// the new tree and the caret at the end of the last line.
     pub fn insert_multiline(&self, at: LogicalPos, text: &str) -> (Self, LogicalPos) {
-        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-        let lines: Vec<&str> = normalized.split('\n').collect();
-        let mut doc = self.clone();
-        let mut cur = at;
-        for (i, line) in lines.iter().enumerate() {
-            doc = doc.insert_text(cur.clone(), line);
-            let after = LogicalPos {
-                path: cur.path.clone(),
-                offset: cur.offset + line.len() as u32,
-            };
-            if i + 1 < lines.len() {
-                /* A newline follows this line — break the paragraph so the
-                next line lands in a fresh one; the remainder of the original
-                paragraph rides along on the tail. */
-                doc = doc.split_paragraph(after.clone());
-                /* Advance the path to the inserted sibling — its last
-                Block step bumps by 1; other steps unchanged. */
-                cur = LogicalPos {
-                    path: bump_last_block_index(&cur.path),
-                    offset: 0,
-                };
-            } else {
-                cur = after;
-            }
-        }
-        (doc, cur)
+        self.paste_lines(at, text, None, None)
     }
 
     /// Insert pre-styled `paras` at `at`; returns the new tree and the caret
@@ -12738,9 +12716,6 @@ impl DocumentTree {
                 .push_back(Block::Paragraph(self.new_paragraph()));
             return base.paste_blocks(at, blocks_in, review);
         };
-        let Some(into) = self.paragraph_at_path(&target) else {
-            return (self.clone(), at);
-        };
         /* Issue #378 — the paste door of the nesting bound: a fragment
         whose tables would nest past `MAX_TABLE_NESTING` cells at `at` is
         flattened to the room left there (the caret's cells count). Phase 3
@@ -12750,20 +12725,36 @@ impl DocumentTree {
             Block::Paragraph(p) => Block::Paragraph(strip_section_marker(p.clone())),
             table => table.clone(),
         };
-        let mut pasted: Vec<Block> = fitted.iter().map(new_text).collect();
+        let pasted = fitted.iter().map(new_text).collect();
+        self.put_in(&target, offset, pasted, review)
+    }
+
+    /// `pasted`, blocks that are this document's, put in at byte `offset` of
+    /// the paragraph at `target`: the step all pastes share. Answers the new
+    /// tree and the caret behind them.
+    pub(crate) fn put_in(
+        &self,
+        target: &BlockPath,
+        offset: u32,
+        mut pasted: Vec<Block>,
+        review: Option<ReviewStamp<'_>>,
+    ) -> (Self, LogicalPos) {
+        let Some(into) = self.paragraph_at_path(target) else {
+            return (self.clone(), LogicalPos::new(target.clone(), offset));
+        };
         if let Some(r) = review {
             for block in &mut pasted {
                 *block = tracked::stamp_inserted(block, r.author, r.date);
             }
         }
-        let above = self.paste_goes_above(&target, offset, &pasted);
+        let above = self.paste_goes_above(target, offset, &pasted);
         let Pasted { blocks, caret } = self.pasted_into(into, offset, &pasted, above, review);
-        let (container, idx) = split_block_path(&target);
+        let (container, idx) = split_block_path(target);
         let last = idx + blocks.len() as u32 - 1;
         let caret = LogicalPos::new(block_path_in(&container, last), caret);
         let mut out = self.clone();
-        if splice_block_in_top(&mut out.blocks, &target, blocks).is_none() {
-            return (self.clone(), at);
+        if splice_block_in_top(&mut out.blocks, target, blocks).is_none() {
+            return (self.clone(), LogicalPos::new(target.clone(), offset));
         }
         let mut out = out.with_list_markers_refreshed();
         /* Issue #252 — comment anchors follow the text around the paste:
@@ -12775,21 +12766,21 @@ impl DocumentTree {
             p.map_or(0, |p| p.text.len() as u32)
         };
         if let [Block::Paragraph(only)] = &pasted[..] {
-            out.remap_text_edit(&target, offset, 0, only.text.len() as u32);
+            out.remap_text_edit(target, offset, 0, only.text.len() as u32);
             return (out, caret);
         }
         /* Issue #617 — with no head left, the whole target slides down. */
         if above {
             out.remap_block_splice(&container, idx, 0, last - idx);
         } else {
-            out.remap_paragraph_split(&target, offset);
+            out.remap_paragraph_split(target, offset);
             out.remap_block_splice(&container, idx + 1, 0, last - idx - 1);
         }
         if pasted.len() >= 2 {
             out.remap_text_edit(&caret.path, 0, 0, len(pasted.last()));
         }
         if !above {
-            out.remap_text_edit(&target, offset, 0, len(pasted.first()));
+            out.remap_text_edit(target, offset, 0, len(pasted.first()));
         }
         (out, caret)
     }
