@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as core from '@nge/core';
 
 /* Issue #1169 - one name on everything the user writes in review, kept by the
  * browser. */
@@ -6,11 +7,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const kept = new Map<string, string>();
 let toldElsewhere: (e: { key: string; newValue: string | null }) => void;
 
-/** The module as a page that has just loaded has it. */
+/** The module as a page that has just loaded has it. `@nge/core`, of which it
+ *  takes only the words, is loaded once for all of them. */
 async function load() {
     vi.resetModules();
+    vi.doMock('@nge/core', () => core);
     return import('./reviewer');
 }
+
+afterEach(() => core.setInterfaceLanguage('en'));
 
 beforeEach(() => {
     kept.clear();
@@ -52,8 +57,7 @@ describe('the name of the reviewer', () => {
 
     it('is shown in the language of the interface, and goes into the document in one', async () => {
         const page = await load();
-        const { setInterfaceLanguage } = await import('@nge/core');
-        setInterfaceLanguage('ar');
+        core.setInterfaceLanguage('ar');
         expect(page.reviewerName()).toBe('أنت');
         expect(page.authorName('You')).toBe('أنت');
         expect(page.authorName('Reviewer A')).toBe('Reviewer A');
