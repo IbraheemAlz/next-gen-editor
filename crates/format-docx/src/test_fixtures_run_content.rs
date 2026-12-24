@@ -49,6 +49,12 @@ pub fn package_with_body(body: &str, settings_xml: Option<&str>) -> Vec<u8> {
     package_with_body_and_defaults(body, settings_xml, "")
 }
 
+/// `body` and a styles part that holds `styles` and nothing else.
+pub fn docx_with_styles(body: &str, styles: &str) -> Vec<u8> {
+    let part = format!("<w:styles xmlns:w=\"{W_NS}\">{styles}</w:styles>");
+    package(body, &part, None)
+}
+
 /// [`package_with_body`] with `rpr_default_extra` appended to the
 /// docDefaults `<w:rPr>` (issue #326: the document language).
 pub fn package_with_body_and_defaults(
@@ -56,6 +62,16 @@ pub fn package_with_body_and_defaults(
     settings_xml: Option<&str>,
     rpr_default_extra: &str,
 ) -> Vec<u8> {
+    let styles = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
+         <w:styles xmlns:w=\"{W_NS}\"><w:docDefaults><w:rPrDefault><w:rPr>\
+         <w:sz w:val=\"22\"/><w:szCs w:val=\"22\"/>{rpr_default_extra}</w:rPr></w:rPrDefault>\
+         </w:docDefaults></w:styles>"
+    );
+    package(body, &styles, settings_xml)
+}
+
+fn package(body: &str, styles: &str, settings_xml: Option<&str>) -> Vec<u8> {
     let document = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
          <w:document xmlns:w=\"{W_NS}\"><w:body>{body}\
@@ -63,12 +79,6 @@ pub fn package_with_body_and_defaults(
          <w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" \
          w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr>\
          </w:body></w:document>"
-    );
-    let styles = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
-         <w:styles xmlns:w=\"{W_NS}\"><w:docDefaults><w:rPrDefault><w:rPr>\
-         <w:sz w:val=\"22\"/><w:szCs w:val=\"22\"/>{rpr_default_extra}</w:rPr></w:rPrDefault>\
-         </w:docDefaults></w:styles>"
     );
     let settings_override = if settings_xml.is_some() {
         "<Override PartName=\"/word/settings.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml\"/>"

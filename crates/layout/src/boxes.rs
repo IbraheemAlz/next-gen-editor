@@ -160,14 +160,12 @@ pub struct StyleSpan {
     /// and the line doesn't grow visibly when a single superscript
     /// gets inserted into a body run.
     pub baseline_shift_px: f32,
-    /// Issues #359 / #104 / #249 — the complex-script twins of the
-    /// size / weight / slant / family above (`<w:szCs>`, `<w:bCs>`,
-    /// `<w:iCs>`, `<w:rFonts w:cs>`), used for every piece of the span
-    /// whose characters are complex script (`text_pipeline::
-    /// is_complex_script`) — or for the whole span when
-    /// [`ComplexScriptAttrs::whole_span`]. `None` ⇒ complex-script text
-    /// formats exactly like the rest of the span (the engine leaves it
-    /// `None` whenever the twins equal the Latin attributes).
+    /// Another set for the pieces whose characters are complex script
+    /// (`text_pipeline::is_complex_script`): what DrawingML text has, a
+    /// chart's labels (`<a:cs>`). `None` — all of a document's own text —
+    /// when they format like the rest of the span: a run of WordprocessingML
+    /// takes ONE of its two sets for all its characters, and which one is the
+    /// run's mark (issue #852, `engine::SpanStyle::forces_complex_script`).
     pub cs: Option<ComplexScriptAttrs>,
     /// Issue #857 — what the run does to its text besides its face and
     /// colour. `Default` is an ordinary run.
@@ -191,6 +189,13 @@ pub struct SpanFx {
     /// `<w:position>`: how far the run stands above the baseline; its line
     /// grows by it.
     pub raise_px: f32,
+    /// Issues #852 / #959 — how the run says its text is ordered (`<w:rtl/>`,
+    /// [`text_pipeline::ParagraphBidi::of_runs`]). `None`: the span comes from
+    /// no run (a chart's label), and UAX #9 orders its text.
+    pub order: Option<text_pipeline::RunOrder>,
+    /// Issue #1019 — the run names no colour: [`StyleSpan::color`] is the one
+    /// that shows on what it stands on, and an overlay's colour goes over it.
+    pub automatic: bool,
 }
 
 impl SpanFx {
@@ -212,6 +217,8 @@ impl Default for SpanFx {
             spacing_px: 0.0,
             x_scale: 1.0,
             raise_px: 0.0,
+            order: None,
+            automatic: false,
         }
     }
 }
@@ -225,14 +232,8 @@ pub struct ComplexScriptAttrs {
     pub baseline_shift_px: f32,
     pub bold: bool,
     pub italic: bool,
-    /// Resolved font id of the complex-script slot (`<w:rFonts w:cs>`,
-    /// or its `w:cstheme` binding through the document theme — issue
-    /// #355); `None` keeps the per-script default face. A theme can name
-    /// different body faces for Latin and Arabic text in one run.
+    /// Resolved font id; `None` keeps the per-script default face.
     pub font_family: Option<String>,
-    /// The run is flagged `<w:rtl/>` / `<w:cs/>`: every character —
-    /// Latin digits and punctuation included — uses this set.
-    pub whole_span: bool,
 }
 
 /// The attributes one shaped piece of a [`StyleSpan`] uses — the Latin set
@@ -261,13 +262,12 @@ impl StyleSpan {
         self
     }
 
-    /// Issues #359 / #104 / #249 — the attribute set a piece of this span
-    /// shapes with: the complex-script twins when the piece's characters
-    /// are complex script (`complex`) or the span forces them
-    /// ([`ComplexScriptAttrs::whole_span`]), the Latin set otherwise.
+    /// The attribute set a piece of this span shapes with: [`Self::cs`] when
+    /// the span has one and the piece's characters are complex script
+    /// (`complex`).
     pub fn face_for(&self, complex: bool) -> SpanFace<'_> {
         match &self.cs {
-            Some(cs) if complex || cs.whole_span => SpanFace {
+            Some(cs) if complex => SpanFace {
                 px_size: cs.px_size,
                 baseline_shift_px: cs.baseline_shift_px,
                 bold: cs.bold,
@@ -450,6 +450,8 @@ pub struct TextBoxGlyph {
     pub note_anchors: Vec<(engine::NoteAnchor, String)>,
     /// Issue #856 — the colour the shape's style gives text that names none.
     pub text_color: Option<[u8; 4]>,
+    /// Issue #1019 — the colour the shape is filled with, whoever paints it.
+    pub ground: Option<[u8; 4]>,
 }
 
 impl PartialEq for TextBoxGlyph {
@@ -462,6 +464,7 @@ impl PartialEq for TextBoxGlyph {
             && self.inline == other.inline
             && self.note_anchors == other.note_anchors
             && self.text_color == other.text_color
+            && self.ground == other.ground
     }
 }
 

@@ -109,6 +109,7 @@ fn assert_measured(text: &str, objects: &[InlineObjectInfo]) {
         &[span(text.len())],
         ShapingDirection::Ltr,
         objects,
+        None,
     );
     assert!(
         (probe - para.lines[0].width).abs() < 0.01,

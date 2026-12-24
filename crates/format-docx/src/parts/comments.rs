@@ -357,13 +357,7 @@ pub fn build_comments_xml(
 
             let body = def.paragraphs.get(pi).map(|s| s.as_str()).unwrap_or("");
 
-            out.push_str("<w:p w14:paraId=\"");
-            out.push_str(&para_id);
-            out.push_str("\" w14:textId=\"");
-            out.push_str(&text_id);
-            out.push_str("\"><w:r><w:t xml:space=\"preserve\">");
-            escape_text(&mut out, body);
-            out.push_str("</w:t></w:r></w:p>");
+            push_typed_paragraph(&mut out, &para_id, &text_id, body);
         }
         out.push_str("</w:comment>");
 
@@ -373,6 +367,44 @@ pub fn build_comments_xml(
     }
     out.push_str("</w:comments>");
     (out.into_bytes(), minted)
+}
+
+/// One paragraph of a comment written here. The model keeps a comment as
+/// plain text, so its direction and the marks of its runs are those of text
+/// typed into an empty paragraph (issue #852).
+fn push_typed_paragraph(out: &mut String, para_id: &str, text_id: &str, text: &str) {
+    out.push_str("<w:p w14:paraId=\"");
+    out.push_str(para_id);
+    out.push_str("\" w14:textId=\"");
+    out.push_str(text_id);
+    out.push_str("\">");
+    let p = engine::Paragraph::typed(text);
+    if p.props.direction == Some(engine::TextDirection::Rtl) {
+        out.push_str("<w:pPr><w:bidi/></w:pPr>");
+    }
+    let mut run = |text: &str, rtl: bool| {
+        out.push_str(if rtl {
+            "<w:r><w:rPr><w:rtl/></w:rPr>"
+        } else {
+            "<w:r>"
+        });
+        out.push_str("<w:t xml:space=\"preserve\">");
+        escape_text(out, text);
+        out.push_str("</w:t></w:r>");
+    };
+    let mut at = 0;
+    for span in &p.spans {
+        let (start, end) = (span.start as usize, span.end as usize);
+        if at < start {
+            run(&p.text[at..start], false);
+        }
+        run(&p.text[start..end], span.style.rtl == Some(true));
+        at = end;
+    }
+    if at < p.text.len() || p.text.is_empty() {
+        run(&p.text[at..], false);
+    }
+    out.push_str("</w:p>");
 }
 
 /// Issue #467 — the writer's escape (forbidden characters become U+FFFD and
@@ -568,13 +600,7 @@ pub fn patch_comments_xml(
             if pi == 0 {
                 minted.insert(**id, para_id.clone());
             }
-            appended.push_str("<w:p w14:paraId=\"");
-            appended.push_str(&para_id);
-            appended.push_str("\" w14:textId=\"");
-            appended.push_str(&text_id);
-            appended.push_str("\"><w:r><w:t xml:space=\"preserve\">");
-            escape_text(&mut appended, body);
-            appended.push_str("</w:t></w:r></w:p>");
+            push_typed_paragraph(&mut appended, &para_id, &text_id, body);
         }
         appended.push_str("</w:comment>");
     }
@@ -760,6 +786,38 @@ mod tests {
         assert!(patch_comments_xml(src.as_bytes(), &parsed.comments, &[]).is_none());
         /* A deleted id the part never had changes nothing either. */
         assert!(patch_comments_xml(src.as_bytes(), &parsed.comments, &[9]).is_none());
+    }
+
+    /// Issue #852 — an Arabic comment is right-to-left in Word too: the
+    /// paragraph says so and its Arabic runs are marked.
+    #[test]
+    fn an_arabic_comment_is_written_as_word_reads_it() {
+        let wrap = |body: &str| format!("<w:p w14:paraId=\"A\" w14:textId=\"B\">{body}</w:p>");
+        let written = |text: &str| {
+            let mut out = String::new();
+            push_typed_paragraph(&mut out, "A", "B", text);
+            out
+        };
+        assert_eq!(
+            written("راجع Word هنا"),
+            wrap(concat!(
+                r#"<w:pPr><w:bidi/></w:pPr>"#,
+                r#"<w:r><w:rPr><w:rtl/></w:rPr><w:t xml:space="preserve">راجع </w:t></w:r>"#,
+                r#"<w:r><w:t xml:space="preserve">Word</w:t></w:r>"#,
+                r#"<w:r><w:rPr><w:rtl/></w:rPr><w:t xml:space="preserve"> هنا</w:t></w:r>"#,
+            ))
+        );
+        for plain in ["new &amp; shiny", ""] {
+            assert_eq!(
+                written(&plain.replace("&amp;", "&")),
+                wrap(&format!(
+                    r#"<w:r><w:t xml:space="preserve">{plain}</w:t></w:r>"#
+                ))
+            );
+        }
+        let (part, _) = build_comments_xml(&HashMap::from([(3, def("Me", "نص عربي"))]));
+        let back = parse_comments_xml(&part).unwrap();
+        assert_eq!(back.comments[&3].paragraphs, ["نص عربي"]);
     }
 
     #[test]

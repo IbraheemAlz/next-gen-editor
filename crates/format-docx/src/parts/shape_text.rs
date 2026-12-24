@@ -72,7 +72,9 @@ fn paragraph(p: &Node, theme: &ShapeTheme, scale: f64, left: &mut usize) -> Para
             style: style(&[r.child("rPr"), base], theme, scale),
         });
     }
-    out
+    /* DrawingML says which way a paragraph reads and nothing about its
+    runs. */
+    out.with_typed_marks()
 }
 
 fn style(levels: &[Option<&Node>], theme: &ShapeTheme, scale: f64) -> SpanStyle {
@@ -84,20 +86,28 @@ fn style(levels: &[Option<&Node>], theme: &ShapeTheme, scale: f64) -> SpanStyle 
         .filter(|v| v.is_finite())
         /* Hundredths of a point. */
         .map(|v| (v / 100.0 * scale).clamp(1.0, 400.0) as f32);
-    SpanStyle {
-        font_size: size,
-        font_size_cs: size,
-        bold: on("b"),
-        italic: on("i"),
-        color: levels()
-            .find_map(|n| n.child("solidFill"))
-            .and_then(|f| theme.color(f, None)),
-        font_family: levels()
-            .find_map(|n| n.child("latin"))
+    let family = |script: &str| {
+        levels()
+            .find_map(|n| n.child(script))
             .and_then(|l| l.attr("typeface"))
             /* `+mn-lt`: the theme's body font, the default here too. */
             .filter(|f| !f.is_empty() && !f.starts_with('+'))
-            .and_then(|f| FontFamily::from_display_name(&f)),
+            .and_then(|f| FontFamily::from_display_name(&f))
+    };
+    let (bold, italic) = (on("b"), on("i"));
+    /* One size, weight and slant for every script. */
+    SpanStyle {
+        font_size: size,
+        font_size_cs: size,
+        bold,
+        bold_cs: bold,
+        italic,
+        italic_cs: italic,
+        color: levels()
+            .find_map(|n| n.child("solidFill"))
+            .and_then(|f| theme.color(f, None)),
+        font_family: family("latin"),
+        font_family_cs: family("cs"),
         ..SpanStyle::default()
     }
 }

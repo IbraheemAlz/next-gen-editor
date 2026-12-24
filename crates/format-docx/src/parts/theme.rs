@@ -394,9 +394,9 @@ mod tests {
             heading.resolve_color(Some(theme)),
             Some([0x2F, 0x54, 0x96, 255])
         );
-        /* The Arabic run rebinding only cs. */
+        /* The Arabic run rebinding only cs, behind one that names nothing. */
         let p2 = doc.nth_paragraph(2).unwrap();
-        let run = base.clone().merged_with(p2.spans[0].style.clone());
+        let run = base.clone().merged_with(p2.spans[1].style.clone());
         assert_eq!(
             run.font_bindings.as_deref().unwrap().cs,
             Some(FontBinding::Theme("majorBidi".into()))

@@ -75,6 +75,7 @@ mod table_markup;
 mod table_merge;
 mod table_toggles;
 mod table_tools;
+mod text_model;
 mod theme;
 mod tracked_coverage;
 mod tracked_format;
@@ -551,6 +552,14 @@ fn run_default() -> Result<()> {
     /* Steps 247 - 249 — issue #801: a run names its character style,
     `styles.xml` changes only where one is first used or edited. */
     char_styles::run_character_styles_roundtrip()?;
+    /* Steps 255 - 259 — text as Word writes and reads it. 255, issue #852: the
+    direction of a run; 256, issue #932: a look the file does not say; 257 and
+    258, issues #1019 and #1026: the colours of text and behind it; 259, issue
+    #913: styles that toggle each other. */
+    text_model::run_typed_direction_roundtrip()?;
+    text_model::run_silent_look_roundtrip()?;
+    text_model::run_text_ground_roundtrip()?;
+    text_model::run_toggle_levels_roundtrip()?;
     /* Steps 270 - 279 — breaks, columns, sections and notes. */
     sections_and_notes::run_breaks_roundtrip()?;
     sections_and_notes::run_page_setup_over_sections()?;

@@ -31,7 +31,10 @@ pub mod symbol_fonts;
 #[doc(hidden)]
 pub mod test_fonts;
 
-pub use bidi::{BidiAnalysis, ParagraphBidi, VisualRun, analyze_bidi, first_strong_direction};
+pub use bidi::{
+    BidiAnalysis, ParagraphBidi, RunOrder, TypedKind, TypedMark, VisualRun, analyze_bidi,
+    first_strong_direction, typed_marks,
+};
 pub use color_glyph::{ColorBitmap, ColorGlyph};
 pub use coverage::needs_glyph;
 pub use emoji::{emoji_presentation, may_hold_emoji};
@@ -46,7 +49,7 @@ pub use line_break::{break_opportunities, grapheme_boundaries};
 pub use math_font::{GlyphExtents, KernCorner, MathConstants, Stretch, StretchPart};
 pub use script::{
     Script, complex_script_tag, is_complex_script, script_of, segment_by_script,
-    segment_by_script_class,
+    segment_by_script_class, segment_by_script_class_in,
 };
 pub use shape::{
     ShapeContext, ShapedGlyph, ShapedRun, ShapingDirection, continues_cluster, shape_text,

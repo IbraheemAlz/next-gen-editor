@@ -8,6 +8,7 @@
 
 use crate::error::{DocxWarning, warn};
 use crate::schema::measure::describe;
+use engine::text_ground::{NO_COLOR, highlight_color};
 use engine::{FontFamily, SpanStyle, UnderlineStyle, VertAlign};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
@@ -39,6 +40,7 @@ pub fn rpr_child_is_modeled(name: &[u8]) -> bool {
             | b"w:u"
             | b"w:shd"
             | b"w:vertAlign"
+            | b"w:rtl"
     )
 }
 
@@ -165,7 +167,7 @@ pub fn mark_rpr_style(fragment: &[u8]) -> SpanStyle {
 
 /// Issue #293 — the top-level children of a captured `<w:rPr>` fragment
 /// that [`mark_rpr_style`] does NOT model (everything outside
-/// [`apply_rpr`]'s arms and `<w:rStyle>`: `<w:lang>`, `<w:rtl>`, foreign
+/// [`apply_rpr`]'s arms and `<w:rStyle>`: `<w:lang>`, `<w:cs>`, foreign
 /// extensions), verbatim, in source order — what a regenerated mark
 /// `<w:rPr>` must keep. (Its `<w:rPrChange>` history is lifted out at read
 /// since issue #372 and re-injected by the writer.)
@@ -223,28 +225,19 @@ pub fn parse_hex_color(v: &str) -> Option<[u8; 4]> {
     Some([d(0)?, d(2)?, d(4)?, 255])
 }
 
-/// Word `<w:highlight>` uses a fixed named palette (arbitrary RGB lives in
-/// `<w:shd w:fill>` instead). Map the names the engine can represent.
-pub fn highlight_color(name: &str) -> Option<[u8; 4]> {
-    let [r, g, b] = match name.trim().to_ascii_lowercase().as_str() {
-        "yellow" => [255, 255, 0],
-        "green" => [0, 255, 0],
-        "cyan" => [0, 255, 255],
-        "magenta" => [255, 0, 255],
-        "blue" => [0, 0, 255],
-        "red" => [255, 0, 0],
-        "darkblue" => [0, 0, 139],
-        "darkcyan" => [0, 139, 139],
-        "darkgreen" => [0, 100, 0],
-        "darkmagenta" => [139, 0, 139],
-        "darkred" => [139, 0, 0],
-        "darkyellow" => [128, 128, 0],
-        "darkgray" => [169, 169, 169],
-        "lightgray" => [211, 211, 211],
-        "black" => [0, 0, 0],
-        _ => return None,
+/// The run shading a `<w:shd>` says (issue #1026): its fill, and "none" for
+/// Word's own way to say so, `clear` with both colours `auto`. Any other
+/// pattern without a fill says nothing: a style's shading shows through
+/// `w:val="nil"` (measured in Word for the web, 2026-12-24).
+fn run_shading(e: &BytesStart<'_>) -> Option<[u8; 4]> {
+    let says = |name: &[u8], word: &str| {
+        attr_val(e, name).is_some_and(|v| v.trim().eq_ignore_ascii_case(word))
     };
-    Some([r, g, b, 255])
+    let fill = attr_val(e, b"w:fill").and_then(|v| parse_hex_color(&v));
+    fill.or_else(|| {
+        (says(b"w:val", "clear") && says(b"w:fill", "auto") && says(b"w:color", "auto"))
+            .then_some(NO_COLOR)
+    })
 }
 
 pub fn family_from_docx(name: &str) -> Option<FontFamily> {
@@ -339,6 +332,8 @@ pub fn apply_rpr(name: &[u8], e: &BytesStart, style: &mut SpanStyle) {
         `<w:specVanish/>` (a style separator's mark, always beside
         `<w:vanish/>`) hide nothing here and ride the grab bag. */
         b"w:vanish" => style.vanish = Some(toggle_on(e)),
+        /* Issue #852 — right-to-left text (`<w:cs/>` rides the grab bag). */
+        b"w:rtl" => style.rtl = Some(toggle_on(e)),
         /* Issue #855 — character spacing, scale, position. */
         b"w:spacing" => {
             if let Some(v) = char_measure(e, 20.0) {
@@ -405,9 +400,9 @@ pub fn apply_rpr(name: &[u8], e: &BytesStart, style: &mut SpanStyle) {
             style.color_theme = crate::parts::theme::theme_color_ref(e);
         }
         b"w:highlight" => {
-            style.bg_color = attr_val(e, b"w:val").and_then(|v| highlight_color(&v));
+            style.highlight = attr_val(e, b"w:val").and_then(|v| highlight_color(&v));
         }
-        b"w:shd" => style.bg_color = attr_val(e, b"w:fill").and_then(|v| parse_hex_color(&v)),
+        b"w:shd" => style.bg_color = run_shading(e),
         b"w:rFonts" => {
             /* Audit gap A.M2 — accept ANY font name, not just the
             three the engine has loaded. Resolved names hit

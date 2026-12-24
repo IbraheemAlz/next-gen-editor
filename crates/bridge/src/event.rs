@@ -574,8 +574,8 @@ pub enum Event {
         #[serde(default)]
         slot_formats: BridgeSlotFormats,
         /// Issue #423 — the slot `attrs_at_caret` reports: `ComplexScript`
-        /// when the caret's text is Arabic / Hebrew / … (or the run is
-        /// `<w:rtl/>` / `<w:cs/>`), else `Latin`. Never `Both`.
+        /// when the caret's run is marked `<w:rtl/>` / `<w:cs/>` (Arabic
+        /// typed here is), else `Latin`. Never `Both`.
         #[serde(default = "default_caret_font_slot")]
         caret_font_slot: FontSlot,
         /// Issue #345 — the editing restriction the document enforces

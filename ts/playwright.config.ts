@@ -111,8 +111,9 @@ export default defineConfig({
             command: 'node e2e-server.mjs',
             /* Issue #340 - the dev hooks (window.__dispatch, ...) are build-time
              * gated; this bundle has them already, the flag keeps the contract
-             * explicit. */
-            env: { VITE_NGE_DEV_HOOKS: '1' },
+             * explicit. The specs stand on the demo line, not on the empty page
+             * a user gets (`demoStartPage`, ts/src/dev-hooks.ts). */
+            env: { VITE_NGE_DEV_HOOKS: '1', VITE_NGE_DEMO_PAGE: '1' },
             ...upWhen(/\[e2e-server\] on port (?<PW_PORT>\d+)\n/, BASE_URL),
             timeout: 60_000,
         },

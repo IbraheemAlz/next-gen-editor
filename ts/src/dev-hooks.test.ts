@@ -2,7 +2,12 @@
  * precedence. `import.meta.env` is stubbed per test: a production page
  * must never let the URL choose where telemetry goes. */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { devHooksEnabled, installDevHook, resolveTelemetryEndpoint } from './dev-hooks';
+import {
+    demoStartPage,
+    devHooksEnabled,
+    installDevHook,
+    resolveTelemetryEndpoint,
+} from './dev-hooks';
 
 /** The environment of a release build: not DEV, no hooks flag, no endpoint. */
 function production(): void {
@@ -138,5 +143,18 @@ describe('resolveTelemetryEndpoint (#340 / #389)', () => {
         production();
         at('?test=case&telemetryEndpoint=http://localhost:1/c');
         expect(resolveTelemetryEndpoint()).toBe('http://localhost:1/c');
+    });
+});
+
+describe('demoStartPage (#932)', () => {
+    it('is only the test server\'s: no user starts on the demo line', () => {
+        production();
+        vi.stubEnv('VITE_NGE_DEMO_PAGE', '');
+        expect(demoStartPage()).toBe(false);
+        vi.stubEnv('DEV', true);
+        vi.stubEnv('VITE_NGE_DEV_HOOKS', '1');
+        expect(demoStartPage()).toBe(false);
+        vi.stubEnv('VITE_NGE_DEMO_PAGE', '1');
+        expect(demoStartPage()).toBe(true);
     });
 });

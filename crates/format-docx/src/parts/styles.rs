@@ -42,7 +42,9 @@ use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
 use std::collections::{BTreeMap, HashMap};
 
-/// Top of the cascade — every paragraph / run merges these first.
+/// Top of the cascade — every paragraph / run merges these first. Issue
+/// #932 — with Word's own font and size where the part names none
+/// ([`engine::word_defaults`]).
 #[derive(Debug, Clone, Default)]
 pub struct DocDefaults {
     pub para: ParaProperties,
@@ -119,6 +121,16 @@ pub struct StyleTable {
 }
 
 impl StyleTable {
+    /// Issue #932 — the table of a package without a styles part: no style,
+    /// and the defaults Word gives such a document.
+    pub fn of_no_part() -> Self {
+        let (para, run) = engine::word_defaults::without_a_styles_part();
+        Self {
+            defaults: DocDefaults { para, run },
+            ..Self::default()
+        }
+    }
+
     /// Issue #556 — the paragraph style a paragraph whose `<w:pStyle>` is
     /// `p_style` is formatted with: that style when this part defines it
     /// as a PARAGRAPH style, else the default paragraph style — a
@@ -375,6 +387,7 @@ pub fn parse_styles_xml(xml: &[u8]) -> Result<StyleTable, DocxError> {
         }
         buf.clear();
     }
+    engine::word_defaults::complete_run_defaults(&mut table.defaults.run);
     Ok(table)
 }
 

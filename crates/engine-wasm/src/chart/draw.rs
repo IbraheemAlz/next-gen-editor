@@ -1332,13 +1332,12 @@ impl Painter<'_> {
             cs: None,
             fx: Default::default(),
         }
-        .with_cs(ComplexScriptAttrs {
+        .with_cs(layout::ComplexScriptAttrs {
             px_size: px,
             baseline_shift_px: 0.0,
             bold,
             italic,
             font_family: font.complex.clone(),
-            whole_span: false,
         });
         let mut block = layout_paragraph(ParagraphConfig {
             text,

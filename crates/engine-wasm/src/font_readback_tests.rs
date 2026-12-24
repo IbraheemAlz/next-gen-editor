@@ -9,7 +9,8 @@
 use super::*;
 use bridge::{BridgeFontSources, FontSlot, FontSource};
 use format_docx::test_fixtures::{
-    CS_SIZE_MIXED_TEXT, THEME_FIXTURE_TEXTS, complex_script_size_docx, theme_word_default_docx,
+    CS_SIZE_MIXED_TEXT, CS_SIZE_RTL_TEXT, THEME_FIXTURE_TEXTS, complex_script_size_docx,
+    theme_word_default_docx,
 };
 
 fn block_on<F: std::future::Future>(fut: F) -> F::Output {
@@ -294,9 +295,9 @@ fn a_pending_style_reads_explicit_on_its_slot() {
 }
 
 /// The per-slot sizes are the twins: in the complex-script size fixture's
-/// mixed run (`w:sz="22" w:szCs="28"`) both slots report their own size
-/// wherever the caret sits, while `attrs_at_caret` follows the caret's
-/// script.
+/// runs (`w:sz="22" w:szCs="28"`) both slots report their own size wherever
+/// the caret sits, while `attrs_at_caret` follows the mark of the caret's run
+/// (issue #852), never the script of the letter beside it.
 #[test]
 fn slot_formats_report_both_twins_wherever_the_caret_sits() {
     let doc = format_docx::read_docx(&complex_script_size_docx())
@@ -304,11 +305,14 @@ fn slot_formats_report_both_twins_wherever_the_caret_sits() {
         .document;
     let mut e = tests::test_engine_with_doc(doc);
     let arabic_at = CS_SIZE_MIXED_TEXT.find('ا').unwrap() + 2;
-    for (at, slot, flat) in [
-        (3, FontSlot::Latin, 11.0),
-        (arabic_at, FontSlot::ComplexScript, 14.0),
+    let latin_at = CS_SIZE_RTL_TEXT.find("Engine").unwrap() + 2;
+    for (para, at, slot, flat) in [
+        (0, 3, FontSlot::Latin, 11.0),
+        (0, arabic_at, FontSlot::Latin, 11.0),
+        (1, 2, FontSlot::ComplexScript, 14.0),
+        (1, latin_at, FontSlot::ComplexScript, 14.0),
     ] {
-        let r = caret_at(&mut e, 0, at);
+        let r = caret_at(&mut e, para, at);
         assert_eq!(r.caret_slot, slot);
         assert_eq!(r.attrs.font_size, flat);
         assert_eq!(r.formats.latin.font_size, 11.0);

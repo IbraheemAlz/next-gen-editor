@@ -106,7 +106,7 @@ impl ShapedMarker {
                     end: 1,
                     ..last.clone()
                 };
-                measure_text(cfg.fonts, " ", 0, &[blank], cfg.base_direction, &[])
+                measure_text(cfg.fonts, " ", 0, &[blank], cfg.base_direction, &[], None)
             }
             _ => 0.0,
         };

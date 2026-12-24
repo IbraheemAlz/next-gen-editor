@@ -40,6 +40,7 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
         underline,
         strike,
         bg_color,
+        highlight,
         font_family,
         font_family_cs,
         // A name: what the style gives the text is hashed resolved, where
@@ -50,16 +51,18 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
         vert_align,
         vanish,
         advanced,
+        rtl,
         raw_font_family,
         font_theme,
         // The only layout read of the grab bag is `forces_complex_script()`
-        // (the `<w:rtl/>` / `<w:cs/>` routing flag), hashed below.
+        // (`<w:cs/>`), hashed below.
         grab_bag: _,
         font_bindings,
         color_theme,
-        // Only decides hyphenation, which the key mixes in through the
-        // resolved hyphenatable ranges (and the hyphenator identity).
-        lang: _,
+        // `w:val` only decides hyphenation, which the key mixes in through
+        // the resolved hyphenatable ranges (and the hyphenator identity);
+        // `w:bidi` the order of the numbers in right-to-left text too.
+        lang,
     } = style;
     font_size.map(f32::to_bits).hash(h);
     font_size_cs.map(f32::to_bits).hash(h);
@@ -71,6 +74,7 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
     underline.hash(h);
     strike.hash(h);
     bg_color.hash(h);
+    highlight.hash(h);
     font_family.hash(h);
     font_family_cs.hash(h);
     caps.hash(h);
@@ -78,6 +82,8 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
     vert_align.as_ref().map(std::mem::discriminant).hash(h);
     vanish.hash(h);
     advanced.hash(h);
+    rtl.hash(h);
+    lang.as_deref().and_then(|l| l.bidi.as_deref()).hash(h);
     raw_font_family.hash(h);
     font_theme.hash(h);
     font_bindings.hash(h);
@@ -354,6 +360,8 @@ pub(crate) fn paragraph_layout_key(
         tab_stops: _,
         // See `Paragraph::list_item` above.
         list_item: _,
+        // … but for the colour text without one takes on it
+        // (`StyleContext::automatic_color`, below).
         shading: _,
         shading_pattern: _,
         grab_bag: _,
@@ -477,11 +485,15 @@ pub(crate) fn paragraph_layout_key(
         // paragraph's `props`.
         table_styles: _,
         para_defaults: _,
+        // Issue #1019 — with the paragraph's shading: hashed below as the
+        // colour of its automatic text.
+        ground: _,
         charts,
         // Part of `StyleContext::break_rules`, hashed below.
         measuring: _,
     } = sctx;
     theme_key.hash(&mut h);
+    sctx.automatic_color(para).hash(&mut h);
     /* Issue #639 — the document's automatic tab grid (`scale` is hashed
     below). */
     sctx.default_tab_twips().hash(&mut h);
