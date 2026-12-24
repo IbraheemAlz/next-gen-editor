@@ -270,12 +270,20 @@ pub struct ImageRect {
     pub floating: bool,
     /// Issue #69 — top-left corner of the reference frame the float's
     /// offsets are measured from, in the same absolute device-px space as
-    /// `rect` (`0.0` for inline images and `simplePos` floats, whose frame
-    /// is the page corner). The shell turns a dragged rect back into
-    /// frame-relative EMU offsets with the pure ratio `width_emu / rect.w`
-    /// — zoom / DPR independent, like the resize handles.
+    /// `rect` (`0.0` for `simplePos` floats, whose frame is the page
+    /// corner). The shell turns a dragged rect back into frame-relative EMU
+    /// offsets with the pure ratio `width_emu / rect.w` — zoom / DPR
+    /// independent, like the resize handles. Issue #137 — of a picture in
+    /// the line of text: the frame it gets when it is made floating, its
+    /// column's left edge and its paragraph's top.
     pub frame_x: f32,
     pub frame_y: f32,
+    /// Issue #137 — `Command::SetImageWrap` can take the object out of the
+    /// line of text here, or put it there. `false` in a footnote or endnote
+    /// (in Word too), in a table inside a table (issue #1100) and for a
+    /// horizontal line.
+    #[serde(default)]
+    pub can_float: bool,
     /// Issue #853 — the floating picture stands at an ALIGNMENT on that axis
     /// ("centred on the page"), not at a distance: a crop or a resize leaves
     /// it aligned, a drag or a typed distance places it.
@@ -284,7 +292,7 @@ pub struct ImageRect {
     #[serde(default)]
     pub aligned_v: bool,
     /// Issue #82 — the floating image's text-wrap mode (`None` for an
-    /// inline image, which flows with the text). Drives the wrap picker's
+    /// inline image, which flows with the text). Drives the wrap menu's
     /// checked state; changed through `Command::SetImageWrap`.
     #[serde(default)]
     pub wrap: Option<ImageWrapMode>,
@@ -415,9 +423,10 @@ pub struct TextBoxHop {
     pub at: u32,
 }
 
-/// Issue #82 — the user-facing text-wrap modes of a floating image, as
-/// Word's "Wrap Text" menu names them. `BehindText` / `InFrontOfText` are
-/// both `<wp:wrapNone/>`, told apart by `behindDoc`.
+/// Issue #82 — how a picture goes with the text, as Word's "Wrap Text" menu
+/// names it. `BehindText` / `InFrontOfText` are both `<wp:wrapNone/>`, told
+/// apart by `behindDoc`; `Inline` (issue #137) is a picture in the line of
+/// text, every other one floats.
 #[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[serde(rename_all = "snake_case")]
@@ -428,6 +437,7 @@ pub enum ImageWrapMode {
     TopAndBottom,
     BehindText,
     InFrontOfText,
+    Inline,
 }
 
 /// Document container format.
@@ -442,7 +452,7 @@ pub enum DocFormat {
 }
 
 /// 8-bit-per-channel RGBA color.
-#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug)]
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub struct Color {
     pub r: u8,

@@ -109,7 +109,7 @@ fn an_object_never_breaks_inside() {
     let long = omml::run("a+b+c+d+e+f");
     for fonts in stacks() {
         for object in [
-            omml::delimited("(", ")", &[long.clone()]),
+            omml::delimited("(", ")", std::slice::from_ref(&long)),
             omml::fraction("bar", &long, &omml::run("2")),
             omml::run("abcdefghijk"),
         ] {

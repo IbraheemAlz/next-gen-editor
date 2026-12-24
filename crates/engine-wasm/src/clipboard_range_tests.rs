@@ -446,7 +446,9 @@ fn a_selection_into_a_nested_table_copies_both_levels() {
         shape(&got.html_blocks()),
         concat!(
             r#"["A" | ["N1" | "N2" / "N3" | "N4"], "after" / "#,
-            r#""before", ["M1" | "M2" / "M3" | "M4"] | ["O1" | "O2"]]"#
+            /* The nested table was all of its cell the selection covered:
+            a paragraph closes the cell, as every cell. */
+            r#""before", ["M1" | "M2" / "M3" | "M4"], "" | ["O1" | "O2"], ""]"#
         )
     );
     select(
@@ -580,8 +582,9 @@ fn body_text_and_rows_cut_and_pasted_back_lose_nothing() {
     );
 }
 
-/// A rectangle pastes as a table of its size: between paragraphs, inside
-/// one (split around it), and nested in a cell.
+/// A rectangle pastes as a table of its size between paragraphs and inside
+/// one (split around it); in a table its cells overwrite those they land on
+/// (issue #833).
 #[test]
 fn a_rectangle_pastes_as_a_table_of_its_size() {
     let rect = r#"["b1" | "c1" / "b2" | "c2"]"#;
@@ -615,10 +618,8 @@ fn a_rectangle_pastes_as_a_table_of_its_size() {
         "two tables never become adjacent"
     );
     assert_eq!(
-        put(&mut e, pos(vec![b(1), c(2, 2), b(0)], 2)),
-        format!(
-            r#""Before", ["a1" | "b1" | "c1" / "a2" | "b2" | "c2" / "a3" | "b3" | "c3", {rect}, ""], "After""#
-        )
+        put(&mut e, pos(vec![b(1), c(1, 1), b(0)], 2)),
+        r#""Before", ["a1" | "b1" | "c1" / "a2" | "b1" | "c1" / "a3" | "b2" | "c2"], "After""#
     );
 }
 

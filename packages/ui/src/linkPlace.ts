@@ -19,7 +19,7 @@ export const pageOf = (target: EventTarget | null): HTMLElement | undefined =>
 export function linkBox(
     state: EditorState,
     on: HTMLElement,
-    link: LinkInfo | undefined,
+    link: Pick<LinkInfo, 'rect'> | undefined,
 ): LinkBox | undefined {
     if (link?.rect === undefined) return undefined;
     const idx = Number(on.dataset['pageIndex']);

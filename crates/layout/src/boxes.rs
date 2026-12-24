@@ -577,19 +577,41 @@ pub enum FloatAnchorRef {
     },
     /// A paragraph inside the page's header band: `band.blocks[block]`,
     /// which is the header part's block `block` (issue #573 — the active
-    /// part's floating pictures are addressed story-rooted by it).
-    Header { block: usize },
-    /// A paragraph inside the page's footer band (`block` as for
-    /// [`Self::Header`]).
-    Footer { block: usize },
+    /// part's floating pictures are addressed story-rooted by it), or one
+    /// in a cell of the table that stands there (issue #137).
+    Header {
+        block: usize,
+        cell: Option<CellAnchorRef>,
+    },
+    /// The same for the page's footer band.
+    Footer {
+        block: usize,
+        cell: Option<CellAnchorRef>,
+    },
+}
+
+impl FloatAnchorRef {
+    /// The block of the page or band the anchor stands in, and the cell when
+    /// that is a table.
+    pub fn place(&self) -> (usize, Option<CellAnchorRef>) {
+        match *self {
+            Self::Body { block, cell }
+            | Self::Header { block, cell }
+            | Self::Footer { block, cell } => (block, cell),
+        }
+    }
 }
 
 /// Issue #69 — table-cell coordinates of a float anchored inside a cell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CellAnchorRef {
+    /// `rows[row].cells[col].content[inner]` of the laid-out table.
     pub row: usize,
     pub col: usize,
     pub inner: usize,
+    /// The same paragraph in the document: `(row, cell, block)`. A table cut
+    /// by a page end counts its rows anew, and a cut cell its content.
+    pub source: (u32, u32, u32),
 }
 
 /// Issue #69 — one positioned floating object on a page. `origin` is
@@ -1376,6 +1398,10 @@ pub struct TableRowBox {
     /// Issue #47 — the row itself is a tracked change (inserted, deleted), so
     /// all of its lines count as changed ([`crate::change_bars`]).
     pub changed: bool,
+    /// Issue #131 — a header row's copy on top of a later part of its table.
+    /// It shows the marks of its notes again; the notes stand once, where the
+    /// row itself is.
+    pub repeated: bool,
 }
 
 /// Issue #877 — the space around a cell's own box, inside its place in the

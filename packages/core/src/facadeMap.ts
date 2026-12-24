@@ -124,6 +124,7 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     SET_IMAGE_ALT_TEXT: 'setImageAltText',
     INSERT_EQUATION: 'insertEquation',
     SET_EQUATION_LAYOUT: 'setEquationLayout',
+    GO_TO_NOTE: 'goToNote',
     DELETE_TABLE: 'deleteTable',
     INSERT_ROW: 'insertRow',
     DELETE_ROW: 'deleteRow',
@@ -216,6 +217,9 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     DISTRIBUTE_TABLE: 'distributeTable',
     AUTO_FIT_TABLE: 'autoFitTable',
     SORT_TABLE: 'sortTable',
+    DELETE_TABLE_SELECTION: 'deleteTableSelection',
+    SORT_PARAGRAPHS: 'sortParagraphs',
+    GET_TEXT_FIELDS: 'getTextFields',
     /* ---- Review: views and steps (#47 / #67) ---------------------------- */
     SET_MARKUP_VIEW: 'setMarkupView',
     GO_TO_CHANGE: 'goToChange',
@@ -371,6 +375,9 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         distributeTable: ['DISTRIBUTE_TABLE'],
         autoFitTable: ['AUTO_FIT_TABLE'],
         sortTable: ['SORT_TABLE'],
+        deleteTableSelection: ['DELETE_TABLE_SELECTION'],
+        sortParagraphs: ['SORT_PARAGRAPHS'],
+        getTextFields: ['GET_TEXT_FIELDS'],
         setMarkupView: ['SET_MARKUP_VIEW'],
         goToChange: ['GO_TO_CHANGE'],
         resolveSelectedChanges: ['RESOLVE_SELECTED_CHANGES'],
@@ -399,4 +406,5 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         pastePlain: ['PASTE_PLAIN'],
         pasteHtml: ['PASTE_HTML'],
         raw: 'raw',
+        goToNote: ['GO_TO_NOTE'],
     };

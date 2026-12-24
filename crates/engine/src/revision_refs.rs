@@ -373,6 +373,32 @@ fn items_deep(blocks: Vec<&Block>) -> Vec<Item<'_>> {
     out
 }
 
+/// Every paragraph of row `row` of the table at `table` of `story` that shows,
+/// nested tables included, with its path.
+pub(crate) fn row_paragraphs<'a>(
+    story: &'a DocumentTree,
+    table: &BlockPath,
+    row: u32,
+) -> Vec<(BlockPath, &'a Paragraph)> {
+    let rows = story.table_at_path(table).map(|t| &t.rows);
+    let cells = rows.and_then(|r| r.get(row as usize)).map(|r| &r.cells);
+    let mut out = Vec::new();
+    for (col, cell) in cells.into_iter().flatten().enumerate() {
+        if cell.props.v_merge == crate::VMergeRole::Continue {
+            continue;
+        }
+        let mut steps = table.steps.clone();
+        let col = col as u32;
+        steps.push(PathStep::Cell { row, col });
+        items_in(cell.blocks.iter(), &mut steps, 1, &mut out);
+    }
+    let paragraphs = out.into_iter().filter_map(|item| match item {
+        Item::Paragraph(path, p) => Some((path, p)),
+        Item::Row(..) => None,
+    });
+    paragraphs.collect()
+}
+
 fn items_in<'a>(
     blocks: impl Iterator<Item = &'a Block>,
     steps: &mut Vec<PathStep>,

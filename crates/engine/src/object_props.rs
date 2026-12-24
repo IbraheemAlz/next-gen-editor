@@ -299,7 +299,7 @@ impl<'a> Edits<'a> {
     }
 
     fn apply(mut self) -> Vec<u8> {
-        self.list.sort_by_key(|(at, _)| (at.start, at.end));
+        crate::sort::by_key(&mut self.list, |(at, _)| (at.start, at.end));
         let mut out = Vec::with_capacity(self.xml.len() + 256);
         let mut done = 0;
         for (at, new) in &self.list {
@@ -516,6 +516,15 @@ impl InlineObject {
             (None, None) => Some(says.write(STOCK_DOC_PR.as_bytes())),
         };
         anchor.doc_pr_xml = copy.map(|x| String::from_utf8_lossy(&x).into_owned());
+    }
+
+    /// The copy of its `<wp:docPr>` a floating object holds beside its markup
+    /// ([`FloatAnchor::doc_pr_xml`](crate::FloatAnchor::doc_pr_xml)); `None`
+    /// when it says nothing about itself.
+    pub(crate) fn doc_pr_for_anchor(&self) -> Option<String> {
+        let own = self.own_doc_pr(self.source_xml.as_deref()).is_some();
+        let says = own || self.alt_text().is_some_and(|a| !a.text.is_empty());
+        says.then(|| self.doc_pr_xml().into_owned())
     }
 
     /// The `<wp:docPr>` of the drawing a writer makes for this picture: its

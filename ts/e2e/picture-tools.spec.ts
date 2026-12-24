@@ -22,9 +22,9 @@ import {
 } from './helpers/framed-pictures';
 import {
     UNFRAMED,
-    bar,
     cropLayer,
     handle,
+    layoutOptions,
     middle,
     pull,
     share,
@@ -34,9 +34,9 @@ import {
 } from './helpers/picture-tools';
 
 /* Issue #853 — crop, turn, mirror, "Size and Position" and Reset of a
- * picture, through the real mouse and keyboard: the bar above the picture,
- * the black crop handles, the rotation handle, the arrow keys. Every tool is
- * one undo step, and undoing it gives back exactly what was there.
+ * picture, through the real mouse and keyboard: the ribbon's Picture tab, the
+ * black crop handles, the rotation handle, the arrow keys. Every tool is one
+ * undo step, and undoing it gives back exactly what was there.
  *
  * What is checked: the engine's picture rects, the pixels the worker painted
  * (`probePagePixels`), the DOM of the crop overlay, and the saved package. */
@@ -71,7 +71,7 @@ test('Crop: a black handle dragged inward, Enter keeps it, one undo gives the pi
     const [w, h] = [before[0]!.rect.w / dpr, before[0]!.rect.h / dpr];
     await select(page, 0);
     await startCrop(page);
-    await expect(tool(page, 'Crop')).toHaveAttribute('aria-pressed', 'true');
+    await expect(await tool(page, 'Crop')).toHaveAttribute('aria-pressed', 'true');
     await expect(page.locator('.image-handles'), 'the resize handles make room').toHaveCount(0);
     await expect(page.locator('.image-crop__handle')).toHaveCount(8);
 
@@ -172,7 +172,7 @@ test('typing ends a crop and then types; a tool ends it and does its work, a ste
     await select(page, 0);
     await startCrop(page);
     await pull(page, handle('e'), -48, 0);
-    await tool(page, 'Rotate right 90°').click();
+    await (await tool(page, 'Rotate right 90°')).click();
     await expect(cropLayer(page)).toHaveCount(0);
     await expect.poll(async () => (await framed(page))[0]!.rotation_deg).toBe(90);
     expect((await framed(page))[0]!.framing?.crop_right ?? 0).toBeGreaterThan(20_000);
@@ -317,7 +317,7 @@ test('the rotation handle turns the picture, with Shift in steps of 15°', async
     const to = towards(40, 200);
     await page.mouse.move(knob.x + to.x, knob.y + to.y, { steps: 6 });
     await expect(page.locator('.image-angle')).toHaveText('40°');
-    await expect(bar(page)).toHaveCount(0);
+    await expect(layoutOptions(page)).toHaveCount(0);
     expect(state(await framed(page)), 'nothing is written yet').toEqual(state(before));
     await page.mouse.up();
     await expect.poll(async () => (await framed(page))[0]!.rotation_deg).toBe(40);
@@ -341,7 +341,7 @@ test('the rotation handle turns the picture, with Shift in steps of 15°', async
     await undoesTo(page, before);
 });
 
-test('Rotate and Flip: repeated clicks hit, turned pictures mirror as they are seen', async ({
+test('Rotate and Flip: one after the other, turned pictures mirror as they are seen', async ({
     page,
 }) => {
     test.setTimeout(60_000);
@@ -349,15 +349,11 @@ test('Rotate and Flip: repeated clicks hit, turned pictures mirror as they are s
     const before = await framed(page);
     await select(page, 0);
 
-    /* Three clicks without moving the mouse: the bar stays under it. */
-    const p = await tool(page, 'Rotate right 90°').boundingBox();
-    await page.mouse.move(p!.x + p!.width / 2, p!.y + p!.height / 2);
     for (const deg of [90, 180, 270]) {
-        await page.mouse.down();
-        await page.mouse.up();
+        await (await tool(page, 'Rotate right 90°')).click();
         await expect.poll(async () => (await framed(page))[0]!.rotation_deg).toBe(deg);
     }
-    await tool(page, 'Rotate left 90°').click();
+    await (await tool(page, 'Rotate left 90°')).click();
     await expect.poll(async () => (await framed(page))[0]!.rotation_deg).toBe(180);
     for (const deg of [270, 180, 90]) {
         await page.keyboard.press('Control+z');
@@ -366,18 +362,18 @@ test('Rotate and Flip: repeated clicks hit, turned pictures mirror as they are s
     await undoesTo(page, before);
 
     /* Two clicks faster than the engine answers are half a turn. */
-    await page.evaluate(() => {
-        const b = document.querySelector<HTMLButtonElement>(
-            '.nge-picture-tools button[aria-label="Rotate right 90°"]',
-        )!;
-        b.click();
-        b.click();
+    await (await tool(page, 'Rotate')).evaluate((rotate: HTMLButtonElement) => {
+        for (let turn = 0; turn < 2; turn++) {
+            rotate.click();
+            /* The first row: Rotate right 90°. */
+            document.querySelector<HTMLButtonElement>('[role="menuitem"]')!.click();
+        }
     });
     await expect.poll(async () => (await framed(page))[0]!.rotation_deg).toBe(180);
     await page.keyboard.press('Control+z');
     await undoesTo(page, before);
 
-    await tool(page, 'Flip horizontal').click();
+    await (await tool(page, 'Flip horizontal')).click();
     await expectColours(page, 0, [
         [0.93, 0.15, GREEN, 'the corner square'],
         [0.25, 0.5, BLUE, 'the right half'],
@@ -385,7 +381,7 @@ test('Rotate and Flip: repeated clicks hit, turned pictures mirror as they are s
         [0.5, 0.94, YELLOW, 'the band'],
     ]);
     await undoesTo(page, before);
-    await tool(page, 'Flip vertical').click();
+    await (await tool(page, 'Flip vertical')).click();
     await expectColours(page, 0, [
         [0.07, 0.85, GREEN, 'the corner square'],
         [0.5, 0.06, YELLOW, 'the band'],
@@ -394,7 +390,7 @@ test('Rotate and Flip: repeated clicks hit, turned pictures mirror as they are s
 
     /* On its side the green corner is top right, the band on the left. */
     await select(page, 2);
-    await tool(page, 'Flip horizontal').click();
+    await (await tool(page, 'Flip horizontal')).click();
     const r = before[2]!.rect;
     const c = { x: r.x + r.w / 2, y: r.y + r.h / 2 };
     await expect
@@ -414,7 +410,7 @@ test('Reset gives the picture back as it came', async ({ page }) => {
     await openFixture(page);
     const before = await framed(page);
     await select(page, 1);
-    await tool(page, 'Reset').click();
+    await (await tool(page, 'Reset Picture')).click();
     /* 80 x 40 pixels at 96 dpi. */
     await expect
         .poll(async () => {
@@ -437,7 +433,7 @@ test('"Size and Position" changes the numbers that were edited, in one step', as
     const dialog = page.getByRole('dialog', { name: 'Size and Position' });
 
     /* Opened and confirmed: nothing. */
-    await tool(page, 'Size…').click();
+    await (await tool(page, 'Size and Position…')).click();
     await expect(dialog.getByLabel('Width (in)')).toHaveValue('2');
     await expect(dialog.getByLabel('Horizontal (in)')).toHaveCount(0);
     await dialog.getByRole('button', { name: 'OK' }).click();
@@ -445,7 +441,7 @@ test('"Size and Position" changes the numbers that were edited, in one step', as
     await settle(page);
     await expect(undoButton(page)).toBeDisabled();
 
-    await tool(page, 'Size…').click();
+    await (await tool(page, 'Size and Position…')).click();
     await dialog.getByLabel('Width (in)').fill('3');
     await page.keyboard.press('Tab');
     await expect(dialog.getByLabel('Height (in)'), 'the proportions are kept').toHaveValue('1.5');
@@ -461,7 +457,7 @@ test('"Size and Position" changes the numbers that were edited, in one step', as
 
     /* The floating one also has a place. */
     await select(page, 4);
-    await tool(page, 'Size…').click();
+    await (await tool(page, 'Size and Position…')).click();
     await dialog.getByLabel('Horizontal (in)').fill('1.25');
     await dialog.getByRole('button', { name: 'OK' }).click();
     await expect.poll(async () => (await framed(page))[4]!.rect.x).not.toBe(before[4]!.rect.x);
@@ -547,8 +543,8 @@ test('what was done is in the file, and the file shows the same picture again', 
     await startCrop(page);
     await pull(page, handle('e'), -48, 0);
     await page.keyboard.press('Enter');
-    await tool(page, 'Rotate right 90°').click();
-    await tool(page, 'Flip vertical').click();
+    await (await tool(page, 'Rotate right 90°')).click();
+    await (await tool(page, 'Flip vertical')).click();
     await expect
         .poll(async () => (await framed(page))[0]!.framing)
         .toMatchObject({ flip_v: true, rotation: 16_200_000 });

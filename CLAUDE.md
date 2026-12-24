@@ -94,6 +94,7 @@ Each file is loaded when a file it is about is read; read it yourself before you
 - `text-model.md`: Text, characters, styles, formatting commands
 - `equations.md`: Equations: typing, changing, their size and colour (issues #898 / #1027 / #899)
 - `lists-and-dates.md`: Lists, numbers, date fields
+- `tab-stops.md`: Tab stops of styles and paragraphs
 - `tables.md`: Tables
 - `files-and-pages.md`: File menu, printing, export notes, page setup, find
 - `accessibility.md`: The accessibility mirror
@@ -149,7 +150,7 @@ Each file is loaded when a file it is about is read; read it yourself before you
 - **Rich text** — `engine::Paragraph` carries `Vec<StyleRun>` style spans; `Command::ApplyFormatting` applies font-size + colour, plus bold/italic/underline **flags** stored on `SpanStyle` in Phase 4 (rendering of bold/italic faces + underline strokes was deferred at the time — shipped later, see "Where the deferred work landed" below).
 - **PDF export** (`format-pdf`, D3.7): box tree → single-page PDF, Y-axis inverted, full `Type0`/`CIDFontType2` font embedding. Not PDF/A-1b at the time — strict PDF/A-1b shipped later (D5.4, see below).
 - **DirtyTracker** (`render/dirty.rs`, D3.8): bounding-rect invalidation; `render_canvas2d` clips fills/strokes and culls off-region glyph runs (`put_image_data` ignores the canvas clip).
-- **Vello/WebGPU** is runtime-activated: the worker probes `detect_backend()` at INIT and boots `Engine::with_vello` when a WebGPU adapter is acquirable; Canvas2D is the fallback and the CI / golden-farm default (no GPU in dev/CI).
+- **Canvas2D is the renderer of every session** (issue #233). Vello/WebGPU runs only where somebody chose it (`EngineClient.setRenderer('vello')`, a dev surface: `INIT.probeGpu`), never because a browser offers WebGPU: it draws the first page only and no pictures. Headless Chrome has a software adapter for tests: `--enable-unsafe-webgpu --use-webgpu-adapter=swiftshader`.
 
 ## Phase 4 — headless UI shell
 
@@ -240,8 +241,7 @@ gate** the affordance. Three discipline rules, in priority order:
 
 1. **No silent dead buttons.** A button that dispatches into a
    `phase3_stub` / `Event::Error` path must render `disabled` with an
-   amber **"Engine pending"** badge (the live instance is `@nge/ui`
-   `ImageWrapPicker.tsx`; the snippet is in `.claude/rules/
+   amber **"Engine pending"** badge (the snippet is in `.claude/rules/
    sdk-architecture.md`). The badge element carries
    `data-nge-command="<WIRE_NAME>"` + `data-nge-pending-issue="<n>"`
    matching the command's `bridge::meta` status — `tools/parity`

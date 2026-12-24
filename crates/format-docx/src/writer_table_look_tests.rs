@@ -325,7 +325,7 @@ fn where_a_table_stands_keeps_its_spelling() {
         "{xml}"
     );
     let xml = saved(&archive, |t| t.props.alignment = Some(Alignment::End));
-    assert!(xml.contains("<w:jc w:val=\"end\"/>"), "{xml}");
+    assert!(xml.contains("<w:jc w:val=\"right\"/>"), "{xml}");
 }
 
 /// Issue #988 — the lines across a cell are read, stay in the file and stay

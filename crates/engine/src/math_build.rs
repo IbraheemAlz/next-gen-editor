@@ -1064,9 +1064,9 @@ impl Parser {
             object
                 .slots
                 .extend(sup.map(|row| Slot::new(MathArg::Sup, row)));
-            object
-                .slots
-                .sort_by_key(|s| (s.arg != MathArg::Base, s.arg == MathArg::Sup));
+            crate::sort::by_key(&mut object.slots, |s| {
+                (s.arg != MathArg::Base, s.arg == MathArg::Sup)
+            });
             return self.finish(*object);
         }
         let mut slots = vec![Slot::new(MathArg::Base, base)];

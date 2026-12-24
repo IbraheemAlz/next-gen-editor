@@ -71,7 +71,7 @@ fn text_boxes_in<'a>(blocks: &[&'a Block]) -> Vec<(BlockPath, u32, &'a [Block])>
             .iter()
             .filter(|io| matches!(io.kind, InlineKind::TextBox { .. }))
             .collect();
-        boxes.sort_by_key(|io| io.at);
+        crate::sort::by_key(&mut boxes, |io| io.at);
         for io in boxes {
             if let InlineKind::TextBox { story, .. } = &io.kind {
                 out.push((path.clone(), io.at, story.body.as_slice()));
@@ -209,7 +209,7 @@ impl DocumentTree {
             .collect();
         rest.sort_unstable_by_key(|a| a.id);
         out.extend(rest);
-        out.sort_by_key(|a| a.kind == NoteKind::Endnote);
+        crate::sort::by_key(&mut out, |a| a.kind == NoteKind::Endnote);
         out
     }
 
@@ -423,15 +423,19 @@ impl DocumentTree {
     /// empty part.
     pub fn with_copied_part(&self, header: bool, from: &str) -> (Self, String) {
         let parts = if header { &self.headers } else { &self.footers };
-        let blocks = match parts.get(from) {
-            Some(blocks) => forked_story(blocks.clone()),
-            None => vec![Block::Paragraph(self.new_paragraph())],
+        let (doc, blocks) = match parts.get(from) {
+            Some(blocks) => (self.clone(), forked_story(blocks.clone())),
+            None => {
+                let style = if header { "Header" } else { "Footer" };
+                let (doc, empty) = self.with_paragraph_styled(style);
+                (doc, vec![Block::Paragraph(empty)])
+            }
         };
-        let rid = self.fresh_hf_rid();
+        let rid = doc.fresh_hf_rid();
         let mut out = if header {
-            self.with_updated_header_part(&rid, blocks)
+            doc.with_updated_header_part(&rid, blocks)
         } else {
-            self.with_updated_footer_part(&rid, blocks)
+            doc.with_updated_footer_part(&rid, blocks)
         };
         out.hf_copied_from.insert(rid.clone(), from.to_owned());
         (out, rid)

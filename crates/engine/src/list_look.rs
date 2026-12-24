@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use text_pipeline::SymbolFont;
 
 use crate::numbering::{LvlDef, NumberingDefinitions};
+use crate::tab_stops::same_position;
 use crate::{FontFamily, Paragraph, SpanStyle, StyleCascade, TabStop};
 
 /// `<w:suff>` (§17.9.28): what stands between the number and the text.
@@ -166,12 +167,6 @@ impl Paragraph {
             Cow::Owned(own.iter().copied().chain(more).collect())
         }
     }
-}
-
-/// Two stops within a twentieth of a point of each other: the positions come
-/// from whole twips.
-fn same_position(a: &TabStop, b: &TabStop) -> bool {
-    (a.position_pt - b.position_pt).abs() < 0.05
 }
 
 #[cfg(test)]

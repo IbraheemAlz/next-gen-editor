@@ -36,7 +36,8 @@
 //! runs one pass with an empty plan, exactly the pre-#82 pipeline.
 
 use crate::boxes::{
-    FloatAnchorRef, FloatBox, LayoutBlock, LineSegment, PageBox, ParagraphBox, Point, WrapSide,
+    CellAnchorRef, FloatAnchorRef, FloatBox, LayoutBlock, LineSegment, PageBox, ParagraphBox,
+    Point, WrapSide,
 };
 use crate::watchdog::{BlockFingerprint, DegradeReason, DegradeStage, LayoutDegradation, Watchdog};
 use engine::WrapKind;
@@ -104,7 +105,7 @@ pub fn segments_for_band(
     if blocked.is_empty() {
         return vec![LineSegment { x0, x1 }];
     }
-    blocked.sort_by(|a, b| a.0.total_cmp(&b.0));
+    engine::sort::by(&mut blocked, |a, b| a.0.total_cmp(&b.0));
     let mut out = Vec::new();
     let mut cursor = x0;
     for (a, b) in blocked {
@@ -402,11 +403,28 @@ pub type FloatKey = (u32, u32);
 pub const HEADER_ANCHOR_ID: u32 = u32::MAX - 1;
 pub const FOOTER_ANCHOR_ID: u32 = u32::MAX - 2;
 
+/// The place of an anchor in its band as one number: its sentinel byte, and
+/// which paragraph of the band that byte is in (two logos in two cells both
+/// stand at byte 0).
+fn band_spot(block: usize, cell: Option<CellAnchorRef>, at: u32) -> u32 {
+    let cell = cell.map_or(0, |c| {
+        [c.row, c.col, c.inner]
+            .iter()
+            .fold(1u32, |n, &i| n.wrapping_mul(1_009).wrapping_add(i as u32))
+    });
+    at.wrapping_add((block as u32).wrapping_mul(0x9E37_79B1))
+        .wrapping_add(cell.wrapping_mul(0x85EB_CA77))
+}
+
 /// Resolve a float's [`FloatKey`] on its page.
 pub fn float_key(page: &PageBox, f: &FloatBox) -> Option<FloatKey> {
     let id = match f.anchor {
-        FloatAnchorRef::Header { .. } => HEADER_ANCHOR_ID,
-        FloatAnchorRef::Footer { .. } => FOOTER_ANCHOR_ID,
+        FloatAnchorRef::Header { block, cell } => {
+            return Some((HEADER_ANCHOR_ID, band_spot(block, cell, f.at)));
+        }
+        FloatAnchorRef::Footer { block, cell } => {
+            return Some((FOOTER_ANCHOR_ID, band_spot(block, cell, f.at)));
+        }
         FloatAnchorRef::Body { block, cell } => {
             let b = page.blocks.get(block)?;
             match (b, cell) {
@@ -544,7 +562,7 @@ fn float_positions(pages: &[PageBox]) -> Vec<(FloatKey, usize, f32)> {
             }
         }
     }
-    out.sort_by_key(|a| a.0);
+    engine::sort::by_key(&mut out, |a| a.0);
     out
 }
 
@@ -1384,9 +1402,15 @@ mod tests {
         let mut f = float_at(0.0, 0.0, 1.0, 1.0, wrap(WrapKind::Square));
         let pg = page(vec![para(42, 0.0, 16.0, 1)], vec![]);
         assert_eq!(float_key(&pg, &f), Some((42, 1)));
-        f.anchor = FloatAnchorRef::Header { block: 0 };
+        f.anchor = FloatAnchorRef::Header {
+            block: 0,
+            cell: None,
+        };
         assert_eq!(float_key(&pg, &f), Some((HEADER_ANCHOR_ID, 1)));
-        f.anchor = FloatAnchorRef::Footer { block: 0 };
+        f.anchor = FloatAnchorRef::Footer {
+            block: 0,
+            cell: None,
+        };
         assert_eq!(float_key(&pg, &f), Some((FOOTER_ANCHOR_ID, 1)));
         f.anchor = FloatAnchorRef::Body {
             block: 5,

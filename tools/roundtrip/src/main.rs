@@ -71,6 +71,7 @@ mod section_changes;
 mod sections_and_notes;
 mod settings_toggles;
 mod shapes;
+mod style_tabs;
 mod styles_patch;
 mod table_look;
 mod table_markup;
@@ -496,6 +497,7 @@ fn run_default() -> Result<()> {
     /* Step 265 — issue #853: a picture cropped, turned and mirrored. */
     picture_tools::run_picture_frame_roundtrip()?;
     picture_tools::run_alt_text_roundtrip()?;
+    picture_tools::run_picture_wrap_roundtrip()?;
     /* Steps 100 – 102 — issues #610 / #705 / #729: the binding gutter,
     uneven columns and the section direction set from the editor, a column
     count past Word's limit. */
@@ -584,6 +586,10 @@ fn run_default() -> Result<()> {
 
     /* Step 317 — issues #1050 / #1051: page numbers. */
     page_numbers::run_page_numbers_roundtrip()?;
+    /* Step 323 — issue #1073: tab stops in the styles. */
+    style_tabs::run_style_tabs_roundtrip()?;
+    /* Step 324 — issue #1080: a section's vertical alignment. */
+    page_setup::run_vertical_alignment_roundtrip()?;
     /* Step 220 — issue #862: content controls and their values. */
     content_controls::run_content_controls_roundtrip()?;
 
@@ -5966,8 +5972,8 @@ fn jc_tblind_table(tbl_pr: &str, a: &str, b: &str) -> String {
 /// the writer's canonical shape (CT_TblPrBase order: tblW, jc, tblInd,
 /// tblLayout) so a regenerated table is byte-identical to its source.
 const JC_TBLIND_CENTER: &str = r#"<w:tblPr><w:tblW w:w="4000" w:type="dxa"/><w:jc w:val="center"/><w:tblLayout w:type="fixed"/></w:tblPr>"#;
-const JC_TBLIND_END: &str = r#"<w:tblPr><w:tblW w:w="4000" w:type="dxa"/><w:jc w:val="end"/><w:tblLayout w:type="fixed"/></w:tblPr>"#;
-const JC_TBLIND_INDENT: &str = r#"<w:tblPr><w:tblW w:w="4000" w:type="dxa"/><w:jc w:val="start"/><w:tblInd w:w="720" w:type="dxa"/><w:tblLayout w:type="fixed"/></w:tblPr>"#;
+const JC_TBLIND_END: &str = r#"<w:tblPr><w:tblW w:w="4000" w:type="dxa"/><w:jc w:val="right"/><w:tblLayout w:type="fixed"/></w:tblPr>"#;
+const JC_TBLIND_INDENT: &str = r#"<w:tblPr><w:tblW w:w="4000" w:type="dxa"/><w:jc w:val="left"/><w:tblInd w:w="720" w:type="dxa"/><w:tblLayout w:type="fixed"/></w:tblPr>"#;
 
 /// Issue #173 fixture: a centred, an end-aligned and a start-aligned +
 /// 720-twip-indented fixed-width table, separated by paragraphs (Word

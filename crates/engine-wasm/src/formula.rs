@@ -26,11 +26,10 @@ pub(crate) fn want_face() {
     FACE_WANTED.set(true);
 }
 
-/// `formula`, which stands at byte `at` of `para`, laid out `max_width` wide.
+/// A formula and the byte of `para` it stands at, laid out `max_width` wide.
 #[inline(never)]
 pub(crate) fn set_formula(
-    formula: &engine::math::MathFormula,
-    at: u32,
+    (formula, at): (&engine::math::MathFormula, u32),
     para: &engine::Paragraph,
     fonts: &FontStack,
     cfg: &RenderConfig,

@@ -24,9 +24,16 @@ paths:
 - **`width_emu` / `height_emu` are the frame BEFORE it is turned** (`<wp:extent>`); mirror first, then turn
   clockwise. What a turned picture covers is computed where it is needed (`render.md`, "Picture frames").
 - **One command per look, addressed like `ResizeImage`** (`path` + `at` + `story`): `SetImageFraming` crops, turns,
-  mirrors, sizes and places in ONE undo step, `SetImageAltText` describes. The way in is `resolve_story_image` +
-  `commit_image_edit` (`picture_commands.rs`): body, cells, headers, footers, notes, text boxes; nothing changed =
-  no step; no picture there = `NoSuchTarget`. What a crop leaves of a picture stays where it was.
+  mirrors, sizes and places in ONE undo step, `SetImageAltText` describes, `SetImageWrap` lets the text run round it.
+  The way in is `resolve_story_image` + `commit_image_edit` (`picture_commands.rs`): body, cells, headers, footers,
+  notes, text boxes; nothing changed = no step; no picture there = `NoSuchTarget`. What a crop leaves of a picture
+  stays where it was.
+- **In line <-> floating is `SetImageWrap`** (#137). Lifted, it stays where it STANDS: anchor = its place in the text,
+  distances from its column and paragraph, measured in the layout (`ImageRect.frame_x / frame_y` are that corner for
+  one in the line too) and corrected in the same step when its paragraph moved (`hold_picture_at`: a footer); the
+  journal carries them (`place`). Not in a note (as in Word) nor in a table in a table (#1100): `ImageRect.can_float`.
+- **The tools stand on the ribbon's Picture / Shape tab** (`PictureTabTools.tsx`, no props: `pictureToolsFor`), and
+  ONE button stands at the object, "Layout options". Whatever is pressed but `[data-nge-crop]` ends a crop first.
 - **Putting pictures in is typing** (`picture_insert.rs`): `InsertImage` without `at` goes where the ENGINE's caret
   is, in place of a selection, in any story, recorded in review mode; `more` = further ones, one step for all.
   Too many or too heavy: refused as a whole (`MAX_PICTURES`, `MAX_DOCUMENT_PICTURES`).
@@ -46,7 +53,7 @@ paths:
   pointer (`picture-drop.ts` `wayTo`: a header being edited gives way to the text that was dropped on).
 - **Crop mode is the shell's** (`picture-crop-mode.ts`, `CropOverlay`): the engine hears of it once, when it ends.
 - **The arrows move a floating picture** (`image-keys.ts` `nudge`); a held key is one undo step (`undo_burst.rs`).
-- Roundtrip steps 265 (framing), 267 (description). e2e: `picture-{tools,places,alt-text,drop}`.
+- Roundtrip steps 265 (framing), 267 (description), 268 (wrap). e2e: `picture-{tools,places,wrap,alt-text,drop}`.
 
 ## Rules that stood in CLAUDE.md until 2026-12-24
 

@@ -8,7 +8,9 @@
 //! you want to copy text and paragraph formatting, select an entire
 //! paragraph, including the paragraph mark") — that paragraph's style, its
 //! direct properties, its list and its mark. A bare caret copies the
-//! formatting typing there would produce, never the paragraph's.
+//! formatting typing there would produce and its whole paragraph's (Word for
+//! the web and Google Docs, measured 2026-12-24); a selected word copies its
+//! letters' alone.
 //!
 //! Both halves come from ONE paragraph, the first one a reader sees selected:
 //! an empty one gives its mark's formatting, not the next one's text, and one
@@ -53,8 +55,8 @@ pub struct CopiedFormat {
 }
 
 impl CopiedFormat {
-    /// Does it carry paragraph formatting (a paragraph was copied whole),
-    /// so that painting changes the paragraphs it touches?
+    /// Does it carry paragraph formatting (a paragraph was copied whole, or
+    /// from a bare caret), so that painting changes the paragraphs it touches?
     pub fn has_paragraph(&self) -> bool {
         self.paragraph.is_some()
     }
@@ -258,6 +260,26 @@ impl DocumentTree {
         }
     }
 
+    /// The paragraph `para` at `path` as the painter carries it.
+    fn copied_paragraph(
+        &self,
+        path: &BlockPath,
+        para: &Paragraph,
+        defaults: &SpanStyle,
+    ) -> Box<CopiedParagraph> {
+        let mut props = para.direct_overrides.clone();
+        props.change = None;
+        props.list_item = para.direct_list_binding();
+        let look = paragraph_look_fragments(&props.grab_bag);
+        props.grab_bag = (!look.is_empty()).then(|| Box::new(crate::GrabBag { fragments: look }));
+        let mark = para.mark_style.as_deref().cloned().unwrap_or_default();
+        Box::new(CopiedParagraph {
+            style_id: para.style_id.clone(),
+            props,
+            mark: self.copied_text(path, para, mark, defaults),
+        })
+    }
+
     /// Issue #847 — the formatting of the selection `targets` (module docs):
     /// of its source paragraph's first selected character that shows and is
     /// no object, else of that paragraph's mark. `defaults`: what layout
@@ -289,29 +311,21 @@ impl DocumentTree {
             .char_indices()
             .map(|(i, _)| lo + i as u32)
             .find(|&at| !skipped.iter().any(|&(a, b)| a <= at && at < b));
-        let mark = para.mark_style.as_deref().cloned().unwrap_or_default();
-        let own = first.map_or_else(|| mark.clone(), |at| para.style_at(at));
+        let own = first.map_or_else(
+            || para.mark_style.as_deref().cloned().unwrap_or_default(),
+            |at| para.style_at(at),
+        );
         Some(CopiedFormat {
             text: self.copied_text(&from.path, para, own, defaults),
-            paragraph: from.includes_paragraph(para).then(|| {
-                let mut props = para.direct_overrides.clone();
-                props.change = None;
-                props.list_item = para.direct_list_binding();
-                let look = paragraph_look_fragments(&props.grab_bag);
-                props.grab_bag =
-                    (!look.is_empty()).then(|| Box::new(crate::GrabBag { fragments: look }));
-                Box::new(CopiedParagraph {
-                    style_id: para.style_id.clone(),
-                    props,
-                    mark: self.copied_text(&from.path, para, mark, defaults),
-                })
-            }),
+            paragraph: from
+                .includes_paragraph(para)
+                .then(|| self.copied_paragraph(&from.path, para, defaults)),
         })
     }
 
     /// Issue #847 — the formatting a bare caret at `at` copies: `own`, the
     /// run formatting typing there produces (the caller overlays armed
-    /// formatting on [`Paragraph::typing_style_at`]).
+    /// formatting on [`Paragraph::typing_style_at`]), and its paragraph's.
     pub fn copy_caret_formatting(
         &self,
         at: &LogicalPos,
@@ -321,7 +335,7 @@ impl DocumentTree {
         let para = self.paragraph_at_path(&at.path)?;
         Some(CopiedFormat {
             text: self.copied_text(&at.path, para, own, defaults),
-            paragraph: None,
+            paragraph: Some(self.copied_paragraph(&at.path, para, defaults)),
         })
     }
 

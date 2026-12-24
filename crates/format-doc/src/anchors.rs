@@ -103,7 +103,7 @@ impl Anchors {
         ] {
             report.add(class, u32::from(read.is_err()));
         }
-        anchors.marks.sort_by_key(|m| (m.cp, m.rank));
+        engine::sort::by_key(&mut anchors.marks, |m| (m.cp, m.rank));
         anchors
     }
 
@@ -176,7 +176,7 @@ impl Anchors {
                 });
             }
         }
-        notes.sort_by_key(|n| n.cp);
+        engine::sort::by_key(&mut notes, |n| n.cp);
         for (i, note) in notes.iter().enumerate().filter(|(_, n)| n.custom) {
             self.mark(note.cp, Rank::Note, What::CustomNote(i));
         }
@@ -355,7 +355,7 @@ fn commented_text(table: &[u8], fib: &Fib) -> Result<HashMap<u32, Range<u32>>, D
 }
 
 /// A `DTTM` (2.9.65) as `w:date` spells it; `None` when it says nothing.
-fn date(dttm: u32) -> Option<String> {
+pub(crate) fn date(dttm: u32) -> Option<String> {
     let bits = |from: u32, n: u32| dttm >> from & ((1 << n) - 1);
     let (minute, hour, day, month) = (bits(0, 6), bits(6, 5), bits(11, 5), bits(16, 4));
     let year = 1900 + bits(20, 9);

@@ -428,6 +428,9 @@ impl CommandMeta {
         CommandMeta { text, ..self }
     }
 
+    /// Every command does all it says now; the next one that does not says so
+    /// with this.
+    #[allow(dead_code)]
     const fn partial(self, issue: u32) -> Self {
         CommandMeta {
             status: CommandStatus::Partial { issue },
@@ -556,7 +559,7 @@ command_meta! {
     MoveImage { .. } => M::FORMAT ; (),
     // Issue #137 — an inline picture has no wrap mode until inline →
     // floating conversion ships (ImageWrapPicker's "Engine pending" badge).
-    SetImageWrap { .. } => M::FORMAT.partial(137) ; (),
+    SetImageWrap { .. } => M::FORMAT.journal_resolved() ; (),
     SetSelection { .. } => M::SELECT ; (),
     ExtendSelection { .. } => M::SELECT ; (),
     // Issue #387 — Word / Docs keep the view on Ctrl+A.
@@ -606,7 +609,7 @@ command_meta! {
     SetParagraphAlign { .. } => M::FORMAT ; (),
     SetParagraphDirection { .. } => M::FORMAT ; (),
     // ---- Backlog sprint 7 ------------------------------------------------------
-    PasteHtml { .. } => M::EDIT.body_only().protection(P::Text) ; (html: T::Exempt("repaired by the HTML parser (engine::html), not here")),
+    PasteHtml { .. } => M::EDIT.protection(P::Text) ; (html: T::Exempt("repaired by the HTML parser (engine::html), not here")),
     // ---- Phase 5 PR 3 — tables ------------------------------------------------
     InsertTable { .. } => M::EDIT ; (),
     DeleteTable { .. } => M::EDIT ; (),
@@ -788,6 +791,13 @@ command_meta! {
     // Issue #898.
     InsertEquation { .. } => M::EDIT.inserts() ; (linear: T::Line),
     SetEquationLayout { .. } => M::FORMAT ; (),
+    // Issue #1064 - DeleteRow / DeleteColumn over the engine's live selection.
+    DeleteTableSelection { .. } => M::EDIT ; (),
+    // Issue #921 - over the live selection, like the row sort.
+    SortParagraphs { .. } => M::EDIT ; (),
+    GetTextFields { .. } => M::QUERY ; (),
+    // Issue #133 - the page of the note is the layout's: as for `GoToMatch`.
+    GoToNote => M::SELECT.journal_resolved() ; (),
 }
 
 impl CommandKind {
@@ -1078,7 +1088,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 172;
+    const EXPECTED_VARIANT_COUNT: usize = 176;
 
     #[test]
     fn command_meta_is_exhaustive() {
@@ -1316,6 +1326,7 @@ mod tests {
         assert_eq!(
             resolved,
             [
+                K::SetImageWrap,
                 K::MoveCaret,
                 K::PlaceCaretAtPoint,
                 K::ExtendSelectionToPoint,
@@ -1333,17 +1344,19 @@ mod tests {
                 K::InsertPageNumbers,
                 K::GoToChange,
                 K::ResolveSelectedChanges,
+                K::GoToNote,
             ],
             "a new layout-dependent command is journalled resolved (and the engine's \
              `journal_entry` knows its resolved form)"
         );
         for k in &resolved {
             let m = k.meta();
-            /* Issues #864 / #1050 — these carry what they read off the
+            /* Issues #864 / #1050 / #137 — these carry what they read off the
             layout; issue #47 — a decision the change it was about. */
             let carries = matches!(
                 k,
-                K::DistributeTable
+                K::SetImageWrap
+                    | K::DistributeTable
                     | K::AutoFitTable
                     | K::InsertPageNumbers
                     | K::ResolveSelectedChanges
