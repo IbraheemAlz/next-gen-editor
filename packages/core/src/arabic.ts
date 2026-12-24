@@ -439,6 +439,8 @@ export const ARABIC: Words = {
     'Moved to': 'تم النقل إلى',
     'Section formatted': 'تم تنسيق مقطع',
     'Table formatted': 'تم تنسيق جدول',
+    'Page {page}': 'الصفحة {page}',
+    'Page {page}, table row {row}': 'الصفحة {page}، الصف {row} من الجدول',
     'Paragraph formatted': 'تم تنسيق فقرة',
     'Paragraph split': 'تم تقسيم فقرة',
     'Paragraph mark formatted': 'تم تنسيق علامة فقرة',

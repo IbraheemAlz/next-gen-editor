@@ -90,8 +90,9 @@ pub fn render_canvas2d(
     /* Issue #169 — the active `PushClip` rects, intersected, so the images
     of text (which ignore the canvas clip) can be cut to them. A clip
     pushed under a transform needs no such help: text there is filled from
-    its outlines, which the canvas clips itself. */
-    let mut push_clips: Vec<Rect> = Vec::new();
+    its outlines, which the canvas clips itself. So is text inside an outline
+    (issue #869, `true`). */
+    let mut push_clips: Vec<(Rect, bool)> = Vec::new();
     /* The active transforms, each folded with the ones around it. */
     let mut transforms: Vec<Affine> = Vec::new();
     let mut painted = Painted::default();
@@ -106,8 +107,8 @@ pub fn render_canvas2d(
                     Some(t) => painted.add(t.transform_rect_bbox(*rect), None),
                     /* What a clip leaves of it: nothing else has its colour. */
                     None => {
-                        let shown = push_clips.last().map_or(*rect, |c| c.intersect(*rect));
-                        painted.add(shown, Some(paint_rgb(paint)));
+                        let (shown, cut) = within(&push_clips, *rect);
+                        painted.add(shown, (!cut).then(|| paint_rgb(paint)));
                     }
                 }
             }
@@ -145,6 +146,7 @@ pub fn render_canvas2d(
                     || crate::outline::use_outline(run.px_size)
                     || run.x_scale != 1.0
                     || !transforms.is_empty()
+                    || push_clips.last().is_some_and(|c| c.1)
                     || hit.area() > MAX_RUN_PX
                 {
                     for g in &run.glyphs {
@@ -169,9 +171,9 @@ pub fn render_canvas2d(
                     painted.add(bbox, None);
                     continue;
                 }
-                let within = push_clips.last().map_or(clip, |c| c.intersect(clip));
+                let (shown, _) = within(&push_clips, clip);
                 let rgb = paint_rgb(&run.paint);
-                if let Some(img) = merge_run(run, rgb, &font, atlas, within) {
+                if let Some(img) = merge_run(run, rgb, &font, atlas, shown) {
                     stamp.put(ctx, img, &mut painted)?;
                 }
             }
@@ -246,8 +248,19 @@ pub fn render_canvas2d(
                 ctx.begin_path();
                 ctx.rect(rect.x0, rect.y0, rect.width(), rect.height());
                 ctx.clip();
-                let top = push_clips.last().map_or(*rect, |c| c.intersect(*rect));
-                push_clips.push(top);
+                push_clips.push(within(&push_clips, *rect));
+            }
+            DisplayCmd::PushClipPath { item, at } => {
+                let (outline, bounds) = crate::path::clip_outline(item, *at);
+                ctx.save();
+                trace(ctx, &outline);
+                match crate::path::fill_rule(item) {
+                    peniko::Fill::NonZero => ctx.clip(),
+                    peniko::Fill::EvenOdd => {
+                        ctx.clip_with_canvas_winding_rule(web_sys::CanvasWindingRule::Evenodd);
+                    }
+                }
+                push_clips.push((within(&push_clips, bounds).0, true));
             }
             DisplayCmd::PopClip => {
                 push_clips.pop();
@@ -268,6 +281,13 @@ pub fn render_canvas2d(
 
     ctx.restore();
     Ok(())
+}
+
+/// What the innermost of `clips` leaves of `r`, and whether an outline cuts it.
+fn within(clips: &[(Rect, bool)], r: Rect) -> (Rect, bool) {
+    clips
+        .last()
+        .map_or((r, false), |(rect, cut)| (rect.intersect(r), *cut))
 }
 
 /// The canvas px `r` covers under the innermost of `transforms`.

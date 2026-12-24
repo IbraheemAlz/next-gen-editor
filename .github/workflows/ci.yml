@@ -447,6 +447,14 @@ jobs:
             exit 1
           fi
 
+      - name: Upload what the first paint showed on failure
+        if: ${{ !cancelled() && steps.first-paint.outcome == 'failure' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: first-paint-failure
+          path: ts/test-results
+          if-no-files-found: ignore
+
       # Issue #393 (resolves the open half of #322) — veraPDF on the runner,
       # so both pdf-validate steps run the REAL PDF/A conformance checks
       # instead of the structural-only fallback. The CLI is the official

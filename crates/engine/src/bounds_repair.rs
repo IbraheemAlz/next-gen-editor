@@ -49,9 +49,9 @@ use crate::{
     FloatAnchor, FloatOffset, HPosition, Indent, InlineKind, InlineObject, LineHeight,
     PageGeometry, PageNumType, ParaProperties, Paragraph, PropsChange, RowHeight, RowProperties,
     SectionProps, ShapeOutline, Spacing, SpanStyle, StyledRowProps, StyledTableProps, TabStop,
-    Table, TableCell, TableProperties, TableRow, TableStyle, TableStylePart, TextBoxStory,
-    TrackedProps, VPosition, border_bounds, font_size_bounds, page_decor::LineNumbering,
-    point_bounds,
+    Table, TableCell, TableOffset, TablePosition, TableProperties, TableRow, TableStyle,
+    TableStylePart, TextBoxStory, TextDistance, TrackedProps, VPosition, border_bounds,
+    font_size_bounds, page_decor::LineNumbering, point_bounds,
 };
 
 /// Word's largest drawing extent / offset (issue #459), in EMU.
@@ -533,6 +533,7 @@ fn repair_object<'a>(io: &'a mut InlineObject, children: &mut Vec<&'a mut Block>
         anchor,
         source_xml: _,
         drawing,
+        look,
     } = io;
     let mut n = anchor.as_deref_mut().map_or(0, repair_anchor);
     /* Issue #856 — its shapes, and the text they carry. */
@@ -543,6 +544,11 @@ fn repair_object<'a>(io: &'a mut InlineObject, children: &mut Vec<&'a mut Block>
             n += repair_text_box_story(story);
             children.extend(story.body.iter_mut());
         }
+    }
+    /* Issue #1338 — a picture's border and outline; it holds no text. */
+    if let Some(look) = look {
+        let look = std::sync::Arc::make_mut(look);
+        n += look.repair_bounds() + u32::from(look.text.take().is_some());
     }
     match kind {
         InlineKind::Image {
@@ -769,6 +775,35 @@ fn repair_change<T: TrackedProps>(
     repair_grid(&mut change.grid) + repair(&mut change.before)
 }
 
+/// Issue #185 — the place of a table beside the text.
+fn repair_position(position: &mut TablePosition) -> u32 {
+    let TablePosition {
+        h_anchor: _,
+        h,
+        v_anchor: _,
+        v,
+        from_text:
+            TextDistance {
+                left,
+                right,
+                top,
+                bottom,
+            },
+        apart: _,
+    } = position;
+    let offset = |at: &mut TableOffset| match at {
+        TableOffset::Twips(t) => clamp_i32(t, -MAX_TWIPS, MAX_TWIPS),
+        TableOffset::Align(_) => 0,
+    };
+    let distance = |t: &mut u32| {
+        let most = MAX_TWIPS as u32;
+        let over = *t > most;
+        *t = (*t).min(most);
+        u32::from(over)
+    };
+    offset(h) + offset(v) + [left, right, top, bottom].map(distance).iter().sum::<u32>()
+}
+
 fn repair_table_props(props: &mut TableProperties) -> u32 {
     let TableProperties {
         width,
@@ -790,11 +825,13 @@ fn repair_table_props(props: &mut TableProperties) -> u32 {
         look: _,
         row_band_size: _,
         col_band_size: _,
+        position,
         cell_spacing,
         change,
     } = props;
     border_bounds::repair_cell_borders(borders)
         + repair_width(width)
+        + position.as_mut().map_or(0, repair_position)
         + clamp_i32(indent_twips, -MAX_TWIPS, MAX_TWIPS)
         + repair_cell_margins(cell_margins)
         + repair_width(cell_spacing)
@@ -1209,6 +1246,7 @@ mod tests {
             anchor: Some(Box::new(anchor)),
             source_xml: None,
             drawing: None,
+            look: None,
         });
         host.inline_objects.push(InlineObject {
             at: 3,
@@ -1227,6 +1265,7 @@ mod tests {
             anchor: None,
             source_xml: None,
             drawing: None,
+            look: None,
         });
         let cell = TableCell {
             props: CellProperties {

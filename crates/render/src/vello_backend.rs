@@ -148,6 +148,12 @@ pub fn render_vello(
                 scene.push_layer(Fill::NonZero, peniko::Mix::Normal, 1.0, transform, rect);
                 clip_depth += 1;
             }
+            DisplayCmd::PushClipPath { item, at } => {
+                let (outline, _) = path::clip_outline(item, *at);
+                let rule = path::fill_rule(item);
+                scene.push_layer(rule, peniko::Mix::Normal, 1.0, transform, &outline);
+                clip_depth += 1;
+            }
             DisplayCmd::PopClip => {
                 if clip_depth > 0 {
                     clip_depth -= 1;

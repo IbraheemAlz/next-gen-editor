@@ -313,6 +313,8 @@ struct StyledList {
 /// headings the pages are counted under.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StyledTexts {
+    /// All the codes there are, and those that have an answer.
+    asked: Vec<StyleRef>,
     codes: Vec<Arc<StyleRef>>,
     lists: Vec<StyledList>,
     /// Those headings, by their level.
@@ -366,11 +368,12 @@ impl StyledTexts {
             Some((level, StyledList::read(doc, style, ids)))
         });
         let mut out = Self {
+            asked: band_codes(doc),
             codes: Vec::new(),
             lists: Vec::new(),
             chapters: chapters.collect(),
         };
-        for code in band_codes(doc) {
+        for code in out.asked.clone() {
             /* Where a header is, it is above everything. */
             if code.part == StyledPart::Position {
                 continue;
@@ -389,8 +392,8 @@ impl StyledTexts {
     }
 
     /// [`Self::of_pages`] of `doc`, which differs from the document these are
-    /// of in its blocks alone: the first `front` and the last `back` are the
-    /// same, and are not read again.
+    /// of in its blocks and in its headers alone: the first `front` and the
+    /// last `back` blocks are the same, and are not read again.
     pub fn of_changed(
         &self,
         doc: &DocumentTree,
@@ -406,7 +409,8 @@ impl StyledTexts {
             )
         };
         let levels = self.chapters.iter().map(|(level, _)| *level);
-        if self.codes.iter().any(far) || !levels.eq(chapter_levels(sections)) {
+        let same = levels.eq(chapter_levels(sections)) && band_codes(doc) == self.asked;
+        if !same || self.codes.iter().any(far) {
             return Self::of_pages(doc, sections);
         }
         let now = doc.blocks.len();

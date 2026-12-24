@@ -126,6 +126,8 @@ pub(crate) struct With {
     pub(crate) tables: bool,
     pub(crate) fields: bool,
     pub(crate) bands: bool,
+    /// Issue #185 — half of the tables stand beside the text.
+    pub(crate) beside: bool,
 }
 
 impl With {
@@ -139,6 +141,7 @@ impl With {
         tables: true,
         fields: true,
         bands: true,
+        beside: false,
     };
 }
 
@@ -308,8 +311,12 @@ impl Writer<'_> {
         let rows = 1 + self.rng.below(if depth == 0 { 14 } else { 3 });
         let headers = self.rng.below(2);
         let merged = self.rng.chance(30);
-        let mut out = String::from(
-            r#"<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/><w:tblBorders><w:top w:val="single" w:sz="4"/><w:insideH w:val="single" w:sz="4"/><w:bottom w:val="single" w:sz="4"/></w:tblBorders></w:tblPr><w:tblGrid>"#,
+        let place = match self.with.beside && depth == 0 && self.rng.chance(50) {
+            true => self.table_place(),
+            false => String::new(),
+        };
+        let mut out = format!(
+            r#"<w:tbl><w:tblPr>{place}<w:tblW w:w="0" w:type="auto"/><w:tblBorders><w:top w:val="single" w:sz="4"/><w:insideH w:val="single" w:sz="4"/><w:bottom w:val="single" w:sz="4"/></w:tblBorders></w:tblPr><w:tblGrid>"#,
         );
         for _ in 0..cols {
             let _ = write!(out, r#"<w:gridCol w:w="{}"/>"#, 5400 / cols);
@@ -350,6 +357,33 @@ impl Writer<'_> {
         }
         out.push_str("</w:tbl>");
         out
+    }
+
+    fn table_place(&mut self) -> String {
+        let v_anchor = *self.rng.pick(&["text", "text", "margin", "page"]);
+        let h_anchor = *self.rng.pick(&["text", "margin", "page"]);
+        let x = match self.rng.chance(40) {
+            true => {
+                let spec = *self.rng.pick(&["left", "center", "right", "outside"]);
+                format!(r#"w:tblpXSpec="{spec}""#)
+            }
+            false => format!(r#"w:tblpX="{}""#, 300 * self.rng.below(12)),
+        };
+        let apart = match self.rng.chance(30) {
+            true => r#"<w:tblOverlap w:val="never"/>"#,
+            false => "",
+        };
+        format!(
+            concat!(
+                r#"<w:tblpPr w:leftFromText="140" w:rightFromText="140" w:vertAnchor="{}" "#,
+                r#"w:horzAnchor="{}" {} w:tblpY="{}"/>{}"#
+            ),
+            v_anchor,
+            h_anchor,
+            x,
+            1 + 200 * self.rng.below(12),
+            apart
+        )
     }
 
     /// The properties of a section; the pages stay small.

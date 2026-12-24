@@ -77,7 +77,7 @@ pub(super) struct Asked {
 
 impl Asked {
     /// `last` is what a document asks that differs from `doc` in its blocks
-    /// alone ([`incremental_layout::same_rules`]).
+    /// and in its stories alone ([`incremental_layout::same_rules`]).
     pub(super) fn of(
         doc: &DocumentTree,
         sections: &[engine::Section],
@@ -124,7 +124,7 @@ impl Asked {
             || (self.page_in_text && then.chapter != now.chapter)
     }
 
-    /// What each of `pages` says; nothing at all when nothing is asked.
+    /// What each of `pages` says.
     pub(super) fn texts_of(
         &self,
         doc: &DocumentTree,
@@ -132,8 +132,9 @@ impl Asked {
         pages: &[PageBox],
         paths: &[Vec<EngineBlockPath>],
     ) -> Vec<PageTexts> {
+        let mut out = vec![PageTexts::default(); pages.len()];
         if !self.section && self.titles.is_none() {
-            return Vec::new();
+            return out;
         }
         let blocks: Vec<Blocks> = (0..pages.len())
             .map(|p| {
@@ -144,7 +145,6 @@ impl Asked {
                 ))
             })
             .collect();
-        let mut out = vec![PageTexts::default(); pages.len()];
         let of = sections_of(sections, &blocks);
         if self.section {
             for (text, &section) in out.iter_mut().zip(&of) {

@@ -7,7 +7,8 @@ use crate::html::push_attr;
 use crate::html_page::WrittenText;
 use crate::html_run::{WrittenRun, push_run};
 use crate::{
-    DocumentTree, Field, InlineObject, Paragraph, ParagraphLink, SpanStyle, UnderlineStyle,
+    DocumentTree, Field, InlineObject, Paragraph, ParagraphLink, SpanStyle, TextDirection,
+    UnderlineStyle,
 };
 use std::borrow::Cow;
 use std::cmp::Reverse;
@@ -85,6 +86,11 @@ pub fn push_inline(
     cuts.sort_unstable();
     cuts.dedup();
     let mut elements = elements.into_iter().peekable();
+    let rtl = p.props.direction == Some(TextDirection::Rtl);
+    let mut clears = p.clearing_breaks();
+    for (_, side) in &mut clears {
+        *side = side.on_page(rtl);
+    }
     let plain = left.as_ref().map(|left| left.plain.clone());
     let plain = plain.unwrap_or_default();
     let mut objects = p.inline_objects.iter().peekable();
@@ -119,6 +125,7 @@ pub fn push_inline(
                 .filter(|_| matches!(looks[run], Cow::Owned(_))),
             page: left.is_some(),
             theme: doc.and_then(|doc| doc.theme.as_deref()),
+            clears: &clears,
         };
         let in_link = open.iter().any(|(_, close)| *close == "</a>");
         let mut from = lo;

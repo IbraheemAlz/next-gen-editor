@@ -21,7 +21,8 @@
 //!
 //! Issue #1337 — a note whose text changed is laid out anew where the flow
 //! takes it from ([`Reuse::renew_notes`]), and a block that refers to it
-//! counts as changed.
+//! counts as changed. A header or footer is put on the pages that show it
+//! (`renewed_bands`).
 //!
 //! The rule that everything here keeps: the result is, box for box, the
 //! layout made in full (`incremental_layout_tests`).
@@ -35,6 +36,9 @@ use page_facts::PageFacts;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
+
+#[path = "renewed_bands.rs"]
+mod renewed_bands;
 
 /// What the last screen layout left behind.
 pub(super) struct LayoutMemory {
@@ -111,7 +115,6 @@ struct Point {
     /// The height the cull counts for the finished pages.
     depth: f32,
     next_para_id: u32,
-    note_width: f32,
     endnotes_placed: Rc<HashSet<engine::NoteAnchor>>,
     /// Of the page being filled: where its blocks come from, and which may be
     /// laid out anew in a column of another width.
@@ -137,7 +140,6 @@ pub(super) struct Flow<'a, 'r> {
     pub(super) number_in_front: &'a mut u32,
     pub(super) blank_sheets: &'a mut Vec<usize>,
     pub(super) next_para_id: &'a mut u32,
-    pub(super) note_width: &'a mut f32,
     pub(super) endnotes_placed: &'a mut HashSet<engine::NoteAnchor>,
     pub(super) processed_blocks: &'a mut u32,
     pub(super) after_keep_next: &'a mut bool,
@@ -191,6 +193,10 @@ pub(super) struct Reuse {
     note_tables: HashMap<u32, NoteTable>,
     /// Those of their notes whose text is another one now.
     stale_notes: Vec<engine::NoteAnchor>,
+    /// The headers (`true`) and footers likewise, by relationship id, and the
+    /// document in which they had the other text.
+    stale_parts: Vec<(bool, String)>,
+    was: Option<DocumentTree>,
     kept_tables: KeptTables,
     passes: Vec<Pass>,
     run: Run,
@@ -268,6 +274,8 @@ pub(super) struct Tally {
     pub(super) fresh_pages: usize,
     pub(super) lost: usize,
     pub(super) other_total: usize,
+    /// Those that put a header or footer on the pages of the last one.
+    pub(super) bands: usize,
 }
 
 #[cfg(test)]
@@ -280,6 +288,7 @@ impl Tally {
         fresh_pages: 0,
         lost: 0,
         other_total: 0,
+        bands: 0,
     };
 
     fn count(f: impl FnOnce(&mut Self)) {
@@ -448,14 +457,16 @@ impl Inputs {
         heights.fold(0.0, f32::max) * f32::from_bits(self.scale)
     }
 
-    /// The notes whose text differs from `old`'s, `None` when the change is
-    /// not one of its own pages: a header stands on all of them, and so does
-    /// a note it refers to.
-    fn notes_changed_since(&self, old: &Self) -> Option<Vec<engine::NoteAnchor>> {
+    /// The notes, headers and footers whose text differs from `old`'s, `None`
+    /// when a note stands with a header or footer and one of the two changed:
+    /// it takes its room from the text of every page.
+    fn stories_changed_since(&self, old: &Self) -> Option<ChangedStories> {
         let changed = ChangedStories::between(&old.doc, &self.doc)?;
-        let mut asked_for = old.notes.iter().chain(&self.notes);
-        let banded = asked_for.any(|r| in_a_band(r) && changed.notes.contains(&r.anchor));
-        (changed.parts.is_empty() && !banded).then_some(changed.notes)
+        let asked_for = old.notes.iter().chain(&self.notes);
+        let mut banded = asked_for.filter(|r| in_a_band(r));
+        let gives_way =
+            banded.any(|r| !changed.parts.is_empty() || changed.notes.contains(&r.anchor));
+        (!gives_way).then_some(changed)
     }
 
     /// The blocks at which the flow takes in what `notes` say: a footnote
@@ -482,12 +493,13 @@ impl Inputs {
     }
 
     /// Whether block `i` of the document ends a neighbour's search
-    /// ([`paragraph_gap::is_neighbour`]).
+    /// ([`paragraph_gap::is_neighbour`]). Issue #185 — a table beside the text
+    /// is laid out by what is around it.
     fn holds(&self, i: u32, sctx: StyleContext) -> bool {
         self.doc
             .blocks
             .get(i as usize)
-            .is_some_and(|b| paragraph_gap::is_neighbour(b, sctx))
+            .is_some_and(|b| paragraph_gap::is_neighbour(b, sctx) && !floating_table::is_beside(b))
     }
 
     /// What of `old` is the same in `self`, where the text of `notes` differs.
@@ -571,7 +583,6 @@ impl Point {
             emitted,
             depth,
             next_para_id,
-            note_width,
             endnotes_placed,
             paths,
             reflow,
@@ -589,7 +600,6 @@ impl Point {
             && *emitted == other.emitted
             && depth.to_bits() == other.depth.to_bits()
             && *next_para_id == other.next_para_id
-            && note_width.to_bits() == other.note_width.to_bits()
             && *number_in_front == other.number_in_front
             && *blank_sheets == other.blank_sheets
             && *processed == other.processed
@@ -630,6 +640,8 @@ impl Reuse {
             unchanged: false,
             note_tables: HashMap::new(),
             stale_notes: Vec::new(),
+            stale_parts: Vec::new(),
+            was: None,
             kept_tables: KeptTables::default(),
             passes: Vec::new(),
             run: Run::default(),
@@ -638,16 +650,18 @@ impl Reuse {
         };
         if let Some(last) = last
             && reuse.inputs.same_beside_blocks(&last.inputs)
-            && let Some(notes) = reuse.inputs.notes_changed_since(&last.inputs)
+            && let Some(changed) = reuse.inputs.stories_changed_since(&last.inputs)
         {
-            let change = reuse.inputs.change_from(&last.inputs, &notes);
+            let change = reuse.inputs.change_from(&last.inputs, &changed.notes);
             reuse.unchanged = change.blocks == 0
                 && change.first as usize == reuse.inputs.doc.blocks.len()
                 && last.inputs.sections == reuse.inputs.sections;
             reuse.old_sections = last.inputs.sections.len();
             reuse.change = Some(change);
             reuse.note_tables = last.note_tables;
-            reuse.stale_notes = notes;
+            reuse.stale_notes = changed.notes;
+            reuse.stale_parts = changed.parts;
+            reuse.was = Some(last.inputs.doc);
             reuse.kept_tables = last.kept_tables;
             reuse.old = last.passes.into_iter().map(Some).collect();
         }
@@ -699,7 +713,7 @@ impl Reuse {
             let table = Arc::as_ptr(bodies);
             let mut held: Vec<&mut Arc<_>> = points
                 .iter_mut()
-                .map(|p| p.flow.note_bodies_mut())
+                .flat_map(|p| p.flow.note_tables_mut())
                 .filter(|notes| std::ptr::eq(Arc::as_ptr(notes), table))
                 .collect();
             for notes in &mut held {
@@ -804,7 +818,6 @@ impl Reuse {
         *flow.number_in_front = p.number_in_front;
         *flow.blank_sheets = old.blank_sheets[..p.blank_sheets].to_vec();
         *flow.next_para_id = p.next_para_id;
-        *flow.note_width = p.note_width;
         *flow.endnotes_placed = (*p.endnotes_placed).clone();
         *flow.processed_blocks = p.processed;
         *flow.after_keep_next = p.after_keep_next;
@@ -867,9 +880,10 @@ impl Reuse {
             emitted: flow.emitted_pages.len(),
             depth: depth(flow.emitted_pages, pag),
             next_para_id: *flow.next_para_id,
-            note_width: *flow.note_width,
             endnotes_placed: Rc::clone(&run.endnotes),
-            paths: flow.block_paths.of_blocks(state.blocks()),
+            paths: flow
+                .block_paths
+                .of_blocks(state.blocks(), state.tables_beside()),
             reflow,
             number_in_front: *flow.number_in_front,
             blank_sheets: flow.blank_sheets.len(),
@@ -1294,7 +1308,7 @@ impl Engine {
         let last = self.layout_memory.take();
         #[cfg(test)]
         let last = last.filter(|_| !FULL_LAYOUTS.with(std::cell::Cell::get));
-        let mut reuse = Reuse::new(inputs, last);
+        let mut reuse = self.reuse(inputs, last);
         let (mut target_y, mut lost) = (target_y, None);
         let mut round = 0;
         loop {
@@ -1320,7 +1334,7 @@ impl Engine {
                                 pass.paths = laid.paths;
                                 pass.facts = laid.facts;
                             }
-                            reuse = Reuse::new(inputs, memory);
+                            reuse = self.reuse(inputs, memory);
                             round += 1;
                             continue;
                         }

@@ -4,6 +4,7 @@
 //! exact place) only a paste of our own gets back, from the picture's own
 //! markup ([`crate::html_object`]).
 
+use crate::drawing::{Shape, ShapeFill, ShapeGeometry};
 use crate::html::push_attr;
 use crate::html_table::border_css;
 use crate::{
@@ -90,12 +91,14 @@ pub fn picture_place(object: &InlineObject, doc: Option<&DocumentTree>) -> Pictu
             }
         }
     }
-    /* A group may hold a picture with a border: that one is not the group's. */
-    let is_picture = matches!(&object.kind, InlineKind::Image { rel_id, .. } if !rel_id.is_empty());
-    let source = object.source_xml.as_deref().filter(|_| is_picture);
-    let source = source.and_then(|xml| std::str::from_utf8(xml).ok());
-    if let Some(line) = source.and_then(border_of) {
-        css.push(format!("border:{}", border_css(&line, false)));
+    if let Some(look) = object.look.as_deref() {
+        css.extend(border_of(look).map(|line| format!("border:{}", border_css(&line, false))));
+    }
+    /* The corners of what goes around it. A turned one stands in an upright
+    box, which has none. */
+    let upright = matches!(&object.kind, InlineKind::Image { framing, .. } if framing.is_upright());
+    if upright && let Some(corners) = corners_of(object, true) {
+        css.push(format!("border-radius:{corners}"));
     }
     out.css = css.join(";");
     out
@@ -136,59 +139,64 @@ fn side_of(anchor: &FloatAnchor, width_emu: i64, doc: Option<&DocumentTree>) -> 
     })
 }
 
-/// The border a picture's own markup gives it: the `<a:ln>` of its
-/// `<pic:spPr>`. A colour of the theme is written as black.
-fn border_of(xml: &str) -> Option<BorderStroke> {
-    let look = between(xml, "<pic:spPr", "</pic:spPr>")?;
-    let line = between(look, "<a:ln", "</a:ln>")?;
-    let (tag, inside) = line.split_once('>')?;
-    let paints = ["<a:solidFill", "<a:gradFill", "<a:pattFill"];
-    let first = inside.trim_start();
-    if !paints.iter().any(|paint| first.starts_with(paint)) {
-        return None;
-    }
-    let value = |xml: &str, name: &str| {
-        let (_, rest) = xml.split_once(&format!("{name}=\""))?;
-        rest.split_once('"').map(|(value, _)| value.to_owned())
+/// The border of a picture that is shown in `look` (issue #1338), as CSS
+/// knows borders.
+fn border_of(look: &Shape) -> Option<BorderStroke> {
+    let line = look.line.as_ref()?;
+    let color = match &line.paint {
+        ShapeFill::None => return None,
+        ShapeFill::Solid(color) => *color,
+        ShapeFill::Gradient(g) => g.stops.first().map_or([0; 4], |(_, color)| *color),
+        ShapeFill::Picture { .. } => [0; 4],
     };
-    /* What DrawingML draws where no width is said: 0.75 pt. */
-    let emu = value(tag, " w").and_then(|w| w.parse::<u32>().ok());
-    let eighths = f64::from(emu.unwrap_or(9_525)) / EMU_PER_PT * 8.0;
-    let color = inside
-        .split_once("<a:srgbClr")
-        .and_then(|(_, rest)| value(rest, "val"))
-        .and_then(|hex| u32::from_str_radix(hex.get(..6)?, 16).ok())
-        .map_or([0, 0, 0, 255], |rgb| {
-            let [_, r, g, b] = rgb.to_be_bytes();
-            [r, g, b, 255]
-        });
-    let dash = inside.split_once("<a:prstDash");
-    let dash = dash.and_then(|(_, rest)| value(rest, "val"));
-    let style = match dash.as_deref() {
-        _ if value(tag, "cmpd").is_some_and(|kind| kind != "sng") => BorderStyle::Double,
-        None | Some("solid") => BorderStyle::Single,
-        Some("dot" | "sysDot") => BorderStyle::Dotted,
-        Some(_) => BorderStyle::Dashed,
+    let [r, g, b, _] = color;
+    let eighths = line.width_emu as f64 / EMU_PER_PT * 8.0;
+    let style = match line.dash[..] {
+        _ if !line.stripes.is_one() => BorderStyle::Double,
+        [] => BorderStyle::Single,
+        /* As long as the line is wide. */
+        [dash, _] if dash <= 1_000 => BorderStyle::Dotted,
+        _ => BorderStyle::Dashed,
     };
     Some(BorderStroke {
         style,
         size_eighth_pt: eighths.round().clamp(1.0, 255.0) as _,
-        color: Some(color),
+        color: Some([r, g, b, 255]),
         ..BorderStroke::default()
     })
 }
 
-/// What is between the first `from` of `xml`, a start tag without its end,
-/// and the `to` behind it.
-fn between<'x>(xml: &'x str, from: &str, to: &str) -> Option<&'x str> {
-    let mut rest = xml;
-    loop {
-        let (_, behind) = rest.split_once(from)?;
-        /* `<a:ln` is not `<a:lnRef`. */
-        if behind.starts_with([' ', '>', '/', '\n', '\t', '\r']) {
-            return behind.split_once(to).map(|(inside, _)| inside);
+/// Issue #869 — the corners of a picture cut to a shape CSS can round, an
+/// ellipse or a rectangle with round corners: its own, or those of the border
+/// `around` it. Any other shape shows the whole rectangle.
+pub fn corners_of(object: &InlineObject, around: bool) -> Option<String> {
+    let look = object.look.as_deref()?;
+    let ShapeGeometry::Preset { name, adjust } = &look.geometry else {
+        return None;
+    };
+    let InlineKind::Image {
+        width_emu,
+        height_emu,
+        ..
+    } = object.kind
+    else {
+        return None;
+    };
+    match name.as_str() {
+        "ellipse" => Some("50%".to_owned()),
+        "roundRect" => {
+            /* The share of the shorter side, as the standard has it. */
+            let own = adjust.iter().find(|(name, _)| name == "adj");
+            let share = own.map_or(16_667, |(_, v)| *v).clamp(0, 50_000) as f64;
+            let line = look.line.as_ref().filter(|_| around);
+            let line = line.map_or(0, |line| line.width_emu.max(0)) as f64;
+            let radius = width_emu.min(height_emu).max(0) as f64 * share / 100_000.0 + line;
+            Some(format!(
+                "{}pt",
+                (radius / EMU_PER_PT * 100.0).round() / 100.0
+            ))
         }
-        rest = behind;
+        _ => None,
     }
 }
 

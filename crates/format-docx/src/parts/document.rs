@@ -1070,6 +1070,7 @@ fn push_form_field(
         anchor: None,
         source_xml: Some(source),
         drawing: None,
+        look: None,
     });
     revisions.extend(change.map(|change| engine::Revision {
         start,
@@ -2538,6 +2539,7 @@ fn walk_document_xml(
                                     anchor,
                                     source_xml: keep_source.then_some(frag),
                                     drawing: None,
+                                    look: None,
                                 });
                             } else if let Some((width_emu, height_emu, anchor, mut story)) =
                                 text_box
@@ -2562,6 +2564,7 @@ fn walk_document_xml(
                                     anchor,
                                     source_xml: None,
                                     drawing: None,
+                                    look: None,
                                 });
                             } else {
                                 let (rel_id, width_emu, height_emu) = scan.image_fields();
@@ -2586,6 +2589,7 @@ fn walk_document_xml(
                                         anchor: scan.anchor,
                                         source_xml: Some(frag),
                                         drawing: None,
+                                        look: None,
                                     };
                                     /* Issue #894 — the link it has itself. */
                                     para_hyperlinks.extend(object.own_link());
@@ -3389,6 +3393,7 @@ fn walk_document_xml(
                             anchor: None,
                             source_xml: None,
                             drawing: None,
+                            look: None,
                         });
                     }
                     /* Issue #335 — `<w:softHyphen/>` (ECMA-376 §17.3.3.29,
@@ -3481,6 +3486,7 @@ fn walk_document_xml(
                                 anchor: None,
                                 source_xml: None,
                                 drawing: None,
+                                look: None,
                             });
                         }
                     }
@@ -3503,6 +3509,7 @@ fn walk_document_xml(
                             anchor: None,
                             source_xml: None,
                             drawing: None,
+                            look: None,
                         });
                     }
                     b"w:bookmarkStart" if in_tbl == 0 && p_start_byte.is_some() => {

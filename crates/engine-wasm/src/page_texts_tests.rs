@@ -236,6 +236,43 @@ fn a_page_knows_its_section_and_how_long_that_is() {
     assert_eq!(said, "a1IIb1IIc2IIId2IIIe2III");
 }
 
+/// Issue #1337 — a header that begins to ask is answered on all of its pages.
+#[test]
+fn a_header_that_asks_anew_is_answered_on_every_page() {
+    let mut e = test_engine_with_doc(under(&report(), with_fields("in: ")));
+    e.lazy_layout.min_target_y = 1.0e9;
+    let layout = |e: &Engine| {
+        e.ensure_layout_snapshot(e.scale(), true, e.band_target())
+            .expect("a layout");
+        let snapshot = e.layout_snapshot.borrow();
+        let pages = &snapshot.as_ref().expect("a snapshot").pages;
+        let asked = pages.iter().filter(|p| !p.decor.texts.is_empty()).count();
+        (heads(e.undo.current(), pages), asked)
+    };
+    let before = layout(&e);
+    assert_eq!(before.1, 0);
+    apply(
+        &mut e,
+        Command::EnterHeaderFooter {
+            page: 0,
+            area: bridge::HeaderFooterArea::Header,
+            slot: None,
+        },
+    );
+    let chapter = Command::InsertField {
+        at: None,
+        kind: bridge::FieldKind::ChapterTitle,
+    };
+    apply(&mut e, chapter);
+    let (now, asked) = layout(&e);
+    assert_eq!(asked, 5);
+    assert_eq!(now, shown(e.undo.current().clone()), "as laid out in full");
+    let chapters: Vec<_> = now.iter().map(|head| head.replace("in: ", "")).collect();
+    assert_eq!(chapters, ["One", "One", "Two", "Three", "Three"]);
+    apply(&mut e, Command::Undo);
+    assert_eq!(layout(&e), before);
+}
+
 /// 300 headings, a header that names them: a letter costs its page, a letter in
 /// a heading its page and the headers of its chapter.
 #[test]

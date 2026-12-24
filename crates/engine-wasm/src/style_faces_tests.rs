@@ -272,6 +272,7 @@ fn the_text_of_headers_notes_and_boxes_asks_too() {
         anchor: None,
         source_xml: None,
         drawing: None,
+        look: None,
     });
     let doc = DocumentTree::from_blocks([engine::Block::Paragraph(host)]);
     let bytes = format_docx::save_docx(&doc).expect("save");

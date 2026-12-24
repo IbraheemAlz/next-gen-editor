@@ -201,6 +201,7 @@ fn cells_and_text_boxes_of_a_story_are_searched_too() {
             anchor: None,
             source_xml: None,
             drawing: None,
+            look: None,
         }],
         ..Paragraph::default()
     });
