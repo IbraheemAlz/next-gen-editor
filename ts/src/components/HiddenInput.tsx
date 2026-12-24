@@ -390,10 +390,9 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
         }
 
         /* Issue #748 — Ctrl+Alt+1 / 2 / 3 (Cmd+Option on a Mac) apply
-           Heading 1 / 2 / 3 (Word for the web; Google Docs agrees), Ctrl+
-           Alt+0 Normal. Posted
-           synchronously with no range: the engine styles the paragraph of
-           its LIVE caret, never the mirror's. */
+           Heading 1 / 2 / 3 (Word for the web; Google Docs agrees), and
+           Ctrl+Alt+0 Normal. Posted synchronously with no range: the engine
+           styles the paragraph of its LIVE caret, never the mirror's. */
         const heading = headingShortcut(e);
         if (heading) {
             e.preventDefault();
@@ -404,8 +403,8 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
            Issue #848 — many are the browser's too (Ctrl+L the address bar,
            Ctrl+D a bookmark, Ctrl+R a reload), so the default is prevented
            for every row, also when the command will do nothing (a protected
-           document). A press that is none of them - an AltGr character above all
-           (issue #678) - is left alone: the textarea types it and
+           document). A press that is none of them - an AltGr character above
+           all (issue #678) - is left alone: the textarea types it and
            `beforeinput` delivers it. The default Ctrl+V is handled by the
            `onPaste` handler below via the native `paste` event. */
         const shortcut = editShortcut(e);

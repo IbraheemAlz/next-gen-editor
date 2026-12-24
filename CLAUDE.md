@@ -549,8 +549,9 @@ flag. The SDK packages (`@nge/core`, `@nge/ui`) install no globals.
   style, tab stops, line spacing, shading, borders, list toggle / level / clear) all
   go through it and `mutate_changed_paragraphs_in_top` (each top-level block cloned
   once, so a 5 000-cell table is not 5 000 table clones; issue #783 — through
-  `mutate_format_in_top`, which keeps only the paragraphs whose `FormatState`
-  changed, so a command that sets what is already there answers `None` from its
+  `mutate_format_in_top`, which keeps only the paragraphs whose formatting
+  changed (`same_format`) and puts the others back source bytes included, so a
+  command that sets what is already there answers `None` from its
   `try_*` form: no undo step, no `mutation_seq` move, nothing dirtied); never grow a new
   `same_parent` / first-paragraph-only fallback. engine-wasm owns the rectangle:
   `Engine::format_targets_in` (character formatting, `attrs_mixed_over`, the
