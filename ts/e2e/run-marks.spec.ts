@@ -49,30 +49,37 @@ async function stops(page: Page, forward: string, n: number): Promise<number[]> 
     return at;
 }
 
-test('Arabic typed on the keyboard is saved the way Word saves it', async ({ page }) => {
-    await boot(page);
-    await newDocument(page);
-    const line = 'نص word (نص) 12 نص.';
-    await page.locator(INPUT).focus();
-    await page.keyboard.type(line);
-    await page.keyboard.press('Enter');
-    await page.keyboard.type('word نص');
-    await settle(page);
-    const typed = await stops(page, 'ArrowLeft', line.length);
+/* A new document names its fonts; the page the test server starts with, as a
+   host's may, names none and shows the default ones. */
+for (const [where, start] of [
+    ['a new document', newDocument],
+    ['a page without a font', clear],
+] as const) {
+    test(`Arabic typed on ${where} is saved the way Word saves it`, async ({ page }) => {
+        await boot(page);
+        await start(page);
+        const line = 'نص word (نص) 12 نص.';
+        await page.locator(INPUT).focus();
+        await page.keyboard.type(line);
+        await page.keyboard.press('Enter');
+        await page.keyboard.type('word نص');
+        await settle(page);
+        const typed = await stops(page, 'ArrowLeft', line.length);
 
-    const bytes = await saveThroughFileMenu(page);
-    const xml = partXml(bytes, 'word/document.xml');
-    /* A paragraph that starts in Arabic is a right-to-left one (issue #731),
-       and the next one goes on like it. */
-    expect(runs(xml)).toEqual(['[نص ]word[ (نص) 12 نص.]', 'word[ نص]']);
-    expect(xml.match(/<w:bidi\/>/g)).toHaveLength(2);
+        const bytes = await saveThroughFileMenu(page);
+        const xml = partXml(bytes, 'word/document.xml');
+        /* A paragraph that starts in Arabic is a right-to-left one (issue #731),
+           and the next one goes on like it. */
+        expect(runs(xml)).toEqual(['[نص ]word[ (نص) 12 نص.]', 'word[ نص]']);
+        expect(xml.match(/<w:bidi\/>/g)).toHaveLength(2);
 
-    /* The file reads as the page did, every character in its place. */
-    await openThroughFileMenu(page, bytes);
-    await expect.poll(() => documentText(page)).toBe(`${line}\nword نص`);
-    expect(await stops(page, 'ArrowLeft', line.length)).toEqual(typed);
-    expect(partXml(await saveThroughFileMenu(page), 'word/document.xml')).toBe(xml);
-});
+        /* The file reads as the page did, every character in its place. */
+        await openThroughFileMenu(page, bytes);
+        await expect.poll(() => documentText(page)).toBe(`${line}\nword نص`);
+        expect(await stops(page, 'ArrowLeft', line.length)).toEqual(typed);
+        expect(partXml(await saveThroughFileMenu(page), 'word/document.xml')).toBe(xml);
+    });
+}
 
 test('keys that arrive together are marked like keys typed one by one', async ({ page }) => {
     await boot(page);
