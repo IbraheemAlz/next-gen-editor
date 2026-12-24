@@ -59,10 +59,13 @@ fn delete_table() -> Command {
     Command::DeleteTable { path: table() }
 }
 
+/// A command, the cell the caret is in before it, and where it stands behind it.
+type Deletion = (Command, (u32, u32), (&'static str, u32));
+
 /// What goes, where the caret was, and where it stands then: Word for the
 /// web and Google Docs agree about a table and a column, the last row is
 /// Google Docs', any other row keeps the caret's column.
-fn deletions() -> [(Command, (u32, u32), (&'static str, u32)); 7] {
+fn deletions() -> [Deletion; 7] {
     [
         (delete_table(), (0, 1), ("behind", 0)),
         (delete_row(2), (2, 1), ("r1c2", 4)),

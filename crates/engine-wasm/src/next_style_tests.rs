@@ -191,7 +191,8 @@ fn around_the_caret(e: &Engine) -> Vec<Paragraph> {
 
 #[test]
 fn it_is_the_same_in_a_cell_a_header_a_note_and_a_text_box() {
-    let open_story: [(&str, fn(&mut Engine)); 4] = [
+    type Opens = (&'static str, fn(&mut Engine));
+    let open_story: [Opens; 4] = [
         ("cell", |e| {
             let (rows, cols) = (1, 2);
             ok(e, Command::InsertTableAtCaret { rows, cols });
