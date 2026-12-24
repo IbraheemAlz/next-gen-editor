@@ -22,6 +22,7 @@ use crate::html_field;
 use crate::html_hidden::displayed;
 pub use crate::html_inline::{InlineWriter, push_inline};
 pub use crate::html_list::{OpenLists, list_tag, number_attributes};
+use crate::html_object::{self, ObjectReader, ObjectWriter, Objects};
 use crate::html_para::{MsoList, declared_direction, implied_mark};
 use crate::html_reader::{Source, read_html};
 use crate::html_run::push_mark;
@@ -492,7 +493,9 @@ impl InlineWriter for Writer<'_> {
     }
 
     fn field(&self, field: &crate::Field) -> Option<String> {
-        html_field::attributes(field)
+        let mut tag = html_field::attributes(field)?;
+        tag.push_str(&self.objects.form(field));
+        Some(tag)
     }
 
     fn places(&self, p: &Paragraph) -> Vec<(u32, String)> {
@@ -528,7 +531,13 @@ pub fn safe_link_target(target: &str) -> Option<&str> {
 }
 
 fn emit_inline_object(obj: &InlineObject, w: &mut Writer<'_>, out: &mut String) {
+    /* Issue #968 — with the object itself, for a paste of our own. */
+    let carried = html_object::travels_whole(&obj.kind) && w.objects.open(obj, &mut w.budget, out);
     match &obj.kind {
+        /* A shape, a chart, a diagram: what it says. */
+        InlineKind::Image { rel_id, .. } if rel_id.is_empty() => {
+            html_object::push_shown_text(obj, w.source, out);
+        }
         InlineKind::Image {
             rel_id,
             width_emu,
@@ -601,20 +610,8 @@ fn emit_inline_object(obj: &InlineObject, w: &mut Writer<'_>, out: &mut String) 
             own on the clipboard. */
         }
         InlineKind::TextBox { story, .. } => {
-            /* Issue #83 — a text box copies as its story text in an
-            inline-block frame (not a paste target: text boxes are
-            authored through `InsertTextBox`). */
-            out.push_str("<span data-nge-text-box=\"1\">");
-            let mut lines = 0;
-            crate::nesting::for_each_paragraph_nested(&story.body, &mut |_, p| {
-                if lines > 0 {
-                    out.push_str("<br>");
-                }
-                lines += 1;
-                let text = p.text.replace('\u{FFFC}', "");
-                push_text(&text, 0, text.len(), out);
-            });
-            out.push_str("</span>");
+            /* Issue #83 — a text box copies as its story text. */
+            html_object::push_story_text(&story.body, &mut 0, out);
         }
         InlineKind::Symbol { font, char } => {
             /* Issue #357 — a symbol copies as its Unicode equivalent (a
@@ -641,6 +638,9 @@ fn emit_inline_object(obj: &InlineObject, w: &mut Writer<'_>, out: &mut String) 
         belongs to the pages, not to the text that is copied. */
         InlineKind::HorizontalLine(l) => out.push_str(&l.to_html()),
         InlineKind::Watermark(_) => {}
+    }
+    if carried {
+        out.push_str("</span>");
     }
 }
 
@@ -767,8 +767,27 @@ pub struct ClipboardHtml {
 /// bulleted (`<ul>`) or numbered (`<ol>`) and which paragraphs are
 /// headings (`<h1>`…`<h6>`).
 pub fn to_clipboard_html(blocks: &[Block], source: &crate::DocumentTree) -> ClipboardHtml {
+    clipboard_html(blocks, source, None)
+}
+
+/// Issue #968 — [`to_clipboard_html`] with `objects` to write what HTML has no
+/// element for.
+pub fn to_clipboard_html_with(
+    blocks: &[Block],
+    source: &crate::DocumentTree,
+    objects: &dyn ObjectWriter,
+) -> ClipboardHtml {
+    clipboard_html(blocks, source, Some(objects))
+}
+
+fn clipboard_html(
+    blocks: &[Block],
+    source: &crate::DocumentTree,
+    objects: Option<&dyn ObjectWriter>,
+) -> ClipboardHtml {
     let mut w = Writer {
         source: Some(source),
+        objects: Objects::new(objects),
         embed: true,
         budget: MAX_CLIPBOARD_MEDIA_BYTES,
         embedded: Vec::new(),
@@ -808,6 +827,8 @@ struct Writer<'a> {
     /// `None` writes pointers only (the pre-#579 `src=""` form), lists
     /// as `<ul>` and no heading elements.
     source: Option<&'a crate::DocumentTree>,
+    /// The objects HTML has no element for (issue #968).
+    objects: Objects<'a>,
     /// Embed picture bytes (the clipboard writer).
     embed: bool,
     /// Picture bytes the payload may still embed.
@@ -843,6 +864,7 @@ impl Writer<'_> {
     fn pointers_only() -> Self {
         Writer {
             source: None,
+            objects: Objects::new(None),
             embed: false,
             budget: 0,
             embedded: Vec::new(),
@@ -1015,14 +1037,14 @@ pub(crate) fn find_ci(hay: &str, needle: &str) -> Option<usize> {
 /// target — and, when its `data-nge-media-fp` says which blob, that very
 /// one; otherwise it is dropped rather than left as a picture with no
 /// bytes (or painted as another one).
-struct HtmlMedia<'a> {
+pub(crate) struct HtmlMedia<'a> {
     /// The target's media; `None` resolves keys only (no `data:` decode).
     existing: Option<&'a HashMap<String, ImageBlob>>,
     /// Blobs this parse registered, under their new keys, in document
     /// order (one entry per distinct picture).
-    added: Vec<(String, ImageBlob)>,
+    pub(crate) added: Vec<(String, ImageBlob)>,
     /// Issue #616 — every `<img>` that resolved to no picture, and why.
-    skipped: Vec<PictureSkip>,
+    pub(crate) skipped: Vec<PictureSkip>,
 }
 
 impl<'a> HtmlMedia<'a> {
@@ -1064,6 +1086,11 @@ impl<'a> HtmlMedia<'a> {
         self.skipped
             .push(picture_skip(body, src.as_deref(), refusal));
         None
+    }
+
+    /// Whether `key` is taken.
+    pub(crate) fn holds(&self, key: &str) -> bool {
+        self.blob(key).is_some()
     }
 
     /// The blob `key` names here.
@@ -1154,7 +1181,12 @@ fn picture_skip(body: &str, src: Option<&str>, refusal: Option<DataUriRefusal>) 
 /// pointers only and makes no list paragraphs (there is no numbering to
 /// name).
 pub struct HtmlTarget<'a> {
-    media: HtmlMedia<'a>,
+    pub(crate) media: HtmlMedia<'a>,
+    /// Issue #968 — what reads an object our own copy carries; `None`: its
+    /// text is pasted.
+    pub(crate) objects: Option<&'a dyn ObjectReader>,
+    /// What the charts among them say, by the names of their parts.
+    pub(crate) charts: Vec<(String, Arc<crate::chart::ChartSpec>)>,
     /// Issue #858 — what reads a formula our own copy carries; `None`: its
     /// linear text is pasted.
     formulas: Option<crate::html_math::FormulaReader>,
@@ -1222,6 +1254,9 @@ pub enum PictureSkip {
     /// No picture data at all: no `src` and a media key that names no
     /// picture here (or another one).
     NoData,
+    /// Issue #968 — not a picture but a drawing, a chart, a text box or a
+    /// form field, which could not come along: its text stands for it.
+    Drawing,
 }
 
 /// What [`HtmlTarget::finish`] hands back for the target document.
@@ -1230,6 +1265,9 @@ pub struct HtmlAdoption {
     /// The blobs to add to the target's media map, keyed as the parsed
     /// pictures name them (issue #579).
     pub media: Vec<(String, ImageBlob)>,
+    /// Issue #968 — what the charts among them say
+    /// ([`crate::DocumentTree::charts`]).
+    pub charts: Vec<(String, Arc<crate::chart::ChartSpec>)>,
     /// The target's numbering with the lists the fragment needed — `None`
     /// when it needed none the target lacked.
     pub numbering: Option<Arc<NumberingDefinitions>>,
@@ -1259,6 +1297,12 @@ impl<'a> HtmlTarget<'a> {
         self
     }
 
+    /// Issue #968 — read the objects a copy of ours carries through `reader`.
+    pub fn with_object_reader(mut self, reader: &'a dyn ObjectReader) -> Self {
+        self.objects = Some(reader);
+        self
+    }
+
     /// The fragment lands in text `twips` wide: a table that asks for no
     /// width is that wide, one that asks for a part of it gets that part.
     pub fn with_text_width(mut self, twips: Option<i32>) -> Self {
@@ -1282,6 +1326,8 @@ impl<'a> HtmlTarget<'a> {
                 added: Vec::new(),
                 skipped: Vec::new(),
             },
+            objects: None,
+            charts: Vec::new(),
             formulas: None,
             doc: None,
             numbering: None,
@@ -1308,6 +1354,7 @@ impl<'a> HtmlTarget<'a> {
         skipped.sort();
         HtmlAdoption {
             media: self.media.added,
+            charts: self.charts,
             numbering: self.numbering.filter(|_| self.numbering_grew),
             styled: self.styled,
             skipped,
@@ -1325,16 +1372,16 @@ impl<'a> HtmlTarget<'a> {
     }
 
     /// The object of our own copy that the element of the tag `body` stands
-    /// for: a formula (issue #858) or a symbol. `None`: its content is all
-    /// there is.
-    pub(crate) fn own_object(&self, body: &str) -> Option<InlineObject> {
+    /// for: a formula (issue #858), or one HTML has no element for (issue
+    /// #968). `None`: its content is all there is.
+    pub(crate) fn own_object(&mut self, body: &str) -> Option<InlineObject> {
         if !body.contains("data-nge-") {
             return None;
         }
         if let Some(payload) = attr(body, crate::html_math::PAYLOAD) {
             return crate::html_math::pasted_formula(&payload, self.formulas?);
         }
-        None
+        self.carried_object(body)
     }
 
     /// Whether the fragment's style sheet says that the list level has
@@ -1479,6 +1526,14 @@ impl<'a> HtmlTarget<'a> {
                 }
             }
             None => p.list_item = list,
+        }
+    }
+
+    /// Issue #968 — `p`, read from a file format, formatted by the target's
+    /// styles; its list is its own.
+    pub(crate) fn restyle(&self, p: &mut Paragraph) {
+        if let Some(doc) = self.doc {
+            doc.style_cascade().recompute(p, &doc.style_defaults);
         }
     }
 }

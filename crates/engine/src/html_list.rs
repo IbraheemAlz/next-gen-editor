@@ -143,7 +143,9 @@ fn hash(text: &str) -> u32 {
     (h ^ (h >> 32)) as u32
 }
 
-fn definition(defs: &NumberingDefinitions, num_id: u32) -> Option<u32> {
+/// A mark of how the list `num_id` counts and looks: the same for two lists
+/// of one definition.
+pub fn definition(defs: &NumberingDefinitions, num_id: u32) -> Option<u32> {
     let num = defs.num_instances.get(&num_id)?;
     let levels = &defs.abstract_nums.get(&num.abstract_num_id)?.levels;
     Some(hash(&format!("{levels:?}{:?}", num.overrides)))

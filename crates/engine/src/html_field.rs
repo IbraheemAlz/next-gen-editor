@@ -25,8 +25,8 @@ const MAX_CODE: usize = 2048;
 /// document's, or what the user filled in. Pasted markup is untrusted, so
 /// not one that reads another file, runs something or asks
 /// (`INCLUDETEXT`, `DDEAUTO`, `MACROBUTTON`, `FILLIN`); a link is an `<a>`,
-/// and a form field more than its code.
-const PASTED: [&str; 54] = [
+/// and a check box or a list of a form an object (`html_object`).
+const PASTED: [&str; 55] = [
     "=",
     "ADVANCE",
     "AUTHOR",
@@ -44,6 +44,7 @@ const PASTED: [&str; 54] = [
     "EQ",
     "FILENAME",
     "FILESIZE",
+    "FORMTEXT",
     "IF",
     "INDEX",
     "KEYWORDS",

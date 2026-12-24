@@ -41,6 +41,9 @@ pub(crate) const CHART_REL_TYPE: &str =
 pub(crate) const CHART_CONTENT_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.drawingml.chart+xml";
 
+pub(crate) const RELS_CONTENT_TYPE: &str =
+    "application/vnd.openxmlformats-package.relationships+xml";
+
 /// The part of the package a story is in: each has a scope of relationship
 /// ids of its own.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -98,6 +101,8 @@ enum PartKind {
     /// The extension, and the content type of its `<Default>` row.
     Picture(&'static str, &'static str),
     Chart,
+    /// The rels of a copied chart: they lead to its workbook.
+    Rels,
 }
 
 impl PartKind {
@@ -112,7 +117,7 @@ impl PartKind {
     fn rel_type(self) -> &'static str {
         match self {
             PartKind::Picture(..) => IMAGE_REL_TYPE,
-            PartKind::Chart => CHART_REL_TYPE,
+            PartKind::Chart | PartKind::Rels => CHART_REL_TYPE,
         }
     }
 }
@@ -128,6 +133,10 @@ impl NewPart {
             PartKind::Chart => NewType::Override {
                 part: self.entry_name.as_str().into(),
                 content_type: CHART_CONTENT_TYPE,
+            },
+            PartKind::Rels => NewType::Default {
+                extension: "rels",
+                content_type: RELS_CONTENT_TYPE,
             },
         }
     }
@@ -301,9 +310,10 @@ pub(crate) fn parts_named_in(doc: &DocumentTree) -> BTreeSet<String> {
     let found = references_by_part(doc).into_iter().flat_map(|(_, r)| r);
     found
         .filter_map(|r| match r {
-            Reference::Named(part) => Some(part),
+            Reference::Named(part) => Some([rels_entry_name(&part), part]),
             _ => None,
         })
+        .flatten()
         .collect()
 }
 
@@ -331,6 +341,29 @@ impl<'a> Package<'a> {
         self.parts.contains_key(entry)
     }
 
+    /// Whether every part the rels `rels` name by their full names is here.
+    fn holds_all(&self, rels: &[u8]) -> bool {
+        parse_relationships(rels).is_ok_and(|rels| {
+            let mut targets = rels.items.iter().map(|r| r.target.strip_prefix('/'));
+            targets.all(|entry| entry.is_some_and(|e| self.holds(e)))
+        })
+    }
+
+    /// Every part a relationship leads to, with the type of it.
+    pub(crate) fn leads_to(&self) -> HashMap<String, String> {
+        let mut out = HashMap::new();
+        let mut names: Vec<&str> = self.parts.keys().copied().collect();
+        names.sort_unstable();
+        for rels in names.into_iter().filter(|n| n.ends_with(".rels")) {
+            for (row, entry) in self.rows_of(&rels.replacen("_rels/", "", 1).replace(".rels", "")) {
+                if let Some(entry) = entry {
+                    out.entry(entry).or_insert(row.rel_type);
+                }
+            }
+        }
+        out
+    }
+
     /// The rows of `part`'s rels, each with the entry it leads to (what is
     /// outside of the package has none).
     pub(crate) fn rows_of(&self, part: &str) -> Vec<(Relationship, Option<String>)> {
@@ -347,6 +380,21 @@ impl<'a> Package<'a> {
             })
             .collect()
     }
+}
+
+/// The chart part `xml`, which a paste wrote, without its workbook: the
+/// package that has it is lost.
+fn without_workbook(xml: &[u8]) -> Vec<u8> {
+    let xml = String::from_utf8_lossy(xml);
+    let cut = xml.find("<c:externalData").and_then(|from| {
+        let end = "</c:externalData>";
+        let to = match xml[from..].find(end) {
+            Some(at) => from + at + end.len(),
+            None => from + xml[from..].find("/>")? + 2,
+        };
+        Some([&xml[..from], &xml[to..]].concat())
+    });
+    cut.unwrap_or_else(|| xml.into_owned()).into_bytes()
 }
 
 /// `chart` and `7` of `word/charts/chart7.xml`: the number of an entry whose
@@ -491,12 +539,25 @@ pub(crate) fn plan_new_media(
                 let kind = PartKind::of(blob);
                 let entry_name = match kind {
                     PartKind::Picture(extension, _) => pictures.mint(extension, &taken),
-                    PartKind::Chart => charts.mint("xml", &taken),
+                    PartKind::Chart | PartKind::Rels => charts.mint("xml", &taken),
                 };
+                let mut data = blob.data.clone();
+                if let Some(rels) = doc.media.get(&rels_entry_name(part_or_key)) {
+                    let rels = NewPart {
+                        entry_name: rels_entry_name(&entry_name),
+                        kind: PartKind::Rels,
+                        data: rels.data.clone(),
+                    };
+                    if package.holds_all(&rels.data) {
+                        plan.parts.push(rels);
+                    } else {
+                        data = without_workbook(&data);
+                    }
+                }
                 plan.parts.push(NewPart {
                     entry_name: entry_name.clone(),
                     kind,
-                    data: blob.data.clone(),
+                    data,
                 });
                 Some((entry_name, kind.rel_type().to_string()))
             });

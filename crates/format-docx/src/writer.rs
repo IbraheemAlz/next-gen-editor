@@ -8,6 +8,7 @@ use crate::error::WriteNote;
 #[cfg(test)]
 use crate::opc::archive::{DOC_XML, RELS_XML};
 use crate::opc::archive::{DocxArchive, root_attributes};
+use crate::opc::brought::Brought;
 use crate::opc::rows::{
     CONTENT_TYPES_PART, EMPTY_RELS_XML, NewRel, NewType, RelIds, add_content_types,
     add_relationships,
@@ -3356,6 +3357,41 @@ fn emit_inline_object(
     }
 }
 
+/// Issue #968 — `object` as a save of `doc` writes it, in the runs it stands
+/// in, and the addresses of the links in it by the ids they get here. `None`
+/// for a form field without its runs.
+pub(crate) fn object_runs(
+    doc: &DocumentTree,
+    object: &InlineObject,
+) -> Option<(String, Vec<(String, String)>)> {
+    if matches!(object.kind, InlineKind::FormField { .. }) {
+        return form_field_xml(object, false).map(|runs| (runs, Vec::new()));
+    }
+    let _family = FamilyScope::enter(doc_family(doc));
+    let _source = AgainstSourceScope::enter(true);
+    let _inherited = publish_inherited_props(doc, true);
+    let host = Block::Paragraph(Paragraph {
+        text: "\u{FFFC}".into(),
+        inline_objects: vec![object.clone()],
+        ..Default::default()
+    });
+    let mut minted = 0;
+    let (ids, rows) = links::link_ids(
+        &links::regenerated_links([&host], None),
+        &Default::default(),
+        || {
+            minted += 1;
+            format!("nge_link_{minted}")
+        },
+    );
+    let mut out = String::new();
+    emit_inline_object(object, &SpanStyle::default(), None, &mut out, &ids);
+    let addresses = rows
+        .into_iter()
+        .map(|r| (r.id.into_owned(), r.target.into_owned()));
+    Some((out, addresses.collect()))
+}
+
 /// Issue #275 — the runs of a legacy form field, `begin` to `end`, as they
 /// came. Only the element of its code follows the place: `<w:delInstrText>`
 /// in a tracked deletion, `<w:instrText>` anywhere else (§17.16.13).
@@ -4773,7 +4809,7 @@ impl Drop for FamilyScope {
 /// The family a tree was read in: the `w` URI of its captured root tag,
 /// else of its recorded root attributes; Transitional for an
 /// engine-authored tree.
-fn doc_family(doc: &DocumentTree) -> NsFamily {
+pub(crate) fn doc_family(doc: &DocumentTree) -> NsFamily {
     if doc.document_envelope.is_captured() {
         return crate::schema::family::family_of_root_tag(&doc.document_envelope.root_tag);
     }
@@ -5935,14 +5971,16 @@ pub fn build_minimal_docx(doc: &DocumentTree) -> Result<Vec<u8>, DocxError> {
 }
 
 /// [`build_minimal_docx`] for a fragment of a document: `cut_from` is the
-/// package that document was read from. The lists and the styles the editor
-/// added or changed go into a copy of its `numbering.xml` / `styles.xml`, like
-/// on a save; with nothing to add the fragment gets no such part of its own.
+/// package that document was read from, and what the fragment takes along from
+/// it. The lists and the styles the editor added or changed go into a copy of
+/// its `numbering.xml` / `styles.xml`, like on a save; with nothing to add the
+/// fragment gets no such part of its own.
 pub(crate) fn build_fragment_docx(
     doc: &DocumentTree,
-    cut_from: Option<&engine::SourcePackage>,
+    cut_from: Option<(&engine::SourcePackage, &Brought)>,
 ) -> Result<Vec<u8>, DocxError> {
-    let view = minimal_media_view(doc);
+    let along = cut_from.map(|(_, along)| along);
+    let view = minimal_media_view(doc, along);
     let doc = view.as_ref().unwrap_or(doc);
     let extensions = media_extensions(doc);
     let content_types = build_content_types(&extensions);
@@ -5965,6 +6003,9 @@ pub(crate) fn build_fragment_docx(
         let filename = media_filename(rel_id, &blob.content_type);
         other_entries.push((format!("word/media/{filename}"), blob.data.clone()));
     }
+    if let Some(along) = along {
+        along.put_into(&mut other_entries, "word/_rels/document.xml.rels")?;
+    }
     let archive = DocxArchive {
         other_entries,
         document: doc.clone(),
@@ -5983,7 +6024,7 @@ pub(crate) fn build_fragment_docx(
     package, so recorded source `<w:pPr>` / `<w:rPr>` bytes (a bare
     `<w:pStyle>`) would lose their meaning: regenerate them. */
     let _source_scope = AgainstSourceScope::enter(false);
-    write_docx_inner(&archive, doc, cut_from)
+    write_docx_inner(&archive, doc, cut_from.map(|(package, _)| package))
 }
 
 /// Issue #188 — [`build_minimal_docx`] declares every picture in the ONE
@@ -5996,9 +6037,11 @@ pub(crate) fn build_fragment_docx(
 /// is free, else a minted `nge_media_N` — and every picture is rewritten
 /// to it. Unreferenced path-keyed blobs are dropped (nothing embeds them); one
 /// the bytes of an object name keeps its name, and is a part the save plans
-/// (`media_plan`) like for any package. `None` when the tree has no path-keyed media (engine-authored trees,
-/// pre-#188 snapshots): the output stays byte-identical.
-fn minimal_media_view(doc: &DocumentTree) -> Option<DocumentTree> {
+/// (`media_plan`) like for any package, and a picture whose id leads to its
+/// part in what comes `along` keeps the id. `None` when the tree has no
+/// path-keyed media (engine-authored trees, pre-#188 snapshots): the output
+/// stays byte-identical.
+fn minimal_media_view(doc: &DocumentTree, along: Option<&Brought>) -> Option<DocumentTree> {
     let path_keyed = |k: &str| k.contains('/');
     let mut out = doc.clone();
     let mut assign: HashMap<String, String> = HashMap::new();
@@ -6007,6 +6050,11 @@ fn minimal_media_view(doc: &DocumentTree) -> Option<DocumentTree> {
         .keys()
         .filter(|k| !path_keyed(k))
         .cloned()
+        .chain(
+            along
+                .into_iter()
+                .flat_map(|a| a.rows.iter().map(|r| r.id.clone())),
+        )
         .collect();
     let mut changed = doc.media.keys().any(|k| path_keyed(k));
     let mut minted = 0u32;
@@ -6019,7 +6067,10 @@ fn minimal_media_view(doc: &DocumentTree) -> Option<DocumentTree> {
         if let InlineKind::Image {
             rel_id, media_key, ..
         } = kind
-            && let Some(key) = media_key.take()
+            && let Some(key) = media_key.take_if(|key| {
+                /* It means what it means there. */
+                !along.is_some_and(|a| a.leads(rel_id, key))
+            })
         {
             changed = true;
             let rid = assign.entry(key).or_insert_with(|| {
@@ -6140,7 +6191,7 @@ fn media_extensions(doc: &DocumentTree) -> Vec<(&'static str, &'static str)> {
     out
 }
 
-fn build_content_types(extra_defaults: &[(&'static str, &'static str)]) -> String {
+pub(crate) fn build_content_types(extra_defaults: &[(&'static str, &'static str)]) -> String {
     let mut out = String::with_capacity(512);
     out.push_str(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
@@ -6183,7 +6234,7 @@ fn build_doc_rels(doc: &DocumentTree) -> String {
     out
 }
 
-const DOT_RELS_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+pub(crate) const DOT_RELS_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
 <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
 </Relationships>"#;

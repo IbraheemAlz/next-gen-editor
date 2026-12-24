@@ -1203,6 +1203,23 @@ enum StoryTarget {
 }
 
 impl StoryTarget {
+    /// The part of the package this story is written in: the ids in its
+    /// markup are the ids of that part.
+    fn package_part(&self) -> format_docx::StoryPart {
+        use format_docx::StoryPart;
+        match self {
+            /* A text box is part of the paragraph it stands in; only the body
+            has boxes that can be entered. */
+            StoryTarget::Body | StoryTarget::TextBox { .. } => StoryPart::Body,
+            StoryTarget::Header { rid, .. } => StoryPart::Header(rid.clone()),
+            StoryTarget::Footer { rid, .. } => StoryPart::Footer(rid.clone()),
+            StoryTarget::Note { kind, .. } => match kind {
+                engine::NoteKind::Footnote => StoryPart::Footnotes,
+                engine::NoteKind::Endnote => StoryPart::Endnotes,
+            },
+        }
+    }
+
     /// The story this target edits (`None` for the body), as the engine
     /// addresses it — what a story transaction reads and writes back
     /// (`DocumentTree::story_blocks` / `with_story_blocks`). Two targets
@@ -22718,12 +22735,18 @@ impl Engine {
         paragraphs are headings (numbering and styles are document-level
         too). */
         let block_slice = doc.slice_targets(&targets);
+        let source = self.undo.current();
+        /* Issue #968 — a shape, a chart, a text box, a form field as the
+        `.docx` markup of the story they stand in. */
+        let from = self.active_story.package_part();
+        let objects = format_docx::ObjectCopier::new(source, &from);
         let engine::html::ClipboardHtml { html, media } =
-            engine::html::to_clipboard_html(&block_slice, self.undo.current());
+            engine::html::to_clipboard_html_with(&block_slice, source, &objects);
         /* Issue #914 — what the copy leaves out, for the paste of a cut. */
-        let own_html = doc
-            .slice_with_hidden(&targets, &block_slice)
-            .map(|whole| engine::html::to_clipboard_html(&whole, self.undo.current()).html);
+        let own_html = doc.slice_with_hidden(&targets, &block_slice).map(|whole| {
+            let objects = objects.with_hidden_text();
+            engine::html::to_clipboard_html_with(&whole, source, &objects).html
+        });
         let media = media
             .into_iter()
             .map(|(key, blob)| bridge::ClipboardMedia {
@@ -22746,10 +22769,9 @@ impl Engine {
             (`w14:paraId`, …): the fragment's synthesized root re-declares
             the source root's bindings (the #100 rule, as on the save
             path), or the save-side gate refuses the fragment. */
-            let source = self.undo.current();
             let fragment_doc = source.clipboard_fragment(block_slice);
-            let source_package = source.source_package.clone();
-            format_docx::build_clipboard_fragment_docx(&fragment_doc, source_package.as_deref())
+            let package = source.source_package.as_deref();
+            format_docx::build_clipboard_fragment_docx(&fragment_doc, package, &from)
                 .unwrap_or_default()
         } else {
             Vec::new()
@@ -22901,9 +22923,11 @@ impl Engine {
         let (blocks_in, mut adopted) = {
             let doc = self.undo.current();
             let room = doc.text_area_at(&to_engine_pos(at.clone()).path);
+            let objects = format_docx::ObjectPaster::new(doc);
             let mut target = engine::html::HtmlTarget::new(doc)
                 .with_text_width(room.width_twips())
-                .with_formula_reader(format_docx::pasted_formula);
+                .with_formula_reader(format_docx::pasted_formula)
+                .with_object_reader(&objects);
             let blocks = engine::html::from_html_blocks_into(&html, &mut target);
             (blocks, target.finish())
         };
@@ -22939,6 +22963,11 @@ impl Engine {
         still free in `base`. The numbering is the current tree's plus
         the lists the fragment needed (a deletion changes no definition). */
         base.media.extend(adopted.media);
+        if !adopted.charts.is_empty() {
+            let mut charts = base.charts.as_deref().cloned().unwrap_or_default();
+            charts.extend(adopted.charts);
+            base.charts = Some(std::sync::Arc::new(charts));
+        }
         if let Some(numbering) = adopted.numbering {
             base.numbering = numbering;
         }
@@ -37159,6 +37188,7 @@ fn pictures_not_pasted(
                 PictureSkip::WebAddress => bridge::PictureSkipReason::WebAddress,
                 PictureSkip::LinkedFile => bridge::PictureSkipReason::LinkedFile,
                 PictureSkip::NoData => bridge::PictureSkipReason::NoData,
+                PictureSkip::Drawing => bridge::PictureSkipReason::Drawing,
             },
             count,
         })
@@ -37197,10 +37227,18 @@ mod clipboard_hidden_tests;
 /// Issue #1002 — a copied or moved field stays one (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod clipboard_field_tests;
+/// Issues #933 / #950 — the `.docx` flavour is a document of its own
+/// (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod clipboard_fragment_tests;
 /// Issue #579 - a picture crosses the clipboard by its bytes: copy in one
 /// headless engine, paste into another under a NEW key (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod clipboard_media_tests;
+/// Issue #968 — shapes, charts, text boxes and form fields cross the
+/// clipboard whole (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod clipboard_object_tests;
 /// Issues #616 / #614 / #613 - a paste that leaves pictures behind says
 /// why; a pasted picture replaces the selection (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]

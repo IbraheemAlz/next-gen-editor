@@ -155,7 +155,21 @@ fn field_link(field: &Field) -> Option<(String, Option<String>)> {
     if !field.is_local() || field.keyword() != "HYPERLINK" {
         return None;
     }
-    let code = FieldInstruction::parse(&field.instruction);
+    code_link(&field.instruction)
+}
+
+/// Issue #968 — whether the field `code` is a link that may be followed: to
+/// an address [`openable_url`] admits, or to a place in the document.
+pub fn is_safe_link_code(code: &str) -> bool {
+    let keyword = code.split_ascii_whitespace().next().unwrap_or_default();
+    keyword.eq_ignore_ascii_case("HYPERLINK")
+        && code_link(code).is_some_and(|(address, _)| {
+            address.starts_with('#') || openable_url(&address).is_some()
+        })
+}
+
+fn code_link(code: &str) -> Option<(String, Option<String>)> {
+    let code = FieldInstruction::parse(code);
     let file = code.args.first().map_or("", String::as_str);
     let address = match (file, code.switch_arg("l").unwrap_or_default()) {
         ("", "") => return None,
