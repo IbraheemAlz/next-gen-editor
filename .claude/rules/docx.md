@@ -259,13 +259,15 @@ paths:
   `w:pgMar/@w:…` with a "margins leave" note; the source bytes stay, so the
   verified `<w:sectPr>` passthrough re-derives the same repaired model).
   HTML paste imports none of these properties. `engine-wasm` `point_guard`
-  REFUSES (`OutOfRange`, field named) `SetPageMargins` (0..=1584 each),
+  REFUSES (`OutOfRange`, field named) `SetPageMargins` and
+  `SetPageSetup.margins` (0..=1584 each),
   `SetColumns.gutter_pt` (0..=1584), `SetParagraphIndent` (±1584),
   `SetLineSpacing.multiplier` (≤ 0 clears, else 0.06..=132),
   `SetParagraphSpacing.{before_pt, after_pt}` (0..=1584 each, #815),
   `SetTabStops.stops[i].position_pt` (±1584) and `ModifyStyle`'s paragraph
-  patch; `do_set_page_margins` also refuses margins that leave under 0.1 in
-  of text area on THE SECTION'S page (`DocumentTree::section_geometry_at`).
+  patch; `DocumentTree::try_set_page_setup_at` (every page-setup command,
+  #874) also refuses a page that leaves under 0.1 in of text area on THE
+  SECTION'S page as it will lie: margins too wide, or a turn that makes them so.
   A NEW command field carrying such a measure must be added to
   `point_guard::first_refused`; `rpc_command` checks
   `check_point_fields_for_fuzzing` after every command that can set one.
@@ -1288,7 +1290,8 @@ step): `trackRevisions` seeds it on open and `Engine::save_docx_bytes`
 stamps it back (`saved_track_revisions`: under `trackedChanges` protection
 the document's own value is kept). A new owned toggle is one `TOGGLES` row.
 Harness: `tools/roundtrip` step 65 (`track_revisions.docx`,
-`mirror_margins.docx`).
+`mirror_margins.docx`) and step 250 (mirrored margins switched in Page
+Setup, `Command::SetPageSetup`, #610).
 `<w:defaultTabStop>` (#639) is no toggle: it is read into
 `DocumentSettings::default_tab_stop` and passes through with the part
 (`default_tab_stop.docx`); only a part minted for a package that has none
