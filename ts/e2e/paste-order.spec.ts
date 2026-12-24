@@ -9,7 +9,8 @@ import { expectNoMessage } from './helpers/messages';
  * the keys behind it came first, and without the permission nothing went in and
  * nobody said so.
  *
- * No test here has the permission to read the clipboard. */
+ * No test here has the permission to read the clipboard, except the one that
+ * says so. */
 test.use({ permissions: [] });
 
 const banner = (page: Page) => page.locator('.ui-error-banner[role="alert"]');
@@ -105,7 +106,12 @@ test('a screenshot, Enter and its caption: the picture stands in front of both',
     await expect.poll(() => textWithPictures(page)).toBe(`above${PIC}\ncaption`);
 });
 
-test('the Paste button: what is typed while the browser reads comes behind', async ({ page }) => {
+test('the Paste button: what is typed comes behind, however slowly the browser reads', async ({
+    page,
+    context,
+}) => {
+    /* Nobody is asked anything, so the keys have no reason to go ahead. */
+    await context.grantPermissions(['clipboard-read']);
     await page.addInitScript(() => {
         const read = new Promise<unknown[]>((done) => {
             (window as any).__answerRead = () => {
@@ -119,7 +125,8 @@ test('the Paste button: what is typed while the browser reads comes behind', asy
     await (await ribbonTool(page, 'Home', 'Paste')).click();
     await page.keyboard.type('xy');
     await page.keyboard.press('Enter');
-    await settle(page);
+    /* Longer than a question nobody answers holds the keys (`LONGEST_WAIT_MS`). */
+    await page.waitForTimeout(2_500);
     expect(await documentText(page), 'the keys wait').toBe('');
     await page.evaluate(() => (window as any).__answerRead());
     await expect.poll(() => documentText(page)).toBe('pastedxy\n');

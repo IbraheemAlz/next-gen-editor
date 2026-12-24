@@ -354,6 +354,9 @@ export interface PasteOptions {
     /** Issue #789 — called right before a picture file is inserted, in the
      *  same task: `INSERT_IMAGE` replaces selected text, not a picture. */
     beforePicture?: () => void;
+    /** Issue #675 — called once nobody has to be asked (any more) and the data
+     *  is only being read: what is typed meanwhile can wait for it. */
+    onComing?: () => void;
 }
 
 /** The flavours of a `paste` event's `DataTransfer`, read synchronously
@@ -377,10 +380,30 @@ export function readTransferFlavours(
     };
 }
 
+/** Whether the browser lets this page read the clipboard without asking the
+ *  user. One that does not know the permission may always ask. */
+async function readsUnasked(): Promise<boolean> {
+    try {
+        const name = 'clipboard-read' as PermissionName;
+        return (await navigator.permissions.query({ name })).state === 'granted';
+    } catch {
+        return false;
+    }
+}
+
 /** The flavours of the async clipboard (`navigator.clipboard.read()`). */
-async function readAsyncFlavours(): Promise<PasteFlavours & { files: Blob[] }> {
+async function readAsyncFlavours(
+    onComing: () => void,
+): Promise<PasteFlavours & { files: Blob[] }> {
     const out: PasteFlavours & { files: Blob[] } = { html: '', plain: '', images: [], files: [] };
-    for (const item of await navigator.clipboard.read()) {
+    /* The read first, in the task of the click: some browsers want that. */
+    const reading = navigator.clipboard.read();
+    void readsUnasked().then((unasked) => {
+        if (unasked) onComing();
+    });
+    const items = await reading;
+    onComing();
+    for (const item of items) {
         for (const type of item.types) {
             if (type === 'text/html' && out.html === '') {
                 out.html = await (await item.getType(type)).text();
@@ -459,9 +482,12 @@ export async function paste(
     let flavours = readTransferFlavours(opts.data);
     /* The event of a plain paste names the text alone: there is none. */
     if (!flavours && opts.data && opts.forcePlain) return undefined;
-    if (!flavours) {
+    const onComing = (): void => opts.onComing?.();
+    if (flavours) {
+        onComing();
+    } else {
         try {
-            flavours = await readAsyncFlavours();
+            flavours = await readAsyncFlavours(onComing);
         } catch {
             flavours = { html: '', plain: await readAsyncText(), images: [], files: [] };
         }

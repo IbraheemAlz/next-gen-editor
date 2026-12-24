@@ -3,7 +3,12 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createPostOrder, LONGEST_WAIT_MS, type PostOrder } from './post-order';
+import {
+    createPostOrder,
+    LONGEST_READ_MS,
+    LONGEST_WAIT_MS,
+    type PostOrder,
+} from './post-order';
 
 let order: PostOrder;
 let posted: string[];
@@ -75,6 +80,34 @@ describe('createPostOrder', () => {
         paste.leave();
         expect(posted).toEqual(['x', 'y', 'paste']);
         expect(order.waiting).toBe(false);
+    });
+
+    it('a paste that is on its way is waited for: nobody is asked anything', () => {
+        const paste = order.place();
+        void order.run(send('x'));
+        vi.advanceTimersByTime(LONGEST_WAIT_MS - 1);
+        paste.coming();
+        vi.advanceTimersByTime(LONGEST_READ_MS - 1);
+        void order.run(send('Enter'));
+        expect(posted).toEqual([]);
+        void paste.run(send('paste'));
+        paste.leave();
+        expect(posted).toEqual(['paste', 'x', 'Enter']);
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('but not for ever, and one that comes too late holds nothing up', () => {
+        const paste = order.place();
+        paste.coming();
+        void order.run(send('x'));
+        vi.advanceTimersByTime(LONGEST_READ_MS);
+        expect(posted).toEqual(['x']);
+        paste.coming();
+        expect(vi.getTimerCount()).toBe(0);
+        void order.run(send('y'));
+        void paste.run(send('paste'));
+        paste.leave();
+        expect(posted).toEqual(['x', 'y', 'paste']);
     });
 
     it('a patient place is waited for however long it takes (#259)', () => {
