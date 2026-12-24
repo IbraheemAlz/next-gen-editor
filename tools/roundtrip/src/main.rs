@@ -3037,10 +3037,10 @@ fn run_rtl_table_roundtrip() -> Result<()> {
     let off = edited.set_table_bidi_visual(BlockPath::top(1), false);
     let off_bytes = write_docx(&archive_a, &off).context("write flag-off table")?;
     let off_xml = String::from_utf8(extract_doc_xml(&off_bytes)?).context("utf8 off")?;
-    if table_region(&off_xml)? != expected_tbl.replacen("<w:tblPr><w:bidiVisual/></w:tblPr>", "", 1)
-    {
+    let (with, without) = ("<w:tblPr><w:bidiVisual/></w:tblPr>", "<w:tblPr/>");
+    if table_region(&off_xml)? != expected_tbl.replacen(with, without, 1) {
         bail!(
-            "flag off must drop exactly the element:\n{}",
+            "flag off must drop exactly the flag, `CT_Tbl` wants its tblPr:\n{}",
             table_region(&off_xml)?
         );
     }
