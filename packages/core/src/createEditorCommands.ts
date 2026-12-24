@@ -42,6 +42,7 @@ import type {
     ImageWrapMode,
     TextBoxHop,
     MoveDirection,
+    ControlValue,
     LogicalPos,
     LogicalRange,
     Rect,
@@ -602,6 +603,11 @@ export interface EditorCommands {
     setSectionDirection(at: LogicalPos, direction: Direction): Promise<Event>;
     setSectionDirectionAtCaret(direction: Direction): Promise<Event>;
 
+    /** Issue #862 - give the content control at `at` a value: tick or clear
+     *  a check box, choose the item of a list, set a date (Gregorian; the
+     *  engine writes it in the control's format, language and calendar). */
+    setControlValue(at: LogicalPos, value: ControlValue): Promise<Event>;
+
     /* I/O */
     /** Open a document byte buffer (passed zero-copy as a Transferable).
      *  Issue #339 — `.docx`, plain text and HTML are all engine-real:
@@ -1101,6 +1107,7 @@ function build(
                 at: currentCaret(),
                 direction,
             }),
+        setControlValue: (at, value) => dispatch({ type: 'SET_CONTROL_VALUE', at, value }),
 
         clearParagraphBorders: (range) =>
             dispatch({

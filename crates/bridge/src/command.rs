@@ -4,9 +4,9 @@ use serde::{Deserialize, Serialize};
 use tsify_next::Tsify;
 
 use crate::common::{
-    Alignment, BlockPath, BridgeColumn, Color, Direction, DocFormat, FontPriority, ImageWrapMode,
-    LogicalPos, LogicalRange, Point, Rect, RendererDowngrade, TextBoxHop, UnderlineStyle,
-    VerticalScript,
+    Alignment, BlockPath, BridgeColumn, Color, ControlValue, Direction, DocFormat, FontPriority,
+    ImageWrapMode, LogicalPos, LogicalRange, Point, Rect, RendererDowngrade, TextBoxHop,
+    UnderlineStyle, VerticalScript,
 };
 
 /// A command issued to the engine. Serialized internally-tagged
@@ -862,6 +862,21 @@ pub enum Command {
     SetFieldInstruction {
         at: LogicalPos,
         instruction: String,
+    },
+    /// Issues #862 / #448 — give the content control (or the legacy form
+    /// field) at `at` a value: tick a check box, choose a list item, set
+    /// a date. `at` is any position inside the control or at its edge
+    /// (`SelectionChanged.control.range` names it). The engine writes the
+    /// content as Word does — the state's own glyph and font, the item's
+    /// display text, the date in the control's format, language and
+    /// calendar — as ONE undo step, and none when the control already has
+    /// that value. Typing into a control is ordinary typing. Refused with
+    /// `NoSuchTarget` (no control of that kind there), `InvalidArgument`
+    /// (no such item, no such day) or `ControlContentLocked`. Body or
+    /// story.
+    SetControlValue {
+        at: LogicalPos,
+        value: ControlValue,
     },
     /// Issue #81 — insert a Table of Contents at `at` (a top-level body
     /// paragraph outside tables and other TOCs): before the paragraph

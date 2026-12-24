@@ -31,6 +31,7 @@ import type {
     BridgeCellBorders,
     BridgeStoryRef,
     BridgeFieldRef,
+    ControlState,
     BridgeCellProperties,
     BridgeFontSources,
     BridgeIndent,
@@ -269,6 +270,14 @@ export interface EditorState {
      * "Update fields" affordance in `FieldButtons`.
      */
     fieldAtCaret: Accessor<BridgeFieldRef | undefined>;
+    /**
+     * Issue #862 - the innermost content control the selection is in: its
+     * kind and value, title, locks, colour, and the rects of its content
+     * (one per line, absolute document device px like `rects`). `undefined`
+     * outside every control. `ContentControls` draws the frame, the list and
+     * the calendar from it.
+     */
+    contentControl: Accessor<ControlState | undefined>;
     /**
      * Issue #52 — the ENGINE's user zoom fraction (`1` = 100 %), read
      * back from `SELECTION_CHANGED.zoom` (every `SET_ZOOM` /
@@ -782,6 +791,7 @@ export function createEditorState(): EditorState {
     const [fieldCodeView, setFieldCodeView] = createSignal(false);
     const [fieldAtCaret, setFieldAtCaret] =
         createSignal<BridgeFieldRef | undefined>(undefined);
+    const [contentControl, setContentControl] = createSignal<ControlState | undefined>(undefined);
 
     /** Issue #557 — the caret the previous `SELECTION_CHANGED` left. */
     let lastPlacement: CaretPlacement | undefined;
@@ -818,6 +828,7 @@ export function createEditorState(): EditorState {
                 setEditingStory(evt.editing_story);
                 setFieldCodeView(evt.field_code_view);
                 setFieldAtCaret(evt.field_at_caret);
+                setContentControl(evt.control);
                 /* Issue #387 — last, so a reveal effect reads the new caret.
                    Issue #557 — and only when the caret moved: a reply that
                    leaves it where it was keeps the view. */
@@ -910,6 +921,7 @@ export function createEditorState(): EditorState {
         editingStory,
         fieldCodeView,
         fieldAtCaret,
+        contentControl,
         zoom: view.zoom,
         deviceScale: view.deviceScale,
         rendererDowngrade: view.rendererDowngrade,

@@ -7,8 +7,8 @@ use crate::command::{
     BridgeCellBorders, BridgeTabStop, FontSlot, HeaderFooterArea, PageOrientation,
 };
 use crate::common::{
-    Alignment, BlockPath, BridgeColumn, Color, Direction, DocFormat, FontPriority, ImageRect,
-    LogicalPos, LogicalRange, Rect, RendererDowngrade, Script, SelectionKind, TextAttrs,
+    Alignment, BlockPath, BridgeColumn, Color, ControlState, Direction, DocFormat, FontPriority,
+    ImageRect, LogicalPos, LogicalRange, Rect, RendererDowngrade, Script, SelectionKind, TextAttrs,
 };
 
 /// `serde(default)` for the user-zoom fields: an absent value means the
@@ -572,6 +572,12 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[tsify(optional)]
         pictures_not_pasted: Vec<PictureNotPasted>,
+        /// Issues #862 / #448 — the innermost content control (or legacy
+        /// form field) the selection lies in, with what its frame and its
+        /// popup need. Additive: skipped on the wire when there is none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        control: Option<ControlState>,
     },
     /// Issue #239 — reply to `SetZoom` / `SetDeviceScale` when no
     /// `RenderPage` has run yet: there is no layout config to fold the
@@ -979,6 +985,15 @@ error_kinds! {
     /// open. A legacy / unknown format (`.doc`) stays
     /// [`ErrorKind::InvalidDocument`].
     DocumentUnreadable,
+    /// Issue #862 — the edit reaches into a content control whose content
+    /// is locked (`w:lock` `contentLocked` / `sdtContentLocked`).
+    ControlContentLocked,
+    /// Issue #862 — the edit would delete a content control that must stay
+    /// (`sdtLocked` / `sdtContentLocked`).
+    ControlLocked,
+    /// Issue #862 — typing into a content control that takes none: a
+    /// drop-down list, a check box, a picture.
+    ControlNotTypable,
 }
 
 /// Issue #345 — an enforced editing restriction (`w:documentProtection`

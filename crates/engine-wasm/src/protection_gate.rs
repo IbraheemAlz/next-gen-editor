@@ -40,10 +40,10 @@ use bridge::{ProtectionClass, ProtectionMode};
 use engine::{FormEdit, FormRegion};
 
 /// What the forms check needs to know about a text command.
-struct TextTarget {
-    start: BridgeLogicalPos,
-    end: BridgeLogicalPos,
-    edit: FormEdit,
+pub(crate) struct TextTarget {
+    pub(crate) start: BridgeLogicalPos,
+    pub(crate) end: BridgeLogicalPos,
+    pub(crate) edit: FormEdit,
     /// The text inserted at `start` (`""` for a pure deletion).
     text: String,
     /// For a collapsed-caret deletion: the range BEFORE the atomic-field
@@ -53,7 +53,7 @@ struct TextTarget {
 }
 
 /// What a text command amounts to before dispatch.
-enum TextIntent {
+pub(crate) enum TextIntent {
     /// An edit of this shape.
     Edit(TextTarget),
     /// Changes nothing (no composition to commit, nothing to delete at a
@@ -154,6 +154,12 @@ impl Engine {
                     Command::ToggleTrackChanges { enabled: false } => Some(
                         self.protection_refusal(mode, cmd, "Track Changes cannot be turned off."),
                     ),
+                    /* Issue #862 — a control's value is replaced, not marked. */
+                    Command::SetControlValue { .. } => Some(self.protection_refusal(
+                        mode,
+                        cmd,
+                        "this change cannot be recorded as a tracked change.",
+                    )),
                     Command::InsertText { at: None, .. } if self.selection.is_none() => {
                         Some(self.protection_refusal(
                             mode,
@@ -204,6 +210,9 @@ impl Engine {
             Some(FormRegion::TextField { field }) => Some(self.perform_form_edit(cmd, |e| {
                 e.fill_text_field(&doc, &target.start, &target.end, field, &target.text)
             })),
+            /* Issue #862 — the control gate, right behind this one, knows
+            placeholders, check boxes and what a control does not take. */
+            Some(FormRegion::RunSdt { .. }) if self.control_decides(&doc, &target) => None,
             Some(FormRegion::RunSdt { open, .. }) => {
                 let replaces_from_opener = !target.text.is_empty()
                     && target.start.offset == open
@@ -279,7 +288,7 @@ impl Engine {
 
     /// The edit a text-class command will make, resolved the way its
     /// handler resolves it.
-    fn text_intent(&self, cmd: &Command) -> TextIntent {
+    pub(crate) fn text_intent(&self, cmd: &Command) -> TextIntent {
         let selection_or = |at: BridgeLogicalPos| -> (BridgeLogicalPos, BridgeLogicalPos) {
             match &self.selection {
                 Some(s) => ordered(s.anchor.clone(), s.caret.clone()),
@@ -445,6 +454,9 @@ impl Engine {
                     None => TextIntent::Inert,
                 }
             }
+            /* Issue #862 — a control is form content; the handler refuses a
+            locked one and a place without a control. */
+            Command::SetControlValue { .. } => TextIntent::Inert,
             _ => TextIntent::Unknown,
         }
     }

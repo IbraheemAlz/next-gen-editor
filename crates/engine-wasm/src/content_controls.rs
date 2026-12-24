@@ -1,0 +1,841 @@
+//! Issue #862 — content controls in the editor: what a key, a click and
+//! [`bridge::Command::SetControlValue`] do to one, and what the shell is
+//! told about the one the selection is in
+//! (`SelectionChanged.control`). The model side — reading a control,
+//! finding it, changing its bytes — is `engine::content_control`.
+//!
+//! The rules (Word for the web, 24 December 2026, unless said otherwise):
+//!
+//! - **A placeholder is one object.** A caret that lands in one selects it
+//!   whole ([`widen_over_placeholders`]); the first character typed
+//!   replaces it in the control's own look; an emptied control shows it
+//!   again at once, in the same undo step ([`Engine::settle_controls`] —
+//!   desktop Word's rule; the web waits until the caret leaves, but a
+//!   selection move never edits the document here). Backspace on a
+//!   selected placeholder leaves the control and deletes in front of it;
+//!   Delete removes the control.
+//! - **A check box** is selected whole by the arrows and by a click; Space
+//!   ticks it. A click on it is reported (`ControlState::clicked`) and the
+//!   shell sends the command.
+//! - **Locks** and controls that take no typing refuse the edit with a
+//!   typed error the shell shows ([`Engine::control_gate`], right behind
+//!   the protection gate). Word says nothing there; a visible reason is
+//!   the rule here.
+//! - A **temporary** control goes with its first edit, the text stays.
+
+use super::*;
+use bridge::{
+    ControlAppearance, ControlDay, ControlItem, ControlKind as BridgeControlKind, ControlState,
+    ControlValue, ProtectionClass,
+};
+use engine::content_control::{
+    self as cc, ControlCalendar, ControlContent, ControlKind, ControlRefusal, PlacedControl,
+};
+use engine::control_date::control_date_text;
+use format_docx::parts::glossary;
+
+use crate::protection_gate::{TextIntent, TextTarget};
+
+/// The text of a control whose content lies in one paragraph.
+fn control_text(doc: &DocumentTree, c: &PlacedControl) -> Option<String> {
+    if !c.is_inline() {
+        return None;
+    }
+    doc.paragraph_at_path(&c.start.path)?
+        .text
+        .get(c.start.offset as usize..c.end.offset as usize)
+        .map(str::to_owned)
+}
+
+/// Whether a selection `[start, end]` that lies within the control's
+/// content is IN it: at a run-level control's edge the caret is inside
+/// only where typing would continue the content.
+fn holds(c: &PlacedControl, start: &EnginePos, end: &EnginePos) -> bool {
+    if start != end || c.is_empty() || !c.is_run_level() {
+        return true;
+    }
+    c.start != *start && (c.end != *start || c.control.continues_at_end())
+}
+
+/// `[anchor, caret]` grown over every placeholder it touches; a collapsed
+/// caret inside one becomes the whole placeholder.
+pub(crate) fn widen_over_placeholders(
+    doc: &DocumentTree,
+    anchor: BridgeLogicalPos,
+    caret: BridgeLogicalPos,
+) -> (BridgeLogicalPos, BridgeLogicalPos) {
+    let (start, end) = ordered(anchor.clone(), caret.clone());
+    match doc.widen_over_placeholders(&to_engine_pos(start.clone()), &to_engine_pos(end)) {
+        None => (anchor, caret),
+        Some((s, e)) => {
+            let (s, e) = (to_bridge_pos(s), to_bridge_pos(e));
+            if anchor == start { (s, e) } else { (e, s) }
+        }
+    }
+}
+
+/// The control `c` of `new` as it was in `old`.
+fn earlier_form(
+    old: &DocumentTree,
+    new: &DocumentTree,
+    c: &PlacedControl,
+) -> Option<PlacedControl> {
+    let before = old.content_controls();
+    if let Some(id) = c.control.id {
+        let mut same = before.iter().filter(|o| o.control.id == Some(id));
+        if let (Some(o), None) = (same.next(), same.next()) {
+            return Some(o.clone());
+        }
+    }
+    let after = new.content_controls();
+    let i = after.iter().position(|n| n.site == c.site)?;
+    (before.len() == after.len())
+        .then(|| before.into_iter().nth(i))
+        .flatten()
+}
+
+/// The look a control's own text takes.
+fn control_style(c: &PlacedControl) -> SpanStyle {
+    glossary::control_run_style(c.control.run_props.as_deref())
+}
+
+/// The look of text that replaces the selected placeholder `[start, end)`.
+pub(crate) fn placeholder_replacement_style(
+    doc: &DocumentTree,
+    start: &BridgeLogicalPos,
+    end: &BridgeLogicalPos,
+) -> Option<SpanStyle> {
+    doc.placeholder_at(&to_engine_pos(start.clone()), &to_engine_pos(end.clone()))
+        .map(|c| control_style(&c))
+}
+
+/// `doc` with the placeholder `[start, end)` taken out of its control, and
+/// the position inside the now empty control: what is typed over a
+/// placeholder goes there. `None` when the range is no placeholder.
+pub(crate) fn clear_placeholder(
+    doc: &DocumentTree,
+    start: &BridgeLogicalPos,
+    end: &BridgeLogicalPos,
+) -> Option<(DocumentTree, BridgeLogicalPos)> {
+    let c = doc.placeholder_at(&to_engine_pos(start.clone()), &to_engine_pos(end.clone()))?;
+    let empty = ControlContent {
+        text: String::new(),
+        style: SpanStyle::default(),
+        symbol: None,
+    };
+    let (out, at, _) =
+        doc.with_control_content(&c, &empty, |xml| cc::with_placeholder_flag(xml, false))?;
+    Some((out, to_bridge_pos(at)))
+}
+
+fn contains(r: &BridgeRect, p: BridgePoint) -> bool {
+    p.x >= r.x && p.x < r.x + r.w && p.y >= r.y && p.y < r.y + r.h
+}
+
+fn items(entries: &[cc::ListEntry]) -> Vec<ControlItem> {
+    entries
+        .iter()
+        .map(|e| ControlItem {
+            text: e.display.clone(),
+            value: e.value.clone(),
+        })
+        .collect()
+}
+
+/// Whether the edit puts anything in.
+fn inserts(edit: &engine::FormEdit) -> bool {
+    !matches!(edit, engine::FormEdit::Text { inserts: false })
+}
+
+/// The commands that change what the caret or the selection is in, beside
+/// typing and run formatting: refused in locked content.
+fn edits_at_selection(cmd: &Command) -> bool {
+    matches!(
+        cmd,
+        Command::InsertImage { .. }
+            | Command::InsertTable { .. }
+            | Command::InsertTableAtCaret { .. }
+            | Command::InsertField { .. }
+            | Command::SetFieldInstruction { .. }
+            | Command::InsertFootnote { .. }
+            | Command::InsertEndnote { .. }
+            | Command::InsertTextBox { .. }
+            | Command::InsertPageBreak { .. }
+            | Command::InsertSectionBreak { .. }
+    )
+}
+
+impl Engine {
+    /// The innermost control the selection is in.
+    fn control_at_selection(&self) -> Option<PlacedControl> {
+        let sel = self.selection.as_ref()?;
+        if !matches!(sel.kind, SelectionKind::Linear) {
+            return None;
+        }
+        let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
+        let (start, end) = (to_engine_pos(start), to_engine_pos(end));
+        self.with_selection_doc(|d| d.content_controls_at(&start, &end))
+            .into_iter()
+            .find(|c| holds(c, &start, &end))
+    }
+
+    /// `SelectionChanged.control`.
+    pub(crate) fn control_state(&self, geom: &[LineGeom]) -> Option<ControlState> {
+        let c = self.control_at_selection()?;
+        let text = self.with_selection_doc(|d| control_text(d, &c));
+        let shown = text.as_deref().filter(|_| !c.control.placeholder);
+        let selected = |entries: &[cc::ListEntry]| {
+            entries
+                .iter()
+                .position(|e| shown == Some(e.display.as_str()))
+                .map(|i| i as u32)
+        };
+        let kind = match &c.control.kind {
+            ControlKind::RichText => BridgeControlKind::RichText,
+            ControlKind::PlainText { .. } => BridgeControlKind::PlainText,
+            ControlKind::CheckBox { checked, .. } => {
+                BridgeControlKind::CheckBox { checked: *checked }
+            }
+            ControlKind::DropDownList { items: list } => BridgeControlKind::DropDownList {
+                items: items(list),
+                selected: selected(list),
+            },
+            ControlKind::ComboBox { items: list } => BridgeControlKind::ComboBox {
+                items: items(list),
+                selected: selected(list),
+            },
+            ControlKind::Date(d) => BridgeControlKind::Date {
+                day: d
+                    .full_date
+                    .map(|(year, month, day)| ControlDay { year, month, day }),
+                hijri: d.calendar == ControlCalendar::Hijri,
+                language: d.language.clone(),
+            },
+            ControlKind::Picture => BridgeControlKind::Picture,
+            ControlKind::RepeatingSection => BridgeControlKind::RepeatingSection,
+            ControlKind::RepeatingSectionItem => BridgeControlKind::RepeatingSectionItem,
+            ControlKind::Group | ControlKind::Other => BridgeControlKind::Other,
+        };
+        let (start, end) = (to_bridge_pos(c.start.clone()), to_bridge_pos(c.end.clone()));
+        let block = !c.is_run_level();
+        Some(ControlState {
+            kind,
+            title: c.control.title.clone(),
+            tag: c.control.tag.clone(),
+            rects: self.control_rects(geom, &start, &end, block),
+            rtl: self.paragraph_direction_at(&start.path) == ShapingDirection::Rtl,
+            range: BridgeLogicalRange { start, end },
+            block,
+            placeholder: c.control.placeholder,
+            content_locked: c.control.content_locked,
+            control_locked: c.control.control_locked,
+            appearance: match c.control.appearance {
+                cc::ControlAppearance::BoundingBox => ControlAppearance::Frame,
+                cc::ControlAppearance::Tags => ControlAppearance::Tags,
+                cc::ControlAppearance::Hidden => ControlAppearance::Hidden,
+            },
+            color: c
+                .control
+                .color
+                .map(|[r, g, b]| bridge::Color { r, g, b, a: 255 }),
+            clicked: false,
+        })
+    }
+
+    /// The content's rectangles, one per line. Around whole paragraphs a
+    /// line's rectangle runs from the text's start to the far margin.
+    fn control_rects(
+        &self,
+        geom: &[LineGeom],
+        start: &BridgeLogicalPos,
+        end: &BridgeLogicalPos,
+        block: bool,
+    ) -> Vec<BridgeRect> {
+        if block {
+            let lines: Vec<&LineGeom> = geom
+                .iter()
+                .filter(|l| {
+                    l.path.cmp_doc_order(&start.path).is_ge()
+                        && l.path.cmp_doc_order(&end.path).is_le()
+                })
+                .collect();
+            let edges = |l: &LineGeom| -> (f32, f32) {
+                let xs = || l.slots.iter().map(|s| s.x).chain([l.start_x]);
+                (
+                    xs().fold(f32::INFINITY, f32::min),
+                    xs().fold(f32::NEG_INFINITY, f32::max),
+                )
+            };
+            let left = lines
+                .iter()
+                .map(|l| edges(l).0)
+                .fold(f32::INFINITY, f32::min);
+            let right = lines
+                .iter()
+                .map(|l| edges(l).1)
+                .fold(f32::NEG_INFINITY, f32::max);
+            return lines
+                .iter()
+                .map(|l| {
+                    let (x0, x1) = if l.rtl {
+                        (l.hit_left, right.max(l.hit_left))
+                    } else {
+                        (left, (l.hit_left + l.hit_width).max(left))
+                    };
+                    BridgeRect {
+                        x: x0,
+                        y: l.y_top,
+                        w: x1 - x0,
+                        h: l.height,
+                    }
+                })
+                .collect();
+        }
+        if start != end {
+            return selection_rects_geom(geom, start, end);
+        }
+        vec![caret_rect_geom(
+            geom,
+            start,
+            self.caret_fallback_rect(),
+            0.0,
+            CaretAffinity::default(),
+            LineHint::Following,
+            |path| self.caret_mark_extents(path),
+        )]
+    }
+
+    /// The control a click at `point` (document pixels) that resolved to
+    /// `pos` takes as a whole: a check box or a placeholder. Behind the
+    /// text of a paragraph that ends with a placeholder the click means
+    /// the placeholder too.
+    pub(crate) fn clicked_object(
+        &self,
+        geom: &[LineGeom],
+        pos: &BridgeLogicalPos,
+        point: BridgePoint,
+    ) -> Option<(BridgeLogicalPos, BridgeLogicalPos)> {
+        let at = to_engine_pos(pos.clone());
+        self.with_selection_doc(|d| {
+            d.content_controls_at(&at, &at).into_iter().find(|c| {
+                let object =
+                    c.control.placeholder || matches!(c.control.kind, ControlKind::CheckBox { .. });
+                if !object || c.is_empty() || !c.is_inline() {
+                    return false;
+                }
+                let (s, e) = (to_bridge_pos(c.start.clone()), to_bridge_pos(c.end.clone()));
+                let ends_paragraph = c.control.placeholder
+                    && c.end == at
+                    && d.paragraph_at_path(&at.path)
+                        .is_some_and(|p| p.text.len() as u32 == at.offset);
+                ends_paragraph
+                    || selection_rects_geom(geom, &s, &e)
+                        .iter()
+                        .any(|r| contains(r, point))
+            })
+        })
+        .map(|c| (to_bridge_pos(c.start), to_bridge_pos(c.end)))
+    }
+
+    /// Whether a drag that selected a check box or a placeholder with its
+    /// press is still on it.
+    pub(crate) fn press_stays_on_object(
+        &mut self,
+        pos: &BridgeLogicalPos,
+        page_idx: u32,
+        at: BridgePoint,
+    ) -> bool {
+        let Ok(point) = self.page_point_to_document(page_idx, at) else {
+            return false;
+        };
+        let Ok(geom) = self.document_geometry() else {
+            return false;
+        };
+        let Some(object) = self.clicked_object(&geom, pos, point) else {
+            return false;
+        };
+        self.selection
+            .as_ref()
+            .is_some_and(|s| ordered(s.anchor.clone(), s.caret.clone()) == object)
+    }
+
+    /// Say in the reply to a click whether it hit the control's content.
+    pub(crate) fn mark_control_click(mut reply: Event, point: BridgePoint) -> Event {
+        if let Event::SelectionChanged {
+            control: Some(c), ..
+        } = &mut reply
+        {
+            c.clicked = c.rects.iter().any(|r| contains(r, point));
+        }
+        reply
+    }
+
+    /// The check box an arrow step from `a` to `b` crosses: the caret stops
+    /// ON it, so Space can tick it.
+    pub(crate) fn check_box_between(
+        &self,
+        a: &BridgeLogicalPos,
+        b: &BridgeLogicalPos,
+    ) -> Option<(BridgeLogicalPos, BridgeLogicalPos)> {
+        let (lo, hi) = ordered(a.clone(), b.clone());
+        self.check_box_at(&lo, &hi).map(|_| (lo, hi))
+    }
+
+    /// The check box whose content is exactly `[start, end)`.
+    fn check_box_at(
+        &self,
+        start: &BridgeLogicalPos,
+        end: &BridgeLogicalPos,
+    ) -> Option<PlacedControl> {
+        if start == end {
+            return None;
+        }
+        let (s, e) = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
+        self.with_selection_doc(|d| d.content_controls_at(&s, &e))
+            .into_iter()
+            .find(|c| {
+                matches!(c.control.kind, ControlKind::CheckBox { .. }) && c.start == s && c.end == e
+            })
+    }
+
+    /// The refusal of an edit a control does not take.
+    fn refuse_control_edit(
+        &mut self,
+        name: &str,
+        cmd: Option<&Command>,
+        why: ControlRefusal,
+    ) -> Event {
+        let (kind, text) = match why {
+            ControlRefusal::ContentLocked => (
+                bridge::ErrorKind::ControlContentLocked,
+                "the content of this control is locked",
+            ),
+            ControlRefusal::ControlLocked => (
+                bridge::ErrorKind::ControlLocked,
+                "this control cannot be deleted",
+            ),
+            ControlRefusal::ChooseFromList => (
+                bridge::ErrorKind::ControlNotTypable,
+                "an item is chosen from the list, not typed",
+            ),
+            ControlRefusal::NoTyping => (
+                bridge::ErrorKind::ControlNotTypable,
+                "nothing can be typed into this control",
+            ),
+        };
+        /* A refused IME commit must not leave its preview painted. */
+        if matches!(cmd, Some(Command::EndComposition { .. })) && self.take_composition().is_some()
+        {
+            let _ = self.render_document(None);
+        }
+        Event::Error {
+            message: format!("{name}: {text}"),
+            kind: Some(kind),
+            command: None,
+        }
+    }
+
+    /// Edits that meet a content control, before dispatch. `Some` = handled
+    /// here (refused, or done the control's way).
+    pub(crate) fn control_gate(&mut self, cmd: &Command) -> Option<Event> {
+        match cmd.meta().protection {
+            ProtectionClass::Text => self.control_text_gate(cmd),
+            ProtectionClass::Formatting => {
+                let sel = self.selection.as_ref()?;
+                let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
+                self.locked_content(&start, &end).then(|| {
+                    self.refuse_control_edit(
+                        cmd.kind().name(),
+                        Some(cmd),
+                        ControlRefusal::ContentLocked,
+                    )
+                })
+            }
+            ProtectionClass::Other if edits_at_selection(cmd) => {
+                let caret = self.selection.as_ref()?.caret.clone();
+                let at = to_engine_pos(caret);
+                let why = self.with_selection_doc(|d| d.control_refusal(&at, &at, true))?;
+                Some(self.refuse_control_edit(cmd.kind().name(), Some(cmd), why))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether an edit inside a run-level control of a protected form is the
+    /// control gate's to answer, not an ordinary fill-in.
+    pub(crate) fn control_decides(&self, doc: &DocumentTree, target: &TextTarget) -> bool {
+        let (s, e) = (
+            to_engine_pos(target.start.clone()),
+            to_engine_pos(target.end.clone()),
+        );
+        doc.placeholder_at(&s, &e).is_some()
+            || self.check_box_at(&target.start, &target.end).is_some()
+            || doc.control_refusal(&s, &e, inserts(&target.edit)).is_some()
+    }
+
+    /// Whether `[start, end]` reaches into locked content without covering
+    /// its control whole.
+    fn locked_content(&self, start: &BridgeLogicalPos, end: &BridgeLogicalPos) -> bool {
+        let (s, e) = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
+        /* As an insertion at a caret: its edges are outside. */
+        let inserts = start == end;
+        self.with_selection_doc(|d| d.control_refusal(&s, &e, inserts))
+            == Some(ControlRefusal::ContentLocked)
+    }
+
+    fn control_text_gate(&mut self, cmd: &Command) -> Option<Event> {
+        if matches!(cmd, Command::SetControlValue { .. }) {
+            return None;
+        }
+        let TextIntent::Edit(TextTarget {
+            start, end, edit, ..
+        }) = self.text_intent(cmd)
+        else {
+            return None;
+        };
+        let name = cmd.kind().name();
+        let (s, e) = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
+        let doc = self.selection_doc();
+        let selected = self
+            .selection
+            .as_ref()
+            .is_some_and(|sel| sel.anchor != sel.caret);
+        match cmd {
+            Command::InsertText { text, .. }
+                if text == " " && self.check_box_at(&start, &end).is_some() =>
+            {
+                return Some(
+                    self.do_set_control_value(start, ControlValue::Check { checked: None }),
+                );
+            }
+            Command::DeleteAtCaret { .. } if !selected => {
+                /* A step that reaches a placeholder selects it. */
+                let (ws, we) = doc
+                    .widen_over_placeholders(&s, &e)
+                    .unwrap_or((s.clone(), e.clone()));
+                if doc.placeholder_at(&ws, &we).is_some() {
+                    self.pending_format = None;
+                    self.store_selection(to_bridge_pos(ws), to_bridge_pos(we), None);
+                    return Some(self.selection_changed());
+                }
+            }
+            Command::DeleteAtCaret { forward, by_word } => {
+                if let Some(c) = doc.placeholder_at(&s, &e) {
+                    return Some(self.delete_on_placeholder(name, &doc, &c, *forward, *by_word));
+                }
+                /* Both keys take a selected box away. */
+                if let Some(c) = self.check_box_at(&start, &end) {
+                    return Some(self.delete_on_placeholder(name, &doc, &c, true, *by_word));
+                }
+            }
+            Command::SplitParagraph { .. } => {
+                /* These hold one line of text; Word's Enter does nothing
+                in them, and breaks the line where the control allows
+                several. */
+                let inside = doc
+                    .content_controls_at(&s, &e)
+                    .into_iter()
+                    .find(|c| c.is_run_level() && holds(c, &s, &e));
+                match inside.map(|c| (c.control.kind, c.control.content_locked)) {
+                    Some((ControlKind::PlainText { multi_line: true }, false)) => {
+                        return Some(self.do_insert_text_interactive(start, "\u{2028}".to_owned()));
+                    }
+                    Some((
+                        ControlKind::PlainText { .. }
+                        | ControlKind::ComboBox { .. }
+                        | ControlKind::Date(_),
+                        false,
+                    )) => return Some(self.selection_changed()),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        let why = doc.control_refusal(&s, &e, inserts(&edit))?;
+        Some(self.refuse_control_edit(name, Some(cmd), why))
+    }
+
+    /// Backspace / Delete on the selected placeholder (or box) of `c`.
+    fn delete_on_placeholder(
+        &mut self,
+        name: &str,
+        doc: &DocumentTree,
+        c: &PlacedControl,
+        forward: bool,
+        by_word: bool,
+    ) -> Event {
+        if c.control.control_locked {
+            return self.refuse_control_edit(name, None, ControlRefusal::ControlLocked);
+        }
+        /* The controls of a protected form stay where they are. */
+        if self.protection_mode().is_some() {
+            return self.selection_changed();
+        }
+        let start = to_bridge_pos(c.start.clone());
+        if forward {
+            let Some(freed) = doc.without_control(c) else {
+                return self.selection_changed();
+            };
+            let out = freed.delete_range(c.start.clone(), c.end.clone());
+            return self.commit_in_selection_doc(out, start.clone(), start);
+        }
+        if c.start.offset == 0 && !c.is_run_level() {
+            return self.selection_changed();
+        }
+        self.pending_format = None;
+        self.store_selection(start.clone(), start, None);
+        let step = Command::DeleteAtCaret { forward, by_word };
+        match self.control_gate(&step) {
+            Some(handled) => handled,
+            None => self.do_delete_at_caret(forward, by_word),
+        }
+    }
+
+    /// Commit `doc` — the body or the active story, whichever the selection
+    /// addresses — as one undo step and select `[anchor, caret]`.
+    fn commit_in_selection_doc(
+        &mut self,
+        doc: DocumentTree,
+        anchor: BridgeLogicalPos,
+        caret: BridgeLogicalPos,
+    ) -> Event {
+        if self.story_active() {
+            self.commit_story_edit_at(&doc, anchor, caret)
+        } else {
+            self.commit_edit_at(doc, anchor, caret)
+        }
+    }
+
+    /// What the emptied control `c` shows: the glossary entry it names,
+    /// else what it showed when the document was opened, else Word's text
+    /// for its kind.
+    fn placeholder_content(&self, c: &PlacedControl) -> ControlContent {
+        let package = self.undo.current().source_package.as_deref();
+        let named = c.control.placeholder_part.as_deref().and_then(|name| {
+            glossary::placeholder_text(package?.entry(glossary::GLOSSARY_PART)?, name)
+        });
+        ControlContent {
+            text: named
+                .or_else(|| c.placeholder_text.clone())
+                .unwrap_or_else(|| c.control.default_placeholder().to_owned()),
+            style: glossary::placeholder_style(package.and_then(|p| p.entry("word/styles.xml"))),
+            symbol: None,
+        }
+    }
+
+    /// `doc` with the placeholder back in the control `c`.
+    fn with_placeholder(
+        &self,
+        doc: &DocumentTree,
+        c: &PlacedControl,
+    ) -> Option<(DocumentTree, EnginePos, EnginePos)> {
+        doc.with_control_content(c, &self.placeholder_content(c), |xml| {
+            let xml = cc::with_full_date(xml, None).unwrap_or_else(|| xml.to_vec());
+            cc::with_placeholder_flag(&xml, true)
+        })
+    }
+
+    /// What a text edit leaves to do for the control the caret is in now
+    /// (`old` → `new`): an emptied one shows its placeholder again (and it
+    /// is selected: the answer's range), a temporary one goes, a date typed
+    /// by hand is no longer the stored one.
+    pub(crate) fn settle_controls(
+        &self,
+        old: &DocumentTree,
+        new: DocumentTree,
+        caret: &BridgeLogicalPos,
+    ) -> (DocumentTree, Option<(BridgeLogicalPos, BridgeLogicalPos)>) {
+        let at = to_engine_pos(clamp_pos(&new, caret.clone()));
+        let here = new.content_controls_at(&at, &at);
+        for c in here {
+            if c.control.placeholder || (c.is_run_level() && c.start == at && !c.is_empty()) {
+                continue;
+            }
+            let Some(before) = earlier_form(old, &new, &c) else {
+                continue;
+            };
+            if c.is_empty() {
+                if before.is_empty() || !c.control.has_placeholder() {
+                    continue;
+                }
+                if let Some((out, s, e)) = self.with_placeholder(&new, &c) {
+                    return (out, Some((to_bridge_pos(s), to_bridge_pos(e))));
+                }
+                continue;
+            }
+            let text = control_text(&new, &c);
+            if text.is_none() || text == control_text(old, &before) && !before.control.placeholder {
+                continue;
+            }
+            if c.control.temporary {
+                if let Some(out) = new.without_control(&c) {
+                    return (out, None);
+                }
+            }
+            if let ControlKind::Date(d) = &c.control.kind
+                && let Some(day) = d.full_date
+                && control_date_text(d, day) != text
+                && let Some(out) = new.with_control_bytes(&c, |xml| cc::with_full_date(xml, None))
+            {
+                return (out, None);
+            }
+        }
+        (new, None)
+    }
+
+    /// `Command::SetControlValue`.
+    pub(crate) fn do_set_control_value(
+        &mut self,
+        at: BridgeLogicalPos,
+        value: ControlValue,
+    ) -> Event {
+        const NAME: &str = "SetControlValue";
+        let doc = self.selection_doc();
+        let pos = to_engine_pos(clamp_pos(&doc, at));
+        let fits = |k: &ControlKind| {
+            matches!(
+                (k, &value),
+                (ControlKind::CheckBox { .. }, ControlValue::Check { .. })
+                    | (
+                        ControlKind::DropDownList { .. } | ControlKind::ComboBox { .. },
+                        ControlValue::Item { .. }
+                    )
+                    | (ControlKind::Date(_), ControlValue::Date { .. })
+            )
+        };
+        let Some(c) = doc
+            .content_controls_at(&pos, &pos)
+            .into_iter()
+            .find(|c| fits(&c.control.kind))
+        else {
+            return Event::error_kind(
+                bridge::ErrorKind::NoSuchTarget,
+                format!("{NAME}: no control takes this value there"),
+            );
+        };
+        if c.control.content_locked {
+            return self.refuse_control_edit(NAME, None, ControlRefusal::ContentLocked);
+        }
+        let text_now = control_text(&doc, &c);
+        let Some(text_now) = text_now else {
+            return Event::error_kind(
+                bridge::ErrorKind::UnsupportedHere,
+                format!("{NAME}: the control holds more than one paragraph"),
+            );
+        };
+        let own_text = !c.control.placeholder && !c.is_empty();
+        let style = if own_text {
+            doc.paragraph_at_path(&c.start.path)
+                .map(|p| p.style_at(c.start.offset))
+                .unwrap_or_default()
+        } else {
+            control_style(&c)
+        };
+        let shown = |text: String| ControlContent {
+            text,
+            style: style.clone(),
+            symbol: None,
+        };
+        let filled = match (&c.control.kind, &value) {
+            (ControlKind::CheckBox { checked, on, off }, ControlValue::Check { checked: want }) => {
+                let want = want.unwrap_or(!*checked);
+                if want == *checked && own_text {
+                    return self.selection_changed();
+                }
+                let (glyph, other) = if want { (on, off) } else { (off, on) };
+                let mut content = shown(String::new());
+                if text_pipeline::SymbolFont::of_family(&glyph.font).is_some() {
+                    let code = if glyph.code < 0x100 {
+                        0xF000 + glyph.code
+                    } else {
+                        glyph.code
+                    };
+                    content.symbol = Some((glyph.font.clone(), code));
+                } else {
+                    content.text = char::from_u32(glyph.code)
+                        .map(String::from)
+                        .unwrap_or_default();
+                    if glyph.font != other.font || !own_text {
+                        content.style.font_family = parse_font_family(&glyph.font);
+                    }
+                }
+                doc.with_control_content(&c, &content, |xml| {
+                    let xml = cc::with_checked(xml, want)?;
+                    cc::with_placeholder_flag(&xml, false)
+                })
+            }
+            (
+                ControlKind::DropDownList { items } | ControlKind::ComboBox { items },
+                ControlValue::Item { index },
+            ) => {
+                let Some(item) = items.get(*index as usize) else {
+                    return Event::error_kind(
+                        bridge::ErrorKind::InvalidArgument,
+                        format!("{NAME}: the list has no item {index}"),
+                    );
+                };
+                /* The first entry Word gives a new list says what the
+                placeholder says and brings it back. */
+                let nothing =
+                    item.value.is_empty() || item.display == self.placeholder_content(&c).text;
+                if nothing {
+                    if c.control.placeholder {
+                        return self.selection_changed();
+                    }
+                    self.with_placeholder(&doc, &c)
+                } else {
+                    if own_text && text_now == item.display {
+                        return self.selection_changed();
+                    }
+                    doc.with_control_content(&c, &shown(item.display.clone()), |xml| {
+                        let xml =
+                            cc::with_last_value(xml, &item.value).unwrap_or_else(|| xml.to_vec());
+                        cc::with_placeholder_flag(&xml, false)
+                    })
+                }
+            }
+            (ControlKind::Date(spec), ControlValue::Date { year, month, day }) => {
+                let date = (*year, *month, *day);
+                let Some(text) = control_date_text(spec, date) else {
+                    return Event::error_kind(
+                        bridge::ErrorKind::InvalidArgument,
+                        format!("{NAME}: {year}-{month}-{day} is not a day"),
+                    );
+                };
+                if own_text && text == text_now && spec.full_date == Some(date) {
+                    return self.selection_changed();
+                }
+                doc.with_control_content(&c, &shown(text), |xml| {
+                    let xml = cc::with_full_date(xml, Some(date))?;
+                    cc::with_placeholder_flag(&xml, false)
+                })
+            }
+            _ => None,
+        };
+        let Some((mut out, s, e)) = filled else {
+            return Event::error_kind(
+                bridge::ErrorKind::NoSuchTarget,
+                format!("{NAME}: the control is gone"),
+            );
+        };
+        let again = out
+            .content_controls_at(&s, &e)
+            .into_iter()
+            .find(|n| n.start == s && n.end == e && fits(&n.control.kind));
+        let whole = again
+            .as_ref()
+            .is_some_and(|n| n.control.placeholder || !n.control.typable());
+        if let Some(n) = again.filter(|n| n.control.temporary && !n.control.placeholder)
+            && let Some(freed) = out.without_control(&n)
+        {
+            out = freed;
+        }
+        let (s, e) = (to_bridge_pos(s), to_bridge_pos(e));
+        self.pending_format = None;
+        /* A box, a placeholder or a list's item stays selected as the one
+        object it is; behind a date or a combo box's text the caret waits
+        inside the control. */
+        let anchor = if whole { s } else { e.clone() };
+        self.commit_in_selection_doc(out, anchor, e)
+    }
+}

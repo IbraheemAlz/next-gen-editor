@@ -383,7 +383,7 @@ mod tests {
                 xml: br#"<w:bookmarkStart w:name='Before' w:id="3"/><w:bookmarkEnd w:id="3"/>"#
                     .to_vec(),
             }],
-            after: Vec::new(),
+            ..Default::default()
         }));
         assert_eq!(bookmark_names(&p), ["_Toc1", "Mid&Way", "Before"]);
     }

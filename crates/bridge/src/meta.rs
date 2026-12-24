@@ -601,6 +601,8 @@ command_meta! {
     UpdateFields => M::FORMAT.reads_clock() ; (),
     SetFieldCodeView { .. } => M::SELECT.no_reveal() ; (),
     SetFieldInstruction { .. } => M::EDIT ; (instruction: T::Line),
+    // Issues #862 / #448 - form content: `forms` protection admits it.
+    SetControlValue { .. } => M::EDIT.no_reveal().protection(P::Text) ; (),
     InsertToc { .. } => M::EDIT.body_only() ; (),
     SetParagraphBorders { .. } => M::FORMAT ; (),
     SetPageMargins { .. } => M::FORMAT.body_only() ; (),
@@ -928,7 +930,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 116;
+    const EXPECTED_VARIANT_COUNT: usize = 117;
 
     #[test]
     fn command_meta_is_exhaustive() {
