@@ -785,8 +785,16 @@ pub fn layout_paragraph_wrapped_with_cap(
     cutouts: &[crate::wrap::WrapCutout],
     band_cap: usize,
 ) -> WrappedParagraph {
-    if cutouts.is_empty() || cfg.text.is_empty() {
+    if cutouts.is_empty() {
         return layout_paragraph_in(cfg, None);
+    }
+    if cfg.text.is_empty() {
+        let (content, rtl) = first_line_box(&cfg);
+        let band_h = crate::wrap::nominal_band(cfg.line_height);
+        let least = crate::wrap::MIN_SEGMENT_LINE_HEIGHTS * band_h;
+        let mut whole = layout_paragraph_in(cfg, None);
+        empty_line_beside(&mut whole.paragraph, cutouts, content, (rtl, least));
+        return whole;
     }
     if let Some(shown) = crate::hidden::Shown::of(&cfg) {
         return shown
@@ -934,6 +942,74 @@ pub fn layout_paragraph_wrapped_with_cap(
         degraded: capped
             .then_some(DegradeReason::FloatWrapCapped)
             .or(strokes_capped.then_some(DegradeReason::KashidaCapped)),
+    }
+}
+
+/// Where the first line of a paragraph stands in its box, from its left edge
+/// to its right one, and whether it is read from the right.
+fn first_line_box(cfg: &ParagraphConfig<'_>) -> ((f32, f32), bool) {
+    let rtl = matches!(cfg.base_direction, ShapingDirection::Rtl);
+    let width = (cfg.max_width - cfg.indent_start_px - cfg.indent_end_px).max(0.0);
+    let off = LineWidths::of(cfg, width).offset(0);
+    let left = match rtl {
+        true => cfg.indent_end_px,
+        false => cfg.indent_start_px,
+    };
+    let right = left + width;
+    let line = match rtl {
+        true => (left, (right - off).max(left)),
+        false => ((left + off).min(right), right),
+    };
+    (line, rtl)
+}
+
+/// Issue #185 — a paragraph without text goes around what stands in its column
+/// too: its line is where a letter typed into it would be. Each step goes past
+/// the end of a cutout.
+fn empty_line_beside(
+    p: &mut ParagraphBox,
+    cuts: &[crate::wrap::WrapCutout],
+    (x0, x1): (f32, f32),
+    (rtl, least): (bool, f32),
+) {
+    let Some(line) = p.lines.first_mut() else {
+        return;
+    };
+    let (from, height) = (line.origin, line.height.max(1.0));
+    let mut y = from.y;
+    let part = loop {
+        let all = crate::wrap::segments_for_band(x0, x1, cuts, y, y + height);
+        if all.len() == 1 && all[0].x0 <= x0 && all[0].x1 >= x1 {
+            break None;
+        }
+        let wide = |s: &LineSegment| s.width() >= least;
+        let part = match rtl {
+            true => all.iter().rposition(wide),
+            false => all.iter().position(wide),
+        };
+        if let Some(part) = part {
+            break Some((all, part));
+        }
+        let edge = crate::wrap::next_band_edge(cuts, y, y + height);
+        match edge.filter(|&e| e > y) {
+            Some(edge) => y = edge,
+            None => break None,
+        }
+    };
+    line.origin.y = y;
+    if let Some((all, part)) = part {
+        /* As far along its part as it was along the whole line: at its
+        start, its middle or its end. */
+        let along = ((from.x - x0) / (x1 - x0).max(1.0)).clamp(0.0, 1.0);
+        line.origin.x = all[part].x0 + along * all[part].width();
+        line.segments = all;
+        line.segment = part;
+    }
+    let to = line.origin;
+    p.size.height += to.y - from.y;
+    if let Some(number) = &mut p.marker {
+        number.line.origin.x += to.x - from.x;
+        number.line.origin.y += to.y - from.y;
     }
 }
 

@@ -468,6 +468,26 @@ fn aligned_pages_are_laid_out_as_in_full() {
     run(61, 20, 8, with, 700.0);
 }
 
+/// Issue #185 — tables beside the text go with their paragraphs, and what they
+/// take from the text with them.
+#[test]
+fn tables_beside_the_text_are_laid_out_as_in_full() {
+    let some = With {
+        beside: true,
+        tables: true,
+        sections: true,
+        columns: true,
+        fields: true,
+        ..With::default()
+    };
+    let all = With {
+        beside: true,
+        ..With::EVERYTHING
+    };
+    run(61, 20, 8, some, 1.0e9);
+    run(81, 20, 8, all, 700.0);
+}
+
 /// Issue #1079 — a note longer than a page has the pages between to itself.
 #[test]
 fn long_notes_are_laid_out_as_in_full() {

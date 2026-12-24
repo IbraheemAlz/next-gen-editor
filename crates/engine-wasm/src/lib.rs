@@ -112,6 +112,8 @@ mod field_layout;
 mod file_password;
 /// Issue #1105 — floating objects between letters that are deleted.
 mod floating_delete;
+/* Issue #185 — tables beside which text runs. */
+mod floating_table;
 /// Issue #1261 — the formatting marks on the screen's pages.
 mod format_marks;
 /// Issue #898 — the caret in a formula, and what the keys do there.
@@ -8501,6 +8503,25 @@ const NO_CLAIM: (f32, f32) = (0.0, 0.0);
 /// it), and of the gap between two neighbours the upper block's
 /// space-after is served first.
 fn block_hit_claims(blocks: &[LayoutBlock], container: Option<(f32, f32)>) -> Vec<(f32, f32)> {
+    hit_claims_of(&blocks.iter().collect::<Vec<_>>(), container)
+}
+
+/// [`block_hit_claims`] of a page. Issue #185 — a table beside the text is
+/// nobody's neighbour in the flow.
+fn page_hit_claims(page: &PageBox) -> Vec<(f32, f32)> {
+    let beside = &page.decor.beside;
+    let in_flow: Vec<usize> = (0..page.blocks.len())
+        .filter(|i| !beside.iter().any(|t| t.block == *i))
+        .collect();
+    let blocks: Vec<&LayoutBlock> = in_flow.iter().map(|&i| &page.blocks[i]).collect();
+    let mut out = vec![NO_CLAIM; page.blocks.len()];
+    for (i, claim) in in_flow.into_iter().zip(hit_claims_of(&blocks, None)) {
+        out[i] = claim;
+    }
+    out
+}
+
+fn hit_claims_of(blocks: &[&LayoutBlock], container: Option<(f32, f32)>) -> Vec<(f32, f32)> {
     /* `[x0, x1)` x `[top, bottom]` of each box. */
     let extent = |b: &LayoutBlock| {
         let (o, s) = (b.origin(), b.size());
@@ -8513,7 +8534,7 @@ fn block_hit_claims(blocks: &[LayoutBlock], container: Option<(f32, f32)>) -> Ve
             LayoutBlock::Table(_) => NO_CLAIM,
         }
     };
-    let boxes: Vec<(f32, f32, f32, f32)> = blocks.iter().map(extent).collect();
+    let boxes: Vec<(f32, f32, f32, f32)> = blocks.iter().map(|b| extent(b)).collect();
     /* Issue #857 — a paragraph that takes no room is beside nothing. */
     let beside = |a: usize, b: usize| {
         !blocks[b].is_collapsed() && boxes[a].0 < boxes[b].1 && boxes[b].0 < boxes[a].1
@@ -8521,7 +8542,7 @@ fn block_hit_claims(blocks: &[LayoutBlock], container: Option<(f32, f32)>) -> Ve
     let n = boxes.len();
     let mut below = vec![0.0_f32; n];
     for i in 0..n {
-        let after = spacing(&blocks[i]).1;
+        let after = spacing(blocks[i]).1;
         let bottom = boxes[i].3;
         below[i] = match (i + 1..n).find(|&k| beside(i, k)) {
             Some(k) => (boxes[k].2 - bottom).max(0.0).min(after),
@@ -8533,7 +8554,7 @@ fn block_hit_claims(blocks: &[LayoutBlock], container: Option<(f32, f32)>) -> Ve
     }
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
-        let before = spacing(&blocks[i]).0;
+        let before = spacing(blocks[i]).0;
         let top = boxes[i].2;
         let above = match (0..i).rev().find(|&j| beside(i, j)) {
             Some(j) => (top - boxes[j].3 - below[j]).max(0.0).min(before),
@@ -15157,6 +15178,8 @@ impl Engine {
         /* Issue #328 — a laid-out drop-cap frame paragraph waiting for
         the paragraph it is anchored to (pushed right before it). */
         let mut drop_carry: Option<DropCapCarry> = None;
+        /* Issue #185 — the tables beside the text of the paragraph to come. */
+        let mut side_tables = floating_table::SideTables::default();
         /* Issue #87 — degradation notes for this build: paginator
         watchdog notes join here as each paginator finishes; the
         sub-paginator sink is drained at the end. Clear leftovers from
@@ -15480,7 +15503,7 @@ impl Engine {
                 .and_then(|r| r.restore(sect_idx, flow!(&mut placed)));
             for block_idx in resumed.unwrap_or(section.start_block)..section.end_block {
                 if let Some(r) = reuse.as_mut() {
-                    let waits = drop_carry.is_some();
+                    let waits = drop_carry.is_some() || !side_tables.is_empty();
                     let flow = flow!(&mut placed);
                     match r.at_block(sect_idx, block_idx, waits, flow, finished_height) {
                         incremental_layout::Step::On => {}
@@ -15600,10 +15623,25 @@ impl Engine {
                             }
                             tb
                         };
+                        processed_blocks += 1;
+                        let behind = (block_idx + 1..section.end_block)
+                            .filter(|&i| !is_collapsed(i))
+                            .filter_map(|i| doc.blocks.get(i as usize));
+                        let around = floating_table::Around {
+                            above: placed.and_then(|i| doc.blocks.get(i as usize)),
+                            behind,
+                        };
+                        let Some(tb) = side_tables.take_in(t, tb, around, pag, (scale, &sctx))
+                        else {
+                            /* The cull never stops between the table and its
+                            paragraph. */
+                            after_keep_next = true;
+                            continue;
+                        };
+                        side_tables.flow(pag);
                         placed = Some(block_idx);
                         pag.push_block(LayoutBlock::Table(tb), 0.0, 0.0);
                         after_keep_next = false;
-                        processed_blocks += 1;
                     }
                     engine::Block::Paragraph(para) => {
                         if is_collapsed(block_idx) {
@@ -15616,6 +15654,9 @@ impl Engine {
                         (the id `next_para_id` is about to be stamped). */
                         let mut owned_cuts: Vec<layout::WrapCutout> =
                             plan.get(&next_para_id).cloned().unwrap_or_default();
+                        if !side_tables.is_empty() {
+                            side_tables.hand_out(pag, next_para_id, &owned_cuts);
+                        }
                         if owned_cuts.contains(&layout::WrapCutout::MOVES_ON) {
                             pag.leave_letters();
                         }
@@ -39582,6 +39623,8 @@ mod shape_turn_tests;
 /* Issue #987 - the keys step over a floating object. */
 #[cfg(test)]
 mod floating_steps_tests;
+#[cfg(test)]
+mod floating_table_tests;
 
 /* Issue #1105 - one between selected letters stays. */
 #[cfg(test)]

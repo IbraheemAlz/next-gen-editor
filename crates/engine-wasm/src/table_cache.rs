@@ -415,6 +415,8 @@ pub(crate) fn table_content_key(
         look,
         row_band_size,
         col_band_size,
+        /* Issue #185 — where the table stands is read behind this cache. */
+        position: _,
         cell_spacing,
         /* Issue #660 — a bar stands beside what changed. */
         change,

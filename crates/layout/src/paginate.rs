@@ -51,6 +51,7 @@ mod flow_point;
 mod note_columns;
 mod page_notes;
 mod page_valign;
+mod side_tables;
 mod table_cut;
 mod table_rest;
 use column_refill::Waiting;
@@ -553,6 +554,9 @@ pub struct Paginator<'r> {
     /// Issue #796 — of the table in the flow: the rows behind those the page
     /// can reach.
     rest: table_rest::TableRest,
+    /// Issue #185 — the tables beside the text of the page being filled, or
+    /// of the next one.
+    beside: side_tables::Beside,
     /// Issue #87 — stage (c): hard cap on emitted pages.
     page_cap: usize,
     /// Set once the cap is hit; every later block is appended to the
@@ -643,6 +647,7 @@ impl<'r> Paginator<'r> {
             watchdog: Watchdog::default(),
             fingerprint_base: 0,
             rest: Default::default(),
+            beside: Vec::new(),
             page_cap: DEFAULT_PAGE_CAP,
             capped: false,
             band_notes_seeded: false,
@@ -1596,6 +1601,9 @@ impl<'r> Paginator<'r> {
         if block.is_dropped_letter() || block.as_paragraph().is_none() {
             self.go_below_letters();
         }
+        if block.as_paragraph().is_none() {
+            self.go_below_tables(&block);
+        }
         /* Apply the paragraph's `<w:spacing w:before>` first — the engine
         layer already had this concept; we keep it here so the paginator
         owns every Y-coordinate. Issue #826 — the cursor already stands the
@@ -1637,6 +1645,10 @@ impl<'r> Paginator<'r> {
             let block = self.with_rest(block);
             self.place_atomic(block, after);
             return None;
+        }
+        /* Issue #185 — the table this paragraph is the anchor of. */
+        if self.tables_move_on(&block) {
+            return self.advance_with_keep_chain(block, after);
         }
 
         let remaining = self.body_budget();
@@ -3157,8 +3169,8 @@ impl<'r> Paginator<'r> {
         let v_align = self.page_align.turn(section_is_here, front_goes_on, plain);
         let text_down = self.align_text(&mut blocks, regions.first().map(|(_, l)| l), v_align);
         /* Issue #460 — the page's column regions. */
-        let column_regions = self.column_regions(regions, &blocks);
-        let letters = dropped_letter::that_reach_down(&blocks);
+        let mut column_regions = self.column_regions(regions, &blocks);
+        let mut letters = dropped_letter::that_reach_down(&blocks);
         /* L2.3 (#8) — `cur_blocks` was just emptied; the next push
         starts the section's first-on-this-page block at index 0. */
         self.cur_section_start_idx = 0;
@@ -3221,6 +3233,8 @@ impl<'r> Paginator<'r> {
             reopened: Vec::new(),
         };
         self.cur_footnote_height = 0.0;
+        /* Issue #185 — the tables beside this text are blocks of the page. */
+        let joined = self.tables_join(&mut blocks, &mut column_regions, &mut letters);
 
         /* Phase 2 audit (gap D.1) — PAGE field evaluation: stamp every body
         block + header + footer paragraph the page owns;
@@ -3291,6 +3305,17 @@ impl<'r> Paginator<'r> {
         once the page's geometry is final. One pass, no iteration. Issue
         #460 — a column-relative float takes its block's column from the
         page's column regions. */
+        let notes_at_foot =
+            !page.footnotes.is_empty() && self.footnote_position == NotePosition::PageBottom;
+        let keep_out = notes_at_foot.then(|| crate::floats::NoteBandKeepOut {
+            /* Issue #354 — the band spans THIS page's text column. */
+            x0: page.margins.left,
+            x1: page.size.width - page.margins.right,
+            top: page.footnotes.y - page.footnotes.separator.height,
+            bottom: page.footnotes.y + page.footnotes.content_height(),
+            floor: self.geometry.margins.top + self.header_intrusion(role),
+        });
+        self.place_tables(&mut page, joined, role, keep_out);
         page.floats = crate::floats::resolve_page_floats(&page);
         /* Issue #141 — the footnote band was reserved line by line
         before this flush, so it is final here: lift every in-front body
@@ -3299,15 +3324,7 @@ impl<'r> Paginator<'r> {
         too tall to clear the band is pinned at the body top, painted
         over the band and reported. A `beneathText` band trails the body
         like the endnote band and is not a page-bottom keep-out. */
-        if !page.footnotes.is_empty() && self.footnote_position == NotePosition::PageBottom {
-            let keep_out = crate::floats::NoteBandKeepOut {
-                /* Issue #354 — the band spans THIS page's text column. */
-                x0: page.margins.left,
-                x1: page.size.width - page.margins.right,
-                top: page.footnotes.y - page.footnotes.separator.height,
-                bottom: page.footnotes.y + page.footnotes.content_height(),
-                floor: self.geometry.margins.top + self.header_intrusion(role),
-            };
+        if let Some(keep_out) = keep_out {
             let stuck = crate::floats::clamp_floats_above_band(&mut page.floats, keep_out);
             for _ in 0..stuck {
                 let at = self.cur_page_index();
@@ -3389,6 +3406,7 @@ impl<'r> Paginator<'r> {
 
     /// The body of [`Self::finish`] / [`Self::finish_with_notes`].
     fn finish_pages(&mut self) -> Vec<PageBox> {
+        self.tables_left_over();
         if !self.cur_blocks.is_empty()
             || self.pages.is_empty()
             || !self.cur_notes.is_empty()
