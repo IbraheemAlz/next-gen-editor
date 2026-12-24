@@ -8,6 +8,7 @@ import { Dialog } from './Dialog';
 import { createAnswer } from './dialogAnswer';
 import { focusEditorInput } from './focus';
 import { t } from './language';
+import { CountField } from './NumberField';
 import { LIMITS, typedSize } from './tableSizeModel';
 import './OptionsForm.css';
 
@@ -55,16 +56,14 @@ export const InsertTableDialog: Component<InsertTableDialogProps> = (props) => {
             <label class="nge-form__label" for={`${id}-${of}`}>
                 {label}
             </label>
-            <input
+            <CountField
                 id={`${id}-${of}`}
                 class="nge-form__input"
-                type="number"
                 min={1}
                 max={LIMITS[of]}
-                step={1}
                 value={value()}
-                onInput={(e) => {
-                    set(e.currentTarget.value);
+                onText={(text) => {
+                    set(text);
                     say('');
                 }}
             />

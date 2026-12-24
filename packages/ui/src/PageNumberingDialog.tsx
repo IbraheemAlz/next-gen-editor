@@ -19,6 +19,7 @@ import { Dialog } from './Dialog';
 import { createAnswer } from './dialogAnswer';
 import { focusEditorInput } from './focus';
 import { t } from './language';
+import { CountField } from './NumberField';
 import {
     firstNumber,
     numberFormats,
@@ -193,17 +194,13 @@ export const PageNumberingDialog: Component<PageNumberingDialogProps> = (props) 
                                 onChange={() => edit({ restarts: true })}
                             />
                             <span>{t('Start at')}</span>
-                            <input
+                            <CountField
                                 class="nge-form__input"
-                                type="number"
                                 aria-label={t('First page number')}
                                 min={START_AT.min}
                                 max={START_AT.max}
-                                step={1}
                                 value={draft().start}
-                                onInput={(e) =>
-                                    edit({ restarts: true, start: e.currentTarget.value })
-                                }
+                                onText={(start) => edit({ restarts: true, start })}
                             />
                         </label>
                     </div>

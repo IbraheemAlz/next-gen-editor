@@ -196,6 +196,41 @@ test('a number no dialog takes is refused with a sentence, and the dialog stays'
     expect(await saved(page)).toMatch(/<w:background [^>]*w:color="12AB34"/i);
 });
 
+test('a count is read as it was typed: "-5" is not 5, "1,5" not 15', async ({ page }) => {
+    test.setTimeout(120_000);
+    await open(page, BODY);
+    const start = await documentState(page);
+    const pageNumbers = async () => {
+        await openTab(page, 'Insert');
+        await page.getByRole('button', { name: /^Page Numbers/ }).click();
+        await page.getByRole('menuitem', { name: 'Page Number Settings...' }).click();
+    };
+    const table = async () => {
+        await (await ribbonTool(page, 'Insert', 'Insert table')).click();
+        await page.getByRole('menuitem', { name: 'Insert Table...' }).click();
+    };
+    const notes = async () => (await ribbonTool(page, 'References', 'Note Options')).click();
+    for (const [show, name, sentence] of [
+        [table, 'Columns', 'Enter a number of columns from 1 to 63.'],
+        [pageNumbers, 'First page number', 'Enter a first page number from 0 to 32767.'],
+        [notes, 'Start at', 'Enter a first number from 1 to 16383.'],
+    ] as const) {
+        await show();
+        const box = modal(page).getByLabel(name, { exact: true });
+        for (const typed of ['-5', '1.5', '1,5']) {
+            await box.press('Control+a');
+            await page.keyboard.type(typed);
+            await expect(box, name).toHaveValue(typed);
+            await page.keyboard.press('Enter');
+            await expect(modal(page).getByRole('alert'), name).toHaveText(sentence);
+            await expect(box, name).toHaveValue(typed);
+        }
+        await page.keyboard.press('Escape');
+        await expectBackInText(page);
+    }
+    expect(await documentState(page)).toEqual(start);
+});
+
 test('a number the ribbon does not take is refused with a sentence, and the text keeps what it has', async ({
     page,
 }) => {

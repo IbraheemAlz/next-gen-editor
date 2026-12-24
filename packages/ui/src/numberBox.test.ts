@@ -2,7 +2,7 @@
 import { createRoot, createSignal } from 'solid-js';
 import { describe, expect, it } from 'vitest';
 import { penWidth } from './borderPen';
-import { bindNumber, numberIn } from './numberBox';
+import { bindNumber, bindText, numberIn } from './numberBox';
 
 /** A number input as the browser has it: a text that is no number yet
  *  ("10.", "-") stands in the box and reads as an empty value. */
@@ -89,5 +89,44 @@ describe('the width of the border pen', () => {
         expect(penWidth(1)).toBe(2);
         expect(penWidth(99)).toBe(96);
         expect(penWidth(NaN)).toBe(4);
+    });
+});
+
+describe('a box whose dialog keeps the text', () => {
+    /** The box over `start`, and what the dialog knows of it. */
+    function boxOver(start: string) {
+        const input = new NumberInput();
+        const [text, setText] = createSignal(start);
+        createRoot(() =>
+            bindText(
+                () => input,
+                text,
+                (box, shown) => (box.value = shown),
+            ),
+        );
+        const type = (typed: string) => {
+            input.shown = '';
+            for (const key of typed) {
+                input.shown += key;
+                setText(input.value);
+            }
+        };
+        return { input, text, setText, type };
+    }
+
+    it('says what was typed: -5 is not 5, and 1.5 not 5', () => {
+        const box = boxOver('2');
+        expect(box.input.shown).toBe('2');
+        for (const typed of ['-5', '1.5', '12']) {
+            box.type(typed);
+            expect([box.input.shown, box.text()]).toEqual([typed, typed]);
+        }
+    });
+
+    it('is written when the dialog has another one', () => {
+        const box = boxOver('2');
+        box.type('-');
+        box.setText('4');
+        expect(box.input.shown).toBe('4');
     });
 });

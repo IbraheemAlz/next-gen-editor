@@ -8,6 +8,7 @@ import { createEditorCommands, type TextFieldsReport } from '@nge/core';
 import { ConvertDialog, noCharacter } from './ConvertDialog';
 import { columnsFor, firstSeparator, rowsFor } from './convertTableModel';
 import { t } from './language';
+import { CountField } from './NumberField';
 import { readFields, SeparatorSelect } from './SeparatorSelect';
 import { separatorOf, type SeparatorKind } from './sortForm';
 import { LIMITS, typedSize } from './tableSizeModel';
@@ -82,15 +83,13 @@ export const TextToTableDialog: Component<TextToTableDialogProps> = (props) => {
                 <label class="nge-form__label" for={`${id}-columns`}>
                     {t('Number of columns')}
                 </label>
-                <input
+                <CountField
                     id={`${id}-columns`}
                     class="nge-form__input"
-                    type="number"
                     min={1}
                     max={LIMITS.cols}
-                    step={1}
                     value={columns()}
-                    onInput={(e) => setColumns(e.currentTarget.value)}
+                    onText={setColumns}
                 />
                 <span class="nge-form__label">{t('Number of rows')}</span>
                 <output for={`${id}-columns`}>{rows() ?? t('as needed')}</output>

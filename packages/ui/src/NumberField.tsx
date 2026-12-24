@@ -1,10 +1,11 @@
 /**
  * NumberField - a number box of a dialog that reports while the user types,
  * and leaves what they type alone (issue #979, `numberBox.ts`). For a box
- * that commits when the user leaves it, see `MeasureField`.
+ * that commits when the user leaves it, see `MeasureField`; for a count whose
+ * dialog reads it at OK, `CountField`.
  */
 import { splitProps, type Component, type JSX } from 'solid-js';
-import { bindNumber, numberIn, numberText } from './numberBox';
+import { bindNumber, bindText, numberIn, numberText } from './numberBox';
 import { showNumber } from './numberKeys';
 
 export interface NumberFieldProps
@@ -39,6 +40,37 @@ export const NumberField: Component<NumberFieldProps> = (props) => {
                 /* Half a number is not applied: do not leave it standing. */
                 showNumber(e.currentTarget, numberText(own.value));
             }}
+        />
+    );
+};
+
+export interface CountFieldProps
+    extends Omit<
+        JSX.InputHTMLAttributes<HTMLInputElement>,
+        'type' | 'step' | 'value' | 'ref' | 'onInput'
+    > {
+    value: string;
+    /** What stands in the box, after every change: the dialog says at OK
+     *  what is wrong with it ("-5", "1,5"). */
+    onText: (text: string) => void;
+}
+
+export const CountField: Component<CountFieldProps> = (props) => {
+    const [own, rest] = splitProps(props, ['value', 'onText']);
+    let el: HTMLInputElement | undefined;
+    bindText(
+        () => el,
+        () => own.value,
+        showNumber,
+    );
+    return (
+        <input
+            {...rest}
+            ref={el}
+            type="number"
+            step={1}
+            data-nge-typed=""
+            onInput={(e) => own.onText(e.currentTarget.value)}
         />
     );
 };
