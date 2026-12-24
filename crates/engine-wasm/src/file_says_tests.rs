@@ -374,3 +374,44 @@ fn author_is_the_name_given_on_the_page_and_in_a_pdf() {
     assert_eq!(last.creator.as_deref(), Some("Second Name"));
     assert_eq!(last.record.saved_by.as_deref(), Some("Third Name"));
 }
+
+/// Issue #1068 — the three dates of a file: as it was made, as the last save
+/// left it, and one it does not say, which keeps its result.
+#[test]
+fn a_date_field_shows_when_the_file_was_made_and_saved() {
+    let field = |code: &str| {
+        format!(
+            "<w:p><w:fldSimple w:instr=\" {code} \\@ &quot;yyyy-MM-dd HH:mm&quot; \">\
+             <w:r><w:t>old</w:t></w:r></w:fldSimple></w:p>"
+        )
+    };
+    let body = ["CREATEDATE", "SAVEDATE", "PRINTDATE"].map(field).concat();
+    let made =
+        "<dcterms:created xsi:type=\"dcterms:W3CDTF\">2026-01-01T00:00:00Z</dcterms:created>";
+    let own = core_xml("T").replace("<cp:revision>", &format!("{made}<cp:revision>"));
+    let source = with_core(&docx_with_body(&body), &own);
+    let texts = |doc: &DocumentTree| {
+        [0, 1, 2].map(|n| doc.nth_paragraph(n).expect("a paragraph").text.clone())
+    };
+
+    /* Nobody changed anything: the results stay as somebody wrote them. */
+    let mut e = open(&source);
+    assert_eq!(parts(&save(&mut e)), parts(&source));
+
+    ok(&mut e, Command::UpdateFields);
+    let now = texts(e.undo.current());
+    assert_eq!(now, ["2026-01-01 03:00", "2026-12-24 13:00", "old"]);
+
+    /* The save says its own time, in the file and to the page. */
+    ok(&mut e, clock(22));
+    let saved = format_docx::read_docx(&save(&mut e))
+        .expect("read")
+        .document;
+    assert_eq!(
+        texts(&saved),
+        ["2026-01-01 03:00", "2026-12-24 22:30", "old"]
+    );
+    let times = e.field_env().file;
+    assert_eq!(times.saved, Some(((2026, 12, 24), [22, 30, 5])));
+    assert_eq!(times.printed, None);
+}

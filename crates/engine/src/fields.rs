@@ -679,11 +679,12 @@ impl TypedField {
                 picture,
                 calendar,
             } => {
-                let env = &*env.at(*of)?;
+                let env = env.at(*of)?;
+                let env = &*env;
                 /* Issue #1068 — a date of the file has its time with it. */
                 let usual = match of {
                     DateOf::Now => "M/d/yyyy",
-                    _ => "M/d/yyyy h:mm:ss am/pm",
+                    _ => "M/d/yyyy h:mm:ss AM/PM",
                 };
                 let picture = picture.as_deref().unwrap_or(usual);
                 let unknown = match env.language.tag() {
