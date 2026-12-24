@@ -23,7 +23,7 @@
 //! (review author and date, comment authors, a field instruction, an
 //! opened file's name, style ids / names, font family and language names,
 //! an image's MIME type) are `TextClass::Line`; a field that never reaches
-//! the document (a registry key, a password) or is cleaned elsewhere
+//! the document (a registry key) or is cleaned elsewhere
 //! (`PasteHtml` by the HTML parser, a `.txt` / `.html` open by the opener,
 //! a `.docx` by the reader's well-formedness repair) is declared `Exempt`
 //! with its reason. A new command or field cannot be forgotten: the macro

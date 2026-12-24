@@ -878,7 +878,7 @@ pub struct DocResult {
 /// cells, headers / footers): each style span and each unstyled stretch
 /// is one "run", resolved (`SpanStyle::resolve_font` over the run
 /// cascade) for the text it actually holds — the Latin slot when it has
-/// non-Arabic letters (`ascii` / `hAnsi` by `FontClass::latin_for`), the
+/// non-Arabic letters (the slot of its first one: `FontClass::leading`), the
 /// complex-script slot when it has Arabic.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct ThemeFontCensus {
@@ -949,7 +949,7 @@ impl ThemeFontCensus {
                 let latin = text
                     .chars()
                     .any(|ch| ch.is_alphanumeric() && !arabic(ch))
-                    .then(|| style.resolve_font(theme, engine::FontClass::latin_for(text), None))
+                    .then(|| style.resolve_font(theme, engine::FontClass::leading(text), None))
                     .flatten();
                 let cs = text
                     .chars()

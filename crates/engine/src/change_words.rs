@@ -32,11 +32,12 @@ use crate::{
 const MAX_CHARS: usize = 301;
 
 /// What a changed stretch can hold that is no text.
-pub const HELD: [&str; 12] = [
+pub const HELD: [&str; 13] = [
     "picture",
     "chart",
     "shape",
     "text-box",
+    "equation",
     "horizontal-line",
     "watermark",
     "page-break",
@@ -297,6 +298,7 @@ fn object(o: &InlineObject) -> &'static str {
         InlineKind::Image { .. } if o.drawing.is_some() => "shape",
         InlineKind::Image { .. } => "picture",
         InlineKind::TextBox { .. } => "text-box",
+        InlineKind::Math { .. } => "equation",
         InlineKind::HorizontalLine(_) => "horizontal-line",
         InlineKind::Watermark(_) => "watermark",
         InlineKind::PositionalTab { .. } => "tab",
@@ -304,8 +306,7 @@ fn object(o: &InlineObject) -> &'static str {
         | InlineKind::EndnoteRef { .. }
         | InlineKind::NoteSelfRef { .. }
         | InlineKind::Symbol { .. }
-        | InlineKind::FormField { .. }
-        | InlineKind::Math { .. } => "object",
+        | InlineKind::FormField { .. } => "object",
     }
 }
 
@@ -379,8 +380,9 @@ fn text_look(now: &SpanStyle, was: &SpanStyle, out: &mut Vec<&'static str>) {
         "font-color",
     );
     /* The colour behind text is kept as both: one is said. */
+    let shade = |s: &SpanStyle| (s.bg_color, s.bg_pattern.clone());
     say(
-        now.bg_color != was.bg_color && now.highlight == was.highlight,
+        shade(now) != shade(was) && now.highlight == was.highlight,
         "shading",
     );
     let font = |s: &SpanStyle| {
@@ -432,6 +434,7 @@ fn paragraph_look(p: &Paragraph, was: &ParaPropsChange, out: &mut Vec<&'static s
         now.keep_next != before.keep_next
             || now.keep_lines != before.keep_lines
             || now.page_break_before != before.page_break_before
+            || now.page_break_before_off != before.page_break_before_off
             || now.widow_control != before.widow_control,
         "line-and-page-breaks",
     );

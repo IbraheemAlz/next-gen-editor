@@ -31,10 +31,11 @@ async function controlWith(page: Page, text: string): Promise<string> {
 /** Click into the prompt of the name field. */
 async function clickPrompt(page: Page): Promise<void> {
     const from = await caretRectAt(page, block(NAME), 'Name: '.length);
-    const at = await client(page, from.x, from.y + from.h / 2);
     await caretRectAt(page, block(END), 0);
+    /* Measured last: showing the caret can move the page. */
+    const at = await client(page, from.x, from.y + from.h / 2);
     await page.mouse.click(at.x + 20, at.y);
-    await settle(page);
+    await expect(page.locator('.nge-content-control__title')).toHaveText('Name');
 }
 
 test('Ctrl+V fills the form field one stands in', async ({ context }) => {

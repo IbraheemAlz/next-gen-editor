@@ -12,9 +12,7 @@ use crate::{
     FontStack, LayoutCache, RenderConfig, StyleContext, layout_story_blocks_cut, stamp_block_texts,
     walk_block_texts,
 };
-use engine::drawing::{
-    Drawing, Shape, ShapeFill, ShapeFrame, ShapeLine, ShapeText, UnsupportedDrawing,
-};
+use engine::drawing::{Drawing, Shape, ShapeFill, ShapeFrame, ShapeLine, ShapeText};
 use layout::shape::{ShapePaint, TextPlace, fitted, paint_shape};
 use layout::{DrawingBox, DrawingItem, DrawingText, Size};
 use std::borrow::Cow;
@@ -38,6 +36,12 @@ impl ShapeContext<'_> {
         f64::from(self.scale) / engine::EMU_PER_PT as f64
     }
 
+    /// A size in layout px in EMU.
+    pub fn emu(&self, size: Size) -> (i64, i64) {
+        let emu = |px: f32| (f64::from(px) / self.px()).round() as i64;
+        (emu(size.width), emu(size.height))
+    }
+
     /// `drawing` for an object of `width_emu` x `height_emu`.
     pub fn drawing(&self, drawing: &Drawing, width_emu: i64, height_emu: i64) -> DrawingBox {
         let px = self.px();
@@ -57,7 +61,7 @@ impl ShapeContext<'_> {
             live: None,
         };
         if let Some(what) = drawing.unsupported {
-            self.placeholder(what, width_emu, height_emu, &mut out.items);
+            self.placeholder(what.label(), (width_emu, height_emu), &mut out.items);
         } else {
             for shape in fitted(drawing, width_emu, height_emu).iter() {
                 self.shape(shape, &mut out.items);
@@ -71,7 +75,14 @@ impl ShapeContext<'_> {
         let ShapePaint {
             items: paths, text, ..
         } = paint_shape(shape, self.px());
-        items.extend(paths);
+        for item in paths {
+            match &item {
+                DrawingItem::Image(im) if let Some(drawn) = self.grouped_picture(im) => {
+                    items.extend(drawn);
+                }
+                _ => items.push(item),
+            }
+        }
         if let Some(t) = shape.text.as_deref() {
             items.extend(self.text(t, text, shape).map(DrawingItem::Text));
         }
@@ -137,14 +148,12 @@ impl ShapeContext<'_> {
     }
 
     /// A light box that says what stands here.
-    fn placeholder(
+    pub fn placeholder(
         &self,
-        what: UnsupportedDrawing,
-        width_emu: i64,
-        height_emu: i64,
+        label: &str,
+        (width_emu, height_emu): (i64, i64),
         items: &mut Vec<DrawingItem>,
     ) {
-        let label = what.label();
         let mut story = engine::TextBoxStory {
             v_align: engine::TextBoxVAlign::Center,
             ..Default::default()
@@ -272,25 +281,6 @@ pub(crate) fn shown<'a>(drawing: &'a Drawing, kind: &engine::InlineKind) -> Cow<
     Cow::Owned(upright)
 }
 
-/// How far the one shape a drawing consists of is turned, degrees clockwise:
-/// what its outline, its handles and a click on it turn by, as for a picture
-/// (issue #191). 0 for a group, whose members turn by themselves.
-pub(crate) fn turn_degrees(drawing: &Drawing) -> f32 {
-    match drawing.shapes.as_slice() {
-        [only]
-            if (
-                only.frame.x_emu,
-                only.frame.y_emu,
-                only.frame.width_emu,
-                only.frame.height_emu,
-            ) == (0, 0, drawing.width_emu, drawing.height_emu) =>
-        {
-            only.frame.framing().degrees() as f32
-        }
-        _ => 0.0,
-    }
-}
-
 /// Issue #856 — the text of a text box inside the rectangle its shape's
 /// outline leaves for it; the shape itself is painted by the box's drawing,
 /// of which it may be one of several.
@@ -307,17 +297,36 @@ pub(crate) fn fit_text_box(
     let Some(shape) = shapes.iter().find(|s| s.own_story) else {
         return;
     };
+    let taken = text_insets(shape, width_emu, height_emu, scale);
+    for (inset, by) in glyph.insets.iter_mut().zip(taken) {
+        *inset += by;
+    }
+    glyph.text_color = shape.text_color;
+    glyph.ground = shape.ground();
+}
+
+/// What the outline of `shape` takes of an object of `width_emu` x
+/// `height_emu` beside the shape's text: left, top, right, bottom in px.
+fn text_insets(shape: &Shape, width_emu: i64, height_emu: i64, scale: f32) -> [f32; 4] {
     let px = f64::from(scale) / engine::EMU_PER_PT as f64;
     let [l, t, r, b] = paint_shape(shape, px).text_rect;
     let (w, h) = (
         (width_emu as f64 * px) as f32,
         (height_emu as f64 * px) as f32,
     );
-    for (inset, by) in glyph.insets.iter_mut().zip([l, t, w - r, h - b]) {
-        *inset += by.max(0.0);
-    }
-    glyph.text_color = shape.text_color;
-    glyph.ground = shape.ground();
+    [l, t, w - r, h - b].map(|by| by.max(0.0))
+}
+
+/// [`text_insets`] of the shape whose text is the text box's story.
+pub(crate) fn own_text_insets(
+    drawing: &Drawing,
+    width_emu: i64,
+    height_emu: i64,
+    scale: f32,
+) -> [f32; 4] {
+    let shapes = fitted(drawing, width_emu, height_emu);
+    let own = shapes.iter().find(|s| s.own_story);
+    own.map_or([0.0; 4], |s| text_insets(s, width_emu, height_emu, scale))
 }
 
 /// The document's run defaults with the colour a shape's style gives its

@@ -75,6 +75,9 @@ const upWhen = (says: RegExp, url: string) =>
 export default defineConfig({
     testDir: './e2e',
     timeout: 30_000,
+    /* A machine many checkouts share answers late, not wrongly: a run on one
+     * may wait longer for what a test expects (`E2E_EXPECT_TIMEOUT`, in ms). */
+    expect: { timeout: Number(process.env.E2E_EXPECT_TIMEOUT) || 5_000 },
     /* Files can run side by side: every test has its own page, storage and box
      * in the telemetry sink, and none measures time (that is `tools/perf`).
      * Three do on CI's 4 CPUs, where one took 19 of the job's 20 minutes; one

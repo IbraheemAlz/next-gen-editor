@@ -39,6 +39,11 @@ pub(super) struct Places {
     pub properties: Option<Range<usize>>,
     pub transform: Option<Range<usize>>,
     pub extent: Option<Range<usize>>,
+    /// The object is a group.
+    pub group: bool,
+    /// Where a group whose transform names no space for its members
+    /// (`<a:chExt>`) would name it.
+    pub member_space: Option<usize>,
 }
 
 /// An element the walk is inside of: its name and its start tag.
@@ -115,9 +120,23 @@ impl Places {
                 return;
             }
             [b"pic:blipFill", b"a:srcRect"] => &mut self.src_rect,
-            [p] if own(p) => &mut self.properties,
+            [p] if own(p) => {
+                self.group = *object == b"wpg:wgp";
+                &mut self.properties
+            }
             [p, b"a:xfrm"] if own(p) => &mut self.transform,
-            [p, b"a:xfrm", b"a:ext"] if own(p) => &mut self.extent,
+            [p, b"a:xfrm", b"a:ext"] if own(p) => {
+                self.member_space = Some(span.end);
+                &mut self.extent
+            }
+            [p, b"a:xfrm", b"a:chOff"] if own(p) => {
+                self.member_space = Some(span.end);
+                return;
+            }
+            [p, b"a:xfrm", b"a:chExt"] if own(p) => {
+                self.member_space = None;
+                return;
+            }
             _ => return,
         };
         slot.get_or_insert_with(|| tag.clone());

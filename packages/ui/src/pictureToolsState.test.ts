@@ -12,6 +12,8 @@ const PICTURE: ToolPicture = {
     path: { steps: [{ kind: 'BLOCK', idx: 2 }] },
     at: 3,
     hasFile: true,
+    canTurn: true,
+    textBox: false,
     line: false,
     floating: true,
     canFloat: true,

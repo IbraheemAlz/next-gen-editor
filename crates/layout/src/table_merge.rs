@@ -104,7 +104,7 @@ pub fn fit_merged_cells(rows: &mut [TableRowBox]) {
     merges.sort_unstable();
     for (end, r, i) in merges {
         let cell = &rows[r].cells[i];
-        let needs = stacked_height(&cell.content) + cell.padding_top + cell.padding_bottom;
+        let needs = cell.content_height() + cell.padding_top + cell.padding_bottom;
         let more = needs - height_of(&rows[r..end - 1]);
         let last = &mut rows[end - 1];
         if more > last.size.height && !last.exact_height {
@@ -149,7 +149,11 @@ pub fn align_cells(
                 engine::VerticalAlign::Center => 0.5,
                 engine::VerticalAlign::Bottom => 1.0,
             };
-            let room = cell.size.height - cell.padding_top - cell.padding_bottom;
+            /* Turned lines follow each other across the cell. */
+            let room = match cell.turn {
+                Some(_) => cell.inner_width(),
+                None => cell.size.height - cell.padding_top - cell.padding_bottom,
+            };
             let shift = (room - stacked_height(&cell.content)) * part;
             if shift <= 0.0 || cell.v_merge == VMergeRole::Continue {
                 continue;
@@ -197,11 +201,19 @@ pub(crate) fn part_merged_cells(
         let mut rest = start.clone();
         grow_below(start, -closing, spaced);
         let mut first = 0;
-        if let Cow::Owned(raised) = top_aligned(&content) {
+        if start.turn.is_none()
+            && let Cow::Owned(raised) = top_aligned(&content)
+        {
             content = raised;
         }
         start.content = content;
-        if stacked_height(&start.content) > room {
+        if start.turn.is_some() {
+            /* Issue #1061 — turned lines stay above the break, all of them. */
+            start.shorten(room - ROUNDING);
+            first = start.content.len();
+            rest.content = Vec::new();
+            rest.turn = None;
+        } else if stacked_height(&start.content) > room {
             (start.content, rest.content, first) = split_content(&start.content, room, rule, gap);
         }
         rest.padding_top += lower;
@@ -246,6 +258,10 @@ fn shows_above(rows: &[TableRowBox], cut: usize, rule: SplitRule, gap: GapRule) 
                 return true;
             }
             let room = room_above(rows, r..end, cut, c);
+            if c.turn.is_some() {
+                /* Issue #1061 — all of its lines stand above the break. */
+                return rule == SplitRule::AnyCell || c.turned_fits(room);
+            }
             shows(&split_content(&top_aligned(&c.content), room, rule, gap).0)
         })
     };
@@ -300,6 +316,7 @@ fn split_tied_row(
             c.content.clear();
         } else if c.v_merge == VMergeRole::Continue
             && let Some((r, i)) = merge_start(&rows[..k], c.grid_col)
+            && rows[r].cells[i].turn.is_none()
         {
             let start = &rows[r].cells[i];
             let above = height_of(&rows[r..k]) + c.padding_top - start.padding_top;

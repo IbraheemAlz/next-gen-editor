@@ -311,7 +311,8 @@ test('the nine alignment buttons and Repeat Header Rows', async ({ page }) => {
         'true',
     );
     await page.keyboard.press('Escape');
-    await expect(layout(page)).toBeFocused();
+    /* Opened with the mouse: the keys are the document's again (#1155). */
+    await expect(page.locator(INPUT)).toBeFocused();
     await undo(page);
     xml = documentXml(await save(page));
     expect(xml).not.toContain('<w:vAlign');

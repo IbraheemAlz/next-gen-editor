@@ -559,6 +559,7 @@ fn a_drag_past_the_end_of_a_mixed_line_extends_to_the_logical_end() {
 fn synthetic_line(rtl: bool, slots: &[(f32, u32)]) -> LineGeom {
     LineGeom {
         part: FlowPart::default(),
+        turn: None,
         path: BridgeBlockPath::top(0),
         start_x: 0.0,
         hit_left: 0.0,

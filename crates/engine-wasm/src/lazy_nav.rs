@@ -126,10 +126,11 @@ fn band_covers_block(s: &LayoutSnapshot, block: u32) -> bool {
 
 /// How far a line is from the depth `y`; `0.0` when `y` is on it.
 pub(crate) fn depth_dist(l: &LineGeom, y: f32) -> f32 {
-    if y >= l.y_top && y < l.y_top + l.height {
+    let (top, bottom) = (l.top(), l.bottom());
+    if y >= top && y < bottom {
         0.0
     } else {
-        (l.y_top - y).abs().min((l.y_top + l.height - y).abs())
+        (top - y).abs().min((bottom - y).abs())
     }
 }
 
@@ -170,9 +171,9 @@ fn nearest_at_depth<'a>(
 ) -> Option<&'a LineGeom> {
     let beyond = |l: &LineGeom| {
         if down {
-            l.y_top > from + 0.5
+            l.top() > from + 0.5
         } else {
-            l.y_top + 0.5 < from
+            l.top() + 0.5 < from
         }
     };
     let by = |a: f32, b: f32| a.partial_cmp(&b).unwrap_or(core::cmp::Ordering::Equal);
@@ -531,10 +532,12 @@ impl Engine {
             let Some(cur) = caret_line(&geom, caret, hint) else {
                 return Ok((caret.clone(), sel.ideal_x, hint));
             };
+            /* Issue #1061 — the column of turned text is its own. */
             let ideal = sel
                 .ideal_x
-                .unwrap_or_else(|| slot_x_for_byte(cur, caret.offset));
-            (cur.y_top, cur.height, ideal)
+                .filter(|_| cur.turn.is_none())
+                .unwrap_or_else(|| cur.page_x(slot_x_for_byte(cur, caret.offset)));
+            (cur.top(), cur.height, ideal)
         };
         let step = (self.lazy_layout.viewport_h * scale).max(cur_h);
         let target_y = if down { cur_y + step } else { cur_y - step };
@@ -549,14 +552,14 @@ impl Engine {
         let geom = self.geometry_at_depth(target_y, cur_y, ideal, down)?;
         Ok(match line_at_depth(&geom, target_y, cur_y, ideal, down) {
             Some(line) => {
-                let offset =
-                    nearest_slot_by_x(&line.slots, ideal).map_or(line.start_byte, |s| s.byte);
+                let at = line.landing_x(ideal, down);
+                let offset = nearest_slot_by_x(&line.slots, at).map_or(line.start_byte, |s| s.byte);
                 (
                     BridgeLogicalPos {
                         path: line.path.clone(),
                         offset,
                     },
-                    Some(ideal),
+                    Some(ideal).filter(|_| line.turn.is_none()),
                     LineHint::for_line(line, offset),
                 )
             }

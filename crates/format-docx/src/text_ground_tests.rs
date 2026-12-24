@@ -36,7 +36,7 @@ fn shown(style: &str, run: &str) -> Option<[u8; 4]> {
     let look = a
         .document
         .resolve_text_style(Some("Behind"), Some(&own(&a)));
-    look.shading()
+    look.shading(None)
 }
 
 fn document_xml(docx: &[u8]) -> String {

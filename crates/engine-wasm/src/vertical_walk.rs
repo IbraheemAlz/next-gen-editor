@@ -153,7 +153,7 @@ pub(super) fn reachable_at_x(geom: &[LineGeom], x: impl Fn(&LineGeom) -> f32) ->
 /// How `line` lies to `of` on the way through the flow: `Greater` is further
 /// on. Lines less than half a pixel apart stand side by side.
 fn on_the_way(line: &LineGeom, of: &LineGeom, going_up: bool) -> Ordering {
-    let depth = line.y_top - of.y_top;
+    let depth = line.top() - of.top();
     let by_depth = if depth.abs() <= 0.5 {
         Ordering::Equal
     } else {
@@ -178,13 +178,17 @@ pub(super) fn is_ahead(line: &LineGeom, of: &LineGeom, going_up: bool) -> bool {
 /// nearest to the column. Falls back to the unrestricted scan when the caret's
 /// own line is not reachable (the reachability model does not describe this
 /// layout), and to [`table_exit_line`] when nothing is found from inside a
-/// cell.
+/// cell. Issue #1061 — from a line of turned text the step, and `ideal`, are of
+/// its own space ([`turned_lines::line_beside`]).
 pub(super) fn vertical_target<'a>(
     geom: &'a [LineGeom],
     cur: &LineGeom,
     ideal: f32,
     going_up: bool,
 ) -> Option<(&'a LineGeom, f32)> {
+    if cur.turn.is_some() {
+        return turned_lines::line_beside(geom, cur, ideal, going_up).map(|l| (l, ideal));
+    }
     let x = |l: &LineGeom| ideal + (l.part.text_left - cur.part.text_left);
     let off_column = |l: &LineGeom| beside(x(l), l.part.column.0, l.part.column.1);
     let reachable = reachable_at_x(geom, x);

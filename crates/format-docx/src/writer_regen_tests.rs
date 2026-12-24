@@ -82,13 +82,17 @@ fn every_class_regenerates_byte_identically() {
 /// The probe is off for an ordinary save, and finds what does differ.
 #[test]
 fn regen_check_reports_a_mismatch() {
-    /* Two `<w:t>` in one run: the model joins them (a known gap). */
-    let (_, archive) = open(r#"<w:p><w:r><w:t>one</w:t><w:t>two</w:t></w:r></w:p>"#);
+    /* White space between two of a run's elements stands for all of them. */
+    let (_, archive) = open("<w:p><w:r><w:t>one</w:t><w:tab/>\n<w:t>two</w:t></w:r></w:p>");
     let report = regen_check(&archive, &archive.document).expect("regen check");
     assert_eq!(report.checked, 1);
     assert_eq!(report.nonempty_checked, 1);
     assert_eq!(report.mismatches.len(), 1);
-    assert!(report.mismatches[0].regenerated.contains("onetwo"));
+    assert!(
+        report.mismatches[0]
+            .regenerated
+            .contains("</w:t>\n<w:tab/>")
+    );
     assert!(!regen_check::active());
 }
 

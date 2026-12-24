@@ -62,7 +62,7 @@ fn a_picture_in_a_nested_table_is_counted() {
         ..Default::default()
     };
     let d = nested(vec![Block::Paragraph(pictured.clone())]);
-    assert_eq!(d.count_inline_images(), 1, "the nested cell's picture");
+    assert_eq!(d.count_framed_objects(), 1, "the nested cell's picture");
     assert_eq!(d.count_floating_images(), 0);
 
     if let Some(io) = pictured.inline_objects.first_mut() {

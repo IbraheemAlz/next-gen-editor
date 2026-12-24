@@ -45,7 +45,7 @@ use crate::tracked_format::Look;
 use crate::{
     Block, DocumentTree, GrabBag, InlineKind, Lang, NoteKind, NoteStory, Paragraph, ReviewStamp,
     RevisionKind, SpanStyle, StyleCascade, Table, TableCellLayer, TableRow, TableStyle,
-    TextBoxStory, TextDirection, Vector, resolve_cell_layer,
+    TextBoxStory, TextDirection, Vector, resolve_row_layers,
 };
 
 /// Stands for the end of a paragraph among its characters.
@@ -493,24 +493,29 @@ impl Edit<'_> {
         };
         let in_rows = |p: &Paragraph| changed.has(p);
         let held = was.map_or(self.held, |_| &in_rows);
+        /* What the table's style gives the cells of the rows that differ. It
+        reads every row of the table: asked once (issue #1124). */
+        let layers = |styles: Styles, table: &Table| {
+            let rows = head..table.rows.len() - tail;
+            Some(resolve_row_layers(table, styles.tables?, rows))
+        };
+        let old_layers = was.and_then(|was| layers(self.was, was));
+        let layers = layers(self.now, now);
         let mut cells = Vec::new();
         for row in head..now.rows.len() - tail {
             for (col, cell) in now.rows[row].cells.iter().enumerate() {
-                let old = (row < old.len() - tail)
-                    .then(|| was.zip(old[row].cells.get(col)))
-                    .flatten();
-                let layer = |styles: Styles, table: &Table| {
-                    resolve_cell_layer(table, row, col, styles.tables?)
-                };
-                let old_layer = old.and_then(|(was, _)| layer(self.was, was));
-                let layer = layer(self.now, now);
+                let old = (row < old.len() - tail).then(|| old[row].cells.get(col));
+                let old = old.flatten();
+                let of_old = old.and(old_layers.as_ref());
                 let inside = Edit {
-                    was: self.was.in_cell(old_layer.as_ref()),
-                    now: self.now.in_cell(layer.as_ref()),
+                    was: self.was.in_cell(of_old.and_then(|l| l.layer(row, col))),
+                    now: self
+                        .now
+                        .in_cell(layers.as_ref().and_then(|l| l.layer(row, col))),
                     review: self.review,
                     held,
                 };
-                let old = old.map_or(&[][..], |(_, cell)| cell.blocks.as_slice());
+                let old = old.map_or(&[][..], |cell| cell.blocks.as_slice());
                 let plan = inside.list(old, &cell.blocks);
                 if !plan.is_empty() {
                     cells.push((row, col, plan));
