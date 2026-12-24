@@ -37621,6 +37621,9 @@ mod page_setup_scope_tests;
 /* Issue #1080 - the text of a page in the middle, at the foot, spread. */
 #[cfg(all(test, feature = "fuzz-native"))]
 mod page_valign_tests;
+/* Issue #1327 - sections that share a page, objects placed on it. */
+#[cfg(all(test, feature = "fuzz-native"))]
+mod page_valign_shared_tests;
 /// Issues #1017 / #1018 — links in every story of a PDF, and to a bookmark in
 /// front of a table, a row or a cell.
 #[cfg(test)]

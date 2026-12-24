@@ -3093,8 +3093,9 @@ impl<'r> Paginator<'r> {
         let section_is_here = blocks.len() > self.cur_section_start_idx;
         let regions = std::mem::take(&mut self.cur_regions);
         /* Issue #1080 — first of all, the text goes to its place. */
-        let v_align = self.page_align.turn(section_is_here, front_goes_on);
-        self.align_text(&mut blocks, regions.first().map(|(_, l)| l), v_align);
+        let plain = self.cur_endnotes.is_empty() && !regions.iter().any(|(_, l)| l.is_multi());
+        let v_align = self.page_align.turn(section_is_here, front_goes_on, plain);
+        let text_down = self.align_text(&mut blocks, regions.first().map(|(_, l)| l), v_align);
         /* Issue #460 — the page's column regions. */
         let column_regions = self.column_regions(regions, &blocks);
         /* L2.3 (#8) — `cur_blocks` was just emptied; the next push
@@ -3216,6 +3217,7 @@ impl<'r> Paginator<'r> {
             page_number,
             floats: Vec::new(),
             decor: PageDecor {
+                text_down,
                 columns: column_regions,
                 exact_margins: self.geometry.exact,
                 number,

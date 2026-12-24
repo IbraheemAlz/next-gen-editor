@@ -137,16 +137,21 @@ fn every_column_is_spread_by_itself() {
 }
 
 /// [MS-OI29500] 2.1.561: sections of one page that differ leave it at the
-/// top. From the next page on each has its own.
+/// top, but for one that says "both": the page is spread as one text (issue
+/// #1327, measured). From the next page on each has its own.
 #[test]
 fn sections_that_share_a_page_and_differ_leave_it_at_the_top() {
-    for (front, back, first) in [
-        (Center, Center, 80.0),
-        (Bottom, Bottom, 160.0),
-        (Center, Bottom, 0.0),
-        (Center, Top, 0.0),
-        (Top, Bottom, 0.0),
-        (Both, Both, 0.0),
+    for (front, back, [first, second]) in [
+        (Center, Center, [80.0, 120.0]),
+        (Bottom, Bottom, [160.0, 200.0]),
+        (Center, Bottom, [0.0, 40.0]),
+        (Center, Top, [0.0, 40.0]),
+        (Top, Bottom, [0.0, 40.0]),
+        (Both, Both, [0.0, 200.0]),
+        (Both, Top, [0.0, 200.0]),
+        (Top, Both, [0.0, 200.0]),
+        (Center, Both, [0.0, 200.0]),
+        (Both, Bottom, [0.0, 200.0]),
     ] {
         let mut pag = flow(front);
         pag.push_block(text(2), 0.0, 0.0);
@@ -162,9 +167,34 @@ fn sections_that_share_a_page_and_differ_leave_it_at_the_top() {
         };
         assert_eq!(
             tops(&pag.finish()),
-            [vec![first, first + 40.0], vec![alone]],
+            [vec![first, second], vec![alone]],
             "{front:?} {back:?}"
         );
+    }
+}
+
+/// Two sections of two paragraphs: all three gaps are equal, the one between
+/// the sections too. With text in columns the page stays as it was filled: how
+/// Word spreads that is not measured.
+#[test]
+fn the_text_of_sections_on_one_page_is_spread_as_one() {
+    for (columns, want) in [
+        (1, [0.0, 220.0 / 3.0, 440.0 / 3.0, 220.0]),
+        (2, [0.0, 20.0, 40.0, 40.0]),
+    ] {
+        let mut pag = flow(Both);
+        pag.push_block(text(1), 0.0, 0.0);
+        pag.push_block(text(1), 0.0, 0.0);
+        join(&mut pag, Top);
+        pag.set_section_columns(&ColumnSpec::equal(columns, 20.0), 1.0, false);
+        pag.push_block(text(1), 0.0, 0.0);
+        pag.push_block(text(1), 0.0, 0.0);
+        pag.balance_current_section_columns();
+        let tops = tops(&pag.finish());
+        assert_eq!(tops.len(), 1);
+        for (at, want) in tops[0].iter().zip(want) {
+            assert!((at - want).abs() < 0.01, "{columns}: {tops:?}");
+        }
     }
 }
 
