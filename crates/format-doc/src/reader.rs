@@ -245,10 +245,9 @@ fn shown(c: char) -> Option<char> {
         '\u{1F}' => Some('\u{AD}'),
         '\u{FFFE}' | '\u{FFFF}' => Some(REPLACEMENT),
         '\t' => Some('\t'),
-        /* In the model this one stands for an object, and there is none. */
-        OBJECT => None,
         c if (c as u32) < 0x20 => None,
-        /* Issue #619 — no object stands there (`special` reads those). */
+        /* Issue #619 — in the model this one stands for an object, and none
+        is there (`special` reads those). */
         OBJECT => None,
         c => Some(c),
     }

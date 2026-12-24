@@ -5900,7 +5900,6 @@ fn lay_out_header_footer_box(
             scale,
             sctx,
             cache,
-            composition,
             plan,
         )
     };
@@ -5926,7 +5925,6 @@ fn lay_out_band_blocks(
     scale: f32,
     sctx: StyleContext,
     cache: &mut LayoutCache,
-    composition: Option<&CompositionState>,
     plan: &layout::WrapPlan,
 ) -> Vec<LayoutBlock> {
     let mut out: Vec<LayoutBlock> = Vec::with_capacity(blocks.len());
