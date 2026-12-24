@@ -60,6 +60,15 @@ impl Field {
         )
     }
 
+    /// It says a number that only the page knows.
+    fn is_number_of_the_page(&self) -> bool {
+        use crate::TypedField as T;
+        matches!(
+            self.typed(),
+            T::Page { .. } | T::NumPages { .. } | T::Section { .. } | T::SectionPages { .. }
+        )
+    }
+
     fn forget_by_hand(&mut self) {
         if let Some(source) = self.source.as_deref_mut() {
             source.by_hand = false;
@@ -101,9 +110,12 @@ impl Paragraph {
 
     /// Of [`Self::live_fields`] those that say their value by themselves, on
     /// the page and in a saved file: not one whose result somebody corrected.
+    /// A number of the page is the page's, a tracked change in the stored one
+    /// or not (issue #1440): a footer stores one result for all of its pages.
     pub fn self_updating_fields(&self) -> impl Iterator<Item = (usize, &Field)> {
-        self.live_fields()
-            .filter(|(_, f)| !f.is_by_hand() && !self.has_change_inside(f))
+        self.live_fields().filter(|(_, f)| {
+            (!f.is_by_hand() && !self.has_change_inside(f)) || f.is_number_of_the_page()
+        })
     }
 
     /// The field that says its value by itself and keeps a correction, when

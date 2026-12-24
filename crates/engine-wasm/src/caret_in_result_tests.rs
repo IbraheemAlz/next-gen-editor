@@ -377,6 +377,42 @@ fn a_reference_and_a_page_number() {
     assert_eq!(saved(&mut e), "Page [1].");
 }
 
+/// Issue #1440 — the same in review mode: the change stays in the file, and
+/// the page says its own number. F9 has nothing to do there.
+#[test]
+fn a_page_number_changed_in_review_mode_is_the_pages() {
+    let mut e = opened(&file(&with_field("Page ", "PAGE", "17", ".")));
+    crate::review_record_tests::track(&mut e, true);
+    caret(&mut e, 0, 6);
+    keys(&mut e, "<4");
+    let changed = stored(&e);
+    assert_ne!(changed, "Page [17].", "the change is recorded");
+    assert_eq!(page(&e), "Page 1.");
+    assert_eq!(saved(&mut e), changed, "the file keeps the change");
+    let steps = e.undo.current_step();
+    ok(&mut e, Command::UpdateFields);
+    assert_eq!(stored(&e), changed);
+    assert_eq!(e.undo.current_step(), steps, "no step to undo");
+}
+
+/// Issue #1440 — a number Word brought up to date while changes were recorded:
+/// the old one deleted, the new one inserted, both inside the field.
+#[test]
+fn a_page_number_read_with_a_change_in_it_is_the_pages() {
+    let by = "w:id=\"7\" w:author=\"A\" w:date=\"2026-01-01T00:00:00Z\"";
+    let recorded = format!(
+        "<w:del {by}><w:r><w:delText>2</w:delText></w:r></w:del>\
+         <w:ins {by}><w:r><w:t>3</w:t></w:r></w:ins>"
+    );
+    let plain = with_field("Page ", "PAGE", "17", ".");
+    let result = "<w:r><w:t xml:space=\"preserve\">17</w:t></w:r>";
+    assert!(plain.contains(result), "{plain}");
+    let mut e = opened(&file(&plain.replace(result, &recorded)));
+    assert_eq!(stored(&e), "Page [23].", "both are in the document");
+    assert_eq!(page(&e), "Page 1.");
+    assert_eq!(saved(&mut e), "Page [23].", "and in the file");
+}
+
 /// The keys of a header do what they do in the body.
 #[test]
 fn a_date_in_a_header_is_corrected_the_same_way() {

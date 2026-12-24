@@ -17681,8 +17681,13 @@ impl Engine {
             }
             /* Issues #1131 / #1132 — a result somebody corrected is saved as
             the page shows it; F9 writes it new. */
-            let corrected = site.field.is_by_hand() || site.paragraph.has_change_inside(site.field);
-            if corrected && !regenerate_tocs {
+            if site.field.is_by_hand() && !regenerate_tocs {
+                return None;
+            }
+            /* A tracked change in a result is somebody's: F9 leaves it too
+            (`NewResult::Unasked`), also in a page number, which the page shows
+            as it is (issue #1440). */
+            if site.paragraph.has_change_inside(site.field) {
                 return None;
             }
             /* Issue #697 — dispatch the keyword once (the evaluator takes
