@@ -245,8 +245,8 @@ impl Engine {
     /// * `AsSent` — `cmd` itself, and so is a `Resolved` kind's input that
     ///   reads no layout ([`replays_as_sent`]: a cell step, which may
     ///   append a row);
-    /// * `Resolved` — a command that picks a font (issue #430) with the
-    ///   font's name; else what it resolved against the layout: a
+    /// * `Named` — `cmd` with the font it picks by name (issue #430);
+    /// * `Resolved` — what the command resolved against the layout: a
     ///   band entry that succeeded is journalled with the band it entered
     ///   (`EnterHeaderFooter.slot`: the replay must materialize a blank
     ///   chain's part exactly as the live entry did, which a selection
@@ -258,14 +258,11 @@ impl Engine {
     ///   is unchanged — as the selection session it left
     ///   (`Command::RestoreSelection`).
     pub(crate) fn journal_entry_for(&self, cmd: &Command, ok: bool) -> Command {
-        if cmd.meta().journal == bridge::JournalForm::AsSent || replays_as_sent(cmd) {
-            return cmd.clone();
-        }
-        if matches!(
-            cmd,
-            Command::ApplyFormatting { .. } | Command::ModifyStyle { .. }
-        ) {
-            return self.with_named_font(cmd.clone());
+        match cmd.meta().journal {
+            bridge::JournalForm::AsSent => return cmd.clone(),
+            bridge::JournalForm::Named => return self.with_named_font(cmd.clone()),
+            bridge::JournalForm::Resolved if replays_as_sent(cmd) => return cmd.clone(),
+            bridge::JournalForm::Resolved => {}
         }
         if ok
             && let Command::EnterHeaderFooter { page, area, .. } = cmd

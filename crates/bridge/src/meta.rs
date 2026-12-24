@@ -198,10 +198,14 @@ pub enum JournalForm {
     /// worker asks the engine right after the reply (the reply goes out
     /// first, D2.8). The resolved form replays without layout:
     /// `RestoreSelection` is [`Self::AsSent`], and a band entry that
-    /// carries its `slot` reads no layout. What a command reads off the
-    /// loaded fonts (a drop cap's size, issue #430: a font's name) is
-    /// resolved the same way.
+    /// carries its `slot` reads no layout.
     Resolved,
+    /// Issue #430 — journalled with the font it picks by the font's name
+    /// (`Engine::journal_entry` too): the id a host loaded it under says
+    /// nothing while no font is loaded. It needs no layout and replays as sent
+    /// as well, the name then guessed from the id: never a reason to stop a
+    /// replay.
+    Named,
 }
 
 /// One `Command` variant's dispatch metadata.
@@ -424,6 +428,14 @@ impl CommandMeta {
         }
     }
 
+    /// Issue #430 — picks a font: the journal records the font's name.
+    const fn journal_named(self) -> Self {
+        CommandMeta {
+            journal: JournalForm::Named,
+            ..self
+        }
+    }
+
     /// Issue #485 - attach the entry's text-field declaration (what
     /// `command_meta!` expands `; (field: class, ...)` into).
     const fn with_text(self, text: &'static [TextField]) -> Self {
@@ -547,9 +559,7 @@ command_meta! {
     CloseDocument { .. } => M::EDIT.new_document().exits_story() ; (),
     DeleteRange { .. } => M::EDIT.body_only().protection(P::Text) ; (),
     ReplaceRange { .. } => M::EDIT.body_only().protection(P::Text) ; (text: T::Body),
-    // Issue #430 — a font picked by the id a host loaded it under is
-    // journalled with its name, which only the loaded font knows.
-    ApplyFormatting { .. } => M::FORMAT.protection(P::Formatting).journal_resolved() ; (attrs: T::Nested),
+    ApplyFormatting { .. } => M::FORMAT.protection(P::Formatting).journal_named() ; (attrs: T::Nested),
     ToggleFormatting { .. } => M::FORMAT.protection(P::Formatting) ; (),
     SplitParagraph { .. } => M::EDIT.protection(P::Text).inserts() ; (),
     // Issue #396 — stable paragraph ids do not exist yet; Backspace/Delete
@@ -693,8 +703,7 @@ command_meta! {
     ApplyStyle { .. } => M::FORMAT ; (style_id: T::Line),
     ResolveComment { .. } => M::FORMAT.body_only().protection(P::Comment) ; (),
     ReplyToComment { .. } => M::FORMAT.body_only().protection(P::Comment) ; (text: T::Body, author: T::Line),
-    // Issue #430 — as ApplyFormatting.
-    ModifyStyle { .. } => M::FORMAT.journal_resolved() ; (style_id: T::Line, properties: T::Nested),
+    ModifyStyle { .. } => M::FORMAT.journal_named() ; (style_id: T::Line, properties: T::Nested),
     // Issue #472 - font setup, classified like LoadFont (replay needs it;
     // the shell also re-sends it after every boot / recovery).
     SetFontPriority { .. } => M::VIEW ; (priorities: T::Exempt("font registry ids, looked up and never stored")),
@@ -866,6 +875,7 @@ fn ts_journal(form: JournalForm) -> &'static str {
     match form {
         JournalForm::AsSent => "as_sent",
         JournalForm::Resolved => "resolved",
+        JournalForm::Named => "named",
     }
 }
 
@@ -915,8 +925,10 @@ pub fn render_ts_module() -> String {
          \n\
          /** What the event log records for a logged command (`bridge::JournalForm`,\n\
          \x20*  issue #708): the command as sent, or the engine's resolved effect\n\
-         \x20*  (`Engine.journal_entry`) for a command resolved against the layout. */\n\
-         export type JournalForm = 'as_sent' | 'resolved';\n\
+         \x20*  (`Engine.journal_entry`) for a command resolved against the layout, or\n\
+         \x20*  the command with the font it picks by name (issue #430, also from\n\
+         \x20*  there; as sent it replays too). */\n\
+         export type JournalForm = 'as_sent' | 'resolved' | 'named';\n\
          \n\
          /** What an enforced document protection lets through\n\
          \x20*  (`bridge::ProtectionClass`, issue #345). */\n\
@@ -1328,7 +1340,6 @@ mod tests {
         assert_eq!(
             resolved,
             [
-                K::ApplyFormatting,
                 K::SetImageWrap,
                 K::MoveCaret,
                 K::PlaceCaretAtPoint,
@@ -1338,7 +1349,6 @@ mod tests {
                 K::SelectCellAt,
                 K::EnterHeaderFooter,
                 K::SetDropCap,
-                K::ModifyStyle,
                 K::SelectUnitsInPage,
                 K::DistributeTable,
                 K::AutoFitTable,
@@ -1356,13 +1366,10 @@ mod tests {
         for k in &resolved {
             let m = k.meta();
             /* Issues #864 / #1050 / #137 — these carry what they read off the
-            layout; issue #47 — a decision the change it was about; issue
-            #430 — the name of the font they pick. */
+            layout; issue #47 — a decision the change it was about. */
             let carries = matches!(
                 k,
-                K::ApplyFormatting
-                    | K::SetImageWrap
-                    | K::ModifyStyle
+                K::SetImageWrap
                     | K::DistributeTable
                     | K::AutoFitTable
                     | K::InsertPageNumbers
@@ -1370,6 +1377,13 @@ mod tests {
             );
             assert!(m.logged && (m.moves_selection || carries), "{k:?}");
         }
+        /* Issue #430 — these pick a font, and need no layout for it. */
+        let named: Vec<CommandKind> = CommandKind::ALL
+            .iter()
+            .copied()
+            .filter(|k| k.meta().journal == JournalForm::Named)
+            .collect();
+        assert_eq!(named, [K::ApplyFormatting, K::ModifyStyle]);
         let restore = K::RestoreSelection.meta();
         assert_eq!(restore.journal, JournalForm::AsSent);
         assert!(restore.logged && restore.moves_selection && !restore.mutates_doc);
