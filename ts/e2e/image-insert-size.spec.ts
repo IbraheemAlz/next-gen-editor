@@ -110,11 +110,12 @@ test.describe('inserted picture size (#720)', () => {
             );
         });
         expect(inCell).toBe(true);
-        /* Issue #754 - the 1 x 8 table spans the text column, so each grid
-           column is an eighth of it (A4: 9 026 / 8 = 1 128 twips), less the
-           stock 108 + 108 twip cell margins of content. (It used to be a
-           hard-coded 629 twips from the stale 6 765-twip seed grid.) */
-        const cellContentTwips = Math.floor(Math.floor(column / 635) / 8) - 216;
+        /* Issues #754 / #864 - the 1 x 8 table spans the text column, its grid
+           columns add up to it exactly: the fourth runs from 3/8 to 4/8 of it
+           (A4: 9 026 twips, so 3 384 .. 4 513), less the stock 108 + 108 twip
+           cell margins of content. */
+        const edge = (i: number) => Math.floor((Math.floor(column / 635) * i) / 8);
+        const cellContentTwips = edge(4) - edge(3) - 216;
         expect(img!.width_emu).toBe(cellContentTwips * 635);
         expect(img!.width_emu).toBeLessThan(column / 8);
         expect(Math.abs(img!.height_emu * 2 - img!.width_emu)).toBeLessThanOrEqual(2);
