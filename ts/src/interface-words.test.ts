@@ -157,9 +157,12 @@ describe('every word of the interface has its Arabic (issue #454)', () => {
         const file = readFileSync(`${ROOT}crates/engine-wasm/src/text_table_commands.rs`, 'utf8');
         const why = file.slice(file.indexOf('fn refused('), file.indexOf('impl Engine'));
         const reasons = [...why.matchAll(/UnsupportedHere,\s*(?:format!\(\s*)?"([^"]+)"/g)].flatMap(
-            ([, text]) => [...new Set(['converted', 'sorted'].map((what) => text!.replace('{what}', what)))],
+            ([, broken]) => {
+                const text = broken!.replace(/\\\n\s*/g, '');
+                return [...new Set(['converted', 'sorted'].map((what) => text.replace('{what}', what)))];
+            },
         );
-        expect(reasons).toHaveLength(8);
+        expect(reasons).toHaveLength(9);
         expect(reasons.filter((text) => !(text in ENGINE_ARABIC))).toEqual([]);
     });
 
