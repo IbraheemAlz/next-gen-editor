@@ -9,7 +9,7 @@ Nothing is published before all of these pass, so a test here may not depend on 
 - The crash journal (`helpers/event-log.ts`): `eventLog` reads it with everything done so far in it, `snapshotted` and `hurryWorker` spare the seconds of the idle snapshot and of the retries, `failWrites` breaks the disk, `crash` traps the engine.
 - A timer of the page: `page.clock.install()` before it starts, then `page.clock.runFor(ms)`.
 - A control of the ribbon is reached through its tab: `await ribbonTool(page, 'Layout', 'Margins')` opens the tab, and what the control is folded into in a narrow window; `openTab` for several of one tab (`.claude/rules/ribbon.md`).
-- Before "it did not scroll": `viewAtRest`. Before a toolbar button that follows a key or a click: `settle` (#964, #1048).
+- Before "it did not scroll": `viewAtRest`. A toolbar button needs no wait behind a key or a click: it acts where the engine is (#964).
 - How long something takes is measured in `tools/perf`, never here.
 
 ## Proving

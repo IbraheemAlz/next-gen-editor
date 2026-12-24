@@ -214,18 +214,13 @@ test.describe('the picture right after INSERT_IMAGE (#506 item 1, #555 row 31)',
         await waitForImages(page, 1);
     });
 
-    test('a key typed in the same task as the insert\'s reply still resolves against the new picture', async ({
+    test('a key typed in the same task as the insert\'s reply goes in behind the new picture', async ({
         page,
     }) => {
         /* The picture's rect only arrives with the NEXT reply (the paint's
-           GET_IMAGE_RECTS); a key that lands before it must not fall through
-           to the engine's caret. The key is fired from the client's own
-           reply fan-out, i.e. in the reply's task. Issue #780: the engine's
-           caret after an insert is already behind the picture, so that
-           fall-through would type in the right place by accident - the
-           fan-out first PARKS the engine caret at the document's start
-           (queued ahead of the key's commands), and only the plan's own
-           caret placement can then put the `x` behind the picture. */
+           GET_IMAGE_RECTS), so the page cannot say yet where it is. It need
+           not: the engine has it selected (issue #1024). The key is fired
+           from the client's own reply fan-out, i.e. in the reply's task. */
         await page.evaluate(async () => {
             const w = window as any;
             const sel = await w.__dispatch({ type: 'MOVE_CARET', direction: 'DocEnd', extend: false });
@@ -233,7 +228,6 @@ test.describe('the picture right after INSERT_IMAGE (#506 item 1, #555 row 31)',
             const off = w.__engineClient.subscribe((e: any) => {
                 if (e.type !== 'SELECTION_CHANGED' || e.undo_depth <= baseline) return;
                 off();
-                void w.__dispatch({ type: 'MOVE_CARET', direction: 'DocHome', extend: false });
                 const ta = document.querySelector<HTMLTextAreaElement>('textarea[data-nge-hidden-input]')!;
                 ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true, cancelable: true }));
                 ta.dispatchEvent(
@@ -248,8 +242,7 @@ test.describe('the picture right after INSERT_IMAGE (#506 item 1, #555 row 31)',
         });
         await insertPng(page, RED);
         await waitForImages(page, 1);
-        /* Issue #780: the key was resolved against the new picture, so `x`
-           went in BEHIND it - not at the parked caret (`xabove`). The text
+        /* Issue #780: `x` went in BEHIND the picture and left it. The text
            the helper reads leaves pictures out (#579), so the sentinel is
            put back from the picture's own position: at the start of its
            paragraph, the `x` after it. */

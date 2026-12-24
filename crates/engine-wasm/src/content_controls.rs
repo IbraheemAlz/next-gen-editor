@@ -166,7 +166,7 @@ impl Engine {
     /// The innermost control the selection is in.
     fn control_at_selection(&self) -> Option<PlacedControl> {
         let sel = self.selection.as_ref()?;
-        if !matches!(sel.kind, SelectionKind::Linear) {
+        if matches!(sel.kind, SelectionKind::TableCells { .. }) {
             return None;
         }
         let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
@@ -598,7 +598,8 @@ impl Engine {
 
     /// What a command that is no typing takes the place of when it puts
     /// something in: the selection, as typing does, or nothing (the range is
-    /// empty). `None`: it puts nothing in.
+    /// empty). `None`: it puts nothing in. A command that names no place acts
+    /// where `live_place` says.
     fn insertion_range(&self, cmd: &Command) -> Option<(BridgeLogicalPos, BridgeLogicalPos)> {
         let selection = self.selection.as_ref();
         let selected = || selection.map(|s| ordered(s.anchor.clone(), s.caret.clone()));

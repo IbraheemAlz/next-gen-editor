@@ -32,7 +32,6 @@ import {
     createEngineStore,
     SCREEN_DPI_SCALE,
     selectedObject,
-    selectedPictureRange,
     type EngineStore,
 } from './state/engine-store';
 import { createMountedPages } from './state/mounted-pages';
@@ -415,7 +414,6 @@ export function App() {
                 engineReady={() => !booting()}
                 onRevealCaret={revealCaret}
                 selectedObject={selectedObject}
-                selectedPicture={selectedPictureRange}
                 pageInView={pageInView}
             >
                 <div

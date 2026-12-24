@@ -268,6 +268,17 @@ export type RecoveryCause =
     | 'session-restore'
     | 'session-kept';
 
+/** Issue #1024 - follows commands from the moment they go to the engine
+ *  (`EngineClient.observeCommands`). */
+export interface CommandObserver {
+    /** `cmd` was posted, in the task of its `dispatch`. */
+    posted(cmd: Command): void;
+    /** The engine answered it; its event reaches the subscribers next, in the
+     *  same task. No event: it could not be run. Nothing is answered any more
+     *  after a restart (`RECOVERED`). */
+    answered(cmd: Command, evt: Event | undefined): void;
+}
+
 /** Issue #650 - see `EngineClient.sentWrites`. */
 export interface SentWrites {
     /** Posted commands that may move the selection or change the document. */
@@ -428,6 +439,8 @@ export class EngineClient {
     /** Issue #506 - observers of (command, reply) pairs, run before the
      *  reply fans out to `subscribers` (see `onCommandReply`). */
     private replyObservers = new Set<(cmd: Command, evt: Event) => void>();
+    /** Issue #1024 - see `observeCommands`. */
+    private commandObservers = new Set<CommandObserver>();
     /** Issue #506 - the command each in-flight `dispatch` id carries, so
      *  `handle` can hand the pair to `replyObservers`. */
     private inflightCommands = new Map<number, Command>();
@@ -1827,6 +1840,15 @@ export class EngineClient {
         };
     }
 
+    /** Issue #1024 - tell `observer` about every command, whoever dispatched
+     *  it. Returns the unsubscribe. */
+    observeCommands(observer: CommandObserver): () => void {
+        this.commandObservers.add(observer);
+        return () => {
+            this.commandObservers.delete(observer);
+        };
+    }
+
     /**
      * Test hook (ts/e2e/crash-recovery.spec.ts): simulate a worker crash by
      * terminating the worker and running the trap-recovery path.
@@ -1860,6 +1882,9 @@ export class EngineClient {
                 if (write) this.writeIds.add(id);
                 if (payload.cmd !== undefined) this.inflightCommands.set(id, payload.cmd);
                 this.worker.postMessage({ id, ...payload }, transfer);
+                if (payload.cmd !== undefined) {
+                    this.commandObservers.forEach((o) => o.posted(payload.cmd));
+                }
             },
         );
     }
@@ -1883,6 +1908,7 @@ export class EngineClient {
         if (msg.forFile && msg.evt) this.fileReplies.add(msg.evt);
         if (cmd !== undefined) {
             this.inflightCommands.delete(msg.id);
+            this.commandObservers.forEach((o) => o.answered(cmd, msg.evt));
             if (msg.evt) this.replyObservers.forEach((o) => o(cmd, msg.evt));
         }
         if (msg.evt) this.subscribers.forEach((s) => s(msg.evt));

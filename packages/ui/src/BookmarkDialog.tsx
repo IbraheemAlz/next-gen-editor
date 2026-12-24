@@ -11,7 +11,6 @@ import {
     createEditorCommands,
     createEditorState,
     type OutlineBookmark,
-    type LogicalRange,
 } from '@nge/core';
 import {
     bookmarkLabel,
@@ -29,8 +28,6 @@ import './References.css';
 export interface BookmarkDialogProps {
     open: boolean;
     onClose: () => void;
-    /** The selected picture's place in the text. */
-    picture?: LogicalRange | undefined;
 }
 
 export const BookmarkDialog: Component<BookmarkDialogProps> = (props) => {
@@ -74,8 +71,6 @@ export const BookmarkDialog: Component<BookmarkDialogProps> = (props) => {
         const wanted = name().trim();
         const problem = nameProblem(wanted);
         if (problem !== undefined) return setMessage(problem);
-        const picture = props.picture;
-        if (picture) await cmd.setSelection(picture, picture.end);
         const evt = await cmd.addBookmark(wanted);
         if (evt.type === 'ERROR') setMessage(refusalText(evt));
         else close();

@@ -4,8 +4,8 @@
  * above the selected picture; it reads the engine-reported wrap mode from
  * `ImageRectCss.wrap` and dispatches `SET_IMAGE_WRAP`.
  *
- * When an inline image is selected (`store.selectedImage()`, set by the
- * pointer path on an image click), this overlay draws a bounding outline
+ * When an inline image is selected (`store.selectedImage()`, the engine's
+ * object selection, issue #1024), this overlay draws a bounding outline
  * plus 8 resize handles positioned in the page's LOCAL coordinate space
  * (same per-page overlay pattern as PageSelectionOverlay). Dragging a
  * handle resizes the image live:

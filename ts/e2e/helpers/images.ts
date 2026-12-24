@@ -80,8 +80,8 @@ export interface PngOptions {
 /** Feed a PNG filled with `color` through the toolbar's real file input: a
  *  `File` built from a canvas `toBlob`, put on the input with a
  *  `DataTransfer`, then the `change` event `InsertImageButton` listens for.
- *  The button sends the caret the shell last heard of (#964), so the engine
- *  answers what came before first; nobody picks a file faster than that. */
+ *  What came before is answered first: nobody picks a file faster than
+ *  that. */
 export async function insertPng(
     page: Page,
     color: string,
@@ -192,10 +192,14 @@ export async function clientPoint(
 
 /** A real click on the centre of a picture's rect. The shell finds the picture
  *  in its own list, asked for after each paint: that answer has to be in. */
-export async function clickRect(page: Page, r: Img['rect']): Promise<void> {
+export async function clickRect(
+    page: Page,
+    r: Img['rect'],
+    options: { button?: 'right'; clickCount?: number } = {},
+): Promise<void> {
     await settle(page);
     const p = await clientPoint(page, r.x + r.w / 2, r.y + r.h / 2);
-    await page.mouse.click(p.x, p.y);
+    await page.mouse.click(p.x, p.y, options);
 }
 
 /** The caret overlay's box in page-0 CSS px (`null` when it is not drawn). */

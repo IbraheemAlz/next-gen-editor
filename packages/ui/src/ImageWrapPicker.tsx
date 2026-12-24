@@ -9,7 +9,7 @@
  * `ImageRect.wrap` for the selected image — the picker never keeps its
  * own copy of the mode.
  *
- * Image selection is shell-side (the canvas overlay owns it), so the
+ * The canvas overlay has the list of the pictures and their place, so the
  * host passes the selected image in through `image`. An INLINE picture
  * has no wrap mode: converting inline ↔ floating is not implemented in
  * the engine (it answers `ERROR`), so for an inline image the picker is

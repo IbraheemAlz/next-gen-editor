@@ -11,7 +11,6 @@ import {
     onUiRequest,
     requestUi,
     useEngine,
-    type LogicalRange,
 } from '@nge/core';
 import { BookmarkDialog } from './BookmarkDialog';
 import { CaptionDialog } from './CaptionDialog';
@@ -109,33 +108,18 @@ export const BookmarkButton: Component = () => (
     />
 );
 
-export interface ReferenceDialogsProps {
-    /** The selected picture's place in the text: a picture is selected in
-     *  the host, not in the engine. */
-    selectedPicture?: (() => LogicalRange | undefined) | undefined;
-}
-
-export const ReferenceDialogs: Component<ReferenceDialogsProps> = (props) => {
+export const ReferenceDialogs: Component = () => {
     const engine = useEngine();
     const [open, setOpen] = createSignal<ReferenceDialog | undefined>();
-    /* Read once, as the dialog opens: focus leaving the page may drop it. */
-    const [picture, setPicture] = createSignal<LogicalRange | undefined>();
-    for (const dialog of DIALOGS) {
-        onCleanup(
-            onUiRequest(engine, dialog, () => {
-                setPicture(props.selectedPicture?.());
-                setOpen(dialog);
-            }),
-        );
-    }
+    for (const dialog of DIALOGS) onCleanup(onUiRequest(engine, dialog, () => setOpen(dialog)));
     const close = () => setOpen(undefined);
 
     return (
         <>
-            <CaptionDialog open={open() === 'caption'} picture={picture()} onClose={close} />
+            <CaptionDialog open={open() === 'caption'} onClose={close} />
             <FiguresDialog open={open() === 'table-of-figures'} onClose={close} />
             <CrossReferenceDialog open={open() === 'cross-reference'} onClose={close} />
-            <BookmarkDialog open={open() === 'bookmark'} picture={picture()} onClose={close} />
+            <BookmarkDialog open={open() === 'bookmark'} onClose={close} />
         </>
     );
 };

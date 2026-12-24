@@ -23,7 +23,6 @@ import {
     TelemetryProvider,
     type EngineHandle,
     type FontRegistry,
-    type LogicalRange,
     type TelemetryConfig,
 } from '@nge/core';
 import {
@@ -48,7 +47,6 @@ import {
 import type { EngineClient } from './engine/engine-client';
 import { devHooksEnabled } from './dev-hooks';
 import { EditorRibbon } from './components/EditorRibbon';
-import { placeCaretForTyping } from './input/typing-caret';
 import type { ImageRectCss } from './state/engine-store';
 
 export interface SdkShelfProps {
@@ -79,8 +77,6 @@ export interface SdkShelfProps {
     /** Issue #863 — the picture or shape that is selected in the page, for
      *  the tabs of the ribbon that are about it. */
     selectedObject?: (() => ImageRectCss | undefined) | undefined;
-    /** Issue #866 — the place of the selected picture in the text. */
-    selectedPicture?: (() => LogicalRange | undefined) | undefined;
     /** Issue #850 — the page the user is looking at, 1-based, for the
      *  status bar's page counter (the host owns the scrolling viewport). */
     pageInView?: () => number | undefined;
@@ -103,10 +99,7 @@ export const SdkShelf: Component<SdkShelfProps> = (props) => {
           <TelemetryProvider config={props.telemetry}>
             <div class="nge-root nge-shell" inert={!ready()}>
                 <header class="nge-shell__topbar">
-                    <EditorRibbon
-                        selectedObject={() => props.selectedObject?.()}
-                        beforeTyping={() => placeCaretForTyping(props.client)}
-                    />
+                    <EditorRibbon selectedObject={() => props.selectedObject?.()} />
                 </header>
                 <Show when={rulerShown()}>
                     <div class="nge-shell__ruler">
@@ -133,7 +126,7 @@ export const SdkShelf: Component<SdkShelfProps> = (props) => {
                 </footer>
                 {/* Issue #863 - what the ribbon's buttons ask for. */}
                 <ReviewIdentity />
-                <ReferenceDialogs selectedPicture={props.selectedPicture} />
+                <ReferenceDialogs />
                 <TableContextMenu />
                 {/* Issue #846 - what a clicked link leads to. */}
                 <LinkCard />

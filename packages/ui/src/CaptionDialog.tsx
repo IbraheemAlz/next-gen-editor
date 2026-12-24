@@ -19,7 +19,6 @@ import {
     type CaptionLabel,
     type CaptionNumber,
     type CaptionSubject,
-    type LogicalRange,
 } from '@nge/core';
 import { NUMBERS, numbered, offeredLabels, suggested } from './captionModel';
 import { Dialog } from './Dialog';
@@ -32,8 +31,6 @@ import './References.css';
 export interface CaptionDialogProps {
     open: boolean;
     onClose: () => void;
-    /** The selected picture's place in the text. */
-    picture?: LogicalRange | undefined;
 }
 
 const BESIDE: Record<CaptionSubject, string> = {
@@ -69,7 +66,7 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
     const label = () => (choice() === NEW_LABEL ? ownLabel() : choice()).trim();
 
     const read = async () => {
-        const evt = await cmd.getCaptionContext(props.picture?.start);
+        const evt = await cmd.getCaptionContext();
         if (evt.type !== 'CAPTION_CONTEXT') {
             if (evt.type === 'ERROR') setMessage(refusalText(evt));
             return;
@@ -114,7 +111,6 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
             number: number(),
             above: above(),
             withoutLabel: withoutLabel(),
-            picture: props.picture?.start,
         });
         if (evt.type === 'ERROR') {
             setMessage(refusalText(evt));
