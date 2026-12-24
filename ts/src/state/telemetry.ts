@@ -69,6 +69,8 @@ export const ERROR_KIND_SAMPLING: Record<ErrorKind, 'sampled' | 'not-sampled'> =
     FormFieldFull: 'sampled',
     EquationReadOnly: 'sampled',
     PicturesTooLarge: 'sampled',
+    StyleNameTaken: 'sampled',
+    StyleNameInvalid: 'sampled',
 };
 type RecoveryOutcome = 'RECOVERED' | 'FAILED' | 'PENDING';
 /** Mirror of `bridge::RendererDowngrade` (issue #99). */

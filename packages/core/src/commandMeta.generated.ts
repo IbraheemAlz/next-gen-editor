@@ -272,6 +272,8 @@ export const COMMAND_META: { readonly [K in CommandType]: CommandMeta } = {
     CONVERT_TABLE_TO_TEXT: { variant: 'ConvertTableToText', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reach: 'table', reads_clock: false },
     SET_SHAPE_LOOK: { variant: 'SetShapeLook', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reach: 'object', reads_clock: false },
     INSERT_SHAPE: { variant: 'InsertShape', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reach: 'insertion', reads_clock: false },
+    NEW_STYLE: { variant: 'NewStyle', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reach: 'paragraphs', reads_clock: false },
+    UPDATE_STYLE: { variant: 'UpdateStyle', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reach: 'paragraphs', reads_clock: false },
     INSERT_TEXT_WRAPPING_BREAK: { variant: 'InsertTextWrappingBreak', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reach: 'insertion', reads_clock: false },
 };
 

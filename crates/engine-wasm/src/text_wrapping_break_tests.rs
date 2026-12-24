@@ -195,6 +195,61 @@ fn the_next_line_starts_where_word_starts_it() {
     near(tops(&plain).0[1], 20.0, "Shift+Enter");
 }
 
+/// The text of a table cell and of a header runs around the objects in it
+/// (#138), so the break leads below them there too.
+#[test]
+fn in_a_cell_and_a_header_the_next_line_starts_below_the_objects() {
+    use format_docx::test_fixtures::docx_of;
+    const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let objects = [("left", 70), ("right", 110)]
+        .map(|(side, height)| object(side, height, SQUARE))
+        .concat()
+        .replace("relativeFrom=\"margin\"", "relativeFrom=\"column\"");
+    let text = |br: &str| {
+        format!(
+            "<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"400\" \
+             w:lineRule=\"exact\"/></w:pPr>{objects}<w:r><w:t>one</w:t>{br}<w:t>two two</w:t>\
+             </w:r></w:p>"
+        )
+    };
+    for (br, want) in [(ALL, 110.0), ("<w:br/>", 20.0)] {
+        let text = text(br);
+        let document = format!(
+            "<w:document xmlns:w=\"{W}\" xmlns:r=\"{R}\"><w:body><w:tbl><w:tblPr>\
+             <w:tblLayout w:type=\"fixed\"/></w:tblPr><w:tblGrid><w:gridCol w:w=\"6000\"/>\
+             </w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w=\"6000\" w:type=\"dxa\"/></w:tcPr>{text}\
+             </w:tc></w:tr></w:tbl><w:p/><w:sectPr><w:headerReference w:type=\"default\" \
+             r:id=\"rId1\"/><w:pgSz w:w=\"8000\" w:h=\"16000\"/><w:pgMar w:top=\"1000\" \
+             w:right=\"1000\" w:bottom=\"1000\" w:left=\"1000\" w:header=\"400\" w:footer=\"400\" \
+             w:gutter=\"0\"/></w:sectPr></w:body></w:document>"
+        );
+        let header = format!("<w:hdr xmlns:w=\"{W}\">{text}</w:hdr>");
+        let docx = docx_of(
+            &document,
+            &[("word/header1.xml", header.as_bytes())],
+            &[("rId1", &format!("{R}/header"), "header1.xml")],
+        );
+        let doc = format_docx::read_docx(&docx).expect("read").document;
+        let e = tests::test_engine_with_doc(doc);
+        let (pages, _, _, _) = e.build_pages(1.0, false, None).expect("layout");
+        let LayoutBlock::Table(table) = &pages[0].blocks[0] else {
+            panic!("the table");
+        };
+        let header = pages[0].header.as_ref().expect("the header");
+        let stories = [
+            ("the cell", &table.rows[0].cells[0].content),
+            ("the header", &header.blocks),
+        ];
+        for (story, blocks) in stories {
+            let lines = &blocks[0].as_paragraph().expect("text").lines;
+            assert_eq!(lines.len(), 2, "{story}, {br}");
+            near(lines[0].origin.y, 0.0, story);
+            near(lines[1].origin.y, want, &format!("{story}, {br}"));
+        }
+    }
+}
+
 /// Layout > Breaks > Text Wrapping in the document of the measurement: the
 /// line goes below the deeper object, and Shift+Enter in its place does not.
 #[test]

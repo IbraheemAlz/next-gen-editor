@@ -1,11 +1,5 @@
 /*
  * StyleEditDialog — sibling stylesheet (issue #21 §5).
- *
- * Also carries the launch-affordance rules for the per-row ✎ edit
- * button that StylesDropdown renders (`.nge-styles__row` /
- * `.nge-styles__edit`) — the dialog and its launcher ship as one
- * feature unit, and this file is imported by StyleEditDialog.tsx
- * which StylesDropdown mounts.
  */
 
 /* --- dialog fields ------------------------------------------------ */
@@ -80,53 +74,4 @@
 
 .nge-style-edit__error {
     color: var(--nge-color-danger);
-}
-
-/* --- launcher rows in StylesDropdown's menu ----------------------- */
-
-.nge-styles__row {
-    display: flex;
-    align-items: center;
-    gap: var(--nge-space-1);
-}
-
-.nge-styles__row .nge-styles__item {
-    flex: 1;
-}
-
-.nge-styles__edit {
-    flex: none;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 28px;
-    min-height: 28px;
-    padding: 0;
-    border: none;
-    border-radius: var(--nge-radius-sm);
-    background: transparent;
-    color: var(--nge-color-text-muted);
-    font-size: var(--nge-font-size-sm);
-    cursor: pointer;
-    opacity: 0;
-    transition: opacity var(--nge-transition-fast),
-                background var(--nge-transition-fast);
-}
-
-/* Reveal on pointer hover over the row, or keyboard focus anywhere
- * inside it (Tab reaches the button even while transparent). */
-.nge-styles__row:hover .nge-styles__edit,
-.nge-styles__row:focus-within .nge-styles__edit {
-    opacity: 1;
-}
-
-.nge-styles__edit:disabled {
-    cursor: not-allowed;
-}
-
-.nge-styles__edit:hover,
-.nge-styles__edit:focus-visible {
-    background: var(--nge-color-surface-alt);
-    color: var(--nge-color-text);
-    opacity: 1;
 }

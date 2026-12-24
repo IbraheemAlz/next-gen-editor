@@ -56,8 +56,9 @@ describe('describeReadWarning (#406)', () => {
             expect(label.length).toBeGreaterThan(10);
         }
         /* Issues #439 / #434 / #435 added `MalformedPart`, #567
-         * `LegacyContentNotImported`, #1193 / #1197 the two facts. */
-        expect(Object.keys(READ_WARNING_LABELS)).toHaveLength(15);
+         * `LegacyContentNotImported`, #1193 / #1197 the two
+         * facts, #496 the five of a damaged file. */
+        expect(Object.keys(READ_WARNING_LABELS)).toHaveLength(20);
     });
 });
 
@@ -81,8 +82,23 @@ describe('what a file is (#1193, #1197)', () => {
             ({ type: 'DOCUMENT_LOADED', paragraph_count: 1, warnings: report(...kinds) }) as Event;
         expect(readAsWritten(opened('NotWordprocessingMl'))).toBe(false);
         expect(readAsWritten(opened('MeasureClamped', 'MalformedPart'))).toBe(false);
+        expect(readAsWritten(opened('DamagedPicture'))).toBe(false);
         expect(readAsWritten(opened('MeasureClamped', 'DigitallySigned'))).toBe(true);
         expect(readAsWritten({ type: 'DOCUMENT_LOADED', paragraph_count: 1 } as Event)).toBe(true);
+    });
+});
+
+describe('what could be read of a damaged file (#496)', () => {
+    const text: ReadWarning = { kind: 'DamagedText', detail: 'word/document.xml', count: 1 };
+
+    it('says that the file is damaged and stays as it was, whatever else was found', () => {
+        for (const warnings of [[text], [clamped, text]]) {
+            expect(openWarningSummary(warnings)).toContain('This file is damaged.');
+            expect(openWarningSummary(warnings)).toContain('was not changed');
+        }
+        expect(describeReadWarning(text)).toBe(
+            'Some of the text is missing or has changed (word/document.xml)',
+        );
     });
 });
 

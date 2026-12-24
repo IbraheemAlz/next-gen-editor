@@ -14,7 +14,7 @@
 
 use bridge::{ReadWarning, ReadWarningKind};
 use engine::html::PictureSkip;
-use format_docx::DocxWarning;
+use format_docx::{DamagedPart, DocxWarning};
 
 /// The bridge class of one reader warning.
 fn kind_of(w: &DocxWarning) -> ReadWarningKind {
@@ -39,6 +39,14 @@ fn kind_of(w: &DocxWarning) -> ReadWarningKind {
         DocxWarning::MalformedPart { .. } => ReadWarningKind::MalformedPart,
         DocxWarning::DigitallySigned => ReadWarningKind::DigitallySigned,
         DocxWarning::MacrosNotRun => ReadWarningKind::MacrosNotRun,
+        /* Issue #496 — the user asked to open a damaged file. */
+        DocxWarning::Damaged { what, .. } => match what {
+            DamagedPart::Text => ReadWarningKind::DamagedText,
+            DamagedPart::Story => ReadWarningKind::DamagedStory,
+            DamagedPart::Picture => ReadWarningKind::DamagedPicture,
+            DamagedPart::Look => ReadWarningKind::DamagedLook,
+            DamagedPart::Other => ReadWarningKind::DamagedPart,
+        },
     }
 }
 

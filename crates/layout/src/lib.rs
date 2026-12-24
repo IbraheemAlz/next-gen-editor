@@ -28,6 +28,7 @@ mod column_flow_tests;
 mod cuts_meet_tests;
 pub mod decor;
 pub mod drawing;
+pub mod dropped_letter;
 pub mod floats;
 pub mod format_marks;
 #[cfg(test)]
@@ -69,6 +70,7 @@ pub mod shape;
 pub mod shape_geometry;
 #[cfg(test)]
 mod squeeze_tests;
+pub mod story_wrap;
 #[cfg(test)]
 mod tab_tests;
 pub mod table_bidi;
@@ -84,6 +86,8 @@ pub mod watchdog;
 pub mod wrap;
 #[cfg(test)]
 mod wrap_fixtures;
+/// Issue #139 — text in the openings of a wrap polygon.
+mod wrap_through;
 
 pub use band_drawings::BandDrawing;
 pub use border_paint::{
@@ -114,7 +118,9 @@ pub use format_marks::{BreakKind, BreakNames, Mark, MarkSheet, ParagraphSource};
 pub use line_runs::LineRuns;
 pub use mark::{empty_line_extents, empty_mark_pitch, mark_line_ratio};
 pub use marker::ListMarker;
-pub use missing_text::{MissingStyle, MissingText, note_unseen_text, take_missing_text, text_face};
+pub use missing_text::{
+    MissingStyle, MissingText, note_unseen_text, put_missing_text, take_missing_text, text_face,
+};
 pub use note_separator::{NoteSeparator, NoteSeparators, note_rule_rise};
 pub use page::{A4Page, Margins};
 pub use paginate::{
@@ -134,6 +140,7 @@ pub use paragraph::{
 pub use pattern::{MAX_PATTERN_TILES, PatternBudget, pattern_tile_bound};
 pub use row_cells::{Reach, RowCells, RowFacts};
 pub use shade::{ShadeFill, shade_fill};
+pub use story_wrap::{BandPlace, band_frame_page, cell_content_height, cell_frame_page};
 pub use table_bidi::{mirror_bidi_visual, mirror_rows};
 pub use table_border::{border_room, cell_inset, close_last_row, table_border_pieces};
 pub use table_merge::{align_cells, fit_merged_cells, recompute_vmerge_spans};
