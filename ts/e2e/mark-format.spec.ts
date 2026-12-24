@@ -1,16 +1,15 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import { boot, settle } from './helpers/editor';
+import { marksOfSize } from './helpers/outline';
 
 /* Issue #489 — formatting a WHOLE paragraph reaches its paragraph mark.
  *
  * Word's pilcrow belongs to a selection that runs past a paragraph's last
  * character, and to Select All (Ctrl+A) and a triple-click paragraph
- * selection; character formatting then applies to the mark too. The mark's
- * face sizes the paragraph's LAST line (CLAUDE.md "Line pitch has ONE
- * model"), so before the fix "Ctrl+A -> 8 pt" shrank the text and left
- * every (last) line at the old pitch. A selection that stops at the last
- * character (Shift+Home on a one-line paragraph) does NOT reach the mark,
- * so that line keeps the mark's pitch.
+ * selection; character formatting then applies to the mark too. A selection
+ * that stops at the last character (Shift+Home on a one-line paragraph) does
+ * NOT reach the mark. Beside text the mark has no height (#1232), so which
+ * marks were reached is read off the saved file.
  *
  * Everything under test goes through the REAL shell: keys on the hidden
  * textarea (Ctrl+A, End, Enter, Shift+Home, typing), the toolbar's font
@@ -137,8 +136,7 @@ test('a selection that stops at the last character leaves the mark; a triple-cli
     const original = Number(await sizeBox(page).inputValue());
 
     /* Ctrl+End, Shift+Home: the second paragraph's text, up to its last
-       character — not its mark. The text is 8 pt, the line keeps the
-       mark's pitch. */
+       character — not its mark. */
     await input(page).focus();
     await page.keyboard.press('ControlOrMeta+End');
     await page.keyboard.press('Shift+Home');
@@ -146,11 +144,14 @@ test('a selection that stops at the last character leaves the mark; a triple-cli
     await setSizeFromToolbar(page, SMALL);
     expect(await textSize(page, 1, 'second paragraph'.length)).toBe(SMALL);
     const kept = await selectAllLines(page, 2);
+    const small = SMALL / original;
     expectNear(kept[0]!, before[0]!, 'first line (untouched)');
-    expectNear(kept[1]!, before[1]!, 'second line (its mark was not selected)');
+    expectNear(kept[1]!, before[1]! * small, 'second line (as high as its text)');
+    expect(await marksOfSize(page, SMALL), 'no mark was selected').toEqual([false, false]);
 
     /* A real triple-click on the FIRST line selects that paragraph WITH its
-       mark: 8 pt shrinks the line. */
+       mark. */
+    await selectAllLines(page, 2);
     const first = await page
         .locator('.editor-page[data-page-index="0"] .selection-rect')
         .evaluateAll((els) => {
@@ -165,8 +166,9 @@ test('a selection that stops at the last character leaves the mark; a triple-cli
     await setSizeFromToolbar(page, SMALL);
     expect(await textSize(page, 0, 'first paragraph'.length)).toBe(SMALL);
     const shrunk = await selectAllLines(page, 2);
-    expectNear(shrunk[0]!, before[0]! * (SMALL / original), 'first line (its mark selected)');
-    expectNear(shrunk[1]!, before[1]!, 'second line (still its unselected mark)');
+    expectNear(shrunk[0]!, before[0]! * small, 'first line');
+    expectNear(shrunk[1]!, before[1]! * small, 'second line');
+    expect(await marksOfSize(page, SMALL), 'the first mark was').toEqual([true, false]);
 });
 
 test('Enter in the size box applies the size it already shows: the mark takes it too (#609)', async ({
@@ -183,8 +185,8 @@ test('Enter in the size box applies the size it already shows: the mark takes it
     await page.keyboard.press('Shift+Home');
     await settle(page);
     await setSizeFromToolbar(page, SMALL);
-    const kept = await selectAllLines(page, 2);
-    expectNear(kept[1]!, before[1]!, 'its mark was not selected');
+    expect(await marksOfSize(page, SMALL), 'no mark was selected').toEqual([false, false]);
+    await selectAllLines(page, 2);
 
     /* A triple-click selects that paragraph WITH its mark. The box reads the
        text, so it shows 8 already; entering 8 again must reach the mark. */
@@ -199,6 +201,7 @@ test('Enter in the size box applies the size it already shows: the mark takes it
     await expect(sizeBox(page)).toHaveValue(String(SMALL));
     await setSizeFromToolbar(page, SMALL);
     const shrunk = await selectAllLines(page, 2);
-    expectNear(shrunk[1]!, before[1]! * (SMALL / original), 'the mark is 8 pt now');
+    expectNear(shrunk[1]!, before[1]! * (SMALL / original), 'the second line');
     expectNear(shrunk[0]!, before[0]!, 'the first paragraph (untouched)');
+    expect(await marksOfSize(page, SMALL), 'the mark is 8 pt now').toEqual([false, true]);
 });

@@ -234,8 +234,9 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   2026-12-23: Google Docs' behaviour for Arabic typists — Word for the
   web leaves such a paragraph LTR — stored as `<w:bidi/>` so Word shows
   the same paragraph).** Text that
-  lands in a paragraph holding no text (only whitespace / inline objects —
-  a note body's self-mark) with no direction of its own makes it
+  lands in a paragraph holding no letter (white space, signs, digits and
+  inline objects decide nothing: `(ملاحظة)`, `1. بند`, #1245) with no
+  direction of its own makes it
   EXPLICITLY RTL (a direct override, the toolbar's `set_direction`, same
   undo step) when the text's first strong character is RTL — ONE rule,
   `typed_text_direction`, at every door: `InsertText` (body, stories, the
@@ -244,7 +245,7 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   (`multiline_typed_direction`), `PasteHtml`'s landing paragraph, the
   `RenderPage` seed (`seeded_document`). The
   saved `.docx` carries `<w:bidi/>`, so it reopens — in Word too —
-  identically. A paragraph that holds text or has a direction (read from
+  identically. A paragraph that holds a letter or has a direction (read from
   a file, set on the toolbar, copied by Enter) is never flipped; Latin
   text decides nothing. `.txt` / `.html` opens stamp every paragraph
   (`stamp_auto_directions`, #339); a `.doc` never (its paragraphs say
@@ -1431,7 +1432,7 @@ hard failure so CI catches a new loop instead of a silent recovery.
   baseline: what is drawn beside it (a vowel sign, a lifted letter, the alef of
   لا) is a composite glyph with the way in it (`moved_glyphs.rs`, TrueType only),
   with a thousandth of an em of room (pdf.js) and one point down among the letters
-  (PDFium in a heading); (3) an `/ActualText` is turned round with its line too, and
+  (PDFium in a heading; the first letter of محمد, high in Amiri, gets one too); (3) an `/ActualText` is turned round with its line too, and
   pdf.js cuts the line there, so right-to-left text must do without: the harvest
   gives signs to the glyphs without room, the order of the signs of one letter does
   not count (`text_map::same_text`), and what several glyphs draw for ONE letter (the

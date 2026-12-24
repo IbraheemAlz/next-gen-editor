@@ -440,6 +440,7 @@ fn cell_box_and_header_references_are_mirrored_to_accessibility() {
                 A11yNode::TextBox(b) => walk(&b.nodes, refs, regions),
                 A11yNode::Story(s) => walk(&s.nodes, refs, regions),
                 A11yNode::Note(note) => regions.push(note.id.clone()),
+                A11yNode::Comment(c) => regions.push(c.id.clone()),
             }
         }
     }

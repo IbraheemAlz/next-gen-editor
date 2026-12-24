@@ -54,6 +54,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use table_cache::LayoutCache;
 use table_rooms::StyledTable;
+use table_selection::Reshape;
 use text_pipeline::{
     Alignment, FontStack, LoadedFont, ShapingDirection, first_strong_direction, shape_text,
 };
@@ -64,6 +65,7 @@ use web_sys::OffscreenCanvasRenderingContext2d;
 /// its deltas.
 mod a11y_delta;
 mod a11y_memory;
+mod a11y_review;
 /// Issue #162 - the text boxes of headers and footers.
 mod band_boxes;
 mod block_paths;
@@ -76,6 +78,8 @@ mod break_commands;
 mod captions;
 /// Issue #1132 — a caret at an end of a field's result that belongs to it.
 mod caret_in_result;
+/// Issue #1322 — what the caret meets, said aloud.
+mod caret_reading;
 /// Issue #256 — a page break in a table cell does nothing.
 mod cell_breaks;
 mod change_bars;
@@ -147,6 +151,8 @@ mod page_facts;
 mod page_marks;
 /// Issue #1179 — the bitmaps pictures are painted from.
 mod page_pictures;
+/// Issue #1317 — the chapter and the section a page is in.
+mod page_texts;
 /// Issue #379 — the content-keyed table layout cache that survives
 /// between paints.
 mod paragraph_cache;
@@ -241,6 +247,8 @@ mod table_cache;
 /// Issue #864 — table styles, Table Properties, distribute, AutoFit, sort.
 mod table_commands;
 mod table_rooms;
+/// Issue #1249 — what is selected after cells moved, merged or went.
+mod table_selection;
 /// Issue #864 — an autofit table laid out from the widths it states.
 mod table_widths;
 mod taken_away;
@@ -257,6 +265,7 @@ mod typed_links;
 /// Issue #774 — a typing / deleting burst is ONE undo step.
 mod undo_burst;
 mod vertical_walk;
+mod visual_walk;
 use undo_burst::OpenBurst;
 use vertical_walk::{next_line, reachable_at_x, vertical_target};
 
@@ -690,6 +699,21 @@ struct UndoCarets {
     /// amends this step instead of pushing one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     burst: Option<OpenBurst>,
+    /// Issue #1259 — where the user was when undoing began with this step,
+    /// the newest one, if that was not the story it ends in (a note is
+    /// written and left again): where the Redo of it ends, for nothing is
+    /// undone any more then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    left_at: Option<Box<UndoPlace>>,
+}
+
+/// See [`UndoCarets::left_at`]: a selection, the story it is in, and the body
+/// selection waiting behind that.
+#[derive(Clone, ::serde::Serialize, ::serde::Deserialize)]
+struct UndoPlace {
+    story: StoryTarget,
+    selection: SelectionState,
+    stash: Option<SelectionState>,
 }
 
 /// See [`UndoCarets::stash`].
@@ -1458,6 +1482,11 @@ impl StoryTarget {
         }
     }
 
+    /// Both the body, both a header, both a note, ….
+    fn same_kind(&self, other: &Self) -> bool {
+        std::mem::discriminant(self) == std::mem::discriminant(other)
+    }
+
     /// The story this target edits (`None` for the body), as the engine
     /// addresses it — what a story transaction reads and writes back
     /// (`DocumentTree::story_blocks` / `with_story_blocks`). Two targets
@@ -1633,6 +1662,11 @@ struct RunGeom {
     caret: Option<(f32, f32)>,
     /// Issue #898 — the formula the run is, as it is set, and its left edge.
     formula: Option<(Arc<layout::math::MathBox>, f32)>,
+    /// It is read from right to left: its start is its right edge.
+    rtl: bool,
+    /// One character without letters of its own (a picture, a formula, a
+    /// note mark), with a slot at each side ([`visual_walk::turn_objects`]).
+    object: bool,
 }
 
 /// Issue #557 — the engine's loaded faces by id (`Engine::fonts`, the map
@@ -1979,6 +2013,9 @@ pub struct Engine {
     /// Issue #447 — a recovery replays the journal ([`Self::do_recover`]):
     /// what a command says it was, is believed ([`protection_commands`]).
     replaying: bool,
+    /// Issue #1322 — what the caret meets is said aloud ([`caret_reading`]),
+    /// while somebody has it on.
+    caret_reading: Option<caret_reading::Reading>,
 }
 
 /// Issue #615 — see [`Engine::placed_ends`].
@@ -2066,6 +2103,7 @@ fn assemble_engine(
         equation_builds: None,
         file_password: Default::default(),
         replaying: false,
+        caret_reading: None,
     }
 }
 
@@ -2336,12 +2374,7 @@ impl Engine {
     /// actions in dispatch order. Returns an array of events; empty
     /// when no announcement was queued.
     pub fn drain_announcements(&mut self) -> Result<JsValue, JsValue> {
-        let drained: Vec<Event> = self
-            .pending_announcements
-            .drain(..)
-            .map(|(priority, message)| Event::Announcement { priority, message })
-            .collect();
-        serde_wasm_bindgen::to_value(&drained)
+        serde_wasm_bindgen::to_value(&self.announcements())
             .map_err(|e| JsValue::from_str(&format!("encode announcements: {e}")))
     }
 
@@ -6127,7 +6160,7 @@ fn paragraph_base_direction(
 /// caller stamps the answer as a DIRECT override in the same undo step
 /// as the text ([`with_typed_direction`]), so the saved `.docx` carries
 /// `<w:bidi/>` and Word — and our own reopen — shows the same paragraph.
-/// A paragraph that already holds text, or whose direction is set (read
+/// A paragraph that already holds a letter, or whose direction is set (read
 /// from a file, chosen on the toolbar, inherited through Enter), is never
 /// flipped; Latin text decides nothing (the paragraph keeps the document
 /// default). Every typing door goes through it: `InsertText` (body,
@@ -8189,7 +8222,17 @@ fn build_line_run_geom(line: &LineBox, line_abs_x: f32, faces: &FaceMap) -> Vec<
                 .sum()
         };
         let mut slots: Vec<CaretSlot> = Vec::new();
+        let rtl = run.direction == ShapingDirection::Rtl;
+        let object = stands_for_an_object(run);
         match run.direction {
+            _ if object => {
+                let sides = [run_start_x, run_start_x + run_advance];
+                let bytes = [run.source_range.start, run.source_range.end];
+                slots.extend((0..2).map(|i| CaretSlot {
+                    x: sides[if rtl { 1 - i } else { i }],
+                    byte: bytes[i],
+                }));
+            }
             ShapingDirection::Ltr => {
                 let mut cum = 0.0_f32;
                 for g in &run.glyphs {
@@ -8229,17 +8272,16 @@ fn build_line_run_geom(line: &LineBox, line_abs_x: f32, faces: &FaceMap) -> Vec<
         }
         pen += run_advance;
         /* Issue #1014 — a list's entry of several scripts is several runs over
-        one object: it has one stop in front of it and one behind. */
+        one object: it has one stop in front of it and one behind, and the part
+        that stands furthest to the right has the one on the right. */
         if spells_object
             && let Some(first) = runs.last_mut()
             && first.src_start == run.source_range.start
             && first.src_end == run.source_range.end
         {
-            match run.direction {
-                ShapingDirection::Ltr => drop(first.slots.pop()),
-                ShapingDirection::Rtl => drop(slots.pop()),
-            }
-            first.slots.append(&mut slots);
+            let right = slots[usize::from(!rtl)];
+            first.slots.retain(|s| s.byte != right.byte);
+            first.slots.push(right);
             continue;
         }
         runs.push(RunGeom {
@@ -8248,9 +8290,26 @@ fn build_line_run_geom(line: &LineBox, line_abs_x: f32, faces: &FaceMap) -> Vec<
             slots,
             caret: run_caret_extents(run, faces),
             formula: run.math.clone().map(|math| (math, run_start_x)),
+            rtl,
+            object,
         });
     }
     runs
+}
+
+/// Whether `run` is a picture, a drawing, a formula, a note mark, a form
+/// field or a symbol: one character that is no letter. The place of a floating
+/// object may be in one run with the letters behind it.
+fn stands_for_an_object(run: &layout::VisualRun) -> bool {
+    let bytes = run.source_range.end.saturating_sub(run.source_range.start);
+    run.math.is_some()
+        || matches!(run.reads_as, Some(layout::ReadsAs::Symbol(_)))
+        || bytes as usize <= '\u{FFFC}'.len_utf8()
+            && run.glyphs.first().is_some_and(|g| {
+                g.inline_picture.is_some()
+                    || g.inline_footnote_marker.is_some()
+                    || g.float.is_some()
+            })
 }
 
 /// Distance from `v` to the closed interval `[lo, hi]`; `0.0` inside it.
@@ -8532,7 +8591,9 @@ fn collect_paragraph_line_geom(
             .map(|r| r.source_range.end)
             .max()
             .unwrap_or(line.source_start);
-        let runs = build_line_run_geom(line, line_x, faces);
+        let rtl = para_box.direction == ShapingDirection::Rtl;
+        let mut runs = build_line_run_geom(line, line_x, faces);
+        visual_walk::turn_objects(&mut runs, rtl);
         let slots: Vec<CaretSlot> = runs.iter().flat_map(|r| r.slots.iter().copied()).collect();
         /* Issue #82 — a line composed into one segment of a band cut by a
         float hit-tests over ITS segment only: the band's sibling lines
@@ -8561,7 +8622,7 @@ fn collect_paragraph_line_geom(
             baseline: line_y + line.baseline,
             start_byte,
             end_byte,
-            rtl: para_box.direction == ShapingDirection::Rtl,
+            rtl,
             slots,
             runs,
             turn: None,
@@ -9280,7 +9341,7 @@ fn slot_x_for_byte(line: &LineGeom, byte: u32) -> f32 {
     nearest_slot_x(&line.slots, byte, line.start_x)
 }
 
-/// Audit gap B.H3 — pure spatial neighbour scan. Returns the byte of
+/// Audit gap B.H3 — pure spatial neighbour scan. Returns
 /// the caret slot whose `x` is strictly greater than `current_x`
 /// (`going_right`) or strictly less (`!going_right`); `None` when no
 /// such slot exists (the caret sits at the visual edge of the line).
@@ -9294,7 +9355,7 @@ fn slot_x_for_byte(line: &LineGeom, byte: u32) -> f32 {
 /// The 0.5 epsilon dodges floating-point ties — a caret sitting
 /// exactly on a slot would otherwise be returned as its own neighbour
 /// on the same-x edge.
-fn neighbor_slot_byte_by_x(slots: &[CaretSlot], current_x: f32, going_right: bool) -> Option<u32> {
+fn neighbor_slot_by_x(slots: &[CaretSlot], current_x: f32, going_right: bool) -> Option<CaretSlot> {
     use core::cmp::Ordering;
     let candidate = if going_right {
         slots
@@ -9307,7 +9368,7 @@ fn neighbor_slot_byte_by_x(slots: &[CaretSlot], current_x: f32, going_right: boo
             .filter(|s| s.x < current_x - 0.5)
             .max_by(|a, b| a.x.partial_cmp(&b.x).unwrap_or(Ordering::Equal))
     };
-    candidate.map(|s| s.byte)
+    candidate.copied()
 }
 
 /// Caret slot whose `x` is closest to `target_x` (Backlog #14, ideal-x snap).
@@ -10074,20 +10135,29 @@ fn caret_line<'a>(
     pos: &BridgeLogicalPos,
     hint: LineHint,
 ) -> Option<&'a LineGeom> {
+    line_holding(geom, pos, hint).map(|on| cut_lines::shown(geom, on))
+}
+
+/// The line of the text that holds `pos`, whether or not its cell shows it:
+/// Left and Right walk through text that is cut away too (issue #255).
+fn line_holding<'a>(
+    geom: &'a [LineGeom],
+    pos: &BridgeLogicalPos,
+    hint: LineHint,
+) -> Option<&'a LineGeom> {
     let holds = |l: &&LineGeom| {
         l.path == pos.path && pos.offset >= l.start_byte && pos.offset <= l.end_byte
     };
     let mut lines = geom.iter().filter(holds);
     let first = lines.next()?;
-    let on = match hint {
+    Some(match hint {
         LineHint::Following if pos.offset == first.end_byte && pos.offset != first.start_byte => {
             /* The position closes `first`: the next line of the paragraph
             that starts there (a wrap point) carries it by default. */
             lines.find(|l| l.start_byte == pos.offset).unwrap_or(first)
         }
         _ => first,
-    };
-    Some(cut_lines::shown(geom, on))
+    })
 }
 
 /// Caret rectangle for `pos`, `caret_w` device px wide. Falls back to
@@ -10120,6 +10190,13 @@ fn caret_rect_geom(
         return fallback;
     };
     let (x, run) = caret_slot(line, offset, affinity);
+    /* Issue #1233 — the bar covers the paper the next letter takes, never the
+    ink of the letter behind it: in text read from the right it stands to the
+    left of its place. */
+    let x = match run.map_or(line.rtl, |run| run.rtl) {
+        true => x - caret_w,
+        false => x,
+    };
     let extents = match run {
         Some(run) => run.caret,
         None if line.runs.is_empty() => mark_extents(&line.path),
@@ -10378,10 +10455,10 @@ fn replaced_text_style(
         });
     }
     let p = doc.paragraph_at_path(&bridge_to_engine_path(start.path.clone()))?;
-    /* Issue #1191 — the number of a note does not either: it is raised. */
+    /* Issue #1191 — the number of a note says nothing about text: it is raised. */
     let at = start.offset.max(p.note_text_start());
-    /* Issue #898 — a formula says nothing about text. */
-    let text = (at as usize) < p.text.len() && !p.is_formula(at);
+    /* Issues #898 / #1238 — nor does any other object. */
+    let text = (at as usize) < p.text.len() && !p.is_object(at);
     text.then(|| ReplacedStyle {
         in_link: p.style_at(at),
         outside: p.unlinked_style_at(at, &doc.char_styles),
@@ -10751,7 +10828,7 @@ fn push_run(
     text: &str,
     (s, e): (u32, u32),
     style: &SpanStyle,
-    link: Option<&bridge::A11yLink>,
+    facts: &a11y_review::RunFacts,
 ) {
     if s >= e {
         return;
@@ -10770,11 +10847,12 @@ fn push_run(
             .is_visible(),
         note_ref: None,
         object: None,
-        link: link.cloned(),
+        link: facts.link.clone(),
+        change: facts.change.clone(),
+        comments: facts.comments.clone(),
     };
     let reads_like = |r: &A11yRun| {
-        (r.bold, r.italic, r.underline) == (run.bold, run.italic, run.underline)
-            && r.link == run.link
+        (r.bold, r.italic, r.underline) == (run.bold, run.italic, run.underline) && facts.of(r)
     };
     match runs.last_mut() {
         Some(last) if *text_end == s && reads_like(last) => last.text.push_str(&run.text),
@@ -10800,10 +10878,14 @@ fn push_run(
 /// layer, the paragraph style chain — then `StyleContext::text_style`,
 /// #558): a header-row cell a table style bolds reads bold, like a
 /// Heading 1. Without one, direct formatting.
+///
+/// Issue #1323 — `comments` are the threads on the text; a run ends where they
+/// do, and where a tracked change does.
 fn a11y_runs(
     para: &engine::Paragraph,
     subs: &[A11ySentinelMark],
     sctx: Option<StyleContext>,
+    comments: &[a11y_review::Commented],
 ) -> Vec<A11yRun> {
     let run_base = sctx.map(|s| s.run_base(para.style_id.as_deref()));
     let effective = |own: Option<&SpanStyle>| match (sctx, run_base.as_ref()) {
@@ -10822,16 +10904,12 @@ fn a11y_runs(
         /* Issue #892 — the pieces end where links do. */
         let mut edges = vec![s, e];
         let inside = |at: &u32| s < *at && *at < e;
-        edges.extend(links.iter().flat_map(|l| [l.start, l.end]).filter(inside));
+        edges.extend(a11y_review::edges(para, &links, comments).filter(inside));
         edges.sort_unstable();
         edges.dedup();
         for piece in edges.windows(2) {
             let (s, e) = (piece[0], piece[1]);
-            let link = links
-                .iter()
-                .find(|l| l.start <= s && s < l.end)
-                .map(a11y_delta::a11y_link);
-            let link = link.as_ref();
+            let facts = a11y_review::RunFacts::at(para, &links, comments, s);
             let mut cursor = s;
             for m in subs.iter().filter(|m| m.at >= s && m.at < e) {
                 push_run(
@@ -10840,7 +10918,7 @@ fn a11y_runs(
                     &para.text,
                     (cursor, m.at),
                     style,
-                    link,
+                    &facts,
                 );
                 runs.push(A11yRun {
                     text: m.text.clone(),
@@ -10852,7 +10930,9 @@ fn a11y_runs(
                         .is_visible(),
                     note_ref: m.note_ref.clone(),
                     object: m.object.clone(),
-                    link: link.cloned(),
+                    link: facts.link.clone(),
+                    change: facts.change.clone(),
+                    comments: facts.comments.clone(),
                 });
                 let stood_for = para.text[m.at as usize..].chars().next();
                 cursor = (m.at + stood_for.map_or(0, char::len_utf8) as u32).min(e);
@@ -10863,7 +10943,7 @@ fn a11y_runs(
                 &para.text,
                 (cursor, e),
                 style,
-                link,
+                &facts,
             );
         }
     };
@@ -11102,6 +11182,8 @@ struct A11yDirs<'a> {
     styles: engine::StyleCascade<'a>,
     base: ShapingDirection,
     headings: &'a engine::toc::HeadingLevels<'a>,
+    /// Issue #1323 — the document's comments.
+    threads: &'a a11y_review::Threads<'a>,
     /// Issue #859 — the document's charts: what a chart object is called.
     charts: Option<&'a engine::chart::ChartTable>,
 }
@@ -11126,6 +11208,8 @@ struct A11yScope<'a> {
     /// through (the cascade the renderer folds, a table cell's style
     /// layer included); `None` reads direct span formatting only.
     sctx: Option<StyleContext<'a>>,
+    /// Issue #1323 — the comments met in the story so far; `None` in the body.
+    story: Option<&'a RefCell<a11y_review::StoryThreads>>,
 }
 
 impl A11yScope<'static> {
@@ -11136,6 +11220,7 @@ impl A11yScope<'static> {
         notes: None,
         self_marker: None,
         sctx: None,
+        story: None,
     };
 }
 
@@ -11187,6 +11272,11 @@ fn build_a11y_nodes_of<'b>(
     scope: A11yScope<'_>,
 ) -> Vec<A11yNode> {
     let mut out = Vec::new();
+    let story = RefCell::default();
+    let scope = A11yScope {
+        story: Some(&story),
+        ..scope
+    };
     for (i, b) in blocks.into_iter().enumerate() {
         push_a11y_block(&mut out, i, b, dirs, scope);
     }
@@ -11220,6 +11310,7 @@ fn push_a11y_paragraph(
     scope: A11yScope<'_>,
     path: &str,
 ) {
+    let comments = dirs.threads.on(p, path, scope.story);
     /* Issue #857 — a hidden paragraph is not there, nor is what is
     anchored in hidden text. */
     let hidden = scope.sctx.map(|s| s.hidden);
@@ -11245,6 +11336,7 @@ fn push_a11y_paragraph(
             p,
             &a11y_inline_marks(p, scope, path, dirs.charts),
             scope.sctx,
+            &comments,
         ),
     }));
     push_a11y_text_boxes(out, p, &gone, dirs, scope, path);
@@ -11271,6 +11363,7 @@ fn push_a11y_paragraph(
             out.extend(build_a11y_note(notes.doc, anchor, marker, dirs));
         }
     }
+    out.extend(dirs.threads.regions(&comments));
 }
 
 /// Whether byte `at` lies in one of the half-open `ranges`.
@@ -11320,6 +11413,7 @@ fn push_a11y_text_boxes(
                 notes: scope.notes,
                 self_marker: None,
                 sctx: scope.sctx,
+                story: None,
             },
         );
         out.push(A11yNode::TextBox(bridge::A11yTextBox {
@@ -11369,6 +11463,9 @@ fn a11y_rows(
         .map(|s| s.hidden.collapsed_rows(t))
         .unwrap_or_default();
     let shows = |r: u32| gone.get(r as usize) != Some(&true);
+    /* Where every row is a heading none is. */
+    let heads = t.rows.iter().take_while(|r| r.props.header).count() % t.rows.len().max(1);
+    let goes_deeper = path.matches('x').count() + 1 < MAX_TABLE_LAYOUT_DEPTH as usize;
     for (r, row) in range.clone().zip(t.rows.range(range)) {
         if !shows(r as u32) {
             continue;
@@ -11389,25 +11486,33 @@ fn a11y_rows(
                 }
                 _ => 1,
             };
-            /* PR 3b: cell paragraphs become paragraphs; nested tables
-            stay flat (recursive descent is PR 4). Issue #165 — a cell
-            paragraph's text boxes follow it inside the cell. */
+            /* Issue #165 — a cell paragraph's text boxes follow it inside the
+            cell. */
             let mut nodes: Vec<A11yNode> = Vec::with_capacity(cell.blocks.len());
+            let layer = styled.as_ref().and_then(|f| f.layer(r, c));
             for (j, b) in cell.blocks.iter().enumerate() {
-                if let engine::Block::Paragraph(p) = b {
-                    let cell_path = format!("{path}.{r}x{c}.{j}");
-                    let layer = styled.as_ref().and_then(|f| f.layer(r, c));
-                    let cell_scope = A11yScope {
-                        sctx: scope.sctx.map(|s| s.in_cell(layer)),
-                        ..scope
-                    };
-                    /* Issue #356 × #731 — the cell paragraph's direction
-                    reads its table-style layer too. */
-                    let cell_dirs = A11yDirs {
-                        styles: dirs.styles.in_table_cell(layer),
-                        ..dirs
-                    };
-                    push_a11y_paragraph(&mut nodes, p, cell_dirs, cell_scope, &cell_path);
+                let path = format!("{path}.{r}x{c}.{j}");
+                match b {
+                    engine::Block::Paragraph(p) => {
+                        let cell_scope = A11yScope {
+                            sctx: scope.sctx.map(|s| s.in_cell(layer)),
+                            ..scope
+                        };
+                        /* Issue #356 × #731 — the cell paragraph's direction
+                        reads its table-style layer too. */
+                        let cell_dirs = A11yDirs {
+                            styles: dirs.styles.in_table_cell(layer),
+                            ..dirs
+                        };
+                        push_a11y_paragraph(&mut nodes, p, cell_dirs, cell_scope, &path);
+                    }
+                    /* Issue #198 — a table in the cell has a style and rows of
+                    its own; as deep as tables are laid out. */
+                    engine::Block::Table(t) if goes_deeper => {
+                        let inner = build_a11y_table(t, j as u32, dirs, scope, &path);
+                        nodes.push(A11yNode::Table(inner));
+                    }
+                    engine::Block::Table(_) => {}
                 }
             }
             cell_breaks::read_nodes(&mut nodes, cell_breaks::Place::Cell);
@@ -11419,7 +11524,10 @@ fn a11y_rows(
                 nodes,
             });
         }
-        rows.push(A11yRow { cells: out_cells });
+        rows.push(A11yRow {
+            cells: out_cells,
+            header: r < heads,
+        });
     }
     rows
 }
@@ -11668,9 +11776,10 @@ impl Engine {
                     }
                 };
             }
-            /* A level-0 item in a cell has no level to give back: the
-            table takes the key. */
-            if !(in_cell && collapsed && ilvl == Some(0)) {
+            /* An item in a cell with no level or step (issue #1250) to give
+            back: the table takes the key. */
+            let path = bridge_to_engine_path(start.path.clone());
+            if !(in_cell && collapsed) || self.with_selection_doc(|d| d.item_steps_back(&path)) {
                 return Command::ChangeListLevel {
                     range: Some(level_range),
                     delta: -1,
@@ -11730,6 +11839,16 @@ impl Engine {
     /// installed ([`Engine::install_undo_stack`] bumps the seq itself).
     async fn apply(&mut self, cmd: Command) -> Event {
         self.review.clock.begin();
+        /* Issue #1322 — what the command leaves the caret at is said. */
+        let heard = self.listen(&cmd);
+        let evt = self.apply_whole(cmd).await;
+        if let Some(heard) = heard {
+            self.say(heard, &evt);
+        }
+        evt
+    }
+
+    async fn apply_whole(&mut self, cmd: Command) -> Event {
         /* Issue #664 — the Tab key becomes the command it means HERE,
         against the live selection, before anything reads its metadata:
         the gates, the line-hint reset, the caret reveal and the error
@@ -11920,6 +12039,7 @@ impl Engine {
                     }),
                     story: was.story,
                     burst: None,
+                    left_at: None,
                 });
             }
             let undo = &self.undo;
@@ -11933,13 +12053,44 @@ impl Engine {
         }
     }
 
-    /// Epic #555 row 35 — put back the selection an undo step recorded
-    /// (`before` for Undo, `after` for Redo) when the edited story is the one
-    /// the step left (for Redo: started in); otherwise the caller's clamp
-    /// keeps the live selection. Issue #1037 — the story and the body
-    /// selection waiting behind it go back too, by the address they had in
-    /// the very tree the step goes to: `true` when they did, and there is
-    /// nothing left to map ([`Self::story_validity_guard`]).
+    /// Issue #1259 — undoing begins with the newest step: keep where the
+    /// user is, when that is another story than the one the step ends in
+    /// ([`UndoCarets::left_at`]).
+    fn note_undo_start(&mut self) {
+        if self.undo.can_redo() {
+            return;
+        }
+        let step = self.undo.current_step();
+        let Some(entry) = step.and_then(|id| self.undo_carets.get_mut(&id)) else {
+            return;
+        };
+        let elsewhere = entry.story_after().part() != self.active_story.part();
+        entry.left_at = self
+            .selection
+            .clone()
+            .filter(|_| elsewhere)
+            .map(|selection| {
+                Box::new(UndoPlace {
+                    story: self.active_story.clone(),
+                    selection,
+                    stash: self.stashed_body_selection.clone(),
+                })
+            });
+    }
+
+    /// Epic #555 row 35 — put back the selection an undo step recorded:
+    /// `before` for Undo, `after` for Redo. Issue #1037 — the story it is in
+    /// and the body selection waiting behind it go back too, by the address
+    /// they had in the very tree the step goes to: `true` when they did, and
+    /// there is nothing left to map ([`Self::story_validity_guard`]).
+    ///
+    /// Issue #1259 — a redone step leads to its own place. When another story
+    /// is open than the one it began in, that one is left as Escape leaves it:
+    /// a note opened by one redone step must not take what is typed behind the
+    /// next one. The newest step leads back to where the undoing began
+    /// ([`UndoCarets::left_at`]). Undo keeps the story that is open (issues
+    /// #715 / #787), so a step made in another one only changes that one's
+    /// text, and the caller's clamp keeps the caret.
     fn restore_undo_caret(&mut self, step: Option<u64>, redo: bool) -> bool {
         let Some(entry) = step.and_then(|id| self.undo_carets.get(&id)) else {
             return false;
@@ -11949,34 +12100,56 @@ impl Engine {
         } else {
             (entry.story_after(), &entry.story, &entry.before)
         };
-        if *from != self.active_story {
+        let here = from.part() == self.active_story.part();
+        let stays_in_body = *to == StoryTarget::Body && !self.story_active();
+        if !here && !redo && !stays_in_body {
             return false;
         }
-        if let Some(stash) = entry.stash.as_deref() {
-            let (from, to) = if redo {
-                (&stash.before, &stash.after)
+        let left_at = entry.left_at.as_deref().filter(|_| redo);
+        let (story, sel, stash) = if let Some(place) = left_at {
+            (&place.story, &place.selection, place.stash.clone())
+        } else {
+            /* What waits in the body while the step's own story is open. */
+            let waits = if here || self.story_active() {
+                self.stashed_body_selection.clone()
             } else {
-                (&stash.after, &stash.before)
+                self.selection.clone()
             };
-            /* Another one was left there since: it stays, clamped. */
-            if *from == self.stashed_body_selection {
-                self.stashed_body_selection = to.clone();
-            }
-        }
+            let waits = waits.filter(|_| here || *from != StoryTarget::Body);
+            let moved = entry.stash.as_deref().map(|s| match redo {
+                true => (&s.before, &s.after),
+                false => (&s.after, &s.before),
+            });
+            let stash = match moved {
+                Some((was, now)) if *was == waits => now.clone(),
+                /* Another one was left there since: it stays, clamped. */
+                _ => waits,
+            };
+            /* The same part, entered on another page: the user stays there. */
+            let story = match entry.story_after {
+                None if here => &self.active_story,
+                _ => to,
+            };
+            (story, sel, stash)
+        };
+        let story = story.clone();
+        let switched = !(here && self.active_story.same_kind(&story))
+            && self.active_story.part() != story.part();
         self.selection = Some(SelectionState {
             ideal_x: None,
             ..sel.clone()
         });
         let mark = entry.mark.filter(|_| !redo);
-        self.active_story = to.clone();
-        if !self.story_active() {
-            self.stashed_body_selection = None;
-        }
+        self.active_story = story;
+        self.stashed_body_selection = stash.filter(|_| self.story_active());
         if let Some(by_paragraphs) = mark {
             self.note_mark(by_paragraphs);
         }
         self.pending_format = None;
         self.caret_affinity = CaretAffinity::default();
+        if switched {
+            self.announce_story();
+        }
         true
     }
 
@@ -12529,7 +12702,9 @@ impl Engine {
                 content,
                 link,
             } => self.do_insert_reference(bookmark, at, content, link),
-            Command::GetCaptionContext { picture } => self.do_get_caption_context(picture),
+            Command::GetCaptionContext { picture, chapter } => {
+                self.do_get_caption_context(picture, chapter)
+            }
             Command::InsertCaption {
                 label,
                 text,
@@ -12537,9 +12712,10 @@ impl Engine {
                 above,
                 without_label,
                 picture,
+                chapter,
             } => {
-                let caption =
-                    captions::caption_from_wire(label, text, number, above, without_label);
+                let label = (label, without_label);
+                let caption = captions::caption_from_wire(label, text, number, above, chapter);
                 self.do_insert_caption(caption, picture)
             }
             Command::AddBookmark { name } => self.do_add_bookmark(&name),
@@ -12639,6 +12815,7 @@ impl Engine {
             }
             Command::SetPageColor { color, theme } => self.do_set_page_color(color, theme),
             Command::SetWatermark { watermark } => self.do_set_watermark(watermark),
+            Command::SetCaretReading { on, passed } => self.do_set_caret_reading(on, passed),
             Command::SetPictureWatermark {
                 image,
                 scale,
@@ -12813,7 +12990,10 @@ impl Engine {
                 at,
                 drop_cap,
                 measured,
-            } => self.at_shown_paragraph(at, |e, at| e.do_set_drop_cap(at, drop_cap, measured)),
+            } => {
+                let live = at.is_none();
+                self.at_shown_paragraph(at, |e, at| e.do_set_drop_cap(at, live, drop_cap, measured))
+            }
 
             // Sprint 5 (UI Edition) — list toggle. Off path mutates
             // the model; Bullet / Number return Error until the
@@ -13425,6 +13605,7 @@ impl Engine {
         /* Epic #555 row 35 — Undo restores the caret from before the
         step it takes back. */
         let step = self.undo.current_step();
+        self.note_undo_start();
         if self.undo.undo() && self.restore_undo_caret(step, false) {
             history = None;
         }
@@ -13705,6 +13886,7 @@ impl Engine {
         self.caret_line_hint = LineHint::default();
         self.mark_selection = None;
         self.pending_announcements.clear();
+        self.caret_reading = None;
         self.forget_reported_glyphs();
         self.tracking_changes = false;
         self.review_author = "You".to_string();
@@ -14264,7 +14446,8 @@ impl Engine {
     fn do_redo(&mut self) -> Event {
         /* Issues #715 / #787 — see `do_undo`. */
         let mut history = self.story_history();
-        /* Epic #555 row 35 — Redo restores the caret the step left. */
+        /* Epic #555 row 35 — Redo restores the caret the step left, in the
+        story it left it in (issue #1259). */
         if self.undo.redo() && self.restore_undo_caret(self.undo.current_step(), true) {
             history = None;
         }
@@ -14676,10 +14859,13 @@ impl Engine {
         /* Issue #83 — the boxes are final: lay every text box's story
         into its content rect. */
         let total = built.0.len();
-        let unframed = reuse.as_ref().map_or(0..total, |r| r.unframed(total));
+        let unframed = match &reuse {
+            Some(r) => r.unframed(total),
+            None => (0..total).collect(),
+        };
         let mut nested_notes = self.attach_text_box_frames(
             &mut built.0,
-            unframed,
+            &unframed,
             &built.1,
             doc,
             scale,
@@ -14718,7 +14904,7 @@ impl Engine {
     fn attach_text_box_frames(
         &self,
         pages: &mut [PageBox],
-        unframed: std::ops::Range<usize>,
+        unframed: &[usize],
         fonts: &FontStack,
         doc: &DocumentTree,
         scale: f32,
@@ -14732,15 +14918,24 @@ impl Engine {
         let mut cache = self.layout_cache.borrow_mut();
         let mut notes: Vec<layout::LayoutDegradation> = Vec::new();
         let (env, total) = (self.field_env(), pages.len() as u32);
-        for pi in unframed {
+        for &pi in unframed {
             let page = &mut pages[pi];
             let page_number = page.page_number;
             let shown = page.decor.number.clone();
-            let fields = shown.map(|s| env.with_page(Some((page_number, s)), Some(total)));
+            let texts = page.decor.texts.clone();
+            let fields = shown.map(|s| {
+                let env = env.with_page(Some((page_number, s)), Some(total));
+                let of_text = env.with_texts(texts.of_the_text());
+                (of_text, env.with_texts(texts))
+            });
             for f in page.floats.iter_mut() {
                 if f.text_box.is_none() {
                     continue;
                 }
+                let fields = fields.as_ref().map(|(of_text, of_bands)| match f.anchor {
+                    layout::FloatAnchorRef::Body { .. } => of_text,
+                    _ => of_bands,
+                });
                 let mut frame_notes = Vec::new();
                 lay_text_box_frame(
                     f,
@@ -14750,7 +14945,7 @@ impl Engine {
                         scale,
                         sctx,
                         page_number,
-                        fields: fields.as_ref(),
+                        fields,
                     },
                     &mut cache,
                     &mut frame_notes,
@@ -14762,15 +14957,15 @@ impl Engine {
                     n
                 }));
             }
-            if let Some(fields) = &fields {
-                let shapes = shape_layout::ShapeContext {
+            if let Some((of_text, of_bands)) = &fields {
+                let shapes = |fields| shape_layout::ShapeContext {
                     fonts,
                     cfg: &cfg,
                     scale,
                     sctx,
                     fields: Some(fields),
                 };
-                shape_layout::show_values(page, &shapes);
+                shape_layout::show_values(page, &shapes(of_text), &shapes(of_bands));
             }
         }
         notes
@@ -14907,14 +15102,11 @@ impl Engine {
         needs the FINAL page total; a culled build would resolve it
         against a partial count. Force full layout for such documents
         (Word paginates fully for its page counts too). */
-        let has_numpages = field_layout::needs_page_total(&doc.blocks) || {
-            let mut found = false;
-            doc.for_each_referenced_story(&mut |_, _, blocks| {
-                found = found || field_layout::needs_page_total(blocks);
-            });
-            found
+        let asked = match &reuse {
+            Some(r) => r.asked(),
+            None => page_texts::Asked::of(&doc, None),
         };
-        let cull_budget = if has_numpages {
+        let cull_budget = if asked.needs_every_page() {
             None
         } else {
             target_y.map(|y| y + runway)
@@ -15656,6 +15848,14 @@ impl Engine {
         /* Issue #922 — what is left to do is done for the pages laid out
         just now; the others have it behind them. */
         let total = emitted_pages.len();
+        /* Issue #1317 — and what they say of the pages around them. */
+        let texts = match mode {
+            FieldMode::Codes => Vec::new(),
+            _ => asked.texts_of(&doc, &sections, &emitted_pages, &emitted_paths),
+        };
+        if let Some(r) = reuse.as_mut() {
+            r.retitle(&asked, &emitted_pages, &texts);
+        }
         if reuse.as_mut().is_some_and(|r| !r.settle(total)) {
             let info = LazyLayoutInfo {
                 is_full_layout: false,
@@ -15667,7 +15867,11 @@ impl Engine {
             };
             return Ok((Vec::new(), font_stack, Vec::new(), info));
         }
+        for (page, texts) in emitted_pages.iter_mut().zip(texts) {
+            page.decor.texts = texts;
+        }
         let fresh = reuse.as_ref().map_or(0..total, |r| r.fresh(total));
+        let retitled = reuse.as_ref().map_or(Vec::new(), |r| r.retitled());
         let mut notes = incremental_layout::PassNotes {
             flow: degradations,
             sink: drain_layout_notes(),
@@ -15676,8 +15880,14 @@ impl Engine {
         /* Issue #876 — each section's paginator counted its own pages;
         NUMPAGES is the document's, the blank sheets included. */
         if mode != FieldMode::Codes {
-            let fresh = &mut emitted_pages[fresh.clone()];
-            layout::stamp_page_count(fresh, total as u32, doc.text_language());
+            let language = doc.text_language();
+            let mut stamp = |pages: std::ops::Range<usize>| {
+                layout::stamp_page_count(&mut emitted_pages[pages], total as u32, language);
+            };
+            stamp(fresh.clone());
+            for &page in &retitled {
+                stamp(page..page + 1);
+            }
         }
         /* Issue #43 — the paginator stamped every field's resolved
         value into `LayoutField::evaluated_text`, but painted glyphs
@@ -15710,6 +15920,11 @@ impl Engine {
             reshape_body_fields(emitted, paths, sctx, &mut relay);
             let said = drain_layout_notes().into_iter();
             notes.pages.extend(said.map(|note| (page, note)));
+        }
+        /* Their notes are the last layout's. */
+        for page in retitled {
+            reshape_band_fields(&mut emitted_pages[page], sctx, &mut relay);
+            let _ = drain_layout_notes();
         }
         let wanted = relay.wanted;
         drop(cache);
@@ -17259,17 +17474,19 @@ impl Engine {
                 /* Issue #1119 — one result for a number that is another one on
                 every page: Word works it out when it opens the file, so a
                 save writes none into a part nobody edited. */
-                engine::TypedField::Page { .. } | engine::TypedField::NumPages { .. }
-                    if !regenerate_tocs && site.story.is_untouched_part(doc) =>
+                _ if typed.is_of_the_page()
+                    && !regenerate_tocs
+                    && site.story.is_untouched_part(doc) =>
                 {
                     None
                 }
-                engine::TypedField::Page { .. } | engine::TypedField::NumPages { .. } => {
-                    page_values
-                        .get_or_insert_with(|| self.page_field_values_of(doc))
-                        .get(&(story_key(&site.story), site.path.clone(), site.index))
-                        .cloned()
-                }
+                /* Issue #1317 — in the text it is a reference, and updated
+                like one. */
+                engine::TypedField::StyleRef { .. } if !site.story.is_in_band() => None,
+                _ if typed.is_of_the_page() => page_values
+                    .get_or_insert_with(|| self.page_field_values_of(doc))
+                    .get(&(story_key(&site.story), site.path.clone(), site.index))
+                    .cloned(),
                 /* Issue #782 — names in the language of the result's run. */
                 engine::TypedField::Date { .. } | engine::TypedField::Time { .. } => typed
                     .evaluate_in(
@@ -18038,8 +18255,8 @@ impl Engine {
 
     /// Issue #615 — the `(anchor, caret)` an extension of the selection
     /// (Shift+click, Shift+arrows) moves from: the ends the user placed
-    /// when the live selection was snapped to whole rows, else the live
-    /// ones. Extending from the snapped edge would trap the moving end
+    /// when the live selection was snapped to whole rows, or moved off what
+    /// does not show at its end (#1227), else the live ones. Extending from the snapped edge would trap the moving end
     /// (Shift+Left from a row's end steps back into the row and snaps
     /// straight back).
     fn extension_ends(&self) -> Option<(BridgeLogicalPos, BridgeLogicalPos)> {
@@ -18398,8 +18615,17 @@ impl Engine {
             && matches!(direction, MoveDirection::Left | MoveDirection::Right)
             && sel.anchor != sel.caret
         {
-            let forward = (direction == MoveDirection::Right) != para_rtl;
+            let going_right = direction == MoveDirection::Right;
+            let forward = going_right != para_rtl;
             let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
+            if let Some((to, affinity, hint)) = self.step_out_of_control(&start, &end, going_right)
+            {
+                self.pending_format = None;
+                self.caret_affinity = affinity;
+                self.caret_line_hint = hint;
+                self.store_selection(to.clone(), to, None);
+                return self.selection_changed();
+            }
             let to = self.settled_pos(if forward { &end } else { &start });
             self.pending_format = None;
             self.caret_affinity = if direction == MoveDirection::Right {
@@ -18440,15 +18666,25 @@ impl Engine {
         table inside that cell). */
         let mut tab_cell: Option<BridgeBlockPath> = None;
         let (new_caret, new_ideal) = match direction {
-            MoveDirection::Left => {
-                let (p, aff) = self.visual_step_arrow(&sel.caret, false);
-                new_affinity = aff;
-                (p, None)
-            }
-            MoveDirection::Right => {
-                let (p, aff) = self.visual_step_arrow(&sel.caret, true);
-                new_affinity = aff;
-                (p, None)
+            MoveDirection::Left | MoveDirection::Right => {
+                let going_right = direction == MoveDirection::Right;
+                let mut step = self.visual_step_arrow(&sel.caret, going_right);
+                if extend {
+                    /* What does not show (a floating object where a line ends)
+                    takes no press of its own. */
+                    let between =
+                        |d: &DocumentTree| CaretWalk::of(d).nothing_between(&sel.caret, &step.0);
+                    if self.with_selection_doc(between) {
+                        (self.caret_affinity, self.caret_line_hint) = (step.1, step.2);
+                        step = self.visual_step_arrow(&step.0, going_right);
+                    }
+                    /* The end of the selection goes over a placeholder in one
+                    press; without Shift, the placeholder is selected. */
+                    let over = self.step_over_placeholder(&step.0, going_right);
+                    step = over.unwrap_or(step);
+                }
+                (new_affinity, new_hint) = (step.1, step.2);
+                (step.0, None)
             }
             MoveDirection::WordLeft => {
                 let f = if para_rtl {
@@ -18693,9 +18929,17 @@ impl Engine {
         /* Issue #570 (memo §3) — after each Shift press, a selection whose
         ends sit in different fields grows to cover them whole: the focus
         in the direction of travel, the anchor away from it. */
+        let mut trimmed = None;
         let (anchor, new_caret) = if extend {
-            let (anchor, to) = self
-                .with_selection_doc(|d| CaretWalk::of(d).trimmed(sel.anchor.clone(), new_caret));
+            let (anchor, to) = self.with_selection_doc(|d| {
+                let to = content_controls::over_placeholder(d, new_caret, forward);
+                let ends = CaretWalk::of(d).trimmed(sel.anchor.clone(), to.clone());
+                trimmed = (ends.1 != to).then(|| (ends.1.clone(), to));
+                ends
+            });
+            /* The end was moved: where it was placed before says nothing any
+            more, also when the step led to where the selection showed it. */
+            self.placed_ends = None;
             self.widen_selection_over_fields(anchor, to, Some(forward))
         } else {
             (new_caret.clone(), new_caret)
@@ -18703,6 +18947,22 @@ impl Engine {
         self.caret_affinity = new_affinity;
         self.caret_line_hint = new_hint;
         self.store_selection(anchor, new_caret, new_ideal);
+        /* Issue #1227 — the next press goes on from where this one led: the two
+        sides of what does not show may be drawn at two places. */
+        if matches!(direction, MoveDirection::Left | MoveDirection::Right)
+            && let Some((end, caret)) = trimmed
+            && let Some(sel) = self.selection.as_ref().filter(|s| s.caret == end)
+            && sel.anchor != end
+        {
+            let placed = self.placed_ends.take().map(|p| p.anchor);
+            self.placed_ends = Some(PlacedEnds {
+                shown: (sel.anchor.clone(), end),
+                revision: self.undo.revision(),
+                story: self.active_story.clone(),
+                anchor: placed.unwrap_or_else(|| sel.anchor.clone()),
+                caret,
+            });
+        }
         if extend && matches!(direction, MoveDirection::LineEnd | MoveDirection::DocEnd) {
             self.note_mark_of_whole_paragraph();
         }
@@ -18740,6 +19000,42 @@ impl Engine {
     /// to compute ARIA semantics from event payloads.
     fn announce(&mut self, priority: AnnouncementPriority, message: impl Into<String>) {
         self.pending_announcements.push((priority, message.into()));
+    }
+
+    /// Everything that waits to be said, in order.
+    fn announcements(&mut self) -> Vec<Event> {
+        let told = self.pending_announcements.drain(..);
+        let told = told.map(|(priority, message)| Event::Announcement {
+            priority,
+            message,
+            spoken: Vec::new(),
+        });
+        let mut told: Vec<Event> = told.collect();
+        told.extend(self.drain_caret_reading());
+        told
+    }
+
+    /// Say which part of the document is being edited now.
+    fn announce_story(&mut self) {
+        let said = match &self.active_story {
+            StoryTarget::Body => "Returned to document body".to_string(),
+            StoryTarget::Header { .. } => "Editing header".to_string(),
+            StoryTarget::Footer { .. } => "Editing footer".to_string(),
+            StoryTarget::TextBox { .. } => return self.announce_box("Editing text box"),
+            StoryTarget::Note { kind, id, .. } => {
+                let what = match kind {
+                    engine::NoteKind::Footnote => "footnote",
+                    engine::NoteKind::Endnote => "endnote",
+                };
+                let id = u32::try_from(*id).unwrap_or(0);
+                let markers = self.painted_note_markers(self.undo.current());
+                match markers.get(&engine::NoteAnchor { kind: *kind, id }) {
+                    Some(marker) => format!("Editing {what} {marker}"),
+                    None => format!("Editing {what} {id}"),
+                }
+            }
+        };
+        self.announce(AnnouncementPriority::Polite, said);
     }
 
     /// Assemble a `SelectionChanged` event from the current selection.
@@ -19331,66 +19627,110 @@ impl Engine {
         bridge_align(stored.unwrap_or(default))
     }
 
-    /// SPATIAL visual-arrow step (UX_BEHAVIOR_SPEC §III.1 run-level
-    /// fix). Find the caret's host LineGeom and return the slot
-    /// immediately to the visual right (`going_right: true`) or left
-    /// of the caret's current x. This is the **only** correct way to
-    /// handle ArrowLeft / ArrowRight in a BiDi-mixed line: a
-    /// paragraph-direction flip moves logically and breaks INSIDE
-    /// directional runs (an LTR paragraph with an inline Arabic word
-    /// — ArrowRight inside the Arabic chunk would step logical-forward,
-    /// which is VISUALLY LEFT in the RTL reorder).
+    /// SPATIAL visual-arrow step (UX_BEHAVIOR_SPEC §III.1): the place next to
+    /// the caret on the right (`going_right`) or on the left of where it is
+    /// drawn, never a step in the text, which goes the other way inside a
+    /// word that is read against its paragraph. A line read both ways is
+    /// walked by its stops (issue #1227, [`visual_walk`]).
     ///
-    /// At a line's visual edge (no slot on the requested side), fall
-    /// back to the paragraph-direction–aware logical step which
-    /// handles line and paragraph wrap. The paragraph-direction flip
-    /// stays for word-jump (`WordLeft` / `WordRight`) — Word's
-    /// observed behaviour in mixed text Ctrl+Arrow.
+    /// At the edge of a line the step goes on in the text, the way the
+    /// paragraph is read: to the next line or paragraph, or, out of a table
+    /// cell, the way of the table (`cell_exit_step`, issue #507). It walks
+    /// the tree the selection addresses, not always the body.
     fn visual_step_arrow(
         &self,
         caret: &BridgeLogicalPos,
         going_right: bool,
-    ) -> (BridgeLogicalPos, CaretAffinity) {
-        let affinity = if going_right {
+    ) -> (BridgeLogicalPos, CaretAffinity, LineHint) {
+        let geom = self.geometry_at_caret(caret).unwrap_or_default();
+        let step = visual_walk::step(
+            &geom,
+            caret,
+            self.caret_affinity,
+            self.caret_line_hint,
+            going_right,
+        );
+        self.end_of_step(caret, &geom, step, going_right)
+    }
+
+    /// Where `step` puts the caret, over the end of its line and out of its
+    /// paragraph too.
+    fn end_of_step(
+        &self,
+        caret: &BridgeLogicalPos,
+        geom: &[LineGeom],
+        step: Option<visual_walk::Step>,
+        going_right: bool,
+    ) -> (BridgeLogicalPos, CaretAffinity, LineHint) {
+        use visual_walk::Step;
+        let key = if going_right {
             CaretAffinity::TrailingX
         } else {
             CaretAffinity::LeadingX
         };
-        if let Ok(geom) = self.geometry_at_caret(caret) {
-            let line = geom.iter().find(|l| {
-                l.path == caret.path && caret.offset >= l.start_byte && caret.offset <= l.end_byte
-            });
-            if let Some(line) = line {
-                let current_x = slot_x_for_byte(line, caret.offset);
-                if let Some(byte) = neighbor_slot_byte_by_x(&line.slots, current_x, going_right) {
+        let before = |stop| self.with_selection_doc(|d| CaretWalk::of(d).before_floats(stop));
+        /* In front of the floating objects there, unless the caret is drawn
+        somewhere else then (their two sides may be read two ways, or stand on
+        two lines). */
+        let rest = |geom: &[LineGeom], stop, affinity: Option<_>, hint| {
+            let drawn = affinity.unwrap_or(key);
+            let at = before(BridgeLogicalPos::clone(&stop));
+            match visual_walk::drawn_there(geom, (&stop, drawn, hint), &at) {
+                Some(there) => (at, there.unwrap_or(key), hint),
+                None => (stop, drawn, hint),
+            }
+        };
+        let from = match step {
+            Some(Step::To(stop, affinity, hint)) => return rest(geom, stop, affinity, hint),
+            Some(Step::Leaves(edge)) => edge,
+            None => {
+                let line = geom.iter().find(|l| {
+                    l.path == caret.path
+                        && caret.offset >= l.start_byte
+                        && caret.offset <= l.end_byte
+                });
+                let beside = line.and_then(|line| {
+                    let x = slot_x_for_byte(line, caret.offset);
+                    let slot = neighbor_slot_by_x(&line.slots, x, going_right)?;
+                    Some(visual_walk::last_there(line, slot))
+                });
+                if let Some(offset) = beside {
                     let stop = BridgeLogicalPos {
                         path: caret.path.clone(),
-                        offset: byte,
+                        offset,
                     };
-                    let stop = self.with_selection_doc(|d| CaretWalk::of(d).before_floats(stop));
-                    return (stop, affinity);
+                    return (before(stop), key, LineHint::Following);
                 }
+                caret.clone()
             }
-        }
-        /* Visual edge of the line OR geometry unavailable (no
-        layout_cfg yet — happens in unit tests + before the first
-        render). Fall back to the paragraph-direction–aware logical
-        step which handles line + paragraph wrap. Visual-right in an
-        LTR line is logical-forward; in an RTL line it is
-        logical-backward. Issue #507 — a step that leaves a table cell
-        follows the table's direction instead (`cell_exit_step`). The
-        step walks the tree the selection addresses (a header / footer /
-        note story while one is being edited), not always the body. */
+        };
+        /* The edge of the line, or no geometry (before the first paint). */
         let para_rtl = self.paragraph_direction_at(&caret.path) == ShapingDirection::Rtl;
         let stepped = self.with_selection_doc(|doc| {
             let stepped = if going_right ^ para_rtl {
-                step_right(doc, caret.clone())
+                step_right(doc, from.clone())
             } else {
-                step_left(doc, caret.clone())
+                step_left(doc, from.clone())
             };
-            cell_exit_step(doc, caret, stepped, going_right)
+            if stepped == from {
+                /* The text ends here: the caret stays where it is. */
+                return None;
+            }
+            Some(cell_exit_step(doc, caret, stepped, going_right))
         });
-        (stepped, affinity)
+        let Some(stepped) = stepped.filter(|to| to != caret) else {
+            return (caret.clone(), self.caret_affinity, self.caret_line_hint);
+        };
+        if stepped.path != caret.path {
+            let backward = ordered(stepped.clone(), caret.clone()).0 == stepped;
+            let geom = self.geometry_at_caret(&stepped).unwrap_or_default();
+            if let Some(Step::To(stop, affinity, hint)) =
+                visual_walk::come_in(&geom, &stepped, backward)
+            {
+                return rest(&geom, stop, affinity, hint);
+            }
+        }
+        (stepped, key, LineHint::Following)
     }
 
     /// Where the caret at `offset` of `line` is DRAWN: the column a first
@@ -20376,19 +20716,7 @@ impl Engine {
         });
         self.caret_affinity = CaretAffinity::default();
         self.pending_format = None;
-        let marker = self
-            .painted_note_markers(self.undo.current())
-            .get(&anchor)
-            .cloned()
-            .unwrap_or_else(|| anchor.id.to_string());
-        let what = match anchor.kind {
-            engine::NoteKind::Footnote => "footnote",
-            engine::NoteKind::Endnote => "endnote",
-        };
-        self.announce(
-            AnnouncementPriority::Polite,
-            format!("Editing {what} {marker}"),
-        );
+        self.announce_story();
     }
 
     /// Issue #80 — 0-based index of the laid-out page whose vertical
@@ -20665,7 +20993,7 @@ impl Engine {
         }
         self.active_story = story;
         self.caret_to_story_start();
-        self.announce_box("Editing text box");
+        self.announce_story();
     }
 
     /// `Command::InsertTextBox` (issue #83) — splice a floating text box
@@ -21086,14 +21414,7 @@ impl Engine {
         });
         self.caret_affinity = CaretAffinity::default();
         self.pending_format = None;
-        self.announce(
-            AnnouncementPriority::Polite,
-            if is_header {
-                "Editing header"
-            } else {
-                "Editing footer"
-            },
-        );
+        self.announce_story();
     }
 
     /// `Command::ExitHeaderFooter` (Phase 3, #39).
@@ -21481,11 +21802,19 @@ impl Engine {
             bridge::FieldKind::Author => ("AUTHOR", self.review_author.as_str()),
             bridge::FieldKind::LongDate => ("DATE \\@ \"d MMMM yyyy\"", "1/1/2026"),
             bridge::FieldKind::HijriDate => ("DATE \\u \\@ \"d MMMM yyyy\"", "1/1/1448"),
+            /* Issue #1317 — by its number: the style's name is another one
+            in every language of Word. */
+            bridge::FieldKind::ChapterTitle => ("STYLEREF 1", "1"),
         };
         let cached = story
             .as_ref()
             .unwrap_or_else(|| self.undo.current())
             .inserted_field_value(&to_engine_pos(at.clone()), instruction, &self.field_env())
+            .or_else(|| {
+                let (home, at) = (self.live_story(), to_engine_pos(at.clone()));
+                let doc = self.undo.current();
+                doc.inserted_style_ref_value(&home, &at, instruction)
+            })
             .unwrap_or_else(|| placeholder.to_string());
         /* `at.offset` is the snapped offset (<= the paragraph's byte
         length), so the sums below are bounded by memory that exists and
@@ -22067,7 +22396,7 @@ impl Engine {
                 None => self.selection_changed(),
             },
             CollapsedDelete::PutLetterBack(_) => {
-                self.do_set_drop_cap(sel.caret, bridge::BridgeDropCap::default(), None)
+                self.do_set_drop_cap(sel.caret, false, bridge::BridgeDropCap::default(), None)
             }
             /* Issue #570 — the first press next to a field selects it. */
             CollapsedDelete::SelectField(lo, hi) => self.select_for_field_delete(lo, hi, forward),
@@ -23227,7 +23556,7 @@ impl Engine {
             return self.story_vanished();
         }
         let into = self.with_selection_page(DocumentTree::clone);
-        let (blocks_in, mut adopted) = {
+        let (mut blocks_in, mut adopted) = {
             let doc = self.undo.current();
             let room = into.text_area_at(&to_engine_pos(at.clone()).path);
             let objects = format_docx::ObjectPaster::new(doc).in_line(place.in_line());
@@ -23249,6 +23578,7 @@ impl Engine {
             /* No parseable content — leave the document untouched. */
             return with_pictures_not_pasted(self.selection_changed(), skipped);
         }
+        self.settle_pasted_bookmarks(&into, &mut blocks_in, &mut adopted.notes);
         /* Issue #833 — cells over a table's cells take their places. */
         if let Some(reply) = self.paste_over_cells(&blocks_in, &mut adopted) {
             return with_pictures_not_pasted(reply, skipped);
@@ -23289,6 +23619,9 @@ impl Engine {
         the lists the fragment needed (a deletion changes no definition). */
         let commented = adopted.commented;
         let notes = cell_paste::adopt_fragment(&mut base, adopted);
+        /* Issue #1244 — items pasted into a list are items of that list. */
+        let landing_at = to_engine_pos(start.clone()).path;
+        base.join_list_at(&landing_at, &mut blocks_in, &into.numbering);
         /* Issue #731 — the first pasted paragraph's text lands in the
         paragraph at the caret: the typing rule decides that paragraph's
         direction (the pasted paragraphs after it keep their own). */
@@ -25239,8 +25572,13 @@ impl Engine {
         if let Some(refused) = self.refuse_untracked("SplitCell: a split cell") {
             return refused;
         }
-        let epath = bridge_to_engine_path(path);
-        self.apply_table_edit(|d| d.try_split_cell(epath, row, col), "Cell split", false)
+        let epath = bridge_to_engine_path(path.clone());
+        self.reshape_table(
+            &path,
+            Reshape::Splits,
+            |d| d.try_split_cell(epath, row, col),
+            "Cell split",
+        )
     }
     fn do_set_cell_shading(
         &mut self,
@@ -25317,11 +25655,11 @@ impl Engine {
         refused.flatten().unwrap_or(done)
     }
 
-    /// Issue #642 — the tail of a table command that may change nothing
-    /// (`SplitCell` of an unmerged cell, the shading / borders / direction
-    /// a cell or table already has, a merge of one whole cell). `edit` is
-    /// the command's `try_*` engine call, run once against the tree the
-    /// selection addresses (the synthetic story tree in a story); `None`
+    /// Issue #642 — the tail of a table command that leaves every cell where
+    /// it is ([`Self::reshape_table`] for the others) and may change nothing
+    /// (the shading / borders / direction a cell or table already has).
+    /// `edit` is the command's `try_*` engine call, run once against the tree
+    /// the selection addresses (the synthetic story tree in a story); `None`
     /// answers the unchanged selection — no undo step (the redo branch
     /// survives), no dirtied table (its source bytes keep the verbatim
     /// passthrough), no announcement, no repaint.
@@ -26063,6 +26401,7 @@ mod tests {
             equation_builds: None,
             file_password: Default::default(),
             replaying: false,
+            caret_reading: None,
         };
         let cmd_js = serde_wasm_bindgen::to_value(&Command::Ping).expect("encode ping");
         let evt_js = engine
@@ -26191,6 +26530,8 @@ mod tests {
             ],
             caret: None,
             formula: None,
+            rtl: false,
+            object: false,
         };
         /* RTL run: byte order is the reverse of x order. */
         let rtl = RunGeom {
@@ -26205,6 +26546,8 @@ mod tests {
             ],
             caret: None,
             formula: None,
+            rtl: true,
+            object: false,
         };
         let line = LineGeom {
             turn: None,
@@ -26257,6 +26600,8 @@ mod tests {
             ],
             caret: None,
             formula: None,
+            rtl: false,
+            object: false,
         };
         let line = LineGeom {
             turn: None,
@@ -26614,6 +26959,8 @@ mod tests {
                 note_ref: None,
                 object: None,
                 link: None,
+                change: None,
+                comments: Vec::new(),
             }],
         })
     }
@@ -26927,6 +27274,7 @@ mod tests {
             equation_builds: None,
             file_password: Default::default(),
             replaying: false,
+            caret_reading: None,
         };
         e.do_move_caret(MoveDirection::DocHome, false);
         assert_eq!(e.selection.as_ref().unwrap().caret.offset, 0);
@@ -27010,6 +27358,7 @@ mod tests {
             equation_builds: None,
             file_password: Default::default(),
             replaying: false,
+            caret_reading: None,
         };
         e.do_move_caret(MoveDirection::Right, false);
         /* RTL flip: visual-Right is logical-backward, so 4 → 2. */
@@ -27084,6 +27433,7 @@ mod tests {
             equation_builds: None,
             file_password: Default::default(),
             replaying: false,
+            caret_reading: None,
         };
         e.do_move_caret(MoveDirection::Left, false);
         /* RTL flip: visual-Left is logical-forward, so 4 → 6. */
@@ -27116,24 +27466,25 @@ mod tests {
             CaretSlot { x: 80.0, byte: 5 },
             CaretSlot { x: 90.0, byte: 4 }, // RTL leading edge (logical start)
         ];
+        let next = |x, going_right| neighbor_slot_by_x(&slots, x, going_right).map(|s| s.byte);
         /* Right from x=30 → x=40, byte 4 (LTR side of the seam). */
-        assert_eq!(neighbor_slot_byte_by_x(&slots, 30.0, true), Some(4));
+        assert_eq!(next(30.0, true), Some(4));
         /* Right from x=40 → x=50, byte 8 (RTL trailing, logical END
         of the Arabic word — the scan crossed the seam by x). */
-        assert_eq!(neighbor_slot_byte_by_x(&slots, 40.0, true), Some(8));
+        assert_eq!(next(40.0, true), Some(8));
         /* Right from x=50 → x=60, byte 7 (logical step BACKWARD inside
         the RTL run; the spatial scan doesn't care). */
-        assert_eq!(neighbor_slot_byte_by_x(&slots, 50.0, true), Some(7));
+        assert_eq!(next(50.0, true), Some(7));
         /* Right at the visual edge (x=90) returns None — caller falls
         back to logical step to wrap onto the next line. */
-        assert_eq!(neighbor_slot_byte_by_x(&slots, 90.0, true), None);
+        assert_eq!(next(90.0, true), None);
         /* Symmetric: Left from x=60 → x=50 (byte 8). */
-        assert_eq!(neighbor_slot_byte_by_x(&slots, 60.0, false), Some(8));
+        assert_eq!(next(60.0, false), Some(8));
         /* Left from x=50 → x=40 (byte 4 LTR side); the scan re-crosses
         the seam in the opposite direction with no special-case. */
-        assert_eq!(neighbor_slot_byte_by_x(&slots, 50.0, false), Some(4));
+        assert_eq!(next(50.0, false), Some(4));
         /* Left at the visual edge (x=0) returns None. */
-        assert_eq!(neighbor_slot_byte_by_x(&slots, 0.0, false), None);
+        assert_eq!(next(0.0, false), None);
     }
 
     /// `slot_x_for_byte_with_affinity` resolves a BiDi-seam byte that
@@ -27245,6 +27596,7 @@ mod tests {
             equation_builds: None,
             file_password: Default::default(),
             replaying: false,
+            caret_reading: None,
         };
         e.do_delete_at_caret(false, true);
         /* "done" deleted → "isn't " remains. The whitespace-classifier
@@ -27988,6 +28340,7 @@ mod tests {
                 equation_builds: None,
                 file_password: Default::default(),
                 replaying: false,
+                caret_reading: None,
             }
         }
 
@@ -31141,6 +31494,7 @@ mod tests {
                 A11yNode::Table(_) => "[table]".to_string(),
                 A11yNode::Story(_) => "[story]".to_string(),
                 A11yNode::Note(n) => format!("[note {}]", n.id),
+                A11yNode::Comment(c) => format!("[comment {}]", c.id),
             })
             .collect()
     }
@@ -31825,6 +32179,7 @@ mod tests {
             equation_builds: None,
             file_password: Default::default(),
             replaying: false,
+            caret_reading: None,
         }
     }
 
@@ -37088,6 +37443,9 @@ mod clipboard_hidden_tests;
 #[cfg(all(test, feature = "fuzz-native"))]
 mod clipboard_table_text_tests;
 
+/// Issue #1035 — a bookmark goes along with text that is cut (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod bookmark_move_tests;
 /// Issue #1002 — a copied or moved field stays one (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod clipboard_field_tests;
@@ -37116,6 +37474,9 @@ mod comment_marks_tests;
 /// Issue #1172 — an exported file holds no struck text (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod export_review_tests;
+/// Issue #1250 — Tab in a list of one level (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod list_style_tab_tests;
 /// Issue #805 — the pictures an opened page only links to (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod open_html_tests;
@@ -37129,6 +37490,9 @@ mod paste_in_story_tests;
 /// Issue #1120 — a paste goes into the content control (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod paste_into_control_tests;
+/// Issue #1244 — items pasted into another list (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod paste_into_list_tests;
 /// Issues #1094 / #309 / #1124 — every line of pasted plain text looks like
 /// text typed there (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
@@ -37153,6 +37517,9 @@ mod paste_reopen_tests;
 /// (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod story_cells_tests;
+/// Issue #1238 — text typed behind an object (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod typing_beside_objects_tests;
 
 /// Issue #599 - `&nbsp;` in pasted / opened HTML is U+00A0 through the real
 /// doors (paste, `.html` open, `.docx` save + reopen) (`fuzz-native`).
@@ -37592,6 +37959,9 @@ mod table_commands_tests;
 /// Issue #1064 — Delete Rows / Delete Columns over the selection.
 #[cfg(test)]
 mod table_delete_command_tests;
+/// Issue #1249 — the selection after cells moved, merged or went.
+#[cfg(all(test, feature = "fuzz-native"))]
+mod table_selection_tests;
 /// Issue #921 — paragraphs sorted, and their fields counted.
 #[cfg(test)]
 mod text_table_command_tests;
@@ -39027,11 +39397,21 @@ mod long_document_perf_tests;
 #[cfg(test)]
 mod word_select_tests;
 
+#[cfg(test)]
+mod a11y_nested_table_tests;
+#[cfg(test)]
+mod a11y_review_tests;
+#[cfg(test)]
+mod caret_reading_tests;
+
 /// Epic #555 — the navigation rows of the cursor matrix: selection
 /// collapse, the wrap-point line hint, the column-true vertical probe,
 /// Enter in an empty list item, the undo caret.
 #[cfg(test)]
 mod nav_cursor_tests;
+/// Issue #1227 — Left and Right along lines read both ways.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod visual_walk_tests;
 
 /* Issue #255 - text a row of an exact height has no room for. */
 #[cfg(test)]
@@ -39236,6 +39616,11 @@ mod plain_typing_tests;
 /// selection behind it.
 #[cfg(test)]
 mod undo_story_tests;
+
+/// Issue #1259 — a redone step leads to its own place, and the last one back
+/// to where the undoing began.
+#[cfg(test)]
+mod redo_place_tests;
 
 /// Issue #964 — commands that name no place, over a click and a selection.
 #[cfg(test)]

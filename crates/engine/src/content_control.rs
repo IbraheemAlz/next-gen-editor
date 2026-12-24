@@ -1841,6 +1841,8 @@ fn fill_range(
         });
         crate::sort::by_key(&mut out.inline_objects, |o| o.at);
     }
+    /* Its markers have a rule of their own. */
+    out.source_markup = p.source_markup.clone();
     SourceMarkup::note_fill(&mut out.source_markup, old_len, s, e, len, opener);
     let mut out = out.set_style(s, s + len, content.style.clone());
     out.dirty = true;

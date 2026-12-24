@@ -528,6 +528,7 @@ fn a_drop_cap_and_a_caption_leave_the_control_whole() {
         format: PageNumFormat::Decimal,
         above,
         without_label: false,
+        chapter: None,
     };
     for spec in [
         "ab|A(cd|ef)A|gh",

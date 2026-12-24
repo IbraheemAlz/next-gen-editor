@@ -7,13 +7,16 @@
  * Tab, F9). A new key without a row fails one of them.
  */
 import {
+    DIRECTION_KEYS,
     FORMAT_SHORTCUT_IDS,
     chordLabel,
     formatShortcutKeys,
     onApple,
+    writesFromTheRight,
     type FormatShortcutId,
     type KeyChord,
 } from '@nge/core';
+import { CARET_READING_KEY } from './caretReading';
 
 export interface KeyRow {
     /** What the key does, in English: `t(row.label)`. */
@@ -79,10 +82,19 @@ const STYLES: readonly KeyRow[] = [
     row('Heading 3', ['ctrl-alt', 'Digit3']),
 ];
 
+/** Issue #1267 — as on the two buttons: for those who have right-to-left text. */
+const DIRECTIONS: readonly KeyRow[] = [
+    row('Right to left', DIRECTION_KEYS.Rtl),
+    row('Left to right', DIRECTION_KEYS.Ltr),
+];
+
 /** The key of the list itself. */
 export const KEY_LIST_KEY: KeyChord = ['none', 'F1'];
 
-export function keyGroups(apple = onApple()): readonly KeyGroup[] {
+export function keyGroups(
+    apple = onApple(),
+    fromTheRight = writesFromTheRight(),
+): readonly KeyGroup[] {
     const formatting = (group: FormatGroup): readonly KeyRow[] =>
         FORMAT_SHORTCUT_IDS.filter((id) => FORMAT[id][0] === group).map((id) =>
             /* A browser opens a private window on Ctrl+Shift+N, before the page
@@ -144,7 +156,14 @@ export function keyGroups(apple = onApple()): readonly KeyGroup[] {
             ],
         },
         { title: 'Text', rows: formatting('text') },
-        { title: 'Paragraph', rows: [...formatting('paragraph'), ...STYLES] },
+        {
+            title: 'Paragraph',
+            rows: [
+                ...formatting('paragraph'),
+                ...(fromTheRight && !apple ? DIRECTIONS : []),
+                ...STYLES,
+            ],
+        },
         {
             title: 'Insert',
             rows: [...formatting('insert'), row('Line break', ['shift', 'Enter'])],
@@ -191,6 +210,7 @@ export function keyGroups(apple = onApple()): readonly KeyGroup[] {
             title: 'Window',
             rows: [
                 row('This list', KEY_LIST_KEY),
+                row('Screen reader support', CARET_READING_KEY),
                 row('To the ribbon and back', ['ctrl', 'F6']),
                 row('Show only the tabs of the ribbon, or all of it', ['ctrl', 'F1']),
                 ...formatting('window'),

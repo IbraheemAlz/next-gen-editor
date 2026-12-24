@@ -5,6 +5,8 @@
  *      resolves live:
  *        Page Number → `PAGE`      (the page's formatted number)
  *        Page Count  → `NUMPAGES`  (total pages; forces full pagination)
+ *        Chapter Title → `STYLEREF 1` (the Heading 1 above; in a header the
+ *                                  one of each page, #1317)
  *        Date        → `DATE`      (the injected render date; names in
  *                                  the language of the text, #782)
  *        Time        → `TIME`      (the injected clock, #77 — read when
@@ -58,6 +60,11 @@ const FIELDS: readonly FieldEntry[] = [
         kind: 'NumPages',
         label: 'Page Count',
         hint: 'Total pages in the document',
+    },
+    {
+        kind: 'ChapterTitle',
+        label: 'Chapter Title',
+        hint: 'The Heading 1 this place is under; in a header or footer every page shows its own chapter',
     },
     {
         kind: 'Date',

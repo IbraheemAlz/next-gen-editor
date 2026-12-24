@@ -210,6 +210,8 @@ mod tests {
                 .collect(),
             caret: None,
             formula: None,
+            rtl: false,
+            object: false,
         }
     }
 

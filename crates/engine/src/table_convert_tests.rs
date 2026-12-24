@@ -198,10 +198,11 @@ fn formatting_links_objects_and_marks_stay_with_their_text() {
     assert_eq!(line.inline_objects[0].at, 8);
     assert_eq!(line.props.alignment, Some(Alignment::Center));
     let style = |at: u32| line.style_at(at).bold;
-    /* The comma behind the note mark is not set like the mark. */
+    /* The comma behind the note mark is set like the text in front of the mark
+    (issue #1238), as it was. */
     assert_eq!(
         [style(0), style(3), style(4), style(8), style(11), style(13)],
-        [None, None, Some(true), Some(true), None, None]
+        [None, None, Some(true), Some(true), Some(true), None]
     );
 }
 

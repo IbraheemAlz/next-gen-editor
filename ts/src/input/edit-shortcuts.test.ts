@@ -68,10 +68,11 @@ describe('editShortcut', () => {
                 expect(editShortcut(press(code, 'ż', { ...mods, shiftKey }))).toBeUndefined();
             }
             /* A layout with nothing on AltGr there: still not the Ctrl
-               shortcut (Word has other commands on Ctrl+Alt+letter). */
-            expect(
-                editShortcut(press(code, key, { ctrlKey: true, altKey: true, shiftKey })),
-            ).toBeUndefined();
+               shortcut (Word has other commands on Ctrl+Alt+letter; Z has
+               one here, #1322). */
+            expect(editShortcut(press(code, key, { ctrlKey: true, altKey: true, shiftKey }))).toBe(
+                code === 'KeyZ' && !shiftKey ? 'screen-reader' : undefined,
+            );
         });
     }
 
