@@ -312,7 +312,9 @@ fn collect<'a>(blocks: impl Iterator<Item = &'a Block>, out: &mut BTreeSet<Refer
                             });
                         }
                         InlineKind::TextBox { story, .. } => {
-                            named(story.source_xml.as_deref().unwrap_or("").as_bytes(), out);
+                            for xml in crate::parts::textbox::markup_kept(story) {
+                                named(xml.as_bytes(), out);
+                            }
                         }
                         _ => {}
                     }

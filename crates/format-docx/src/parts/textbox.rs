@@ -674,9 +674,19 @@ pub(crate) fn container_xml(
     synthesize(obj, story, emit)
 }
 
+/// Issue #1397 - the markup of a text box that a save writes as it is: all of
+/// it, and of one whose text was changed what is around the text. The old text
+/// may name files that nothing shows any more.
+pub(crate) fn markup_kept(story: &TextBoxStory) -> Vec<&str> {
+    match story.source_xml.as_deref() {
+        Some(src) if story.dirty => around_story(src, &story.story_ranges).unwrap_or_default(),
+        Some(src) => vec![src],
+        None => Vec::new(),
+    }
+}
+
 /// Replace every `<w:txbxContent>` range of `src` with the regenerated
-/// story. `None` when a range is out of bounds, overlapping, not on a
-/// char boundary or does not start with the story element (regenerate
+/// story. `None` when a range does not fit ([`around_story`]; regenerate
 /// beats splicing a misaligned range).
 fn splice_story(
     src: &str,
@@ -684,11 +694,18 @@ fn splice_story(
     body: &[Block],
     emit: EmitBlocks<'_>,
 ) -> Option<String> {
+    let around = around_story(src, ranges)?;
+    Some(around.join(story_element(body, emit).as_str()))
+}
+
+/// The pieces of `src` around the `<w:txbxContent>` elements at `ranges`.
+/// `None` when a range is out of bounds, overlapping, not on a char boundary
+/// or does not start with the story element.
+fn around_story<'s>(src: &'s str, ranges: &[(u32, u32)]) -> Option<Vec<&'s str>> {
     if ranges.is_empty() {
         return None;
     }
-    let story = story_element(body, emit);
-    let mut out = String::with_capacity(src.len() + story.len());
+    let mut out = Vec::with_capacity(ranges.len() + 1);
     let mut cursor = 0usize;
     for &(s, e) in ranges {
         let (s, e) = (s as usize, e as usize);
@@ -698,11 +715,10 @@ fn splice_story(
         if !src.is_char_boundary(e) || !src[s..].starts_with("<w:txbxContent") {
             return None;
         }
-        out.push_str(&src[cursor..s]);
-        out.push_str(&story);
+        out.push(&src[cursor..s]);
         cursor = e;
     }
-    out.push_str(&src[cursor..]);
+    out.push(&src[cursor..]);
     Some(out)
 }
 
@@ -928,5 +944,24 @@ mod tests {
         let src = "<a><w:txbxContent>old</w:txbxContent></a>";
         let got = splice_story(src, &[(3, 37)], &[], emit).expect("aligned");
         assert_eq!(got, "<a><w:txbxContent><w:p/></w:txbxContent></a>");
+    }
+
+    #[test]
+    fn a_changed_box_keeps_the_markup_around_its_text() {
+        let src = "<a>1<w:txbxContent>old</w:txbxContent>2<w:txbxContent/>3</a>";
+        let mut story = TextBoxStory {
+            source_xml: Some(src.into()),
+            story_ranges: element_ranges(src.as_bytes(), b"w:txbxContent")
+                .into_iter()
+                .map(|(s, e)| (s as u32, e as u32))
+                .collect(),
+            ..TextBoxStory::default()
+        };
+        assert_eq!(markup_kept(&story), [src]);
+        story.dirty = true;
+        assert_eq!(markup_kept(&story), ["<a>1", "2", "3</a>"]);
+        /* It is written from its model then. */
+        story.story_ranges = vec![(1, 4)];
+        assert!(markup_kept(&story).is_empty());
     }
 }
