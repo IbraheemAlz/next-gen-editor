@@ -20,6 +20,7 @@ import {
     type OutlineHeading,
 } from '@nge/core';
 import { Dialog } from './Dialog';
+import { refusalText } from './ErrorToast';
 import { focusEditorInput } from './focus';
 import { t } from './language';
 import './LinkDialog.css';
@@ -150,15 +151,15 @@ export const LinkDialog: Component<LinkDialogProps> = (props) => {
             shown = address().trim();
         }
         const evt = await cmd.setLink(to, textShown() ? shown : undefined);
-        if (evt.type === 'ERROR' && evt.kind === 'InvalidArgument') {
+        if (evt.type !== 'ERROR') {
+            close();
+        } else if (evt.kind === 'InvalidArgument') {
             setRefusal(t('This address cannot be used for a link.'));
-            return;
-        }
-        if (evt.type === 'ERROR' && evt.kind === 'NoSuchTarget') {
+        } else if (evt.kind === 'NoSuchTarget') {
             setRefusal(t('This place is no longer in the document.'));
-            return;
+        } else {
+            setRefusal(refusalText(evt));
         }
-        close();
     };
 
     const remove = async (): Promise<void> => {

@@ -514,6 +514,7 @@ export function HiddenInput(props: {
                 void post({ type: 'REDO' });
                 break;
             case 'font-dialog':
+            case 'new-comment':
                 requestUi(props.client, shortcut);
                 break;
             default:

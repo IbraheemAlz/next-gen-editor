@@ -628,7 +628,7 @@ export const Ruler: Component<RulerProps> = (props) => {
         }
         return out;
     };
-    const ticks = createMemo<Tick[]>(drawnTicks, undefined, { equals: sameTicks });
+    const ticks = createMemo(drawnTicks, undefined, { equals: sameTicks });
 
     /* ---- handle positions ------------------------------------------ */
 

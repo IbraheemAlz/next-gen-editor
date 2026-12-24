@@ -165,6 +165,7 @@ export {
     CommentTools,
     EditingModeMenu,
     NewCommentButton,
+    NewCommentKey,
     ReviewIdentity,
     ShowCommentsButton,
     TrackChangesButton,
