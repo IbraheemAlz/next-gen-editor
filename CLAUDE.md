@@ -666,6 +666,10 @@ flag. The SDK packages (`@nge/core`, `@nge/ui`) install no globals.
   `<w:tblGrid>` and every `<w:tcW>` in step (`engine/src/table_props.rs`).
   `SortTable` (`engine/src/table_sort.rs`: the documented collation, numbers,
   dates; repeating header rows never move) refuses cells merged across rows.
+  A cell's borders are the ones it SHOWS (`engine::resolve_cell_borders`): the
+  read-back reports them, and `SetCellBorders` stores only what differs from the
+  table's own lines, an edge switched off as an explicit removal
+  (`direct_borders::cell_borders_showing`, the #432 rule).
   Table property changes are not tracked in review mode yet (#660). e2e:
   `table-tools.spec.ts`.
 - **Paragraph commands write DIRECT formatting; the shown value is the cascade's

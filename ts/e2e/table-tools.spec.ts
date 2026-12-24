@@ -350,3 +350,55 @@ test('Sort orders the rows and refuses a table merged across rows', async ({ pag
     await expect(sort).toBeDisabled();
     await expect(sort).toHaveAttribute('title', /merged across rows/);
 });
+
+test('Cell Properties shows the lines a cell draws, and takes one off', async ({ page }) => {
+    test.setTimeout(90_000);
+    await withTable(page);
+    await firstCell(page);
+    const before = documentXml(await save(page));
+    const dialog = page.getByRole('dialog', { name: 'Cell Properties' });
+    const edge = (name: string) => dialog.getByRole('button', { name: `${name} border` });
+    const open = async () => {
+        const caret = await page.evaluate(() => {
+            const box = document.querySelector('.caret')!.getBoundingClientRect();
+            return { x: box.x + 2, y: box.y + box.height / 2 };
+        });
+        await page.mouse.click(caret.x, caret.y, { button: 'right' });
+        await page.getByRole('menuitem', { name: 'Cell Properties…' }).click();
+        await expect(dialog).toBeVisible();
+    };
+    const apply = async () => {
+        await dialog.getByRole('button', { name: 'Apply' }).click();
+        await expect(dialog).toBeHidden();
+        await settle(page);
+    };
+
+    /* The lines are the table style's, and the dialog shows them. */
+    await open();
+    for (const name of ['Top', 'Right', 'Bottom', 'Left']) {
+        await expect(edge(name)).toHaveAttribute('aria-pressed', 'true');
+    }
+    await edge('Left').click();
+    await apply();
+    const xml = documentXml(await save(page));
+    const own = xml.match(/<w:tcBorders>.*?<\/w:tcBorders>/gs) ?? [];
+    expect(own).toHaveLength(1);
+    expect(own[0]).toMatch(/^<w:tcBorders><w:left w:val="none"[^>]*\/><\/w:tcBorders>$/);
+    await open();
+    await expect(edge('Left')).toHaveAttribute('aria-pressed', 'false');
+    await expect(edge('Top')).toHaveAttribute('aria-pressed', 'true');
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await undo(page);
+    expect(documentXml(await save(page))).toBe(before);
+
+    /* Two cells, only a fill: their borders are left alone. */
+    await page.locator(INPUT).focus();
+    await page.keyboard.press('Shift+ArrowDown');
+    await settle(page);
+    await open();
+    await dialog.getByRole('textbox', { name: 'Shading' }).fill('#FFFF00');
+    await apply();
+    const filled = documentXml(await save(page));
+    expect(filled.match(/w:fill="FFFF00"/g)).toHaveLength(2);
+    expect(filled).not.toContain('<w:tcBorders>');
+});

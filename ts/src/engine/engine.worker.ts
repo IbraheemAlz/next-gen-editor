@@ -766,6 +766,82 @@ async function handleInit(msg: InitMsg): Promise<void> {
             break;
         }
 
+        case 'table-styles': {
+            /* Issue #864 — Word's built-in table styles, from the gallery's
+               own command: Grid Table 4 (as inserted: header row, first
+               column, banded rows), List Table 3 with every option on, and
+               Plain Table 3 in a right-to-left table (its rule beside the
+               first column stands on the left of it). */
+            const at = (idx: number, row: number, col: number) => ({
+                path: {
+                    steps: [
+                        { kind: 'BLOCK', idx },
+                        { kind: 'CELL', row, col },
+                        { kind: 'BLOCK', idx: 0 },
+                    ],
+                },
+                offset: 0,
+            });
+            await dispatch({
+                type: 'RENDER_PAGE',
+                text: 'Table styles',
+                font_id: LATIN_ID,
+                base_direction: 'LTR',
+                px_size: 14,
+                line_height: 20,
+                align: 'START',
+            } as Command);
+            const styled = [
+                { style_id: 'GridTable4-Accent1', patch: {} },
+                {
+                    style_id: 'ListTable3-Accent2',
+                    patch: {
+                        style_options: {
+                            header_row: true,
+                            total_row: true,
+                            banded_rows: true,
+                            first_column: true,
+                            last_column: true,
+                            banded_columns: true,
+                        },
+                    },
+                },
+                { style_id: 'PlainTable3', patch: { bidi_visual: true } },
+            ];
+            for (const [i, { style_id, patch }] of styled.entries()) {
+                const idx = 1 + 2 * i;
+                const table_path = { steps: [{ kind: 'BLOCK', idx }] };
+                await dispatch({ type: 'INSERT_TABLE', at: table_path, rows: 5, cols: 4 } as Command);
+                for (const [row, col, text] of [
+                    [0, 0, 'Region'],
+                    [0, 1, 'Spring'],
+                    [0, 2, 'Summer'],
+                    [0, 3, 'Year'],
+                    [1, 0, 'North'],
+                    [2, 0, 'South'],
+                    [2, 2, '12'],
+                    [3, 0, 'West'],
+                    [4, 0, 'Total'],
+                    [4, 3, '48'],
+                ] as const) {
+                    const caret = at(idx, row, col);
+                    await dispatch({
+                        type: 'SET_SELECTION',
+                        range: { start: caret, end: caret },
+                        caret,
+                    } as Command);
+                    await dispatch({ type: 'INSERT_TEXT', at: caret, text } as Command);
+                }
+                await dispatch({ type: 'APPLY_TABLE_STYLE', table_path, style_id } as Command);
+                paintEvt = await dispatch({
+                    type: 'SET_TABLE_PROPERTIES',
+                    table_path,
+                    patch,
+                } as Command);
+            }
+            break;
+        }
+
         case 'rich-text': {
             /* Rich text: a plain RenderPage, then ApplyFormatting spans of
                colour + size over mixed Arabic/English. The 44px size span
