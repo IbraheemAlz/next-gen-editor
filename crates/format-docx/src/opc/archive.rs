@@ -1255,7 +1255,7 @@ fn lower_shapes(
             continue;
         }
         let mut stories: Vec<_> = stories.iter_mut().collect();
-        stories.sort_by_key(|(id, _)| **id);
+        engine::sort::by_key(&mut stories, |(id, _)| **id);
         let bodies = stories.into_iter().map(|(_, s)| s.body.as_mut_slice());
         lower(bodies.collect(), part, &rels_of(part));
     }

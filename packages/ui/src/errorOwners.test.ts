@@ -19,7 +19,7 @@ describe('isShownByItsControl', () => {
         const refusal = { message: 'x', command: 'INSERT_PAGE_BREAK' };
         expect(isShownByItsControl({ ...refusal, kind: 'InTableCell' })).toBe(true);
         expect(isShownByItsControl({ ...refusal, kind: 'InStory' })).toBe(false);
-        const footnote = { message: 'x', command: 'INSERT_FOOTNOTE', kind: 'InTableCell' } as const;
-        expect(isShownByItsControl(footnote)).toBe(false);
+        const textBox = { message: 'x', command: 'INSERT_TEXT_BOX', kind: 'InTableCell' } as const;
+        expect(isShownByItsControl(textBox)).toBe(false);
     });
 });
