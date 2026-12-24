@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { endTrouble, troubleLog } from './helpers/blocked-log';
 import { documentXml, storedDocx } from './helpers/docx';
-import { boot, documentText } from './helpers/editor';
+import { boot, documentText, settle } from './helpers/editor';
 import { crash, eventLog, hurryWorker } from './helpers/event-log';
 import { openDocx } from './helpers/tables';
 
@@ -56,17 +56,26 @@ test('a crash without a log brings this document back, never that of an earlier 
     await troubleLog(page, 'write');
     await reload(page);
     await write(page, 'Of today.');
-    const whole = { logTruncated: false, lostCommands: 0 };
-    expect(await crash(page)).toMatchObject(whole);
+    expect(await crash(page)).toMatchObject({ logTruncated: false, lostCommands: 0 });
     expect(await documentText(page)).toBe('Of today.');
+});
 
-    /* A file too, and what was typed in it. */
+test('a file that is opened without a log comes back after a crash, with what was typed in it', async ({
+    page,
+}) => {
+    await troubleLog(page, 'write');
+    await boot(page);
+    /* The page knows it from the first row that could not be written. */
+    await page.keyboard.type('x');
+    await expect
+        .poll(() => page.evaluate(() => (window as any).__engineClient.checkpointStatus.failures))
+        .toBeGreaterThan(0);
     const plan = storedDocx(documentXml('<w:p><w:r><w:t>The plan</w:t></w:r></w:p>'));
     await openDocx(page, 'plan.docx', plan);
     await page.keyboard.press('ControlOrMeta+End');
     await page.keyboard.type(' of today');
-    await expect.poll(() => documentText(page)).toBe('The plan of today');
-    expect(await crash(page)).toMatchObject(whole);
+    await settle(page);
+    expect(await crash(page)).toMatchObject({ logTruncated: false, lostCommands: 0 });
     expect(await documentText(page)).toBe('The plan of today');
 });
 

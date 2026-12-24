@@ -34,6 +34,7 @@ import {
     markArchiveSeen,
     setActiveLogDb,
     loadCleanMarker,
+    writeCleanMarker,
     loadLogSession,
     loadRendererStreak,
     emptyRecoveryLog,
@@ -999,10 +1000,12 @@ export class EngineClient {
 
     /** Issue #98 - write what the worker could not, once it is gone. */
     private async storeTail(): Promise<void> {
+        if (this.tail.held.length === 0) return;
         try {
             /* The rows of another session count from 1 as well (#1128). */
             if (!this.isOurs(await loadLogSession())) return;
             for (const { seq, cmd } of this.tail.held) await appendCommand(seq, cmd);
+            if (!this.mark.clean) await writeCleanMarker(false);
         } catch (e: unknown) {
             console.warn('[recovery] the newest changes could not be stored', e);
         }
@@ -1322,13 +1325,14 @@ export class EngineClient {
             } finally {
                 this.retiring = false;
             }
-            /* Issue #98 - this page is about to go, and its rows with it. */
-            await this.storeTail();
             restart = () => {
                 if (this.recovering || this.generations !== generation) return;
                 this.respawnAfterRetire('engine-reload', retired.ok);
             };
         }
+        /* Issue #98 - this page is about to go, and its rows with it: also while an
+           engine is coming up that would write them, or never comes up. */
+        await this.storeTail();
         writeCarryOver(this.documentId, this.logSession);
         this.carryOverPrepared = true;
         this.watchCarryOver(restart);
@@ -1641,6 +1645,8 @@ export class EngineClient {
         );
         this.releaseHeldCommands();
         const r = await answered;
+        /* Issue #98 - no engine writes them now, and the user may load the page anew. */
+        if (!r.ok && !this.engineUp) void this.storeTail();
         if (!r.ok) throw new Error(r.error);
         this.tail.handedOver(tail);
         if (tail.unsaved) this.mark = { clean: false };

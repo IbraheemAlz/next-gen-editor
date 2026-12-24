@@ -826,6 +826,29 @@ describe('a log that is not this session’s (#1128)', () => {
         expect(recover.commands).toEqual([{ seq: 1, cmd: insertText('y') }]);
     });
 
+    it('a page reload while the next engine is still coming up takes the newest changes along', async () => {
+        const { session } = await started(true);
+        await eventLog.openEventLog('doc', session);
+        await typed('of today', 1);
+        await crashed();
+        expect(await activeTexts(), 'the dead engine had not stored it').toEqual([]);
+        await client.prepareCarryOver();
+        expect(await activeTexts()).toEqual(['of today']);
+        expect(await eventLog.loadCleanMarker(), 'and is unsaved there').toBe(false);
+    });
+
+    it('an engine whose files do not come: the newest changes are stored without it', async () => {
+        const { session } = await started(true);
+        await eventLog.openEventLog('doc', session);
+        await typed('of today', 1);
+        worker().trap();
+        const recovering = client.recover(canvas());
+        await posted('RECOVER');
+        worker().onerror?.({ message: 'not found' });
+        await expect(recovering).rejects.toThrow('not found');
+        await vi.waitFor(async () => expect(await activeTexts()).toEqual(['of today']));
+    });
+
     it('a document that is opened while nothing can be stored is copied, not handed over', async () => {
         await started(false);
         const open = async (more: { password?: string } = {}): Promise<unknown[]> => {
