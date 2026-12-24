@@ -178,18 +178,11 @@ fn a_list_of_figures_is_inserted_below_the_contents() {
     };
     for tracked in [false, true] {
         let mut e = open(thesis(""));
-        /* Without the list of the file. */
-        let doc = e.undo.current().delete_range(
-            to_engine_pos(BridgeLogicalPos {
-                path: BridgeBlockPath::top(1),
-                offset: 0,
-            }),
-            to_engine_pos(BridgeLogicalPos {
-                path: BridgeBlockPath::top(2),
-                offset: 0,
-            }),
-        );
-        e.undo.push(doc);
+        /* Without the list of the file, as every edit reaches the document. */
+        let before = e.undo.current().clone();
+        let at = |block| EnginePos::new(EngineBlockPath::top(block), 0);
+        let doc = before.delete_range(at(1), at(2));
+        e.undo.push(doc.with_whole_fields(&before));
         assert_eq!(lists(&e), ["⟨Old 7", "⟩"]);
         if tracked {
             apply(&mut e, Command::ToggleTrackChanges { enabled: true });
@@ -207,7 +200,8 @@ fn a_list_of_figures_is_inserted_below_the_contents() {
             let doc = e.undo.current();
             let marked = |b: u32| !doc.nth_paragraph(b).expect("a line").revisions.is_empty();
             assert_eq!([0, 1, 3].map(marked), [false, false, true]);
-            e.undo.push(doc.resolve_all_revisions(false));
+            let rejected = doc.resolve_all_revisions(false).with_whole_fields(doc);
+            e.undo.push(rejected);
             assert_eq!(lists(&e), ["⟨One\t1", "Two\t1", "⟩"]);
         }
     }

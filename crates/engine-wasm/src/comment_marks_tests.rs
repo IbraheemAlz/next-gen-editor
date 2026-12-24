@@ -41,13 +41,16 @@ fn comment(e: &mut Engine, paragraph: u32) {
     apply(e, comment);
 }
 
-fn letter(e: &mut Engine, paragraph: u32, offset: u32) {
-    let at = bpos_top(paragraph, offset);
+fn click(e: &mut Engine, at: BridgeLogicalPos) {
     let range = BridgeLogicalRange {
         start: at.clone(),
         end: at.clone(),
     };
     apply(e, Command::SetSelection { range, caret: at });
+}
+
+fn letter(e: &mut Engine, paragraph: u32, offset: u32) {
+    click(e, bpos_top(paragraph, offset));
     let text = "x".into();
     apply(e, Command::InsertText { at: None, text });
 }
@@ -87,8 +90,8 @@ fn a_letter_reads_the_comments_of_its_page() {
         let (before, moved) = read(&mut e, posted);
         assert!(moved.is_some());
         /* A paragraph more on the first page moves the numbers of all. */
-        let at = Some(bpos_top(0, 4));
-        apply(&mut e, Command::SplitParagraph { at });
+        click(&mut e, bpos_top(0, 4));
+        apply(&mut e, Command::SplitParagraph { at: None });
         let (split, _) = read(&mut e, posted);
         [behind, before, split]
     };

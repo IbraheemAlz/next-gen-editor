@@ -391,7 +391,7 @@ fn a_layout_made_from_the_last_one_is_the_one_made_in_full() {
 
 #[test]
 fn a_band_made_from_the_last_one_is_the_one_made_in_full() {
-    for seed in more(&[5]) {
+    for seed in more(&[5, 3]) {
         run(seed, 30, 16, With::EVERYTHING, 700.0);
     }
     nothing_was_lost();
@@ -442,7 +442,7 @@ fn aligned_pages_are_laid_out_as_in_full() {
 /// every edit.
 #[test]
 fn a_review_view_made_from_the_last_one_is_the_one_made_in_full() {
-    for seed in more(&[6]) {
+    for seed in more(&[2, 4]) {
         let mut rng = Rng::new(seed);
         let doc = varied_document(&mut rng, 30, With::default());
         let mut twins = Twins::new(doc, 1.0e9);
@@ -474,6 +474,34 @@ fn a_review_view_made_from_the_last_one_is_the_one_made_in_full() {
         }
     }
     nothing_was_lost();
+}
+
+/// The first change of a document gives its page a bar; the other pages stay as
+/// they are.
+#[test]
+fn the_first_tracked_letter_lays_out_its_own_page() {
+    let text = "many words that fill a line of the page ".repeat(12);
+    let doc = DocumentTree::from_paragraphs((0..90).map(|_| text.clone()));
+    let mut twins = Twins::new(doc, 1.0e9);
+    let at = bpos_top(60, 4);
+    for cmd in [
+        Command::ToggleTrackChanges { enabled: true },
+        select(at.clone(), at),
+    ] {
+        twins.apply(&cmd, "a click");
+    }
+    for cmd in [type_text("a"), Command::Undo, Command::Redo] {
+        let before = tally();
+        twins.apply(&cmd, &format!("{cmd:?}"));
+        let after = tally();
+        let pages = after.pages - before.pages;
+        let fresh = after.fresh_pages - before.fresh_pages;
+        assert_eq!(after.lost, 0, "{cmd:?}");
+        assert!(
+            pages > 12 && (1..=3).contains(&fresh),
+            "{cmd:?}: {fresh} of {pages}"
+        );
+    }
 }
 
 /// Issue #1148 — and costs its own pages, wherever the document has changes.

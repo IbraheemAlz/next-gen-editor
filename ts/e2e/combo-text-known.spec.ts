@@ -176,8 +176,8 @@ test.fixme('Tab over several selected paragraphs indents them (#1109)', async ({
     await openBody(page, para('one') + para('two') + para('three'));
     await keys('Shift+ArrowDown', 'Shift+End', 'Tab')(page);
     expect((await said(page)).document).toEqual([
-        'P(ind=start:720): "one"',
-        'P(ind=start:720): "two"',
+        'P(ind=left:720): "one"',
+        'P(ind=left:720): "two"',
         'P: "three"',
     ]);
 });

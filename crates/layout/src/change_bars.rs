@@ -46,9 +46,15 @@ pub fn mark_changed_lines(page: &mut PageBox, style: ChangeBarStyle) {
         let rects = lines.bars().into_iter();
         bars.extend(rects.map(|(top, bottom)| (x, top, width, bottom - top)));
     }
-    page.decor.change_bars = ChangeBars {
-        color: style.color,
-        bars,
+    /* The first change of a document gives its page a bar and leaves the others
+    as they are. */
+    page.decor.change_bars = if bars.is_empty() {
+        ChangeBars::default()
+    } else {
+        ChangeBars {
+            color: style.color,
+            bars,
+        }
     };
 }
 
