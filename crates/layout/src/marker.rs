@@ -153,6 +153,7 @@ impl ShapedMarker {
                 },
                 baseline: first.baseline,
                 height: first.height,
+                spare: first.spare,
                 ..self.line
             },
             text: self.text,

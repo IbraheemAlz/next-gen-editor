@@ -5404,6 +5404,7 @@ mod tests {
                     origin: Point { x: -20.0, y: 0.0 },
                     baseline: 14.0,
                     height: 26.0,
+                    spare: 0.0,
                     width: 10.0,
                     runs: vec![run].into(),
                     alignment: Alignment::Start,

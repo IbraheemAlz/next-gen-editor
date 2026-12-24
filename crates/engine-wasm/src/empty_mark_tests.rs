@@ -185,7 +185,7 @@ fn exact_line_spacing_ignores_the_mark() {
     for mark in [sized(4.0), sized(48.0)] {
         let mut p = empty_with(Some(mark));
         p.props.line_height = Some(engine::LineHeight::Exact { twips: 240 });
-        assert_eq!(line(&middle_box(p)), (12.0, 12.0));
+        assert_close(line(&middle_box(p)), (0.8 * 12.0, 12.0));
     }
 }
 

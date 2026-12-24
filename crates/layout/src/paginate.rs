@@ -1575,7 +1575,7 @@ impl<'r> Paginator<'r> {
         }
 
         let remaining = self.body_budget();
-        let block_height = block.size().height;
+        let block_height = block.needs();
 
         /* Paragraphs always run through the line-fitter: issue #80
         reserves note-band space PER LINE (the reference line must fit
@@ -2679,7 +2679,7 @@ impl<'r> Paginator<'r> {
         if items.len() == n_items
             && let Some(last) = items.last_mut()
         {
-            last.bottom += para.closing_room();
+            last.bottom += closing_below_last(&para);
         }
         let fresh = self.cur_blocks.is_empty();
         let mut plan = self.fit_items(&items, remaining, fresh);
@@ -3730,7 +3730,7 @@ fn split_note_blocks(
         tail_first = idx as u32;
         /* Issue #857 — a hidden paragraph stays with the text above it, also
         where that text's space-after ends below the budget. */
-        if c.is_collapsed() || y + c.size().height <= budget {
+        if c.is_collapsed() || y + c.needs() <= budget {
             place_in_slice(&mut head, c, &mut at, y, after);
             tail_first = idx as u32 + 1;
             continue;
@@ -4003,7 +4003,7 @@ fn band_flow_items(lines: &[LineBox], limit: f32) -> FlowItems {
         if !starts_item(i)
             && let (Some(item), Some(end)) = (items.last_mut(), ends.last_mut())
         {
-            item.bottom = item.bottom.max(l.origin.y + l.height);
+            item.bottom = item.bottom.max(l.origin.y + l.needs());
             item.anchors.extend(anchors_on_line(l));
             *end = i + 1;
             i += 1;
@@ -4015,7 +4015,7 @@ fn band_flow_items(lines: &[LineBox], limit: f32) -> FlowItems {
             break;
         }
         items.push(FlowItem {
-            bottom: l.origin.y + l.height,
+            bottom: l.origin.y + l.needs(),
             anchors: anchors_on_line(l),
         });
         ends.push(i + 1);
@@ -4155,19 +4155,29 @@ pub fn split_paragraph_at_line(
     /* Issues #648 / #823 — the last line of a bordered paragraph also needs
     the room that closes the box; a cut before it leaves the box open. */
     let last = para.lines.len() - 1;
-    let closing = |i: usize| if i == last { para.closing_room() } else { 0.0 };
+    let closing = |i: usize| match i == last {
+        true => closing_below_last(para),
+        false => 0.0,
+    };
     /* Find the split index — the first line whose bottom edge exceeds
-    `budget`. Lines stack top-to-bottom; a line's bottom is
-    `origin.y + height`. Not even the first line fitting gives a `None`
+    `budget`. Lines stack top-to-bottom; what a line needs ends at
+    `origin.y + needs()`. Not even the first line fitting gives a `None`
     head (the caller flushes and retries); everything fitting a `None`
     tail. */
     let split_idx = para
         .lines
         .iter()
         .enumerate()
-        .position(|(i, line)| line.origin.y + line.height + closing(i) > budget)
+        .position(|(i, line)| line.origin.y + line.needs() + closing(i) > budget)
         .unwrap_or(para.lines.len());
     split_paragraph_owned(para.clone(), split_idx)
+}
+
+/// What a paragraph takes below what its last line needs before its box is
+/// closed: the closing border, and the space of the line spacing above it.
+fn closing_below_last(para: &ParagraphBox) -> f32 {
+    let spare = para.lines.last().map_or(0.0, |line| line.spare);
+    spare - para.hangs() + para.closing_room()
 }
 
 /// Issue #94 — the `before` gap stored on a block (tables carry none:
@@ -4400,6 +4410,7 @@ mod tests {
                 },
                 baseline: line_height * 0.8,
                 height: line_height,
+                spare: 0.0,
                 width: 200.0,
                 runs: Default::default(),
                 alignment: text_pipeline::Alignment::Start,
@@ -4729,6 +4740,7 @@ mod tests {
                 origin: Point { x: 0.0, y: 0.0 },
                 baseline: line_height * 0.8,
                 height: line_height,
+                spare: 0.0,
                 width: 200.0,
                 runs: Default::default(),
                 alignment: text_pipeline::Alignment::Start,

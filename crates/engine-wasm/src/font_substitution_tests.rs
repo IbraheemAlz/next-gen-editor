@@ -449,4 +449,4 @@ fn the_substitution_fixture_lays_out_in_its_substitutes() {
 }
 
 /// Recorded on this change via `--nocapture` (issue #329).
-const PINNED_SUBSTITUTION_FIXTURE: u64 = 0x2b50961476972aa6;
+const PINNED_SUBSTITUTION_FIXTURE: u64 = 0x3dd845bfc126fe06;

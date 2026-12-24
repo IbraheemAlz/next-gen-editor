@@ -197,12 +197,12 @@ fn word_default_theme_names_reach_layout_and_substitute() {
 /// one size, so the separately formatted full stop now shapes in the same
 /// buffer as the Latin words before it and takes Amiri's Latin full stop
 /// (the face's contextual form) instead of the script-less one.
-const PINNED_THEME_LOADED_FACES: u64 = 0xc6b3f6319baf5995;
-const PINNED_THEME_LOADED_FACES_NO_THEME: u64 = 0x81ce1e038b783783;
+const PINNED_THEME_LOADED_FACES: u64 = 0x369af333dd142bf4;
+const PINNED_THEME_LOADED_FACES_NO_THEME: u64 = 0x7ea6639727483c05;
 /// Issue #329 — `0x076c0f0f592c8182` (the theme-less geometry) before the
 /// Arabic substitution rows, `0x4df3a5a67d4aaeba` with them under the
 /// configured pitch; Word's font-derived pitch moves it again.
 /// Issue #701 moved it (from `0x877c438e4a983cfe`) for the reason the
 /// theme-less pin moved: the full stop after `Accent two and soft text`
 /// shapes with the words before it.
-const PINNED_THEME_WORD_DEFAULT: u64 = 0x1a992d67907d00c9;
+const PINNED_THEME_WORD_DEFAULT: u64 = 0x7663a2720a26ba04;

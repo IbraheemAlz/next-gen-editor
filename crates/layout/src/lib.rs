@@ -30,6 +30,7 @@ mod justify_space_tests;
 #[cfg(test)]
 mod line_compose_tests;
 mod line_fill;
+mod line_pitch;
 mod line_runs;
 #[cfg(test)]
 mod line_width_tests;

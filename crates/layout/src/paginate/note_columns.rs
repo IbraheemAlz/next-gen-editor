@@ -171,7 +171,7 @@ impl<'r> Paginator<'r> {
         let mut set = self
             .least_columns(&text, room)
             .unwrap_or_else(|| self.fill_columns(&text, room));
-        let below = set.bottom;
+        let below = column_balance::deepest_bottom(&set.blocks);
         for mut block in set.rest {
             let Point { x, y } = block.origin();
             block.set_origin(Point { x, y: y + below });

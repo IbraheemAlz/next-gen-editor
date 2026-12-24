@@ -16,8 +16,8 @@ use crate::paragraph::{
 const MULTIPLE: f32 = 278.0 / 240.0;
 
 /// The height of the one line `text` makes, its pictures `picture` high, and
-/// the height of a single line of the 12 px paragraph mark's face.
-fn line_height(text: &str, picture: f32) -> (f32, f32, f32) {
+/// the height of a single line of its 12 px text.
+fn line_height(text: &str, picture: f32) -> (f32, f32) {
     let bytes = include_bytes!("../../../ts/fonts/LiberationSans-Regular.ttf");
     let font = LoadedFont::parse("latin".into(), bytes.to_vec()).expect("font");
     let (ascent, descent) = font.line_metrics().scaled(12.0);
@@ -76,21 +76,23 @@ fn line_height(text: &str, picture: f32) -> (f32, f32, f32) {
         hyphenation: None,
     });
     assert_eq!(para.lines.len(), 1);
-    (para.lines[0].height, ascent + descent, descent)
+    (para.lines[0].height, ascent + descent)
 }
 
+/// Alone on its line it has nothing below the baseline but the extra space.
 #[test]
-fn a_picture_takes_its_own_height_and_the_text_below_the_baseline() {
-    let (height, _, descent) = line_height("\u{FFFC}", 170.08);
-    assert!((height - (170.08 + descent)).abs() < 0.01, "{height}");
+fn a_picture_takes_its_own_height_and_the_extra_space_of_its_size() {
+    let (height, single) = line_height("\u{FFFC}", 170.08);
+    let extra = single * (MULTIPLE - 1.0);
+    assert!((height - (170.08 + extra)).abs() < 0.01, "{height}");
     /* Word's page: 180.5 pt from one chart to the next, 8 of them after it. */
-    assert!((height + 8.0 - 180.5).abs() < 0.6, "{height}");
+    assert!((height + 8.0 - 180.5).abs() < 0.3, "{height}");
 }
 
 #[test]
 fn a_picture_lower_than_the_text_leaves_the_line_as_it_is() {
-    let (text, single, _) = line_height("ab", 0.0);
+    let (text, single) = line_height("ab", 0.0);
     assert!((text - single * MULTIPLE).abs() < 0.01);
-    let (both, ..) = line_height("a\u{FFFC}b", 6.0);
+    let (both, _) = line_height("a\u{FFFC}b", 6.0);
     assert!((both - text).abs() < 0.01, "{both} != {text}");
 }

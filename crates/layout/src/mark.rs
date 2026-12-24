@@ -22,7 +22,7 @@
 //! **The pitch rule.** The nominal pitch a caller resolves is the floor
 //! every line of text gets — a document-wide value standing for one line
 //! of the document's DEFAULT run style (the `base` span); a line of text
-//! grows past it only by its glyph envelope (`line_extents`). A mark
+//! grows past it only by its glyph envelope ([`crate::line_pitch`]). A mark
 //! SMALLER than the default scales that floor down with it — by the ratio
 //! of the two faces' single-line metrics ([`mark_line_ratio`]), which is
 //! how much shorter Word makes the mark's line than a default one. A

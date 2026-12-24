@@ -21,6 +21,7 @@ fn blank_line(origin: Point, width: f32, source_start: u32) -> LineBox {
         origin,
         baseline: 8.0,
         height: 10.0,
+        spare: 0.0,
         width,
         runs: Vec::new().into(),
         alignment: text_pipeline::Alignment::Start,

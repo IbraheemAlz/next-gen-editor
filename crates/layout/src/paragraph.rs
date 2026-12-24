@@ -18,6 +18,7 @@ use crate::break_rules::{BreakRules, is_justify_space};
 use crate::check_box;
 use crate::glyph_fallback::{GapContext, ShapedText, fill_gaps, needs_filling};
 use crate::line_fill::{ComposedLine, LineFiller, LineFit, blank_lead};
+use crate::line_pitch::LineRoom;
 use crate::marker::{ListMarker, MarkerLead, ShapedMarker};
 use crate::probe::Probe;
 use crate::tabs::{LineFrame, PlacedTab, TabRules};
@@ -408,7 +409,7 @@ pub struct ParagraphConfig<'a> {
 /// configured pitch): a line's single height is the largest
 /// `ascent + line gap` plus the largest `descent` among its runs' faces
 /// (each run's [`VisualRun::metrics_font`], else its own face), at the
-/// run's size.
+/// run's size. What a line makes of it is [`crate::line_pitch`]'s rule.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FontLinePitch {
     /// `lineRule="auto"` multiple (`w:line / 240`); `1.0` is single.
@@ -417,10 +418,8 @@ pub struct FontLinePitch {
     pub at_least: f32,
     /// `(ascent + line gap, descent)` in layout px of one line in the
     /// paragraph MARK's face at its size: what sizes a line with no text
-    /// run — an empty paragraph, a doubled soft break — and, issue #463,
-    /// what the paragraph's LAST line holds besides its text (Word sizes
-    /// the last line by the pilcrow too, so a smaller mark never props it
-    /// up past its text and a larger one raises it).
+    /// run: an empty paragraph, a doubled soft break. A line with text never
+    /// follows the mark ([`crate::line_pitch`]).
     pub empty: (f32, f32),
 }
 
@@ -531,7 +530,6 @@ fn layout_paragraph_in(
     let mut y = 0.0_f32;
     /* How far the first line's text stands behind the line's start. */
     let mut first_lead = 0.0_f32;
-    let last_line = composed.len().saturating_sub(1);
     for (i, composed) in composed.into_iter().enumerate() {
         let ComposedLine {
             mut line,
@@ -544,15 +542,8 @@ fn layout_paragraph_in(
         if i == 0 {
             first_lead = lead;
         }
-        let (ascent, descent) = line_extents(
-            &line,
-            number.as_ref().filter(|_| i == 0).map(|n| &n.line),
-            cfg.fonts,
-            cfg.line_height,
-            cfg.line_height_exact,
-            cfg.font_line.as_ref(),
-            i == last_line && ends_paragraph,
-        );
+        let on_it = number.as_ref().filter(|_| i == 0).map(|n| &n.line);
+        LineRoom::of(&cfg, &line, on_it).give(&mut line);
         /* First-line indent / hanging: hanging shifts the first line *back*
         toward the leading edge; firstLine shifts it *forward* into the body.
         Both already in layout px. Subsequent lines — soft-wrapped OR forced
@@ -583,8 +574,6 @@ fn layout_paragraph_in(
             x: left + first_line_origin_shift + inner_origin,
             y,
         };
-        line.baseline = ascent;
-        line.height = ascent + descent;
         y += line.height;
         lines.push(line);
         /* `trailing_off` participates only by shrinking `content_width`. */
@@ -622,6 +611,7 @@ fn layout_paragraph_in(
             origin: Point::default(),
             baseline,
             height,
+            spare: 0.0,
             width: 0.0,
             runs: Default::default(),
             alignment: cfg.alignment,
@@ -635,24 +625,12 @@ fn layout_paragraph_in(
         /* Issue #329 — under the font-derived pitch the empty line takes
         the paragraph mark's face (`FontLinePitch::empty`). */
         let number_line = number.as_ref().map(|n| &n.line);
-        if let Some(pitch) = cfg.font_line.as_ref()
-            && !cfg.line_height_exact
-        {
-            let (a, d) = font_line_extents(&line, number_line, cfg.fonts, pitch, true);
-            line.baseline = a;
-            line.height = a + d;
+        if cfg.font_line.is_some() || cfg.line_height_exact {
+            LineRoom::of(&cfg, &line, number_line).give(&mut line);
         } else if let Some(number) = number_line {
-            let (a, d) = line_extents(
-                number,
-                None,
-                cfg.fonts,
-                cfg.line_height,
-                cfg.line_height_exact,
-                None,
-                true,
-            );
-            let descent = (line.height - line.baseline).max(d);
-            line.baseline = line.baseline.max(a);
+            let room = LineRoom::of(&cfg, number, None);
+            let descent = (line.height - line.baseline).max(room.descent);
+            line.baseline = line.baseline.max(room.ascent);
             line.height = line.baseline + descent;
         }
         let frame = widths.frame(first_line_index);
@@ -1017,8 +995,7 @@ fn compose_band(
     }
     let last_in_band = band.len() - 1;
     let band_lead = band[0].0.lead;
-    let mut ascent = 0.0_f32;
-    let mut descent = 0.0_f32;
+    let mut room = LineRoom::default();
     let mut laid: Vec<LineBox> = Vec::with_capacity(band.len());
     for (k, (composed, si, seg)) in band.into_iter().enumerate() {
         let ComposedLine {
@@ -1033,17 +1010,7 @@ fn compose_band(
         if cfg.alignment == Alignment::Justify && !paragraph_last {
             justify_ended_line(&mut line, broke, width - lead, cfg, last_tab);
         }
-        let (a, d) = line_extents(
-            &line,
-            number.filter(|_| k == 0),
-            cfg.fonts,
-            cfg.line_height,
-            cfg.line_height_exact,
-            cfg.font_line.as_ref(),
-            paragraph_last,
-        );
-        ascent = ascent.max(a);
-        descent = descent.max(d);
+        room = room.beside(LineRoom::of(cfg, &line, number.filter(|_| k == 0)));
         /* Issue #702 / #808 — see `layout_paragraph`. */
         let hang = hanging_advance(&line, cfg.text, broke, width);
         let inner = text_origin_x(&line, lead, hang, width, cfg.base_direction);
@@ -1058,14 +1025,13 @@ fn compose_band(
         laid.push(line);
     }
     for line in &mut laid {
-        line.baseline = ascent;
-        line.height = ascent + descent;
+        room.give(line);
     }
     Some(Band {
         lines: laid,
         lead: band_lead,
         all,
-        height: ascent + descent,
+        height: room.height(),
         soft_idx,
         start,
     })
@@ -1118,197 +1084,6 @@ fn compose_fragment(
         ));
     }
     lines
-}
-
-/// Compute one line's `(ascent, descent)` — the line box's height split at
-/// the baseline. The configured `line_height` is the author's target
-/// (the `<w:spacing w:line>`-equivalent at the engine boundary, matching
-/// Word's `lineRule="auto"`): the line box matches it, with the baseline
-/// placed so font ascender / descender fit inside.
-///
-/// Naskh fonts (Amiri, Noto Naskh) ship intrinsic ascent + descent of
-/// 2-3× the em size to leave room for tashkeel + verse marks. Before the
-/// original fix the layer used the raw font metrics directly — a 24 pt
-/// Amiri paragraph rendered at ~70 CSS px per line instead of the
-/// configured 36 pt, blowing the page out vertically.
-///
-/// Policy (mirrors Word's default Auto rule, with a floor for huge runs):
-/// - The line box is **at least** `line_height` tall, with baseline at
-///   `0.82 × line_height` from the top when font metrics fit inside.
-/// - When a run's resolved font envelope (`max ascent + max descent`)
-///   exceeds `line_height` — e.g. a 300 pt font in a 36 pt paragraph
-///   — the line **expands to fit the envelope** instead of clipping
-///   into the top margin or overlapping the next line. The baseline
-///   sits at the run's max ascent so the glyph never crosses the line's
-///   top edge.
-/// - If `line_height` is zero (defensive), fall back to font metrics.
-/// - Phase 7 inline images grow the line above `line_height` when an
-///   image's height exceeds the box.
-///
-/// Closes Issue #22 symptoms (1) and (2): top-padding clip + overlapping
-/// line wrap on massive `font_size`.
-///
-/// `number` is the list item's on this line: the line is as high as the
-/// bigger of the two (issue #886).
-fn line_extents(
-    line: &LineBox,
-    number: Option<&LineBox>,
-    fonts: &FontStack,
-    line_height: f32,
-    exact: bool,
-    font_line: Option<&FontLinePitch>,
-    last: bool,
-) -> (f32, f32) {
-    if let Some(pitch) = font_line
-        && !exact
-    {
-        return font_line_extents(line, number, fonts, pitch, last);
-    }
-    let mut font_ascent = 0.0_f32;
-    let mut font_descent = 0.0_f32;
-    let mut inline_image_h = 0.0_f32;
-    for run in line.runs.iter().chain(number.iter().flat_map(|n| &n.runs)) {
-        if let Some(face) = fonts.face(&run.font) {
-            let m = face.metrics(run.attrs.px_size);
-            font_ascent = font_ascent.max(m.ascent);
-            font_descent = font_descent.max(m.descent.abs());
-        }
-        if let Some(math) = &run.math {
-            font_ascent = font_ascent.max(math.ascent);
-            font_descent = font_descent.max(math.descent);
-        }
-        /* Phase 7 — inline images can grow the line beyond `line_height`. */
-        for g in &run.glyphs {
-            if g.inline_picture.is_some() {
-                inline_image_h = inline_image_h.max(g.inline_object_height);
-            }
-        }
-    }
-
-    /* Defensive fallback: callers pass `cfg.line_height * scale` which is
-    always > 0 in production, but if it slipped to 0, use font metrics. */
-    if line_height <= 0.0 {
-        if font_ascent + font_descent <= 0.0 {
-            return (0.0, 0.0);
-        }
-        return (font_ascent.max(inline_image_h), font_descent);
-    }
-
-    /* Issue #22 — the line must accommodate the tallest glyph in any
-    of its runs. When `font_ascent + font_descent > line_height` the
-    `line_height` target alone clips the glyph into the previous line
-    or the top margin. Take the max so the line box grows under massive
-    font sizes; small sizes stay on the original Auto path. */
-    /* Issue #25 — Word "Exactly" spacing: the line box is precisely
-    `line_height` tall; tall glyphs and inline images clip into the band
-    instead of growing it. Baseline keeps the 82% rule so text inside
-    the band sits consistently. */
-    if exact {
-        let ascent = line_height * 0.82;
-        return (ascent, line_height - ascent);
-    }
-
-    let glyph_envelope = font_ascent + font_descent;
-    let inline_floor = inline_image_h + line_height * 0.18;
-    let total = line_height.max(glyph_envelope).max(inline_floor);
-
-    if glyph_envelope > line_height {
-        /* Big glyph — baseline at the run's actual ascent so the top of
-        the glyph aligns with the line box top. Descender fills the
-        remainder; if the total grew further (inline image floor),
-        the slack goes to the descent band. */
-        let ascent = font_ascent.max(inline_image_h);
-        let descent = (total - ascent).max(font_descent);
-        return (ascent, descent);
-    }
-
-    /* Small glyph (the original Word Auto path): baseline at 82% of the
-    line box height. */
-    let ascent = (total * 0.82).max(inline_image_h);
-    let descent = total - ascent;
-    (ascent, descent)
-}
-
-/// Issue #329 — [`line_extents`] under Word's font-derived pitch: the
-/// single height is the largest `ascent + line gap` plus the largest
-/// `descent` among the line's runs (Word's rule, `text_pipeline::
-/// LineMetrics`; a run's [`VisualRun::metrics_font`] stands in for its
-/// face); a line with no text run takes [`FontLinePitch::empty`]. Issue #463 — the paragraph's `last`
-/// line also holds the paragraph mark ([`FontLinePitch::empty`] folded
-/// into the maxima, as Word sizes it), and nothing else floors a line:
-/// no document default, so 8 pt text gets an 8 pt line. The line is
-/// `multiple ×` that, at least [`FontLinePitch::at_least`], and the extra
-/// (or missing) space goes ABOVE the text, as in Word: the baseline sits
-/// one descent above the line's bottom. Issue #932 — a picture stands on the
-/// baseline and gets the room it needs, no more: line spacing stretches the
-/// text of a line, not the pictures in it (measured on Word's pages: a
-/// 170 pt chart in 278/240 lines takes 173 pt, not 200).
-///
-/// `number` is the list item's on this line. Its faces count like the text's
-/// (issue #886).
-fn font_line_extents(
-    line: &LineBox,
-    number: Option<&LineBox>,
-    fonts: &FontStack,
-    pitch: &FontLinePitch,
-    last: bool,
-) -> (f32, f32) {
-    let mut raised: Vec<(f32, f32, f32)> = Vec::new();
-    let bigger = |x: (f32, f32), y: (f32, f32)| (x.0.max(y.0), x.1.max(y.1));
-    let mut of_faces = |line: &LineBox| {
-        let mut most: Option<(f32, f32)> = None;
-        for run in &line.runs {
-            let face = run
-                .metrics_font
-                .as_deref()
-                .and_then(|id| fonts.face(id))
-                .or_else(|| fonts.face(&run.font));
-            if let Some(face) = face
-                && run.glyphs.iter().any(|g| g.inline_picture.is_none())
-            {
-                let (a, d) = face.line_metrics().scaled(run.attrs.px_size);
-                most = Some(most.map_or((a, d), |m| bigger(m, (a, d))));
-                if run.attrs.fx.raise_px != 0.0 {
-                    raised.push((a, d, run.attrs.fx.raise_px));
-                }
-            }
-        }
-        most
-    };
-    let text = of_faces(line);
-    let number = number.and_then(&mut of_faces);
-    let mark = (last || text.is_none()).then_some(pitch.empty);
-    let (mut ascent, mut descent) = [text, number, mark]
-        .into_iter()
-        .flatten()
-        .fold((0.0, 0.0), bigger);
-    let mut inline_image_h = 0.0_f32;
-    for run in &line.runs {
-        /* Issue #858 — a formula stands on the baseline like one letter. */
-        if let Some(math) = &run.math {
-            ascent = ascent.max(math.ascent);
-            descent = descent.max(math.descent);
-        }
-        for g in &run.glyphs {
-            if g.inline_picture.is_some() {
-                inline_image_h = inline_image_h.max(g.inline_object_height);
-            }
-        }
-    }
-    let single = ascent + descent;
-    /* Issue #855 — a raised or lowered run makes room on top of that. */
-    let (above, below) = crate::char_fx::growth(&raised, (ascent, descent));
-    let picture = if inline_image_h > 0.0 {
-        inline_image_h + descent + below
-    } else {
-        0.0
-    };
-    let total = (single * pitch.multiple + above + below)
-        .max(picture)
-        .max(pitch.at_least)
-        .max(0.0);
-    let line_ascent = (total - descent - below).max(0.0);
-    (line_ascent, total - line_ascent)
 }
 
 /// Leading-edge offset applied to one line for `<w:ind w:firstLine>` /
@@ -2512,6 +2287,7 @@ pub(crate) fn build_line(
         origin: Point::default(),
         baseline: 0.0,
         height: 0.0,
+        spare: 0.0,
         runs: runs.into(),
         alignment: cfg.alignment,
         /* The line's source offset — load-bearing when the range is empty
@@ -3585,6 +3361,7 @@ mod tests {
             origin: Point::default(),
             baseline: 0.0,
             height: 0.0,
+            spare: 0.0,
             width: 0.0,
             runs: runs.into(),
             alignment: Alignment::Start,
@@ -4203,8 +3980,8 @@ mod tests {
     /// A line is as tall as its face says under Word's rule — Liberation
     /// Sans (Arial's metrics): 1.149 em, its 67-unit external leading above
     /// the ascent — never the configured `line_height`; a multiple scales
-    /// it with the extra space above the text (the baseline stays one
-    /// descent above the line's bottom); `atLeast` floors it.
+    /// it, the baseline stays where it is ([`crate::line_pitch`]);
+    /// `atLeast` floors it.
     #[test]
     fn font_pitch_takes_the_line_height_from_the_face() {
         let fonts = substitution_stack();
@@ -4230,10 +4007,8 @@ mod tests {
         );
         let d = &double.lines[0];
         assert!((d.height - 2.0 * l.height).abs() < 1e-3);
-        assert!(
-            (d.baseline - (d.height - descent)).abs() < 1e-3,
-            "extra space above"
-        );
+        assert!((d.baseline - ascent).abs() < 1e-3, "extra space below");
+        assert!((d.spare - l.height).abs() < 1e-3, "{}", d.spare);
 
         let floored = pitch_layout(
             &fonts,

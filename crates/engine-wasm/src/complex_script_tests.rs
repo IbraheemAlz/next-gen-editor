@@ -158,7 +158,7 @@ fn a_run_is_laid_out_in_the_size_its_mark_names() {
 /// trailing space no longer wraps (the space hangs past the margin); was
 /// `0x8a3f12e0281b9b45`. Issue #852 — the unmarked runs are 11 pt all through,
 /// their Arabic was 14 and 16 pt; was `0xbddff9adca74e1af`.
-const PINNED_CS_SIZE: u64 = 0x2ab54db8bbdd43a5;
+const PINNED_CS_SIZE: u64 = 0x549e3279a98eea10;
 
 /// The old single slot let `w:szCs` win: the same paragraph with BOTH
 /// sizes at 14 pt needs more room — the twin split is what moves the
