@@ -19,6 +19,7 @@
 
 use super::*;
 use core::cmp::Ordering;
+use line_columns::TablesBeside;
 
 /// The steps down to a table.
 type TableKey = Vec<(u32, u32, u32)>;
@@ -176,24 +177,31 @@ pub(super) fn next_line<'a>(
     };
     let stays = (geom.iter().zip(&reachable))
         .any(|(l, ok)| (!cur_reachable || *ok) && own(l) && is_ahead(l));
-    let mut best: Option<&LineGeom> = None;
-    for (line, ok) in geom.iter().zip(&reachable) {
-        if (cur_reachable && !ok) || !is_ahead(line) {
-            continue;
+    let tables = TablesBeside::of(geom);
+    let nearest = |all: bool| {
+        let mut best: Option<&LineGeom> = None;
+        for (line, ok) in geom.iter().zip(&reachable) {
+            if (cur_reachable && !ok) || !is_ahead(line) {
+                continue;
+            }
+            if (stays && !own(line)) || !line.column.opens_at(x(line), &cur.column) {
+                continue;
+            }
+            if !all && tables.part_from(line, x(line)) {
+                continue;
+            }
+            let nearer = best.is_none_or(|b| match on_the_way(line, b, going_up) {
+                Ordering::Less => true,
+                Ordering::Equal => x_distance_to_line(line, x(line)) < x_distance_to_line(b, x(b)),
+                Ordering::Greater => false,
+            });
+            if nearer {
+                best = Some(line);
+            }
         }
-        if (stays && !own(line)) || !line.column.opens_at(x(line), &cur.column) {
-            continue;
-        }
-        let nearer = best.is_none_or(|b| match on_the_way(line, b, going_up) {
-            Ordering::Less => true,
-            Ordering::Equal => x_distance_to_line(line, x(line)) < x_distance_to_line(b, x(b)),
-            Ordering::Greater => false,
-        });
-        if nearer {
-            best = Some(line);
-        }
-    }
-    best
+        best
+    };
+    nearest(false).or_else(|| nearest(true))
 }
 
 /// [`next_line`], and the way out of a table when nothing is found from
@@ -227,7 +235,9 @@ fn table_exit_line<'a>(
     };
     let in_cell = |l: &LineGeom| matches!(l.path.steps.get(1), Some(BridgePathStep::Cell { .. }));
     let t_idx = block_idx(cur_line)?;
-    if !in_cell(cur_line) {
+    /* Issue #185 — behind a table beside the text comes the text above it:
+    the caret would go round and round. */
+    if !in_cell(cur_line) || cur_line.column.beside.is_some() {
         return None;
     }
     geom.iter()
