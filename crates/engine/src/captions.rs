@@ -500,11 +500,7 @@ impl DocumentTree {
     }
 
     /// `self` with `f` applied to the paragraph at `path`.
-    pub(crate) fn with_paragraph(
-        &self,
-        path: &BlockPath,
-        f: impl FnOnce(&mut Paragraph),
-    ) -> Option<Self> {
+    pub fn with_paragraph(&self, path: &BlockPath, f: impl FnOnce(&mut Paragraph)) -> Option<Self> {
         let mut blocks = self.blocks.clone();
         mutate_paragraph_in_top(&mut blocks, path, f)?;
         Some(self.with_blocks(blocks))

@@ -1,0 +1,227 @@
+//! Issues #1055 / #140 — page numbers in body text where showing them is
+//! more than a swap: in a paragraph over a page break, where the value takes
+//! another line than the stored one, beside a float.
+
+use super::shared_page_tests::{INCH, LETTER, apply, at_scale_1, sect};
+use super::*;
+use format_docx::test_fixtures::settings_docx;
+
+fn words(n: usize) -> String {
+    let word = |i: usize| format!("word{i:03}");
+    (0..n).map(word).collect::<Vec<_>>().join(" ")
+}
+
+fn run(text: &str) -> String {
+    format!("<w:r><w:t xml:space=\"preserve\">{text}</w:t></w:r>")
+}
+
+/// A field of `code` that stores `stored`.
+fn field(code: &str, stored: &str) -> String {
+    format!(
+        "<w:fldSimple w:instr=\"{code}\">{}</w:fldSimple>",
+        run(stored)
+    )
+}
+
+fn paragraph(content: &[String]) -> String {
+    format!("<w:p>{}</w:p>", content.concat())
+}
+
+fn open(body: &str) -> Engine {
+    let mut e = at_scale_1(DocumentTree::from_text(""));
+    apply(
+        &mut e,
+        Command::OpenDocument {
+            bytes: settings_docx(body, &sect("", LETTER, INCH, ""), "", ""),
+            format: DocFormat::Docx,
+            name: Some("live.docx".into()),
+            defaults: None,
+            limits: None,
+            password: None,
+        },
+    );
+    e
+}
+
+/// What `pb` paints, line by line.
+fn painted_lines(pb: &ParagraphBox, source: &engine::Paragraph) -> Vec<String> {
+    let of_run = |run: &layout::VisualRun| match &run.reads_as {
+        Some(layout::ReadsAs::Live(live)) => live.text.clone(),
+        _ => source.text[run.source_range.start as usize..run.source_range.end as usize].to_owned(),
+    };
+    pb.lines
+        .iter()
+        .map(|line| line.runs.iter().map(of_run).collect())
+        .collect()
+}
+
+/// What every page of the screen paints of the body's paragraphs.
+fn painted(e: &Engine) -> Vec<String> {
+    let doc = e.undo.current();
+    let (pages, _, paths, info) = e.build_pages(1.0, false, None).expect("layout");
+    assert!(info.degradations.is_empty(), "{:?}", info.degradations);
+    let page = |(page, paths): (&PageBox, &Vec<EngineBlockPath>)| {
+        let mut out = String::new();
+        for (block, path) in page.blocks.iter().zip(paths) {
+            if let (LayoutBlock::Paragraph(pb), Some(sp)) = (block, doc.paragraph_at_path(path)) {
+                out += &painted_lines(pb, sp).concat();
+                out.push('\n');
+            }
+        }
+        out
+    };
+    pages.iter().zip(&paths).map(page).collect()
+}
+
+/// Every `[`…`]` in what a page paints.
+fn marked(pages: &[String]) -> Vec<Vec<&str>> {
+    let of = |page: &'_ str| -> Vec<(usize, usize)> {
+        let starts = page.match_indices('[').map(|m| m.0 + 1);
+        let ends = page.match_indices(']').map(|m| m.0);
+        starts.zip(ends).collect()
+    };
+    pages
+        .iter()
+        .map(|page| of(page).into_iter().map(|(a, b)| &page[a..b]).collect())
+        .collect()
+}
+
+fn page_field(stored: &str) -> String {
+    [run("["), field("PAGE", stored), run("] ")].concat()
+}
+
+#[test]
+fn every_part_of_a_paragraph_shows_the_number_of_its_page() {
+    let of = field("NUMPAGES", "7");
+    let long = paragraph(&[
+        run(&words(80)),
+        page_field("5"),
+        run(&words(500)),
+        page_field("5"),
+        run(&words(700)),
+        page_field("5"),
+        run("["),
+        of,
+        run("]"),
+    ]);
+    let mut e = open(&[paragraph(&[run(&words(200))]), long].concat());
+    let pages = painted(&e);
+    assert_eq!(pages.len(), 3);
+    assert_eq!(marked(&pages), [vec!["1"], vec!["2"], vec!["3", "3"]]);
+
+    /* The text of the document is what it was, and so is every place in it:
+    what stands behind a number is found where the page shows it. */
+    let stored = e.undo.current().nth_paragraph(1).expect("it").text.clone();
+    assert_eq!(stored.matches("[5]").count(), 3);
+    let (pages, _, _, _) = e.build_pages(1.0, false, None).expect("layout");
+    let part = pages[2].blocks[0].as_paragraph().expect("the last part");
+    let last = part.lines.last().expect("a line");
+    let end = last.runs.iter().map(|r| r.source_range.end).max();
+    assert_eq!(end, Some(stored.len() as u32));
+
+    /* An update stores what the pages show. */
+    apply(&mut e, Command::UpdateFields);
+    let stored = &e.undo.current().nth_paragraph(1).expect("it").text;
+    let numbers = ["[1]", "[2]", "[3] [3]"].map(|n| stored.matches(n).count());
+    assert_eq!(numbers, [1, 1, 1], "{stored}");
+}
+
+/// The stored number is short; the number of the page needs another line.
+#[test]
+fn a_longer_value_takes_the_line_it_needs() {
+    let front = "<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>".repeat(11);
+    let mut moved = 0;
+    for n in 4..40 {
+        let text = [
+            run(&"i".repeat(n)),
+            run(" "),
+            run(&words(9)),
+            page_field("1"),
+        ]
+        .concat();
+        let after = paragraph(&[run("after")]);
+        let e = open(&[front.clone(), paragraph(&[text]), after].concat());
+        let pages = painted(&e);
+        let page = pages.last().expect("a page");
+        assert!(page.contains("[12]"), "{page}");
+        let doc = e.undo.current();
+        let (pages, _, paths, _) = e.build_pages(1.0, false, None).expect("layout");
+        let last = pages.last().expect("a page");
+        let on = paths.last().expect("a page");
+        let at = EngineBlockPath::top(11);
+        let place = on.iter().position(|path| *path == at).expect("on it");
+        let pb = last.blocks[place].as_paragraph().expect("text");
+        let lines = painted_lines(pb, doc.paragraph_at_path(&at).expect("it"));
+        /* Every line keeps to the column, and the next paragraph stands
+        below the last one. */
+        for line in &pb.lines {
+            assert!(line.width <= 468.5, "{lines:?}");
+        }
+        let after = last.blocks.last().expect("the next one").as_paragraph();
+        let after = after.expect("text");
+        assert!(after.origin.y >= pb.origin.y + pb.size.height - 0.5);
+        moved += usize::from(lines.last().is_some_and(|l| l.starts_with("[12]")));
+    }
+    assert!(
+        moved > 0,
+        "one of them wraps where the stored number did not"
+    );
+}
+
+/// Typing in a document that is laid out with live values: the layout made
+/// from the last one is the one made in full.
+#[test]
+fn typing_keeps_the_values_of_the_pages() {
+    let long = |n| {
+        paragraph(&[
+            run(&words(n)),
+            page_field("9"),
+            run(&words(600)),
+            page_field("9"),
+        ])
+    };
+    let body = [
+        paragraph(&[run("first")]),
+        long(300),
+        long(500),
+        paragraph(&[run("last")]),
+    ]
+    .concat();
+    let mut e = open(&body);
+    let at = |block: u32, offset: u32| bridge::LogicalPos {
+        path: bridge::BlockPath::top(block),
+        offset,
+    };
+    for (n, (block, offset)) in [(0, 5), (1, 0), (3, 2), (2, 40), (0, 0)]
+        .into_iter()
+        .enumerate()
+    {
+        for text in ["x", " some more words that move the lines"] {
+            apply(
+                &mut e,
+                Command::InsertText {
+                    at: Some(at(block, offset)),
+                    text: text.into(),
+                },
+            );
+            e.ensure_layout_snapshot(1.0, true, None).expect("layout");
+            let screen: Vec<PageBox> = {
+                let snapshot = e.layout_snapshot.borrow();
+                snapshot.as_ref().expect("a snapshot").pages.clone()
+            };
+            let fresh = at_scale_1(e.undo.current().clone());
+            let (full, ..) = fresh.build_pages(1.0, false, None).expect("in full");
+            assert_eq!(screen.len(), full.len(), "edit {n}");
+            for (i, (a, b)) in screen.iter().zip(&full).enumerate() {
+                assert!(incremental_layout::same_page(a, b), "edit {n}, page {i}");
+            }
+        }
+    }
+    let pages = painted(&e);
+    for (i, numbers) in marked(&pages).into_iter().enumerate() {
+        assert!(
+            numbers.iter().all(|n| *n == (i + 1).to_string()),
+            "page {i}: {numbers:?}"
+        );
+    }
+}

@@ -84,6 +84,7 @@ mod incremental_layout;
 mod links;
 mod list_marker;
 /// Issue #964 — where a command that names no place acts.
+mod live_fields;
 mod live_place;
 /// Issue #506 - which media blobs still need a decoded bitmap (content
 /// fingerprints, so a re-minted key is decoded again).
@@ -813,6 +814,9 @@ struct LazyLayoutInfo {
     /// with body text. `None` — every page is final (up to the usual
     /// partial last page).
     open_from_page: Option<usize>,
+    /// Issue #1055 — values the pages ask for and do not show: the document
+    /// is laid out again with them ([`Engine::settle_live_fields`]).
+    wanted: Vec<live_fields::Wanted>,
 }
 
 thread_local! {
@@ -1560,6 +1564,8 @@ pub struct Engine {
     /// Issue #922 — what the next layout is made from (the pages of the last
     /// one are in the snapshot while that is valid).
     layout_memory: RefCell<Option<incremental_layout::LayoutMemory>>,
+    /// Issue #1055 — the blocks laid out with live values in their text.
+    live_fields: RefCell<live_fields::LiveFields>,
     /// Phase 3 (#40) — revision-keyed memo of the derived
     /// `effective_sections()` table. Sections now derive from paragraph
     /// markers by walking the block list, and the lookup sits on the
@@ -1832,6 +1838,7 @@ fn assemble_engine(
         layout_cache: new_layout_cache(),
         layout_snapshot: RefCell::new(None),
         layout_memory: RefCell::new(None),
+        live_fields: RefCell::default(),
         sections_memo: RefCell::new(None),
         detached_package: RefCell::new(None),
         active_story: StoryTarget::Body,
@@ -5626,25 +5633,16 @@ fn apply_page_decor(
 /// when every paragraph is empty.
 /// Issue #43 — post-pagination field-resolution reshape. Bands re-lay
 /// from their SOURCE part blocks (via `HeaderFooterBox::source_rid`)
-/// with each page's resolved PAGE/NUMPAGES/DATE text spliced in;
-/// whole (unsplit) body paragraphs re-lay in place when the swap keeps
-/// their line count + height (a digit-width change that would rewrap
-/// keeps the cached text instead of corrupting pagination — the
-/// accepted keep-last policy from the design review).
-#[allow(clippy::too_many_arguments)]
-fn reshape_resolved_fields(
+/// with each page's resolved PAGE/NUMPAGES/DATE text spliced in. The body:
+/// [`reshape_body_fields`].
+fn reshape_band_fields(
     page_idx: usize,
     page: &mut PageBox,
-    paths: &[EngineBlockPath],
-    doc: &DocumentTree,
-    fonts: &FontStack,
-    cfg: &RenderConfig,
-    scale: f32,
     sctx: StyleContext,
-    cache: &mut LayoutCache,
+    relay: &mut field_layout::Relay<'_>,
     story_skip: Option<(u32, bool)>,
 ) {
-    /* ---- bands ---- */
+    let doc = &relay.live.stored;
     for is_header in [true, false] {
         if story_skip == Some((page_idx as u32, is_header)) {
             continue;
@@ -5686,11 +5684,11 @@ fn reshape_resolved_fields(
         if let Some(mut new_band) = build_header_footer_box(
             &spliced,
             content_w,
-            fonts,
-            cfg,
-            scale,
+            relay.fonts,
+            relay.cfg,
+            relay.scale,
             sctx,
-            cache,
+            relay.cache,
             Some(&rid),
             None,
         ) {
@@ -5704,26 +5702,28 @@ fn reshape_resolved_fields(
             }
         }
     }
+}
 
-    /* ---- body ---- */
+/// Let the paragraphs of the body on `page` show the values of their fields
+/// ([`field_layout::reshape_placed_paragraph`]).
+fn reshape_body_fields(
+    page: &mut PageBox,
+    paths: &[EngineBlockPath],
+    sctx: StyleContext,
+    relay: &mut field_layout::Relay<'_>,
+) {
+    let doc = &relay.live.stored;
     for (block, path) in page.blocks.iter_mut().zip(paths) {
-        match block {
-            LayoutBlock::Paragraph(pb) => {
-                if let Some(source) = doc.paragraph_at_path(path) {
-                    field_layout::reshape_placed_paragraph(
-                        pb, source, fonts, cfg, scale, sctx, cache,
-                    );
-                }
+        let source = path.last_block_index().map(|i| i as usize);
+        let source = source.and_then(|i| doc.blocks.get(i));
+        match (block, source) {
+            (LayoutBlock::Paragraph(pb), Some(engine::Block::Paragraph(sp))) => {
+                field_layout::reshape_placed_paragraph(pb, sp, path, sctx, relay);
             }
-            /* Issue #126 — the cells of a body table. */
-            LayoutBlock::Table(tb) => {
-                if let Some(engine::Block::Table(t)) = path
-                    .last_block_index()
-                    .and_then(|i| doc.blocks.get(i as usize))
-                {
-                    field_layout::reshape_table_fields(tb, t, fonts, cfg, scale, sctx, cache);
-                }
+            (LayoutBlock::Table(tb), Some(engine::Block::Table(t))) => {
+                field_layout::reshape_table_fields(tb, t, path, sctx, relay);
             }
+            _ => {}
         }
     }
 }
@@ -14262,16 +14262,73 @@ impl Engine {
         ),
         Box<Event>,
     > {
-        self.build_pages_with(doc, scale, with_composition, target_y, mode, bands, None)
+        let mut live = match mode {
+            FieldMode::Codes => live_fields::LiveDoc::as_stored(doc),
+            FieldMode::Resolved | FieldMode::Probe => {
+                let composed = self.composed_block(with_composition);
+                self.live_fields.borrow().over(doc, composed)
+            }
+        };
+        for round in 0.. {
+            let mut built =
+                self.build_pages_with(&live, scale, with_composition, target_y, mode, bands, None)?;
+            match self.settle_live_fields(&live, &mut built.3, with_composition, round) {
+                Some(next) => live = next,
+                None => return Ok(built),
+            }
+        }
+        unreachable!("the rounds are bounded")
     }
 
-    /// [`Self::build_pages_of`], made from the last layout where `reuse` is
-    /// there and says so (issue #922). What comes back is nothing when that
-    /// is lost ([`incremental_layout::Reuse::is_lost`]).
+    /// The block of the body that shows a live composition.
+    fn composed_block(&self, with_composition: bool) -> Option<u32> {
+        let composition = self.composition.as_ref().filter(|_| with_composition)?;
+        if !matches!(self.active_story, StoryTarget::Body) {
+            return None;
+        }
+        match composition.at.path.steps.first() {
+            Some(&BridgePathStep::Block { idx }) => Some(idx),
+            _ => None,
+        }
+    }
+
+    /// Issue #1055 — what to lay out instead of `live`, whose layout `info`
+    /// is about, so that its fields show the values of their pages. `None`
+    /// when they do, and behind [`live_fields::MAX_ROUNDS`] rounds: then the
+    /// pages stay as they are, with a note.
+    fn settle_live_fields(
+        &self,
+        live: &live_fields::LiveDoc,
+        info: &mut LazyLayoutInfo,
+        with_composition: bool,
+        round: u32,
+    ) -> Option<live_fields::LiveDoc> {
+        let wanted = std::mem::take(&mut info.wanted);
+        if wanted.is_empty() {
+            return None;
+        }
+        if round >= live_fields::MAX_ROUNDS {
+            info.degradations.push(LayoutDegraded {
+                reason: LayoutDegradeReason::PageRefCap,
+                page: None,
+            });
+            return None;
+        }
+        let mut fields = self.live_fields.borrow_mut();
+        let composed = self.composed_block(with_composition);
+        fields
+            .take(live, wanted)
+            .then(|| fields.over(live.stored.clone(), composed))
+    }
+
+    /// One layout of `live` ([`Self::build_pages_of`]), made from the last
+    /// layout where `reuse` is there and says so (issue #922). What comes
+    /// back is nothing when that is lost
+    /// ([`incremental_layout::Reuse::is_lost`]).
     #[allow(clippy::too_many_arguments)]
     fn build_pages_with(
         &self,
-        doc: DocumentTree,
+        live: &live_fields::LiveDoc,
         scale: f32,
         with_composition: bool,
         target_y: Option<f32>,
@@ -14279,12 +14336,13 @@ impl Engine {
         bands: BandScope,
         mut reuse: Option<&mut incremental_layout::Reuse>,
     ) -> Result<incremental_layout::Built, Box<Event>> {
+        let doc = &live.stored;
         /* One full wrap-converged layout with `markers` (None = the
         document-order note markers). */
         let mut wrap_converged = |markers: Option<&HashMap<engine::NoteAnchor, String>>| {
             let mut plan = layout::WrapPlan::new();
             let mut built = self.build_pages_pass(
-                doc.clone(),
+                live,
                 scale,
                 with_composition,
                 target_y,
@@ -14315,7 +14373,7 @@ impl Engine {
                             r.keep(built.0, built.2);
                         }
                         built = self.build_pages_pass(
-                            doc.clone(),
+                            live,
                             scale,
                             with_composition,
                             target_y,
@@ -14410,7 +14468,7 @@ impl Engine {
             unframed,
             &built.1,
             &built.2,
-            &doc,
+            doc,
             scale,
             with_composition,
             &frame_markers,
@@ -14422,7 +14480,7 @@ impl Engine {
             .3
             .degradations
             .extend(nested_notes.into_iter().map(bridge_degradation));
-        self.mark_changed_lines(&mut built.0, &built.2, &doc);
+        self.mark_changed_lines(&mut built.0, &built.2, doc);
         Ok(built)
     }
 
@@ -14541,7 +14599,7 @@ impl Engine {
     #[allow(clippy::type_complexity, clippy::too_many_arguments)]
     fn build_pages_pass(
         &self,
-        doc: DocumentTree,
+        live: &live_fields::LiveDoc,
         scale: f32,
         with_composition: bool,
         target_y: Option<f32>,
@@ -14551,6 +14609,9 @@ impl Engine {
         markers: Option<&HashMap<engine::NoteAnchor, String>>,
         mut reuse: Option<&mut incremental_layout::Reuse>,
     ) -> Result<incremental_layout::Built, Box<Event>> {
+        /* Issue #1055 — the flow is that of the live text; from the finished
+        pages on, the stored one counts. */
+        let doc = live.laid.clone();
         /* Issues #552 / #731 — a paragraph with no direction of its own
         takes its style cascade's, else the config's base
         (`paragraph_base_direction`). */
@@ -15457,6 +15518,7 @@ impl Engine {
                 remaining_blocks: total_blocks,
                 degradations: drain_layout_notes(),
                 open_from_page: None,
+                wanted: Vec::new(),
             };
             return Ok((Vec::new(), font_stack, Vec::new(), info));
         }
@@ -15481,26 +15543,31 @@ impl Engine {
         source-text offsets, and Word likewise shows the un-renumbered
         field while you edit it. */
         let story_skip = self.story_band_skip();
-        /* Issue #77 — `Codes` has nothing resolved to splice; `Probe`
-        must keep the `evaluated_text` markers the restamp reads back. */
-        if mode == FieldMode::Resolved {
-            for page in fresh {
-                reshape_resolved_fields(
-                    page,
-                    &mut emitted_pages[page],
-                    emitted_paths.get(page).map_or(&[], Vec::as_slice),
-                    &doc,
-                    &font_stack,
-                    &cfg,
-                    scale,
-                    sctx,
-                    &mut cache,
-                    story_skip,
-                );
-                let said = drain_layout_notes().into_iter();
-                notes.pages.extend(said.map(|note| (page, note)));
+        let mut relay = field_layout::Relay {
+            fonts: &font_stack,
+            cfg: &cfg,
+            scale,
+            cache: &mut cache,
+            live,
+            wanted: Vec::new(),
+        };
+        for page in fresh {
+            let paths = emitted_paths.get(page).map_or(&[][..], Vec::as_slice);
+            let emitted = &mut emitted_pages[page];
+            live.address_stored(emitted, paths);
+            /* Issue #77 — `Codes` has nothing resolved to show. What a band
+            shows is no matter to a `Probe`: it reads the values. */
+            if mode == FieldMode::Codes {
+                continue;
             }
+            if mode == FieldMode::Resolved {
+                reshape_band_fields(page, emitted, sctx, &mut relay, story_skip);
+            }
+            reshape_body_fields(emitted, paths, sctx, &mut relay);
+            let said = drain_layout_notes().into_iter();
+            notes.pages.extend(said.map(|note| (page, note)));
         }
+        let wanted = relay.wanted;
         drop(cache);
         /* Issue #328 — page borders + line numbers: a pure function of
         the placed pages, never fed back into the flow. */
@@ -15558,6 +15625,7 @@ impl Engine {
             is_full_layout: !culled,
             remaining_blocks: total_blocks.saturating_sub(processed_blocks),
             degradations: notes.all(),
+            wanted,
             open_from_page,
         };
         Ok((emitted_pages, font_stack, emitted_paths, info))
@@ -16996,8 +17064,8 @@ impl Engine {
 
     /// Issue #77 — `(story, paragraph path, field index) → live value`
     /// for every PAGE / NUMPAGES field, from a full pagination of the
-    /// SOURCE document. A body field takes the first page its paragraph
-    /// lands on; a band field takes the FIRST page that renders its part
+    /// SOURCE document. A body field takes the page it stands on; a band
+    /// field takes the FIRST page that renders its part
     /// (the model holds one cached value per field, and Word likewise
     /// stamps the first rendering). Empty when no layout is possible yet
     /// (no fonts / config) — page kinds then keep their cached text.
@@ -17025,7 +17093,13 @@ impl Engine {
                         path: &EngineBlockPath,
                         sp: &engine::Paragraph,
                         pb: &ParagraphBox| {
-            for lf in &pb.fields {
+            /* Issue #1055 — of a paragraph over a page break, the page the
+            field itself is on. */
+            for lf in pb
+                .fields
+                .iter()
+                .filter(|lf| field_layout::stands_in(pb, sp, lf))
+            {
                 let Some(v) = lf.evaluated_text.as_deref() else {
                     continue;
                 };
@@ -25958,6 +26032,7 @@ mod tests {
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
             layout_memory: RefCell::new(None),
+            live_fields: RefCell::default(),
             sections_memo: RefCell::new(None),
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
@@ -26843,6 +26918,7 @@ mod tests {
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
             layout_memory: RefCell::new(None),
+            live_fields: RefCell::default(),
             sections_memo: RefCell::new(None),
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
@@ -26918,6 +26994,7 @@ mod tests {
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
             layout_memory: RefCell::new(None),
+            live_fields: RefCell::default(),
             sections_memo: RefCell::new(None),
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
@@ -26984,6 +27061,7 @@ mod tests {
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
             layout_memory: RefCell::new(None),
+            live_fields: RefCell::default(),
             sections_memo: RefCell::new(None),
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
@@ -27132,6 +27210,7 @@ mod tests {
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
             layout_memory: RefCell::new(None),
+            live_fields: RefCell::default(),
             sections_memo: RefCell::new(None),
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
@@ -27861,6 +27940,7 @@ mod tests {
                 layout_cache: new_layout_cache(),
                 layout_snapshot: RefCell::new(None),
                 layout_memory: RefCell::new(None),
+                live_fields: RefCell::default(),
                 sections_memo: RefCell::new(None),
                 detached_package: RefCell::new(None),
                 active_story: StoryTarget::Body,
@@ -31696,6 +31776,7 @@ mod tests {
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
             layout_memory: RefCell::new(None),
+            live_fields: RefCell::default(),
             sections_memo: RefCell::new(None),
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
@@ -37106,6 +37187,10 @@ mod visible_text_tests;
 /// test's `layout_paragraph`-simulated TOC-entry-shaped paragraph).
 #[cfg(test)]
 mod toc_pdf_export_tests;
+
+/// Issues #1055 / #140 — live values that change the lines around them.
+#[cfg(test)]
+mod live_field_tests;
 
 /// Issues #154 / #147 — the page a table of contents names for a heading.
 #[cfg(test)]
