@@ -22,8 +22,8 @@ use crate::revisions::{holds_only_new_text, resolve_text_revisions};
 use crate::section_change::all_inserted;
 use crate::tracked_format::{Look, Looks};
 use crate::{
-    BlockPath, DocumentTree, LogicalPos, Paragraph, PathStep, ReviewStamp, Revision, RevisionKind,
-    SpanStyle, bump_last_block_index, envelope, mutate_paragraph_in_top, words,
+    BlockPath, DocumentTree, LogicalPos, Paragraph, ParagraphRun, PathStep, ReviewStamp, Revision,
+    RevisionKind, SpanStyle, bump_last_block_index, envelope, mutate_paragraph_in_top, words,
 };
 
 /// The blocks `first..=last` of one list: one paragraph once every change is
@@ -89,6 +89,38 @@ impl Paragraph {
 }
 
 impl DocumentTree {
+    /// `run` on a page that shows every change as accepted (#1409): all of the
+    /// lines its paragraphs stand in there. One whose mark is struck runs on in
+    /// the next, and what moves or sorts lines takes both.
+    pub fn whole_lines(&self, run: ParagraphRun) -> ParagraphRun {
+        let mut run = ParagraphRun {
+            accepted: true,
+            ..run
+        };
+        while run.from > 0 && self.one_line(&run, run.from - 1) {
+            run.from -= 1;
+        }
+        while self.one_line(&run, run.to) {
+            run.to += 1;
+        }
+        run
+    }
+
+    /// The block `n` of the container of `run` is one line with the next.
+    pub(crate) fn one_line(&self, run: &ParagraphRun, n: u32) -> bool {
+        run.accepted && self.runs_on(&run.path(n))
+    }
+
+    /// `self` is `before` with the blocks of `run` in another order: the page
+    /// shows the lines it showed, none torn and none joined.
+    pub(crate) fn keeps_lines(&self, before: &Self, run: &ParagraphRun) -> bool {
+        let joined = |doc: &Self| {
+            let blocks = run.from.saturating_sub(1)..=run.to;
+            blocks.filter(|n| doc.one_line(run, *n)).count()
+        };
+        joined(self) == joined(before)
+    }
+
     /// The paragraph at `path` runs on in the next block once every change is
     /// accepted: its mark is struck, and the resolver can take it out
     /// (`merge_paragraph`).

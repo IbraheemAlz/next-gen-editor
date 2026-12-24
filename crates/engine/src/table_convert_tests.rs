@@ -23,6 +23,7 @@ fn run(from: u32, to: u32) -> ParagraphRun {
         container: Vec::new(),
         from,
         to,
+        accepted: false,
     }
 }
 
@@ -133,6 +134,7 @@ fn a_paragraph_stays_behind_the_table() {
         container: vec![PathStep::Block(0), PathStep::Cell { row: 0, col: 1 }],
         from: 0,
         to: 0,
+        accepted: false,
     };
     let out = to_table(&doc, &inner, TAB, 2);
     assert_eq!(shown(&out.doc.blocks), ["[|[a|b];]", "z"]);

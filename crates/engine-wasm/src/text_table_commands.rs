@@ -35,6 +35,12 @@ pub(super) fn refused(command: &str, what: &str, why: RunRefusal) -> Event {
                 "a table of contents or another field runs over several of the paragraphs, they cannot be {what}"
             ),
         ),
+        RunRefusal::StruckMark => (
+            ErrorKind::UnsupportedHere,
+            "a deleted paragraph mark would join them with other text; \
+             accept or reject the changes first"
+                .to_owned(),
+        ),
         RunRefusal::BadKeys => (
             ErrorKind::InvalidArgument,
             "one to three keys are needed to sort by".to_owned(),
@@ -76,6 +82,11 @@ impl Engine {
         let doc = self.selection_doc();
         let at = |pos: &BridgeLogicalPos| to_engine_pos(clamp_pos(&doc, pos.clone()));
         let run = doc.paragraph_run(&at(&selection.anchor), &at(&selection.caret))?;
+        let accepted = self.review.view.resolution() == Some(true);
+        let run = match accepted {
+            true => doc.whole_lines(run),
+            false => run,
+        };
         Some((doc, run))
     }
 

@@ -94,6 +94,25 @@ impl Engine {
         }
     }
 
+    /// Issue #1419 — a list the styles make gets its format through them, for
+    /// every heading at once, and no record holds what a style says: a document
+    /// that takes nothing but recorded changes keeps it. A style that is only
+    /// added changes no text.
+    pub(crate) fn refuse_restyled(
+        &mut self,
+        cmd: &Command,
+        before: &DocumentTree,
+        after: &DocumentTree,
+    ) -> Option<Event> {
+        let mode = bridge_protection_mode(self.protection_mode()?);
+        let says = |(id, was)| after.styles.get(id) != Some(was);
+        if mode != ProtectionMode::TrackedChanges || !before.styles.iter().any(says) {
+            return None;
+        }
+        let why = "this change cannot be recorded as a tracked change.";
+        Some(self.protection_refusal(mode, cmd, why))
+    }
+
     /// Issue #447 — why a page without a header gets no empty one from a double
     /// click on its margin. One that is there can be entered: it is read there.
     pub(crate) fn new_band_refusal(

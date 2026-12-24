@@ -561,8 +561,22 @@ impl DocumentTree {
             return Err(RunRefusal::BadKeys);
         }
         let paragraphs = self.run_paragraphs(run)?;
-        let skipped = usize::from(header).min(paragraphs.len());
-        let values = paragraphs[skipped..].iter().map(|p| {
+        /* What is one line on the page is sorted as one (#1409). */
+        let mut lines: Vec<(u32, u32)> = Vec::new();
+        for n in run.from..=run.to {
+            match lines.last_mut() {
+                Some(line) if self.one_line(run, n - 1) => line.1 = n,
+                _ => lines.push((n, n)),
+            }
+        }
+        let skipped = usize::from(header).min(lines.len());
+        let values = lines[skipped..].iter().map(|(first, last)| {
+            let line = match first < last {
+                true => self.paragraph_when_accepted(&LogicalPos::new(run.path(*first), 0)),
+                false => None,
+            };
+            let one = paragraphs[(first - run.from) as usize];
+            let p = line.as_ref().map_or(one, |(p, _)| p);
             let fields = text_fields(p, separator);
             let read = |k: &ParagraphSortKey| {
                 let (lo, hi) = match k.field {
@@ -581,12 +595,20 @@ impl DocumentTree {
             return Ok(None);
         };
         let sorted = ParagraphRun {
-            from: run.from + skipped as u32,
+            from: lines[skipped].0,
             ..run.clone()
         };
-        let first = sorted.from as usize;
-        let order: Vec<usize> = order.into_iter().map(|was| first + was).collect();
-        Ok(self.blocks_in_order(&sorted, &order, &shared_envelopes(blocks.iter().copied())))
+        let order: Vec<usize> = order
+            .into_iter()
+            .map(|was| lines[skipped + was])
+            .flat_map(|(first, last)| first as usize..=last as usize)
+            .collect();
+        let around = shared_envelopes(blocks.iter().copied());
+        let out = self.blocks_in_order(&sorted, &order, &around);
+        match &out {
+            Some(out) if !out.keeps_lines(self, &sorted) => Err(RunRefusal::StruckMark),
+            _ => Ok(out),
+        }
     }
 
     /// The blocks of `run` in `order`, each by its index now, with what hangs
