@@ -506,6 +506,61 @@ fn with_pictures(r: &mut Rng, mut doc: DocumentTree) -> DocumentTree {
     doc
 }
 
+/// `doc` with a floating picture at byte `at` of its first paragraph.
+fn with_a_float(doc: &DocumentTree, at: u32) -> DocumentTree {
+    let png = engine::ImageBlob {
+        content_type: "image/png".into(),
+        data: format_pdf::test_images::png_rgba(2, 2, &[200; 16]).into(),
+    };
+    let at = EnginePos::new(EngineBlockPath::top(0), at);
+    let mut doc = doc.insert_inline_image_at(at, png, 300_000, 200_000);
+    let mut p = doc.blocks[0].as_paragraph().expect("text").clone();
+    p.inline_objects[0].anchor = Some(Box::default());
+    doc.blocks.set(0, engine::Block::Paragraph(p));
+    doc
+}
+
+/// A floating picture has no place in its line: the letters beside it keep
+/// theirs, to the pixel, and one press goes over one of them.
+#[test]
+fn a_floating_picture_moves_no_letter() {
+    const PICTURE: u32 = '\u{FFFC}'.len_utf8() as u32;
+    let mut walked = Vec::new();
+    for (text, rtl) in [("Head of it", false), ("رأس النص", true)] {
+        let mut e = engine_with(DocumentTree::from_text(""));
+        typed(&mut e, text);
+        read_all(&mut e, rtl);
+        let places = |e: &Engine, picture: Option<u32>| {
+            let geom = e.geometry_at_caret(&bpos_top(0, 0)).expect("the lines");
+            let of_text = |s: &CaretSlot| match picture {
+                Some(at) if s.byte == at => None,
+                Some(at) if s.byte > at => Some((s.byte - PICTURE, s.x)),
+                _ => Some((s.byte, s.x)),
+            };
+            let mut all: Vec<(u32, f32)> = geom[0].slots.iter().filter_map(of_text).collect();
+            all.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+            all.dedup_by(|a, b| a.0 == b.0 && (a.1 - b.1).abs() < 0.01);
+            all
+        };
+        let alone = places(&e, None);
+        /* In front of a word: letters that join would be drawn apart. */
+        let starts = |at: &usize| text[..*at].is_empty() || text[..*at].ends_with(' ');
+        for at in text.char_indices().map(|(at, _)| at).filter(starts) {
+            let doc = with_a_float(e.undo.current(), at as u32);
+            let mut e = engine_with(doc);
+            let beside = places(&e, Some(at as u32));
+            assert_eq!(alone.len(), beside.len(), "{text:?}, a picture at {at}");
+            for (a, b) in alone.iter().zip(&beside) {
+                let same = a.0 == b.0 && (a.1 - b.1).abs() < 0.01;
+                assert!(same, "{text:?}, a picture at {at}: {a:?} is at {b:?}");
+            }
+            let what = format!("{text:?}, a picture at {at}");
+            walked.push(there_and_back(&mut e, rtl, Runs::AsTyped, &what));
+        }
+    }
+    all_well(walked);
+}
+
 /// A floating picture where a line ends stands on that line, the text behind it
 /// on the next one: the caret goes on into it.
 #[test]
@@ -519,17 +574,7 @@ fn past_a_floating_picture_between_two_lines() {
         let starts: Vec<u32> = lines.iter().map(|l| l.start_byte).skip(1).collect();
         assert!(starts.len() > 1, "several lines");
         for start in starts {
-            let png = engine::ImageBlob {
-                content_type: "image/png".into(),
-                data: format_pdf::test_images::png_rgba(2, 2, &[200; 16]).into(),
-            };
-            let at = EnginePos::new(EngineBlockPath::top(0), start);
-            let doc = e.undo.current().clone();
-            let mut doc = doc.insert_inline_image_at(at, png, 300_000, 200_000);
-            let mut p = doc.blocks[0].as_paragraph().expect("text").clone();
-            p.inline_objects[0].anchor = Some(Box::default());
-            doc.blocks.set(0, engine::Block::Paragraph(p));
-            let mut e = engine_with(doc);
+            let mut e = engine_with(with_a_float(e.undo.current(), start));
             let what = format!("rtl {rtl}, a picture in front of {start}");
             walked.push(there_and_back(&mut e, rtl, Runs::Anyhow, &what));
         }
