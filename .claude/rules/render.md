@@ -1106,6 +1106,9 @@ hard failure so CI catches a new loop instead of a silent recovery.
   `WrapPlan`; never add a second one. In a band every object counts where it is painted, a logo placed from the page
   too. In a cell only one placed from its column or its text does: placed from the page it is somewhere else for every
   row.
+- **`Through` lets text into the openings of the wrap polygon, `Tight` stays outside its left and right extents** (#139,
+  ECMA-376; `layout::wrap_through`): an opening counts where it is free at every height of the line. The inch below
+  closes narrow ones too; a polygon of too many corners is wrapped by its extents.
 - **A cell is as high as its objects:** `cell_content_height` is the one measure for row heights, `vAlign` and page
   cuts, and a row moves on whole before a cut goes through one. What a cell's text is cut by follows from the cell and
   its width, so the table caches key it already; but such a paragraph never only moves to another width

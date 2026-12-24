@@ -728,9 +728,8 @@ fn wrap_fixtures_are_pinned_by_geometry_fingerprint() {
     assert_eq!(got.len(), pinned.len());
 }
 
-/// Tight and through agree: interior (concave) polygon regions are not
-/// opened to text — the cutout per band is the polygon's horizontal
-/// extent (a documented simplification of `wrapThrough`). Re-pinned for
+/// Tight and through agree: this polygon has no openings
+/// (`wrap_through`). Re-pinned for
 /// issue #702: a justified line's trailing space hangs past its segment
 /// (the ink is flush, `width` = segment + one space; an RTL line starts one
 /// space left of its segment) and a word that fits only without its

@@ -40,6 +40,7 @@ use crate::boxes::{
 };
 use crate::dropped_letter;
 use crate::watchdog::{BlockFingerprint, DegradeReason, DegradeStage, LayoutDegradation, Watchdog};
+use crate::wrap_through::openings;
 use engine::WrapKind;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -283,12 +284,20 @@ pub fn cutouts_for_float(
                             }
                         };
                         if let Some((px0, px1)) = polygon_x_extent(poly, sx, sy, oy0, lo, hi) {
-                            out.push(WrapCutout {
-                                x0: ox0 + px0 - dl,
-                                x1: ox0 + px1 + dr,
-                                y0: y,
-                                y1: y_next,
-                            });
+                            let open = match w.kind {
+                                WrapKind::Through => openings(poly, (sx, sy), lo - oy0, hi - oy0),
+                                _ => Vec::new(),
+                            };
+                            let mut from = px0;
+                            for (to, next) in open.into_iter().chain([(px1, px1)]) {
+                                out.push(WrapCutout {
+                                    x0: ox0 + from - dl,
+                                    x1: ox0 + to + dr,
+                                    y0: y,
+                                    y1: y_next,
+                                });
+                                from = next;
+                            }
                         }
                         y = y_next;
                     }

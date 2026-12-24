@@ -77,6 +77,8 @@ pub mod watchdog;
 pub mod wrap;
 #[cfg(test)]
 mod wrap_fixtures;
+/// Issue #139 — text in the openings of a wrap polygon.
+mod wrap_through;
 
 pub use border_paint::{
     BorderEdge, BorderPiece, BorderSide, BorderUnits, border_pieces, border_thickness,
