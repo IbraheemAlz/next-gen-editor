@@ -81,7 +81,7 @@ test('the highlight tool writes Word’s highlight, and takes it away again', as
     expect(yellow).toContain('<w:highlight w:val="yellow"/>');
     expect(yellow).not.toContain('<w:shd');
 
-    await pick('.nge-color__clear');
+    await pick('button:text-is("Clear")');
     const none = await save();
     expect(none).not.toContain('w:val="yellow"');
     expect(none).toContain('<w:highlight w:val="none"/>');

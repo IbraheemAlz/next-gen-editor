@@ -50,7 +50,7 @@ test('Backspace in front of a bullet is recorded; Reject brings the bullet back 
     await expect(reviewRows(page)).toContainText('Paragraph formatted');
     expect((await markers(page))[1]).toBeNull();
     const saved = partXml(await saveThroughFileMenu(page), 'word/document.xml');
-    expect(saved).toMatch(/<w:pPrChange [^>]*><w:pPr><w:numPr>/);
+    expect(saved).toMatch(/<w:pPrChange [^>]*><w:pPr><w:pStyle w:val="ListParagraph"\/><w:numPr>/);
 
     /* The indent goes with the next press: still one record. */
     await page.keyboard.press('Backspace');

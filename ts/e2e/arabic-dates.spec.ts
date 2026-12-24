@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { boot, documentText, openTab, setClock, settle } from './helpers/editor';
+import { boot, documentText, ribbonTool, setClock, settle } from './helpers/editor';
 import { documentXml, storedDocx } from './helpers/docx';
 import { openThroughFileMenu, partXml, saveThroughFileMenu } from './helpers/review';
 import { block, caretRectAt, client } from './helpers/tables';
@@ -20,8 +20,7 @@ async function emptyPage(page: Page): Promise<void> {
 
 /** The dates the Field menu offers. */
 async function openFieldMenu(page: Page): Promise<string[]> {
-    await openTab(page, 'Insert');
-    await page.getByRole('button', { name: /^Field$/ }).click();
+    await (await ribbonTool(page, 'Insert', 'Field')).click();
     const dates = page.getByRole('menuitem', { name: /^Date/ });
     await expect(dates.first()).toBeVisible();
     return dates.allInnerTexts();
