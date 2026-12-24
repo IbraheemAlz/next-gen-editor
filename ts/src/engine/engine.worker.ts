@@ -4,6 +4,7 @@ import init, { Engine, detect_backend } from '../../../crates/engine-wasm/pkg/en
 import type {
     Command,
     Event,
+    FilePasswordState,
     RendererDowngrade,
 } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
 import { commandMeta } from '@nge/core/command-meta';
@@ -29,10 +30,11 @@ import {
 } from './checkpoint-retry';
 import { newSnapshotState, takeSnapshotFlow } from './snapshot-flow';
 import { countJournalGap, pickRecoveryBase } from './recovery-plan';
-import { journalEntry } from './journal-safe';
+import { isJournalled, journalEntry } from './journal-safe';
+import { passwordIdNow, recoveredPasswordId, withPasswords } from './file-passwords';
 import { clockAfter, journalRows, renderClock, type RenderClock } from './render-clock';
 import { CanvasContextWatcher, forcedEvents, type ForcedPhase } from './canvas-context';
-import type { LoggedCommand, RecoveryCandidate } from './event-log';
+import type { LoggedCommand, RecoveryCandidate, RowKeeping } from './event-log';
 /* Fonts are imported as Vite `?url` assets, NOT fetched from absolute
    `/fonts/...` paths. Absolute paths break under a deploy subpath (e.g.
    GitHub Pages /next-gen-editor/); `?url` imports are hashed + base-aware. */
@@ -126,6 +128,9 @@ type ClientRecoverMsg = {
     /** Issue #390 — seqs whose command row failed to write (see
      *  `RecoveryLog.journalGapSeqs`). */
     journalGapSeqs?: number[];
+    /** Issue #446 - the passwords this page has sent, by the ids the rows
+     *  name (`file-passwords.ts`). */
+    passwords?: ReadonlyMap<string, string>;
     /** Issue #99 — DEV-only backend mock (see `probeBackend`). */
     mockBackend?: 'vello';
     /** Issue #233 — see `ClientInitMsg.probeGpu`; never set after a crash
@@ -144,6 +149,8 @@ type ClientCommandMsg = {
     /** Issue #895 - a save whose bytes are still to be written into a file:
      *  the document counts as saved once `SAVE_WRITTEN` names it. */
     forFile?: true;
+    /** Issue #446 - the id of the password the command brings. */
+    passwordId?: string;
 };
 /* Issue #895 - the file of save `save` (its request id) is on the disk. */
 type SaveWrittenMsg = { id: number; type: 'SAVE_WRITTEN'; save: number };
@@ -268,9 +275,9 @@ const snapshotRetry = createSnapshotRetry({
         lastCheckpointError = m;
     },
 });
-const journal = createJournalRetry<Command>({
+const journal = createJournalRetry<{ cmd: Command; keeping: RowKeeping }>({
     timers: realTimers,
-    write: appendCommand,
+    write: (seq, { cmd, keeping }) => appendCommand(seq, cmd, keeping),
     recordGap: writeJournalGap,
     clearGap: clearJournalGap,
     onHealth: (failures) => postCheckpointState(failures),
@@ -295,6 +302,11 @@ let trapAfterCommands: number | null = null;
    so the engine ships the package bytes only when they changed - set only
    once a snapshot transaction holding it COMMITTED. */
 const snap = newSnapshotState();
+/* Issue #445 - what the page was last told about the document's password, and
+   the id it keeps the password under (issue #446). */
+let toldPassword: FilePasswordState | undefined;
+let passwordId: string | undefined;
+
 /* Issue #268 — commands that replace the whole document: the snapshot
    after one is the new document's pinned base. Issue #342 — derived from
    `bridge::meta` (`CommandMeta.new_document`: OPEN_DOCUMENT, LOAD_DOCX,
@@ -1628,6 +1640,7 @@ async function handleClientInit(msg: ClientInitMsg): Promise<void> {
 
 async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
     try {
+        const log = withPasswords(msg, msg.passwords);
         await init({
             module_or_path: new URL(
                 '../../../crates/engine-wasm/pkg/engine_wasm_bg.wasm',
@@ -1686,7 +1699,7 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
                 log_tail:
                     candidate.tailComplete === false
                         ? []
-                        : msg.commands.filter((c) => c.seq > candidate.seq).map((c) => c.cmd),
+                        : log.commands.filter((c) => c.seq > candidate.seq).map((c) => c.cmd),
                 ...(msg.rendererDowngrade ? { renderer_downgrade: msg.rendererDowngrade } : {}),
                 /* Issue #212 — the detached package the snapshot names. */
                 ...(candidate.package ? { package: candidate.package } : {}),
@@ -1697,7 +1710,7 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
             snapshotFallbacks,
             pinnedFailed,
             packageFallbacks,
-        } = await pickRecoveryBase(msg.candidates, attempt, (m) => console.warn(m));
+        } = await pickRecoveryBase(log.candidates, attempt, (m) => console.warn(m));
         const tailDropped = base.tailComplete === false && base.snapshot.length > 0;
         const journalGap = countJournalGap(base, msg.commands, msg.journalGapSeqs);
         const packageLost = evt.type === 'RECOVERED' && evt.package_lost;
@@ -1731,6 +1744,14 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
            Dispatched AFTER `RECOVER`: its session reset wipes the clock
            half (TIME fields), so an injection ahead of it was lost. */
         await dispatch(renderClock(new Date()));
+        /* Issue #446 - a snapshot knows that the document has a password, and
+           the page may still know which. */
+        passwordId = recoveredPasswordId(base, log.commands);
+        const password = passwordId === undefined ? undefined : msg.passwords?.get(passwordId);
+        if (password !== undefined && passwordEvent().state === 'Forgotten') {
+            await dispatch({ type: 'SET_DOCUMENT_PASSWORD', password });
+        }
+        notePassword();
         const recovered = evt.type === 'RECOVERED' ? evt : undefined;
         /* DEV mock (issue #99): the engine truthfully says `canvas2d`;
            the mocked generation must keep reporting the backend it
@@ -1812,28 +1833,6 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
     }
 }
 
-/**
- * Whether a successfully dispatched command belongs in the durable event
- * log. Recovery replays the tail through `dispatch`, so anything that moves
- * engine state a later logged command depends on must be kept — document
- * mutations, selection/caret moves (caret-relative edits like `INSERT_TEXT`
- * at `undefined` replay wrong without them), composition, font loads, and
- * view state. Pure read-back queries are skipped: they replay as no-ops, and
- * the per-pointermove `HIT_TEST` alone would grow the commands store without
- * bound; the recovery primitives (`SNAPSHOT` / `RECOVER`, issue #85) are
- * never part of the history they persist / restore. `PING` stays logged —
- * the D2.6 exit gate (e2e/event-log-replay.spec.ts) drives the sequence
- * with it.
- *
- * Issue #342 — the answer is `CommandMeta.logged`, generated from the
- * single classification list in `crates/bridge/src/meta.rs` (the same list
- * `EngineClient.writesInFlight` and the engine's `story_gate` read), not a
- * hand-kept switch that could drift from them.
- */
-function shouldLogCommand(cmd: Command): boolean {
-    return commandMeta(cmd.type).logged;
-}
-
 async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
     if (!engine) {
         self.postMessage({ id: msg.id, ok: false, error: 'engine not initialized' });
@@ -1876,6 +1875,8 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
         /* Issues #763 / #858 - ahead of the reply: whoever awaits the command
            (a PDF export) can then wait for the faces it turned out to need. */
         broadcastWantedFaces();
+        const brought = evt.type === 'ERROR' ? undefined : msg.passwordId;
+        notePassword(brought);
         /* Issue #399 - File > New / Close answers a SELECTION_CHANGED, as a
            click does: say here that the document is another one, where an
            open's DOCUMENT_LOADED says it. */
@@ -1898,7 +1899,7 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
         /* D2.8 backpressure (PHASE_2_BRIDGE_MEMORY.md §12 risk 5): persist to
            the event log OFF the critical path. The RPC response is already
            sent, so event-log latency never throttles command throughput. */
-        if (refusedText === undefined && shouldLogCommand(msg.cmd)) {
+        if (refusedText === undefined && isJournalled(msg.cmd, evt.type !== 'ERROR')) {
             /* Issue #708 - a command resolved against the layout is
                journalled as what it resolved to (the engine's answer, read
                now: nothing else has reached the engine since the reply).
@@ -1908,8 +1909,14 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
                 evt.type !== 'ERROR',
                 (cmd, ok) => engine!.journal_entry(cmd, ok) as Command,
             );
+            /* Issue #446 - only a password the document really has: one that a
+               file did not need opens nothing in a replay. */
+            const keeping: RowKeeping =
+                brought !== undefined && brought === passwordId ? { passwordId: brought } : {};
             let seq = logSequence;
-            for (const row of journalRows(entry, clock)) seq = logCommand(row);
+            for (const row of journalRows(entry, clock)) {
+                seq = logCommand(row, row === entry ? keeping : {});
+            }
             /* Issue #268 — a new document: its first snapshot is pinned. */
             if (startsNewDocument(msg.cmd) && evt.type !== 'ERROR') {
                 snap.pinNextSnapshot = true;
@@ -1917,8 +1924,10 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
             /* Issue #85 — cadence snapshot, taken HERE (still inside this
                command's queue task, reply already posted) so its bytes
                describe exactly the state after `seq`: a command queued
-               behind us cannot slip in between and get replayed twice. */
-            if (seq - snap.lastSnapshotAt >= SNAPSHOT_EVERY) {
+               behind us cannot slip in between and get replayed twice.
+               Issue #446 - at once after a command that brought a password:
+               only a page that still knows it can replay that one. */
+            if (seq - snap.lastSnapshotAt >= SNAPSHOT_EVERY || keeping.passwordId !== undefined) {
                 await takeSnapshot(seq);
             }
             armIdleSnapshot();
@@ -2163,6 +2172,22 @@ function broadcastPageMarks(): void {
     broadcastChangeBars();
 }
 
+/** Issue #445 - what the engine says about the document's password. */
+function passwordEvent(): Extract<Event, { type: 'DOCUMENT_PASSWORD' }> {
+    return engine!.password_event();
+}
+
+/** Issue #445 - tell the page when a command changed whether the document has
+ *  a password (ahead of its reply, like the faces). `brought`: the id of the one
+ *  the command brought and the engine took. */
+function notePassword(brought?: string): void {
+    const evt = passwordEvent();
+    passwordId = passwordIdNow(passwordId, evt.state, brought);
+    if (evt.state === toldPassword) return;
+    toldPassword = evt.state;
+    self.postMessage({ evt });
+}
+
 /** Issue #763 - a `LOAD_FONT` whose repaint has not run yet. */
 let facesChanged = false;
 
@@ -2254,15 +2279,15 @@ function noteCleanMark(next: CleanMark): void {
  * `logSequence` increments synchronously so sequence order is preserved even
  * though the IndexedDB writes settle asynchronously. Returns the row's seq.
  */
-function logCommand(cmd: Command): number {
+function logCommand(cmd: Command, keeping: RowKeeping): number {
     /* Issue #345 / #708 — `cmd` is already the journal form
        (`journalEntry`: secrets stripped, layout-resolved moves resolved). */
     const seq = ++logSequence;
-    const write = appendCommand(seq, cmd).then(
+    const write = appendCommand(seq, cmd, keeping).then(
         () => journal.noteWriteOk(),
         (e: unknown) => {
             console.warn('[worker] event-log append failed', e);
-            journal.noteWriteFailed(seq, cmd, e);
+            journal.noteWriteFailed(seq, { cmd, keeping }, e);
         },
     );
     pendingLogWrites = pendingLogWrites.then(() => write);
@@ -2291,7 +2316,11 @@ async function takeSnapshot(seq: number): Promise<void> {
                 detach_package: true,
                 ...(known !== undefined ? { known_package_hash: known } : {}),
             }),
-        persist: persistSnapshot,
+        persist: (at, bytes, pkg, opts) =>
+            persistSnapshot(at, bytes, pkg, {
+                ...opts,
+                ...(passwordId === undefined ? {} : { passwordId }),
+            }),
         retry: snapshotRetry,
         track: (write) => {
             pendingLogWrites = pendingLogWrites.then(() => write);

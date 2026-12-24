@@ -77,10 +77,14 @@ interface CommandRow {
     seq: number;
     cmd: Command;
     at: number;
+    /** See {@link RowKeeping.passwordId}. */
+    passwordId?: string;
 }
 interface SnapshotRow {
     seq: number;
     bytes: Uint8Array;
+    /** See {@link RowKeeping.passwordId}. */
+    passwordId?: string;
     /** Issue #212 — the detached source package this snapshot names. */
     packageHash?: string;
     /** Issue #315 — wall-clock time (ms since the epoch) the row was
@@ -135,8 +139,15 @@ interface JournalGapRow {
     seqs: number[];
 }
 const JOURNAL_GAP_ID = 'journal-gap';
+/** Issue #446 — what a row says about the document's password. */
+export interface RowKeeping {
+    /** A command that brought one, or a snapshot of a document that has one:
+     *  the id the page keeps it under (`file-passwords.ts`). */
+    passwordId?: string;
+}
+
 /** Issue #268 — options of `persistSnapshot`. */
-export interface PersistSnapshotOptions {
+export interface PersistSnapshotOptions extends RowKeeping {
     /** Make this snapshot the document's pinned base (see the header). */
     pin?: boolean;
 }
@@ -144,7 +155,7 @@ export interface PersistSnapshotOptions {
 const PACKAGE_INDEX = 'packageHash';
 
 /** One logged command with its log position. */
-export interface LoggedCommand {
+export interface LoggedCommand extends RowKeeping {
     seq: number;
     cmd: Command;
 }
@@ -152,7 +163,7 @@ export interface LoggedCommand {
 /** Issue #241 — one base a recovery can start from: a persisted snapshot
  *  (replayed with every logged command after `seq`), or — the last
  *  candidate, `seq` 0 with empty bytes — the bare command log. */
-export interface RecoveryCandidate {
+export interface RecoveryCandidate extends RowKeeping {
     seq: number;
     snapshot: Uint8Array;
     /** Issue #212 — the detached package the snapshot names, and its
@@ -598,10 +609,14 @@ export async function listSecondaryDbs(): Promise<string[]> {
 }
 
 /** Append one dispatched command to the durable log. */
-export async function appendCommand(seq: number, cmd: Command): Promise<void> {
+export async function appendCommand(
+    seq: number,
+    cmd: Command,
+    keeping: RowKeeping = {},
+): Promise<void> {
     const db = await getDb();
     const tx = db.transaction('commands', 'readwrite');
-    const row: CommandRow = { seq, cmd, at: Date.now() };
+    const row: CommandRow = { seq, cmd, at: Date.now(), ...keeping };
     tx.objectStore('commands').put(row);
     await txDone(tx);
 }
@@ -644,8 +659,13 @@ export async function persistSnapshot(
     const store = tx.objectStore('snapshots');
     const packages = tx.objectStore('packages');
     const meta = tx.objectStore('meta');
-    const at = Date.now();
-    const row: SnapshotRow = pkg ? { seq, bytes, packageHash: pkg.hash, at } : { seq, bytes, at };
+    const row: SnapshotRow = {
+        seq,
+        bytes,
+        at: Date.now(),
+        ...(pkg ? { packageHash: pkg.hash } : {}),
+        ...(opts?.passwordId === undefined ? {} : { passwordId: opts.passwordId }),
+    };
     /* Issue #314 — the package the row names, resolved INSIDE this
        transaction. Requests run in issue order, so this lookup (and the
        put its callback may issue) completes before the package GC below
@@ -754,7 +774,7 @@ export async function loadRecoveryLog(): Promise<RecoveryLog> {
     );
 
     const snapshots = (snapReq.result as SnapshotRow[]).slice().sort((a, b) => b.seq - a.seq);
-    const commands = (cmdReq.result as CommandRow[]).map((row) => ({ seq: row.seq, cmd: row.cmd }));
+    const commands = (cmdReq.result as CommandRow[]).map(({ at: _at, ...logged }) => logged);
     const prunedThrough = (prunedReq.result as PrunedRow | undefined)?.through ?? 0;
     const pinnedSeq = (pinnedReq.result as PinnedRow | undefined)?.seq;
     const newestSnapshotSeq = snapshots[0]?.seq ?? 0;
@@ -769,6 +789,7 @@ export async function loadRecoveryLog(): Promise<RecoveryLog> {
                 };
                 if (row.seq === pinnedSeq) candidate.pinned = true;
                 if (typeof row.at === 'number') candidate.takenAt = row.at;
+                if (row.passwordId !== undefined) candidate.passwordId = row.passwordId;
                 if (row.packageHash !== undefined) {
                     candidate.packageHash = row.packageHash;
                     const pkg = packages.get(row.packageHash);

@@ -16,6 +16,7 @@ import type {
     DocFormat,
     DocumentDefaults,
     Event,
+    FilePasswordState,
     RendererDowngrade,
 } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
 import type { FileSave, RevisionSnapshot, SessionAside } from '@nge/core';
@@ -41,6 +42,7 @@ import {
     type RendererStreak,
 } from './event-log';
 import { foldDownload, foldReply, foldWritten, type CleanMark } from './clean-state';
+import { KnownPasswords } from './file-passwords';
 import { claimTabSession } from './tab-session';
 import { devHooksEnabled } from '../dev-hooks';
 
@@ -479,6 +481,10 @@ export class EngineClient {
     private mark: CleanMark = { clean: true };
     /** Issue #895 - the replies of `saveForFile`. */
     private fileReplies = new WeakSet<Event>();
+    /** Issue #446 - the passwords sent, for the worker that takes over after a
+     *  crash. In this page's memory only. */
+    private passwords = new KnownPasswords();
+    private passwordState: FilePasswordState = 'None';
     /** Issue #388 - a reload that carries the document was prepared: the
      *  document is not at risk, so the unload guard stays quiet. */
     private carryOverPrepared = false;
@@ -1408,6 +1414,7 @@ export class EngineClient {
                 lastSeq: recoveryLog.lastSeq,
                 logComplete: recoveryLog.logComplete,
                 journalGapSeqs: recoveryLog.journalGapSeqs,
+                passwords: this.passwords.all(),
                 ...(this.mockBackend ? { mockBackend: this.mockBackend } : {}),
                 ...(this.probesGpu ? { probeGpu: true } : {}),
                 ...(this.downgrade ? { rendererDowngrade: this.downgrade } : {}),
@@ -1593,6 +1600,11 @@ export class EngineClient {
         return this.fileReplies.has(evt);
     }
 
+    /** Issue #445 - what the engine last said about the document's password. */
+    get filePassword(): FilePasswordState {
+        return this.passwordState;
+    }
+
     private async post(
         cmd: Command,
         transfer: Transferable[],
@@ -1614,15 +1626,20 @@ export class EngineClient {
             /* Issues #793 / #751 - a command that evaluates DATE / TIME
                fields is stamped with the time it is issued. */
             const clock = clockFor(cmd);
+            const passwordId = this.passwords.sent(cmd);
             r = await this.send(
                 {
                     cmd,
                     ...(clock === undefined ? {} : { clock }),
                     ...(forFile ? { forFile } : {}),
+                    ...(passwordId === undefined ? {} : { passwordId }),
                 },
                 transfer,
                 write,
             );
+            if (passwordId !== undefined && r.evt?.type === 'ERROR') {
+                this.passwords.refused(passwordId);
+            }
             if (settleOpen && r.ok && r.evt?.type !== 'ERROR') this.documentHeld = true;
         } finally {
             if (write) this.pendingWrites -= 1;
@@ -1884,6 +1901,7 @@ export class EngineClient {
         if (msg.evt?.type === 'CHECKPOINT_STATE' && msg.id === undefined) {
             this.onCheckpointState(msg.evt);
         }
+        if (msg.evt?.type === 'DOCUMENT_PASSWORD') this.passwordState = msg.evt.state;
         /* Issue #260 — the epoch moves before subscribers see the reply. */
         if (this.writeIds.delete(msg.id)) this.writeEpochCounter += 1;
         const cb = this.pending.get(msg.id);

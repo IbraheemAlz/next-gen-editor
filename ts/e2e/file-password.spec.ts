@@ -1,0 +1,116 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { test, expect, type Page } from '@playwright/test';
+import { answerBoxes, asked, onDisk, useDisk, written } from './helpers/disk';
+import { boot, documentText, settle } from './helpers/editor';
+import { bootWithoutSnapshots, crash, eventLog } from './helpers/event-log';
+import { replyTo } from './helpers/replies';
+
+/* Issues #445 / #446 - a file with a password keeps it: what is saved is
+ * encrypted again, in the file it came from, and a crash changes nothing about
+ * that. Everything goes through the menu and the keyboard.
+ *
+ * `encrypted_agile.docx` is AES-256 / SHA-512 x 100 000 with the password
+ * `pass` (`crates/format-docx/tests/protection.rs`). */
+
+const SECRET = readFileSync(
+    fileURLToPath(new URL('./fixtures/encrypted_agile.docx', import.meta.url)),
+);
+const TEXT = 'Top secret: the password is pass.';
+
+const input = (page: Page) => page.locator('textarea[data-nge-hidden-input]');
+const says = (page: Page) => page.locator('.nge-fm__save');
+const asksForPassword = (page: Page) => page.getByRole('dialog', { name: 'Password required' });
+
+async function fileMenu(page: Page, item: RegExp): Promise<void> {
+    await page.locator('.nge-fm__trigger').click();
+    await page.getByRole('menuitem', { name: item }).click();
+}
+
+/** File > Open, and the password when the file asks for one. */
+async function open(page: Page, name: string, password: string): Promise<void> {
+    await answerBoxes(page, name);
+    await fileMenu(page, /^Open/);
+    await asksForPassword(page).getByLabel('Document password').fill(password);
+    await replyTo(page, ['OPEN_DOCUMENT'], () => page.keyboard.press('Enter'));
+    await expect(asksForPassword(page)).toBeHidden();
+    await settle(page);
+}
+
+/** Type at the start of the document. */
+async function type(page: Page, text: string): Promise<void> {
+    await input(page).focus();
+    await page.keyboard.press('ControlOrMeta+Home');
+    await page.keyboard.type(text);
+    await settle(page);
+}
+
+const save = (page: Page) => page.keyboard.press('ControlOrMeta+s');
+
+/** An encrypted Word file: a compound file, and nothing of `text` in it. */
+async function expectEncrypted(page: Page, name: string, text: string): Promise<void> {
+    const file = await onDisk(page, name);
+    expect(file.subarray(0, 8).toString('hex')).toBe('d0cf11e0a1b11ae1');
+    expect(file.includes(Buffer.from('EncryptedPackage', 'utf16le'))).toBe(true);
+    expect(file.includes(text)).toBe(false);
+    expect(file.includes('PK\u0003\u0004')).toBe(false);
+}
+
+test('a file opened with a password is saved into itself, with that password', async ({ page }) => {
+    await useDisk(page, { 'Secret.docx': SECRET });
+    await boot(page);
+    await open(page, 'Secret.docx', 'pass');
+    expect(await documentText(page)).toBe(TEXT);
+    await type(page, 'One. ');
+    await save(page);
+    await expect(says(page)).toHaveText('Saved “Secret.docx”.');
+    expect(await asked(page)).toEqual(['open', 'change Secret.docx?']);
+    expect(await written(page)).toEqual(['Secret.docx']);
+    await expectEncrypted(page, 'Secret.docx', 'One. ');
+
+    /* The file on the disk opens with the password, and only with it. */
+    await fileMenu(page, /^New/);
+    await expect.poll(() => documentText(page)).toBe('');
+    await answerBoxes(page, 'Secret.docx');
+    await fileMenu(page, /^Open/);
+    await asksForPassword(page).getByLabel('Document password').fill('Pass');
+    await page.keyboard.press('Enter');
+    await expect(asksForPassword(page).getByRole('alert')).toContainText('incorrect');
+    await asksForPassword(page).getByLabel('Document password').fill('pass');
+    await page.keyboard.press('Enter');
+    await expect(asksForPassword(page)).toBeHidden();
+    await expect.poll(() => documentText(page)).toBe(`One. ${TEXT}`);
+});
+
+test('the next document has no password', async ({ page }) => {
+    await useDisk(page, { 'Secret.docx': SECRET });
+    await boot(page);
+    await open(page, 'Secret.docx', 'pass');
+    await fileMenu(page, /^New/);
+    await expect.poll(() => documentText(page)).toBe('');
+    await type(page, 'For everybody');
+    await answerBoxes(page, 'Open.docx');
+    await save(page);
+    await expect(says(page)).toHaveText('Saved “Open.docx”.');
+    expect((await onDisk(page, 'Open.docx')).subarray(0, 2).toString()).toBe('PK');
+});
+
+test('a crash before the first snapshot: the document is back, and still has its password', async ({
+    page,
+}) => {
+    await useDisk(page, { 'Secret.docx': SECRET });
+    await bootWithoutSnapshots(page);
+    await open(page, 'Secret.docx', 'pass');
+    await type(page, 'Before the crash. ');
+    expect((await eventLog(page)).snapshots).toEqual([]);
+    /* From the log alone: the open itself is repeated. */
+    expect(await crash(page)).toMatchObject({ restored: false, tailDropped: false });
+    expect(await documentText(page)).toBe(`Before the crash. ${TEXT}`);
+    await save(page);
+    await expect(says(page)).toHaveText('Saved “Secret.docx”.');
+    await expectEncrypted(page, 'Secret.docx', 'Before the crash');
+    await fileMenu(page, /^New/);
+    await expect.poll(() => documentText(page)).toBe('');
+    await open(page, 'Secret.docx', 'pass');
+    expect(await documentText(page)).toBe(`Before the crash. ${TEXT}`);
+});

@@ -43,8 +43,8 @@
  * answers `ERROR { kind: 'EncryptedDocument' }`; the menu then asks for
  * the password in a dialog and re-opens the file with it
  * (`openDocument(…, { password })`), saying so on a wrong one. The
- * password is never stored, and the dialog says that a save writes the
- * document WITHOUT one (writing encrypted packages is not supported).
+ * document keeps it: every save is encrypted with it (issue #445). The
+ * browser's storage never gets it (issue #446).
  *
  * Issue #399 — New, Close and Open replace the document in the window. When
  * it holds changes nobody saved (`leaveDocument.ts`, on the client's
@@ -865,8 +865,8 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                         </p>
                     </Show>
                     <p class="nge-fm__pw-note">
-                        The password is not stored. Saving writes this document without a
-                        password.
+                        The document keeps this password when you save it. It is never stored in
+                        the browser.
                     </p>
                 </form>
             </Dialog>

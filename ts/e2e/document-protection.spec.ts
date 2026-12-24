@@ -86,7 +86,7 @@ test('File → Open asks for the password of an encrypted document and opens it'
     const dialog = page.getByRole('dialog', { name: 'Password required' });
     await expect(dialog).toBeVisible();
     await expect(dialog).toContainText('encrypted_agile.docx');
-    await expect(dialog).toContainText('Saving writes this document without a password');
+    await expect(dialog).toContainText('The document keeps this password when you save it');
     /* The banner stays quiet: the dialog owns the encryption errors. */
     await expectNoMessage(page.locator('.nge-fm__error'));
 
