@@ -613,7 +613,7 @@ impl Engine {
                 .ideal_x
                 .filter(|_| cur.turn.is_none())
                 .unwrap_or_else(|| {
-                    cur.page_x(slot_x_for_byte(cur, cut_lines::drawn_at(cur, caret)))
+                    cur.page_x(self.caret_x_on(cur, cut_lines::drawn_at(cur, caret)))
                 });
             (cur.top(), cur.height, ideal, cur.column)
         };
@@ -694,7 +694,7 @@ impl Engine {
                 Some(cur) => (
                     geom.iter().position(|l| core::ptr::eq(l, cur)),
                     sel.ideal_x
-                        .unwrap_or_else(|| slot_x_for_byte(cur, cut_lines::drawn_at(cur, caret))),
+                        .unwrap_or_else(|| self.caret_x_on(cur, cut_lines::drawn_at(cur, caret))),
                 ),
                 None => (None, sel.ideal_x.unwrap_or(0.0)),
             }

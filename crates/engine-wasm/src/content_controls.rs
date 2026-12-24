@@ -198,12 +198,6 @@ fn control_style(c: &PlacedControl) -> SpanStyle {
     glossary::control_run_style(c.control.run_props.as_deref())
 }
 
-/// The look of text composed over `[start, end)` of `p` when that is a
-/// prompt, as [`placeholder_replacement_style`] gives it to the commit.
-pub(crate) fn prompt_text_style(p: &engine::Paragraph, start: u32, end: u32) -> Option<SpanStyle> {
-    cc::prompt_control(p, start, end).map(|c| glossary::control_run_style(c.run_props.as_deref()))
-}
-
 /// The look of text that replaces the selected placeholder `[start, end)`.
 pub(crate) fn placeholder_replacement_style(
     doc: &DocumentTree,

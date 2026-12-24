@@ -288,6 +288,35 @@ impl Engine {
         edit(self)
     }
 
+    /// `doc` (the body) with `text` typed over `[start, end)`, and where the
+    /// text starts, while the document is protected for filling in forms and
+    /// that is in a text form field: the edit [`Self::fill_text_field`]
+    /// commits. `None` anywhere else.
+    pub(crate) fn typed_into_form_field(
+        &self,
+        doc: &DocumentTree,
+        start: &BridgeLogicalPos,
+        end: &BridgeLogicalPos,
+        text: &str,
+    ) -> Option<(DocumentTree, BridgeLogicalPos)> {
+        if self.protection_mode() != Some(engine::ProtectionEdit::Forms) {
+            return None;
+        }
+        let edit = FormEdit::Text {
+            inserts: !text.is_empty(),
+        };
+        let (s, e) = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
+        let FormRegion::TextField { field } = doc.form_region_for_edit(&s, &e, edit)? else {
+            return None;
+        };
+        let (out, behind) = doc.fill_form_text_field(&s.path, field, s.offset, e.offset, text)?;
+        let start = BridgeLogicalPos {
+            path: start.path.clone(),
+            offset: behind.saturating_sub(text.len() as u32),
+        };
+        Some((out, start))
+    }
+
     /// Fill in the text form field `field` of the paragraph `start` sits in
     /// (`[start, end)` → `text`) and commit it as one undo step.
     fn fill_text_field(

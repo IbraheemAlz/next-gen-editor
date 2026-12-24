@@ -958,8 +958,7 @@ pub struct ParagraphBox {
     /// layout time; the paginator preserves it through paragraph splits
     /// (head and tail share the same id, both lookup the same full source
     /// text — glyph clusters are byte offsets into that full text).
-    /// `u32::MAX` ⇒ unset (the layout-only synthetic paragraphs the
-    /// composition preview produces, plus older callers).
+    /// `u32::MAX` ⇒ unset (a paragraph no document holds, and older callers).
     pub source_paragraph_id: u32,
     /// Phase 2 audit (gap D.1) — complex-field overlays the paginator
     /// re-evaluates per page. Layout fills this from

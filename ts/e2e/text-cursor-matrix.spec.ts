@@ -959,8 +959,8 @@ test('row 37: IME composition replaces the selection inside its run; an empty or
  * as soon as composing starts, not only at the commit. While composing over
  * `world` the canvas no longer paints it (worker-side ink count: headless
  * Chrome never composites the interactive canvas), the selection highlight
- * is gone and the caret sits where the composition starts; a cancel brings
- * `world` back, still selected. */
+ * is gone and the caret sits behind what is composed so far; a cancel brings
+ * `world` back, still selected. (More of it: `composition-page.spec.ts`.) */
 test('row 37 residue: composing over a selection takes it off the canvas at once — no highlight, the caret at the composition; a cancel restores it', async ({
     page,
 }) => {
@@ -998,7 +998,7 @@ test('row 37 residue: composing over a selection takes it off the canvas at once
     expect(composing, '`world` no longer painted').toBeLessThan(before * 0.8);
     await compose(page, [['compositionupdate', 'に']]);
     await expect(highlight).toHaveCount(0);
-    expect(Math.abs((await caretX()) - startX)).toBeLessThan(2);
+    expect((await caretX()) - startX, 'the caret behind the composed text').toBeGreaterThan(5);
 
     /* A cancel (Escape in the IME: empty data, no final update) restores
        the text, painted again, still selected. */

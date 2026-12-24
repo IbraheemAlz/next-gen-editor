@@ -19,7 +19,6 @@ import type {
     HeaderFooterArea,
     ImageWrapMode,
     TextBoxHop,
-    LogicalPos,
     LogicalRange,
     Point,
     Rect,
@@ -606,7 +605,9 @@ export function createEngineStore(client: EngineClient) {
        vertical `MOVE_CARET`; consumed by the very next subscriber call (the
        client runs the observers, then fans the same reply out). */
     let verticalMoveReply = false;
-    const [caretLogical, setCaretLogical] = createSignal<LogicalPos | null>(null);
+    /* The caret of the last selection: what an input method composes has carets
+       of its own, and this one is drawn again when none of it is left. */
+    let selectionCaret: Rect | null = null;
     const [selection, setSelection] = createSignal<SelectionView>({
         range: EMPTY_RANGE,
         rects: [],
@@ -811,6 +812,7 @@ export function createEngineStore(client: EngineClient) {
             const cssRects = ev.rects.map((r) => toCssRect(r, dpr));
             latestSelectionView = { rects: cssRects, kind: ev.selection_kind };
             const caretRect = toCssRect(ev.caret, dpr);
+            selectionCaret = caretRect;
             setCaret(caretRect);
             const previousStory = editingStorySig();
             const story = ev.editing_story;
@@ -827,7 +829,6 @@ export function createEngineStore(client: EngineClient) {
                 }),
             );
             verticalMoveReply = false;
-            setCaretLogical(ev.range.end);
             setSelection({
                 range: ev.range,
                 rects: cssRects,
@@ -846,26 +847,32 @@ export function createEngineStore(client: EngineClient) {
                while it is edited, and a click into a note paints nothing. */
             if (storyChanged) void refreshImageRects();
         } else if (ev.type === 'COMPOSITION_UPDATED') {
-            /* Issue #571 (clean-room cursor memo §10) — a composition over
-               a selection REPLACES it: the engine's preview no longer shows
-               the selected text, so its highlight goes and the caret sits
-               where the composition starts. The logical range stays (an
-               empty or cancelled commit restores the selection); the
-               SELECTION_CHANGED that ends the composition redraws both. */
-            if (ev.replaces && ev.caret) {
-                const css = toCssRect(ev.caret, deviceRatio());
-                latestSelectionView = { rects: [], kind: latestSelectionView.kind };
-                setCaret(css);
-                /* Issue #559 — the overlays draw through the ONE frame
-                   scheduler, like every other caret move. */
+            /* Issues #571, #132 and #633 — the page shows the composed text,
+               and no longer what it stands in for: that highlight goes. (The
+               logical range stays: a composition that is given up brings the
+               selection back.) The windows of the input method open in front
+               of the text, where the hidden input stands; the caret is drawn
+               behind it, where the next letter goes. Both come without a value
+               when nothing of it shows, or a click has moved the selection
+               away: then that one's caret is drawn. */
+            const css = (r: Rect | undefined): Rect | null =>
+                r ? toCssRect(r, deviceRatio()) : selectionCaret;
+            const front = css(ev.caret);
+            const behind = css(ev.caret_behind);
+            if (front) setCaret(front);
+            /* Issue #559 — the overlays draw through the ONE frame scheduler,
+               like every other caret move. */
+            if (behind)
                 caretFrame.push(
-                    css,
+                    behind,
                     applyCaretAtOnce({
                         vertical: false,
                         overlayHidden: caretHidden || selectedImageSig() !== null,
                         storyChanged: false,
                     }),
                 );
+            if (ev.replaces) {
+                latestSelectionView = { rects: [], kind: latestSelectionView.kind };
                 setSelection({ range: selection().range, rects: [] });
             }
         } else if (ev.type === 'ZOOM_PENDING') {
@@ -976,7 +983,6 @@ export function createEngineStore(client: EngineClient) {
         /** Issue #559 - the caret rect the overlays draw (coalesced to one
          *  update per frame; vertical moves apply at once). */
         overlayCaret,
-        caretLogical,
         selection,
         attrsAtCaret,
         attrsMixed,

@@ -108,7 +108,7 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   `StyleContext::text_style` / `engine::StyleCascade::text_style`. The
   character level TOGGLES bold, italic, strike, caps and small caps (issue
   #801, `docx.md`): it is no plain `merged_with`. Span materialization, the paragraph
-  mark (an empty line's pitch, the mark on a last line), the IME preview,
+  mark (an empty line's pitch, the mark on a last line),
   hyphenation and the caret / toolbar read-back all go through it — never
   `run_base.merged_with(span)` by hand. The paragraph cache key hashes the
   default character style and the folded definition of every one the
@@ -242,8 +242,7 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   Phase-1 append; an IME commit and a one-line paste are `InsertText`s),
   the multi-line `PastePlain` line by line as if typed with Enter between
   (`multiline_typed_direction`), `PasteHtml`'s landing paragraph, the
-  `RenderPage` seed (`seeded_document`) and the IME preview
-  (`composition_base_direction`, so a commit never flips the line). The
+  `RenderPage` seed (`seeded_document`). The
   saved `.docx` carries `<w:bidi/>`, so it reopens — in Word too —
   identically. A paragraph that holds text or has a direction (read from
   a file, set on the toolbar, copied by Enter) is never flipped; Latin

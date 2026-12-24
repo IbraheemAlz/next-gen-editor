@@ -40,11 +40,22 @@ impl Engine {
         &self,
         pick: impl FnOnce(&LayoutSnapshot) -> Option<Range<usize>>,
     ) -> Result<Vec<LineGeom>, Box<Event>> {
-        let display = match self.story_lines()? {
+        let display = match self.story_lines(false)? {
             Some(lines) => lines,
             None => self.body_lines(pick)?,
         };
         Ok(self.caret_stops(display))
+    }
+
+    /// The lines around the text an IME composes, on the page as it looks
+    /// while composing. The offsets are those of `shown`, the document of that
+    /// page.
+    pub(super) fn geometry_composing(&self, shown: &Composed) -> Result<Vec<LineGeom>, Box<Event>> {
+        let display = match self.story_lines(true)? {
+            Some(lines) => lines,
+            None => self.lines_of_pages(true, |s| s.pages_at(&shown.start.path))?,
+        };
+        Ok(self.caret_stops_in(display, &shown.tree))
     }
 
     /// The lines around `caret`, its paragraph's among them. All lines when
@@ -118,7 +129,7 @@ impl Engine {
             return Ok(around);
         }
         let ideal =
-            ideal_x.unwrap_or_else(|| slot_x_for_byte(cur, cut_lines::drawn_at(cur, caret)));
+            ideal_x.unwrap_or_else(|| self.caret_x_on(cur, cut_lines::drawn_at(cur, caret)));
         let from = cur.y_top;
         self.geometry_around(
             /* The caret's own page is always among them. */
@@ -162,7 +173,7 @@ impl Engine {
     /// above it, or begin below it.
     pub(super) fn is_past_the_text(&self, y: f32, down: bool) -> Result<bool, Box<Event>> {
         let misses = |(top, bottom): (f32, f32)| if down { bottom <= y } else { top > y };
-        if let Some(lines) = self.story_lines()? {
+        if let Some(lines) = self.story_lines(false)? {
             let reach = |l: &LineGeom| (l.top(), l.bottom());
             return Ok(lines.iter().map(reach).all(misses));
         }
@@ -215,7 +226,7 @@ impl Engine {
         far: impl Fn((f32, f32)) -> Option<f32>,
         nearest: impl Fn(&[LineGeom]) -> Option<f32>,
     ) -> Result<Vec<LineGeom>, Box<Event>> {
-        if let Some(lines) = self.story_lines()? {
+        if let Some(lines) = self.story_lines(false)? {
             return Ok(self.caret_stops(lines));
         }
         self.ensure_layout_snapshot(self.scale(), false, self.band_target())?;
@@ -268,13 +279,22 @@ impl Engine {
 
     /// The lines of the pages `pick` names in the BODY, whatever story is
     /// active, in display offsets (see [`Self::caret_stops`]). They run on
-    /// committed document offsets (`false`: no composition preview), which
-    /// `self.selection` is expressed in too.
+    /// committed document offsets, which `self.selection` is expressed in too.
     pub(super) fn body_lines(
         &self,
         pick: impl FnOnce(&LayoutSnapshot) -> Option<Range<usize>>,
     ) -> Result<Vec<LineGeom>, Box<Event>> {
-        self.ensure_layout_snapshot(self.scale(), false, self.band_target())?;
+        self.lines_of_pages(false, pick)
+    }
+
+    /// [`Self::body_lines`], or (`composing`) those of the page with what an
+    /// IME is composing.
+    fn lines_of_pages(
+        &self,
+        composing: bool,
+        pick: impl FnOnce(&LayoutSnapshot) -> Option<Range<usize>>,
+    ) -> Result<Vec<LineGeom>, Box<Event>> {
+        self.ensure_layout_snapshot(self.scale(), composing, self.band_target())?;
         let snap = self.layout_snapshot.borrow();
         let snap = snap.as_ref().expect("ensure_layout_snapshot filled it");
         let gap = render::scene::PAGE_GAP_PT * self.scale();
@@ -359,31 +379,35 @@ impl Engine {
     /// Phase 3 (#39) — in story mode every reader of line geometry (hit-test,
     /// caret rect, selection rects, arrow walks) sees the band's lines instead
     /// of the body's; combined with `with_selection_doc` this is the whole
-    /// read-side adapter.
-    fn story_lines(&self) -> Result<Option<Vec<LineGeom>>, Box<Event>> {
-        Ok(Some(match &self.active_story {
-            StoryTarget::Header { page, .. } => self.story_geometry(*page, true)?,
-            StoryTarget::Footer { page, .. } => self.story_geometry(*page, false)?,
-            StoryTarget::Note { kind, id, .. } => self.note_geometry(*kind, *id)?,
+    /// read-side adapter. `composing`: of the page with what an IME is
+    /// composing.
+    fn story_lines(&self, composing: bool) -> Result<Option<Vec<LineGeom>>, Box<Event>> {
+        if matches!(self.active_story, StoryTarget::Body) {
+            return Ok(None);
+        }
+        self.ensure_layout_snapshot(self.scale(), composing, self.band_target())?;
+        let snap = self.layout_snapshot.borrow();
+        let snap = snap.as_ref().expect("ensure_layout_snapshot filled it");
+        Ok(match &self.active_story {
+            StoryTarget::Header { page, .. } => Some(self.story_geometry(snap, *page, true)),
+            StoryTarget::Footer { page, .. } => Some(self.story_geometry(snap, *page, false)),
+            StoryTarget::Note { kind, id, .. } => Some(self.note_geometry(snap, *kind, *id)),
             StoryTarget::TextBox {
                 host, at, inner, ..
-            } => self.text_box_geometry(host, *at, inner.as_ref())?,
-            StoryTarget::Body => return Ok(None),
-        }))
+            } => Some(self.text_box_geometry(snap, host, *at, inner.as_ref())),
+            StoryTarget::Body => None,
+        })
     }
 
     /// Laid-out lines as the caret meets them. Epic #555 row 2 — shaping
     /// stops become caret stops: one per grapheme cluster, never inside one
     /// (display offsets, so a code-view paragraph is skipped inside).
-    fn caret_stops(&self, mut lines: Vec<LineGeom>) -> Vec<LineGeom> {
-        let code_view = self.field_code_view;
-        self.with_selection_doc(|doc| {
-            hidden_view::give_hidden_bytes_to_lines(&mut lines, doc, code_view);
-            grapheme_slots::snap_slots_to_graphemes(&mut lines, doc, code_view);
-        });
-        self.geometry_to_source_offsets(lines)
+    fn caret_stops(&self, lines: Vec<LineGeom>) -> Vec<LineGeom> {
+        self.with_selection_doc(|doc| self.caret_stops_in(lines, doc))
     }
 
+    /// [`Self::caret_stops`] of lines that were laid out from `doc`.
+    ///
     /// Issue #77 — while the field-code view is on, the layout (hence every
     /// `LineGeom` the display walk produces) is expressed in the derived code
     /// text, while the selection, every command and every event stay in SOURCE
@@ -393,10 +417,13 @@ impl Engine {
     /// boundary slots land on the field's result boundaries, and line / run
     /// byte ranges map through the same function. Field-free paragraphs — and
     /// the whole result view — pass through untouched.
-    fn geometry_to_source_offsets(&self, lines: Vec<LineGeom>) -> Vec<LineGeom> {
-        if !self.field_code_view {
-            return lines;
+    fn caret_stops_in(&self, mut lines: Vec<LineGeom>, doc: &DocumentTree) -> Vec<LineGeom> {
+        let code_view = self.field_code_view;
+        hidden_view::give_hidden_bytes_to_lines(&mut lines, doc, code_view);
+        grapheme_slots::snap_slots_to_graphemes(&mut lines, doc, code_view);
+        match code_view {
+            true => geometry_to_source_offsets_in(lines, doc),
+            false => lines,
         }
-        self.with_selection_doc(|doc| geometry_to_source_offsets_in(lines, doc))
     }
 }
