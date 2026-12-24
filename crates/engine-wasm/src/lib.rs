@@ -20970,7 +20970,8 @@ impl Engine {
     ) -> String {
         let doc = self.undo.current();
         let new_rid = doc.fresh_hf_rid();
-        let seed = vec![engine::Block::Paragraph(doc.new_paragraph())];
+        let (doc, empty) = doc.with_paragraph_styled(if is_header { "Header" } else { "Footer" });
+        let seed = vec![engine::Block::Paragraph(empty)];
         let with_part = if is_header {
             doc.with_updated_header_part(&new_rid, seed)
         } else {
@@ -29032,8 +29033,9 @@ mod tests {
 
     /// Recorded on this change via `--nocapture` (issue #130). Issue #702
     /// — a word that fits only without its trailing space no longer wraps;
-    /// was `0xfb3118be9b2a6c44`.
-    const PINNED_NOTE_SECTION_WIDTHS: u64 = 0xa3d1b562f5270883;
+    /// was `0xfb3118be9b2a6c44`. Issue #1069 — a new note is in Footnote
+    /// Text, 10 pt; was `0xa3d1b562f5270883`.
+    const PINNED_NOTE_SECTION_WIDTHS: u64 = 0x6fc7f6cb1c2b6742;
 
     /* ================================================================
     Issue #129 — `<w:numRestart w:val="eachPage"/>` footnote numbering.
@@ -29130,8 +29132,9 @@ mod tests {
         );
     }
 
-    /// Recorded on this change via `--nocapture` (issue #129).
-    const PINNED_NOTE_EACH_PAGE: u64 = 0xa21954d2c06ba3bc;
+    /// Recorded on this change via `--nocapture` (issue #129). Issue #1069
+    /// — a new note is in Footnote Text, 10 pt; was `0xa21954d2c06ba3bc`.
+    const PINNED_NOTE_EACH_PAGE: u64 = 0xb4635dba41a370a8;
 
     /// Continuous stays the default: the same document numbers 1–4, and
     /// no relabelling pass runs (the rule table is empty).
@@ -29375,7 +29378,7 @@ mod tests {
         flush onto multiple fresh pages past the body's single page. */
         let long_text =
             "Sphinx of black quartz, judge my vow; pack my box with five dozen liquor jugs. "
-                .repeat(120);
+                .repeat(240);
         let typed = engine.do_insert_text_interactive(caret, long_text);
         assert!(matches!(typed, Event::SelectionChanged { .. }), "{typed:?}");
         let exited = engine.do_exit_header_footer();
@@ -37171,6 +37174,10 @@ mod note_container_tests;
 /// Issue #131 — notes referred to from table cells.
 #[cfg(test)]
 mod cell_note_tests;
+
+/// Issue #1069 — new headers, footers and notes have Word's styles.
+#[cfg(test)]
+mod story_style_tests;
 
 /// Issue #216 — the mirror's patches for notes and text boxes in cells.
 #[cfg(test)]

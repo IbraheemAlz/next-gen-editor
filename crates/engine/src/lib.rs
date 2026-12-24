@@ -9203,23 +9203,18 @@ impl DocumentTree {
         if let Some(e) = edit {
             next.remap_text_edit_record(&target, e);
         }
-        /* Word styles note bodies `FootnoteText` / `EndnoteText`; adopt
-        the style when the document defines it so the body picks up the
-        smaller size the template intends. Issue #560 — through the
-        cascade: the body lays out with the style's paragraph properties
-        now, not only after save + reopen. */
+        /* Word styles note bodies `FootnoteText` / `EndnoteText`. Issue
+        #560 — through the cascade: the body lays out with the style's
+        paragraph properties now, not only after save + reopen. */
         let style_id = match kind {
             NoteKind::Footnote => "FootnoteText",
             NoteKind::Endnote => "EndnoteText",
         };
+        let (next, empty) = next.with_paragraph_styled(style_id);
         let mut body_para = Paragraph {
             text: format!("{}{}", '\u{FFFC}', ' '),
             dirty: true,
-            ..self.new_paragraph_in_style(
-                self.styles
-                    .contains_key(style_id)
-                    .then(|| style_id.to_string()),
-            )
+            ..empty
         };
         body_para.inline_objects.push(InlineObject {
             at: 0,

@@ -282,8 +282,9 @@ impl DocumentTree {
                     Some(rid) => rid.to_string(),
                     None => {
                         let rid = next.fresh_hf_rid();
-                        let seed = vec![Block::Paragraph(next.new_paragraph())];
-                        next = next
+                        let (doc, empty) = next.with_paragraph_styled("Header");
+                        let seed = vec![Block::Paragraph(empty)];
+                        next = doc
                             .with_updated_header_part(&rid, seed)
                             .set_section_hf_ref_at(pos.clone(), true, role, Some(&rid));
                         /* What the next sections inherit. */
