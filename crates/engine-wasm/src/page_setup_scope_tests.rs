@@ -119,6 +119,7 @@ fn setup(paper: Option<PaperSize>, margins: Option<BridgePageMargins>) -> Comman
         direction: None,
         margins,
         mirror_margins: None,
+        vertical_alignment: None,
     }
 }
 
@@ -238,6 +239,7 @@ fn every_page_command_reads_the_selection_the_same_way() {
                 direction: None,
                 margins: None,
                 mirror_margins: None,
+                vertical_alignment: None,
             },
             |s| s.geometry.width == 419.55,
         ),
@@ -267,6 +269,7 @@ fn the_whole_document_is_changed_from_one_section() {
         direction: None,
         margins: None,
         mirror_margins: None,
+        vertical_alignment: None,
     };
     let selection = e.selection.take();
     let evt = block_on(e.apply(change(PageSetupScope::Selection)));

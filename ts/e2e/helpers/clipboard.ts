@@ -157,14 +157,14 @@ export async function pasteKeys(page: Page): Promise<void> {
     await settle(page);
 }
 
-/** `word/document.xml` as the document would be saved now. */
-export async function savedXml(page: Page): Promise<string> {
+/** `word/document.xml`, or another `part`, as the document would be saved now. */
+export async function savedXml(page: Page, part = 'word/document.xml'): Promise<string> {
     const saved = await page.evaluate(async () => {
         const evt = await (window as any).__dispatch({ type: 'SAVE_DOCX' });
         return evt.type === 'DOCUMENT_SAVED' ? Array.from(evt.bytes as Uint8Array) : evt.message;
     });
     expect(Array.isArray(saved), `SAVE_DOCX: ${JSON.stringify(saved).slice(0, 200)}`).toBe(true);
-    return readZipEntry(new Uint8Array(saved as number[]), 'word/document.xml');
+    return readZipEntry(new Uint8Array(saved as number[]), part);
 }
 
 /** How often `what` is in `text`. */

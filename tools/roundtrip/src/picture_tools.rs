@@ -7,9 +7,11 @@
 use super::picture_framing::{first_difference, picture, save, with_paragraph};
 use super::read_docx;
 use anyhow::{Context, Result, bail};
-use engine::{BlockPath, DocumentTree, ImageCrop, ImageFraming, PictureFrameChange};
+use engine::{
+    BlockPath, DocumentTree, ImageCrop, ImageFraming, PictureFrameChange, PictureWrap, WrapKind,
+};
 use format_docx::test_fixtures::{
-    FRAMED_EXTENT, framed_pictures_document_xml, framed_pictures_docx,
+    FRAMED_EXTENT, charts_docx, framed_pictures_document_xml, framed_pictures_docx, shapes_docx,
 };
 
 /// One changed document on both save paths: `document.xml` is exactly `want`.
@@ -237,6 +239,94 @@ pub(crate) fn run_alt_text_roundtrip() -> Result<()> {
     }
     println!(
         "[roundtrip] step 267 OK — a description changes `descr` only, the decorative mark adds its extension only; a picture made here says both"
+    );
+    Ok(())
+}
+
+/// Step 268 - issue #137: Wrap Text from both sides.
+///
+/// a. Each picture in the line of text made floating: the drawing keeps its
+///    extent, its description and its graphic byte for byte, and reads back
+///    with the place and the wrap it was given.
+/// b. Put back into the line it is the source again, byte for byte; so is a
+///    floating one of the file that only went through another wrap.
+/// c. A shape and a chart, which have no other drawing than the one they came
+///    with, do the same.
+pub(crate) fn run_picture_wrap_roundtrip() -> Result<()> {
+    const PLACE: (i64, i64) = (127_000, -63_500);
+    let square = PictureWrap::Floating {
+        wrap: WrapKind::Square,
+        behind_doc: false,
+    };
+    /* The wrap element's own bytes are there only once it is read. */
+    let object = |doc: &DocumentTree, block: usize, at: u32| -> Result<_> {
+        let p = doc.blocks.get(block).and_then(|b| b.as_paragraph());
+        let mut objects = p.context("step 268: a paragraph")?.inline_objects.iter();
+        let io = objects.find(|io| io.at == at);
+        let io = io.with_context(|| format!("step 268: block {block} lost its object"))?;
+        let mut anchor = io.anchor.clone();
+        if let Some(a) = &mut anchor {
+            a.wrap_xml = None;
+        }
+        Ok((io.kind.clone(), anchor))
+    };
+    for (what, bytes) in [
+        ("pictures", framed_pictures_docx()),
+        ("shapes", shapes_docx()),
+        ("charts", charts_docx()),
+    ] {
+        let archive = read_docx(&bytes).context("step 268: read")?;
+        let source = String::from_utf8(super::extract_doc_xml(&bytes)?)?;
+        let doc = &archive.document;
+        let mut lifted = 0;
+        for block in 0..doc.blocks.len() {
+            let Some(p) = doc.blocks[block].as_paragraph() else {
+                continue;
+            };
+            let first = p.inline_objects.iter().find(|io| {
+                /* Issue #941 - VML is saved as it came. */
+                let source = io.source_xml.as_deref().unwrap_or_default();
+                io.anchor.is_none()
+                    && matches!(io.kind, engine::InlineKind::Image { .. })
+                    && !source.starts_with(b"<w:pict")
+            });
+            let Some(at) = first.map(|io| io.at) else {
+                continue;
+            };
+            let path = BlockPath::top(block as u32);
+            let set = |doc: &DocumentTree, wrap| {
+                doc.try_set_picture_wrap_at(&path, at, wrap, PLACE)
+                    .with_context(|| format!("step 268: {what}, block {block} did not change"))
+            };
+            /* a. */
+            let floating = set(doc, square)?;
+            let want = object(&floating, block, at)?;
+            for (xml, reread) in save("step 268a", &archive, &floating)? {
+                let got = object(&reread, block, at)?;
+                if got != want {
+                    bail!("step 268a: {what}, block {block} re-read as {got:?}");
+                }
+                let graphic = |xml: &str| xml.matches("<a:graphic ").count();
+                if graphic(&xml) != graphic(&source) || !xml.contains("<wp:wrapSquare ") {
+                    bail!("step 268a: {what}, block {block}: the drawing is not the same");
+                }
+            }
+            /* b. */
+            let back = set(&floating, PictureWrap::InLine)?;
+            expect(
+                &format!("step 268b, {what} {block}"),
+                &archive,
+                &back,
+                &source,
+            )?;
+            lifted += 1;
+        }
+        if lifted == 0 {
+            bail!("step 268: no {what} in the line of text");
+        }
+    }
+    println!(
+        "[roundtrip] step 268 OK — a picture, a shape and a chart leave the line of text and go back; back, the source"
     );
     Ok(())
 }

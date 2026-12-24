@@ -186,6 +186,13 @@ fn type_text(text: &str) -> Command {
     }
 }
 
+/// A copied word with its footnote (issue #1086).
+const PASTED_NOTE: &str = "<p>copied<a style=\"mso-footnote-id:ftn7\">\
+    <sup style=\"mso-special-character:footnote\">7</sup></a> word</p>\
+    <div style=\"mso-element:footnote-list\"><div style=\"mso-element:footnote\" id=\"ftn7\">\
+    <p><a style=\"mso-footnote-id:ftn7\"><sup style=\"mso-special-character:footnote\">7</sup>\
+    </a> a copied note</p></div></div>";
+
 /// What a user may do next.
 fn something(rng: &mut Rng, doc: &DocumentTree) -> Vec<Command> {
     let at = place(rng, doc);
@@ -268,6 +275,12 @@ fn something(rng: &mut Rng, doc: &DocumentTree) -> Vec<Command> {
             cols: Vec::new(),
             separator: None,
         }],
+        21 if rng.chance(50) => vec![
+            caret,
+            Command::PasteHtml {
+                html: PASTED_NOTE.to_string(),
+            },
+        ],
         21 => vec![
             Command::InsertFootnote { at: Some(at) },
             type_text("a note"),
@@ -357,6 +370,47 @@ fn a_layout_made_from_the_last_one_is_the_one_made_in_full() {
 fn a_band_made_from_the_last_one_is_the_one_made_in_full() {
     for seed in more(&[5]) {
         run(seed, 30, 16, With::EVERYTHING, 700.0);
+    }
+    nothing_was_lost();
+}
+
+/// Issue #1086 — a pasted note changes the numbers of those behind it, on
+/// pages the paste does not touch.
+#[test]
+fn a_pasted_note_renumbers_the_pages_behind_it() {
+    let text = "many words that fill a line of the page ".repeat(12);
+    let doc = DocumentTree::from_paragraphs((0..40).map(|_| text.clone()));
+    let mut twins = Twins::new(doc, 1.0e9);
+    let mut steps = Vec::new();
+    for idx in [38, 20] {
+        steps.push(Command::InsertFootnote {
+            at: Some(bpos_top(idx, 4)),
+        });
+        steps.push(type_text("a note"));
+        steps.push(Command::ExitHeaderFooter);
+    }
+    for idx in [0, 21] {
+        steps.push(select(bpos_top(idx, 4), bpos_top(idx, 4)));
+        steps.push(Command::PasteHtml {
+            html: PASTED_NOTE.to_string(),
+        });
+    }
+    steps.push(Command::Undo);
+    for (i, cmd) in steps.iter().enumerate() {
+        twins.apply(cmd, &format!("step {i}"));
+    }
+    assert_eq!(twins.quick.undo.current().note_references().len(), 3);
+}
+/// Issue #1080 — what joins a page moves the text above it.
+#[test]
+fn aligned_pages_are_laid_out_as_in_full() {
+    let with = With {
+        aligned: true,
+        ..With::EVERYTHING
+    };
+    for seed in more(&[5]) {
+        run(seed, 20, 8, with, 1.0e9);
+        run(seed + 1, 20, 8, with, 700.0);
     }
     nothing_was_lost();
 }

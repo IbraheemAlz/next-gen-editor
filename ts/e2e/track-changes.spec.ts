@@ -276,19 +276,15 @@ test('select from the text into two table rows in review mode, Backspace, accept
     const sidebar = page.getByRole('complementary', { name: 'Track changes' });
     const rows = sidebar.locator('.nge-tc__row');
     await sidebar.getByRole('button', { name: 'Refresh' }).click();
-    /* Issue #440 — the cells' deleted text is listed too (depth 1), each
-       row change ahead of its cells: 2 rows + 2 × 2 cell texts. */
-    await expect(rows).toHaveCount(6);
-    await expect(rows.first()).toContainText('Table row deleted');
+    /* The two rows and the text in them went in one change. */
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toContainText('2 table rows deleted');
+    await expect(rows.first()).toContainText('r0c0 r0c1 r1c0 r1c1');
     await expect(rows.first()).toContainText('row 1');
     await expect(rows.first()).toHaveAttribute('data-depth', '1');
 
     await rows.first().getByRole('button', { name: 'Accept revision' }).click();
-    /* The row went, its cells' text changes with it. */
-    await expect(rows).toHaveCount(3);
-    await expect(tableRows).toHaveCount(2);
-
-    await run(page, [{ type: 'ACCEPT_ALL_REVISIONS' }]);
+    await expect(rows).toHaveCount(0);
     await expect(tableRows).toHaveCount(1);
     await expect(page.locator('table[role="table"]')).toContainText('r2c0');
     await expect(page.locator('table[role="table"]')).not.toContainText('r1c0');

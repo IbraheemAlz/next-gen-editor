@@ -1783,6 +1783,7 @@ fn a_picture_command_that_sets_what_is_there_is_not_an_edit() {
                 at: 1,
                 wrap: bridge::ImageWrapMode::TopAndBottom,
                 story: Vec::new(),
+                place: None,
             },
         ),
         (

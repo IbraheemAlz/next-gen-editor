@@ -47,6 +47,8 @@ mod restored_settings;
 pub mod schema;
 pub mod style_resolver;
 #[cfg(test)]
+mod style_tabs_tests;
+#[cfg(test)]
 mod symbol_marker_tests;
 /* Issues #639 / #808 - the document's tab grid and bar stops, read and
 written back. */

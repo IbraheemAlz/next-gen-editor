@@ -8,8 +8,10 @@
  * OK does change goes in ONE patch: one command, one undo step.
  */
 import type {
+    CellMarginSides,
     CellVerticalAlignment,
     TableAlignment,
+    TableCellsPatch,
     TablePropertiesPatch,
     TablePropertiesReport,
     TableRowHeight,
@@ -21,6 +23,10 @@ import { toWesternDigits, typedDecimal } from './typedNumber';
 export type Mixed<T extends string> = T | '';
 export type WidthKind = 'AUTO' | 'POINTS' | 'PERCENT';
 export type HeightKind = 'AUTO' | 'AT_LEAST' | 'EXACTLY';
+/** A side of a cell in the table's reading direction. */
+export type CellSide = keyof CellMarginSides;
+/** Cell margins as they are typed. */
+export type Margins = Record<CellSide, string>;
 
 export interface TablePropertiesForm {
     alignment: TableAlignment;
@@ -34,7 +40,27 @@ export interface TablePropertiesForm {
     columnKind: Mixed<WidthKind>;
     column: string;
     vertical: Mixed<CellVerticalAlignment>;
+    /** Issue #919 - the table's margins for its cells. */
+    margins: Margins;
+    /** "Same as the whole table": the cells have none of their own. */
+    sameMargins: Mixed<'yes' | 'no'>;
+    cellMargins: Margins;
 }
+
+type NamedSide = readonly [CellSide, 'Top' | 'Left' | 'Bottom' | 'Right'];
+const namedSides = (left: CellSide, right: CellSide): readonly NamedSide[] => [
+    ['top', 'Top'],
+    [left, 'Left'],
+    ['bottom', 'Bottom'],
+    [right, 'Right'],
+];
+const LTR_SIDES = namedSides('start', 'end');
+const RTL_SIDES = namedSides('end', 'start');
+
+/** The sides in the order the boxes stand (two a line), by the names they
+ *  have on the page. The same list every time: `<For>` builds a box anew for
+ *  a new entry, and the one being typed in would lose the focus. */
+export const marginSides = (rtl: boolean): readonly NamedSide[] => (rtl ? RTL_SIDES : LTR_SIDES);
 
 /** A measure as the dialog shows it: at most two decimals. */
 export function formatMeasure(value: number | undefined): string {
@@ -45,6 +71,13 @@ function widthOf(w: TableWidth | undefined): string {
     if (w?.kind === 'POINTS') return formatMeasure(w.points);
     return w?.kind === 'PERCENT' ? formatMeasure(w.percent) : '';
 }
+
+const marginsOf = (m: CellMarginSides = {}): Margins => ({
+    top: formatMeasure(m.top),
+    start: formatMeasure(m.start),
+    bottom: formatMeasure(m.bottom),
+    end: formatMeasure(m.end),
+});
 
 const flag = (v: boolean | undefined): Mixed<'yes' | 'no'> =>
     v === undefined ? '' : v ? 'yes' : 'no';
@@ -63,8 +96,30 @@ export function openForm(t: TablePropertiesReport): TablePropertiesForm {
         columnKind: t.column_width?.kind ?? '',
         column: widthOf(t.column_width),
         vertical: t.vertical ?? '',
+        margins: marginsOf(t.default_margins),
+        sameMargins: flag(t.own_margins === undefined ? undefined : !t.own_margins),
+        cellMargins: marginsOf(t.margins),
     };
 }
+
+/** The table's margin on one side; the cells that go by the table show it. */
+export function withTableMargin(
+    f: TablePropertiesForm,
+    side: CellSide,
+    typed: string,
+): Pick<TablePropertiesForm, 'margins' | 'cellMargins'> {
+    const margins = { ...f.margins, [side]: typed };
+    return { margins, cellMargins: f.sameMargins === 'yes' ? margins : f.cellMargins };
+}
+
+/** "Same as the whole table" on or off; off starts from what the cells show. */
+export const withSameMargins = (
+    f: TablePropertiesForm,
+    same: 'yes' | 'no',
+): Pick<TablePropertiesForm, 'sameMargins' | 'cellMargins'> => ({
+    sameMargins: same,
+    cellMargins: same === 'yes' ? f.margins : f.cellMargins,
+});
 
 /** Whether the header flag of the selected rows does anything: a row repeats
  *  only when every row above it does. Lower down the flag was saved and
@@ -119,6 +174,26 @@ function heightFrom(kind: HeightKind, raw: string): TableRowHeight | { error: st
     return typeof value === 'number' ? { kind, points: value } : value;
 }
 
+/** The sides whose number changed, or every one that has a number. */
+function marginsFrom(
+    opened: Margins,
+    now: Margins,
+    label: string,
+    rtl: boolean,
+    every = false,
+): { sides: CellMarginSides } | { error: string } {
+    const sides: CellMarginSides = {};
+    for (const [side, name] of marginSides(rtl)) {
+        if (now[side] === opened[side] && !(every && now[side] !== '')) continue;
+        const value = measure(now[side], `${label}, ${name.toLowerCase()}`, MAX_PT, 'pt');
+        if (typeof value !== 'number') return value;
+        sides[side] = value;
+    }
+    return { sides };
+}
+
+const some = (sides: CellMarginSides) => Object.keys(sides).length > 0;
+
 /** What OK sends: only what differs from `opened`; `undefined` when nothing
  *  does. */
 export function patchFrom(
@@ -155,14 +230,32 @@ export function patchFrom(
         if ('error' in width) return width;
         patch.columns = { from: t.from_col, to: t.to_col, width };
     }
-    if (changed('vertical') && form.vertical !== '') {
-        patch.cells = {
-            from_row: t.from_row,
-            from_col: t.from_col,
-            to_row: t.to_row,
-            to_col: t.to_col,
-            vertical: form.vertical,
-        };
+    const table = marginsFrom(opened.margins, form.margins, 'Default cell margin', t.bidi_visual);
+    if ('error' in table) return table;
+    if (some(table.sides)) patch.cell_margins = table.sides;
+    const cells: TableCellsPatch = {
+        from_row: t.from_row,
+        from_col: t.from_col,
+        to_row: t.to_row,
+        to_col: t.to_col,
+    };
+    if (changed('vertical') && form.vertical !== '') cells.vertical = form.vertical;
+    if (form.sameMargins !== 'yes') {
+        /* Margins of their own from now on are all four, as Word writes
+           them: the table's may change later. */
+        const every = changed('sameMargins');
+        const own = marginsFrom(
+            opened.cellMargins,
+            form.cellMargins,
+            'Cell margin',
+            t.bidi_visual,
+            every,
+        );
+        if ('error' in own) return own;
+        if (some(own.sides)) cells.margins = { kind: 'OWN', margins: own.sides };
+    } else if (changed('sameMargins')) {
+        cells.margins = { kind: 'TABLE' };
     }
+    if (Object.keys(cells).length > 4) patch.cells = cells;
     return { patch: Object.keys(patch).length > 0 ? patch : undefined };
 }
