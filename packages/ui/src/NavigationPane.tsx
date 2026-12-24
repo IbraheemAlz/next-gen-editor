@@ -103,6 +103,7 @@ export const NavigationPane: Component<NavigationPaneProps> = (props) => {
 
     const ids = createUniqueId();
     const menu = createMenu();
+    let pane: HTMLElement | undefined;
     let box: HTMLInputElement | undefined;
     let list: HTMLElement | undefined;
 
@@ -143,6 +144,29 @@ export const NavigationPane: Component<NavigationPaneProps> = (props) => {
         untouched = false;
         find.type(text);
     };
+
+    /* A reply that disables or removes the button with the focus ("Replace
+       All", "More results") would leave the focus nowhere and Escape dead:
+       the box takes it. */
+    let focused = false;
+    onMount(() => {
+        const track = (e: FocusEvent): void => {
+            focused = e.target instanceof Node && pane?.contains(e.target) === true;
+        };
+        document.addEventListener('focusin', track);
+        onCleanup(() => document.removeEventListener('focusin', track));
+    });
+    createEffect(
+        on(
+            [find.results, find.outcome],
+            () => {
+                const at = document.activeElement;
+                const lost = at === null || at === document.body || at.matches(':disabled');
+                if (focused && lost) box?.focus();
+            },
+            { defer: true },
+        ),
+    );
 
     const close = (): void => {
         menu.close({ restoreFocus: false });
@@ -262,7 +286,12 @@ export const NavigationPane: Component<NavigationPaneProps> = (props) => {
 
     return (
         <Show when={find.tab() !== undefined}>
-            <aside class="nge-navigation" aria-label="Navigation" onKeyDown={onPaneKey}>
+            <aside
+                ref={(el) => (pane = el)}
+                class="nge-navigation"
+                aria-label="Navigation"
+                onKeyDown={onPaneKey}
+            >
                 <header class="nge-navigation__head">
                     <button
                         class="nge-btn nge-btn--icon nge-navigation__back"
