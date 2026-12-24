@@ -37609,6 +37609,9 @@ mod clipboard_object_tests;
 /// table, but its name (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod clipboard_picture_tests;
+/// Issue #1172 — an exported file holds no struck text (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod export_review_tests;
 /// Issue #805 — the pictures an opened page only links to (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod open_html_tests;

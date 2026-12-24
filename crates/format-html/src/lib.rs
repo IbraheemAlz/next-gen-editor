@@ -599,9 +599,10 @@ fn emit_inline_object(obj: &InlineObject, media: &Media<'_>, out: &mut String) {
                 &engine::html_object::description(obj, media.doc),
             );
             let (w, h) = (emu_to_css_px(*width_emu), emu_to_css_px(*height_emu));
+            let place = place_of(obj, media);
             out.push_str(&format!(
                 " style=\"display:inline-block;box-sizing:border-box;width:{w}px;height:{h}px;\
-                 border:1px solid #999;overflow:hidden\">"
+                 border:1px solid #999;overflow:hidden{place}\">"
             ));
             engine::html_object::push_shown_text(obj, Some(media.doc), out);
             out.push_str("</span>");
@@ -659,8 +660,10 @@ fn emit_inline_object(obj: &InlineObject, media: &Media<'_>, out: &mut String) {
             width_emu, story, ..
         } => {
             let w_px = emu_to_css_px(*width_emu);
+            let place = place_of(obj, media);
             out.push_str(&format!(
-                "<aside style=\"display:inline-block;vertical-align:top;border:1px solid #000;padding:4px;width:{w_px}px\">"
+                "<aside style=\"display:inline-block;vertical-align:top;border:1px solid #000;\
+                 padding:4px;width:{w_px}px{place}\">"
             ));
             media.story(&story.body, out);
             out.push_str("</aside>");
@@ -679,8 +682,17 @@ fn emit_inline_object(obj: &InlineObject, media: &Media<'_>, out: &mut String) {
         InlineKind::Math { formula } => engine::html_math::formula_html(formula, None, out),
         /* Issue #860 — the pages' watermark has no place in a flow of
         text; a horizontal line is an `<hr>`. */
-        InlineKind::HorizontalLine(l) => out.push_str(&l.to_html()),
+        InlineKind::HorizontalLine(l) => out.push_str(&l.to_html(false)),
         InlineKind::Watermark(_) => {}
+    }
+}
+
+/// Where a text box or a shape stands beside the text (issue #1089), behind
+/// the rest of its CSS.
+fn place_of(obj: &InlineObject, media: &Media<'_>) -> String {
+    match picture_place(obj, Some(media.doc)).css {
+        css if css.is_empty() => css,
+        css => format!(";{css}"),
     }
 }
 

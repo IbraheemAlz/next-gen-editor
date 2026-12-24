@@ -627,4 +627,18 @@ fn a_picture_stands_beside_the_text_with_its_border() {
     assert!(html.contains(&frame), "{html}");
     assert!(html.contains("</span></span>text"), "{html}");
     assert!(!html.contains("data-nge"), "{html}");
+    /* A text box is placed as a picture is; its line is its own. */
+    let story = TextBoxStory {
+        body: vec![Block::Paragraph(Paragraph::default())],
+        ..TextBoxStory::default()
+    };
+    picture.source_xml = None;
+    picture.kind = InlineKind::TextBox {
+        width_emu: 952_500,
+        height_emu: 95_250,
+        story: Box::new(story),
+    };
+    let html = exported(&picture);
+    let place = "padding:4px;width:100px;float:right;margin:0 0 0 9pt\">";
+    assert!(html.contains(place), "{html}");
 }

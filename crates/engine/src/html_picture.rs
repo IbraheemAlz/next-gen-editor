@@ -46,10 +46,12 @@ impl PicturePlace {
     }
 }
 
-/// The place and the border of `object`, a picture of `doc`.
+/// The place and the border of `object`, a picture of `doc`; the place alone
+/// of a text box or a shape.
 pub fn picture_place(object: &InlineObject, doc: Option<&DocumentTree>) -> PicturePlace {
     let mut out = PicturePlace::default();
-    let InlineKind::Image { width_emu, .. } = object.kind else {
+    let (InlineKind::Image { width_emu, .. } | InlineKind::TextBox { width_emu, .. }) = object.kind
+    else {
         return out;
     };
     let mut css: Vec<String> = Vec::new();

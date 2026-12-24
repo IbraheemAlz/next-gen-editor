@@ -701,7 +701,7 @@ fn emit_inline_object(obj: &InlineObject, w: &mut Writer<'_>, out: &mut String) 
         }
         /* Issue #860 — a horizontal line is HTML's own; a watermark
         belongs to the pages, not to the text that is copied. */
-        InlineKind::HorizontalLine(l) => out.push_str(&l.to_html()),
+        InlineKind::HorizontalLine(l) => out.push_str(&l.to_html(true)),
         InlineKind::Watermark(_) => {}
     }
     if carried {
