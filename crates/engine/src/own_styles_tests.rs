@@ -747,6 +747,121 @@ fn a_list_in_a_style_keeps_its_indent() {
     );
 }
 
+/// Issue #1398 — Word reads on which level a style stands off the list, never
+/// off the style.
+#[test]
+fn the_level_of_a_list_names_the_style_that_stands_on_it() {
+    let mut d = doc(&["item", "next"]);
+    let store = std::sync::Arc::make_mut(&mut d.numbering);
+    let num_id = store.start_new_list(numbering::ListSynthesisKind::Number);
+    store.dirty = false;
+    let on = |d: &DocumentTree, block, ilvl| {
+        with_props(d, block, |p| {
+            p.list_item = Some(NumPr {
+                num_id: Some(num_id),
+                ilvl: Some(ilvl),
+            })
+        })
+    };
+    let names = |d: &DocumentTree| {
+        let of = |ilvl| d.numbering.level_for(num_id, ilvl).unwrap().style.clone();
+        [0, 1, 2].map(|ilvl| of(ilvl).unwrap_or_default())
+    };
+    let d = on(&on(&d, 0, 1), 1, 1);
+    let made = make(&d, &[whole(&d, 0)], "Own list");
+    assert_eq!(names(&made), ["", "Ownlist", ""]);
+    assert!(made.numbering.dirty, "the file says it");
+    assert_eq!(names(&d), ["", "", ""], "the step before does not");
+    assert_eq!(
+        paragraph(&made, 0).resolved_marker,
+        paragraph(&d, 0).resolved_marker
+    );
+    assert_eq!(paragraph(&made, 1), paragraph(&d, 1));
+
+    /* A level belongs to one style: another one gets a list of its own, and
+    the text it was made from stays in its list. */
+    let other = make(&made, &[whole(&made, 1)], "Other list");
+    assert_eq!(names(&other), ["", "Ownlist", ""]);
+    let own = other.styles["Otherlist"].para.list_item.unwrap();
+    assert!(own.num_id != Some(num_id) && own.ilvl == Some(1));
+    let level = other.numbering.level_for(own.num_id.unwrap(), 1).unwrap();
+    assert_eq!(level.style.as_deref(), Some("Otherlist"));
+    assert_eq!(paragraph(&other, 1).style_id.as_deref(), Some("Otherlist"));
+    assert_eq!(
+        paragraph(&other, 1).list_item,
+        paragraph(&made, 1).list_item
+    );
+    assert_eq!(looks(&other), looks(&made));
+
+    /* The style goes to another level, and its name with it. */
+    let deeper = on(&made, 0, 2);
+    let moved = deeper.try_update_style(&[whole(&deeper, 0)], "Ownlist", None, &defaults(), None);
+    assert_eq!(names(&moved.unwrap()), ["", "", "Ownlist"]);
+
+    /* No list, no word about one. */
+    let plain = make(&doc(&["text"]), &[part(0, 0, 4)], "Plain");
+    assert!(!plain.numbering.dirty);
+}
+
+/// Issue #1399 — some words in a style based on a heading look like it.
+#[test]
+fn the_character_half_stands_on_the_half_of_the_parent() {
+    let mut d = doc(&["Title", "some words"]);
+    d.add_character_half("Heading1");
+    let mut p = paragraph(&d, 0).clone();
+    p.style_id = Some("Heading1".into());
+    d.blocks.set(0, Block::Paragraph(p));
+    let d = with_props(&d.with_styles_applied(), 0, |p| {
+        p.alignment = Some(Alignment::End)
+    });
+    let made = make(&d, &[whole(&d, 0)], "Own");
+    assert_eq!(made.styles["Own"].run, SpanStyle::default());
+    let half = made.character_half("Own").expect("a heading formats text");
+    assert_eq!(half.based_on.as_deref(), Some("Heading1Char"));
+
+    let look = |d: &DocumentTree| {
+        let words = format(
+            d,
+            part(1, 0, 4),
+            SpanStyle::char_style_patch(Some("OwnChar")),
+        );
+        let look = looks(&words)[1].0[0].clone();
+        (look.font_size, look.color, look.bold)
+    };
+    assert_eq!(look(&made), (Some(20.0), Some(BLUE), Some(true)));
+
+    /* Based on another style, it leaves the first one. */
+    let base = |d: &DocumentTree, id: &str| {
+        let change = StyleChange {
+            based_on: Some(Some(id.into())),
+            ..Default::default()
+        };
+        d.try_change_style("Own", change).unwrap().unwrap()
+    };
+    let plain = base(&made, "Normal");
+    let half = plain.character_half("Own").unwrap();
+    assert_eq!(half.based_on, plain.default_char_style_id());
+    let (size, color, bold) = look(&plain);
+    assert_eq!((size, bold), (Some(11.0), Some(false)));
+    assert_ne!(color, Some(BLUE));
+    assert_eq!(look(&base(&plain, "Heading1")), look(&made));
+
+    /* A parent that formats text and has no half hands on what it says. */
+    let mut bare = doc(&["Title", "some words"]);
+    let mut p = paragraph(&bare, 0).clone();
+    p.style_id = Some("Heading1".into());
+    bare.blocks.set(0, Block::Paragraph(p));
+    let bare = bare.with_styles_applied();
+    let own = make(&bare, &[whole(&bare, 0)], "Own");
+    assert_eq!(look(&own), look(&made));
+
+    /* Nothing to say of text: no half. */
+    let centred = doc(&["text"]);
+    let centred = with_props(&centred, 0, |p| p.alignment = Some(Alignment::Center));
+    let made = make(&centred, &[whole(&centred, 0)], "Middle");
+    assert!(made.character_half("Middle").is_none());
+}
+
 #[test]
 fn tabs_borders_and_unmodeled_children() {
     let stop = |pt: f32, kind| TabStop {

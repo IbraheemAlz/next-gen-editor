@@ -5,7 +5,8 @@
  * styles it is based on included, and opens the dialog with it; what is changed
  * goes out as one command, one undo step, and shows wherever the document uses
  * the style. What the boxes mean is the pure `styleForm.ts`. A style can be
- * based on any but itself and those based on it (issue #1300).
+ * based on any but itself and those based on it (issue #1300), and only one of
+ * the user's own takes another name (issue #1400).
  *
  * It is the Font dialog for both sets of a run (issue #430), the colours, lines
  * and capitals the ribbon has (issue #1375), and for a paragraph style the
@@ -154,13 +155,23 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                         class="nge-form__input"
                         type="text"
                         dir="auto"
-                        autofocus
+                        autofocus={props.style.own}
                         autocomplete="off"
                         spellcheck={false}
+                        data-nge-command="MODIFY_STYLE"
+                        disabled={!props.style.own}
+                        aria-describedby={props.style.own ? undefined : `${ID}-name-hint`}
                         value={form().name}
                         onInput={(e) => change({ name: e.currentTarget.value })}
                     />
                 </div>
+                <Show when={!props.style.own}>
+                    <p id={`${ID}-name-hint`} class="nge-form__hint">
+                        {t(
+                            'Word knows its built-in styles by their names, so this one keeps its name.',
+                        )}
+                    </p>
+                </Show>
                 <div class="nge-form__row">
                     <label class="nge-form__label" for={`${ID}-based-on`}>
                         {t('Based on')}

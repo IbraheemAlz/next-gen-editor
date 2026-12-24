@@ -517,7 +517,7 @@ fn modify_style_keeps_every_style_name() {
     let renamed =
         parsed
             .document
-            .modify_style("Heading1", None, None, None, Some("Chapter title".into()));
+            .modify_style("Zitat2", None, None, None, Some("Chapter title".into()));
     let out = styles_xml_of(&write_docx(&parsed, &renamed).expect("write renamed"));
     assert!(out.contains(r#"<w:name w:val="Chapter title"/>"#), "{out}");
 }

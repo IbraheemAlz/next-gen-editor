@@ -27,6 +27,10 @@ pub(crate) fn refused(command: &str, why: StyleRefusal) -> Event {
             ErrorKind::InvalidArgument,
             "only a style of one's own can be deleted".into(),
         ),
+        StyleRefusal::KeepsItsName => (
+            ErrorKind::InvalidArgument,
+            "only a style of one's own takes another name".into(),
+        ),
     };
     Event::error_kind(kind, format!("{command}: {message}"))
 }

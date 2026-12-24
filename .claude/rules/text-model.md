@@ -108,6 +108,11 @@ paths:
   - **The text the look is from looks the same afterwards, to the letter** (`settled`): what the style gives goes from the text,
     what it cannot give here stays (bold in a style of bold text switches it off, a table's style may lie between). All other
     text of an updated style follows it.
+  - A style made from a list item owns its LEVEL (`NumberingDefinitions::give_level`, `<w:lvl><w:pStyle>`, #1398): Word reads on
+    which level a style stands off the list, never off the style. A level another style has stays its: the new one gets a list
+    of its own that looks the same, and the text it was made from stays in the old one.
+  - Its character half stands on the half of the style beneath (`beneath_half`, #1399), so words in it look like it, and moves
+    with another `basedOn`; a style whose text looks like the default one's has no half.
   - The id is the Latin letters and digits of the name, else `Style1`, free over ALL tables, the opened file and what text names;
     a name Word has for a style of its own is taken, whatever its case. The writer marks such a style `w:customStyle`.
   - Only the text's change is recorded in review mode. A definition changed in a header or a note reaches the body
@@ -119,7 +124,8 @@ paths:
     are about the selected text alone.
   - A style goes (`DeleteStyle`, `style_family.rs`, #1300) with everything that names it: text, marks, recorded changes, the
     level of a list, `basedOn`, `next`; each takes the style it was based on, the text keeps what it says itself, and the writer
-    cuts out a style the document has no more. Both halves of a linked style go. Word's own stay (`is_own_style`). Every change
+    cuts out a style the document has no more. Both halves of a linked style go. Word's own stay (`is_own_style`)
+    and keep their names, by which Word knows them (`KeepsItsName`, #1400; no `<w:aliases>` yet). Every change
     of a definition passes `settled_change`: no style is based on itself or on one of its heirs, no name is taken twice.
     A recorded change read from a file stands in the model AND as bytes in the bag of its paragraph or run: whoever changes the
     record takes the bytes away (`without_change_fragment`, `drop_format_change_records`), and the writer spells it. Bytes that

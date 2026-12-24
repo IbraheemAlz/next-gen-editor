@@ -121,13 +121,21 @@ impl DocumentTree {
             return None;
         }
         /* Issue #801 — the two halves of a linked style have the same run
-        formatting: the character half takes the change too. */
+        formatting: the character half takes the change too, and goes along to
+        another base (issue #1399). */
         let mut char_styles = self.char_styles.clone();
-        if let (Some(run), Some(half)) = (
-            change.run,
-            def.link.as_deref().and_then(|l| char_styles.get_mut(l)),
-        ) {
-            half.run = half.run.clone().merged_with(run);
+        let moved = def.based_on != current.based_on;
+        if (change.run.is_some() || moved)
+            && let Some(half) = def.link.as_deref().and_then(|l| char_styles.get_mut(l))
+        {
+            if let Some(run) = change.run {
+                half.run = half.run.clone().merged_with(run);
+            }
+            if moved {
+                let (beneath, says) = self.beneath_half(def.based_on.as_deref());
+                half.based_on = beneath;
+                half.run = says.merged_with(def.run.clone());
+            }
         }
         let mut next = Self {
             char_styles,

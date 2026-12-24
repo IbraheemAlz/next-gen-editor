@@ -302,6 +302,27 @@ fn no_style_is_based_on_itself() {
     assert_eq!(circle.heirs_of_style("A"), ["A", "B", "Heading1"]);
 }
 
+/// Issue #1400 — a heading is a heading for Word by its name alone.
+#[test]
+fn word_s_own_styles_keep_their_names() {
+    let d = doc();
+    let named = |id: &str, name: &str| {
+        let change = StyleChange {
+            name: Some(name.into()),
+            ..Default::default()
+        };
+        d.try_change_style(id, change)
+    };
+    for id in ["Heading1", "Normal"] {
+        let refused = named(id, "Chapter").map(|_| ()).unwrap_err();
+        assert_eq!(refused, StyleRefusal::KeepsItsName, "{id}");
+    }
+    for same in ["heading 1", "Heading 1"] {
+        assert!(named("Heading1", same).unwrap().is_none(), "{same}");
+    }
+    assert!(named("A", "Chapter").unwrap().is_some());
+}
+
 #[test]
 fn a_rename_takes_no_name_that_is_taken() {
     let d = doc();

@@ -1446,6 +1446,9 @@ pub struct StyleReport {
     pub id: String,
     /// The name a menu shows.
     pub name: String,
+    /// Issue #1400 — one of the user's own, as in [`StyleGalleryEntry::own`]:
+    /// it takes another name.
+    pub own: bool,
     /// The look of its text; the font, the size, bold and italic of each
     /// script stand in `slot_formats`.
     pub attrs: TextAttrs,
