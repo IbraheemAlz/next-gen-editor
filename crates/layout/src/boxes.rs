@@ -1807,8 +1807,9 @@ pub struct PageDecor {
     /// alignment, stamped by the paginator (the blocks stand there): what is
     /// placed on the page moves with it.
     pub text_down: f32,
-    /// Issue #47 — the bars beside the page's changed lines.
-    pub change_bars: crate::change_bars::ChangeBars,
+    /// Issue #47 — how the bars beside the page's changed lines look; `None`
+    /// where it shows none. The bars: [`PageBox::change_bars`].
+    pub change_bars: Option<crate::change_bars::ChangeBarStyle>,
     /// Issue #1006 — the page's number as a `PAGE` field shows it, stamped by
     /// the paginator for what is laid out behind it (text boxes). `None`
     /// where fields do not show their values (the field-code view).
