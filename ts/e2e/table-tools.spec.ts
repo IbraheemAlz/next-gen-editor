@@ -311,7 +311,7 @@ test('the nine alignment buttons and Repeat Header Rows', async ({ page }) => {
         'true',
     );
     await page.keyboard.press('Escape');
-    /* Opened with the mouse, which took the keys from nobody (#1155). */
+    /* Opened with the mouse: the keys are the document's again (#1155). */
     await expect(page.locator(INPUT)).toBeFocused();
     await undo(page);
     xml = documentXml(await save(page));

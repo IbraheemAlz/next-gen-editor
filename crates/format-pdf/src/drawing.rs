@@ -66,7 +66,7 @@ pub(crate) struct DrawingResources {
     paper: Option<[u8; 3]>,
     /// What the text a drawing stands in is turned by. A pattern is placed on
     /// the page and not by the current matrix, so its own takes this in.
-    outer: Transform,
+    pub(crate) outer: Transform,
     states: Vec<State>,
     patterns: Vec<Gradient>,
     pages: Vec<BTreeSet<Used>>,
@@ -379,7 +379,7 @@ fn write_mask(
 }
 
 /// Page space (y up) from layout space (y down).
-fn flip(page_h: f32) -> Transform {
+pub(crate) fn flip(page_h: f32) -> Transform {
     Transform([1.0, 0.0, 0.0, -1.0, 0.0, page_h])
 }
 
@@ -404,8 +404,65 @@ pub(crate) fn emit_drawing(
             DrawingItem::Path(p) => emit_path(content, page_h, p, at, res),
             DrawingItem::Image(im) => emit_drawing_image(content, page_h, im, at, res),
             DrawingItem::Text(t) => emit_drawing_text(content, page_h, t, at, res),
+            DrawingItem::Clip([x0, y0, x1, y1]) => {
+                content.save_state();
+                clip_to(content, page_h, [x + x0, y + y0, x1 - x0, y1 - y0]);
+            }
+            DrawingItem::Unclip => {
+                content.restore_state();
+            }
         }
     }
+}
+
+/// Cut what follows to the layout rect `[x, top, w, h]`; the caller has saved
+/// the graphics state.
+fn clip_to(content: &mut Content, page_h: f32, [x, top, w, h]: [f32; 4]) {
+    content.rect(x, page_h - (top + h), w, h);
+    content.clip_nonzero();
+    content.end_path();
+}
+
+/// Issue #1082 — [`emit_drawing`] for one that stands for a picture: in the
+/// picture's frame `[x, top, w, h]`, turned, mirrored and cut like a bitmap.
+pub(crate) fn emit_framed(
+    content: &mut Content,
+    page_h: f32,
+    drawing: &DrawingBox,
+    [x, top, w, h]: [f32; 4],
+    framing: &engine::ImageFraming,
+    res: &Res<'_>,
+) {
+    let size = layout::Size {
+        width: w,
+        height: h,
+    };
+    let Some([dx, dy, _, _]) = layout::whole_picture(size, &framing.crop) else {
+        return;
+    };
+    let (at_x, at_y) = (x + dx, top + dy);
+    if framing.is_identity() || ![x, top, w, h].iter().all(|v| v.is_finite()) {
+        emit_drawing(content, page_h, drawing, at_x, at_y, res);
+        return;
+    }
+    let before = res.drawings.borrow().outer;
+    content.save_state();
+    if !framing.is_upright() {
+        let [a, b, c, d] = framing.matrix_y_down().map(|v| v as f32);
+        let (cx, cy) = (x + w / 2.0, top + h / 2.0);
+        let turned = flip(page_h)
+            .then(Transform::translate(-cx, -cy))
+            .then(Transform([a, b, c, d, cx, cy]))
+            .then(flip(page_h));
+        content.transform(turned.0);
+        res.drawings.borrow_mut().outer = turned.then(before);
+    }
+    if !framing.crop.is_none() {
+        clip_to(content, page_h, [x, top, w, h]);
+    }
+    emit_drawing(content, page_h, drawing, at_x, at_y, res);
+    content.restore_state();
+    res.drawings.borrow_mut().outer = before;
 }
 
 fn emit_path(content: &mut Content, page_h: f32, item: &PathItem, at: Transform, res: &Res<'_>) {
@@ -467,6 +524,36 @@ fn emit_path(content: &mut Content, page_h: f32, item: &PathItem, at: Transform,
     }
     content.restore_state();
     cover();
+}
+
+/// Issue #1060 — a `<w:shd>` over `area` (layout space): its colour, and the
+/// lines of its pattern, as `render::scene` paints them.
+pub(crate) fn emit_shade(
+    content: &mut Content,
+    page_h: f32,
+    area: [f32; 4],
+    shade: engine::Shade,
+    units: layout::BorderUnits<'_>,
+) {
+    let color = |content: &mut Content, [r, g, b, _]: [u8; 4]| {
+        let [r, g, b] = [r, g, b].map(|c| f32::from(c) / 255.0);
+        content.set_fill_rgb(r, g, b);
+    };
+    let fill = layout::shade_fill(area.map(f64::from), shade, units);
+    let [x0, y0, x1, y1] = area;
+    color(content, fill.rgba);
+    content.rect(x0, page_h - y1, x1 - x0, y1 - y0);
+    content.fill_nonzero();
+    if let Some(lines) = fill.lines
+        && let Some(ink) = lines.fill.as_ref().and_then(|f| f.as_solid())
+    {
+        content.save_state();
+        content.transform(flip(page_h).0);
+        color(content, ink);
+        trace(content, &lines.path);
+        content.fill_nonzero();
+        content.restore_state();
+    }
 }
 
 fn trace(content: &mut Content, path: &VectorPath) {
@@ -601,7 +688,8 @@ fn emit_drawing_image(
     at: Transform,
     res: &Res<'_>,
 ) {
-    let Some(name) = res.images.get(&im.media_key) else {
+    let key = crate::image_key(&im.media_key, im.washout);
+    let Some(name) = res.images.get(key.as_ref()) else {
         return;
     };
     let [x0, y0, x1, y1] = im.rect;

@@ -39,4 +39,5 @@ export const INSERTS: ReadonlyArray<Insert> = [
         [labelled('Insert symbol'), '.nge-symbols__box [aria-label="Em dash"]'],
         (a, b) => [`${a}\u2014${b}`],
     ],
+    ['an equation', 'Insert', [labelled('Equation')], (a, b) => [`${a}[equation]${b}`]],
 ];

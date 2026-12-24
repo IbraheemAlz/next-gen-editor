@@ -185,7 +185,7 @@ use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use font_program::{FontProgram, GlyphCodes, Outlines};
 use layout::{
-    BorderUnits, DrawingBox, InlinePicture, LayoutBlock, PageBox, ParagraphBox, TabLeaderKind,
+    BorderUnits, DrawingBox, FloatLayer, LayoutBlock, PageBox, ParagraphBox, TabLeaderKind,
     TableBox, VisualRun,
 };
 use pdf_writer::types::{
@@ -235,6 +235,7 @@ pub use image::{
     ExportImageBudget, ImageSkipReason, MAX_EXPORT_IMAGE_BYTES, MAX_EXPORT_IMAGE_PIXELS,
     MAX_IMAGE_PIXELS,
 };
+pub use image::{reads_tiff, tiff_as_png};
 pub use semantic::{
     CellSemantics, DocumentMetadata, LinkSpan, LinkTarget, ListSemantics, ObjectSemantics,
     ParagraphSemantics, PdfSemantics,
@@ -637,6 +638,9 @@ pub struct PdfExportReport {
     /// Distinct image XObjects written (after content deduplication; a
     /// soft mask is not counted separately).
     pub images_embedded: usize,
+    /// Issue #1082 — the media keys of the pictures that were painted as
+    /// drawings, once each.
+    pub drawn_pictures: Vec<String>,
     pub warnings: Vec<PdfWarning>,
 }
 
@@ -850,16 +854,20 @@ pub fn export_pdf_document(
         PdfProfile::Plain | PdfProfile::A2u | PdfProfile::Ua1 => AlphaMode::SoftMask,
         PdfProfile::A1b | PdfProfile::X3 => AlphaMode::Flatten(paper),
     };
-    let page_rels: Vec<Vec<Cow<'_, str>>> = pages.iter().map(page_image_rels).collect();
+    let mut drawn: Vec<&str> = Vec::new();
+    let page_rels: Vec<Vec<Cow<'_, str>>> = pages
+        .iter()
+        .map(|page| page_image_rels(page, &mut drawn))
+        .collect();
+    for key in drawn {
+        if !report.drawn_pictures.iter().any(|known| known == key) {
+            report.drawn_pictures.push(key.to_string());
+        }
+    }
     let mut image_names: HashMap<String, String> = HashMap::new();
     let mut xobjs: Vec<ImageObj<'_>> = Vec::new();
     let mut tried: std::collections::HashSet<&str> = std::collections::HashSet::new();
-    /* Issue #710 — one image at a time: each is prepared, compressed
-    (`encode_image`) and its raw samples dropped before the next one is
-    decoded; the aggregate budgets bound the work and the file. */
-    let (max_pixels, max_bytes) = image::export_image_budgets();
-    let mut decoded_pixels: u64 = 0;
-    let mut embedded_bytes: u64 = 0;
+    let mut budget = ImageBudget::new();
     for key in page_rels.iter().flatten() {
         if !tried.insert(key.as_ref()) {
             continue;
@@ -868,44 +876,25 @@ pub fn export_pdf_document(
             Some(rel) => (rel, true),
             None => (key.as_ref(), false),
         };
-        let Some(blob) = media.get(rel) else {
-            report.warnings.push(PdfWarning::ImageSkipped {
-                rel_id: rel.to_string(),
-                reason: ImageSkipReason::MissingMedia,
-            });
-            continue;
-        };
-        if let Some(existing) = xobjs
-            .iter()
-            .find(|x| x.washed == washed && x.source == blob.data.as_slice())
-        {
+        let blob = media.get(rel);
+        let source = blob.map(|blob| blob.data.as_slice());
+        let known = |x: &&ImageObj<'_>| x.washed == washed && x.source == source;
+        if let Some(existing) = source.and_then(|_| xobjs.iter().find(known)) {
             image_names.insert(key.to_string(), existing.resource.clone());
             continue;
         }
-        let alpha = match alpha_mode {
-            AlphaMode::Flatten(paper) if washed => AlphaMode::Flatten(paper.map(before_washout)),
-            mode => mode,
+        let how = (alpha_mode, washed);
+        let prepared = match blob {
+            Some(b) => budget.encode(&b.data, &b.content_type, how, !conformant),
+            /* Issue #1082 — a bitmap inside a metafile is made here, and the
+            file of it dropped again. */
+            None => match layout::metafile::bitmap_file(media, rel) {
+                Some(file) => budget
+                    .encode(&file, "", how, !conformant)
+                    .map(EncodedImage::into_owned),
+                None => Err(ImageSkipReason::MissingMedia),
+            },
         };
-        let prepared =
-            image::prepare(&blob.data, &blob.content_type, alpha, !conformant).and_then(|img| {
-                if img.encoding == ImageEncoding::Raw {
-                    decoded_pixels += u64::from(img.width) * u64::from(img.height);
-                    if decoded_pixels > max_pixels {
-                        return Err(ImageSkipReason::ExportBudgetExhausted {
-                            budget: ExportImageBudget::DecodedPixels,
-                        });
-                    }
-                }
-                let encoded = encode_image(img, &blob.data);
-                let size = encoded.stream_bytes() as u64;
-                if embedded_bytes + size > max_bytes {
-                    return Err(ImageSkipReason::ExportBudgetExhausted {
-                        budget: ExportImageBudget::EmbeddedBytes,
-                    });
-                }
-                embedded_bytes += size;
-                Ok(encoded)
-            });
         match prepared {
             Ok(img) => {
                 let resource = format!("Im{}", xobjs.len());
@@ -916,7 +905,7 @@ pub fn export_pdf_document(
                     id,
                     smask,
                     resource,
-                    source: &blob.data,
+                    source,
                     washed,
                     img,
                 });
@@ -951,7 +940,7 @@ pub fn export_pdf_document(
             id,
             smask,
             resource,
-            source: glyph.png,
+            source: Some(glyph.png),
             washed: false,
             img,
         });
@@ -1336,7 +1325,7 @@ struct ImageObj<'a> {
     id: Ref,
     smask: Option<Ref>,
     resource: String,
-    source: &'a [u8],
+    source: Option<&'a [u8]>,
     /// Issue #934 — Word's washout ([`image_key`]).
     washed: bool,
     img: EncodedImage<'a>,
@@ -1363,6 +1352,67 @@ impl EncodedImage<'_> {
     /// Bytes this image adds to the file's streams.
     fn stream_bytes(&self) -> usize {
         self.data.len() + self.alpha.as_ref().map_or(0, Vec::len)
+    }
+
+    fn into_owned(self) -> EncodedImage<'static> {
+        EncodedImage {
+            width: self.width,
+            height: self.height,
+            color: self.color,
+            invert_cmyk: self.invert_cmyk,
+            data: self.data.into_owned().into(),
+            filter: self.filter,
+            alpha: self.alpha,
+        }
+    }
+}
+
+/// Issue #710 — what the pictures of one export have cost so far. One image
+/// at a time: each is prepared, compressed ([`encode_image`]) and its raw
+/// samples dropped before the next one is decoded; the two limits bound the
+/// work and the file.
+struct ImageBudget {
+    pixels: u64,
+    bytes: u64,
+    max: (u64, u64),
+}
+
+impl ImageBudget {
+    fn new() -> Self {
+        ImageBudget {
+            pixels: 0,
+            bytes: 0,
+            max: image::export_image_budgets(),
+        }
+    }
+
+    fn encode<'a>(
+        &mut self,
+        file: &'a [u8],
+        content_type: &str,
+        (alpha, washed): (AlphaMode, bool),
+        allow_cmyk: bool,
+    ) -> Result<EncodedImage<'a>, ImageSkipReason> {
+        let over = |budget| Err(ImageSkipReason::ExportBudgetExhausted { budget });
+        let img = if washed {
+            let whole = image::prepare(file, content_type, AlphaMode::SoftMask, allow_cmyk)?;
+            image::washed_out(whole, alpha)?
+        } else {
+            image::prepare(file, content_type, alpha, allow_cmyk)?
+        };
+        if img.encoding == ImageEncoding::Raw {
+            self.pixels += u64::from(img.width) * u64::from(img.height);
+            if self.pixels > self.max.0 {
+                return over(ExportImageBudget::DecodedPixels);
+            }
+        }
+        let encoded = encode_image(img, file);
+        let size = encoded.stream_bytes() as u64;
+        if self.bytes + size > self.max.1 {
+            return over(ExportImageBudget::EmbeddedBytes);
+        }
+        self.bytes += size;
+        Ok(encoded)
     }
 }
 
@@ -1402,14 +1452,16 @@ fn write_image_xobject(pdf: &mut Pdf, x: &ImageObj<'_>) {
             ImageColor::Cmyk => xo.color_space().device_cmyk(),
         }
         xo.bits_per_component(8);
-        if x.washed {
-            let pale = engine::WASHOUT_STRENGTH;
+        if x.washed && img.filter == Filter::DctDecode {
+            /* What a sample of 0 and one of 255 become; a reader cuts at 1. */
+            let black = f32::from(engine::WASHOUT_BLACK) / 255.0;
+            let white = black + engine::WASHOUT_STRENGTH;
             match (img.color, img.invert_cmyk) {
-                (ImageColor::Gray, _) => xo.decode([1.0 - pale, 1.0]),
-                (ImageColor::Rgb, _) => xo.decode([1.0 - pale, 1.0].repeat(3)),
-                /* Ink, not light: white is 0. */
-                (ImageColor::Cmyk, false) => xo.decode([0.0, pale].repeat(4)),
-                (ImageColor::Cmyk, true) => xo.decode([pale, 0.0].repeat(4)),
+                (ImageColor::Gray, _) => xo.decode([black, white]),
+                (ImageColor::Rgb, _) => xo.decode([black, white].repeat(3)),
+                /* Ink, not light. */
+                (ImageColor::Cmyk, false) => xo.decode([1.0 - white, 1.0 - black].repeat(4)),
+                (ImageColor::Cmyk, true) => xo.decode([1.0 - black, 1.0 - white].repeat(4)),
             };
         } else if img.invert_cmyk {
             xo.decode([1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0]);
@@ -1433,31 +1485,24 @@ fn write_image_xobject(pdf: &mut Pdf, x: &ImageObj<'_>) {
 const WASHED: char = '\u{1}';
 
 /// The name a picture goes by in this export: its relationship id. A washed-out
-/// one is an image object of its own (its `/Decode` maps every sample to
-/// `0.3 x value + 0.7`: no transparency, so every profile takes it).
-fn image_key<'a>(rel_id: &'a str, framing: &engine::ImageFraming) -> Cow<'a, str> {
-    if framing.washout {
+/// one is an image object of its own ([`image::washed_out`]; a JPEG stays the
+/// file it is, its `/Decode` pales it): no transparency, so every profile takes
+/// it.
+fn image_key(rel_id: &str, washout: bool) -> Cow<'_, str> {
+    if washout {
         Cow::Owned(format!("{rel_id}{WASHED}"))
     } else {
         Cow::Borrowed(rel_id)
     }
 }
 
-/// The sample a washed-out picture's `/Decode` turns into `v`: the paper in a
-/// flattened picture must come out in its own colour. A page darker than the
-/// washout can make anything keeps the darkest there is.
-fn before_washout(v: u8) -> u8 {
-    let pale = engine::WASHOUT_STRENGTH;
-    let sample = (f32::from(v) / 255.0 - (1.0 - pale)) / pale;
-    (sample.clamp(0.0, 1.0) * 255.0).round() as u8
-}
-
 /// Issue #121 — relationship ids of every image `build_page_content` can
 /// paint on `page`, in paint-walk order (duplicates kept; callers dedupe):
 /// inline image glyphs in the body, header/footer bands, note bands and
 /// visible text-box stories, then visible picture floats. Degenerate
-/// (zero-area) objects paint nothing and are not collected.
-fn page_image_rels<'a>(page: &'a PageBox) -> Vec<Cow<'a, str>> {
+/// (zero-area) objects paint nothing and are not collected. The pictures that
+/// paint as drawings go to `drawn`.
+fn page_image_rels<'a>(page: &'a PageBox, drawn: &mut Vec<&'a str>) -> Vec<Cow<'a, str>> {
     let mut rels: Vec<Cow<'a, str>> = Vec::new();
     let mut collect = |para: &'a ParagraphBox| {
         for line in &para.lines {
@@ -1468,7 +1513,11 @@ fn page_image_rels<'a>(page: &'a PageBox) -> Vec<Cow<'a, str>> {
                         && g.x_advance > 0.0
                         && g.inline_object_height > 0.0
                     {
-                        rels.push(image_key(rel, &picture.framing()));
+                        if picture.drawing().is_some() {
+                            drawn.push(rel);
+                        } else {
+                            rels.push(image_key(rel, picture.framing().washout));
+                        }
                     }
                 }
             }
@@ -1491,15 +1540,20 @@ fn page_image_rels<'a>(page: &'a PageBox) -> Vec<Cow<'a, str>> {
     }
     let mut in_drawings: Vec<Cow<'a, str>> = Vec::new();
     for_each_drawing(page, &mut |d| {
-        in_drawings.extend(d.media_keys().map(Cow::Borrowed));
+        in_drawings.extend(d.images().map(|im| image_key(&im.media_key, im.washout)));
         for t in d.texts() {
             for_each_paragraph(&t.blocks, &mut collect);
         }
     });
     rels.extend(frame_floats);
     for f in page.floats.iter().filter(|f| f.paints()) {
-        if f.text_box.is_none() && f.drawing.is_none() {
-            rels.push(image_key(&f.rel_id, &f.framing));
+        if f.text_box.is_some() {
+            continue;
+        }
+        if f.drawing.is_none() {
+            rels.push(image_key(&f.rel_id, f.framing.washout));
+        } else if !f.rel_id.is_empty() {
+            drawn.push(&f.rel_id);
         }
     }
     rels.extend(in_drawings);
@@ -1518,7 +1572,7 @@ fn for_each_drawing<'a>(page: &'a PageBox, visit: &mut dyn FnMut(&'a DrawingBox)
     }
     fn in_paragraph<'a>(p: &'a ParagraphBox, visit: &mut dyn FnMut(&'a DrawingBox)) {
         for g in p.lines.iter().flat_map(|l| &l.runs).flat_map(|r| &r.glyphs) {
-            if let Some(InlinePicture::Drawing(d)) = &g.inline_picture {
+            if let Some(d) = g.inline_picture.as_ref().and_then(|p| p.drawing()) {
                 tree(d, visit);
             }
         }
@@ -1559,7 +1613,7 @@ fn collect_frame_image_rels<'a>(
         match f.text_box.as_deref() {
             Some(inner) => collect_frame_image_rels(inner, collect, rels),
             None if f.drawing.is_some() => {}
-            None => rels.push(image_key(&f.rel_id, &f.framing)),
+            None => rels.push(image_key(&f.rel_id, f.framing.washout)),
         }
     }
 }
@@ -1635,10 +1689,9 @@ fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
             c.restore_state();
         });
     }
-    /* Issue #83 / #121 — the behind-text float group (pictures + text
-    boxes, z-ordered) paints first (scene.rs order). */
-    emit_floats(&mut content, page, true, res);
-    res.drawings.borrow_mut().begin_text();
+    /* Issue #1009 — the header and the footer whole, then the body:
+    `FloatLayer`, as in scene.rs. */
+    emit_floats(&mut content, page, FloatLayer::BandBehind, res);
     /* Issue #328 — a `w:zOrder="back"` page border under everything. */
     if let Some(b) = page.decor.borders.as_ref().filter(|b| b.behind) {
         decoration_pass(&mut content, res, |c| {
@@ -1646,24 +1699,26 @@ fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
         });
     }
 
-    /* Issue #71 — header band BEFORE body (mirrors
-    `render/scene.rs::build_document_scene` ordering: header, body,
-    footnotes, footer). Band origin comes from the SAME shared
-    placement methods the canvas paints with. */
-    if let Some(hf) = &page.header {
+    /* Issue #71 — the bands BEFORE the body (mirrors
+    `render/scene.rs::build_document_scene`). Their origins come from the
+    SAME shared placement methods the canvas paints with. */
+    for (band, band_top, kind) in [
+        (&page.header, page.header_band_top(), ArtifactKind::Header),
+        (&page.footer, page.footer_band_top(), ArtifactKind::Footer),
+    ] {
+        let Some(hf) = band else { continue };
         /* Issue #360 — a header band (page numbers included) is a
         pagination artifact in a tagged export. */
-        artifact_begin(&mut content, res, ArtifactKind::Header);
-        emit_band_blocks(
-            &mut content,
-            page_h,
-            content_x,
-            page.header_band_top(),
-            &hf.blocks,
-            res,
-        );
+        artifact_begin(&mut content, res, kind);
+        emit_band_blocks(&mut content, page_h, content_x, band_top, &hf.blocks, res);
         artifact_end(&mut content, res);
+        let y = page_h - band_top;
+        let covered = [0.0, y - hf.content_height(), page.size.width, y];
+        res.drawings.borrow_mut().cover(covered);
     }
+    emit_floats(&mut content, page, FloatLayer::BandFront, res);
+    emit_floats(&mut content, page, FloatLayer::BodyBehind, res);
+    res.drawings.borrow_mut().begin_text();
 
     /* Pass 1 — cell + paragraph shading. */
     decoration_pass(&mut content, res, |c| {
@@ -1836,24 +1891,8 @@ fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
         }
     }
 
-    /* Issue #71 — footer band last (bottom-anchored via
-    `footer_band_top`, which already subtracts the laid content
-    height). */
-    if let Some(hf) = &page.footer {
-        artifact_begin(&mut content, res, ArtifactKind::Footer);
-        emit_band_blocks(
-            &mut content,
-            page_h,
-            content_x,
-            page.footer_band_top(),
-            &hf.blocks,
-            res,
-        );
-        artifact_end(&mut content, res);
-    }
-
-    /* Issue #83 / #121 — the in-front float group closes the page. */
-    emit_floats(&mut content, page, false, res);
+    /* Issue #83 / #121 — what floats in front of the body closes the page. */
+    emit_floats(&mut content, page, FloatLayer::BodyFront, res);
     /* Issue #328 — the default (`front`) page border, over the text. */
     if let Some(b) = page.decor.borders.as_ref().filter(|b| !b.behind) {
         decoration_pass(&mut content, res, |c| {
@@ -1875,10 +1914,8 @@ fn emit_page_borders(
     stroke_borders(content, page_h, |emit| b.pieces(0.0, units, emit));
 }
 
-/// Issue #83 / #121 / #165 — one z-order group of the page's floating
-/// objects (the scene's `paint_floats` twin: `behind` selects the
-/// `behindDoc` group, sorted stably by z-order).
-fn emit_floats(content: &mut Content, page: &PageBox, behind: bool, res: &Res<'_>) {
+/// Issue #83 / #121 / #165 — one layer of the page's floating objects.
+fn emit_floats(content: &mut Content, page: &PageBox, layer: FloatLayer, res: &Res<'_>) {
     emit_float_group(
         content,
         page.size.height,
@@ -1886,7 +1923,7 @@ fn emit_floats(content: &mut Content, page: &PageBox, behind: bool, res: &Res<'_
         &page.blocks,
         0.0,
         0.0,
-        behind,
+        layer,
         res,
     );
 }
@@ -1928,22 +1965,9 @@ fn decoration_pass(content: &mut Content, res: &Res<'_>, pass: impl Fn(&mut Cont
 /// Issue #360 — the source paragraph a float is anchored in, resolved
 /// against the blocks its anchor indexes (the page's, or a text box
 /// story's for a nested float). `None` for a band anchor.
-fn anchor_paragraph(blocks: &[LayoutBlock], anchor: layout::FloatAnchorRef) -> Option<u32> {
-    let para = |b: &LayoutBlock| match b {
-        LayoutBlock::Paragraph(p) => Some(p.source_paragraph_id),
-        LayoutBlock::Table(_) => None,
-    };
+fn anchor_paragraph(blocks: &[LayoutBlock], anchor: &layout::FloatAnchorRef) -> Option<u32> {
     match anchor {
-        layout::FloatAnchorRef::Body { block, cell: None } => para(blocks.get(block)?),
-        layout::FloatAnchorRef::Body {
-            block,
-            cell: Some(c),
-        } => match blocks.get(block)? {
-            LayoutBlock::Table(t) => {
-                para(t.rows.get(c.row)?.cells.get(c.col)?.content.get(c.inner)?)
-            }
-            LayoutBlock::Paragraph(_) => None,
-        },
+        layout::FloatAnchorRef::Body { .. } => anchor.paragraph_id(blocks),
         layout::FloatAnchorRef::Header { .. } | layout::FloatAnchorRef::Footer { .. } => None,
     }
 }
@@ -1962,15 +1986,10 @@ fn emit_float_group(
     blocks: &[LayoutBlock],
     base_x: f32,
     base_y: f32,
-    behind: bool,
+    layer: FloatLayer,
     res: &Res<'_>,
 ) {
-    let mut group: Vec<&layout::FloatBox> = floats
-        .iter()
-        .filter(|f| f.behind_doc == behind && f.paints())
-        .collect();
-    engine::sort::by_key(&mut group, |f| f.z_order);
-    for f in group {
+    for f in layer.of(floats) {
         /* Issue #360 — a float anchored in a header / footer band is part
         of that pagination artifact. */
         let band = match f.anchor {
@@ -1984,12 +2003,13 @@ fn emit_float_group(
         match (f.text_box.as_deref(), f.drawing.as_deref()) {
             (Some(tb), _) => emit_text_box(content, page_h, f, tb, base_x, base_y, res),
             (None, Some(d)) => {
-                let anchor = anchor_paragraph(blocks, f.anchor);
+                let anchor = anchor_paragraph(blocks, &f.anchor);
                 let (x, y) = (base_x + f.origin.x, base_y + f.origin.y);
-                emit_figure_drawing(content, page_h, d, (x, y), anchor, f.at, res);
+                let place = [x, y, f.size.width, f.size.height];
+                emit_figure_drawing(content, page_h, d, place, &f.framing, (anchor, f.at), res);
             }
             (None, None) => {
-                let anchor = anchor_paragraph(blocks, f.anchor);
+                let anchor = anchor_paragraph(blocks, &f.anchor);
                 let mark = figure_begin(content, res, &f.rel_id, &f.framing, anchor, f.at);
                 emit_image(
                     content,
@@ -2031,7 +2051,11 @@ fn figure_begin(
     at: u32,
 ) -> FigureMark {
     match res.sem {
-        Some(sem) if res.images.contains_key(image_key(rel_id, framing).as_ref()) => {
+        Some(sem)
+            if res
+                .images
+                .contains_key(image_key(rel_id, framing.washout).as_ref()) =>
+        {
             let meta = object_semantics(sem, parent, at);
             sem.figure_begin(content, rel_id, parent, at, meta)
         }
@@ -2050,23 +2074,24 @@ fn object_semantics<'s>(
         .and_then(|m| m.objects.iter().find(|o| o.at == at))
 }
 
-/// Issue #856 — paint a drawing at the layout point `(x, y)` as one figure
-/// with the alternate text the document gives it (or, when decorative, as an
-/// artifact); its text is part of the figure.
+/// Issue #856 — paint a drawing in the layout rect `[x, top, w, h]` as one
+/// figure with the alternate text the document gives it (or, when decorative,
+/// as an artifact); its text is part of the figure. The object stands at byte
+/// `at` of paragraph `parent`; `framing` is a picture's (issue #1082).
 fn emit_figure_drawing(
     content: &mut Content,
     page_h: f32,
     d: &DrawingBox,
-    (x, y): (f32, f32),
-    parent: Option<u32>,
-    at: u32,
+    place: [f32; 4],
+    framing: &engine::ImageFraming,
+    (parent, at): (Option<u32>, u32),
     res: &Res<'_>,
 ) {
     let mark = match res.sem {
         Some(sem) => sem.figure_begin(content, "", parent, at, object_semantics(sem, parent, at)),
         None => FigureMark::None,
     };
-    drawing::emit_drawing(content, page_h, d, x, y, res);
+    drawing::emit_framed(content, page_h, d, place, framing, res);
     if let Some(sem) = res.sem {
         sem.figure_end(content, mark);
     }
@@ -2092,7 +2117,7 @@ fn emit_image(
     framing: &engine::ImageFraming,
     res: &Res<'_>,
 ) {
-    let Some(name) = res.images.get(image_key(rel_id, framing).as_ref()) else {
+    let Some(name) = res.images.get(image_key(rel_id, framing.washout).as_ref()) else {
         return;
     };
     /* Issue #681 — a non-finite operand would make the page unreadable. */
@@ -2200,7 +2225,10 @@ fn emit_text_box(
         content.rect(x, pdf_y, w, h);
         content.clip_nonzero();
         content.end_path();
-        emit_float_group(content, page_h, &tb.floats, &tb.blocks, cx, cy, true, res);
+        let group = |content: &mut Content, layer| {
+            emit_float_group(content, page_h, &tb.floats, &tb.blocks, cx, cy, layer, res);
+        };
+        group(content, FloatLayer::BodyBehind);
         decoration_pass(content, res, |c| {
             for i in 0..tb.blocks.len() {
                 emit_block_shading(c, page_h, [cx, cy], &tb.blocks, i, None, res.units);
@@ -2221,7 +2249,7 @@ fn emit_text_box(
                 emit_block_borders(c, page_h, [cx, cy], &tb.blocks, i, None, res.units);
             }
         });
-        emit_float_group(content, page_h, &tb.floats, &tb.blocks, cx, cy, false, res);
+        group(content, FloatLayer::BodyFront);
         content.restore_state();
     }
     if let Some(([r, g, b, _], lw)) = tb.source.outline
@@ -2304,14 +2332,9 @@ fn emit_block_shading(
     /* `<w:pPr><w:shd>` — the rects `render/scene.rs` fills, borders and
     glyphs drawn on top in the later passes. */
     let decor = layout::paragraph_decor(blocks, i, units, clip);
-    for ([x0, y0, x1, y1], [r, g, b, _]) in decor.fills {
-        content.set_fill_rgb(
-            f32::from(r) / 255.0,
-            f32::from(g) / 255.0,
-            f32::from(b) / 255.0,
-        );
-        content.rect(origin_x + x0, page_h - (origin_y + y1), x1 - x0, y1 - y0);
-        content.fill_nonzero();
+    for ([x0, y0, x1, y1], shade) in decor.fills {
+        let area = [origin_x + x0, origin_y + y0, origin_x + x1, origin_y + y1];
+        drawing::emit_shade(content, page_h, area, shade, units);
     }
     /* Issue #880 — the lines of bar tab stops belong to this pass: the text
     runs over them. */
@@ -2367,7 +2390,8 @@ fn emit_paragraph_text(
     let para_y = origin_y + para.origin.y;
     let id = para.source_paragraph_id;
     if let Some(sem) = res.sem {
-        sem.paragraph_placed(para, para_x, para_y);
+        let outer = res.drawings.borrow().outer;
+        sem.paragraph_placed(para, para_x, para_y, outer);
     }
     /* Issue #360 — in a tagged export the highlight, leader and
     decoration passes are artifacts; the marker and line glyphs are the
@@ -2422,32 +2446,24 @@ fn emit_paragraph_text(
             for glyph in &run.glyphs {
                 let at = run.source_range.start + glyph.cluster;
                 let h = glyph.inline_object_height;
-                match &glyph.inline_picture {
-                    Some(picture @ (InlinePicture::Media(_) | InlinePicture::Framed(_))) => {
+                if let Some(picture) = &glyph.inline_picture {
+                    let (from, size, framing) = glyph.picture_frame_at(line_x + pen, baseline);
+                    let place = [from.x, from.y, size.width, size.height];
+                    if let Some(d) = picture.drawing() {
+                        let object = (Some(id), at);
+                        emit_figure_drawing(content, page_h, d, place, &framing, object, res);
+                    } else {
                         let rel = picture.media_key().unwrap_or_default();
                         let mark = if h > 0.0 && glyph.x_advance > 0.0 {
                             figure_begin(content, res, rel, &picture.framing(), Some(id), at)
                         } else {
                             FigureMark::None
                         };
-                        let (at, size, framing) = glyph.picture_frame_at(line_x + pen, baseline);
-                        emit_image(
-                            content,
-                            page_h,
-                            rel,
-                            [at.x, at.y, size.width, size.height],
-                            &framing,
-                            res,
-                        );
+                        emit_image(content, page_h, rel, place, &framing, res);
                         if let Some(sem) = res.sem {
                             sem.figure_end(content, mark);
                         }
                     }
-                    Some(InlinePicture::Drawing(d)) => {
-                        let place = (line_x + pen, baseline - h);
-                        emit_figure_drawing(content, page_h, d, place, Some(id), at, res);
-                    }
-                    None => {}
                 }
                 pen += glyph.x_advance;
             }
@@ -2594,6 +2610,12 @@ fn emit_paragraph_text(
                 f32::from(g) / 255.0,
                 f32::from(b) / 255.0,
             );
+            /* Issue #899 — those of a formula follow its lines and parts. */
+            if let Some(math) = &run.math {
+                let baseline = baseline - run.attrs.baseline_shift_px;
+                formula::decorate(content, page_h, math, [x0, baseline], &run.attrs);
+                continue;
+            }
             if underline_visible {
                 let top = baseline + px * 0.10;
                 emit_underline_pattern(
@@ -3111,16 +3133,13 @@ fn emit_table_shading(
             if matches!(cell.v_merge, engine::VMergeRole::Continue) {
                 continue;
             }
-            let Some([r, g, b, _]) = cell.shading else {
+            let Some(shade) = cell.shade() else {
                 continue;
             };
-            content.set_fill_rgb(
-                f32::from(r) / 255.0,
-                f32::from(g) / 255.0,
-                f32::from(b) / 255.0,
-            );
-            cell_rect(content, page_h, cell, row_x, row_y);
-            content.fill_nonzero();
+            let (at, size) = cell.frame();
+            let (x0, y0) = (row_x + at.x, row_y + at.y);
+            let area = [x0, y0, x0 + size.width, y0 + size.height];
+            drawing::emit_shade(content, page_h, area, shade, units);
         }
     }
     /* Recurse — cell paragraphs + nested tables carry their own shading.
@@ -3132,25 +3151,27 @@ fn emit_table_shading(
             if matches!(cell.v_merge, engine::VMergeRole::Continue) {
                 continue;
             }
-            let cell_x = row_x + cell.origin.x;
-            let cell_y = row_y + cell.origin.y;
-            /* Content sits inside the resolved <w:tcMar> padding — the
-            frame rect above stays unpadded (fills cover the whole cell),
-            but nested content recurses from the padded origin, matching
-            render/scene.rs paint_table. */
-            let content_x = cell_x + cell.padding_left;
-            let content_y = cell_y + cell.padding_top;
-            with_cell_clip(content, page_h, row, cell, row_x, row_y, |content, i, _| {
-                emit_block_shading(
-                    content,
-                    page_h,
-                    [content_x, content_y],
-                    &cell.content,
-                    i,
-                    cell.decor_clip(),
-                    units,
-                );
-            });
+            /* The fills above cover the whole cell; what stands in it lies
+            where the cell says, as in render/scene.rs paint_table. */
+            with_cell_content(
+                content,
+                page_h,
+                row,
+                cell,
+                [row_x, row_y],
+                None,
+                |content, i, _, at| {
+                    emit_block_shading(
+                        content,
+                        page_h,
+                        at,
+                        &cell.content,
+                        i,
+                        cell.decor_clip(),
+                        units,
+                    );
+                },
+            );
         }
     }
 }
@@ -3178,27 +3199,21 @@ fn emit_table_text(
             if matches!(cell.v_merge, engine::VMergeRole::Continue) {
                 continue;
             }
-            let cell_x = row_x + cell.origin.x;
-            let cell_y = row_y + cell.origin.y;
-            /* Issue #31 — content origin is offset by the cell's resolved
-            <w:tcMar>/<w:tblCellMar> padding (boxes.rs contract: inner
-            origins are frame-relative, the consumer adds the padding),
-            exactly like render/scene.rs paint_table's content pass. */
-            let content_x = cell_x + cell.padding_left;
-            let content_y = cell_y + cell.padding_top;
-            with_cell_clip(
+            /* Issue #31 — where the cell says its content lies, exactly like
+            render/scene.rs paint_table's content pass. */
+            with_cell_content(
                 content,
                 page_h,
                 row,
                 cell,
-                row_x,
-                row_y,
-                |content, _, inner| match inner {
+                [row_x, row_y],
+                Some(res),
+                |content, _, inner, [x, y]| match inner {
                     LayoutBlock::Paragraph(p) => {
-                        emit_paragraph_text(content, page_h, content_x, content_y, p, res);
+                        emit_paragraph_text(content, page_h, x, y, p, res);
                     }
                     LayoutBlock::Table(nested) => {
-                        emit_table_text(content, page_h, content_x, content_y, nested, res);
+                        emit_table_text(content, page_h, x, y, nested, res);
                     }
                 },
             );
@@ -3231,36 +3246,75 @@ fn repeats_a_row(row: &layout::TableRowBox, sem: &semantic::SemCtx<'_>) -> bool 
 /// are dropped (`LayoutBlock::clip_lines_at`, the same cut the renderer
 /// makes) and the straddling line is cut by the clip path. Rows that grow
 /// to fit pass straight through, byte-identical to the unclipped path.
-/// `emit` also gets the block's index in `cell.content`; the row stands at
-/// `(row_x, row_y)`.
-fn with_cell_clip(
+/// `emit` also gets the block's index in `cell.content` and where the content
+/// begins; the row stands at `at`.
+///
+/// Issue #1061 — the content of a turned cell is emitted in a space of its
+/// own that a `cm` puts in its place, as a drawing's turned text is
+/// (`drawing::emit_drawing_text`); `res` when it holds anything that asks
+/// where on the page it stands.
+fn with_cell_content(
     content: &mut Content,
     page_h: f32,
     row: &layout::TableRowBox,
     cell: &layout::TableCellBox,
-    row_x: f32,
-    row_y: f32,
-    mut emit: impl FnMut(&mut Content, usize, &LayoutBlock),
+    at: [f32; 2],
+    res: Option<&Res<'_>>,
+    mut emit: impl FnMut(&mut Content, usize, &LayoutBlock, [f32; 2]),
 ) {
-    if !row.clips(cell) {
-        for (i, inner) in cell.content.iter().enumerate() {
-            emit(content, i, inner);
-        }
+    let clips = row.clips(cell);
+    let inside = cell
+        .content_transform()
+        .then(layout::Transform::translate(at[0], at[1]));
+    if cell.content.is_empty() || !inside.is_finite() {
         return;
     }
-    content.save_state();
-    cell_rect(content, page_h, cell, row_x, row_y);
-    content.clip_nonzero();
-    content.end_path();
-    let limit = cell.content_limit();
+    if clips || cell.turn.is_some() {
+        content.save_state();
+    }
+    if clips {
+        cell_rect(content, page_h, cell, at[0], at[1]);
+        content.clip_nonzero();
+        content.end_path();
+    }
+    let mut before = None;
+    let start = if let Some((x, y)) = inside.as_translation() {
+        [x, y]
+    } else {
+        let turned = drawing::flip(page_h)
+            .then(inside)
+            .then(drawing::flip(page_h));
+        if let Some(res) = res {
+            let mut drawings = res.drawings.borrow_mut();
+            before = Some(drawings.outer);
+            drawings.outer = turned.then(drawings.outer);
+        }
+        content.transform(turned.0);
+        [0.0, 0.0]
+    };
+    let limit = if clips {
+        cell.content_limit()
+    } else {
+        f32::INFINITY
+    };
     for (i, inner) in cell.content.iter().enumerate() {
-        match inner.clip_lines_at(limit) {
-            Some(clipped) => emit(content, i, &clipped),
-            None if inner.origin().y < limit => emit(content, i, inner),
+        let cut = if clips {
+            inner.clip_lines_at(limit)
+        } else {
+            None
+        };
+        match cut {
+            Some(clipped) => emit(content, i, &clipped, start),
+            None if inner.origin().y < limit => emit(content, i, inner, start),
             None => {}
         }
     }
-    content.restore_state();
+    if let (Some(res), Some(outer)) = (res, before) {
+        res.drawings.borrow_mut().outer = outer;
+    }
+    if clips || cell.turn.is_some() {
+        content.restore_state();
+    }
 }
 
 /// The path of a cell's own box, what its fill and its clip cover
@@ -3297,23 +3351,27 @@ fn emit_table_borders(
             if matches!(cell.v_merge, engine::VMergeRole::Continue) {
                 continue;
             }
-            let cell_x = row_x + cell.origin.x;
-            let cell_y = row_y + cell.origin.y;
             /* Recurse — cell paragraphs + nested tables carry their own
-            borders. Same padded content origins as `emit_table_text`. */
-            let content_x = cell_x + cell.padding_left;
-            let content_y = cell_y + cell.padding_top;
-            with_cell_clip(content, page_h, row, cell, row_x, row_y, |content, i, _| {
-                emit_block_borders(
-                    content,
-                    page_h,
-                    [content_x, content_y],
-                    &cell.content,
-                    i,
-                    cell.decor_clip(),
-                    units,
-                );
-            });
+            borders. */
+            with_cell_content(
+                content,
+                page_h,
+                row,
+                cell,
+                [row_x, row_y],
+                None,
+                |content, i, _, at| {
+                    emit_block_borders(
+                        content,
+                        page_h,
+                        at,
+                        &cell.content,
+                        i,
+                        cell.decor_clip(),
+                        units,
+                    );
+                },
+            );
             for line in cell.diagonals([row_x, row_y]) {
                 stroke_diagonal(content, page_h, cell, [row_x, row_y], &line, units);
             }
@@ -5557,7 +5615,7 @@ mod tests {
             unreachable!("fixture emits one paragraph block");
         };
         para.shading = Some(layout::ParagraphFill {
-            rgba: [0xE8, 0xF0, 0xFF, 0xFF],
+            shade: [0xE8, 0xF0, 0xFF, 0xFF].into(),
             inset: [0.0; 2],
             lines: [[0.0; 2]; 2],
             scale: 1.0,

@@ -1,0 +1,97 @@
+/* Issue #898 — Insert > Equation, the Equation tab, and the box around the
+ * equation the caret is in. */
+.nge-equation__look {
+    font-family: var(--nge-font-math, math);
+    font-size: 16px;
+    font-weight: 400;
+}
+
+/* An empty place: the dotted square of Word's gallery. */
+.nge-equation__place {
+    display: inline-block;
+    width: 0.62em;
+    height: 0.62em;
+    outline: 1px dotted currentColor;
+    outline-offset: -1px;
+}
+
+/* As high as an "x", so that a bar or a dot over it stands clear of it. */
+mover[accent] > .nge-equation__place {
+    height: 0.42em;
+}
+
+.nge-equation__framed {
+    padding: 2px;
+    border: 1px solid currentColor;
+}
+
+/* On a button of the ribbon it is an icon: 20 px high, whatever is in it. */
+.nge-equation__icon {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    min-width: 20px;
+    height: 20px;
+}
+
+.nge-equation__icon > .nge-equation__look {
+    font-size: 11px;
+}
+
+.nge-equation__icon mtd {
+    padding: 1px;
+}
+
+.nge-equation__sample {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    min-width: 72px;
+    min-height: 36px;
+}
+
+.nge-equation__structures,
+.nge-equation__ready {
+    max-height: min(480px, 70vh);
+    overflow-y: auto;
+}
+
+.nge-equation__item {
+    flex-direction: column;
+    align-items: flex-start;
+    padding-block: var(--nge-space-2);
+}
+
+/* Mathematics runs from left to right in every language of the shell. */
+.nge-equation__look,
+.nge-equation__item > .nge-equation__look {
+    direction: ltr;
+}
+
+/* Drawn on paper, which is white in every theme. */
+.nge-equation-frames {
+    position: absolute;
+    inset: 0;
+    overflow: visible;
+    pointer-events: none;
+}
+
+.nge-equation-frame {
+    position: absolute;
+    box-sizing: content-box;
+    margin: -3px -4px;
+    padding: 2px 3px;
+    border: 1px solid #94a3b8;
+    border-radius: 2px;
+}
+
+.nge-equation-frames__status {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}

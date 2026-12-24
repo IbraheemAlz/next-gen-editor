@@ -27,7 +27,8 @@ export async function savedXml(page: Page): Promise<string> {
 
 /** One line per body paragraph, in document order: its text, with the objects
  *  in it named where they stand. A table is the line `[table]` (its cells left
- *  out), an object drawn by Word is `[picture]`, `[text box]` or `[line]`. The
+ *  out), an object drawn by Word is `[picture]`, `[text box]`, `[line]` or
+ *  `[equation]`. The
  *  body's own `<w:sectPr>` is not listed. */
 export function outline(xml: string): string[] {
     const body = xml
@@ -38,7 +39,8 @@ export function outline(xml: string): string[] {
             /<mc:AlternateContent>[\s\S]*?<\/mc:AlternateContent>|<w:drawing>[\s\S]*?<\/w:drawing>/g,
             (drawn) => `<w:t>[${drawn.includes('txbxContent') ? 'text box' : 'picture'}]</w:t>`,
         )
-        .replace(/<w:pict\b[\s\S]*?<\/w:pict>/g, '<w:t>[line]</w:t>');
+        .replace(/<w:pict\b[\s\S]*?<\/w:pict>/g, '<w:t>[line]</w:t>')
+        .replace(/<m:(oMathPara|oMath)(?=[\s>])[\s\S]*?<\/m:\1>/g, '<w:t>[equation]</w:t>');
     const lines: string[] = [];
     let line: string | undefined;
     let shown = false;

@@ -833,7 +833,7 @@ fn hiding_a_formula_says_so_in_every_run_and_object() {
     ];
     let set = |xml: &str, vanish| {
         let xml = Cow::Owned(omath(&format!("{xml}{}", r("y"))).into_bytes());
-        String::from_utf8(vanish::with_vanish(xml, vanish).into_owned()).expect("utf-8")
+        String::from_utf8(look::with_vanish(xml, vanish).into_owned()).expect("utf-8")
     };
     let y = "<m:r><w:rPr>V</w:rPr><m:t>y</m:t></m:r>";
     for (bare, hidden) in cases {
@@ -844,7 +844,7 @@ fn hiding_a_formula_says_so_in_every_run_and_object() {
         /* And back: nothing says anything, and what a run recorded about its
         past stays. */
         let bytes = Cow::Owned(hidden.replace('V', V).into_bytes());
-        let back = String::from_utf8(vanish::with_vanish(bytes, None).into_owned()).expect("utf-8");
+        let back = String::from_utf8(look::with_vanish(bytes, None).into_owned()).expect("utf-8");
         assert_eq!(back, hidden.replace('V', ""));
     }
 }
@@ -853,7 +853,7 @@ fn hiding_a_formula_says_so_in_every_run_and_object() {
 #[test]
 fn a_formula_without_bytes_is_written_as_its_text() {
     let formula = read(&r("a&lt;b"));
-    let xml = formula_xml(None, &formula, None);
+    let xml = formula_xml(None, &formula, &SpanStyle::default());
     assert_eq!(read_formula(&xml).linear_text(), "a<b");
     assert!(well_formed::defects(&xml).is_none());
 }

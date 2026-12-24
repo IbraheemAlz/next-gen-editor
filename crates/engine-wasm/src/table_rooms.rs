@@ -66,6 +66,9 @@ pub(crate) struct TableRooms {
     /// Issue #183 — of a table that stands by its text: how far its grid
     /// reaches past the text area, at the start and at the end.
     reach: Option<[f32; 2]>,
+    /// Issue #184 — how far in a table in a cell stands from the cell's
+    /// leading edge: room it takes there besides its own.
+    indent: f32,
 }
 
 impl StyledTable {
@@ -78,11 +81,20 @@ impl StyledTable {
         depth: u32,
         scale: f32,
     ) -> StyledTable {
-        let format = engine::resolve_table_format(table, sctx.table_styles);
+        let format = engine::resolve_table_format(table, sctx.table_styles());
         let mut rooms = TableRooms::new(table, &format, scale);
         if depth == 0 && stands_by_text(sctx) {
             let reach = format.text_reach();
             rooms.reach = Some(reach.map(|twips| twips_to_layout_px(twips, scale)));
+        }
+        let by_edge = !matches!(
+            format.props.alignment,
+            Some(Alignment::Center | Alignment::End)
+        );
+        if depth > 0 && by_edge {
+            /* One that hangs out of the cell still asks for its width. */
+            let twips = format.props.indent_twips.unwrap_or(0).max(0);
+            rooms.indent = twips_to_layout_px(twips, scale);
         }
         StyledTable { format, rooms }
     }
@@ -223,7 +235,7 @@ impl TableRooms {
         TableRooms {
             rows: rows.collect(),
             outside,
-            reach: None,
+            ..TableRooms::default()
         }
     }
 
@@ -274,9 +286,10 @@ impl TableRooms {
         }
     }
 
-    /// How much wider than its grid a table in a cell is.
+    /// How much more room than its grid a table in a cell takes: its outer
+    /// lines and its indent.
     pub(crate) fn outside_width(&self) -> f32 {
-        self.outside[0] + self.outside[1]
+        self.outside[0] + self.outside[1] + self.indent
     }
 
     /// How wide the grid of a table that fills `band` is: from outer edge to

@@ -59,7 +59,7 @@ fn a_page_and_a_count_have_the_same_language() {
     let mut doc = DocumentTree::from_text("one\u{000C}two");
     doc.style_run_defaults.lang = Some(Box::new(engine::Lang {
         val: Some("de-DE".into()),
-        bidi: None,
+        ..Default::default()
     }));
     let line = with_fields(r"{PAGE \* Ordinal|1} {NUMPAGES \* Ordinal|1}");
     let doc = doc

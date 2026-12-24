@@ -1,109 +1,107 @@
-/* Issue #978 - what the Cell Properties dialog sends. */
-import { createRoot, createSignal } from 'solid-js';
+/* Issues #978 / #955 / #1067 - what Cell Properties and the Borders menu send. */
 import { describe, expect, it } from 'vitest';
-import type { BridgeCellBorders, BridgeCellProperties } from '@nge/core';
-import { createCellPropertiesForm, type CellRange } from './cellPropertiesForm';
+import type { BridgeBorderStroke, CellFill, TablePropertiesReport } from '@nge/core';
+import {
+    cellPatch,
+    choicePatch,
+    isChosen,
+    NO_LINE,
+    openCellForm,
+    type CellPropertiesForm,
+} from './cellPropertiesForm';
 
-const NONE: BridgeCellBorders = {
-    top: undefined,
-    right: undefined,
-    bottom: undefined,
-    left: undefined,
-};
-const line = { style: 'Single', size_eighth_pt: 4, color: undefined } as const;
-const ALL: BridgeCellBorders = { top: line, right: line, bottom: line, left: line };
-const YELLOW = { r: 255, g: 255, b: 0, a: 255 };
+const line: BridgeBorderStroke = { style: 'Single', size_eighth_pt: 4, color: undefined };
+const thick: BridgeBorderStroke = { style: 'Double', size_eighth_pt: 12, color: undefined };
+const YELLOW: CellFill = { kind: 'COLOR', color: { r: 255, g: 255, b: 0, a: 255 } };
+const NO_COLOR: CellFill = { kind: 'NONE' };
+const CELLS = { from_row: 0, from_col: 1, to_row: 2, to_col: 1 };
 
-/** The open dialog over a cell; `reply` is any answer of the engine: it
- *  carries the caret's cell again, as a new object. */
-function opened(cell: Partial<BridgeCellProperties> = {}) {
-    const report = (): BridgeCellProperties => ({
-        shading: undefined,
-        borders: { ...NONE },
-        table_bidi_visual: false,
-        ...cell,
-    });
-    const [open, setOpen] = createSignal(false);
-    const [shown, setShown] = createSignal<BridgeCellProperties | undefined>(report());
-    const form = createRoot(() => createCellPropertiesForm(open, shown));
-    setOpen(true);
+type Over = { [field in keyof TablePropertiesReport]?: TablePropertiesReport[field] | undefined };
+
+function report(over: Over = {}): TablePropertiesReport {
+    const borders = { top: line, right: NO_LINE, bottom: undefined, left: line, tl2br: NO_LINE, tr2bl: NO_LINE };
     return {
-        form,
-        reply: () => setShown(report()),
-        reopen: () => {
-            setOpen(false);
-            setOpen(true);
-        },
-    };
+        ...CELLS,
+        bidi_visual: false,
+        fill: NO_COLOR,
+        borders,
+        ...over,
+    } as TablePropertiesReport;
 }
 
-/** What Apply sends. */
-function applied({ form }: ReturnType<typeof opened>, cells: CellRange) {
-    const answer = form.patch(cells);
+function sent(t: TablePropertiesReport, change: (form: CellPropertiesForm) => CellPropertiesForm) {
+    const opened = openCellForm(t);
+    const answer = cellPatch(opened, change(opened), t);
     if ('error' in answer) throw new Error(answer.error);
-    return answer.patch;
+    return answer.patch?.cells;
 }
-
-const ONE: CellRange = { from_row: 0, from_col: 0, to_row: 0, to_col: 0 };
-const TWO: CellRange = { ...ONE, to_row: 1 };
 
 describe('Cell Properties', () => {
-    it('gives every selected cell the chosen borders', () => {
-        const dialog = opened();
-        dialog.form.setBorders(ALL);
-        expect(applied(dialog, TWO)).toEqual({ ...TWO, borders: ALL });
+    it('sends nothing when nothing changed', () => {
+        expect(sent(report(), (f) => f)).toBeUndefined();
+        const yellow = report({ fill: YELLOW });
+        expect(openCellForm(yellow).shading).toBe('#ffff00');
+        expect(sent(yellow, (f) => ({ ...f, shading: 'FFFF00' }))).toBeUndefined();
+        expect(sent(report({ fill: undefined }), (f) => f)).toBeUndefined();
     });
 
-    it('applies a fill and borders together', () => {
-        const dialog = opened();
-        dialog.form.setShading('#FFFF00');
-        dialog.form.setBorders(ALL);
-        const fill = { kind: 'COLOR', color: YELLOW };
-        expect(applied(dialog, ONE)).toEqual({ ...ONE, fill, borders: ALL });
+    it('sends a fill and lines together, only the changed ones', () => {
+        const patch = sent(report(), (f) => ({
+            shading: '#FFFF00',
+            borders: { ...f.borders, bottom: thick, left: NO_LINE, tl2br: line },
+        }));
+        expect(patch).toEqual({
+            ...CELLS,
+            fill: YELLOW,
+            borders: { bottom: thick, left: NO_LINE, tl2br: line },
+        });
     });
 
-    it('keeps what the user typed when an answer of the engine arrives', () => {
-        const dialog = opened();
-        dialog.form.setShading('#FF');
-        dialog.form.setBorders(ALL);
-        dialog.reply();
-        expect(dialog.form.shading()).toBe('#FF');
-        expect(dialog.form.borders()).toEqual(ALL);
-        dialog.reopen();
-        expect(dialog.form.shading()).toBe('');
-        expect(dialog.form.borders()).toEqual(NONE);
-    });
-
-    it('sends only what the user changed', () => {
-        const dialog = opened({ shading: YELLOW, borders: ALL });
-        expect(dialog.form.shading()).toBe('#ffff00');
-        expect(applied(dialog, TWO)).toBeUndefined();
-        /* The value it has already: nothing for one cell, for several cells
-           the others may differ. */
-        dialog.form.setShading('FFFF00');
-        expect(applied(dialog, TWO)).toEqual({ ...TWO, fill: { kind: 'COLOR', color: YELLOW } });
-        dialog.form.setShading('#FFFF00');
-        expect(applied(dialog, ONE)).toBeUndefined();
-        dialog.form.setShading('');
-        expect(applied(dialog, ONE)).toEqual({ ...ONE, fill: { kind: 'NONE' } });
-    });
-
-    it('speaks of the edges one sees in a right-to-left table (#1116)', () => {
-        const leading = { ...NONE, left: line };
-        const dialog = opened({ table_bidi_visual: true, borders: leading });
-        expect(dialog.form.borders()).toEqual({ ...NONE, right: line });
-        dialog.form.setBorders({ ...NONE, left: line });
-        expect(applied(dialog, ONE)).toEqual({ ...ONE, borders: { ...NONE, right: line } });
-        /* Back to what the cell has: nothing to send. */
-        dialog.form.setBorders({ ...NONE, right: line });
-        expect(applied(dialog, ONE)).toBeUndefined();
+    it('says "No Color" for a cell with a fill and for cells with different ones', () => {
+        for (const fill of [YELLOW, undefined]) {
+            const patch = sent(report({ fill }), (f) => ({ ...f, shading: '' }));
+            expect(patch).toEqual({ ...CELLS, fill: NO_COLOR });
+        }
+        expect(sent(report(), (f) => ({ ...f, shading: '' }))).toBeUndefined();
     });
 
     it('says what is wrong with a colour', () => {
-        const { form } = opened();
-        form.setShading('yellow');
-        expect(form.patch(ONE)).toEqual({
+        const t = report();
+        const form = { ...openCellForm(t), shading: 'yellow' };
+        expect(cellPatch(openCellForm(t), form, t)).toEqual({
             error: 'Invalid shading hex: "yellow". Use #RRGGBB or RRGGBB.',
         });
+    });
+
+    it('means the left and right of the page in a right-to-left table', () => {
+        const t = report({ bidi_visual: true });
+        expect(openCellForm(t).borders.right).toEqual(line);
+        const patch = sent(t, (f) => ({ ...f, borders: { ...f.borders, right: NO_LINE } }));
+        expect(patch?.borders).toEqual({ left: NO_LINE });
+        expect(choicePatch('left', t).cells?.borders).toEqual({ right: line });
+    });
+});
+
+describe('the Borders menu', () => {
+    it('shows what is on and turns it on or off', () => {
+        const t = report();
+        expect(['top', 'right', 'bottom', 'tl2br', 'all', 'none'].map((c) => isChosen(c as 'top', t))).toEqual([
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+        ]);
+        expect(choicePatch('top', t)).toEqual({ cells: { ...CELLS, borders: { top: NO_LINE } } });
+        expect(choicePatch('tr2bl', t).cells?.borders).toEqual({ tr2bl: line });
+    });
+
+    it('sets all four sides, and takes every line away', () => {
+        const all = choicePatch('all', report()).cells?.borders;
+        expect(all).toEqual({ top: line, right: line, bottom: line, left: line });
+        const none = choicePatch('none', report()).cells?.borders;
+        expect(Object.values(none ?? {})).toEqual(Array(6).fill(NO_LINE));
+        expect(isChosen('none', report({ borders: none! }))).toBe(true);
     });
 });
