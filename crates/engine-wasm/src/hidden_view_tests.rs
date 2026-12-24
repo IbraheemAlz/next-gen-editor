@@ -280,6 +280,54 @@ fn review_mode_marks_the_visible_character_deleted() {
     assert_eq!((p.text.as_str(), marked), ("ABSECRETCD", vec![(1, 2)]));
 }
 
+/// In review mode my own new text goes at once, on both sides of what is
+/// hidden, and Delete leaves the caret where the text was.
+#[test]
+fn delete_over_my_own_new_text_leaves_the_caret_there() {
+    let mine = |mut p: engine::Paragraph| {
+        let change = |start, end| engine::Revision {
+            start,
+            end,
+            kind: engine::RevisionKind::Insert,
+            author: "You".to_owned(),
+            date: String::new(),
+            id: None,
+            prev_attrs: None,
+            move_name: None,
+        };
+        p.revisions = vec![change(0, p.text.len() as u32)];
+        p.mark_revisions = vec![change(0, 0)];
+        p
+    };
+    let review = |paras: Vec<engine::Paragraph>| {
+        let mut e = engine_of(paras.into_iter().map(mine).collect());
+        e.tracking_changes = true;
+        e
+    };
+    let mut e = review(vec![runs(&[
+        ("foo", false),
+        (SECRET, true),
+        (" bar", false),
+    ])]);
+    park(&mut e, bpos_top(0, 0));
+    delete(&mut e, true, true);
+    assert_eq!(stored(&e), ["SECRETbar"]);
+    type_text(&mut e, "x");
+    assert_eq!(e.undo.current().to_plain_text(), "xbar");
+
+    let mut e = review(vec![
+        runs(&[("one", false)]),
+        gone(runs(&[(SECRET, true)])),
+        runs(&[("two", false)]),
+        runs(&[("three", false)]),
+    ]);
+    park(&mut e, bpos_top(0, 3));
+    delete(&mut e, true, false);
+    assert_eq!(stored(&e), ["oneSECRETtwo", "three"]);
+    type_text(&mut e, "+");
+    assert_eq!(e.undo.current().to_plain_text(), "one+two\nthree");
+}
+
 #[test]
 fn text_typed_beside_hidden_text_shows() {
     for at in [2, 5, 8] {

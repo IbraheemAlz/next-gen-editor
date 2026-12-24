@@ -447,12 +447,44 @@ impl Engine {
         };
         let (mut out, mut caret) = (doc.clone(), start.clone());
         for (i, (lo, hi)) in pieces.into_iter().enumerate().rev() {
+            let was = hi.clone();
             let (next, at) = self.delete_or_mark(&out, lo, hi, backward, RowDelete::Remove)?;
             if i == lands {
                 caret = at;
+            } else if i < lands {
+                caret = moved_along(caret, &was, &at);
             }
             out = next;
         }
         Ok((out, caret))
     }
+}
+
+/// `pos`, which stands at `was` or behind it, once a deletion in front of it
+/// has brought `was` to `now`: my own new text goes at once in review mode
+/// too, and takes a paragraph's end along with its mark.
+fn moved_along(
+    mut pos: BridgeLogicalPos,
+    was: &BridgeLogicalPos,
+    now: &BridgeLogicalPos,
+) -> BridgeLogicalPos {
+    if pos.path == was.path {
+        let behind = pos.offset.saturating_sub(was.offset);
+        return BridgeLogicalPos {
+            path: now.path.clone(),
+            offset: now.offset + behind,
+        };
+    }
+    let (Some((from, around)), Some(to)) = (was.path.steps.split_last(), now.path.steps.last())
+    else {
+        return pos;
+    };
+    if let (BridgePathStep::Block { idx: from }, BridgePathStep::Block { idx: to }) = (from, to)
+        && pos.path.steps.starts_with(around)
+        && let Some(BridgePathStep::Block { idx }) = pos.path.steps.get_mut(around.len())
+        && *idx > *from
+    {
+        *idx -= from.saturating_sub(*to);
+    }
+    pos
 }

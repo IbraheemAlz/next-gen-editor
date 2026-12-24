@@ -480,7 +480,7 @@ const WORDS: [&str; 34] = [
 fn some_text(r: &mut Rng, words: usize) -> String {
     let mut out = String::new();
     for _ in 0..words {
-        out.push_str(*r.pick(&WORDS));
+        out.push_str(r.pick::<&str>(&WORDS));
         if r.chance(70) {
             out.push(' ');
         }
