@@ -2763,6 +2763,24 @@ pub struct SourceMarkup {
     pub ppr: Option<SourcePPr>,
     pub runs: Vec<SourceRun>,
     pub markers: Vec<SourceMarker>,
+    /// Issue #306 — the start tags of its tracked changes that say more than
+    /// the model holds.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<SourceChange>,
+}
+
+/// Issue #306 — the start tag of a tracked change as the file spells it, for
+/// what the model does not hold (`w16du:dateUtc`, `w:userId`, another order of
+/// its attributes). Found by what the model does hold, so it goes only with
+/// the change it was read from and with the pieces an edit cuts off that.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SourceChange {
+    pub kind: RevisionKind,
+    pub id: Option<u32>,
+    pub author: String,
+    pub date: String,
+    /// `<w:ins w:id="7" …` without the `>` or `/>` that ends it.
+    pub tag: String,
 }
 
 /// `<w:p>` attributes that identify ONE paragraph (unique per part). The
@@ -2899,8 +2917,8 @@ impl SourceMarkup {
                 .cloned()
                 .collect(),
             ppr: m.ppr.clone(),
-            runs: Vec::new(),
-            markers: Vec::new(),
+            changes: m.changes.clone(),
+            ..Self::default()
         };
         let moves_down = at == 0 && old_len > 0;
         let mut left = half(at, !moves_down);
@@ -2984,9 +3002,13 @@ impl SourceMarkup {
             text_len: head_len + tail_len,
             attrs: h.attrs.clone(),
             ppr: h.ppr.clone(),
-            runs: Vec::new(),
-            markers: Vec::new(),
+            changes: h.changes.clone(),
+            ..Self::default()
         };
+        /* The halves of a paragraph that was split hold the same ones. */
+        let known: std::collections::HashSet<&SourceChange> = h.changes.iter().collect();
+        let new = t.changes.iter().filter(|c| !known.contains(c));
+        out.changes.extend(new.cloned());
         if !(h_ok && t_ok) {
             out.text_len = STALE_TEXT_LEN;
             return Some(Box::new(out));
@@ -4454,7 +4476,7 @@ impl Field {
 ///   but a reviewer marked for removal. The deleted text rides in the
 ///   paragraph's `text` field alongside live content; the renderer
 ///   applies markup styling.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RevisionKind {
     Insert,
     Delete,
@@ -22180,6 +22202,7 @@ mod source_markup_tests {
                 ppr: None,
                 runs: vec![run(0, 6, "01"), run(6, 11, "02")],
                 markers: vec![marker(6), marker(11)],
+                ..Default::default()
             })),
             ..Paragraph::default()
         }

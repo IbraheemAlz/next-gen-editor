@@ -680,3 +680,150 @@ fn field_code_stays_where_it_is() {
         typing_keeps("a second paragraph", &on, text);
     }
 }
+
+/// What a change says beside who made it and when (issue #306).
+const DATE_UTC: &str = "xmlns:w16du=\"http://schemas.microsoft.com/office/word/2023/wordml/word16du\" w16du:dateUtc=\"2025-12-31T21:00:00Z\"";
+const WHO: &str = "w:author=\"A\" w:date=\"2026-01-01T00:00:00Z\"";
+
+/// The ids of the changes in `xml`, in order.
+fn change_ids(xml: &str) -> Vec<&str> {
+    xml.split("<w:")
+        .filter(|t| {
+            let name = t.split([' ', '>']).next();
+            name.is_some_and(|n| ["ins", "del", "rPrChange"].contains(&n))
+        })
+        .map(|t| {
+            let id = t.split_once("w:id=\"").expect("an id").1;
+            id.split('"').next().expect("its end")
+        })
+        .collect()
+}
+
+#[test]
+fn a_tracked_change_keeps_every_attribute_of_its_start_tag() {
+    for name in ["ins", "del", "moveFrom", "moveTo"] {
+        for attrs in [
+            format!("w:id=\"7\" {WHO} {DATE_UTC}"),
+            format!("w:userId=\"x &amp; y\" {WHO} w:id=\"7\""),
+            "w:id='7'  w:date='2026-01-01T00:00:00Z'\n w:author='A' ".to_string(),
+        ] {
+            let open = format!("<w:{name} {attrs}>");
+            let mut inner = around(&open, &format!("</w:{name}>"));
+            if name == "del" {
+                inner = inner.replace("<w:t>two</w:t>", "<w:delText>two</w:delText>");
+            }
+            typing_keeps(&open, &inner, "onetwosix");
+        }
+    }
+    /* The change of a paragraph's mark, beside the mark's own formatting. */
+    let mark = format!(
+        "<w:pPr><w:rPr><w:ins w:id=\"7\" {WHO} {DATE_UTC}/><w:i/></w:rPr></w:pPr>{}",
+        run("one")
+    );
+    typing_keeps("a mark", &mark, "one");
+}
+
+/// Two pieces of one change each say all of it, and no two have one id.
+#[test]
+fn a_change_cut_in_two_keeps_its_attributes_on_both_pieces() {
+    let open = format!("<w:ins w:id=\"7\" {WHO} {DATE_UTC}>");
+    for place in [Place::Body, Place::Cell] {
+        let inner = around(&open, "</w:ins>");
+        let mut e = opened(place, &inner);
+        let at = place.at(4);
+        let range = BridgeLogicalRange {
+            start: at.clone(),
+            end: at.clone(),
+        };
+        apply(&mut e, Command::SetSelection { range, caret: at });
+        apply(&mut e, Command::SplitParagraph { at: None });
+        let split = body_of(&save(&mut e));
+        assert_eq!(split.matches(DATE_UTC).count(), 2, "{split}");
+        assert_eq!(change_ids(&split), ["7", "8"], "{split}");
+        apply(
+            &mut e,
+            Command::DeleteAtCaret {
+                forward: false,
+                by_word: false,
+            },
+        );
+        let joined = body_of(&save(&mut e));
+        assert_eq!(joined, place.body(&format!("<w:p>{inner}</w:p>")));
+    }
+}
+
+/// Formatting the paragraph's mark writes its `<w:rPr>` again, not the
+/// changes in it.
+#[test]
+fn the_changes_of_a_mark_keep_theirs_when_the_mark_is_formatted() {
+    let ins = format!("<w:ins w:id=\"7\" {WHO} {DATE_UTC}/>");
+    let was =
+        format!("<w:rPrChange w:id=\"9\" {WHO} {DATE_UTC}><w:rPr><w:i/></w:rPr></w:rPrChange>");
+    let inner = format!("<w:pPr><w:rPr>{ins}{was}</w:rPr></w:pPr>{}", run("one"));
+    let mut e = opened(Place::Body, &format!("{inner}</w:p><w:p>{}", run("two")));
+    let range = BridgeLogicalRange {
+        start: Place::Body.at(0),
+        end: BridgeLogicalPos {
+            path: BridgeBlockPath {
+                steps: vec![BridgePathStep::Block { idx: 1 }],
+            },
+            offset: 0,
+        },
+    };
+    apply(
+        &mut e,
+        Command::ApplyFormatting {
+            range: Some(range),
+            attrs: bridge::TextAttrsPatch {
+                bold: Some(true),
+                ..Default::default()
+            },
+        },
+    );
+    let out = body_of(&save(&mut e));
+    let (mark, _) = out.split_once("</w:pPr>").expect("a mark");
+    assert_eq!(
+        mark,
+        format!("<w:p><w:pPr><w:rPr>{ins}<w:b/><w:bCs/>{was}</w:rPr>")
+    );
+}
+
+/// A change without an id gets one, and keeps the rest.
+#[test]
+fn a_change_without_an_id_gets_one() {
+    let inner = around(&format!("<w:ins w:userId=\"x\" {WHO}>"), "</w:ins>");
+    let mut e = opened(Place::Body, &inner);
+    type_at(&mut e, Place::Body.at(0), "X");
+    let out = body_of(&save(&mut e));
+    assert!(
+        out.contains(&format!("<w:ins w:id=\"1\" w:userId=\"x\" {WHO}>")),
+        "{out}"
+    );
+}
+
+/// A row that was inserted, given a height.
+#[test]
+fn the_change_of_a_row_keeps_its_attributes_when_the_row_changes() {
+    for name in ["ins", "del"] {
+        let change = format!("<w:{name} w:id=\"7\" {WHO} {DATE_UTC}/>");
+        let row = |tr_pr: &str| {
+            let table = Place::Cell.body(&format!("<w:p>{}</w:p>", run("one")));
+            table.replace("<w:tr>", &format!("<w:tr><w:trPr>{tr_pr}</w:trPr>"))
+        };
+        let mut e = open(docx_with_styles(&row(&change), ""));
+        let table_path = BridgeBlockPath {
+            steps: vec![BridgePathStep::Block { idx: 0 }],
+        };
+        let rows = bridge::TableRowsPatch {
+            height: Some(bridge::TableRowHeight::Exactly { points: 30.0 }),
+            ..Default::default()
+        };
+        let patch = bridge::TablePropertiesPatch {
+            rows: Some(rows),
+            ..Default::default()
+        };
+        apply(&mut e, Command::SetTableProperties { table_path, patch });
+        let height = "<w:trHeight w:val=\"600\" w:hRule=\"exact\"/>";
+        assert_eq!(body_of(&save(&mut e)), row(&format!("{height}{change}")));
+    }
+}

@@ -25,6 +25,7 @@ use crate::parts::omml;
 use crate::schema::NsFamily;
 use crate::schema::block_envelope::EnvelopeStack;
 use crate::schema::breaks::BreakKind;
+use crate::schema::change_tag;
 use crate::schema::comment_anchors;
 use crate::schema::ct_ppr::ppr_child_rank;
 use crate::schema::ct_rpr::{mark_rpr_style, rpr_child_rank, unmodeled_rpr_children};
@@ -66,6 +67,10 @@ mod ppr_splice;
 #[path = "writer_styles_patch.rs"]
 mod styles_patch;
 
+/// Issue #306 — the start tags of tracked changes, as the file spelled them.
+#[path = "writer_change_tags.rs"]
+mod change_tags;
+
 /// Issue #381 — engine-made tracked formatting changes as `<w:rPrChange>`.
 #[path = "writer_format_change.rs"]
 mod format_change;
@@ -92,6 +97,7 @@ mod links;
 #[path = "writer_wrapper_sides.rs"]
 mod wrapper_sides;
 
+use change_tags::ChangeTags;
 use links::{LinkIds, any_paragraph, has_external_link, open_hyperlink};
 
 /// Standard OOXML document namespace boilerplate (matches what Word emits).
@@ -677,47 +683,9 @@ pub(crate) fn push_escaped_attr(text: &str, out: &mut String) {
     }
 }
 
-/// Emit the opening tag of a `<w:ins>` / `<w:del>` wrapper. Word requires
-/// `w:id` on every wrapper and the value must be unique within the
-/// document: issue #295 — the id is a [`revision_ids::token`] (the model's
-/// id, or a fresh one when the engine model carries none — an
-/// engine-made revision), resolved package-wide when the save finishes.
-fn emit_revision_open(rev: &Revision, out: &mut String) {
-    let tag = revision_tag(rev.kind);
-    let id = revision_ids::token(rev.id);
-    out.push_str(&format!("<{tag} w:id=\"{id}\""));
-    if !rev.author.is_empty() {
-        out.push_str(" w:author=\"");
-        push_escaped_attr(&rev.author, out);
-        out.push('"');
-    }
-    if !rev.date.is_empty() {
-        out.push_str(" w:date=\"");
-        push_escaped_attr(&rev.date, out);
-        out.push('"');
-    }
-    out.push('>');
-}
-
 fn emit_revision_close(kind: RevisionKind, out: &mut String) {
-    let tag = revision_tag(kind);
+    let tag = change_tag::element(kind);
     out.push_str(&format!("</{tag}>"));
-}
-
-/// The wrapper element of a run-wrapping revision kind.
-fn revision_tag(kind: RevisionKind) -> &'static str {
-    match kind {
-        RevisionKind::Insert => "w:ins",
-        RevisionKind::Delete => "w:del",
-        /* Issue #247 — tracked moves. `<w:moveFrom>` content keeps
-        `<w:t>` (only `<w:del>` switches to `<w:delText>`). */
-        RevisionKind::MoveFrom => "w:moveFrom",
-        RevisionKind::MoveTo => "w:moveTo",
-        /* FormatChange should never reach the text-wrap path — callers
-        filter it. Defensive default to ins so a stray entry never
-        produces malformed XML. */
-        RevisionKind::FormatChange => "w:ins",
-    }
 }
 
 /// `<w:jc w:val="…"/>` token for an `Alignment`. Word emits writing-direction-
@@ -1690,15 +1658,16 @@ fn emit_edited_ppr(para: &Paragraph, source: Option<&SourcePPr>, out: &mut Strin
     }
     /* Issues #262 / #303 — the paragraph-mark revisions re-enter the
     mark's rPr, all of them, in order. */
+    let tags = ChangeTags::of(para);
     if !para.mark_revisions.is_empty() {
-        props = with_mark_revisions(&props, &para.mark_revisions);
+        props = with_mark_revisions(&props, &para.mark_revisions, &tags);
     }
     /* Issue #662 — an engine-made paragraph-property change is the
     `<w:pPrChange>` (its last child). */
     if let Some(p) = format_change::with_props_change(&props, para) {
         props = p;
     }
-    match source.and_then(|sp| splice_source_ppr(sp, para, &props)) {
+    match source.and_then(|sp| splice_source_ppr(sp, para, &props, &tags)) {
         Some(xml) => out.push_str(&xml),
         None => emit_ppr_in(
             is_rtl(&para.props),
@@ -1784,14 +1753,19 @@ fn source_ppr_is_current(sp: &SourcePPr, para: &Paragraph) -> bool {
 /// revisions folded in): see [`ppr_splice`]. The recorded side goes through
 /// the same transformations, so an unchanged child compares equal. Only inside [`write_docx`] ([`source_bytes_trusted`]); `None`
 /// when the source bytes cannot be split.
-fn splice_source_ppr(sp: &SourcePPr, para: &Paragraph, live: &ParaProperties) -> Option<String> {
+fn splice_source_ppr(
+    sp: &SourcePPr,
+    para: &Paragraph,
+    live: &ParaProperties,
+    tags: &ChangeTags,
+) -> Option<String> {
     if !source_bytes_trusted() {
         return None;
     }
     /* Both sides stand on the paragraph's style of today (issue #841). */
     let mut rec = own_props(&sp.props, sp.direct.as_deref(), para.style_id.as_deref());
     if !sp.mark_revisions.is_empty() {
-        rec = with_mark_revisions(&rec, &sp.mark_revisions);
+        rec = with_mark_revisions(&rec, &sp.mark_revisions, tags);
     }
     let live_children = ppr_children_in(
         is_rtl(&para.props),
@@ -1888,7 +1862,11 @@ fn with_mark_style(props: &ParaProperties, mark: Option<&SpanStyle>) -> Option<P
 /// or recorded as the mark `<w:rPrChange>`) goes LAST: CT_ParaRPr closes
 /// with it. A fragment that still spells one (a snapshot from before the
 /// reader lifted it) keeps its own.
-fn with_mark_revisions(props: &ParaProperties, revs: &[Revision]) -> ParaProperties {
+fn with_mark_revisions(
+    props: &ParaProperties,
+    revs: &[Revision],
+    tags: &ChangeTags,
+) -> ParaProperties {
     let rank = |k: RevisionKind| match k {
         RevisionKind::Insert | RevisionKind::FormatChange => 0,
         RevisionKind::Delete => 1,
@@ -1902,14 +1880,8 @@ fn with_mark_revisions(props: &ParaProperties, revs: &[Revision]) -> ParaPropert
     ordered.sort_by_key(|r| rank(r.kind));
     let mut head = String::new();
     for rev in ordered {
-        let mut one = String::new();
-        /* Issue #295 — a mark revision without a source id gets a fresh,
-        package-unique id (it used to be written as `w:id="0"`). */
-        emit_revision_open(rev, &mut one);
-        /* `<w:ins …>` → `<w:ins …/>`: the mark element is empty. */
-        one.pop();
-        one.push_str("/>");
-        head.push_str(&one);
+        head.push_str(&tags.start(rev));
+        head.push_str("/>");
     }
     let mut p = props.clone();
     let bag = p.grab_bag.get_or_insert_with(Default::default);
@@ -1938,7 +1910,7 @@ fn with_mark_revisions(props: &ParaProperties, revs: &[Revision]) -> ParaPropert
                     prev.grab_bag = Some(Box::new(engine::GrabBag { fragments: kept }));
                 }
             }
-            format_change::rpr_change_xml(&rev)
+            format_change::rpr_change_xml(&rev, &tags.start(&rev))
         }
         _ => String::new(),
     };
@@ -2025,6 +1997,7 @@ fn bookmark_id(name: &str) -> u32 {
 /// stack-LIFO order.
 fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_rel_map: &LinkIds) {
     let len = para.text.len();
+    let tags = ChangeTags::of(para);
 
     /* Cut-point set: paragraph bounds, every span edge, every inline
     object anchor + its 3-byte trailing edge, every revision boundary.
@@ -2373,7 +2346,9 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
                     .iter()
                     .any(|x| std::ptr::eq(*x as *const _, *r as *const _))
             {
-                emit_revision_open(r, bounds.open(r.start, r.end));
+                let tag = bounds.open(r.start, r.end);
+                tag.push_str(&tags.start(r));
+                tag.push('>');
                 rev_stack.push(r);
             }
         }
@@ -4413,8 +4388,14 @@ fn emit_tr_pr(props: &engine::RowProperties, source: Option<&[u8]>, out: &mut St
         ch.push(rank(tag), empty_track_change(rev, tag));
     }
     ch.push_bag(&props.grab_bag, tr_pr_child_rank);
+    /* Issue #306 — read with the id it is about to get, or no change of the
+    row is ever the one its source spells. */
     ch.adopt(source, |xml| {
-        crate::parts::table::fold_property_child(b"w:trPr", xml)
+        let xml = String::from_utf8_lossy(xml);
+        crate::parts::table::fold_property_child(
+            b"w:trPr",
+            revision_ids::detokenize(&xml).as_bytes(),
+        )
     });
     ch.finish("w:trPr", out);
 }

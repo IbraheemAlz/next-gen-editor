@@ -1,5 +1,5 @@
-//! Steps 331 to 334 — what stands around and between the words of a
-//! paragraph (issues #151 / #272 / #450 / #458 / #466): a letter typed
+//! Steps 331 to 335 — what stands around and between the words of a
+//! paragraph (issues #151 / #272 / #306 / #450 / #458 / #466): a letter typed
 //! anywhere in the paragraph is the only thing a save adds.
 
 use super::{assert_document_xml_well_formed, extract_doc_xml, read_docx, rewritten_region};
@@ -214,5 +214,30 @@ pub(super) fn run_field_code_roundtrip() -> Result<()> {
         typing_only_adds("334", &inner, text)?;
     }
     println!("[roundtrip] step 334 OK — field code without a field keeps its bytes and its place");
+    Ok(())
+}
+
+/// Step 335 — a tracked change whose start tag says more than the editor
+/// knows, or spells it in another way.
+pub(super) fn run_change_tag_roundtrip() -> Result<()> {
+    let (one, six) = (run("one"), run("six"));
+    let tags = ["ins", "del", "moveFrom", "moveTo"];
+    for tag in tags {
+        let text = if tag == "del" { "delText" } else { "t" };
+        let two = format!("<w:r><w:{text}>two</w:{text}></w:r>");
+        for more in [
+            "w:id=\"7\" w:author=\"Rana\" w:date=\"2026-12-24T09:00:00Z\" \
+             xmlns:w16du=\"http://schemas.microsoft.com/office/word/2023/wordml/word16du\" \
+             w16du:dateUtc=\"2026-12-24T06:00:00Z\"",
+            "w:author='Rana &amp; Co'\n  w:id = '7' w:rsidR=\"00AB12CD\" ",
+        ] {
+            let inner = format!("{one}<w:{tag} {more}>{two}</w:{tag}>{six}");
+            typing_only_adds("335", &inner, "onetwosix")?;
+        }
+    }
+    println!(
+        "[roundtrip] step 335 OK — {} kinds of tracked changes keep every attribute at an edit",
+        tags.len()
+    );
     Ok(())
 }

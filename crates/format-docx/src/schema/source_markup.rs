@@ -36,10 +36,11 @@
 //! - markers and run boundaries: at their (remapped) text offsets.
 
 use crate::schema::breaks::BreakKind;
+use crate::schema::change_tag;
 use crate::schema::grab_bag::{NamespaceScope, bound_by_root};
 use engine::{
     CommentAnchor, CommentAnchorKind, MarkerRole, NumPr, ParaProperties, RunPad, SourceAttr,
-    SourceMarker, SourceMarkup, SourcePPr, SourceRun, SpanStyle,
+    SourceChange, SourceMarker, SourceMarkup, SourcePPr, SourceRun, SpanStyle,
 };
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
@@ -442,6 +443,9 @@ pub struct MarkupCapture {
     sdts: Vec<SdtCapture>,
     /// Issue #384 — wrapper boundaries since the last content.
     bounds: Boundaries,
+    /// Issue #306 — the tracked changes whose start tags say more than the
+    /// model holds.
+    changes: Vec<SourceChange>,
 }
 
 /// Issue #245 — one run-level `<w:sdt>` being read.
@@ -547,6 +551,14 @@ impl MarkupCapture {
         } else {
             /* Unbindable prefix inside the pPr: regenerate instead. */
             self.ppr_unusable = true;
+        }
+    }
+
+    /// Issue #306 — `tag` begins a tracked change of the paragraph's text or
+    /// mark.
+    pub fn change(&mut self, tag: &[u8], ns: &NamespaceScope) {
+        if self.open {
+            self.changes.extend(change_tag::kept(tag, ns));
         }
     }
 
@@ -1427,6 +1439,7 @@ impl MarkupCapture {
             ppr,
             runs: done.runs,
             markers: done.markers,
+            changes: done.changes,
         }))
     }
 }

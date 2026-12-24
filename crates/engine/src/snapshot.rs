@@ -1158,6 +1158,7 @@ mod tests {
                     ..SourceMarker::default()
                 },
             ],
+            ..Default::default()
         };
         let Some(crate::Block::Paragraph(p)) = doc.blocks.get(0).cloned() else {
             panic!("paragraph");

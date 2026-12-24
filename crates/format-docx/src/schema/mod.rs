@@ -8,6 +8,7 @@
 pub mod anchor_patch;
 pub mod block_envelope;
 pub(crate) mod breaks;
+pub mod change_tag;
 pub mod comment_anchors;
 pub(crate) mod ct_pbdr;
 pub mod ct_ppr;

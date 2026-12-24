@@ -98,6 +98,20 @@ pub(super) fn token(id: Option<u32>) -> String {
     }
 }
 
+/// Issue #306 — the start tag `tag` of an annotation, as a file spells it and
+/// without its end, with [`token`]`(id)` for its id.
+pub(super) fn with_token(tag: &str, id: Option<u32>) -> String {
+    let mut out = tag.to_owned();
+    let Some(found) = start_tags(tag.as_bytes()).next() else {
+        return out;
+    };
+    match found.id {
+        Some((s, e, _)) => out.replace_range(s..e, &token(id)),
+        None => out.insert_str(1 + found.name.len(), &format!(" w:id=\"{}\"", token(id))),
+    }
+    out
+}
+
 /// Issue #282 — `xml` with every token written as the number it stands
 /// for (a KEEP `n` as `n`, a FRESH one as `0`): what a re-read of
 /// not-yet-finalized content sees, for verification only. Issue #656 —

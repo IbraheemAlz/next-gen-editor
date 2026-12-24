@@ -1218,6 +1218,13 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   the run (`parts::format_change`: `prev_attrs` = the recorded rPr) —
   the element still rides the grab bag; accepting drops it
   (`SpanStyle::for_typing`), rejecting restores `prev_attrs`.
+- **The start tag of a tracked change is the source's (issue #306).** The model
+  holds kind, id, author, date and move name; a tag that says more
+  (`w16du:dateUtc`) or spells it otherwise is kept in `SourceMarkup::changes`.
+  `writer::change_tags` is the one place that opens a change: it finds the tag
+  by what the model holds, for every piece an edit cut the change into and for
+  the changes of a mark; only the id of a second piece is new. Harness:
+  `tools/roundtrip` step 335.
 - **Tracked formatting made in the editor (issue #381).** With review
   mode on, `ApplyFormatting` goes through
   `DocumentTree::tracked_apply_style_targets` (engine `tracked_format.rs`):

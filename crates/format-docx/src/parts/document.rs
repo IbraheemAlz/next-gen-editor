@@ -18,6 +18,7 @@ use crate::parts::table::parse_table_bytes_with_events;
 use crate::parts::textbox;
 use crate::schema::block_envelope::BlockEnvelopes;
 use crate::schema::breaks::BreakKind;
+use crate::schema::change_tag;
 use crate::schema::ct_pbdr::{PbdrLogical, apply_pbdr_edge};
 use crate::schema::ct_ppr::{apply_ppr, ppr_child_is_modeled, ppr_child_is_read_only};
 use crate::schema::ct_rpr::{apply_rpr, attr_val, mark_rpr_style, rpr_child_is_modeled};
@@ -738,11 +739,14 @@ struct RevisionOpen {
 /// last child) is lifted the same way, as a `FormatChange` whose
 /// `prev_attrs` is the recorded mark formatting
 /// ([`crate::parts::format_change::mark_format_change`]); the writer
-/// re-injects it last.
-pub(crate) fn split_mark_revisions(mut frag: Vec<u8>) -> (Vec<engine::Revision>, Vec<u8>) {
+/// re-injects it last. `tag` is handed the start tag of each.
+fn split_mark_revisions(
+    mut frag: Vec<u8>,
+    mut tag: impl FnMut(&[u8]),
+) -> (Vec<engine::Revision>, Vec<u8>) {
     let mut revs = Vec::new();
     loop {
-        match split_mark_revision(frag) {
+        match split_mark_revision(frag, &mut tag) {
             (Some(rev), rest) => {
                 revs.push(rev);
                 frag = rest;
@@ -762,7 +766,10 @@ fn holds_nothing(frag: &[u8]) -> bool {
 
 /// [`split_mark_revisions`]'s step: the FIRST paragraph-mark revision of
 /// `frag` and the fragment without its bytes.
-fn split_mark_revision(frag: Vec<u8>) -> (Option<engine::Revision>, Vec<u8>) {
+fn split_mark_revision(
+    frag: Vec<u8>,
+    tag: &mut impl FnMut(&[u8]),
+) -> (Option<engine::Revision>, Vec<u8>) {
     let mut reader = Reader::from_reader(frag.as_slice());
     reader.config_mut().trim_text(false);
     let mut buf = Vec::new();
@@ -777,8 +784,9 @@ fn split_mark_revision(frag: Vec<u8>) -> (Option<engine::Revision>, Vec<u8>) {
         match ev {
             Event::Start(e) => {
                 if depth == 1
-                    && let Some(kind) = mark_revision_kind(e.name().as_ref())
+                    && let Some(kind) = change_tag::kind_of(e.name().as_ref())
                 {
+                    tag(&frag[prev..here]);
                     /* `<w:ins …></w:ins>`: skip to the matching end. */
                     let end_tag = e.to_end().into_owned();
                     let mut skip = Vec::new();
@@ -797,8 +805,9 @@ fn split_mark_revision(frag: Vec<u8>) -> (Option<engine::Revision>, Vec<u8>) {
             }
             Event::Empty(e) => {
                 if depth == 1
-                    && let Some(kind) = mark_revision_kind(e.name().as_ref())
+                    && let Some(kind) = change_tag::kind_of(e.name().as_ref())
                 {
+                    tag(&frag[prev..here]);
                     let rev = if kind == engine::RevisionKind::FormatChange {
                         crate::parts::format_change::mark_format_change(&e, &frag[prev..here])
                     } else {
@@ -814,18 +823,6 @@ fn split_mark_revision(frag: Vec<u8>) -> (Option<engine::Revision>, Vec<u8>) {
         buf.clear();
     }
     (None, frag)
-}
-
-fn mark_revision_kind(qname: &[u8]) -> Option<engine::RevisionKind> {
-    match qname {
-        b"w:ins" => Some(engine::RevisionKind::Insert),
-        b"w:del" => Some(engine::RevisionKind::Delete),
-        b"w:moveFrom" => Some(engine::RevisionKind::MoveFrom),
-        b"w:moveTo" => Some(engine::RevisionKind::MoveTo),
-        /* Issue #372 — the mark's formatting change. */
-        b"w:rPrChange" => Some(engine::RevisionKind::FormatChange),
-        _ => None,
-    }
 }
 
 /// A `CT_TrackChange` element (`w:id` / `w:author` / `w:date`) as a
@@ -2547,7 +2544,8 @@ pub(crate) fn parse_document_xml_with_events(
                             changes are modeled (`Paragraph::mark_revisions`,
                             all of them); the bag keeps the rest and the
                             writer re-injects them. */
-                            let (mut marks, frag) = split_mark_revisions(frag);
+                            let (mut marks, frag) =
+                                split_mark_revisions(frag, |tag| markup.change(tag, &ns));
                             let only_changes = !marks.is_empty() && holds_nothing(&frag);
                             /* Issue #372 — a recorded unmodeled child is
                             re-emitted with the record: only one whose
@@ -2795,6 +2793,9 @@ pub(crate) fn parse_document_xml_with_events(
                             b"w:moveFrom" => engine::RevisionKind::MoveFrom,
                             _ => engine::RevisionKind::MoveTo,
                         };
+                        if let Some(tag) = xml.get(prev_pos..reader.buffer_position() as usize) {
+                            markup.change(tag, &ns);
+                        }
                         /* Issue #247 — a move wrapper names its move by
                         the innermost open range of its side. */
                         let move_name = match kind {
