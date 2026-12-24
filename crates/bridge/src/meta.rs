@@ -215,6 +215,15 @@ pub struct CommandMeta {
     /// Starts a new document: the snapshot taken after it becomes the
     /// document's pinned event-log base (issue #268).
     pub new_document: bool,
+    /// Issues #793 / #751 — evaluates DATE / TIME fields: into the
+    /// document (`UpdateFields`, `InsertField`), into the file (the saves,
+    /// `ExportPdf`) or for a document's first display (the opens). The
+    /// engine core never reads a wall clock, so `EngineClient` stamps such
+    /// a command with the time it was issued; the worker installs it
+    /// (`SetRenderDate`) right before the command, in the same queue task,
+    /// and journals it right before the command's own row — a replay sees
+    /// the clock the live command saw.
+    pub reads_clock: bool,
     /// Story-mode behaviour (`Engine::story_gate`).
     pub story: StoryPolicy,
     /// How real the engine behaviour is.
@@ -255,6 +264,7 @@ impl CommandMeta {
         journal: JournalForm::AsSent,
         read_only: true,
         new_document: false,
+        reads_clock: false,
         story: StoryPolicy::Allowed,
         status: CommandStatus::Implemented,
         protection: ProtectionClass::Exempt,
@@ -328,6 +338,15 @@ impl CommandMeta {
 
     const fn protection(self, protection: ProtectionClass) -> Self {
         CommandMeta { protection, ..self }
+    }
+
+    /// Issues #793 / #751 — evaluates DATE / TIME fields (see
+    /// [`CommandMeta::reads_clock`]).
+    const fn reads_clock(self) -> Self {
+        CommandMeta {
+            reads_clock: true,
+            ..self
+        }
     }
 
     /// Issue #387 — the caret it leaves is NOT scrolled into view (a
@@ -461,8 +480,8 @@ command_meta! {
     // Issue #345 — history replays states the protection admitted.
     Undo => M::EDIT.protection(P::Exempt) ; (),
     Redo => M::EDIT.protection(P::Exempt) ; (),
-    LoadDocx { .. } => M::EDIT.new_document().exits_story() ; (),
-    SaveDocx => M::QUERY ; (),
+    LoadDocx { .. } => M::EDIT.new_document().exits_story().reads_clock() ; (),
+    SaveDocx => M::QUERY.reads_clock() ; (),
     // ---- Phase 2 §4 ----------------------------------------------------------
     // Issue #397 — lifecycle slots the worker protocol owns (INIT message,
     // worker termination); no client dispatches them.
@@ -475,9 +494,9 @@ command_meta! {
     Tick { .. } => M::VIEW.body_only().stub(397) ; (),
     // Issue #339 — Docx, PlainText and Html; Pdf is an export-only format
     // (an honest, specific error).
-    OpenDocument { .. } => M::EDIT.new_document().exits_story() ; (name: T::Line, password: T::Exempt("key-derivation input, never stored")),
-    SaveDocument { .. } => M::QUERY ; (),
-    ExportPdf { .. } => M::QUERY ; (),
+    OpenDocument { .. } => M::EDIT.new_document().exits_story().reads_clock() ; (name: T::Line, password: T::Exempt("key-derivation input, never stored")),
+    SaveDocument { .. } => M::QUERY.reads_clock() ; (),
+    ExportPdf { .. } => M::QUERY.reads_clock() ; (),
     // Issue #338 — back to the seeded empty document.
     CloseDocument => M::EDIT.new_document().exits_story() ; (),
     DeleteRange { .. } => M::EDIT.body_only().protection(P::Text) ; (),
@@ -574,12 +593,12 @@ command_meta! {
     SetHeaderFooterLink { .. } => M::FORMAT ; (),
     SetTitlePage { .. } => M::FORMAT ; (),
     SetEvenOddHeaders { .. } => M::FORMAT ; (),
-    InsertField { .. } => M::EDIT ; (),
+    InsertField { .. } => M::EDIT.reads_clock() ; (),
     InsertFootnote { .. } => M::EDIT.body_only() ; (),
     InsertEndnote { .. } => M::EDIT.body_only() ; (),
     InsertTextBox { .. } => M::EDIT.body_only() ; (),
     SetRenderDate { .. } => M::VIEW ; (),
-    UpdateFields => M::FORMAT ; (),
+    UpdateFields => M::FORMAT.reads_clock() ; (),
     SetFieldCodeView { .. } => M::SELECT.no_reveal() ; (),
     SetFieldInstruction { .. } => M::EDIT ; (instruction: T::Line),
     InsertToc { .. } => M::EDIT.body_only() ; (),
@@ -784,6 +803,9 @@ pub fn render_ts_module() -> String {
          \x20   readonly status: CommandStatus;\n\
          \x20   /** Issue #345 — what document protection lets through. */\n\
          \x20   readonly protection: ProtectionClass;\n\
+         \x20   /** Issues #793 / #751 — evaluates DATE / TIME fields: posted with\n\
+         \x20    *  the time it was issued (`render-clock.ts`). */\n\
+         \x20   readonly reads_clock: boolean;\n\
          }\n\n",
     );
     let stubs = CommandKind::ALL
@@ -812,7 +834,7 @@ pub fn render_ts_module() -> String {
         out.push_str(&format!(
             "    {}: {{ variant: '{}', mutates_doc: {}, moves_selection: {}, logged: {}, \
              journal: '{}', read_only: {}, new_document: {}, story: '{}', status: {}, \
-             protection: '{}' }},\n",
+             protection: '{}', reads_clock: {} }},\n",
             kind.wire_name(),
             kind.name(),
             m.mutates_doc,
@@ -824,6 +846,7 @@ pub fn render_ts_module() -> String {
             ts_story(m.story),
             ts_status(m.status),
             ts_protection(m.protection),
+            m.reads_clock,
         ));
     }
     out.push_str("};\n\n");
@@ -873,6 +896,7 @@ pub fn render_ts_module() -> String {
          \x20   story: 'body_only',\n\
          \x20   status: { kind: 'implemented' },\n\
          \x20   protection: 'other',\n\
+         \x20   reads_clock: false,\n\
          };\n\
          \n\
          /** Metadata for a runtime command type — `UNKNOWN_COMMAND_META` when\n\
@@ -1057,6 +1081,35 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Issues #793 / #751 — exactly the commands that evaluate DATE /
+    /// TIME fields are posted with a clock. The clock itself is a logged
+    /// command, so the journal can hold it in front of the command that
+    /// read it.
+    #[test]
+    fn clock_reading_commands_are_the_ones_that_evaluate_fields() {
+        use CommandKind as K;
+        let readers: Vec<CommandKind> = CommandKind::ALL
+            .iter()
+            .copied()
+            .filter(|k| k.meta().reads_clock)
+            .collect();
+        assert_eq!(
+            readers,
+            [
+                K::LoadDocx,
+                K::SaveDocx,
+                K::OpenDocument,
+                K::SaveDocument,
+                K::ExportPdf,
+                K::InsertField,
+                K::UpdateFields,
+            ],
+            "a command that starts (or stops) evaluating DATE / TIME fields is reclassified here"
+        );
+        let clock = K::SetRenderDate.meta();
+        assert!(clock.logged && !clock.reads_clock && !clock.mutates_doc);
     }
 
     /// Issue #708 — the journal classification: exactly the commands

@@ -290,6 +290,10 @@ fn layered_paragraph_key(
         after_twips,
     } = para.props.spacing;
     (before_twips, after_twips).hash(&mut h);
+    /* Issue #126 — the cell box carries the field overlays the paginator
+    evaluates per page as well: another field code over the same cached
+    text is another box. */
+    field_layout::fields_key(para, sctx).hash(&mut h);
     h.finish()
 }
 
@@ -757,6 +761,7 @@ fn cell_content_is_consistent(
             matches!(b, Some(LayoutBlock::Paragraph(pb))
             if cached_paragraph_is_consistent(pb, &p, paragraph_width)
                 && paragraph_decor::decor_matches(pb, &p, scale)
+                && field_layout::fields_match(pb, &p)
                 && (pb.flow.space_before, pb.flow.space_after) == paragraph_spacing_px(&p, scale))
         };
     for block in blocks {

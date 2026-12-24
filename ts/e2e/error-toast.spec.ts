@@ -173,10 +173,11 @@ test('an untracked delete across the same range is allowed - no toast (#364)', a
     await expect(page.locator('.nge-toast')).toHaveText('');
 });
 
-/* Issue #427 - the remaining refusals are typed too: a field insert inside
- * a table cell answers `ErrorKind::InTableCell` and the toast says so, via
- * the real engine reply (not a delivered event). */
-test('InsertField inside a table cell shows a typed toast (#427)', async ({ page }) => {
+/* Issue #427 - the remaining refusals are typed too: a footnote inside a
+ * table cell answers `ErrorKind::InTableCell` and the toast says so, via the
+ * real engine reply (not a delivered event). (Fields are accepted in a cell
+ * since issue #126.) */
+test('InsertFootnote inside a table cell shows a typed toast (#427)', async ({ page }) => {
     test.setTimeout(60_000);
     await boot(page);
     const reply = await page.evaluate(async () => {
@@ -191,7 +192,7 @@ test('InsertField inside a table cell shows a typed toast (#427)', async ({ page
         });
         if (t.type === 'ERROR') throw new Error(`INSERT_TABLE: ${t.message}`);
         return dispatch({
-            type: 'INSERT_FIELD',
+            type: 'INSERT_FOOTNOTE',
             at: {
                 path: {
                     steps: [
@@ -202,7 +203,6 @@ test('InsertField inside a table cell shows a typed toast (#427)', async ({ page
                 },
                 offset: 0,
             },
-            kind: 'Page',
         });
     });
     expect(reply.type).toBe('ERROR');

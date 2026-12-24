@@ -1,0 +1,361 @@
+//! Field overlays on laid-out paragraphs (issues #43 / #77 / #126 / #782):
+//! where a [`ParagraphBox`] gets them, and how a laid-out block pairs with
+//! the model paragraphs it renders.
+//!
+//! The paginator resolves PAGE / NUMPAGES / DATE … per page into
+//! [`layout::LayoutField::evaluated_text`]; the F9 / save restamp reads
+//! those values back and the post-pagination reshape paints them. Both
+//! used to stop at top-level paragraphs, so a page number in a table cell
+//! (the canonical header / footer layout is a table) painted and saved its
+//! cached text for ever (issue #126).
+//!
+//! * [`layout_fields`] — the ONE builder of a paragraph box's overlays; the
+//!   body loop, the band loop, the note / text-box loop and the table-cell
+//!   loop all call it.
+//! * [`fields_key`] / [`fields_match`] — the content-keyed table cache
+//!   (issue #379) stores cell boxes WITH their overlays, so its key hashes
+//!   them and its verified hit checks them.
+//! * [`for_each_field_paragraph`] / [`splice_block_fields`] /
+//!   [`reshape_table_fields`] — the walks over a laid-out block and the
+//!   model block it renders, any table depth. A split table's fragments map
+//!   back through `source_row` / `content_offset` (issue #91).
+
+use super::*;
+use std::hash::{Hash, Hasher};
+
+/// The overlays the paginator evaluates for `para`: every paragraph-local
+/// field (a TOC's ends never resolve per page, issue #81), with the
+/// language its names are written in (issue #782).
+pub(crate) fn layout_fields(
+    para: &engine::Paragraph,
+    sctx: StyleContext,
+) -> Vec<layout::LayoutField> {
+    para.fields
+        .iter()
+        .filter(|f| f.is_local())
+        .map(|f| layout::LayoutField {
+            byte_range: f.start..f.end,
+            instruction: f.instruction.clone(),
+            language: field_language(para, f, sctx),
+            evaluated_text: None,
+        })
+        .collect()
+}
+
+fn field_language(
+    para: &engine::Paragraph,
+    field: &engine::Field,
+    sctx: StyleContext,
+) -> engine::DateLanguage {
+    sctx.cascade.field_language(
+        sctx.run_defaults,
+        sctx.theme.map(|t| &t.font_lang),
+        para,
+        field,
+    )
+}
+
+/// A fingerprint of what [`layout_fields`] builds, for a cache key whose
+/// cached box carries the overlays.
+pub(crate) fn fields_key(para: &engine::Paragraph, sctx: StyleContext) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for f in para.fields.iter().filter(|f| f.is_local()) {
+        (f.start, f.end).hash(&mut h);
+        f.instruction.hash(&mut h);
+        field_language(para, f, sctx).hash(&mut h);
+    }
+    h.finish()
+}
+
+/// Whether `pb` carries the overlays of `para`, one for one (the
+/// verified-hit check of a cached cell box, and the guard of every walk
+/// below: a pairing that is off by a block must not move a value into
+/// another paragraph).
+pub(crate) fn fields_match(pb: &ParagraphBox, para: &engine::Paragraph) -> bool {
+    let mut local = para.fields.iter().filter(|f| f.is_local());
+    pb.fields.iter().all(|lf| {
+        local.next().is_some_and(|f| {
+            f.start == lf.byte_range.start
+                && f.end == lf.byte_range.end
+                && f.instruction == lf.instruction
+        })
+    }) && local.next().is_none()
+}
+
+/// Whether any of `blocks` holds a field that needs the document's final
+/// page total, in a table cell of any depth included.
+pub(crate) fn needs_page_total<'a>(blocks: impl IntoIterator<Item = &'a engine::Block>) -> bool {
+    let total = |p: &engine::Paragraph| p.fields.iter().any(|f| f.keyword() == "NUMPAGES");
+    blocks.into_iter().any(|b| match b {
+        engine::Block::Paragraph(p) => total(p),
+        engine::Block::Table(t) => flatten_table_paragraphs(t).into_iter().any(total),
+    })
+}
+
+/// Whether the paginator resolved any field inside `block`.
+fn has_resolved(block: &LayoutBlock) -> bool {
+    match block {
+        LayoutBlock::Paragraph(p) => p.fields.iter().any(|f| f.evaluated_text.is_some()),
+        LayoutBlock::Table(t) => t
+            .rows
+            .iter()
+            .flat_map(|r| &r.cells)
+            .flat_map(|c| &c.content)
+            .any(has_resolved),
+    }
+}
+
+/// Visit every paragraph box inside `block` that carries fields, with the
+/// model paragraph it renders and that paragraph's path (`path` is
+/// `source`'s own). Recursion follows the box tree, which the layout caps
+/// at [`MAX_TABLE_LAYOUT_DEPTH`].
+pub(crate) fn for_each_field_paragraph(
+    block: &LayoutBlock,
+    source: &engine::Block,
+    path: &EngineBlockPath,
+    f: &mut impl FnMut(&EngineBlockPath, &engine::Paragraph, &ParagraphBox),
+) {
+    match (block, source) {
+        (LayoutBlock::Paragraph(pb), engine::Block::Paragraph(sp))
+            if !pb.fields.is_empty() && fields_match(pb, sp) =>
+        {
+            f(path, sp, pb);
+        }
+        (LayoutBlock::Table(tb), engine::Block::Table(t)) => {
+            for row in &tb.rows {
+                let Some(source_row) = t.rows.get(row.source_row as usize) else {
+                    continue;
+                };
+                for (col, (cell, source_cell)) in
+                    row.cells.iter().zip(&source_row.cells).enumerate()
+                {
+                    for (bi, inner) in (cell.content_offset..).zip(&cell.content) {
+                        let Some(source_block) = source_cell.blocks.get(bi as usize) else {
+                            continue;
+                        };
+                        let inner_path = path
+                            .clone()
+                            .push(EnginePathStep::Cell {
+                                row: row.source_row,
+                                col: col as u32,
+                            })
+                            .push(EnginePathStep::Block(bi));
+                        for_each_field_paragraph(inner, source_block, &inner_path, f);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Splice every value the paginator resolved inside `block` into `source`,
+/// a clone of the model block it renders. Returns whether `source` changed.
+pub(crate) fn splice_block_fields(source: &mut engine::Block, block: &LayoutBlock) -> bool {
+    match (block, source) {
+        (LayoutBlock::Paragraph(pb), engine::Block::Paragraph(sp)) => {
+            if pb.fields.is_empty() || !fields_match(pb, sp) {
+                return false;
+            }
+            let splices = resolved_splices(sp, &pb.fields);
+            if splices.is_empty() {
+                return false;
+            }
+            *sp = spliced(sp, &splices);
+            true
+        }
+        (LayoutBlock::Table(tb), engine::Block::Table(t)) => {
+            let mut changed = false;
+            for row in &tb.rows {
+                let Some(source_row) = t.rows.get_mut(row.source_row as usize) else {
+                    continue;
+                };
+                for (cell, source_cell) in row.cells.iter().zip(&mut source_row.cells) {
+                    for (inner, source_block) in cell.content.iter().zip(
+                        source_cell
+                            .blocks
+                            .iter_mut()
+                            .skip(cell.content_offset as usize),
+                    ) {
+                        changed |= splice_block_fields(source_block, inner);
+                    }
+                }
+            }
+            changed
+        }
+        _ => false,
+    }
+}
+
+/// Issue #126 — the body reshape for a placed table: every cell paragraph
+/// whose resolved field text differs from its cached text is laid again
+/// with the live text and swapped in where the swap is shape-stable
+/// ([`reshape_placed_paragraph`]). The table's own geometry never moves:
+/// its columns and row heights are the ones pagination placed.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn reshape_table_fields(
+    placed: &mut TableBox,
+    source: &engine::Table,
+    fonts: &FontStack,
+    cfg: &RenderConfig,
+    scale: f32,
+    sctx: StyleContext,
+    cache: &mut LayoutCache,
+) {
+    if !placed
+        .rows
+        .iter()
+        .flat_map(|r| &r.cells)
+        .flat_map(|c| &c.content)
+        .any(has_resolved)
+    {
+        return;
+    }
+    /* Issue #356 — a cell paragraph is laid out (and decorated) as its
+    table style formats it, exactly as `layout_cell_blocks` did. */
+    let layers = (!sctx.table_styles.is_empty())
+        .then(|| engine::resolve_table_layers(source, sctx.table_styles));
+    for row in &mut placed.rows {
+        let ri = row.source_row as usize;
+        let Some(source_row) = source.rows.get(ri) else {
+            continue;
+        };
+        for (ci, (cell, source_cell)) in row.cells.iter_mut().zip(&source_row.cells).enumerate() {
+            let layer = layers.as_ref().and_then(|l| l.layer(ri, ci));
+            let first = cell.content_offset as usize;
+            for (inner, source_block) in cell
+                .content
+                .iter_mut()
+                .zip(source_cell.blocks.iter().skip(first))
+            {
+                match (inner, source_block) {
+                    (LayoutBlock::Paragraph(pb), engine::Block::Paragraph(sp)) => {
+                        let sctx = sctx.in_cell(layer);
+                        let sp = sctx.cell_paragraph(sp);
+                        reshape_placed_paragraph(pb, &sp, fonts, cfg, scale, sctx, cache);
+                    }
+                    (LayoutBlock::Table(tb), engine::Block::Table(t)) => {
+                        reshape_table_fields(tb, t, fonts, cfg, scale, sctx, cache);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+/// Swap a re-lay of `source` with its resolved field text into the box the
+/// paginator placed — only when the swap is shape-stable (same line count
+/// and height: a rewrap would desync every later block's origin). A
+/// paragraph cut by a float keeps its cached text (issues #82 / #140), and
+/// so does one whose every value already matches.
+pub(crate) fn reshape_placed_paragraph(
+    pb: &mut ParagraphBox,
+    source: &engine::Paragraph,
+    fonts: &FontStack,
+    cfg: &RenderConfig,
+    scale: f32,
+    sctx: StyleContext,
+    cache: &mut LayoutCache,
+) {
+    if !pb.fields.iter().any(|f| f.evaluated_text.is_some())
+        || pb.lines.iter().any(|l| !l.segments.is_empty())
+        || !fields_match(pb, source)
+    {
+        return;
+    }
+    let splices = resolved_splices(source, &pb.fields);
+    if splices.is_empty() {
+        return;
+    }
+    let mut fresh = layout_paragraph_cached(
+        &spliced(source, &splices),
+        fonts,
+        cfg,
+        scale,
+        pb.size.width.max(1.0),
+        sctx,
+        cache,
+    );
+    if fresh.lines.len() == pb.lines.len() && (fresh.text_height() - pb.text_height()).abs() < 0.5 {
+        to_source_offsets(&mut fresh.lines, source, &splices);
+        transplant_reshaped_paragraph(pb, fresh, source);
+    }
+}
+
+/// One resolved value to paint in place of a field's cached text:
+/// `(start, end, value)`, a byte range of the SOURCE paragraph.
+type Splice<'a> = (u32, u32, &'a str);
+
+/// The values the paginator resolved for `source` that differ from what it
+/// caches, in splice order (issue #697 — the ONE rule with the F9 / save
+/// restamp: disjoint ranges, highest start first).
+fn resolved_splices<'a>(
+    source: &engine::Paragraph,
+    fields: &'a [layout::LayoutField],
+) -> Vec<Splice<'a>> {
+    let mut out = engine::fields::field_splice_order(
+        fields
+            .iter()
+            .filter_map(|f| {
+                let value = f.evaluated_text.as_deref()?;
+                Some((f.byte_range.start, f.byte_range.end, value))
+            })
+            .collect(),
+    );
+    out.retain(|&(s, e, v)| source.text.get(s as usize..e as usize) != Some(v));
+    out
+}
+
+/// `source` with every splice applied (highest start first, so the ranges
+/// before it stay valid).
+fn spliced(source: &engine::Paragraph, splices: &[Splice<'_>]) -> engine::Paragraph {
+    splices.iter().fold(source.clone(), |p, &(s, e, v)| {
+        p.with_spliced_range(s, e, v)
+    })
+}
+
+/// Address `lines`, laid out from the SPLICED text, in `source`'s offsets
+/// again. A box's `source_range` / clusters are what the caret, hit-testing,
+/// selection rectangles, picture addresses and the PDF text map read against
+/// the model: with a cached `9` painted as `10` every position behind the
+/// field was one byte off (the End key stopped a character short), and a
+/// date painted with a longer month name moved the caret by the difference.
+///
+/// Text outside a field maps one to one. Inside a painted value, byte `k`
+/// is byte `k` of the cached text while it has one; the rest of a longer
+/// value joins its last character's cluster, so the field's end stays at
+/// the value's painted end.
+fn to_source_offsets(
+    lines: &mut [layout::LineBox],
+    source: &engine::Paragraph,
+    splices: &[Splice<'_>],
+) {
+    let map = |laid: u32| -> u32 {
+        let mut shift: i64 = 0; /* laid - source, of the splices passed */
+        for &(s, e, v) in splices.iter().rev() {
+            let from = i64::from(s) + shift;
+            let at = i64::from(laid) - from;
+            if at <= 0 {
+                break;
+            }
+            if at < v.len() as i64 {
+                let last = (e - s).saturating_sub(1);
+                return source.snap_offset(s + (at as u32).min(last));
+            }
+            shift += v.len() as i64 - i64::from(e - s);
+        }
+        u32::try_from(i64::from(laid) - shift).unwrap_or(0)
+    };
+    for line in lines {
+        line.source_start = map(line.source_start);
+        for run in &mut line.runs {
+            let base = run.source_range.start;
+            let start = map(base);
+            for g in &mut run.glyphs {
+                g.cluster = map(base + g.cluster).saturating_sub(start);
+            }
+            run.source_range = start..map(run.source_range.end).max(start);
+        }
+    }
+}

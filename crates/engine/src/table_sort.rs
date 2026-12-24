@@ -261,7 +261,7 @@ fn month_named(word: &str) -> Option<u32> {
     ];
     let key = collation_key(word);
     let english = |m: &&str| key.starts_with(*m) && key.is_ascii();
-    let at = ENGLISH.iter().position(|m| english(&m)).or_else(|| {
+    let at = ENGLISH.iter().position(english).or_else(|| {
         ARABIC
             .iter()
             .position(|names| names.contains(&key.as_str()))

@@ -1045,6 +1045,7 @@ pub(crate) fn parse_tab_stop(e: &quick_xml::events::BytesStart) -> Option<engine
         Some("right") | Some("end") => engine::TabKind::Right,
         Some("decimal") => engine::TabKind::Decimal,
         Some("clear") => engine::TabKind::Clear,
+        Some("bar") => engine::TabKind::Bar,
         _ => engine::TabKind::Left,
     };
     Some(engine::TabStop {
@@ -2112,6 +2113,7 @@ pub(crate) fn parse_document_xml_with_events(
                                             width_emu,
                                             height_emu,
                                             media_key: None,
+                                            framing: scan.framing,
                                         },
                                         anchor: scan.anchor,
                                         source_xml: keep_source.then_some(frag),
