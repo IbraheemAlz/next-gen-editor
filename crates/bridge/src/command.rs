@@ -846,12 +846,23 @@ pub enum Command {
     /// displays the First-role band (blank until one is authored).
     SetTitlePage {
         enabled: bool,
+        /// Issue #750 — with a header or footer open, the band its page
+        /// shows after the switch. Only the layout can tell: absent from a
+        /// live dispatch, filled in by the event log, as in
+        /// [`Command::EnterHeaderFooter`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        slot: Option<HeaderFooterSlot>,
     },
     /// Issue #74 — document-wide `<w:evenAndOddHeaders/>` toggle
     /// (settings.xml). Even-NUMBERED pages then display Even-role
     /// bands (blank until authored).
     SetEvenOddHeaders {
         enabled: bool,
+        /// As in [`Command::SetTitlePage`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        slot: Option<HeaderFooterSlot>,
     },
     /// Issue #43 — author a dynamic field at `at` (body paragraph or
     /// header/footer story; rejected with `Event::Error` inside table
@@ -1454,8 +1465,12 @@ pub enum Command {
     ///   inserts a tab character inside an item's text, also after a
     ///   Shift+Enter line break), Shift+Tab → `ChangeListLevel { delta:
     ///   -1 }`;
-    /// - otherwise Tab → `InsertText "\t"` at the caret (replacing a
-    ///   selection); Shift+Tab does nothing and answers the selection.
+    /// - otherwise, a selection over several paragraphs, or over one whole
+    ///   one: `FormatSelection { IndentMore | IndentLess }` (issue #1109:
+    ///   the paragraphs move, their text stays);
+    /// - otherwise Tab → `InsertText "\t"` at the caret (replacing the part
+    ///   of one paragraph that is selected); Shift+Tab does nothing and
+    ///   answers the selection.
     ///
     /// Replies what the resolved command replies.
     TabKey {
@@ -1573,22 +1588,26 @@ pub enum Command {
     /// engine's LIVE selection: Clear All Formatting (the toolbar), Ctrl+Space
     /// (characters) and Ctrl+Q (paragraphs). The rules (what goes, what
     /// stays, when a paragraph is included) are `engine::ClearScope`'s. A
-    /// bare caret: `All` / `Paragraph` act on its paragraph, `Character`
-    /// arms the next text typed. One undo step; nothing changed, none.
+    /// bare caret (issue #905): `Paragraph` resets its paragraph, `All`
+    /// also clears the word it touches, `Character` changes no text; behind
+    /// `All` and `Character` the next text typed is plain. One undo step;
+    /// nothing changed, none.
     /// Replies `SelectionChanged`; no selection is a typed `Event::Error`.
     ClearFormatting {
         scope: ClearFormattingScope,
     },
     /// Issue #847 — the Format Painter's pick-up (Ctrl+Alt+C): remember the
-    /// formatting of the live selection, or of the text a bare caret would
-    /// type (`engine::CopiedFormat`). Changes no document. Kept by the
-    /// engine (logged, and in every snapshot, so a recovery still has it)
-    /// until the next one or a new document. Replies `SelectionChanged`.
+    /// formatting of the live selection, or of a bare caret's paragraph and
+    /// the text typed there (`engine::CopiedFormat`). Changes no document.
+    /// Kept by the engine (logged, and in every snapshot, so a recovery
+    /// still has it) until the next one or a new document. Replies
+    /// `SelectionChanged`.
     CopyFormatting,
     /// Issue #847 — paint the copied formatting onto the live selection
     /// (the painter's drop, Ctrl+Alt+V); a bare caret paints the word it
-    /// stands in or touches. One undo step; nothing copied, or nothing
-    /// changed: none. Replies `SelectionChanged`.
+    /// stands in or touches, and its paragraph when one was copied. One
+    /// undo step; nothing copied, or nothing changed: none. Replies
+    /// `SelectionChanged`.
     PasteFormatting,
     /// Issue #847 — Change Case on the live selection, or on the word a bare
     /// caret stands in (`engine::LetterCase`). One undo step; formatting,
@@ -2294,7 +2313,8 @@ pub enum LinkAddress {
     Place { place: DocumentPlace },
 }
 
-/// Issue #708 — the band a [`Command::EnterHeaderFooter`] resolved to:
+/// Issue #708 — the band a [`Command::EnterHeaderFooter`], or a switch of
+/// the open band's kind of page ([`Command::SetTitlePage`]), resolved to:
 /// the top-level block that owns the page's section (any block of the
 /// section) and the page's slot role. Layout-free input for the replay.
 #[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]

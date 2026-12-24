@@ -25,6 +25,9 @@ pub(super) struct PageFacts {
     blocks: Option<(u32, u32)>,
     /// How the page opens.
     opens: Opening,
+    /// The first row above the page's own ones that has text here: a cell
+    /// merged over rows goes on beside the later ones (issue #1053).
+    merged_from: Option<(u32, u32)>,
     /// The page's body lines, and the space they answer a click in, lie
     /// between these depths, counted from the page's top edge.
     reach: (f32, f32),
@@ -117,6 +120,7 @@ pub(super) fn extend(
                 .sum(),
             blocks: tops().min().zip(tops().max()),
             opens,
+            merged_from: placed.iter().filter_map(merged_from).min(),
             reach: (reach.top, reach.bottom),
             pictures: holds_pictures(page),
         });
@@ -157,6 +161,7 @@ pub(super) fn append(
         if by != 0 {
             let moved = |b: u32| (i64::from(b) + by).max(0) as u32;
             page.blocks = page.blocks.map(|(a, b)| (moved(a), moved(b)));
+            page.merged_from = page.merged_from.map(|(b, row)| (moved(b), row));
         }
         if seam {
             let placed = placed_on(pages, paths, facts.len());
@@ -182,6 +187,16 @@ fn placed_on<'a>(
 ) -> Vec<Placed<'a>> {
     let blocks = pages[i].blocks.iter();
     blocks.zip(paths.get(i).into_iter().flatten()).collect()
+}
+
+/// [`PageFacts::merged_from`] of one table: its block and the row.
+fn merged_from(&(block, path): &Placed<'_>) -> Option<(u32, u32)> {
+    let LayoutBlock::Table(table) = block else {
+        return None;
+    };
+    let cells = table.rows.iter().flat_map(|r| &r.cells);
+    let row = cells.filter_map(|c| c.content_of).map(|(row, _)| row).min();
+    lazy_nav::top_block_of(path).zip(row)
 }
 
 /// The last text of the pages `facts` are of.
@@ -362,8 +377,27 @@ impl LayoutSnapshot {
     }
 
     /// `pages` and the ones around them that hold the rest of a paragraph or
-    /// of a table row on them.
-    pub(super) fn whole(&self, pages: Range<usize>) -> Range<usize> {
+    /// of a table row on them, a merged cell's text beside later rows too.
+    pub(super) fn whole(&self, mut pages: Range<usize>) -> Range<usize> {
+        let merged = |i: usize| {
+            let (block, row) = self.facts.get(i)?.merged_from?;
+            Some((block, Some(row)))
+        };
+        loop {
+            pages = self.whole_rows(pages);
+            let above = pages.clone().filter_map(merged).min();
+            let above = above.and_then(|row| (0..pages.start).find(|&i| self.holds(i, row, row)));
+            let behind =
+                merged(pages.end).is_some_and(|row| pages.clone().any(|i| self.holds(i, row, row)));
+            if above.is_none() && !behind {
+                return pages;
+            }
+            pages = above.unwrap_or(pages.start)..pages.end + usize::from(behind);
+        }
+    }
+
+    /// [`Self::whole`] but for merged cells.
+    fn whole_rows(&self, pages: Range<usize>) -> Range<usize> {
         let (mut start, mut end) = (pages.start, pages.end);
         let text = |i: &usize| self.facts[*i].blocks.is_some();
         if let Some(mut at) = (start..end).find(text) {

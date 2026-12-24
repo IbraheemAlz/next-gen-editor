@@ -46,6 +46,7 @@ import {
     PasteTooLargeError,
     ClipboardWriteError,
     CutNotDeletedError,
+    asCut,
     copy,
     cut,
     isEmptyPayload,
@@ -588,7 +589,7 @@ export function HiddenInput(props: {
            that was just written. */
         const hit = order.waiting ? undefined : prefetch.take();
         if (hit && isEmptyPayload(hit)) return;
-        if (hit && e && writeSync(props.client, e, hit)) {
+        if (hit && e && writeSync(props.client, e, asCut(hit))) {
             props.client
                 .dispatch({ type: 'DELETE_AT_CARET', forward: false, by_word: false })
                 .catch(() => {

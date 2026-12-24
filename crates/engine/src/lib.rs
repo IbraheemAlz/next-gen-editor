@@ -436,6 +436,12 @@ pub mod style_gallery;
 #[cfg(test)]
 mod style_gallery_tests;
 pub use style_gallery::{GalleryEntry, StyleGallery, style_display_name};
+/// Issue #1104 — where a caret goes whose place is gone.
+mod nearest_place;
+/// Issue #294 — the paragraph that Enter at the end of a heading begins.
+mod next_style;
+#[cfg(test)]
+mod next_style_tests;
 mod style_reset;
 #[cfg(test)]
 mod style_reset_tests;
@@ -12768,6 +12774,12 @@ impl DocumentTree {
 
     /// Split the paragraph at `at`, the break falling between the two halves.
     pub fn split_paragraph(&self, at: LogicalPos) -> Self {
+        self.split_paragraph_at(at, false)
+    }
+
+    /// [`Self::split_paragraph`]. `recorded`: the caller records it, so
+    /// nothing goes that no record could bring back.
+    pub(crate) fn split_paragraph_at(&self, at: LogicalPos, recorded: bool) -> Self {
         let count = self.paragraph_count();
         let mut blocks = self.blocks.clone();
         /* Design review B6 — see `insert_text`: a table-only tree has
@@ -12826,24 +12838,16 @@ impl DocumentTree {
         let offset = hidden.visible(p).past_hidden_tail(at.offset);
         let at = LogicalPos { offset, ..at };
         let (left, mut right) = p.split_typing(at.offset, typed);
-        /* Issue #277 — Word's "next style" rule: Enter at the very END
-        of a paragraph gives the NEW paragraph its style's `<w:next>`
-        (Heading 1 → Normal); a split anywhere else keeps the style on
-        both halves (`split_at`). An unknown / absent next keeps the
-        same style. The direct paragraph formatting and the paragraph's
-        OWN list binding survive the switch, exactly as
-        `set_paragraph_style` keeps them; a list only the old style bound
-        (a numbered heading) is left behind (issue #630), as in Word. */
-        if p.snap_offset(at.offset) as usize == p.text.len()
-            && let Some(next) = self.next_style_after(right.style_id.as_deref())
-        {
-            /* Issue #747 — the next style is APPLIED to the new paragraph:
-            its mark's direct formatting goes like any paragraph's (Word,
-            oracle M7: Ctrl+A, 10 pt on a heading, Enter at its end → a
-            Normal paragraph at Normal's size). */
-            right = right.reset_direct_formatting_for_style();
-            right.style_id = Some(next);
-            recompute_paragraph_props(&mut right, &self.styles, &self.style_defaults);
+        /* Issue #277 — Word's "next style" rule: Enter at the very END of a
+        paragraph begins the new one in its style's `<w:next>` (Heading 1 ->
+        Normal), without the formatting of the old one (issue #294,
+        `next_style`); a split anywhere else keeps the style on both halves
+        (`split_at`). */
+        if let Some(next) = self.next_style_at(&at) {
+            /* Of an empty paragraph a rejection leaves this mark alone. */
+            let unmodeled = !(recorded && p.text.is_empty());
+            let cascade = self.style_cascade();
+            right.begin_in_style(next, &cascade, &self.style_defaults, unmodeled);
         }
         replace_block_in_top(&mut blocks, &at.path, Block::Paragraph(left));
         insert_block_after_path_in_top(&mut blocks, &at.path, Block::Paragraph(right));

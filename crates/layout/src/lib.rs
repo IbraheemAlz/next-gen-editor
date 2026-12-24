@@ -85,9 +85,10 @@ pub use boxes::{
     FloatAnchorRef, FloatBox, FloatGlyph, FloatLayer, FloatOffsetPx, FloatSpec, FloatWrap, FontId,
     FootnoteEntry, GapRule, HeaderFooterBox, LayoutBlock, LayoutField, LineBox, LineHyphen,
     LineSegment, LiveText, MAX_TABLE_LAYOUT_DEPTH, MarkerBox, NoteBand, PageBorderBox, PageBox,
-    PageDecor, ParaFlow, ParagraphBox, PictureFrame, Point, PositionedGlyph, ReadsAs, ReviewMarks,
-    Size, SpanFace, SpanFx, StackCursor, StyleSpan, TabLeaderKind, TableBox, TableCellBox,
-    TableRowBox, TextAttrs, TextBoxFrame, TextBoxGlyph, VisualRun, WrapSide, stacked_height,
+    PageColumn, PageDecor, ParaFlow, ParagraphBox, PictureFrame, Point, PositionedGlyph, ReadsAs,
+    ReviewMarks, Size, SpanFace, SpanFx, StackCursor, StyleSpan, TabLeaderKind, TableBox,
+    TableCellBox, TableRowBox, TextAttrs, TextBoxFrame, TextBoxGlyph, VisualRun, WrapSide,
+    stacked_height,
 };
 pub use break_rules::{BreakRules, INERT_BREAK};
 pub use cell_diagonal::CellDiagonal;

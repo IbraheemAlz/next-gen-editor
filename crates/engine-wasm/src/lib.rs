@@ -81,6 +81,8 @@ mod comment_edit;
 mod comment_marks;
 mod content_controls;
 mod control_text;
+/// Issue #255 — text a table cell has no room for.
+mod cut_lines;
 mod error_reply;
 /// Issue #190 — what a PDF export left out, on the wire.
 mod export_report;
@@ -91,6 +93,8 @@ mod field_layout;
 mod file_password;
 /// Issue #1261 — the formatting marks on the screen's pages.
 mod format_marks;
+/// Issue #1105 — floating objects between letters that are deleted.
+mod floating_delete;
 /// Issue #898 — the caret in a formula, and what the keys do there.
 mod formula_edit;
 /// Issue #922 — line geometry of the pages a question is about.
@@ -133,6 +137,8 @@ mod page_marks;
 mod paragraph_cache;
 mod paragraph_cache_key;
 mod paragraph_decor;
+/// Issue #1195 — Delete over whole paragraphs takes the last one's mark.
+mod paragraph_delete;
 mod paragraph_gap;
 mod pdf_semantics;
 mod picked_font;
@@ -519,6 +525,9 @@ struct EngineSnapshotV1 {
     /// selection (and in pre-#489 snapshots), so those bytes are unchanged.
     #[serde(skip_serializing_if = "Option::is_none")]
     mark_selection: Option<(BridgeLogicalPos, BridgeLogicalPos)>,
+    /// Issue #1195 — [`MarkSelection::by_paragraphs`] of it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    marked_paragraphs: bool,
     /// Issue #774 — the selection around each `doc_history` entry's undo
     /// step (`Engine::undo_carets`, index-aligned; `None` where none was
     /// recorded), with the typing burst the CURRENT step still collects:
@@ -600,6 +609,17 @@ struct SelectionState {
     kind: SelectionKind,
 }
 
+/// Issue #489 — see `Engine::mark_selection`.
+#[derive(Clone, Debug, PartialEq)]
+struct MarkSelection {
+    /// The ordered ends of the selection it was noted for.
+    ends: (BridgeLogicalPos, BridgeLogicalPos),
+    /// Issue #1195 — the user selected paragraphs, by a triple-click or a
+    /// drag that grows by them: a deletion takes the last one's mark too
+    /// (`paragraph_delete`).
+    by_paragraphs: bool,
+}
+
 /// Epic #555 row 35 — the selection around one undo step
 /// (`Engine::undo_carets`). Issue #774 — persisted with the snapshot's
 /// undo window (`EngineSnapshotV1::undo_carets`).
@@ -607,6 +627,10 @@ struct SelectionState {
 struct UndoCarets {
     /// Before the command that pushed the step: what Undo restores.
     before: SelectionState,
+    /// Issue #1195 — `before` held the mark of its last paragraph
+    /// ([`MarkSelection`], with its `by_paragraphs`), and does again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mark: Option<bool>,
     /// After it (or after the last command that amended it): what Redo
     /// restores.
     after: SelectionState,
@@ -648,6 +672,7 @@ struct BeforeStep {
     step: Option<u64>,
     revision: u64,
     selection: Option<SelectionState>,
+    mark: Option<bool>,
     story: StoryTarget,
     stash: Option<SelectionState>,
 }
@@ -739,6 +764,8 @@ struct LazyLayoutState {
     /// always lays out the visible band even if the TS shell hasn't
     /// posted a viewport yet.
     min_target_y: f32,
+    /// Issue #1032 — the run of `PageDown` / `PageUp` presses under way.
+    page_run: Option<lazy_nav::PageRun>,
 }
 
 impl Default for LazyLayoutState {
@@ -747,6 +774,7 @@ impl Default for LazyLayoutState {
             viewport_y: 0.0,
             viewport_h: INITIAL_COLD_OPEN_BUDGET_PT,
             min_target_y: INITIAL_COLD_OPEN_BUDGET_PT,
+            page_run: None,
         }
     }
 }
@@ -1498,6 +1526,11 @@ struct LineGeom {
     /// [`nearest_line`] resolves the innermost cell under the pointer
     /// first, and only then a line inside it. Empty outside tables.
     cells: Vec<HitRect>,
+    /// Issue #255 — the line is not painted: a cell that does not grow with
+    /// its text ends above it. How many steps of `path` name that cell.
+    cut_by: Option<usize>,
+    /// Epic #555 row 40 — the page column the line is in.
+    column: line_columns::LineColumn,
     /// Issue #557 — the line's baseline in absolute coords
     /// (`y_top + LineBox::baseline`). The caret hangs off it: its top is
     /// the baseline minus the caret run's ascent, never the line box's top
@@ -1873,7 +1906,7 @@ pub struct Engine {
     /// reaches the mark as the live one did. Stored on `Engine`, like
     /// `caret_affinity`, so the many `SelectionState` literals stay
     /// untouched.
-    mark_selection: Option<(BridgeLogicalPos, BridgeLogicalPos)>,
+    mark_selection: Option<MarkSelection>,
     /// Issue #708 — counts the layout requests that could not be served
     /// (no layout config / font: a crash-recovery replay), split into a
     /// command's EFFECT and its display (paint, reply geometry), so
@@ -8566,17 +8599,22 @@ fn nearest_line(geom: &[LineGeom], x: f32, y: f32) -> Option<&LineGeom> {
             }
         }
     }
-    geom.iter()
-        .filter(|l| l.path.steps.starts_with(scope))
-        .min_by(|a, b| {
-            /* Issue #1061 — turned lines are told apart in their own space
-            when the point is in their cell. */
-            let far = |l: &LineGeom| l.distance(place, l.turn.is_some_and(|t| t.level < depth));
-            let ([a0, a1, a2], [b0, b1, b2]) = (far(a), far(b));
-            a0.total_cmp(&b0)
-                .then_with(|| a1.total_cmp(&b1))
-                .then_with(|| a2.total_cmp(&b2))
-        })
+    let nearest = |cut_too: bool| {
+        geom.iter()
+            .filter(|l| l.path.steps.starts_with(scope) && (cut_too || l.cut_by.is_none()))
+            .min_by(|a, b| {
+                /* Issue #1061 — turned lines are told apart in their own space
+                when the point is in their cell. */
+                let far = |l: &LineGeom| l.distance(place, l.turn.is_some_and(|t| t.level < depth));
+                let ([a0, a1, a2], [b0, b1, b2]) = (far(a), far(b));
+                a0.total_cmp(&b0)
+                    .then_with(|| a1.total_cmp(&b1))
+                    .then_with(|| a2.total_cmp(&b2))
+            })
+    };
+    /* Issue #255 — text that is cut away is under no pointer, but for a cell
+    in a cell that shows nothing else. */
+    nearest(false).or_else(|| nearest(true))
 }
 
 /// Where [`collect_paragraph_line_geom`] puts a paragraph box's lines and
@@ -8766,6 +8804,8 @@ fn collect_paragraph_line_geom(
             band_top,
             band_bottom,
             cells: frame.cells.to_vec(),
+            cut_by: None,
+            column: line_columns::LineColumn::default(),
             baseline: line_y + line.baseline,
             start_byte,
             end_byte,
@@ -8927,6 +8967,17 @@ fn collect_table_line_geom_at(
                         out,
                     ),
                 }
+            }
+            /* Issue #255 — in the space the text was laid out in, as the
+            painter cuts it: before that is put on the page. */
+            if row.clips(cell) {
+                let limit = content_y + cell.content_limit();
+                cut_lines::cut(
+                    &mut out[first..],
+                    table_path.len() + 1,
+                    enclosing.len(),
+                    limit,
+                );
             }
             if turned {
                 turned_lines::turn_lines(&mut out[first..], inside, enclosing.len());
@@ -9455,8 +9506,11 @@ fn neighbor_slot_byte_by_x(slots: &[CaretSlot], current_x: f32, going_right: boo
 /// inside a table cell is reachable only when its cell is, among the
 /// cells of its row, the one nearest to `x` — at every nesting level;
 /// lines outside tables always are. A cell's extent is the union of its
-/// lines' hit rectangles (`hit_left .. hit_left + hit_width`).
-fn reachable_at_x(geom: &[LineGeom], x: f32) -> Vec<bool> {
+/// lines' reaches across the page ([`LineGeom::across`]), measured from the
+/// edge of the page column each line is in: a table goes on in the next one
+/// with its cells at the same places (`line_columns`). `x_in` is the x to
+/// probe a line at.
+fn reachable_at_x(geom: &[LineGeom], x_in: impl Fn(&LineGeom) -> f32) -> Vec<bool> {
     type Key = Vec<(u8, u32, u32)>;
     let key = |steps: &[BridgePathStep]| -> Key {
         steps
@@ -9471,15 +9525,7 @@ fn reachable_at_x(geom: &[LineGeom], x: f32) -> Vec<bool> {
     if !geom.iter().any(|l| l.path.steps.iter().any(is_cell)) {
         return vec![true; geom.len()];
     }
-    let dist = |(lo, hi): (f32, f32)| {
-        if x < lo {
-            lo - x
-        } else if x > hi {
-            x - hi
-        } else {
-            0.0
-        }
-    };
+    let dist = |x: f32, (lo, hi): (f32, f32)| (lo - x).max(x - hi).max(0.0);
     /* Every cell's x extent, keyed by its path through its Cell step. */
     let mut cells: HashMap<Key, (f32, f32)> = HashMap::new();
     for l in geom {
@@ -9489,103 +9535,38 @@ fn reachable_at_x(geom: &[LineGeom], x: f32) -> Vec<bool> {
                     .entry(key(&l.path.steps[..=i]))
                     .or_insert((f32::INFINITY, f32::NEG_INFINITY));
                 let (lo, hi) = l.across();
-                e.0 = e.0.min(lo);
-                e.1 = e.1.max(hi);
+                e.0 = e.0.min(l.column.edge_x(lo));
+                e.1 = e.1.max(l.column.edge_x(hi));
             }
         }
     }
-    /* Per row (the table's path + the row index): the nearest cell. */
-    let mut rows: HashMap<(Key, u32), f32> = HashMap::new();
+    /* Per row (the table's path + the row index): its cells. */
+    let mut rows: HashMap<(Key, u32), Vec<(f32, f32)>> = HashMap::new();
     for (cell, extent) in &cells {
-        let Some(&(_, row, _)) = cell.last() else {
-            continue;
-        };
-        let near = rows
-            .entry((cell[..cell.len() - 1].to_vec(), row))
-            .or_insert(f32::INFINITY);
-        *near = near.min(dist(*extent));
+        if let Some((&(_, row, _), table)) = cell.split_last() {
+            rows.entry((table.to_vec(), row)).or_default().push(*extent);
+        }
     }
     geom.iter()
         .map(|l| {
-            l.path.steps.iter().enumerate().all(|(i, step)| {
-                let BridgePathStep::Cell { row, .. } = *step else {
-                    return true;
-                };
-                let d = cells
-                    .get(&key(&l.path.steps[..=i]))
-                    .map_or(0.0, |e| dist(*e));
-                let near = rows
-                    .get(&(key(&l.path.steps[..i]), row))
-                    .copied()
-                    .unwrap_or(d);
-                d <= near + 0.5
-            })
+            let x = l.column.edge_x(x_in(l));
+            l.cut_by.is_none()
+                && l.path.steps.iter().enumerate().all(|(i, step)| {
+                    let BridgePathStep::Cell { row, .. } = *step else {
+                        return true;
+                    };
+                    let d = cells
+                        .get(&key(&l.path.steps[..=i]))
+                        .map_or(0.0, |e| dist(x, *e));
+                    let near = rows
+                        .get(&(key(&l.path.steps[..i]), row))
+                        .into_iter()
+                        .flatten()
+                        .fold(d, |near, e| near.min(dist(x, *e)));
+                    d <= near + 0.5
+                })
         })
         .collect()
-}
-
-/// Epic #555 (cursor memo §4) — the line an Up (`going_up`) / Down press
-/// lands on from `cur` at the sticky x `ideal`: the geometrically next
-/// line above / below (by `y`, NOT by `geom` order — a table interleaves
-/// its cells in document order, so cell(0,1) follows cell(0,0) although
-/// it sits beside it) among the lines the probe can reach at `ideal`
-/// ([`reachable_at_x`]); same-height candidates (a band cut by a float)
-/// by distance to `ideal`. Falls back to the unrestricted scan when the
-/// caret's own line is not reachable at `ideal` (the reachability model
-/// does not describe this layout), and to [`table_exit_line`] when
-/// nothing is found from inside a cell. Issue #1061 — from a line of turned
-/// text the step, and `ideal`, are of its own space
-/// ([`turned_lines::line_beside`]).
-fn vertical_target<'a>(
-    geom: &'a [LineGeom],
-    cur_line: &LineGeom,
-    ideal: f32,
-    going_up: bool,
-) -> Option<&'a LineGeom> {
-    if cur_line.turn.is_some() {
-        return turned_lines::line_beside(geom, cur_line, ideal, going_up);
-    }
-    let reachable = reachable_at_x(geom, ideal);
-    let cur_reachable = geom
-        .iter()
-        .zip(&reachable)
-        .any(|(l, r)| *r && std::ptr::eq(l, cur_line));
-    let mut best: Option<&LineGeom> = None;
-    for (line, ok) in geom.iter().zip(&reachable) {
-        if std::ptr::eq(line, cur_line) || (cur_reachable && !*ok) {
-            continue;
-        }
-        let on_other_side = if going_up {
-            line.top() + 0.5 < cur_line.y_top
-        } else {
-            line.top() > cur_line.y_top + 0.5
-        };
-        if !on_other_side {
-            continue;
-        }
-        best = match best {
-            None => Some(line),
-            Some(b) => {
-                /* Prefer the candidate CLOSER in Y to the current line;
-                tie-break by X-overlap with `ideal` (same-height lines at
-                different X spans). */
-                let cur_dy = (line.top() - cur_line.y_top).abs();
-                let b_dy = (b.top() - cur_line.y_top).abs();
-                if cur_dy < b_dy - 0.5 {
-                    Some(line)
-                } else if (cur_dy - b_dy).abs() < 0.5 {
-                    if x_distance_to_line(line, ideal) < x_distance_to_line(b, ideal) {
-                        Some(line)
-                    } else {
-                        Some(b)
-                    }
-                } else {
-                    Some(b)
-                }
-            }
-        };
-    }
-    best.or_else(|| table_exit_line(geom, cur_line, going_up))
 }
 
 /// Boundary escape — when the vertical scan finds nothing AND the caret
@@ -9786,13 +9767,13 @@ fn line_home(engine: &Engine, caret: &BridgeLogicalPos) -> Option<BridgeLogicalP
     let line = caret_line(&geom, caret, engine.caret_line_hint)?;
     let offset = engine.with_selection_doc(|d| {
         CaretWalk::of(d)
-            .text(&bridge_to_engine_path(caret.path.clone()))
+            .text(&bridge_to_engine_path(line.path.clone()))
             .map_or(line.start_byte, |t| {
                 t.out_of_hidden(line.start_byte, SeamSide::After)
             })
     });
     Some(BridgeLogicalPos {
-        path: caret.path.clone(),
+        path: line.path.clone(),
         offset,
     })
 }
@@ -9820,7 +9801,7 @@ fn line_end(engine: &Engine, caret: &BridgeLogicalPos, extend: bool) -> Option<B
     };
     let stops_before_separators = !extend && line.end_byte > line.start_byte && wrapped();
     let offset = engine.with_selection_doc(|d| {
-        let path = bridge_to_engine_path(caret.path.clone());
+        let path = bridge_to_engine_path(line.path.clone());
         let Some(seen) = CaretWalk::of(d).text(&path) else {
             return line.end_byte;
         };
@@ -9834,7 +9815,7 @@ fn line_end(engine: &Engine, caret: &BridgeLogicalPos, extend: bool) -> Option<B
         if at > line.start_byte { at } else { end }
     });
     Some(BridgeLogicalPos {
-        path: caret.path.clone(),
+        path: line.path.clone(),
         offset,
     })
 }
@@ -10370,8 +10351,10 @@ fn collect_paragraph_paths_vec(
 /// PageUp / PageDown, Home / End). A position strictly inside a line has
 /// one candidate; a WRAP point — the end of one line of the paragraph and
 /// the start of the next — has two, and the [`LineHint`] picks: the
-/// following line (default) or the preceding one. `None` when no laid-out
-/// line holds the position.
+/// following line (default) or the preceding one. Issue #255 — a position in
+/// text its cell has no room for is on the last line the cell shows, at the
+/// byte [`cut_lines::drawn_at`] says. `None` when no laid-out line holds the
+/// position.
 fn caret_line<'a>(
     geom: &'a [LineGeom],
     pos: &BridgeLogicalPos,
@@ -10382,13 +10365,15 @@ fn caret_line<'a>(
     };
     let mut lines = geom.iter().filter(holds);
     let first = lines.next()?;
-    if hint == LineHint::Preceding || pos.offset != first.end_byte || pos.offset == first.start_byte
-    {
-        return Some(first);
-    }
-    /* The position closes `first`: the next line of the paragraph that
-    starts there (a wrap point) carries it by default. */
-    Some(lines.find(|l| l.start_byte == pos.offset).unwrap_or(first))
+    let on = match hint {
+        LineHint::Following if pos.offset == first.end_byte && pos.offset != first.start_byte => {
+            /* The position closes `first`: the next line of the paragraph
+            that starts there (a wrap point) carries it by default. */
+            lines.find(|l| l.start_byte == pos.offset).unwrap_or(first)
+        }
+        _ => first,
+    };
+    Some(cut_lines::shown(geom, on))
 }
 
 /// Caret rectangle for `pos`, `caret_w` device px wide. Falls back to
@@ -10415,11 +10400,12 @@ fn caret_rect_geom(
     hint: LineHint,
     mark_extents: impl FnOnce(&BridgeBlockPath) -> Option<(f32, f32)>,
 ) -> BridgeRect {
-    let line = caret_line(geom, pos, hint).or_else(|| geom.first());
-    let Some(line) = line else {
+    let own = caret_line(geom, pos, hint);
+    let offset = own.map_or(pos.offset, |line| cut_lines::drawn_at(line, pos));
+    let Some(line) = own.or_else(|| geom.first()) else {
         return fallback;
     };
-    let (x, run) = caret_slot(line, pos.offset, affinity);
+    let (x, run) = caret_slot(line, offset, affinity);
     let extents = match run {
         Some(run) => run.caret,
         None if line.runs.is_empty() => mark_extents(&line.path),
@@ -10547,7 +10533,9 @@ fn selection_rects_geom(
     };
     let mut cells = CellBoxes::default();
     let mut rects: Vec<BridgeRect> = Vec::new();
-    for line in geom {
+    /* Issue #255 — text that is cut away is not marked over what stands in
+    its place. */
+    for line in geom.iter().filter(|l| l.cut_by.is_none()) {
         /* Skip lines whose paragraph sits before start or after end in
         document order; equal paths clip to the per-paragraph offsets. */
         let cmp_start = line.path.cmp_doc_order(&start.path);
@@ -10675,16 +10663,27 @@ fn paragraph_is_empty(doc: &DocumentTree, at: &BridgeLogicalPos) -> bool {
         .is_some_and(|p| p.text.is_empty())
 }
 
-/// Issue #777 — Enter resets superscript / subscript only (Word for the
-/// web): it drops them from the formatting armed for typing, as
-/// `Paragraph::split_at` does from the new paragraph's mark, and the rest
-/// of the armed formatting keeps riding into the new paragraph (as before
-/// #777). `None` when nothing else stays armed.
-fn pending_after_enter(mut pending: Option<TypingFormat>) -> Option<TypingFormat> {
-    if let Some(p) = &mut pending {
-        p.patch.vert_align = None;
-    }
-    pending.filter(|p| *p != TypingFormat::default())
+/// A paragraph split in two, as Enter splits it
+/// ([`Engine::split_paragraph_of`]).
+struct SplitParagraph {
+    doc: DocumentTree,
+    /// The second half.
+    tail: EngineBlockPath,
+    /// The second half begins in the style that follows the first one's
+    /// (issue #294).
+    new_style: bool,
+}
+
+/// What stays armed for typing behind an Enter. Issue #777 — superscript /
+/// subscript does not (Word for the web), as `Paragraph::split_at` drops it
+/// from the new paragraph's mark; the rest rides into the new paragraph.
+/// Issue #294 — nothing does where that begins in a style of its own
+/// (`new_style`), as nothing of the heading's text goes along. `None` when
+/// nothing stays armed.
+fn pending_after_enter(pending: Option<TypingFormat>, new_style: bool) -> Option<TypingFormat> {
+    let mut pending = pending.filter(|_| !new_style)?;
+    pending.patch.vert_align = None;
+    (pending != TypingFormat::default()).then_some(pending)
 }
 
 /// Issue #276 — apply [`replaced_text_style`]'s result to the `len` bytes
@@ -10994,53 +10993,28 @@ fn text_file_over_limits(
     })
 }
 
-/// Clamp a position into `doc` — `path` resolved to a real paragraph
-/// (falling back to the document end), `offset` normalized by the
+/// Clamp a position into `doc` — `path` resolved to a real paragraph (a
+/// lost one to the nearest that is left, issue #1104: never to the end of
+/// the document while something stands closer), `offset` normalized by the
 /// engine's snap-down policy (`engine::snap_offset`, issue #115): capped
 /// at the paragraph's UTF-8 length AND floored to a char boundary, so a
 /// selection can never sit inside a multi-byte scalar. Idempotent —
 /// "unchanged by clamping" is exactly the validity test
 /// (`Engine::selection_is_valid`).
 fn clamp_pos(doc: &DocumentTree, pos: BridgeLogicalPos) -> BridgeLogicalPos {
-    let engine_path = bridge_to_engine_path(pos.path);
+    let pos = to_engine_pos(pos);
     /* Issues #479 / #480 — a position that addresses a real paragraph
-    keeps it (offset snapped to a char boundary) in EVERY tree. The
-    table-only fallback below used to run first and collapse every
-    position — a valid one in any cell included — to the first cell's
-    start, so a word / paragraph selection in a table-only story (or a
-    restored table-only body) never survived its own clamp. */
-    if let Some(p) = doc.paragraph_at_path(&engine_path) {
-        let offset = p.snap_offset(pos.offset);
-        return BridgeLogicalPos {
-            path: engine_to_bridge_path(engine_path),
-            offset,
-        };
+    keeps it (offset snapped to a char boundary) in EVERY tree, also in one
+    that holds nothing but a table (a letterhead header). */
+    if doc.paragraph_at_path(&pos.path).is_some() {
+        return to_bridge_pos(doc.snap_pos(pos));
     }
-    /* Design review B6 — a TABLE-ONLY tree (a letterhead header whose
-    sole block is a table) has paragraph_count() == 0 but real caret
-    homes inside the cells; the old `bpos_top(0, 0)` fast-path parked
-    the caret on the bare table path, which no text consumer resolves.
-    Deep-descend instead; only a genuinely paragraph-free tree keeps
-    the legacy sentinel. */
-    if doc.paragraph_count() == 0 {
-        return match doc.path_to_first_paragraph_deep() {
-            Some(p) => BridgeLogicalPos {
-                path: engine_to_bridge_path(p),
-                offset: 0,
-            },
-            None => bpos_top(0, 0),
-        };
-    }
-    let fallback = doc
-        .path_to_last_paragraph_deep()
-        .unwrap_or(EngineBlockPath::top(0));
-    let offset = doc
-        .paragraph_at_path(&fallback)
-        .map_or(0, |p| p.snap_offset(pos.offset));
-    BridgeLogicalPos {
-        path: engine_to_bridge_path(fallback),
-        offset,
-    }
+    let near = doc.nearest_position(&pos).or_else(|| {
+        let last = doc.path_to_last_paragraph_deep()?;
+        Some(doc.snap_pos(EnginePos::new(last, pos.offset)))
+    });
+    /* A tree without any paragraph keeps the bare sentinel. */
+    near.map_or_else(|| bpos_top(0, 0), to_bridge_pos)
 }
 
 /// Append a non-empty `[s, e)` slice of `text` as an accessibility run.
@@ -11866,6 +11840,7 @@ impl Engine {
     /// start / over several paragraphs) changes the level — or, on the
     /// first item of its list, moves the whole list — also inside a table
     /// cell; otherwise a caret in a cell moves to the next / previous cell;
+    /// otherwise selected paragraphs move one indent step (issue #1109);
     /// otherwise Tab inserts a tab character (inside a list item's text
     /// too) and Shift+Tab promotes a list item. Shift+Tab outside cells and
     /// lists — and any Tab with no selection — stays a `TabKey`, which
@@ -11966,6 +11941,16 @@ impl Engine {
         if in_cell {
             return next_cell;
         }
+        /* Issue #1109 — whole paragraphs are moved by the key; a tab
+        character would take their place. */
+        if !collapsed && self.selects_paragraphs(&start, &level_range.end) {
+            let op = if shift {
+                bridge::SelectionFormat::IndentLess
+            } else {
+                bridge::SelectionFormat::IndentMore
+            };
+            return Command::FormatSelection { op };
+        }
         if shift {
             return if ilvl.is_some() {
                 Command::ChangeListLevel {
@@ -11980,6 +11965,23 @@ impl Engine {
             at: None,
             text: "\t".into(),
         }
+    }
+
+    /// Whether the selection `[start, end]` is one of whole paragraphs for
+    /// the Tab key (issue #1109): several, or one with its mark or with all
+    /// the text a reader sees of it. Google Docs draws the line at the text,
+    /// Word for the web at the mark, which its Shift+End takes along. A
+    /// picture alone in its paragraph is the picture.
+    fn selects_paragraphs(&self, start: &BridgeLogicalPos, end: &BridgeLogicalPos) -> bool {
+        if start.path != end.path || self.live_mark_selection().is_some() {
+            return true;
+        }
+        self.with_selection_doc(|d| {
+            let walk = hidden_view::CaretWalk::of(d);
+            walk.at_start(start)
+                && walk.at_end(end)
+                && !object_selection::is_one_object(d, start, end)
+        })
     }
 
     /// The production dispatcher: [`Engine::apply_command`] plus the
@@ -12019,7 +12021,7 @@ impl Engine {
         let seq_before = self.mutation_seq;
         let revision_before = self.undo.revision();
         /* Issue #387 — classified once, in `bridge::meta`. */
-        let reveals_caret = cmd.meta().reveals_caret;
+        let reveals_caret = cmd.meta().reveals_caret && !table_commands::deletes_columns(&cmd);
         let cmd_kind = cmd.kind();
         /* Epic #555 (memo §1) — a selection move drops the line hint;
         `MoveCaret` resolves the caret's line with it and then sets it
@@ -12027,6 +12029,9 @@ impl Engine {
         let hint_before = self.caret_line_hint;
         if cmd.meta().moves_selection && cmd_kind != bridge::CommandKind::MoveCaret {
             self.caret_line_hint = LineHint::default();
+        }
+        if cmd.meta().moves_selection && !lazy_nav::is_page_key(&cmd) {
+            self.lazy_layout.page_run = None;
         }
         /* Epic #555 row 35 — the caret before the command, for the undo
         step it may push. */
@@ -12121,6 +12126,10 @@ impl Engine {
         BeforeStep {
             step: self.undo.current_step(),
             revision: self.undo.revision(),
+            mark: self
+                .live_mark()
+                .filter(|_| selection == self.selection)
+                .map(|m| m.by_paragraphs),
             selection,
             story: self.active_story.clone(),
             stash: self.stashed_body_selection.clone(),
@@ -12145,6 +12154,7 @@ impl Engine {
                 let (story, stash) = (&self.active_story, &self.stashed_body_selection);
                 self.undo_carets.entry(step).or_insert_with(|| UndoCarets {
                     before,
+                    mark: was.mark,
                     after,
                     story_after: (*story != was.story).then(|| story.clone()),
                     stash: (*stash != was.stash).then(|| {
@@ -12202,9 +12212,13 @@ impl Engine {
             ideal_x: None,
             ..sel.clone()
         });
+        let mark = entry.mark.filter(|_| !redo);
         self.active_story = to.clone();
         if !self.story_active() {
             self.stashed_body_selection = None;
+        }
+        if let Some(by_paragraphs) = mark {
+            self.note_mark(by_paragraphs);
         }
         self.pending_format = None;
         self.caret_affinity = CaretAffinity::default();
@@ -12770,19 +12784,25 @@ impl Engine {
             Command::AddBookmark { name } => self.do_add_bookmark(&name),
             Command::DeleteBookmark { name } => self.do_delete_bookmark(&name),
             Command::GoToPage { page } => self.do_go_to_page(page),
-            Command::DeleteTable { path } => self.do_delete_table(path),
+            Command::DeleteTable { path } => self.do_delete_from_table("DeleteTable", path, None),
             Command::InsertRow {
                 table_path,
                 row,
                 side,
             } => self.do_insert_row(table_path, row, side),
-            Command::DeleteRow { table_path, row } => self.do_delete_row(table_path, row),
+            Command::DeleteRow { table_path, row } => {
+                let row = engine::TableLines::Rows(row, row);
+                self.do_delete_from_table("DeleteRow", table_path, Some(row))
+            }
             Command::InsertColumn {
                 table_path,
                 col,
                 side,
             } => self.do_insert_column(table_path, col, side),
-            Command::DeleteColumn { table_path, col } => self.do_delete_column(table_path, col),
+            Command::DeleteColumn { table_path, col } => {
+                let col = engine::TableLines::Columns(col, col);
+                self.do_delete_from_table("DeleteColumn", table_path, Some(col))
+            }
             Command::DeleteTableSelection { axis } => self.do_delete_table_selection(axis),
             Command::SortParagraphs {
                 keys,
@@ -12839,8 +12859,10 @@ impl Engine {
             }
             Command::ExitHeaderFooter => self.do_exit_header_footer(),
             Command::SetHeaderFooterLink { linked } => self.do_set_header_footer_link(linked),
-            Command::SetTitlePage { enabled } => self.do_set_title_page(enabled),
-            Command::SetEvenOddHeaders { enabled } => self.do_set_even_odd_headers(enabled),
+            Command::SetTitlePage { enabled, slot } => self.do_set_title_page(enabled, slot),
+            Command::SetEvenOddHeaders { enabled, slot } => {
+                self.do_set_even_odd_headers(enabled, slot)
+            }
             Command::SetPageColor { color, theme } => self.do_set_page_color(color, theme),
             Command::SetWatermark { watermark } => self.do_set_watermark(watermark),
             Command::SetPictureWatermark {
@@ -14235,6 +14257,7 @@ impl Engine {
             package_hash: None,
             theme,
             mark_selection: self.live_mark_selection().cloned(),
+            marked_paragraphs: self.live_mark().is_some_and(|m| m.by_paragraphs),
             undo_carets,
             markup_view: self.markup_view(),
             file_has_password: self.file_password != file_password::FilePassword::None,
@@ -14504,7 +14527,10 @@ impl Engine {
         self.stashed_body_selection = s.stashed_body_selection;
         self.pending_format = s.pending_format;
         self.copied_format = s.copied_format;
-        self.mark_selection = s.mark_selection;
+        self.mark_selection = s.mark_selection.map(|ends| MarkSelection {
+            ends,
+            by_paragraphs: s.marked_paragraphs,
+        });
         /* Issue #615 — never persisted: a restored session extends from
         its (snapped) selection ends. */
         self.placed_ends = None;
@@ -16996,9 +17022,7 @@ impl Engine {
         }
         /* Issue #489 — Select All / a triple-click / a cell selection
         include the last paragraph's mark too. */
-        let end_mark = self
-            .live_mark_selection()
-            .is_some_and(|(s, e)| s == start && e == end);
+        let end_mark = self.includes_its_mark(start, end);
         let (start, end) = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
         let mut targets = doc.range_targets_with_end_mark(&start, &end, end_mark);
         /* Between the last letter and the mark can be what nobody sees:
@@ -17013,19 +17037,36 @@ impl Engine {
     /// ([`Engine::mark_selection`]), while the live selection is still
     /// exactly that range.
     fn live_mark_selection(&self) -> Option<&(BridgeLogicalPos, BridgeLogicalPos)> {
+        self.live_mark().map(|m| &m.ends)
+    }
+
+    fn live_mark(&self) -> Option<&MarkSelection> {
         let sel = self.selection.as_ref()?;
         let marked = self.mark_selection.as_ref()?;
-        (ordered(sel.anchor.clone(), sel.caret.clone()) == *marked).then_some(marked)
+        (ordered(sel.anchor.clone(), sel.caret.clone()) == marked.ends).then_some(marked)
+    }
+
+    /// Whether `[start, end]` is the live selection and holds the mark of
+    /// its last paragraph.
+    fn includes_its_mark(&self, start: &BridgeLogicalPos, end: &BridgeLogicalPos) -> bool {
+        self.live_mark_selection()
+            .is_some_and(|(s, e)| s == start && e == end)
     }
 
     /// Issue #489 — the selection just set (Select All, a triple-click
     /// paragraph selection, a cell selection) includes the paragraph mark
     /// of its last paragraph, as Word selects it with them.
     fn note_selection_includes_its_mark(&mut self) {
-        self.mark_selection = self
-            .selection
-            .as_ref()
-            .map(|s| ordered(s.anchor.clone(), s.caret.clone()));
+        self.note_mark(false);
+    }
+
+    /// [`Self::note_selection_includes_its_mark`]; `by_paragraphs`: see
+    /// [`MarkSelection`].
+    fn note_mark(&mut self, by_paragraphs: bool) {
+        self.mark_selection = self.selection.as_ref().map(|s| MarkSelection {
+            ends: ordered(s.anchor.clone(), s.caret.clone()),
+            by_paragraphs,
+        });
     }
 
     /// Issue #509 — the `(start, end)` ranges a PARAGRAPH-level command
@@ -18670,7 +18711,7 @@ impl Engine {
         let evt = self.do_set_selection(BridgeLogicalRange { start, end }, caret);
         if matches!(unit, SelectionUnit::Paragraph) && matches!(evt, Event::SelectionChanged { .. })
         {
-            self.note_selection_includes_its_mark();
+            self.note_mark(true);
         }
         evt
     }
@@ -18922,16 +18963,26 @@ impl Engine {
                 let cur = caret_line(&geom, &sel.caret, self.caret_line_hint);
                 /* Re-use the carried column if a vertical walk is in progress;
                 otherwise lock in the caret's current x. */
-                let ideal = sel.ideal_x.unwrap_or_else(|| {
-                    cur.or_else(|| geom.first())
-                        .map_or(0.0, |line| slot_x_for_byte(line, sel.caret.offset))
+                let ideal = sel.ideal_x.unwrap_or_else(|| match cur {
+                    Some(line) => slot_x_for_byte(line, cut_lines::drawn_at(line, &sel.caret)),
+                    None => geom
+                        .first()
+                        .map_or(0.0, |line| slot_x_for_byte(line, sel.caret.offset)),
                 });
                 let target: Option<&LineGeom> = match cur {
-                    Some(cur_line) => vertical_target(&geom, cur_line, ideal, going_up),
+                    Some(cur) => line_columns::vertical_target(&geom, cur, ideal, going_up),
                     /* Fallback to first line when current isn't found
                     (defensive — caret should always sit on a geom line). */
                     None if going_up => geom.last(),
                     None => geom.first(),
+                };
+                /* Row 40 — the next page column: as far into it. A step out of
+                turned text (#1061) is one across the page. */
+                let ideal = match (cur, target) {
+                    (Some(from), Some(to)) if from.turn.is_none() => {
+                        to.column.carry(ideal, &from.column)
+                    }
+                    _ => ideal,
                 };
                 let mut keeps_column = true;
                 let new_caret = match target {
@@ -20401,24 +20452,8 @@ impl Engine {
             Ok(r) => r,
             Err(e) => return *e,
         };
-        let new_doc = if self.tracking_changes {
-            base.tracked_split_paragraph(
-                to_engine_pos(split_at.clone()),
-                &self.review_author,
-                &self.current_review_date(),
-            )
-        } else {
-            base.split_paragraph(to_engine_pos(split_at.clone()))
-        };
-        let new_doc = hidden_view::shown_split(new_doc, &base, &split_at.path);
-        let next_path = engine::bump_last_block_index(&bridge_to_engine_path(split_at.path));
-        let caret = BridgeLogicalPos {
-            path: engine_to_bridge_path(next_path),
-            offset: 0,
-        };
-        /* Issue #777 — as in the body. */
-        self.pending_format = pending_after_enter(self.pending_format.take());
-        self.commit_story_edit(&new_doc, caret)
+        let split = self.split_paragraph_of(&base, &split_at);
+        self.commit_split(split)
     }
 
     /// Story `DeleteAtCaret` — selection delete, or one grapheme / word
@@ -21610,8 +21645,15 @@ impl Engine {
     /// covering section (the active story's when one is open, else the
     /// caret's). In story mode the shown band may change role —
     /// re-anchor the story exactly as a fresh enter would.
-    fn do_set_title_page(&mut self, enabled: bool) -> Event {
+    fn do_set_title_page(
+        &mut self,
+        enabled: bool,
+        slot: Option<bridge::HeaderFooterSlot>,
+    ) -> Event {
         let (anchor_block, story) = self.section_anchor_for_toggles();
+        if story.is_some() {
+            self.flush_composition_for_story_switch();
+        }
         let pos = EnginePos {
             path: EngineBlockPath::top(anchor_block),
             offset: 0,
@@ -21628,13 +21670,7 @@ impl Engine {
         self.invalidate_layout_snapshot();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Some((page, area)) = story {
-            /* Re-run enter: the anchor page's role may have flipped
-            between Default and First. May materialize (second undo
-            entry) — accepted, documented, tested. Issue #708: the role
-            comes from the layout, so a crash-recovery replay of this
-            re-entry is counted layout-dependent (journalling it resolved
-            is #750). */
-            return self.do_enter_header_footer(page, area, None);
+            return self.re_enter_band(page, area, slot);
         }
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -21642,11 +21678,35 @@ impl Engine {
         self.selection_changed()
     }
 
+    /// Enter the open band again after a switch that may have flipped its
+    /// page's role (Default, First, Even). A page without a part for its new
+    /// role gets an empty one: one undo step with the switch (issue #1118),
+    /// or the first Ctrl+Z takes back a part nobody saw being made. The role
+    /// comes from the layout; a replay is told it (`slot`, issue #750).
+    fn re_enter_band(
+        &mut self,
+        page: u32,
+        area: bridge::HeaderFooterArea,
+        slot: Option<bridge::HeaderFooterSlot>,
+    ) -> Event {
+        self.undo.coalesce_next_push();
+        let evt = self.do_enter_header_footer(page, area, slot);
+        self.undo.end_coalesce();
+        evt
+    }
+
     /// `Command::SetEvenOddHeaders` (issue #74) — document-wide
     /// `<w:evenAndOddHeaders/>`. Same story re-anchor rule as
     /// [`Self::do_set_title_page`].
-    fn do_set_even_odd_headers(&mut self, enabled: bool) -> Event {
+    fn do_set_even_odd_headers(
+        &mut self,
+        enabled: bool,
+        slot: Option<bridge::HeaderFooterSlot>,
+    ) -> Event {
         let (_, story) = self.section_anchor_for_toggles();
+        if story.is_some() {
+            self.flush_composition_for_story_switch();
+        }
         let doc = self.undo.current().try_with_even_odd_headers(enabled);
         /* Issue #812 — see `do_set_title_page`. */
         if !self.push_edit_if_changed(doc) {
@@ -21655,7 +21715,7 @@ impl Engine {
         self.invalidate_layout_snapshot();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Some((page, area)) = story {
-            return self.do_enter_header_footer(page, area, None);
+            return self.re_enter_band(page, area, slot);
         }
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -22317,34 +22377,42 @@ impl Engine {
             }
             None => (self.undo.current().clone(), at),
         };
-        let new_doc = self.split_paragraph_of(&base, &split_at);
-        let next_path = engine::bump_last_block_index(&bridge_to_engine_path(split_at.path));
-        self.commit_split(new_doc, next_path)
+        let split = self.split_paragraph_of(&base, &split_at);
+        self.commit_split(split)
     }
 
-    /// `base` with the paragraph at `at` split there, as Enter splits it.
-    fn split_paragraph_of(&self, base: &DocumentTree, at: &BridgeLogicalPos) -> DocumentTree {
+    /// The paragraph at `at` of `base` split there, as Enter splits it.
+    fn split_paragraph_of(&self, base: &DocumentTree, at: &BridgeLogicalPos) -> SplitParagraph {
+        let pos = to_engine_pos(at.clone());
+        let tail = engine::bump_last_block_index(&pos.path);
+        let new_style = base.next_style_at(&pos).is_some();
         /* Issue #301 — with review mode on, the new paragraph mark is a
         tracked insertion (reject merges the halves back). */
-        let new_doc = if self.tracking_changes {
+        let doc = if self.tracking_changes {
             let date = self.current_review_date();
-            base.tracked_split_paragraph(to_engine_pos(at.clone()), &self.review_author, &date)
+            base.tracked_split_paragraph(pos, &self.review_author, &date)
         } else {
-            base.split_paragraph(to_engine_pos(at.clone()))
+            base.split_paragraph(pos)
         };
-        hidden_view::shown_split(new_doc, base, &at.path)
+        SplitParagraph {
+            doc: hidden_view::shown_split(doc, base, &at.path),
+            tail,
+            new_style,
+        }
     }
 
-    /// Commit a split, the caret at the start of its second half, `tail`.
-    fn commit_split(&mut self, new_doc: DocumentTree, tail: EngineBlockPath) -> Event {
+    /// Commit a split, of the body or of the open story, the caret at the
+    /// start of its second half.
+    fn commit_split(&mut self, split: SplitParagraph) -> Event {
         let caret = BridgeLogicalPos {
-            path: engine_to_bridge_path(tail),
+            path: engine_to_bridge_path(split.tail),
             offset: 0,
         };
-        /* Issue #777 — armed superscript / subscript does not ride the
-        Enter; the rest of the armed formatting does. */
-        self.pending_format = pending_after_enter(self.pending_format.take());
-        self.commit_edit(new_doc, caret)
+        self.pending_format = pending_after_enter(self.pending_format.take(), split.new_style);
+        if self.story_active() {
+            return self.commit_story_edit(&split.doc, caret);
+        }
+        self.commit_edit(split.doc, caret)
     }
 
     /// `Command::DeleteAtCaret` — delete the selection if non-empty, else one
@@ -22421,9 +22489,7 @@ impl Engine {
         end: &BridgeLogicalPos,
         forward: bool,
     ) -> RowDelete {
-        let whole_story = self
-            .live_mark_selection()
-            .is_some_and(|(s, e)| s == start && e == end)
+        let whole_story = self.includes_its_mark(start, end)
             && *start == story_edge_pos(doc, false)
             && *end == story_edge_pos(doc, true);
         if whole_story {
@@ -22474,12 +22540,33 @@ impl Engine {
         } else {
             rows
         };
-        let (out, caret) = doc.delete_range_at(
-            to_engine_pos(start.clone()),
-            to_engine_pos(end.clone()),
-            rows,
-        );
-        (out, to_bridge_pos(caret))
+        self.delete_pieces(doc, start, end, |doc, lo, hi| {
+            doc.delete_range_at(lo, hi, rows)
+        })
+    }
+
+    /// Issue #1105 — `take` over what a deletion of `[start, end]` takes: a
+    /// floating object between the letters stays. From the end back, so that
+    /// no piece moves the ones before it; the caret goes where `start` is
+    /// then.
+    fn delete_pieces(
+        &self,
+        doc: &DocumentTree,
+        start: &BridgeLogicalPos,
+        end: &BridgeLogicalPos,
+        take: impl Fn(&DocumentTree, EnginePos, EnginePos) -> (DocumentTree, EnginePos),
+    ) -> (DocumentTree, BridgeLogicalPos) {
+        let pieces = floating_delete::pieces(doc, start, end, self.includes_its_mark(start, end));
+        let (mut out, mut caret) = (doc.clone(), start.clone());
+        for (lo, hi) in pieces.into_iter().rev() {
+            let first = lo == *start;
+            let (next, at) = take(&out, to_engine_pos(lo), to_engine_pos(hi));
+            out = next;
+            if first {
+                caret = to_bridge_pos(at);
+            }
+        }
+        (out, caret)
     }
 
     /// Issue #757 — the table a Backspace over `[start, end]` deletes: the
@@ -22536,7 +22623,7 @@ impl Engine {
     /// [`DocumentTree::tracked_delete_whole_table`]), any other range goes
     /// through [`Self::delete_or_mark`]. `doc` is the body or (issue #368)
     /// the active story.
-    fn delete_selection_or_mark(
+    fn delete_range_or_mark(
         &self,
         doc: &DocumentTree,
         start: &BridgeLogicalPos,
@@ -22632,21 +22719,46 @@ impl Engine {
                 return Ok(marked);
             }
         }
-        doc.try_tracked_delete_range_rows(
-            to_engine_pos(start.clone()),
-            to_engine_pos(end.clone()),
-            author,
-            &date,
-            rows,
-        )
-        .map_err(|e| {
-            /* Issue #364 - typed, so the shell shows a visible refusal. */
-            Box::new(Event::Error {
-                message: format!("{cmd}: {e}"),
-                kind: Some(bridge::ErrorKind::TrackedDeletionRefused),
-                command: None,
-            })
-        })
+        /* Issue #1105 — a floating object between the letters is not marked.
+        In reading order: where a piece ends says where the next one is, for
+        the reviewer's own insertions go at once. */
+        let pieces = floating_delete::pieces(doc, start, end, self.includes_its_mark(start, end));
+        let mut out = engine::TrackedDeletion {
+            doc: doc.clone(),
+            start: to_engine_pos(start.clone()),
+            end: to_engine_pos(end.clone()),
+        };
+        let mut before: Option<EnginePos> = None;
+        for (lo, hi) in pieces {
+            let first = lo == *start;
+            let ends = [lo, hi.clone()].map(to_engine_pos);
+            let [lo, to] = ends.map(|pos| match &before {
+                Some(was) if was.path == pos.path => EnginePos {
+                    path: out.end.path.clone(),
+                    offset: out.end.offset + pos.offset - was.offset,
+                },
+                _ => pos,
+            });
+            let done = out
+                .doc
+                .try_tracked_delete_range_rows(lo, to, author, &date, rows)
+                .map_err(|e| {
+                    /* Issue #364 - typed, so the shell shows a visible
+                    refusal. */
+                    Box::new(Event::Error {
+                        message: format!("{cmd}: {e}"),
+                        kind: Some(bridge::ErrorKind::TrackedDeletionRefused),
+                        command: None,
+                    })
+                })?;
+            out.doc = done.doc;
+            out.end = done.end;
+            if first {
+                out.start = done.start;
+            }
+            before = Some(to_engine_pos(hi));
+        }
+        Ok(out)
     }
 
     /// What a collapsed-caret delete does. `None` at the matching document
@@ -23279,6 +23391,7 @@ impl Engine {
             media: Vec::new(),
             range: None,
             own_html: None,
+            cut_html: None,
         };
         let Some(sel) = self.selection.clone() else {
             return empty;
@@ -23298,7 +23411,17 @@ impl Engine {
         /* Issue #72 — read through `selection_doc()` so a copy issued
         from inside a story serializes the story's paragraphs (not the
         body's). */
-        let doc = self.selection_doc();
+        let mut doc = self.selection_doc();
+        let mut end = end;
+        let cuts_mark = self.takes_last_mark(&doc, &start, &end);
+        /* Issue #1105 — the copy holds what a cut takes: a floating object
+        that stays in its paragraph would stand there twice after a paste. */
+        let with_mark = self.includes_its_mark(&start, &end);
+        if linear
+            && let Some(letters) = floating_delete::without_staying(&doc, &start, &end, with_mark)
+        {
+            (doc, end) = letters;
+        }
         /* Issue #561 — the plain text walks every paragraph the selection
         reaches, the paragraphs formatting would act on (#509): across
         cells, rows and nested tables, a `TABLE_CELLS` rectangle by its
@@ -23325,11 +23448,12 @@ impl Engine {
         let block_slice = doc.slice_targets(&targets);
         /* Issue #914 — what the copy leaves out, for the paste of a cut. */
         let whole = doc.slice_with_hidden(&targets, &block_slice);
-        self.clipboard_payload(plain, block_slice, whole, range, include_docx)
+        self.clipboard_payload(plain, block_slice, whole, range, include_docx, cuts_mark)
     }
 
     /// The flavours of a copy: `blocks` of the story being edited, `whole`
-    /// with the hidden text that stays behind.
+    /// with the hidden text that stays behind. `cuts_mark`: a cut of them
+    /// takes the last paragraph's mark along (issue #1195).
     fn clipboard_payload(
         &self,
         plain: String,
@@ -23337,6 +23461,7 @@ impl Engine {
         whole: Option<Vec<engine::Block>>,
         range: Option<BridgeLogicalRange>,
         include_docx: bool,
+        cuts_mark: bool,
     ) -> Event {
         let source = self.undo.current();
         let labels = || self.painted_note_markers(source);
@@ -23351,9 +23476,17 @@ impl Engine {
         let all = whole.as_deref().unwrap_or(&block_slice);
         let all_notes = source.copied_notes(all, true);
         let hides = whole.is_some() || engine::html::CopiedNote::say_more(&all_notes, &notes);
-        let own_html = hides.then(|| {
-            let objects = objects.with_hidden_text();
-            engine::html::to_clipboard_html_with(all, source, &objects, &all_notes, &labels).html
+        let objects = objects.with_hidden_text();
+        let kept = |blocks: &[engine::Block]| {
+            engine::html::to_clipboard_html_with(blocks, source, &objects, &all_notes, &labels).html
+        };
+        let own_html = hides.then(|| kept(all));
+        /* Issue #1195 — a cut takes the last paragraph's mark along where its
+        paragraph goes: the empty paragraph behind it says so (`html`). */
+        let cut_html = cuts_mark.then(|| {
+            let mut all = all.to_vec();
+            all.push(engine::Block::Paragraph(engine::Paragraph::default()));
+            kept(&all)
         });
         let media = media
             .into_iter()
@@ -23392,6 +23525,7 @@ impl Engine {
             media,
             range,
             own_html,
+            cut_html,
         }
     }
 
@@ -23436,7 +23570,13 @@ impl Engine {
         /* Issue #862 — text over the edge of a content control goes in on
         the side the range starts on. */
         let (from, to) = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
-        if let Some(kept) = doc.delete_range_for_text(&from, &to) {
+        if doc.delete_range_for_text(&from, &to).is_some() {
+            let (kept, _) = self.delete_pieces(doc, start, &end, |doc, lo, hi| {
+                match doc.delete_range_for_text(&lo, &hi) {
+                    Some(kept) => (kept, lo),
+                    None => doc.delete_range_at(lo, hi, rows),
+                }
+            });
             return Ok((kept, start.clone()));
         }
         Ok(self.delete_range_in(doc, start, &end, rows))
@@ -23501,6 +23641,16 @@ impl Engine {
             kind: SelectionKind::Linear,
         });
         let (start, end) = ordered(sel.anchor, sel.caret);
+        /* Issue #1195 — over whole paragraphs the last one's mark stays, and
+        ends what is pasted: the copy's own would add an empty line. */
+        let mut blocks_in = blocks_in;
+        if self.live_mark().is_some_and(|m| m.by_paragraphs)
+            && engine::html::ends_with_its_mark(&html)
+            && let [_, .., engine::Block::Paragraph(last)] = &blocks_in[..]
+            && last.text.is_empty()
+        {
+            blocks_in.pop();
+        }
         /* Issue #605 — as typing: the separators a double-click selects
         after a word stay before the next one. */
         let end = typing_replace_end(&into, &start, end, pasted_blocks_tail(&blocks_in));
@@ -24445,6 +24595,7 @@ impl Engine {
             viewport_y: 0.0,
             viewport_h: self.lazy_layout.viewport_h,
             min_target_y: INITIAL_COLD_OPEN_BUDGET_PT.max(self.lazy_layout.viewport_h),
+            page_run: None,
         };
         self.composition = None;
         self.composition_flushed = false;
@@ -25285,44 +25436,6 @@ impl Engine {
         self.push_table_edit(new_doc, Some(to_bridge_pos(first_cell)))
     }
 
-    fn do_delete_table(&mut self, path: bridge::BlockPath) -> Event {
-        if let Err(e) = self.validate_table_cmd("DeleteTable", &path, None, None, |_| Ok(())) {
-            return *e;
-        }
-        /* Issue #1064 — review mode: every row is marked deleted, as when
-        Backspace deletes the selected table (#757). */
-        if self.tracking_changes {
-            let epath = bridge_to_engine_path(path);
-            let date = self.current_review_date();
-            let author = self.review_author.clone();
-            let Some(gone) =
-                self.with_selection_page(|d| d.tracked_delete_whole_table(&epath, &author, &date))
-            else {
-                return self.selection_changed();
-            };
-            self.announce(AnnouncementPriority::Polite, "Table deleted");
-            let caret = to_bridge_pos(gone.start);
-            if self.story_active() {
-                return self.commit_story_edit(&gone.doc, caret);
-            }
-            return self.push_table_edit(gone.doc, Some(caret));
-        }
-        if self.story_active() {
-            let epath = bridge_to_engine_path(path);
-            let caret = self
-                .selection
-                .as_ref()
-                .map(|s| s.caret.clone())
-                .unwrap_or_else(|| bpos_top(0, 0));
-            return self.story_mutate(move |d| d.delete_table(epath), caret, false);
-        }
-        let new_doc = self
-            .undo
-            .current()
-            .delete_table(bridge_to_engine_path(path));
-        self.announce(AnnouncementPriority::Polite, "Table deleted");
-        self.push_table_edit(new_doc, None)
-    }
     /// Issue #442 — who and when a new row is recorded as inserted by, for
     /// [`row_inserted`]; `None` with review mode off.
     fn row_insert_stamp(&self) -> Option<(String, String)> {
@@ -25356,73 +25469,15 @@ impl Engine {
             return *e;
         }
         let stamp = self.row_insert_stamp();
-        if self.story_active() {
-            let epath = bridge_to_engine_path(path);
-            let caret = self
-                .selection
-                .as_ref()
-                .map(|s| s.caret.clone())
-                .unwrap_or_else(|| bpos_top(0, 0));
-            return self.story_mutate(
-                move |d| row_inserted(d, epath, at, stamp.as_ref()),
-                caret,
-                false,
-            );
-        }
-        let epath = bridge_to_engine_path(path);
-        let new_doc = row_inserted(self.undo.current(), epath, at, stamp.as_ref());
+        let epath = bridge_to_engine_path(path.clone());
+        let column = self.caret_region_in(&path).map_or(0, |r| r.left);
+        let (doc, place) = self.with_selection_page(|d| {
+            let doc = row_inserted(d, epath.clone(), at, stamp.as_ref());
+            let place = doc.caret_in_grid(&epath, (at as u32, column));
+            (doc, place)
+        });
         self.announce(AnnouncementPriority::Polite, "Row inserted");
-        self.push_table_edit(new_doc, None)
-    }
-    fn do_delete_row(&mut self, path: bridge::BlockPath, row: u32) -> Event {
-        if let Err(e) = self.validate_table_cmd("DeleteRow", &path, Some(row), None, |_| Ok(())) {
-            return *e;
-        }
-        /* Issue #442 — review mode on: the row is marked deleted with its
-        contents (the reviewer's own inserted row goes outright). */
-        let tracked = self
-            .tracking_changes
-            .then(|| (self.review_author.clone(), self.current_review_date()));
-        if self.story_active() {
-            let epath = bridge_to_engine_path(path);
-            let caret = self
-                .selection
-                .as_ref()
-                .map(|s| s.caret.clone())
-                .unwrap_or_else(|| bpos_top(0, 0));
-            return self.story_mutate(
-                move |d| match &tracked {
-                    Some((author, date)) => d.tracked_delete_row(epath, row, author, date),
-                    None => d.delete_row(epath, row),
-                },
-                caret,
-                false,
-            );
-        }
-        let epath = bridge_to_engine_path(path);
-        /* Issue #635 — the only row takes the table with it (untracked). */
-        let table_goes = tracked.is_none()
-            && self
-                .undo
-                .current()
-                .table_at_path(&epath)
-                .is_some_and(|t| t.rows.len() == 1);
-        let new_doc = match &tracked {
-            Some((author, date)) => self
-                .undo
-                .current()
-                .tracked_delete_row(epath, row, author, date),
-            None => self.undo.current().delete_row(epath, row),
-        };
-        self.announce(
-            AnnouncementPriority::Polite,
-            if table_goes {
-                "Table deleted"
-            } else {
-                "Row deleted"
-            },
-        );
-        self.push_table_edit(new_doc, None)
+        self.commit_table_edit(&path, doc, place)
     }
     fn do_insert_column(
         &mut self,
@@ -25439,58 +25494,15 @@ impl Engine {
         }
         /* Issue #641 — the new column's width comes out of `col`'s. */
         let after = matches!(side, bridge::InsertSide::After);
-        if self.story_active() {
-            let epath = bridge_to_engine_path(path);
-            let caret = self
-                .selection
-                .as_ref()
-                .map(|s| s.caret.clone())
-                .unwrap_or_else(|| bpos_top(0, 0));
-            return self.story_mutate(
-                move |d| d.insert_column_beside(epath, col as usize, after),
-                caret,
-                false,
-            );
-        }
-        let new_doc = self.undo.current().insert_column_beside(
-            bridge_to_engine_path(path),
-            col as usize,
-            after,
-        );
+        let epath = bridge_to_engine_path(path.clone());
+        let row = self.caret_region_in(&path).map_or(0, |r| r.top);
+        let (doc, place) = self.with_selection_page(|d| {
+            let doc = d.insert_column_beside(epath.clone(), col as usize, after);
+            let place = doc.caret_in_grid(&epath, (row, col + u32::from(after)));
+            (doc, place)
+        });
         self.announce(AnnouncementPriority::Polite, "Column inserted");
-        self.push_table_edit(new_doc, None)
-    }
-    fn do_delete_column(&mut self, path: bridge::BlockPath, col: u32) -> Event {
-        if let Err(e) = self.validate_table_cmd("DeleteColumn", &path, None, Some(col), |_| Ok(()))
-        {
-            return *e;
-        }
-        if self.story_active() {
-            let epath = bridge_to_engine_path(path);
-            let caret = self
-                .selection
-                .as_ref()
-                .map(|s| s.caret.clone())
-                .unwrap_or_else(|| bpos_top(0, 0));
-            return self.story_mutate(move |d| d.delete_column(epath, col), caret, false);
-        }
-        let epath = bridge_to_engine_path(path);
-        /* Issue #635 — the only column takes the table with it. */
-        let table_goes = self
-            .undo
-            .current()
-            .table_at_path(&epath)
-            .is_some_and(|t| t.grid_width() == 1);
-        let new_doc = self.undo.current().delete_column(epath, col);
-        self.announce(
-            AnnouncementPriority::Polite,
-            if table_goes {
-                "Table deleted"
-            } else {
-                "Column deleted"
-            },
-        );
-        self.push_table_edit(new_doc, None)
+        self.commit_table_edit(&path, doc, place)
     }
     fn do_merge_cells(
         &mut self,
@@ -25511,12 +25523,19 @@ impl Engine {
         }) {
             return *e;
         }
-        let epath = bridge_to_engine_path(path);
-        self.apply_table_edit(
-            |d| d.try_merge_cells(epath, from_row, from_col, to_row, to_col),
-            "Cells merged",
-            true,
-        )
+        let epath = bridge_to_engine_path(path.clone());
+        let merged = self.with_selection_page(|d| {
+            let doc = d.try_merge_cells(epath.clone(), from_row, from_col, to_row, to_col)?;
+            let first = (from_row.min(to_row), from_col.min(to_col));
+            let place = doc.caret_in_grid(&epath, first);
+            Some((doc, place))
+        });
+        /* Issue #642 — one cell that is all of the rectangle already. */
+        let Some((doc, place)) = merged else {
+            return self.selection_changed();
+        };
+        self.announce(AnnouncementPriority::Polite, "Cells merged");
+        self.commit_table_edit(&path, doc, place)
     }
     fn do_split_cell(&mut self, path: bridge::BlockPath, row: u32, col: u32) -> Event {
         if let Err(e) =
@@ -25606,13 +25625,13 @@ impl Engine {
     /// the UI re-fetches state.
     ///
     /// Issue #117 — a structural edit can move or remove the block an
-    /// endpoint names (`InsertTable` shifts the caret's paragraph down a
-    /// slot; `DeleteRow` / `DeleteTable` remove the caret's cell), so the
-    /// invariant "the selection always resolves" has to be re-established
-    /// here, not left for the next text edit to heal. `Some(caret)`
-    /// collapses the selection there — the command knows where the caret
-    /// belongs (`InsertTable` → first cell); `None` keeps the current
-    /// selection, both ends re-clamped against the new tree.
+    /// endpoint names, so the invariant "the selection always resolves" has
+    /// to be re-established here, not left for the next text edit to heal.
+    /// `Some(caret)` collapses the selection there — the command knows where
+    /// the caret belongs, and one that adds or takes cells says it through
+    /// [`Self::commit_table_edit`] (issue #1104); `None` (the look of a
+    /// table, a sort) keeps the current selection, both ends re-clamped
+    /// against the new tree.
     fn push_table_edit(
         &mut self,
         new_doc: engine::DocumentTree,
@@ -26461,6 +26480,8 @@ mod tests {
             band_top: 5.0,
             band_bottom: 25.0,
             cells: Vec::new(),
+            cut_by: None,
+            column: Default::default(),
             baseline: 21.0,
             start_byte: 0,
             end_byte: 8,
@@ -26509,6 +26530,8 @@ mod tests {
             band_top: 5.0,
             band_bottom: 25.0,
             cells: Vec::new(),
+            cut_by: None,
+            column: Default::default(),
             baseline: 21.0,
             start_byte: 0,
             end_byte: 4,
@@ -26550,6 +26573,8 @@ mod tests {
             band_top: 100.0,
             band_bottom: 124.0,
             cells: Vec::new(),
+            cut_by: None,
+            column: Default::default(),
             baseline: 119.2,
             start_byte: 0,
             end_byte: 0,
@@ -27424,6 +27449,8 @@ mod tests {
             band_top: 0.0,
             band_bottom: 20.0,
             cells: Vec::new(),
+            cut_by: None,
+            column: Default::default(),
             baseline: 16.0,
             start_byte: 0,
             end_byte: 8,
@@ -32507,7 +32534,7 @@ mod tests {
         };
         /* Different First Page ON: page 0 now displays the First
         role — the story re-anchors (materializing a First part). */
-        let evt = engine.do_set_title_page(true);
+        let evt = engine.do_set_title_page(true, None);
         let Event::SelectionChanged {
             editing_story: Some(story),
             section_geometry: Some(geom),
@@ -32525,7 +32552,7 @@ mod tests {
     #[test]
     fn even_odd_toggle_selects_the_even_role_on_page_two() {
         let mut engine = test_engine_with_doc(two_page_doc("first", "second"));
-        let evt = engine.do_set_even_odd_headers(true);
+        let evt = engine.do_set_even_odd_headers(true, None);
         let Event::SelectionChanged {
             section_geometry: Some(geom),
             ..
@@ -37473,10 +37500,26 @@ mod toggle_formatting_tests;
 #[cfg(test)]
 mod oracle_format_tests;
 
+/// Issue #294 — Enter at the end of a heading.
+#[cfg(test)]
+mod next_style_tests;
+
 /// Issues #847 / #848 — Clear Formatting, Format Painter, Change Case, the
 /// formatting keys.
 #[cfg(test)]
 mod format_commands_tests;
+
+/// Issue #905 — Clear Formatting and the Format Painter at a bare caret.
+#[cfg(test)]
+mod caret_format_tests;
+
+/// Issue #1109 — Tab over selected paragraphs.
+#[cfg(test)]
+mod tab_indent_tests;
+
+/// Issue #1104 — the caret after rows, columns, cells and tables changed.
+#[cfg(test)]
+mod table_caret_tests;
 
 #[cfg(test)]
 mod complex_script_tests;
@@ -38064,6 +38107,8 @@ mod find_replace;
 /// band expand it synchronously (`Engine::do_move_caret_reaching`,
 /// `Engine::lazy_nav_reach_page`).
 mod lazy_nav;
+/// Epic #555 row 40 — Up and Down through the columns of a page.
+mod line_columns;
 
 /// Issue #850 — `Command::GoToPage` (the status bar's "Go to page").
 mod go_to_page;
@@ -39196,6 +39241,10 @@ mod word_select_tests;
 #[cfg(test)]
 mod nav_cursor_tests;
 
+/* Issue #255 - text a row of an exact height has no room for. */
+#[cfg(test)]
+mod cut_lines_tests;
+
 /// Issues #857 / #855 — the Font dialog's effects through `ApplyFormatting`.
 #[cfg(test)]
 mod text_effects_tests;
@@ -39329,6 +39378,25 @@ mod shape_turn_tests;
 /* Issue #987 - the keys step over a floating object. */
 #[cfg(test)]
 mod floating_steps_tests;
+
+/* Issue #1105 - one between selected letters stays. */
+#[cfg(test)]
+mod floating_delete_tests;
+
+/* Issue #1195 - a paragraph selected as such goes with its mark. */
+#[cfg(test)]
+mod paragraph_delete_tests;
+
+/* Epic #555 row 40 - the vertical keys through the columns of a page. */
+#[cfg(test)]
+mod line_columns_tests;
+
+/* Issue #1032 - PageDown and PageUp cancel out. */
+#[cfg(test)]
+mod page_run_tests;
+
+#[cfg(test)]
+mod header_switch_undo_tests;
 
 #[cfg(test)]
 mod picture_insert_tests;

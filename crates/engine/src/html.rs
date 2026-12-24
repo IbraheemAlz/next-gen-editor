@@ -898,6 +898,12 @@ fn clipboard_html(
     }
 }
 
+/// Whether a copy of ours ends with the mark of its last paragraph: an empty
+/// one stands behind it when it is read.
+pub fn ends_with_its_mark(html: &str) -> bool {
+    html.contains(COPIED_MARK)
+}
+
 /// Nothing is in it, and nothing is to be said of it.
 fn is_bare(p: &Paragraph) -> bool {
     p.text.is_empty() && p.fields.is_empty() && p.list_item.is_none()

@@ -94,7 +94,7 @@ test.fixme('an open footer shows every page its own number, a PDF made meanwhile
     expect(await pages(page)).toEqual(['one|Page 1.', 'two|Page 2.']);
 });
 
-test.fixme('Different first page in an open header is one undo step (#1118)', async ({ page }) => {
+test('Different first page in an open header is one undo step (#1118)', async ({ page }) => {
     await start(
         page,
         book([{ body: para('one') + para('two', PAGE_2), headers: { default: 'Head' } }]),
