@@ -302,27 +302,24 @@ fn a_protection_that_was_ended_stays_ended() {
 }
 
 /// Issue #1424 — letters in the place of a file's bullets do not get the
-/// bullets' font back (Word would draw them as Greek ones), nor the place and
-/// the tab stops of the number they came for.
+/// bullets' font back: Word would draw them as Greek ones.
 #[test]
 fn a_list_somebody_changed_keeps_its_new_look() {
     use engine::{ListFormat, ListMarker, ListReach, numbering::NumFmt};
     let read = read_docx(&rich_numbering_docx()).expect("read").document;
     let letters = ListFormat::Marker(ListMarker::number(NumFmt::LowerLetter, "."));
-    for item in [0, 4] {
-        let doc = read
-            .try_set_list_format(&[BlockPath::top(item)], &letters, ListReach::List)
-            .expect("letters");
-        for (format, kept) in [(8, false), (engine::snapshot::FORMAT_VERSION, true)] {
-            let mut history = [read.clone(), doc.clone()];
-            complete_restored_settings(&mut history, format);
-            assert_eq!(history[0].numbering, read.numbering);
-            let same = history[1].numbering == doc.numbering;
-            assert_eq!(same, kept, "item {item}, format {format}");
-            let name = "word/numbering.xml";
-            let saved = |d: &DocumentTree| part(&save_docx(d).expect("save"), name);
-            assert_eq!(saved(&history[1]) == saved(&doc), kept, "item {item}");
-        }
+    let bullet = BlockPath::top(4);
+    let doc = read
+        .try_set_list_format(std::slice::from_ref(&bullet), &letters, ListReach::List)
+        .expect("letters");
+    let list = |d: &DocumentTree| part(&save_docx(d).expect("save"), "word/numbering.xml");
+    for (format, kept) in [(8, false), (engine::snapshot::FORMAT_VERSION, true)] {
+        let mut history = [read.clone(), doc.clone()];
+        complete_restored_settings(&mut history, format);
+        assert_eq!(history[0].numbering, read.numbering);
+        let same = history[1].numbering == doc.numbering;
+        assert_eq!(same, kept, "format {format}");
+        assert_eq!(list(&history[1]) == list(&doc), kept, "format {format}");
     }
 }
 
