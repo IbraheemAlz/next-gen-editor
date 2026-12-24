@@ -91,6 +91,10 @@ pub use bookmarks::{
 /// Issue #866 — captions and the `SEQ` fields that number them.
 mod captions;
 pub use captions::{Caption, CaptionLabel};
+/// Issue #692 — the number of a new comment, and where a comment goes
+/// whose paragraph is gone.
+#[cfg(test)]
+mod comment_place_tests;
 /// Issue #1180 — the text of a comment.
 mod comment_text;
 #[cfg(test)]
@@ -10651,15 +10655,24 @@ impl DocumentTree {
     /// [`Self::deleted_comments`] tombstone (a deleted comment's source
     /// anchors may still sit in replayed bytes until the writer strips
     /// them; a reused id would let them stand in for the new comment's).
+    ///
+    /// Issue #692 — never one that is taken, and never above what a signed
+    /// 32-bit number holds, as other programs read an id: when a file has
+    /// used the numbers up to there, the lowest free one.
     pub fn next_comment_id(&self) -> u32 {
-        self.comment_defs
-            .keys()
-            .copied()
-            .chain(self.comment_ranges.iter().map(|r| r.id))
-            .chain(self.deleted_comments.iter().copied())
-            .max()
-            .unwrap_or(0)
-            .saturating_add(1)
+        const HIGHEST: u32 = i32::MAX as u32;
+        let known = || {
+            let ranges = self.comment_ranges.iter().map(|r| r.id);
+            let defs = self.comment_defs.keys().copied();
+            defs.chain(ranges)
+                .chain(self.deleted_comments.iter().copied())
+        };
+        let next = known().filter(|id| *id <= HIGHEST).max().unwrap_or(0) + 1;
+        if next <= HIGHEST {
+            return next;
+        }
+        let taken: std::collections::BTreeSet<u32> = known().collect();
+        (1..).find(|id| !taken.contains(id)).unwrap_or(next)
     }
 
     /// Sprint 7 (UI Edition) — append a new comment anchored to a
