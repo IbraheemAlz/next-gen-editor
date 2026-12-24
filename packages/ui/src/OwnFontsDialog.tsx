@@ -1,0 +1,113 @@
+/**
+ * OwnFontsDialog — issue #1307: font files of the user's own (a brand kit), for
+ * every document opened in this browser. Opened by "Add a font…" at the end of
+ * the font list. The files stay on this computer (`@nge/core` `ownFonts.ts`).
+ */
+import { createSignal, For, Show, type Component } from 'solid-js';
+import { useFontRegistry, type AddedFont } from '@nge/core';
+import { Dialog } from './Dialog';
+import { addedLine, ownFamilies, problemLines } from './ownFontWords';
+import './OwnFontsDialog.css';
+
+export interface OwnFontsDialogProps {
+    open: boolean;
+    onClose: () => void;
+}
+
+export const OwnFontsDialog: Component<OwnFontsDialogProps> = (props) => {
+    const registry = useFontRegistry();
+    const [added, setAdded] = createSignal<AddedFont[]>([]);
+    const [busy, setBusy] = createSignal(false);
+    let input: HTMLInputElement | undefined;
+    let choose: HTMLButtonElement | undefined;
+
+    const add = async (files: File[]) => {
+        if (files.length === 0 || busy()) return;
+        setBusy(true);
+        setAdded([]);
+        setAdded(await registry.own.add(files));
+        setBusy(false);
+    };
+    const remove = async (family: string) => {
+        setAdded([]);
+        await registry.own.remove(family);
+        /* The button that had the focus is gone. */
+        choose?.focus();
+    };
+    const close = () => {
+        setAdded([]);
+        props.onClose();
+    };
+
+    return (
+        <Dialog
+            open={props.open}
+            title="Your fonts"
+            description="Fonts you add are kept in this browser, on this computer. They are not sent anywhere and not put into the documents you save."
+            onClose={close}
+            footer={
+                <button class="nge-btn nge-btn--primary" type="button" onClick={close}>
+                    Close
+                </button>
+            }
+        >
+            <button
+                ref={choose}
+                class="nge-btn"
+                type="button"
+                autofocus
+                aria-disabled={busy()}
+                onClick={() => input?.click()}
+            >
+                Add font files…
+            </button>
+            <input
+                ref={input}
+                type="file"
+                accept=".ttf,.otf"
+                multiple
+                hidden
+                aria-label="Font files"
+                onChange={(e) => {
+                    const files = [...(e.currentTarget.files ?? [])];
+                    /* The same file again is a change too. */
+                    e.currentTarget.value = '';
+                    void add(files);
+                }}
+            />
+            <p class="nge-own-fonts__message" role="status">
+                {busy() ? 'Adding…' : addedLine(added())}
+            </p>
+            <Show when={problemLines(added()).length > 0}>
+                <ul class="nge-own-fonts__problems" role="alert">
+                    <For each={problemLines(added())}>{(line) => <li dir="auto">{line}</li>}</For>
+                </ul>
+            </Show>
+            <Show
+                when={registry.own.faces().length > 0}
+                fallback={<p class="nge-own-fonts__message">No fonts added yet.</p>}
+            >
+                <ul class="nge-own-fonts__list" aria-label="Added fonts">
+                    <For each={ownFamilies(registry.own.faces())}>
+                        {({ family, styles }) => (
+                            <li class="nge-own-fonts__row">
+                                <span class="nge-own-fonts__name" dir="auto">
+                                    {family}
+                                </span>
+                                <span class="nge-own-fonts__styles">{styles}</span>
+                                <button
+                                    class="nge-btn"
+                                    type="button"
+                                    aria-label={`Remove ${family}`}
+                                    onClick={() => void remove(family)}
+                                >
+                                    Remove
+                                </button>
+                            </li>
+                        )}
+                    </For>
+                </ul>
+            </Show>
+        </Dialog>
+    );
+};

@@ -94,6 +94,8 @@ export type {
     FontSource,
     FontSubstitution,
     MissingStyle,
+    RefusedFont,
+    FontRefusal,
     BridgeFontSources,
     BridgeSlotFormat,
     BridgeSlotFormats,

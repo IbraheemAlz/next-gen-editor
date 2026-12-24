@@ -34,6 +34,8 @@
  * "missing-font"`): it is drawn as boxes, the notice says it is safe. Until
  * dismissed, another script appears, or another document opens. Issue #1135 -
  * and a font of the start that did not come (`awaited-font`), until it does.
+ * Issue #1306 - and the fonts inside the document that are not used
+ * (`document-fonts`).
  *
  * Issue #190 - and a PDF export or a print that left something out (pictures
  * a PDF cannot carry, characters no font draws): one line per kind
@@ -62,6 +64,7 @@ import {
     pasteNotices,
     previousSessionNotice,
     recoveryNotices,
+    refusedFontNotice,
     rendererNotice,
     saveNotices,
     useEngine,
@@ -71,6 +74,7 @@ import {
     type RecoveryNotice,
     type RecoveryNoticeOptions,
     type RecoveryReport,
+    type RefusedFont,
     type RendererChoice,
     type SaveNote,
 } from '@nge/core';
@@ -155,6 +159,13 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
     };
     const missingFont = perTitle(() => missingFontNotice(fonts.unavailable()));
     const awaitedFont = perTitle(() => awaitedFontNotice(fonts.awaited()));
+    /* Issue #1306 - dismissed per document. */
+    const [refusedDismissed, setRefusedDismissed] = createSignal<RefusedFont[]>();
+    const refusedFont = () => {
+        const { refused } = fonts.documentFonts();
+        const notice = refused === refusedDismissed() ? undefined : refusedFontNotice(refused);
+        return notice ? [notice] : [];
+    };
     /* Issue #190 - dismissed per export: the next incomplete one shows
        again. */
     const [exportDismissed, setExportDismissed] = createSignal<ExportNote[] | undefined>(
@@ -206,6 +217,7 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
             ...pasted,
             ...awaitedFont.shown(),
             ...missingFont.shown(),
+            ...refusedFont(),
         ];
     });
     const visible = createMemo(() => notices().length > 0);
@@ -325,6 +337,7 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
                         setPasteDismissed(() => state.lastPasteNotes());
                         awaitedFont.dismiss();
                         missingFont.dismiss();
+                        setRefusedDismissed(fonts.documentFonts().refused);
                         setExportDismissed(() => state.lastExportNotes());
                         setElsewhereDismissed(true);
                         setPreviousDismissed(newestPrevious());

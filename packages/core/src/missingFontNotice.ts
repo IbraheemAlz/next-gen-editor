@@ -6,6 +6,7 @@
  * Headless and pure: `@nge/ui`'s `RecoveryBanner` renders it.
  */
 import type { RecoveryNotice } from './recovery';
+import type { FontRefusal, RefusedFont } from './types';
 
 /** What people call the writing. The first match names a character. */
 const SCRIPTS: readonly (readonly [RegExp, string])[] = [
@@ -63,6 +64,39 @@ export function missingFontNotice(chars: string): RecoveryNotice | undefined {
             `This document has ${what}. No font for it is loaded, so it is shown as boxes; ` +
             'the text itself is kept and saved.',
         action: 'Another application that has the font, such as Word, shows it in the saved file.',
+    };
+}
+
+const quoted = (names: readonly string[]): string =>
+    new Intl.ListFormat('en').format(names.map((name) => `“${name}”`));
+
+const REFUSALS: Record<FontRefusal, (names: readonly string[]) => string> = {
+    Restricted: (names) =>
+        `${quoted(names)}: the ${names.length === 1 ? 'font does' : 'fonts do'} not allow use ` +
+        'inside a document.',
+    Unreadable: (names) =>
+        `${quoted(names)}: the font ${names.length === 1 ? 'file is' : 'files are'} damaged or missing.`,
+};
+
+/** Issue #1306 - the fonts inside the open document that are not used; none
+ *  for none. */
+export function refusedFontNotice(refused: readonly RefusedFont[]): RecoveryNotice | undefined {
+    if (refused.length === 0) return undefined;
+    const one = refused.length === 1;
+    const lines = (Object.keys(REFUSALS) as FontRefusal[]).flatMap((reason) => {
+        const names = refused.filter((f) => f.reason === reason).map((f) => f.family);
+        return names.length > 0 ? [REFUSALS[reason](names)] : [];
+    });
+    return {
+        kind: 'document-fonts',
+        title: `${one ? 'A font' : `${refused.length} fonts`} in this document cannot be used`,
+        detail:
+            `Text in ${one ? 'it' : 'them'} is shown in another font, so lines and pages may ` +
+            'break elsewhere. The document itself is not changed.',
+        lines,
+        action:
+            `If you have the ${one ? 'font file' : 'font files'}, add ${one ? 'it' : 'them'} with ` +
+            '“Add a font…” at the end of the font list.',
     };
 }
 

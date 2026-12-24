@@ -24,6 +24,7 @@ const ALL_KINDS: ExportNoteKind[] = [
     'TextFontMissing',
     'TextNotDrawable',
     'TextNotPlaceable',
+    'FontNotEmbeddable',
     'TransparencyFlattened',
     'PictureWithoutAltText',
     'WrittenUnpacked',
@@ -102,6 +103,16 @@ describe('exportNotices (#190)', () => {
     it('names a kind of PDF that is in the Export menu (#1021)', () => {
         const [n] = exportNotices([note('TransparencyFlattened', 2)]);
         expect(n?.action).toContain('Export as PDF/A-2u to keep it.');
+    });
+
+    it('says which text is in another font, and that nothing is missing (#1307)', () => {
+        const fonts = { ...note('FontNotEmbeddable', 2), fonts: ['House', 'Yard'] };
+        const [n] = exportNotices([fonts, note('PictureWithoutAltText', 1)]);
+        expect(n?.title).toBe('The PDF shows some text in another font');
+        expect(n?.lines?.[0]).toContain('Text in “House” and “Yard” is in other fonts');
+        expect(n?.lines).toHaveLength(2);
+        const [both] = exportNotices([fonts, note('PictureDamaged', 1)]);
+        expect(both?.title).toContain('missing');
     });
 
     it('does not say that something is missing when the pictures only lack a description', () => {

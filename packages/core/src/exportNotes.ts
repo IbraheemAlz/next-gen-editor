@@ -28,9 +28,10 @@ function characters(n: number, one: string, many: string): string {
 }
 
 /** What a kind is about: something missing from the pages (a picture, text,
- *  what a see-through shape covers), a complete file with an accessibility
- *  gap, or a file that shows everything (nothing to tell the user). */
-type NoteClass = 'picture' | 'text' | 'drawing' | 'accessibility' | 'complete';
+ *  what a see-through shape covers), text in another font, a complete file
+ *  with an accessibility gap, or a file that shows everything (nothing to tell
+ *  the user). */
+type NoteClass = 'picture' | 'text' | 'drawing' | 'font' | 'accessibility' | 'complete';
 
 interface NoteCopy {
     about: NoteClass;
@@ -90,6 +91,15 @@ const COPY: Record<ExportNoteKind, NoteCopy> = {
         about: 'text',
         line: (n) => `${characters(n.count, 'has', 'have')} no usable position on the page.`,
     },
+    FontNotEmbeddable: {
+        about: 'font',
+        line: (n) => {
+            const names = new Intl.ListFormat('en').format((n.fonts ?? []).map((f) => `“${f}”`));
+            return n.count === 1
+                ? `Text in ${names} is in another font: the font does not allow use in a file, or no PDF can hold it.`
+                : `Text in ${names} is in other fonts: these do not allow use in a file, or no PDF can hold them.`;
+        },
+    },
     TransparencyFlattened: {
         about: 'drawing',
         line: (n) =>
@@ -139,6 +149,18 @@ export function exportNotices(notes: readonly ExportNote[]): RecoveryNotice[] {
     const told = notes.filter((n) => n.count > 0 && COPY[n.kind].about !== 'complete');
     if (told.length === 0) return [];
     const missing = told.filter(isMissingFromExport);
+    const fonts = told.filter((n) => COPY[n.kind].about === 'font');
+    if (missing.length === 0 && fonts.length > 0) {
+        return [
+            {
+                kind: 'export-notes',
+                title: 'The PDF shows some text in another font',
+                detail: 'Nothing is missing, but lines may break elsewhere than on the screen:',
+                lines: told.map(describeExportNote),
+                action: 'Choose another font for that text to see the pages as the PDF has them.',
+            },
+        ];
+    }
     if (missing.length === 0) {
         return [
             {

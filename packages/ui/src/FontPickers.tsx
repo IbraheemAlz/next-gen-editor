@@ -32,6 +32,10 @@
  * family (`font_source.*_from_theme`, which `Substituted` alone cannot
  * say) the marker keeps the origin: "(theme → Carlito)". The box shows the
  * marker as a small sign with those words behind it (issue #863).
+ *
+ * Issues #1306 / #1307 — under the editor's fonts stand those inside the open
+ * document and the user's own (`FontOptions`), and at the end "Add a font…",
+ * which opens `OwnFontsDialog`.
  */
 import {
     createSignal,
@@ -58,14 +62,18 @@ import { createDraftInput } from './createDraftInput';
 import { focusEditorInput } from './focus';
 import { slotFromTheme, substituteMarker, substituteMarkerTitle } from './fontSourceMarkers';
 import { FontDialog } from './FontDialog';
+import { FontOptions } from './FontOptions';
 import { Icon } from './icons';
 import { leaveOnPress } from './leaveOnPress';
+import { OwnFontsDialog } from './OwnFontsDialog';
 import { protectionGate } from './protectionGate';
 import './FontPickers.css';
 
 /** Word's list — the sizes Ctrl+Shift+> / < walk (`engine::FONT_SIZE_LIST`,
  *  issue #848). */
 const FONT_SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72];
+/** The row that opens `OwnFontsDialog`. */
+const ADD_FONT = '+';
 const SIZE_KEYS = `(${formatShortcutLabel('font-larger')} larger, ${formatShortcutLabel('font-smaller')} smaller)`;
 
 export const FontPickers: Component = () => {
@@ -74,6 +82,7 @@ export const FontPickers: Component = () => {
     const registry = useFontRegistry();
     /* Issue #420 — the per-script-slot Font dialog. */
     const [dialogOpen, setDialogOpen] = createSignal(false);
+    const [ownFontsOpen, setOwnFontsOpen] = createSignal(false);
 
     const ready = createMemo(() => state.selection() !== undefined);
     /* Issue #449 - family / size / the Font dialog all send APPLY_FORMATTING,
@@ -114,7 +123,7 @@ export const FontPickers: Component = () => {
        what draws it. (A theme that names it is somebody else's document.) */
     const ownFont = () => !fromTheme() && registry.documentFont()?.id === currentFamily();
     const substitute = () => (ownFont() ? undefined : standIn());
-    const inRegistry = () => registry.fonts().some((f) => f.id === currentFamily());
+    const inRegistry = () => registry.offers(currentFamily());
     /* Issue #773 — a selection holding several sizes / families shows a
        BLANK box (Word), never the first character's value: entering that
        value must still change the box, so it applies to every run. */
@@ -133,6 +142,7 @@ export const FontPickers: Component = () => {
            ANY family, the first run's included, is a change. */
         const id = familyMixed() ? '' : currentFamily();
         registry.fonts();
+        registry.groups();
         inRegistry();
         if (!familyEl) return;
         if (id === '') familyEl.selectedIndex = -1;
@@ -141,10 +151,17 @@ export const FontPickers: Component = () => {
     createEffect(showFamily);
 
     const pending = () => registry.stateOf(currentFamily()) === 'loading';
-    const applyFamily = async (id: string) => {
+    const applyFamily = async (id: string, stepping: boolean) => {
+        if (id === ADD_FONT) {
+            showFamily();
+            /* The list hands the focus to the document as it closes; the box
+               takes it from there. A key that only steps opens nothing. */
+            if (!stepping) setTimeout(() => setOwnFontsOpen(true));
+            return;
+        }
         if (!ready() || !id) return;
         void registry.bringFont(id);
-        await cmd.setFontFamily(id);
+        await cmd.setFontFamily(registry.nameOf(id));
         /* A refused one does not stay in the box. */
         showFamily();
     };
@@ -225,7 +242,7 @@ export const FontPickers: Component = () => {
                                 : 'Font family')
                     }
                     data-nge-command="APPLY_FORMATTING"
-                    {...choiceList((id) => void applyFamily(id))}
+                    {...choiceList((id, stepping) => void applyFamily(id, stepping))}
                 >
                     {/* Issue #423 — a resolved family the registry does not
                         ship (a theme's Calibri) shows by name; it cannot be
@@ -235,14 +252,8 @@ export const FontPickers: Component = () => {
                             {resolvedName()}
                         </option>
                     </Show>
-                    <For each={registry.fonts()}>
-                        {(f) => (
-                            <option value={f.id}>
-                                {f.label}
-                                {registry.stateOf(f.id) === 'loaded' ? '' : ' ·'}
-                            </option>
-                        )}
-                    </For>
+                    <FontOptions marked />
+                    <option value={ADD_FONT}>Add a font…</option>
                 </select>
                 <Show when={pending()}>
                     <span class="nge-font__spinner" aria-hidden="true" />
@@ -316,6 +327,7 @@ export const FontPickers: Component = () => {
                 <For each={FONT_SIZES}>{(s) => <option value={s.toString()} />}</For>
             </datalist>
             <FontDialog open={dialogOpen()} onClose={() => setDialogOpen(false)} />
+            <OwnFontsDialog open={ownFontsOpen()} onClose={() => setOwnFontsOpen(false)} />
         </div>
     );
 };
