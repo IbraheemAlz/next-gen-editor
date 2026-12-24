@@ -62,7 +62,6 @@ fn a_long_table_is_written_down_once() {
     for (rows, entries) in [(4, 9), (300, 2), (900, 1)] {
         let mut e = test_engine_with_doc(with_table(rows));
         let before = snapshot(&mut e).len();
-        assert_eq!(e.snapshot_undo_entries(), entries, "{rows} rows");
         for bold in [true, false, true, false, true, false, true, false, true] {
             let at = bpos_top(0, 0);
             let cmd = Command::ApplyFormatting {
@@ -79,6 +78,7 @@ fn a_long_table_is_written_down_once() {
             assert!(!matches!(answer, Event::Error { .. }), "{answer:?}");
         }
         assert_eq!(e.undo.depth(), 10);
+        assert_eq!(e.snapshot_undo_window(), (entries - 1, 0), "{rows} rows");
         let bytes = snapshot(&mut e);
         /* The entries are the document again, each. */
         let copies = bytes.len() as f64 / before as f64;
@@ -93,6 +93,27 @@ fn a_long_table_is_written_down_once() {
         let text = |d: &DocumentTree| serde_json::to_string(&d.blocks).expect("json");
         assert!(text(fresh.undo.current()) == text(&doc), "{rows} rows");
     }
+}
+
+/// Issue #1428 — after a run of Ctrl+Z every step that Ctrl+Y brings back was
+/// written as well, each the whole document.
+#[test]
+fn a_run_of_undo_does_not_fill_the_snapshot() {
+    let mut e = test_engine_with_doc(with_table(300));
+    let one = snapshot(&mut e).len();
+    for step in 0..40 {
+        let cmd = match step {
+            0..20 => Command::SplitParagraph {
+                at: Some(bpos_top(0, 0)),
+            },
+            _ => Command::Undo,
+        };
+        let answer = block_on(e.apply(cmd));
+        assert!(!matches!(answer, Event::Error { .. }), "{answer:?}");
+    }
+    assert_eq!((e.undo.depth(), e.undo.can_undo()), (21, false));
+    let copies = snapshot(&mut e).len() as f64 / one as f64;
+    assert!((copies - 3.0).abs() < 0.5, "{copies} copies");
 }
 
 /// The bytes get their room at once, those of the package too: a document this

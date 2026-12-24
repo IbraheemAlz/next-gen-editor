@@ -209,6 +209,13 @@ describe('the tail the page keeps', () => {
         expect(next.lost).toBe(0);
     });
 
+    it('nor at a step of the history (#1428)', () => {
+        const tail = typed();
+        const queue = [sent('a'), { cmd: { type: 'UNDO' } as Command }, sent('b')];
+        tail.died(queue, undefined);
+        expect(texts(tail.handOver(log(0)).commands)).toBe('a<UNDO>b');
+    });
+
     it('stops at a click: what follows belongs where the click went', () => {
         const tail = typed('a');
         tail.died([sent('b'), { cmd: click }, sent('c'), sent('d')], undefined);

@@ -145,6 +145,17 @@ describe('pickRecoveryBase (#241 / #268)', () => {
         expect(choice.snapshotFallbacks).toBe(0);
     });
 
+    it('and the Redo that leads beyond the steps the newest holds (#1428)', async () => {
+        const redo = { seq: 31, cmd: { type: 'REDO' } as Command };
+        const choice = await pickRecoveryBase(
+            [snap(30), snap(20), logBase()],
+            script({ 30: restored({ layout_dependent_commands: 1 }), 20: restored() }),
+            undefined,
+            { commands: [...rows(1, 30), redo] },
+        );
+        expect(choice.attempted).toEqual([30, 20]);
+    });
+
     it('stays with the newest base when no older one does better (#1427)', async () => {
         const behind = restored({ layout_dependent_commands: 1 });
         const choice = await pickRecoveryBase(

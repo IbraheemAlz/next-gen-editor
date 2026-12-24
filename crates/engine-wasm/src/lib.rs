@@ -205,6 +205,9 @@ mod shape_layout;
 mod shape_look_commands;
 /// Issues #212 / #1150 — the pictures and the package beside a snapshot.
 mod snapshot_apart;
+/// Issues #1427 / #1428 — the steps of a session that the base of its replay
+/// does not hold.
+mod steps_outside;
 /// Issue #138 — text around the objects of a header, a cell and a text box.
 mod story_wrap;
 mod text_box_fit;
@@ -427,15 +430,19 @@ fn compose_paint_scale(base_scale: f32, zoom: f32) -> f32 {
 /// Bound on the undo stack (`UndoStack::new(_, UNDO_CAP)`).
 const UNDO_CAP: usize = 100;
 
-/// Issue #85 — most undo-stack entries a crash-recovery snapshot carries
-/// (the current document + up to eight undo steps).
-const SNAPSHOT_UNDO_MAX_ENTRIES: usize = 9;
+/// Issue #85 — most steps behind the current document that a crash-recovery
+/// snapshot carries.
+const SNAPSHOT_UNDO_MAX_STEPS: usize = 8;
 
-/// Issue #85 — block-serialization budget for the undo window: the number
-/// of history entries × the document's block count stays under this, so
+/// Issue #85 — block-serialization budget for the undo window: what the
+/// current document and those behind it weigh together stays under this, so
 /// a one-page document persists the full window while a 50-page document
-/// (≈ 1000 blocks) persists the current tree plus one undo step. The blocks
-/// in the cells of a table count (#1071): nine entries of a table of 15,000
+/// (≈ 1000 blocks) persists the current tree plus one undo step. What Redo
+/// brings back has as much again (issue #1428): a page keeps all of it, a long
+/// document a step or two, where a run of Ctrl+Z once left up to a hundred
+/// whole documents to write. Each document counts with its own size: a large
+/// paste that was taken back is in those in front, not in the current one. The
+/// blocks in the cells of a table count (#1071): nine entries of a table of 15,000
 /// cells were 228 MB, more than the browser's store takes. Keeps a
 /// snapshot's cost proportional to ONE document serialization for large
 /// files (the 50-page fixture encodes in ≈ 2.3 ms native / one order of
@@ -523,8 +530,8 @@ struct RestoreReport {
     /// restore clamped (`DocumentTree::repair_bounds` on the current
     /// document, the sticky and the copied format and the layout config).
     bounds_repaired: u32,
-    /// Issue #1427 — [`EngineSnapshotV1::history_cut`].
-    history_cut: bool,
+    /// Issues #1427 / #1428 — whether steps are missing, and on which side.
+    outside: steps_outside::StepsOutside,
 }
 
 /// Issue #85 — everything a recovered engine needs besides its rendering
@@ -546,10 +553,14 @@ struct EngineSnapshotV1 {
     doc_history: Vec<DocumentTree>,
     undo_cursor: u32,
     /// Issue #1427 — the session had older steps than the window holds: a
-    /// replayed Undo that finds nothing to take back took one of them back
-    /// live. Absent when the window holds them all (and in older snapshots).
+    /// replayed Undo may lead to a document that is not here
+    /// ([`steps_outside::StepsOutside`]). Absent when the window holds them all
+    /// (and in older snapshots).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     history_cut: bool,
+    /// Issue #1428 — the same for the steps Redo brings back.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    redo_cut: bool,
     selection: Option<SelectionState>,
     stashed_body_selection: Option<SelectionState>,
     active_story: StoryTarget,
@@ -14254,13 +14265,16 @@ impl Engine {
         renderer_downgrade: Option<bridge::RendererDowngrade>,
         package: Option<Vec<u8>>,
     ) -> Event {
+        use steps_outside::{Step, StepsOutside};
         self.reset_session_state();
         /* Issue #268 — whether the restored base lost its source package. */
         let mut base_package_lost = false;
         /* Issue #503 - values the restore clamped into Word's bounds. */
         let mut bounds_repaired = 0u32;
-        /* Issue #1427 — whether the session had steps in front of the base's. */
-        let mut history_cut = false;
+        /* Issues #1427 / #1428 — the steps of the session the base lacks, and
+        the one it was `left` from. */
+        let mut outside = StepsOutside::default();
+        let mut left: Option<u64> = None;
         let snapshot_restored = if snapshot.is_empty() {
             false
         } else {
@@ -14268,7 +14282,7 @@ impl Engine {
                 Ok((_, report)) => {
                     base_package_lost = report.package_lost;
                     bounds_repaired = report.bounds_repaired;
-                    history_cut = report.history_cut;
+                    outside = report.outside;
                     true
                 }
                 Err(e) => {
@@ -14312,18 +14326,28 @@ impl Engine {
             /* Replayed events are not observable: the shell rebuilds its
             mirrors (selection, a11y tree, paint dims) after recovery. */
             let meta = cmd.meta();
+            /* Issues #1427 / #1428 — a step to a document the base does not
+            hold: there is nothing to apply. */
+            let (undoes, redoes) = (!self.undo.undoes_less(), self.undo.can_redo());
+            let step = outside.step(&cmd, undoes, redoes);
+            match step {
+                Step::Inside => {}
+                /* This one takes back what there is of it, and notes where the
+                user is (#1259). */
+                Step::Out => left = self.undo.current_step(),
+                Step::Outside => continue,
+                Step::Back => {
+                    self.come_back_to(left);
+                    continue;
+                }
+            }
+            let is_step = matches!(cmd, Command::Undo | Command::Redo);
+            let step_before = self.undo.current_step();
             /* Issue #906 — a replayed layout config keeps the user zoom of
             the one it replaces, which the replay holds stashed. */
             let keeps_zoom = matches!(cmd, Command::SetLayoutConfig { .. });
             let state_before = self.replay_state_key();
             let audit_before = self.layout_audit.counts();
-            /* Issue #1427 — this Undo took a step back live that the base
-            does not hold, or not from its beginning: here it takes back
-            nothing, or less. */
-            let behind_history = history_cut
-                && !tail_replaced_document
-                && matches!(cmd, Command::Undo)
-                && self.undo.undoes_less();
             let reply = Box::pin(self.apply(cmd)).await;
             let audit = self.layout_audit.counts();
             /* Issue #503 - the replay goes through the same guards as a
@@ -14336,18 +14360,16 @@ impl Engine {
             have is counted apart: the shell reports the recovery as
             degraded. Issue #712 - a refused command is not "applied". */
             let changed = state_before != self.replay_state_key();
-            let outcome = if behind_history {
-                replay_journal::ReplayOutcome::LayoutDependent
-            } else {
-                replay_journal::classify_replay(
-                    meta,
-                    &reply,
-                    audit.effect - audit_before.effect,
-                    audit.display - audit_before.display,
-                    changed,
-                )
-            };
+            let outcome = replay_journal::classify_replay(
+                meta,
+                &reply,
+                audit.effect - audit_before.effect,
+                audit.display - audit_before.display,
+                changed,
+            );
             match outcome {
+                /* `outside` counts it. */
+                _ if step == Step::Out => {}
                 replay_journal::ReplayOutcome::Applied => applied_commands += 1,
                 replay_journal::ReplayOutcome::Refused => refused_commands += 1,
                 replay_journal::ReplayOutcome::LayoutDependent => layout_dependent_commands += 1,
@@ -14355,6 +14377,9 @@ impl Engine {
             }
             if meta.new_document && (outcome == replay_journal::ReplayOutcome::Applied || changed) {
                 tail_replaced_document = true;
+                outside.begin_anew();
+            } else if !is_step && self.undo.current_step() != step_before {
+                outside.wrote();
             }
             /* A replayed `RenderPage` re-seeds the config; keep it stashed
             so the next replayed edit does not paint without fonts. */
@@ -14366,6 +14391,9 @@ impl Engine {
             }
         }
         self.replaying = false;
+        let (returned, lost) = outside.end();
+        applied_commands += returned;
+        layout_dependent_commands += lost;
         if let Some(cfg) = stashed_cfg.as_mut() {
             if let Some(base) = pending_base_scale {
                 cfg.base_scale = base.clamp(0.5, 8.0);
@@ -14443,13 +14471,24 @@ impl Engine {
         }
     }
 
-    /// Issue #85 — undo entries (current document included) the snapshot
-    /// carries for the current document size; see
-    /// [`SNAPSHOT_UNDO_BLOCK_BUDGET`].
-    fn snapshot_undo_entries(&self) -> usize {
-        let doc = self.undo.current();
-        let blocks = doc.blocks_at_every_depth(SNAPSHOT_UNDO_BLOCK_BUDGET);
-        (SNAPSHOT_UNDO_BLOCK_BUDGET / blocks.max(1)).clamp(1, SNAPSHOT_UNDO_MAX_ENTRIES)
+    /// Issue #85 — how many steps behind the current document and in front of
+    /// it the snapshot carries; see [`SNAPSHOT_UNDO_BLOCK_BUDGET`].
+    fn snapshot_undo_window(&self) -> (usize, usize) {
+        fn fitting<'a>(docs: impl Iterator<Item = &'a DocumentTree>, mut room: usize) -> usize {
+            docs.take_while(|doc| {
+                let size = doc.written_size(room + 1);
+                let fits = size <= room;
+                room = room.saturating_sub(size);
+                fits
+            })
+            .count()
+        }
+        let budget = SNAPSHOT_UNDO_BLOCK_BUDGET;
+        let left = budget - self.undo.stored().written_size(budget);
+        (
+            fitting(self.undo.behind().take(SNAPSHOT_UNDO_MAX_STEPS), left),
+            fitting(self.undo.ahead(), budget),
+        )
     }
 
     /// Issue #85 — assemble the session state the snapshot persists.
@@ -14462,10 +14501,9 @@ impl Engine {
     /// The session, its documents whole and without the source package of the
     /// current one (issue #134: it rides once, `snapshot_apart.rs` says where).
     fn capture_session(&self) -> EngineSnapshotV1 {
-        let window = self.snapshot_undo_entries();
-        let (mut doc_history, undo_cursor) = self.undo.history_window(window);
-        let history_cut = self.undo.depth() as usize > doc_history.len();
-        let undo_carets = self.window_undo_carets(window);
+        let (behind, ahead) = self.snapshot_undo_window();
+        let (mut doc_history, undo_cursor) = self.undo.history_window(behind, ahead);
+        let undo_carets = self.window_undo_carets(behind, ahead);
         let current = doc_history.get(undo_cursor);
         if let Some(pkg) = current.and_then(|d| d.source_package.clone()) {
             for d in &mut doc_history {
@@ -14493,7 +14531,8 @@ impl Engine {
             source_package: None,
             doc_history,
             undo_cursor: undo_cursor as u32,
-            history_cut,
+            history_cut: self.undo.behind().count() > behind,
+            redo_cut: self.undo.ahead().count() > ahead,
             selection: self.selection.clone(),
             stashed_body_selection: self.stashed_body_selection.clone(),
             active_story: self.active_story.clone(),
@@ -14519,14 +14558,14 @@ impl Engine {
     }
 
     /// Issue #774 — [`EngineSnapshotV1::undo_carets`] for an undo window
-    /// of `window` entries: each entry's recorded carets, the burst kept
-    /// only on the current step and only while it is live.
-    fn window_undo_carets(&self, window: usize) -> Vec<Option<UndoCarets>> {
+    /// of `behind` and `ahead` steps: each entry's recorded carets, the burst
+    /// kept only on the current step and only while it is live.
+    fn window_undo_carets(&self, behind: usize, ahead: usize) -> Vec<Option<UndoCarets>> {
         let current = self.undo.current_step();
         let revision = self.undo.revision();
         let carets: Vec<Option<UndoCarets>> = self
             .undo
-            .history_window_steps(window)
+            .history_window_steps(behind, ahead)
             .into_iter()
             .map(|id| {
                 let mut entry = self.undo_carets.get(&id?)?.clone();
@@ -14744,7 +14783,7 @@ impl Engine {
         RestoreReport {
             package_lost,
             bounds_repaired,
-            history_cut: s.history_cut,
+            outside: steps_outside::StepsOutside::new(s.history_cut, s.redo_cut),
         }
     }
 
@@ -26306,7 +26345,7 @@ impl Engine {
     /// whole window): `snapshot_decode` asserts it right after a restore.
     /// `Err` names the entry and the first violation.
     pub fn check_history_for_fuzzing(&self) -> Result<(), String> {
-        let (entries, _) = self.undo.history_window(usize::MAX);
+        let (entries, _) = self.undo.history_window(usize::MAX, usize::MAX);
         for (i, doc) in entries.iter().enumerate() {
             let why = engine::check_text_offsets(doc)
                 .err()
@@ -36682,18 +36721,42 @@ mod snapshot_tests {
 
     #[test]
     fn undo_window_shrinks_with_document_size() {
+        /* Twenty steps of a document of `blocks` blocks, `undone` of them taken
+        back. */
+        let window = |blocks: usize, undone: usize| {
+            let mut e = engine();
+            let doc = DocumentTree::from_paragraphs((0..blocks).map(|i| i.to_string()));
+            e.undo = UndoStack::new(doc.clone(), UNDO_CAP);
+            (0..20).for_each(|_| e.undo.push(doc.clone()));
+            (0..undone).for_each(|_| assert!(e.undo.undo()));
+            e.snapshot_undo_window()
+        };
+        assert_eq!(window(3, 0), (SNAPSHOT_UNDO_MAX_STEPS, 0));
+        assert_eq!(window(1000, 0), (1, 0), "50-page doc: current + 1");
+        assert_eq!(window(5000, 0), (0, 0), "huge doc: current only");
+        /* Issue #1428 — what Redo brings back has an end as well. */
+        assert_eq!(window(3, 15), (5, 15), "a page keeps all of it");
+        assert_eq!(window(1000, 15), (1, 2));
+        assert_eq!(window(5000, 15), (0, 0));
+    }
+
+    /// Issue #1428 — the documents count with their own size: in front of a
+    /// large paste that was taken back stands a small document, and what Redo
+    /// brings back is the large one.
+    #[test]
+    fn a_large_paste_that_was_taken_back_is_not_written_for_every_step() {
         let mut e = engine();
-        assert_eq!(e.snapshot_undo_entries(), SNAPSHOT_UNDO_MAX_ENTRIES);
-        e.undo = UndoStack::new(
-            DocumentTree::from_paragraphs((0..1000).map(|i| i.to_string())),
-            UNDO_CAP,
-        );
-        assert_eq!(e.snapshot_undo_entries(), 2, "50-page doc: current + 1");
-        e.undo = UndoStack::new(
-            DocumentTree::from_paragraphs((0..5000).map(|i| i.to_string())),
-            UNDO_CAP,
-        );
-        assert_eq!(e.snapshot_undo_entries(), 1, "huge doc: current only");
+        let large = DocumentTree::from_paragraphs((0..2000).map(|i| i.to_string()));
+        e.undo = UndoStack::new(DocumentTree::from_text("a letter"), UNDO_CAP);
+        (0..30).for_each(|_| e.undo.push(large.clone()));
+        assert_eq!(e.snapshot_undo_window(), (0, 0));
+        (0..30).for_each(|_| assert!(e.undo.undo()));
+        assert_eq!(e.snapshot_undo_window(), (0, 1));
+        /* And a few paragraphs of very much text are no small document. */
+        let novel = DocumentTree::from_text(&"word ".repeat(1_000_000));
+        e.undo = UndoStack::new(novel.clone(), UNDO_CAP);
+        (0..30).for_each(|_| e.undo.push(novel.clone()));
+        assert_eq!(e.snapshot_undo_window(), (1, 0));
     }
 
     #[test]
