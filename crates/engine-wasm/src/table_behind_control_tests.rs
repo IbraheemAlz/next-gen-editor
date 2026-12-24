@@ -1,7 +1,9 @@
 //! Issue #1297 — a table inserted at the end of a control that holds text
 //! alone stands behind the control, with review mode as without it.
 
-use super::review_record_tests::{A4, check, done, open, p, parts, save, track};
+use super::review_record_tests::{
+    A4, assert_reads_the_same, done, open, p, parts, save, track, without_unused_styles,
+};
 use super::story_tab_tests::apply;
 use super::*;
 use format_docx::test_fixtures as fixtures;
@@ -69,6 +71,46 @@ fn insert(e: &mut Engine, path: &BridgeBlockPath, text: &str, part: &str) {
     done(apply(e, Command::SetSelection { range, caret }));
     let (rows, cols) = (1, 2);
     done(apply(e, Command::InsertTableAtCaret { rows, cols }));
+}
+
+/// What `e` saves, with one spelling for an empty paragraph: the one behind a
+/// new table at the end of the text is a new one, or the rest of the last one
+/// when that is recorded.
+fn saved(e: &mut Engine) -> std::collections::BTreeMap<String, String> {
+    let empty = p("");
+    let mut parts = parts(&save(e));
+    for xml in parts.values_mut() {
+        *xml = xml.replace(&empty, "<w:p/>");
+    }
+    parts
+}
+
+/// `edit` in review mode: rejected it is the document from before, accepted
+/// the one without review mode, after a reopen too.
+fn check(source: &[u8], edit: &dyn Fn(&mut Engine)) {
+    let edited = |e: &mut Engine| {
+        edit(e);
+        if e.story_active() {
+            done(apply(e, Command::ExitHeaderFooter));
+        }
+    };
+    let mut plain = open(source);
+    let before = saved(&mut plain);
+    edited(&mut plain);
+    let after = saved(&mut plain);
+    let mut e = open(source);
+    track(&mut e, true);
+    edited(&mut e);
+    track(&mut e, false);
+    let mut again = open(&save(&mut e));
+    for e in [&mut e, &mut again] {
+        done(apply(e, Command::RejectAllRevisions));
+        let rejected = without_unused_styles(saved(e), &before);
+        assert_reads_the_same(&before, &rejected, "rejected");
+        done(apply(e, Command::Undo));
+        done(apply(e, Command::AcceptAllRevisions));
+        assert_reads_the_same(&after, &saved(e), "accepted");
+    }
 }
 
 /// Is the last table of the saved `part` in a control?

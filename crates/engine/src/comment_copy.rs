@@ -15,8 +15,8 @@ use crate::content_control::hash;
 use crate::html::{HtmlTarget, PastePlace, push_attr};
 use crate::html_tags::attr;
 use crate::{
-    BlockPath, BodyFragment, CommentAnchor, CommentAnchorKind, CommentDef, CommentRange,
-    DocumentTree, LogicalPos, Paragraph, RangeTarget, SourceMarker, SourceMarkup,
+    Block, BlockPath, BodyFragment, BodyPassthrough, CommentAnchor, CommentAnchorKind, CommentDef,
+    CommentRange, DocumentTree, LogicalPos, Paragraph, RangeTarget, SourceMarker, SourceMarkup,
     for_each_paragraph_nested, mutate_paragraph_in_top,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -129,24 +129,78 @@ impl Paragraph {
     }
 }
 
-/// Whether `xml`, markup between two paragraphs, is a mark of one of `ids`.
-fn marks_one_of(xml: &[u8], ids: &HashSet<u32>) -> bool {
-    let mark = std::str::from_utf8(xml).unwrap_or_default().trim();
-    let Some(mark) = mark.strip_prefix("<w:commentRange") else {
-        return false;
-    };
-    let id = mark.split_once("w:id=\"").and_then(|(_, id)| {
-        let (id, _) = id.split_once('"')?;
-        id.trim().parse().ok()
-    });
-    !mark.contains('<') && id.is_some_and(|id| ids.contains(&id))
+/// The comment `xml`, markup between two paragraphs, is a mark of.
+fn marked_by(xml: &[u8]) -> Option<u32> {
+    let mark = std::str::from_utf8(xml).ok()?.trim();
+    let mark = mark.strip_prefix("<w:commentRange")?;
+    let (_, id) = mark.split_once("w:id=\"").filter(|_| !mark.contains('<'))?;
+    id.split_once('"')?.0.trim().parse().ok()
+}
+
+/// The marks of the comments that are asked about: in a line, and between
+/// blocks.
+struct Marks<'a>(&'a dyn Fn(u32) -> bool);
+
+impl Marks<'_> {
+    fn in_line(&self, mk: &SourceMarker) -> bool {
+        mk.comment.is_some_and(|c| (self.0)(c.id))
+    }
+
+    fn between(&self, f: &BodyFragment) -> bool {
+        match f {
+            BodyFragment::Verbatim { xml } => marked_by(xml).is_some_and(self.0),
+            _ => false,
+        }
+    }
+
+    fn are_at(&self, p: &Paragraph) -> bool {
+        let mut markers = p.source_markup.iter().flat_map(|m| &m.markers);
+        let mut around = (p.body_xml.iter()).flat_map(|b| b.before.iter().chain(&b.after));
+        markers.any(|mk| self.in_line(mk)) || around.any(|f| self.between(f))
+    }
+
+    fn drop_around(&self, block: &mut Option<Box<BodyPassthrough>>) {
+        if let Some(around) = block.as_deref_mut() {
+            around.before.retain(|f| !self.between(f));
+            around.after.retain(|f| !self.between(f));
+        }
+        if block.as_ref().is_some_and(|b| b.is_empty()) {
+            *block = None;
+        }
+    }
+
+    fn drop_at(&self, p: &mut Paragraph) {
+        if let Some(markup) = p.source_markup.as_deref_mut() {
+            markup.markers.retain(|mk| !self.in_line(mk));
+        }
+        self.drop_around(&mut p.body_xml);
+    }
+}
+
+/// `blocks` are for a file of their own, where nothing says what the comments
+/// on them are: their marks stay behind, or that file refers to comments it
+/// does not have.
+pub(crate) fn name_no_comments(blocks: &mut [Block]) {
+    let any = |_: u32| true;
+    let all = Marks(&any);
+    for block in blocks {
+        match block {
+            Block::Paragraph(p) => all.drop_at(p),
+            Block::Table(t) => {
+                all.drop_around(&mut t.body_xml);
+                for cell in t.rows.iter_mut().flat_map(|r| &mut r.cells) {
+                    name_no_comments(&mut cell.blocks);
+                }
+            }
+        }
+    }
 }
 
 impl DocumentTree {
     /// The blocks of `targets` as they stay in the page
     /// ([`Self::slice_with_hidden`]), with the names of the comments all of
     /// whose text is among them. `None`: there is no such comment.
-    pub fn slice_with_comments(&self, targets: &[RangeTarget]) -> Option<Vec<crate::Block>> {
+    pub fn slice_with_comments(&self, targets: &[RangeTarget]) -> Option<Vec<Block>> {
         let named = self.with_names_in(targets)?;
         let mut whole = named.slice(targets, named.hidden_text().shown(true));
         crate::control_copy::drop_controls_around_all(&mut whole);
@@ -311,32 +365,17 @@ impl DocumentTree {
         if ids.is_empty() {
             return;
         }
-        let of = |mk: &SourceMarker| mk.comment.is_some_and(|c| ids.contains(&c.id));
-        let between = |f: &BodyFragment| match f {
-            BodyFragment::Verbatim { xml } => marks_one_of(xml, ids),
-            _ => false,
-        };
+        let asked = |id: u32| ids.contains(&id);
+        let theirs = Marks(&asked);
         let mut marked = Vec::new();
         for_each_paragraph_nested(&self.blocks, &mut |path, p| {
-            let mut markers = p.source_markup.iter().flat_map(|m| &m.markers);
-            let mut around = (p.body_xml.iter()).flat_map(|b| b.before.iter().chain(&b.after));
-            if markers.any(of) || around.any(between) {
+            if theirs.are_at(p) {
                 marked.push(path);
             }
         });
         for path in marked {
-            let _ = mutate_paragraph_in_top(&mut self.blocks, &path, |p| {
-                if let Some(markup) = p.source_markup.as_deref_mut() {
-                    markup.markers.retain(|mk| !of(mk));
-                }
-                if let Some(around) = p.body_xml.as_deref_mut() {
-                    around.before.retain(|f| !between(f));
-                    around.after.retain(|f| !between(f));
-                }
-                if p.body_xml.as_ref().is_some_and(|b| b.is_empty()) {
-                    p.body_xml = None;
-                }
-            });
+            let drop = |p: &mut Paragraph| theirs.drop_at(p);
+            let _ = mutate_paragraph_in_top(&mut self.blocks, &path, drop);
         }
     }
 
