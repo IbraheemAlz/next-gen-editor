@@ -18,6 +18,8 @@
 
 #[cfg(test)]
 mod builtin_table_styles_tests;
+#[cfg(test)]
+mod chapter_page_tests;
 pub mod chart_edit;
 mod clipboard;
 pub mod error;

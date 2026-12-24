@@ -7,7 +7,7 @@ use crate::varied_documents::Rng;
 use engine::Block;
 
 /// Paragraphs, each in a style or in none; a field at every `{CODE|stored}`.
-fn doc_of(texts: &[(&str, String)]) -> DocumentTree {
+pub(super) fn doc_of(texts: &[(&str, String)]) -> DocumentTree {
     let blocks = texts.iter().map(|(_, t)| Block::Paragraph(with_fields(t)));
     let mut doc = DocumentTree::from_text("");
     doc.blocks = blocks.collect();
@@ -19,7 +19,7 @@ fn doc_of(texts: &[(&str, String)]) -> DocumentTree {
 }
 
 /// `doc` with `line` as the header of all its pages.
-fn under(doc: &DocumentTree, line: engine::Paragraph) -> DocumentTree {
+pub(super) fn under(doc: &DocumentTree, line: engine::Paragraph) -> DocumentTree {
     doc.with_updated_header_part("ngeHdr1317", vec![Block::Paragraph(line)])
         .set_section_hf_ref_at(
             engine::LogicalPos::new(EngineBlockPath::top(0), 0),
@@ -30,7 +30,7 @@ fn under(doc: &DocumentTree, line: engine::Paragraph) -> DocumentTree {
 }
 
 /// What the header of every page paints.
-fn heads(doc: &DocumentTree, pages: &[PageBox]) -> Vec<String> {
+pub(super) fn heads(doc: &DocumentTree, pages: &[PageBox]) -> Vec<String> {
     let of = |page: &PageBox| {
         let band = page.header.as_ref().expect("a header");
         let rid = band.source_rid.as_deref().expect("its part");
@@ -45,12 +45,12 @@ fn heads(doc: &DocumentTree, pages: &[PageBox]) -> Vec<String> {
     pages.iter().map(of).collect()
 }
 
-fn shown(doc: DocumentTree) -> Vec<String> {
+pub(super) fn shown(doc: DocumentTree) -> Vec<String> {
     let e = test_engine_with_doc(doc);
     heads(e.undo.current(), &screen(&e))
 }
 
-const BREAK: &str = "\u{000C}";
+pub(super) const BREAK: &str = "\u{000C}";
 
 /// Five pages: a preface, two chapters on one page, a page without a heading,
 /// a third chapter and another page of it.

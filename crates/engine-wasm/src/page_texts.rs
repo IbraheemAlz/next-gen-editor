@@ -1,6 +1,7 @@
 //! Issue #1317 — what a page says of itself that only the pages around it
 //! tell: the chapter it is in (`STYLEREF` in a header or a footer), its section
-//! and how many pages that has.
+//! and how many pages that has, and the number of its chapter in front of its
+//! own (issue #1194: `2-14`).
 //!
 //! The pages are finished then, so each of them is told ([`Asked::texts_of`]).
 //! One that is the last layout's has its headers laid out again only where they
@@ -18,6 +19,8 @@ use std::rc::Rc;
 struct Fields {
     /// `NUMPAGES`
     total: bool,
+    /// `PAGE`
+    page: bool,
     /// `SECTION` or `SECTIONPAGES`, and whether one of them counts pages.
     section: bool,
     section_pages: bool,
@@ -42,6 +45,7 @@ impl Fields {
         for (_, field) in p.self_updating_fields() {
             match field.keyword().as_str() {
                 "NUMPAGES" => self.total = true,
+                "PAGE" => self.page = true,
                 "SECTION" => self.section = true,
                 "SECTIONPAGES" => (self.section, self.section_pages) = (true, true),
                 _ => {}
@@ -66,6 +70,8 @@ pub(super) struct Asked {
     /// Which section it is, or how long: anywhere, and in the text or a note.
     section: bool,
     section_in_text: bool,
+    /// The text or a note says which page it is on.
+    page_in_text: bool,
     titles: Option<Rc<StyledTexts>>,
 }
 
@@ -84,18 +90,20 @@ impl Asked {
         doc.for_each_referenced_story(&mut |_, _, blocks| {
             bands.read(blocks, MAX_TEXT_BOX_LAYOUT_DEPTH);
         });
+        let last = last.and_then(|(then, last)| Some((then, last.titles.as_ref()?)));
         let titles = match last {
-            Some((then, last)) => last.titles.as_ref().and_then(|titles| {
+            Some((then, titles)) => {
                 let ends = then.blocks.common_ends(&doc.blocks);
                 titles.of_changed(doc, then.blocks.len(), ends)
-            }),
-            None => StyledTexts::of_bands(doc),
+            }
+            None => StyledTexts::of_pages(doc),
         };
         Self {
             total: text.total || bands.total,
             section_pages: text.section_pages || bands.section_pages,
             section: text.section || bands.section,
             section_in_text: text.section,
+            page_in_text: text.page,
             titles: titles.map(Rc::new),
         }
     }
@@ -108,7 +116,8 @@ impl Asked {
     /// Whether the text of a page that says `now` and said `then` may have
     /// other lines.
     pub(super) fn moves_text(&self, then: &PageTexts, now: &PageTexts) -> bool {
-        self.section_in_text && then.section != now.section
+        (self.section_in_text && then.section != now.section)
+            || (self.page_in_text && then.chapter != now.chapter)
     }
 
     /// What each of `pages` says; nothing at all when nothing is asked.
@@ -132,8 +141,8 @@ impl Asked {
             })
             .collect();
         let mut out = vec![PageTexts::default(); pages.len()];
+        let of = sections_of(sections, &blocks);
         if self.section {
-            let of = sections_of(sections, &blocks);
             for (text, &section) in out.iter_mut().zip(&of) {
                 let pages = of.iter().filter(|&&s| s == section).count();
                 text.section = Some((section as u32 + 1, pages as u32));
@@ -142,6 +151,20 @@ impl Asked {
         let Some(titles) = &self.titles else {
             return out;
         };
+        for (level, headings) in titles.chapters() {
+            let placed = placed_on(doc, headings, pages, paths, &blocks);
+            let mut in_front = None;
+            for ((text, section), placed) in out.iter_mut().zip(&of).zip(placed) {
+                let at = placed.map(|(first, _)| first).or(in_front);
+                in_front = placed.map(|(_, last)| last).or(in_front);
+                let counted = sections.get(*section).and_then(|s| s.page_num.chapter);
+                if let Some(chapter) = counted.filter(|c| c.level == level) {
+                    let number = at.and_then(|i| headings[i].number());
+                    let sign = chapter.separator.sign();
+                    text.chapter = number.map(|n| format!("{n}{sign}").into());
+                }
+            }
+        }
         let mut on: Vec<(&str, Vec<Placed>)> = Vec::new();
         for code in titles.codes() {
             let texts = titles.texts(code);
@@ -253,6 +276,9 @@ fn placed_on(
     on
 }
 
+#[cfg(test)]
+#[path = "chapter_page_tests.rs"]
+mod chapter_tests;
 #[cfg(test)]
 #[path = "page_texts_tests.rs"]
 mod tests;

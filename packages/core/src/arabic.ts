@@ -239,6 +239,8 @@ export const ARABIC: Words = {
     'Page numbering': 'ترقيم الصفحات',
     'Continue from previous section': 'متابعة من المقطع السابق',
     'First page number': 'رقم الصفحة الأولى',
+    'The number of the last Heading {n} goes in front. Where that heading has none, the page number stands alone.':
+        'يوضع رقم آخر «عنوان {n}» قبل رقم الصفحة. وإذا لم يكن للعنوان رقم، يظهر رقم الصفحة وحده.',
     'i, ii, iii, …': 'i, ii, iii, …',
     'I, II, III, …': 'I, II, III, …',
     'As in this document ({current})': 'كما في هذا المستند ({current})',

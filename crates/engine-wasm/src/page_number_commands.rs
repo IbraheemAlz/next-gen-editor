@@ -6,7 +6,7 @@
 
 use crate::lazy_nav::top_block_of;
 use crate::{
-    Engine, EnginePos, StoryTarget, bridge_to_engine_path, hf_role_to_engine,
+    Engine, EnginePos, StoryTarget, bridge_to_engine_path, captions, hf_role_to_engine,
     paragraph_base_direction, to_bridge_pos, to_engine_pos,
 };
 use bridge::{
@@ -70,7 +70,12 @@ impl Engine {
     }
 
     /// `Command::SetPageNumbering`.
-    pub(crate) fn do_set_page_numbering(&mut self, format: &str, start: Option<u32>) -> Event {
+    pub(crate) fn do_set_page_numbering(
+        &mut self,
+        format: &str,
+        start: Option<u32>,
+        chapter: Option<bridge::CaptionChapter>,
+    ) -> Event {
         let known = PageNumFormat::ALL.iter().find(|f| f.token() == format);
         let Some(&format) = known else {
             return Event::error_kind(
@@ -78,11 +83,21 @@ impl Engine {
                 "SetPageNumbering: no such number format",
             );
         };
+        if chapter.is_some_and(|c| !(1..=9).contains(&c.level)) {
+            return Event::error_kind(
+                ErrorKind::InvalidArgument,
+                "SetPageNumbering: a chapter begins with a heading of level 1 to 9",
+            );
+        }
         let scope = match self.section_scope("SetPageNumbering", None) {
             Ok(scope) => scope,
             Err(e) => return *e,
         };
-        let numbering = PageNumType { start, format };
+        let numbering = PageNumType {
+            start,
+            format,
+            chapter: chapter.map(captions::chapter_from_wire),
+        };
         let doc = self
             .undo
             .current()

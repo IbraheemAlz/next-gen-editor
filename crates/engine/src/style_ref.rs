@@ -5,8 +5,9 @@
 //!
 //! * [`StyleRef`] is what the code of such a field asks for.
 //! * [`StyledTexts`] are the texts of the body in the styles the headers and
-//!   footers ask for. Which of them stand on a page only the layout knows; what
-//!   it finds out it hands to the one evaluator as [`PageTexts`].
+//!   footers ask for, and the headings whose number the numbers of the pages
+//!   begin with (issue #1194). Which of them stand on a page only the layout
+//!   knows; what it finds out it hands to the one evaluator as [`PageTexts`].
 //! * A field in the text shows what it was last updated with, like every
 //!   reference ([`DocumentTree::updated_references`]).
 //!
@@ -308,11 +309,27 @@ struct StyledList {
     texts: Vec<StyledText>,
 }
 
-/// The texts of the body that the headers and footers ask for.
+/// The texts of the body that the headers and footers ask for, and the
+/// headings the pages are counted under.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StyledTexts {
     codes: Vec<Arc<StyleRef>>,
     lists: Vec<StyledList>,
+    /// Those headings, by their level.
+    chapters: Vec<(u8, StyledList)>,
+}
+
+/// The levels of the headings the chapters of `doc` begin with, in the sections
+/// that count their pages in chapters.
+fn chapter_levels(doc: &DocumentTree) -> Vec<u8> {
+    let ends = doc.blocks.iter().filter_map(Block::as_paragraph);
+    let ends = ends.filter_map(|p| Some(p.section_end.as_ref()?.page_num));
+    let all = ends.chain([doc.body_section.page_num]);
+    let levels = all.filter_map(|n| Some(n.chapter?.level));
+    let mut out: Vec<u8> = levels.filter(|n| (1..=9).contains(n)).collect();
+    crate::sort::natural(&mut out);
+    out.dedup();
+    out
 }
 
 /// The `STYLEREF` codes of the headers and footers and of the text boxes in
@@ -340,11 +357,19 @@ fn band_codes(doc: &DocumentTree) -> Vec<StyleRef> {
 }
 
 impl StyledTexts {
-    /// `None` when no header or footer of `doc` asks for any.
-    pub fn of_bands(doc: &DocumentTree) -> Option<Self> {
+    /// `None` when no page of `doc` asks for any.
+    pub fn of_pages(doc: &DocumentTree) -> Option<Self> {
+        let chapters = chapter_levels(doc).into_iter().filter_map(|level| {
+            let style = level.to_string();
+            let mut ids = StyleIds::named(doc, &style)?;
+            /* A few words in its character half are no heading. */
+            ids.character.clear();
+            Some((level, StyledList::read(doc, style, ids)))
+        });
         let mut out = Self {
             codes: Vec::new(),
             lists: Vec::new(),
+            chapters: chapters.collect(),
         };
         for code in band_codes(doc) {
             /* Where a header is, it is above everything. */
@@ -355,19 +380,16 @@ impl StyledTexts {
                 let Some(ids) = StyleIds::named(doc, &code.style) else {
                     continue;
                 };
-                let texts = ids.read_blocks(doc, 0..doc.blocks.len());
-                out.lists.push(StyledList {
-                    style: code.style.clone(),
-                    ids,
-                    texts,
-                });
+                let list = StyledList::read(doc, code.style.clone(), ids);
+                out.lists.push(list);
             }
             out.codes.push(Arc::new(code));
         }
-        (!out.codes.is_empty()).then_some(out)
+        let any = !out.codes.is_empty() || !out.chapters.is_empty();
+        any.then_some(out)
     }
 
-    /// [`Self::of_bands`] of `doc`, which differs from the document these are
+    /// [`Self::of_pages`] of `doc`, which differs from the document these are
     /// of in its blocks alone: the first `front` and the last `back` are the
     /// same, and are not read again.
     pub fn of_changed(
@@ -383,14 +405,16 @@ impl StyledTexts {
                 StyledPart::FullNumber | StyledPart::RelativeNumber
             )
         };
-        if self.codes.iter().any(far) {
-            return Self::of_bands(doc);
+        let levels = self.chapters.iter().map(|(level, _)| *level);
+        if self.codes.iter().any(far) || !levels.eq(chapter_levels(doc)) {
+            return Self::of_pages(doc);
         }
         let now = doc.blocks.len();
         let front = front.min(blocks_then).min(now);
         let back = back.min(blocks_then - front).min(now - front);
         let mut out = self.clone();
-        for list in &mut out.lists {
+        let chapters = out.chapters.iter_mut().map(|(_, list)| list);
+        for list in out.lists.iter_mut().chain(chapters) {
             let top = |t: &StyledText| t.path.top_block_index() as usize;
             let behind = list.texts.partition_point(|t| top(t) < blocks_then - back);
             let mut tail = list.texts.split_off(behind);
@@ -409,6 +433,14 @@ impl StyledTexts {
 
     fn list(&self, code: &StyleRef) -> Option<&StyledList> {
         self.lists.iter().find(|l| l.style == code.style)
+    }
+
+    /// The headings the pages are counted under, by their level, in the order
+    /// of the document.
+    pub fn chapters(&self) -> impl Iterator<Item = (u8, &[StyledText])> {
+        self.chapters
+            .iter()
+            .map(|(level, list)| (*level, &list.texts[..]))
     }
 
     pub fn codes(&self) -> &[Arc<StyleRef>] {
@@ -436,7 +468,20 @@ impl StyledTexts {
     }
 }
 
+impl StyledList {
+    fn read(doc: &DocumentTree, style: String, ids: StyleIds) -> Self {
+        let texts = ids.read_blocks(doc, 0..doc.blocks.len());
+        Self { style, ids, texts }
+    }
+}
+
 impl StyledText {
+    /// The numerals of the number it has.
+    pub fn number(&self) -> Option<String> {
+        let own = self.item.as_ref()?;
+        Some(spelled_number(&[own], &[], true, true))
+    }
+
     fn move_to(&mut self, top: u32) {
         for path in [
             Some(&mut self.path),

@@ -5159,9 +5159,10 @@ fn mint_root(part: Vec<u8>) -> Vec<u8> {
     crate::schema::family::root_tag_to_family(part, WRITE_FAMILY.with(|f| f.get()))
 }
 
-/// Audit gap A.M11 — emit `<w:pgNumType w:start w:fmt/>`. Skips entirely
-/// when both fields are at their defaults (no `start` override, decimal
-/// format) to keep the trailing sectPr lean for plain documents.
+/// Audit gap A.M11 — emit `<w:pgNumType w:start w:fmt/>`, with the chapter in
+/// front of the number (issue #1194). Skips entirely when all of it is at its
+/// defaults (no `start` override, decimal format) to keep the trailing sectPr
+/// lean for plain documents.
 fn emit_pg_num_type(p: engine::PageNumType, out: &mut String) {
     if p == engine::PageNumType::default() {
         return;
@@ -5172,6 +5173,12 @@ fn emit_pg_num_type(p: engine::PageNumType, out: &mut String) {
     }
     if p.format != engine::PageNumFormat::Decimal {
         out.push_str(&format!(" w:fmt=\"{}\"", p.format.token()));
+    }
+    if let Some(engine::InChapter { level, separator }) = p.chapter {
+        out.push_str(&format!(" w:chapStyle=\"{level}\""));
+        if separator != engine::ChapterSeparator::Hyphen {
+            out.push_str(&format!(" w:chapSep=\"{}\"", separator.token()));
+        }
     }
     out.push_str("/>");
 }

@@ -167,7 +167,7 @@ fn the_headers_say_what_is_asked_and_the_texts_are_found_once() {
         "STYLEREF \"Nobody's\"",
     ];
     let doc = with_header(numbered_chapters(), &codes);
-    let texts = StyledTexts::of_bands(&doc).expect("a header asks");
+    let texts = StyledTexts::of_pages(&doc).expect("a header asks");
     assert_eq!(texts.codes().len(), 3, "an unknown style is not answered");
     let first = code("STYLEREF 1");
     let found = |c: &StyleRef| {
@@ -181,13 +181,13 @@ fn the_headers_say_what_is_asked_and_the_texts_are_found_once() {
         ["Chapter 1:", "Chapter 2:", "Chapter 3:", "0"]
     );
     assert_eq!(&*texts.value(&first, None, &doc), NO_TEXT);
-    assert!(StyledTexts::of_bands(&numbered_chapters()).is_none());
+    assert!(StyledTexts::of_pages(&numbered_chapters()).is_none());
 }
 
 #[test]
 fn a_changed_document_is_read_where_it_changed() {
     let doc = with_header(numbered_chapters(), &["STYLEREF 1", "STYLEREF 2 \\n"]);
-    let then = StyledTexts::of_bands(&doc).expect("a header asks");
+    let then = StyledTexts::of_pages(&doc).expect("a header asks");
     let edits = [
         doc.insert_text(at(1, 0), "Chapter "),
         doc.insert_text(at(5, 0), "text "),
@@ -207,7 +207,7 @@ fn a_changed_document_is_read_where_it_changed() {
         let back = a.iter_shared().rev().zip(b.iter_shared().rev());
         let ends = (front.count(), back.take_while(same).count());
         let made = then.of_changed(now, a.len(), ends);
-        assert_eq!(made, StyledTexts::of_bands(now), "edit {i}, {ends:?}");
+        assert_eq!(made, StyledTexts::of_pages(now), "edit {i}, {ends:?}");
     }
 }
 
@@ -236,7 +236,7 @@ fn words_in_a_character_style_are_texts_of_their_own() {
             .expect("a paragraph");
     }
     let doc = with_header(doc, &["STYLEREF \"Dictionary Entry\""]);
-    let texts = StyledTexts::of_bands(&doc).expect("a header asks");
+    let texts = StyledTexts::of_pages(&doc).expect("a header asks");
     let asked = code("STYLEREF \"Dictionary Entry\"");
     let found: Vec<_> = texts
         .texts(&asked)

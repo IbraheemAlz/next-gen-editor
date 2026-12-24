@@ -379,9 +379,17 @@ impl Writer<'_> {
             7200 + 800 * self.rng.below(4),
             700 + 200 * self.rng.below(3),
         );
-        if self.rng.chance(20) {
-            let _ = write!(out, r#"<w:pgNumType w:start="{}"/>"#, 1 + self.rng.below(9));
-        }
+        /* Issue #1194 — a chapter in front of the number; every other part of
+        the document stays the one of its seed. */
+        let chapter = match Rng::new(self.rng.0).chance(30) {
+            true => r#" w:chapStyle="1" w:chapSep="colon""#,
+            false => "",
+        };
+        let start = match self.rng.chance(20) {
+            true => format!(r#" w:start="{}""#, 1 + self.rng.below(9)),
+            false => String::new(),
+        };
+        let _ = write!(out, "<w:pgNumType{start}{chapter}/>");
         if self.rng.chance(15) {
             let restart = *self.rng.pick(&["newPage", "newSection", "continuous"]);
             let _ = write!(out, r#"<w:lnNumType w:countBy="1" w:restart="{restart}"/>"#);

@@ -628,8 +628,9 @@ export interface EditorCommands {
     removePageNumbers(): Promise<Event>;
     /** Issue #1050 — how the caret's section counts its pages: a `w:fmt`
      *  value and the first number; without one the count goes on from the
-     *  section in front. */
-    setPageNumbering(format: string, startAt?: number): Promise<Event>;
+     *  section in front. Issue #1194 — with `chapter` the number of the page's
+     *  chapter stands in front: "2-14". */
+    setPageNumbering(format: string, startAt?: number, chapter?: CaptionChapter): Promise<Event>;
     /** Issue #1339 — how the footnotes (or the endnotes) are numbered: in the
      *  sections of the selection, or in the whole document. */
     setNoteNumbering(
@@ -1502,8 +1503,8 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
         insertPageNumbers: (area, place, with_count) =>
             dispatch({ type: 'INSERT_PAGE_NUMBERS', area, place, with_count }),
         removePageNumbers: () => dispatch({ type: 'REMOVE_PAGE_NUMBERS' }),
-        setPageNumbering: (format, start_at) =>
-            dispatch({ type: 'SET_PAGE_NUMBERING', format, start_at }),
+        setPageNumbering: (format, start_at, chapter) =>
+            dispatch({ type: 'SET_PAGE_NUMBERING', format, start_at, chapter }),
         setNoteNumbering: (notes, numbering, whole_document) =>
             dispatch({
                 type: 'SET_NOTE_NUMBERING',

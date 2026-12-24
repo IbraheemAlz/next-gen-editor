@@ -1954,6 +1954,11 @@ pub enum Command {
     SetPageNumbering {
         format: String,
         start_at: Option<u32>,
+        /// Issue #1194 — the number of the page's chapter in front of its own:
+        /// "2-14". Absent: the page's alone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        chapter: Option<CaptionChapter>,
     },
     /// Issue #853 — crop, turn and mirror the picture anchored at `(path,
     /// at)`, addressed as [`Command::ResizeImage`] does. `size` and `offset`
@@ -2405,7 +2410,8 @@ pub enum ReferenceContent {
     NoteMark,
 }
 
-/// Issue #1035 — the number of the chapter in front of a caption's own.
+/// Issue #1035 — the number of the chapter in front of a caption's own; issue
+/// #1194 — of a page's.
 #[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub struct CaptionChapter {
