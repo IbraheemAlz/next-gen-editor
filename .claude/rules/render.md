@@ -421,10 +421,12 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   drains them BEFORE each reply
   (`Event::MissingGlyphs`, each character once per document and set of
   loaded faces: `LoadFont` starts over) and `createFontRegistry` fetches the
-  first face left to ask that declares each (`planOnDemand`), then sends one
-  `REQUEST_PAINT`; the worker re-broadcasts the selection after it. A face is
-  asked for once per engine (`reset()` on recovery), so nothing loops; one
-  that cannot be fetched passes its characters on to the next.
+  first face left to ask that declares each (`planOnDemand`) and sends a
+  `REQUEST_PAINT` as each arrives (ticks do not wait for 10 MB of emoji); the
+  worker re-broadcasts the selection after it. A face is asked for once per
+  engine (`reset()` on recovery), so nothing loops; one that cannot be fetched
+  (an error, or a minute without a byte: `fetchFace.ts`) passes its characters
+  on to the next.
   `registry.settled()` is what an export awaits (the face for formulas is one
   of its loads). While faces for text are still arriving (boot, a recovery)
   no other face is fetched: the next one to arrive may have the character, and

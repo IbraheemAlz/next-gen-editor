@@ -526,6 +526,17 @@ fn color_to_hex(c: [u8; 4]) -> String {
 
 fn emit_inline_object(obj: &InlineObject, media: &Media<'_>, out: &mut String) {
     match &obj.kind {
+        /* Issue #856 — a drawing is no picture with bytes; the texts in its
+        shapes are what a page of text can show of it. */
+        InlineKind::Image { .. } if obj.stories().next().is_some() => {
+            for story in obj.stories() {
+                out.push_str(
+                    "<aside style=\"display:inline-block;vertical-align:top;border:1px solid #000;padding:4px\">",
+                );
+                emit_blocks(&story.body, media, out);
+                out.push_str("</aside>");
+            }
+        }
         /* Issue #188 — the blob lives under the part-resolved media key;
         `rel_id` is only part-local. */
         InlineKind::Image {

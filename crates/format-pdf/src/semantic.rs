@@ -428,7 +428,7 @@ impl AnnotPlan {
     }
 }
 
-/// Issue #360 — a hyperlink target as a PDF `/URI` byte string: every byte
+/// Issue #360: a hyperlink target as a PDF `/URI` byte string, every byte
 /// outside printable ASCII percent-encoded (ISO 32000-1 §12.6.4.7: a URI is
 /// 7-bit ASCII). `None` for an address the editor does not open either
 /// ([`engine::openable_url`], the one rule): a script (PDF/A forbids

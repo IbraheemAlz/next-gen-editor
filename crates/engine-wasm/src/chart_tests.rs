@@ -435,6 +435,10 @@ fn hostile_sizes_and_numbers_paint_something_finite() {
                 &format!("<c:crossAx val=\"1\"/><c:majorUnit val=\"{unit}\"/>"),
             ));
         }
+        /* A point behind the exponent used to stop the engine. */
+        for format in ["0E+0.0", "E-.", "[", ";;;"] {
+            let _ = drawn(&part.replace("General", format));
+        }
     }
 }
 

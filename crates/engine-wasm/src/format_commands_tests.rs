@@ -575,7 +575,7 @@ fn a_removed_highlight_leaves_no_black_bar() {
     let (shown, html, xml) = highlight(&mut e, [255, 255, 0, 255]);
     assert!(shown.is_some() && html.contains("background-color") && xml.contains("FFFF00"));
     let (shown, html, xml) = highlight(&mut e, [0, 0, 0, 0]);
-    assert_eq!(shown, None);
+    assert!(shown.is_none());
     assert!(!html.contains("background-color"), "{html}");
     assert!(!xml.contains(r#"w:fill="000000""#), "{xml}");
     assert!(xml.contains(r#"w:fill="auto""#), "{xml}");

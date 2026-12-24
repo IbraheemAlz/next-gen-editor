@@ -271,40 +271,52 @@ fn a_table_inserted_in_a_header_has_lines_and_is_saved_with_them() {
 /// Issue #809 — a table in a header has the width of the header, not of a
 /// default A4 page: when it is inserted, and when a command measures it.
 /// (A table as wide as a landscape page lost a third of its width to "Fixed
-/// column width".)
+/// column width".) So the same commands give the same columns as in the body.
 #[test]
 fn a_header_table_is_as_wide_as_its_landscape_page() {
     let mut doc = DocumentTree::from_text("body");
     let page = &mut doc.body_section.geometry;
     (page.width, page.height) = (page.height, page.width);
     let room = (page.content_width() * 20.0) as i32;
-    let mut e = decor_engine(&format_docx::save_docx(&doc).expect("save"));
-    enter_header(&mut e);
-    run(&mut e, Command::InsertTableAtCaret { rows: 1, cols: 3 });
-    let width = |e: &Engine| {
-        first_table(e.undo.current().headers.values().flatten())
-            .grid
-            .iter()
-            .sum::<i32>()
-    };
-    assert!((width(&e) - room).abs() <= 1, "{} of {room}", width(&e));
-    for mode in [bridge::TableAutoFit::Window, bridge::TableAutoFit::Fixed] {
-        let table_path = report(&mut e).table_path;
-        let before = depth(&e);
-        run(
-            &mut e,
-            Command::AutoFitTable {
-                table_path,
-                mode,
-                measured: Vec::new(),
-            },
-        );
-        assert_eq!(depth(&e), before + 1, "{mode:?}");
-        assert!(
-            (width(&e) - room).abs() <= 3,
-            "{mode:?}: {} of {room}",
-            width(&e)
-        );
+    let bytes = format_docx::save_docx(&doc).expect("save");
+    let [body, header] = [false, true].map(|in_header| {
+        let mut e = decor_engine(&bytes);
+        if in_header {
+            enter_header(&mut e);
+        } else {
+            select(&mut e, bpos_top(0, 0), bpos_top(0, 0));
+        }
+        let columns = |e: &Engine| {
+            let doc = e.undo.current();
+            if in_header {
+                first_table(doc.headers.values().flatten()).grid
+            } else {
+                first_table(doc.blocks.iter()).grid
+            }
+        };
+        run(&mut e, Command::InsertTableAtCaret { rows: 1, cols: 3 });
+        let mut seen = vec![columns(&e)];
+        for mode in [bridge::TableAutoFit::Window, bridge::TableAutoFit::Fixed] {
+            let table_path = report(&mut e).table_path;
+            let before = depth(&e);
+            run(
+                &mut e,
+                Command::AutoFitTable {
+                    table_path,
+                    mode,
+                    measured: Vec::new(),
+                },
+            );
+            assert_eq!(depth(&e), before + 1, "{mode:?}");
+            seen.push(columns(&e));
+        }
+        seen
+    });
+    assert_eq!(header, body);
+    for grid in body {
+        /* Fixed: the outer lines (half a point) stand inside the room. */
+        let width: i32 = grid.iter().sum();
+        assert!((width - room).abs() <= 12, "{width} of {room}");
     }
 }
 
@@ -595,7 +607,10 @@ fn stated_widths_decide_an_autofit_table() {
         },
     );
     let wide = report(&mut e).width_shown_pt.unwrap();
-    assert!((wide - 451.3).abs() < 0.5, "the text width: {wide}");
+    /* The table's outer lines stand at the margins, so its columns share
+    the text width less half a line at each side: Word's own A4 table is
+    9016 twips wide in 9026 (issue #875). */
+    assert!((wide - 450.8).abs() < 0.1, "the text width: {wide}");
     run(
         &mut e,
         Command::SetTableProperties {

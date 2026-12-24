@@ -13975,7 +13975,7 @@ fn push_paragraph_plain(p: &Paragraph, out: &mut String) {
             out.push_str(&p.displayed_slice(cursor, at));
         }
         match &obj.kind {
-            InlineKind::Image { .. } => out.push_str("[image]"),
+            InlineKind::Image { .. } if obj.stories().next().is_none() => out.push_str("[image]"),
             /* Issue #80 — numbers are derived at layout time
             (`DocumentTree::note_markers`), so the flat placeholder
             names the kind only. */
@@ -13983,9 +13983,10 @@ fn push_paragraph_plain(p: &Paragraph, out: &mut String) {
             InlineKind::EndnoteRef { .. } => out.push_str("[endnote]"),
             InlineKind::NoteSelfRef { .. } => {}
             /* Issue #83 — the story flattens inline, one line per
-            paragraph, so a copy never loses text-box content. */
-            InlineKind::TextBox { story, .. } => {
-                for (i, b) in story.body.iter().enumerate() {
+            paragraph, so a copy never loses text-box content; so do the
+            texts of a drawing (#856). */
+            InlineKind::TextBox { .. } | InlineKind::Image { .. } => {
+                for (i, b) in obj.stories().flat_map(|s| &s.body).enumerate() {
                     if let Block::Paragraph(sp) = b {
                         if i > 0 {
                             out.push('\n');

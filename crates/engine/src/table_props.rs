@@ -159,6 +159,14 @@ pub(crate) fn row_states_widths(row: &TableRow) -> bool {
         .any(|c| matches!(c.props.width, Some(CellWidth::Dxa(_))))
 }
 
+/// Issue #986 — whether `row` begins further in (`<w:gridBefore>`, not in
+/// the model): it stands on other columns than its cells are counted on, so
+/// a width edit leaves the widths it states.
+fn begins_further_in(row: &TableRow) -> bool {
+    let kept = GrabBag::fragments_of(&row.props.grab_bag);
+    kept.iter().any(|f| f.starts_with(b"<w:gridBefore"))
+}
+
 fn set<T: PartialEq>(slot: &mut T, value: T, changed: &mut bool) {
     if *slot != value {
         *slot = value;
@@ -171,11 +179,7 @@ impl Table {
     fn state_grid_widths(&mut self, changed: &mut bool) {
         let grid = &self.grid;
         for row in &mut self.rows {
-            /* Issue #986 — a row that begins further in (`<w:gridBefore>`,
-            not in the model) stands on other columns than its cells are
-            counted on: the widths it states are right. */
-            let kept = GrabBag::fragments_of(&row.props.grab_bag);
-            if kept.iter().any(|f| f.starts_with(b"<w:gridBefore")) {
+            if begins_further_in(row) {
                 continue;
             }
             for i in 0..row.cells.len() {
@@ -287,8 +291,12 @@ impl Table {
         let grid = &self.grid;
         for row in &mut self.rows {
             let extents: Vec<(usize, usize, usize)> = row_extents(row).collect();
+            let further_in = begins_further_in(row);
             for (i, start, span) in extents {
                 if start > to || start + span <= from {
+                    if further_in {
+                        continue;
+                    }
                     let was = row.cells[i].props.width;
                     restate_cell_width(grid, row, i);
                     *changed |= row.cells[i].props.width != was;
@@ -552,7 +560,7 @@ impl DocumentTree {
             let even = even_columns(total, to + 1 - from);
             t.grid[from..=to].copy_from_slice(&even);
             let grid = &t.grid;
-            for row in &mut t.rows {
+            for row in t.rows.iter_mut().filter(|r| !begins_further_in(r)) {
                 let extents: Vec<(usize, usize, usize)> = row_extents(row).collect();
                 for (i, start, span) in extents {
                     if start <= to && start + span > from {

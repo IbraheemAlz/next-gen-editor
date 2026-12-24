@@ -5,7 +5,7 @@
 //! line.
 
 use crate::{Engine, StoryTarget, full_page_rect, to_bridge_pos, to_engine_pos};
-use bridge::{BridgeLogicalPos, Event};
+use bridge::{Event, LogicalPos as BridgeLogicalPos};
 use engine::DocumentTree;
 use engine::horizontal_line::HorizontalLine;
 use engine::watermark::{Watermark, WatermarkRef, as_watermark};

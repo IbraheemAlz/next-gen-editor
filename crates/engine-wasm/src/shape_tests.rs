@@ -339,6 +339,56 @@ fn the_pdf_draws_the_shapes() {
     }
 }
 
+/// The texts of a group with several text boxes cannot be typed into yet
+/// (#940), but they are text: a screen reader and the exports have them all.
+#[test]
+fn the_texts_of_a_group_are_read_and_exported() {
+    let shape = |t: &str| {
+        format!(
+            "<wps:wsp><wps:spPr><a:prstGeom prst=\"rect\"/></wps:spPr><wps:txbx><w:txbxContent>\
+             <w:p><w:r><w:t>{t}</w:t></w:r></w:p></w:txbxContent></wps:txbx></wps:wsp>"
+        )
+    };
+    let body = format!(
+        "<w:p><w:r><w:drawing><wp:inline><wp:extent cx=\"1000000\" cy=\"500000\"/>\
+         <wp:docPr id=\"1\" name=\"Chart of the office\"/><a:graphic><a:graphicData uri=\"g\"><wpg:wgp>\
+         <wpg:grpSpPr/>{}{}</wpg:wgp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>",
+        shape("Director"),
+        shape("Sales")
+    );
+    let e = open(&docx_of(&document(&body), &[], &[]));
+    let regions: Vec<(String, Option<String>, String)> = e
+        .build_a11y_nodes()
+        .iter()
+        .filter_map(|n| match n {
+            bridge::A11yNode::TextBox(b) => {
+                let text = b.nodes.iter().filter_map(|n| match n {
+                    bridge::A11yNode::Paragraph(p) => Some(p.runs.iter().map(|r| r.text.as_str())),
+                    _ => None,
+                });
+                Some((b.id.clone(), b.name.clone(), text.flatten().collect()))
+            }
+            _ => None,
+        })
+        .collect();
+    let name = Some("Chart of the office".to_string());
+    assert_eq!(
+        regions,
+        [
+            ("0@0".to_string(), name.clone(), "Director".to_string()),
+            ("0@0.1".to_string(), name, "Sales".to_string()),
+        ]
+    );
+    let doc = e.undo.current();
+    assert!(doc.to_plain_text().contains("Director\nSales"));
+    let html = format_html::to_html(doc);
+    assert!(
+        html.contains("Director") && html.contains("Sales"),
+        "{html}"
+    );
+    assert!(!html.contains("cid:"), "{html}");
+}
+
 /// One red shape of `cx` x `cy` EMU turned by `rot`, in line with the text;
 /// with `text` (it may be empty) it is a text box.
 fn turned_shape(preset: &str, rot: i64, (cx, cy): (i64, i64), text: Option<&str>) -> String {

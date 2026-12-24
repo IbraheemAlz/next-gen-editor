@@ -432,16 +432,13 @@ fn a_wide_brace_stands_as_close_as_a_narrow_one() {
     let gap = |content: &str, parts: std::ops::Range<usize>| {
         let xml = omml::group('⏞', "top", &omml::run(content));
         let b = set_in(fonts, &omml::inline(&xml), 0.0);
-        let sign = b.runs.iter().find(|r| r.glyphs[0].ch == Some('⏞'));
-        let sign = sign.expect("the brace");
-        assert!(parts.contains(&sign.glyphs.len()), "{sign:?}");
-        let ink = |g: &MathGlyph| g.y + font.glyph_extents(g.id).descent * sign.px_size;
-        let bottom = sign.glyphs.iter().map(ink).fold(f32::MIN, f32::max);
-        let x = glyphs(&b)
-            .find(|(r, _)| !std::ptr::eq(*r, sign))
-            .expect("x")
-            .1;
-        x.y - font.glyph_extents(x.id).ascent * PX - bottom
+        let all: Vec<_> = glyphs(&b).map(|(_, g)| *g).collect();
+        let sign = all.iter().position(|g| g.ch == Some('⏞'));
+        let (letters, sign) = all.split_at(sign.expect("the brace"));
+        assert!(parts.contains(&sign.len()), "{sign:?}");
+        let ink = |g: &MathGlyph| g.y + font.glyph_extents(g.id).descent * PX;
+        let bottom = sign.iter().map(ink).fold(f32::MIN, f32::max);
+        letters[0].y - font.glyph_extents(letters[0].id).ascent * PX - bottom
     };
     let (narrow, wide) = (gap("x", 1..2), gap(&"x".repeat(14), 3..99));
     assert!((narrow - wide).abs() < 0.01 * PX, "{narrow} and {wide}");

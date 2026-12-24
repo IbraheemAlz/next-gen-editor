@@ -1,5 +1,5 @@
 /* Issues #861 / #763 - which face is fetched for a character no loaded face
- * draws, and that the registry fetches each once, repaints once and tells a
+ * draws, and that the registry fetches each once, repaints with it and tells a
  * PDF export when it is done. */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createEffect, createRoot } from 'solid-js';

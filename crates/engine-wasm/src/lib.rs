@@ -10985,7 +10985,8 @@ fn in_ranges(ranges: &[(u32, u32)], at: u32) -> bool {
 }
 
 /// Issue #165 — the text-box regions anchored in paragraph `p`, outside
-/// its `hidden` ranges (issue #857).
+/// its `hidden` ranges (issue #857); a drawing with several texts (#856) has
+/// one for each of them.
 fn push_a11y_text_boxes(
     out: &mut Vec<A11yNode>,
     p: &engine::Paragraph,
@@ -10997,19 +10998,20 @@ fn push_a11y_text_boxes(
     if scope.depth >= MAX_TEXT_BOX_LAYOUT_DEPTH {
         return;
     }
-    let mut boxes: Vec<&engine::InlineObject> = p
+    let mut boxes: Vec<(&engine::InlineObject, usize, &engine::TextBoxStory)> = p
         .inline_objects
         .iter()
-        .filter(|io| matches!(io.kind, engine::InlineKind::TextBox { .. }))
         .filter(|io| !in_ranges(hidden, io.at))
+        .flat_map(|io| io.stories().enumerate().map(move |(i, s)| (io, i, s)))
         .collect();
-    boxes.sort_by_key(|io| io.at);
-    for io in boxes {
-        let engine::InlineKind::TextBox { story, .. } = &io.kind else {
-            continue;
-        };
-        let (name, description) = io.text_box_label().unwrap_or((None, None));
-        let id = format!("{}{path}@{}", scope.id_prefix, io.at);
+    boxes.sort_by_key(|(io, i, _)| (io.at, *i));
+    for (io, i, story) in boxes {
+        let label = io.text_box_label().or_else(|| io.image_label());
+        let (name, description) = label.unwrap_or((None, None));
+        let mut id = format!("{}{path}@{}", scope.id_prefix, io.at);
+        if i > 0 {
+            id.push_str(&format!(".{i}"));
+        }
         let inner_prefix = format!("{id}/");
         let nodes = build_a11y_nodes_of(
             &story.body,
@@ -21001,13 +21003,15 @@ impl Engine {
     /// after it.
     fn do_insert_text_interactive(&mut self, at: BridgeLogicalPos, text: String) -> Event {
         let in_story = self.story_active();
+        let story_tree;
         let doc = if in_story {
             let Some(tree) = self.story_doc() else {
                 return self.story_vanished();
             };
-            tree
+            story_tree = tree;
+            &story_tree
         } else {
-            self.undo.current().clone()
+            self.undo.current()
         };
         let (start, end) = match self.selection.clone() {
             Some(s) => ordered(s.anchor, s.caret),
@@ -21015,12 +21019,12 @@ impl Engine {
             exists, so it follows selection semantics: clamp into the
             addressed document (path fallback + char-boundary snap). */
             None => {
-                let at = clamp_pos(&doc, at);
+                let at = clamp_pos(doc, at);
                 (at.clone(), at)
             }
         };
         let armed = self.pending_format.clone();
-        let (new_doc, start) = match self.typed_over(&doc, &start, end, &text, armed) {
+        let (new_doc, start) = match self.typed_over(doc, &start, end, &text, armed) {
             Ok(typed) => typed,
             Err(e) => return *e,
         };
@@ -21107,16 +21111,17 @@ impl Engine {
             return None;
         }
         let story = c.origin.story.part();
-        let tree = match &story {
-            Some(part) => doc.story_tree(part)?,
-            None => doc.clone(),
+        let story_tree = story.as_ref().map(|part| doc.story_tree(part));
+        let tree = match &story_tree {
+            Some(tree) => tree.as_ref()?,
+            None => doc,
         };
-        let at = clamp_pos(&tree, c.at.clone());
+        let at = clamp_pos(tree, c.at.clone());
         let mut end = c.at.clone();
         end.offset = c.replaces.map_or(end.offset, |r| r.end);
-        let end = clamp_pos(&tree, end);
+        let end = clamp_pos(tree, end);
         let armed = c.origin.pending.clone();
-        let (shown, start) = self.typed_over(&tree, &at, end, &c.text, armed).ok()?;
+        let (shown, start) = self.typed_over(tree, &at, end, &c.text, armed).ok()?;
         /* It shows even where the commit hides it: nobody can compose what
         they do not see. */
         let look = SpanStyle {
