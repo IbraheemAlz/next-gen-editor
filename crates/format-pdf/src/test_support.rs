@@ -179,9 +179,9 @@ enum Tok {
     DictClose,
     /// A number, an operator or an array bracket.
     Word(Vec<u8>),
-    /// A whole dictionary operand, reduced to its `/ActualText` (built by
-    /// [`stream_pieces`], never by [`tokens`]).
-    Dict(Option<Vec<u8>>),
+    /// A whole dictionary operand, reduced to its `/ActualText` and its
+    /// `/MCID` (built by [`stream_pieces`], never by [`tokens`]).
+    Dict(Option<Vec<u8>>, Option<i32>),
 }
 
 fn is_delimiter(b: u8) -> bool {
@@ -325,6 +325,277 @@ pub fn extracted_text(pdf: &[u8]) -> Vec<String> {
         .collect()
 }
 
+/// Issue #1321 — the text of each marked sequence of a page's content, by its
+/// MCID, as it stands in the file.
+fn marked_text(content: &[u8], cmaps: &[BTreeMap<u16, String>]) -> BTreeMap<i32, String> {
+    let mut out: BTreeMap<i32, String> = BTreeMap::new();
+    for (mcid, piece) in marked_pieces(content, cmaps) {
+        if let Some(mcid) = mcid {
+            out.entry(mcid).or_default().push_str(&piece);
+        }
+    }
+    out
+}
+
+/// The content of the stream object `n`, inflated.
+fn stream_object(pdf: &[u8], n: i32) -> Vec<u8> {
+    let head = format!("\n{n} 0 obj\n");
+    let at = find(pdf, head.as_bytes()).expect("the stream");
+    let from = at + find(&pdf[at..], b"stream\n").expect("its data") + 7;
+    let to = from + find(&pdf[from..], b"\nendstream").expect("its end");
+    let mut out = Vec::new();
+    let mut inflate = flate2::read::ZlibDecoder::new(&pdf[from..to]);
+    inflate.read_to_end(&mut out).expect("a deflated stream");
+    out
+}
+
+/// A value of a PDF file, as far as [`structure_tree`] needs it.
+#[derive(Debug, Clone)]
+enum Value {
+    Str(Vec<u8>),
+    Name(Vec<u8>),
+    Num(i32),
+    Ref(i32),
+    Array(Vec<Value>),
+    Dict(BTreeMap<Vec<u8>, Value>),
+    Other,
+}
+
+impl Value {
+    fn key(&self, key: &str) -> Option<&Value> {
+        match self {
+            Value::Dict(d) => d.get(key.as_bytes()),
+            _ => None,
+        }
+    }
+
+    fn number(&self) -> Option<i32> {
+        match self {
+            Value::Num(n) => Some(*n),
+            _ => None,
+        }
+    }
+
+    fn reference(&self) -> Option<i32> {
+        match self {
+            Value::Ref(n) => Some(*n),
+            _ => None,
+        }
+    }
+
+    fn items(&self) -> &[Value] {
+        match self {
+            Value::Array(a) => a,
+            one => std::slice::from_ref(one),
+        }
+    }
+
+    fn text(&self) -> Option<String> {
+        match self {
+            Value::Str(raw) => Some(text_string(raw)),
+            _ => None,
+        }
+    }
+}
+
+/// The value `toks` begins with; an unfinished one ends with them.
+fn value(toks: &mut std::iter::Peekable<std::vec::IntoIter<Tok>>) -> Option<Value> {
+    Some(match toks.next()? {
+        Tok::Str(s) => Value::Str(s),
+        Tok::Name(n) => Value::Name(n),
+        Tok::DictOpen => {
+            let mut dict = BTreeMap::new();
+            while let Some(tok) = toks.next() {
+                let Tok::Name(key) = tok else { break };
+                dict.insert(key, value(toks)?);
+            }
+            Value::Dict(dict)
+        }
+        Tok::Word(w) if w == b"[" => {
+            let mut items: Vec<Value> = Vec::new();
+            while toks.peek().is_some_and(|t| *t != Tok::Word(b"]".to_vec())) {
+                items.push(value(toks)?);
+            }
+            toks.next();
+            Value::Array(items)
+        }
+        Tok::Word(w) => {
+            let number = |w: &[u8]| std::str::from_utf8(w).ok()?.parse::<i32>().ok();
+            let Some(n) = number(&w) else {
+                return Some(Value::Other);
+            };
+            /* `n 0 R` */
+            let mut ahead = toks.clone();
+            let is = |t: Option<Tok>, word: &[u8]| t == Some(Tok::Word(word.to_vec()));
+            if is(ahead.next(), b"0") && is(ahead.next(), b"R") {
+                *toks = ahead;
+                return Some(Value::Ref(n));
+            }
+            Value::Num(n)
+        }
+        _ => Value::Other,
+    })
+}
+
+/// Every object of `pdf` that is no stream, by number, packed ones too.
+fn objects(pdf: &[u8]) -> BTreeMap<i32, Value> {
+    let mut out = BTreeMap::new();
+    let mut read = |n: i32, body: &[u8]| {
+        if let Some(v) = value(&mut tokens(body).into_iter().peekable()) {
+            out.insert(n, v);
+        }
+    };
+    let number = |s: &[u8]| std::str::from_utf8(s).ok()?.trim().parse::<i32>().ok();
+    let mut cursor = 0usize;
+    while let Some(at) = find(&pdf[cursor..], b" 0 obj\n").map(|p| cursor + p) {
+        let line = pdf[..at]
+            .iter()
+            .rposition(|&b| b == b'\n')
+            .map_or(0, |p| p + 1);
+        let body = at + 7;
+        let end = find(&pdf[body..], b"endobj").map_or(pdf.len(), |p| body + p);
+        let dict = find(&pdf[body..end], b"stream\n").map_or(end, |p| body + p);
+        if let Some(n) = number(&pdf[line..at]) {
+            read(n, &pdf[body..dict]);
+        }
+        cursor = end;
+    }
+    let mut cursor = 0usize;
+    while let Some(at) = find(&pdf[cursor..], b"/Type /ObjStm").map(|p| cursor + p) {
+        let from = find(&pdf[at..], b"stream\n").map_or(pdf.len(), |p| at + p + 7);
+        let to = find(&pdf[from..], b"\nendstream").map_or(pdf.len(), |p| from + p);
+        cursor = to;
+        let mut packed = Vec::new();
+        let mut inflate = flate2::read::ZlibDecoder::new(&pdf[from..to]);
+        inflate.read_to_end(&mut packed).expect("an object stream");
+        let of_key = |key: &[u8]| {
+            let at = at + find(&pdf[at..from], key)? + key.len();
+            let len = pdf[at..].iter().position(|b| !b.is_ascii_digit())?;
+            number(&pdf[at..at + len]).map(|n| n as usize)
+        };
+        let first = of_key(b"/First ").expect("where the objects begin");
+        let head = String::from_utf8_lossy(&packed[..first]).into_owned();
+        let head: Vec<usize> = head.split_whitespace().flat_map(str::parse).collect();
+        for pair in head.chunks_exact(2) {
+            read(pair[0] as i32, &packed[first + pair[1]..]);
+        }
+    }
+    out
+}
+
+/// Issue #1321 — what a reader of the structure tree gets, in its order: each
+/// stretch of text with the elements it stands in (`"Table/TR/TD"`; the
+/// `Document` is left out). An element's `/Alt` or `/ActualText` stands for all
+/// that is in it; else the codes of a sequence are read as they stand in the
+/// file. Panics where the parent tree and the elements do not agree.
+pub fn structure_tree(pdf: &[u8]) -> Vec<(String, String)> {
+    let objects = objects(pdf);
+    let of_type = |name: &str| {
+        let is = |v: &&Value| matches!(v.key("Type"), Some(Value::Name(n)) if n == name.as_bytes());
+        objects
+            .values()
+            .find(is)
+            .unwrap_or_else(|| panic!("no {name}"))
+    };
+    let pages: Vec<i32> = of_type("Pages")
+        .key("Kids")
+        .expect("pages")
+        .items()
+        .iter()
+        .filter_map(Value::reference)
+        .collect();
+    let cmaps = to_unicode_cmaps(pdf);
+    let content = |page: &i32| {
+        let of = objects[page].key("Contents").and_then(Value::reference);
+        marked_text(&stream_object(pdf, of.expect("a page's content")), &cmaps)
+    };
+    let marked: Vec<BTreeMap<i32, String>> = pages.iter().map(content).collect();
+    let root = of_type("StructTreeRoot");
+    let numbers = root.key("ParentTree").and_then(|t| t.key("Nums"));
+    let numbers = numbers.expect("a parent tree").items();
+    let owner = |page: i32, mcid: i32| -> Option<i32> {
+        let key = objects[&page].key("StructParents")?.number();
+        let entry = numbers.chunks_exact(2).find(|e| e[0].number() == key)?;
+        entry[1].items().get(mcid as usize)?.reference()
+    };
+    let mut walk = Walk {
+        objects: &objects,
+        pages: &pages,
+        marked: &marked,
+        owner: &owner,
+        out: Vec::new(),
+        seen: 0,
+    };
+    for top in root.key("K").expect("the document").items() {
+        walk.element(top.reference().expect("an element"), "");
+    }
+    let all: usize = marked.iter().map(BTreeMap::len).sum();
+    assert_eq!(walk.seen, all, "every sequence with text is in the tree");
+    walk.out
+}
+
+struct Walk<'a> {
+    objects: &'a BTreeMap<i32, Value>,
+    pages: &'a [i32],
+    marked: &'a [BTreeMap<i32, String>],
+    owner: &'a dyn Fn(i32, i32) -> Option<i32>,
+    out: Vec<(String, String)>,
+    /// Sequences with text met so far.
+    seen: usize,
+}
+
+impl Walk<'_> {
+    fn element(&mut self, n: i32, path: &str) {
+        let element = &self.objects[&n];
+        let role = match element.key("S") {
+            Some(Value::Name(role)) => String::from_utf8_lossy(role).into_owned(),
+            other => panic!("element {n} has the type {other:?}"),
+        };
+        let path = match (path, role.as_str()) {
+            (_, "Document") => String::new(),
+            ("", role) => role.to_string(),
+            (path, role) => format!("{path}/{role}"),
+        };
+        let says = element.key("Alt").or(element.key("ActualText"));
+        let from = self.out.len();
+        let mut stretch: Option<String> = None;
+        for kid in element.key("K").map_or(&[][..], Value::items) {
+            let on = |of: &Value| of.key("Pg").and_then(Value::reference);
+            let sequence = match kid {
+                Value::Num(mcid) => Some((on(element), *mcid)),
+                Value::Dict(_) => kid
+                    .key("MCID")
+                    .and_then(Value::number)
+                    .map(|m| (on(kid), m)),
+                _ => None,
+            };
+            if let Some((page, mcid)) = sequence {
+                let page = page.expect("a sequence's page");
+                assert_eq!((self.owner)(page, mcid), Some(n), "the parent of {mcid}");
+                let index = self.pages.iter().position(|&p| p == page).expect("a page");
+                if let Some(text) = self.marked.get(index).and_then(|m| m.get(&mcid)) {
+                    self.seen += 1;
+                    stretch.get_or_insert_default().push_str(text);
+                }
+                continue;
+            }
+            if let Some(text) = stretch.take() {
+                self.out.push((path.clone(), text));
+            }
+            if let Some(child) = kid.reference() {
+                self.element(child, &path);
+            }
+        }
+        if let Some(text) = stretch {
+            self.out.push((path.clone(), text));
+        }
+        if let Some(says) = says.and_then(Value::text) {
+            self.out.truncate(from);
+            self.out.push((path, says));
+        }
+    }
+}
+
 /// A dictionary operand being read by [`stream_pieces`].
 struct DictRead {
     /// Nesting depth (1 = the operand's own dictionary).
@@ -333,26 +604,44 @@ struct DictRead {
     key: Option<Vec<u8>>,
     /// Its `/ActualText`, once read.
     actual: Option<Vec<u8>>,
+    /// Its `/MCID`, once read.
+    mcid: Option<i32>,
 }
 
 fn stream_pieces(stream: &[u8], cmaps: &[BTreeMap<u16, String>]) -> Vec<String> {
+    let pieces = marked_pieces(stream, cmaps).into_iter();
+    pieces.map(|(_, piece)| piece).collect()
+}
+
+/// The pieces of [`extracted_pieces`], each with the MCID of the sequence it
+/// stands in.
+fn marked_pieces(stream: &[u8], cmaps: &[BTreeMap<u16, String>]) -> Vec<(Option<i32>, String)> {
     let mut pieces = Vec::new();
     let mut operands: Vec<Tok> = Vec::new();
     /* The open marked-content sequences: `true` when one replaces its
-    content with an `/ActualText`. */
-    let mut marked: Vec<bool> = Vec::new();
+    content with an `/ActualText`; and its MCID. */
+    let mut marked: Vec<(bool, Option<i32>)> = Vec::new();
     let mut font: Option<usize> = None;
     let mut dict: Option<DictRead> = None;
     for tok in tokens(stream) {
-        if let Some(DictRead { depth, key, actual }) = dict.as_mut() {
+        if let Some(read) = dict.as_mut() {
+            let DictRead {
+                depth,
+                key,
+                actual,
+                mcid,
+            } = read;
             match tok {
                 Tok::DictOpen => *depth += 1,
                 Tok::DictClose => {
                     *depth -= 1;
                     if *depth == 0 {
-                        operands.push(Tok::Dict(actual.take()));
+                        operands.push(Tok::Dict(actual.take(), *mcid));
                         dict = None;
                     }
+                }
+                Tok::Word(w) if *depth == 1 && key.as_deref() == Some(b"MCID") => {
+                    *mcid = std::str::from_utf8(&w).ok().and_then(|n| n.parse().ok());
                 }
                 Tok::Name(n) if *depth == 1 => *key = Some(n),
                 Tok::Str(s) if *depth == 1 && key.as_deref() == Some(b"ActualText") => {
@@ -368,11 +657,13 @@ fn stream_pieces(stream: &[u8], cmaps: &[BTreeMap<u16, String>]) -> Vec<String> 
                     depth: 1,
                     key: None,
                     actual: None,
+                    mcid: None,
                 });
             }
             Tok::Word(w) if is_number(&w) || w == b"[" || w == b"]" => operands.push(Tok::Word(w)),
             Tok::Word(op) => {
-                let replaced = marked.iter().any(|&m| m);
+                let replaced = marked.iter().any(|m| m.0);
+                let mcid = marked.iter().rev().find_map(|m| m.1);
                 match op.as_slice() {
                     b"Tf" => {
                         font = operands.iter().rev().find_map(|t| match t {
@@ -387,25 +678,27 @@ fn stream_pieces(stream: &[u8], cmaps: &[BTreeMap<u16, String>]) -> Vec<String> 
                         if let Some(Tok::Str(raw)) = operands.last() {
                             let mut codes = Vec::new();
                             push_codes(&mut codes, raw);
-                            pieces.push(match font.and_then(|f| cmaps.get(f)) {
+                            let piece = match font.and_then(|f| cmaps.get(f)) {
                                 Some(cmap) => decode_codes(&codes, cmap),
                                 None => "\u{fffd}".repeat(codes.len()),
-                            });
+                            };
+                            pieces.push((mcid, piece));
                         }
                     }
-                    b"BMC" => marked.push(false),
+                    b"BMC" => marked.push((false, None)),
                     b"BDC" => {
-                        let actual = match operands.last() {
-                            Some(Tok::Dict(Some(text))) if !replaced => Some(text_string(text)),
-                            _ => None,
+                        let (actual, own) = match operands.last() {
+                            Some(Tok::Dict(text, own)) => (text.as_deref(), *own),
+                            _ => (None, None),
                         };
-                        marked.push(actual.is_some());
-                        pieces.extend(actual);
+                        let actual = actual.filter(|_| !replaced).map(text_string);
+                        marked.push((actual.is_some(), own));
+                        pieces.extend(actual.map(|text| (own.or(mcid), text)));
                     }
                     b"EMC" => {
                         marked.pop();
                     }
-                    b"ET" => pieces.push("\n".to_string()),
+                    b"ET" => pieces.push((None, "\n".to_string())),
                     _ => {}
                 }
                 operands.clear();

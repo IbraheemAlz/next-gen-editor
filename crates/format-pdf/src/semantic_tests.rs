@@ -974,69 +974,6 @@ fn ua1_tags_headings_lists_links_and_languages() {
     assert!(contains(&pdf, b"/Type /ObjStm"), "PDF 1.7: packed");
 }
 
-/// Issue #797 — a right-to-left line paints the text in front of a link last,
-/// and the next line, the text behind the link, right after it. The structure
-/// tree has the link between the two all the same.
-#[test]
-fn a_link_in_an_arabic_paragraph_is_read_where_it_stands() {
-    let stack = stack();
-    let link = "رابط";
-    let after = "كلمة بعد الرابط ".repeat(14);
-    let text = format!("قبله {link} {after}");
-    let pages = vec![page(vec![LayoutBlock::Paragraph(para(
-        &stack, &text, 0, None, true,
-    ))])];
-    let lines = pages[0].blocks[0].as_paragraph().unwrap().lines.len();
-    assert!(lines > 1, "precondition: it goes on in a second line");
-    let start = text.find(link).unwrap() as u32;
-    let sem = PdfSemantics {
-        paragraphs: vec![ParagraphSemantics {
-            links: vec![uri(start, start + link.len() as u32, "https://a.example/")],
-            ..Default::default()
-        }],
-        ..Default::default()
-    };
-    let options = PdfExportOptions::new(PdfProfile::A1b).with_tagging(true);
-    let pdf = export_with(&pages, &stack, &[&text], &sem, options);
-
-    /* The text of each marked sequence, its letters turned round. */
-    let c = contents(&pdf);
-    let cmap = &test_support::to_unicode_cmaps(&pdf)[0];
-    let sequences: Vec<String> = c
-        .split("/MCID ")
-        .skip(1)
-        .map(|part| {
-            let shown = part.split("EMC").next().unwrap().split_once("BDC").unwrap();
-            let shown = format!("BT\n{}\nET", shown.1);
-            let codes = test_support::text_blocks(shown.as_bytes()).concat();
-            let text = test_support::decode_codes(&codes, cmap);
-            text.trim().chars().rev().collect()
-        })
-        .collect();
-    /* The children of an element: a number is a sequence of its own, a
-    reference another element. */
-    let children = |element: &str| -> Vec<String> {
-        let (_, kids) = element.split_once("/K [").expect("its children");
-        let kids = kids.split(']').next().unwrap();
-        kids.split_whitespace().map(Into::into).collect()
-    };
-    let paragraph = (1..200)
-        .filter(|n| contains(&pdf, format!("\n{n} 0 obj\n").as_bytes()))
-        .map(|n| object(&pdf, n))
-        .find(|o| o.contains("/S /P\n"))
-        .expect("the paragraph's element");
-    let kids = children(&paragraph);
-    let read = |kid: &String| sequences[kid.parse::<usize>().unwrap()].clone();
-    let r = kids.iter().position(|k| k == "R").expect("the link");
-    let before: Vec<String> = kids[..r - 2].iter().map(read).collect();
-    assert_eq!(before, ["قبله"], "in front of the link: {kids:?}");
-    let element = object(&pdf, kids[r - 2].parse().unwrap());
-    assert_eq!(read(&children(&element)[0]), link);
-    let behind: Vec<String> = kids[r + 1..].iter().map(read).collect();
-    assert!(!behind.is_empty(), "{kids:?}");
-    assert!(behind.iter().all(|t| !t.contains("قبله")), "{behind:?}");
-}
-
 #[test]
 fn a_tagged_pdf_1_4_keeps_plain_objects() {
     let stack = stack();
