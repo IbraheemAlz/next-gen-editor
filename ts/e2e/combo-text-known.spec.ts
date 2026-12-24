@@ -91,15 +91,28 @@ test.fixme('an empty line is not bold after Reject All (#1158)', async ({ page }
     expect(await said(page)).toEqual(before);
 });
 
-test.fixme('a second-level item, its number taken away, saved and rejected, has no indent of its own (#1204)', async ({
+test.fixme('a changed indent and line spacing, saved and rejected, leave nothing of the style on the lines (#1204)', async ({
     page,
 }) => {
     await boot(page);
-    await openBody(page, item('one') + item('two', 1));
+    await openBody(page, item('one') + item('two', 1) + para('text'));
     const before = await said(page);
     await review(page);
-    await keys('ArrowDown', 'Home', 'Backspace')(page);
+    await keys('ArrowDown', 'Home', 'Backspace', 'ArrowDown', 'Control+2')(page);
     await reopens(page);
+    await decideAll(page, 'Reject');
+    expect(await said(page)).toEqual(before);
+});
+
+test.fixme('Ctrl+Enter in front of a heading, then Backspace, rejected: it is a heading again (#1219)', async ({
+    page,
+}) => {
+    await boot(page);
+    await openBody(page, para('Intro') + heading('Annual report'));
+    const before = await said(page);
+    await review(page);
+    await keys('ArrowDown', 'Home', 'Control+Enter', 'Backspace')(page);
+    expect(await said(page)).not.toEqual(before);
     await decideAll(page, 'Reject');
     expect(await said(page)).toEqual(before);
 });
