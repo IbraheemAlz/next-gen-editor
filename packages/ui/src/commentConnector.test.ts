@@ -6,6 +6,7 @@ import {
     caretInComment,
     commentBeside,
     connectorPath,
+    elbowX,
     inBand,
 } from './commentConnector';
 
@@ -43,6 +44,18 @@ describe('connectorPath', () => {
     });
     it('mirrors toward a rail on the left', () => {
         expect(connectorPath({ x: 150, y: 20 }, 100, 0, 80)).toBe('M 150 20 L 100 20 L 0 80');
+    });
+});
+
+describe('elbowX', () => {
+    const rail = { left: 700, right: 1000 };
+    it('is the edge of the page on the side of the rail', () => {
+        expect(elbowX({ left: 50, right: 600 }, rail, true)).toBe(600);
+        expect(elbowX({ left: 400, right: 900 }, { left: 0, right: 300 }, false)).toBe(400);
+    });
+    it('stays in front of the rail when the page goes on behind it', () => {
+        expect(elbowX({ left: 50, right: 850 }, rail, true)).toBe(676);
+        expect(elbowX({ left: 200, right: 900 }, { left: 0, right: 300 }, false)).toBe(324);
     });
 });
 

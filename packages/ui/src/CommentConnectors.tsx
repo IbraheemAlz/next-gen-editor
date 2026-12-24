@@ -20,7 +20,7 @@
 import { createEffect, createSignal, For, onCleanup, onMount, type Component } from 'solid-js';
 import { createEditorState, deviceRatioFor, useEngine } from '@nge/core';
 import { commentFocusFor } from './commentFocus';
-import { anchorPoint, connectorPath, inBand } from './commentConnector';
+import { anchorPoint, connectorPath, elbowX, inBand } from './commentConnector';
 import './CommentConnectors.css';
 
 interface Connector {
@@ -100,12 +100,14 @@ export const CommentConnectors: Component = () => {
             if (!inBand(anchor.y, view.top, view.bottom)) continue;
             if (!inBand(anchor.x, view.left, view.right)) continue;
             if (!inBand(cardY, band.top, band.bottom)) continue;
+            /* A narrow window: the rail lies over the page, and over this. */
+            if (inBand(anchor.x, railRect.left, railRect.right)) continue;
             const railOnRight = railRect.left >= anchor.x;
             out.push({
                 id: h.id,
                 d: connectorPath(
                     anchor,
-                    railOnRight ? pr.right : pr.left,
+                    elbowX(pr, railRect, railOnRight),
                     railOnRight ? railRect.left : railRect.right,
                     cardY,
                 ),

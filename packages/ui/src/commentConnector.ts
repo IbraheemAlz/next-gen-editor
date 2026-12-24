@@ -29,9 +29,25 @@ export function anchorPoint(rects: readonly BoxRect[], rtl: boolean): Pt | undef
     return { x: rtl ? r.x + r.w : r.x, y: r.y + r.h };
 }
 
-/** Dotted leader: a horizontal run from the anchor to `elbowX` (the
- *  page's margin edge on the rail's side), then a straight line to the
- *  rail edge at the card's height. All coordinates in one space. */
+/** How far in front of the rail a leader turns at the latest. */
+const TURN_BEFORE_RAIL = 24;
+
+/** Where a leader turns towards its card: at the edge of the page on the
+ *  rail's side, and in front of the rail where the page is wider than its
+ *  window and that edge lies behind it. */
+export function elbowX(
+    page: { left: number; right: number },
+    rail: { left: number; right: number },
+    railOnRight: boolean,
+): number {
+    return railOnRight
+        ? Math.min(page.right, rail.left - TURN_BEFORE_RAIL)
+        : Math.max(page.left, rail.right + TURN_BEFORE_RAIL);
+}
+
+/** Dotted leader: a horizontal run from the anchor to `elbowX`, then a
+ *  straight line to the rail edge at the card's height. All coordinates in
+ *  one space. */
 export function connectorPath(anchor: Pt, elbowX: number, railX: number, cardY: number): string {
     /* The elbow never lies behind the anchor relative to the rail. */
     const towardRight = railX >= anchor.x;
