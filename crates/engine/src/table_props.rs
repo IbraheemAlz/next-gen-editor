@@ -491,13 +491,17 @@ impl DocumentTree {
             if let Some(on) = edit.bidi_visual {
                 changed |= self.set_bidi_visual_of(t, on);
             }
-            /* Issue #1062 — a row that says otherwise goes with its table. */
-            for row in &mut t.rows {
-                if edit.alignment.is_some() || edit.indent_twips.is_some() {
-                    changed |= row.props.stand_with_table();
+            /* Issue #1062 — a row that says otherwise goes with its table.
+            Only those are touched: a row handed out to be changed is a copy,
+            for the undo step and for the layout (#1405). */
+            let place = edit.alignment.is_some() || edit.indent_twips.is_some();
+            let margins = edit.cell_margins.is_some();
+            for r in 0..t.rows.len() {
+                if place && t.rows[r].props.says_place() {
+                    changed |= t.rows[r].props.stand_with_table();
                 }
-                if edit.cell_margins.is_some() {
-                    changed |= row.props.take_table_margins();
+                if margins && t.rows[r].props.says_margins() {
+                    changed |= t.rows[r].props.take_table_margins();
                 }
             }
             let props = &mut t.props;
@@ -716,14 +720,13 @@ impl DocumentTree {
                 .unwrap_or(MAX_POINT_FIELD_TWIPS)
                 .clamp(1, MAX_POINT_FIELD_TWIPS);
             let mut changed = false;
-            let rows = t.rows.iter_mut().enumerate();
-            for (r, row) in rows.take(to.saturating_add(1)).skip(from) {
+            for r in from..t.rows.len().min(to.saturating_add(1)) {
                 /* A row held to an exact height stays held to one. */
                 let height = match format.row(r).height {
                     Some(RowHeight::Exact { .. }) => RowHeight::Exact { twips: even },
                     _ => RowHeight::AtLeast { twips: even },
                 };
-                set(&mut row.props.height, Some(height), &mut changed);
+                set(&mut t.rows[r].props.height, Some(height), &mut changed);
             }
             changed
         })

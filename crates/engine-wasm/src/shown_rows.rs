@@ -5,7 +5,8 @@
 //! like a table that never had the row: its lines, its bands, its repeated
 //! head and the places where a page may cut it. Which row of the document a
 //! laid-out row is says [`TableRowBox::source_row`]; nothing may find a row
-//! by the place of its box.
+//! by the place of its box. Whether it is the first one says
+//! [`TableRowBox::opens_table`], not its number (#1429).
 
 use super::*;
 use std::rc::Rc;
@@ -39,8 +40,14 @@ pub(super) fn layout_table_box_uncached(
     };
     let (seen, rows) = &*shown;
     let mut out = layout_shown_table(tl, seen, available_width_px, depth);
+    number_as_in_document(&mut out, rows);
+    out
+}
+
+/// The rows of `out` are rows `rows` of the table in the document.
+pub(super) fn number_as_in_document(out: &mut TableBox, rows: &[u32]) {
     for row in &mut out.rows {
+        row.first_shown = row.source_row == 0;
         row.source_row = rows[row.source_row as usize];
     }
-    out
 }

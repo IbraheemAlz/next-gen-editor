@@ -50,7 +50,7 @@ impl TableFit<'_> {
 /// one (two tables that became one) is none, also where a page begins with it.
 pub(super) fn heading_rows(rows: &[TableRowBox]) -> usize {
     let copies = rows.iter().take_while(|r| r.repeated).count();
-    if copies > 0 || rows.first().is_some_and(|r| r.source_row > 0) {
+    if copies > 0 || rows.first().is_some_and(|r| !r.opens_table()) {
         return copies;
     }
     rows.iter().take_while(|r| r.header).count()

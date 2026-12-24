@@ -15,7 +15,7 @@ use engine::{BlockPath, PathStep};
 use format_pdf::{
     CellSemantics, LinkSpan, LinkTarget, ListSemantics, ObjectSemantics, ParagraphSemantics,
 };
-use layout::LayoutBlock;
+use layout::{LayoutBlock, TableBox};
 
 /// Which document facts a story contributes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,6 +153,52 @@ pub(crate) fn numbered_blocks(
         next += texts_in(b);
         (b, id)
     })
+}
+
+/// Number the paragraphs of `laid`, the layout of the whole of `source`, from
+/// `next` on, as `walk_block_texts` lists their texts.
+pub(crate) fn number_blocks(laid: &mut [LayoutBlock], source: &[engine::Block], next: &mut u32) {
+    /* A table nested too deep is laid out paragraph by paragraph; then none
+    of its cell has a box. */
+    let mut tables = source.iter().filter_map(engine::Block::as_table);
+    for block in laid {
+        match block {
+            LayoutBlock::Paragraph(p) => {
+                p.source_paragraph_id = *next;
+                *next += 1;
+            }
+            LayoutBlock::Table(t) => {
+                if let Some(table) = tables.next() {
+                    number_table(t, table, next);
+                }
+            }
+        }
+    }
+}
+
+/// [`number_blocks`] for a table. Issue #1433 — a row nothing of which shows
+/// (#915) has no box, but its texts are in the list.
+pub(crate) fn number_table(laid: &mut TableBox, table: &engine::Table, next: &mut u32) {
+    let texts_of = |rows: std::ops::Range<usize>| -> u32 {
+        let cells = rows
+            .filter_map(|r| table.rows.get(r))
+            .flat_map(|r| &r.cells);
+        let cells = cells.filter(|c| c.props.v_merge != engine::VMergeRole::Continue);
+        cells.flat_map(|c| &c.blocks).map(texts_in).sum()
+    };
+    let mut behind = 0;
+    for row in &mut laid.rows {
+        let at = row.source_row as usize;
+        *next += texts_of(behind..at);
+        behind = at + 1;
+        let source = table.rows.get(at).map_or(&[][..], |r| &r.cells);
+        for (cell, source) in row.cells.iter_mut().zip(source) {
+            if !matches!(cell.v_merge, engine::VMergeRole::Continue) {
+                number_blocks(&mut cell.content, &source.blocks, next);
+            }
+        }
+    }
+    *next += texts_of(behind..table.rows.len());
 }
 
 /// Give the paragraphs of a laid-out block the ids of the ones of `source`

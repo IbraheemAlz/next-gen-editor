@@ -72,6 +72,12 @@ impl RowExceptions {
     }
 }
 
+impl GrabBag {
+    fn says(&self, name: &[u8]) -> bool {
+        self.fragments.iter().any(|f| is_element(f, name))
+    }
+}
+
 impl RowProperties {
     /// The table's own properties as the row has them.
     pub(crate) fn over_table(&self, table: StyledTableProps) -> StyledTableProps {
@@ -99,6 +105,26 @@ impl RowProperties {
                 GrabBag::push_into(&mut self.grab_bag, jc.clone());
             }
         }
+    }
+
+    /// Whether [`Self::stand_with_table`] has something to take away.
+    pub(crate) fn says_place(&self) -> bool {
+        let own = self.exceptions.as_deref();
+        self.alignment.is_some()
+            || own.is_some_and(|x| {
+                x.props.alignment.is_some()
+                    || x.props.indent_twips.is_some()
+                    || x.children.says(b"w:jc")
+                    || x.children.says(b"w:tblInd")
+            })
+            || self.grab_bag.as_deref().is_some_and(|b| b.says(b"w:jc"))
+    }
+
+    /// Whether [`Self::take_table_margins`] has something to take away.
+    pub(crate) fn says_margins(&self) -> bool {
+        self.exceptions.as_deref().is_some_and(|x| {
+            x.props.cell_margins != CellMargins::default() || x.children.says(b"w:tblCellMar")
+        })
     }
 
     /// The table is placed anew, and all of its rows with it; `true` when the

@@ -823,6 +823,8 @@ pub(crate) fn cached_table_tree_is_consistent(
             /* The width the layout offered the cell's blocks — the same
             arithmetic, in the same order, as `layout_table_box_uncached`. */
             let content_width = (cell_box.size.width - pad.start - pad.end).max(0.0);
+            /* Text that is turned (#1061) runs along the cell's height. */
+            let content_width = cell_box.turn.map_or(content_width, |t| t.length);
             let layer = styled.format.layer(ri, ci);
             if !cell_content_is_consistent(
                 &cell_box.content,

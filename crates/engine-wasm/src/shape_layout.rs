@@ -9,8 +9,7 @@
 
 use crate::field_layout::LiveStory;
 use crate::{
-    FontStack, LayoutCache, RenderConfig, StyleContext, layout_story_blocks_cut, stamp_block_texts,
-    walk_block_texts,
+    FontStack, LayoutCache, RenderConfig, StyleContext, layout_story_blocks_cut, walk_block_texts,
 };
 use engine::drawing::{Drawing, Shape, ShapeFill, ShapeFrame, ShapeLine, ShapeText};
 use layout::shape::{ShapePaint, TextPlace, fitted, paint_shape};
@@ -140,7 +139,7 @@ impl ShapeContext<'_> {
             walk_block_texts(b, &mut texts);
         }
         let texts: Vec<String> = texts.into_iter().map(str::to_string).collect();
-        stamp_block_texts(&mut blocks, 0);
+        crate::pdf_semantics::number_blocks(&mut blocks, &story.body, &mut 0);
         (!blocks.is_empty()).then_some(DrawingText {
             blocks,
             texts,
