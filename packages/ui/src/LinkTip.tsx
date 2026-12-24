@@ -18,6 +18,7 @@ import {
     shownAddress,
     type LinkInfo,
 } from '@nge/core';
+import { t } from './language';
 import { deadLink, linkBox, onBox, pageOf, placeBy, type LinkBox } from './linkPlace';
 import './LinkTip.css';
 
@@ -108,7 +109,7 @@ export const LinkTip: Component<{ quiet: boolean }> = (props) => {
                         </span>
                         <span class="nge-linktip__how">
                             {deadLink(now().link.destination) ??
-                                `${onApple() ? '⌘' : 'Ctrl'}+click to follow`}
+                                t('{keys}+click to follow', { keys: onApple() ? '⌘' : 'Ctrl' })}
                         </span>
                     </div>
                 </Portal>

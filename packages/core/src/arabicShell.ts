@@ -25,13 +25,6 @@ export const SHELL_ARABIC: Readonly<Record<string, string | ArabicPlural>> = {
     'Close header': 'إغلاق رأس الصفحة',
     'Close footer': 'إغلاق تذييل الصفحة',
     'Back to the text': 'العودة إلى النص',
-    'Cell Properties…': 'خصائص الخلية…',
-    'Repeat header rows': 'تكرار صفوف الرأس',
-    'Distribute rows': 'توزيع الصفوف',
-    'Distribute columns': 'توزيع الأعمدة',
-    'Right-to-left table': 'جدول من اليمين إلى اليسار',
-    'Right-to-left table: the first column is shown on the right':
-        'جدول من اليمين إلى اليسار: يظهر العمود الأول في الجهة اليمنى',
 
     /* The name of the document */
     'Untitled document': 'مستند بلا عنوان',

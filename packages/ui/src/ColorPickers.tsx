@@ -12,6 +12,7 @@ import { createSignal, For, Show, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState } from '@nge/core';
 import { createPopover } from './createPopover';
 import { Chevron, Icon, type IconName } from './icons';
+import { t } from './language';
 import { protectionGate, type ProtectionGate } from './protectionGate';
 import './ColorPickers.css';
 
@@ -136,7 +137,7 @@ const Palette: Component<
             </div>
             <div class="nge-color__hexrow">
                 <label class="nge-color__hexlabel">
-                    Hex
+                    {t('Hex')}
                     <input
                         class="nge-color__hexinput"
                         type="text"
@@ -178,11 +179,11 @@ export const ColorPickers: Component = () => {
     return (
         <>
             <ColorButton
-                label="Highlight colour"
+                label={t('Highlight colour')}
                 icon="highlight"
                 swatches={HIGHLIGHT_SWATCHES}
                 color={highlight()}
-                clearLabel="Clear"
+                clearLabel={t('Clear')}
                 gate={gate}
                 onPick={([r, g, b], hex) => {
                     setLastHighlight(hex);
@@ -191,11 +192,11 @@ export const ColorPickers: Component = () => {
                 onClear={() => void cmd.setHighlight(0, 0, 0, 0)}
             />
             <ColorButton
-                label="Text colour"
+                label={t('Text colour')}
                 icon="text-color"
                 swatches={TEXT_SWATCHES}
                 color={text()}
-                clearLabel="Reset"
+                clearLabel={t('Reset')}
                 gate={gate}
                 onPick={([r, g, b]) => void cmd.setColor(r, g, b)}
                 onClear={() => void cmd.setColor(0, 0, 0)}

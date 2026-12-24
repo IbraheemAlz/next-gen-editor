@@ -54,6 +54,7 @@ import {
 import { createMenu } from './createMenu';
 import { focusEditorInput } from './focus';
 import { Chevron, Icon } from './icons';
+import { interfaceLanguage, t } from './language';
 import { keepInWindow } from './keepInWindow';
 import {
     fitGroups,
@@ -217,7 +218,7 @@ export const Ribbon: ParentComponent<RibbonProps> = (props) => {
         });
     };
 
-    createEffect(on([shown, open], fit));
+    createEffect(on([shown, open, interfaceLanguage], fit));
     onMount(() => {
         const observer = new ResizeObserver(fit);
         observer.observe(strip);
@@ -313,7 +314,7 @@ export const Ribbon: ParentComponent<RibbonProps> = (props) => {
                     <div
                         class="nge-ribbon__tabs"
                         role="tablist"
-                        aria-label="Ribbon"
+                        aria-label={t('Ribbon')}
                         onKeyDown={onTabsKey}
                     >
                         <For each={shown()}>
@@ -347,8 +348,8 @@ export const Ribbon: ParentComponent<RibbonProps> = (props) => {
                         <button
                             class="nge-btn nge-btn--icon"
                             type="button"
-                            aria-label="More tabs"
-                            title="More tabs"
+                            aria-label={t('More tabs')}
+                            title={t('More tabs')}
                             {...others.trigger}
                         >
                             <Icon name="more" />
@@ -400,7 +401,9 @@ export const RibbonTab: ParentComponent<RibbonTabProps> = (props) => {
     onCleanup(
         ribbon.add({
             id,
-            label: props.label,
+            get label() {
+                return t(props.label);
+            },
             contextual,
             shown: () => !contextual || props.when === true,
         }),
@@ -506,6 +509,8 @@ export const RibbonGroup: ParentComponent<RibbonGroupProps> = (props) => {
     const id = createUniqueId();
     const [fit, setFit] = createSignal<GroupFit>('all');
     const hasMore = 'more' in props;
+    const moreOptions = () =>
+        t('More {group} options', { group: t(props.label).toLowerCase() });
     let root!: HTMLDivElement;
     let body!: HTMLDivElement;
     let items!: HTMLDivElement;
@@ -594,7 +599,7 @@ export const RibbonGroup: ParentComponent<RibbonGroupProps> = (props) => {
             ref={root}
             class="nge-ribbon__group"
             role="group"
-            aria-label={props.label}
+            aria-label={t(props.label)}
             data-fit={fit()}
             data-open={open() ? '' : undefined}
             data-joined={props.joined ? '' : undefined}
@@ -603,8 +608,8 @@ export const RibbonGroup: ParentComponent<RibbonGroupProps> = (props) => {
                 ref={fold}
                 class="nge-btn nge-ribbon__fold"
                 type="button"
-                aria-label={props.label}
-                title={props.label}
+                aria-label={t(props.label)}
+                title={t(props.label)}
                 aria-expanded={open()}
                 aria-controls={`${id}-body`}
                 onClick={toggle}
@@ -621,8 +626,8 @@ export const RibbonGroup: ParentComponent<RibbonGroupProps> = (props) => {
                         ref={(el) => (dots = el)}
                         class="nge-btn nge-btn--icon nge-ribbon__dots"
                         type="button"
-                        aria-label={`More ${props.label.toLowerCase()} options`}
-                        title={`More ${props.label.toLowerCase()} options`}
+                        aria-label={moreOptions()}
+                        title={moreOptions()}
                         aria-expanded={open()}
                         aria-controls={`${id}-more`}
                         onClick={toggle}

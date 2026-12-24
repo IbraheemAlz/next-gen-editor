@@ -302,7 +302,9 @@ export const TablePropertiesDialog: Component<TablePropertiesDialogProps> = (pro
                                 refused={
                                     canRepeat(open().t)
                                         ? undefined
-                                        : 'Only rows at the top of a table repeat: select them from the first row on'
+                                        : t(
+                                              'Only rows at the top of a table repeat: select them from the first row on',
+                                          )
                                 }
                             />
                         </fieldset>

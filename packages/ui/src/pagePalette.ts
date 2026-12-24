@@ -9,6 +9,8 @@ export interface PaletteColor {
     /** `#rrggbb`, lower case. */
     hex: string;
     name: string;
+    /** Which shade of `name` it is: "Darker 25%". */
+    shade?: string | undefined;
 }
 
 const LIGHT = ['Lighter 80%', 'Lighter 60%', 'Lighter 40%', 'Darker 25%', 'Darker 50%'];
@@ -45,7 +47,8 @@ export const PALETTE_COLUMNS = THEME.length;
 export const THEME_COLORS: readonly PaletteColor[] = Array.from({ length: 6 }, (_, row) =>
     THEME.map(([name, shades, hexes]) => ({
         hex: `#${hexes.split(' ')[row] ?? 'ffffff'}`,
-        name: row === 0 ? name : `${name}, ${shades[row - 1] ?? ''}`,
+        name,
+        shade: shades[row - 1],
     })),
 ).flat();
 

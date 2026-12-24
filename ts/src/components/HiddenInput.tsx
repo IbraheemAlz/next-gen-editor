@@ -12,6 +12,7 @@ import {
     onUiRequest,
     requestUi,
     shortcutChord,
+    t,
     type EngineHandle,
 } from '@nge/core';
 import { linkDialogFor, pictureToolsFor } from '@nge/ui';
@@ -512,9 +513,10 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
                must not be blamed on clipboard permissions. */
             props.store.setUiError(
                 err instanceof ClipboardWriteError
-                    ? 'Copy failed — the browser blocked clipboard access. ' +
-                          'Click the document and try again.'
-                    : 'Copy failed — the editor could not read the selection.',
+                    ? t(
+                          'Copy failed — the browser blocked clipboard access. Click the document and try again.',
+                      )
+                    : t('Copy failed — the editor could not read the selection.'),
             );
         });
     };
@@ -530,12 +532,14 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
                AFTER a successful write — stay vague. */
             props.store.setUiError(
                 err instanceof ClipboardWriteError
-                    ? 'Cut failed — the browser blocked clipboard access. ' +
-                          'Nothing was deleted; click the document and try again.'
+                    ? t(
+                          'Cut failed — the browser blocked clipboard access. Nothing was deleted; click the document and try again.',
+                      )
                     : err instanceof CutNotDeletedError
-                      ? 'Cut only copied — the selection changed before the cut text ' +
-                        'could be removed. It is on the clipboard and still in the document.'
-                      : 'Cut failed — an editor error occurred.',
+                      ? t(
+                            'Cut only copied — the selection changed before the cut text could be removed. It is on the clipboard and still in the document.',
+                        )
+                      : t('Cut failed — an editor error occurred.'),
             );
         };
         /* Issue #57 — cache hit: the synchronous write already succeeded
@@ -549,7 +553,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
             props.client
                 .dispatch({ type: 'DELETE_AT_CARET', forward: false, by_word: false })
                 .catch(() => {
-                    props.store.setUiError('Cut failed — an editor error occurred.');
+                    props.store.setUiError(t('Cut failed — an editor error occurred.'));
                 });
             return;
         }
@@ -592,8 +596,9 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
     const pasteByButton = (forcePlain: boolean): void => {
         pasteHere({ forcePlain }).catch(() => {
             props.store.setUiError(
-                'Paste failed — the browser did not let the page read the clipboard. ' +
-                    'Allow it, or press Ctrl+V in the document.',
+                t(
+                    'Paste failed — the browser did not let the page read the clipboard. Allow it, or press Ctrl+V in the document.',
+                ),
             );
         });
     };
@@ -618,7 +623,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
                component rendered separately, not this one-shot input
                buffer (cleared on every keystroke). `aria-label` gives
                AT a one-word identifier instead of "edit, blank". */
-            aria-label="editor input"
+            aria-label={t('editor input')}
             /* Focus hand-back hook — `@nge/ui`'s focusEditorInput()
                (Ruler drag-end, Dialog close, comment-draft close) targets
                `textarea[data-nge-hidden-input]` to return typing focus to
