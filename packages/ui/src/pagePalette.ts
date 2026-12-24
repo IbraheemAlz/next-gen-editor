@@ -1,7 +1,7 @@
 /**
  * The colours of the Page Color menu (issue #860), as Word for the web shows
  * them: ten theme colours, five shades of each, and ten standard colours. The
- * theme is Office's own; a document's own theme is not read (issue #860).
+ * theme is Office's own; a document's own theme is not read (issue #938).
  */
 import type { Color } from '@nge/core';
 
