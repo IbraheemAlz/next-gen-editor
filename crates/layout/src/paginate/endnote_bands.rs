@@ -7,6 +7,7 @@
 //! one [`NoteBand`], measured from the first.
 
 use super::column_balance::deepest_bottom;
+use super::note_columns::{ColumnNotes, NoRoom};
 use super::*;
 
 /// Endnotes that follow one another without text in between.
@@ -28,8 +29,8 @@ impl Paginator<'_> {
     /// full-width).
     ///
     /// Issue #1183 — the section's text ends above them, so its columns are
-    /// evened out first (measured in Word, whatever break follows). The band
-    /// spans the text area (its own columns: #929).
+    /// evened out first (measured in Word, whatever break follows). Issue #929
+    /// — they stand in those columns, laid out for the narrowest of them.
     pub fn push_trailing_notes(&mut self, notes: Vec<(NoteAnchor, String, NoteBody)>) {
         let mut queue: VecDeque<NoteCarry> = notes
             .into_iter()
@@ -47,6 +48,9 @@ impl Paginator<'_> {
             return;
         }
         self.leave_columns();
+        if self.columns.is_multi() {
+            return self.push_notes_in_columns(queue.into());
+        }
         let notice_h = self.notice().map_or(0.0, blocks_height);
         while let Some(c) = queue.pop_front() {
             /* Issue #278 — a page the endnotes open still shows its
@@ -135,6 +139,71 @@ impl Paginator<'_> {
         self.go_below_letters();
     }
 
+    /// Issue #929 — endnotes behind text in columns are one text in the same
+    /// columns, filled evenly (measured in Word). The ones a page has no room
+    /// for fill the next.
+    ///
+    /// Ends: a page that is empty takes at least one line of them, one that is
+    /// not is followed by an empty one.
+    fn push_notes_in_columns(&mut self, mut notes: Vec<NoteCarry>) {
+        while let Some(first) = notes.first() {
+            let continued = first.continued;
+            self.seed_band_notes();
+            let columns = self.columns.clone();
+            for note in &mut notes {
+                note.columns = columns.clone();
+            }
+            let open = self.ends_in_endnotes();
+            let sep = match open {
+                true => 0.0,
+                false => {
+                    let kind = engine::NoteKind::Endnote;
+                    self.note_separator(kind, continued).height
+                }
+            };
+            let room = match self.capped {
+                true => f32::INFINITY,
+                false => self.body_budget() - sep,
+            };
+            let fresh = self.page_is_empty() && !self.band_is_open();
+            let band = self.cur_endnotes.last().filter(|_| open);
+            let band = band.map_or(&[][..], |b| &b.notes);
+            let mut text = ColumnNotes::behind(band, &columns, &[]);
+            text.room += room.max(0.0);
+            let set = self.notes_in_columns(&text, notes, fresh, NoRoom::Wait);
+            let set = set.unwrap_or_default();
+            if set.clipped {
+                let page = self.cur_page_index();
+                self.watchdog.note(DegradeReason::FootnoteOverflow, page);
+            }
+            let height = set.height();
+            if !set.notes.is_empty() {
+                let band = self.endnote_band(sep);
+                band.notes.extend(set.notes);
+                self.advance_past(height, 0.0);
+            }
+            notes = set.carry;
+            if !notes.is_empty() {
+                self.flush_page();
+            }
+        }
+    }
+
+    /// The band the next endnote of the page stands in; a new one opens `sep`
+    /// below the cursor.
+    fn endnote_band(&mut self, sep: f32) -> &mut EndnoteBand {
+        if !self.ends_in_endnotes() {
+            self.cur_y += sep;
+            self.cur_endnotes.push(EndnoteBand {
+                top: self.cur_y,
+                blocks_above: self.cur_blocks.len(),
+                notes: Vec::new(),
+            });
+        }
+        let last = self.cur_endnotes.len() - 1;
+        &mut self.cur_endnotes[last]
+    }
+
     /// The last thing on the page being filled is an endnote: the next one
     /// goes on in its band.
     pub(super) fn ends_in_endnotes(&self) -> bool {
@@ -145,14 +214,6 @@ impl Paginator<'_> {
     /// Issue #80 — stack one endnote entry (or slice) onto the current
     /// page's trailing band and advance the cursor past it.
     fn place_endnote(&mut self, c: NoteCarry, height: f32, sep: f32, continues: bool) {
-        if !self.ends_in_endnotes() {
-            self.cur_y += sep;
-            self.cur_endnotes.push(EndnoteBand {
-                top: self.cur_y,
-                blocks_above: self.cur_blocks.len(),
-                notes: Vec::new(),
-            });
-        }
         let note = PendingNote {
             anchor: c.anchor,
             marker: c.marker,
@@ -163,9 +224,7 @@ impl Paginator<'_> {
             continues_on_next: continues,
             columns: self.text_column(),
         };
-        if let Some(band) = self.cur_endnotes.last_mut() {
-            band.notes.push(note);
-        }
+        self.endnote_band(sep).notes.push(note);
         self.advance_past(height, 0.0);
     }
 

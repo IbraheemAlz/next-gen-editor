@@ -52,6 +52,7 @@ import type {
     PictureSize,
     ShapeLookPatch,
     ShapePreset,
+    ChartData,
     MoveDirection,
     ControlValue,
     LogicalPos,
@@ -508,6 +509,13 @@ export interface EditorCommands {
         heightEmu?: number,
         at?: LogicalPos,
     ): Promise<Event>;
+    /** Issue #947 — what a chart shows: kind, title, legend, categories and
+     *  numbers (a `CHART_DATA` reply; no `data` for a chart whose numbers
+     *  cannot be changed, `locked` where only its looks can). A pure read. */
+    getChart(chart: PictureAddress): Promise<Event>;
+    /** Issue #947 — that chart shows `data` now (`SET_CHART`), and so does the
+     *  workbook in the document. One undo step, none when it does already. */
+    setChart(chart: PictureAddress, data: ChartData): Promise<Event>;
     /** Issue #898 — an equation at the caret, what `linear` (Unicode's plain
      *  form of mathematics, `⬚` an empty place) says built up in it; without
      *  it an empty one, or one of the selected words. With the caret in an
@@ -1413,6 +1421,21 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                 shape,
                 width_emu: widthEmu,
                 height_emu: heightEmu,
+            }),
+        getChart: (chart) =>
+            dispatch({
+                type: 'GET_CHART',
+                path: chart.path,
+                at: chart.at,
+                story: chart.story ?? [],
+            }),
+        setChart: (chart, data) =>
+            dispatch({
+                type: 'SET_CHART',
+                path: chart.path,
+                at: chart.at,
+                data,
+                story: chart.story ?? [],
             }),
         insertEquation: (linear = '', replace = false) =>
             dispatch({ type: 'INSERT_EQUATION', linear, replace }),
