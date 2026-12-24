@@ -118,3 +118,49 @@ test('a picture from this device stands pale behind the text', async ({ page }) 
     await page.keyboard.press('Control+z');
     await expect.poll(() => beside(page, 290)).toEqual(PALE);
 });
+
+test('Cancel while the picture is being read leaves the page as it is', async ({ page }) => {
+    await boot(page);
+    await openTab(page, 'Layout');
+    const dialog = await customWatermark(page);
+    await dialog.getByLabel('Picture file').setInputFiles({
+        name: 'seal.png',
+        mimeType: 'image/png',
+        buffer: Buffer.from(png(40, 10, [0xc0, 0, 0])),
+    });
+    await expect(dialog.getByText('seal.png')).toBeVisible();
+    /* From now on a file takes its time. */
+    await page.evaluate(() => {
+        const read = Blob.prototype.arrayBuffer;
+        const goOn = new Promise((done) => addEventListener('go-on', done, { once: true }));
+        Blob.prototype.arrayBuffer = async function (this: Blob) {
+            await goOn;
+            return read.call(this);
+        };
+    });
+    await dialog.getByRole('button', { name: 'OK' }).click();
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(dialog).toHaveCount(0);
+    await page.evaluate(() => dispatchEvent(new Event('go-on')));
+    await settle(page);
+    expect(await beside(page, 290)).toEqual(WHITE);
+});
+
+test('OK over a text watermark nobody changed is no step to undo', async ({ page }) => {
+    await boot(page);
+    await openTab(page, 'Layout');
+    const button = page.getByRole('button', { name: 'Watermark', exact: true });
+    await button.click();
+    await page.getByRole('menuitemradio', { name: 'DRAFT' }).click();
+    await settle(page);
+    await button.click();
+    await page.getByRole('menuitem', { name: 'Custom Watermark…' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Watermark' });
+    await dialog.getByRole('button', { name: 'OK' }).click();
+    await expect(dialog).toHaveCount(0);
+    await page.locator(INPUT).focus();
+    await page.keyboard.press('Control+z');
+    await settle(page);
+    await button.click();
+    await expect(page.getByRole('menuitem', { name: 'Remove Watermark' })).toBeDisabled();
+});

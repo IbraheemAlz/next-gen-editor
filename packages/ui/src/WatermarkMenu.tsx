@@ -20,6 +20,7 @@ import { PICTURE_FILES } from './InsertImageButton';
 import { t } from './language';
 import { fromHex, toHex } from './pagePalette';
 import { protectionGate } from './protectionGate';
+import { latestReading, sameWatermark } from './watermarkForm';
 import './PageMarks.css';
 
 /** Word's silver. */
@@ -100,14 +101,30 @@ export const WatermarkMenu: Component = () => {
     const [washout, setWashout] = createSignal(true);
     /** What the dialog opened with: OK over it changes nothing. */
     let opened = { scale: 0, washout: true };
+    /** The same of a text watermark; `undefined` where there was none. */
+    let openedText: BridgeWatermark | undefined;
+    const readings = latestReading();
+    const closeDialog = () => {
+        readings.drop();
+        setDialog(false);
+    };
     let fileEl: HTMLInputElement | undefined;
 
     const apply = async (watermark: BridgeWatermark | undefined) => {
         menu.close();
-        setDialog(false);
+        closeDialog();
         await cmd.setWatermark(watermark);
         focusEditorInput();
     };
+
+    /** The text watermark the fields describe. */
+    const described = (): BridgeWatermark => ({
+        text: text().trim(),
+        font: font(),
+        color: fromHex(color()) ?? SILVER,
+        semitransparent: semitransparent(),
+        diagonal: diagonal(),
+    });
 
     const openDialog = () => {
         const w = current();
@@ -118,6 +135,7 @@ export const WatermarkMenu: Component = () => {
         setColor(w === undefined ? '#c0c0c0' : toHex(w.color));
         setSemitransparent(w?.semitransparent ?? true);
         setDiagonal(w?.diagonal ?? true);
+        openedText = w && described();
         setOfPicture(state.pageMarks()?.picture_watermark === true);
         setFile(undefined);
         setRefusal('');
@@ -134,9 +152,13 @@ export const WatermarkMenu: Component = () => {
     };
 
     /** The picture in the chosen file. It is read again for the command: the
-     *  bytes go to the engine, and a refused command would have kept them. */
+     *  bytes go to the engine, and a refused command would have kept them.
+     *  Nothing comes of it when the dialog was closed meanwhile, or another
+     *  file chosen. */
     const readChosen = async (chosen: File) => {
+        const counts = readings.begin();
         const { pictures, leftOut } = await readPictures([chosen]);
+        if (!counts()) return undefined;
         const [why] = leftOut;
         setRefusal(why ? describePictureNotPasted(why) : '');
         setFile(why ? undefined : chosen);
@@ -147,7 +169,7 @@ export const WatermarkMenu: Component = () => {
         const chosen = file();
         const image = chosen && (await readChosen(chosen));
         if (chosen && !image) return;
-        setDialog(false);
+        closeDialog();
         const same = scale() === opened.scale && washout() === opened.washout;
         if (!image && same) return focusEditorInput();
         await cmd.setPictureWatermark(image, {
@@ -165,13 +187,13 @@ export const WatermarkMenu: Component = () => {
             void applyPicture();
             return;
         }
-        void apply({
-            text: text().trim(),
-            font: font(),
-            color: fromHex(color()) ?? SILVER,
-            semitransparent: semitransparent(),
-            diagonal: diagonal(),
-        });
+        const watermark = described();
+        if (openedText && sameWatermark(watermark, openedText)) {
+            closeDialog();
+            focusEditorInput();
+            return;
+        }
+        void apply(watermark);
     };
 
     const isPreset = (p: string) => {
@@ -314,10 +336,10 @@ export const WatermarkMenu: Component = () => {
             <Dialog
                 open={dialog()}
                 title={t('Watermark')}
-                onClose={() => setDialog(false)}
+                onClose={closeDialog}
                 footer={
                     <>
-                        <button class="nge-btn" type="button" onClick={() => setDialog(false)}>
+                        <button class="nge-btn" type="button" onClick={closeDialog}>
                             {t('Cancel')}
                         </button>
                         <button
