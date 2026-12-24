@@ -649,6 +649,8 @@ fn build_table_box(
                 || matches!(row.props.height, Some(engine::RowHeight::Exact { .. })),
             source_row: rows_out.len() as u32,
             exact_height,
+            border_below: 0.0,
+            closed: false,
         });
         y += row_height;
     }

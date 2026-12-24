@@ -337,9 +337,9 @@ fn table_grid_draws_the_whole_grid_and_single_spaces_its_cells() {
             }
         }
     }
-    /* Paint: every cell strokes its four edges (`render::scene`) — 24
-    strokes for 3 x 2 cells. */
-    assert_eq!(strokes(&pages), 24);
+    /* Paint: every line once (issue #875) — for 3 x 2 cells four across
+    the table and, between them, three down each row. */
+    assert_eq!(strokes(&pages), 4 + 3 * 3);
     let (body, cell) = line_heights(&pages);
     assert!(
         (cell / body - 240.0 / 259.0).abs() < 0.01,

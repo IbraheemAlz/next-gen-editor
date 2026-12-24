@@ -89,6 +89,7 @@ mod font_size_guard;
 /// multiples stay inside Word's limits).
 mod point_guard;
 mod table_cache;
+mod table_rooms;
 /// Issue #467 — the command-boundary text guard (control characters,
 /// noncharacters) every text-bearing command passes through.
 mod text_input_guard;
@@ -5850,6 +5851,9 @@ struct TableLayout<'r, 'a> {
     /// Issue #607 — `(cell blocks address, block count)` → the width the
     /// cell's nested tables ask for ([`nested_asked_width`]).
     asked: HashMap<(usize, usize), f32>,
+    /// Issue #356 / #875 — table address → its cells' resolved formatting
+    /// and the room of their borders ([`Self::styled`]).
+    styled: HashMap<usize, std::rc::Rc<table_rooms::StyledTable>>,
     /// Table past the cap address → its flattened paragraphs'
     /// `(min_content, max_content)`.
     flat_intrinsic: HashMap<usize, (f32, f32)>,
@@ -5899,11 +5903,24 @@ impl<'r, 'a> TableLayout<'r, 'a> {
             columns: HashMap::new(),
             intrinsic: HashMap::new(),
             asked: HashMap::new(),
+            styled: HashMap::new(),
             flat_intrinsic: HashMap::new(),
             nesting_capped: false,
             content_keys: HashMap::new(),
             cell_keys: HashMap::new(),
         }
+    }
+
+    /// `table`'s cells with their table style (the ONE resolver, #356) and
+    /// the room its borders take, once per table per top-level layout.
+    fn styled(&mut self, table: &engine::Table) -> std::rc::Rc<table_rooms::StyledTable> {
+        let (styles, scale) = (self.sctx.table_styles, self.scale);
+        self.styled
+            .entry(node_addr(table))
+            .or_insert_with(|| {
+                std::rc::Rc::new(table_rooms::StyledTable::new(table, styles, scale))
+            })
+            .clone()
     }
 }
 
@@ -6063,7 +6080,10 @@ fn table_columns(
         .map(|&t| twips_to_layout_px(t, tl.scale))
         .collect();
     if matches!(table.props.layout, engine::TableLayout::Autofit) {
-        autofit_distribute_at(tl, table, available_width_px, &grid, depth, role)
+        /* Issue #875 — a table that fills its band does so from the outer
+        side of its first border to the outer side of its last one. */
+        let room = tl.styled(table).rooms.inside(available_width_px);
+        autofit_distribute_at(tl, table, room, &grid, depth, role)
     } else {
         grid
     }
@@ -6100,11 +6120,12 @@ fn layout_table_box_uncached(
     let columns = table_columns(tl, table, available_width_px, depth, role);
     let mut rows_out: Vec<TableRowBox> = Vec::with_capacity(table.rows.len());
     let mut y = 0.0_f32;
-    let table_width = table_width_of(&columns, available_width_px);
     /* Issue #356 — the ONE table-style resolver: each cell's shading,
     borders (the table perimeter folded in) and the layer its paragraphs
-    lay out with. */
-    let format = engine::resolve_table_format(table, tl.sctx.table_styles);
+    lay out with; issue #875 — and the room of those borders. */
+    let styled_table = tl.styled(table);
+    let (format, rooms) = (&styled_table.format, &styled_table.rooms);
+    let table_width = table_width_of(&columns, rooms.inside(available_width_px));
     for (ri, row) in table.rows.iter().enumerate() {
         let mut cells_out: Vec<TableCellBox> = Vec::with_capacity(row.cells.len());
         let mut x = 0.0_f32;
@@ -6122,18 +6143,11 @@ fn layout_table_box_uncached(
                 let hi = (col_cursor + span).min(columns.len());
                 columns[lo..hi].iter().sum::<f32>().max(1.0)
             };
-            /* Phase 2 audit (gap B.1/B.2) — per-edge padding resolves
-            cell override (`<w:tcMar>`) → table default
-            (`<w:tblCellMar>`) → Word stock (0/108/0/108 twips). */
-            let eff = engine::CellMargins::resolve_edges(
-                cell.props.cell_margins.as_ref(),
-                &table.props.cell_margins,
-            );
-            let pad_top = twips_to_layout_px(eff.top_twips, scale);
-            let pad_bottom = twips_to_layout_px(eff.bottom_twips, scale);
-            let pad_left = twips_to_layout_px(eff.left_twips, scale);
-            let pad_right = twips_to_layout_px(eff.right_twips, scale);
-            let content_width = (cell_width - pad_left - pad_right).max(0.0);
+            /* Phase 2 audit (gap B.1/B.2) — the cell's margins, with the
+            room of its borders: the row's top border stands above its
+            content, the text starts beside a line, never on it. */
+            let pad = rooms.padding(table, (ri, ci), scale);
+            let content_width = (cell_width - pad.start - pad.end).max(0.0);
             let inner_blocks = layout_cell_blocks(
                 tl,
                 &cell.blocks,
@@ -6147,7 +6161,7 @@ fn layout_table_box_uncached(
             let measured = if matches!(cell.props.v_merge, engine::VMergeRole::Continue) {
                 0.0
             } else {
-                content_height + pad_top + pad_bottom
+                content_height + pad.top + pad.bottom
             };
             row_height = row_height.max(measured);
             cells_out.push(TableCellBox {
@@ -6162,10 +6176,10 @@ fn layout_table_box_uncached(
                 borders: styled.map(|f| f.borders.clone()).unwrap_or_default(),
                 shading: styled.and_then(|f| f.shading),
                 content: inner_blocks,
-                padding_left: pad_left,
-                padding_top: pad_top,
-                padding_right: pad_right,
-                padding_bottom: pad_bottom,
+                padding_left: pad.start,
+                padding_top: pad.top,
+                padding_right: pad.end,
+                padding_bottom: pad.bottom,
                 content_offset: 0,
             });
             x += cell_width;
@@ -6175,12 +6189,15 @@ fn layout_table_box_uncached(
         content height; `exact` (issue #169) IS the row height — the
         content is clipped to it at paint time (`exact_height`). A
         non-positive exact value has no height to honour and keeps the
-        content height (nothing clipped away to zero). */
+        content height (nothing clipped away to zero). Issue #875 — as in
+        Word, `atLeast` counts the row without its top border and `exact`
+        with it. */
         let mut exact_height = false;
         if let Some(rh) = row.props.height {
             match rh {
                 engine::RowHeight::AtLeast { twips } => {
-                    row_height = row_height.max(twips_to_layout_px(twips, scale));
+                    let floor = rooms.above(ri) + twips_to_layout_px(twips, scale);
+                    row_height = row_height.max(floor);
                 }
                 engine::RowHeight::Exact { twips } if twips > 0 => {
                     row_height = twips_to_layout_px(twips, scale);
@@ -6237,6 +6254,8 @@ fn layout_table_box_uncached(
                 || matches!(row.props.height, Some(engine::RowHeight::Exact { .. })),
             source_row: rows_out.len() as u32,
             exact_height,
+            border_below: rooms.below(ri),
+            closed: false,
         });
         y += row_height;
     }
@@ -6250,6 +6269,12 @@ fn layout_table_box_uncached(
     to that single row's height, and the Continue rows below show
     blank — the visual bug A.M8 / C.M1 covers. */
     accumulate_vmerge_heights(&mut rows_out);
+    /* Issue #875 — nothing follows the last row: its bottom border gets
+    its room there. */
+    layout::close_last_row(&mut rows_out);
+    if let Some(last) = rows_out.last() {
+        y = last.origin.y + last.size.height;
+    }
 
     let mut table_box = TableBox {
         origin: Point::default(),
@@ -6277,12 +6302,14 @@ fn layout_table_box_uncached(
     `bidiVisual`): the table's offset inside the band it was laid out
     for. Every placement site (paginator page parts, cell content,
     header/footer bands, note bodies) adds it to the band's x. */
+    let [start, end] = rooms.outside();
     layout::place_table(
         &mut table_box,
         table.props.alignment,
         twips_to_layout_px(table.props.indent_twips, scale),
         rtl,
         available_width_px,
+        if rtl { [end, start] } else { [start, end] },
     );
     table_box
 }
@@ -6356,7 +6383,7 @@ fn autofit_distribute_uncached(
     let mut col_min_content: Vec<f32> = vec![0.0_f32; n_cols];
     /* Issue #356 — each cell is measured with its table-style layer (a
     bold header row is wider), as it will be laid out. */
-    let styled = engine::resolve_table_layers(table, tl.sctx.table_styles);
+    let styled = tl.styled(table);
     for (ri, row) in table.rows.iter().enumerate() {
         let mut col_cursor: usize = 0;
         for (ci, cell) in row.cells.iter().enumerate() {
@@ -6369,11 +6396,8 @@ fn autofit_distribute_uncached(
             because the eventual layout subtracts it from the column
             width before passing to the paragraph builder. Apply
             symmetrically here so the measure matches the actual fit. */
-            let eff = engine::CellMargins::resolve_edges(
-                cell.props.cell_margins.as_ref(),
-                &table.props.cell_margins,
-            );
-            let pad = twips_to_layout_px(eff.left_twips + eff.right_twips, scale);
+            let pad = styled.rooms.padding(table, (ri, ci), scale);
+            let pad = pad.start + pad.end;
             /* Lay out at the probe width — max line width across all
             paragraphs is the natural fit. */
             let natural_content_w = cell_natural_width(
@@ -6381,7 +6405,7 @@ fn autofit_distribute_uncached(
                 &cell.blocks,
                 probe_width,
                 depth + 1,
-                styled.layer(ri, ci),
+                styled.format.layer(ri, ci),
             );
             let cell_natural = natural_content_w + pad;
             let share = cell_natural / span as f32;
@@ -6685,7 +6709,8 @@ fn measure_unbreakable_width_uncached(
                 } else {
                     autofit_distribute_at(tl, t, 1.0, &[], depth, GridRole::Ignored)
                 };
-                let sub_sum: f32 = sub_widths.iter().sum();
+                let sub_sum: f32 =
+                    sub_widths.iter().sum::<f32>() + tl.styled(t).rooms.outside_width();
                 if sub_sum > min_content {
                     min_content = sub_sum;
                 }
@@ -6802,7 +6827,10 @@ fn cell_natural_width(
                 /* Issue #607 — never less than the width it asks for,
                 with everything nested in it. */
                 let columns = table_columns(tl, t, probe_width, depth, GridRole::Floor);
-                table_width_of(&columns, probe_width).max(table_asked_width(tl, t, depth))
+                let styled = tl.styled(t);
+                (table_width_of(&columns, styled.rooms.inside(probe_width))
+                    + styled.rooms.outside_width())
+                .max(table_asked_width(tl, t, depth))
             }
         };
         widest = widest.max(width);
@@ -6824,20 +6852,19 @@ fn table_asked_width(tl: &mut TableLayout<'_, '_>, table: &engine::Table, depth:
         .iter()
         .map(|&t| twips_to_layout_px(t, scale))
         .collect();
+    let styled = tl.styled(table);
+    let outside = styled.rooms.outside_width();
     if matches!(table.props.layout, engine::TableLayout::Fixed) {
-        return asked.iter().sum();
+        return asked.iter().sum::<f32>() + outside;
     }
     asked.resize(autofit_column_count(table, asked.len()), 0.0);
-    for row in &table.rows {
+    for (ri, row) in table.rows.iter().enumerate() {
         let mut col = 0usize;
-        for cell in &row.cells {
+        for (ci, cell) in row.cells.iter().enumerate() {
             let span = cell.props.grid_span.max(1) as usize;
             if !matches!(cell.props.v_merge, engine::VMergeRole::Continue) {
-                let eff = engine::CellMargins::resolve_edges(
-                    cell.props.cell_margins.as_ref(),
-                    &table.props.cell_margins,
-                );
-                let pad = twips_to_layout_px(eff.left_twips + eff.right_twips, scale);
+                let pad = styled.rooms.padding(table, (ri, ci), scale);
+                let pad = pad.start + pad.end;
                 let content = measure_unbreakable_width_at(tl, &cell.blocks, depth + 1)
                     .0
                     .max(nested_asked_width(tl, &cell.blocks, depth + 1));
@@ -6849,7 +6876,7 @@ fn table_asked_width(tl: &mut TableLayout<'_, '_>, table: &engine::Table, depth:
             col += span;
         }
     }
-    asked.iter().sum()
+    asked.iter().sum::<f32>() + outside
 }
 
 /// Issue #607 — the widest [`table_asked_width`] among a cell's `blocks`
@@ -31889,19 +31916,22 @@ mod tests {
         let (x, cw, w) = table_x(placed_table_doc(None, 0, false));
         assert_eq!(w, 200.0);
         assert!(cw > w + 100.0, "column {cw} vs table {w}");
-        assert_eq!(x, 0.0, "LTR default start = left edge");
+        /* Issue #875 — the OUTER side of the half-point border stands at the
+        edge, the grid line in its middle. */
+        let half = 0.25;
+        assert_eq!(x, half, "LTR default start = left edge");
         let at = |a, ind, rtl| table_x(placed_table_doc(a, ind, rtl)).0;
         let near = |got: f32, want: f32| assert!((got - want).abs() < 1e-3, "{got} vs {want}");
-        near(at(Some(A::Start), 0, false), 0.0);
+        near(at(Some(A::Start), 0, false), half);
         near(at(Some(A::Center), 0, false), (cw - w) / 2.0);
-        near(at(Some(A::End), 0, false), cw - w);
-        near(at(None, 720, false), 36.0);
+        near(at(Some(A::End), 0, false), cw - w - half);
+        near(at(None, 720, false), 36.0 + half);
         near(at(Some(A::Center), 720, false), (cw - w) / 2.0);
-        near(at(None, -108, false), -5.4);
+        near(at(None, -108, false), half - 5.4);
         /* RTL (`bidiVisual`): start = right margin, indent from it. */
-        near(at(None, 0, true), cw - w);
-        near(at(Some(A::Start), 720, true), cw - w - 36.0);
-        near(at(Some(A::End), 0, true), 0.0);
+        near(at(None, 0, true), cw - w - half);
+        near(at(Some(A::Start), 720, true), cw - w - 36.0 - half);
+        near(at(Some(A::End), 0, true), half);
         near(at(Some(A::Center), 0, true), (cw - w) / 2.0);
     }
 
@@ -31914,9 +31944,10 @@ mod tests {
         let right = test_engine_with_doc(placed_table_doc(Some(engine::Alignment::End), 0, false));
         /* `table_x` lays out at scale 1.0; geometry is in the engine's
         device scale. */
-        let (x, ..) = table_x(placed_table_doc(Some(engine::Alignment::End), 0, false));
+        let (start, ..) = table_x(placed_table_doc(None, 0, false));
+        let (end, ..) = table_x(placed_table_doc(Some(engine::Alignment::End), 0, false));
+        let x = (end - start) * right.scale();
         assert!(x > 100.0);
-        let x = x * right.scale();
         fn cell_line(geom: &[LineGeom], row: u32, col: u32) -> &LineGeom {
             geom.iter()
                 .find(|g| {
@@ -32641,15 +32672,20 @@ mod tests {
         ("prose_300_full", 0xfdaf02cf90471c56),
         ("prose_300_band_1200", 0x3f0ed621ac0153a8),
         /* Issue #79 — recorded with the `<w:bidiVisual>` mirror in place
-        (column 1 rightmost); every value above is unchanged by it. */
-        ("rtl_bidi_visual_table", 0x5df34fc4e1e582a8),
+        (column 1 rightmost); every value above is unchanged by it. Issue
+        #875 — this and the four tables below have half-point borders:
+        every row is that much higher, the last one twice, and the table
+        stands with its outer edges in the band (they were
+        `0x5df34fc4e1e582a8`, `0x37d3aeb3f1d7e7d8`, `0x9cf0480ead6b3eb8`,
+        `0x76902c7d1ccfaeb6`, `0x38b1758f1a852aac`). */
+        ("rtl_bidi_visual_table", 0xb846b9d613a1f51a),
         /* Issue #173 — recorded with `<w:jc>` / `<w:tblInd>` placement in
         place (new fixtures; every value above is unchanged by it —
         autofit tables fill the column, so they have no slack to move). */
-        ("ltr_center_fixed_table", 0x37d3aeb3f1d7e7d8),
-        ("ltr_right_fixed_table", 0x9cf0480ead6b3eb8),
-        ("ltr_indented_fixed_table", 0x76902c7d1ccfaeb6),
-        ("rtl_narrow_bidi_visual_table", 0x38b1758f1a852aac),
+        ("ltr_center_fixed_table", 0xd1cfebb98d988abb),
+        ("ltr_right_fixed_table", 0xc11f5f011ca87c44),
+        ("ltr_indented_fixed_table", 0xdc9e0472f86126aa),
+        ("rtl_narrow_bidi_visual_table", 0xbe73cd39f52d905e),
     ];
 
     /// Issue #95 — the same fixtures with widow / orphan control at its
@@ -35857,6 +35893,9 @@ mod insert_table_at_caret_tests;
 /// Issue #379 — the content-keyed table layout cache across repaints.
 #[cfg(test)]
 mod table_cache_tests;
+
+#[cfg(test)]
+mod table_rooms_tests;
 
 /// Issue #558 — the default character style formats runs naming none
 /// (spans, the paragraph mark, the caret read-back, layout).

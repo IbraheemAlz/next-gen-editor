@@ -408,8 +408,11 @@ fn the_pdf_strokes_one_box_for_a_group() {
     };
     let red = "0.7529412 0 0 RG\n";
     let plain = stream(format_pdf::PdfProfile::Plain);
-    assert_eq!(plain.matches(red).count(), 4, "{plain}");
-    /* `1 w x y m x y l S`: the top edge, 4.5 pt above the text's top at
+    assert_eq!(plain.matches(red).count(), 1, "one path: {plain}");
+    let path = &plain[plain.find(red).expect("a box")..];
+    let path = &path[..path.find("\nS").expect("stroked")];
+    assert_eq!(path.matches(" m\n").count(), 4, "four edges: {path}");
+    /* `1 w x y m x y l …`: the top edge, 4.5 pt above the text's top at
     72 + 5 = 77, i.e. centred at 72.5 pt from the page's top. */
     let at = plain.find(red).expect("top edge");
     let ops: Vec<f32> = plain[at + red.len()..]

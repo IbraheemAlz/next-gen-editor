@@ -27,6 +27,7 @@ use crate::boxes::{
 use crate::column_flow::{ColumnReflow, refit_fragment};
 use crate::page::Margins;
 use crate::para_border::{self, BorderJoin};
+use crate::table_border::close_last_row;
 use crate::table_split::{
     SplitRule, recompute_vmerge_spans, restack_rows, restub_continuation, row_cut_points,
     row_units, split_row_in_cells,
@@ -2529,11 +2530,14 @@ impl<'r> Paginator<'r> {
         for &(s, e) in &units {
             let rows = &table.rows[s..e];
             bottom += rows.iter().map(|r| r.size.height).sum::<f32>();
+            /* Issue #875 — cut below this unit, the part here ends with its
+            bottom border. */
+            let closed = bottom + table.rows[e - 1].closing_room();
             items.push(FlowItem {
-                bottom,
+                bottom: closed,
                 anchors: rows.iter().flat_map(anchors_in_row).collect(),
             });
-            if !at_most(bottom, budget) {
+            if !at_most(closed, budget) {
                 break;
             }
         }
@@ -2629,7 +2633,9 @@ impl<'r> Paginator<'r> {
         if plan.count == k && !plan.carry.is_empty() {
             return None;
         }
-        let used = k.checked_sub(1).map_or(0.0, |i| items[i].bottom);
+        let used = k.checked_sub(1).map_or(0.0, |i| {
+            items[i].bottom - table.rows[units[i].1 - 1].closing_room()
+        });
         /* Start from the room the notes already reserved above leave. */
         let reserved: f32 = if plan.count == k && !plan.notes.is_empty() {
             let sep = if self.cur_notes.is_empty() {
@@ -2749,7 +2755,7 @@ impl<'r> Paginator<'r> {
             let mut used = 0.0_f32;
             let mut k = 0usize;
             for r in &table.rows[s..e] {
-                if used + r.size.height > avail {
+                if used + r.size.height + r.closing_room() > avail {
                     break;
                 }
                 used += r.size.height;
@@ -2781,7 +2787,7 @@ impl<'r> Paginator<'r> {
                 after,
             );
         }
-        if lead_headers > 0 && row.size.height <= budget {
+        if lead_headers > 0 && row.size.height + row.closing_room() <= budget {
             /* A `cantSplit` row that fits a page only without the headers:
             release rule — the headers stay here and the row gets a
             headerless fresh page. */
@@ -2891,6 +2897,7 @@ impl<'r> Paginator<'r> {
         if cut_in_group {
             recompute_vmerge_spans(&mut head_rows);
         }
+        close_last_row(&mut head_rows);
         let head_h = restack_rows(&mut head_rows);
         /* Issue #173 — every page part keeps the table's resolved
         horizontal placement (the tail re-enters the flow, whose placement
@@ -3483,7 +3490,7 @@ fn split_table_rows(t: &TableBox, budget: f32) -> (Option<TableBox>, Option<Tabl
     let mut n = 0usize;
     let mut y = 0.0_f32;
     for r in &t.rows {
-        if y + r.size.height > budget {
+        if y + r.size.height + r.closing_room() > budget {
             break;
         }
         y += r.size.height;
@@ -3503,16 +3510,9 @@ fn split_table_rows_at(t: &TableBox, n: usize) -> (Option<TableBox>, Option<Tabl
         return (Some(t.clone()), None);
     }
     let build = |rows: &[TableRowBox]| {
-        let mut y = 0.0_f32;
-        let rows: Vec<TableRowBox> = rows
-            .iter()
-            .map(|r| {
-                let mut rr = r.clone();
-                rr.origin.y = y;
-                y += rr.size.height;
-                rr
-            })
-            .collect();
+        let mut rows = rows.to_vec();
+        close_last_row(&mut rows);
+        let y = restack_rows(&mut rows);
         TableBox {
             origin: Point {
                 x: t.placement_dx,
@@ -5558,6 +5558,8 @@ mod tests {
                 cant_split: false,
                 source_row: out_rows.len() as u32,
                 exact_height: false,
+                border_below: 0.0,
+                closed: false,
             });
             y += h;
         }
@@ -7115,6 +7117,8 @@ mod tests {
             cant_split: false,
             source_row: 0,
             exact_height: false,
+            border_below: 0.0,
+            closed: false,
         }
     }
 
@@ -7449,6 +7453,8 @@ mod tests {
             cant_split: false,
             source_row: 0,
             exact_height: false,
+            border_below: 0.0,
+            closed: false,
         }
     }
 
@@ -7639,6 +7645,8 @@ mod tests {
             cant_split: false,
             source_row: 0,
             exact_height: false,
+            border_below: 0.0,
+            closed: false,
         }
     }
 

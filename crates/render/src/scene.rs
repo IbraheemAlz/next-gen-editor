@@ -8,9 +8,7 @@
 //! is the geometry vocabulary, `peniko` the paint vocabulary.
 
 use kurbo::{Affine, Rect};
-use layout::{
-    BorderSide as Side, BorderUnits, LayoutBlock, NoteBand, PageBox, ParagraphBox, TableBox,
-};
+use layout::{BorderUnits, LayoutBlock, NoteBand, PageBox, ParagraphBox, TableBox};
 use peniko::{Brush, Color};
 
 /// Font identifier — a key into the engine's font map.
@@ -549,14 +547,7 @@ fn paint_paragraph_decor(
         });
     }
     for e in &decor.edges {
-        let [x0, y0, x1, y1] = e.line;
-        paint_stroke(
-            &e.stroke,
-            e.side,
-            [base_x + x0, base_y + y0, base_x + x1, base_y + y1],
-            units,
-            cmds,
-        );
+        e.pieces([base_x, base_y], units, &mut |p| push_border_piece(p, cmds));
     }
 }
 
@@ -638,132 +629,20 @@ fn paint_table(
             }
         }
     }
-    /* Borders pass — emit after content so strokes sit on top. To avoid
-    double-stroking shared edges between adjacent cells we use the
-    "right + bottom win" convention: every cell paints its top + left,
-    plus its right when it is the last column or the right neighbour
-    has no shared edge, plus its bottom when it is the last row. The
-    outer-table edges layer on top from `t.outer_borders`. */
-    for (ri, row) in t.rows.iter().enumerate() {
-        let row_x = tx + row.origin.x;
-        let row_y = ty + row.origin.y;
-        let last_row = ri + 1 == t.rows.len();
-        for (ci, cell) in row.cells.iter().enumerate() {
-            if matches!(cell.v_merge, engine::VMergeRole::Continue) {
-                continue;
-            }
-            let last_col = ci + 1 == row.cells.len();
-            let cell_x = row_x + cell.origin.x;
-            let cell_y = row_y + cell.origin.y;
-            let cx1 = cell_x + cell.size.width;
-            let cy1 = cell_y + cell.size.height;
-            /* Issue #487 — an interior line is stroked by both of its
-            cells: one orientation, so a thin / thick style lays out the
-            same pieces from either side. */
-            let [top_side, left_side, right_side, bottom_side] = layout::table_cell_sides(
-                [cell_x, cell_y, cx1, cy1],
-                [tx, ty, tx + t.size.width, ty + t.size.height],
-            );
-            paint_border_edge(
-                &cell.borders.top,
-                top_side,
-                [cell_x, cell_y, cx1, cell_y],
-                units,
-                cmds,
-            );
-            paint_border_edge(
-                &cell.borders.left,
-                left_side,
-                [cell_x, cell_y, cell_x, cy1],
-                units,
-                cmds,
-            );
-            /* The "right + bottom win" de-duplication convention applies
-            in both branches — paint the cell's right + bottom regardless
-            of whether the next column / row exists, and skip the
-            neighbour's left / top. `last_col` / `last_row` are tracked
-            for the outer-table perimeter check below. */
-            paint_border_edge(
-                &cell.borders.right,
-                right_side,
-                [cx1, cell_y, cx1, cy1],
-                units,
-                cmds,
-            );
-            paint_border_edge(
-                &cell.borders.bottom,
-                bottom_side,
-                [cell_x, cy1, cx1, cy1],
-                units,
-                cmds,
-            );
-            let _ = (last_col, last_row);
-        }
-    }
-    /* Outer-table perimeter. */
-    let tx1 = tx + t.size.width;
-    let ty1 = ty + t.size.height;
-    paint_border_edge(
-        &t.outer_borders.top,
-        Side::Top,
-        [tx, ty, tx1, ty],
-        units,
-        cmds,
-    );
-    paint_border_edge(
-        &t.outer_borders.left,
-        Side::Left,
-        [tx, ty, tx, ty1],
-        units,
-        cmds,
-    );
-    paint_border_edge(
-        &t.outer_borders.right,
-        Side::Right,
-        [tx1, ty, tx1, ty1],
-        units,
-        cmds,
-    );
-    paint_border_edge(
-        &t.outer_borders.bottom,
-        Side::Bottom,
-        [tx, ty1, tx1, ty1],
-        units,
-        cmds,
-    );
+    /* The lines go over the content; `layout::table_border` knows how they
+    cross. */
+    layout::table_border_pieces(t, [tx, ty], units, &mut |p| push_border_piece(p, cmds));
 }
 
-/// Issue #487 — one border edge through THE border-stroke routine
-/// (`layout::border_pieces`, shared with the PDF exporter): every piece
-/// it lays out (one for a solid line, one per line of a compound
-/// border, one per dash, the samples of a wave) becomes a filled rect.
-fn paint_border_edge(
-    edge: &Option<engine::BorderStroke>,
-    side: Side,
-    line: [f32; 4],
-    units: BorderUnits,
-    cmds: &mut Vec<DisplayCmd>,
-) {
-    if let Some(stroke) = edge {
-        paint_stroke(stroke, side, line, units, cmds);
-    }
-}
-
-fn paint_stroke(
-    stroke: &engine::BorderStroke,
-    side: Side,
-    [x0, y0, x1, y1]: [f32; 4],
-    units: BorderUnits,
-    cmds: &mut Vec<DisplayCmd>,
-) {
-    let [r, g, b, a] = stroke.color.unwrap_or([0, 0, 0, 255]);
-    let paint = Paint::solid(Color::from_rgba8(r, g, b, a));
-    layout::border_pieces(stroke, side, x0, y0, x1, y1, units, &mut |piece| {
-        let (rx0, ry0, rx1, ry1) = piece.rect();
-        cmds.push(DisplayCmd::FillRect {
-            rect: Rect::new(rx0 as f64, ry0 as f64, rx1 as f64, ry1 as f64),
-            paint: paint.clone(),
-        });
+/// Issue #487 — one piece of a border (`layout::border_paint`, shared with
+/// the PDF exporter: a solid line, a line of a compound border, a dash, a
+/// sample of a wave) as a filled rect.
+fn push_border_piece(piece: layout::BorderPiece, cmds: &mut Vec<DisplayCmd>) {
+    let (x0, y0, x1, y1) = piece.rect();
+    let [r, g, b, a] = piece.color;
+    cmds.push(DisplayCmd::FillRect {
+        rect: Rect::new(x0 as f64, y0 as f64, x1 as f64, y1 as f64),
+        paint: Paint::solid(Color::from_rgba8(r, g, b, a)),
     });
 }
 
@@ -798,22 +677,14 @@ fn paint_marker(marker: &layout::MarkerBox, base_x: f32, base_y: f32, cmds: &mut
     }
 }
 
-/// Issue #328 — the `<w:pgBorders>` box, edges centred on its rect
-/// (the table / paragraph border primitive).
+/// Issue #328 — the `<w:pgBorders>` box.
 fn paint_page_borders(
     b: &layout::PageBorderBox,
     top: f32,
     units: BorderUnits,
     cmds: &mut Vec<DisplayCmd>,
 ) {
-    let x0 = b.origin.x;
-    let y0 = top + b.origin.y;
-    let x1 = x0 + b.size.width;
-    let y1 = y0 + b.size.height;
-    paint_border_edge(&b.edges.top, Side::Top, [x0, y0, x1, y0], units, cmds);
-    paint_border_edge(&b.edges.left, Side::Left, [x0, y0, x0, y1], units, cmds);
-    paint_border_edge(&b.edges.right, Side::Right, [x1, y0, x1, y1], units, cmds);
-    paint_border_edge(&b.edges.bottom, Side::Bottom, [x0, y1, x1, y1], units, cmds);
+    b.pieces(top, units, &mut |p| push_border_piece(p, cmds));
 }
 
 /// One paragraph's list marker, lines and review mark (its shading and

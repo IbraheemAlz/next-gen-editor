@@ -107,20 +107,10 @@ fn edges(blocks: &[LayoutBlock], i: usize) -> Vec<DecorEdge> {
 /// The rects an edge fills in PDF units.
 fn rects(e: &DecorEdge) -> Vec<[f32; 4]> {
     let mut out = Vec::new();
-    let [x0, y0, x1, y1] = e.line;
-    crate::border_pieces(
-        &e.stroke,
-        e.side,
-        x0,
-        y0,
-        x1,
-        y1,
-        BorderUnits::PDF,
-        &mut |p| {
-            let (l, t, r, b) = p.rect();
-            out.push([l, t, r, b]);
-        },
-    );
+    e.pieces([0.0; 2], BorderUnits::PDF, &mut |p| {
+        let (l, t, r, b) = p.rect();
+        out.push([l, t, r, b]);
+    });
     out
 }
 

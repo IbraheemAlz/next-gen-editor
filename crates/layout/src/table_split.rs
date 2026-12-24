@@ -247,7 +247,9 @@ fn top_aligned(blocks: &[LayoutBlock]) -> std::borrow::Cow<'_, [LayoutBlock]> {
 /// non-`Continue` cell's content is cut at the deepest line boundary that
 /// fits `avail` minus the cell's vertical padding; the head row is as
 /// tall as its tallest head cell's text, the tail row as its tallest tail
-/// cell (the last paragraph's space-after included, issue #623).
+/// cell (the last paragraph's space-after included, issue #623). The head
+/// is closed by the row's bottom border (issue #875); the tail keeps the
+/// room of its top border.
 /// Returns `None` when `rule` is not met — no cell ([`SplitRule::AnyCell`])
 /// or not every cell with content ([`SplitRule::EveryCell`]) placed
 /// anything — the caller then moves the row whole or falls back to
@@ -271,7 +273,9 @@ pub(crate) fn split_row_in_cells(
             continue;
         }
         let pads = cell.padding_top + cell.padding_bottom;
-        let inner = avail - pads;
+        /* Issue #875 — the head closes the table part: its bottom border
+        needs its room there. */
+        let inner = avail - pads - row.closing_room();
         let content = top_aligned(&cell.content);
         let (head, tail, tail_first) = if inner > 0.0 {
             split_cell_blocks(&content, inner)
@@ -303,12 +307,14 @@ pub(crate) fn split_row_in_cells(
     if !any_tail {
         /* Only the height floor overran: the head row fills the budget
         and nothing continues. */
-        let h = avail.min(row.size.height).max(head_h);
+        let room = row.closing_room();
+        let h = (avail - room).min(row.size.height).max(head_h);
         let mut head = row.clone();
         head.size.height = h;
         for c in head.cells.iter_mut() {
             c.size.height = h;
         }
+        head.close();
         return Some(RowSplit { head, tail: None });
     }
     let build = |cells: Vec<TableCellBox>, h: f32| {
@@ -320,8 +326,10 @@ pub(crate) fn split_row_in_cells(
         }
         r
     };
+    let mut head = build(head_cells, head_h);
+    head.close();
     Some(RowSplit {
-        head: build(head_cells, head_h),
+        head,
         tail: Some(build(tail_cells, tail_h)),
     })
 }

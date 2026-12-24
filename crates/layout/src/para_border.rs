@@ -44,7 +44,9 @@
 //! must draw thicker than its nominal width (one device pixel at least)
 //! grows outward, never onto the text.
 
-use crate::border_paint::{BorderSide, BorderUnits, border_thickness};
+use crate::border_paint::{
+    BorderEdge, BorderPiece, BorderSide, BorderUnits, border_pieces, border_thickness,
+};
 use crate::boxes::{LayoutBlock, ParagraphBox};
 use engine::{BorderStroke, CellBorders};
 use text_pipeline::ShapingDirection;
@@ -377,13 +379,34 @@ pub fn join_stacked(prev: Option<&mut LayoutBlock>, next: &mut LayoutBlock, y: f
     y
 }
 
-/// One painted edge of a paragraph box: `line` is `[x0, y0, x1, y1]` for
-/// [`crate::border_pieces`], in the space the blocks' origins live in.
+/// One painted edge of a paragraph box, a [`BorderEdge`] in the space the
+/// blocks' origins live in.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DecorEdge {
     pub stroke: BorderStroke,
     pub side: BorderSide,
     pub line: [f32; 4],
+    /// The strokes it closes a corner with at its start and its end.
+    pub meets: [Option<BorderStroke>; 2],
+}
+
+impl DecorEdge {
+    /// Its pieces, moved by `(dx, dy)`.
+    pub fn pieces(
+        &self,
+        [dx, dy]: [f32; 2],
+        units: BorderUnits,
+        emit: &mut dyn FnMut(BorderPiece),
+    ) {
+        let [x0, y0, x1, y1] = self.line;
+        let edge = BorderEdge {
+            stroke: &self.stroke,
+            side: self.side,
+            line: [x0 + dx, y0 + dy, x1 + dx, y1 + dy],
+            meets: [self.meets[0].as_ref(), self.meets[1].as_ref()],
+        };
+        border_pieces(edge, units, emit);
+    }
 }
 
 /// What a paragraph paints around its text.
@@ -489,34 +512,16 @@ pub fn paragraph_decor(
         out.fills.push(([x_l, y0, x_r, y1], rgba));
     }
 
-    /* `border_pieces` runs a line half its thickness past each end, to
-    close the corner with the line it meets there; where it meets none it
-    starts that much further in. */
-    let mut push = |s: &BorderStroke, side: BorderSide, line: [f32; 4], meets: [bool; 2]| {
-        let half = thick(s) / 2.0;
-        let [mut x0, mut y0, mut x1, mut y1] = line;
-        let horizontal = matches!(side, BorderSide::Top | BorderSide::Bottom);
-        let (a, z) = if horizontal {
-            (&mut x0, &mut x1)
-        } else {
-            (&mut y0, &mut y1)
-        };
-        if !meets[0] {
-            *a += half;
-        }
-        if !meets[1] {
-            *z -= half;
-        }
-        if *z > *a {
-            out.edges.push(DecorEdge {
-                stroke: s.clone(),
-                side,
-                line: [x0, y0, x1, y1],
-            });
-        }
+    let mut push = |s: &BorderStroke, side, line, meets: [&Option<BorderStroke>; 2]| {
+        out.edges.push(DecorEdge {
+            stroke: s.clone(),
+            side,
+            line,
+            meets: meets.map(Clone::clone),
+        });
     };
-    let across = [left.is_some(), right.is_some()];
-    let down = [top.is_some(), bottom.is_some()];
+    let across = [&left, &right];
+    let down = [&top, &bottom];
     if let Some(s) = &top {
         push(s, BorderSide::Top, [x_l, y_t, x_r, y_t], across);
     }
@@ -536,7 +541,7 @@ pub fn paragraph_decor(
                 .is_some_and(|b| b.join == BorderJoin::Member)
             {
                 let y = p.origin.y + p.text_top() - centre_off(s);
-                push(s, BorderSide::Top, [x_l, y, x_r, y], [false, false]);
+                push(s, BorderSide::Top, [x_l, y, x_r, y], [&None, &None]);
             }
         }
     }

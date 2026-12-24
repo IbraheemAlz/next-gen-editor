@@ -457,5 +457,8 @@ fn a_decoration_edit_in_a_cell_is_never_served_stale() {
 /// scale 1, Word's font-derived line pitch). Issue #702 — a word that
 /// fits only without its trailing space no longer wraps; was
 /// `0x2dffac664ee433f6`. Issue #648 — the first row grew by its
-/// paragraphs' border room (2.5 / 4 px); was `0x811551f768142d47`.
-const PINNED_FINGERPRINT: &str = "0x19574f8defb38e68";
+/// paragraphs' border room (2.5 / 4 px); was `0x811551f768142d47`. Issue
+/// #875 — every row grew by its top border's half point, the last one by
+/// the table's bottom border too, and the table stands with its outer
+/// edges on the margins; was `0x19574f8defb38e68`.
+const PINNED_FINGERPRINT: &str = "0xf041551c61aa49e9";

@@ -180,7 +180,7 @@
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use font_program::{FontProgram, GlyphCodes, Outlines};
-use layout::{BorderSide, LayoutBlock, PageBox, ParagraphBox, TabLeaderKind, TableBox, VisualRun};
+use layout::{LayoutBlock, PageBox, ParagraphBox, TabLeaderKind, TableBox, VisualRun};
 use pdf_writer::types::{
     CidFontType, OutputIntentSubtype, PageMode, SystemInfo, TabOrder, TextRenderingMode,
     TrappingStatus, UnicodeCmap,
@@ -1595,48 +1595,9 @@ fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
 /// Issue #328 — the `<w:pgBorders>` box through the table / paragraph
 /// border stroker (the scene's `paint_page_borders` twin).
 fn emit_page_borders(content: &mut Content, page_h: f32, b: &layout::PageBorderBox) {
-    let (x0, y0) = (b.origin.x, b.origin.y);
-    let (x1, y1) = (x0 + b.size.width, y0 + b.size.height);
-    stroke_border_edge(
-        content,
-        page_h,
-        &b.edges.top,
-        BorderSide::Top,
-        x0,
-        y0,
-        x1,
-        y0,
-    );
-    stroke_border_edge(
-        content,
-        page_h,
-        &b.edges.left,
-        BorderSide::Left,
-        x0,
-        y0,
-        x0,
-        y1,
-    );
-    stroke_border_edge(
-        content,
-        page_h,
-        &b.edges.right,
-        BorderSide::Right,
-        x1,
-        y0,
-        x1,
-        y1,
-    );
-    stroke_border_edge(
-        content,
-        page_h,
-        &b.edges.bottom,
-        BorderSide::Bottom,
-        x0,
-        y1,
-        x1,
-        y1,
-    );
+    stroke_borders(content, page_h, |emit| {
+        b.pieces(0.0, layout::BorderUnits::PDF, emit);
+    });
 }
 
 /// Issue #83 / #121 / #165 — one z-order group of the page's floating
@@ -2025,19 +1986,12 @@ fn emit_block_borders(
     if let LayoutBlock::Table(t) = &blocks[i] {
         return emit_table_borders(content, page_h, origin_x, origin_y, t);
     }
-    for e in layout::paragraph_decor(blocks, i, layout::BorderUnits::PDF, clip).edges {
-        let [x0, y0, x1, y1] = e.line;
-        stroke_border_edge(
-            content,
-            page_h,
-            &Some(e.stroke),
-            e.side,
-            origin_x + x0,
-            origin_y + y0,
-            origin_x + x1,
-            origin_y + y1,
-        );
-    }
+    let edges = layout::paragraph_decor(blocks, i, layout::BorderUnits::PDF, clip).edges;
+    stroke_borders(content, page_h, |emit| {
+        for e in &edges {
+            e.pieces([origin_x, origin_y], layout::BorderUnits::PDF, emit);
+        }
+    });
 }
 
 /// Emit text for one `ParagraphBox`. `origin_x` / `origin_y` are the
@@ -2924,53 +2878,6 @@ fn emit_table_borders(
             }
             let cell_x = row_x + cell.origin.x;
             let cell_y = row_y + cell.origin.y;
-            let cx1 = cell_x + cell.size.width;
-            let cy1 = cell_y + cell.size.height;
-            /* Issue #487 — the scene's interior-line orientation. */
-            let [top_side, left_side, right_side, bottom_side] = layout::table_cell_sides(
-                [cell_x, cell_y, cx1, cy1],
-                [tx, ty, tx + t.size.width, ty + t.size.height],
-            );
-            stroke_border_edge(
-                content,
-                page_h,
-                &cell.borders.top,
-                top_side,
-                cell_x,
-                cell_y,
-                cx1,
-                cell_y,
-            );
-            stroke_border_edge(
-                content,
-                page_h,
-                &cell.borders.left,
-                left_side,
-                cell_x,
-                cell_y,
-                cell_x,
-                cy1,
-            );
-            stroke_border_edge(
-                content,
-                page_h,
-                &cell.borders.right,
-                right_side,
-                cx1,
-                cell_y,
-                cx1,
-                cy1,
-            );
-            stroke_border_edge(
-                content,
-                page_h,
-                &cell.borders.bottom,
-                bottom_side,
-                cell_x,
-                cy1,
-                cx1,
-                cy1,
-            );
             /* Recurse — cell paragraphs + nested tables carry their own
             borders. Same padded content origins as `emit_table_text`. */
             let content_x = cell_x + cell.padding_left;
@@ -2996,105 +2903,48 @@ fn emit_table_borders(
             );
         }
     }
-    let tx1 = tx + t.size.width;
-    let ty1 = ty + t.size.height;
-    stroke_border_edge(
-        content,
-        page_h,
-        &t.outer_borders.top,
-        BorderSide::Top,
-        tx,
-        ty,
-        tx1,
-        ty,
-    );
-    stroke_border_edge(
-        content,
-        page_h,
-        &t.outer_borders.left,
-        BorderSide::Left,
-        tx,
-        ty,
-        tx,
-        ty1,
-    );
-    stroke_border_edge(
-        content,
-        page_h,
-        &t.outer_borders.right,
-        BorderSide::Right,
-        tx1,
-        ty,
-        tx1,
-        ty1,
-    );
-    stroke_border_edge(
-        content,
-        page_h,
-        &t.outer_borders.bottom,
-        BorderSide::Bottom,
-        tx,
-        ty1,
-        tx1,
-        ty1,
-    );
+    /* The table's own lines over what its cells hold, as the scene does. */
+    stroke_borders(content, page_h, |emit| {
+        layout::table_border_pieces(t, [tx, ty], layout::BorderUnits::PDF, emit);
+    });
 }
 
-/// Issue #487 — stroke one border edge through THE border-stroke
-/// routine (`layout::border_pieces`, shared with the display list).
-/// `(x0, y0)` and `(x1, y1)` are the edge's endpoints in *layout*
-/// coordinates (y-down, 1 unit = 1 pt); each piece's centre line is
-/// inverted and stroked with its own width (butt caps, the PDF default,
-/// so the stroke covers exactly the piece). Consecutive pieces of one
-/// width share a path and one `S`: a solid edge is the pre-#487 `w m l S`,
-/// a double line two segments, a dotted edge one path of dots. A line is
-/// at least 1/4 pt wide, so it stays visible when a viewer renders at low
+/// Issue #487 — stroke what `pieces` emits: border pieces of THE border
+/// routine (`layout::border_paint`, shared with the display list) in
+/// *layout* coordinates (y-down, 1 unit = 1 pt). Each piece's centre line is
+/// inverted and stroked with its own width (butt caps, the PDF default, so
+/// the stroke covers exactly the piece). Consecutive pieces of one colour
+/// and one width share a path and one `S`: a solid edge is `w m l S`, a
+/// double line two segments, a dotted edge one path of dots. A line is at
+/// least 1/4 pt wide, so it stays visible when a viewer renders at low
 /// zoom. In a tagged export the caller's decoration pass wraps every
 /// border as an `/Artifact`.
-#[allow(clippy::too_many_arguments)]
-fn stroke_border_edge(
+fn stroke_borders(
     content: &mut Content,
     page_h: f32,
-    edge: &Option<engine::BorderStroke>,
-    side: BorderSide,
-    x0: f32,
-    y0: f32,
-    x1: f32,
-    y1: f32,
+    pieces: impl FnOnce(&mut dyn FnMut(layout::BorderPiece)),
 ) {
-    let Some(stroke) = edge else { return };
-    let mut pieces = Vec::new();
-    layout::border_pieces(
-        stroke,
-        side,
-        x0,
-        y0,
-        x1,
-        y1,
-        layout::BorderUnits::PDF,
-        &mut |p| pieces.push(p),
-    );
-    let Some(first) = pieces.first() else {
-        return;
-    };
-    let [r, g, b, _] = stroke.color.unwrap_or([0, 0, 0, 255]);
-    content.set_stroke_rgb(
-        f32::from(r) / 255.0,
-        f32::from(g) / 255.0,
-        f32::from(b) / 255.0,
-    );
-    let mut width = first.width;
-    content.set_line_width(width);
-    for p in &pieces {
-        if p.width != width {
-            content.stroke();
-            width = p.width;
-            content.set_line_width(width);
+    let mut open: Option<([u8; 4], f32)> = None;
+    pieces(&mut |p| {
+        if open != Some((p.color, p.width)) {
+            if open.is_some() {
+                content.stroke();
+            }
+            if open.is_none_or(|(color, _)| color != p.color) {
+                let [r, g, b, _] = p.color.map(|v| f32::from(v) / 255.0);
+                content.set_stroke_rgb(r, g, b);
+            }
+            if open.is_none_or(|(_, width)| width != p.width) {
+                content.set_line_width(p.width);
+            }
+            open = Some((p.color, p.width));
         }
         content.move_to(p.x0, page_h - p.y0);
         content.line_to(p.x1, page_h - p.y1);
+    });
+    if open.is_some() {
+        content.stroke();
     }
-    content.stroke();
 }
 
 /// Embed one face as a `Type0` / `CIDFontType2` font with the TrueType bytes in
@@ -3538,6 +3388,8 @@ mod tests {
             cant_split: false,
             source_row: 0,
             exact_height: false,
+            border_below: 0.0,
+            closed: false,
         };
         let table = TableBox {
             origin: layout::Point { x: 0.0, y: 100.0 },
@@ -3652,6 +3504,8 @@ mod tests {
                 cant_split: false,
                 source_row: 0,
                 exact_height: false,
+                border_below: 0.0,
+                closed: false,
             };
             let table = TableBox {
                 origin: layout::Point { x: 0.0, y: 100.0 },
@@ -3755,6 +3609,8 @@ mod tests {
                 cant_split: exact,
                 source_row: 0,
                 exact_height: exact,
+                border_below: 0.0,
+                closed: false,
             };
             let table = TableBox {
                 origin: layout::Point { x: 0.0, y: 100.0 },
@@ -3874,6 +3730,8 @@ mod tests {
                 cant_split: false,
                 source_row: 0,
                 exact_height: false,
+                border_below: 0.0,
+                closed: false,
             };
             let mut table = TableBox {
                 origin: layout::Point { x: 0.0, y: 100.0 },
@@ -5425,6 +5283,8 @@ mod tests {
                 cant_split: false,
                 source_row: i as u32,
                 exact_height: false,
+                border_below: 0.0,
+                closed: false,
             })
             .collect();
         let table = TableBox {
@@ -5546,6 +5406,8 @@ mod tests {
                 cant_split: false,
                 source_row: i,
                 exact_height: false,
+                border_below: 0.0,
+                closed: false,
             }
         };
         /* 698 pt body: a 650 pt first row leaves 48 pt — two of the
