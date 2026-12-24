@@ -96,6 +96,32 @@ fn a_table_style_turns_the_cells_that_say_nothing() {
     assert_eq!(shown(0).turn(), Some(TextTurn::Up));
     assert_eq!(shown(1).turn(), None, "its own direction wins");
     assert!(shown(1).keeps_its_lines(), "the rest is the style's");
+    /* The other way round: only what the style does not say is said. */
+    let turn = |col: u32, way| {
+        let cells = CellPropsEdit {
+            rect: GridRect {
+                top: 0,
+                left: col,
+                bottom: 0,
+                right: col,
+            },
+            text_direction: Some(way),
+            ..CellPropsEdit::default()
+        };
+        let edit = TablePropsEdit {
+            cells: Some(cells),
+            ..TablePropsEdit::default()
+        };
+        let d = d.try_edit_table_props(&BlockPath::top(0), &edit);
+        let d = d.expect("an edit");
+        first_table(&d).rows[0].cells[col as usize]
+            .props
+            .text
+            .direction
+    };
+    let upright = CellTextDirection::LrTb;
+    assert_eq!(turn(0, upright), Some(upright));
+    assert_eq!(turn(1, CellTextDirection::BtLr), None);
 }
 
 /// The edit states a direction only where the cell runs another way; one that
@@ -133,6 +159,8 @@ fn turning_the_text_is_one_edit_and_none_when_it_runs_so_already() {
     assert_eq!(said(&up, 0), Some(CellTextDirection::BtLr));
     assert_eq!(said(&up, 1), None, "the cell beside it is left alone");
     assert!(turn(&up, CellTextDirection::BtLr).is_none());
+    let back = turn(&up, CellTextDirection::LrTb).expect("an edit");
+    assert_eq!(said(&back, 0), None, "turned back, it says nothing");
     let format = up.table_format(first_table(&up));
     let shared = |right| {
         let rect = GridRect {

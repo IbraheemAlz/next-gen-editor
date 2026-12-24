@@ -297,3 +297,27 @@ fn turned_text_is_not_cut_by_a_page_break() {
     assert_eq!(moved.iter().map(|(page, _)| *page).collect::<Vec<_>>(), [1]);
     assert_eq!(lines(&moved[0].1.cells[0]), 1);
 }
+
+/// The text of a PDF reads whichever way its lines run.
+#[test]
+fn a_pdf_reads_turned_and_fitted_text() {
+    let docx = format_docx::test_fixtures::cell_text_docx();
+    let doc = format_docx::read_docx(&docx).expect("read").document;
+    let e = crate::tests::test_engine_with_doc(doc);
+    for profile in [format_pdf::PdfProfile::Plain, format_pdf::PdfProfile::A2u] {
+        let bytes = crate::pdf_semantics_tests::export(&e, profile);
+        let text = format_pdf::test_support::extracted_text(&bytes).concat();
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let text = words.join(" ");
+        for line in [
+            "Regions of the year",
+            "Second quarter",
+            "Down the cell",
+            "In the middle",
+            "This line keeps together, however long",
+            "Much more text than there is room",
+        ] {
+            assert!(text.contains(line), "{profile:?}: {line:?} in {text:?}");
+        }
+    }
+}

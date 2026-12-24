@@ -21,7 +21,7 @@
 //! edit on, so the columns nobody touched stay where they are.
 
 use crate::cell_look;
-use crate::table_style::{cell_style_v_align, row_style};
+use crate::table_style::{cell_style_text, cell_style_v_align, row_style};
 use crate::text_ground::NO_COLOR;
 use crate::{
     Alignment, BlockPath, CellBorders, CellMargins, CellTextDirection, CellWidth, DocumentTree,
@@ -575,14 +575,16 @@ impl DocumentTree {
                 v_align == VerticalAlign::Top && styled.is_some_and(|s| s != v_align);
             changed = true;
         }
-        /* A cell whose text already runs so is left as it is; another states
-        the direction itself, over its style's. */
+        /* A cell whose text already runs so is left as it is; another says
+        only what its style does not. */
         if let Some(direction) = edit.text_direction
             && shown
                 .cell(r, i)
                 .is_none_or(|c| c.text.turn() != direction.turn())
         {
-            t.rows[r].cells[i].props.text.direction = Some(direction);
+            let styled = cell_style_text(t, r, i, &self.table_styles);
+            t.rows[r].cells[i].props.text.direction =
+                (styled.turn() != direction.turn()).then_some(direction);
             changed = true;
         }
         if let Some(margins) = edit.margins {

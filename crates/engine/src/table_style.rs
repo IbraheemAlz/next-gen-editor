@@ -864,10 +864,13 @@ impl<'a> TableStyleScope<'a> {
 
     /// Issue #1061 — how the text of `cell` in `regions` runs.
     fn text(&self, regions: RegionSet, cell: &TableCell) -> CellTextFlow {
-        let of_regions = self
-            .parts_in(regions)
-            .fold(CellTextFlow::default(), |base, p| p.text.over(base));
-        cell.props.text.over(of_regions)
+        cell.props.text.over(self.styled_text(regions))
+    }
+
+    /// ... and how the style has it run.
+    fn styled_text(&self, regions: RegionSet) -> CellTextFlow {
+        self.parts_in(regions)
+            .fold(CellTextFlow::default(), |base, p| p.text.over(base))
     }
 
     /// Issue #726 — what the style gives row `row`.
@@ -1037,6 +1040,19 @@ pub(crate) fn cell_style_v_align(
     let scope = TableStyleScope::new(table, styles);
     let regions = scope.regions_at(table, row, cell)?;
     scope.parts_in(regions).filter_map(|p| p.v_align).last()
+}
+
+/// Issue #1061 — what the style of `table` says about the text of the cell
+/// `table.rows[row].cells[cell]`.
+pub(crate) fn cell_style_text(
+    table: &Table,
+    row: usize,
+    cell: usize,
+    styles: &HashMap<String, TableStyle>,
+) -> CellTextFlow {
+    let scope = TableStyleScope::new(table, styles);
+    let regions = scope.regions_at(table, row, cell);
+    regions.map_or_else(CellTextFlow::default, |at| scope.styled_text(at))
 }
 
 /// Issue #864 — the edges of ONE cell, `table.rows[row].cells[cell]`, by

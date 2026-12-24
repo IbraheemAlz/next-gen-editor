@@ -83,6 +83,22 @@
         "document_xml_drift_bytes": 0
       }
     },
+    "cell_text.docx": {
+      "generator": "handcrafted",
+      "phase_introduced": 12,
+      "asserts": {
+        "paragraph_count": 4,
+        "paragraph_texts": [
+          "",
+          "",
+          "",
+          ""
+        ]
+      },
+      "roundtrip": {
+        "document_xml_drift_bytes": 0
+      }
+    },
     "charts.docx": {
       "generator": "handcrafted",
       "phase_introduced": 12,
