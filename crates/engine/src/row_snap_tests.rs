@@ -9,8 +9,8 @@
 //! and rows 1-2. Rules: `range_delete.rs` module docs.
 
 use crate::{
-    Block, BlockPath, DocumentTree, LogicalPos, Paragraph, PathStep, RevisionKind, RowDelete,
-    Table, TableCell, TableRow,
+    Block, BlockPath, DocumentTree, LogicalPos, Paragraph, PathStep, ReviewStamp, RevisionKind,
+    RowDelete, Table, TableCell, TableRow,
 };
 
 const ME: &str = "Reviewer";
@@ -370,6 +370,132 @@ fn a_cleared_cell_keeps_its_end_of_cell_mark() {
         blocks[0].as_paragraph().and_then(|p| p.style_id.clone()),
         Some("Heading1".into())
     );
+}
+
+fn no_review() -> Option<ReviewStamp<'static>> {
+    None
+}
+
+fn review() -> Option<ReviewStamp<'static>> {
+    Some(ReviewStamp {
+        author: ME,
+        date: DATE,
+    })
+}
+
+/// Issue #756 (Word for the web, 2026-12-24) — Delete in an EMPTY
+/// paragraph right above a table: the paragraph goes, the caret lands at
+/// the END of the paragraph above it; with none there (the story's start,
+/// or another table) at the start of the table's first cell.
+#[test]
+fn an_empty_paragraph_above_a_table_goes_and_the_caret_moves_up() {
+    let t = || grid(&[&["c1", "c2"]]);
+    let d = doc_of(vec![para("Before"), para(""), t(), para("After")]);
+    let gone = r#""Before", ["c1" | "c2"], "After""#;
+    let (out, caret) = d
+        .remove_empty_paragraph_above_table(&BlockPath::top(1), no_review())
+        .expect("removed");
+    assert_eq!(shape(&out), gone);
+    assert_eq!(caret, at(&[b(0)], 6), "the end of `Before`");
+    /* An empty paragraph above is a paragraph above. */
+    let two = doc_of(vec![para(""), para(""), t()]);
+    let (out, caret) = two
+        .remove_empty_paragraph_above_table(&BlockPath::top(1), no_review())
+        .expect("removed");
+    assert_eq!(shape(&out), r#""", ["c1" | "c2"]"#);
+    assert_eq!(caret, at(&[b(0)], 0));
+    /* Nothing above, or a table above: the first cell of the next table. */
+    let (out, caret) = doc_of(vec![para(""), t()])
+        .remove_empty_paragraph_above_table(&BlockPath::top(0), no_review())
+        .expect("removed");
+    assert_eq!(shape(&out), r#"["c1" | "c2"]"#);
+    assert_eq!(caret, at(&[b(0), c(0, 0), b(0)], 0));
+    let (out, caret) = doc_of(vec![t(), para(""), t()])
+        .remove_empty_paragraph_above_table(&BlockPath::top(1), no_review())
+        .expect("removed");
+    assert_eq!(shape(&out), r#"["c1" | "c2"], ["c1" | "c2"]"#);
+    assert_eq!(caret, at(&[b(1), c(0, 0), b(0)], 0));
+    /* The same inside a cell, above a nested table. */
+    let nested = doc_of(vec![table(vec![vec![cell(vec![
+        para("in"),
+        para(""),
+        t(),
+        para("tail"),
+    ])]])]);
+    let empty = at(&[b(0), c(0, 0), b(1)], 0).path;
+    let (out, caret) = nested
+        .remove_empty_paragraph_above_table(&empty, no_review())
+        .expect("removed");
+    assert_eq!(shape(&out), r#"["in", ["c1" | "c2"], "tail"]"#);
+    assert_eq!(caret, at(&[b(0), c(0, 0), b(0)], 2), "the end of `in`");
+}
+
+/// Issue #756 — review mode records the paragraph's mark as deleted (the
+/// caret as above); accepting it leaves the untracked result, rejecting
+/// gives the document back. The reviewer's own new paragraph goes at once.
+#[test]
+fn review_mode_records_the_empty_paragraph_above_a_table() {
+    let d = doc_of(vec![para("Before"), para(""), grid(&[&["c1", "c2"]])]);
+    let empty = BlockPath::top(1);
+    let (plain, _) = d
+        .remove_empty_paragraph_above_table(&empty, no_review())
+        .expect("removed");
+    let (out, caret) = d
+        .remove_empty_paragraph_above_table(&empty, review())
+        .expect("recorded");
+    assert_eq!(shape(&out), shape(&d), "nothing removed yet");
+    assert_eq!(caret, at(&[b(0)], 6));
+    let marks = &out.blocks[1].as_paragraph().expect("kept").mark_revisions;
+    assert_eq!(marks.len(), 1);
+    assert_eq!(
+        (marks[0].kind, marks[0].author.as_str()),
+        (RevisionKind::Delete, ME)
+    );
+    assert_eq!(shape(&out.resolve_all_revisions(true)), shape(&plain));
+    assert_eq!(shape(&out.resolve_all_revisions(false)), shape(&d));
+    /* Recorded once: the next Delete there only moves on. */
+    assert!(!out.is_empty_paragraph_above_table(&empty));
+    assert!(
+        out.remove_empty_paragraph_above_table(&empty, review())
+            .is_none()
+    );
+
+    let mut own = d.clone();
+    if let Some(Block::Paragraph(p)) = own.blocks.get_mut(1) {
+        p.mark_revisions
+            .push(crate::tracked::mark_change(RevisionKind::Insert, ME, DATE));
+    }
+    let (out, caret) = own
+        .remove_empty_paragraph_above_table(&empty, review())
+        .expect("removed");
+    assert_eq!(shape(&out), shape(&plain), "the author's own insertion");
+    assert!(!out.has_revisions());
+    assert_eq!(caret, at(&[b(0)], 6));
+}
+
+/// Text, a section break or no table after it: not that paragraph.
+#[test]
+fn only_an_empty_paragraph_right_above_a_table_is_removed() {
+    let t = || grid(&[&["c1", "c2"]]);
+    let refuse = |d: &DocumentTree, i: u32| {
+        for stamp in [no_review(), review()] {
+            assert!(
+                d.remove_empty_paragraph_above_table(&BlockPath::top(i), stamp)
+                    .is_none(),
+                "{} / {i}",
+                shape(d)
+            );
+        }
+    };
+    let d = doc_of(vec![para("x"), t(), para(""), para("y")]);
+    for i in 0..4 {
+        refuse(&d, i);
+    }
+    let mut section = doc_of(vec![para("x"), para(""), t()]);
+    if let Some(Block::Paragraph(p)) = section.blocks.get_mut(1) {
+        p.section_end = Some(Box::default());
+    }
+    refuse(&section, 1);
 }
 
 /// Review mode: Delete marks the CONTENTS of the entered rows' cells

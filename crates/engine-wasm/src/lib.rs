@@ -8959,10 +8959,11 @@ enum CollapsedDelete {
     /// `[start, end)` (the step widened over the field); the next press
     /// deletes it.
     SelectField(BridgeLogicalPos, BridgeLogicalPos),
-    /// Delete in an EMPTY paragraph right before a table (untracked): the
-    /// paragraph at this path goes — joined into the table's first cell,
-    /// where the caret lands.
-    JoinNextTable(EngineBlockPath),
+    /// Delete in an EMPTY paragraph right above a table: the paragraph at
+    /// this path goes (issue #756 — in review mode its mark is recorded as
+    /// deleted), the caret to the end of the paragraph above it
+    /// ([`DocumentTree::remove_empty_paragraph_above_table`]).
+    RemoveAboveTable(EngineBlockPath),
     /// Delete at the end of a non-empty paragraph right before a table
     /// (Word for the web, 2026-12-23): nothing is deleted, the caret moves
     /// to this position, the start of the table's first cell.
@@ -18421,17 +18422,14 @@ impl Engine {
             sel.caret.clone(),
             forward,
             by_word,
-            self.tracking_changes,
             self.field_code_view,
         );
         match plan {
             CollapsedDelete::Nothing => self.selection_changed(),
             CollapsedDelete::EnterNextTable(to) => self.enter_next_table(to),
-            CollapsedDelete::JoinNextTable(para) => {
-                match temp.join_paragraph_into_next_table(&para) {
-                    Some((new_doc, caret)) => {
-                        self.commit_story_edit(&new_doc, to_bridge_pos(caret))
-                    }
+            CollapsedDelete::RemoveAboveTable(para) => {
+                match self.remove_paragraph_above_table(&temp, &para) {
+                    Some((new_doc, caret)) => self.commit_story_edit(&new_doc, caret),
                     None => self.selection_changed(),
                 }
             }
@@ -20127,19 +20125,13 @@ impl Engine {
         let date = self.current_review_date();
         let replaced = replaced_text_style(self.undo.current(), &start, &end);
         /* Issue #561 — the text goes where the range's start landed (a
-        cross-container delete may remove the start's own nested table). */
-        let (base, start) = if start == end {
-            (self.undo.current().clone(), start)
-        } else if tracking {
-            /* Sprint 14 (#14) — replacing a selection while tracking
-            = mark-old-as-delete + insert-new-as-insert (issue #298:
-            across paragraphs too). */
-            match self.tracked_delete("InsertText", self.undo.current(), &start, &end) {
-                Ok(t) => (t.doc, to_bridge_pos(t.start)),
-                Err(e) => return *e,
-            }
-        } else {
-            self.delete_range_in(self.undo.current(), &start, &end, RowDelete::Remove)
+        cross-container delete may remove the start's own nested table).
+        Sprint 14 (#14) — replacing a selection while tracking =
+        mark-old-as-delete + insert-new-as-insert (issue #298: across
+        paragraphs too). */
+        let (base, start) = match self.paste_base("InsertText", &start, end) {
+            Ok(r) => r,
+            Err(e) => return *e,
         };
         let was_empty = paragraph_is_empty(&base, &start);
         /* Issue #731 — text typed into an empty paragraph with no
@@ -20211,16 +20203,10 @@ impl Engine {
         let author = self.review_author.clone();
         let date = self.current_review_date();
         let replaced = replaced_text_style(self.undo.current(), &start, &end);
-        let (base, start) = if start == end {
-            (self.undo.current().clone(), start)
-        } else if tracking {
-            match self.tracked_delete("ReplaceRange", self.undo.current(), &start, &end) {
-                Ok(t) => (t.doc, to_bridge_pos(t.start)),
-                Err(e) => return *e,
-            }
-        } else {
-            /* Issue #561 — inserted where the range's start landed. */
-            self.delete_range_in(self.undo.current(), &start, &end, RowDelete::Remove)
+        /* Issue #561 — inserted where the range's start landed. */
+        let (base, start) = match self.paste_base("ReplaceRange", &start, end) {
+            Ok(r) => r,
+            Err(e) => return *e,
         };
         let new_doc = if tracking {
             base.tracked_insert_text(to_engine_pos(start.clone()), &text, author, date)
@@ -20250,7 +20236,8 @@ impl Engine {
             removed insertions moved it) so further typing extends
             past. Issue #298 — across paragraphs too; a refused range
             answers an error. */
-            match self.tracked_delete("DeleteRange", self.undo.current(), &start, &end) {
+            let doc = self.undo.current();
+            match self.tracked_delete_rows("DeleteRange", doc, &start, &end, RowDelete::Remove) {
                 Ok(t) => (t.doc, to_bridge_pos(t.end)),
                 Err(e) => return *e,
             }
@@ -20331,20 +20318,13 @@ impl Engine {
         let (base, split_at) = match self.selection.clone() {
             Some(s) => {
                 let (start, end) = ordered(s.anchor, s.caret);
-                if start == end {
-                    (self.undo.current().clone(), start)
-                } else if tracking {
-                    /* Issue #301 — replacing a selection with a break
-                    while tracking = mark the selection deleted, then
-                    the tracked break at its start (the typed-replacement
-                    path's order). */
-                    match self.tracked_delete("SplitParagraph", self.undo.current(), &start, &end) {
-                        Ok(t) => (t.doc, to_bridge_pos(t.start)),
-                        Err(e) => return *e,
-                    }
-                } else {
-                    /* Issue #561 — split where the range's start landed. */
-                    self.delete_range_in(self.undo.current(), &start, &end, RowDelete::Remove)
+                /* Issue #561 — split where the range's start landed.
+                Issue #301 — replacing a selection with a break while
+                tracking = mark the selection deleted, then the tracked
+                break at its start (the typed-replacement path's order). */
+                match self.paste_base("SplitParagraph", &start, end) {
+                    Ok(r) => r,
+                    Err(e) => return *e,
                 }
             }
             None => (self.undo.current().clone(), at),
@@ -20395,7 +20375,6 @@ impl Engine {
             sel.caret.clone(),
             forward,
             by_word,
-            self.tracking_changes,
             self.field_code_view,
         );
         match plan {
@@ -20403,9 +20382,9 @@ impl Engine {
             container: nothing to delete. */
             CollapsedDelete::Nothing => self.selection_changed(),
             CollapsedDelete::EnterNextTable(to) => self.enter_next_table(to),
-            CollapsedDelete::JoinNextTable(para) => {
-                match self.undo.current().join_paragraph_into_next_table(&para) {
-                    Some((new_doc, caret)) => self.commit_edit(new_doc, to_bridge_pos(caret)),
+            CollapsedDelete::RemoveAboveTable(para) => {
+                match self.remove_paragraph_above_table(self.undo.current(), &para) {
+                    Some((new_doc, caret)) => self.commit_edit(new_doc, caret),
                     None => self.selection_changed(),
                 }
             }
@@ -20434,11 +20413,12 @@ impl Engine {
 
     /// Issue #615 — what Delete (`forward`) / Backspace over the selection
     /// `[start, end]` (ordered) in `doc` does with the rows of a table it
-    /// enters: [`RowDelete::for_key`]. Issue #637 — except Select All in a
+    /// enters: [`RowDelete::for_key`]; a replace acts as Delete (issue #756,
+    /// [`Self::replace_base`]). Issue #637 — except Select All in a
     /// story that ENDS in a table: it includes the story's last mark
     /// ([`Engine::mark_selection`]), so it runs past the table rather than
     /// into it, and a table a selection runs past goes with either key —
-    /// Ctrl+A, Delete empties the story.
+    /// Ctrl+A, Delete empties the story, Ctrl+A and typing leaves the text.
     fn row_delete_for_key(
         &self,
         doc: &DocumentTree,
@@ -20467,7 +20447,7 @@ impl Engine {
     /// deletion ([`DocumentTree::delete_range_at`]: across containers it
     /// never merges two of them, it snaps to whole rows of a table it
     /// enters, and `rows` says what becomes of those rows — issue #615:
-    /// Delete clears them, Backspace / Cut / a replace remove them).
+    /// Delete and a replace clear them, Backspace / Cut remove them).
     fn delete_range_in(
         &self,
         doc: &DocumentTree,
@@ -20612,22 +20592,12 @@ impl Engine {
     /// Issue #298 — the tracked deletion of `[start, end)` of `doc` (the
     /// body, or the active story as a tree of its own) by the review
     /// identity, or the engine's refusal as a typed `Event::Error`
-    /// (`<cmd>: <reason>`). The rows of a table the range enters are marked
-    /// deleted (#365). A replacement goes in at the result's `start`.
-    fn tracked_delete(
-        &self,
-        cmd: &str,
-        doc: &DocumentTree,
-        start: &BridgeLogicalPos,
-        end: &BridgeLogicalPos,
-    ) -> Result<engine::TrackedDeletion, Box<Event>> {
-        self.tracked_delete_rows(cmd, doc, start, end, RowDelete::Remove)
-    }
-
-    /// Issue #615 — [`Self::tracked_delete`] with the key's intent for the
-    /// rows of a table the range enters: Delete (`RowDelete::Clear`)
-    /// records their cells' contents as deleted and keeps the rows, so
-    /// accepting it clears them like the untracked Delete.
+    /// (`<cmd>: <reason>`). A replacement goes in at the result's `start`.
+    /// Issue #615 — `rows` is the key's intent for the rows of a table the
+    /// range enters: Backspace / Cut (`RowDelete::Remove`) mark them
+    /// deleted (#365); Delete and a replace (`RowDelete::Clear`) record
+    /// their cells' contents as deleted and keep the rows, so accepting it
+    /// clears them like the untracked edit.
     ///
     /// Issue #618 — the live `TABLE_CELLS` rectangle is its cells, for any
     /// key, exactly as the untracked [`Self::delete_range_in`] reads it: the
@@ -20726,10 +20696,8 @@ impl Engine {
     /// table deletes nothing either and moves the caret to the start of
     /// the table's first cell (typing then lands there: `Y` + Delete + `D`
     /// gives `Y` and `Dc1`); only an EMPTY paragraph there goes
-    /// (`JoinNextTable`, [`DocumentTree::join_paragraph_into_next_table`];
-    /// not observed in Word for the web yet, #756), untracked and outside
-    /// a section break — in review mode, or before a break, it only moves
-    /// too. Issue #570 — around fields the step goes through
+    /// (`RemoveAboveTable`, issue #756) — one whose mark ends a section, or
+    /// is recorded as deleted already, only moves too. Issue #570 — around fields the step goes through
     /// [`Self::field_delete_step_in`] (`code_view`: the field-code view is
     /// on): inside a result it edits the result, and a step that reaches
     /// into a field from outside selects it first (`SelectField`). Issue
@@ -20741,7 +20709,6 @@ impl Engine {
         caret: BridgeLogicalPos,
         forward: bool,
         by_word: bool,
-        tracking: bool,
         code_view: bool,
     ) -> CollapsedDelete {
         /* Issue #752 (Word and Google Docs, oracle C4 / C5) — Backspace at
@@ -20768,18 +20735,28 @@ impl Engine {
         let Some(first) = doc.next_table_first_paragraph(&start_path) else {
             return CollapsedDelete::Nothing;
         };
-        let removable = !tracking
-            && doc
-                .paragraph_at_path(&start_path)
-                .is_some_and(|p| p.text.is_empty() && p.section_end.is_none());
-        if removable {
-            CollapsedDelete::JoinNextTable(start_path)
+        if doc.is_empty_paragraph_above_table(&start_path) {
+            CollapsedDelete::RemoveAboveTable(start_path)
         } else {
             CollapsedDelete::EnterNextTable(BridgeLogicalPos {
                 path: engine_to_bridge_path(first),
                 offset: 0,
             })
         }
+    }
+
+    /// Issue #756 — Delete in the empty paragraph at `para` of `doc` (the
+    /// body or a story tree) right above a table, recorded when review mode
+    /// is on: [`DocumentTree::remove_empty_paragraph_above_table`].
+    fn remove_paragraph_above_table(
+        &self,
+        doc: &DocumentTree,
+        para: &EngineBlockPath,
+    ) -> Option<(DocumentTree, BridgeLogicalPos)> {
+        let date = self.tracking_changes.then(|| self.current_review_date());
+        let review = self.review_stamp(date.as_deref());
+        let (doc, caret) = doc.remove_empty_paragraph_above_table(para, review)?;
+        Some((doc, to_bridge_pos(caret)))
     }
 
     /// Epic #555 row 28 — Delete before a table moved the caret to `to`,
@@ -21532,12 +21509,12 @@ impl Engine {
         self.commit_edit(new_doc, caret)
     }
 
-    /// Issue #366 — the tree a paste over `[start, end)` lands in: the
-    /// range removed (`start == end`: the current tree) or, with review
-    /// mode on, recorded as a tracked deletion first (the reviewer's own
-    /// pending insertions inside it removed outright, #265) — the typed
-    /// replacement's order. A tracked range the engine refuses answers a
-    /// typed `Event::Error`.
+    /// Issue #366 — the tree a REPLACE of `[start, end)` (typing, Enter, a
+    /// paste, an IME commit) lands in: the range removed (`start == end`:
+    /// the current tree) or, with review mode on, recorded as a tracked
+    /// deletion first (the reviewer's own pending insertions inside it
+    /// removed outright, #265). A tracked range the engine refuses answers
+    /// a typed `Event::Error`.
     fn paste_base(
         &self,
         cmd: &str,
@@ -21550,7 +21527,10 @@ impl Engine {
     /// [`Self::paste_base`] over the tree `doc` the ends address — the body,
     /// or (issue #368) the active story, whose typing, Enter and paste over
     /// a selection all start from it — and where the replacement goes in:
-    /// where the range's start landed (issue #561).
+    /// where the range's start landed (issue #561). Issue #756 (Word for
+    /// the web, 2026-12-24) — the rows of a table the range enters stay and
+    /// are cleared, as Delete does ([`Self::row_delete_for_key`]), so with
+    /// the paragraph in front gone the text goes into the first cell.
     fn replace_base(
         &self,
         cmd: &str,
@@ -21559,12 +21539,14 @@ impl Engine {
         end: BridgeLogicalPos,
     ) -> Result<(engine::DocumentTree, BridgeLogicalPos), Box<Event>> {
         if *start == end {
-            Ok((doc.clone(), start.clone()))
-        } else if self.tracking_changes {
-            self.tracked_delete(cmd, doc, start, &end)
+            return Ok((doc.clone(), start.clone()));
+        }
+        let rows = self.row_delete_for_key(doc, start, &end, true);
+        if self.tracking_changes {
+            self.tracked_delete_rows(cmd, doc, start, &end, rows)
                 .map(|t| (t.doc, to_bridge_pos(t.start)))
         } else {
-            Ok(self.delete_range_in(doc, start, &end, RowDelete::Remove))
+            Ok(self.delete_range_in(doc, start, &end, rows))
         }
     }
 

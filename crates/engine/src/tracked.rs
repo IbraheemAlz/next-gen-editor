@@ -419,9 +419,9 @@ impl DocumentTree {
 
     /// Issue #615 — [`Self::try_tracked_delete_range`] with the key's
     /// intent for the rows of a table the range ENTERS from outside (one
-    /// end inside it): [`RowDelete::Remove`] (Backspace, Cut, a replace)
-    /// marks those rows deleted (the #365 rule); [`RowDelete::Clear`]
-    /// (Delete) marks the CONTENTS of every cell of those rows deleted
+    /// end inside it): [`RowDelete::Remove`] (Backspace, Cut) marks those
+    /// rows deleted (the #365 rule); [`RowDelete::Clear`] (Delete, and a
+    /// replace: #756) marks the CONTENTS of every cell of those rows deleted
     /// instead and leaves the rows alone, so accepting it clears the cells
     /// exactly as the untracked Delete does (`range_delete.rs`). Rows of a
     /// table the range brackets, and rows inside one table, are marked
@@ -752,6 +752,26 @@ impl DocumentTree {
             });
         }
         false
+    }
+
+    /// Issue #756 — this tree with the mark of the paragraph at `para`
+    /// recorded as deleted by `review`'s author. `None` at a path that is
+    /// no paragraph.
+    pub(crate) fn with_mark_recorded_deleted(
+        &self,
+        para: &BlockPath,
+        review: ReviewStamp<'_>,
+    ) -> Option<Self> {
+        let mut out = self.clone();
+        mutate_paragraph_in_top(&mut out.blocks, para, |p| {
+            p.mark_revisions.push(mark_change(
+                RevisionKind::Delete,
+                review.author,
+                review.date,
+            ));
+            p.dirty = true;
+        })?;
+        Some(out)
     }
 
     /// Issue #365 — delete rows `from ..= to` of the table at `table`

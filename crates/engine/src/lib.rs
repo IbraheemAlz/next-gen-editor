@@ -11302,8 +11302,8 @@ impl DocumentTree {
     /// first cell ([`Self::next_table_first_paragraph`]). The engine joins
     /// only an EMPTY paragraph, which removes it (its empty head takes the
     /// cell paragraph's formatting) — the one keyboard way to remove a
-    /// blank line above a table that starts its story, as Word desktop's
-    /// Delete does.
+    /// blank line above a table that starts its story. Where the caret goes
+    /// then is [`Self::remove_empty_paragraph_above_table`]'s rule (#756).
     pub fn join_paragraph_into_next_table(&self, para: &BlockPath) -> Option<(Self, LogicalPos)> {
         let head = self.paragraph_at_path(para)?;
         if head.section_end.is_some() {

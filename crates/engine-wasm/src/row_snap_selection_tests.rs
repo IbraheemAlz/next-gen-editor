@@ -4,7 +4,8 @@
 //! Shift+arrows, `SelectUnitsInPage`, Tab and the re-clamp), so the
 //! overlay, the clipboard and every command see the snapped range; Delete
 //! clears the rows, Backspace and Cut (the shell sends Cut as a Backspace
-//! after the copy) remove them. The reference is Word for the web
+//! after the copy) remove them, and a replace (typing, a paste, Enter, an
+//! IME commit) clears them too (#756). The reference is Word for the web
 //! (2026-12-23): `Before` + a 3 x 3 table (`a1 a2 a3 / b1 b2 b3 / c1 c2 c3`),
 //! caret at the start of `Before`, Shift+click inside `b2`. The tree-level
 //! rules are pinned in `engine::row_snap_tests`; the real-UI twin is
@@ -283,6 +284,201 @@ fn backspace_and_cut_remove_the_rows() {
         assert_eq!(body(&e), r#"["c1" | "c2" | "c3"], "After""#, "cut={cut}");
         let _ = apply(&mut e, Command::Undo);
         assert_eq!(body(&e), ORIGINAL);
+    }
+}
+
+/// The four ways to REPLACE the selection, each inserting `X`.
+const REPLACES: [&str; 5] = ["typing", "IME", "paste", "HTML paste", "ReplaceRange"];
+
+fn replace_with_x(e: &mut Engine, how: &str) {
+    let cmds = match how {
+        "typing" => vec![Command::InsertText {
+            at: None,
+            text: "X".into(),
+        }],
+        "IME" => vec![
+            Command::BeginComposition { at: None },
+            Command::UpdateComposition {
+                text: "X".into(),
+                target_range: None,
+            },
+            Command::EndComposition { commit: true },
+        ],
+        "paste" => vec![Command::PastePlain { text: "X".into() }],
+        "HTML paste" => vec![Command::PasteHtml {
+            html: "<p>X</p>".into(),
+        }],
+        _ => {
+            let (start, end) = ends(e);
+            vec![Command::ReplaceRange {
+                range: BridgeLogicalRange { start, end },
+                text: "X".into(),
+            }]
+        }
+    };
+    for cmd in cmds {
+        let _ = apply(e, cmd);
+    }
+}
+
+/// Issue #756 (Word for the web, 2026-12-24) — a REPLACE of the snapped
+/// selection clears the rows and keeps them, as Delete does. From the START
+/// of `Before` the paragraph goes and the text stands in the first cell;
+/// from its middle the text follows what is left of it. One Undo brings
+/// the text, the rows and the selection back.
+#[test]
+fn a_replace_clears_the_rows_and_goes_where_the_range_starts() {
+    for how in REPLACES {
+        for (from, want) in [
+            (
+                0,
+                r#"["X" | "" | "" / "" | "" | "" / "c1" | "c2" | "c3"], "After""#,
+            ),
+            (
+                3,
+                r#""BefX", ["" | "" | "" / "" | "" | "" / "c1" | "c2" | "c3"], "After""#,
+            ),
+        ] {
+            let mut e = engine();
+            select(&mut e, top(0, from), cell(1, 1, 1));
+            replace_with_x(&mut e, how);
+            assert_eq!(body(&e), want, "{how} from {from}");
+            let (anchor, caret) = ends(&e);
+            assert_eq!(anchor, caret, "{how}: a collapsed caret");
+            assert_eq!(caret.offset, from + 1, "{how}: right behind the X");
+            let _ = apply(&mut e, Command::Undo);
+            assert_eq!(body(&e), ORIGINAL, "{how}: one undo step");
+            assert_eq!(ends(&e), (top(0, from), cell(1, 2, 2)), "{how}: selected");
+        }
+        /* From a cell into the text after the table. */
+        let mut e = engine();
+        select(&mut e, cell(1, 1, 1), top(2, 2));
+        replace_with_x(&mut e, how);
+        assert_eq!(
+            body(&e),
+            r#""Before", ["a1" | "a2" | "a3" / "X" | "" | "" / "" | "" | ""], "ter""#,
+            "{how} from a cell"
+        );
+    }
+}
+
+/// Enter over the snapped rows: cleared, the break where the range starts.
+#[test]
+fn enter_over_the_rows_clears_them() {
+    let mut e = engine();
+    select(&mut e, top(0, 3), cell(1, 1, 1));
+    let _ = apply(&mut e, Command::SplitParagraph { at: None });
+    assert_eq!(
+        body(&e),
+        r#""Bef", "", ["" | "" | "" / "" | "" | "" / "c1" | "c2" | "c3"], "After""#
+    );
+    assert_eq!(ends(&e), (top(1, 0), top(1, 0)));
+    let _ = apply(&mut e, Command::Undo);
+    assert_eq!(body(&e), ORIGINAL);
+    /* From the start of `Before`: the break lands in the first cell. */
+    select(&mut e, top(0, 0), cell(1, 1, 1));
+    let _ = apply(&mut e, Command::SplitParagraph { at: None });
+    let engine::Block::Table(t) = &e.undo.current().blocks[0] else {
+        panic!("the table leads the document");
+    };
+    assert_eq!(t.rows.len(), 3, "the rows stay");
+    assert_eq!(t.rows[0].cells[0].blocks.len(), 2, "two empty paragraphs");
+}
+
+/// Select All in a document that ENDS in a table runs past the table
+/// (issue #637): typing over it leaves the typed text alone.
+#[test]
+fn typing_over_select_all_still_replaces_a_table_that_ends_the_document() {
+    let mut e = engine();
+    let mut d = oracle();
+    d.blocks.pop_back();
+    e.undo = UndoStack::new(d, 100);
+    let _ = apply(&mut e, Command::SelectAll);
+    replace_with_x(&mut e, "typing");
+    assert_eq!(body(&e), r#""X""#);
+}
+
+/// Issue #756 — review mode: a replace records the rows' cell text as
+/// deleted and marks no row; the text goes in where the range starts.
+/// Accepting leaves cleared rows, rejecting the document as it was.
+#[test]
+fn a_replace_in_review_mode_marks_the_cells_text() {
+    for how in REPLACES {
+        let mut e = engine();
+        let _ = apply(&mut e, Command::ToggleTrackChanges { enabled: true });
+        select(&mut e, top(0, 3), cell(1, 1, 1));
+        replace_with_x(&mut e, how);
+        let doc = e.undo.current();
+        let engine::Block::Table(t) = &doc.blocks[1] else {
+            panic!("{how}: the table stays");
+        };
+        assert!(
+            t.rows.iter().all(|r| r.props.revisions.is_empty()),
+            "{how}: no row is marked deleted"
+        );
+        let text = |accept: bool| {
+            let mut e = engine();
+            e.undo = UndoStack::new(doc.resolve_all_revisions(accept), 100);
+            body(&e)
+        };
+        assert_eq!(
+            text(true),
+            r#""BefX", ["" | "" | "" / "" | "" | "" / "c1" | "c2" | "c3"], "After""#,
+            "{how}: accepted"
+        );
+        assert_eq!(text(false), ORIGINAL, "{how}: rejected");
+    }
+}
+
+/// The same in every story: a header, a footnote and a text box holding
+/// `Before` and a 2 x 2 table.
+#[test]
+fn a_replace_clears_the_rows_in_every_story() {
+    let enter: [(&str, Command); 3] = [
+        (
+            "header",
+            Command::EnterHeaderFooter {
+                page: 0,
+                area: bridge::HeaderFooterArea::Header,
+                slot: None,
+            },
+        ),
+        ("footnote", Command::InsertFootnote { at: top(0, 6) }),
+        (
+            "text box",
+            Command::InsertTextBox {
+                at: top(0, 6),
+                width_emu: 1_828_800,
+                height_emu: 914_400,
+            },
+        ),
+    ];
+    for (door, cmd) in enter {
+        for tracking in [false, true] {
+            let mut e = engine();
+            let _ = apply(&mut e, cmd.clone());
+            let part = e.active_story.part().expect("inside a story");
+            let blocks = vec![para("Before"), grid(&[&["a1", "a2"], &["b1", "b2"]])];
+            e.undo = UndoStack::new(write_story(e.undo.current(), &part, blocks), 100);
+            e.tracking_changes = tracking;
+            select(&mut e, top(0, 0), cell(0, 1, 1));
+            replace_with_x(&mut e, "typing");
+            let doc = e.undo.current().resolve_all_revisions(true);
+            e.undo = UndoStack::new(doc, 100);
+            let got = e.with_selection_doc(|d| {
+                let mut shown = engine();
+                shown.undo = UndoStack::new(d.clone(), 100);
+                body(&shown)
+            });
+            /* A tracked replace keeps the struck paragraph the text went
+            into, so once accepted it still stands above the table. */
+            let want = if tracking {
+                r#""X", ["" | "" / "b1" | "b2"]"#
+            } else {
+                r#"["X" | "" / "b1" | "b2"]"#
+            };
+            assert_eq!(got, want, "{door} tracking={tracking}");
+        }
     }
 }
 
