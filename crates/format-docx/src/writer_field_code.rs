@@ -35,7 +35,8 @@ pub(super) fn opening<'a>(
     code: &str,
     in_del: bool,
 ) -> Option<Cow<'a, str>> {
-    /* `<w:del>` holds runs, never a `<w:fldSimple>`. */
+    /* `<w:del>` holds runs, never a `<w:fldSimple>`; of the other changes
+    `simple_field_nests` says so. */
     if source.open.is_empty() || (in_del && is_simple(source)) {
         return None;
     }

@@ -133,6 +133,33 @@ fn an_edit_beside_it_keeps_the_order_of_the_source() {
     }
 }
 
+/// Issue #1095: a sorted row is a tracked copy, its simple fields with it. A
+/// change holds runs and no `<w:fldSimple>` (ECMA-376 Part 1 §17.13.5.18); the
+/// element may hold a change.
+#[test]
+fn a_simple_field_in_inserted_text_is_written_as_runs() {
+    for (line, simple) in [
+        ("{a<b>c}z", 0),
+        ("{<ab>}z", 0),
+        ("{<ab>c}z", 0),
+        ("<a{b}c>z", 1),
+        ("{a}<b>z", 1),
+    ] {
+        let (_, archive) = open(&paragraph(line));
+        let doc = &archive.document;
+        let len = doc.paragraph_text(0).expect("a paragraph").len();
+        let (out, _) = saved(&archive, &doc.insert_text(at(len), "!"));
+        assert_eq!(
+            out.matches("<w:fldSimple ").count(),
+            simple,
+            "{line}: {out}"
+        );
+        let begins = out.matches(r#"w:fldCharType="begin""#).count();
+        assert_eq!(begins, 1 - simple, "{line}: {out}");
+        assert!(out.contains("TITLE"), "{line}: {out}");
+    }
+}
+
 /// The line in the letters [`paragraph`] reads, a deletion as `-…-`.
 fn read_back(xml: &str) -> String {
     let body = &xml[xml.find("<w:body>").expect("a body")..];

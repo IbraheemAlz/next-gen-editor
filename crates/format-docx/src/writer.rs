@@ -3289,17 +3289,22 @@ fn close_field(close: Option<&[u8]>, out: &mut String) {
 /// well-formed among the wrappers the writer emits at shared offsets
 /// (hyperlinks open before fields and close after them; revisions and other
 /// fields nest by range): each is disjoint from `f`, contains it, lies
-/// inside it (a hyperlink strictly), or is another field it nests with. A
-/// complex field has no element, so it never needs this.
+/// inside it (a hyperlink strictly), or is another field it nests with. No
+/// tracked change contains it: one holds runs, never this element
+/// (CT_RunTrackChange, ECMA-376 Part 1 §17.13.5.18), and a change over just
+/// the field's text is written around it. A complex field has no element, so
+/// it never needs this.
 fn simple_field_nests(f: &Field, para: &Paragraph) -> bool {
     let (fs, fe) = (f.start, f.end);
-    let apart = |ws: u32, we: u32| ws >= we || we <= fs || ws >= fe || (ws <= fs && fe <= we);
+    let beside = |ws: u32, we: u32| ws >= we || we <= fs || ws >= fe;
+    let apart = |ws: u32, we: u32| beside(ws, we) || (ws <= fs && fe <= we);
+    let in_it = |ws: u32, we: u32| fs <= ws && we <= fe && (ws, we) != (fs, fe);
     links::link_elements(para).all(|h| apart(h.start, h.end) || (fs < h.start && h.end < fe))
         && para
             .revisions
             .iter()
             .filter(|r| r.kind.wraps_text())
-            .all(|r| apart(r.start, r.end) || (fs <= r.start && r.end <= fe))
+            .all(|r| beside(r.start, r.end) || in_it(r.start, r.end))
         && para.fields.iter().filter(|g| g.is_local()).all(|g| {
             std::ptr::eq(g, f)
                 || g.end <= fs
