@@ -3289,10 +3289,13 @@ fn simple_field_nests(f: &Field, para: &Paragraph) -> bool {
 fn emit_span_event(f: &Field, out: &mut String) {
     let src = f.source.as_deref();
     match f.span {
-        Some(engine::FieldSpan::Head) => match field_opening(f) {
-            Some(open) => out.push_str(&open),
-            None => emit_field_prologue(f, false, out),
-        },
+        /* A `<w:fldSimple>` holds its result: over two paragraphs it is runs. */
+        Some(engine::FieldSpan::Head) => {
+            match field_opening(f).filter(|_| !src.is_some_and(engine::FieldSource::is_element)) {
+                Some(open) => out.push_str(&open),
+                None => emit_field_prologue(f, false, out),
+            }
+        }
         Some(engine::FieldSpan::Tail) => match src {
             Some(s) if !s.close.is_empty() => push_utf8(&s.close, out),
             _ => emit_field_epilogue(out),

@@ -45,6 +45,10 @@ impl TypingFormat {
     /// only empties the name.
     pub fn arm(&mut self, patch: SpanStyle) {
         let char_style = patch.char_style.clone();
+        if patch.lang.is_some() {
+            /* Issue #1154 — the text is in one language: the last named. */
+            self.patch.lang = None;
+        }
         self.patch = std::mem::take(&mut self.patch).merged_with(patch);
         if char_style.is_some() {
             self.patch.char_style = char_style;
@@ -66,7 +70,7 @@ impl TypingFormat {
         } else {
             own
         };
-        own.merged_with(self.patch.clone())
+        own.formatted_with(self.patch.clone())
     }
 }
 

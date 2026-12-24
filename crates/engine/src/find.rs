@@ -1168,7 +1168,7 @@ impl<'a> ReadText<'a> {
         let (p, gone) = (seen.paragraph, seen.gone.as_slice());
         let local = p.fields.iter().filter(|f| f.is_local());
         let coded = local.filter(|f| view.field_codes || is_blank_form(p, f));
-        let live = p.live_fields().map(|(_, f)| f);
+        let live = p.self_updating_fields().map(|(_, f)| f);
         let live = live.filter(|f| shows_another_text(doc, p, f, view));
         let mut walls: Vec<(u32, u32)> = coded
             .chain(live)

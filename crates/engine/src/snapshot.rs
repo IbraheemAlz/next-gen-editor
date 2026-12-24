@@ -1247,6 +1247,7 @@ mod tests {
                         instruction: "FILENAME".into(),
                         open: br#"<w:fldSimple w:instr=" FILENAME ">"#.to_vec(),
                         close: b"</w:fldSimple>".to_vec(),
+                        by_hand: true,
                     })),
                 }],
                 ..p

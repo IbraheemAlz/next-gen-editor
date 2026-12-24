@@ -2263,6 +2263,19 @@ pub struct BridgeSectionGeometry {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[tsify(optional)]
     pub mixed: Vec<SectionPart>,
+    /// Issue #1142 — the text area the caret stands in: what the ruler shows.
+    #[serde(default)]
+    #[tsify(optional)]
+    pub caret_area: Option<BridgeTextArea>,
+}
+
+/// A text area on its page: a column, the inside of a table cell, of a note or
+/// of a text box.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq)]
+pub struct BridgeTextArea {
+    /// From the left edge of the paper.
+    pub left_pt: f32,
+    pub width_pt: f32,
 }
 
 /// A part of a section's page setup the selected sections can differ in
@@ -2382,6 +2395,11 @@ pub struct AttrsMixed {
     #[serde(default)]
     #[tsify(optional)]
     pub small_caps: Option<bool>,
+    /// Issue #1154 — the selection holds text in more than one language of
+    /// one script: the language list shows blank.
+    #[serde(default)]
+    #[tsify(optional)]
+    pub language: Option<bool>,
 }
 
 /// Issue #423 — where a script slot's resolved family came from (the
