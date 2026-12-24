@@ -1,5 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { boot, documentText, openTab, settle } from './helpers/editor';
+import { boot, documentText, settle } from './helpers/editor';
 
 /* Issue #1239 — selected text dragged to another place, with the real mouse:
  * Playwright's events on the page's canvas -> `pointer.ts` -> `DROP_SELECTION`
@@ -142,8 +142,7 @@ test('Escape, another button and a place beside the page change nothing', async 
     await page.mouse.up();
     await same();
 
-    await openTab(page, 'Home');
-    await page.mouse.dblclick(two.x, two.y);
+    /* The ribbon is no place for it. */
     await drag(page, two, { x: two.x, y: 5 });
     await expect(page.locator('.editor-canvas--no-drop')).toHaveCount(1);
     await page.mouse.up();
