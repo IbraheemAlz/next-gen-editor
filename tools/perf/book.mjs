@@ -239,3 +239,120 @@ export class Editor {
 export const middle = (list) => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)];
 
 export { makeBook };
+
+/* ------------------------------------------------------ what is measured -- */
+
+const key = (name) => (page) => page.keyboard.press(name);
+const undo = key('Control+z');
+const send = (command) => (_page, editor) => editor.send(command);
+
+/** What one does near the beginning and near page 200, in turns: `rounds`
+ *  times, each time taken back with `after`. */
+const IN_PLACE = [
+    { name: 'a letter', rounds: 5, act: (page) => page.keyboard.type('x'), after: undo },
+    { name: '60 letters without a pause', rounds: 1, act: (page) => page.keyboard.type('x'.repeat(60)), after: undo },
+    { name: 'arrow right', rounds: 5, act: key('ArrowRight') },
+    { name: 'arrow down', rounds: 5, act: key('ArrowDown') },
+    { name: 'Enter', rounds: 3, act: key('Enter'), after: undo },
+    { name: 'a page break (Ctrl+Enter)', rounds: 3, act: key('Control+Enter'), after: undo },
+    { name: 'its undo', rounds: 3, before: key('Control+Enter'), act: undo },
+    { name: 'mark a page (Shift+PageDown)', rounds: 3, act: key('Shift+PageDown'), after: key('ArrowLeft') },
+    { name: 'a footnote', rounds: 1, act: send({ type: 'INSERT_FOOTNOTE' }), after: undo },
+    { name: 'PageDown', rounds: 3, act: key('PageDown') },
+];
+
+/** What one does with the whole book, once. */
+const WHOLE = [
+    { name: 'Ctrl+End', act: key('Control+End') },
+    { name: 'Ctrl+Home', act: key('Control+Home') },
+    { name: 'mark everything (Ctrl+A)', act: key('Control+a') },
+    { name: 'bold on everything', act: key('Control+b') },
+    { name: 'its undo', act: undo },
+    { name: 'all fields (F9)', act: key('F9') },
+    { name: 'its undo', act: undo },
+    {
+        name: 'margins of the whole document',
+        act: send({ type: 'SET_PAGE_SETUP', apply_to: 'WholeDocument', margins: { left_pt: 90, right_pt: 90 } }),
+    },
+    { name: 'its undo', act: undo },
+    { name: 'Replace All (2,000 places)', act: replaceAll },
+    { name: 'its undo', act: undo },
+    { name: 'save (.docx)', act: send({ type: 'SAVE_DOCUMENT', format: 'docx' }) },
+    { name: 'PDF', act: send({ type: 'EXPORT_PDF', conformance: 'A1b' }) },
+    { name: '.html', act: send({ type: 'SAVE_DOCUMENT', format: 'html' }) },
+];
+
+function replaceAll(_page, editor) {
+    const query = { text: editor.facts.word, match_case: false, whole_words: false };
+    return editor.send({ type: 'REPLACE_ALL_MATCHES', query, replacement: 'seaport' });
+}
+
+const focus = (page) =>
+    page.evaluate(() => document.querySelector('textarea[data-nge-hidden-input]').focus());
+
+/** The caret behind `word`, which stands in the book once. */
+async function goBehind(editor, word) {
+    const query = { text: word, match_case: true, whole_words: false };
+    await editor.send({ type: 'GO_TO_MATCH', query, to: { type: 'NEXT' } });
+    await editor.send({ type: 'MOVE_CARET', direction: 'Right', extend: false });
+    await focus(editor.page);
+}
+
+const round = (x) => Math.round(x * 10) / 10;
+const middleOf = (costs, what) => round(middle(costs.map((c) => c[what])));
+
+/**
+ * The book opened at `origin` and worked in; one line per action, printed when
+ * it is done. `engine` and `page` are processor time of the engine's worker and
+ * of the page until nothing runs any more, `shown` is the time on the clock
+ * until every answer is on the page.
+ */
+export async function measureBook(origin, options = {}) {
+    const { bytes, facts } = makeBook(options);
+    const editor = await Editor.start(origin);
+    editor.facts = facts;
+    const row = (name, where, costs) =>
+        console.log(
+            `  ${name.padEnd(34)} ${where.padEnd(10)}` +
+                ` engine ${String(middleOf(costs, 'engine')).padStart(8)} ms` +
+                ` page ${String(middleOf(costs, 'page')).padStart(8)} ms` +
+                ` shown ${String(middleOf(costs, 'shown')).padStart(9)} ms` +
+                ` | paragraphs asked ${String(middleOf(costs, 'asked')).padStart(6)}` +
+                ` laid out ${String(middleOf(costs, 'laidOut')).padStart(6)}` +
+                ` | heap ${Math.round(Math.max(...costs.map((c) => c.heapMb)))} MiB`,
+        );
+    try {
+        row('open', 'first page', [await editor.cost(() => editor.open(bytes))]);
+        const all = send({ type: 'EXPAND_LAYOUT', target_y: 1e9 });
+        row('lay out the rest', '', [await editor.cost(all)]);
+        const places = [
+            ['page 10', facts.places[0]],
+            ['page 183', facts.places[7]],
+        ];
+        for (const { name, rounds, before, act, after } of IN_PLACE) {
+            const costs = places.map(() => []);
+            for (let n = 0; n < rounds; n += 1) {
+                for (const [i, [, word]] of places.entries()) {
+                    await goBehind(editor, word);
+                    if (before) await before(editor.page, editor);
+                    costs[i].push(await editor.cost(act));
+                    if (after) await after(editor.page, editor);
+                }
+            }
+            for (const [i, [where]] of places.entries()) row(name, where, costs[i]);
+        }
+        await goBehind(editor, facts.places[7]);
+        for (const { name, act } of WHOLE) {
+            if (name !== 'its undo') await focus(editor.page);
+            row(name, '', [await editor.cost(act)]);
+        }
+        const { pages, words } = await editor.page.evaluate(() => ({
+            pages: document.querySelector('.nge-page-counter')?.textContent,
+            words: document.querySelector('.nge-statusbar__stat[title^="Words"]')?.textContent,
+        }));
+        console.log(`  at the end: ${pages}, ${words}; ${editor.problems.length} errors on the console`);
+        for (const problem of editor.problems) console.log(`    ${problem}`);
+    } finally {
+        await editor.close();
+    }
+}
