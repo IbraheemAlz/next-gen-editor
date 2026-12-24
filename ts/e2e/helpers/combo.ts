@@ -279,8 +279,12 @@ export const formField = (prompt: string): string =>
     '<w:sdt><w:sdtPr><w:alias w:val="Name"/><w:id w:val="7"/><w:showingPlcHdr/><w:text/></w:sdtPr>' +
     `<w:sdtContent>${run(prompt, '<w:color w:val="666666"/>')}</w:sdtContent></w:sdt>`;
 
-/** A package with Word's usual styles and lists around `body`. */
-export function wordDocx(body: string): Uint8Array {
+/** A package with Word's usual styles and lists around `body`; `lists` may
+ *  change the lists. */
+export function wordDocx(
+    body: string,
+    lists: (numbering: string) => string = (numbering) => numbering,
+): Uint8Array {
     const office = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
     const relationships = (inner: string): string =>
         `${HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${inner}</Relationships>`;
@@ -318,7 +322,7 @@ export function wordDocx(body: string): Uint8Array {
                 ),
             ],
             ['word/styles.xml', STYLES],
-            ['word/numbering.xml', NUMBERING],
+            ['word/numbering.xml', lists(NUMBERING)],
         ] as const
     ).reduce(
         (zip, [name, xml]) => appendStoredEntry(zip, name, new TextEncoder().encode(xml)),
@@ -337,8 +341,12 @@ export interface Place {
 }
 
 /** Opens `body`, the caret at its start. */
-export async function openBody(page: Page, body: string): Promise<void> {
-    await openDocx(page, 'combo.docx', wordDocx(body));
+export async function openBody(
+    page: Page,
+    body: string,
+    lists?: (numbering: string) => string,
+): Promise<void> {
+    await openDocx(page, 'combo.docx', wordDocx(body, lists));
     await page.locator('textarea[data-nge-hidden-input]').focus();
     await page.keyboard.press('Control+Home');
     await settle(page);

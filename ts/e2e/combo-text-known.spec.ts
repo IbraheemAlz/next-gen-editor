@@ -76,6 +76,20 @@ test.fixme('an item cut from one list and pasted into another one counts on ther
     ]);
 });
 
+test.fixme('Tab in front of an item of a list with one level leaves its number (#1250)', async ({
+    page,
+}) => {
+    await boot(page);
+    /* Word's lists of the styles List Bullet and List Number have one level. */
+    await openBody(page, item('one') + item('two'), (xml) =>
+        xml.replace(/<w:lvl w:ilvl="[1-8]">.*?<\/w:lvl>/gs, ''),
+    );
+    const markers = async () => (await shownMarkers(page)).map((line) => line.marker);
+    expect(await markers()).toEqual(['1.', '2.']);
+    await keys('ArrowDown', 'Home', 'Tab')(page);
+    expect((await markers())[1]).toBeTruthy();
+});
+
 test.fixme('Reject All after a paste gives a heading, an item or a right-to-left line its look back (#1107)', async ({
     page,
 }) => {
