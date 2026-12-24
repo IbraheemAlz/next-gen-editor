@@ -690,22 +690,8 @@ fn read_docx_scoped(
             document.table_styles.insert(id.clone(), style);
         }
     }
+    document.char_styles = style_table.character_styles().into();
     for (id, def) in &style_table.by_id {
-        if matches!(def.kind, crate::parts::styles::StyleKind::Character) {
-            document.char_styles.insert(
-                id.clone(),
-                engine::CharacterStyle {
-                    id: id.clone(),
-                    name: def.name.clone().unwrap_or_default(),
-                    based_on: def.based_on.clone(),
-                    run: def.run.clone(),
-                    link: def.link.clone(),
-                    is_default: style_table.default_character.as_deref() == Some(id.as_str()),
-                    gallery: def.gallery,
-                },
-            );
-            continue;
-        }
         if !matches!(def.kind, crate::parts::styles::StyleKind::Paragraph) {
             continue;
         }

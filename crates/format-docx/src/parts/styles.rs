@@ -38,6 +38,7 @@ use crate::schema::ct_ppr::apply_ppr;
 use crate::schema::ct_rpr::{apply_rpr, attr_val, parse_hex_color, toggle_on};
 use crate::schema::ct_tabs::TabsReader;
 use crate::schema::ct_tbl;
+use engine::char_styles::{CharacterStyle, CharacterStyles};
 use engine::{
     CellBorders, CellMargins, ParaProperties, SpanStyle, StyledTableProps, TableRegion,
     TableStylePart,
@@ -151,6 +152,26 @@ impl StyleTable {
                     .is_some_and(|d| d.kind == StyleKind::Paragraph)
             })
             .or(self.default_paragraph.as_deref())
+    }
+
+    /// The part's character styles, as a document holds them.
+    pub fn character_styles(&self) -> CharacterStyles {
+        let of = |(id, def): (&String, &StyleDef)| {
+            let style = CharacterStyle {
+                id: id.clone(),
+                name: def.name.clone().unwrap_or_default(),
+                based_on: def.based_on.clone(),
+                run: def.run.clone(),
+                link: def.link.clone(),
+                is_default: self.default_character.as_ref() == Some(id),
+                gallery: def.gallery,
+            };
+            (id.clone(), style)
+        };
+        let all = self.by_id.iter();
+        all.filter(|(_, def)| def.kind == StyleKind::Character)
+            .map(of)
+            .collect()
     }
 }
 
