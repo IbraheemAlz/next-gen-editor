@@ -359,6 +359,18 @@ describe('recover', () => {
         await p;
     });
 
+    it('names the base of the engine that dies, when that one was brought back too (#1427)', async () => {
+        await seedLog();
+        const first = await trapAndRecover();
+        expect(first.recover).not.toHaveProperty('recoveredFrom');
+        worker().reply(first.recover.id, { restored: true, baseSeq: 1 }, recoveredEvt());
+        await first.p;
+        const second = await trapAndRecover();
+        expect(second.recover).toMatchObject({ recoveredFrom: 1 });
+        worker().reply(second.recover.id, { restored: true, baseSeq: 1 }, recoveredEvt());
+        await second.p;
+    });
+
     it('folds the worker reply into RecoveryInfo (restored, applied, zoom, degradations, journal gap)', async () => {
         await seedLog();
         const { p, recover } = await trapAndRecover();
