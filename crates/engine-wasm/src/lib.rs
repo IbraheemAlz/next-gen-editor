@@ -167,6 +167,7 @@ mod table_commands;
 mod table_rooms;
 /// Issue #864 — an autofit table laid out from the widths it states.
 mod table_widths;
+mod taken_away;
 /// Issue #467 — the command-boundary text guard (control characters,
 /// noncharacters) every text-bearing command passes through.
 mod text_input_guard;
@@ -23142,9 +23143,16 @@ impl Engine {
         picture has no plain-text form: `plain` leaves its U+FFFC sentinel
         out (it travels in `html`). */
         let targets = self.format_targets_in(&doc, &start, &end);
-        let source = self.undo.current();
+        /* Issue #1102 — struck text stays behind. */
+        let taken = self.taken_from(doc, targets);
+        let (doc, targets) = (&taken.doc, taken.targets);
+        let source = if self.story_active() {
+            self.undo.current()
+        } else {
+            doc
+        };
         /* Issue #238 — a reference copies as the number the page shows. */
-        let labels = || self.painted_note_markers(source);
+        let labels = || self.taken_note_markers();
         let plain = doc.targets_plain_text_with(&targets, &labels);
         /* Issue #617 — both rich flavours are written from ONE slice, over
         the very targets the plain text reads: the covered paragraphs, a
@@ -23159,6 +23167,9 @@ impl Engine {
         paragraphs are headings (numbering and styles are document-level
         too). */
         let block_slice = doc.slice_targets(&targets);
+        if taken.nothing_left && !block_slice.iter().any(|b| b.as_table().is_some()) {
+            return empty;
+        }
         /* Issue #968 — a shape, a chart, a text box, a form field as the
         `.docx` markup of the story they stand in. */
         let from = self.active_story.package_part();
@@ -24596,9 +24607,8 @@ impl Engine {
     }
 
     fn html_file(&self) -> Event {
-        let doc = self.undo.current();
-        let markers = self.painted_note_markers(doc);
-        let html = format_html::to_html_with_note_markers(doc, &markers);
+        let (doc, markers) = (self.taken_whole().0, self.taken_note_markers());
+        let html = format_html::to_html_with_note_markers(&doc, &markers);
         let bytes = html.into_bytes();
         let size = bytes.len() as u32;
         Event::DocumentSaved {
@@ -24615,7 +24625,7 @@ impl Engine {
     }
 
     fn plain_text_file(&self) -> Event {
-        let text = self.undo.current().to_plain_text_file();
+        let text = self.taken_whole().0.to_plain_text_file();
         let bytes = text.into_bytes();
         let size = bytes.len() as u32;
         Event::DocumentSaved {
@@ -39159,6 +39169,9 @@ mod review_join_tests;
 /// ... of many commands after one another, chosen at random.
 #[cfg(test)]
 mod review_random_tests;
+/* Issue #1102 — what leaves the document holds no struck text. */
+#[cfg(test)]
+mod taken_away_tests;
 
 /// Issue #922 — random documents for the equality tests of the shortcuts.
 #[cfg(test)]

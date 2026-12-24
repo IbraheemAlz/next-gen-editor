@@ -40,6 +40,7 @@ pub(crate) struct ReviewPage {
     /// The document of this state, and whether it has changes
     /// ([`Engine::has_changes`]).
     changes: RefCell<Option<(StateKey, DocumentTree, bool)>>,
+    pub(crate) taken: crate::taken_away::LastTaken,
     /// Where the reviewer is among the changes (`review_nav.rs`), and what the
     /// last decision was about.
     pub(crate) at_hand: Option<crate::review_nav::ChangeAtHand>,
@@ -47,7 +48,7 @@ pub(crate) struct ReviewPage {
 }
 
 /// A state of the stored document: the undo step, and the revision in it.
-type StateKey = (Option<u64>, u64);
+pub(crate) type StateKey = (Option<u64>, u64);
 /// And the decision its changes are shown with.
 type LensKey = (StateKey, bool);
 
@@ -283,7 +284,7 @@ impl Engine {
         }
     }
 
-    fn state_key(&self) -> StateKey {
+    pub(crate) fn state_key(&self) -> StateKey {
         (self.undo.current_step(), self.undo.stored_revision())
     }
 
