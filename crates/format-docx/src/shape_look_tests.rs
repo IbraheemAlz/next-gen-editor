@@ -85,6 +85,14 @@ fn drawing(properties: &str, rest: &str) -> String {
     )
 }
 
+/// `xml`, a [`drawing`], asking for `emu` on each side: the room of its outline
+/// (issue #1447, `effect_extent::with_outline`).
+fn with_room(xml: &str, emu: i64) -> String {
+    let extent = "<wp:extent cx=\"1800000\" cy=\"900000\"/>";
+    let room = format!("<wp:effectExtent l=\"{emu}\" t=\"{emu}\" r=\"{emu}\" b=\"{emu}\"/>");
+    xml.replace(extent, &format!("{extent}{room}"))
+}
+
 const ELLIPSE: &str = "<a:prstGeom prst=\"ellipse\"><a:avLst/></a:prstGeom>";
 const STYLE: &str = "<wps:style><a:lnRef idx=\"2\"><a:schemeClr val=\"accent1\"/></a:lnRef>\
     <a:fillRef idx=\"1\"><a:schemeClr val=\"accent1\"/></a:fillRef>\
@@ -118,7 +126,9 @@ fn a_fill_and_an_outline_take_their_places_and_nothing_else_moves() {
     let new = "<a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill>\
         <a:ln w=\"28575\"><a:solidFill><a:srgbClr val=\"0070C0\"/></a:solidFill>\
         <a:prstDash val=\"lgDashDot\"/></a:ln>";
-    assert_eq!(src, xml.replace(effect, &format!("{new}{effect}")));
+    /* Half of 28 575 is held by 3 steps of 6 350; one less is asked for. */
+    let dressed = xml.replace(effect, &format!("{new}{effect}"));
+    assert_eq!(src, with_room(&dressed, 12_700));
 }
 
 #[test]
@@ -134,7 +144,10 @@ fn only_the_part_of_a_line_that_was_changed_is_new() {
             ..Default::default()
         },
     );
-    assert_eq!(src, xml.replace("w=\"12700\"", "w=\"57150\""));
+    /* The line of 1 pt asked for nothing. Half of 57 150 is held by 5 steps of
+    6 350; one less is asked for. */
+    let wider = xml.replace("w=\"12700\"", "w=\"57150\"");
+    assert_eq!(src, with_room(&wider, 25_400));
     assert_eq!(look.dash, Some(LineDash::Dash));
     let (src, look) = holds(
         &xml,
