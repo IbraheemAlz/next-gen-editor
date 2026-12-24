@@ -5863,14 +5863,7 @@ fn build_header_footer_box(
         return None;
     }
     Some(lay_out_header_footer_box(
-        blocks,
-        place,
-        fonts,
-        cfg,
-        scale,
-        sctx,
-        cache,
-        source_rid,
+        blocks, place, fonts, cfg, scale, sctx, cache, source_rid,
     ))
 }
 
@@ -5895,16 +5888,7 @@ fn lay_out_header_footer_box(
 ) -> layout::HeaderFooterBox {
     let width = place.text_width();
     let mut lay = |plan: &layout::WrapPlan| {
-        lay_out_band_blocks(
-            blocks,
-            width,
-            fonts,
-            cfg,
-            scale,
-            sctx,
-            cache,
-            plan,
-        )
+        lay_out_band_blocks(blocks, width, fonts, cfg, scale, sctx, cache, plan)
     };
     let mut out = lay(&layout::WrapPlan::new());
     if story_wrap::holds_objects(blocks, true) {
