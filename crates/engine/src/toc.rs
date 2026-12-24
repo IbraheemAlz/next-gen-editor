@@ -41,6 +41,7 @@
 use crate::captions::caption_field;
 use crate::nesting::for_each_paragraph_nested;
 use crate::para_change::ReviewStamp;
+use crate::text_input::is_break;
 use crate::tracked::{mark_change, stamp_inserted};
 use crate::{
     Block, BlockPath, DocumentTree, Field, FieldSpan, HiddenText, Hyperlink, Indent, LogicalPos,
@@ -228,7 +229,7 @@ fn entry_text_of(p: &Paragraph, shown: &VisibleText<'_>, from: u32) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
         match ch {
-            '\t' | '\u{2028}' | '\u{000C}' | '\u{000E}' | '\n' => out.push(' '),
+            c if c == '\t' || is_break(c) => out.push(' '),
             c => out.push(c),
         }
     }

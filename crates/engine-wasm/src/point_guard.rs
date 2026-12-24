@@ -14,6 +14,7 @@
 //! | --- | --- | --- |
 //! | `SetPageMargins` | `top_pt` / `right_pt` / `bottom_pt` / `left_pt` | `0 ..= 1584` |
 //! | `SetPageSetup` | `margins.{top_pt, right_pt, bottom_pt, left_pt}` | `0 ..= 1584` (issue #874) |
+//! | `SetPageSetup` | `paper.{width_pt, height_pt}` | `7.2 ..= 1584`, Word's 0.1 to 22 in |
 //! | `SetColumns` | `count` | `1 ..= 45`, Word's column limit (issue #729) |
 //! | `SetColumns` | `gutter_pt` / `cols[i].space_pt` | `0 ..= 1584` |
 //! | `SetColumns` | `cols[i].width_pt` | above 0, at most 1584 (issue #705) |
@@ -46,9 +47,9 @@
 use bridge::{BridgeParaPropertiesPatch, Command, ErrorKind, Event, TableRowHeight, TableWidth};
 use engine::{
     MAX_COLUMNS, MAX_LINE_SPACING_MULTIPLE, MAX_POINT_FIELD_PT, MAX_TAB_STOPS,
-    MIN_LINE_SPACING_MULTIPLE, column_count_in_bound, column_gutter_in_bound,
+    MIN_LINE_SPACING_MULTIPLE, MIN_PAGE_SIDE_PT, column_count_in_bound, column_gutter_in_bound,
     column_width_in_bound, indent_in_bound, line_spacing_multiple_in_bound, margin_in_bound,
-    paragraph_spacing_in_bound, tab_position_in_bound,
+    page_side_in_bound, paragraph_spacing_in_bound, tab_position_in_bound,
 };
 
 /// A refused field: its name, value and the range it should have held.
@@ -63,6 +64,14 @@ fn margin(field: &str, value: f32) -> Option<Refused> {
         field: field.to_string(),
         value,
         range: format!("0..={MAX_POINT_FIELD_PT}, Word's margin limits"),
+    })
+}
+
+fn page_side(field: &str, value: f32) -> Option<Refused> {
+    (!page_side_in_bound(value)).then(|| Refused {
+        field: field.to_string(),
+        value,
+        range: format!("{MIN_PAGE_SIDE_PT}..={MAX_POINT_FIELD_PT}, Word's page size limits"),
     })
 }
 
@@ -250,12 +259,22 @@ fn first_refused(cmd: &Command) -> Option<Refused> {
             .or_else(|| margin("right_pt", *right_pt))
             .or_else(|| margin("bottom_pt", *bottom_pt))
             .or_else(|| margin("left_pt", *left_pt)),
-        Command::SetPageSetup {
-            margins: Some(m), ..
-        } => margin("margins.top_pt", m.top_pt)
-            .or_else(|| margin("margins.right_pt", m.right_pt))
-            .or_else(|| margin("margins.bottom_pt", m.bottom_pt))
-            .or_else(|| margin("margins.left_pt", m.left_pt)),
+        Command::SetPageSetup { margins, paper, .. } => {
+            let m = margins.unwrap_or_default();
+            [
+                ("margins.top_pt", m.top_pt),
+                ("margins.right_pt", m.right_pt),
+                ("margins.bottom_pt", m.bottom_pt),
+                ("margins.left_pt", m.left_pt),
+            ]
+            .into_iter()
+            .find_map(|(field, value)| margin(field, value?))
+            .or_else(|| {
+                let p = paper.as_ref()?;
+                page_side("paper.width_pt", p.width_pt)
+                    .or_else(|| page_side("paper.height_pt", p.height_pt))
+            })
+        }
         Command::SetColumns {
             count,
             gutter_pt,

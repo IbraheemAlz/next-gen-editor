@@ -386,16 +386,35 @@ pub struct BridgeColumn {
     pub space_pt: f32,
 }
 
-/// Issue #874 — the four margins of a section's page, in points
-/// (`Command::SetPageSetup`). `left_pt` / `right_pt` are the inside /
-/// outside margins of a document with mirrored margins, as in the file.
+/// Issue #874 — the margins of a section's page, in points
+/// (`Command::SetPageSetup`); a side left out keeps the one it has (issue
+/// #998: several sections need not agree on it). `left_pt` / `right_pt` are
+/// the inside / outside margins of a document with mirrored margins, as in
+/// the file.
 #[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Default)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub struct BridgePageMargins {
-    pub top_pt: f32,
-    pub right_pt: f32,
-    pub bottom_pt: f32,
-    pub left_pt: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub top_pt: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub right_pt: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub bottom_pt: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub left_pt: Option<f32>,
+}
+
+/// The two sides of a sheet of paper, in points, in any order
+/// (`Command::SetPageSetup.paper`).
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Default)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub struct PaperSize {
+    pub width_pt: f32,
+    pub height_pt: f32,
 }
 
 /// Paragraph text alignment (Backlog #9). `Start` / `End` are

@@ -724,6 +724,8 @@ command_meta! {
     InsertPageNumbers { .. } => M::FORMAT.journal_resolved() ; (),
     RemovePageNumbers => M::FORMAT ; (),
     SetPageNumbering { .. } => M::FORMAT ; (format: T::Exempt("a w:fmt value, looked up in the table of formats")),
+    // Issue #871 - the body only, like the page break.
+    InsertColumnBreak => M::EDIT.body_only() ; (),
 }
 
 impl CommandKind {
@@ -1002,7 +1004,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 162;
+    const EXPECTED_VARIANT_COUNT: usize = 163;
 
     #[test]
     fn command_meta_is_exhaustive() {

@@ -38,6 +38,7 @@ const STRUCTURAL: (keyof EditorCommands)[] = [
     'insertTableAtCaret',
     'insertImageAtCaret',
     'insertPageBreak',
+    'insertColumnBreak',
     'toggleList',
     'setParagraphAlign',
     'setLineSpacing',

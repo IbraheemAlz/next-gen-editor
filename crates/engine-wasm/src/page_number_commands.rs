@@ -69,13 +69,21 @@ impl Engine {
                 "SetPageNumbering: no such number format",
             );
         };
-        let (block, _) = self.section_anchor_for_toggles();
-        let at = EnginePos::new(EngineBlockPath::top(block), 0);
+        /* Issue #998 - every section the selection touches; the one a header
+        or a note stands in. */
+        let story = self.story_active().then(|| {
+            let (block, _) = self.section_anchor_for_toggles();
+            to_bridge_pos(EnginePos::new(EngineBlockPath::top(block), 0))
+        });
+        let scope = match self.section_scope("SetPageNumbering", story) {
+            Ok(scope) => scope,
+            Err(e) => return *e,
+        };
         let numbering = PageNumType { start, format };
         let doc = self
             .undo
             .current()
-            .try_set_page_numbering_at(&at, numbering);
+            .try_set_page_numbering_at(scope, numbering);
         self.commit_section_decor(doc, "SetPageNumbering: how pages are numbered")
     }
 

@@ -601,10 +601,16 @@ impl Engine {
         let selection = self.selection.as_ref();
         let selected = || selection.map(|s| ordered(s.anchor.clone(), s.caret.clone()));
         let at = match cmd {
-            Command::InsertHorizontalLine | Command::InsertReference { .. } => return selected(),
-            Command::InsertPageBreak { at } => match selected() {
-                Some((start, end)) if start != end => return Some((start, end)),
-                _ => at.clone(),
+            Command::InsertHorizontalLine
+            | Command::InsertReference { .. }
+            | Command::InsertColumnBreak => return selected(),
+            Command::InsertPageBreak { at } => match (selected()?, at) {
+                ((start, end), Some(at)) if start == end => at.clone(),
+                (range, _) => return Some(range),
+            },
+            Command::InsertSectionBreak { at, .. } => match at {
+                Some(at) => at.clone(),
+                None => selected()?.0,
             },
             Command::InsertImage { at, .. } => match selected() {
                 Some((start, end)) if start == *at || end == *at => return Some((start, end)),
@@ -615,7 +621,6 @@ impl Engine {
             | Command::InsertFootnote { at }
             | Command::InsertEndnote { at }
             | Command::InsertTextBox { at, .. }
-            | Command::InsertSectionBreak { at, .. }
             | Command::InsertToc { at, .. }
             | Command::InsertCaption {
                 picture: Some(at), ..

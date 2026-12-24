@@ -16,6 +16,7 @@ use crate::parts::omml;
 use crate::parts::table::parse_table_bytes_with_events;
 use crate::parts::textbox;
 use crate::schema::block_envelope::BlockEnvelopes;
+use crate::schema::breaks::BreakKind;
 use crate::schema::ct_pbdr::{PbdrLogical, apply_pbdr_edge};
 use crate::schema::ct_ppr::{apply_ppr, ppr_child_is_modeled, ppr_child_is_read_only};
 use crate::schema::ct_rpr::{apply_rpr, attr_val, mark_rpr_style, rpr_child_is_modeled};
@@ -1089,7 +1090,7 @@ fn lower_text_box(
 /// role enum. Unknown / absent values default to `Default` — matches the
 /// spec's behaviour: a `<w:headerReference>` with no `w:type` covers
 /// every page where no more-specific variant is selected.
-fn parse_header_footer_role(v: Option<&str>) -> HeaderFooterRole {
+pub(crate) fn parse_header_footer_role(v: Option<&str>) -> HeaderFooterRole {
     match v.map(str::trim) {
         Some("first") => HeaderFooterRole::First,
         Some("even") => HeaderFooterRole::Even,
@@ -1456,9 +1457,9 @@ impl SectPrAccum {
 /// would lower it in place. The writer runs this over a section's
 /// `source_xml` and compares the result to the live properties: equal ⇒
 /// the bytes still describe the section and are written verbatim (a
-/// *verified* passthrough); different ⇒ page setup or the section type
-/// changed and the element regenerates (another header reference alone is put
-/// into the bytes, issue #102). `source_xml` is left `None` on the result so
+/// *verified* passthrough); different ⇒ page setup, the section type or its
+/// headers changed, and the children that say so are written into the bytes
+/// (issue #102). `source_xml` is left `None` on the result so
 /// the comparison is purely on properties.
 pub(crate) fn parse_sect_pr_fragment(
     xml: &[u8],
@@ -3039,14 +3040,13 @@ pub(crate) fn parse_document_xml_with_events(
                         class; the paginator inspects the cluster to
                         force a page flush). Issue #871 — a column break
                         is a character of its own, or an edit would save
-                        it as a line break. */
-                        let kind = attr_val(&e, b"w:type").unwrap_or_default();
-                        let ch = match kind.trim() {
-                            "page" => engine::text_input::PAGE_BREAK,
-                            "column" => engine::text_input::COLUMN_BREAK,
-                            _ => engine::text_input::LINE_BREAK,
-                        };
-                        run_text.push(ch);
+                        it as a line break; what else the element says
+                        (`w:clear`) rides the source markup. */
+                        let kind = BreakKind::of_br(&e);
+                        if let Some(xml) = slice_fragment(xml, prev_pos, here) {
+                            markup.run_break(run_text.len() as u32, kind, xml, &ns);
+                        }
+                        run_text.push(kind.character());
                     }
                     /* Issue #719 — like text (#482), a note reference lives
                     only in a RUN (`CT_R`). One outside every run used to

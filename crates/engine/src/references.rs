@@ -16,6 +16,7 @@ use crate::fields::StoryField;
 use crate::nesting::for_each_paragraph_nested;
 use crate::numbering::NumFmt;
 use crate::para_change::ReviewStamp;
+use crate::text_input::is_break;
 use crate::toc::{HeadingLevels, entry_text, entry_text_at};
 use crate::{
     BlockPath, BookmarkRange, DocumentTree, Field, FieldInstruction, InlineKind, LogicalPos,
@@ -508,10 +509,7 @@ impl DocumentTree {
             .get(from..to)?
             .chars()
             .filter(|c| *c != '\u{FFFC}')
-            .map(|c| match c {
-                '\u{2028}' | '\u{000C}' | '\n' => ' ',
-                c => c,
-            })
+            .map(|c| if is_break(c) { ' ' } else { c })
             .collect();
         /* An emptied bookmark: Word's answer is the same as for none. */
         Some(if text.trim().is_empty() {

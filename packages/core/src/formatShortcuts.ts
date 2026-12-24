@@ -1,5 +1,6 @@
 /**
- * Issue #848 — Word's formatting shortcuts as ONE table. The host's key
+ * Issue #848 — Word's formatting shortcuts, and the breaks (issues #871 /
+ * #1041), as ONE table. The host's key
  * handler asks {@link formatShortcut} what a press does; a toolbar button
  * writes its key into its tooltip with {@link withShortcut}, so the two
  * never disagree. The table with its sources is UX_BEHAVIOR_SPEC §IX.
@@ -98,6 +99,20 @@ const TABLE = {
         run: type('\u2011'),
     },
     'optional-hyphen': { keys: [['ctrl-alt', 'Minus']], run: type('\u00ad') },
+    'page-break': {
+        keys: [
+            ['ctrl', 'Enter'],
+            ['ctrl', 'NumpadEnter'],
+        ],
+        run: { type: 'INSERT_PAGE_BREAK' },
+    },
+    'column-break': {
+        keys: [
+            ['ctrl-shift', 'Enter'],
+            ['ctrl-shift', 'NumpadEnter'],
+        ],
+        run: { type: 'INSERT_COLUMN_BREAK' },
+    },
 } as const satisfies Readonly<Record<string, Row>>;
 
 export type FormatShortcutId = keyof typeof TABLE;

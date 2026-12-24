@@ -71,7 +71,7 @@ const BOX: PageBorderSides = PageBorderSides {
 
 fn borders(at: u32, borders: PageBordersPatch, pages: PageBorderPages) -> Command {
     Command::SetPageBorders {
-        at: bpos_top(at, 0),
+        at: Some(bpos_top(at, 0)),
         borders,
         pages,
     }
@@ -223,7 +223,7 @@ fn a_line_is_chosen_piece_by_piece_and_removed() {
 
 fn number(at: u32, numbering: Option<LineNumberingPatch>) -> Command {
     Command::SetLineNumbering {
-        at: bpos_top(at, 0),
+        at: Some(bpos_top(at, 0)),
         numbering,
     }
 }
@@ -305,7 +305,7 @@ fn the_numbers_of_a_right_to_left_section_stand_on_the_right() {
     apply(
         &mut e,
         Command::SetSectionDirection {
-            at: bpos_top(0, 0),
+            at: Some(bpos_top(0, 0)),
             direction: Direction::Rtl,
         },
     );

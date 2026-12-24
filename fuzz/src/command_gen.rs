@@ -45,7 +45,7 @@ use bridge::{
     BridgeDropCap, BridgePageMargins, BridgeParaPropertiesPatch, BridgeStyleProperties,
     BridgeTabKind, BridgeTabStop, Command, Direction, DocumentPlace, FieldKind, HeaderFooterArea,
     ImageBlob, ImageFit, ImageWrapMode, InsertSide, LineNumberingPatch, ListKind, LogicalPos,
-    LogicalRange, MoveDirection, PageBordersPatch, PageOrientation, SectionBreakKind,
+    LogicalRange, MoveDirection, PageBordersPatch, PageOrientation, PaperSize, SectionBreakKind,
     SelectionModifier, TablePropertiesPatch, TextAttrsPatch, TextBoxHop, UnderlineStyle,
 };
 use std::cell::RefCell;
@@ -954,7 +954,7 @@ impl Scenario {
                     // The audit's sibling: the caret after a section break
                     // bumped the raw block index.
                     Command::InsertSectionBreak {
-                        at: at(u32::MAX, u32::MAX),
+                        at: Some(at(u32::MAX, u32::MAX)),
                         kind: SectionBreakKind::NextPage,
                     },
                     // A REAL paragraph with a huge offset snaps to its end.
@@ -1260,7 +1260,7 @@ fn gen_targeted_command(u: &mut Unstructured) -> Option<Command> {
         },
         // ---- section ------------------------------------------------------------
         17 => Command::InsertSectionBreak {
-            at: pos(u),
+            at: Some(pos(u)),
             kind: *u
                 .choose(&[
                     SectionBreakKind::NextPage,
@@ -1398,6 +1398,12 @@ fn maybe_gap(u: &mut Unstructured) -> Option<f32> {
         .then(|| unsigned_points_or_hostile(u, 80))
 }
 
+/// Issue #998 - the place of a page setup command, or none: the sections the
+/// live selection touches.
+fn maybe_pos(u: &mut Unstructured) -> Option<LogicalPos> {
+    u.ratio(1, 2).unwrap_or(false).then(|| pos(u))
+}
+
 /// Issues #460 / #705 / #729 - the section's text columns: equal ones or a
 /// width list, `count` and the length of the list around Word's 45 a
 /// quarter of the time, every measure at the 22 in bound's edges now and
@@ -1406,7 +1412,7 @@ fn gen_columns_command(u: &mut Unstructured) -> Command {
     if u.ratio(1, 4).unwrap_or(false) {
         return gen_page_decor_command(u);
     }
-    let at = pos(u);
+    let at = maybe_pos(u);
     if u.ratio(1, 5).unwrap_or(false) {
         return Command::SetSectionDirection {
             at,
@@ -1454,7 +1460,7 @@ fn gen_page_decor_command(u: &mut Unstructured) -> Command {
         0 => {
             let line = border_stroke(u);
             Command::SetPageBorders {
-                at: pos(u),
+                at: maybe_pos(u),
                 borders: PageBordersPatch {
                     sides: u.arbitrary().unwrap_or_default(),
                     style: line.as_ref().map(|s| s.style),
@@ -1465,7 +1471,7 @@ fn gen_page_decor_command(u: &mut Unstructured) -> Command {
             }
         }
         1 => Command::SetLineNumbering {
-            at: pos(u),
+            at: maybe_pos(u),
             numbering: u.ratio(3, 4).unwrap_or(true).then(|| LineNumberingPatch {
                 restart: u.arbitrary().unwrap_or_default(),
                 count_by: count(u, [0, 1, 5, 100, 101]),
@@ -1525,21 +1531,29 @@ fn gen_measure_command(u: &mut Unstructured) -> Option<Command> {
             borders: hostile_borders(u),
         },
         5 => Command::SetPageSetup {
-            at: pos(u),
+            at: maybe_pos(u),
+            apply_to: u.arbitrary().unwrap_or_default(),
+            paper: some(u).then(|| PaperSize {
+                width_pt: unsigned_points_or_hostile(u, 900),
+                height_pt: unsigned_points_or_hostile(u, 900),
+            }),
             orientation: some(u)
                 .then(|| PageOrientation::arbitrary(u).ok())
                 .flatten(),
             direction: some(u).then(|| Direction::arbitrary(u).ok()).flatten(),
-            margins: some(u).then(|| BridgePageMargins {
-                top_pt: unsigned_points_or_hostile(u, 120),
-                right_pt: unsigned_points_or_hostile(u, 120),
-                bottom_pt: unsigned_points_or_hostile(u, 120),
-                left_pt: unsigned_points_or_hostile(u, 120),
+            margins: some(u).then(|| {
+                let mut side = || some(u).then(|| unsigned_points_or_hostile(u, 120));
+                BridgePageMargins {
+                    top_pt: side(),
+                    right_pt: side(),
+                    bottom_pt: side(),
+                    left_pt: side(),
+                }
             }),
             mirror_margins: some(u).then(|| some(u)),
         },
         0 => Command::SetPageMargins {
-            at: pos(u),
+            at: maybe_pos(u),
             top_pt: unsigned_points_or_hostile(u, 120),
             right_pt: unsigned_points_or_hostile(u, 120),
             bottom_pt: unsigned_points_or_hostile(u, 120),
@@ -2370,6 +2384,7 @@ classify_variants! {
     InsertPageNumbers { .. } => true, // gen_reference_command (#1050)
     RemovePageNumbers => true, // gen_reference_command (#1050)
     SetPageNumbering { .. } => true, // gen_reference_command (#1050)
+    InsertColumnBreak => false,
 }
 
 thread_local! {
@@ -2913,7 +2928,7 @@ mod tests {
             Command::SetZoom { scale: 1.0 },
             Command::Tick { now_ms: 5.0 },
             Command::SetPageMargins {
-                at: at.clone(),
+                at: Some(at.clone()),
                 top_pt: 72.0,
                 right_pt: 72.0,
                 bottom_pt: 72.0,
@@ -3170,7 +3185,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 162;
+        const EXPECTED_VARIANT_COUNT: usize = 163;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

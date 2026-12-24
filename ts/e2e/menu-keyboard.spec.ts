@@ -285,7 +285,7 @@ test('#682 the Underline-style, Field, Columns, Breaks and Margins menus share t
             trigger: page.getByRole('button', { name: 'Insert break' }),
             menu: page.locator('.nge-layout-menu__list'),
             first: page.getByRole('menuitem', { name: /^Page Break/ }),
-            second: page.getByRole('menuitem', { name: /Section Break \(Next Page\)/ }),
+            second: page.getByRole('menuitem', { name: /^Column Break/ }),
             last: page.getByRole('menuitem', { name: /Section Break \(Odd Page\)/ }),
         },
     ];

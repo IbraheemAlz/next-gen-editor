@@ -128,7 +128,7 @@ pub use point_bounds::{
     MIN_LINE_SPACING_MULTIPLE, MIN_PAGE_SIDE_PT, MIN_TEXT_AREA_PT, TextAreaAxis,
     column_gutter_in_bound, column_width_in_bound, first_point_field_beyond_bound,
     fit_margins_to_text_area, indent_in_bound, line_spacing_multiple_in_bound, margin_in_bound,
-    margins_leave_text_area, paragraph_spacing_in_bound, tab_position_in_bound,
+    margins_leave_text_area, page_side_in_bound, paragraph_spacing_in_bound, tab_position_in_bound,
 };
 /// Issue #503 (residue) - Word's 2..=48 eighth-point border stroke width.
 mod border_bounds;
@@ -245,7 +245,7 @@ mod page_decor_command_tests;
 mod page_setup;
 #[cfg(test)]
 mod page_setup_tests;
-pub use page_setup::{NoTextArea, PageMargins, PageSetupChange};
+pub use page_setup::{NoTextArea, PageMargins, PageSetupChange, PaperSize, same_page_length};
 #[cfg(test)]
 mod para_border_cascade_tests;
 mod para_change;
@@ -276,6 +276,10 @@ mod revisions;
 /// Issue #715 — a section re-addressed across one Undo / Redo.
 mod section_history;
 pub use section_history::section_after_history_step;
+mod section_scope;
+#[cfg(test)]
+mod section_scope_tests;
+pub use section_scope::SectionScope;
 /// Issue #787 — a text box re-addressed across one Undo / Redo.
 mod text_box_history;
 #[cfg(test)]
@@ -420,6 +424,9 @@ mod math_linear;
 pub mod media;
 pub mod numbering;
 pub mod package;
+mod page_breaks;
+#[cfg(test)]
+mod page_breaks_tests;
 pub mod page_decor;
 /// Issue #1050 — the page numbers of the headers and footers.
 pub mod page_numbers;
@@ -1361,15 +1368,6 @@ impl Section {
     }
 }
 
-/// Issue #865 — the section [`DocumentTree::try_update_sections`] is at.
-#[derive(Debug, Clone, Copy)]
-struct SectionAt {
-    /// 0-based, in document order.
-    index: usize,
-    /// It is the one the command's position is in.
-    covers_pos: bool,
-}
-
 /// Phase 3 (#40) — the range-free payload of one `<w:sectPr>`: everything
 /// a [`Section`] carries except the derived `[start_block, end_block)`
 /// coverage. Two homes:
@@ -1421,12 +1419,11 @@ pub struct SectionProps {
     /// Issue #112 — the raw `<w:sectPr>…</w:sectPr>` bytes these
     /// properties were read from. The `.docx` writer re-emits them
     /// verbatim as long as a re-parse of the bytes still yields these
-    /// exact properties (a *verified* passthrough: `<w:docGrid>`,
-    /// `w:rsidSect` and every other unmodeled child survive a zero-edit
-    /// resave), with the new references in them when only the section's
-    /// headers and footers changed, and regenerates from the typed fields
-    /// the moment page setup or the section type changed. `None` for an
-    /// engine-authored section. Ignored by equality-of-properties checks.
+    /// exact properties (a *verified* passthrough), and else writes the
+    /// children that say something else now into them (issue #102), so
+    /// `<w:docGrid>`, `w:rsidSect` and every other unmodeled child stay with
+    /// the section whatever is edited. `None` for an engine-authored section.
+    /// Ignored by equality-of-properties checks.
     #[serde(default, with = "serde_bytes")]
     pub source_xml: Option<Vec<u8>>,
 }
@@ -2499,11 +2496,16 @@ impl SourceMarker {
 ///   closer without an opener is skipped, and a range that would cross a
 ///   regenerated wrapper (hyperlink, revision, field) is widened to
 ///   enclose it. Tier 3 like [`Self::Content`].
+/// - [`Self::Break`] (issue #871): the `<w:br …/>` the break character AT the
+///   offset was read from, kept when it says more than its kind (`w:clear`).
+///   It belongs to that character: it goes where the character goes, and with
+///   it.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
 pub enum MarkerRole {
     #[default]
     Verbatim,
     Content,
+    Break,
     Open {
         id: u32,
         #[serde(with = "serde_bytes")]
@@ -2521,7 +2523,10 @@ impl MarkerRole {
 
     /// `true` for markup that must survive stale offsets.
     pub fn must_survive(&self) -> bool {
-        !self.is_verbatim()
+        match self {
+            Self::Content | Self::Open { .. } | Self::Close { .. } => true,
+            Self::Verbatim | Self::Break => false,
+        }
     }
 }
 
@@ -2657,6 +2662,7 @@ impl SourceMarkup {
             r.end = map(r.end);
         }
         m.runs.retain(|r| r.start < r.end);
+        m.drop_breaks(s, e);
         bookmarks::drop_emptied(&mut m.markers, s, e);
         /* Issue #862 — a content control removed with its surroundings. */
         content_control::drop_covered_controls(&mut m.markers, s, e);
@@ -2666,10 +2672,18 @@ impl SourceMarkup {
         m.text_len -= gap;
     }
 
+    /// Issue #871 — the break characters of `[s, e)` leave the text, and
+    /// their source elements with them.
+    pub(crate) fn drop_breaks(&mut self, s: u32, e: u32) {
+        self.markers
+            .retain(|mk| mk.role != MarkerRole::Break || mk.at < s || mk.at >= e);
+    }
+
     /// Split for [`Paragraph::split_at`] at byte `at` of a text `old_len`
     /// bytes long. The left half keeps the paragraph identity
     /// (`w14:paraId` / `w14:textId`); the right half gets the remaining
-    /// attributes (rsids) only. Markers at the split point stay left.
+    /// attributes (rsids) only. Markers at the split point stay left, but
+    /// for the element of a break that stands there: the character goes right.
     pub fn split_at(
         slot: &Option<Box<Self>>,
         old_len: u32,
@@ -2716,7 +2730,7 @@ impl SourceMarkup {
                 }
             }
             for mk in &m.markers {
-                if mk.at <= at {
+                if mk.at < at || (mk.at == at && mk.role != MarkerRole::Break) {
                     left.markers.push(mk.clone());
                 } else {
                     right.markers.push(SourceMarker {
@@ -9863,10 +9877,8 @@ impl DocumentTree {
             })
     }
 
-    /// Issue #503 - the page geometry of the section covering `pos`, picked
-    /// the way [`Self::try_update_section_props_at`] picks the section it
-    /// writes, so a command can validate a new margin against the page it
-    /// is about to change.
+    /// Issue #503 - the page geometry of the section covering `pos`: the
+    /// one a command for that position changes ([`SectionScope::At`]).
     pub fn section_geometry_at(&self, pos: &LogicalPos) -> PageGeometry {
         self.section_props_at(pos).1.geometry
     }
@@ -9892,86 +9904,6 @@ impl DocumentTree {
             Some((idx, props)) => (Some(idx), props),
             None => (None, &self.body_section),
         }
-    }
-
-    /// Phase 3 (#40) — THE per-section mutation: `f` runs on the
-    /// properties of the section covering `pos`, written back where they
-    /// are stored ([`Self::section_props_at`]; an interior section's marker
-    /// paragraph goes dirty, so the writer regenerates its `<w:pPr>` with
-    /// the mutated sectPr).
-    ///
-    /// Issue #812 — `None` when `f` left them as they were: only the
-    /// section's own properties are compared, the marker paragraph is not
-    /// touched (it keeps its source bytes), and the caller answers without
-    /// an undo step ([`UndoStack::push_if_changed`]).
-    fn try_update_section_props_at(
-        &self,
-        pos: &LogicalPos,
-        f: impl FnOnce(&mut SectionProps),
-    ) -> Option<Self> {
-        let (marker, current) = self.section_props_at(pos);
-        let mut props = current.clone();
-        f(&mut props);
-        if props == *current {
-            return None;
-        }
-        let mut next = self.clone();
-        match marker {
-            Some(idx) => {
-                mutate_paragraph_in_top(&mut next.blocks, &BlockPath::top(idx), |para| {
-                    para.section_end = Some(Box::new(props));
-                })?;
-            }
-            None => next.body_section = props,
-        }
-        Some(next)
-    }
-
-    /// Every section's properties, in document order.
-    pub(crate) fn section_props(&self) -> impl Iterator<Item = &SectionProps> {
-        self.blocks
-            .iter()
-            .filter_map(|b| b.as_paragraph()?.section_end.as_deref())
-            .chain(std::iter::once(&self.body_section))
-    }
-
-    /// Issue #865 — [`Self::try_update_section_props_at`] over every section
-    /// of the document, in order: `f` runs on each one's properties and only
-    /// the sections it changed are written (the others keep their source
-    /// bytes). `None` when it changed none.
-    fn try_update_sections(
-        &self,
-        pos: &LogicalPos,
-        mut f: impl FnMut(SectionAt, &mut SectionProps),
-    ) -> Option<Self> {
-        let covering = self.covering_section_marker(pos);
-        let mut next: Option<Self> = None;
-        let mut index = 0;
-        for (i, block) in self.blocks.iter().enumerate() {
-            let Block::Paragraph(p) = block else {
-                continue;
-            };
-            let Some(current) = p.section_end.as_deref() else {
-                continue;
-            };
-            let mut props = current.clone();
-            let covers_pos = covering == Some(i as u32);
-            f(SectionAt { index, covers_pos }, &mut props);
-            index += 1;
-            if props != *current {
-                let next = next.get_or_insert_with(|| self.clone());
-                mutate_paragraph_in_top(&mut next.blocks, &BlockPath::top(i as u32), |para| {
-                    para.section_end = Some(Box::new(props));
-                });
-            }
-        }
-        let mut props = self.body_section.clone();
-        let covers_pos = covering.is_none();
-        f(SectionAt { index, covers_pos }, &mut props);
-        if props != self.body_section {
-            next.get_or_insert_with(|| self.clone()).body_section = props;
-        }
-        next
     }
 
     /// Issue #43 — author a dynamic field at `at`: splice `cached`
@@ -10180,8 +10112,8 @@ impl DocumentTree {
         role: HeaderFooterRole,
         rid: Option<&str>,
     ) -> Option<Self> {
-        let rid = rid.map(str::to_string);
-        self.try_update_section_props_at(&pos, move |props| {
+        self.try_update_sections_in(&pos.into(), |props| {
+            let rid = rid.map(str::to_string);
             let refs = if header {
                 &mut props.header_refs
             } else {
@@ -10205,9 +10137,7 @@ impl DocumentTree {
     /// Issue #812 — [`Self::set_section_title_pg_at`], `None` when the
     /// section already says so.
     pub fn try_set_section_title_pg_at(&self, pos: LogicalPos, enabled: bool) -> Option<Self> {
-        self.try_update_section_props_at(&pos, move |props| {
-            props.title_pg = enabled;
-        })
+        self.try_update_sections_in(&pos.into(), |props| props.title_pg = enabled)
     }
 
     /// Issue #74 — document-wide `<w:evenAndOddHeaders/>` toggle
@@ -10254,24 +10184,24 @@ impl DocumentTree {
             .unwrap_or_else(|| self.clone())
     }
 
-    /// Issues #705 / #812 — give the section covering `pos` the columns
+    /// Issues #705 / #812 / #998 — give the sections of `at` the columns
     /// `spec` describes (equal ones, or explicit widths stored so that they
-    /// fill its text area, [`ColumnSpec::fit_to`]). `separator` sets the
-    /// line between them, `None` leaves it as it is; `spec`'s own flag is
-    /// not read. The paginator picks the new geometry up on the next
-    /// reflow. `None` when the section's columns already lay out like that
-    /// ([`ColumnSpec::lays_out_like`]) — nothing to undo.
+    /// fill each section's own text area, [`ColumnSpec::fit_to`]).
+    /// `separator` sets the line between them, `None` leaves it as it is;
+    /// `spec`'s own flag is not read. The paginator picks the new geometry up
+    /// on the next reflow. `None` when their columns already lay out like
+    /// that ([`ColumnSpec::lays_out_like`]) — nothing to undo.
     pub fn try_set_section_columns_at(
         &self,
-        pos: LogicalPos,
+        at: impl Into<SectionScope>,
         spec: ColumnSpec,
         separator: Option<bool>,
     ) -> Option<Self> {
-        let width = self.text_width_of(self.section_geometry_at(&pos));
-        self.try_update_section_props_at(&pos, |props| {
+        self.try_update_sections_in(&at.into(), |props| {
+            let width = self.text_width_of(props.geometry);
             let mut next = ColumnSpec {
                 separator: separator.unwrap_or(props.columns.separator),
-                ..spec
+                ..spec.clone()
             };
             next.fit_to(width);
             if !next.lays_out_like(&props.columns, width) {
@@ -10281,62 +10211,20 @@ impl DocumentTree {
     }
 
     /// Issue #705 — `<w:sectPr><w:bidi/>`: the reading direction of the
-    /// section covering `pos` (its columns run right to left; no paragraph
-    /// changes direction). `None` when it already has it.
-    pub fn try_set_section_direction_at(&self, pos: LogicalPos, rtl: bool) -> Option<Self> {
+    /// sections of `at` (their columns run right to left; no paragraph
+    /// changes direction). `None` when they already have it.
+    pub fn try_set_section_direction_at(
+        &self,
+        at: impl Into<SectionScope>,
+        rtl: bool,
+    ) -> Option<Self> {
         self.with_page_setup_at(
-            &pos,
+            &at.into(),
             &PageSetupChange {
                 rtl: Some(rtl),
                 ..PageSetupChange::default()
             },
         )
-    }
-
-    /// Sprint 2 (UI Edition) — set `ParaProperties.page_break_before`
-    /// on the paragraph identified by `pos`. The flag is already
-    /// honoured by the paginator (renders from `<w:pageBreakBefore>`
-    /// on `.docx` load); this method is what the editor calls when the
-    /// user inserts a page break via `Ctrl+Enter`.
-    pub fn set_page_break_before(&self, pos: LogicalPos, value: bool) -> Self {
-        let mut blocks = self.blocks.clone();
-        let _ = mutate_paragraph_in_top(&mut blocks, &pos.path, |para| {
-            para.props.page_break_before = value;
-        });
-        Self {
-            blocks,
-            body_section: self.body_section.clone(),
-            headers: self.headers.clone(),
-            footers: self.footers.clone(),
-            media: self.media.clone(),
-            footnote_stories: self.footnote_stories.clone(),
-            endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
-            notes_dirty: self.notes_dirty.clone(),
-            comment_defs: self.comment_defs.clone(),
-            comment_ranges: self.comment_ranges.clone(),
-            deleted_comments: self.deleted_comments.clone(),
-            settings: self.settings.clone(),
-            styles: self.styles.clone(),
-            table_styles: self.table_styles.clone(),
-            style_defaults: self.style_defaults.clone(),
-            style_run_defaults: self.style_run_defaults.clone(),
-            line_number_style: self.line_number_style.clone(),
-            default_char_style: self.default_char_style.clone(),
-            char_styles: self.char_styles.clone(),
-            styles_dirty: self.styles_dirty,
-            numbering: self.numbering.clone(),
-            hf_dirty: self.hf_dirty.clone(),
-            hf_copied_from: self.hf_copied_from.clone(),
-            settings_dirty: self.settings_dirty,
-            document_root_attrs: self.document_root_attrs.clone(),
-            part_root_attrs: self.part_root_attrs.clone(),
-            document_envelope: self.document_envelope.clone(),
-            source_package: self.source_package.clone(),
-            theme: self.theme.clone(),
-            charts: self.charts.clone(),
-        }
     }
 
     /* ===========================================================
@@ -11548,24 +11436,17 @@ impl DocumentTree {
         left_pt: f32,
     ) -> Option<Self> {
         self.with_page_setup_at(
-            &pos,
+            &pos.into(),
             &PageSetupChange {
-                margins: Some(PageMargins {
-                    top: top_pt,
-                    right: right_pt,
-                    bottom: bottom_pt,
-                    left: left_pt,
-                }),
+                margins: PageMargins::all(top_pt, right_pt, bottom_pt, left_pt),
                 ..PageSetupChange::default()
             },
         )
     }
 
     /// Sprint 4 (UI Edition) — force the orientation of the section
-    /// containing `pos`. `landscape == true` swaps width and height
-    /// when width <= height; `landscape == false` swaps the other
-    /// way. Margins are NOT rotated — Word treats `<w:pgMar>` as
-    /// edge-labelled, not paper-relative.
+    /// containing `pos`. Its margins turn with the page (issue #974,
+    /// [`PageSetupChange::landscape`]).
     pub fn set_section_orientation_at(&self, pos: LogicalPos, landscape: bool) -> Self {
         self.try_set_section_orientation_at(pos, landscape)
             .unwrap_or_else(|| self.clone())
@@ -11575,7 +11456,7 @@ impl DocumentTree {
     /// page already lies that way.
     pub fn try_set_section_orientation_at(&self, pos: LogicalPos, landscape: bool) -> Option<Self> {
         self.with_page_setup_at(
-            &pos,
+            &pos.into(),
             &PageSetupChange {
                 landscape: Some(landscape),
                 ..PageSetupChange::default()

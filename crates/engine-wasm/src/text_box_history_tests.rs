@@ -219,7 +219,12 @@ fn undo_of_the_open_box_itself_returns_to_the_body() {
 #[test]
 fn the_story_reports_the_page_the_box_went_to() {
     let mut e = two_boxes();
-    apply(&mut e, Command::InsertPageBreak { at: bpos_top(1, 4) });
+    apply(
+        &mut e,
+        Command::InsertPageBreak {
+            at: Some(bpos_top(1, 4)),
+        },
+    );
     let (page, _) = point_in_box(&e, 0);
     assert_eq!(page, 1);
     click_box(&mut e, 0);

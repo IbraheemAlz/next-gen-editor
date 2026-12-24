@@ -13,8 +13,8 @@ use bridge::{
     Event, FontMetrics as BridgeMetrics, ImageBlob as BridgeImageBlob, ImageFit,
     LayoutDegradeReason, LayoutDegraded, LogicalPos as BridgeLogicalPos,
     LogicalRange as BridgeLogicalRange, MoveDirection, PageOrientation as BridgePageOrientation,
-    PathStep as BridgePathStep, PdfConformance, Point as BridgePoint, Rect as BridgeRect,
-    SectionBreakKind, SelectionKind, SelectionUnit, TextAttrs, TextAttrsPatch, UnderlineStyle,
+    PageSetupScope, PathStep as BridgePathStep, PdfConformance, Point as BridgePoint,
+    Rect as BridgeRect, SelectionKind, SelectionUnit, TextAttrs, TextAttrsPatch, UnderlineStyle,
     VerticalScript,
 };
 use engine::snapshot::SnapshotError;
@@ -55,6 +55,7 @@ use web_sys::OffscreenCanvasRenderingContext2d;
 mod a11y_delta;
 /// Issue #866 — bookmarks: adding and deleting.
 mod bookmarks;
+mod break_commands;
 mod captions;
 /// Issue #256 — a page break in a table cell does nothing.
 mod cell_breaks;
@@ -118,6 +119,8 @@ mod formula;
 mod page_decor_commands;
 /// Issue #1050 — Insert > Page Numbers.
 mod page_number_commands;
+/// Issue #998 — page setup by command, and the sections it is for.
+mod page_setup_commands;
 /// Issue #503 - the command-boundary range guard for the page / paragraph
 /// point fields (margins, indents, column gutter, tab stops, line-spacing
 /// multiples stay inside Word's limits).
@@ -6053,8 +6056,8 @@ fn typed_text_direction(
 /// (U+FFFC — a picture, a note body's self-mark: a new footnote's body is
 /// the mark and a space, Word's empty-note shape).
 fn holds_no_text(text: &str) -> bool {
-    let blank = |c| matches!(c, '\u{FFFC}' | engine::text_input::COLUMN_BREAK);
-    text.chars().all(|c| blank(c) || c.is_whitespace())
+    text.chars()
+        .all(|c| c == '\u{FFFC}' || engine::text_input::is_space_or_break(c))
 }
 
 /// [`typed_text_direction`] for `text` landing in the paragraph at `at`
@@ -8928,7 +8931,7 @@ fn word_probe_offset(text: &str, target: WordTarget) -> u32 {
             let line = text.get(start..end).unwrap_or("");
             line.char_indices()
                 .rev()
-                .find(|(_, c)| !c.is_whitespace())
+                .find(|(_, c)| !engine::text_input::is_space_or_break(*c))
                 .or_else(|| line.char_indices().next_back())
                 .map_or(start as u32, |(i, _)| (start + i) as u32)
         }
@@ -10728,7 +10731,8 @@ fn a11y_runs(
                 note_ref: m.note_ref.clone(),
                 object: m.object.clone(),
             });
-            cursor = (m.at + A11Y_PLACEHOLDER_LEN).min(e);
+            let stood_for = para.text[m.at as usize..].chars().next();
+            cursor = (m.at + stood_for.map_or(0, char::len_utf8) as u32).min(e);
         }
         push_run(runs, &para.text, cursor, e, style);
     };
@@ -10743,15 +10747,13 @@ fn a11y_runs(
     runs
 }
 
-/// UTF-8 length of the U+FFFC object placeholder a sentinel mark occupies.
-const A11Y_PLACEHOLDER_LEN: u32 = '\u{FFFC}'.len_utf8() as u32;
-
-/// Issue #203 / #215 — one U+FFFC sentinel's replacement inside a
-/// paragraph, for [`a11y_runs`]: a note reference / self-mark (`note_ref`
-/// or bare marker `text`), or (issue #215) an inline image / text box
-/// (`object`, `text` empty — the object IS the run), or (issue #357) a
-/// symbol / positional tab (plain `text`: its Unicode equivalent, a tab).
-/// At most one of `note_ref` / `object` is ever set.
+/// Issue #203 / #215 — what one character of a paragraph reads as instead of
+/// itself, for [`a11y_runs`]. A U+FFFC sentinel: a note reference /
+/// self-mark (`note_ref` or bare marker `text`), or (issue #215) an inline
+/// image / text box (`object`, `text` empty — the object IS the run), or
+/// (issue #357) a symbol / positional tab (plain `text`: its Unicode
+/// equivalent, a tab). A page or column break (issue #871): an `object`. At
+/// most one of `note_ref` / `object` is ever set.
 struct A11ySentinelMark {
     at: u32,
     text: String,
@@ -10803,7 +10805,8 @@ fn note_ref_anchor(kind: &engine::InlineKind) -> Option<engine::NoteAnchor> {
 /// Issue #203 / #215 — the sentinel marks of `p` in `scope`: a note
 /// reference mark / self-mark when the walk carries a note context (only
 /// then — see [`A11yNotes`]), and (unconditionally, any scope) an inline
-/// image or text box. Only real U+FFFC placeholders qualify. `path` is
+/// image or text box, a page or column break. Of the objects, only real
+/// U+FFFC placeholders qualify. `path` is
 /// [`push_a11y_paragraph`]'s own path string for `p`, so a text-box
 /// mark's `id` matches the region [`push_a11y_text_boxes`] builds for the
 /// SAME box.
@@ -10928,6 +10931,7 @@ fn a11y_inline_marks(
             }
         }
     }
+    marks.extend(cell_breaks::marks(&p.text));
     marks.sort_by_key(|m| m.at);
     marks.dedup_by_key(|m| m.at);
     marks
@@ -12244,6 +12248,7 @@ impl Engine {
             Command::SetPageNumbering { format, start_at } => {
                 self.do_set_page_numbering(&format, start_at)
             }
+            Command::InsertColumnBreak => self.do_insert_column_break(),
             Command::InsertField { at, kind } => self.do_insert_field(at, kind),
             Command::InsertToc { at, switches } => self.do_insert_toc(at, switches),
             Command::InsertFootnote { at } => self.do_insert_note(at, engine::NoteKind::Footnote),
@@ -12279,20 +12284,15 @@ impl Engine {
                 left_pt,
             } => self.do_set_page_setup(
                 "SetPageMargins",
-                at,
+                self.section_scope("SetPageMargins", at),
                 engine::PageSetupChange {
-                    margins: Some(engine::PageMargins {
-                        top: top_pt,
-                        right: right_pt,
-                        bottom: bottom_pt,
-                        left: left_pt,
-                    }),
+                    margins: engine::PageMargins::all(top_pt, right_pt, bottom_pt, left_pt),
                     ..Default::default()
                 },
             ),
             Command::SetPageOrientation { at, orientation } => self.do_set_page_setup(
                 "SetPageOrientation",
-                at,
+                self.section_scope("SetPageOrientation", at),
                 engine::PageSetupChange {
                     landscape: Some(orientation == BridgePageOrientation::Landscape),
                     ..Default::default()
@@ -12300,7 +12300,7 @@ impl Engine {
             ),
             Command::SetSectionDirection { at, direction } => self.do_set_page_setup(
                 "SetSectionDirection",
-                at,
+                self.section_scope("SetSectionDirection", at),
                 engine::PageSetupChange {
                     rtl: Some(direction == Direction::Rtl),
                     ..Default::default()
@@ -12308,25 +12308,37 @@ impl Engine {
             ),
             Command::SetPageSetup {
                 at,
+                apply_to,
+                paper,
                 orientation,
                 direction,
                 margins,
                 mirror_margins,
-            } => self.do_set_page_setup(
-                "SetPageSetup",
-                at,
-                engine::PageSetupChange {
-                    landscape: orientation.map(|o| o == BridgePageOrientation::Landscape),
-                    rtl: direction.map(|d| d == Direction::Rtl),
-                    margins: margins.map(|m| engine::PageMargins {
-                        top: m.top_pt,
-                        right: m.right_pt,
-                        bottom: m.bottom_pt,
-                        left: m.left_pt,
-                    }),
-                    mirror_margins,
-                },
-            ),
+            } => {
+                let margins = margins.unwrap_or_default();
+                self.do_set_page_setup(
+                    "SetPageSetup",
+                    match apply_to {
+                        PageSetupScope::Selection => self.section_scope("SetPageSetup", at),
+                        PageSetupScope::WholeDocument => Ok(engine::SectionScope::Document),
+                    },
+                    engine::PageSetupChange {
+                        paper: paper.map(|p| engine::PaperSize {
+                            width: p.width_pt,
+                            height: p.height_pt,
+                        }),
+                        landscape: orientation.map(|o| o == BridgePageOrientation::Landscape),
+                        rtl: direction.map(|d| d == Direction::Rtl),
+                        margins: engine::PageMargins {
+                            top: margins.top_pt,
+                            right: margins.right_pt,
+                            bottom: margins.bottom_pt,
+                            left: margins.left_pt,
+                        },
+                        mirror_margins,
+                    },
+                )
+            }
             Command::SetControlValue { at, value } => self.do_set_control_value(at, value),
             // Issue #865 — Layout > Page Borders and Line Numbers.
             Command::SetPageBorders { at, borders, pages } => {
@@ -14574,9 +14586,8 @@ impl Engine {
             first block flows directly below the previous section.
             First-section is always non-continuous (there's no prior
             page to continue from). */
-            let is_continuous = sect_idx > 0
-                && matches!(section.section_type, engine::SectionType::Continuous)
-                && paginator.is_some();
+            let is_continuous =
+                section_start::shares_page(&sections, sect_idx) && paginator.is_some();
             if !is_continuous && let Some(p) = paginator.take() {
                 /* NextPage / EvenPage / OddPage section break — finish
                 the prior paginator (which flushes the in-progress
@@ -14694,10 +14705,9 @@ impl Engine {
                 /* Audit gap A.M12 — in-place section swap. Keep the
                 existing paginator's `cur_y` / `cur_blocks` so the new
                 section's content begins immediately below the prior
-                content on the same page. Headers / footers / title-pg
-                flag belong to the NEW section but only matter on the
-                page that flushes — the current page's header / footer
-                stays whatever the prior section had. */
+                content on the same page. Issue #1003 — that page keeps
+                its size, its top and bottom margins, its header and its
+                footer: the new section's count from the next page on. */
                 let pag = paginator
                     .as_mut()
                     .expect("continuous: paginator must exist");
@@ -14711,6 +14721,7 @@ impl Engine {
                 first block then lands cleanly below that edge. */
                 pag.balance_current_section_columns();
                 pag.set_section_cursor(geom);
+                pag.set_section_bands(headers, footers, section.title_pg);
                 /* Re-install the new section's column descriptor.
                 `set_columns` already resets `cur_column_index = 0`
                 which is the right answer for a continuous swap —
@@ -14857,9 +14868,7 @@ impl Engine {
                         its balance pass pending: the in-progress page is
                         provisional. */
                         let balance_pending = section.columns.is_multi()
-                            && sections.get(sect_idx + 1).is_some_and(|next| {
-                                matches!(next.section_type, engine::SectionType::Continuous)
-                            });
+                            && section_start::shares_page(&sections, sect_idx + 1);
                         /* Issue #181 — stopping while a footnote cut on
                         the in-progress page still waits for its
                         continuation: `finish` drains it onto notes-only
@@ -18681,19 +18690,28 @@ impl Engine {
                 BridgePathStep::Cell { .. } => return None,
             },
         };
-        let (section, section_index, section_count, (page_borders, page_border_pages)) = self
+        /* Issue #998 — the caret's section, unless it only starts where the
+        selection ends: then the last one a page setup command would change. */
+        let (section, section_index, section_count, borders, (selected_sections, mixed)) = self
             .with_cached_sections(|sections| {
-                let idx = sections
+                let own = sections
                     .iter()
                     .position(|s| s.start_block <= top_idx && top_idx < s.end_block)
                     .unwrap_or(sections.len().saturating_sub(1));
+                let selected = self.selected_sections(sections, own);
+                let idx = own.clamp(*selected.start(), *selected.end());
                 (
                     sections.get(idx).cloned().unwrap_or_default(),
-                    idx as u32,
+                    own as u32,
                     sections.len() as u32,
                     page_decor_commands::page_borders_of(sections, idx),
+                    (
+                        (selected.end() - selected.start() + 1) as u32,
+                        page_setup_commands::mixed_parts(sections.get(selected).unwrap_or(&[])),
+                    ),
                 )
             });
+        let (page_borders, page_border_pages) = borders;
         /* Issue #610 — the margins are the document's; the text area is
         what the gutter leaves of them. Issue #872 — an exact margin shows
         as the distance it is. */
@@ -18747,6 +18765,8 @@ impl Engine {
             page_number_format: section.page_num.format.token().to_owned(),
             page_number_start: section.page_num.start,
             mirror_margins: self.undo.current().settings.mirror_margins,
+            selected_sections,
+            mixed,
         })
     }
 
@@ -21604,9 +21624,6 @@ impl Engine {
         if self.story_active() {
             return self.story_split_paragraph(at);
         }
-        let tracking = self.tracking_changes;
-        let author = self.review_author.clone();
-        let date = self.current_review_date();
         let (base, split_at) = match self.selection.clone() {
             Some(s) => {
                 let (start, end) = ordered(s.anchor, s.caret);
@@ -21621,17 +21638,28 @@ impl Engine {
             }
             None => (self.undo.current().clone(), at),
         };
+        let new_doc = self.split_paragraph_of(&base, &split_at);
+        let next_path = engine::bump_last_block_index(&bridge_to_engine_path(split_at.path));
+        self.commit_split(new_doc, next_path)
+    }
+
+    /// `base` with the paragraph at `at` split there, as Enter splits it.
+    fn split_paragraph_of(&self, base: &DocumentTree, at: &BridgeLogicalPos) -> DocumentTree {
         /* Issue #301 — with review mode on, the new paragraph mark is a
         tracked insertion (reject merges the halves back). */
-        let new_doc = if tracking {
-            base.tracked_split_paragraph(to_engine_pos(split_at.clone()), &author, &date)
+        let new_doc = if self.tracking_changes {
+            let date = self.current_review_date();
+            base.tracked_split_paragraph(to_engine_pos(at.clone()), &self.review_author, &date)
         } else {
-            base.split_paragraph(to_engine_pos(split_at.clone()))
+            base.split_paragraph(to_engine_pos(at.clone()))
         };
-        let new_doc = hidden_view::shown_split(new_doc, &base, &split_at.path);
-        let next_path = engine::bump_last_block_index(&bridge_to_engine_path(split_at.path));
+        hidden_view::shown_split(new_doc, base, &at.path)
+    }
+
+    /// Commit a split, the caret at the start of its second half, `tail`.
+    fn commit_split(&mut self, new_doc: DocumentTree, tail: EngineBlockPath) -> Event {
         let caret = BridgeLogicalPos {
-            path: engine_to_bridge_path(next_path),
+            path: engine_to_bridge_path(tail),
             offset: 0,
         };
         /* Issue #777 — armed superscript / subscript does not ride the
@@ -23872,34 +23900,6 @@ impl Engine {
         self.selection_changed()
     }
 
-    /// Issues #874 / #610 — `Command::SetPageSetup`, and the commands that
-    /// set one part of it alone (`SetPageMargins`, `SetPageOrientation`,
-    /// `SetSectionDirection`): every part named is made together, or none.
-    /// `command` is the wire name a refusal starts with.
-    ///
-    /// Issue #503 - what no single field shows (the guard bounded each
-    /// margin to 0..=1584): the pair on one axis must leave at least 0.1 in
-    /// of text area on THIS section's page as it will lie, its binding
-    /// gutter (#610) included.
-    fn do_set_page_setup(
-        &mut self,
-        command: &str,
-        at: BridgeLogicalPos,
-        change: engine::PageSetupChange,
-    ) -> Event {
-        match self
-            .undo
-            .current()
-            .try_set_page_setup_at(&to_engine_pos(at), &change)
-        {
-            Ok(new_doc) => self.commit_page_setup(new_doc),
-            Err(no_room) => Event::error_kind(
-                bridge::ErrorKind::OutOfRange,
-                format!("{command}: {no_room}"),
-            ),
-        }
-    }
-
     /// Issue #812 — commit what one page-setup command (margins,
     /// orientation, columns, section direction) made of the document: `None`
     /// = the section already had it, so no undo step, no repaint and nothing
@@ -24760,152 +24760,6 @@ impl Engine {
         self.commit_image_edit(&hops, |d| {
             d.try_set_floating_image_wrap_at(&epath, at, kind, behind)
         })
-    }
-
-    /// `Command::SetColumns` (Sprint 2 UI Edition) — set the multi-
-    /// column layout on the section containing `at`. Mutates
-    /// `Section.columns` via
-    /// [`engine::DocumentTree::try_set_section_columns_at`] and triggers a
-    /// full repaint so the paginator re-flows. Issue #705 — a `cols` list
-    /// makes them columns of their own widths, fitted to the section's text
-    /// width; `separator` is Word's "Line between" (`None` = as it is).
-    fn do_set_columns(
-        &mut self,
-        at: BridgeLogicalPos,
-        count: u8,
-        gutter_pt: f32,
-        cols: Vec<BridgeColumn>,
-        separator: Option<bool>,
-    ) -> Event {
-        let spec = if cols.is_empty() {
-            engine::ColumnSpec::equal(count, gutter_pt)
-        } else {
-            let cols = cols
-                .into_iter()
-                .map(|c| engine::ColumnDef {
-                    width_pt: c.width_pt,
-                    space_pt: c.space_pt,
-                })
-                .collect();
-            engine::ColumnSpec::uneven(cols, gutter_pt)
-        };
-        let new_doc =
-            self.undo
-                .current()
-                .try_set_section_columns_at(to_engine_pos(at), spec, separator);
-        self.commit_page_setup(new_doc)
-    }
-
-    /// `Command::InsertPageBreak` — Word's `Ctrl+Enter`: insert a
-    /// manual page break (U+000C FORM FEED, which the writer emits as
-    /// `<w:br w:type="page"/>` and the paginator honours through
-    /// `page_break_after_line`) at the caret, replacing any non-empty
-    /// selection exactly like typed text (with a collapsed or absent
-    /// selection the break lands at `at`). Issue #75: this used to flip
-    /// `ParaProperties.page_break_before` — the *paragraph-format*
-    /// property (Word's "Page break before" checkbox), not what
-    /// `Ctrl+Enter` authors — which also broke before the whole caret
-    /// paragraph instead of at the caret. The property itself is now
-    /// honoured by the paginator for imported documents.
-    ///
-    /// Rejected inside a table cell (Word never paginates a cell's
-    /// FORM FEED; the paginator only scans body paragraphs), so the
-    /// Breaks menu greys the entry there and this error is the
-    /// Honest-UX backstop. Header/footer stories are rejected earlier
-    /// by `story_gate`.
-    fn do_insert_page_break(&mut self, at: BridgeLogicalPos) -> Event {
-        let at = self.with_selection_doc(|d| clamp_pos(d, at));
-        /* A non-empty selection is replaced, as typing would; a collapsed
-        (or absent) one yields to the explicit `at`. */
-        let replacing = self
-            .selection
-            .as_ref()
-            .filter(|sel| sel.anchor != sel.caret)
-            .map(|sel| ordered(sel.anchor.clone(), sel.caret.clone()));
-        let (start, end) = replacing.clone().unwrap_or((at.clone(), at.clone()));
-        if start.path.steps.len() != 1 || end.path.steps.len() != 1 {
-            return Event::error_kind(
-                bridge::ErrorKind::InTableCell,
-                "InsertPageBreak: page breaks inside table cells are not supported",
-            );
-        }
-        if replacing.is_none() {
-            self.selection = Some(SelectionState {
-                anchor: at.clone(),
-                caret: at.clone(),
-                ideal_x: None,
-                kind: SelectionKind::Linear,
-            });
-        }
-        let evt = self.do_insert_text_interactive(at, "\u{000C}".into());
-        if !matches!(evt, Event::Error { .. }) {
-            self.announce(AnnouncementPriority::Polite, "Page break inserted");
-        }
-        evt
-    }
-
-    /// `Command::InsertSectionBreak` (Phase 3, #40) — split the caret
-    /// paragraph into two sections via
-    /// [`DocumentTree::insert_section_break_at`]. The caret lands at
-    /// the start of the second section's first paragraph (Word
-    /// behavior). Rejected inside table cells — an interior sectPr is
-    /// a body-level paragraph property, and the UI disables the Breaks
-    /// menu there (Honest UX: the error is the backstop, not the
-    /// affordance).
-    fn do_insert_section_break(&mut self, at: BridgeLogicalPos, kind: SectionBreakKind) -> Event {
-        if at.path.steps.len() != 1 {
-            return Event::error_kind(
-                bridge::ErrorKind::InTableCell,
-                "InsertSectionBreak: section breaks inside table cells are not supported",
-            );
-        }
-        /* Issue #512 (found by the position audit) - the same shape as
-        `InsertField`: `insert_section_break_at` returns the tree unchanged
-        for a block that is not there, and the caret below bumps the RAW
-        wire block index (`u32::MAX + 1` wrapped). The position goes through
-        the shared boundary first: a missing block is refused
-        `NotInParagraph` with nothing applied, the offset is snapped. */
-        let at = match Self::resolve_edit_pos_in(self.undo.current(), "InsertSectionBreak", at) {
-            Ok(p) => p,
-            Err(e) => return *e,
-        };
-        let engine_kind = match kind {
-            SectionBreakKind::NextPage => engine::SectionType::NextPage,
-            SectionBreakKind::Continuous => engine::SectionType::Continuous,
-            /* Issue #74 — authorable now: the paginator emits a blank
-            filler page when the incoming page's parity mismatches. */
-            SectionBreakKind::EvenPage => engine::SectionType::EvenPage,
-            SectionBreakKind::OddPage => engine::SectionType::OddPage,
-        };
-        /* Issue #442 — with review mode on the new mark (the one carrying
-        the break) is recorded as inserted. */
-        let new_doc = if self.tracking_changes {
-            self.undo.current().tracked_insert_section_break_at(
-                to_engine_pos(at.clone()),
-                engine_kind,
-                &self.review_author,
-                &self.current_review_date(),
-            )
-        } else {
-            self.undo
-                .current()
-                .insert_section_break_at(to_engine_pos(at.clone()), engine_kind)
-        };
-        let next_path = engine::bump_last_block_index(&bridge_to_engine_path(at.path));
-        let caret = BridgeLogicalPos {
-            path: engine_to_bridge_path(next_path),
-            offset: 0,
-        };
-        self.announce(
-            AnnouncementPriority::Polite,
-            match kind {
-                SectionBreakKind::NextPage => "Section break (next page) inserted",
-                SectionBreakKind::Continuous => "Section break (continuous) inserted",
-                SectionBreakKind::EvenPage => "Section break (even page) inserted",
-                SectionBreakKind::OddPage => "Section break (odd page) inserted",
-            },
-        );
-        self.commit_edit(new_doc, caret)
     }
 
     /// `Command::SetParagraphBorders` (Sprint 2 UI Edition) — set
@@ -31532,7 +31386,8 @@ mod tests {
         SelectionChanged's section_geometry carries index 1 of 2. */
         let doc = DocumentTree::from_text("hello world");
         let mut engine = test_engine_with_doc(doc);
-        let evt = engine.do_insert_section_break(bpos_top(0, 5), SectionBreakKind::NextPage);
+        let evt = engine
+            .do_insert_section_break(Some(bpos_top(0, 5)), bridge::SectionBreakKind::NextPage);
         let Event::SelectionChanged {
             caret: _,
             section_geometry: Some(geom),
@@ -31582,11 +31437,11 @@ mod tests {
             ],
         };
         let evt = engine.do_insert_section_break(
-            BridgeLogicalPos {
+            Some(BridgeLogicalPos {
                 path: cell_path,
                 offset: 0,
-            },
-            SectionBreakKind::Continuous,
+            }),
+            bridge::SectionBreakKind::Continuous,
         );
         assert!(matches!(evt, Event::Error { .. }));
         assert_eq!(engine.undo.current().effective_sections().len(), 1);
@@ -31642,7 +31497,8 @@ mod tests {
         rid — Word's "Same as Previous") → explicit unlink forks →
         Header B diverges. */
         let mut engine = test_engine_with_doc(DocumentTree::from_text("hello world"));
-        let evt = engine.do_insert_section_break(bpos_top(0, 5), SectionBreakKind::NextPage);
+        let evt = engine
+            .do_insert_section_break(Some(bpos_top(0, 5)), bridge::SectionBreakKind::NextPage);
         assert!(matches!(evt, Event::SelectionChanged { .. }));
 
         let evt = engine.do_enter_header_footer(0, bridge::HeaderFooterArea::Header, None);
@@ -31723,7 +31579,7 @@ mod tests {
         engine.do_enter_header_footer(0, bridge::HeaderFooterArea::Header, None);
         engine.do_insert_text_interactive(bpos_top(0, 0), "Shared".into());
         engine.do_exit_header_footer();
-        engine.do_insert_section_break(bpos_top(0, 5), SectionBreakKind::NextPage);
+        engine.do_insert_section_break(Some(bpos_top(0, 5)), bridge::SectionBreakKind::NextPage);
         let depth_before = engine.undo.depth();
 
         let evt = engine.do_enter_header_footer(1, bridge::HeaderFooterArea::Header, None);
@@ -31800,7 +31656,9 @@ mod tests {
     fn story_firewall_rejects_non_story_commands() {
         let mut engine = test_engine_with_doc(DocumentTree::from_text("body"));
         engine.do_enter_header_footer(0, bridge::HeaderFooterArea::Footer, None);
-        let rejected = engine.story_gate(&Command::InsertPageBreak { at: bpos_top(0, 0) });
+        let rejected = engine.story_gate(&Command::InsertPageBreak {
+            at: Some(bpos_top(0, 0)),
+        });
         assert!(matches!(rejected, Some(Event::Error { .. })));
         let allowed = engine.story_gate(&Command::InsertText {
             at: None,
@@ -31808,7 +31666,9 @@ mod tests {
         });
         assert!(allowed.is_none());
         engine.do_exit_header_footer();
-        let body_mode = engine.story_gate(&Command::InsertPageBreak { at: bpos_top(0, 0) });
+        let body_mode = engine.story_gate(&Command::InsertPageBreak {
+            at: Some(bpos_top(0, 0)),
+        });
         assert!(body_mode.is_none(), "firewall inert in body mode");
     }
 
@@ -32142,83 +32002,6 @@ mod tests {
         assert_eq!(page_source_ids(&pages), vec![vec![0], vec![1]]);
     }
 
-    /// Issue #75 — `Command::InsertPageBreak` is Word's `Ctrl+Enter`: a
-    /// FORM FEED at the caret (saved as `<w:br w:type="page"/>`), not the
-    /// paragraph-format flag; the text after it starts page 2.
-    #[test]
-    fn insert_page_break_inserts_a_form_feed_at_the_caret() {
-        let mut engine = test_engine_with_doc(DocumentTree::from_text("alpha beta"));
-        let evt = engine.do_insert_page_break(bpos_top(0, 5));
-        assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
-        let doc = engine.undo.current().clone();
-        let engine::Block::Paragraph(p) = &doc.blocks[0] else {
-            panic!("paragraph expected");
-        };
-        assert_eq!(p.text, "alpha\u{000C} beta");
-        assert!(!p.props.page_break_before, "the format flag stays off");
-        let sel = engine.selection.clone().expect("selection");
-        assert_eq!(sel.caret, bpos_top(0, 6), "caret lands after the break");
-        assert!(
-            engine
-                .pending_announcements
-                .iter()
-                .any(|(_, m)| m == "Page break inserted")
-        );
-        let (pages, _, _, _) = engine.build_pages(1.0, false, None).expect("pages");
-        assert_eq!(
-            pages.len(),
-            2,
-            "the break splits the paragraph across pages"
-        );
-
-        /* Saved as a real `<w:br w:type="page"/>`. */
-        let bytes = format_docx::build_minimal_docx(&doc).expect("write");
-        let back = format_docx::read_docx(&bytes).expect("read");
-        let engine::Block::Paragraph(p) = &back.document.blocks[0] else {
-            panic!("paragraph expected");
-        };
-        assert_eq!(p.text, "alpha\u{000C} beta");
-        assert!(!p.props.page_break_before);
-    }
-
-    /// Issue #75 — a table-cell caret is rejected loudly (Word never
-    /// paginates a cell's page break); the Breaks menu greys out there.
-    #[test]
-    fn insert_page_break_is_rejected_in_a_table_cell() {
-        let mut d = DocumentTree::from_text("intro");
-        d.blocks
-            .push_back(engine::Block::Table(one_row_table(vec![cell_with_text(
-                "cell",
-            )])));
-        let mut engine = test_engine_with_doc(d);
-        let cell_pos = BridgeLogicalPos {
-            path: BridgeBlockPath {
-                steps: vec![
-                    BridgePathStep::Block { idx: 1 },
-                    BridgePathStep::Cell { row: 0, col: 0 },
-                    BridgePathStep::Block { idx: 0 },
-                ],
-            },
-            offset: 2,
-        };
-        engine.selection = Some(SelectionState {
-            anchor: cell_pos.clone(),
-            caret: cell_pos.clone(),
-            ideal_x: None,
-            kind: SelectionKind::Linear,
-        });
-        let evt = engine.do_insert_page_break(cell_pos);
-        assert!(matches!(evt, Event::Error { .. }), "{evt:?}");
-        assert!(!engine.undo.can_undo(), "a rejected break pushes no edit");
-        let engine::Block::Table(t) = &engine.undo.current().blocks[1] else {
-            panic!("table expected");
-        };
-        let engine::Block::Paragraph(p) = &t.rows[0].cells[0].blocks[0] else {
-            panic!("paragraph expected");
-        };
-        assert_eq!(p.text, "cell");
-    }
-
     fn band_glyph_count(band: &layout::HeaderFooterBox) -> usize {
         let mut n = 0;
         band.for_each_paragraph(&mut |p| {
@@ -32238,7 +32021,8 @@ mod tests {
         incoming page would be 2 (even) → one blank filler page, and
         the section opens on page 3. */
         let mut engine = test_engine_with_doc(DocumentTree::from_text("hello world"));
-        let evt = engine.do_insert_section_break(bpos_top(0, 5), SectionBreakKind::OddPage);
+        let evt =
+            engine.do_insert_section_break(Some(bpos_top(0, 5)), bridge::SectionBreakKind::OddPage);
         assert!(matches!(evt, Event::SelectionChanged { .. }));
         engine
             .ensure_layout_snapshot(engine.scale(), false, None)
@@ -32257,7 +32041,7 @@ mod tests {
         the incoming page 2 is already even. */
         drop(snap);
         let mut engine = test_engine_with_doc(DocumentTree::from_text("hello world"));
-        engine.do_insert_section_break(bpos_top(0, 5), SectionBreakKind::EvenPage);
+        engine.do_insert_section_break(Some(bpos_top(0, 5)), bridge::SectionBreakKind::EvenPage);
         engine
             .ensure_layout_snapshot(engine.scale(), false, None)
             .expect("layout");
@@ -32369,7 +32153,7 @@ mod tests {
         engine.do_enter_header_footer(0, bridge::HeaderFooterArea::Header, None);
         engine.do_insert_text_interactive(bpos_top(0, 0), "Shared".into());
         engine.do_exit_header_footer();
-        engine.do_insert_section_break(bpos_top(0, 5), SectionBreakKind::NextPage);
+        engine.do_insert_section_break(Some(bpos_top(0, 5)), bridge::SectionBreakKind::NextPage);
         engine.do_enter_header_footer(1, bridge::HeaderFooterArea::Header, None);
         engine.do_set_header_footer_link(false);
         let forked = match &engine.active_story {
@@ -37360,6 +37144,9 @@ mod paragraph_border_tests;
 /// read-back.
 #[cfg(test)]
 mod page_setup_layout_tests;
+/* Issues #998 / #974 - the sections a page setup command is for. */
+#[cfg(test)]
+mod page_setup_scope_tests;
 /// Issue #360 — PDF outline / links / XMP / tagging, end to end.
 #[cfg(test)]
 mod pdf_semantics_tests;
@@ -37471,6 +37258,10 @@ mod doc_styles_tests;
 #[cfg(all(test, feature = "fuzz-native"))]
 mod minted_paragraph_tests;
 
+/// Issues #871 / #1041 — the break commands, and what edits around a break
+/// character leave of it.
+#[cfg(test)]
+mod break_command_tests;
 #[cfg(test)]
 mod part_media_tests;
 #[cfg(test)]
@@ -37494,6 +37285,10 @@ mod typed_direction_tests;
 /// from a `.docx`.
 #[cfg(test)]
 mod word_layout_tests;
+
+/// Issue #1003 — sections that share a page.
+#[cfg(test)]
+mod shared_page_tests;
 
 /// Issue #455 — decorations on paragraphs inside table cells.
 #[cfg(test)]

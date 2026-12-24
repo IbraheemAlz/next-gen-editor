@@ -903,7 +903,7 @@ fn a_locked_control_refuses_a_line_and_not_the_page_colour() {
         Some(ErrorKind::ControlContentLocked)
     );
     let landscape = Command::SetPageOrientation {
-        at: bpos_top(line::LOCKED as u32, 0),
+        at: Some(bpos_top(line::LOCKED as u32, 0)),
         orientation: bridge::PageOrientation::Landscape,
     };
     assert_eq!(refusal(&apply(&mut e, landscape)), None);
@@ -1194,10 +1194,11 @@ fn a_selection_with_a_locked_control_is_not_replaced() {
         ("line", Command::InsertHorizontalLine),
         ("reference", reference("Place")),
         ("picture", picture(line::FIXED, len)),
+        ("column break", Command::InsertColumnBreak),
         (
             "page break",
             Command::InsertPageBreak {
-                at: bpos_top(line::FIXED as u32, len as u32),
+                at: Some(bpos_top(line::FIXED as u32, len as u32)),
             },
         ),
     ] {

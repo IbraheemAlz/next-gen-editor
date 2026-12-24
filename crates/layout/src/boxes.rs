@@ -1425,11 +1425,11 @@ pub struct PageDecor {
     /// One shaped number per numbered line, page-relative (`origin` is
     /// the number's left edge at the line's top; `baseline` below it).
     pub line_numbers: Vec<MarkerBox>,
-    /// Issue #460 — the page's multi-column regions, stamped by the
-    /// paginator at flush: which blocks flow in which column layout (a
-    /// continuous section break can put a one-column title above a
-    /// two-column body on one page). Empty for a page whose blocks all
-    /// flow in one column — every reader then takes the whole text area.
+    /// Issue #460 — the page's column regions, stamped by the paginator at
+    /// flush: which blocks flow in which column layout (a continuous section
+    /// break can put a one-column title above a two-column body on one page,
+    /// and text of other side margins below it, issue #1003). Empty for a
+    /// page whose blocks all flow in one column across the text area.
     /// The column geometry is already in the blocks' origins, so this
     /// joins the fingerprint only through a separator line
     /// ([`ColumnRegion::separator_rules`]).
@@ -1490,27 +1490,39 @@ impl ColumnRegion {
 
 impl PageBox {
     /// Issue #460 — the column band block `block_idx` flows in: its
-    /// content-relative x and width. A block outside every multi-column
-    /// region flows across the whole text area. THE lookup the float
-    /// resolver and engine-wasm's hit-test click bands share.
+    /// content-relative x and width. A block outside every column region
+    /// flows across the whole text area. THE lookup the float resolver and
+    /// engine-wasm's hit-test click bands share.
     pub fn column_band_of(&self, block_idx: usize) -> engine::ColumnBand {
-        let whole = engine::ColumnBand {
-            x: 0.0,
-            width: self.size.width - self.margins.left - self.margins.right,
+        match (self.region_of(block_idx), self.blocks.get(block_idx)) {
+            (Some(region), Some(block)) => region.layout.column(block.column_in(&region.layout)),
+            _ => engine::ColumnBand {
+                x: 0.0,
+                width: self.size.width - self.margins.left - self.margins.right,
+            },
+        }
+    }
+
+    fn region_of(&self, block_idx: usize) -> Option<&ColumnRegion> {
+        let regions = self.decor.columns.iter().rev();
+        regions.into_iter().find(|r| r.first_block <= block_idx)
+    }
+
+    /// Issue #1003 — the left and right margins of the section block
+    /// `block_idx` belongs to: the page's, unless the section shares a page
+    /// it did not open and has side margins of its own.
+    pub fn side_margins_of(&self, block_idx: usize) -> (f32, f32) {
+        let page = (self.margins.left, self.margins.right);
+        let Some(area) = self.region_of(block_idx).map(|r| r.layout.text_area()) else {
+            return page;
         };
-        let Some(region) = self
-            .decor
-            .columns
-            .iter()
-            .rev()
-            .find(|r| r.first_block <= block_idx)
-        else {
-            return whole;
-        };
-        let Some(block) = self.blocks.get(block_idx) else {
-            return whole;
-        };
-        region.layout.column(block.column_in(&region.layout))
+        let left = page.0 + area.x;
+        let right = self.size.width - left - area.width;
+        if (left - page.0).abs() < 0.01 && (right - page.1).abs() < 0.01 {
+            page
+        } else {
+            (left, right)
+        }
     }
 }
 

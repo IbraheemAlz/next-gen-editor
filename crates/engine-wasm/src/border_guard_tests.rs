@@ -237,7 +237,7 @@ fn set_paragraph_borders_refuses_and_accepts_the_same_range() {
 #[test]
 fn set_page_borders_refuses_and_accepts_the_same_range() {
     let width = |size, style| Command::SetPageBorders {
-        at: bpos_top(0, 0),
+        at: Some(bpos_top(0, 0)),
         borders: bridge::PageBordersPatch {
             size_eighth_pt: Some(size),
             style,

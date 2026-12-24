@@ -64,6 +64,7 @@ mod regen;
 mod revision_ids;
 mod revisions;
 mod run_content;
+mod sections_and_notes;
 mod settings_toggles;
 mod shapes;
 mod styles_patch;
@@ -543,6 +544,9 @@ fn run_default() -> Result<()> {
     /* Steps 247 - 249 — issue #801: a run names its character style,
     `styles.xml` changes only where one is first used or edited. */
     char_styles::run_character_styles_roundtrip()?;
+    /* Steps 270 - 279 — breaks, columns, sections and notes. */
+    sections_and_notes::run_breaks_roundtrip()?;
+    sections_and_notes::run_page_setup_over_sections()?;
 
     /* Step 317 — issues #1050 / #1051: page numbers. */
     page_numbers::run_page_numbers_roundtrip()?;

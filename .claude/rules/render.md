@@ -281,8 +281,8 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   another width is re-laid at that width (`layout::ColumnReflow` →
   engine-wasm `BodyColumnReflow`, `layout_paragraph_fragment`; verified:
   the fresh box must cover exactly the fragment's bytes, else it keeps
-  its lines); equal columns never re-lay. An uneven continuous section
-  balances by AREA (`balance_uneven_columns`).
+  its lines); equal columns never re-lay. Sections that share a page: see
+  `sections-and-notes.md` (#1003).
 - **A column break is a character of its own (issue #871):** U+000E
   (`engine::text_input::COLUMN_BREAK`), read from and written to
   `<w:br w:type="column"/>`; as a line break an edit lost it. The composer
@@ -574,11 +574,10 @@ hard failure so CI catches a new loop instead of a silent recovery.
 - **The column balance stays on the page and keeps the spacing (issue
   #669).** `balance_current_section_columns` re-stacks a continuous
   section's blocks with the gaps the flow placed them with (`stored_gaps`:
-  `ParaFlow` before / after; no `before` at a column top) and bounds every
-  column by the page's room (body bottom above the footnote band and the
-  footer): when the greedy at the target would run past it,
-  `plan_balance` searches the least column height that keeps every
-  column, the last included, under it; when none fits (a block taller
+  `ParaFlow` before / after; only the first column keeps the `before` of the
+  section's first block) and bounds every column by the page's room (body
+  bottom above the footnote band and the footer): `plan_balance` searches the
+  least column height that takes every block; when none fits (a block taller
   than the room) the flow's placement stands with a
   `ColumnBalanceFallback` note. Uniform and uneven columns share the plan;
   `refit_for_column` is THE re-layout of a block for a column (the flow's

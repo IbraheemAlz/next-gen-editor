@@ -154,7 +154,7 @@ pub(crate) fn make_room(markers: &mut [SourceMarker], stay: usize, off: u32, len
             if i < stay {
                 continue;
             }
-            behind |= !m.role.is_verbatim();
+            behind |= m.role.must_survive();
             if !behind && m.is_bookmark_end() && !follows_the_typing(m) {
                 continue;
             }

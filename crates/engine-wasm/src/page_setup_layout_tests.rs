@@ -249,7 +249,7 @@ fn left_preset() -> Vec<BridgeColumn> {
 
 fn set_columns(cols: Vec<BridgeColumn>, separator: Option<bool>) -> Command {
     Command::SetColumns {
-        at: bpos_top(0, 0),
+        at: Some(bpos_top(0, 0)),
         count: 2,
         gutter_pt: 36.0,
         cols,
@@ -317,7 +317,7 @@ fn columns_of_their_own_widths_lay_out_where_the_list_puts_them() {
     apply(
         &mut e,
         Command::SetSectionDirection {
-            at: bpos_top(0, 0),
+            at: Some(bpos_top(0, 0)),
             direction: Direction::Rtl,
         },
     );
@@ -361,7 +361,7 @@ fn the_line_between_waits_for_text_in_the_second_column() {
         apply(
             &mut e,
             Command::SetSectionDirection {
-                at: bpos_top(0, 0),
+                at: Some(bpos_top(0, 0)),
                 direction,
             },
         );
@@ -390,7 +390,7 @@ fn a_margin_change_rescales_the_stored_columns_with_the_text_area() {
     apply(
         &mut e,
         Command::SetPageMargins {
-            at: bpos_top(0, 0),
+            at: Some(bpos_top(0, 0)),
             top_pt: 72.0,
             right_pt: 36.0,
             bottom_pt: 72.0,
@@ -414,10 +414,10 @@ fn a_margin_change_rescales_the_stored_columns_with_the_text_area() {
 
 fn letter_margins(left_pt: f32, right_pt: f32) -> bridge::BridgePageMargins {
     bridge::BridgePageMargins {
-        top_pt: 72.0,
-        right_pt,
-        bottom_pt: 72.0,
-        left_pt,
+        top_pt: Some(72.0),
+        right_pt: Some(right_pt),
+        bottom_pt: Some(72.0),
+        left_pt: Some(left_pt),
     }
 }
 
@@ -445,7 +445,9 @@ fn one_page_setup_is_one_undo_step() {
     let evt = apply(
         &mut e,
         Command::SetPageSetup {
-            at: bpos_top(0, 0),
+            at: Some(bpos_top(0, 0)),
+            apply_to: PageSetupScope::Selection,
+            paper: None,
             orientation: Some(BridgePageOrientation::Landscape),
             direction: Some(Direction::Rtl),
             margins: Some(letter_margins(144.0, 36.0)),
@@ -492,7 +494,9 @@ fn a_page_setup_is_made_as_a_whole_or_not_at_all() {
         apply(
             &mut e,
             Command::SetPageSetup {
-                at: bpos_top(0, 0),
+                at: Some(bpos_top(0, 0)),
+                apply_to: PageSetupScope::Selection,
+                paper: None,
                 orientation,
                 direction,
                 margins,
@@ -506,7 +510,9 @@ fn a_page_setup_is_made_as_a_whole_or_not_at_all() {
     /* 4.25 in on either side: nothing left of a portrait page, 2.5 in of a
     landscape one. The mirror switch goes with the refusal. */
     let visit = |orientation| Command::SetPageSetup {
-        at: bpos_top(0, 0),
+        at: Some(bpos_top(0, 0)),
+        apply_to: PageSetupScope::Selection,
+        paper: None,
         orientation: Some(orientation),
         direction: Some(Direction::Rtl),
         margins: Some(letter_margins(306.0, 306.0)),
@@ -525,7 +531,9 @@ fn a_page_setup_is_made_as_a_whole_or_not_at_all() {
 
     /* And a margin past Word's 22 in names its field. */
     let evt = block_on(e.apply(Command::SetPageSetup {
-        at: bpos_top(0, 0),
+        at: Some(bpos_top(0, 0)),
+        apply_to: PageSetupScope::Selection,
+        paper: None,
         orientation: None,
         direction: None,
         margins: Some(letter_margins(72.0, 1585.0)),
@@ -545,7 +553,9 @@ fn a_page_setup_is_made_as_a_whole_or_not_at_all() {
 fn mirrored_margins_are_switched_on_the_laid_out_document() {
     let mut e = engine_with(letter_doc(3));
     let mirror = |on: bool| Command::SetPageSetup {
-        at: bpos_top(0, 0),
+        at: Some(bpos_top(0, 0)),
+        apply_to: PageSetupScope::Selection,
+        paper: None,
         orientation: None,
         direction: None,
         margins: on.then(|| letter_margins(108.0, 54.0)),
@@ -604,7 +614,9 @@ fn saved(e: &mut Engine) -> std::collections::BTreeMap<String, Vec<u8>> {
 #[test]
 fn switching_mirrored_margins_writes_that_element_and_nothing_else() {
     let mirror = |on: bool| Command::SetPageSetup {
-        at: bpos_top(0, 0),
+        at: Some(bpos_top(0, 0)),
+        apply_to: PageSetupScope::Selection,
+        paper: None,
         orientation: None,
         direction: None,
         margins: None,
@@ -659,7 +671,9 @@ fn a_recovered_page_setup_is_still_one_undo_step() {
                     password: None,
                 },
                 Command::SetPageSetup {
-                    at: bpos_top(0, 0),
+                    at: Some(bpos_top(0, 0)),
+                    apply_to: PageSetupScope::Selection,
+                    paper: None,
                     orientation: Some(BridgePageOrientation::Landscape),
                     direction: None,
                     margins: Some(letter_margins(144.0, 36.0)),
