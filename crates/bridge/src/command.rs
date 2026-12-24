@@ -4,8 +4,9 @@ use serde::{Deserialize, Serialize};
 use tsify_next::Tsify;
 
 use crate::common::{
-    Alignment, BlockPath, Color, Direction, DocFormat, FontPriority, ImageWrapMode, LogicalPos,
-    LogicalRange, Point, Rect, RendererDowngrade, TextBoxHop, UnderlineStyle, VerticalScript,
+    Alignment, BlockPath, BridgeColumn, Color, Direction, DocFormat, FontPriority, ImageWrapMode,
+    LogicalPos, LogicalRange, Point, Rect, RendererDowngrade, TextBoxHop, UnderlineStyle,
+    VerticalScript,
 };
 
 /// A command issued to the engine. Serialized internally-tagged
@@ -675,11 +676,26 @@ pub enum Command {
     /// column (gutter ignored); `count >= 2` enables snake-flow
     /// pagination at the given `gutter_pt`. The engine writes
     /// `Section.columns` and the paginator picks the change up on
-    /// the next reflow.
+    /// the next reflow. Issue #729 — `count` is Word's `1 ..= 45`,
+    /// refused `OutOfRange` outside it. Issue #812 — columns the section
+    /// already has push no undo step.
     SetColumns {
         at: LogicalPos,
         count: u8,
         gutter_pt: f32,
+        /// Issue #705 — columns of their OWN widths (Word's dialog with
+        /// "Equal column width" off): one entry per column in reading
+        /// order, its width and the space after it. The list decides the
+        /// number of columns (`count` is then only range-checked); empty /
+        /// absent, or a single entry, is `count` equal columns. Stored
+        /// scaled to the section's text width.
+        #[serde(default)]
+        cols: Vec<BridgeColumn>,
+        /// Issue #705 — Word's "Line between" (`<w:cols w:sep>`);
+        /// `None` keeps what the section has.
+        #[serde(default)]
+        #[tsify(optional)]
+        separator: Option<bool>,
     },
     /// Word's `Ctrl+Enter` — insert a manual page break (U+000C FORM
     /// FEED, saved as `<w:br w:type="page"/>`) at the caret, replacing
@@ -883,6 +899,15 @@ pub enum Command {
         at: LogicalPos,
         orientation: PageOrientation,
     },
+    /// Issue #705 — Word's Page Setup > Layout > "Section direction": the
+    /// reading direction of the section containing `at`
+    /// (`<w:sectPr><w:bidi/>`). Its columns run right to left; no
+    /// paragraph changes direction (that is
+    /// [`Command::SetParagraphDirection`]).
+    SetSectionDirection {
+        at: LogicalPos,
+        direction: Direction,
+    },
     /// Sprint 5 (UI Edition) — toggle list membership on every
     /// paragraph the range spans. `Off` clears `list_item`;
     /// `Bullet` / `Number` make every paragraph a level-0 item of a list
@@ -950,6 +975,16 @@ pub enum Command {
     SetLineSpacing {
         range: LogicalRange,
         multiplier: f32,
+    },
+    /// Issue #815 — set the space above (`<w:spacing w:before>`) and / or
+    /// below (`w:after`) every paragraph the range reaches, in points
+    /// (0 ..= 1584). `None` leaves that gap as it is; `0` is a value (it
+    /// holds the style's gap off). A command that changes nothing takes no
+    /// undo step.
+    SetParagraphSpacing {
+        range: LogicalRange,
+        before_pt: Option<f32>,
+        after_pt: Option<f32>,
     },
     /// Sprint 6 (UI Edition) — set `<w:pPr><w:shd w:fill>` paragraph
     /// background colour. `None` clears the shading.
@@ -1396,9 +1431,7 @@ pub struct BridgeTabStop {
     pub leader: Option<BridgeTabLeader>,
 }
 
-/// Sprint 11 (#13) — wire shape for `engine::TabKind`. `Decimal` is
-/// round-tripped but renders as `Left` today (proper measure-then-
-/// place pass deferred — see BACKLOG / out-of-scope §11).
+/// Sprint 11 (#13) — wire shape for `engine::TabKind`.
 #[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub enum BridgeTabKind {
@@ -1410,6 +1443,9 @@ pub enum BridgeTabKind {
     /// `<w:clear>` — explicit "no tab at this position", used to
     /// defeat an inherited tab stop from the style cascade.
     Clear,
+    /// Issue #808 — a bar tab: a vertical rule, not a stop. Carried so an
+    /// edit of the paragraph's other stops keeps it.
+    Bar,
 }
 
 /// Issue #145 — wire shape for `engine::TabLeader` (`<w:tab w:leader>`
@@ -1556,6 +1592,11 @@ pub struct BridgeParaPropertiesPatch {
     pub indent_end_pt: Option<f32>,
     /// Positive = first-line indent, negative = hanging.
     pub first_line_pt: Option<f32>,
+    /// Issue #815 — the space above / below the style's paragraphs.
+    #[serde(default)]
+    pub space_before_pt: Option<f32>,
+    #[serde(default)]
+    pub space_after_pt: Option<f32>,
     pub shading: Option<Color>,
 }
 

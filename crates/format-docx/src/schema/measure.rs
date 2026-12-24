@@ -446,6 +446,38 @@ pub(crate) fn attr_measure_twips(e: &BytesStart, key: &[u8], spec: MeasureSpec) 
     attr_measure(e, key, spec).map(|t| t.round() as i32)
 }
 
+/// Issue #729 — attribute `key` of `e` as a COLUMN COUNT
+/// (`ST_DecimalNumber`, `<w:cols w:num>`), held to Word's `1 ..= 45`
+/// ([`engine::MAX_COLUMNS`]). More columns than that — a digit string past
+/// any integer type included: the old `u8` parse read `300` as ONE column —
+/// are clamped and reported ([`DocxWarning::MeasureClamped`], `twips` holding
+/// the kept count); `0` is no columns at all, i.e. the plain body, and not
+/// worth a report; anything that is no count is unusable
+/// ([`DocxWarning::InvalidMeasure`]). `None` when absent or unusable.
+pub(crate) fn attr_column_count(e: &BytesStart, key: &[u8]) -> Option<u8> {
+    let raw = attr_val(e, key)?;
+    let count = match raw.trim().parse::<u64>() {
+        Ok(n) => n,
+        Err(e) if *e.kind() == std::num::IntErrorKind::PosOverflow => u64::MAX,
+        Err(_) => {
+            warn(DocxWarning::InvalidMeasure {
+                attr: describe(e, key),
+                value: raw,
+            });
+            return None;
+        }
+    };
+    let kept = engine::clamp_column_count(count);
+    if count > u64::from(kept) {
+        warn(DocxWarning::MeasureClamped {
+            attr: describe(e, key),
+            value: raw,
+            twips: i64::from(kept),
+        });
+    }
+    Some(kept)
+}
+
 /// `w:pgSz/@w:w`-style name of the attribute, for the reader report.
 pub(crate) fn describe(e: &BytesStart, key: &[u8]) -> String {
     format!(

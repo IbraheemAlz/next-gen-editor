@@ -23,7 +23,9 @@
 //!   highlight, size, colour, fonts, the right-to-left flag and the
 //!   complex-script bold / italic / size / font twins), with the piece's
 //!   `Prm` applied on top, and the paragraph mark's own formatting;
-//! - page size, margins and section starts from every section's SEPX;
+//! - page size, margins, the binding gutter, the text columns (their own
+//!   widths, the line between), the section direction and the section start
+//!   from every section's SEPX;
 //! - tables ([`table`], [`tap`]): cells and rows from their cell / row
 //!   marks, nested tables to the depth the `.docx` model nests, column
 //!   widths, merged cells, borders, shading, row heights, the table's
@@ -254,6 +256,8 @@ pub fn read_doc(bytes: &[u8]) -> Result<DocImport, DocError> {
     let section_props = |s: &Section| SectionProps {
         geometry: s.props.geometry,
         section_type: s.props.section_type,
+        columns: s.props.columns.clone(),
+        bidi: s.props.bidi,
         ..SectionProps::default()
     };
     if let Some((_, interior)) = sections.split_last() {

@@ -978,6 +978,7 @@ fn ppr_children(
                 engine::TabKind::Right => "right",
                 engine::TabKind::Decimal => "decimal",
                 engine::TabKind::Clear => "clear",
+                engine::TabKind::Bar => "bar",
             };
             let pos_twips = (stop.position_pt * 20.0).round() as i32;
             /* Issue #81 — `w:leader` sits between `w:val` and `w:pos`
@@ -1007,14 +1008,23 @@ fn ppr_children(
     omit the element entirely when none of its attributes are set. Issue
     #623 — an explicit zero IS set: it holds an inherited gap off. */
     let (before, after) = (props.names_space_before(), props.names_space_after());
-    if before || after || props.line_height.is_some() {
+    let auto = props.auto_spacing;
+    if before || after || auto != engine::AutoSpacing::default() || props.line_height.is_some() {
         let mut s = String::from("<w:spacing");
+        /* Issue #818 — an automatic gap beside its plain twin. */
+        let push_auto = |s: &mut String, name: &str, on: Option<bool>| {
+            if let Some(on) = on {
+                s.push_str(&format!(" w:{name}Autospacing=\"{}\"", u8::from(on)));
+            }
+        };
         if before {
             s.push_str(&format!(" w:before=\"{}\"", props.spacing.before_twips));
         }
+        push_auto(&mut s, "before", auto.before);
         if after {
             s.push_str(&format!(" w:after=\"{}\"", props.spacing.after_twips));
         }
+        push_auto(&mut s, "after", auto.after);
         if let Some(lh) = props.line_height {
             let (line, rule) = match lh {
                 LineHeight::Auto { twips } => (twips, "auto"),
@@ -1026,26 +1036,7 @@ fn ppr_children(
         s.push_str("/>");
         ch.push(rank(b"w:spacing"), s);
     }
-    let ind = &props.indent;
-    if ind.start_twips != 0
-        || ind.end_twips != 0
-        || ind.first_line_twips != 0
-        || ind.hanging_twips != 0
-    {
-        let mut s = String::from("<w:ind");
-        if ind.start_twips != 0 {
-            s.push_str(&format!(" w:start=\"{}\"", ind.start_twips));
-        }
-        if ind.end_twips != 0 {
-            s.push_str(&format!(" w:end=\"{}\"", ind.end_twips));
-        }
-        if ind.first_line_twips != 0 {
-            s.push_str(&format!(" w:firstLine=\"{}\"", ind.first_line_twips));
-        }
-        if ind.hanging_twips != 0 {
-            s.push_str(&format!(" w:hanging=\"{}\"", ind.hanging_twips));
-        }
-        s.push_str("/>");
+    if let Some(s) = ind_xml(&props.indent) {
         ch.push(rank(b"w:ind"), s);
     }
     if let Some(a) = props.alignment {
@@ -1078,6 +1069,22 @@ fn ppr_children(
                 "<w:widowControl/>".into()
             } else {
                 "<w:widowControl w:val=\"0\"/>".into()
+            },
+        );
+    }
+    /* Issue #818 — a style's `<w:contextualSpacing>`; same contract as
+    `widowControl` above. */
+    if let Some(on) = props.contextual_spacing
+        && !engine::GrabBag::fragments_of(&props.grab_bag)
+            .iter()
+            .any(|f| f.starts_with(b"<w:contextualSpacing"))
+    {
+        ch.push(
+            rank(b"w:contextualSpacing"),
+            if on {
+                "<w:contextualSpacing/>".into()
+            } else {
+                "<w:contextualSpacing w:val=\"0\"/>".into()
             },
         );
     }
@@ -1161,6 +1168,7 @@ fn serialize_paragraph_body(
     let inherited_bidi = direction_is_inherited(para);
     let props = if para.props.outline_level.is_some()
         || para.props.widow_control.is_some()
+        || para.props.contextual_spacing.is_some()
         || para.props.suppress_auto_hyphens.is_some()
         || para.props.suppress_line_numbers.is_some()
         || inherited_bidi
@@ -1168,6 +1176,8 @@ fn serialize_paragraph_body(
         let mut p = para.props.clone();
         p.outline_level = None;
         p.widow_control = None;
+        /* Issue #818 — read-only likewise. */
+        p.contextual_spacing = None;
         /* Issue #326 — read-only like the two above (the direct element
         rides the grab bag; a style-inherited value is not baked in). */
         p.suppress_auto_hyphens = None;
@@ -1481,6 +1491,7 @@ fn without_inherited(para: &Paragraph, props: &ParaProperties) -> Option<ParaPro
             indent: _,
             spacing: _,
             spacing_zero: _,
+            auto_spacing: _,
             line_height: _,
             keep_next: _,
             keep_lines: _,
@@ -1502,11 +1513,13 @@ fn without_inherited(para: &Paragraph, props: &ParaProperties) -> Option<ParaPro
             // Read-only, cleared by `serialize_paragraph_body`.
             outline_level: _,
             widow_control: _,
+            contextual_spacing: _,
             suppress_auto_hyphens: _,
             suppress_line_numbers: _,
         } = props;
         omit!(alignment; direct.alignment.is_none());
-        omit!(indent; direct.indent == engine::Indent::default());
+        /* Issue #819 — each part of the indent on its own. */
+        p.indent = p.indent.without_inherited(&inherited.indent, &direct.indent);
         /* Issue #623 — `<w:spacing>` cascades per attribute, so each gap
         is left out on its own. */
         if !direct.names_space_before()
@@ -1519,6 +1532,17 @@ fn without_inherited(para: &Paragraph, props: &ParaProperties) -> Option<ParaPro
             p.spacing.after_twips = 0;
             p.spacing_zero.after = false;
         }
+        /* Issue #818 — the automatic gaps likewise, each on its own. */
+        if direct.auto_spacing.before.is_none()
+            && p.auto_spacing.before == inherited.auto_spacing.before
+        {
+            p.auto_spacing.before = None;
+        }
+        if direct.auto_spacing.after.is_none()
+            && p.auto_spacing.after == inherited.auto_spacing.after
+        {
+            p.auto_spacing.after = None;
+        }
         omit!(line_height; direct.line_height.is_none());
         omit!(keep_next; direct.keep_next.is_none());
         omit!(keep_lines; direct.keep_lines.is_none());
@@ -1528,6 +1552,29 @@ fn without_inherited(para: &Paragraph, props: &ParaProperties) -> Option<ParaPro
         omit!(borders, border_spelling; direct.borders.is_none());
         (p != *props).then_some(p)
     })
+}
+
+/// `<w:ind>` for `ind`, `None` when it says nothing. Issue #819 — a part
+/// set to zero on purpose is written as `"0"`: it holds an inherited indent
+/// off. Shared by paragraphs, styles and the numbering levels.
+pub(crate) fn ind_xml(ind: &engine::Indent) -> Option<String> {
+    if !(ind.names_start() || ind.names_end() || ind.names_first_line()) {
+        return None;
+    }
+    let mut s = String::from("<w:ind");
+    if ind.names_start() {
+        s.push_str(&format!(" w:start=\"{}\"", ind.start_twips));
+    }
+    if ind.names_end() {
+        s.push_str(&format!(" w:end=\"{}\"", ind.end_twips));
+    }
+    if ind.hanging_twips != 0 {
+        s.push_str(&format!(" w:hanging=\"{}\"", ind.hanging_twips));
+    } else if ind.names_first_line() {
+        s.push_str(&format!(" w:firstLine=\"{}\"", ind.first_line_twips));
+    }
+    s.push_str("/>");
+    Some(s)
 }
 
 /// Issues #199 / #106 — the recorded source `<w:pPr>` still describes the
@@ -1577,6 +1624,7 @@ fn splice_source_ppr(sp: &SourcePPr, para: &Paragraph, live: &ParaProperties) ->
     let mut rec = sp.props.clone();
     rec.outline_level = None;
     rec.widow_control = None;
+    rec.contextual_spacing = None;
     /* Issue #326 — cleared on the live side too (read-only). */
     rec.suppress_auto_hyphens = None;
     rec.suppress_line_numbers = None;
@@ -4277,7 +4325,7 @@ fn emit_trailing_sect_pr(doc: &DocumentTree, captured: bool, out: &mut String) {
     let needs_full = !trailing.header_refs.is_empty()
         || !trailing.footer_refs.is_empty()
         || trailing.title_pg
-        || trailing.columns.is_multi()
+        || !trailing.columns.is_implicit()
         || trailing.bidi
         || trailing.page_num != engine::PageNumType::default()
         || trailing.section_type != engine::SectionType::default()
@@ -4351,8 +4399,10 @@ fn same_section_props(a: &engine::SectionProps, b: &engine::SectionProps) -> boo
             margin_left,
             header_offset,
             footer_offset,
+            gutter,
+            rtl_gutter,
         } = *g;
-        [
+        let measures = [
             width,
             height,
             margin_top,
@@ -4361,8 +4411,10 @@ fn same_section_props(a: &engine::SectionProps, b: &engine::SectionProps) -> boo
             margin_left,
             header_offset,
             footer_offset,
+            gutter,
         ]
-        .map(f32::to_bits)
+        .map(f32::to_bits);
+        (measures, rtl_gutter)
     };
     let engine::ColumnSpec {
         count,
@@ -4376,7 +4428,9 @@ fn same_section_props(a: &engine::SectionProps, b: &engine::SectionProps) -> boo
         && *footer_refs == b.footer_refs
         && *title_pg == b.title_pg
         && *count == b.columns.count
-        && same(*gutter_pt, b.columns.gutter_pt)
+        /* Issue #705 — one column has no space beside it: the one it keeps
+        for the next columns is no reason to respell the section. */
+        && (!columns.is_multi() || same(*gutter_pt, b.columns.gutter_pt))
         /* Issue #460 — explicit widths, the separator and the section's
         direction decide the layout too: a change regenerates. */
         && *equal_width == b.columns.equal_width
@@ -4616,14 +4670,18 @@ fn emit_sect_type(t: engine::SectionType, out: &mut String) {
 }
 
 /// Audit gap A.H2 — emit `<w:cols w:num w:space/>`. Caller has already
-/// confirmed the section is multi-column. `w:space` is round-tripped in
+/// confirmed the section has columns to describe. `w:space` is round-tripped in
 /// twips to avoid pt → twip rounding drift on a value Word stamps as an
 /// exact integer (720, 360, etc.). Issue #460 — `w:sep="1"` for the line
 /// between, and `w:equalWidth="0"` with one `<w:col w:w w:space>` per
-/// column (Word's own spelling: the last column carries no space).
+/// column (Word's own spelling: the last column carries no space, and one
+/// column no `w:num`).
 fn emit_cols(cols: &engine::ColumnSpec, out: &mut String) {
     let tw = |pt: f32| (pt * 20.0).round() as i64;
-    out.push_str(&format!("<w:cols w:num=\"{}\"", cols.column_count()));
+    out.push_str("<w:cols");
+    if cols.is_multi() {
+        out.push_str(&format!(" w:num=\"{}\"", cols.column_count()));
+    }
     if cols.separator {
         out.push_str(" w:sep=\"1\"");
     }
@@ -4668,18 +4726,17 @@ fn emit_hf_references(elem: &str, refs: &engine::HeaderFooterRefs, out: &mut Str
 /// Phase 3 (#40) — emit one complete `<w:sectPr>…</w:sectPr>` from a
 /// [`engine::SectionProps`], children in the TRUE CT_SectPr schema
 /// sequence (ECMA-376 §17.6.17): headerReference*/footerReference* →
-/// type → pgSz → pgMar → pgNumType → cols → titlePg. `pgSz`/`pgMar`
-/// always emit (Word stamps them in every sectPr it writes — dropping
-/// them makes Word fall back to Letter on reopen); the remaining
-/// children skip their defaults. `w:orient="landscape"` rides pgSz when
+/// type → pgSz → pgMar → pgNumType → cols → titlePg → bidi → rtlGutter.
+/// `pgSz`/`pgMar` always emit (Word stamps them in every sectPr it
+/// writes — dropping them makes Word fall back to Letter on reopen); the
+/// remaining children skip their defaults. `w:orient="landscape"` rides pgSz when
 /// width exceeds height, closing audit gap C.5's metadata loss.
 fn emit_sect_pr(props: &engine::SectionProps, out: &mut String) {
     /* Issue #112 — verified passthrough: the source `<w:sectPr>` bytes
     stand in for the regenerated element while a re-parse of them still
-    yields these exact properties (so `<w:docGrid>`, `w:rsidSect`,
-    `w:gutter`, `<w:cols w:space>` and every other unmodeled child
-    survive a resave); a changed page setup / reference / type falls
-    through to regeneration. */
+    yields these exact properties (so `<w:docGrid>`, `w:rsidSect` and
+    every other unmodeled child survive a resave); a changed page setup /
+    reference / type falls through to regeneration. */
     if sect_pr_source_is_current(props)
         && let Some(src) = props.source_xml.as_deref()
         && let Ok(verbatim) = std::str::from_utf8(src)
@@ -4706,7 +4763,7 @@ fn emit_sect_pr(props: &engine::SectionProps, out: &mut String) {
     }
     out.push_str("/>");
     out.push_str(&format!(
-        "<w:pgMar w:top=\"{}\" w:right=\"{}\" w:bottom=\"{}\" w:left=\"{}\" w:header=\"{}\" w:footer=\"{}\"/>",
+        "<w:pgMar w:top=\"{}\" w:right=\"{}\" w:bottom=\"{}\" w:left=\"{}\" w:header=\"{}\" w:footer=\"{}\"",
         tw(g.margin_top),
         tw(g.margin_right),
         tw(g.margin_bottom),
@@ -4714,6 +4771,12 @@ fn emit_sect_pr(props: &engine::SectionProps, out: &mut String) {
         tw(g.header_offset),
         tw(g.footer_offset)
     ));
+    /* Issue #610 — the binding gutter, only when there is one (absent
+    reads as 0). */
+    if tw(g.gutter) != 0 {
+        out.push_str(&format!(" w:gutter=\"{}\"", tw(g.gutter)));
+    }
+    out.push_str("/>");
     /* Issue #328 — CT_SectPr order: pgMar, paperSrc, pgBorders,
     lnNumType, pgNumType. */
     if let Some(b) = &props.page_borders {
@@ -4723,15 +4786,21 @@ fn emit_sect_pr(props: &engine::SectionProps, out: &mut String) {
         emit_ln_num_type(n, out);
     }
     emit_pg_num_type(props.page_num, out);
-    if props.columns.is_multi() {
+    /* Issue #705 — one column that keeps a "Line between" or a space of
+    its own says so: both come back with the second column, as in Word. */
+    if !props.columns.is_implicit() {
         emit_cols(&props.columns, out);
     }
     if props.title_pg {
         out.push_str("<w:titlePg/>");
     }
-    /* Issue #460 — CT_SectPr order: titlePg, textDirection, bidi. */
+    /* Issue #460 — CT_SectPr order: titlePg, textDirection, bidi,
+    rtlGutter (#610). */
     if props.bidi {
         out.push_str("<w:bidi/>");
+    }
+    if g.rtl_gutter {
+        out.push_str("<w:rtlGutter/>");
     }
     out.push_str("</w:sectPr>");
 }
@@ -4753,6 +4822,8 @@ fn geometry_is_stock_a4(g: &engine::PageGeometry) -> bool {
         && g.margin_left.to_bits() == a4.margin_left.to_bits()
         && g.header_offset.to_bits() == a4.header_offset.to_bits()
         && g.footer_offset.to_bits() == a4.footer_offset.to_bits()
+        && g.gutter.to_bits() == a4.gutter.to_bits()
+        && !g.rtl_gutter
 }
 
 /// Repack `archive`'s sibling entries verbatim + a freshly serialized
@@ -4995,7 +5066,7 @@ fn write_docx_raw(
         regenerate would drop every unmodeled sibling — zoom, proofState,
         compat; an unchanged flag keeps the part byte-identical). A
         minimal part is synthesized only when the archive never had one
-        and a toggle is on. */
+        and a toggle is on or the document has a tab grid of its own. */
         let existing_settings = archive
             .other_entries
             .iter()
@@ -8818,6 +8889,8 @@ mod tests {
                 after_twips: 240,
             },
             spacing_zero: Default::default(),
+            auto_spacing: Default::default(),
+            contextual_spacing: None,
             line_height: Some(LineHeight::Auto { twips: 360 }),
             direction: Some(TextDirection::Rtl),
             keep_next: Some(true),
@@ -12006,6 +12079,11 @@ mod theme_tests;
 #[cfg(test)]
 #[path = "writer_columns_tests.rs"]
 mod columns_tests;
+
+/// Issue #610 — `<w:pgMar w:gutter>`, `<w:rtlGutter/>`, `<w:gutterAtTop/>`.
+#[cfg(test)]
+#[path = "writer_gutter_tests.rs"]
+mod gutter_tests;
 
 /// Issue #365 — tracked table-row revisions.
 #[cfg(test)]

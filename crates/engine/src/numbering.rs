@@ -560,8 +560,8 @@ impl NumberingDefinitions {
         let own = num.overrides.iter_mut().filter_map(|o| o.lvl.as_mut());
         let of_the_abstract = abs.levels.iter_mut().filter(|_| !shared);
         for level in own.chain(of_the_abstract) {
-            let start = &mut level.indent.start_twips;
-            *start = (*start + shift).clamp(-max, max);
+            let start = level.indent.start_twips + shift;
+            level.indent.set_start(start.clamp(-max, max));
         }
         self.dirty = true;
         true
@@ -680,6 +680,7 @@ fn stock_bullet_levels() -> Vec<LvlDef> {
                 end_twips: 0,
                 first_line_twips: 0,
                 hanging_twips: 360,
+                ..Default::default()
             },
             ..LvlDef::default()
         })
@@ -714,6 +715,7 @@ fn stock_number_levels() -> Vec<LvlDef> {
                 end_twips: 0,
                 first_line_twips: 0,
                 hanging_twips: 360,
+                ..Default::default()
             },
             ..LvlDef::default()
         })

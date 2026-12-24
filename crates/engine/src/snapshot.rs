@@ -1250,6 +1250,26 @@ mod tests {
         assert_eq!(old.payload.settings.protection, None);
     }
 
+    /// Issue #639 — the document's own tab grid survives crash recovery
+    /// (else every default tab moves with it); a document without one
+    /// encodes as before the field existed.
+    #[test]
+    fn default_tab_stop_round_trips_and_stays_absent_when_unset() {
+        let key = b"default_tab_stop";
+        let has_key = |bytes: &[u8]| bytes.windows(key.len()).any(|w| w == key);
+        let plain = DocumentTree::from_text("a\tb");
+        let plain_bytes = encode(&plain).unwrap();
+        assert!(!has_key(&plain_bytes));
+        let mut own = plain.clone();
+        own.settings.default_tab_stop = Some(360);
+        let bytes = encode(&own).unwrap();
+        let back: Decoded<DocumentTree> = decode(&bytes).unwrap();
+        assert_eq!(back.payload.settings.default_tab_stop_twips(), 360);
+        assert_eq!(encode(&back.payload).unwrap(), bytes, "byte-stable");
+        let old: Decoded<DocumentTree> = decode(&plain_bytes).unwrap();
+        assert_eq!(old.payload.settings.default_tab_stop, None);
+    }
+
     /// Issue #79 — the `<w:bidiVisual>` flag survives crash recovery.
     #[test]
     fn table_bidi_visual_round_trips() {

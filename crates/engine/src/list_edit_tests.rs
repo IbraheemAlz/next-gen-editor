@@ -91,6 +91,95 @@ fn backspace_at_a_level_2_item_keeps_its_indent_then_steps_it_back() {
     assert!(d.backspace_outdent_at(&BlockPath::top(2)).is_none());
 }
 
+/// Issue #819 x #752 - Word's own list items stand in "List Paragraph",
+/// which indents by 0.5 in itself: leaving the list keeps the text where the
+/// LEVEL put it, and the last step reaches the margin (an explicit zero
+/// holds the style's indent off; it used to snap back to 0.5 in, a press
+/// that moved nothing). The style's own hanging does not come back either.
+#[test]
+fn backspace_steps_an_item_of_an_indented_style_to_the_margin() {
+    let mut style = crate::Indent::default();
+    style.set_start(720);
+    style.set_hanging(240);
+    let mut d = c4_list();
+    d.styles.insert(
+        "ListParagraph".into(),
+        crate::ParagraphStyle {
+            id: "ListParagraph".into(),
+            para: crate::ParaProperties {
+                indent: style,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let d = d.set_paragraph_style(top(2), top(2), Some("ListParagraph".into()));
+    let shown = |d: &DocumentTree| {
+        let i = d.blocks[2].as_paragraph().unwrap().shown_indent();
+        (
+            i.start_twips,
+            i.end_twips,
+            i.first_line_twips,
+            i.hanging_twips,
+        )
+    };
+    assert_eq!(shown(&d), (1080, 0, 0, 360), "the level's indent");
+    let d = d.backspace_outdent_at(&BlockPath::top(2)).expect("press 1");
+    assert_eq!(item(&d, 2), None);
+    assert_eq!(shown(&d), (1080, 0, 0, 0), "the text stays");
+    let d = d.backspace_outdent_at(&BlockPath::top(2)).expect("press 2");
+    assert_eq!(shown(&d), (720, 0, 0, 0));
+    let d = d.backspace_outdent_at(&BlockPath::top(2)).expect("press 3");
+    assert_eq!(shown(&d), (0, 0, 0, 0), "the margin, not the style's");
+    assert!(d.backspace_outdent_at(&BlockPath::top(2)).is_none());
+}
+
+/// Tab on the first item of a list that stands at 0.5 in, taken back to the
+/// margin by Shift+Tab: the level says zero, so "List Paragraph" does not
+/// push the items in again.
+#[test]
+fn a_list_shifted_to_the_margin_stays_there_in_an_indented_style() {
+    let mut style = crate::Indent::default();
+    style.set_start(720);
+    let mut d = toggle(&doc(&["a"]), 0, 0, ListSynthesisKind::Bullet);
+    d.styles.insert(
+        "ListParagraph".into(),
+        crate::ParagraphStyle {
+            id: "ListParagraph".into(),
+            para: crate::ParaProperties {
+                indent: style,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let mut d = d.set_paragraph_style(top(0), top(0), Some("ListParagraph".into()));
+    /* A level with no gutter, so the whole indent can go. */
+    let num = item(&d, 0).unwrap().num_id;
+    let abs = d.numbering.num_instances[&num].abstract_num_id;
+    let levels = &mut std::sync::Arc::make_mut(&mut d.numbering)
+        .abstract_nums
+        .get_mut(&abs)
+        .unwrap()
+        .levels;
+    levels.truncate(1);
+    levels[0].indent = crate::Indent::default();
+    levels[0].indent.set_start(360);
+    let d = d.with_list_markers_refreshed();
+    let shown = |d: &DocumentTree| {
+        d.blocks[0]
+            .as_paragraph()
+            .unwrap()
+            .shown_indent()
+            .start_twips
+    };
+    assert_eq!(shown(&d), 360);
+    let d = d
+        .shift_list_indent_at(&BlockPath::top(0), -1)
+        .expect("moves");
+    assert_eq!(shown(&d), 0);
+}
+
 /// A plain paragraph with no indent joins at once (unchanged), and the
 /// numbers after a removed item renumber.
 #[test]

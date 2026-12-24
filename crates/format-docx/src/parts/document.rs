@@ -23,7 +23,9 @@ use crate::schema::grab_bag::{
     NamespaceScope, bound_by_root, capture_subtree, slice_element, slice_fragment, stash,
 };
 use crate::schema::mce;
-use crate::schema::measure::{PAGE_SIZE, SIGNED_TWIPS, TWIPS, attr_measure_pt, attr_measure_twips};
+use crate::schema::measure::{
+    PAGE_SIZE, SIGNED_TWIPS, TWIPS, attr_column_count, attr_measure_pt, attr_measure_twips,
+};
 use crate::schema::source_markup::{
     MarkupCapture, is_balanced_fragment, is_inline_marker, is_modeled_empty_run_child,
     is_modeled_textless_run_child,
@@ -48,6 +50,10 @@ struct SectPrAccum {
     margin_left: Option<f32>,
     header_offset: Option<f32>,
     footer_offset: Option<f32>,
+    /// Issue #610 — `<w:pgMar w:gutter>`: the binding gutter.
+    gutter: Option<f32>,
+    /// Issue #610 — `<w:rtlGutter/>`: bound on the right.
+    rtl_gutter: bool,
     /// Phase 2 audit — `<w:headerReference>` table keyed by `w:type`.
     /// Replaces the pre-audit single-slot `header_ref: Option<String>`
     /// which silently overwrote on `first` / `even` references.
@@ -57,12 +63,17 @@ struct SectPrAccum {
     title_pg: bool,
     /// Audit gap A.H2 — `<w:cols w:num w:space/>` snake-flow descriptor.
     /// `None` ⇒ implicit single column (the writer omits the element so
-    /// existing fixtures round-trip byte-identical).
+    /// existing fixtures round-trip byte-identical). Issue #705 — a single
+    /// column that keeps `w:sep` ("Line between", waiting for a second
+    /// column) is a descriptor too.
     columns: Option<engine::ColumnSpec>,
     /// Issue #460 — the `<w:cols>` element read so far (its attributes and
     /// the `<w:col>` children seen), settled into [`Self::columns`] after
     /// each child; `None` outside a `<w:cols>`.
     cols_read: Option<engine::ColumnSpec>,
+    /// Issue #729 — the `<w:cols>` list ran past `engine::MAX_COLUMNS`
+    /// (reported once).
+    cols_over_bound: bool,
     /// Issue #460 — `<w:bidi/>`: a right-to-left section.
     bidi: bool,
     /// Audit gap A.M11 — `<w:pgNumType w:start w:fmt>`. `None` ⇒
@@ -1045,6 +1056,7 @@ pub(crate) fn parse_tab_stop(e: &quick_xml::events::BytesStart) -> Option<engine
         Some("right") | Some("end") => engine::TabKind::Right,
         Some("decimal") => engine::TabKind::Decimal,
         Some("clear") => engine::TabKind::Clear,
+        Some("bar") => engine::TabKind::Bar,
         _ => engine::TabKind::Left,
     };
     Some(engine::TabStop {
@@ -1066,10 +1078,10 @@ fn on_off_value(v: &str) -> bool {
 impl SectPrAccum {
     /// Issue #460 — fold the `<w:cols>` read so far into [`Self::columns`]:
     /// explicit `<w:col>` widths (with `w:equalWidth` off) decide the
-    /// column count; otherwise `w:num`. A single-column result stays
-    /// `None` (the implicit body: `<w:cols w:space="708"/>`, which Word
-    /// writes into every section, is not a column descriptor worth
-    /// keeping — the bytes ride `source_xml`).
+    /// column count; otherwise `w:num`. One column is the plain body, with
+    /// what the element says about the columns the user may ask for next
+    /// (issue #705): their space (`<w:cols w:space="708"/>`, which Word
+    /// writes into every section) and the line between them.
     fn settle_columns(&mut self) {
         let Some(spec) = self.cols_read.as_ref() else {
             return;
@@ -1080,7 +1092,13 @@ impl SectPrAccum {
         } else {
             spec.cols.clear();
         }
-        self.columns = spec.is_multi().then_some(spec);
+        if !spec.is_multi() {
+            spec = engine::ColumnSpec {
+                separator: spec.separator,
+                ..engine::ColumnSpec::equal(1, spec.gutter_pt)
+            };
+        }
+        self.columns = Some(spec);
     }
 
     /// Apply one `<w:sectPr>` child element. Both `Empty(...)` and the
@@ -1181,6 +1199,14 @@ impl SectPrAccum {
                 if let Some(v) = attr_measure_pt(e, b"w:footer", TWIPS) {
                     self.footer_offset = Some(v);
                 }
+                /* Issue #610 — the binding gutter, on top of one margin
+                (`engine::Section::page_geometry` spends it). */
+                if let Some(v) = attr_measure_pt(e, b"w:gutter", TWIPS) {
+                    self.gutter = Some(v);
+                }
+            }
+            b"w:rtlGutter" => {
+                self.rtl_gutter = attr_val(e, b"w:val").is_none_or(|v| on_off_value(&v));
             }
             b"w:headerReference" => {
                 if let Some(rid) = attr_val(e, b"r:id") {
@@ -1197,10 +1223,9 @@ impl SectPrAccum {
             b"w:cols" => {
                 /* Audit gap A.H2 — `<w:cols w:num="N" w:space="T"/>`.
                 `w:num` defaults to 1 (single column); `w:space` defaults
-                to 720 twips (½ inch) per OOXML §17.6.4 when absent. */
-                let num = attr_val(e, b"w:num")
-                    .and_then(|v| v.trim().parse::<u8>().ok())
-                    .unwrap_or(1);
+                to 720 twips (½ inch) per OOXML §17.6.4 when absent.
+                Issue #729 — held to Word's 45 columns. */
+                let num = attr_column_count(e, b"w:num").unwrap_or(1);
                 /* Issue #407 — `ST_TwipsMeasure` through the measure
                 reader (an unusable gutter keeps the 720 default and is
                 reported). */
@@ -1219,14 +1244,23 @@ impl SectPrAccum {
             uneven layout (`ST_TwipsMeasure`, through the measure reader).
             Word keeps at most `MAX_COLUMNS`; more cannot come from Word. */
             b"w:col" => {
-                if let Some(spec) = self.cols_read.as_mut()
-                    && spec.cols.len() < engine::MAX_COLUMNS
-                {
+                let Some(spec) = self.cols_read.as_mut() else {
+                    return;
+                };
+                if spec.cols.len() < engine::MAX_COLUMNS {
                     spec.cols.push(engine::ColumnDef {
                         width_pt: attr_measure_pt(e, b"w:w", TWIPS).unwrap_or(0.0),
                         space_pt: attr_measure_pt(e, b"w:space", TWIPS).unwrap_or(0.0),
                     });
                     self.settle_columns();
+                } else if !std::mem::replace(&mut self.cols_over_bound, true) && !spec.equal_width {
+                    /* Issue #729 — a list the section lays out with lost
+                    its tail; equal columns never read the list. */
+                    warn(DocxWarning::MeasureClamped {
+                        attr: "w:cols".to_string(),
+                        value: format!("more than {} columns", engine::MAX_COLUMNS),
+                        twips: engine::MAX_COLUMNS as i64,
+                    });
                 }
             }
             /* Issue #460 — `<w:bidi/>`: the section lays out right to
@@ -1302,6 +1336,8 @@ impl SectPrAccum {
             margin_left: self.margin_left.unwrap_or(d.margin_left),
             header_offset: self.header_offset.unwrap_or(d.header_offset),
             footer_offset: self.footer_offset.unwrap_or(d.footer_offset),
+            gutter: self.gutter.unwrap_or(d.gutter),
+            rtl_gutter: self.rtl_gutter,
         };
         /* Issue #503 - each margin is already inside +-22 in (the measure
         reader), but four of them can together swallow the page. Repair
@@ -1354,6 +1390,7 @@ impl SectPrAccum {
             source_xml: self.source_xml.clone(),
             start_block,
             end_block,
+            gutter_at_top: false,
             geometry: self.into_geometry(default_geometry),
         }
     }
@@ -3185,11 +3222,13 @@ pub(crate) fn parse_document_xml_with_events(
                         if n == b"w:outlineLvl"
                             || n == b"w:suppressAutoHyphens"
                             || n == b"w:suppressLineNumbers"
+                            || n == b"w:contextualSpacing"
                         {
                             /* Issue #81 — also read it (TOC `\u`); the
                             grab bag stays the writer's source. Issue #326
                             — likewise the hyphenation switch; issue #487
-                            — and the line-numbering switch. */
+                            — and the line-numbering switch; issue #818 —
+                            and contextual spacing. */
                             apply_ppr(n, &e, &mut direct_ppr);
                         }
                         let end = reader.buffer_position() as usize;

@@ -1595,6 +1595,10 @@ pub use list_style::*;
 mod numbering;
 pub use numbering::*;
 
+#[path = "test_fixtures_paragraph_spacing.rs"]
+mod paragraph_spacing;
+pub use paragraph_spacing::*;
+
 /* Issue #191 — cropped, padded, turned and mirrored pictures. */
 #[path = "test_fixtures_pictures.rs"]
 mod pictures;

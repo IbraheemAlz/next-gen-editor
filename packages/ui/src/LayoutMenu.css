@@ -1,0 +1,103 @@
+/* The popup menus of the layout ribbon (Columns, Breaks, Margins). */
+.nge-layout-menu {
+    position: relative;
+    display: inline-flex;
+}
+
+.nge-layout-menu__list {
+    position: absolute;
+    top: calc(100% + 4px);
+    inset-inline-start: 0;
+    z-index: var(--nge-z-popover);
+    min-width: 240px;
+    margin: 0;
+    padding: var(--nge-space-1);
+    list-style: none;
+    background: var(--nge-color-surface);
+    border: 1px solid var(--nge-color-border);
+    border-radius: var(--nge-radius-md);
+    box-shadow: var(--nge-shadow-md);
+}
+
+.nge-layout-menu__list--narrow {
+    min-width: 160px;
+}
+
+.nge-layout-menu__item {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--nge-space-3);
+    padding: var(--nge-space-2);
+    border: none;
+    border-radius: var(--nge-radius-sm);
+    background: transparent;
+    color: var(--nge-color-text);
+    font: 500 var(--nge-font-size-sm)/1.2 var(--nge-font-ui);
+    text-align: start;
+    cursor: pointer;
+}
+
+/* A choice with a picture: the picture, then its name. */
+.nge-layout-menu__item--icon {
+    justify-content: flex-start;
+    padding-block: var(--nge-space-1);
+}
+
+/* What the section has now. */
+.nge-layout-menu__item[aria-checked="true"] {
+    background: var(--nge-color-surface-alt);
+    box-shadow: inset 2px 0 0 var(--nge-color-primary);
+}
+
+[dir="rtl"] .nge-layout-menu__item[aria-checked="true"] {
+    box-shadow: inset -2px 0 0 var(--nge-color-primary);
+}
+
+.nge-layout-menu__item:hover:not([disabled]),
+.nge-layout-menu__item:focus-visible:not([disabled]) {
+    background: var(--nge-color-primary);
+    color: #ffffff;
+}
+
+.nge-layout-menu__item:focus-visible {
+    outline: none;
+}
+
+.nge-layout-menu__item[disabled] {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.nge-layout-menu__aside {
+    color: var(--nge-color-text-muted);
+    font-size: var(--nge-font-size-xs);
+}
+
+.nge-layout-menu__item:hover:not([disabled]) .nge-layout-menu__aside,
+.nge-layout-menu__item:focus-visible:not([disabled]) .nge-layout-menu__aside {
+    color: rgba(255, 255, 255, 0.8);
+}
+
+.nge-layout-menu__sep {
+    height: 1px;
+    margin: var(--nge-space-1) 0;
+    background: var(--nge-color-border);
+}
+
+/* Margins: the name over what it sets, two sides to a line. */
+.nge-layout-menu__stack {
+    display: grid;
+    gap: 2px;
+}
+
+.nge-layout-menu__name {
+    font-weight: 600;
+}
+
+.nge-layout-menu__measures {
+    display: grid;
+    grid-template-columns: 74px 1fr;
+    column-gap: var(--nge-space-2);
+}

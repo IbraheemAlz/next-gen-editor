@@ -72,10 +72,23 @@ pub fn tab_position_in_bound(pt: f32) -> bool {
     (-MAX_POINT_FIELD_PT..=MAX_POINT_FIELD_PT).contains(&pt)
 }
 
-/// A column gutter (`SetColumns.gutter_pt`) the command path accepts:
-/// `0 ..= 1584` pt.
+/// A column measure the model may hold (`SetColumns.gutter_pt`, the space
+/// after an explicit column, and its width as the reader reads it) or a
+/// page's binding gutter (issue #610): `0 ..= 1584` pt.
 pub fn column_gutter_in_bound(pt: f32) -> bool {
     (0.0..=MAX_POINT_FIELD_PT).contains(&pt)
+}
+
+/// Issue #815 — a paragraph's space before / after the command path
+/// accepts: `0 ..= 1584` pt.
+pub fn paragraph_spacing_in_bound(pt: f32) -> bool {
+    (0.0..=MAX_POINT_FIELD_PT).contains(&pt)
+}
+
+/// Issue #705 — an explicit column width the command path accepts: above 0
+/// (a column of no width holds nothing), at most 1584 pt.
+pub fn column_width_in_bound(pt: f32) -> bool {
+    pt > 0.0 && column_gutter_in_bound(pt)
 }
 
 /// A "Multiple" line-spacing multiplier the command path accepts: at or
@@ -266,6 +279,13 @@ fn scan_section(s: &SectionProps) -> Option<String> {
             return Some(format!("{name} {v} is outside +-{MAX_POINT_FIELD_PT}"));
         }
     }
+    /* Issue #610 — the binding gutter (`w:gutter`, `TWIPS`). */
+    if !column_gutter_in_bound(g.gutter) {
+        return Some(format!(
+            "page gutter {} is outside 0..={MAX_POINT_FIELD_PT}",
+            g.gutter
+        ));
+    }
     if let Err(axis) = margins_leave_text_area(
         g.width,
         g.height,
@@ -298,10 +318,19 @@ fn scan_section(s: &SectionProps) -> Option<String> {
             }
         }
     }
+    /* Issue #729 — Word's column limit, equal-width count and explicit
+    list alike. */
     if s.columns.cols.len() > crate::MAX_COLUMNS {
         return Some(format!(
             "{} explicit columns exceed {}",
             s.columns.cols.len(),
+            crate::MAX_COLUMNS
+        ));
+    }
+    if !crate::column_count_in_bound(usize::from(s.columns.count)) {
+        return Some(format!(
+            "column count {} is outside 1..={}",
+            s.columns.count,
             crate::MAX_COLUMNS
         ));
     }
@@ -466,13 +495,22 @@ fn scan_blocks<'a>(blocks: impl IntoIterator<Item = &'a Block>, depth: u32) -> O
 /// section's geometry and the style table. Issue #679 — also every table
 /// measure (grid, indent, preferred widths, cell margins, row heights),
 /// the line-number distance and the list indents (numbering levels and
-/// the ones stamped on paragraphs): what `repair_bounds` repairs.
+/// the ones stamped on paragraphs): what `repair_bounds` repairs. Issue
+/// #639 — and the document's automatic tab grid.
 pub fn first_point_field_beyond_bound(doc: &DocumentTree) -> Option<String> {
     if let Some(why) = scan_section(&doc.body_section) {
         return Some(format!("body section: {why}"));
     }
     if let Some(why) = scan_props(&doc.style_defaults) {
         return Some(format!("document defaults: {why}"));
+    }
+    /* Issue #639 — the distance between automatic tab stops. */
+    if let Some(grid) = doc.settings.default_tab_stop
+        && grid > MAX_POINT_FIELD_TWIPS as u32
+    {
+        return Some(format!(
+            "default tab stop {grid} twips is outside 0..={MAX_POINT_FIELD_TWIPS}"
+        ));
     }
     let mut style_ids: Vec<&String> = doc.styles.keys().collect();
     style_ids.sort();
@@ -686,5 +724,41 @@ mod tests {
         let mut gutter = DocumentTree::from_text("hello");
         gutter.body_section.columns.gutter_pt = 1585.0;
         assert!(first_point_field_beyond_bound(&gutter).is_some());
+
+        /* Issue #610 — the page's own gutter. */
+        let mut binding = DocumentTree::from_text("hello");
+        binding.body_section.geometry.gutter = 1585.0;
+        let why = first_point_field_beyond_bound(&binding).expect("page gutter");
+        assert!(why.contains("page gutter"), "{why}");
+        binding.body_section.geometry.gutter = 1584.0;
+        assert_eq!(first_point_field_beyond_bound(&binding), None);
+    }
+
+    /// Issue #729 — the column count is a bounded field like the others:
+    /// 1 ..= 45, on the body section and on a section break's.
+    #[test]
+    fn the_scan_finds_a_column_count_word_cannot_hold() {
+        for (count, ok) in [
+            (1u8, true),
+            (45, true),
+            (0, false),
+            (46, false),
+            (255, false),
+        ] {
+            let mut doc = DocumentTree::from_text("hello");
+            doc.body_section.columns.count = count;
+            let why = first_point_field_beyond_bound(&doc);
+            assert_eq!(why.is_none(), ok, "{count}: {why:?}");
+            assert!(ok || why.expect("found").contains("column count"));
+        }
+        let mut inner = DocumentTree::from_text("hello");
+        let mut props = SectionProps::default();
+        props.columns.count = 200;
+        inner.blocks[0]
+            .as_paragraph_mut()
+            .expect("paragraph")
+            .section_end = Some(Box::new(props));
+        let why = first_point_field_beyond_bound(&inner).expect("section break");
+        assert!(why.contains("section break: column count"), "{why}");
     }
 }

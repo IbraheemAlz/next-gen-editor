@@ -262,8 +262,12 @@ fn hash_debug<T: std::fmt::Debug, H: Hasher>(value: &T, h: &mut H) {
 /// (complete by construction — it must see every layout input) at a
 /// placeholder width; the width a cell paragraph is laid out at follows
 /// from the enclosing table's structure, which the table key covers.
-fn paragraph_content_key(tl: &TableLayout<'_, '_>, para: &engine::Paragraph) -> u64 {
-    layered_paragraph_key(tl.cfg, tl.scale, tl.sctx, para)
+fn paragraph_content_key(
+    tl: &TableLayout<'_, '_>,
+    para: &engine::Paragraph,
+    place: Place<'_>,
+) -> u64 {
+    layered_paragraph_key(tl.cfg, tl.scale, tl.sctx, para, place)
 }
 
 /// [`paragraph_content_key`] under the style context `sctx` (issue #356:
@@ -274,6 +278,7 @@ fn layered_paragraph_key(
     scale: f32,
     sctx: StyleContext,
     para: &engine::Paragraph,
+    place: Place<'_>,
 ) -> u64 {
     /* Issue #455 — the cached cell box carries the paragraph's
     post-layout decorations (`<w:pBdr>`, `<w:shd>`, the tracked-mark
@@ -284,12 +289,11 @@ fn layered_paragraph_key(
     paragraph_decor::decor_key(para).hash(&mut h);
     /* Issue #623 — the cell stacks the paragraph with its spacing, which
     sits AROUND the paragraph box: no input of the paragraph LRU's key,
-    but one of the table's (row heights, every origin below it). */
-    let engine::Spacing {
-        before_twips,
-        after_twips,
-    } = para.props.spacing;
-    (before_twips, after_twips).hash(&mut h);
+    but one of the table's (row heights, every origin below it). Issue
+    #818 — the gaps themselves are hashed: they also depend on the
+    neighbours' styles (`<w:contextualSpacing/>`). */
+    let (before, after) = paragraph_gap::gaps_px(para, place, scale, sctx);
+    (before.to_bits(), after.to_bits()).hash(&mut h);
     /* Issue #126 — the cell box carries the field overlays the paginator
     evaluates per page as well: another field code over the same cached
     text is another box. */
@@ -331,6 +335,10 @@ pub(crate) fn table_content_key(
         zoom: _,
     } = tl.cfg;
     tl.scale.to_bits().hash(&mut h);
+    /* Issue #826 — how the cells stack neighbouring paragraphs is the
+    document's (`<w:doNotUseHTMLParagraphAutoSpacing/>`), and this cache
+    outlives a document. */
+    (tl.sctx.gap_rule() as u8).hash(&mut h);
     font_id.hash(&mut h);
     matches!(base_direction, ShapingDirection::Rtl).hash(&mut h);
     px_size.to_bits().hash(&mut h);
@@ -449,10 +457,12 @@ pub(crate) fn table_content_key(
             own style, a flattened one none). */
             if let Some(layer) = styled.as_ref().and_then(|f| f.layer(ri, ci)) {
                 let sctx = tl.sctx.in_cell(Some(layer));
-                for b in blocks {
+                let at = |i: usize| blocks.get(i);
+                for (i, b) in blocks.iter().enumerate() {
                     if let engine::Block::Paragraph(p) = b {
                         let laid = sctx.cell_paragraph(p);
-                        layered_paragraph_key(tl.cfg, tl.scale, sctx, &laid).hash(&mut h);
+                        let place = Place::in_flow(&at, i);
+                        layered_paragraph_key(tl.cfg, tl.scale, sctx, &laid, place).hash(&mut h);
                     }
                 }
             }
@@ -479,11 +489,12 @@ pub(crate) fn cell_blocks_key(
     let mut h = std::collections::hash_map::DefaultHasher::new();
     let mut capped = false;
     blocks.len().hash(&mut h);
-    for block in blocks {
+    let at = |i: usize| blocks.get(i);
+    for (i, block) in blocks.iter().enumerate() {
         match block {
             engine::Block::Paragraph(p) => {
                 0u8.hash(&mut h);
-                paragraph_content_key(tl, p).hash(&mut h);
+                paragraph_content_key(tl, p, Place::in_flow(&at, i)).hash(&mut h);
             }
             engine::Block::Table(t) if depth >= MAX_TABLE_LAYOUT_DEPTH => {
                 capped = true;
@@ -491,7 +502,7 @@ pub(crate) fn cell_blocks_key(
                 let flat = flatten_table_paragraphs(t);
                 flat.len().hash(&mut h);
                 for p in flat {
-                    paragraph_content_key(tl, p).hash(&mut h);
+                    paragraph_content_key(tl, p, Place::alone()).hash(&mut h);
                 }
             }
             engine::Block::Table(t) => {
@@ -753,25 +764,29 @@ fn cell_content_is_consistent(
 ) -> bool {
     let paragraph_width = content_width.max(1.0);
     let mut boxes = content.iter();
-    let paragraph_ok =
-        |p: &engine::Paragraph, layer: Option<&engine::TableCellLayer>, b: Option<&LayoutBlock>| {
-            let p = sctx.in_cell(layer).cell_paragraph(p);
-            matches!(b, Some(LayoutBlock::Paragraph(pb))
+    let paragraph_ok = |p: &engine::Paragraph,
+                        place: Place<'_>,
+                        layer: Option<&engine::TableCellLayer>,
+                        b: Option<&LayoutBlock>| {
+        let sctx = sctx.in_cell(layer);
+        let p = sctx.cell_paragraph(p);
+        matches!(b, Some(LayoutBlock::Paragraph(pb))
             if cached_paragraph_is_consistent(pb, &p, paragraph_width)
                 && paragraph_decor::decor_matches(pb, &p, scale)
                 && field_layout::fields_match(pb, &p)
-                && (pb.flow.space_before, pb.flow.space_after) == paragraph_spacing_px(&p, scale))
-        };
-    for block in blocks {
+                && (pb.flow.space_before, pb.flow.space_after) == paragraph_gap::gaps_px(&p, place, scale, sctx))
+    };
+    let at = |i: usize| blocks.get(i);
+    for (i, block) in blocks.iter().enumerate() {
         match block {
             engine::Block::Paragraph(p) => {
-                if !paragraph_ok(p, layer, boxes.next()) {
+                if !paragraph_ok(p, Place::in_flow(&at, i), layer, boxes.next()) {
                     return false;
                 }
             }
             engine::Block::Table(t) if depth >= MAX_TABLE_LAYOUT_DEPTH => {
                 for p in flatten_table_paragraphs(t) {
-                    if !paragraph_ok(p, None, boxes.next()) {
+                    if !paragraph_ok(p, Place::alone(), None, boxes.next()) {
                         return false;
                     }
                 }
