@@ -298,9 +298,9 @@ pub fn build_marked_scene<'a>(
             paint_line(&n.line, (0.0, top), units, &mut cmds);
         }
         /* Issue #47 — the bars beside changed lines. */
-        let color = page.decor.change_bars.color;
-        for &(x, y, w, h) in &page.decor.change_bars.bars {
-            push_line([x, top + y, w, h], color, units, &mut cmds);
+        let changed = page.change_bars();
+        for &(x, y, w, h) in &changed.bars {
+            push_line([x, top + y, w, h], changed.color, units, &mut cmds);
         }
 
         /* Issue #80 — note bands. The paginator owns placement
