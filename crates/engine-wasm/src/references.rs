@@ -179,7 +179,7 @@ impl Engine {
         let doc = next.as_ref().unwrap_or(current);
         let headings = match &recorded {
             Some((_, plain, pages)) => pages.headings.as_ref().map(|p| toc_pages(plain, doc, p)),
-            None => self.heading_pages(doc),
+            None => self.heading_pages(doc, None),
         };
         let page_of = |at: TocPlace| headings.as_ref()?.get(&at).cloned();
         let (doc, toc) = match review {
@@ -222,8 +222,8 @@ same entries and the same bookmarks, each behind what is deleted there. */
 
 /// `pages` of what the tables of contents of `plain` list, for `recorded`.
 fn toc_pages(plain: &DocumentTree, recorded: &DocumentTree, pages: &TocPages) -> TocPages {
-    let was = plain.toc_places().into_keys();
-    was.zip(recorded.toc_places().into_keys())
+    let was = plain.toc_places(None).into_keys();
+    was.zip(recorded.toc_places(None).into_keys())
         .filter_map(|(was, is)| Some((is, pages.get(&was)?.clone())))
         .collect()
 }

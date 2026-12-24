@@ -25,7 +25,8 @@
 //! noticed (issue #1285): the row shows what the modifiers behind its wall say.
 
 use engine::{
-    Alignment, BorderStroke, CellBorders, CellMargins, CellWidth, MAX_POINT_FIELD_TWIPS, RowHeight,
+    Alignment, BorderStroke, CellBorders, CellMargins, CellTextDirection, CellTextFlow, CellWidth,
+    MAX_POINT_FIELD_TWIPS, RowHeight,
 };
 
 use crate::borders::{brc, brc80, shd, shd80};
@@ -92,6 +93,8 @@ pub(crate) struct CellDef {
     pub(crate) vert_merge: u8,
     /// `TCGRF.vertAlign` (VerticalAlign): 0 top, 1 center, 2 bottom.
     pub(crate) v_align: u8,
+    /// `TCGRF.textFlow`, `fFitText` and `fNoWrap`.
+    pub(crate) text: CellTextFlow,
     /// `TCGRF.ftsWidth` (Fts, 2.9.103) and `TC80.wWidth`: the preferred
     /// width, which `sprmTCellWidth` may replace.
     pub(crate) fts_width: u8,
@@ -464,7 +467,8 @@ fn six_edges(e: impl Fn(usize) -> Option<BorderStroke>) -> CellBorders {
 }
 
 /// A `TC80` (2.9.316): `tcgrf` (a TCGRF, 2.9.317 — horzMerge bits 0-1,
-/// textFlow 2-4, vertMerge 5-6, vertAlign 7-8, ftsWidth 9-11), `wWidth`,
+/// textFlow 2-4, vertMerge 5-6, vertAlign 7-8, ftsWidth 9-11, fFitText 12,
+/// fNoWrap 13), `wWidth`,
 /// then four `Brc80MayBeNil` (top, logical left, bottom, logical right).
 /// A nil or none border is not set: the table borders show.
 fn tc80(tc: &[u8]) -> CellDef {
@@ -474,6 +478,18 @@ fn tc80(tc: &[u8]) -> CellDef {
         horz_merge: (grf & 3) as u8,
         vert_merge: ((grf >> 5) & 3) as u8,
         v_align: ((grf >> 7) & 3) as u8,
+        text: CellTextFlow {
+            /* TextFlow (2.9.325). */
+            direction: match (grf >> 2) & 7 {
+                1 => Some(CellTextDirection::TbRl),
+                3 => Some(CellTextDirection::BtLr),
+                4 => Some(CellTextDirection::LrTbV),
+                5 => Some(CellTextDirection::TbRlV),
+                _ => None,
+            },
+            fit: (grf & 1 << 12 != 0).then_some(true),
+            no_wrap: (grf & 1 << 13 != 0).then_some(true),
+        },
         fts_width: ((grf >> 9) & 7) as u8,
         w_width: u16_at(tc, 2).unwrap_or(0),
         borders: [border(0), border(1), border(2), border(3), None, None],

@@ -14,7 +14,7 @@ use crate::html::{
 use crate::html_css::declarations;
 use crate::html_text::push_text;
 use crate::text_ground::{AUTOMATIC, highlight_color, highlight_name};
-use crate::{FontFamily, SpanStyle, UnderlineStyle, VertAlign, html_char_style};
+use crate::{DocumentTheme, FontFamily, SpanStyle, UnderlineStyle, VertAlign, html_char_style};
 
 /* ---- writing ----------------------------------------------------------- */
 
@@ -28,6 +28,8 @@ pub struct WrittenRun<'a> {
     /// The colour of its text where `look` names none (issue #1019), when a
     /// reader would not find it by itself.
     pub ink: Option<[u8; 4]>,
+    /// Issue #1060 — the theme its colours name.
+    pub theme: Option<&'a DocumentTheme>,
 }
 
 /// A declaration list being written.
@@ -130,13 +132,13 @@ fn markup(run: WrittenRun<'_>, text: &str) -> (String, Vec<(&'static str, String
         || s.italic != s.italic_cs
         || s.font_family != s.font_family_cs;
     let complex = differs && is_complex(text);
-    if let Some(c) = s.named_color().or(run.ink) {
+    if let Some(c) = s.resolve_color(run.theme).or(run.ink) {
         css.push("color", &color_to_hex(c));
     } else if s.color.is_some() {
         /* Issue #1070 — automatic, whatever the style says: Word's word. */
         css.push("color", "windowtext");
     }
-    if let Some(c) = s.shading() {
+    if let Some(c) = s.shading(run.theme) {
         css.push("background-color", &color_to_hex(c));
         /* Issue #1026 — Word's word for a highlight: a background without it
         is shading. */
@@ -250,11 +252,12 @@ fn underline_words(line: UnderlineStyle) -> Option<(&'static str, &'static str)>
 
 /// All of `s` as declarations, for text like `text`: [`markup`] where no
 /// element can stand.
-pub(crate) fn css_look(s: &SpanStyle, text: &str) -> String {
+pub(crate) fn css_look(s: &SpanStyle, text: &str, theme: Option<&DocumentTheme>) -> String {
     let run = WrittenRun {
         look: s,
         ink: None,
         own: None,
+        theme,
     };
     let (css, tags) = markup(run, text);
     let mut css = Css(css);
@@ -284,7 +287,7 @@ fn wrap(run: WrittenRun<'_>, text: &str, out: &mut String, inside: impl FnOnce(&
     if span {
         out.push_str("<span");
         if let Some(own) = run.own {
-            html_char_style::push_attrs(own, out);
+            html_char_style::push_attrs(own, run.theme, out);
         }
         if !css.is_empty() {
             push_attr(out, "style", &css);

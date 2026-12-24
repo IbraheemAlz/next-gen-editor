@@ -52,15 +52,16 @@ fn the_reader_records_each_slot_binding() {
     );
 }
 
-/// The canonical engine shapes (no theme; a Latin name on ascii + hAnsi,
-/// a complex-script name on cs, or both — an eastAsia name or not beside
-/// the Latin pair) carry no bindings, so an engine-authored family
-/// round-trips equal whichever script slots it set (issue #249); any
-/// other shape records the slots it mentions (a missing hAnsi name leaves
-/// that slot to the cascade; an empty `w:cs` the model cannot hold keeps
-/// its claim explicit).
+/// The canonical engine shapes (no theme; one Latin name on ascii + hAnsi,
+/// a complex-script name on cs, or both) carry no bindings, so an
+/// engine-authored family round-trips equal whichever script slots it set
+/// (issue #249); any other shape records the slots it mentions (a missing
+/// hAnsi name leaves that slot to the cascade; an empty `w:cs` the model
+/// cannot hold keeps its claim explicit), with the name of a slot that has
+/// another than `ascii` (issue #415).
 #[test]
 fn the_canonical_name_shape_records_no_bindings() {
+    let sim_sun = || engine::FontFamily::from_display_name("SimSun").map(FontBinding::Named);
     for (rfonts, expect) in [
         (
             r#"<w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:cs="Arial"/>"#,
@@ -68,14 +69,32 @@ fn the_canonical_name_shape_records_no_bindings() {
         ),
         (
             r#"<w:rFonts w:ascii="Arial" w:eastAsia="SimSun" w:hAnsi="Arial" w:cs="Arial"/>"#,
-            None,
+            Some([
+                Some(FontBinding::Name),
+                Some(FontBinding::Name),
+                sim_sun(),
+                Some(FontBinding::Name),
+            ]),
+        ),
+        (
+            r#"<w:rFonts w:ascii="Arial" w:hAnsi="SimSun" w:eastAsia="Arial"/>"#,
+            Some([
+                Some(FontBinding::Name),
+                sim_sun(),
+                Some(FontBinding::Name),
+                None,
+            ]),
+        ),
+        (
+            r#"<w:rFonts w:hAnsi="Arial"/>"#,
+            Some([None, Some(FontBinding::Name), None, None]),
         ),
         (
             r#"<w:rFonts w:ascii="Symbol" w:eastAsia="SimSun" w:cs="Arial"/>"#,
             Some([
                 Some(FontBinding::Name),
                 None,
-                Some(FontBinding::Name),
+                sim_sun(),
                 Some(FontBinding::Name),
             ]),
         ),
@@ -97,7 +116,7 @@ fn the_canonical_name_shape_records_no_bindings() {
         ),
         (
             r#"<w:rFonts w:eastAsia="SimSun" w:cs="Arial"/>"#,
-            Some([None, None, Some(FontBinding::Name), Some(FontBinding::Name)]),
+            Some([None, None, sim_sun(), Some(FontBinding::Name)]),
         ),
         (
             r#"<w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:cs="Arial" w:asciiTheme="minorHAnsi"/>"#,

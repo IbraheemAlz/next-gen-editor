@@ -13,12 +13,24 @@
 
 use std::collections::HashSet;
 
-use crate::toc::{TocPlace, TocRegion, inserted_by, region_tail_index};
+use crate::toc::{TocPlace, TocRegion, inserted_by};
 use crate::tracked::{mark_change, stamp_inserted, tracked_delete_span};
 use crate::{
     Block, BlockPath, DocumentTree, Field, FieldSpan, Paragraph, PathStep, ReviewStamp, Revision,
     RevisionKind, RevisionPick, RevisionSlot,
 };
+
+impl TocRegion {
+    /// The bytes of `p`, its paragraph `b`, that are in its result.
+    fn reach(&self, b: u32, p: &Paragraph) -> (u32, u32) {
+        let from = if b == self.first { self.begin } else { 0 };
+        let to = match b == self.last {
+            true => self.tail_end,
+            false => p.text.len() as u32,
+        };
+        (from, to)
+    }
+}
 
 impl DocumentTree {
     /// [`Self::regenerate_tocs`], recorded by `review`.
@@ -31,7 +43,7 @@ impl DocumentTree {
         if regions.is_empty() {
             return (self.clone(), false);
         }
-        let (mut doc, mut changed) = self.with_toc_bookmarks(&regions);
+        let (mut doc, mut changed) = self.with_toc_bookmarks(&regions, None);
         /* Last first: the ones in front keep their places. */
         for i in (0..regions.len()).rev() {
             if let Some(next) = doc.with_toc_recorded(i, page_of, review) {
@@ -57,10 +69,7 @@ impl DocumentTree {
         let switches = Self::toc_switches_of(&r);
         let entries = self.toc_entries(&switches, page_of);
         let (styled, styles) = self.with_toc_styles(&switches, &entries);
-        let shows = |doc: &Self| {
-            let r = region(doc);
-            r.is_some_and(|r| doc.toc_shows(&r, &switches, &entries, &styles))
-        };
+        let shows = |doc: &Self| doc.toc_shows(i, &switches, &entries, &styles);
         if shows(&styled.with_own_toc_changes(&r, review.author, true)) {
             return None;
         }
@@ -68,7 +77,7 @@ impl DocumentTree {
         let old = self.paragraphs_between(r.first, r.last);
         if self.toc_is_inserted(&r) && inserted_by(&old).is_some_and(|(by, _)| by == review.author)
         {
-            let (doc, changed) = self.regenerated(std::slice::from_ref(&r), page_of);
+            let (doc, changed) = self.regenerate_tocs_at(Some(r.first), page_of);
             return changed.then_some(doc);
         }
         let first = styled.with_own_toc_changes(&r, review.author, false);
@@ -83,13 +92,9 @@ impl DocumentTree {
     /// This tree with the pending changes `author` made to the result of `r`
     /// accepted or taken back.
     fn with_own_toc_changes(&self, r: &TocRegion, author: &str, accept: bool) -> Self {
-        let from = match self.blocks.get(r.first as usize) {
-            Some(Block::Paragraph(p)) => p.fields.get(r.field_index).map_or(0, |f| f.start),
-            _ => return self.clone(),
-        };
         let inside = |b: u32, slot: RevisionSlot, rev: &Revision| match slot {
             RevisionSlot::Text(_) => {
-                (b > r.first || rev.start >= from) && (b < r.last || rev.end <= r.tail_end)
+                (b > r.first || rev.start >= r.begin) && (b < r.last || rev.end <= r.tail_end)
             }
             RevisionSlot::Mark(_) => b < r.last,
             RevisionSlot::Props => b < r.last || !r.tail_kept,
@@ -136,7 +141,7 @@ impl DocumentTree {
         let shares = self.toc_shares_its_last_mark(r);
         let paragraph = |b: u32| self.blocks.get(b as usize).and_then(Block::as_paragraph);
         let (first, was) = (paragraph(r.first)?, paragraph(owner)?);
-        let start = first.fields.get(r.field_index)?.start;
+        let start = r.begin;
         let mut doc = self.clone();
         for b in r.first..=owner {
             doc = doc.with_paragraph(&BlockPath::top(b), |p| {
@@ -191,37 +196,34 @@ impl DocumentTree {
         inserted: Revision,
     ) -> Option<Self> {
         let owner = r.result_last();
-        let mut p = self.blocks.get(owner as usize)?.as_paragraph()?.clone();
-        let ends = |p: &Paragraph, span| p.fields.iter().position(|f| f.span == Some(span));
-        let (one, ends_here) = (owner == r.first, owner == r.last);
-        let from = match one {
-            true => p.fields.get(r.field_index)?.start,
-            false => 0,
+        let p = self.blocks.get(owner as usize)?.as_paragraph()?;
+        let one = owner == r.first;
+        /* The end of the field stays behind the old entry, and in front of
+        the text that gets a paragraph for itself. */
+        let (p, behind) = match r.tail_kept && owner == r.last {
+            true => {
+                let (mut left, mut right) = p.split_beside_end(r.tail_end, r.tail_index);
+                left.mark_revisions = vec![inserted];
+                right.bookmarks = std::mem::take(&mut left.bookmarks);
+                (left, Some(right))
+            }
+            false => (p.clone(), None),
         };
-        let tail = match ends_here {
-            true => Some(region_tail_index(&p, one.then_some(from))?),
-            false => None,
-        };
-        let tail = tail.map(|i| p.fields.remove(i));
-        let head = match one {
-            true => Some(ends(&p, FieldSpan::Head)?),
-            false => None,
-        };
-        let head = head.map(|i| p.fields.remove(i));
-        let mut behind = None;
-        if r.tail_kept && ends_here {
-            let (left, mut right) = p.split_at(r.tail_end);
-            p = left;
-            p.mark_revisions = vec![inserted];
-            right.bookmarks = std::mem::take(&mut p.bookmarks);
-            behind = Some(right);
-        }
-        let last = new.pop()?;
-        let alone = new.is_empty();
-        let (lead, rest) = match one {
-            true => p.split_at(from),
+        let from = if one { r.begin } else { 0 };
+        let (lead, mut rest) = match one {
+            true => p.split_beside_end(from, r.field_index),
             false => (Paragraph::default(), p),
         };
+        let head = match one {
+            true => {
+                let begins = |f: &Field| f.span == Some(FieldSpan::Head) && f.start == 0;
+                let i = rest.fields.iter().position(begins)?;
+                Some(rest.fields.remove(i))
+            }
+            false => None,
+        };
+        let last = new.pop()?;
+        let alone = new.is_empty();
         let shared = match new.first_mut().filter(|_| one) {
             _ if alone => lead.concat(&last).concat(&rest),
             Some(entry) => {
@@ -238,21 +240,13 @@ impl DocumentTree {
         let (others, joined) = (new.len() as u32, last.text.len() as u32);
         new.push(shared);
         if let Some(head) = head {
-            let end = new[0].text.len() as u32;
-            new[0].fields.push(Field { end, ..head });
+            let (start, end) = (from, new[0].text.len() as u32);
+            new[0].fields.push(Field { start, end, ..head });
         }
         let parted = behind.is_some();
         new.extend(behind);
-        if let Some(tail) = tail {
-            let end = if parted { 0 } else { ends_at };
-            new.last_mut()?.fields.push(Field {
-                start: 0,
-                end,
-                ..tail
-            });
-        }
         for p in &mut new {
-            crate::sort::by_key(&mut p.fields, |f| (f.start, f.span.is_none()));
+            crate::fields::sort_fields(&mut p.fields);
             p.dirty = true;
         }
         self.blocks.remove(owner as usize);
@@ -297,10 +291,11 @@ impl DocumentTree {
             .filter(|(w, n)| n.closed && self.is_empty_toc(n) && !before.is_empty_toc(w) && goes(w))
             .map(|(_, n)| n)
             .collect();
-        for r in emptied {
-            for b in [r.first, r.last] {
+        /* From behind: the indexes in front stay what they are. */
+        for r in emptied.into_iter().rev() {
+            for (b, i) in [(r.last, r.tail_index), (r.first, r.field_index)] {
                 let next = self.with_paragraph(&BlockPath::top(b), |p| {
-                    p.fields.retain(Field::is_local);
+                    p.fields.remove(i);
                 });
                 if let Some(next) = next {
                     *self = next;
@@ -312,12 +307,8 @@ impl DocumentTree {
     fn is_empty_toc(&self, r: &TocRegion) -> bool {
         (r.first..=r.last).all(|b| match self.blocks.get(b as usize) {
             Some(Block::Paragraph(p)) => {
-                let head = p.fields.get(r.field_index).filter(|_| b == r.first);
-                let to = match b == r.last {
-                    true => r.tail_end,
-                    false => p.text.len() as u32,
-                };
-                to <= head.map_or(0, |f| f.start)
+                let (from, to) = r.reach(b, p);
+                to <= from
             }
             _ => false,
         })
@@ -345,14 +336,9 @@ impl DocumentTree {
         let new = |r: &&Revision| r.kind == RevisionKind::Insert;
         let holds_new = |r: &TocRegion, b: u32| match self.blocks.get(b as usize) {
             Some(Block::Paragraph(p)) => {
-                let head = p.fields.get(r.field_index).filter(|_| b == r.first);
-                let to = match b == r.last {
-                    true => r.tail_end,
-                    false => p.text.len() as u32,
-                };
                 let came = p.revisions.iter().filter(new).map(|r| (r.start, r.end));
                 let came: Vec<(u32, u32)> = came.collect();
-                let text = (head.map_or(0, |f| f.start), to);
+                let text = r.reach(b, p);
                 (text.0 >= text.1 || crate::tracked::subtract(&[text], &came).is_empty())
                     && (b == r.last || p.mark_revisions.iter().any(|r| new(&r)))
             }

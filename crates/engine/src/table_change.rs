@@ -136,6 +136,9 @@ pub trait TrackedProps: Clone + PartialEq {
         self.change().is_some()
     }
 
+    /// Take from `live` what a file says beside the element.
+    fn keep_beside(&mut self, _live: &Self) {}
+
     /// Leave out of a new record what no record may hold.
     fn forget_own(&mut self) {}
 
@@ -175,6 +178,7 @@ pub trait TrackedProps: Clone + PartialEq {
                     cut_child(&mut el.xml, name);
                 }
                 el.model = change.before;
+                el.model.keep_beside(self);
             }
         }
         let nothing = |el: &SourceElement<Self>| is_empty_element(&el.xml);
@@ -214,10 +218,16 @@ impl TrackedProps for RowProperties {
 
     fn keep_own(&mut self, live: &Self) {
         self.revisions.clone_from(&live.revisions);
+        self.keep_beside(live);
+    }
+
+    fn keep_beside(&mut self, live: &Self) {
+        self.exceptions.clone_from(&live.exceptions);
     }
 
     fn forget_own(&mut self) {
         self.revisions.clear();
+        self.exceptions = None;
     }
 }
 
@@ -450,17 +460,24 @@ impl DocumentTree {
     /// its rows, columns and cells are the same. With `review` the table, each
     /// row and each cell that changed records what it was, unless a record is
     /// there already; one that is as recorded again loses the record, whoever
-    /// made it so.
+    /// made it so. `None`: with `review`, what a row says over its table
+    /// (`<w:tblPrEx>`) would change, and no record here says how it was.
     pub fn settle_table_changes(
         mut self,
         before: &Self,
         path: &BlockPath,
         review: Option<ReviewStamp<'_>>,
-    ) -> Self {
+    ) -> Option<Self> {
         let tables = self.table_at_path(path).zip(before.table_at_path(path));
         let Some((now, was)) = tables else {
-            return self;
+            return Some(self);
         };
+        let mut rows = now.rows.iter().zip(was.rows.iter());
+        let beside =
+            |(now, was): (&TableRow, &TableRow)| now.props.exceptions != was.props.exceptions;
+        if review.is_some() && rows.any(beside) {
+            return None;
+        }
         /* A command finds the columns a table of fixed widths shows; when it
         did not change them, the grid stays as the file has it. */
         let shown = (now.grid != was.grid
@@ -472,7 +489,7 @@ impl DocumentTree {
             });
         let left_alone = shown.is_some_and(|columns| columns == now.grid);
         if !left_alone && review.is_none() && !was.has_props_change() {
-            return self;
+            return Some(self);
         }
         let mut table = now.clone();
         if left_alone {
@@ -480,7 +497,7 @@ impl DocumentTree {
         }
         table.settle_changes(was, review);
         let _ = replace_block_in_top(&mut self.blocks, path, Block::Table(table));
-        self
+        Some(self)
     }
 
     /// Accept or reject the changes of tables, rows and cells `pick` selects.

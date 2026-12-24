@@ -109,7 +109,7 @@ test('a picture nobody has any more is told in words; the text goes in', async (
     await firePaste(b);
     await expect(notice(b)).toContainText('1 picture was not pasted');
     await expect(notice(b)).toContainText(
-        '1 picture is too large for the clipboard, and this browser has no copy of it.',
+        '1 picture is too large for the clipboard, and this browser has no copy of it',
     );
     expect(await documentText(b)).toBe('got: words ');
     expect(await images(b)).toEqual([]);

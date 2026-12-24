@@ -19,9 +19,10 @@
  * Issue #254 — threads are listed in DOCUMENT order of their anchors
  * (full `start_path`s: a comment inside a table cell sorts at its cell,
  * not under the cell paragraph's index read as a top-level block), and a
- * card's location button selects the commented text through the same
- * path (`SET_SELECTION`), then asks the host to reveal it
- * (`onNavigate`). The rail refetches on every document mutation
+ * card's location button selects the commented text (`GO_TO_PLACE`), then
+ * asks the host to reveal it (`onNavigate`). Issue #264 — the comments of
+ * headers, footers, notes and text boxes come behind those of the body
+ * (`commentPlace`). The rail refetches on every document mutation
  * (`PAINTED.mutation_seq`), so typing before an anchor keeps the listed
  * position on the same text.
  *
@@ -43,19 +44,19 @@ import {
     createEditorCommands,
     createEditorState,
     useEngine,
-    type BlockPath,
+    type BridgeStoryRef,
     type CommentSnapshot,
     type LogicalPos,
-    type LogicalRange,
 } from '@nge/core';
-import { commentFocusFor } from './commentFocus';
+import { commentFocusFor, onControl } from './commentFocus';
+import { anchorOf, compareComments, standsIn } from './commentPlace';
 import { CommentText, createCommentEdit } from './CommentText';
 import { createDocumentRows, createRowsInFlight } from './documentRows';
 import { Icon } from './icons';
 import { protectionGate } from './protectionGate';
 import { reviewDate } from './reviewDate';
 import { reviewPaneFor } from './reviewPane';
-import { activeCommentId, comparePos } from './commentConnector';
+import { activeCommentId } from './commentConnector';
 import './CommentsRail.css';
 
 export interface CommentsRailProps {
@@ -84,20 +85,6 @@ function authorInitials(author: string): string {
     if (!author) return '?';
     const parts = author.trim().split(/\s+/).slice(0, 2);
     return parts.map((p) => p[0]?.toUpperCase() ?? '').join('') || '?';
-}
-
-/** Issue #254 — the anchored range of a row: its full paths when the
- *  engine reports them, else the flat index read as a top-level block
- *  (implementations that pre-date the paths). */
-function anchorOf(c: CommentSnapshot): LogicalRange {
-    const pos = (path: BlockPath | undefined, block: number, offset: number): LogicalPos => ({
-        path: path ?? { steps: [{ kind: 'BLOCK', idx: block }] },
-        offset,
-    });
-    return {
-        start: pos(c.start_path, c.start_block, c.start_offset),
-        end: pos(c.end_path, c.end_block, c.end_offset),
-    };
 }
 
 /** Human-readable anchor position: `block 2 › cell 1,0 › block 0:6`. */
@@ -139,11 +126,7 @@ function groupThreads(rows: readonly CommentSnapshot[]): CommentThread[] {
     }
     for (const t of threads.values()) t.replies.sort((a, b) => a.id - b.id);
     /* Issue #254 — document order of the thread anchors. */
-    return [...threads.values()].sort(
-        (a, b) =>
-            comparePos(anchorOf(a.root).start, anchorOf(b.root).start) ||
-            a.root.id - b.root.id,
-    );
+    return [...threads.values()].sort((a, b) => compareComments(a.root, b.root));
 }
 
 export const CommentsRail: Component<CommentsRailProps> = (props) => {
@@ -169,14 +152,23 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
     const setActiveId = focus.setActiveId;
     let listEl: HTMLUListElement | undefined;
     const threads = createMemo(() => groupThreads(rows() ?? []));
-    const places = createMemo(() =>
-        threads().map((t) => ({ id: t.root.id, range: anchorOf(t.root) })),
-    );
+    /* Issue #264 — a place in a header or a note says nothing in the body. */
+    const placesIn = (story: BridgeStoryRef | undefined) =>
+        threads()
+            .filter((t) => standsIn(t.root, story))
+            .map((t) => ({ id: t.root.id, range: anchorOf(t.root) }));
+    const places = createMemo(() => placesIn(undefined));
     /* Issue #465 - the caret drives the active card: the thread whose
        range holds the selection start (innermost wins). The shared focus
        follows it, so the card, the on-canvas highlight and the connector
        agree, and leaving the range clears all three. */
-    const caretThreadId = createMemo(() => activeCommentId(editorState.selection(), places()));
+    const caretThreadId = createMemo(() =>
+        activeCommentId(
+            editorState.selection(),
+            placesIn(editorState.editingStory()),
+            focus.pressedId(),
+        ),
+    );
     createEffect(() => {
         setActiveId(caretThreadId());
     });
@@ -201,12 +193,13 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
         await cmd.resolveComment(c.id, !c.resolved);
         await refresh();
     };
-    /* Issue #254 — select the commented text through its full anchor
-     * path (a cell comment lands in its cell), then let the host reveal
-     * it. Focus stays in the rail: typing must not replace the text. */
+    /* Issue #254 — select the commented text and let the host reveal it. The
+     * engine knows the way: into a cell, and (issue #264) into a header or a
+     * note and out of one. Focus stays in the rail: typing must not replace the
+     * text. */
     const goTo = async (c: CommentSnapshot) => {
-        const range = anchorOf(c);
-        await cmd.setSelection(range, range.end);
+        const answer = await cmd.goToPlace({ type: 'COMMENT', id: c.id }, true);
+        if (answer.type === 'ERROR') return;
         setActiveId(c.id);
         props.onNavigate?.(c);
     };
@@ -240,7 +233,9 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
     const submitReply = async (parentId: number) => {
         const text = replyText().trim();
         if (text === '') return;
-        await cmd.replyToComment(parentId, text, props.defaultAuthor ?? 'You');
+        const answer = await cmd.replyToComment(parentId, text, props.defaultAuthor ?? 'You');
+        /* Refused, which the shell shows: the words stay (issue #1166). */
+        if (answer.type === 'ERROR') return;
         setReplyText('');
         setReplyFor(null);
         await refresh();
@@ -297,12 +292,7 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                        selects its text and reveals it, like
                                        "Go to comment"; its controls keep
                                        their own behaviour. */
-                                    const el = e.target;
-                                    if (
-                                        el instanceof HTMLElement &&
-                                        el.closest('button, textarea, input, a')
-                                    )
-                                        return;
+                                    if (onControl(e)) return;
                                     void goTo(t.root);
                                 }}
                             >

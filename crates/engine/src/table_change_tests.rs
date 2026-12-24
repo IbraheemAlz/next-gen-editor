@@ -35,7 +35,7 @@ fn set(
     let mut t = table(doc).clone();
     edit(&mut t);
     replace_block_in_top(&mut next.blocks, &at(), Block::Table(t)).unwrap();
-    next.settle_table_changes(doc, &at(), review)
+    next.settle_table_changes(doc, &at(), review).unwrap()
 }
 
 fn fill(row: usize, col: usize, color: Option<[u8; 4]>) -> impl Fn(&mut Table) {
@@ -203,7 +203,7 @@ fn a_grid_the_command_did_not_mean_stays() {
         ..TablePropsEdit::default()
     };
     let next = first.try_edit_table_props(&at(), &edit).unwrap();
-    let next = next.settle_table_changes(&first, &at(), Some(ANN));
+    let next = next.settle_table_changes(&first, &at(), Some(ANN)).unwrap();
     assert_eq!(table(&next).grid, table(&first).grid);
     let change = table(&next).props.change().unwrap();
     assert!(change.grid.is_empty(), "{change:?}");

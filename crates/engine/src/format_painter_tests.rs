@@ -404,7 +404,7 @@ fn language_and_script_stay_and_the_unmodeled_look_is_carried() {
             SpanStyle {
                 lang: Some(Box::new(Lang {
                     val: Some("fr-FR".into()),
-                    bidi: None,
+                    ..Default::default()
                 })),
                 grab_bag: bag(&[
                     b"<w:spacing w:val=\"40\"/>",
@@ -421,8 +421,8 @@ fn language_and_script_stay_and_the_unmodeled_look_is_carried() {
             4,
             SpanStyle {
                 lang: Some(Box::new(Lang {
-                    val: None,
                     bidi: Some("ar-SA".into()),
+                    ..Default::default()
                 })),
                 rtl: Some(true),
                 grab_bag: bag(&[
@@ -814,7 +814,7 @@ fn the_brush_takes_a_styles_shading_off() {
     let shading = |d: &DocumentTree| {
         let p = para(d, 1);
         d.resolve_text_style(p.style_id.as_deref(), Some(&p.style_at(0)))
-            .shading()
+            .shading(d.theme.as_deref())
     };
     assert_eq!(shading(&d), Some([255, 255, 0, 255]));
     let copied = copy(&d, target(0, 0, 3, false));

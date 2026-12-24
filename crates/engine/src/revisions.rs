@@ -171,7 +171,7 @@ impl DocumentTree {
             out.drop_notes_gone_since(self);
         }
         out.decided_revision_ids = self.ids_out_of_use(pick);
-        (out, map)
+        (out.with_whole_fields(self), map)
     }
 
     /// Issue #830 — a rejected note is gone whole: the story of every note
@@ -854,13 +854,14 @@ pub(crate) fn holds_only_new_text(p: &Paragraph) -> bool {
     vanishes_whole(&left)
 }
 
-/// An empty paragraph with nothing positioned in it: merging it away
-/// leaves the next paragraph exactly as it was.
+/// An empty paragraph with nothing positioned in it (an end of a field over
+/// several paragraphs is something): merging it away leaves the next paragraph
+/// exactly as it was.
 fn vanishes_whole(p: &Paragraph) -> bool {
     p.text.is_empty()
         && p.inline_objects.is_empty()
-        && p.bookmarks.is_empty()
         && p.fields.is_empty()
+        && p.bookmarks.is_empty()
         && p.body_xml.is_none()
         && p.source_markup
             .as_deref()
