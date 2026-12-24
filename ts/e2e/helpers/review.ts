@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page } from '@playwright/test';
 import { readZipEntry } from '../zip-append';
+import { settle } from './editor';
 import { openFile } from './files';
 import { DOCX_MIME } from './tables';
 
@@ -27,6 +28,10 @@ export async function decide(row: Locator, what: 'Accept' | 'Reject'): Promise<v
 /** The toolbar's Accept all / Reject all. */
 export async function decideAll(page: Page, what: 'Accept' | 'Reject'): Promise<void> {
     await page.getByRole('button', { name: `${what} all revisions` }).click();
+    /* The answer, then the list the pane asks for when it has it: the pane may
+       be empty now because the changes themselves have not come yet. */
+    await settle(page);
+    await settle(page);
     await expect(reviewRows(page)).toHaveCount(0);
 }
 

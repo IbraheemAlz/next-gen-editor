@@ -5,6 +5,7 @@ import { boot, burst, documentText, scrollViewportTo, settle, viewportScroll } f
 import { answerWith, holdReplies, releaseReplies } from './helpers/print';
 import { firePaste } from './helpers/clipboard';
 import { openFile } from './helpers/files';
+import { expectNoMessage } from './helpers/messages';
 
 /* Issue #399 - File > New and File > Close leave a blank document in the
  * window, and never throw unsaved work away without asking: Save, Don't save
@@ -177,7 +178,7 @@ test('a save that fails keeps the document and says why; Close asks in its own w
     await expect(dialog(page).getByRole('alert')).toHaveText(
         'The document could not be saved: the disk is full',
     );
-    await expect(page.locator('.nge-fm__error')).toHaveCount(0);
+    await expectNoMessage(page.locator('.nge-fm__error'));
     await page.keyboard.press('Escape');
     expect(await documentText(page)).toBe('Do not lose me');
 

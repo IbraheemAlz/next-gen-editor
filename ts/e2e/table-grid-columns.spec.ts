@@ -2,6 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { boot, documentText, settle } from './helpers/editor';
 import { readZipEntry } from './helpers/docx';
 import { openFile } from './helpers/files';
+import { expectNoMessage, toast } from './helpers/messages';
 
 /* Issues #484 and #175 — the table context menu acts on the cell the user
  * clicked, through the REAL UI. Issues #641 / #642 / #634 / #635 (bottom of
@@ -286,7 +287,7 @@ test('#484: a cell rectangle drawn over a merged cell merges exactly what it hig
         '2,1': 'b3',
         '2,2': 'c3',
     });
-    await expect(page.locator('.nge-toast')).toHaveText('');
+    await expectNoMessage(toast(page));
 });
 
 /* ---- #175: the context menu on a NESTED table ------------------------- */
@@ -515,7 +516,7 @@ test('#634: row commands keep a vertically merged cell whole', async ({ page }) 
         '2,1': 'b3',
         '2,2': 'c3',
     });
-    await expect(page.locator('.nge-toast')).toHaveText('');
+    await expectNoMessage(toast(page));
 });
 
 test('#635: deleting the only column or the only row deletes the table', async ({ page }) => {
@@ -547,7 +548,7 @@ test('#635: deleting the only column or the only row deletes the table', async (
     }
     await expect(page.locator('.a11y-mirror table')).toHaveCount(0);
     expect(await documentText(page)).not.toContain('a1');
-    await expect(page.locator('.nge-toast')).toHaveText('');
+    await expectNoMessage(toast(page));
 });
 
 /* ---- #741: a table edit renumbers the list at once --------------------- */

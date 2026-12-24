@@ -3,7 +3,7 @@
 Nothing is published before all of these pass, so a test here may not depend on luck or on the speed of the machine, and it must fail when what it is about is broken.
 
 ## Waiting: for the thing itself, never for some time
-- After a key, a click or a `__dispatch`: `settle(page)`. It is a round trip to the engine and two frames; text, caret, mirror and overlays are then the new ones. The shell's own picture list comes one `settle` later (`clickRect` does it). `answered(page)` is the round trip alone, for a walk over many keys that asks only the engine.
+- After a key, a click or a `__dispatch`: `settle(page)`. It is a round trip to the engine and two frames; text, caret, mirror and overlays are then the new ones. What the shell sends when it has an answer (its picture list, the tick of a check box) comes one `settle` later (`clickRect` does it). `answered(page)` is the round trip alone, for a walk over many keys that asks only the engine.
 - What the shell does in its own time (it reads a file or the clipboard first) is awaited by its answer: `openFile`, `saveFile`, `downloaded` (`helpers/files.ts`), `firePaste` (`clipboard.ts`), anything else `replyTo(page, ['COMMAND'], act)`. A text the old document showed too proves nothing.
 - `clipboardText` / `clipboardFlavours` are polled; reading the clipboard by hand fails when the copy lands in the middle.
 - The crash journal (`helpers/event-log.ts`): `eventLog` reads it with everything done so far in it, `snapshotted` and `hurryWorker` spare the seconds of the idle snapshot and of the retries, `failWrites` breaks the disk, `crash` traps the engine.
@@ -13,6 +13,9 @@ Nothing is published before all of these pass, so a test here may not depend on 
 
 ## Proving
 - "Nothing happens" needs a place where the fault would show: a click that must not scroll goes to the edge of the view, a menu that must stay open gets the second in which it used to close.
+- An `expect` that already held before the action passes at once and says nothing about it: `settle` first, or look at something that changes.
+- "No message came" is `expectNoMessage` (`helpers/messages.ts`). A toast leaves by itself after four seconds; `toHaveCount(0)` waits for that and passes.
+- A check that something is gone needs its right name: `tools/lib/spec-selectors.test.mjs` finds classes and attributes that the product writes nowhere.
 - See a new test fail once: break the behaviour on purpose, not the test.
 - Two inputs with no answer between them: `burst`. The real keyboard and mouse are too slow for a race.
 - `PW_SLOW_ENGINE=200 pnpm exec playwright test <spec>` lets the engine answer every command 200 ms later. A spec is right when it passes at 0 and at 200.

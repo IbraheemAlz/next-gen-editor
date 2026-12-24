@@ -2,6 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { boot, burst, settle } from './helpers/editor';
 import { readZipEntry } from './zip-append';
 import { openFile, saveFile } from './helpers/files';
+import { expectNoMessage } from './helpers/messages';
 
 /* Issue #381 — a formatting change made with Track Changes on survives a
  * save. Before the fix the engine recorded the change in memory only: the
@@ -82,7 +83,7 @@ test('a tracked Ctrl+B is saved as a formatting revision that reopens, accepts a
 
     /* Reopen the download: the review pane lists the formatting change. */
     await openThroughFileMenu(page, saved);
-    await expect(page.locator('.nge-fm__error')).toHaveCount(0);
+    await expectNoMessage(page.locator('.nge-fm__error'));
     await expect(spans).toHaveText(['Hello ', 'brave', ' world'], { timeout: 15_000 });
     await sidebar.getByRole('button', { name: 'Refresh' }).click();
     await expect(rows).toHaveCount(1);

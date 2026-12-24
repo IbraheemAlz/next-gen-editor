@@ -185,8 +185,8 @@ test('the brush survives the double click that enters the header and paints ther
     await expect(painter, 'not used up on the body').toHaveAttribute('aria-pressed', 'true');
     await page.keyboard.type('head');
     const bold = tool(page, 'Bold');
-    await expect(bold).toHaveAttribute('aria-pressed', 'false');
     await settle(page);
+    await expect(bold).toHaveAttribute('aria-pressed', 'false');
     const caret = (await page.locator('.caret').first().boundingBox())!;
     await page.mouse.click(caret.x - 6, caret.y + caret.height / 2);
     await expect(painter).toHaveAttribute('aria-pressed', 'false');

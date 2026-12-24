@@ -2,6 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { boot, settle } from './helpers/editor';
 import { documentXml, readZipEntry, storedDocx } from './helpers/docx';
 import { openFile, saveFile } from './helpers/files';
+import { expectNoMessage } from './helpers/messages';
 
 /* Issues #662 / #677 / #755 — paragraph formatting and structure made with
  * Track Changes on, resolved from the review UI.
@@ -47,7 +48,7 @@ async function openThroughFileMenu(page: Page, bytes: Uint8Array): Promise<void>
         mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         buffer: Buffer.from(bytes),
     });
-    await expect(page.locator('.nge-fm__error')).toHaveCount(0);
+    await expectNoMessage(page.locator('.nge-fm__error'));
 }
 
 async function trackChangesOn(page: Page): Promise<void> {

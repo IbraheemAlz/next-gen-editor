@@ -2,6 +2,7 @@ import { test, expect, type Locator, type Page } from '@playwright/test';
 import { boot, settle } from './helpers/editor';
 import { readZipEntry } from './zip-append';
 import { openFile, saveFile } from './helpers/files';
+import { expectNoMessage } from './helpers/messages';
 
 /* Issue #372 — formatting a whole paragraph with Track Changes on records
  * the paragraph MARK's change too. Since #489 Ctrl+A formats every mark,
@@ -31,7 +32,7 @@ async function openThroughFileMenu(page: Page, bytes: Buffer): Promise<void> {
         mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         buffer: bytes,
     });
-    await expect(page.locator('.nge-fm__error')).toHaveCount(0);
+    await expectNoMessage(page.locator('.nge-fm__error'));
 }
 
 const documentXml = (bytes: Buffer): string =>

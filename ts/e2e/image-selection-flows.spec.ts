@@ -322,6 +322,7 @@ test.describe('copy / cut with a picture selected (#506 item 2)', () => {
         const p = (offset: number) => ({ path: { steps: [{ kind: 'BLOCK', idx: 0 }] }, offset });
         await dispatch(page, { type: 'SET_SELECTION', range: { start: p(0), end: p(5) }, caret: p(5) });
         await page.evaluate(() => navigator.clipboard.writeText('before'));
+        await expect(page.locator('.selection-rect')).toHaveCount(1);
         await clickRect(page, img!.rect);
         await expect(handles(page)).toHaveCount(1);
         /* Object selection replaces the text highlight too. */

@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { inflateRawSync } from 'node:zlib';
 import { settle } from './helpers/editor';
+import { expectNoMessage } from './helpers/messages';
 
 /* Issue #48 — silent clipboard copy failure.
  *
@@ -237,7 +238,7 @@ test('copy with a warm cache writes synchronously even with the async clipboard 
        could wait for is in: no banner, nothing unhandled. */
     await settle(page);
     expect(await page.evaluate(() => (window as any).__blockedWrites)).toBe(0);
-    await expect(page.locator('.ui-error-banner[role="alert"]')).toHaveCount(0);
+    await expectNoMessage(page.locator('.ui-error-banner[role="alert"]'));
     expect(await unhandledRejections(page)).toEqual([]);
 });
 
@@ -272,7 +273,7 @@ test('cut with a warm cache writes synchronously, then deletes the selection', a
             { timeout: 10_000 },
         )
         .not.toContain(SEED.trim());
-    await expect(page.locator('.ui-error-banner[role="alert"]')).toHaveCount(0);
+    await expectNoMessage(page.locator('.ui-error-banner[role="alert"]'));
     expect(await unhandledRejections(page)).toEqual([]);
 });
 

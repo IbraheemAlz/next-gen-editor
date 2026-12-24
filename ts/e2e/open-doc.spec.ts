@@ -2,6 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { boot, settle } from './helpers/editor';
 import { buildDoc, docSprm } from './helpers/doc';
 import { openFile } from './helpers/files';
+import { expectNoMessage } from './helpers/messages';
 
 /* Issue #567 — a legacy Word 97-2003 binary document (`.doc`) opens through
  * the REAL File menu: its hidden file input accepts `.doc`, the @nge/core
@@ -75,7 +76,7 @@ test('a .doc opens through File -> Open with its text, bold run, RTL paragraph a
     await expect(paragraphs.nth(2)).toHaveText('listed');
     await expect(paragraphs.nth(3)).toHaveText('Last paragraph.');
     /* No refusal banner: the file opened. */
-    await expect(page.locator('.nge-fm__error')).toHaveCount(0);
+    await expectNoMessage(page.locator('.nge-fm__error'));
 
     /* Honest UX: the list marker that was not imported is reported; the
      * table was imported, so it is not. */
@@ -169,7 +170,7 @@ test('a styled .doc opens with the direction and formatting its styles give', as
     await expect(spans.nth(1)).toHaveCSS('font-style', 'italic');
     await expect(spans.nth(0)).not.toHaveCSS('font-style', 'italic');
     /* Nothing was left out: no open warnings, no refusal. */
-    await expect(page.locator('.nge-fm__error')).toHaveCount(0);
+    await expectNoMessage(page.locator('.nge-fm__error'));
     await expect(page.locator('.nge-open-warnings')).toHaveCount(0);
 });
 
