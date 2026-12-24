@@ -36,6 +36,9 @@ pub mod parts;
 /// Issue #191 — crop, rotation and flips through read, save, resize, drag.
 #[cfg(test)]
 mod picture_framing_tests;
+/// Issue #934 — a picture watermark set here.
+#[cfg(test)]
+mod picture_watermark_tests;
 pub mod reader;
 #[cfg(test)]
 mod reader_block_marks_tests;

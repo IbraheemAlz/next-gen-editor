@@ -280,8 +280,7 @@ pub struct ImageRect {
     pub frame_y: f32,
     /// Issue #137 — `Command::SetImageWrap` can take the object out of the
     /// line of text here, or put it there. `false` in a footnote or endnote
-    /// (in Word too), in a table inside a table (issue #1100) and for a
-    /// horizontal line.
+    /// (in Word too) and for a horizontal line.
     #[serde(default)]
     pub can_float: bool,
     /// Issue #853 — the floating picture stands at an ALIGNMENT on that axis
@@ -399,7 +398,13 @@ pub struct PictureDetails {
     /// while the picture was not decoded (or cannot be).
     #[tsify(optional)]
     pub natural_size: Option<PictureSize>,
-    /// The picture's file, when it was asked for and the document has it.
+    /// Issue #1097 — the turn and the mirror Insert > Picture would give it: a
+    /// photo stands the way its file says it was held. Absent for a picture
+    /// that is upright as it is.
+    #[tsify(optional)]
+    pub natural_framing: Option<PictureFraming>,
+    /// The picture's file, when it was asked for and the document has it: for
+    /// a browser, so a photo's mark is gone and its pixels show as stored.
     #[tsify(optional)]
     pub data: Option<PictureData>,
     /// Issue #896 — its alternative text (empty: it has none); absent for an

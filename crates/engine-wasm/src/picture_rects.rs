@@ -65,15 +65,9 @@ pub(crate) fn collect_table(
                 });
                 match content {
                     LayoutBlock::Paragraph(p) => {
-                        let start = out.len();
                         let column = (content_x, content_x);
                         let path = BridgeBlockPath { steps };
                         collect_paragraph_image_rects(p, column, content_y, &path, out);
-                        /* Issue #1100 - what floats in a table inside a table
-                        is not laid out. */
-                        for im in &mut out[start..] {
-                            im.can_float = level == 0;
-                        }
                     }
                     LayoutBlock::Table(inner) => collect_table(
                         inner,

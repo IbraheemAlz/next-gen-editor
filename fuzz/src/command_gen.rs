@@ -1985,7 +1985,7 @@ fn gen_note_command(u: &mut Unstructured) -> Option<Command> {
 /// path + byte offset — curated so it actually hits an image often,
 /// with every wrap mode, instead of only the blind half's reject path.
 fn gen_image_command(u: &mut Unstructured) -> Option<Command> {
-    Some(match small(u, 5) {
+    Some(match small(u, 6) {
         0 => Command::InsertImage {
             at: Some(pos(u)),
             image: ImageBlob {
@@ -2070,6 +2070,21 @@ fn gen_image_command(u: &mut Unstructured) -> Option<Command> {
             text: text(u),
             decorative: u.ratio(1, 2).unwrap_or(false),
             story: story_chain(u),
+        },
+        /* Issue #934 - in every header, often in place of the last one. */
+        6 => Command::SetPictureWatermark {
+            image: ImageBlob {
+                bytes: vec![0x89, b'P', b'N', b'G'],
+                mime: "image/png".to_string(),
+                width: small(u, 2000),
+                height: u32::arbitrary(u).ok()?,
+            },
+            scale: match small(u, 3) {
+                0 => None,
+                1 => f32::arbitrary(u).ok(),
+                n => Some(n as f32 / 2.0),
+            },
+            washout: u.ratio(1, 2).unwrap_or(true),
         },
         _ => {
             let at = pos(u);
@@ -2621,6 +2636,7 @@ classify_variants! {
     SetTextThemeColor { .. } => false, // #938 - the blind draw reaches it
     EditComment { .. } => false,
     SetDocumentPassword { .. } => false,
+    SetPictureWatermark { .. } => true, // gen_image_command (#934)
 }
 
 thread_local! {
@@ -3423,7 +3439,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 180;
+        const EXPECTED_VARIANT_COUNT: usize = 181;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

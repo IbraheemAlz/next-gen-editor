@@ -205,6 +205,7 @@ export {
 export {
     insertPictures,
     looksLikePicture,
+    PICTURE_FIT,
     readPicture,
     readPictures,
     type PictureFiles,

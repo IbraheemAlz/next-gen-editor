@@ -39,6 +39,8 @@ mod line_width_tests;
 pub mod mark;
 pub mod marker;
 pub mod math;
+/// Issue #1082 — Windows metafiles, played into paths, words and bitmaps.
+pub mod metafile;
 mod missing_text;
 #[cfg(test)]
 mod nbsp_tests;
@@ -76,13 +78,13 @@ pub use border_paint::{
     BorderEdge, BorderPiece, BorderSide, BorderUnits, border_pieces, border_thickness,
 };
 pub use boxes::{
-    COLUMN_RULE_WIDTH, CellAnchorRef, CellGap, ColumnRegion, ComplexScriptAttrs, FloatAnchorRef,
-    FloatBox, FloatGlyph, FloatOffsetPx, FloatSpec, FloatWrap, FontId, FootnoteEntry, GapRule,
-    HeaderFooterBox, LayoutBlock, LayoutField, LineBox, LineHyphen, LineSegment, LiveText,
-    MarkerBox, NoteBand, PageBorderBox, PageBox, PageDecor, ParaFlow, ParagraphBox, PictureFrame,
-    Point, PositionedGlyph, ReadsAs, ReviewMarks, Size, SpanFace, SpanFx, StackCursor, StyleSpan,
-    TabLeaderKind, TableBox, TableCellBox, TableRowBox, TextAttrs, TextBoxFrame, TextBoxGlyph,
-    VisualRun, WrapSide, stacked_height,
+    COLUMN_RULE_WIDTH, CellAnchorRef, CellGap, CellStep, ColumnRegion, ComplexScriptAttrs,
+    FloatAnchorRef, FloatBox, FloatGlyph, FloatLayer, FloatOffsetPx, FloatSpec, FloatWrap, FontId,
+    FootnoteEntry, GapRule, HeaderFooterBox, LayoutBlock, LayoutField, LineBox, LineHyphen,
+    LineSegment, LiveText, MAX_TABLE_LAYOUT_DEPTH, MarkerBox, NoteBand, PageBorderBox, PageBox,
+    PageDecor, ParaFlow, ParagraphBox, PictureFrame, Point, PositionedGlyph, ReadsAs, ReviewMarks,
+    Size, SpanFace, SpanFx, StackCursor, StyleSpan, TabLeaderKind, TableBox, TableCellBox,
+    TableRowBox, TextAttrs, TextBoxFrame, TextBoxGlyph, VisualRun, WrapSide, stacked_height,
 };
 pub use break_rules::{BreakRules, INERT_BREAK};
 pub use cell_diagonal::CellDiagonal;
@@ -90,6 +92,7 @@ pub use check_box::{CheckBoxShape, CheckMark, check_mark, without_drawn_boxes};
 pub use column_flow::{ColumnReflow, refit_fragment};
 pub use drawing::{
     DrawingBox, DrawingImage, DrawingItem, DrawingText, FramedPicture, InlinePicture, LiveDrawing,
+    whole_picture,
 };
 pub use engine::{ColumnBand, ColumnLayout};
 pub use floats::{resolve_page_floats, story_frame_page};

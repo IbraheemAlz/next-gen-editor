@@ -2046,6 +2046,20 @@ pub enum Command {
         #[tsify(optional)]
         withheld: bool,
     },
+    /// Issue #934 — put a picture behind every page, in place of the
+    /// watermark there is (`SetWatermark` takes it away again). One undo
+    /// step, none for the picture that is there already. Replies
+    /// [`crate::Event::SelectionChanged`], `page_marks` with it.
+    SetPictureWatermark {
+        image: ImageBlob,
+        /// How large it stands, 1 being its own size (0.01 to 10); absent: as
+        /// large as the page's margins allow.
+        #[serde(default)]
+        #[tsify(optional)]
+        scale: Option<f32>,
+        /// Pale, so that the text on it can be read.
+        washout: bool,
+    },
 }
 
 /// Issue #1050 — where in a header or footer the page number stands.
@@ -3001,9 +3015,10 @@ pub enum ImageFit {
     Original,
     /// The natural size, shrunk to the width of the text column at the
     /// insertion point - the section's column, or the table cell's content
-    /// width - keeping the aspect ratio. The UI default.
+    /// width - keeping the aspect ratio.
     FitWidth,
-    /// As `FitWidth`, and also no taller than the page's text area.
+    /// As `FitWidth`, and also no taller than the page's text area. The UI
+    /// default.
     FitPage,
 }
 

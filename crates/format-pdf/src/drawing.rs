@@ -404,8 +404,65 @@ pub(crate) fn emit_drawing(
             DrawingItem::Path(p) => emit_path(content, page_h, p, at, res),
             DrawingItem::Image(im) => emit_drawing_image(content, page_h, im, at, res),
             DrawingItem::Text(t) => emit_drawing_text(content, page_h, t, at, res),
+            DrawingItem::Clip([x0, y0, x1, y1]) => {
+                content.save_state();
+                clip_to(content, page_h, [x + x0, y + y0, x1 - x0, y1 - y0]);
+            }
+            DrawingItem::Unclip => {
+                content.restore_state();
+            }
         }
     }
+}
+
+/// Cut what follows to the layout rect `[x, top, w, h]`; the caller has saved
+/// the graphics state.
+fn clip_to(content: &mut Content, page_h: f32, [x, top, w, h]: [f32; 4]) {
+    content.rect(x, page_h - (top + h), w, h);
+    content.clip_nonzero();
+    content.end_path();
+}
+
+/// Issue #1082 — [`emit_drawing`] for one that stands for a picture: in the
+/// picture's frame `[x, top, w, h]`, turned, mirrored and cut like a bitmap.
+pub(crate) fn emit_framed(
+    content: &mut Content,
+    page_h: f32,
+    drawing: &DrawingBox,
+    [x, top, w, h]: [f32; 4],
+    framing: &engine::ImageFraming,
+    res: &Res<'_>,
+) {
+    let size = layout::Size {
+        width: w,
+        height: h,
+    };
+    let Some([dx, dy, _, _]) = layout::whole_picture(size, &framing.crop) else {
+        return;
+    };
+    let (at_x, at_y) = (x + dx, top + dy);
+    if framing.is_identity() || ![x, top, w, h].iter().all(|v| v.is_finite()) {
+        emit_drawing(content, page_h, drawing, at_x, at_y, res);
+        return;
+    }
+    let before = res.drawings.borrow().outer;
+    content.save_state();
+    if !framing.is_upright() {
+        let [a, b, c, d] = framing.matrix_y_down().map(|v| v as f32);
+        let (cx, cy) = (x + w / 2.0, top + h / 2.0);
+        let turned = flip(page_h)
+            .then(Transform::translate(-cx, -cy))
+            .then(Transform([a, b, c, d, cx, cy]))
+            .then(flip(page_h));
+        content.transform(turned.0);
+        res.drawings.borrow_mut().outer = turned.then(before);
+    }
+    if !framing.crop.is_none() {
+        clip_to(content, page_h, [x, top, w, h]);
+    }
+    emit_drawing(content, page_h, drawing, at_x, at_y, res);
+    content.restore_state();
+    res.drawings.borrow_mut().outer = before;
 }
 
 fn emit_path(content: &mut Content, page_h: f32, item: &PathItem, at: Transform, res: &Res<'_>) {
@@ -601,7 +658,8 @@ fn emit_drawing_image(
     at: Transform,
     res: &Res<'_>,
 ) {
-    let Some(name) = res.images.get(&im.media_key) else {
+    let key = crate::image_key(&im.media_key, im.washout);
+    let Some(name) = res.images.get(key.as_ref()) else {
         return;
     };
     let [x0, y0, x1, y1] = im.rect;

@@ -658,7 +658,7 @@ fn main() {
     if timeout_secs != 0 {
         println!("smoke: per-input timeout = {timeout_secs} s (SMOKE_TIMEOUT_SECS)");
     }
-    let targets: [(&str, &str, TargetFn); 7] = [
+    let targets: [(&str, &str, TargetFn); 8] = [
         ("docx_reader", "docx_reader", engine_fuzz::run_docx_reader),
         (
             "docx_roundtrip",
@@ -683,6 +683,12 @@ fn main() {
         ),
         /* Issue #567 — the legacy `.doc` importer. */
         ("doc_reader", "doc_reader", engine_fuzz::run_doc_reader),
+        /* Issue #1082 — EMF and WMF pictures. */
+        (
+            "metafile_play",
+            "metafile_play",
+            engine_fuzz::run_metafile_play,
+        ),
     ];
     if let Some(only) = &opts.only
         && !targets.iter().any(|(name, _, _)| name == only)

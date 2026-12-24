@@ -96,7 +96,7 @@ import type {
     Point,
 } from './types';
 import type { LiveCommand } from './facadeMap';
-import { insertPictures } from './pictureFiles';
+import { insertPictures, PICTURE_FIT } from './pictureFiles';
 
 /** Issue #339 — the `DocFormat` a file opens as, from its name: `.txt` →
  *  `plain_text`, `.html` / `.htm` / `.xhtml` → `html`, anything else (and no
@@ -407,7 +407,7 @@ export interface EditorCommands {
     setParagraphAlign(align: Alignment, range?: LogicalRange): Promise<Event>;
     setParagraphDirection(direction: Direction, range?: LogicalRange): Promise<Event>;
 
-    /* Images */
+    /* Images — `fit` defaults to `PICTURE_FIT`. */
     insertImage(image: ImageBlob, at: LogicalPos, fit?: ImageFit): Promise<Event>;
     /** Issue #897 — at the engine's own caret, in whatever story is being
      *  edited, in place of a selection; several pictures one behind the other.
@@ -562,6 +562,13 @@ export interface EditorCommands {
     /** Issue #860 — the text watermark behind every page, in place of the
      *  one there is; `undefined` only takes that away. */
     setWatermark(watermark: BridgeWatermark | undefined): Promise<Event>;
+    /** Issue #934 — a picture behind every page, in place of the watermark
+     *  there is. `scale`: 1 is its own size; absent, it is as large as the
+     *  page's margins allow. */
+    setPictureWatermark(
+        image: ImageBlob,
+        look: { scale?: number | undefined; washout: boolean },
+    ): Promise<Event>;
     /** Issue #860 — Word's horizontal line at the caret, in place of the
      *  selection. */
     insertHorizontalLine(): Promise<Event>;
@@ -1225,11 +1232,11 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                 direction,
             }),
 
-        insertImage: (image, at, fit = 'FitWidth') =>
+        insertImage: (image, at, fit = PICTURE_FIT) =>
             dispatch({ type: 'INSERT_IMAGE', at, image, fit }, [
                 image.bytes.buffer as ArrayBuffer,
             ]),
-        insertImageAtCaret: async (image, fit = 'FitWidth') => {
+        insertImageAtCaret: async (image, fit) => {
             const insert = insertPictures('bytes' in image ? [image] : image, fit);
             if (!insert) throw new Error('no picture to insert');
             return dispatch(insert.command, insert.transfer);
@@ -1320,6 +1327,16 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
             ),
         setWatermark: (watermark) =>
             dispatch({ type: 'SET_WATERMARK', watermark }),
+        setPictureWatermark: (image, { scale, washout }) =>
+            dispatch(
+                {
+                    type: 'SET_PICTURE_WATERMARK',
+                    image,
+                    washout,
+                    ...(scale === undefined ? {} : { scale }),
+                },
+                [image.bytes.buffer as ArrayBuffer],
+            ),
         insertHorizontalLine: () => dispatch({ type: 'INSERT_HORIZONTAL_LINE' }),
         insertPageNumbers: (area, place, with_count) =>
             dispatch({ type: 'INSERT_PAGE_NUMBERS', area, place, with_count }),

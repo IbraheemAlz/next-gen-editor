@@ -811,6 +811,7 @@ command_meta! {
     // protection of the text keeps it from being set. The journal keeps it
     // without the password (`ts/src/engine/journal-safe.ts`).
     SetDocumentPassword { .. } => M::VIEW.stored() ; (),
+    SetPictureWatermark { .. } => M::FORMAT ; (image: T::Nested),
 }
 
 impl CommandKind {
@@ -1101,7 +1102,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 180;
+    const EXPECTED_VARIANT_COUNT: usize = 181;
 
     #[test]
     fn command_meta_is_exhaustive() {

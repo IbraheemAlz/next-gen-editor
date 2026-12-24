@@ -1022,6 +1022,12 @@ hard failure so CI catches a new loop instead of a silent recovery.
   picture's own `q` / `Q`, so inside its `/Figure`), HTML (export and
   clipboard) only through `engine::FramedImg` (a clipping, turned `<span>`
   around an `<img>` that keeps the whole picture's proportions).
+- **What floats lies in one of four layers (`layout::FloatLayer`, #1009,
+  measured):** a header's and footer's behind their text, the same in front of
+  it, then the body's behind its shading and text, the body's in front. So
+  nothing of a header covers the page's text, whatever its `behindDoc` says.
+  Scene, PDF and the click sorts read `FloatBox::layer()`, never `behind_doc`.
+  Word also pales the bands while the body is edited (#1243).
 - A fixed offset places the frame, an alignment keyword the painted box; a
   wrap polygon turns with the picture. Neither is verified against Word yet
   (#868).
@@ -1110,9 +1116,13 @@ hard failure so CI catches a new loop instead of a silent recovery.
   advance fills the shape's width and its faces' `em_extents` the height, each
   scaled on its own, then the shape is turned. It reserves no room in the
   header, is never hit-tested, and is an `/Artifact` in a PDF.
-- **A washed-out picture (#934)** is 30 % opaque on the canvas
-  (`DrawImage::opacity`); in a PDF it is an image object of its own whose
-  `/Decode` does the paling (`image_key`), so no profile needs transparency.
+- **A washed-out picture (#934, #1033)** has the colours Word gives it,
+  `engine::washed_out` per channel (measured: 0.3 x value + 205), and keeps its
+  alpha. The page never shows through, so it is no see-through picture: the
+  canvas draws a second bitmap with those pixels (`DrawImage::washout`,
+  `render/src/washout.rs`), a PDF an image object of its own (`image_key`) with
+  those samples, a JPEG with them in its `/Decode`. A picture watermark is one,
+  floating in the headers and known by its name (`engine/src/watermark.rs`).
 - **A horizontal line is an in-line object as wide as its text line; what is
   painted, selected and resized is its BAR** (`engine::HorizontalLine::bar`, the
   one place that knows Word's width and alignment rule). `ImageRect` reports the

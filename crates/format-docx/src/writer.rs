@@ -3311,6 +3311,13 @@ fn emit_inline_object(
                 }
                 return;
             }
+            /* Issue #934 — a picture watermark is the shape Word knows. */
+            if let Some(xml) = crate::parts::page_vml::picture_watermark(obj, next_vml_id) {
+                open_source_run(style, src, out);
+                out.push_str(&xml);
+                out.push_str("</w:r>");
+                return;
+            }
             /* Issue #896 — a drawing made here says what the picture said
             about itself before: its description, the decorative mark. */
             let doc_pr = obj.doc_pr_xml();

@@ -1888,7 +1888,7 @@ export class EngineClient {
      *  keeps it until it is stored, or a crash in between would take it. A
      *  document only while the browser stores nothing (#1128). */
     private keeps(cmd: Command): boolean {
-        if (cmd.type === 'INSERT_IMAGE') return true;
+        if ('image' in cmd) return true;
         return cmd.type === 'OPEN_DOCUMENT' && this.checkpoint.failures > 0;
     }
 

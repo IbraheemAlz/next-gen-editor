@@ -158,6 +158,7 @@ mod emu_guard;
 /// Issue #501 — the command-boundary font-size range guard (a run / mark /
 /// style size stays inside Word's 1..=1638 pt).
 mod font_size_guard;
+mod foreign_pictures;
 /// Issues #847 / #848 — Clear Formatting, Format Painter, Change Case and
 /// the formatting keys.
 mod format_commands;
@@ -168,6 +169,7 @@ mod page_decor_commands;
 mod page_number_commands;
 /// Issue #998 — page setup by command, and the sections it is for.
 mod page_setup_commands;
+mod played_metafile;
 /// Issue #503 - the command-boundary range guard for the page / paragraph
 /// point fields (margins, indents, column gutter, tab stops, line-spacing
 /// multiples stay inside Word's limits).
@@ -1977,10 +1979,14 @@ impl Engine {
         let entries: Vec<MediaEntryOut> = doc
             .media
             .iter()
-            .map(|(rid, blob)| MediaEntryOut {
-                rel_id: rid.clone(),
-                mime: blob.content_type.clone(),
-                bytes: blob.data.to_vec(),
+            .flat_map(|(key, blob)| foreign_pictures::bitmaps(key, blob))
+            .filter_map(|rel_id| {
+                let (mime, bytes) = foreign_pictures::browser_file(&doc.media, &rel_id)?;
+                Some(MediaEntryOut {
+                    rel_id,
+                    mime,
+                    bytes,
+                })
             })
             .collect();
         serde_wasm_bindgen::to_value(&entries)
@@ -2003,11 +2009,12 @@ impl Engine {
         });
         let entries: Vec<MediaEntryOut> = pending
             .into_iter()
-            .filter_map(|key| {
-                doc.media.get(key).map(|blob| MediaEntryOut {
-                    rel_id: key.to_string(),
-                    mime: blob.content_type.clone(),
-                    bytes: blob.data.to_vec(),
+            .filter_map(|rel_id| {
+                let (mime, bytes) = foreign_pictures::browser_file(&doc.media, &rel_id)?;
+                Some(MediaEntryOut {
+                    rel_id,
+                    mime,
+                    bytes,
                 })
             })
             .collect();
@@ -2054,17 +2061,14 @@ impl Engine {
         holds under `rel_id` right now (the worker decodes inside the
         command's own queue task, so nothing edits the document between
         `media_entries` / `pending_media_entries` and this call). */
-        let fingerprint = self
-            .undo
-            .current()
-            .media
-            .get(&rel_id)
+        let fingerprint = foreign_pictures::file_of(&self.undo.current().media, &rel_id)
             .map_or(0, |b| media_registry::fingerprint(&b.data));
         self.image_cache.insert(
             rel_id,
             RegisteredImage {
                 bitmap,
                 fingerprint,
+                washed: Default::default(),
             },
         );
         /* Issue #497 — a page whose display list names this image paints
@@ -2579,6 +2583,21 @@ struct CommentOut {
 struct RegisteredImage {
     bitmap: web_sys::ImageBitmap,
     fingerprint: u64,
+    /// Issue #1033 - the same in Word's washout, once a page shows it.
+    washed: std::cell::OnceCell<web_sys::ImageBitmap>,
+}
+
+impl RegisteredImage {
+    fn shown(&self, washout: bool) -> web_sys::ImageBitmap {
+        if !washout {
+            return self.bitmap.clone();
+        }
+        let washed = || {
+            let made = render::washout::washed_out(&self.bitmap);
+            made.unwrap_or_else(|_| self.bitmap.clone())
+        };
+        self.washed.get_or_init(washed).clone()
+    }
 }
 
 /// Serialization surface for [`Engine::media_entries`]. Mirrors
@@ -3604,16 +3623,16 @@ fn build_inline_object_infos(
     max_width: f32,
     sctx: StyleContext,
 ) -> Vec<layout::paragraph::InlineObjectInfo> {
+    let shapes = shape_layout::ShapeContext {
+        fonts,
+        cfg,
+        scale,
+        sctx,
+        fields: None,
+    };
     /* Issue #856 — an object that is no picture but shapes. */
     let drawing_of = |obj: &engine::InlineObject, width_emu: i64, height_emu: i64| {
         obj.drawing.as_ref().map(|d| {
-            let shapes = shape_layout::ShapeContext {
-                fonts,
-                cfg,
-                scale,
-                sctx,
-                fields: None,
-            };
             let shown = shape_layout::shown(d, &obj.kind);
             let mut drawn = shapes.drawing(&shown, width_emu, height_emu);
             drawn.live = shape_layout::live(d, width_emu, height_emu);
@@ -3696,11 +3715,14 @@ fn build_inline_object_infos(
                 let picture = chart
                     .or_else(|| drawing.map(layout::InlinePicture::Drawing))
                     .unwrap_or_else(|| {
-                        layout::InlinePicture::new(
-                            kind.image_media_key().unwrap_or_default().to_string(),
-                            size,
-                            framing,
-                        )
+                        let key = kind.image_media_key().unwrap_or_default();
+                        /* Issue #1082 — a format no browser decodes. */
+                        match shapes.picture(key, size, &framing) {
+                            Some(d) => {
+                                layout::InlinePicture::drawn(key.to_string(), size, framing, d)
+                            }
+                            None => layout::InlinePicture::new(key.to_string(), size, framing),
+                        }
                     });
                 let (reserved, kind) = match obj.anchor.as_deref() {
                     Some(anchor) => (
@@ -3908,7 +3930,7 @@ fn nested_text_box_at(f: &layout::FloatBox, at: BridgePoint) -> Option<(EngineBl
                 && y <= nf.origin.y + nf.size.height
         })
         .collect();
-    engine::sort::by_key(&mut hits, |nf| (!nf.behind_doc, nf.z_order));
+    engine::sort::by_key(&mut hits, |nf| (nf.layer(), nf.z_order));
     let nf = hits.last()?;
     /* The nested boxes resolved against the story's pseudo page, whose
     block `i` is story block `i`. */
@@ -3922,9 +3944,9 @@ fn nested_text_box_at(f: &layout::FloatBox, at: BridgePoint) -> Option<(EngineBl
 /// anchored in (`paths` = the page's block paths). `None` for header /
 /// footer anchors, which no body path addresses.
 fn float_host_path(paths: &[EngineBlockPath], f: &layout::FloatBox) -> Option<EngineBlockPath> {
-    match f.anchor {
+    match &f.anchor {
         layout::FloatAnchorRef::Body { block, cell } => {
-            let bp = paths.get(block)?;
+            let bp = paths.get(*block)?;
             match cell {
                 None => Some(bp.clone()),
                 Some(c) => Some(cell_host_path(bp.last_block_index()?, c)),
@@ -3945,11 +3967,12 @@ fn band_host_path(f: &layout::FloatBox) -> EngineBlockPath {
 
 /// The document's address of a paragraph in a cell of the table `table`: the
 /// laid-out table may be a part of a split one.
-fn cell_host_path(table: u32, c: layout::CellAnchorRef) -> EngineBlockPath {
-    let (row, col, block) = c.source;
-    EngineBlockPath::top(table)
-        .push(EnginePathStep::Cell { row, col })
-        .push(EnginePathStep::Block(block))
+fn cell_host_path(table: u32, c: &layout::CellAnchorRef) -> EngineBlockPath {
+    c.0.iter().fold(EngineBlockPath::top(table), |path, step| {
+        let (row, col, block) = step.source;
+        path.push(EnginePathStep::Cell { row, col })
+            .push(EnginePathStep::Block(block))
+    })
 }
 
 /// Issue #83 — content key of a text box: the story (through its
@@ -4313,6 +4336,8 @@ struct StyleContext<'a> {
     lists: Option<&'a engine::numbering::NumberingDefinitions>,
     /// Issue #859 — the document's charts, by part name.
     charts: Option<&'a engine::chart::ChartTable>,
+    /// Issue #1082 — the document's pictures: some paint as a drawing.
+    media: Option<&'a foreign_pictures::Media>,
     /// Issue #882 — the paragraphs are those of a table cell
     /// ([`Self::in_cell`]).
     table_cell: bool,
@@ -4332,6 +4357,7 @@ impl<'a> StyleContext<'a> {
             table_styles: &doc.table_styles,
             para_defaults: &doc.style_defaults,
             charts: doc.charts.as_deref(),
+            media: Some(&doc.media),
             table_cell: false,
             ground: page_ground(doc),
             cascade: doc.style_cascade(),
@@ -6503,18 +6529,7 @@ fn tab_stops_to_layout_px(
 Phase 5 PR 2 — table layout
 ==================================================================== */
 
-/// Issue #318 — deepest table nesting level laid out as a grid. The
-/// outermost table of a story is level 0; a table at this level or deeper
-/// is flattened to its paragraphs, in document (walk) order, stacked in
-/// the cell that holds it — a paint, never a hang — and the layout
-/// reports [`LayoutDegradeReason::NestingCapped`]. Thirty-two levels is
-/// far beyond any human-authored document (the deepest in the real-world
-/// corpus is four) yet keeps every box-tree walker downstream (paginator,
-/// renderer, PDF export, hit-testing) inside a bounded recursion; the
-/// model holds typed nesting up to `engine::MAX_TABLE_NESTING` (64 cells,
-/// issue #378 — every door keeps it); `InsertTable` stops at this depth.
-const MAX_TABLE_LAYOUT_DEPTH: u32 = 32;
-const _: () = assert!(MAX_TABLE_LAYOUT_DEPTH <= engine::MAX_TABLE_NESTING);
+pub(crate) use layout::MAX_TABLE_LAYOUT_DEPTH;
 
 /// Issue #318 — ONE top-level table layout: the inputs every nested call
 /// shares, plus the memo that lays each inner table out once per width.
@@ -12599,6 +12614,11 @@ impl Engine {
             Command::SetEvenOddHeaders { enabled } => self.do_set_even_odd_headers(enabled),
             Command::SetPageColor { color, theme } => self.do_set_page_color(color, theme),
             Command::SetWatermark { watermark } => self.do_set_watermark(watermark),
+            Command::SetPictureWatermark {
+                image,
+                scale,
+                washout,
+            } => self.do_set_picture_watermark(image, scale, washout),
             Command::InsertHorizontalLine => self.do_insert_horizontal_line(),
             Command::SelectObject {
                 path,
@@ -16256,7 +16276,7 @@ impl Engine {
                 &page_scene,
                 &mut self.atlas,
                 |id| self.fonts.get(id).cloned(),
-                |rel| image_cache.get(rel).map(|r| r.bitmap.clone()),
+                |rel, washout| image_cache.get(rel).map(|r| r.shown(washout)),
                 clip_rect,
             ) {
                 return Err(Box::new(Event::error_kind(
@@ -16496,13 +16516,15 @@ impl Engine {
             &mut bytes,
         ) {
             Ok(report) => {
-                for w in &report.warnings {
+                let mut warnings = foreign_pictures::named(&report.drawn_pictures, &doc.media);
+                warnings.extend(report.warnings);
+                for w in &warnings {
                     warn_console(&format!("ExportPdf: {w:?}"));
                 }
                 Event::PdfExported {
                     bytes,
                     pages: pages.len() as u32,
-                    notes: export_report::bridge_export_notes(&report.warnings),
+                    notes: export_report::bridge_export_notes(&warnings),
                 }
             }
             Err(e) => Event::error_kind(bridge::ErrorKind::Internal, format!("ExportPdf: {e}")),
@@ -20983,7 +21005,7 @@ impl Engine {
                     && at.y <= f.origin.y + f.size.height
             })
             .collect();
-        engine::sort::by_key(&mut hits, |f| (!f.behind_doc, f.z_order));
+        engine::sort::by_key(&mut hits, |f| (f.layer(), f.z_order));
         let f = hits.last()?;
         let host = float_host_path(paths, f)?;
         Some((host, f.at, nested_text_box_at(f, at)))
@@ -23571,7 +23593,7 @@ impl Engine {
             let room = into.text_area_at(&to_engine_pos(at.clone()).path);
             let objects = format_docx::ObjectPaster::new(doc).in_line(place.in_line());
             let mut target = engine::html::HtmlTarget::new(doc)
-                .with_text_width(room.width_twips())
+                .with_room(room)
                 .landing_in(place)
                 .with_formula_reader(format_docx::pasted_formula)
                 .with_object_reader(&objects);
@@ -27651,6 +27673,7 @@ mod tests {
             table_styles: Box::leak(Box::default()),
             para_defaults: Box::leak(Box::default()),
             charts: None,
+            media: None,
             table_cell: false,
             ground: None,
             measuring: false,
@@ -27699,6 +27722,7 @@ mod tests {
             table_styles: Box::leak(Box::default()),
             para_defaults: Box::leak(Box::default()),
             charts: None,
+            media: None,
             table_cell: false,
             ground: None,
             measuring: false,
@@ -27780,6 +27804,7 @@ mod tests {
             table_styles: Box::leak(Box::default()),
             para_defaults: Box::leak(Box::default()),
             charts: None,
+            media: None,
             table_cell: false,
             ground: None,
             measuring: false,
@@ -37538,6 +37563,10 @@ mod ribbon_command_tests;
 #[cfg(test)]
 mod page_marks_edit_tests;
 
+/// Issue #934 — a picture for a watermark.
+#[cfg(test)]
+mod picture_watermark_tests;
+
 /// Issue #1050 — Insert > Page Numbers; issue #1051 — page numbers without
 /// a stored text.
 #[cfg(test)]
@@ -37733,6 +37762,15 @@ mod nested_table_hit_tests;
 /// Selected cells are highlighted whole.
 #[cfg(test)]
 mod cell_highlight_tests;
+/// Issue #1009 — what a header holds lies under the text of the page.
+#[cfg(test)]
+mod header_layer_tests;
+/// Issue #1100 — floating objects anchored in tables inside table cells.
+#[cfg(test)]
+mod nested_float_tests;
+/// Issue #1198 — no picture is put in larger than the page.
+#[cfg(test)]
+mod tall_picture_tests;
 
 /// Issue #776 — Backspace takes one combining mark at a time, in every
 /// story and in review mode.
@@ -39332,6 +39370,11 @@ mod floating_steps_tests;
 
 #[cfg(test)]
 mod picture_insert_tests;
+
+/* Issue #1097 - a photo stands the way it was held. */
+#[cfg(test)]
+mod photo_upright_tests;
+
 /* Issue #896 - what a picture says to somebody who cannot see it. */
 #[cfg(test)]
 mod alt_text_tests;
