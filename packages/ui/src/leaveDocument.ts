@@ -22,17 +22,24 @@ import type { SaveOutcome } from './saveFlow';
 export type LeaveReason = 'new' | 'close' | 'open';
 
 /** The two facts the decision reads. */
-export type UnsavedClient = Pick<EngineClientLike, 'hasUnsavedChanges' | 'writesInFlight'>;
+export type UnsavedClient = Pick<
+    EngineClientLike,
+    'hasUnsavedChanges' | 'writesInFlight' | 'editsInFlight'
+>;
 
 /** `clean` / `unsaved`: known now. `pending`: "nothing unsaved so far", with
  *  commands still under way. `unknown`: the client keeps no such record. */
 export type UnsavedState = 'clean' | 'unsaved' | 'pending' | 'unknown';
 
-/** What the client knows at this moment. */
-export function unsavedState(client: UnsavedClient): UnsavedState {
+/** What the client knows at this moment. `settled`: all that was sent before the
+ *  question has been answered. Of what came since only an edit counts: somebody
+ *  who scrolls on changes nothing, and never gets quiet (issue #1436). */
+export function unsavedState(client: UnsavedClient, settled = false): UnsavedState {
     if (client.hasUnsavedChanges === undefined) return 'unknown';
     if (client.hasUnsavedChanges) return 'unsaved';
-    return (client.writesInFlight ?? 0) > 0 ? 'pending' : 'clean';
+    const writes = client.writesInFlight ?? 0;
+    const underWay = settled ? (client.editsInFlight ?? writes) : writes;
+    return underWay > 0 ? 'pending' : 'clean';
 }
 
 /** Each round waits for everything sent before it. More than one is needed
@@ -51,7 +58,7 @@ export async function mustAskBeforeLeaving(
     settle: () => Promise<unknown>,
 ): Promise<boolean> {
     for (let round = 0; ; round++) {
-        const state = unsavedState(client);
+        const state = unsavedState(client, round > 0);
         if (state === 'clean') return false;
         if (state !== 'pending' || round === SETTLE_ROUNDS) return true;
         try {
@@ -95,8 +102,9 @@ export interface LeaveFlow {
     cancel(): void;
     /** Issue #1436 - `file` was picked and is read now, which may take a while.
      *  What this returns is asked right before it takes the document's place:
-     *  `false` when another one was picked meanwhile, or when the document has
-     *  changes by now that nobody was asked about (the question is open then). */
+     *  `false` when another one was picked or a question was asked meanwhile, or
+     *  when the document has changes by now that nobody was asked about (the
+     *  question is open then). */
     turn(file: PickedFile): () => Promise<boolean>;
 }
 
@@ -116,6 +124,9 @@ export function createLeaveFlow(deps: LeaveFlowDeps): LeaveFlow {
         deps.onQuestion(undefined);
     };
     const ask = (reason: LeaveReason, file: PickedFile | undefined) => {
+        /* It is about the document on the page: a file that is still being read
+         * must not take that away under it. */
+        newest += 1;
         open = { question: { reason, saving: false }, file };
         deps.onQuestion(open.question);
     };

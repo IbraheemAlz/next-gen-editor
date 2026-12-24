@@ -1124,7 +1124,8 @@ pub enum Event {
     /// Issue #47 — the bars beside changed lines, in the views that have
     /// them. Broadcast like [`Event::CommentHighlights`]: unsolicited, after
     /// every command that changed the document, its view or its painted
-    /// geometry, and one empty list when the last bar goes.
+    /// geometry, and one empty list when the last bar goes. Issue #1389 — of
+    /// the pages that have a canvas, and again when one more gets its canvas.
     ChangeBars {
         bars: Vec<ChangeBar>,
     },

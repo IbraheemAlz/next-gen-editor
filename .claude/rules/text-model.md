@@ -117,9 +117,11 @@ paths:
     text of an updated style follows it.
   - A style made from a list item owns its LEVEL (`NumberingDefinitions::give_level`, `<w:lvl><w:pStyle>`, #1398): Word reads on
     which level a style stands off the list, never off the style. A level another style has stays its: the new one gets a list
-    of its own that looks the same, and the text it was made from stays in the old one.
+    of its own that looks the same, and the text it was made from stays in the old one, with its number and its indent: it names
+    that list itself then, though a style (a numbered heading's) had put it there.
   - Its character half stands on the half of the style beneath (`beneath_half`, #1399), so words in it look like it, and moves
-    with another `basedOn`; a style whose text looks like the default one's has no half.
+    with another `basedOn`; a style whose text looks like the default one's has no half. What a style without a half says
+    is copied into the halves over it, and the copy goes with that style (`renew_halves_over`).
   - The id is the Latin letters and digits of the name, else `Style1`, free over ALL tables, the opened file and what text names;
     a name Word has for a style of its own is taken, whatever its case. The writer marks such a style `w:customStyle`.
   - Only the text's change is recorded in review mode. A definition changed in a header or a note reaches the body

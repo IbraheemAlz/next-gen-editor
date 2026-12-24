@@ -138,6 +138,16 @@ describe('the tail of a page that goes', () => {
         expect(next(left, log(type('a')))).toMatchObject({ text: 'ab', handover: { lost: 2 } });
     });
 
+    it('counts what is typed behind an open that the old engine still came to', () => {
+        const date = { year: 2026, month: 12, day: 25, hour: 0, minute: 0, second: 0 };
+        const clock = { type: 'SET_RENDER_DATE' as const, ...date, utc_offset: 180 };
+        const open = { type: 'OPEN_DOCUMENT', bytes: new Uint8Array(9) } as unknown as Command;
+        const left = page('a').leave([{ cmd: open, clock, moved: true }, sent('b'), sent('c')]);
+        /* An open has two rows, its clock and itself: "c" is not among these. */
+        const { handover } = next(left, log(type('a'), clock, open, type('b')));
+        expect(handover).toMatchObject({ resumed: [], lost: 1 });
+    });
+
     it('a row nobody can spell is no gap when a snapshot has it', () => {
         const left = { ...page().leave([sent('c')]), newest: 2, rows: [{ seq: 2 }] };
         const base = { seq: 2, snapshot: new Uint8Array(1), tailComplete: true };
@@ -172,6 +182,13 @@ describe('the note', () => {
 
     it('leaves out a picture that is too large, and says that it is gone', async () => {
         const left = await written(page().leave([sent('a'), picture(300_000), sent('b')]));
+        expect(missingIn(left)).toBe(1);
+        expect(next(left, log())).toMatchObject({ text: 'ab', handover: { lost: 1 } });
+    });
+
+    it('leaves out a pasted page that is too large, and goes on behind it', async () => {
+        const paste = as({ type: 'PASTE_HTML', html: `<p>${'word '.repeat(60_000)}</p>` });
+        const left = await written(page().leave([sent('a'), paste, sent('b')]));
         expect(missingIn(left)).toBe(1);
         expect(next(left, log())).toMatchObject({ text: 'ab', handover: { lost: 1 } });
     });

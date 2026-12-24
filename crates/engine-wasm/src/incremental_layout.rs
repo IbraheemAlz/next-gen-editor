@@ -439,7 +439,8 @@ impl Inputs {
             cfg,
             scale,
             fonts,
-            fields,
+            /* Compared in `same_fields`. */
+            fields: _,
             active_empty_part,
             /* Fields in a block or in one of the parts compared below. */
             asked: _,
@@ -447,11 +448,22 @@ impl Inputs {
         *scale == other.scale
             && *fonts == other.fonts
             && *cfg == other.cfg
-            && *fields == other.fields
+            && self.same_fields(other)
             && *active_empty_part == other.active_empty_part
             && *markers == other.markers
             && *notes_once == other.notes_once
             && same_rules(doc, &other.doc)
+    }
+
+    /// Whether the fields are told the same in both. Every save moves a time of
+    /// the file (issue #1068): that counts only where a field shows one.
+    fn same_fields(&self, other: &Self) -> bool {
+        let but_for_the_file = || {
+            let file = other.fields.file;
+            let env = self.fields.clone();
+            engine::FieldEnv { file, ..env } == other.fields
+        };
+        self.fields == other.fields || (but_for_the_file() && !self.doc.shows_file_times())
     }
 
     /// The height of the tallest page.
@@ -635,6 +647,7 @@ fn plans_differ_from(a: &layout::WrapPlan, b: &layout::WrapPlan) -> u32 {
 
 impl Reuse {
     fn new(inputs: Inputs, last: Option<LayoutMemory>) -> Self {
+        let kept_tables = KeptTables::default().next_layout(&inputs.doc);
         let mut reuse = Self {
             inputs,
             old: Vec::new(),
@@ -645,7 +658,7 @@ impl Reuse {
             stale_notes: Vec::new(),
             stale_parts: Vec::new(),
             was: None,
-            kept_tables: KeptTables::default(),
+            kept_tables,
             passes: Vec::new(),
             run: Run::default(),
             lost: None,
@@ -665,7 +678,7 @@ impl Reuse {
             reuse.stale_notes = changed.notes;
             reuse.stale_parts = changed.parts;
             reuse.was = Some(last.inputs.doc);
-            reuse.kept_tables = last.kept_tables.next_layout();
+            reuse.kept_tables = last.kept_tables.next_layout(&reuse.inputs.doc);
             reuse.old = last.passes.into_iter().map(Some).collect();
         }
         reuse
@@ -1251,7 +1264,8 @@ fn same_but_titled(a: &PageBox, b: &PageBox) -> bool {
 }
 
 /// Whether two pages show the same. A text box is equal to another by what it
-/// is made of; its story is compared here.
+/// is made of, and a page whatever bars it shows beside changed lines; its
+/// story and the bars are compared here.
 pub(super) fn same_page(a: &PageBox, b: &PageBox) -> bool {
     fn same_stories(a: &[layout::FloatBox], b: &[layout::FloatBox]) -> bool {
         a.len() == b.len()
@@ -1264,7 +1278,7 @@ pub(super) fn same_page(a: &PageBox, b: &PageBox) -> bool {
                     (a, b) => a.is_none() == b.is_none(),
                 })
     }
-    a == b && same_stories(&a.floats, &b.floats)
+    a == b && same_stories(&a.floats, &b.floats) && a.same_change_bars(b)
 }
 
 /// What [`Engine::build_pages_with`] answers.

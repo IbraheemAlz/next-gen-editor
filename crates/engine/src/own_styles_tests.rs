@@ -803,6 +803,120 @@ fn the_level_of_a_list_names_the_style_that_stands_on_it() {
     assert!(!plain.numbering.dirty);
 }
 
+/// Issue #1398 — Word writes an item it has moved within the list of its style
+/// as a level alone (`<w:numPr><w:ilvl/></w:numPr>`), and so does a style made
+/// from it.
+#[test]
+fn a_style_that_says_only_its_level_stands_on_it() {
+    let mut d = doc(&["item", "deeper"]);
+    let store = std::sync::Arc::make_mut(&mut d.numbering);
+    let num_id = store.start_new_list(numbering::ListSynthesisKind::Number);
+    store.dirty = false;
+    let listed = ParagraphStyle {
+        id: "Listed".into(),
+        name: "Listed".into(),
+        based_on: Some("Normal".into()),
+        para: ParaProperties {
+            list_item: Some(ListItem { num_id, ilvl: 0 }.into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    d.styles.insert("Listed".into(), listed);
+    for block in 0..2 {
+        let mut p = paragraph(&d, block).clone();
+        p.style_id = Some("Listed".into());
+        d.blocks.set(block as usize, Block::Paragraph(p));
+    }
+    let level = NumPr {
+        num_id: None,
+        ilvl: Some(1),
+    };
+    let d = with_props(&d.with_styles_applied(), 1, |p| p.list_item = Some(level));
+    let item = Some(ListItem { num_id, ilvl: 1 });
+    assert_eq!(paragraph(&d, 1).list_item, item);
+
+    let made = make(&d, &[whole(&d, 1)], "Deeper");
+    assert_eq!(made.styles["Deeper"].para.list_item, Some(level));
+    assert_eq!(paragraph(&made, 1).list_item, item);
+    let of = |ilvl| made.numbering.level_for(num_id, ilvl).unwrap();
+    assert_eq!(of(1).style.as_deref(), Some("Deeper"));
+    assert!(made.numbering.dirty, "the file says it");
+}
+
+/// Issue #1398 — a heading has its number from its style. One made from it over
+/// another base counts for itself; the heading goes on where it counted.
+#[test]
+fn a_numbered_heading_keeps_its_number_in_a_style_made_from_it() {
+    let mut d = doc(&["One", "Two", "Three"]);
+    for block in 0..3 {
+        let mut p = paragraph(&d, block).clone();
+        p.style_id = Some("Heading1".into());
+        d.blocks.set(block as usize, Block::Paragraph(p));
+    }
+    let numbers = HeadingNumbers {
+        word: String::new(),
+        arabic_digits: false,
+    };
+    let d = d.with_styles_applied();
+    let d = d.try_set_heading_numbers(Some(&numbers)).unwrap();
+    let markers = |d: &DocumentTree| {
+        let marker = |block| paragraph(d, block).resolved_marker.clone();
+        [0, 1, 2].map(|block| marker(block).unwrap_or_default())
+    };
+    assert_eq!(markers(&d), ["1", "2", "3"]);
+
+    let new = NewStyle {
+        based_on: Some("Normal"),
+        ..new_style("Own", "Own", StyleKind::Paragraph)
+    };
+    let both = [whole(&d, 1), whole(&d, 2)];
+    let made = d.try_new_style(&both, &new, None, &defaults(), None);
+    let made = made.unwrap();
+    assert_eq!(markers(&made), ["1", "2", "3"]);
+    for block in [1, 2] {
+        let (p, was) = (paragraph(&made, block), paragraph(&d, block));
+        assert_eq!(p.style_id.as_deref(), Some("Own"));
+        assert_eq!(p.direct_list_binding(), was.list_item.map(NumPr::from));
+        assert_eq!(p.shown_indent(), was.shown_indent());
+    }
+    /* Brought to match a heading, it takes the look and not the count. */
+    let matched = made.try_update_style(&[whole(&made, 0)], "Own", None, &defaults(), None);
+    assert_eq!(markers(&matched.unwrap()), ["1", "2", "3"]);
+}
+
+/// Issue #1398 — the level of a list a paragraph names sets it in over its
+/// style: text that stays in its list says itself where it stands.
+#[test]
+fn an_item_that_stays_in_its_list_stays_where_it_stands() {
+    let mut d = doc(&["item", "next"]);
+    let store = std::sync::Arc::make_mut(&mut d.numbering);
+    let num_id = store.start_new_list(numbering::ListSynthesisKind::Number);
+    let item = |d: &DocumentTree, block, start| {
+        with_props(d, block, |p| {
+            p.list_item = Some(ListItem { num_id, ilvl: 0 }.into());
+            p.indent.set_start(start);
+        })
+    };
+    let d = item(&item(&d, 0, 2000), 1, 3000);
+    let d = make(&d, &[whole(&d, 0)], "First");
+    let made = make(&d, &[whole(&d, 1)], "Second");
+    let shown = |d: &DocumentTree, block| {
+        let i = paragraph(d, block).shown_indent();
+        (i.start_twips, i.first_line_twips, i.hanging_twips)
+    };
+    assert_eq!(shown(&d, 1).0, 3000);
+    assert_eq!(shown(&made, 1), shown(&d, 1));
+    assert_eq!(shown(&made, 0), shown(&d, 0));
+    assert_eq!(
+        paragraph(&made, 1).resolved_marker,
+        paragraph(&d, 1).resolved_marker
+    );
+    /* The next one in the style stands there by the style alone. */
+    let ruled = made.styles["Second"].para.indent;
+    assert_eq!(ruled.start_twips, 3000);
+}
+
 /// Issue #1399 — some words in a style based on a heading look like it.
 #[test]
 fn the_character_half_stands_on_the_half_of_the_parent() {
@@ -860,6 +974,88 @@ fn the_character_half_stands_on_the_half_of_the_parent() {
     let centred = with_props(&centred, 0, |p| p.alignment = Some(Alignment::Center));
     let made = make(&centred, &[whole(&centred, 0)], "Middle");
     assert!(made.character_half("Middle").is_none());
+}
+
+/// Issue #1399 — the heading of a file from another program has no character
+/// half: a style based on it holds a copy of its look for some words. The copy
+/// goes with the heading, whatever changes that.
+#[test]
+fn the_character_half_goes_with_a_parent_that_has_none() {
+    let mut d = doc(&["Title", "Title", "some words"]);
+    for block in [0, 1] {
+        let mut p = paragraph(&d, block).clone();
+        p.style_id = Some("Heading1".into());
+        d.blocks.set(block as usize, Block::Paragraph(p));
+    }
+    let d = d.with_styles_applied();
+    let d = make(&d, &[whole(&d, 0)], "Own");
+    let in_own = SpanStyle::char_style_patch(Some("OwnChar"));
+    let d = format(&d, part(2, 0, 4), in_own);
+    /* A whole paragraph in the style, and some words in it. */
+    let look = |d: &DocumentTree| {
+        let shown = looks(d);
+        let [title, words] = [0, 2].map(|block: usize| {
+            let first = &shown[block].0[0];
+            (first.font_size, first.color, first.italic)
+        });
+        assert_eq!(title, words);
+        words
+    };
+    assert_eq!(look(&d), (Some(20.0), Some(BLUE), Some(false)));
+
+    let edit = |d: &DocumentTree, id: &str, change: StyleChange| {
+        d.try_change_style(id, change).unwrap().unwrap()
+    };
+    let slanted = SpanStyle {
+        italic: Some(true),
+        italic_cs: Some(true),
+        ..Default::default()
+    };
+    let change = StyleChange {
+        run: Some(slanted),
+        ..Default::default()
+    };
+    let edited = edit(&d, "Heading1", change);
+    assert_eq!(look(&edited), (Some(20.0), Some(BLUE), Some(true)));
+
+    let louder = format(&d, whole(&d, 1), loud());
+    let one = [whole(&louder, 1)];
+    let updated = louder.try_update_style(&one, "Heading1", None, &defaults(), None);
+    let updated = updated.unwrap();
+    assert_eq!(look(&updated), (Some(16.0), Some(RED), Some(false)));
+
+    /* One between them comes and goes. */
+    let mut between = d.clone();
+    let red = ParagraphStyle {
+        id: "Between".into(),
+        name: "Between".into(),
+        based_on: Some("Heading1".into()),
+        run: SpanStyle {
+            color: Some(RED),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    between.styles.insert("Between".into(), red);
+    let change = StyleChange {
+        based_on: Some(Some("Between".into())),
+        ..Default::default()
+    };
+    let over = edit(&between, "Own", change);
+    assert_eq!(look(&over), (Some(20.0), Some(RED), Some(false)));
+    let gone = over.try_delete_style("Between").unwrap();
+    assert_eq!(look(&gone), look(&d));
+
+    /* What a half says by itself stays. */
+    let mut odd = d.clone();
+    let half = odd.char_styles.get_mut("OwnChar").unwrap();
+    half.run.font_size = Some(30.0);
+    let change = StyleChange {
+        run: Some(loud()),
+        ..Default::default()
+    };
+    let edited = edit(&odd, "Heading1", change);
+    assert_eq!(edited.char_styles["OwnChar"], odd.char_styles["OwnChar"]);
 }
 
 #[test]

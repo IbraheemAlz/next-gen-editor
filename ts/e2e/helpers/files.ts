@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import type { Locator, Page } from '@playwright/test';
 import { settle } from './editor';
-import { replyTo } from './replies';
+import { replyTo, type Reply } from './replies';
 
 /* File > New, Open and Save, for every spec: a path or `{ name, mimeType,
  * buffer }` in, the saved package out. */
@@ -18,14 +18,54 @@ export type PickedFile = Parameters<Locator['setInputFiles']>[0];
  * document whenever the machine was busy (issue #961).
  */
 export async function openFile(page: Page, file: PickedFile): Promise<void> {
-    const reply = await replyTo(page, ['OPEN_DOCUMENT'], () =>
-        page.locator('.nge-fm input[type="file"]').setInputFiles(file),
-    );
+    const reply = await pickFile(page, file);
     if (reply.type === 'ERROR') throw new Error(`File > Open was refused: ${reply.message}`);
     /* The worker sends the caret, the mirror and the paint of the new document
        right behind the answer, before it takes another command. */
     await settle(page);
 }
+
+/**
+ * Picks `file` in the menu's own file input and returns the engine's answer, a
+ * refusal too.
+ *
+ * File > Open asks about unsaved changes before it shows the browser's box. A
+ * file that comes without that is asked about once it has been read (issue
+ * #1436): the changes are given up. `new-close-document.spec.ts` goes the way
+ * of a user.
+ */
+export async function pickFile(page: Page, file: PickedFile): Promise<Reply> {
+    const giveUp = page.getByRole('button', { name: /^(Don’t save|عدم الحفظ)$/ });
+    const answer = replyTo(page, ['OPEN_DOCUMENT'], () =>
+        page.locator('.nge-fm input[type="file"]').setInputFiles(file),
+    );
+    await Promise.race([answer, giveUp.waitFor()]);
+    if (await giveUp.isVisible()) await giveUp.click();
+    return answer;
+}
+
+/** From here on every file (or the one called `name`) takes its time, as from a
+ *  share or a stick: it is read when the returned function says so. */
+export async function slowDisk(page: Page, name?: string): Promise<() => Promise<void>> {
+    await page.evaluate((name) => {
+        const read = Blob.prototype.arrayBuffer;
+        const w = window as unknown as { __reading: number; __read: () => void };
+        w.__reading = 0;
+        const wait = new Promise<void>((resolve) => (w.__read = resolve));
+        Blob.prototype.arrayBuffer = async function () {
+            if (name === undefined || (this as File).name === name) {
+                w.__reading += 1;
+                await wait;
+            }
+            return read.call(this);
+        };
+    }, name);
+    return () => page.evaluate(() => (window as any).__read());
+}
+
+/** Somebody waits for a file of the {@link slowDisk}. */
+export const reading = (page: Page) =>
+    page.waitForFunction(() => (window as any).__reading > 0);
 
 /** File > New: the empty page a user starts on (the tests boot on the demo
  *  line). The document that is open has no unsaved changes. */

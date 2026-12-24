@@ -51,7 +51,8 @@ export type ClockAfter = 'restore' | 'repaint' | 'keep';
  *
  *  - A save or an export only reads the document, and a refused command (its
  *    `reply` is an `ERROR`) did nothing: the clock before it is put back, and
- *    the pages stay as they were painted.
+ *    the pages stay as they were painted. Only the date of the save itself
+ *    (SAVEDATE, #1068) is new on them: the engine paints it with that clock.
  *  - A command that changed the document has repainted it.
  *  - One that did not (an F9 that finds every stored result up to date) still
  *    has the new time to show: repaint. */
