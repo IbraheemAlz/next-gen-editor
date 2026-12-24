@@ -555,6 +555,7 @@ Every command of this section is one undo step (none when nothing changes), work
 | A number is there already | Another place or count replaces it, text beside it stays; the same choice again changes nothing. Word leaves an empty line behind, we do not `[INVARIANT]` |
 | Include Page Count | "3 of 12"; "3 من 12" where the text reads from right to left. Unticked again the next time |
 | Page Number Settings | The caret's section: the format, and "Continue from previous section" or "Start at" (0 to 32767) |
+| Include chapter number | "2-14": the number of the first Heading 1 (to 9) on the page, else of the last one in front of it, the sign, then the page's own; in the text, the contents and the page references too, without F9. In front of the first heading, and under one without a number, the page's number stands alone (issue #1194; not measured in Word) |
 | Remove Page Numbers | Out of EVERY header and footer, with the words that only go with a number ("Page", "صفحة", "of N", dashes, brackets). Word takes the footer's only |
 | Keys | One undo step each; the next key goes on where the caret was, in a header being edited behind its new number |
 | Review mode | A number put in is an insertion, one taken out a deletion with the words and the line that go with it; another place is the same change, and one's own number taken out again leaves none. A document without a header gets one, which a rejection leaves empty (issue #1054; not measured in Word). The settings are recorded with the section |

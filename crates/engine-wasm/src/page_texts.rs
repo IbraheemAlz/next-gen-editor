@@ -78,7 +78,11 @@ pub(super) struct Asked {
 impl Asked {
     /// `last` is what a document asks that differs from `doc` in its blocks
     /// alone ([`incremental_layout::same_rules`]).
-    pub(super) fn of(doc: &DocumentTree, last: Option<(&DocumentTree, &Self)>) -> Self {
+    pub(super) fn of(
+        doc: &DocumentTree,
+        sections: &[engine::Section],
+        last: Option<(&DocumentTree, &Self)>,
+    ) -> Self {
         let mut text = Fields::default();
         text.read(&doc.blocks, MAX_TEXT_BOX_LAYOUT_DEPTH);
         for notes in [&doc.footnote_stories, &doc.endnote_stories] {
@@ -94,9 +98,9 @@ impl Asked {
         let titles = match last {
             Some((then, titles)) => {
                 let ends = then.blocks.common_ends(&doc.blocks);
-                titles.of_changed(doc, then.blocks.len(), ends)
+                titles.of_changed(doc, sections, then.blocks.len(), ends)
             }
-            None => StyledTexts::of_pages(doc),
+            None => StyledTexts::of_pages(doc, sections),
         };
         Self {
             total: text.total || bands.total,

@@ -20,8 +20,8 @@ use crate::nesting::for_each_paragraph_nested;
 use crate::references::{Item, Places, numbered, spelled_number};
 use crate::toc::{entry_text_between, heading_style_level};
 use crate::{
-    Block, BlockPath, DocumentTree, FieldInstruction, HiddenText, LogicalPos, Paragraph, StoryRef,
-    TypedField,
+    Block, BlockPath, DocumentTree, FieldInstruction, HiddenText, LogicalPos, Paragraph, Section,
+    StoryRef, TypedField,
 };
 
 /// Word's own words.
@@ -319,13 +319,12 @@ pub struct StyledTexts {
     chapters: Vec<(u8, StyledList)>,
 }
 
-/// The levels of the headings the chapters of `doc` begin with, in the sections
+/// The levels of the headings the chapters begin with, in those of `sections`
 /// that count their pages in chapters.
-fn chapter_levels(doc: &DocumentTree) -> Vec<u8> {
-    let ends = doc.blocks.iter().filter_map(Block::as_paragraph);
-    let ends = ends.filter_map(|p| Some(p.section_end.as_ref()?.page_num));
-    let all = ends.chain([doc.body_section.page_num]);
-    let levels = all.filter_map(|n| Some(n.chapter?.level));
+fn chapter_levels(sections: &[Section]) -> Vec<u8> {
+    let levels = sections
+        .iter()
+        .filter_map(|s| Some(s.page_num.chapter?.level));
     let mut out: Vec<u8> = levels.filter(|n| (1..=9).contains(n)).collect();
     crate::sort::natural(&mut out);
     out.dedup();
@@ -357,9 +356,9 @@ fn band_codes(doc: &DocumentTree) -> Vec<StyleRef> {
 }
 
 impl StyledTexts {
-    /// `None` when no page of `doc` asks for any.
-    pub fn of_pages(doc: &DocumentTree) -> Option<Self> {
-        let chapters = chapter_levels(doc).into_iter().filter_map(|level| {
+    /// `None` when no page of `doc`, whose `sections` they are, asks for any.
+    pub fn of_pages(doc: &DocumentTree, sections: &[Section]) -> Option<Self> {
+        let chapters = chapter_levels(sections).into_iter().filter_map(|level| {
             let style = level.to_string();
             let mut ids = StyleIds::named(doc, &style)?;
             /* A few words in its character half are no heading. */
@@ -395,6 +394,7 @@ impl StyledTexts {
     pub fn of_changed(
         &self,
         doc: &DocumentTree,
+        sections: &[Section],
         blocks_then: usize,
         (front, back): (usize, usize),
     ) -> Option<Self> {
@@ -406,8 +406,8 @@ impl StyledTexts {
             )
         };
         let levels = self.chapters.iter().map(|(level, _)| *level);
-        if self.codes.iter().any(far) || !levels.eq(chapter_levels(doc)) {
-            return Self::of_pages(doc);
+        if self.codes.iter().any(far) || !levels.eq(chapter_levels(sections)) {
+            return Self::of_pages(doc, sections);
         }
         let now = doc.blocks.len();
         let front = front.min(blocks_then).min(now);

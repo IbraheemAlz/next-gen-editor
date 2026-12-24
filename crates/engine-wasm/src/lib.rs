@@ -15030,7 +15030,6 @@ impl Engine {
         let sctx = StyleContext::of(&doc).with_note_markers(note_markers);
         let mut cache = self.layout_cache.borrow_mut();
 
-        let sections = doc.effective_sections();
         /* Phase 6 — every laid-out paragraph carries a flat
         `source_paragraph_id` indexing into the per-document paragraph
         text table the PDF `/ToUnicode` builder consumes. The id is the
@@ -15104,9 +15103,10 @@ impl Engine {
         needs the FINAL page total; a culled build would resolve it
         against a partial count. Force full layout for such documents
         (Word paginates fully for its page counts too). */
+        let sections = doc.effective_sections();
         let asked = match &reuse {
             Some(r) => r.asked(),
-            None => page_texts::Asked::of(&doc, None),
+            None => page_texts::Asked::of(&doc, &sections, None),
         };
         let cull_budget = if asked.needs_every_page() {
             None
