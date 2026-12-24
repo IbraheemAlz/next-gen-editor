@@ -21,6 +21,14 @@ pub(crate) fn assert_survives_a_save(document: &DocumentTree) -> DocumentTree {
     after
         .char_styles
         .retain(|id, _| document.char_styles.contains_key(id));
+    /* It adds the lines over the notes too, and the settings name them. */
+    let (was, is) = (&document.settings, &mut after.settings);
+    for (was, is) in [
+        (&was.footnote_separators, &mut is.footnote_separators),
+        (&was.endnote_separators, &mut is.endnote_separators),
+    ] {
+        is.named.clone_from(&was.named);
+    }
     assert_same(document, &after);
     after
 }

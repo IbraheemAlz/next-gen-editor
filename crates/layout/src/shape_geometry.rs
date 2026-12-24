@@ -43,6 +43,15 @@ pub struct OutlinePath {
     pub stroke: bool,
 }
 
+impl OutlinePath {
+    /// Whether there is anything to fill, to cut a picture to or to throw a
+    /// shadow: one line from here to there has no inside, whatever the style
+    /// fills shapes with.
+    pub fn has_inside(&self) -> bool {
+        self.fill != PathFill::None && self.path.segs().len() > 2
+    }
+}
+
 /// A shape's outline at one size.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Outline {

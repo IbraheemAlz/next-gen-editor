@@ -57,7 +57,7 @@ async function expectDrawn(page: Page, colours: number[][]): Promise<void> {
 }
 
 test('a chart with other numbers stands at the caret, and in the file', async ({ page }) => {
-    test.setTimeout(90_000);
+    test.slow();
     await boot(page);
     await begin(page, 'Column chart');
     await expect(cell(page, 'Series 1, Category 1')).toHaveValue('4.3');
@@ -96,7 +96,7 @@ test('a chart with other numbers stands at the caret, and in the file', async ({
 });
 
 test('"Edit Data…" goes on with it at once', async ({ page }) => {
-    test.setTimeout(90_000);
+    test.slow();
     await boot(page);
     await begin(page, 'Line chart');
     /* By keyboard alone. */
@@ -117,7 +117,7 @@ test('"Edit Data…" goes on with it at once', async ({ page }) => {
 test('slices have an example of their own, typed numbers stay, Cancel leaves nothing', async ({
     page,
 }) => {
-    test.setTimeout(90_000);
+    test.slow();
     await boot(page);
     await begin(page, 'Pie chart');
     const kind = dialog(page).getByLabel('Chart type', { exact: true });
@@ -149,7 +149,7 @@ test('slices have an example of their own, typed numbers stay, Cancel leaves not
 });
 
 test('with Track Changes on it is rejected without a trace', async ({ page }) => {
-    test.setTimeout(90_000);
+    test.slow();
     await boot(page);
     await (await ribbonTool(page, 'Review', 'Track changes')).click();
     await begin(page, 'Doughnut chart');
@@ -167,7 +167,7 @@ test('with Track Changes on it is rejected without a trace', async ({ page }) =>
 });
 
 test('in the Arabic interface its words are Arabic', async ({ page }) => {
-    test.setTimeout(90_000);
+    test.slow();
     await page.addInitScript(() => localStorage.setItem('nge.language', 'ar'));
     await boot(page);
     await page.locator('textarea[data-nge-hidden-input]').focus();

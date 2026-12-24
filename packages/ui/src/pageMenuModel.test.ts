@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { pageMenu, type PagePlace } from './pageMenuModel';
+import { noteKind, pageMenu, type PagePlace } from './pageMenuModel';
 
 const rows = (at: PagePlace) => pageMenu(at).map((group) => group.join(' '));
 const CLIPBOARD = 'cut copy paste paste-text';
@@ -50,10 +50,20 @@ describe('pageMenu', () => {
     });
 
     it('goes into the note of a reference, the band under the pointer, and out of the part one is in', () => {
-        expect(rows({ note: true, table: true }).slice(2)).toEqual(['go-to-note', 'table']);
+        expect(rows({ note: 'Endnote', table: true }).slice(2)).toEqual([
+            'go-to-note convert-note',
+            'table',
+        ]);
         expect(rows({ band: 'Header' }).at(-1)).toBe('edit-band');
         expect(rows({ band: 'Header', story: 'Header' }).at(-1)).toBe('close-story');
         expect(rows({ band: 'Footer', story: 'Header' }).at(-1)).toBe('edit-band close-story');
         expect(rows({ story: 'Footnote', object: 'picture' }).at(-1)).toBe('close-story');
+        expect(rows({ story: 'Footnote' }).at(-1)).toBe('convert-note close-story');
+    });
+
+    it('knows the kind of the note one is at or in', () => {
+        expect(noteKind({ note: 'Endnote' })).toBe('Endnote');
+        expect(noteKind({ story: 'Footnote' })).toBe('Footnote');
+        expect(noteKind({ story: 'Header' })).toBeUndefined();
     });
 });

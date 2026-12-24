@@ -28,6 +28,7 @@ pub mod error;
 mod external_picture_tests;
 mod gone_parts;
 mod media_plan;
+mod moved_notes;
 pub mod new_shape;
 #[cfg(test)]
 mod new_shape_tests;

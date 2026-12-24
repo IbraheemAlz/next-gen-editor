@@ -934,6 +934,13 @@ command_meta! {
     GetTableFrames { .. } => M::QUERY ; (),
     MoveTableLine { .. } => M::FORMAT.journal_resolved().protection(P::Recorded).reach(R::Table) ; (),
     SelectTableLines { .. } => M::SELECT.no_reveal().stored() ; (),
+    // Issue #1345 - ApplyFormatting, over the live selection.
+    ApplyFormattingPatches { .. } => M::FORMAT.protection(P::Formatting).reach(R::Characters).journal_named() ; (patches: T::Nested),
+    // Issue #1340 - about notes, not about the text the caret is in: the
+    // handler asks the locks at each reference.
+    ConvertNotes { .. } => M::EDIT.protection(P::Recorded) ; (),
+    // Issue #1240 - rows are recorded, paragraphs refused, in review mode.
+    MoveParagraphs { .. } => M::EDIT.protection(P::Recorded).reach(R::Paragraphs) ; (),
 }
 
 impl CommandKind {
@@ -1260,7 +1267,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 207;
+    const EXPECTED_VARIANT_COUNT: usize = 210;
 
     #[test]
     fn command_meta_is_exhaustive() {
@@ -1507,6 +1514,7 @@ mod tests {
                 K::SetHeadingNumbers,
                 K::ProtectDocument,
                 K::SetNoteNumbering,
+                K::ConvertNotes,
             ],
             "`.reach(..)`, or a line here"
         );
@@ -1624,7 +1632,14 @@ mod tests {
             .copied()
             .filter(|k| k.meta().journal == JournalForm::Named)
             .collect();
-        assert_eq!(named, [K::ApplyFormatting, K::ModifyStyle]);
+        assert_eq!(
+            named,
+            [
+                K::ApplyFormatting,
+                K::ModifyStyle,
+                K::ApplyFormattingPatches
+            ]
+        );
         let restore = K::RestoreSelection.meta();
         assert_eq!(restore.journal, JournalForm::AsSent);
         assert!(restore.logged && restore.moves_selection && !restore.mutates_doc);
