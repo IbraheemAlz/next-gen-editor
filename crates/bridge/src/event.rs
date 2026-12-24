@@ -2172,7 +2172,18 @@ pub enum SpokenPart {
     /// of the interface.
     Words { text: String },
     /// Text of the document, said as it stands and in its own language.
-    Text { text: String },
+    Text {
+        text: String,
+        /// Issue #1362 — as [`A11yRun::languages`].
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[tsify(optional)]
+        languages: Vec<String>,
+        /// Issue #1362 — the text of the part in front goes on, in another
+        /// language: nothing is said between the two.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[tsify(optional)]
+        goes_on: bool,
+    },
 }
 
 /// Sprint 10 — lightweight wire shape for the page geometry of the
@@ -3176,6 +3187,12 @@ pub struct A11yRun {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[tsify(optional)]
     pub comments: Vec<String>,
+    /// Issue #1362 — the languages of the text its letters do not tell
+    /// (`fr-FR` of Latin ones, `fa-IR` of Arabic ones), as language tags, one
+    /// for a kind of letters at most. Of an object: of its name. Additive.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[tsify(optional)]
+    pub languages: Vec<String>,
 }
 
 /// Issue #892 — where a link in the accessibility mirror leads. Only what the
@@ -3831,6 +3848,7 @@ mod a11y_note_wire_tests {
             link: None,
             change: None,
             comments: Vec::new(),
+            languages: Vec::new(),
         }
     }
 

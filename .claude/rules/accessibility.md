@@ -26,9 +26,11 @@ paths:
   A key reads its own blocks: `threads_go_on` says when a thread somewhere else reads anew (an answer, "resolved").
 - **A table in a cell is a node of its cell (#198),** as deep as tables are laid out; `A11yRow::header` (the rows Word
   repeats) makes `<th scope="col">`.
-- **Which language a text is in is told by its letters (#1324, `ts/src/a11y/text-language.ts`),** never by `w:lang`, which is
-  wrong in many files. A name the interface gives (a footnote's mark, a picture's alt text) goes through `say`, which puts
-  the language beside it.
+- **Which language a text is in is told by its letters (#1324, `ts/src/a11y/text-language.ts`),** and by `w:lang` only where
+  that names another language of the same letters, French or Persian (#1362): `text_language::beyond_letters` sends it
+  (`A11yRun::languages`, `SpokenPart::Text::languages`), so English and Arabic cost nothing. A file is often wrong about the
+  letters of the other kind. A name (a footnote's mark, a picture's alt text) goes through `say`, which puts the language
+  beside it. A line in two languages is two parts, the second `goes_on`: no pause between them.
 
 ## Rules that stood in CLAUDE.md until 2026-12-24
 
