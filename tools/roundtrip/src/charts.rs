@@ -10,22 +10,30 @@ use anyhow::{Context, Result, bail};
 use engine::{BlockPath, DocumentTree, LogicalPos};
 use format_docx::test_fixtures::{CHART_NAMES, CHART_TEXTS, charts_docx};
 
-/// The paragraphs of `charts.docx`: text, three rows of two charts, text.
+/// The paragraphs of `charts.docx`: text, the charts two in a row, text.
 pub(crate) fn texts() -> Vec<String> {
-    let row = "\u{FFFC}\u{FFFC}".to_string();
     let [first, last] = CHART_TEXTS.map(str::to_string);
-    vec![first, row.clone(), row.clone(), row, last]
+    let mut all = vec!["\u{FFFC}\u{FFFC}".to_string(); CHART_NAMES.len() / 2 + 2];
+    all[0] = first;
+    all[CHART_NAMES.len() / 2 + 1] = last;
+    all
 }
 
-/// What the document's charts are called, in part-name order.
+/// What the document's charts are called, in document order (their
+/// paragraphs are body paragraphs).
 fn names(doc: &DocumentTree) -> Vec<String> {
-    let mut parts = std::collections::BTreeSet::new();
-    doc.chart_parts(&mut parts);
-    parts
-        .iter()
-        .map(|p| match doc.charts.as_ref().and_then(|c| c.get(p)) {
-            Some(spec) => spec.description(),
-            None => format!("{p} was not read"),
+    let paragraphs = doc.blocks.iter().filter_map(|b| match b {
+        engine::Block::Paragraph(p) => Some(p),
+        engine::Block::Table(_) => None,
+    });
+    paragraphs
+        .flat_map(|p| &p.inline_objects)
+        .filter_map(|io| {
+            let part = io.kind.chart_part()?;
+            Some(match doc.chart_of(&io.kind) {
+                Some(spec) => spec.description(),
+                None => format!("{part} was not read"),
+            })
         })
         .collect()
 }
@@ -36,8 +44,16 @@ fn sorted(docx: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
     Ok(all)
 }
 
-/// Both save paths of `doc` hold the source's entries byte for byte, once
-/// `typed` is taken out of the main part.
+/// What `got` holds beside `source`, when everything of `source` is still
+/// there around it.
+fn insertion<'a>(source: &[u8], got: &'a [u8]) -> Option<&'a [u8]> {
+    let head = source.iter().zip(got).take_while(|(a, b)| a == b).count();
+    let tail = &source[head..];
+    (got.len() >= source.len() && got.ends_with(tail)).then(|| &got[head..got.len() - tail.len()])
+}
+
+/// Both save paths of `doc` hold the source's entries byte for byte; the main
+/// part of an edited document holds one insertion with `typed` in it.
 fn check_saves(
     step: &str,
     archive: &format_docx::DocxArchive,
@@ -59,14 +75,12 @@ fn check_saves(
             );
         }
         for ((name, got), (want_name, want)) in saved.iter().zip(source) {
-            let main = name == "word/document.xml";
-            let got = String::from_utf8_lossy(got);
-            let got = if main && !typed.is_empty() {
-                got.replacen(typed, "", 1)
+            let kept = if name == "word/document.xml" && !typed.is_empty() {
+                insertion(want, got).is_some_and(|i| String::from_utf8_lossy(i).contains(typed))
             } else {
-                got.into_owned()
+                got == want
             };
-            if name != want_name || got.as_bytes() != want.as_slice() {
+            if name != want_name || !kept {
                 bail!("{step} {path}: {name} changed");
             }
         }
@@ -93,12 +107,14 @@ pub(crate) fn run_charts_roundtrip() -> Result<()> {
     check_saves("step 205", &archive, &archive.document, &source, "")?;
     println!("[roundtrip] step 205 OK — ten charts read; a zero-edit save is byte-identical");
 
-    /* Before the first chart's paragraph, and right behind a chart. */
-    for (block, offset) in [(0, 0), (4, 0)] {
-        let edited = archive
-            .document
-            .insert_text(LogicalPos::new(BlockPath::top(block), offset), "Typed ");
-        check_saves("step 206", &archive, &edited, &source, "Typed ")?;
+    /* Above the charts, below them, and between the two of one line. */
+    let object = '\u{FFFC}'.len_utf8() as u32;
+    for (block, offset) in [(0, 0), (CHART_NAMES.len() / 2 + 1, 0), (1, object)] {
+        let edited = archive.document.insert_text(
+            LogicalPos::new(BlockPath::top(block as u32), offset),
+            "Typed",
+        );
+        check_saves("step 206", &archive, &edited, &source, "Typed")?;
     }
     println!("[roundtrip] step 206 OK — typing beside charts is a pure insertion");
 

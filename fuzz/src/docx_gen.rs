@@ -1126,7 +1126,7 @@ fn gen_chart_part(u: &mut Unstructured) -> Vec<u8> {
     );
     let mut series = String::new();
     for i in 0..u.int_in_range(0u8..=5).unwrap_or(1) {
-        let mut points = |tag: &str, u: &mut Unstructured| {
+        let points = |tag: &str, u: &mut Unstructured| {
             let count = attr_num(u, 12);
             let pts: String = (0..u.int_in_range(0u8..=8).unwrap_or(2))
                 .map(|_| {
