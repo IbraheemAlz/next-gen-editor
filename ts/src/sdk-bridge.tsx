@@ -34,6 +34,7 @@ import {
     focusEditorInput,
     LinkCard,
     NavigationPane,
+    NoteTip,
     OpenWarningsBanner,
     PageMenu,
     RecoveryBanner,
@@ -168,6 +169,8 @@ export const SdkShelf: Component<SdkShelfProps> = (props) => {
                 />
                 {/* Issue #846 - what a clicked link leads to. */}
                 <LinkCard />
+                {/* Issue #133 - the note of the number the pointer rests on. */}
+                <NoteTip />
                 <DevHud pollMs={1000} />
                 <Show when={!props.startFailed?.()}>
                     <TrapOverlay />

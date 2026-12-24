@@ -36,14 +36,25 @@ fn marker_of(node: &A11yNode) -> Option<&str> {
     }
 }
 
-/// Issue #892 — where `link` leads, as the mirror tells it.
+/// Issue #892 — where `link` leads, as the mirror tells it, and the document's
+/// own tip for it (issue #1092; every run of the link carries it, so no more
+/// of it than of a name).
 pub(crate) fn a11y_link(link: &engine::ParagraphLink) -> bridge::A11yLink {
+    let tip = link.tooltip.as_deref().map(str::trim);
+    let tip = tip.filter(|t| !t.is_empty()).map(crate::a11y_review::told_name);
     match link.address.strip_prefix('#') {
-        Some(name) => bridge::A11yLink::Place { name: name.into() },
+        Some(name) => bridge::A11yLink::Place {
+            name: name.into(),
+            tip,
+        },
         None => match engine::openable_url(&link.address) {
-            Some(url) => bridge::A11yLink::Url { url: url.into() },
+            Some(url) => bridge::A11yLink::Url {
+                url: url.into(),
+                tip,
+            },
             None => bridge::A11yLink::Blocked {
                 address: link.address.clone(),
+                tip,
             },
         },
     }

@@ -1,0 +1,22 @@
+/* NoteTip — sibling stylesheet (issue #133). */
+
+.nge-notetip {
+    position: absolute;
+    z-index: var(--nge-z-overlay);
+    width: max-content;
+    max-width: 420px;
+    /* A long note is cut by the engine; its paragraphs keep their lines. */
+    max-height: 40vh;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    white-space: pre-line;
+    padding: var(--nge-space-1) var(--nge-space-2);
+    border: 1px solid var(--nge-color-border);
+    border-radius: var(--nge-radius-md);
+    background: var(--nge-color-bg);
+    box-shadow: var(--nge-shadow-md);
+    color: var(--nge-color-text);
+    font: 400 var(--nge-font-size-sm)/1.4 var(--nge-font-ui);
+    /* The text under it stays the pointer's. */
+    pointer-events: none;
+}

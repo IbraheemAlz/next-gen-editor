@@ -604,12 +604,18 @@ Reference: Word for the web, measured 2026-12-24 (issues #846 / #149).
 
 `[INVARIANT]` Text typed at the start or the end of a link is **outside** it and does not look like one, also right after Insert; text typed inside is part of it. Word joins text typed at the END to the link. This difference is deliberate: Google Docs does what this editor always did.
 
+### XI.2a — An address that is typed (issue #893)
+
+- `https://…`, `www.…` and `name@example.com` become links while one types: at the space or Enter behind them, or at once with a sign that cannot go on with the address (a closing bracket, a quotation mark, a comma behind a mail address). `www.example.com` leads to `https://www.example.com`; `example.com` alone stays text. Measured in Word for the web, 2026-12-24 (#1092): the same, at the space or Enter only.
+- The signs of the sentence around it (`( ) , ; : ! ? .` and quotation marks) stay outside the link. Measured, 2026-12-24.
+- The first Ctrl+Z takes only the link; the text and the space stay. Measured, 2026-12-24.
+
 ### XI.3 — The card and following it
 
-- A plain click on a link places the caret and shows a card under it: where it leads, the full stored address, Copy, Edit, Remove. A character that reorders the text around it is spelled out in the address (`%E2%80%AE`), so one address cannot be drawn as another. Escape, typing or a click elsewhere hides it. Nothing is fetched for it, not even the page's title.
-- Ctrl/Cmd+click follows the link. An address opens in a new tab (`noopener,noreferrer`), never in the editor's own. A place in the document takes the caret there and scrolls to it, also on a page that is not laid out yet. While the key is held the pointer over a link that can be followed is a hand.
-- Alt+Enter follows the link the caret is in (issue #891: Google Docs' key, Word for the web's is not measured). On a link that leads nowhere it shows the card, which says why; outside a link it does nothing.
-- A pointer that rests on a link for half a second gets a tip: the document's own tip for it, where it leads in full, and how to follow it. A key, a press, a scroll or leaving the link takes it away.
+- A plain click on a link places the caret and shows a card under it: where it leads, what the document itself says about it (its ScreenTip), the full stored address, Copy, Edit, Remove. A character that reorders the text around it is spelled out in the address (`%E2%80%AE`), so one address cannot be drawn as another. Escape, typing or a click elsewhere hides it. Nothing is fetched for it, not even the page's title.
+- Ctrl/Cmd+click follows the link. An address opens in a new tab (`noopener,noreferrer`), never in the editor's own. A place in the document takes the caret there and shows it near the top of the view (§X.4), also on a page that is not laid out yet. While the key is held the pointer over a link that can be followed is a hand.
+- Alt+Enter follows the link the caret is in (issue #891: Google Docs' key; in Word for the web it does nothing, measured 2026-12-24). On a link that leads nowhere it shows the card, which says why; outside a link it does nothing.
+- No tip comes up over a link, however long the pointer rests there: neither in Word for the web nor in Google Docs, not even the document's own (measured 2026-12-24, #1092). The card has it, and a screen reader hears it at the link. Over the number of a note there is one: the note's text (#133).
 - An address from a file that no editor opens (`javascript:`, `file:`, a relative path) is shown in full and stays closed. The exported PDF makes no such address clickable either.
 - Remove keeps the text and takes the link's look off.
 - A picture, a shape or a chart with a link of its own is followed the same way (issue #894); its card stands at the frame while it is selected. Of a linked picture inside linked text the text's link counts.

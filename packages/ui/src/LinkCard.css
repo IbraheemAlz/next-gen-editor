@@ -49,6 +49,15 @@
     outline-offset: 1px;
 }
 
+/* The document's own words about the link: as much of them as it likes. */
+.nge-linkcard__tip {
+    max-height: 30vh;
+    overflow-y: auto;
+    overflow-wrap: anywhere;
+    white-space: pre-line;
+    font-size: var(--nge-font-size-sm);
+}
+
 /* The address is there to be checked before following it: it may wrap, it is
  * never cut. */
 .nge-linkcard__address {
