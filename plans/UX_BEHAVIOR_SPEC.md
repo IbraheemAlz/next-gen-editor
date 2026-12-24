@@ -213,6 +213,8 @@ E.g., anchor in body paragraph 0, caret in cell(1, 2). **The selection snaps to 
 
 A drag whose start AND end both fall inside the same table renders as a **rectangular block of cells** (`SelectionKind::TableCells`), not a linear text range. The selection covers every cell whose row ∈ [from_row, to_row] AND col ∈ [from_col, to_col]. `[DONE]` (Phase 5 PR 4.4).
 
+A selected cell is highlighted whole, from border to border on every page it stands on, so an empty one shows that it is selected and no white is left between two (issue #1130, `CellBoxes`; the box a click resolves by). `[DONE]`
+
 **Linear vs cell selection switchover** — currently determined by `derive_selection_kind` on every selection mutation. The kind is sticky once set; a drag that starts cell-rectangular stays cell-rectangular even if the cursor briefly exits the table. `[DONE]`
 
 ### IV.5 — Selection across page boundaries

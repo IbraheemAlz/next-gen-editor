@@ -2908,11 +2908,11 @@ fn row_inserted(
     }
 }
 
-/// Build cell-rectangular highlight rects for `TableCells` selection
-/// — one rect per spanned cell, the union of every line band that
-/// belongs to a paragraph inside that cell. Issue #484 — the rectangle is
-/// in GRID columns: a cell is in it when its row is and its grid columns
-/// (`table`, the selected table) reach into the rectangle's.
+/// The highlight of a `TableCells` selection: every cell of the rectangle
+/// whole, as Word shows it, so a selected cell without text shows too.
+/// Issue #484 — the rectangle is in GRID columns: a cell is in it when its
+/// row is and its grid columns (`table`, the selected table) reach into the
+/// rectangle's.
 fn table_cell_rects(
     geom: &[LineGeom],
     table: &engine::Table,
@@ -2922,8 +2922,10 @@ fn table_cell_rects(
     to_row: u32,
     to_col: u32,
 ) -> Vec<BridgeRect> {
-    use std::collections::HashMap;
-    let mut by_cell: HashMap<(u32, u32), BridgeRect> = HashMap::new();
+    let is_cell = |step: &&BridgePathStep| matches!(step, BridgePathStep::Cell { .. });
+    let depth = table_path.steps.iter().filter(is_cell).count();
+    let mut cells = CellBoxes::default();
+    let mut rects = Vec::new();
     for line in geom {
         let Some((r, c)) = cell_of(&line.path, table_path) else {
             continue;
@@ -2934,35 +2936,32 @@ fn table_cell_rects(
         if r < from_row || r > to_row || region.right < from_col || region.left > to_col {
             continue;
         }
-        let line_rect = BridgeRect {
-            x: line.start_x,
-            y: line.y_top,
-            w: line
-                .runs
-                .iter()
-                .map(|run_g| {
-                    run_g.slots.iter().map(|s| s.x).fold(line.start_x, f32::max) - line.start_x
-                })
-                .fold(0.0_f32, f32::max),
-            h: line.height,
-        };
-        by_cell
-            .entry((r, c))
-            .and_modify(|r| {
-                let x0 = r.x.min(line_rect.x);
-                let y0 = r.y.min(line_rect.y);
-                let x1 = (r.x + r.w).max(line_rect.x + line_rect.w);
-                let y1 = (r.y + r.h).max(line_rect.y + line_rect.h);
-                *r = BridgeRect {
-                    x: x0,
-                    y: y0,
-                    w: x1 - x0,
-                    h: y1 - y0,
-                };
-            })
-            .or_insert(line_rect);
+        rects.extend(cells.first_of(line, depth));
     }
-    by_cell.into_values().collect()
+    rects
+}
+
+/// The boxes of cells for a highlight, each once: every line of a cell names
+/// the cell's box, and a cell cut by a page has one on each page.
+#[derive(Default)]
+struct CellBoxes(std::collections::HashSet<[i32; 4]>);
+
+impl CellBoxes {
+    /// The box of the cell `line` stands in, `depth` tables deep, unless an
+    /// earlier line gave it. Whole pixels, or the edge two selected cells
+    /// share would show as a line.
+    fn first_of(&mut self, line: &LineGeom, depth: usize) -> Option<BridgeRect> {
+        let cell = line.cells.get(depth)?;
+        let [x0, y0, x1, y1] = [cell.x0, cell.y0, cell.x1, cell.y1].map(f32::round);
+        self.0
+            .insert([x0, y0, x1, y1].map(|v| v as i32))
+            .then_some(BridgeRect {
+                x: x0,
+                y: y0,
+                w: x1 - x0,
+                h: y1 - y0,
+            })
+    }
 }
 
 /// Issue #615 — a selection's `(anchor, caret)` snapped to whole rows of
@@ -10052,26 +10051,27 @@ fn selection_rects_geom(
     /* Cross-container selection (Backlog table-trap bug; issue #615). A
     linear range that brackets a table (body text before it to body text
     after it), or ENTERS one from outside (the selection snaps to its
-    whole rows, `snap_selection_ends`), shades the cells it covers whole —
-    not just the text-spans inside each cell, which would otherwise look
-    like fragmented strips with white gutters (and nothing at all for an
-    empty cell). A line inside a cell of a table that does not hold BOTH
-    ends of the range, and that the range covers from its start to its
-    end, paints a cell-full-width rect (`hit_left .. hit_left +
-    hit_width`); every other line clips against its text-spans (a range
-    inside one cell, or across the cells of one table, is unchanged).
-    Each line still emits its own rect, so the highlight tracks line
-    wraps and spans pages. */
-    let in_crossed_table = |path: &BridgeBlockPath| {
-        path.steps.iter().enumerate().any(|(p, step)| {
-            matches!(step, BridgePathStep::Cell { .. }) && {
+    whole rows, `snap_selection_ends`), shades the cells it covers whole,
+    their boxes and not the text in them: the outermost cell of a table
+    that does not hold BOTH ends of the range, for a line that the range
+    covers from its start to its end. Every other line clips against its
+    text-spans (a range inside one cell, or across the cells of one table,
+    is unchanged). */
+    let crossed_cell = |path: &BridgeBlockPath| {
+        let is_cell =
+            |(_, step): &(usize, &BridgePathStep)| matches!(step, BridgePathStep::Cell { .. });
+        path.steps
+            .iter()
+            .enumerate()
+            .filter(is_cell)
+            .position(|(p, _)| {
                 let table = BridgeBlockPath {
                     steps: path.steps[..p].to_vec(),
                 };
                 !(table.is_ancestor_of(&start.path) && table.is_ancestor_of(&end.path))
-            }
-        })
+            })
     };
+    let mut cells = CellBoxes::default();
     let mut rects: Vec<BridgeRect> = Vec::new();
     for line in geom {
         /* Skip lines whose paragraph sits before start or after end in
@@ -10083,13 +10083,8 @@ fn selection_rects_geom(
         }
         let whole_line = (cmp_start == Ordering::Greater || start.offset <= line.start_byte)
             && (cmp_end == Ordering::Less || end.offset >= line.end_byte);
-        if whole_line && in_crossed_table(&line.path) {
-            rects.push(BridgeRect {
-                x: line.hit_left,
-                y: line.y_top,
-                w: line.hit_width,
-                h: line.height,
-            });
+        if whole_line && let Some(depth) = crossed_cell(&line.path) {
+            rects.extend(cells.first_of(line, depth));
             continue;
         }
         let lo = if cmp_start == Ordering::Equal {
@@ -37250,6 +37245,10 @@ mod nested_table_tests;
 /// drags inside tables nested in table cells.
 #[cfg(test)]
 mod nested_table_hit_tests;
+
+/// Selected cells are highlighted whole.
+#[cfg(test)]
+mod cell_highlight_tests;
 
 /// Issue #776 — Backspace takes one combining mark at a time, in every
 /// story and in review mode.
