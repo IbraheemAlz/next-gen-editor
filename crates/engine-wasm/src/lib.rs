@@ -1201,7 +1201,7 @@ enum StoryHistory {
     Sections(Vec<engine::Section>),
     /// A text box: the tree, which shares its blocks with the undo stack's
     /// (issue #787).
-    Tree(DocumentTree),
+    Tree(Box<DocumentTree>),
 }
 
 /// `real` with the edited story `at` holding `blocks`, dirty for the
@@ -12141,7 +12141,9 @@ impl Engine {
             StoryTarget::Header { .. } | StoryTarget::Footer { .. } => Some(
                 StoryHistory::Sections(self.with_cached_sections(<[engine::Section]>::to_vec)),
             ),
-            StoryTarget::TextBox { .. } => Some(StoryHistory::Tree(self.undo.current().clone())),
+            StoryTarget::TextBox { .. } => {
+                Some(StoryHistory::Tree(Box::new(self.undo.current().clone())))
+            }
             StoryTarget::Body | StoryTarget::Note { .. } => None,
         }
     }
