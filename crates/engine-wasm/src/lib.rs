@@ -6085,7 +6085,7 @@ fn lay_out_band_blocks(
                     content_width,
                     sctx,
                     cuts,
-                    cache,
+                    &mut cache.bands,
                 );
                 /* Phase 2 audit (gap D.1) — propagate field overlays so
                 the paginator can re-evaluate PAGE / NUMPAGES per page.
@@ -7820,7 +7820,8 @@ fn layout_paragraph_cached(
 /// footer beside `cuts`. Each page shows its own, with its number in it, and
 /// every pass over the pages asks for all of them, once for each round in which
 /// the text settles beside a logo. What depends on the place on the page is in
-/// the cuts, so they are part of the key. A band is never hyphenated.
+/// the cuts, so they are part of the key. A band is never hyphenated, so its
+/// paragraphs are kept apart from the body's ([`LayoutCache::bands`]).
 #[allow(clippy::too_many_arguments)]
 fn band_paragraph_cached(
     para: &engine::Paragraph,
@@ -7836,7 +7837,7 @@ fn band_paragraph_cached(
     let key = paragraph_layout_key(para, cfg, scale, max_width, sctx);
     let key = text_box_fit::keyed(key, para, fonts, cfg, scale, sctx);
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    ("band", key).hash(&mut h);
+    key.hash(&mut h);
     for &layout::WrapCutout { x0, x1, y0, y1 } in cuts {
         [x0, x1, y0, y1].map(f32::to_bits).hash(&mut h);
     }
