@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { REPO_ROOT, ensureDevServer, ensureDevServerOrExit, probeServer } from './dev-server.mjs';
 import { devServerPort, devServerPorts } from './port.mjs';
 
@@ -15,6 +15,16 @@ async function freePort() {
     const { port } = s.address();
     await new Promise((r) => s.close(r));
     return port;
+}
+
+/** Is nothing listening on `port` now? */
+async function isFree(port) {
+    const s = createServer();
+    const listens = await new Promise((r) =>
+        s.once('error', () => r(false)).listen(port, 'localhost', () => r(true)),
+    );
+    if (listens) await new Promise((r) => s.close(r));
+    return listens;
 }
 
 const cleanups = [];
@@ -161,8 +171,17 @@ describe('ensureDevServer', () => {
     });
 
     describe('a derived port that is taken (issue #621)', () => {
-        const root = '/some/checkout/of-this-test';
-        const [first, second, third] = devServerPorts(root, {});
+        let root, first, second, third;
+        beforeEach(async () => {
+            /* A checkout whose ports are free: the servers of real ones run on
+               this machine, on ports derived the same way. */
+            for (let i = 0; ; i++) {
+                root = `/some/checkout/of-this-test-${i}`;
+                [first, second, third] = devServerPorts(root, {});
+                const free = await Promise.all([first, second, third].map(isFree));
+                if (free.every(Boolean)) break;
+            }
+        });
         const boot = (more = {}) =>
             ensureDevServer({
                 repoRoot: root,

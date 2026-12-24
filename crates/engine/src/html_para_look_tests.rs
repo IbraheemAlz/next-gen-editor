@@ -64,7 +64,7 @@ fn formatted() -> ParaProperties {
         line_height: Some(LineHeight::Exact { twips: 313 }),
         keep_next: Some(true),
         keep_lines: Some(true),
-        page_break_before: true,
+        page_break_before: Some(true),
         borders: Some(CellBorders {
             top: line(6, 1),
             left: line(12, 4),
@@ -174,6 +174,7 @@ fn with_a_style() -> (DocumentTree, Paragraph) {
     };
     para.indent.set_start(720);
     para.set_space_after(240);
+    para.page_break_before = Some(true);
     let style = ParagraphStyle {
         id: "Warning".into(),
         name: "Warning".into(),
@@ -188,7 +189,10 @@ fn with_a_style() -> (DocumentTree, Paragraph) {
         ..ParagraphStyle::default()
     };
     doc.styles.insert("Warning".into(), style);
-    let mut own = ParaProperties::default();
+    let mut own = ParaProperties {
+        page_break_before: Some(false),
+        ..ParaProperties::default()
+    };
     own.set_space_before(60);
     let p = Paragraph {
         style_id: Some("Warning".into()),

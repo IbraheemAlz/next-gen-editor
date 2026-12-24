@@ -26,8 +26,10 @@ use crate::{Block, BlockPath, DocumentTree, LogicalPos, PlacedAt, Reach, Resolve
 
 /// How the page shows tracked changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[repr(u8)]
 pub enum ReviewView {
     /// Insertions coloured, deletions struck, a bar beside each changed line.
+    /// The stored document itself, so the only one that is 0.
     #[default]
     AllMarkup,
     /// As if every change were accepted, a bar beside each changed line.

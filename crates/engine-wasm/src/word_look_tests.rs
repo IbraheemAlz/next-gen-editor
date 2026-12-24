@@ -3,6 +3,11 @@
 
 use super::*;
 
+#[path = "font_height_tests.rs"]
+mod font_height;
+#[path = "typography_tests.rs"]
+mod typography;
+
 fn block_on<F: std::future::Future>(fut: F) -> F::Output {
     use std::task::{Context, Poll, Waker};
     let mut cx = Context::from_waker(Waker::noop());
@@ -132,7 +137,13 @@ fn a_file_that_says_no_size_looks_and_reads_as_in_word() {
             10.0,
             10.0 * LINE,
         ),
-        (docx_with_styles(body, font), "Verdana", 10.0, 10.0 * LINE),
+        /* Verdana's own line, whoever draws it (#1288). */
+        (
+            docx_with_styles(body, font),
+            "Verdana",
+            10.0,
+            10.0 * 2489.0 / 2048.0,
+        ),
         (
             docx_with_body(body),
             "Calibri",

@@ -379,3 +379,44 @@ fn deleted_text_is_no_text_a_paragraph_keeps() {
     let long = "a".repeat(many.len());
     assert!(keeps_no_text(&deleted(&long, &many), 0));
 }
+
+/// Issue #1204 — a change that is rejected after the file was opened again
+/// leaves nothing of a style, or of the document's defaults, on the line as
+/// its own: a later change of the style reaches it.
+#[test]
+fn a_change_rejected_after_a_reopen_leaves_nothing_of_the_style() {
+    let styles = "<w:docDefaults><w:pPrDefault><w:pPr>\
+         <w:spacing w:after=\"160\" w:line=\"278\" w:lineRule=\"auto\"/></w:pPr></w:pPrDefault>\
+         </w:docDefaults><w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\">\
+         <w:name w:val=\"Normal\"/></w:style>\
+         <w:style w:type=\"paragraph\" w:styleId=\"Heading1\"><w:name w:val=\"heading 1\"/>\
+         <w:basedOn w:val=\"Normal\"/><w:pPr><w:spacing w:before=\"360\" w:after=\"80\"/>\
+         <w:ind w:left=\"720\"/></w:pPr></w:style>";
+    let lines = [
+        p("Plain."),
+        styled("<w:pStyle w:val=\"Heading1\"/>", "A heading."),
+        styled("<w:bidi/>", "\u{0646}\u{0635}"),
+    ];
+    let source = fixtures::docx_with_styles(&lines.concat(), styles);
+    let gaps = |before_pt, after_pt| Command::SetParagraphSpacing {
+        range: None,
+        before_pt,
+        after_pt,
+    };
+    let double = Command::SetLineSpacing {
+        range: None,
+        multiplier: 2.0,
+    };
+    let indent = Command::FormatSelection {
+        op: SelectionFormat::IndentMore,
+    };
+    let everywhere = [double, gaps(None, Some(0.0)), indent];
+    let every_line = (0..3).flat_map(|block| everywhere.iter().map(move |cmd| (block, cmd)));
+    let above_the_heading = gaps(Some(0.0), None);
+    for (block, cmd) in every_line.chain([(1, &above_the_heading)]) {
+        check(&source, &|e| {
+            caret(e, block, 1);
+            done(apply(e, cmd.clone()));
+        });
+    }
+}

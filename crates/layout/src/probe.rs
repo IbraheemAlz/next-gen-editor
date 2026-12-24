@@ -41,6 +41,8 @@ pub(crate) struct Probe<'c, 'a> {
     /// The last piece measured: `(from, to, lead, advance)`. The one that
     /// overflows a line opens the next one, which asks for it again.
     last: Cell<(usize, usize, Option<ScriptClass>, f32)>,
+    /// How wide a U+0020 is: by style span, and by the script it stands in.
+    spaces: RefCell<Vec<(SpaceKind, f32)>>,
     /// The last opening, and the start of the line it was measured for.
     opening: RefCell<Option<(usize, Rc<Opening>)>>,
     /// How many bytes the last opening took to overflow its line: the next
@@ -73,6 +75,8 @@ impl Opening {
         self.stops.partition_point(|&(_, width)| width <= room)
     }
 }
+
+type SpaceKind = (usize, ShapingDirection, Option<ScriptClass>);
 
 /// What the text is made of, ascending.
 struct Runs {
@@ -134,6 +138,7 @@ impl<'c, 'a> Probe<'c, 'a> {
             bidi: paragraph_bidi(cfg),
             runs: OnceCell::new(),
             last: Cell::new((0, 0, None, 0.0)),
+            spaces: RefCell::default(),
             opening: RefCell::new(None),
             pace: Cell::new(0),
             ink: Cell::new((0, 0, 0)),
@@ -190,6 +195,41 @@ impl<'c, 'a> Probe<'c, 'a> {
             .sum();
         self.last.set((piece.start, piece.end, lead, advance));
         advance
+    }
+
+    /// The advance of the U+0020s of `text[piece]` together, on a line that
+    /// starts at byte `line`: what justification changes.
+    pub(crate) fn spaces(&self, line: usize, piece: Range<usize>) -> f32 {
+        let cfg = self.cfg;
+        let runs = self.runs.get_or_init(|| Runs::of(cfg.text, &self.bidi));
+        let mut known = self.spaces.borrow_mut();
+        let mut wide = 0.0;
+        for (at, _) in cfg.text[piece.clone()].match_indices(' ') {
+            let at = piece.start + at;
+            let in_run = runs.order.partition_point(|(r, _)| r.end <= at);
+            let Some((run, direction)) = runs.order.get(in_run) else {
+                continue;
+            };
+            let span = cfg.spans.partition_point(|s| s.end as usize <= at);
+            let kind = (span, *direction, runs.around(run, line, at));
+            wide += match known.iter().find(|(k, _)| *k == kind) {
+                Some((_, width)) => *width,
+                None => {
+                    let width = measure_text(
+                        cfg.fonts,
+                        " ",
+                        at as u32,
+                        cfg.spans,
+                        kind.1,
+                        cfg.inline_objects,
+                        kind.2,
+                    );
+                    known.push((kind, width));
+                    width
+                }
+            };
+        }
+        wide
     }
 
     /// Issue #1160 — the beginning of `text[piece]` on a line that starts at

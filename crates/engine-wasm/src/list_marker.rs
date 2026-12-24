@@ -26,6 +26,15 @@ impl<'a> StyleContext<'a> {
         self.cascade
             .marker_style(run_base, para, self.list_level(para))
     }
+
+    /// Issue #1288 — the symbol font the number in front of `para` is a letter
+    /// of. Its look leaves that font out, for the text is read through the
+    /// font's table already; the line is as high as in it all the same.
+    pub(crate) fn marker_symbol_font(&self, para: &engine::Paragraph) -> Option<&'static str> {
+        let font = self.list_level(para)?.marker_font.as_deref()?;
+        text_pipeline::SymbolFont::of_family(font)?;
+        text_pipeline::published_family(font, text_pipeline::ScriptClass::Latin)
+    }
 }
 
 /// What the layout gets of the number of `para`. `None` in front of a
@@ -54,6 +63,7 @@ pub(crate) fn list_marker(
         spans,
         suffix: level.map(|l| l.suffix).unwrap_or_default(),
         align: level.map(|l| l.align).unwrap_or_default(),
+        lines_of: sctx.marker_symbol_font(para),
     })
 }
 

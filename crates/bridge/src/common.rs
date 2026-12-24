@@ -358,6 +358,11 @@ pub struct ImageRect {
     /// until its text can turn (#166), no turn.
     #[serde(default)]
     pub text_box: bool,
+    /// Issue #1304 — how it is painted; absent for what
+    /// `Command::SetShapeLook` cannot paint: a picture, a chart, a group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub look: Option<crate::ShapeLook>,
 }
 
 /// Issue #853 — how a picture sits in its frame (`<a:srcRect>`, `<a:xfrm rot
@@ -659,7 +664,10 @@ pub struct PaperSize {
 
 /// Paragraph text alignment (Backlog #9). `Start` / `End` are
 /// writing-direction-relative — they resolve against the paragraph's base
-/// direction at layout time; `Center` and `Justify` are absolute. Serializes
+/// direction at layout time; `Center` and `Justify` are absolute. `Left` and
+/// `Right` are the sides of the page, what the tools mean (issue #1200): each
+/// paragraph's own direction decides whether one is its start or its end, so
+/// one command puts Arabic and English paragraphs on the same side. Serializes
 /// as the bare variant string (`"Start"`, `"Center"`, …).
 #[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
@@ -668,6 +676,8 @@ pub enum Alignment {
     End,
     Center,
     Justify,
+    Left,
+    Right,
 }
 
 /// Unicode script, reported when a glyph needs a font the engine lacks.
@@ -906,8 +916,14 @@ pub struct ControlState {
     pub block: bool,
     /// The content is the placeholder.
     pub placeholder: bool,
-    /// The content cannot be edited.
+    /// The content cannot be edited: by the control's own lock, or by that of
+    /// a control around it.
     pub content_locked: bool,
+    /// Issue #1045 — neither can the table the selection is in: such a
+    /// control is around the table.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[tsify(optional)]
+    pub table_locked: bool,
     /// The control cannot be deleted.
     pub control_locked: bool,
     pub appearance: ControlAppearance,

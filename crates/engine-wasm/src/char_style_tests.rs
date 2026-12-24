@@ -461,9 +461,10 @@ fn a_heading_on_part_of_a_paragraph_formats_that_text() {
         (Some("Heading1"), None)
     );
 
-    /* A style without a character half is the paragraph's. */
+    /* A style without a character half is the paragraph's; the default one
+    needs no name. */
     paragraph_style(&mut e, "Normal");
-    assert_eq!(paragraph(&e, 0).style_id.as_deref(), Some("Normal"));
+    assert_eq!(paragraph(&e, 0).style_id, None);
 }
 
 /// `ModifyStyle` on a character style: its runs show the new definition; the

@@ -24,15 +24,22 @@ fn sect(columns: &str, bidi: &str) -> String {
 /// A line for each of `notes` that refers to it, `more` lines, and the notes
 /// of so many words.
 fn docx(columns: &str, bidi: &str, notes: &[usize], more: usize) -> Vec<u8> {
-    let line = |refer: &str| format!("<w:p><w:r><w:t>line</w:t></w:r>{refer}</w:p>");
-    let mut body = String::new();
+    let first: Vec<_> = notes.iter().copied().enumerate().collect();
+    noted(columns, bidi, &first, notes.len() + more)
+}
+
+/// `count` lines and `notes`: the line that refers to it, its words.
+fn noted(columns: &str, bidi: &str, notes: &[(usize, usize)], count: usize) -> Vec<u8> {
+    let mut refer = vec![String::new(); count];
     let mut part = note_separators("footnote", "");
-    for (id, words) in (1..).zip(notes) {
-        body += &line(&note_reference("footnote", id));
+    for (id, (line, words)) in (1..).zip(notes) {
+        refer[*line] = note_reference("footnote", id);
         part += &note_xml("footnote", id, "", &vec!["word"; *words].join(" "));
     }
-    body += &line("").repeat(more);
-    body += &sect(columns, bidi);
+    let lines = refer
+        .iter()
+        .map(|refer| format!("<w:p><w:r><w:t>line</w:t></w:r>{refer}</w:p>"));
+    let body = lines.collect::<String>() + &sect(columns, bidi);
     notes_docx(&body, &part, "", "", "")
 }
 
@@ -210,5 +217,64 @@ fn a_click_reaches_the_note_in_the_second_column() {
         assert!((caret.x - x).abs() < 12.0, "{} is not {x}", caret.x);
         let top = y + line as f32 * LINE;
         assert!((caret.y - top).abs() < 1.0, "{} is not {top}", caret.y);
+    }
+}
+
+/// Issue #1056 — the paragraphs in every column of a page, by their place in
+/// the document.
+fn columns(page: &PageBox) -> Vec<Vec<u32>> {
+    let mut found: Vec<(f32, Vec<u32>)> = Vec::new();
+    for block in &page.blocks {
+        let p = block.as_paragraph().expect("a paragraph");
+        let x = block.origin().x;
+        match found.iter_mut().find(|(at, _)| *at == x) {
+            Some((_, column)) => column.push(p.source_paragraph_id),
+            None => found.push((x, vec![p.source_paragraph_id])),
+        }
+    }
+    found.into_iter().map(|(_, column)| column).collect()
+}
+
+/// Issue #1056 — a note first met in the second column takes room from the
+/// first one too. A click and the screen's caret find the lines where they
+/// went.
+#[test]
+fn a_note_of_the_second_column_shortens_the_first() {
+    let mut e = engine(&noted(COLUMNS, "", &[(20, 10)], 40));
+    let pages = pages(&e);
+    let range = |r: std::ops::Range<u32>| r.collect::<Vec<_>>();
+    /* 190 pt: 16 lines, or 13 over two of a note and the separator's. */
+    assert_eq!(columns(&pages[0]), [range(0..13), range(13..26)]);
+    assert_eq!(columns(&pages[1]), [range(26..40)]);
+    assert_eq!(entries(&pages[0]).len(), 1);
+    let foot = 30.0 + 12.5 * LINE;
+    for (x, line) in [(40.0, 12), (225.0, 25)] {
+        let (pos, caret) = caret_at(&mut e, x, foot);
+        assert_eq!(pos.path.steps, [BridgePathStep::Block { idx: line }]);
+        assert!((caret.y - (foot - LINE / 2.0)).abs() < 1.0, "{caret:?}");
+    }
+}
+
+/// Issue #1056 — a long text with notes of all lengths: every line is there
+/// once, in order, and none of a page's stands in its notes.
+#[test]
+fn no_text_stands_in_the_notes() {
+    let notes: Vec<_> = (0..40).map(|i| (i * 7 + i % 5, 1 + i * i % 90)).collect();
+    for bidi in ["", "<w:bidi/>"] {
+        for columns_ in [COLUMNS, "<w:cols w:num=\"3\" w:space=\"300\"/>"] {
+            let pages = pages(&engine(&noted(columns_, bidi, &notes, 300)));
+            let all: Vec<u32> = pages.iter().flat_map(columns).flatten().collect();
+            assert_eq!(all, (0..300).collect::<Vec<_>>(), "{columns_} {bidi}");
+            for (i, page) in pages.iter().enumerate() {
+                let ends = |b: &LayoutBlock| 30.0 + b.origin().y + b.size().height;
+                let text = page.blocks.iter().map(ends).fold(0.0, f32::max);
+                let band = &page.footnotes;
+                assert!(
+                    band.entries.is_empty() || text <= band.y + 0.1,
+                    "page {i}: {text} is over {}",
+                    band.y
+                );
+            }
+        }
     }
 }

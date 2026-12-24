@@ -50,6 +50,8 @@ import type {
     PictureFraming,
     PictureOffset,
     PictureSize,
+    ShapeLookPatch,
+    ShapePreset,
     MoveDirection,
     ControlValue,
     LogicalPos,
@@ -67,7 +69,9 @@ import type {
     TablePropertiesPatch,
     TableAutoFit,
     TableAxis,
+    ParagraphSetting,
     ParagraphSortKey,
+    ParagraphValues,
     TableSortKey,
     TextSeparator,
     ThemeColor,
@@ -215,8 +219,10 @@ export interface PageSetupPatch {
     /** Issue #1080 — Word's Layout > "Vertical alignment": where the text
      *  stands between the top and the bottom margin of a page. */
     verticalAlignment?: PageVerticalAlignment;
-    /** Issue #998 — Word's "Apply to": the sections the selection touches
-     *  (default), or the whole document. */
+    /** Issues #998 / #1076 — Word's "Apply to": the sections the selection
+     *  touches (default), the whole document, all from the caret on, or the
+     *  selected text. The last two get the section breaks they need in the
+     *  same undo step. */
     applyTo?: PageSetupScope;
 }
 
@@ -484,6 +490,23 @@ export interface EditorCommands {
      *  screen reader then passes it over. One undo step, none when it says
      *  so already. */
     setImageAltText(picture: PictureAddress, text: string, decorative?: boolean): Promise<Event>;
+    /** Issue #1304 — paint a shape or a text box (`SET_SHAPE_LOOK`): its area,
+     *  its outline, the space around its text, and (#1254) whether it is as
+     *  high as its text. What `look` leaves out stays as the file has it;
+     *  `ImageRect.look` reads it back (absent: a picture, a chart, a group,
+     *  which cannot be painted). One undo step, none when it looks so. */
+    setShapeLook(shape: PictureAddress, look: ShapeLookPatch): Promise<Event>;
+    /** Issue #1305 — Insert > Shapes (`INSERT_SHAPE`): a new shape in front of
+     *  the text, held by the paragraph of the caret (or at `at`), 5 x 2.5 cm
+     *  unless told otherwise, and selected. Enter on it (`splitParagraph`)
+     *  gives it a text. Refused in a note, a text box and a table inside a
+     *  table. */
+    insertShape(
+        shape: ShapePreset,
+        widthEmu?: number,
+        heightEmu?: number,
+        at?: LogicalPos,
+    ): Promise<Event>;
     /** Issue #898 — an equation at the caret, what `linear` (Unicode's plain
      *  form of mathematics, `⬚` an empty place) says built up in it; without
      *  it an empty one, or one of the selected words. With the caret in an
@@ -673,6 +696,12 @@ export interface EditorCommands {
     /** Issue #921 — how many paragraphs the selection reaches and how many
      *  fields they have; answers `TEXT_FIELDS`. */
     getTextFields(other?: string): Promise<Event>;
+    /** Issue #920 — make the selected text a table of `columns` columns, its
+     *  fields cut at `separator`; the table is selected afterwards. */
+    convertTextToTable(separator: TextSeparator, columns: number): Promise<Event>;
+    /** Issue #920 — make the selected rows text, with only the caret in the
+     *  table all of them; `separator` stands between the cells of a row. */
+    convertTableToText(separator: TextSeparator): Promise<Event>;
 
     /* Layout authoring (Sprint 2 UI Edition — shipped with the
      * matching Rust bridge additions in `crates/bridge/src/command.rs`
@@ -860,6 +889,20 @@ export interface EditorCommands {
         spacing: { beforePt?: number; afterPt?: number },
         range?: LogicalRange,
     ): Promise<Event>;
+    /** Issue #1214 — what the selected paragraphs show of the settings of the
+     *  Paragraph dialog, and what their styles would give them; answers
+     *  `PARAGRAPH_PROPERTIES`. */
+    getParagraphProperties(): Promise<Event>;
+    /** Issue #1214 — several of those settings at once, one undo step:
+     *  `set` holds the new values, `from_style` the settings that go back to
+     *  the style. What the patch does not name stays as it is. */
+    setParagraphProperties(
+        patch: { set?: ParagraphValues; from_style?: ParagraphSetting[] },
+        range?: LogicalRange,
+    ): Promise<Event>;
+    /** Issue #1215 — divide words at the ends of the lines, in the whole
+     *  document, or not. */
+    setAutoHyphenation(on: boolean): Promise<Event>;
     setParagraphShading(color: Color | undefined, range?: LogicalRange): Promise<Event>;
     /**
      * Sprint 11 (#13) — replace `<w:pPr><w:tabs>` on every paragraph
@@ -1331,6 +1374,22 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                 decorative,
                 story: picture.story ?? [],
             }),
+        setShapeLook: (shape, look) =>
+            dispatch({
+                type: 'SET_SHAPE_LOOK',
+                path: shape.path,
+                at: shape.at,
+                look,
+                story: shape.story ?? [],
+            }),
+        insertShape: (shape, widthEmu = 1_800_000, heightEmu = 900_000, at) =>
+            dispatch({
+                type: 'INSERT_SHAPE',
+                ...placed(at),
+                shape,
+                width_emu: widthEmu,
+                height_emu: heightEmu,
+            }),
         insertEquation: (linear = '', replace = false) =>
             dispatch({ type: 'INSERT_EQUATION', linear, replace }),
         setEquationLayout: (display, align = 'CenterGroup') =>
@@ -1452,6 +1511,10 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
             dispatch({ type: 'SORT_PARAGRAPHS', keys, separator, header }),
         getTextFields: (other) =>
             dispatch({ type: 'GET_TEXT_FIELDS', ...(other === undefined ? {} : { other }) }),
+        convertTextToTable: (separator, columns) =>
+            dispatch({ type: 'CONVERT_TEXT_TO_TABLE', separator, columns }),
+        convertTableToText: (separator) =>
+            dispatch({ type: 'CONVERT_TABLE_TO_TEXT', separator }),
 
         setColumns: (at, count, gutter_pt, options) =>
             setPaper({ type: 'SET_COLUMNS', at, count, gutter_pt, ...options }),
@@ -1594,6 +1657,14 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                 before_pt: beforePt,
                 after_pt: afterPt,
             }),
+        getParagraphProperties: () => dispatch({ type: 'GET_PARAGRAPH_PROPERTIES' }),
+        setParagraphProperties: ({ set = {}, from_style = [] }, range) =>
+            dispatch({
+                type: 'SET_PARAGRAPH_PROPERTIES',
+                ...over(range),
+                patch: { set, from_style },
+            }),
+        setAutoHyphenation: (on) => dispatch({ type: 'SET_AUTO_HYPHENATION', on }),
         setParagraphShading: (color, range) =>
             dispatch({
                 type: 'SET_PARAGRAPH_SHADING',

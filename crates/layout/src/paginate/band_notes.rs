@@ -121,6 +121,15 @@ impl<'r> Paginator<'r> {
         }
     }
 
+    /// The same once notes have left the page or stand on it anew: the footer's
+    /// may no longer wait behind one that goes on.
+    pub(super) fn keep_footer_room_again(&mut self) {
+        if self.footer_room == 0.0 {
+            self.footer_notes.clear();
+        }
+        self.keep_footer_room();
+    }
+
     /// The page is full: the notes of its footer take the room kept for them.
     pub(super) fn place_footer_notes(&mut self) {
         let room = std::mem::take(&mut self.footer_room);
@@ -224,16 +233,13 @@ impl<'r> Paginator<'r> {
         rest
     }
 
-    /// Issue #319 — the notes of a plan the page has taken: nobody places
-    /// them a second time.
-    pub(super) fn note_placed(&mut self, plan: &FitPlan) {
-        let notes = plan.notes.iter().map(|n| n.anchor);
-        let placed = notes.chain(plan.carry.iter().map(|c| c.anchor));
+    /// Issue #319 — the page takes these notes, and those that wait behind
+    /// them: nobody places them a second time.
+    pub(super) fn note_placed(&mut self, notes: &[PendingNote], carry: &[NoteCarry]) {
+        let notes = notes.iter().map(|n| n.anchor);
+        let placed = notes.chain(carry.iter().map(|c| c.anchor));
         let once = placed.filter(|a| self.note_once.contains(a));
         self.band_notes_placed.extend(once);
-        if !self.footer_notes.is_empty() {
-            self.keep_footer_room();
-        }
     }
 
     /// Issue #80 / #87 — un-commit the notes a relocated keep-chain
@@ -241,23 +247,33 @@ impl<'r> Paginator<'r> {
     /// the page the chain lands on, from the chain's own glyphs) and
     /// any carry they produced is dropped — the full body re-collects.
     pub(super) fn uncommit_notes(&mut self, anchors: &[NoteAnchor]) {
-        let mut gone = anchors.to_vec();
-        gone.retain(|note| self.goes_with_the_text(*note));
+        let own = anchors.iter().copied().collect();
+        if self.take_notes_off(&own, self.cur_blocks.len()) {
+            self.keep_footer_room_again();
+        }
+    }
+
+    /// Take the notes off the page that go with text of which `own` are the
+    /// references. The first `left` blocks of the page are what stays. `false`
+    /// when none of them goes.
+    pub(super) fn take_notes_off(&mut self, own: &HashSet<NoteAnchor>, left: usize) -> bool {
+        let gone = own.iter().filter(|n| self.goes_with_the_text(**n, left));
+        let gone: HashSet<NoteAnchor> = gone.copied().collect();
         if gone.is_empty() {
-            return;
+            return false;
         }
         self.cur_notes.retain(|n| !gone.contains(&n.anchor));
         self.footnote_carry.retain(|c| !gone.contains(&c.anchor));
         self.band_notes_placed.retain(|a| !gone.contains(a));
         self.measure_column_notes();
         self.recompute_footnote_height();
-        self.keep_footer_room();
+        true
     }
 
-    /// Whether `note` leaves the page with the text that just left it. One
-    /// that several places refer to stays with a reference that is still here,
-    /// and where it came from the page before.
-    fn goes_with_the_text(&self, note: NoteAnchor) -> bool {
+    /// Whether `note` leaves the page with text of which the first `left`
+    /// blocks are no part. One that several places refer to stays with a
+    /// reference that is still here, and where it came from the page before.
+    fn goes_with_the_text(&self, note: NoteAnchor, left: usize) -> bool {
         if !self.note_once.contains(&note) {
             return true;
         }
@@ -265,10 +281,14 @@ impl<'r> Paginator<'r> {
         let mut begun = begun.filter(|n| !n.continued_from_previous);
         let mut waits = self.footnote_carry.iter().filter(|c| !c.continued);
         let header = self.headers.resolve(self.page_role());
-        let mut left = header.map(collect_band_anchors).unwrap_or_default();
-        left.extend(self.cur_blocks.iter().flat_map(collect_note_anchors));
+        let mut here = header.map(collect_band_anchors).unwrap_or_default();
+        here.extend(
+            self.cur_blocks[..left]
+                .iter()
+                .flat_map(collect_note_anchors),
+        );
         (begun.any(|n| n.anchor == note) || waits.any(|c| c.anchor == note))
-            && !left.iter().any(|(a, _)| *a == note)
+            && !here.iter().any(|(a, _)| *a == note)
     }
 
     pub(super) fn recompute_footnote_height(&mut self) {

@@ -501,7 +501,8 @@ fn set_line_spacing_refuses_a_multiplier_outside_the_bound() {
 fn set_line_spacing_accepts_the_range_and_keeps_zero_and_below_as_clear() {
     for (m, want) in [
         (0.06, Some(14)),
-        (1.0, Some(240)),
+        // Single is what it has without a value of its own.
+        (1.0, None),
         (1.5, Some(360)),
         (132.0, Some(31_680)),
         // The documented "clear the override" sentinel.

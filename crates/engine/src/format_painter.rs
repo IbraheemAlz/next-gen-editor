@@ -155,6 +155,7 @@ pub(crate) fn spelled(defaults: &SpanStyle, style: SpanStyle) -> SpanStyle {
     s.lang = None;
     s.rtl = None;
     s.grab_bag = None;
+    s.typography = Default::default();
     s
 }
 
@@ -235,6 +236,7 @@ fn direct_formatting(source: &CopiedText, base: &SpanStyle) -> SpanStyle {
             position_half_pt: field!(advanced.position_half_pt),
         },
         grab_bag: own.grab_bag.clone(),
+        typography: own.typography,
         lang: None,
         rtl: None,
     }

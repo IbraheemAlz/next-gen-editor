@@ -27,7 +27,13 @@
  *   page box, a PDF export - `errorOwners.ts`) is not toasted either.
  */
 import { createEffect, createSignal, onCleanup, Show, type Component } from 'solid-js';
-import { createEditorState, tEngine, type ErrorEventLike, type ErrorKind } from '@nge/core';
+import {
+    createEditorState,
+    interfaceLanguage,
+    tEngine,
+    type ErrorEventLike,
+    type ErrorKind,
+} from '@nge/core';
 import { isShownByItsControl } from './errorOwners';
 import './ErrorToast.css';
 
@@ -140,10 +146,16 @@ const ownWords = (error: { message: string }): string =>
     error.message.replace(/^[A-Za-z][A-Za-z0-9]*: /, '');
 
 /** What a surface that stays open on a refusal (a dialog) says about it: the
- *  toast's sentence, else the engine's own. */
+ *  toast's sentence, else the engine's own. What is in the way
+ *  (`UnsupportedHere`) only the engine's own says, where it has the words. */
 export function refusalText(error: { kind?: ErrorKind | undefined; message: string }): string {
+    const own = ownWords(error);
+    const said = tEngine(own);
+    if (error.kind === 'UnsupportedHere' && (interfaceLanguage() === 'en' || said !== own)) {
+        return `${said.charAt(0).toUpperCase()}${said.slice(1).replace(/\.$/, '')}.`;
+    }
     const copy = error.kind === undefined ? undefined : ERROR_TOAST_COPY[error.kind];
-    return tEngine(copy ?? ownWords(error));
+    return copy === undefined ? said : tEngine(copy);
 }
 
 export interface ErrorToastProps {
