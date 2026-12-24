@@ -300,7 +300,7 @@ pub(crate) fn split_row_in_cells(
     }
     let build = |cells: Vec<TableCellBox>, h: f32| {
         let mut r = row.clone();
-        r.cells = cells;
+        r.cells = cells.into();
         r.size.height = h;
         for c in r.cells.iter_mut() {
             c.size.height = h;
@@ -334,7 +334,7 @@ pub(crate) fn split_row_in_cells(
 }
 
 /// Re-stack `rows` from `y = 0`; returns the total height.
-pub(crate) fn restack_rows(rows: &mut [TableRowBox]) -> f32 {
+pub fn restack_rows(rows: &mut [TableRowBox]) -> f32 {
     let mut y = 0.0_f32;
     for r in rows.iter_mut() {
         r.origin.y = y;

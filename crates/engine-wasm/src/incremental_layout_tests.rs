@@ -306,6 +306,8 @@ fn something(rng: &mut Rng, doc: &DocumentTree) -> Vec<Command> {
 }
 
 fn run(seed: u64, blocks: usize, steps: usize, with: With, depth: f32) {
+    /* Issue #1071 — of small tables too, only the changed rows. */
+    kept_table::SHORTEST.with(|n| n.set(2));
     let mut rng = Rng::new(seed);
     let doc = varied_document(&mut rng, blocks, with);
     let mut twins = Twins::new(doc, depth);

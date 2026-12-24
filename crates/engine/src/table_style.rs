@@ -563,6 +563,41 @@ impl TableFormat {
         self.spacing.get(row).copied().unwrap_or(0)
     }
 
+    /// Issue #1071 — whether the two say the same about the table itself.
+    pub fn same_table(&self, other: &Self) -> bool {
+        let Self {
+            rows: _,
+            layers: _,
+            frame,
+            spacing,
+            row_formats: _,
+            props,
+        } = self;
+        *frame == other.frame
+            && *props == other.props
+            && spacing.is_empty() == other.spacing.is_empty()
+    }
+
+    /// Whether row `row` and its cells get the same as row `at` of `other`.
+    pub fn same_row(&self, row: usize, other: &Self, at: usize) -> bool {
+        let (Some(a), Some(b)) = (self.rows.get(row), other.rows.get(at)) else {
+            return false;
+        };
+        let cells = a.iter().zip(b).enumerate();
+        self.row(row) == other.row(at)
+            && self.spacing(row) == other.spacing(at)
+            && a.len() == b.len()
+            && cells.into_iter().all(|(i, (a, b))| {
+                /* The layers are counted per table. */
+                let layer = b.layer;
+                *a == CellFormat {
+                    layer: a.layer,
+                    ..b.clone()
+                } && (self.layers.get(a.layer) == other.layers.get(layer)
+                    || self.layer(row, i) == other.layer(at, i))
+            })
+    }
+
     /// The paragraph / run layer of cell `(row, cell)`; `None` when the
     /// table's style gives that cell's paragraphs nothing.
     pub fn layer(&self, row: usize, cell: usize) -> Option<&TableCellLayer> {

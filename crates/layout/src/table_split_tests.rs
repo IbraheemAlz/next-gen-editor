@@ -100,7 +100,7 @@ fn row(mut cells: Vec<TableCellBox>) -> TableRowBox {
             width: 200.0,
             height,
         },
-        cells,
+        cells: cells.into(),
         header: false,
         cant_split: false,
         source_row: 0,

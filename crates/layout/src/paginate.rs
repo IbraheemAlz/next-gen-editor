@@ -5944,7 +5944,8 @@ mod tests {
                     padding_right: 0.0,
                     padding_bottom: 0.0,
                     ..Default::default()
-                }],
+                }]
+                .into(),
                 header,
                 cant_split: false,
                 source_row: out_rows.len() as u32,
@@ -7530,7 +7531,7 @@ mod tests {
                 width: 200.0,
                 height: h,
             },
-            cells: vec![fake_cell(n_lines, line_h, h, engine::VMergeRole::None, 0.0)],
+            cells: vec![fake_cell(n_lines, line_h, h, engine::VMergeRole::None, 0.0)].into(),
             header,
             cant_split: false,
             source_row: 0,
@@ -7868,7 +7869,8 @@ mod tests {
             cells: vec![
                 fake_cell(1, h, h, v_merge, 0.0),
                 fake_cell(1, h, h, engine::VMergeRole::None, 100.0),
-            ],
+            ]
+            .into(),
             header: false,
             cant_split: false,
             source_row: 0,
@@ -8061,7 +8063,8 @@ mod tests {
             cells: vec![
                 fake_cell(lines0, 16.0, h, engine::VMergeRole::None, 0.0),
                 c1,
-            ],
+            ]
+            .into(),
             header: false,
             cant_split: false,
             source_row: 0,

@@ -356,13 +356,18 @@ impl FlowPoint {
 }
 
 /// Give every paragraph of `block` that has an id the one `by` further on.
+/// Those of a table count from their row's.
 pub fn renumber_paragraphs(block: &mut LayoutBlock, by: i64) {
-    if by == 0 {
-        return;
-    }
-    Paginator::for_each_paragraph_in_block(block, &mut |p| {
-        if p.source_paragraph_id != ParagraphBox::NO_SOURCE_ID {
-            p.source_paragraph_id = (i64::from(p.source_paragraph_id) + by) as u32;
+    let moved = |id: u32| (i64::from(id) + by) as u32;
+    match block {
+        LayoutBlock::Paragraph(p) if p.source_paragraph_id != ParagraphBox::NO_SOURCE_ID => {
+            p.source_paragraph_id = moved(p.source_paragraph_id);
         }
-    });
+        LayoutBlock::Paragraph(_) => {}
+        LayoutBlock::Table(t) => {
+            for row in &mut t.rows {
+                row.first_paragraph = moved(row.first_paragraph);
+            }
+        }
+    }
 }

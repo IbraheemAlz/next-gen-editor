@@ -1,0 +1,347 @@
+//! Issue #1071 — the last layout of each long table of the body, and what the
+//! layout of its next version takes over from it.
+//!
+//! A table is ONE block of the body, so every key typed in it lays it out
+//! again. Its rows stand behind an `Arc` each (`engine::Table::rows`): which
+//! of them a key changed is a question of pointers, and a row that is still
+//! the same one comes out as it did when nothing around it changed. What is
+//! around a row is:
+//!
+//! - everything that is not a block ([`incremental_layout`]'s `Inputs`): the
+//!   tables live in the layout memory and go with it;
+//! - the width of the column of text: part of what a kept table is found by;
+//! - the columns, and the formatting the table gives the row: compared here;
+//! - the rows it is merged with, and whether it is the last one:
+//!   [`KeptTable::renew`] lays out such rows with the changed ones.
+//!
+//! One row that is taken over is laid out all the same and compared (issue
+//! #87): when it differs, something is missing from this list, and the table
+//! is laid out in full.
+
+use super::table_cache::with_captured_notes;
+use super::*;
+use std::ops::Range;
+use std::rc::Rc;
+use std::sync::Arc;
+
+/// A table with fewer rows is laid out as a whole, through the caches.
+const KEPT_ROWS: usize = 32;
+/// So many tables are kept, those laid out last.
+const KEPT_TABLES: usize = 16;
+
+#[derive(Default)]
+pub(crate) struct KeptTables(Vec<KeptTable>);
+
+struct KeptTable {
+    table: engine::Table,
+    available_width_px: f32,
+    styled: Rc<StyledTable>,
+    asks: RowAsks,
+    columns: Vec<f32>,
+    width: f32,
+    /// Its rows, settled ([`TablePlan::settle`]), their paragraphs numbered
+    /// row by row.
+    rows: Vec<TableRowBox>,
+    /// How many paragraphs each of them has.
+    paragraphs: Vec<u32>,
+}
+
+/// What the cells of each row ask of their columns (issue #62), so that an
+/// autofit table measures only what changed.
+#[derive(Default)]
+pub(crate) struct RowAsks {
+    /// [`node_addr`] of the table.
+    table: usize,
+    /// How they were measured: by which solve, in how much room.
+    at: Option<(Asking, u32)>,
+    rows: Vec<Option<Rc<[CellAsk]>>>,
+}
+
+/// `[longest word, widest line]` of a cell, its paddings aside.
+pub(crate) type CellAsk = [f32; 2];
+
+/// The two solves measure the widest line each in its own way.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Asking {
+    Content,
+    Stated,
+}
+
+impl RowAsks {
+    fn of(table: &engine::Table) -> Self {
+        Self {
+            table: node_addr(table),
+            at: None,
+            rows: vec![None; table.rows.len()],
+        }
+    }
+
+    /// The same for `table`, which has other rows in the place of `old`.
+    fn moved_to(mut self, table: &engine::Table, old: Range<usize>, new: usize) -> Self {
+        self.table = node_addr(table);
+        self.rows.splice(old, std::iter::repeat_n(None, new));
+        self
+    }
+}
+
+/// What the cells of row `ri` of `table` ask of their columns, measured by
+/// `measure` (cell index → its ask) unless it is known.
+pub(crate) fn row_asks(
+    tl: &mut TableLayout<'_, '_>,
+    table: &engine::Table,
+    ri: usize,
+    at: (Asking, f32),
+    mut measure: impl FnMut(&mut TableLayout<'_, '_>, usize) -> CellAsk,
+) -> Rc<[CellAsk]> {
+    let at = Some((at.0, at.1.to_bits()));
+    let addr = node_addr(table);
+    if let Some(asks) = tl.asks.as_mut().filter(|a| a.table == addr) {
+        if asks.at != at {
+            asks.rows.fill(None);
+            asks.at = at;
+        }
+        if let Some(Some(known)) = asks.rows.get(ri) {
+            return Rc::clone(known);
+        }
+    }
+    let cells = 0..table.rows[ri].cells.len();
+    let asked: Rc<[CellAsk]> = cells.map(|ci| measure(tl, ci)).collect();
+    if let Some(asks) = tl.asks.as_mut().filter(|a| a.table == addr)
+        && let Some(slot) = asks.rows.get_mut(ri)
+    {
+        *slot = Some(Rc::clone(&asked));
+    }
+    asked
+}
+
+fn continues_merge(row: Option<&engine::TableRow>) -> bool {
+    row.is_some_and(|r| {
+        let mut cells = r.cells.iter();
+        cells.any(|c| c.props.v_merge == engine::VMergeRole::Continue)
+    })
+}
+
+/// Whether the table's formatting has the same to say about two versions of a
+/// row.
+fn same_shape(a: &engine::TableRow, b: &engine::TableRow) -> bool {
+    let cells = a.cells.iter().zip(&b.cells);
+    a.props == b.props
+        && a.cells.len() == b.cells.len()
+        && cells.into_iter().all(|(a, b)| a.props == b.props)
+}
+
+/// Number the paragraphs of a row's cells from 0 on, in document order
+/// ([`TableRowBox::first_paragraph`]), and count them.
+fn number_row(row: &mut TableRowBox) -> u32 {
+    let mut next = 0;
+    for cell in &mut row.cells {
+        if !matches!(cell.v_merge, engine::VMergeRole::Continue) {
+            assign_source_ids_blocks(&mut cell.content, &mut next);
+        }
+    }
+    next
+}
+
+/// Number the paragraphs of a table of the body, row by row.
+pub(crate) fn number_rows(table: &mut TableBox, next_id: &mut u32) {
+    for row in &mut table.rows {
+        row.first_paragraph = *next_id;
+        *next_id += number_row(row);
+    }
+}
+
+impl KeptTables {
+    /// Whether `table` is long enough to be kept.
+    pub(crate) fn wants(table: &engine::Table) -> bool {
+        table.rows.len() >= kept_rows()
+    }
+
+    /// Lay out `table`, a block of the body, in a column
+    /// `available_width_px` wide. Its paragraphs are numbered from `next_id`.
+    pub(crate) fn lay_out(
+        &mut self,
+        tl: &mut TableLayout<'_, '_>,
+        table: &engine::Table,
+        available_width_px: f32,
+        next_id: &mut u32,
+    ) -> TableBox {
+        let last = self.take(table, available_width_px);
+        let ((kept, mut laid), notes) = with_captured_notes(|| {
+            let renewed = last.and_then(|last| last.renew(tl, table));
+            renewed.unwrap_or_else(|| KeptTable::new(tl, table, available_width_px))
+        });
+        for (row, count) in laid.rows.iter_mut().zip(&kept.paragraphs) {
+            row.first_paragraph = *next_id;
+            *next_id += count;
+        }
+        if tl.nesting_capped {
+            note_layout_degradation(LayoutDegradeReason::NestingCapped);
+        } else if notes.is_empty() {
+            /* What a layout has to say is said by every one of them: such a
+            table is laid out in full. */
+            self.0.insert(0, kept);
+            self.0.truncate(KEPT_TABLES);
+        }
+        laid
+    }
+
+    /// The version of `table` laid out last.
+    fn take(&mut self, table: &engine::Table, available_width_px: f32) -> Option<KeptTable> {
+        let ends = |t: &engine::Table| {
+            let mut rows = t.rows.iter_shared();
+            Some((Arc::clone(rows.next()?), rows.next_back().map(Arc::clone)))
+        };
+        let (first, last) = ends(table)?;
+        let at = self.0.iter().position(|k| {
+            k.available_width_px.to_bits() == available_width_px.to_bits()
+                && ends(&k.table).is_some_and(|(f, l)| {
+                    let same = |(a, b): (&Arc<_>, &Arc<_>)| Arc::ptr_eq(a, b);
+                    same((&f, &first)) || l.as_ref().zip(last.as_ref()).is_some_and(same)
+                })
+        })?;
+        Some(self.0.remove(at))
+    }
+}
+
+impl KeptTable {
+    fn new(
+        tl: &mut TableLayout<'_, '_>,
+        table: &engine::Table,
+        available_width_px: f32,
+    ) -> (Self, TableBox) {
+        tl.asks = Some(RowAsks::of(table));
+        let plan = TablePlan::new(tl, table, available_width_px, 0);
+        let asks = tl.asks.take().unwrap_or_default();
+        let mut rows = plan.lay_out(tl, 0..table.rows.len());
+        plan.settle(&mut rows, 0);
+        let kept = Self {
+            table: table.clone(),
+            available_width_px,
+            styled: Rc::clone(&plan.styled),
+            asks,
+            columns: plan.columns.clone(),
+            width: plan.width,
+            paragraphs: rows.iter_mut().map(number_row).collect(),
+            rows,
+        };
+        let laid = plan.table_box(kept.rows.clone());
+        (kept, laid)
+    }
+
+    /// The layout of `table`, the next version of this one. `None`: nothing of
+    /// this one holds.
+    fn renew(
+        self,
+        tl: &mut TableLayout<'_, '_>,
+        table: &engine::Table,
+    ) -> Option<(Self, TableBox)> {
+        let (old, new) = (&self.table.rows, &table.rows);
+        let same = |(a, b): &(&Arc<_>, &Arc<_>)| Arc::ptr_eq(a, b);
+        let mut head = old.iter_shared().zip(new.iter_shared());
+        let mut head = head.by_ref().take_while(same).count();
+        let most = old.len().min(new.len()) - head;
+        let tail = old.iter_shared().rev().zip(new.iter_shared().rev());
+        let mut tail = tail.take(most).take_while(same).count();
+
+        if self.table.grid != table.grid || self.table.props != table.props {
+            return None;
+        }
+        let changed = old.range(head..old.len() - tail);
+        let changed = changed.zip(new.range(head..new.len() - tail));
+        let shape = old.len() == new.len() && changed.into_iter().all(|(a, b)| same_shape(a, b));
+        let addr = node_addr(table);
+        if shape {
+            tl.styled.insert(addr, Rc::clone(&self.styled));
+        }
+        let styled = tl.styled(table, 0);
+        if !shape {
+            if !styled.same_table(&self.styled) {
+                return None;
+            }
+            let same = |a: usize, b: usize| styled.same_row(b, &self.styled, a);
+            head = (0..head).take_while(|&i| same(i, i)).count();
+            let (a, b) = (old.len() - 1, new.len() - 1);
+            tail = (0..tail).take_while(|&i| same(a - i, b - i)).count();
+        }
+
+        let gone = head..old.len() - tail;
+        let more = new.len() - tail - head;
+        tl.asks = Some(self.asks.moved_to(table, gone, more));
+        let plan = TablePlan::new(tl, table, self.available_width_px, 0);
+        let asks = tl.asks.take().unwrap_or_default();
+        let bits = |c: &[f32]| c.iter().map(|w| w.to_bits()).collect::<Vec<_>>();
+        if bits(&plan.columns) != bits(&self.columns) || plan.width != self.width {
+            (head, tail) = (0, 0);
+        }
+
+        /* The rows to lay out: the changed ones, a last row that was not the
+        last one or is it no more, and what merges tie to them. */
+        let (mut lo, mut hi) = (head, new.len() - tail);
+        if tail == 0 {
+            lo = lo.min(old.len() - 1).min(new.len() - 1);
+        }
+        while lo > 0 && (continues_merge(old.get(lo)) || continues_merge(new.get(lo))) {
+            lo -= 1;
+        }
+        while hi < new.len() && continues_merge(new.get(hi)) {
+            hi += 1;
+        }
+        let old_hi = old.len() - (new.len() - hi);
+        /* A row that is taken over, by itself. */
+        if let Some(i) = lo.checked_sub(1).filter(|&i| !continues_merge(new.get(i))) {
+            let mut again = plan.lay_out(tl, i..i + 1);
+            plan.settle(&mut again, i);
+            again.iter_mut().for_each(|row| _ = number_row(row));
+            let known = &self.rows[i];
+            let same = again.iter().all(|row| {
+                row.cells == known.cells
+                    && row.size == known.size
+                    && row.border_above.to_bits() == known.border_above.to_bits()
+                    && row.border_closing.to_bits() == known.border_closing.to_bits()
+            });
+            if !same {
+                note_layout_degradation(LayoutDegradeReason::TableCacheMismatch);
+                return None;
+            }
+        }
+
+        let mut fresh = plan.lay_out(tl, lo..hi);
+        plan.settle(&mut fresh, lo);
+        let counts: Vec<u32> = fresh.iter_mut().map(number_row).collect();
+        let (mut rows, mut paragraphs) = (self.rows, self.paragraphs);
+        rows.splice(lo..old_hi, fresh);
+        paragraphs.splice(lo..old_hi, counts);
+        for (i, row) in rows.iter_mut().enumerate() {
+            row.source_row = i as u32;
+        }
+        let kept = Self {
+            table: table.clone(),
+            available_width_px: self.available_width_px,
+            styled,
+            asks,
+            columns: plan.columns.clone(),
+            width: plan.width,
+            rows,
+            paragraphs,
+        };
+        let laid = plan.table_box(kept.rows.clone());
+        Some((kept, laid))
+    }
+}
+
+#[cfg(not(test))]
+fn kept_rows() -> usize {
+    KEPT_ROWS
+}
+
+#[cfg(test)]
+fn kept_rows() -> usize {
+    SHORTEST.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only: [`KEPT_ROWS`] of this thread, so that small tables are
+    /// kept too.
+    pub(crate) static SHORTEST: std::cell::Cell<usize> = const { std::cell::Cell::new(KEPT_ROWS) };
+}
