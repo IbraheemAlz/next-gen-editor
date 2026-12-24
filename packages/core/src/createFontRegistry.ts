@@ -373,7 +373,8 @@ export function createFontRegistry(
         /* A face that cannot be fetched passes its characters on to the next;
          * one that is loaded has the engine name what it did not draw. */
         for (let closed: ReadonlySet<string> = asked; mine === epoch; ) {
-            const plan = planOnDemand(missing, faces, closed);
+            const resident = faces.map((f) => f.id).filter((id) => states[id] === 'loaded');
+            const plan = planOnDemand(missing, faces, closed, new Set(resident));
             report.noFont = plan.unavailable;
             publishUnavailable();
             const load = plan.load.filter((id) => !asked.has(id));
@@ -396,12 +397,12 @@ export function createFontRegistry(
         if (evt.type !== 'MISSING_GLYPHS') {
             /* All a new document, or the same one with a new face, is missing
              * was reported right before this reply; older reports are void. */
-            if (
-                evt.type === 'DOCUMENT_LOADED' ||
-                evt.type === 'DOCUMENT_CLOSED' ||
-                evt.type === 'FONT_LOADED'
-            ) {
+            const opened = evt.type === 'DOCUMENT_LOADED' || evt.type === 'DOCUMENT_CLOSED';
+            if (opened || evt.type === 'FONT_LOADED') {
                 reports = latest ? [latest] : [];
+                /* Told anew: a notice dismissed for the document before this
+                 * one is not dismissed for this one. */
+                if (opened) setUnavailable('');
                 publishUnavailable();
             }
             latest = undefined;

@@ -21,7 +21,7 @@ function emf(): Uint8Array {
     return bytes;
 }
 
-function pictureDocument(pictures: Array<[string, Uint8Array]>): Uint8Array {
+function pictureDocument(pictures: Picture[]): Uint8Array {
     const rels: Rel[] = pictures.map(([name], i) => [`rId${i + 5}`, `${REL}image`, `media/${name}`]);
     return docxPackage({
         body:
@@ -35,12 +35,17 @@ function pictureDocument(pictures: Array<[string, Uint8Array]>): Uint8Array {
 
 const good = png(64, 32, [32, 176, 64]);
 
-async function open(page: Page, name: string, bytes: Uint8Array): Promise<void> {
+type Picture = [name: string, bytes: Uint8Array];
+
+async function open(page: Page, name: string, pictures: Picture[]): Promise<void> {
     await page.locator('.nge-fm input[type="file"]').setInputFiles({
         name,
         mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-        buffer: Buffer.from(bytes),
+        buffer: Buffer.from(pictureDocument(pictures)),
     });
+    /* The file is read, and the File menu closed, after the line above has
+       returned: a menu opened before that would close again. */
+    await expect(page.locator('.a11y-mirror p')).toHaveCount(pictures.length + 1);
     await settle(page);
 }
 
@@ -65,12 +70,12 @@ test('an export and a print say what the PDF does not show; a complete one says 
     await open(
         page,
         'pictures.docx',
-        pictureDocument([
+        [
             ['image1.emf', emf()],
             ['image2.svg', text('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>')],
             ['image3.png', good.slice(0, good.length - 24)],
             ['image4.png', good],
-        ]),
+        ],
     );
     await expect(notice(page), 'nothing was exported yet').toHaveCount(0);
 
@@ -90,7 +95,7 @@ test('an export and a print say what the PDF does not show; a complete one says 
     await expect(notice(page).locator('li')).toHaveCount(2);
 
     /* A complete PDF clears it. */
-    await open(page, 'good.docx', pictureDocument([['image1.png', good]]));
+    await open(page, 'good.docx', [['image1.png', good]]);
     await expect(notice(page), 'another document').toHaveCount(0);
     expect(await exportPdf(page)).toBe('good.pdf');
     await expect(row).toHaveText('complete');

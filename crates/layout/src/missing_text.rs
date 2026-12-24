@@ -16,13 +16,15 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashSet};
 use text_pipeline::{
-    FontStack, emoji_presentation, grapheme_boundaries, may_hold_emoji, needs_glyph,
+    FontStack, LoadedFont, emoji_presentation, grapheme_boundaries, may_hold_emoji, needs_glyph,
 };
 
-/// Characters no loaded face draws as they are meant to be seen.
+/// Characters no loaded face draws as they are meant to be seen: the ones
+/// painted as the stand-in, and text only a colour face has (a plain `✔` that
+/// comes out as a picture until the symbols face is loaded).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MissingText {
-    /// Painted as the stand-in: any face that has them will do.
+    /// Meant as text: a text face will do, a colour one if there is no other.
     pub text: BTreeSet<char>,
     /// Meant as colour emoji, and no loaded colour face has them.
     pub emoji: BTreeSet<char>,
@@ -47,6 +49,12 @@ pub(crate) fn note_text(text: &str, drawn: impl Fn(char) -> bool) {
         m.text
             .extend(text.chars().filter(|&c| needs_glyph(c) && !drawn(c)));
     });
+}
+
+/// Name the characters of `text` that `face`, the best there is for it, does
+/// not draw as text.
+pub(crate) fn note_undrawn(text: &str, face: &LoadedFont) {
+    note_text(text, |c| face.covers(c) && !face.is_color());
 }
 
 /// Name the characters of `cluster`, an emoji no loaded colour face has.
@@ -75,7 +83,8 @@ pub fn note_unseen_text(text: &str, fonts: &FontStack, seen: &mut HashSet<char>)
 
 fn note_unseen_chars(text: &str, fonts: &FontStack, seen: &mut HashSet<char>) {
     for c in text.chars().filter(|&c| c > '\u{7e}') {
-        if seen.insert(c) && fonts.resolve_covering(c).is_none() {
+        let as_text = || fonts.resolve_covering(c).filter(|(_, f)| !f.is_color());
+        if seen.insert(c) && as_text().is_none() {
             note_text(c.encode_utf8(&mut [0; 4]), |_| false);
         }
     }

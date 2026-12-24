@@ -407,20 +407,23 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   move nothing the boot faces draw
   (`the_on_demand_faces_add_dingbats_and_move_nothing`).
 - **Colour emoji are pictures of a colour face (issue #861).** ONE rule says
-  which grapheme cluster is an emoji: `text_pipeline::emoji_presentation`
-  (UTS #51: default-emoji characters, U+FE0F, skin tones, ZWJ sequences, flags,
-  keycaps; U+FE0E asks for the text look). `glyph_fallback` sends such a cluster
-  whole to a loaded face with colour bitmaps (`LoadedFont::is_color`,
-  `FontStack::resolve_color_cluster`) even when the run's face has a plain glyph
-  for it; until one is loaded the cluster is named in `MissingText::emoji` and
-  follows the ordinary rules. For everything else a colour face comes LAST in
-  every walk and never answers to a family name: it maps digits and spaces (for
-  its keycaps) and draws nothing for them. The glyph takes no text colour, no
-  faux weight / slant and moves no line. Painters read the glyph's PNG and its
-  place from `LoadedFont::color_glyph`: Canvas2D composites it
+  which grapheme cluster is an emoji: `text_pipeline::emoji_presentation` (UTS
+  #51: default-emoji characters, U+FE0F, skin tones, ZWJ sequences, flags,
+  keycaps; U+FE0E asks for the text look). `glyph_fallback` sends such a
+  cluster whole to a loaded face with colour bitmaps (`LoadedFont::is_color`,
+  `FontStack::resolve_color_cluster`) even when the run's face has a plain
+  glyph for it; until one is loaded the cluster is named in
+  `MissingText::emoji` and follows the ordinary rules. For everything else a
+  colour face comes LAST in every walk and never answers to a family name: it
+  maps digits and spaces (for its keycaps) and draws nothing for them. Text
+  only it has (a plain `✔`) is a picture for now and still named in
+  `MissingText::text`, so the symbols face comes: a page must not depend on
+  which face was loaded first. The glyph takes no text colour, no faux weight
+  / slant and moves no line. Painters read the glyph's PNG and its place from
+  `LoadedFont::color_glyph`: Canvas2D composites it
   (`render/src/color_canvas.rs`, `drawImage`: `put_image_data` would cut its
-  corners out of a highlight), Vello draws bitmap strikes itself, a PDF paints an
-  image XObject and keeps the text in an invisible layer beside it
+  corners out of a highlight), Vello draws bitmap strikes itself, a PDF paints
+  an image XObject and keeps the text in an invisible layer beside it
   (`format-pdf/src/color_glyphs.rs`; a colour face is never embedded). A new
   painter branches on `is_color` before it asks for an outline or a mask.
 - **Line pitch has ONE model (issue #475).** Every document — read from
