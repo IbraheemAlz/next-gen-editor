@@ -600,7 +600,8 @@ impl DocumentTree {
 
     /// The three empty cells Word sets up in a new header.
     fn is_words_scaffold(&self, t: &Table) -> bool {
-        matches!(t.rows.as_slice(), [row] if row.cells.len() == 3)
+        t.rows.len() == 1
+            && t.rows[0].cells.len() == 3
             && self.shows_nothing(&Block::Table(t.clone()))
     }
 

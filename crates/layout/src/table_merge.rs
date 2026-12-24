@@ -63,6 +63,9 @@ fn height_of(rows: &[TableRowBox]) -> f32 {
 /// merges fold into one unit.
 pub(crate) fn row_units(rows: &[TableRowBox]) -> Vec<(usize, usize)> {
     let span_end = |r: usize| {
+        if !rows[r].cells.facts().starts_merge {
+            return r + 1;
+        }
         let starts = rows[r].cells.iter();
         starts
             .filter(|c| c.v_merge == VMergeRole::Restart)

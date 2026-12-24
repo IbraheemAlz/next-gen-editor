@@ -60,7 +60,8 @@ fn table(cells: &[&[&str]]) -> Block {
         rows: vec![TableRow {
             cells: cells.iter().map(|c| cell(band(c))).collect(),
             ..Default::default()
-        }],
+        }]
+        .into(),
         ..Default::default()
     })
 }

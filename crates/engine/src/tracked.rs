@@ -1343,10 +1343,12 @@ impl DocumentTree {
             return;
         };
         let mut t = t.clone();
-        for row in t.rows.get_mut(rows).into_iter().flatten() {
-            row.props
-                .revisions
-                .push(mark_change(RevisionKind::Insert, author, date));
+        for r in rows {
+            if let Some(row) = t.rows.get_mut(r) {
+                row.props
+                    .revisions
+                    .push(mark_change(RevisionKind::Insert, author, date));
+            }
         }
         t.dirty = true;
         t.source_xml = None;

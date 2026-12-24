@@ -464,7 +464,7 @@ impl DocumentTree {
             let mut sorted: Vec<_> = order.iter().map(|r| t.rows[*r].clone()).collect();
             let shared = shared_envelopes(t.rows.iter());
             if !shared.is_empty() {
-                for (row, was) in sorted.iter_mut().zip(&t.rows[range.clone()]) {
+                for (row, was) in sorted.iter_mut().zip(t.rows.range(range.clone())) {
                     take_envelopes(row, was, &shared);
                 }
             }

@@ -104,8 +104,9 @@ The target word boundary algorithm is UAX #29's `WB1`–`WB14`.
 
 | Motion | Target rule |
 | --- | --- |
-| Ctrl+Backspace | Delete from caret backward to the previous word boundary. `[PARTIAL]` — engine has `DELETE_AT_CARET { forward: false, by_word: true }`, not yet wired in the TS shell. |
-| Ctrl+Delete | Delete from caret forward to the next word boundary. `[PARTIAL]` — symmetric. |
+| Ctrl+Backspace | Delete from caret backward to the previous word boundary. `[DONE]` |
+| Ctrl+Delete | Delete from caret forward to the next word boundary. `[DONE]` |
+| Cmd+Backspace (Mac), and the browser's other "delete to the start / end of the line" | From the caret to that end of its visual line; at the end itself the break goes and the lines join. A selection goes alone. One undo step. `[DONE]` (issue #673) |
 
 ### II.3 — Word segment classification
 

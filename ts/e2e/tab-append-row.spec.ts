@@ -3,6 +3,7 @@ import { boot, burst, ribbonTool, settle } from './helpers/editor';
 import { reviewRows } from './helpers/review';
 import { documentXml, protectionSettingsXml, readZipEntry, storedDocx } from './helpers/docx';
 import { expectNoMessage, toast } from './helpers/messages';
+import { expectNoSelectionTold, toldSelection, watchSelection } from './helpers/selection';
 
 /* Issues #745 / #601 - the real Tab key in a table's LAST cell appends a row
  * (Word), and that is an edit although it travels as a caret move:
@@ -46,10 +47,8 @@ async function open(page: Page, edit?: Parameters<typeof protectionSettingsXml>[
             edit === undefined ? undefined : protectionSettingsXml(edit),
         ),
     );
+    await watchSelection(page);
     const loaded = await page.evaluate(async (arr: number[]) => {
-        (window as any).__engineClient.subscribe((e: any) => {
-            if (e.type === 'SELECTION_CHANGED') (window as any).__lastSel = e;
-        });
         return window.__dispatch({
             type: 'OPEN_DOCUMENT',
             bytes: new Uint8Array(arr),
@@ -64,10 +63,9 @@ async function open(page: Page, edit?: Parameters<typeof protectionSettingsXml>[
 /** The caret's `[row, col]`. */
 async function caretCell(page: Page): Promise<[number, number]> {
     await settle(page);
-    return page.evaluate(() => {
-        const cell = (window as any).__lastSel.range.end.path.steps.find((s: any) => s.kind === 'CELL');
-        return [cell.row, cell.col];
-    });
+    const { range } = await toldSelection(page);
+    const cell = range.end.path.steps.find((s: any) => s.kind === 'CELL');
+    return [cell.row, cell.col];
 }
 
 /** After the first letter of cell `col` of the first row. */
@@ -127,7 +125,7 @@ for (const [edit, why] of [
         expect(await unsaved(page), 'a cell step is no edit').toBe(false);
 
         await page.keyboard.press('Tab');
-        expect(await caretCell(page), 'the caret stays').toEqual([0, 1]);
+        await expectNoSelectionTold(page, 'the caret stays');
         await expect(toast(page)).toContainText(`This document is protected (${why})`);
         await expect(tableRows(page)).toHaveCount(1);
         expect(await unsaved(page), 'a refused edit changes nothing').toBe(false);

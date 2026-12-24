@@ -10582,7 +10582,8 @@ mod tests {
             rows: vec![engine::TableRow {
                 cells: vec![cell],
                 ..Default::default()
-            }],
+            }]
+            .into(),
             dirty: true,
             ..Default::default()
         };

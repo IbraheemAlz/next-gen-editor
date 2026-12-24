@@ -194,7 +194,8 @@ fn a_section_counts_the_way_that_was_chosen() {
         rows: vec![engine::TableRow {
             cells: vec![cell],
             ..Default::default()
-        }],
+        }]
+        .into(),
         ..Default::default()
     };
     doc.blocks.insert(1, engine::Block::Table(table));

@@ -225,6 +225,9 @@ export interface EngineClientLike {
      * method and the Settings menu shows the active renderer only.
      */
     setRenderer?(kind: 'vello' | 'canvas2d'): Promise<void>;
+    /** Issue #444 - what was chosen with it, and a change feed for that. */
+    readonly rendererChoice?: RendererChoice;
+    onRendererChoice?(fn: (choice: RendererChoice) => void): () => void;
     /**
      * Issue #330 - optional in-place engine restart for the crash overlay:
      * `restartInPlace` re-spawns the engine from the event log (joining a
@@ -337,6 +340,19 @@ export interface FileSave {
     written(): void;
 }
 
+/** Issue #444 - the renderer somebody chose, and what became of it. */
+export interface RendererChoice {
+    /** Kept across reloads; `undefined`: nobody chose one. */
+    chosen: 'vello' | 'canvas2d' | undefined;
+    /** Issue #331 - why the GPU renderer does not draw though it was chosen: it
+     *  had failed again and again before this page started, or the browser has
+     *  no graphics adapter for it. */
+    fallback?: 'failed-before' | 'no-adapter' | undefined;
+    /** Issue #271 - the browser's storage is blocked, so a closed tab cannot be
+     *  told from a crashed one: only the crashes of this page count. */
+    exitsUnknown?: boolean | undefined;
+}
+
 /** Issue #1022 - see `EngineClientLike.setSessionAside`. */
 export interface SessionAside {
     offer(): Promise<void>;
@@ -358,6 +374,15 @@ export interface PreviousSessionInfo {
     /** Issue #1022 - no unsaved edits: a document that another one replaced
      *  after it was saved as a download. Offered once. */
     replaced?: boolean;
+    /** Issue #1156 - the first words of its document (60 characters at most);
+     *  '' = it has no text. Absent when an older version kept it. */
+    firstWords?: string;
+    /** Issue #653 - how many sessions nobody had decided on were given up for
+     *  this one: only the latest are kept. */
+    gaveWay?: number;
+    /** Issue #443 - on the first of them: how many older sessions are kept, too,
+     *  and become an offer when one of these is decided on. */
+    waiting?: number;
 }
 
 /** Issue #333 - see `EngineClientLike.checkpointStatus`. */
@@ -390,6 +415,9 @@ export interface RecoveryReport {
     rendererDowngrade: RendererDowngrade | undefined;
     /** THIS recovery tripped the downgrade (later recoveries re-send it). */
     rendererDowngraded: boolean;
+    /** Issue #331 - somebody just asked for the GPU renderer, and the browser
+     *  has no graphics adapter for it. */
+    rendererUnavailable?: boolean;
     /** Newer snapshots skipped because they would not restore. */
     snapshotFallbacks: number;
     /** Nothing restored and the log was pruned: the document is lost. */
@@ -409,6 +437,13 @@ export interface RecoveryReport {
      *  never written (the journal failed): the recovery could not replay
      *  them. Absent / `0` = none. */
     journalGap?: number;
+    /** Issue #98 - commands the browser's storage did not have yet when the
+     *  engine crashed: the page still had them. Absent / `0` = none. */
+    rescuedCommands?: number;
+    /** Issue #98 - changes to the document that are gone: the one the engine
+     *  crashed in, and what could not be repeated behind it. Absent / `0` =
+     *  none. */
+    lostCommands?: number;
     /** Issue #503 - values in the restored snapshot outside Word's
      *  font-size / page / paragraph limits that the restore clamped into
      *  them; issues #686 / #679 - plus the byte offsets it repaired
