@@ -193,6 +193,8 @@ type ClientRecoverMsg = {
     /** Issue #446 - the passwords this page has sent, by the ids the rows
      *  name (`file-passwords.ts`). */
     passwords?: ReadonlyMap<string, string>;
+    /** Issue #1427 - see `TailRows.recoveredFrom` (`recovery-plan.ts`). */
+    recoveredFrom?: number;
     /** Issue #98 — rows of `commands` that only the page had. */
     unstored?: number[];
     /** Issue #98 — changes in there were never answered: the document is
@@ -625,6 +627,9 @@ function enqueue<T>(task: () => Promise<T>): Promise<T> {
 const canvasRepaint = new CanvasRepaint(enqueue, async () => {
     try {
         await repaintAllPages();
+        /* Issue #1389 - the engine names the bars of the pages that have a
+           canvas: a page that got one now has its bars from here on. */
+        broadcastChangeBars();
         pictures.look();
     } catch (e: unknown) {
         console.error('[worker] page-canvas repaint failed', e);
@@ -1936,7 +1941,7 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
             snapshotFallbacks,
             pinnedFailed,
             packageFallbacks,
-        } = await pickRecoveryBase(log.candidates, attempt, (m) => console.warn(m));
+        } = await pickRecoveryBase(log.candidates, attempt, (m) => console.warn(m), msg);
         const tailDropped = base.tailComplete === false && base.snapshot.length > 0;
         const journalGap = countJournalGap(base, msg.commands, msg.journalGapSeqs);
         const packageLost = evt.type === 'RECOVERED' && evt.package_lost;
@@ -2034,6 +2039,7 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
             /* Issue #315 — when the restored snapshot was persisted, so
                the shell can say since when edits were lost. */
             ...(restored && base.takenAt !== undefined ? { baseTakenAt: base.takenAt } : {}),
+            ...(recovered ? { baseSeq: base.seq } : {}),
         });
         answering = undefined;
         /* Issue #98 — the rows only the page had, and the changes nobody had
@@ -2315,6 +2321,9 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
                 if (evt.type !== 'PAINTED') {
                     broadcastPaintDims();
                 }
+                /* Issue #1068 - a save shows its own date (SAVEDATE), and what
+                   stands behind it on its line may have moved, the caret too. */
+                if (evt.type === 'DOCUMENT_SAVED') broadcastSelection();
                 /* Issue #387 — a zoom / expand repaint moves every rect. */
                 broadcastPageMarks();
                 /* Issue #237 — the text is what it was, but footnotes that

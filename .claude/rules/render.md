@@ -889,9 +889,10 @@ hard failure so CI catches a new loop instead of a silent recovery.
   page: 10 after, 20 before): the space-after stays above the break and the
   continued cell opens with the rest, `GapRule::added_before`. So a paragraph
   ends above the break only where its space-after has room too: when it has
-  not, the last line goes on together with the space, two lines under widow
-  control (`table_split::lines_above_without_space`; in the body the line stays
-  and the space is cut at the page's end). On a page of the row's own the space
+  not, the last line goes on together with the space (in the body the line stays
+  and the space is cut at the page's end), and it leaves two lines on each side
+  under widow control as in the body (#172): `table_split::lines_that_stay`, by
+  the one rule `ParaFlow::lines_above`. On a page of the row's own the space
   gives way, or the cut would never land. The #379 table key hashes the
   resolved gaps, the rule and the widow switch, and the verified hit checks
   them.
@@ -1494,7 +1495,13 @@ hard failure so CI catches a new loop instead of a silent recovery.
   lam of لك in Amiri, a Kashida) is one composite that reads as it
   (`moved_glyphs::joined`; a joiner, a no-break space too); (4) a letter whose room
   on the line is far from its own (a twentieth of an em more, a sixth less: spaced
-  text, زي and ذك in Amiri) is a composite with that advance. All of it changes the
+  text, زي and ذك in Amiri) is a composite with that advance; (5) a right-to-left line
+  has ONE font and ONE size (issue #1361, `line_font.rs`): pdf.js begins a new piece
+  where either changes and never sorts the pieces, so a line with a number in it was
+  copied in the wrong order. What another face draws is taken into the font of the
+  line's letters, as a simple glyph (`MovedGlyphs::take`); another size is in the text
+  matrix; in a left-to-right line only the stretch that is turned round. CFF faces and
+  those that may not be cut keep their own font. All of it changes the
   copy of the face that is subset,
   `/W` and the program alike. Look at a change here with PDFium, pdf.js, poppler
   and MuPDF.

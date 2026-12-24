@@ -634,9 +634,11 @@ fn build_table_box(
         content height; `exact` (issue #169) IS the row height and the
         overflow is clipped at paint time. */
         let mut exact_height = false;
+        let mut at_least = 0.0;
         match props.height {
             Some(engine::RowHeight::AtLeast { twips }) => {
-                row_height = row_height.max(twips_to_pt(twips));
+                at_least = twips_to_pt(twips);
+                row_height = row_height.max(at_least);
             }
             Some(engine::RowHeight::Exact { twips }) if twips > 0 => {
                 row_height = twips_to_pt(twips);
@@ -662,6 +664,7 @@ fn build_table_box(
                 || matches!(props.height, Some(engine::RowHeight::Exact { .. })),
             source_row: rows_out.len() as u32,
             exact_height,
+            at_least,
             ..TableRowBox::default()
         });
         y += row_height;

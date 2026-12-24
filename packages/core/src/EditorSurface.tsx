@@ -3,7 +3,8 @@
  *
  * Owns the <canvas> + hidden <textarea>, hands the OffscreenCanvas to the
  * worker exactly once (transferControlToOffscreen() is one-shot per
- * element), and re-mounts a fresh <canvas> on crash. The hidden textarea
+ * element), and re-mounts a fresh <canvas> on crash, on which the engine
+ * recovers the document (`surfaceStart.ts`). The hidden textarea
  * is the only legitimate text-input source: pointer events live on the
  * canvas; keyboard + IME events live on the textarea.
  *
@@ -15,14 +16,7 @@
  * Those modules currently live in `ts/src/input/`; the migration into
  * @nge/core is queued as a follow-up sprint.
  */
-import {
-    createSignal,
-    onCleanup,
-    onMount,
-    Show,
-    type Component,
-    type JSX,
-} from 'solid-js';
+import { For, onCleanup, type Component, type JSX } from 'solid-js';
 import { useEngine } from './EngineProvider';
 import { createCaretReveal } from './createCaretReveal';
 import { createEditorState } from './createEditorState';
@@ -30,6 +24,7 @@ import { createZoomAnchor } from './createZoomAnchor';
 import { offsetInViewport, type ViewBox } from './caretReveal';
 import { t } from './i18n';
 import { surfaceCaretBox, surfacePages } from './surfaceMap';
+import { createSurfaceStart } from './surfaceStart';
 import type { Rect } from './types';
 
 export interface EditorSurfaceProps {
@@ -70,12 +65,27 @@ export interface EditorSurfaceProps {
      *  where it is; `false` for a host with a `createZoomAnchor` of its own
      *  (an engine has one, the last one mounted). Read once. */
     anchorZoom?: boolean;
+    /**
+     * Issue #1272 — the engine is there and has the canvas: after the first
+     * start, and, `recovered`, after a crash, with the document, the selection
+     * and the undo steps back (`EngineClientLike.lastRecovery` says how much of
+     * it). No engine has the fonts of the one before it: a host loads them here,
+     * every time (`FontRegistry.reset()`, `loadDefaults()`), and says once more
+     * how large a pixel is (`SET_DEVICE_SCALE`), which paints the pages.
+     */
+    onStarted?: (recovered: boolean) => void;
+    /**
+     * Issue #1272 — there is no engine: its file did not come (offline, a
+     * blocked request), or it stops in every start. After a crash the document
+     * is kept, and comes back with the start that succeeds. Say so, and offer
+     * `retry`, which begins again on a fresh canvas.
+     */
+    onStartFailed?: (error: unknown, retry: () => void) => void;
 }
 
 export const EditorSurface: Component<EditorSurfaceProps> = (props) => {
     const engine = useEngine();
     const state = createEditorState();
-    const [canvasGen, setCanvasGen] = createSignal(0);
     let rootEl: HTMLDivElement | undefined;
     let canvasEl: HTMLCanvasElement | undefined;
     let textareaEl: HTMLTextAreaElement | undefined;
@@ -102,33 +112,29 @@ export const EditorSurface: Component<EditorSurfaceProps> = (props) => {
         });
     }
 
-    const mount = async (el: HTMLCanvasElement) => {
+    const surface = createSurfaceStart(engine, {
+        onStarted: (recovered) => {
+            /* A recovered engine has the zoom it had. */
+            if (!recovered && props.initialZoom !== undefined) {
+                const zoom = engine.dispatch({ type: 'SET_ZOOM', scale: props.initialZoom });
+                zoom.catch(() => undefined);
+            }
+            props.onStarted?.(recovered);
+        },
+        get onStartFailed() {
+            return props.onStartFailed;
+        },
+    });
+
+    const mount = (el: HTMLCanvasElement) => {
         canvasEl = el;
         const dpr = window.devicePixelRatio || 1;
         el.width = Math.round(props.width * dpr);
         el.height = Math.round(props.height * dpr);
         el.style.width = `${props.width}px`;
         el.style.height = `${props.height}px`;
-        const off = el.transferControlToOffscreen();
-        await engine.init(off);
-        if (props.initialZoom !== undefined) {
-            await engine.dispatch({ type: 'SET_ZOOM', scale: props.initialZoom });
-        }
+        void surface.start(el.transferControlToOffscreen());
     };
-
-    const handleCrash = () => {
-        /* Bump the gen counter; <Show> remounts a fresh <canvas> so
-         * transferControlToOffscreen can be called again. The dead
-         * canvas is GC'd by the framework. */
-        setCanvasGen((n) => n + 1);
-    };
-
-    /* Wire crash callback if the engine exposes it (the concrete
-     * EngineClient does; mock clients in tests may not). */
-    onMount(() => {
-        const e = engine as unknown as { onCrash?: () => void };
-        if ('onCrash' in e) e.onCrash = handleCrash;
-    });
 
     onCleanup(() => {
         /* No explicit teardown — the worker survives component unmount
@@ -142,16 +148,13 @@ export const EditorSurface: Component<EditorSurfaceProps> = (props) => {
             class={props.className ?? 'nge-editor-surface'}
             style={{ position: 'relative' }}
         >
-            <Show when={canvasGen() >= 0} keyed>
-                {/* The keyed Show guarantees a brand-new <canvas> element
-                    every time canvasGen() bumps. Critical: do not reuse
-                    a canvas whose OffscreenCanvas was already transferred. */}
-                <canvas
-                    ref={(el) => void mount(el)}
-                    data-canvas-gen={canvasGen()}
-                    style={{ display: 'block' }}
-                />
-            </Show>
+            {/* A new number is a new element: a canvas that was transferred
+                once cannot be transferred again. */}
+            <For each={[surface.generation()]}>
+                {(generation) => (
+                    <canvas ref={mount} data-canvas-gen={generation} style={{ display: 'block' }} />
+                )}
+            </For>
             <textarea
                 id={props.textareaId ?? 'nge-hidden-input'}
                 ref={(el) => (textareaEl = el)}

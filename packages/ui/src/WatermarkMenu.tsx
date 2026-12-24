@@ -103,7 +103,7 @@ export const WatermarkMenu: Component = () => {
     let opened = { scale: 0, washout: true };
     /** The same of a text watermark; `undefined` where there was none. */
     let openedText: BridgeWatermark | undefined;
-    const readings = latestReading();
+    const readings = latestReading<File>();
     const closeDialog = () => {
         readings.drop();
         setDialog(false);
@@ -156,9 +156,10 @@ export const WatermarkMenu: Component = () => {
      *  Nothing comes of it when the dialog was closed meanwhile, or another
      *  file chosen. */
     const readChosen = async (chosen: File) => {
-        const counts = readings.begin();
+        const counts = readings.begin(chosen);
         const { pictures, leftOut } = await readPictures([chosen]);
         if (!counts()) return undefined;
+        readings.drop();
         const [why] = leftOut;
         setRefusal(why ? describePictureNotPasted(why) : '');
         setFile(why ? undefined : chosen);
@@ -166,7 +167,7 @@ export const WatermarkMenu: Component = () => {
     };
 
     const applyPicture = async () => {
-        const chosen = file();
+        const chosen = readings.file() ?? file();
         const image = chosen && (await readChosen(chosen));
         if (chosen && !image) return;
         closeDialog();

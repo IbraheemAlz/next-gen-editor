@@ -82,8 +82,9 @@ export type ResolveJournalEntry = (cmd: Command, ok: boolean) => Command;
 /**
  * Issue #708 - the row the event log records for `cmd`, which the engine
  * has JUST applied (`ok`: its reply was not an `ERROR`): `cmd` itself when
- * `CommandMeta.journal` is `'as_sent'`, else the engine's form of it, resolved
- * against the layout or (issue #430, `'named'`) with its font by name -
+ * `CommandMeta.journal` is `'as_sent'`, else the engine's form of it: resolved
+ * against the layout, with its font by name (issue #430, `'named'`), or as no
+ * step where Undo and Redo had none to take (issue #1428, `'step'`) -
  * secrets stripped either way (#345). Must run before any other
  * command reaches the engine (the resolved form reads its live state); the
  * worker calls it right after posting the reply (D2.8). A resolver that

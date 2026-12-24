@@ -27,7 +27,7 @@ paths:
 - **Cells that stand apart (#877, measured)** have a box each with four lines inside it, the table's outer borders frame them all. Between two cells lie two spacings, between a cell and the frame one more.
 - **A page cut (#923, measured)** closes with the table's bottom border and opens with its top one, each with its room (`TableRowBox::{close, stand_under}`); a cell's own border stays, under a repeated header row the inner line does.
 - **Merged cells: `layout::table_merge` (#1053).** The LAST row of the merge takes what the text needs beyond its rows; vertical alignment is over all of them; the part below a cut goes on with the start's look.
-- **Where a table breaks at the end of a page is `layout/src/paginate/table_cut.rs`.** The first unit without room (a row, or the rows a merged cell ties together: #168) is cut inside where every cell keeps a line above; rows whose first paragraph keeps with the next one (#156, `TableRowBox::keep_next`) go on with it as long as a page holds them together. Where the LAST row keeps, it is the text below the table ("Source: ...") that they go along with (#1310): `paginate/keep_chain.rs` is the one chain of paragraphs and tables, takes such rows off a finished page again and asks for the lines the text may begin a page with (not measured in Word). A row that fits only without the copies of the heading rows gets a page without them (#157), a table in a cell is cut like one of the body, without copies (#159, `split_nested`). No page shows a table part without a line to read (`table_rest_tests::shows_its_rows`).
+- **Where a table breaks at the end of a page is `layout/src/paginate/table_cut.rs`.** The first unit without room (a row, or the rows a merged cell ties together: #168) is cut inside where every cell keeps a line above; rows whose first paragraph keeps with the next one (#156, `TableRowBox::keep_next`) go on with it as long as a page holds them together (less what a high header or footer takes: `next_column_height`). Where the LAST row keeps, it is the text below the table ("Source: ...") that they go along with (#1310): `paginate/keep_chain.rs` is the one chain of paragraphs and tables, takes such rows off a finished page again and asks for the lines the text may begin a page with (not measured in Word). A row that fits only without the copies of the heading rows gets a page without them (#157), a table in a cell is cut like one of the body, without copies (#159, `split_nested`). A row "at least" so high keeps that height over the break: `TableRowBox::at_least`, the part below has what the one above left of it (#1357, not measured in Word). No page shows a table part without a line to read (`table_rest_tests::shows_its_rows`).
 - **The copies of a heading row are a picture of it (#1072).** `TableBox::own_rows` are the rows without them: whoever builds a place out of the boxes (caret lines, cell boxes, pictures, controls, page facts) walks those, painters walk `rows`. A click on a copy lands in the row below it. Word locks the copies too; where its caret goes on such a click is not measured.
 - **Below a cut stands text of rows that are not on the page:** of the merged cells that go on there (`TableCellBox::content_of`). Which rows a part shows is `page_facts::rows_shown`, never the numbers of its rows.
 - **Lines across a cell (#988)** are its `CellBorders::{tl2br, tr2bl}`, drawn by the border routine in a turned system, clipped to the box; left and right are the page's.
@@ -47,8 +47,10 @@ paths:
     Word for the web (`engine/src/table_lines.rs`). Then every cell states its width; AutoFit stays as it was, so a
     column that fits its contents stops at its longest word, which a trial layout says (`column_drag`). A row is never
     lower than its text. The sizes come off the page: journalled resolved.
-  - A heading shown again names the real row: its lines move it, but it is no row to pick. A row that a page cuts has no
-    line to drag under any of its parts: its rest is as high as its text, whatever height is stated (#1357).
+  - A heading shown again names the real row: its lines move it, but it is no row to pick. Of a row that a page cuts the
+    line under its LAST part is dragged (`TableFrameRow::cut`: the row goes on behind this part, #1357). How high it is
+    then is read off the pages, all parts together (`row_on_pages`): laid out in one piece it is lower. In a review view
+    the sizes are the view's (`drag_on_page`).
   - A drag is formatting like any other: recorded in review mode (`apply_table_format`). Where the document may not be
     changed (protection, the Original view) no line is there for the pointer (`TableFrames.fixed`); picking always works.
   - `SELECT_TABLE_LINES` is about the stored document, rows a review view hides included; `to` past the end is the end. It
@@ -204,5 +206,5 @@ file puts it, whole on one page, and the text runs around it as around a picture
   selected row; an empty paragraph stands between, at the first row above the
   table. `Table::with_rows` makes the parts, for Convert to Text too. The
   key is Word's column break: `resolve_break_in_table` makes the one command
-  the other before any gate reads it (a header has no column break, but
+  the other before any gate reads it (a note has no column break, but
   tables). Heading rows stay with the first part; refused in review mode.

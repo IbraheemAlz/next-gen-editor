@@ -3,6 +3,7 @@ import { createRoot, createSignal } from 'solid-js';
 import { describe, expect, it } from 'vitest';
 import type { BorderEdges, BridgeBorderStroke, BridgeCellBorders } from '@nge/core';
 import {
+    bordersChange,
     borderSetting,
     clicked,
     createBorderDraft,
@@ -177,5 +178,34 @@ describe('the paragraph dialog', () => {
         reopen();
         expect(draft.borders()).toEqual(borders({ left: line() }));
         expect(draft.edit()).toBeUndefined();
+    });
+});
+
+describe('the lines of a style (issue #1375)', () => {
+    const top = line({ space_pt: 1, shadow: false });
+    const bottom = line({ style: 'Double', color: RED, space_pt: 2, shadow: true });
+    const was = borders({ top, bottom });
+
+    it('say nothing when they look as they did', () => {
+        expect(bordersChange(was, was)).toBeUndefined();
+        const again = borders({ top: { ...top }, bottom: { ...bottom, color: { ...RED } } });
+        expect(bordersChange(was, again)).toBeUndefined();
+        expect(bordersChange(borders(), borders())).toBeUndefined();
+    });
+
+    it('name the edges that look otherwise, and speak of no other', () => {
+        expect(bordersChange(was, borders({ bottom }))).toEqual({
+            lines: borders(),
+            edges: only('top'),
+        });
+        const moved = { ...bottom, space_pt: 5 };
+        expect(bordersChange(was, borders({ top, bottom: moved, between: top }))).toEqual({
+            lines: borders({ bottom: moved, between: top }),
+            edges: only('bottom', 'between'),
+        });
+        expect(bordersChange(was, borders({ top: { ...top, shadow: true }, bottom }))).toEqual({
+            lines: borders({ top: { ...top, shadow: true } }),
+            edges: only('top'),
+        });
     });
 });

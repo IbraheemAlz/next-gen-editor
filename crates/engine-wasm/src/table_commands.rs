@@ -525,17 +525,12 @@ impl Engine {
         let sctx = StyleContext::of(doc);
         let mut tl = TableLayout::new(&fonts, cfg, scale, sctx, &mut cache);
         let laid = layout_table_box_at(&mut tl, table, room, depth);
-        /* The rows of `laid` are those that show. */
-        let shown = sctx.hidden.shown_table(table);
-        let shown = shown.as_ref().map_or(table, |(shown, _)| shown);
-        let styled = tl.styled(shown, depth);
         let twips = |px: f32| (px / scale * 20.0).round() as i32;
-        let height = |(ri, r): (usize, &TableRowBox)| {
-            let beside = styled.rooms.beside_height(ri, r.exact_height);
-            (r.source_row, twips(r.size.height - r.closing() - beside))
-        };
+        /* The rows of `laid` are those that show. */
+        let rows = laid.rows.iter();
         Some((
-            laid.rows.iter().enumerate().map(height).collect(),
+            rows.map(|r| (r.source_row, twips(r.own_height())))
+                .collect(),
             laid.columns.iter().map(|&w| twips(w)).collect(),
         ))
     }
@@ -981,9 +976,18 @@ impl Engine {
                 engine::TableLines::Columns(a, b) => a == 0 && b as usize + 1 >= t.grid_width(),
             };
             let (doc, caret) = d.delete_table_lines(&epath, lines, col, review)?;
+            /* Issue #1446 — rows that are struck already stay as they are. */
+            let doc = (!doc.blocks.ptr_eq(&d.blocks)).then_some(doc);
             Some((doc, caret, whole))
         }) else {
             return self.selection_changed();
+        };
+        let Some(doc) = doc else {
+            let caret = self.selection.as_ref().map(|s| &s.caret);
+            return match caret.is_some_and(|c| c.path.steps.starts_with(&table.steps)) {
+                true => self.caret_goes_over(to_bridge_pos(place)),
+                false => self.selection_changed(),
+            };
         };
         let (n, one, many) = match lines {
             engine::TableLines::Rows(a, b) => (b - a + 1, "Row deleted", "rows deleted"),
