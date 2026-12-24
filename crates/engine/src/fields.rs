@@ -44,8 +44,8 @@ use crate::date_language::MonthForm;
 use crate::nesting::for_each_paragraph_nested;
 use crate::tc_fields::CONTENTS_LIST;
 use crate::{
-    Block, BlockPath, DateCalendar, DateLanguage, DocumentTree, Field, LogicalPos, Paragraph,
-    PathStep, SourceMarkup, StoryRef, TextEdit,
+    Block, BlockPath, DateCalendar, DateLanguage, DocumentTree, Field, InlineKind, InlineObject,
+    LogicalPos, Paragraph, PathStep, SourceMarkup, StoryRef, TextEdit,
 };
 
 /* ================================================================
@@ -1139,6 +1139,8 @@ pub enum FieldStory<'a> {
     Body,
     Header(&'a str),
     Footer(&'a str),
+    /// A text box, wherever it is anchored.
+    TextBox(&'a StoryRef),
 }
 
 /// One field visited by [`DocumentTree::with_field_results`].
@@ -1148,6 +1150,7 @@ pub(crate) struct StoryField<'a> {
     pub path: &'a BlockPath,
     pub index: usize,
     pub field: &'a Field,
+    pub paragraph: &'a Paragraph,
 }
 
 /// One field visited by [`DocumentTree::restamp_fields`].
@@ -1164,13 +1167,14 @@ pub struct FieldSite<'a> {
 }
 
 impl DocumentTree {
-    /// `true` when any paragraph anywhere (body, cells, referenced or
-    /// unreferenced parts) carries a field overlay.
+    /// `true` when any paragraph [`Self::restamp_fields`] visits (body,
+    /// cells, referenced or unreferenced parts, text boxes) carries a field
+    /// overlay.
     pub fn has_any_fields(&self) -> bool {
         let mut found = false;
-        for_each_paragraph_deep(&self.blocks, &mut |_, p| found |= !p.fields.is_empty());
+        for_each_paragraph_deep(&self.blocks, &mut |_, p| found |= holds_fields(p));
         for blocks in self.headers.values().chain(self.footers.values()) {
-            for_each_paragraph_deep_slice(blocks, &mut |_, p| found |= !p.fields.is_empty());
+            for_each_paragraph_deep_slice(blocks, &mut |_, p| found |= holds_fields(p));
         }
         found
     }
@@ -1270,13 +1274,38 @@ impl DocumentTree {
     }
 
     /// The positional update pass. Visits every field site in document
-    /// order (body first, then header parts, then footer parts — parts
-    /// in rid order) and asks `resolve` for a new result; a `Some`
+    /// order (the text boxes, then the body, then header parts, then footer
+    /// parts — parts in rid order) and asks `resolve` for a new result; a `Some`
     /// that differs from the cached result is spliced between the
     /// sentinels (the paragraph is dirtied, the part marked for
     /// re-emission). Paragraphs whose every field resolves to its
     /// cached value are left untouched — byte-stable for the writer.
     pub fn restamp_fields(
+        &self,
+        resolve: &mut impl FnMut(FieldSite<'_>) -> Option<String>,
+    ) -> DocumentTree {
+        /* Issue #1006 — the text boxes first: a result in one moves nothing
+        outside it, one in the paragraph it hangs on moves its anchor. */
+        let boxes = self.with_field_results(|site| {
+            if site.story.boxes.is_empty() {
+                return None;
+            }
+            resolve(FieldSite {
+                story: FieldStory::TextBox(site.story),
+                path: site.path,
+                index: site.index,
+                field: site.field,
+                paragraph: site.paragraph,
+            })
+        });
+        boxes
+            .as_ref()
+            .unwrap_or(self)
+            .restamp_outside_boxes(resolve)
+    }
+
+    /// [`Self::restamp_fields`] of the body, the headers and the footers.
+    fn restamp_outside_boxes(
         &self,
         resolve: &mut impl FnMut(FieldSite<'_>) -> Option<String>,
     ) -> DocumentTree {
@@ -1384,12 +1413,13 @@ impl DocumentTree {
             let mut edits = Vec::new();
             let Some(changed) = restamp_blocks(
                 &blocks,
-                &mut |path, index, field, _| {
+                &mut |path, index, field, paragraph| {
                     value(StoryField {
                         story: &story,
                         path,
                         index,
                         field,
+                        paragraph,
                     })
                 },
                 &mut edits,
@@ -1601,6 +1631,20 @@ pub fn for_each_paragraph_deep(blocks: &Vector<Block>, f: &mut impl FnMut(BlockP
 
 fn for_each_paragraph_deep_slice(blocks: &[Block], f: &mut impl FnMut(BlockPath, &Paragraph)) {
     crate::for_each_paragraph_nested(blocks.iter(), &mut |path, p| f(path, p));
+}
+
+/// Whether `p` has a field, or a text box anchored in it does. A box stands
+/// in a box as deep as the readers let it.
+fn holds_fields(p: &Paragraph) -> bool {
+    let in_box = |io: &InlineObject| match &io.kind {
+        InlineKind::TextBox { story, .. } => {
+            let mut found = false;
+            for_each_paragraph_deep_slice(&story.body, &mut |_, p| found |= holds_fields(p));
+            found
+        }
+        _ => false,
+    };
+    !p.fields.is_empty() || p.inline_objects.iter().any(in_box)
 }
 
 fn map_paragraphs_deep(

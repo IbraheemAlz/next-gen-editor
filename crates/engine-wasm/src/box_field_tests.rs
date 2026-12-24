@@ -259,3 +259,86 @@ fn a_group_of_shapes_says_the_number_of_its_page() {
         assert_eq!(drawn(page), expected);
     }
 }
+
+/// The texts of the boxes the model holds: the footer's, the one inside it
+/// and the body's.
+fn stored(doc: &DocumentTree) -> Vec<String> {
+    fn of(blocks: &[engine::Block], out: &mut Vec<String>) {
+        for p in blocks.iter().filter_map(engine::Block::as_paragraph) {
+            for story in p.inline_objects.iter().flat_map(|io| io.stories()) {
+                let texts = story.body.iter().filter_map(engine::Block::as_paragraph);
+                out.extend(texts.map(|p| p.text.replace('\u{FFFC}', "")));
+                of(&story.body, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    of(&doc.footers["ngeFtr1006"], &mut out);
+    let last = doc.blocks.last().expect("a block").clone();
+    of(&[last], &mut out);
+    out
+}
+
+/// F9 stores what the boxes show, in one undo step: the footer's the first
+/// page it stands on, like the footer itself. A save leaves them as they are.
+#[test]
+fn an_update_stores_the_numbers_in_the_boxes() {
+    let was = ["Page 9 of 9!", "p. 9 ", "[9]", "(9)"];
+    let mut e = tests::test_engine_with_doc(eleven_pages());
+    assert_eq!(stored(e.undo.current()), was);
+    let (saved, _) = e.restamped_document(false);
+    assert_eq!(stored(&saved), was, "a save");
+
+    let depth = e.undo.depth();
+    shared_page_tests::apply(&mut e, Command::UpdateFields);
+    let now = ["Page 1 of 11!", "p. 1 ", "[1]", "(11)"];
+    assert_eq!(stored(e.undo.current()), now);
+    assert_eq!(e.undo.depth(), depth + 1);
+    let last = screen(&e).pop().expect("a page");
+    assert!(boxes(&last.floats).contains(&"Page 11 of 11!".to_string()));
+
+    shared_page_tests::apply(&mut e, Command::UpdateFields);
+    assert_eq!(e.undo.depth(), depth + 1, "nothing left to store");
+    shared_page_tests::apply(&mut e, Command::Undo);
+    assert_eq!(stored(e.undo.current()), was);
+}
+
+/// F9 with the caret in a box: what is typed next goes into that box, though
+/// the number in front of it has got shorter and, behind a new page, the box
+/// in front says now what this one said.
+#[test]
+fn an_update_keeps_the_open_box_open() {
+    let host = || with_fields("On page {PAGE|1000}: ");
+    let boxed = |story: &str| with_box(host(), vec![with_fields(story)], 2);
+    let mut doc = DocumentTree::from_text("\u{000C}");
+    doc.blocks
+        .push_front(engine::Block::Paragraph(boxed("[{PAGE|2}]")));
+    doc.blocks
+        .push_back(engine::Block::Paragraph(boxed("[{PAGE|1}]")));
+    let mut e = tests::test_engine_with_doc(doc);
+    shared_page_tests::apply(&mut e, Command::UpdateFields);
+    let (at, text) = (Some(bpos_top(0, 0)), "\u{000C}".into());
+    shared_page_tests::apply(&mut e, Command::InsertText { at, text });
+    screen(&e);
+
+    let (page, at) = text_box_history_tests::point_in_box(&e, 1);
+    shared_page_tests::apply(&mut e, Command::PlaceCaretAtPoint { page, at });
+    assert!(matches!(e.active_story, StoryTarget::TextBox { .. }));
+    e.selection = Some(SelectionState {
+        anchor: bpos_top(0, 3),
+        caret: bpos_top(0, 3),
+        ideal_x: None,
+        kind: SelectionKind::Linear,
+    });
+    shared_page_tests::apply(&mut e, Command::UpdateFields);
+    let text = "typed".into();
+    shared_page_tests::apply(&mut e, Command::InsertText { at: None, text });
+
+    let doc = e.undo.current();
+    let said = |(host, byte): (EngineBlockPath, u32)| {
+        let story = doc.text_box_at(&host, byte).expect("listed");
+        story.body[0].as_paragraph().expect("text").text.clone()
+    };
+    let said: Vec<String> = doc.text_box_addresses().into_iter().map(said).collect();
+    assert_eq!(said, ["[2]", "[3]typed"]);
+}

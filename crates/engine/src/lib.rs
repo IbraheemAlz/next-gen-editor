@@ -336,7 +336,7 @@ pub use section_scope::SectionScope;
 mod text_box_history;
 #[cfg(test)]
 mod text_box_history_tests;
-pub use text_box_history::text_box_after_history_step;
+pub use text_box_history::{text_box_after_history_step, text_box_after_update};
 #[cfg(test)]
 mod row_snap_tests;
 #[cfg(test)]

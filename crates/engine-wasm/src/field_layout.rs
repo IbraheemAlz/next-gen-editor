@@ -538,8 +538,11 @@ pub(crate) fn address_stored(
 /// before it is laid out.
 pub(crate) struct LiveStory<'a> {
     stored: &'a [engine::Block],
-    /// [`Self::stored`] with [`Self::values`] in it, where there are any.
+    /// [`Self::stored`] with [`Self::spliced`] in it, where there is any.
     laid: Vec<engine::Block>,
+    spliced: HashMap<EngineBlockPath, FieldValues>,
+    /// What every field says on the page, the stored text included: the
+    /// update takes it from the box.
     values: HashMap<EngineBlockPath, FieldValues>,
 }
 
@@ -550,48 +553,51 @@ impl<'a> LiveStory<'a> {
         sctx: StyleContext,
         env: Option<&engine::FieldEnv>,
     ) -> Self {
-        let mut asked: HashMap<EngineBlockPath, FieldValues> = HashMap::new();
+        let mut out = Self {
+            stored,
+            laid: Vec::new(),
+            spliced: HashMap::new(),
+            values: HashMap::new(),
+        };
+        let mut stale: Vec<EngineBlockPath> = Vec::new();
         if let Some(env) = env {
             engine::for_each_paragraph_nested(stored, &mut |path, p| {
                 let fields = layout_fields(p, sctx).into_iter().enumerate();
                 let values = fields.filter_map(|(i, f)| Some((i, f.value(env)?)));
                 let values: FieldValues = values.collect();
                 if !splices_of(p, &values).is_empty() {
-                    asked.insert(path, values);
+                    stale.push(path.clone());
+                }
+                if !values.is_empty() {
+                    out.values.insert(path, values);
                 }
             });
         }
-        let mut out = Self {
-            stored,
-            laid: Vec::new(),
-            values: HashMap::new(),
-        };
-        if asked.is_empty() {
+        if stale.is_empty() {
             return out;
         }
         let story = engine::DocumentTree {
             blocks: stored.iter().cloned().collect(),
             ..Default::default()
         };
-        let paths: Vec<EngineBlockPath> = asked.keys().cloned().collect();
-        let mut values = HashMap::new();
-        let laid = story.with_paragraphs(&paths, |path, p| {
-            if let Some(asked) = asked.get(path) {
-                let (live, used) = laid_with(p, asked);
+        let mut spliced = HashMap::new();
+        let laid = story.with_paragraphs(&stale, |path, p| {
+            if let Some(values) = out.values.get(path) {
+                let (live, used) = laid_with(p, values);
                 *p = live;
-                values.insert(path.clone(), used);
+                spliced.insert(path.clone(), used);
             }
         });
         if let Some(laid) = laid {
             out.laid = laid.blocks.iter().cloned().collect();
-            out.values = values;
+            out.spliced = spliced;
         }
         out
     }
 
     /// What to lay out.
     pub(crate) fn blocks(&self) -> &[engine::Block] {
-        if self.values.is_empty() {
+        if self.spliced.is_empty() {
             self.stored
         } else {
             &self.laid
@@ -599,7 +605,7 @@ impl<'a> LiveStory<'a> {
     }
 
     /// Let the boxes and the floats of [`Self::blocks`] address the stored
-    /// text.
+    /// text, and say what the fields say here.
     pub(crate) fn address_stored(
         &self,
         blocks: &mut [LayoutBlock],
@@ -612,7 +618,7 @@ impl<'a> LiveStory<'a> {
             (0..blocks.len() as u32).map(EngineBlockPath::top).collect();
         for float in floats {
             let host = float_host_path(&paths, float);
-            let values = host.as_ref().and_then(|host| self.values.get(host));
+            let values = host.as_ref().and_then(|host| self.spliced.get(host));
             let host = host.and_then(|host| paragraph_in(self.stored, &host.steps));
             if let (Some(values), Some(host)) = (values, host) {
                 float.at = stored_offset(host, values, float.at);
@@ -620,10 +626,45 @@ impl<'a> LiveStory<'a> {
         }
         for ((block, source), path) in blocks.iter_mut().zip(self.stored).zip(&paths) {
             for_each_placed_paragraph_mut(block, source, path, &mut |at, sp, pb| {
-                if let Some(values) = self.values.get(at) {
+                if let Some(values) = self.spliced.get(at) {
                     address_stored(pb, sp, values);
                 }
+                for (&i, value) in self.values.get(at).into_iter().flatten() {
+                    if let Some(field) = pb.fields.get_mut(i) {
+                        field.evaluated_text = Some(value.clone());
+                    }
+                }
             });
+        }
+    }
+}
+
+/// [`for_each_field_paragraph`] over the story of the text box `float`,
+/// anchored at `host` in `story`, and over the boxes inside it.
+pub(crate) fn for_each_box_field(
+    float: &layout::FloatBox,
+    story: &engine::StoryRef,
+    host: EngineBlockPath,
+    f: &mut impl FnMut(&engine::StoryRef, &EngineBlockPath, &engine::Paragraph, &ParagraphBox),
+) {
+    let Some(frame) = float.text_box.as_deref() else {
+        return;
+    };
+    let mut story = story.clone();
+    story.boxes.push((host, float.at));
+    let paths: Vec<EngineBlockPath> = (0..frame.blocks.len() as u32)
+        .map(EngineBlockPath::top)
+        .collect();
+    let blocks = frame.blocks.iter().zip(&frame.source.story.body);
+    for ((block, source), path) in blocks.zip(&paths) {
+        for_each_field_paragraph(block, source, path, &mut |path, sp, pb| {
+            f(&story, path, sp, pb);
+        });
+    }
+    /* The layout caps how deep boxes stand in boxes. */
+    for inner in &frame.floats {
+        if let Some(host) = float_host_path(&paths, inner) {
+            for_each_box_field(inner, &story, host, f);
         }
     }
 }

@@ -1345,6 +1345,8 @@ enum StoryHistory {
     /// A text box: the tree, which shares its blocks with the undo stack's
     /// (issue #787).
     Tree(Box<DocumentTree>),
+    /// The same, where the step is a field update (issue #1006).
+    Updated(Box<DocumentTree>),
 }
 
 /// `real` with the story `at` as `edited`, a changed copy of its tree
@@ -10297,11 +10299,17 @@ fn pasted_blocks_tail(blocks: &[engine::Block]) -> &str {
 
 /// Issue #77 — owned key for a `FieldStory` (body / header rid / footer
 /// rid) so page-field lookups can be collected before the restamp walk.
-fn story_key(story: &engine::FieldStory<'_>) -> (u8, String) {
+/// What the page fields of a document say: by story, paragraph and the
+/// field's place in it.
+type PageFieldValues = HashMap<(engine::StoryRef, EngineBlockPath, usize), String>;
+
+fn story_key(story: &engine::FieldStory<'_>) -> engine::StoryRef {
+    let part = |root| engine::StoryRef::of(root);
     match story {
-        engine::FieldStory::Body => (0, String::new()),
-        engine::FieldStory::Header(rid) => (1, (*rid).to_string()),
-        engine::FieldStory::Footer(rid) => (2, (*rid).to_string()),
+        engine::FieldStory::Body => engine::StoryRef::body(),
+        engine::FieldStory::Header(rid) => part(engine::StoryRoot::Header((*rid).to_string())),
+        engine::FieldStory::Footer(rid) => part(engine::StoryRoot::Footer((*rid).to_string())),
+        engine::FieldStory::TextBox(story) => (*story).clone(),
     }
 }
 
@@ -13059,16 +13067,20 @@ impl Engine {
     }
 
     /// Issue #787 — re-address the open text-box story, a box nested in
-    /// another one's story too, once a history step has swapped `before` for
-    /// the current tree. `false` when the step took the box away.
-    fn follow_text_box(&mut self, before: &DocumentTree) -> bool {
+    /// another one's story too, once a history step, or an `update` of the
+    /// fields, has swapped `before` for the current tree. `false` when the
+    /// step took the box away.
+    fn follow_text_box(&mut self, before: &DocumentTree, update: bool) -> bool {
         let Some(story) = self.active_story.part() else {
             return false;
         };
         let after = self.undo.current();
-        let mut hops = engine::text_box_after_history_step(before, after, &story.boxes)
-            .unwrap_or_default()
-            .into_iter();
+        let hops = if update {
+            engine::text_box_after_update(before, after, &story.boxes)
+        } else {
+            engine::text_box_after_history_step(before, after, &story.boxes)
+        };
+        let mut hops = hops.unwrap_or_default().into_iter();
         let Some((new_host, new_at)) = hops.next() else {
             return false;
         };
@@ -13155,7 +13167,8 @@ impl Engine {
                 exists (clamp the selection to its story) or was undone
                 away (exit). */
                 let gone = match history {
-                    Some(StoryHistory::Tree(before)) => !self.follow_text_box(before),
+                    Some(StoryHistory::Tree(before)) => !self.follow_text_box(before, false),
+                    Some(StoryHistory::Updated(before)) => !self.follow_text_box(before, true),
                     _ => false,
                 };
                 if gone || self.story_blocks().is_none() {
@@ -16975,7 +16988,14 @@ impl Engine {
             return self.selection_changed();
         }
         let old_doc = self.undo.current().clone();
+        let history = match self.story_history() {
+            Some(StoryHistory::Tree(before)) => Some(StoryHistory::Updated(before)),
+            other => other,
+        };
         self.push_edit(new_doc);
+        /* The open story is addressed by a place in the body: a longer
+        result in front of a text box, a longer table of contents move it. */
+        self.story_validity_guard(history.as_ref());
         if let Some(sel) = self.selection.clone() {
             /* Issue #81 — a regenerated TOC changes the body's block
             count: carry a body caret across the regions first. */
@@ -17050,18 +17070,19 @@ impl Engine {
         let mut page_values = None;
         let mut changed = toc_changed;
         let new_doc = doc.restamp_fields(&mut |site| {
+            /* Issue #1006 — a save leaves a text box as the file has it: Word
+            writes its numbers when it lays it out. */
+            if !regenerate_tocs && matches!(site.story, engine::FieldStory::TextBox(_)) {
+                return None;
+            }
             /* Issue #697 — dispatch the keyword once (the evaluator takes
             the typed field, no second tokenization). */
             let typed = site.field.typed();
             let value = match typed {
-                engine::TypedField::Page | engine::TypedField::NumPages => {
-                    let story = story_key(&site.story);
-                    page_values
-                        .get_or_insert_with(|| self.page_field_values_of(doc))
-                        .iter()
-                        .find(|(s, p, i, _)| *s == story && p == site.path && *i == site.index)
-                        .map(|(.., v)| v.clone())
-                }
+                engine::TypedField::Page | engine::TypedField::NumPages => page_values
+                    .get_or_insert_with(|| self.page_field_values_of(doc))
+                    .get(&(story_key(&site.story), site.path.clone(), site.index))
+                    .cloned(),
                 /* Issue #782 — names in the language of the result's run. */
                 engine::TypedField::Date { .. } | engine::TypedField::Time { .. } => typed
                     .evaluate_in(
@@ -17084,7 +17105,8 @@ impl Engine {
     }
 
     /// Issue #77 — `(story, paragraph path, field index) → live value`
-    /// for every PAGE / NUMPAGES field, from a full pagination of the
+    /// for every PAGE / NUMPAGES field, those in text boxes included (issue
+    /// #1006), from a full pagination of the
     /// SOURCE document. A body field takes the page it stands on; a band
     /// field takes the FIRST page that renders its part
     /// (the model holds one cached value per field, and Word likewise
@@ -17094,12 +17116,8 @@ impl Engine {
     /// footer table) is addressed by its cell path, and takes the page the
     /// cell's paragraph first lands on; a repeated header row's is the
     /// page the row belongs to.
-    #[allow(clippy::type_complexity)]
-    fn page_field_values_of(
-        &self,
-        doc: &DocumentTree,
-    ) -> Vec<((u8, String), EngineBlockPath, usize, String)> {
-        let mut out: Vec<((u8, String), EngineBlockPath, usize, String)> = Vec::new();
+    fn page_field_values_of(&self, doc: &DocumentTree) -> PageFieldValues {
+        let mut out = PageFieldValues::new();
         let Ok((pages, _fonts, page_paths, _info)) = self.build_pages_of(
             doc.clone(),
             self.scale(),
@@ -17110,7 +17128,7 @@ impl Engine {
         ) else {
             return out;
         };
-        let mut push = |story: (u8, String),
+        let mut push = |story: &engine::StoryRef,
                         path: &EngineBlockPath,
                         sp: &engine::Paragraph,
                         pb: &ParagraphBox| {
@@ -17131,16 +17149,34 @@ impl Engine {
                 }) else {
                     continue;
                 };
-                let seen = out
-                    .iter()
-                    .any(|(s, p, i, _)| *s == story && p == path && *i == index);
-                if !seen {
-                    out.push((story.clone(), path.clone(), index, v.to_string()));
-                }
+                out.entry((story.clone(), path.clone(), index))
+                    .or_insert_with(|| v.to_string());
             }
         };
+        let body = engine::StoryRef::body();
         for (pi, page) in pages.iter().enumerate() {
             let paths = page_paths.get(pi).map(|v| v.as_slice()).unwrap_or(&[]);
+            for float in &page.floats {
+                let part =
+                    |band: &Option<layout::HeaderFooterBox>| band.as_ref()?.source_rid.clone();
+                let (root, host) = match float.anchor {
+                    layout::FloatAnchorRef::Body { .. } => {
+                        (Some(engine::StoryRoot::Body), float_host_path(paths, float))
+                    }
+                    layout::FloatAnchorRef::Header { block } => (
+                        part(&page.header).map(engine::StoryRoot::Header),
+                        Some(EngineBlockPath::top(block as u32)),
+                    ),
+                    layout::FloatAnchorRef::Footer { block } => (
+                        part(&page.footer).map(engine::StoryRoot::Footer),
+                        Some(EngineBlockPath::top(block as u32)),
+                    ),
+                };
+                if let (Some(root), Some(host)) = (root, host) {
+                    let story = engine::StoryRef::of(root);
+                    field_layout::for_each_box_field(float, &story, host, &mut push);
+                }
+            }
             for (block, path) in page.blocks.iter().zip(paths) {
                 let Some(source) = path
                     .last_block_index()
@@ -17149,7 +17185,7 @@ impl Engine {
                     continue;
                 };
                 field_layout::for_each_field_paragraph(block, source, path, &mut |p, sp, pb| {
-                    push((0, String::new()), p, sp, pb);
+                    push(&body, p, sp, pb);
                 });
             }
             for (is_header, band) in [(true, page.header.as_ref()), (false, page.footer.as_ref())] {
@@ -17157,18 +17193,19 @@ impl Engine {
                 let Some(rid) = band.source_rid.as_deref() else {
                     continue;
                 };
-                let table = if is_header {
-                    &doc.headers
+                let (table, root) = if is_header {
+                    (&doc.headers, engine::StoryRoot::Header(rid.to_owned()))
                 } else {
-                    &doc.footers
+                    (&doc.footers, engine::StoryRoot::Footer(rid.to_owned()))
                 };
                 let Some(source) = table.get(rid) else {
                     continue;
                 };
+                let story = engine::StoryRef::of(root);
                 for (j, (bb, sb)) in band.blocks.iter().zip(source).enumerate() {
                     let path = EngineBlockPath::top(j as u32);
                     field_layout::for_each_field_paragraph(bb, sb, &path, &mut |p, sp, pb| {
-                        push((if is_header { 1 } else { 2 }, rid.to_string()), p, sp, pb);
+                        push(&story, p, sp, pb);
                     });
                 }
             }
