@@ -72,6 +72,9 @@ export interface SdkShelfProps {
      *  the loading screen covers it, and a control the user cannot see must
      *  not take a key press. */
     engineReady?: () => boolean;
+    /** Issue #98 — the engine starts AGAIN, after a crash: the keyboard stays
+     *  where it is, and what is typed waits (`HiddenInput`). */
+    engineRestarting?: () => boolean;
     /** Issue #254 — scroll the engine caret into view (the comments rail
      *  just moved the selection onto a comment's text). The host owns the
      *  scrolling viewport. */
@@ -99,7 +102,7 @@ export const SdkShelf: Component<SdkShelfProps> = (props) => {
         >
           <FontRegistryProvider registry={props.fontRegistry}>
           <TelemetryProvider config={props.telemetry}>
-            <div class="nge-root nge-shell" inert={!ready()}>
+            <div class="nge-root nge-shell" inert={!ready() && !props.engineRestarting?.()}>
                 <header class="nge-shell__topbar">
                     <EditorRibbon
                         selectedObject={() => props.selectedObject?.()}

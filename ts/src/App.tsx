@@ -6,7 +6,7 @@
  * `VITE_NGE_DEV_HOOKS=1` builds (`dev-hooks.ts`); live validation against
  * a built bundle needs that flag too. Document state lives in the engine (§9) —
  * App holds only UI signals. */
-import { createEffect, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
+import { batch, createEffect, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 import { EditorCanvas } from './components/EditorCanvas';
 import { ExtraPageCanvas } from './components/ExtraPageCanvas';
 import { CaretOverlay } from './components/CaretOverlay';
@@ -238,9 +238,14 @@ export function App() {
     /* EngineClient.onTrap calls this after rejecting in-flight requests.
        Bumping the generation remounts EditorCanvas → fresh canvas → recover(). */
     const onCrash = (): void => {
-        setBooting(true);
-        setCanvasGen((g) => g + 1);
+        /* Issue #98 — in one step: a shell that is `inert` for a moment has
+           lost the focus of whoever is typing. */
+        batch(() => {
+            setBooting(true);
+            setCanvasGen((g) => g + 1);
+        });
     };
+    const restarting = (): boolean => booting() && canvasGen() > 0;
 
     const client = new EngineClient('interactive', onCrash);
     const dispatch = (cmd: Command): Promise<Event> => client.dispatch(cmd);
@@ -422,6 +427,7 @@ export function App() {
                 telemetry={telemetryConfig}
                 telemetryEndpoint={telemetryEndpoint}
                 engineReady={() => !booting()}
+                engineRestarting={restarting}
                 onRevealCaret={revealCaret}
                 selectedObject={selectedObject}
                 pageInView={pageInView}
@@ -507,7 +513,11 @@ export function App() {
                                 pageIdx={0}
                             />
                             <StoryModeOverlay store={store} pageIdx={0} />
-                            <HiddenInput client={client} store={store} />
+                            <HiddenInput
+                                client={client}
+                                store={store}
+                                engineReady={!booting()}
+                            />
                         </div>
                         {/* Extra pages live under a `booting` boundary: a
                             crash flips `booting` true, disposing them; the
@@ -538,7 +548,11 @@ export function App() {
             <Announcements store={store} />
             <UiErrorBanner store={store} />
             <Show when={booting() && !startFailed()}>
-                <div class="boot-overlay" role="status">Loading editor…</div>
+                <div class="boot-overlay" role="status">
+                    {restarting()
+                        ? 'Restoring your document… You can go on typing.'
+                        : 'Loading editor…'}
+                </div>
             </Show>
             <Show when={startFailed()}>
                 <div class="boot-overlay boot-overlay--failed" role="alert">

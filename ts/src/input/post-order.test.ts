@@ -75,6 +75,46 @@ describe('createPostOrder', () => {
         expect(order.waiting).toBe(false);
     });
 
+    it('without an engine everything waits, and goes in its order when there is one (#98)', async () => {
+        const paste = order.place();
+        order.hold();
+        void order.run(send('x'));
+        void paste.run(send('paste'));
+        paste.leave();
+        const key = order.run(send('Enter'));
+        expect(order.waiting).toBe(true);
+        /* However long it takes. */
+        vi.advanceTimersByTime(10 * LONGEST_WAIT_MS);
+        expect(posted).toEqual([]);
+        order.release();
+        expect(posted).toEqual(['paste', 'x', 'Enter']);
+        await expect(key).resolves.toBe('Enter');
+        expect(order.waiting).toBe(false);
+    });
+
+    it('a paste that is still reading when the engine is back keeps its place (#98)', () => {
+        order.hold();
+        const paste = order.place();
+        void order.run(send('x'));
+        order.release();
+        expect(posted).toEqual([]);
+        void paste.run(send('paste'));
+        paste.leave();
+        expect(posted).toEqual(['paste', 'x']);
+    });
+
+    it('nor does a paste that comes too late go ahead of the engine (#98)', () => {
+        const paste = order.place();
+        vi.advanceTimersByTime(LONGEST_WAIT_MS);
+        order.hold();
+        void order.run(send('x'));
+        void paste.run(send('paste'));
+        expect(posted).toEqual([]);
+        order.release();
+        expect(posted).toEqual(['x', 'paste']);
+        expect(order.waiting).toBe(false);
+    });
+
     it('a post that fails tells its own caller and stops nobody', async () => {
         const paste = order.place();
         const key = order.run(() => Promise.reject(new Error('trap')));
