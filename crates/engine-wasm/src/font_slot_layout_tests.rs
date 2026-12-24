@@ -98,7 +98,7 @@ fn first_paragraph(e: &Engine) -> Vec<String> {
     let pages = pages(e);
     drawn(
         pages[0].blocks[0].as_paragraph().expect("a paragraph"),
-        &text,
+        text,
     )
 }
 
