@@ -290,6 +290,11 @@ test.describe('going somewhere else lets go of the picture', () => {
         await caretRectAt(page, block(1), 6);
         await page.keyboard.type(' page');
         expect(await documentText(page)).toBe('first\nsecond page');
+        /* Typing there brought page 2 into view: scroll back to the picture. */
+        const viewport = page.locator('.editor-viewport');
+        await viewport.hover();
+        await page.mouse.wheel(0, -5000);
+        await expect.poll(() => viewport.evaluate((el) => el.scrollTop)).toBe(0);
         await clickRect(page, picture.rect);
         await expect(handles(page)).toHaveCount(1);
         await page.getByRole('button', { name: 'Undo', exact: true }).click();

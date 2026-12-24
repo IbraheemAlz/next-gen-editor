@@ -383,7 +383,7 @@ fn the_texts_of_a_group_are_read_and_exported() {
     );
     let doc = e.undo.current();
     assert_eq!(doc.to_plain_text(), "Director\nSales");
-    assert_eq!(doc.word_count(), 2);
+    assert_eq!(doc.word_count(), 0, "Word counts no text box (#788)");
     let html = format_html::to_html(doc);
     assert!(
         html.contains("Director") && html.contains("Sales"),
