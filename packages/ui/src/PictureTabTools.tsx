@@ -88,7 +88,7 @@ const staysInLine = (p: ToolPicture | undefined): string | undefined => {
 };
 
 /** The rows of Word's Wrap Text menu. */
-const WrapChoices: Component<{ menu: MenuController }> = (props) => {
+export const WrapChoices: Component<{ menu: MenuController }> = (props) => {
     const cmd = createEditorCommands();
     const tools = pictureToolsFor(useEngine());
     const now = (): ImageWrapMode | undefined => {
@@ -96,7 +96,7 @@ const WrapChoices: Component<{ menu: MenuController }> = (props) => {
         return p && (p.wrap ?? 'inline');
     };
     const choose = async (mode: ImageWrapMode): Promise<void> => {
-        props.menu.close();
+        props.menu.root().close();
         tools.finishCrop();
         const p = tools.picture();
         focusEditorInput();

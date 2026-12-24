@@ -1,0 +1,20 @@
+/* The menu of the page (issue #1185) stands where the pointer or the caret is
+ * (`menuPlace.ts`). On a picture in a list in a header it has many rows: they
+ * are lower than those under a button, and it scrolls before it leaves the
+ * window. */
+.nge-page-menu {
+    max-height: calc(100vh - 2 * var(--nge-space-2));
+    overflow-y: auto;
+}
+
+.nge-page-menu .nge-menu__item {
+    min-height: 26px;
+    padding-block: 2px;
+}
+
+/* A finger opens it too, by a long press. */
+@media (pointer: coarse) {
+    .nge-page-menu .nge-menu__item {
+        min-height: 36px;
+    }
+}

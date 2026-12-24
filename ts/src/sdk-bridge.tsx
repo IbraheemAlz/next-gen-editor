@@ -34,6 +34,7 @@ import {
     LinkCard,
     NavigationPane,
     OpenWarningsBanner,
+    PageMenu,
     RecoveryBanner,
     ReferenceDialogs,
     ReviewColumn,
@@ -41,7 +42,6 @@ import {
     Ruler,
     rulerShown,
     StatusBar,
-    TableContextMenu,
     TrackChangesSidebar,
     TrapOverlay,
 } from '@nge/ui';
@@ -49,7 +49,7 @@ import type { EngineClient } from './engine/engine-client';
 import { devHooksEnabled } from './dev-hooks';
 import { EditorRibbon } from './components/EditorRibbon';
 import { dropPictures } from './input/picture-drop';
-import type { ImageRectCss } from './state/engine-store';
+import { deviceRatio, headerFooterZoneAt, type ImageRectCss } from './state/engine-store';
 
 export interface SdkShelfProps {
     client: EngineClient;
@@ -137,7 +137,13 @@ export const SdkShelf: Component<SdkShelfProps> = (props) => {
                 {/* Issue #863 - what the ribbon's buttons ask for. */}
                 <ReviewIdentity />
                 <ReferenceDialogs />
-                <TableContextMenu />
+                {/* Issue #1185 - the right mouse button and the Menu key. */}
+                <PageMenu
+                    bandAt={(page, y) => headerFooterZoneAt(page, y * deviceRatio()) ?? undefined}
+                    objectBox={() =>
+                        document.querySelector('.image-handles')?.getBoundingClientRect()
+                    }
+                />
                 {/* Issue #846 - what a clicked link leads to. */}
                 <LinkCard />
                 <DevHud pollMs={1000} />

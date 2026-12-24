@@ -8,6 +8,8 @@
  * about a number of things has the six forms of `Intl.PluralRules`; one that
  * is left out reads as `other`.
  */
+import { SHELL_ARABIC } from './arabicShell';
+
 export interface ArabicPlural {
     readonly zero?: string;
     readonly one?: string;
@@ -20,6 +22,8 @@ export interface ArabicPlural {
 type Words = Readonly<Record<string, string | ArabicPlural>>;
 
 export const ARABIC: Words = {
+    ...SHELL_ARABIC,
+
     /* Settings */
     Settings: 'الإعدادات',
     'Language of the interface': 'لغة الواجهة',

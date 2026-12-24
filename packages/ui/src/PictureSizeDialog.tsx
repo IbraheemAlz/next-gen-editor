@@ -9,6 +9,7 @@ import {
     For,
     Show,
     createEffect,
+    createMemo,
     createSignal,
     createUniqueId,
     on,
@@ -75,6 +76,10 @@ export const PictureSizeDialog: Component<PictureSizeDialogProps> = (props) => {
         ),
     );
 
+    /* One answer for the box and its focus trap: a trap that saw `draft` before
+       the box was drawn left the keys with the document. */
+    const shown = createMemo(() => props.open && draft() !== undefined);
+
     const close = () => {
         props.onClose();
         focusEditorInput();
@@ -106,7 +111,7 @@ export const PictureSizeDialog: Component<PictureSizeDialogProps> = (props) => {
 
     return (
         <Dialog
-            open={props.open && draft() !== undefined}
+            open={shown()}
             title={t('Size and Position')}
             onClose={close}
             footer={

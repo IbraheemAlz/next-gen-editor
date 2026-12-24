@@ -173,7 +173,9 @@ export const EditingModeMenu: Component = () => {
     );
 };
 
-export const NewCommentButton: Component = () => {
+/** The box a comment is written in; `place` puts one that hangs from no
+ *  button. */
+export function createCommentDraft(place?: (box: HTMLElement) => void) {
     const cmd = createEditorCommands();
     const state = createEditorState();
     const engine = useEngine();
@@ -185,23 +187,73 @@ export const NewCommentButton: Component = () => {
     const blocked = () =>
         gate.refusal()?.title ??
         (state.editingStory() !== undefined
-            ? 'Not available while editing a header, footer, note or text box'
+            ? t('Not available while editing a header, footer, note or text box')
             : undefined);
-    let box: HTMLTextAreaElement | undefined;
+    let words: HTMLTextAreaElement | undefined;
     const draft = createPopover({
-        onOpen: () => {
+        onOpen: (box) => {
+            place?.(box);
             setText('');
-            box?.focus();
+            words?.focus();
         },
     });
     const submit = async () => {
-        const words = text().trim();
-        if (words === '') return;
+        const comment = text().trim();
+        if (comment === '') return;
         draft.close();
         reviewPaneFor(engine).showNew();
-        await cmd.insertComment(words, author());
+        await cmd.insertComment(comment, author());
     };
+    const Box: Component = () => (
+        <Show when={draft.open()}>
+            <form
+                class="nge-popover nge-review__draft"
+                aria-label={t('New comment')}
+                {...draft.box}
+                onSubmit={(e) => {
+                    e.preventDefault();
+                    void submit();
+                }}
+            >
+                <input
+                    class="nge-review__input"
+                    type="text"
+                    aria-label={t('Author')}
+                    placeholder={t('Author')}
+                    value={author()}
+                    onInput={(e) => setAuthor(e.currentTarget.value)}
+                />
+                <textarea
+                    ref={words}
+                    class="nge-review__textarea"
+                    dir={text() === '' ? undefined : 'auto'}
+                    aria-label={t('Comment text')}
+                    placeholder={t('Comment text…')}
+                    value={text()}
+                    rows={3}
+                    onInput={(e) => setText(e.currentTarget.value)}
+                />
+                <div class="nge-review__draft-actions">
+                    <button class="nge-btn" type="button" onClick={() => draft.close()}>
+                        {t('Cancel')}
+                    </button>
+                    <button
+                        class="nge-btn nge-btn--primary"
+                        type="submit"
+                        disabled={text().trim() === ''}
+                    >
+                        {t('Comment')}
+                    </button>
+                </div>
+            </form>
+        </Show>
+    );
+    return { draft, Box, blocked };
+}
 
+export const NewCommentButton: Component = () => {
+    const state = createEditorState();
+    const { draft, Box, blocked } = createCommentDraft();
     return (
         <div class="nge-menu-button">
             <button
@@ -215,48 +267,7 @@ export const NewCommentButton: Component = () => {
                 <Icon name="comment-add" />
                 <span class="nge-btn__word">{t('New Comment')}</span>
             </button>
-            <Show when={draft.open()}>
-                <form
-                    class="nge-popover nge-review__draft"
-                    aria-label={t('New comment')}
-                    {...draft.box}
-                    onSubmit={(e) => {
-                        e.preventDefault();
-                        void submit();
-                    }}
-                >
-                    <input
-                        class="nge-review__input"
-                        type="text"
-                        aria-label={t('Author')}
-                        placeholder={t('Author')}
-                        value={author()}
-                        onInput={(e) => setAuthor(e.currentTarget.value)}
-                    />
-                    <textarea
-                        ref={box}
-                        class="nge-review__textarea"
-                        dir={text() === '' ? undefined : 'auto'}
-                        aria-label={t('Comment text')}
-                        placeholder={t('Comment text…')}
-                        value={text()}
-                        rows={3}
-                        onInput={(e) => setText(e.currentTarget.value)}
-                    />
-                    <div class="nge-review__draft-actions">
-                        <button class="nge-btn" type="button" onClick={() => draft.close()}>
-                            {t('Cancel')}
-                        </button>
-                        <button
-                            class="nge-btn nge-btn--primary"
-                            type="submit"
-                            disabled={text().trim() === ''}
-                        >
-                            {t('Comment')}
-                        </button>
-                    </div>
-                </form>
-            </Show>
+            <Box />
         </div>
     );
 };

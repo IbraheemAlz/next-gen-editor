@@ -91,8 +91,8 @@ export { ReviewColumn } from './ReviewColumn';
 export { reviewPaneFor } from './reviewPane';
 export type { ReviewPane } from './reviewPane';
 
-export { TableContextMenu } from './TableContextMenu';
-export type { TableContextMenuProps } from './TableContextMenu';
+export { PageMenu } from './PageMenu';
+export type { PageMenuProps } from './PageMenu';
 
 export {
     BreaksMenu,
