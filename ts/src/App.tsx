@@ -213,7 +213,7 @@ function UiErrorBanner(props: { store: EngineStore }) {
     });
     return (
         <Show when={props.store.uiError()}>
-            <div class="ui-error-banner" role="alert">
+            <div class="ui-error-banner" role="alert" dir="auto">
                 {props.store.uiError()}
             </div>
         </Show>
@@ -548,14 +548,14 @@ export function App() {
             <Announcements store={store} />
             <UiErrorBanner store={store} />
             <Show when={booting() && !startFailed()}>
-                <div class="boot-overlay" role="status">
+                <div class="boot-overlay" role="status" dir="auto">
                     {restarting()
                         ? 'Restoring your document… You can go on typing.'
                         : 'Loading editor…'}
                 </div>
             </Show>
             <Show when={startFailed()}>
-                <div class="boot-overlay boot-overlay--failed" role="alert">
+                <div class="boot-overlay boot-overlay--failed" role="alert" dir="auto">
                     <p>The editor could not be loaded. Check your internet connection and try again.</p>
                     <p>Text you had not saved is kept and will be offered to you.</p>
                     <button

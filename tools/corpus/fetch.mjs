@@ -46,6 +46,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, copyFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { annotate } from '../lib/ci-report.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(HERE, '..', '..');
@@ -175,7 +176,7 @@ async function main() {
             console.log(`[fetch]   ${files.length} files, ${(budget.used / 1e6).toFixed(1)} MB used so far`);
             allFiles.push(...files);
         } catch (err) {
-            console.error(`[fetch]   FAILED: ${err.message}`);
+            annotate('warning', 'Corpus source not fetched', `${source.id}: ${err.message}`);
             console.error('[fetch]   continuing with remaining sources');
         }
         if (budget.used >= budget.max) {

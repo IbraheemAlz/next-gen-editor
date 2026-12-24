@@ -1,5 +1,7 @@
 /* Issue #675 — a paste keeps its place in front of what is typed behind it,
  * however long its data takes, and gives the keyboard back when it never comes. */
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPostOrder, LONGEST_WAIT_MS, type PostOrder } from './post-order';
 
@@ -124,4 +126,15 @@ describe('createPostOrder', () => {
         await failed;
         expect(posted).toEqual(['x']);
     });
+});
+
+/* A key that asks the client itself overtakes a paste that is still read, and no
+ * test of that key would notice. So the source is read. */
+it('no key of the text input goes past the order', () => {
+    const file = new URL('../components/HiddenInput.tsx', import.meta.url);
+    const source = readFileSync(fileURLToPath(file), 'utf8');
+    const from = source.indexOf('const onCompositionStart');
+    const keys = source.slice(from, source.indexOf('const prefetch = ', from));
+    expect(keys).toContain('const onKeyDown');
+    expect(keys).not.toContain('.dispatch(');
 });
