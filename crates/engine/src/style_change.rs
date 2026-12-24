@@ -168,7 +168,7 @@ impl DocumentTree {
             });
         }
         if let Some(run) = change.run.clone() {
-            def.run = def.run.formatted_with(run);
+            def.run = def.run.merged_with(run);
         }
         if def == *current {
             return None;
@@ -182,7 +182,7 @@ impl DocumentTree {
             && let Some(half) = def.link.as_deref().and_then(|l| char_styles.get_mut(l))
         {
             if let Some(run) = change.run {
-                half.run = half.run.clone().formatted_with(run);
+                half.run = half.run.clone().merged_with(run);
             }
             if moved {
                 let (beneath, says) = self.beneath_half(def.based_on.as_deref());

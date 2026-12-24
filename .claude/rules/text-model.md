@@ -80,7 +80,8 @@ paths:
 - **A run names three languages, a letter speaks that of its script (#1154, `text_language.rs`).** A command names one:
   it goes to the slot of its own script (English for all of a mixed line leaves the Arabic Arabic), and of text without
   such a letter to the slot of the text. `SpanStyle::formatted_with` writes it into the typed copy AND the `<w:lang>`
-  of the grab bag; the writer spells no language of its own. The list (`LanguageList.tsx`) shows what the engine says.
+  of the grab bag; the writer spells none but a style's (`definition_run`). The list (`LanguageList.tsx`) shows what the
+  engine says.
 - **What a selection does not agree on is one walk, `mixed_look.rs`.** `attrs_mixed` compares what each run SHOWS (the
   toolbar; scale, spacing and position too, #1344), `slot_formats[*].mixed` each script's set over ALL runs, shown or not: a
   write to a slot reaches them all, so the Font dialog leaves such a value empty and sends it only when the user says one,

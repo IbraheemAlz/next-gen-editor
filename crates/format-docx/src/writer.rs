@@ -978,19 +978,46 @@ fn emit_character_style(def: &CharacterStyle, out: &mut String) {
     out.push_str("</w:style>");
 }
 
-/// The `<w:rPr>` of a style. A run brings the bytes of what is only read of it
-/// along, and so does a style of a `.doc` (issue #1365); one that was read from
-/// a `.docx` keeps none, so its kerning is written from what was read (#912).
 fn emit_style_rpr(run: &SpanStyle, out: &mut String) {
+    emit_rpr(&definition_run(run), out);
+}
+
+/// What a style says of text, with the elements that are only read of a run. A
+/// run brings their bytes along, and so does a style of a `.doc` (issue #1365);
+/// one that was read from a `.docx` keeps none, so its kerning (#912) and its
+/// languages (#1375) are written from what was read.
+fn definition_run(run: &SpanStyle) -> SpanStyle {
     let mut run = run.clone();
-    let kept = engine::GrabBag::fragments_of(&run.grab_bag);
-    if let Some(from) = run.typography.kern_from_half_pt
-        && !kept.iter().any(|f| fragment_qname(f) == b"w:kern")
-    {
-        let kern = format!("<w:kern w:val=\"{from}\"/>");
-        engine::GrabBag::push_into(&mut run.grab_bag, kern.into_bytes());
+    let kern = run.typography.kern_from_half_pt;
+    let kern = kern.map(|from| format!("<w:kern w:val=\"{from}\"/>"));
+    let lang = run.lang.as_deref().map(lang_xml);
+    for (name, element) in [(&b"w:kern"[..], kern), (b"w:lang", lang)] {
+        let kept = engine::GrabBag::fragments_of(&run.grab_bag);
+        if let Some(element) = element
+            && !kept.iter().any(|f| fragment_qname(f) == name)
+        {
+            engine::GrabBag::push_into(&mut run.grab_bag, element.into_bytes());
+        }
     }
-    emit_rpr(&run, out);
+    run
+}
+
+/// `<w:lang>`, as Word orders its attributes.
+fn lang_xml(lang: &engine::Lang) -> String {
+    let mut out = String::from("<w:lang");
+    for (name, tag) in [
+        ("w:val", &lang.val),
+        ("w:eastAsia", &lang.east_asia),
+        ("w:bidi", &lang.bidi),
+    ] {
+        if let Some(tag) = tag {
+            out.push_str(&format!(" {name}=\""));
+            push_escaped_attr(tag, &mut out);
+            out.push('"');
+        }
+    }
+    out.push_str("/>");
+    out
 }
 
 /// What a `<w:style>` says before its properties.
