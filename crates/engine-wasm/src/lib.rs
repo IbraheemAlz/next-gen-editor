@@ -6349,7 +6349,7 @@ fn paragraph_base_direction(
 /// caller stamps the answer as a DIRECT override in the same undo step
 /// as the text ([`with_typed_direction`]), so the saved `.docx` carries
 /// `<w:bidi/>` and Word — and our own reopen — shows the same paragraph.
-/// A paragraph that already holds text, or whose direction is set (read
+/// A paragraph that already holds a letter, or whose direction is set (read
 /// from a file, chosen on the toolbar, inherited through Enter), is never
 /// flipped; Latin text decides nothing (the paragraph keeps the document
 /// default). Every typing door goes through it: `InsertText` (body,
@@ -6368,15 +6368,17 @@ fn typed_text_direction(
 }
 
 /// Issue #731 — "the paragraph holds no text yet" for
-/// [`typed_text_direction`]: nothing but whitespace and inline objects
-/// (U+FFFC — a picture, a note body's self-mark: a new footnote's body is
-/// the mark and a space, Word's empty-note shape).
+/// [`typed_text_direction`]: no letter of either direction (#1245), so a
+/// bracket, a number or a list's sign typed first leaves the decision to the
+/// word behind it, and so do spaces and inline objects (U+FFFC — a picture, a
+/// note body's self-mark: a new footnote's body is the mark and a space,
+/// Word's empty-note shape).
 fn holds_no_text(text: &str) -> bool {
     text.chars().all(is_no_text)
 }
 
 fn is_no_text(c: char) -> bool {
-    c == '\u{FFFC}' || engine::text_input::is_space_or_break(c)
+    first_strong_direction(c.encode_utf8(&mut [0; 4])).is_none()
 }
 
 /// [`holds_no_text`] of what stays of `p` from byte `from` on: text that is
