@@ -53,6 +53,7 @@ import type {
     ErrorKind,
     Event,
     ExportNote,
+    FilePasswordState,
     FontSlot,
     FontSubstitution,
     LayoutDegraded,
@@ -471,6 +472,13 @@ export interface EditorState {
      */
     lastSaveNotes: Accessor<SaveNote[]>;
     /**
+     * Issue #445 - whether a save writes the file with a password (`Set`).
+     * `Forgotten`: the document has one that the engine does not know any more
+     * (the page was reloaded: a password is never stored); a save is refused
+     * until `cmd.setDocumentPassword()` says it again. Shared like `zoom`.
+     */
+    filePassword: Accessor<FilePasswordState>;
+    /**
      * Issue #190 - what the LAST PDF export left out of the file
      * (`PDF_EXPORTED.notes`, one entry per kind): pictures a PDF cannot
      * carry, damaged or oversized ones, characters no font draws. A print
@@ -617,6 +625,7 @@ interface ViewState {
     previousSession: Accessor<PreviousSessionInfo | undefined>;
     openWarnings: Accessor<ReadWarning[]>;
     lastSaveNotes: Accessor<SaveNote[]>;
+    filePassword: Accessor<FilePasswordState>;
     lastExportNotes: Accessor<ExportNote[]>;
     lastPasteNotes: Accessor<PictureLeftOut[]>;
     clearOpenWarnings: () => void;
@@ -705,6 +714,10 @@ function viewStateFor(engine: EngineHandle): ViewState {
         /* Issue #485 - the last save's write notes; a new document (open,
            close, restored session) leaves nothing to report about. */
         const [lastSaveNotes, setLastSaveNotes] = createSignal<SaveNote[]>([]);
+        /* Issue #445 - told ahead of the reply of the command that changed it. */
+        const [filePassword, setFilePassword] = createSignal<FilePasswordState>(
+            engine.filePassword ?? 'None',
+        );
         /* Issue #190 - the last PDF export's missing pictures and text. */
         const [lastExportNotes, setLastExportNotes] = createSignal<ExportNote[]>([]);
         /* Issue #616 - the last paste's left-behind pictures (engine reply
@@ -856,6 +869,8 @@ function viewStateFor(engine: EngineHandle): ViewState {
                 /* Issue #485 - every save replaces the report (a clean
                    save, an HTML / plain-text export, sends none). */
                 setLastSaveNotes(evt.notes ?? []);
+            } else if (evt.type === 'DOCUMENT_PASSWORD') {
+                setFilePassword(evt.state);
             } else if (evt.type === 'PDF_EXPORTED') {
                 /* Issue #190 - every export (a print too) replaces the
                    report; a complete one sends none. */
@@ -942,6 +957,7 @@ function viewStateFor(engine: EngineHandle): ViewState {
             previousSession,
             openWarnings,
             lastSaveNotes,
+            filePassword,
             lastExportNotes,
             lastPasteNotes,
             clearOpenWarnings: () => {
@@ -1222,6 +1238,7 @@ export function createEditorState(): EditorState {
         previousSession: view.previousSession,
         openWarnings: view.openWarnings,
         lastSaveNotes: view.lastSaveNotes,
+        filePassword: view.filePassword,
         lastExportNotes: view.lastExportNotes,
         lastPasteNotes: view.lastPasteNotes,
         previousSessions: view.previousSessions,

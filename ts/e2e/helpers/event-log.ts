@@ -69,6 +69,21 @@ export async function eventLog(page: Page): Promise<EventLog> {
     );
 }
 
+/** Does `act` and waits until the `rows` commands it sends, or a snapshot behind
+ *  them, are in the log. A row of a document with a password is encrypted before
+ *  its transaction starts, so {@link eventLog} does not wait for it. */
+export async function logged(page: Page, rows: number, act: () => Promise<void>): Promise<void> {
+    const newest = async () => {
+        const { commands, snapshots } = await eventLog(page);
+        return Math.max(0, ...commands, ...snapshots);
+    };
+    const before = await newest();
+    await act();
+    await expect
+        .poll(newest, { message: 'the browser has stored what was typed' })
+        .toBeGreaterThanOrEqual(before + rows);
+}
+
 /** What the client says about a recovery (`RecoveryInfo`). */
 export type Recovery = Record<string, any>;
 

@@ -17,6 +17,7 @@ export type {
     DocumentDefaults,
     DefaultPageSize,
     ErrorKind,
+    FilePasswordState,
     ProtectionMode,
     PackageLimitsOverride,
     TextAttrsPatch,
@@ -191,6 +192,7 @@ import type {
     BlockPath,
     Command,
     Event,
+    FilePasswordState,
     HeaderFooterArea,
     PictureNotPasted,
     RendererDowngrade,
@@ -302,6 +304,12 @@ export interface EngineClientLike {
      */
     saveForFile?(): Promise<FileSave>;
     isForFile?(evt: Event): boolean;
+    /**
+     * Issue #445 - optional: whether the document in the window has a password,
+     * for a state that is created after the engine said so
+     * (`Event::DocumentPassword`).
+     */
+    readonly filePassword?: FilePasswordState;
     /**
      * Issue #1022 - the page never learns how a DOWNLOAD ended (the browser's
      * own box may have been cancelled). Whoever downloads the bytes of a save

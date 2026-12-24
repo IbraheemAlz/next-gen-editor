@@ -12,6 +12,7 @@ use crate::common::{
     FontPriority, ImageRect, LogicalPos, LogicalRange, PictureDetails, Rect, RendererDowngrade,
     Script, SelectionKind, TextAttrs,
 };
+use crate::password::FilePasswordState;
 use crate::review::{ChangeBar, MarkupView};
 
 /// `serde(default)` for the user-zoom fields: an absent value means the
@@ -1077,6 +1078,14 @@ pub enum Event {
     /// `subscribe()` like [`Event::MissingGlyphs`]: right after it and ahead
     /// of the reply, so whoever awaits the command can wait for the face.
     MathFontWanted,
+
+    /// Issue #445 — whether the open document's file has a password. The
+    /// reply to `SetDocumentPassword`; broadcast ahead of the reply to every
+    /// other command that changed it (another document, a recovery). It never
+    /// holds the password.
+    DocumentPassword {
+        state: FilePasswordState,
+    },
 }
 
 /// Defines [`ErrorKind`], `ErrorKind::ALL` and `ErrorKind::name()` from ONE
@@ -1388,7 +1397,9 @@ error_kinds! {
     /// Issue #345 — the file is an encrypted (password-protected) Office
     /// document: an OLE compound file (`D0 CF 11 E0 A1 B1 1A E1`) carrying
     /// an MS-OFFCRYPTO / ECMA-376 Part 2 `EncryptedPackage`, not a ZIP. The
-    /// open was refused; the previous document stays open.
+    /// open was refused; the previous document stays open. Issue #445 — a
+    /// save answers it while the file's password is not known
+    /// ([`crate::FilePasswordState::Forgotten`]).
     EncryptedDocument,
     /// Issue #345 — the document's enforced `w:documentProtection` refused
     /// the command (a read-only document, comments-only, tracked-changes

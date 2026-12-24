@@ -43,6 +43,7 @@ import {
     archiveLog,
     deleteLogDb,
     inspectActiveLog,
+    isLogReadable,
     listArchive,
     listSecondaryDbs,
     noteGaveWay,
@@ -487,13 +488,23 @@ async function sweepWhile(
         await deleteLogDb(name);
         globalThis.localStorage?.removeItem(BEAT_PREFIX + tokenOf(name));
     };
+    const setAside = ({ name, closedAt }: ClosedLog): Promise<string> =>
+        archiveLog(name, { closedAt, empty: name === PRIMARY_DB });
     const closed: ClosedLog[] = [];
     for (const log of gone) {
         if (turn.over) return 0;
         try {
             const status = await inspectActiveLog(log.name);
-            if (status.clean === false && status.hasContent) closed.push(log);
-            else await drop(log.name);
+            const unsaved = status.clean === false && status.hasContent;
+            if (unsaved && (await isLogReadable(log.name))) {
+                closed.push(log);
+                continue;
+            }
+            /* Issue #446 - one that only its own tab can read, should the browser
+               open it again, takes a place that is free: nobody goes, or waits,
+               for it. */
+            if (unsaved) await setAside(log);
+            await drop(log.name);
         } catch (e: unknown) {
             console.warn(`[event-log] could not look into ${log.name}`, e);
         }
@@ -502,15 +513,15 @@ async function sweepWhile(
 
     let archived = 0;
     const offered = (await offers()).map((a) => a.closedAt);
-    for (const { name, closedAt } of planSweep(closed, offered)) {
+    for (const log of planSweep(closed, offered)) {
         if (turn.over) return archived;
         try {
             await moveOldestOut();
-            await archiveLog(name, { closedAt, empty: name === PRIMARY_DB });
+            await setAside(log);
             archived += 1;
-            await drop(name);
+            await drop(log.name);
         } catch (e: unknown) {
-            console.warn(`[event-log] could not sweep ${name}`, e);
+            console.warn(`[event-log] could not sweep ${log.name}`, e);
         }
     }
     if (turn.over) return archived;

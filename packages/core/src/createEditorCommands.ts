@@ -1027,11 +1027,11 @@ export interface EditorCommands {
      *  (`useDocumentDefaults()`), and omitted there too, the wire field is
      *  left out entirely — `format_docx::read_docx`'s unchanged A4 /
      *  widow-control-ON behaviour. */
-    /** Issue #345 — `opts.password` opens an encrypted (MS-OFFCRYPTO)
-     *  `.docx`: without it such a file answers `ERROR { kind:
+    /** Issues #345 / #582 — `opts.password` opens an encrypted `.docx` or
+     *  `.doc`: without it such a file answers `ERROR { kind:
      *  'EncryptedDocument' }`, with a wrong one `kind: 'WrongPassword'`.
      *  `bytes` is TRANSFERRED to the worker — keep the source (`File`) to
-     *  retry with a password. */
+     *  retry with a password. A save writes the file with it again (#445). */
     openDocument(
         bytes: Uint8Array,
         name?: string,
@@ -1056,6 +1056,12 @@ export interface EditorCommands {
     exportHtml(): Promise<Event>;
     /** `SaveDocument { format: 'plain_text' }` — `DocumentTree::to_plain_text`. */
     exportPlainText(): Promise<Event>;
+    /** Issue #445 — Word's "Encrypt with Password": the next save writes the
+     *  file with this password, without one (or with an empty one) a file
+     *  everybody can read. Answers `DOCUMENT_PASSWORD`, mirrored as
+     *  `createEditorState().filePassword()`; an `ERROR` (`OutOfRange`: more
+     *  than 255 characters) changed nothing. */
+    setDocumentPassword(password?: string): Promise<Event>;
     /** Issue #338 — back to the seeded empty document: selection, undo
      *  history, comments, revisions, media, the retained `.docx` source
      *  package and the document name are cleared (fonts, zoom and the
@@ -1694,6 +1700,11 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
         exportHtml: () => dispatch({ type: 'SAVE_DOCUMENT', format: 'html' }),
         exportPlainText: () =>
             dispatch({ type: 'SAVE_DOCUMENT', format: 'plain_text' }),
+        setDocumentPassword: (password) =>
+            dispatch({
+                type: 'SET_DOCUMENT_PASSWORD',
+                ...(password === undefined ? {} : { password }),
+            }),
         closeDocument: async (opts) => {
             /* Issue #399 — the same precedence, and the same omitted key, as
                `openDocument`'s `defaults`. */

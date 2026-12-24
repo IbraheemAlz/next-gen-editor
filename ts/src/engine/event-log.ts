@@ -43,9 +43,28 @@
  * `PackageMissingError`. Either the row lands with its package, or
  * nothing lands — no snapshot depends on another transaction's success
  * (the worker marks a hash as stored only once a transaction holding it
- * COMMITTED, see `engine.worker.ts` `takeSnapshot`). */
+ * COMMITTED, see `engine.worker.ts` `takeSnapshot`).
+ *
+ * Issue #446 — while the document has a password, the rows that hold any of
+ * it (commands, snapshots, packages, its first words) are written so that only
+ * this tab can read them (`sealed-rows.ts`). The first snapshot after a
+ * document got its password, or lost it, is ALONE in the log
+ * (`persistSnapshot(…, { alone })`): nothing written before stays. Where that
+ * snapshot cannot be stored `sealStored` encrypts what is there. A row nobody
+ * here can read counts as one that is not there. */
 import type { Command } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
 import { ANSWER_MS, within } from './time-limit';
+import {
+    isSealed,
+    opensHere,
+    seal,
+    sealCommand,
+    sealText,
+    unseal,
+    unsealCommand,
+    unsealText,
+    type Sealed,
+} from './sealed-rows';
 
 /** The primary database: the first tab's active log, the `archive` ring,
  *  the origin-wide renderer streak. */
@@ -76,12 +95,16 @@ const SNAPSHOTS_KEPT = 3;
 
 interface CommandRow {
     seq: number;
-    cmd: Command;
+    cmd: Command | Sealed;
     at: number;
+    /** See {@link RowKeeping.passwordId}. */
+    passwordId?: string;
 }
 interface SnapshotRow {
     seq: number;
-    bytes: Uint8Array;
+    bytes: Uint8Array | Sealed;
+    /** See {@link RowKeeping.passwordId}. */
+    passwordId?: string;
     /** Issue #212 — the detached source package this snapshot names. */
     packageHash?: string;
     /** Issue #315 — wall-clock time (ms since the epoch) the row was
@@ -90,7 +113,7 @@ interface SnapshotRow {
 }
 interface PackageRow {
     hash: string;
-    bytes: Uint8Array;
+    bytes: Uint8Array | Sealed;
 }
 /** Issue #212 — the detached package a snapshot is persisted with: its
  *  content key, plus the bytes when the store does not hold them yet.
@@ -136,23 +159,34 @@ interface JournalGapRow {
     seqs: number[];
 }
 const JOURNAL_GAP_ID = 'journal-gap';
+/** Issue #446 — what a row says about the document's password. */
+export interface RowKeeping {
+    /** A command that brought one, or a snapshot of a document that has one:
+     *  the id the page keeps it under (`file-passwords.ts`). */
+    passwordId?: string;
+    /** The document has one: only this tab can read the row. */
+    sealed?: true;
+}
+
 /** Issue #1156 - `meta` row: the first words of the document in the log
  *  (`first-words.ts`), by which the recovery bar names it once it is set aside. */
 interface FirstWordsRow {
     id: 'first-words';
-    text: string;
+    text: string | Sealed;
 }
 const FIRST_WORDS_ID = 'first-words';
 /** Issue #268 — options of `persistSnapshot`. */
-export interface PersistSnapshotOptions {
+export interface PersistSnapshotOptions extends RowKeeping {
     /** Make this snapshot the document's pinned base (see the header). */
     pin?: boolean;
+    /** Issue #446 — drop every row written before it, in its transaction. */
+    alone?: boolean;
 }
 /** Issue #212 — snapshots index over `packageHash` (package GC). */
 const PACKAGE_INDEX = 'packageHash';
 
 /** One logged command with its log position. */
-export interface LoggedCommand {
+export interface LoggedCommand extends RowKeeping {
     seq: number;
     cmd: Command;
 }
@@ -160,7 +194,7 @@ export interface LoggedCommand {
 /** Issue #241 — one base a recovery can start from: a persisted snapshot
  *  (replayed with every logged command after `seq`), or — the last
  *  candidate, `seq` 0 with empty bytes — the bare command log. */
-export interface RecoveryCandidate {
+export interface RecoveryCandidate extends RowKeeping {
     seq: number;
     snapshot: Uint8Array;
     /** Issue #212 — the detached package the snapshot names, and its
@@ -416,6 +450,14 @@ interface ArchiveRow {
     meta: Array<Record<string, unknown>>;
 }
 
+/** Issue #446 - whether this tab can bring the session back. One with a password
+ *  belongs to the tab it was open in, which the browser may reopen. */
+function isReadable({ snapshots, commands }: ArchiveRow): boolean {
+    return snapshots.length > 0
+        ? snapshots.some(({ bytes }) => opensHere(bytes))
+        : commands.every(({ cmd }) => opensHere(cmd));
+}
+
 /** What `inspectActiveLog` reports about the log a previous page
  *  generation left behind. */
 export interface ActiveLogStatus {
@@ -462,7 +504,11 @@ export async function writeCleanMarker(clean: boolean): Promise<void> {
 }
 
 /** Issue #1156 - note the first words of the document in the log. */
-export async function writeFirstWords(text: string): Promise<void> {
+export async function writeFirstWords(
+    words: string,
+    { sealed }: Pick<RowKeeping, 'sealed'> = {},
+): Promise<void> {
+    const text = sealed ? await sealText(words) : words;
     const db = await getDb();
     const tx = db.transaction('meta', 'readwrite');
     tx.objectStore('meta').put({ id: FIRST_WORDS_ID, text } satisfies FirstWordsRow);
@@ -500,6 +546,20 @@ export async function inspectActiveLog(name: string = activeDbName): Promise<Act
         hasContent: (cmds.result as number) > 0 || (snaps.result as number) > 0,
         at: typeof row?.at === 'number' ? row.at : undefined,
     };
+}
+
+/** Issue #446 - whether this tab can bring back the log of database `name`. A
+ *  log holds rows of one kind, so the newest one tells. */
+export async function isLogReadable(name: string = activeDbName): Promise<boolean> {
+    const db = await getDb(name);
+    const tx = db.transaction(['commands', 'snapshots'], 'readonly');
+    const cmd = tx.objectStore('commands').openCursor(null, 'prev');
+    const shot = tx.objectStore('snapshots').openCursor(null, 'prev');
+    await txDone(tx);
+    const newest =
+        (shot.result?.value as SnapshotRow | undefined)?.bytes ??
+        (cmd.result?.value as CommandRow | undefined)?.cmd;
+    return newest === undefined || opensHere(newest);
 }
 
 /** Issue #649 - options of `archiveLog`. */
@@ -605,9 +665,12 @@ export async function archiveLog(
         const leaving = rows.some((r) => r.id === opts.leaving) ? 1 : 0;
         const over = rows.length - leaving - ARCHIVE_RING_SIZE;
         const order = (r: ArchiveRow): number =>
-            r.replaced ? 0 : r.decision === 'seen' ? 1 : 2;
+            !isReadable(r) ? -1 : r.replaced ? 0 : r.decision === 'seen' ? 1 : 2;
+        /* One that nobody here can read takes the place of no other (#446). */
         const victims = [...rows]
-            .filter((r) => r.id !== opts.leaving && (r.id !== row.id || r.replaced))
+            .filter(
+                (r) => r.id !== opts.leaving && (r.id !== row.id || r.replaced || !isReadable(r)),
+            )
             .sort((x, y) => order(x) - order(y) || latestFirst(y, x))
             .slice(0, Math.max(0, over));
         for (const v of victims) {
@@ -625,22 +688,25 @@ export async function archiveLog(
     return row.id;
 }
 
-function firstWordsOf(row: ArchiveRow): Pick<ArchiveInfo, 'firstWords'> {
-    const words = row.meta.find((m) => m['id'] === FIRST_WORDS_ID)?.['text'];
-    return typeof words === 'string' ? { firstWords: words } : {};
+async function firstWordsOf({ meta }: ArchiveRow): Promise<Pick<ArchiveInfo, 'firstWords'>> {
+    const row = meta.find((m) => m['id'] === FIRST_WORDS_ID) as FirstWordsRow | undefined;
+    const words = row && (await unsealText(row.text));
+    return words === undefined ? {} : { firstWords: words };
 }
 
-/** The archived previous sessions waiting for a decision, newest first. */
+/** The archived previous sessions waiting for a decision, newest first, as far
+ *  as this tab can read them. */
 export async function listArchive(): Promise<ArchiveInfo[]> {
     const db = await getDb(PRIMARY_DB);
     const tx = db.transaction(ARCHIVE_STORE, 'readonly');
     const req = tx.objectStore(ARCHIVE_STORE).getAll();
     await txDone(tx);
     const gone = givenUp();
-    return (req.result as ArchiveRow[])
-        .filter((row) => !gone.includes(row.id))
-        .sort(latestFirst)
-        .map((row) => ({
+    const offers = (req.result as ArchiveRow[])
+        .filter((row) => !gone.includes(row.id) && isReadable(row))
+        .sort(latestFirst);
+    return Promise.all(
+        offers.map(async (row) => ({
             id: row.id,
             archivedAt: row.archivedAt,
             closedAt: closedAt(row),
@@ -648,9 +714,10 @@ export async function listArchive(): Promise<ArchiveInfo[]> {
             commandCount: row.commands.length,
             decision: row.decision ?? 'undecided',
             ...(row.replaced ? { replaced: true as const } : {}),
-            ...firstWordsOf(row),
+            ...(await firstWordsOf(row)),
             ...(row.gaveWay ? { gaveWay: row.gaveWay } : {}),
-        }));
+        })),
+    );
 }
 
 /** Issue #443 - a session nobody has decided on is given up without having been
@@ -661,7 +728,9 @@ export async function noteGaveWay(): Promise<void> {
     const store = tx.objectStore(ARCHIVE_STORE);
     const all = store.getAll();
     all.onsuccess = () => {
-        const [latest] = (all.result as ArchiveRow[]).filter((r) => !r.replaced).sort(latestFirst);
+        const [latest] = (all.result as ArchiveRow[])
+            .filter((r) => !r.replaced && isReadable(r))
+            .sort(latestFirst);
         if (latest) store.put({ ...latest, gaveWay: (latest.gaveWay ?? 0) + 1 });
     };
     await txDone(tx);
@@ -811,10 +880,15 @@ export async function listSecondaryDbs(): Promise<string[]> {
 }
 
 /** Append one dispatched command to the durable log. */
-export async function appendCommand(seq: number, cmd: Command): Promise<void> {
+export async function appendCommand(
+    seq: number,
+    cmd: Command,
+    { sealed, ...told }: RowKeeping = {},
+): Promise<void> {
+    const kept = sealed ? await sealCommand(cmd) : cmd;
     const db = await getDb();
     const tx = db.transaction('commands', 'readwrite');
-    const row: CommandRow = { seq, cmd, at: Date.now() };
+    const row: CommandRow = { seq, cmd: kept, at: Date.now(), ...told };
     tx.objectStore('commands').put(row);
     /* Issue #98 - it needs nothing more from this thread, which may be dead (or
        busy) before the browser would have asked. */
@@ -840,6 +914,12 @@ export async function clearJournalGap(): Promise<void> {
     await txDone(tx);
 }
 
+/** Issue #446 — a snapshot is encrypted before its transaction starts, and
+ *  transactions run in the order they are started in: this one is started once
+ *  the snapshots in front are encrypted. One that is alone would otherwise take
+ *  a newer one out. */
+let snapshotsReady: Promise<unknown> = Promise.resolve();
+
 /** Persist an engine snapshot, pruning all but the newest `SNAPSHOTS_KEPT`.
  *  Issue #212 — `pkg` names the detached source package the snapshot was
  *  taken without; its bytes (first snapshot of a document) go to the
@@ -855,13 +935,30 @@ export async function persistSnapshot(
     pkg?: SnapshotPackage,
     opts?: PersistSnapshotOptions,
 ): Promise<void> {
+    const kept = async (content: Uint8Array) => (opts?.sealed ? seal(content) : content);
+    const ready = snapshotsReady.then(() =>
+        Promise.all([kept(bytes), pkg?.bytes && kept(pkg.bytes)]),
+    );
+    snapshotsReady = ready.catch(() => undefined);
+    const [shot, shipped] = await ready;
+    const row: SnapshotRow = {
+        seq,
+        bytes: shot,
+        at: Date.now(),
+        ...(pkg ? { packageHash: pkg.hash } : {}),
+        ...(opts?.passwordId === undefined ? {} : { passwordId: opts.passwordId }),
+    };
     const db = await getDb();
     const tx = db.transaction(['snapshots', 'commands', 'meta', 'packages'], 'readwrite');
     const store = tx.objectStore('snapshots');
     const packages = tx.objectStore('packages');
     const meta = tx.objectStore('meta');
-    const at = Date.now();
-    const row: SnapshotRow = pkg ? { seq, bytes, packageHash: pkg.hash, at } : { seq, bytes, at };
+    if (opts?.alone) {
+        store.delete(IDBKeyRange.upperBound(seq));
+        tx.objectStore('commands').delete(IDBKeyRange.upperBound(seq));
+        packages.clear();
+        meta.put({ id: PRUNED_ID, through: seq } satisfies PrunedRow);
+    }
     /* Issue #314 — the package the row names, resolved INSIDE this
        transaction. Requests run in issue order, so this lookup (and the
        put its callback may issue) completes before the package GC below
@@ -872,11 +969,11 @@ export async function persistSnapshot(
         const held = packages.getKey(pkg.hash);
         held.onsuccess = () => {
             if (held.result !== undefined) return;
-            if (pkg.bytes) {
+            if (shipped) {
                 /* Not stored yet (first snapshot of the document, or an
                    earlier write of it failed): write it with this row.
                    Already stored → no multi-MB rewrite. */
-                packages.put({ hash: pkg.hash, bytes: pkg.bytes } satisfies PackageRow);
+                packages.put({ hash: pkg.hash, bytes: shipped } satisfies PackageRow);
             } else {
                 /* The caller believed it stored — it is not. Land
                    nothing rather than a row naming a missing package. */
@@ -947,13 +1044,48 @@ export async function persistSnapshot(
     }
 }
 
+/** Issue #446 — encrypt what stands in the log from before the document got its
+ *  password. For when no snapshot takes it out: the browser stores none of a
+ *  document that is too large for it (issue #1071). */
+export async function sealStored(): Promise<void> {
+    const db = await getDb();
+    const read = db.transaction(['commands', 'snapshots', 'packages'], 'readonly');
+    const commands = read.objectStore('commands').getAll();
+    const snapshots = read.objectStore('snapshots').getAll();
+    const packages = read.objectStore('packages').getAll();
+    await txDone(read);
+    const replace = async (name: string, key: IDBValidKey, row: object): Promise<void> => {
+        const tx = db.transaction(name, 'readwrite');
+        const store = tx.objectStore(name);
+        const held = store.getKey(key);
+        /* What a snapshot has taken out meanwhile stays out. */
+        held.onsuccess = () => {
+            if (held.result !== undefined) store.put(row);
+        };
+        await txDone(tx);
+    };
+    for (const row of commands.result as CommandRow[]) {
+        if (isSealed(row.cmd)) continue;
+        await replace('commands', row.seq, { ...row, cmd: await sealCommand(row.cmd) });
+    }
+    for (const row of snapshots.result as SnapshotRow[]) {
+        if (isSealed(row.bytes)) continue;
+        await replace('snapshots', row.seq, { ...row, bytes: await seal(row.bytes) });
+    }
+    for (const row of packages.result as PackageRow[]) {
+        if (isSealed(row.bytes)) continue;
+        await replace('packages', row.hash, { ...row, bytes: await seal(row.bytes) });
+    }
+}
+
 /**
  * Issue #85 / #241 — the recovery inputs (§10.3), consumed by
  * `EngineClient` on trap recovery: every retained snapshot, newest first,
  * then the snapshot-less base, plus every retained command row. The
  * worker tries the candidates in order and keeps the first whose
  * snapshot restores, so one unreadable snapshot row costs a longer
- * replay instead of the document.
+ * replay instead of the document. Issue #446 — a sealed row is opened here;
+ * a base in front of a command that does not open has no complete tail.
  */
 export async function loadRecoveryLog(): Promise<RecoveryLog> {
     const db = await getDb();
@@ -966,39 +1098,58 @@ export async function loadRecoveryLog(): Promise<RecoveryLog> {
     const documentReq = tx.objectStore('meta').get('document');
     const pkgReq = tx.objectStore('packages').getAll();
     await txDone(tx);
+    /* getAll() yields rows in ascending seq order. */
+    const commandRows = cmdReq.result as CommandRow[];
+    const snapshotRows = (snapReq.result as SnapshotRow[]).slice().sort((a, b) => b.seq - a.seq);
     const packages = new Map(
-        (pkgReq.result as PackageRow[]).map((row) => [row.hash, row.bytes] as const),
+        await Promise.all(
+            (pkgReq.result as PackageRow[]).map(
+                async (row) => [row.hash, await unseal(row.bytes)] as const,
+            ),
+        ),
     );
-
-    const snapshots = (snapReq.result as SnapshotRow[]).slice().sort((a, b) => b.seq - a.seq);
-    const commands = (cmdReq.result as CommandRow[]).map((row) => ({ seq: row.seq, cmd: row.cmd }));
     const prunedThrough = (prunedReq.result as PrunedRow | undefined)?.through ?? 0;
     const pinnedSeq = (pinnedReq.result as PinnedRow | undefined)?.seq;
-    const newestSnapshotSeq = snapshots[0]?.seq ?? 0;
+
+    const opened = await Promise.all(commandRows.map(({ cmd }) => unsealCommand(cmd)));
+    const commands: LoggedCommand[] = [];
+    let completeAfter = prunedThrough;
+    commandRows.forEach(({ at: _at, cmd: kept, ...told }, i) => {
+        const cmd = opened[i];
+        if (cmd === undefined) completeAfter = Math.max(completeAfter, told.seq);
+        else commands.push({ ...told, cmd, ...(isSealed(kept) ? { sealed: true } : {}) });
+    });
+
+    const snapshots = await Promise.all(
+        snapshotRows.map(async (row): Promise<RecoveryCandidate | undefined> => {
+            const snapshot = await unseal(row.bytes);
+            if (snapshot === undefined) return undefined;
+            const candidate: RecoveryCandidate = {
+                seq: row.seq,
+                snapshot,
+                /* Every command after `row.seq` survives pruning. */
+                tailComplete: row.seq >= completeAfter,
+            };
+            if (isSealed(row.bytes)) candidate.sealed = true;
+            if (row.seq === pinnedSeq) candidate.pinned = true;
+            if (typeof row.at === 'number') candidate.takenAt = row.at;
+            if (row.passwordId !== undefined) candidate.passwordId = row.passwordId;
+            if (row.packageHash !== undefined) {
+                candidate.packageHash = row.packageHash;
+                const pkg = packages.get(row.packageHash);
+                if (pkg) candidate.package = pkg;
+            }
+            return candidate;
+        }),
+    );
     return {
         candidates: [
-            ...snapshots.map((row): RecoveryCandidate => {
-                const candidate: RecoveryCandidate = {
-                    seq: row.seq,
-                    snapshot: row.bytes,
-                    /* Every command after `row.seq` survives pruning. */
-                    tailComplete: row.seq >= prunedThrough,
-                };
-                if (row.seq === pinnedSeq) candidate.pinned = true;
-                if (typeof row.at === 'number') candidate.takenAt = row.at;
-                if (row.packageHash !== undefined) {
-                    candidate.packageHash = row.packageHash;
-                    const pkg = packages.get(row.packageHash);
-                    if (pkg) candidate.package = pkg;
-                }
-                return candidate;
-            }),
-            { seq: 0, snapshot: new Uint8Array(0), tailComplete: prunedThrough === 0 },
+            ...snapshots.filter((candidate) => candidate !== undefined),
+            { seq: 0, snapshot: new Uint8Array(0), tailComplete: completeAfter === 0 },
         ],
         commands,
-        /* getAll() yields rows in ascending seq order. */
-        lastSeq: Math.max(commands.at(-1)?.seq ?? 0, newestSnapshotSeq),
-        logComplete: prunedThrough === 0,
+        lastSeq: Math.max(commandRows.at(-1)?.seq ?? 0, snapshotRows[0]?.seq ?? 0),
+        logComplete: completeAfter === 0,
         journalGapSeqs: (gapReq.result as JournalGapRow | undefined)?.seqs ?? [],
         session: (documentReq.result as { session?: string } | undefined)?.session,
     };

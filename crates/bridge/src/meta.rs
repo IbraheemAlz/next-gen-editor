@@ -17,7 +17,7 @@
 //!
 //! Consumers:
 //! - the engine's `story_gate` reads [`CommandMeta::story`];
-//! - the TS worker (`shouldLogCommand`, the #268 pinning set) and
+//! - the TS worker (`isJournalled`, the #268 pinning set) and
 //!   `EngineClient.writesInFlight` read the generated
 //!   `packages/core/src/commandMeta.generated.ts` ([`render_ts_module`];
 //!   `cargo test -p bridge` fails when the committed file is stale —
@@ -540,7 +540,7 @@ command_meta! {
     Tick { .. } => M::VIEW.body_only().stub(397) ; (),
     // Issue #339 — Docx, PlainText and Html; Pdf is an export-only format
     // (an honest, specific error).
-    OpenDocument { .. } => M::EDIT.new_document().exits_story().reads_clock() ; (name: T::Line, password: T::Exempt("key-derivation input, never stored")),
+    OpenDocument { .. } => M::EDIT.new_document().exits_story().reads_clock() ; (name: T::Line),
     SaveDocument { .. } => M::QUERY.reads_clock().stored() ; (),
     ExportPdf { .. } => M::QUERY.reads_clock() ; (),
     // Issue #338 — back to the seeded empty document.
@@ -807,6 +807,10 @@ command_meta! {
     SetTextThemeColor { .. } => M::FORMAT.protection(P::Formatting) ; (),
     // Issue #1180 - the text of one comment, named by its id.
     EditComment { .. } => M::FORMAT.protection(P::Comment) ; (text: T::Body),
+    // Issue #445 - about the file, not the document: no undo step, and no
+    // protection of the text keeps it from being set. The journal keeps it
+    // without the password (`ts/src/engine/journal-safe.ts`).
+    SetDocumentPassword { .. } => M::VIEW.stored() ; (),
 }
 
 impl CommandKind {
@@ -1097,7 +1101,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 179;
+    const EXPECTED_VARIANT_COUNT: usize = 180;
 
     #[test]
     fn command_meta_is_exhaustive() {

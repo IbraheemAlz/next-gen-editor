@@ -2620,6 +2620,7 @@ classify_variants! {
     GetThemeColors => false,
     SetTextThemeColor { .. } => false, // #938 - the blind draw reaches it
     EditComment { .. } => false,
+    SetDocumentPassword { .. } => false,
 }
 
 thread_local! {
@@ -3422,7 +3423,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 179;
+        const EXPECTED_VARIANT_COUNT: usize = 180;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

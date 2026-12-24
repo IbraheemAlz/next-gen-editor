@@ -16,6 +16,7 @@ vi.mock('./tab-session', () => ({
 
 import { EngineClient, VELLO_TRAP_LIMIT, type RecoveryInfo } from './engine-client';
 import * as eventLog from './event-log';
+import { setRowKey, tabRowKey } from './sealed-rows';
 
 interface Sent {
     id: number;
@@ -688,6 +689,20 @@ describe('a previous session that cannot be set aside (#646)', () => {
         expect(client.previousSessions[0]!.commandCount).toBe(1);
     });
 
+    it('is not reopened when only another tab can read it (#446)', async () => {
+        setRowKey(await tabRowKey());
+        await eventLog.appendCommand(1, insertText('of a closed tab'), { sealed: true });
+        await eventLog.writeCleanMarker(false);
+        failArchiveWrites();
+        const p = client.init(canvas());
+        const init = await posted('INIT');
+        worker().reply(init.id, { renderer: 'canvas2d' });
+        await p;
+        expect(FakeWorker.instances.some((w) => w.byType('RECOVER'))).toBe(false);
+        expect(client.previousSessions).toEqual([]);
+        expect(client.hasUnsavedChanges).toBe(false);
+    });
+
     it('a clean log is neither archived nor reopened', async () => {
         await eventLog.appendCommand(1, insertText('saved'));
         failArchiveWrites();
@@ -941,6 +956,58 @@ describe('a log that is not this session’s (#1128)', () => {
         await vi.waitFor(async () => expect(await activeTexts()).toEqual(['of today']));
     });
 
+    /** What the worker says when the document gets a password, or loses it. */
+    const password = (state: string): void =>
+        worker().onmessage?.({ data: { evt: { type: 'DOCUMENT_PASSWORD', state } } });
+
+    it('what the page stores of a document with a password only this tab can read (#446)', async () => {
+        const { session } = await started(true);
+        await eventLog.openEventLog('doc', session);
+        password('Set');
+        await typed('secret', 1);
+        /* Another document takes its place before that is stored. */
+        password('None');
+        await typed('open to all', 2);
+        await crashed();
+        await client.prepareCarryOver();
+        expect((await eventLog.loadRecoveryLog()).commands).toEqual([
+            { seq: 1, cmd: insertText('secret'), sealed: true },
+            { seq: 2, cmd: insertText('open to all') },
+        ]);
+    });
+
+    /** An open that brings `word`, and what the engine says to it. */
+    async function opened(word: string, evt: unknown): Promise<void> {
+        const cmd = { type: 'OPEN_DOCUMENT', format: 'docx', name: 'a.docx', password: word };
+        const answered = client.dispatch(cmd as unknown as Command);
+        worker().reply(worker().sent.at(-1)!.id, { row: 1 }, evt as Event);
+        await answered;
+    }
+
+    it('a crash opens a document with its password again, where nothing was stored (#445)', async () => {
+        await started(false);
+        password('Set');
+        await opened('geheim', { type: 'DOCUMENT_LOADED' });
+        await typed('in it', 2);
+        const { commands, passwords } = await crashed();
+        const [open, text] = commands as eventLog.LoggedCommand[];
+        expect(open!.cmd).not.toHaveProperty('password');
+        expect((passwords as Map<string, string>).get(open!.passwordId!)).toBe('geheim');
+        expect(text).toEqual({ seq: 2, cmd: insertText('in it'), sealed: true });
+    });
+
+    it('nobody looks for a password that was refused: what was typed since comes back (#445)', async () => {
+        await started(false);
+        await opened('mistyped', { type: 'ERROR', message: 'OpenDocument: no', kind: 'WrongPassword' });
+        await typed('still the old one', 2);
+        const { commands, passwords } = await crashed();
+        const [refused, text] = commands as eventLog.LoggedCommand[];
+        expect(refused).toMatchObject({ seq: 1, cmd: { type: 'OPEN_DOCUMENT', name: 'a.docx' } });
+        expect(refused!.passwordId).toBeUndefined();
+        expect((passwords as Map<string, string>).size).toBe(0);
+        expect(text).toEqual({ seq: 2, cmd: insertText('still the old one') });
+    });
+
     it('a document that is opened while nothing can be stored is copied, not handed over', async () => {
         await started(false);
         const open = async (more: { password?: string } = {}): Promise<unknown[]> => {
@@ -954,7 +1021,7 @@ describe('a log that is not this session’s (#1128)', () => {
         const evt = { type: 'CHECKPOINT_STATE', ok: true, failures: 1, journal_failing: false };
         worker().onmessage?.({ data: { evt } });
         expect(await open()).toHaveLength(0);
-        expect(await open({ password: 'geheim' }), 'the page keeps no password').toHaveLength(1);
+        expect(await open({ password: 'geheim' }), 'the page knows it (#445)').toHaveLength(0);
         worker().onmessage?.({ data: { evt: { ...evt, failures: 0 } } });
         expect(await open()).toHaveLength(1);
     });

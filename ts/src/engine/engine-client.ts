@@ -16,6 +16,7 @@ import type {
     DocFormat,
     DocumentDefaults,
     Event,
+    FilePasswordState,
     RendererDowngrade,
 } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
 import type { FileSave, RendererChoice, RevisionSnapshot, SessionAside } from '@nge/core';
@@ -30,6 +31,7 @@ import {
     deleteGivenUp,
     discardArchive,
     inspectActiveLog,
+    isLogReadable,
     listArchive,
     markArchiveSeen,
     setActiveLogDb,
@@ -46,9 +48,12 @@ import {
     saveRendererStreak,
     type ArchiveInfo,
     type LogStart,
+    type RecoveryLog,
     type RendererStreak,
 } from './event-log';
 import { foldDownload, foldReply, foldWritten, type CleanMark } from './clean-state';
+import { KnownPasswords, sealedFor } from './file-passwords';
+import { setRowKey, tabRowKey, type RowKey } from './sealed-rows';
 import { LogTail, type LogNote, type SentCommand } from './log-tail';
 import {
     claimTabSession,
@@ -458,6 +463,10 @@ type Resolver = (v: WorkerReply) => void;
  *  set (which had drifted from the worker's log filter on GET_IMAGE_RECTS). */
 const isWrite = (cmd: Command): boolean => !commandMeta(cmd.type).read_only;
 
+/** Whether a recovery from `log` has anything to start from. */
+const bringsBack = (log: RecoveryLog): boolean =>
+    log.commands.length > 0 || log.candidates.some((c) => c.snapshot.length > 0);
+
 export class EngineClient {
     private worker!: Worker;
     private nextId = 1;
@@ -536,6 +545,10 @@ export class EngineClient {
     private mark: CleanMark = { clean: true };
     /** Issue #895 - the replies of `saveForFile`. */
     private fileReplies = new WeakSet<Event>();
+    /** Issue #446 - the passwords sent, for the worker that takes over after a
+     *  crash. In this page's memory only. */
+    private passwords = new KnownPasswords();
+    private passwordState: FilePasswordState = 'None';
     /** Issue #388 - a reload that carries the document was prepared: the
      *  document is not at risk, so the unload guard stays quiet. */
     private carryOverPrepared = false;
@@ -549,6 +562,9 @@ export class EngineClient {
     /** Issue #426 - the event-log database this tab owns
      *  (`tab-session.ts`); sent to every worker generation. */
     private logDb: string = PRIMARY_DB;
+    /** Issue #446 - what this tab encrypts its rows with; sent like `logDb`.
+     *  `undefined`: the browser gives none, and such rows are not written. */
+    private rowKey: RowKey | undefined;
     /* Issue #1128 - the session this page writes into it. `undefined`: the one
        it holds, which a recovery at the start goes on with. */
     private logSession: string | undefined;
@@ -728,6 +744,13 @@ export class EngineClient {
     }
 
     private async start(canvas: OffscreenCanvas): Promise<void> {
+        /* Issue #446 - before anything reads or writes a log: what this tab
+           encrypts the rows of a document with a password with. */
+        this.rowKey = await tabRowKey().catch((e: unknown) => {
+            console.warn('[event-log] a document with a password cannot be stored here', e);
+            return undefined;
+        });
+        setRowKey(this.rowKey);
         /* Issue #426 - which event-log database is this tab's? Taken
            before anything reads or clears a log. Storage trouble falls
            back to the primary (the pre-#426 behaviour). */
@@ -775,11 +798,7 @@ export class EngineClient {
             const log = await within(SESSION_MS, 'the log', loadRecoveryLog()).catch(
                 () => undefined,
             );
-            if (
-                log &&
-                (carried.session ?? log.session) === log.session &&
-                (log.commands.length > 0 || log.candidates.some((c) => c.snapshot.length > 0))
-            ) {
+            if (log && (carried.session ?? log.session) === log.session && bringsBack(log)) {
                 /* Issue #388 - the carried log keeps its own marker. */
                 const clean = within(ANSWER_MS, 'the mark', loadCleanMarker());
                 this.mark = { clean: (await clean.catch(() => undefined)) !== false };
@@ -812,6 +831,7 @@ export class EngineClient {
                 canvas,
                 documentId: this.documentId,
                 logDb: this.logDb,
+                ...(this.rowKey ? { rowKey: this.rowKey } : {}),
                 log: this.newLog(),
                 ...(this.mockBackend ? { mockBackend: this.mockBackend } : {}),
                 ...(this.probesGpu ? { probeGpu: true } : {}),
@@ -876,16 +896,25 @@ export class EngineClient {
         let setAside = true;
         if (status?.clean === false && status.hasContent) {
             try {
-                await makeRoom().catch((e: unknown) =>
-                    console.warn('[recovery] an older offer gives way to this session', e),
-                );
+                /* Issue #446 - nobody goes for one that is no offer here. */
+                if (await within(SESSION_MS, 'the log', isLogReadable())) {
+                    await makeRoom().catch((e: unknown) =>
+                        console.warn('[recovery] an older offer gives way to this session', e),
+                    );
+                }
                 await within(SESSION_MS, 'the copy of the log', archiveLog());
             } catch (e: unknown) {
+                /* Issue #446 - what only another tab can read is nothing that
+                   could be reopened here. */
+                setAside = await within(SESSION_MS, 'the log', loadRecoveryLog()).then(
+                    (log) => !bringsBack(log),
+                    () => false,
+                );
                 console.error(
-                    '[recovery] the previous unsaved session could not be set aside; reopening it',
+                    '[recovery] the previous unsaved session could not be set aside' +
+                        (setAside ? '' : '; reopening it'),
                     e,
                 );
-                setAside = false;
             }
         }
         await this.publishArchive();
@@ -1026,7 +1055,11 @@ export class EngineClient {
         const write = async (): Promise<void> => {
             /* The rows of another session count from 1 as well (#1128). */
             if (!this.isOurs(await loadLogSession())) return;
-            for (const { seq, cmd } of this.tail.held) await appendCommand(seq, cmd);
+            /* Issue #446 - as the worker writes them. */
+            const now = sealedFor(this.passwordState);
+            for (const { seq, cmd, ...keeping } of this.tail.held) {
+                await appendCommand(seq, cmd, { ...keeping, ...now });
+            }
             if (!this.mark.clean) await writeCleanMarker(false);
         };
         try {
@@ -1670,12 +1703,14 @@ export class EngineClient {
                 canvas,
                 documentId: this.documentId,
                 logDb: this.logDb,
+                ...(this.rowKey ? { rowKey: this.rowKey } : {}),
                 ...(stored ? {} : { log: this.newLog() }),
                 candidates: recoveryLog.candidates,
                 commands: tail.commands,
                 lastSeq: tail.lastSeq,
                 logComplete,
                 journalGapSeqs: recoveryLog.journalGapSeqs,
+                passwords: this.passwords.all(),
                 unstored: tail.unstored,
                 ...(tail.unsaved || !this.mark.clean ? { unsaved: true } : {}),
                 ...(this.mockBackend ? { mockBackend: this.mockBackend } : {}),
@@ -1851,12 +1886,10 @@ export class EngineClient {
 
     /** Issue #98 - what is copied over to the worker, not handed over: this page
      *  keeps it until it is stored, or a crash in between would take it. A
-     *  document only while the browser stores nothing (#1128), and none that a
-     *  password opens: the page does not keep that. */
+     *  document only while the browser stores nothing (#1128). */
     private keeps(cmd: Command): boolean {
         if (cmd.type === 'INSERT_IMAGE') return true;
-        const storesNothing = this.checkpoint.failures > 0;
-        return cmd.type === 'OPEN_DOCUMENT' && cmd.password === undefined && storesNothing;
+        return cmd.type === 'OPEN_DOCUMENT' && this.checkpoint.failures > 0;
     }
 
     /**
@@ -1888,6 +1921,11 @@ export class EngineClient {
         return this.fileReplies.has(evt);
     }
 
+    /** Issue #445 - what the engine last said about the document's password. */
+    get filePassword(): FilePasswordState {
+        return this.passwordState;
+    }
+
     private async post(
         cmd: Command,
         transfer: Transferable[],
@@ -1909,11 +1947,13 @@ export class EngineClient {
             /* Issues #793 / #751 - a command that evaluates DATE / TIME
                fields is stamped with the time it is issued. */
             const clock = clockFor(cmd);
+            const passwordId = this.passwords.sent(cmd);
             r = await this.send(
                 {
                     cmd,
                     ...(clock === undefined ? {} : { clock }),
                     ...(forFile ? { forFile } : {}),
+                    ...(passwordId === undefined ? {} : { passwordId }),
                 },
                 transfer,
                 write,
@@ -2182,6 +2222,7 @@ export class EngineClient {
                     this.inflightCommands.set(id, {
                         cmd: payload.cmd,
                         clock: payload.clock,
+                        passwordId: payload.passwordId,
                         moved: transfer.length > 0,
                     });
                 }
@@ -2201,9 +2242,18 @@ export class EngineClient {
         if (msg.evt?.type === 'CHECKPOINT_STATE' && msg.id === undefined) {
             this.onCheckpointState(msg.evt);
         }
+        if (msg.evt?.type === 'DOCUMENT_PASSWORD') this.passwordState = msg.evt.state;
         const sent = msg.id === undefined ? undefined : this.inflightCommands.get(msg.id);
+        /* Issue #445 - a password that was refused is nobody's: a replay must not
+           look for it. */
+        if (sent?.passwordId !== undefined && msg.evt?.type === 'ERROR') {
+            this.passwords.refused(sent.passwordId);
+            sent.passwordId = undefined;
+        }
         /* Issue #98 - before anyone can post, or start a recovery. */
-        if (sent !== undefined && msg.row !== undefined) this.tail.answered(sent, msg.row);
+        if (sent !== undefined && msg.row !== undefined) {
+            this.tail.answered(sent, msg.row, sealedFor(this.passwordState));
+        }
         this.tail.heard(msg);
         /* Issue #260 — the epoch moves before subscribers see the reply. */
         if (this.writeIds.delete(msg.id)) this.writeEpochCounter += 1;

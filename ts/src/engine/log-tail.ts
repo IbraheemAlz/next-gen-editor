@@ -14,6 +14,9 @@
  *     its reply. Only what the engine resolved against the page layout (a click,
  *     #708) is told on the reply after it.
  *
+ * A row keeps what it says about the document's password (`RowKeeping`, #446) on
+ * its way through both.
+ *
  * After a crash `recover()` hands over what the storage does not have
  * (`handOver`): the rows, and behind them the commands the engine never came
  * to. Only the one it died in is not run again.
@@ -21,7 +24,7 @@
  * Pure (no wasm, no DOM, no storage): both sides import it, vitest covers it. */
 import { commandMeta } from '@nge/core/command-meta';
 import { JOURNAL_BACKLOG_MAX } from './checkpoint-retry';
-import type { LoggedCommand, RecoveryLog } from './event-log';
+import type { LoggedCommand, RecoveryLog, RowKeeping } from './event-log';
 import { isJournalled, journalEntry } from './journal-safe';
 import { namesPictures } from './large-copy';
 import { journalRows, type RenderClock } from './render-clock';
@@ -45,9 +48,9 @@ export interface LogNote {
 export interface RowLedger {
     /** The next row comes behind `last`: a new session, or a recovery. */
     start(last: number): void;
-    /** Row `seq` is on its way to the storage. `resolved`: it is not what the
-     *  page sent, so the page must be told. */
-    add(seq: number, cmd: Command, resolved?: boolean): void;
+    /** A row is on its way to the storage. `resolved`: it is not what the page
+     *  sent, so the page must be told. */
+    add(row: LoggedCommand, resolved?: boolean): void;
     written(seq: number): void;
     /** A snapshot at `seq` is stored: the rows up to it are in it. */
     covered(seq: number): void;
@@ -58,7 +61,7 @@ export interface RowLedger {
 }
 
 export function createRowLedger(max = JOURNAL_BACKLOG_MAX): RowLedger {
-    const waiting = new Map<number, Command>();
+    const waiting = new Map<number, LoggedCommand>();
     const resolved = new Set<number>();
     let last = 0;
     let told = 0;
@@ -80,9 +83,10 @@ export function createRowLedger(max = JOURNAL_BACKLOG_MAX): RowLedger {
             droppedFrom = undefined;
             last = told = seq;
         },
-        add(seq, cmd, isResolved = false) {
+        add(row, isResolved = false) {
+            const { seq } = row;
             last = Math.max(last, seq);
-            waiting.set(seq, cmd);
+            waiting.set(seq, row);
             if (isResolved) resolved.add(seq);
             if (waiting.size <= max) return;
             const oldest = waiting.keys().next().value!;
@@ -104,7 +108,7 @@ export function createRowLedger(max = JOURNAL_BACKLOG_MAX): RowLedger {
             const upTo = stored();
             if (upTo > told) note.stored = told = upTo;
             if (resolved.size > 0) {
-                note.rows = [...resolved].map((seq) => ({ seq, cmd: waiting.get(seq)! }));
+                note.rows = [...resolved].map((seq) => waiting.get(seq)!);
                 resolved.clear();
             }
             return note;
@@ -112,7 +116,7 @@ export function createRowLedger(max = JOURNAL_BACKLOG_MAX): RowLedger {
         everything() {
             return {
                 stored: stored(),
-                rows: [...waiting].map(([seq, cmd]) => ({ seq, cmd })),
+                rows: [...waiting.values()],
             };
         },
     };
@@ -126,6 +130,8 @@ export function createRowLedger(max = JOURNAL_BACKLOG_MAX): RowLedger {
 export interface SentCommand {
     cmd: Command;
     clock?: RenderClock | undefined;
+    /** Issue #446 - what the page keeps the password in it under. */
+    passwordId?: string | undefined;
     /** Its bytes were handed over, not copied: the page has them no more. */
     moved?: boolean;
 }
@@ -145,10 +151,15 @@ function weigh(value: unknown): number {
 
 const changesDocument = (sent: SentCommand): boolean => commandMeta(sent.cmd.type).mutates_doc;
 
+/** A row that has no number yet. */
+type Row = RowKeeping & { cmd: Command };
+
 /** The rows of `sent` as the worker spells them. What was resolved against the
  *  layout stands as sent: a replay reports it (`layoutDependentCommands`). */
-const rowsOf = ({ cmd, clock }: SentCommand): Command[] =>
-    journalRows([journalEntry(cmd, true, (asSent) => asSent)], clock);
+const rowsOf = ({ cmd, clock, passwordId }: SentCommand): Row[] =>
+    journalRows([journalEntry(cmd, true, (asSent) => asSent)], clock).map((row) =>
+        row === clock || passwordId === undefined ? { cmd: row } : { cmd: row, passwordId },
+    );
 
 /** What the next worker recovers from ({@link LogTail.handOver}). */
 export interface Handover {
@@ -170,8 +181,8 @@ export interface Handover {
 }
 
 export class LogTail {
-    /** No command: a row the page knows of but cannot spell. */
-    private readonly rows = new Map<number, Command | undefined>();
+    /** `undefined`: a row the page knows of but cannot spell. */
+    private readonly rows = new Map<number, LoggedCommand | undefined>();
     private bytes = 0;
     private newest = 0;
     private whole = false;
@@ -206,15 +217,17 @@ export class LogTail {
 
     /** The rows held, for whoever writes them (`EngineClient.storeTail`). */
     get held(): LoggedCommand[] {
-        return [...this.rows].flatMap(([seq, cmd]) => (cmd === undefined ? [] : { seq, cmd }));
+        return [...this.rows.values()].flatMap((row) => row ?? []);
     }
 
-    /** `sent` was answered, and its last row has the number `row`. */
-    answered(sent: SentCommand, row: number): void {
+    /** `sent` was answered, and its last row has the number `row`. `keeping`: how
+     *  the worker writes it (`sealedFor`). */
+    answered(sent: SentCommand, row: number, keeping: Pick<RowKeeping, 'sealed'> = {}): void {
         /* One row, or two: the clock the engine took goes in front. */
         const rows = rowsOf(sent).slice(this.newest - row);
-        rows.forEach((cmd, i) => {
-            this.hold(row - rows.length + 1 + i, sent.moved === true ? undefined : cmd);
+        rows.forEach((spelled, i) => {
+            const seq = row - rows.length + 1 + i;
+            this.hold(seq, sent.moved === true ? undefined : { ...spelled, ...keeping, seq });
         });
         this.newest = row;
         while (this.rows.size > this.rowsMax || this.bytes > this.bytesMax) {
@@ -224,7 +237,7 @@ export class LogTail {
 
     /** What a message of the worker says about earlier rows. */
     heard({ stored, rows }: LogNote): void {
-        for (const { seq, cmd } of rows ?? []) this.hold(seq, cmd);
+        for (const row of rows ?? []) this.hold(row.seq, row);
         if (stored !== undefined) this.release(stored);
     }
 
@@ -272,23 +285,24 @@ export class LogTail {
         }
         this.firstIsFatal = false;
 
-        const rows = new Map(log.commands.map((row) => [row.seq, row.cmd]));
+        const rows = new Map(log.commands.map((row) => [row.seq, row]));
         const unstored: number[] = [];
         let gone = false;
         let blind = false;
         let unspelled = 0;
-        for (const [seq, cmd] of this.rows) {
+        for (const [seq, row] of this.rows) {
             if (rows.has(seq)) continue;
+            const cmd = row?.cmd;
             /* A document whose bytes the dead worker took, before it was stored:
                what was typed in it does not belong in the one before it. Nor is
                there a way past a paste whose pictures only that worker had. */
             gone ||= cmd === undefined;
             blind ||= cmd === undefined || namesPictures(cmd);
-            if (blind || cmd === undefined) {
+            if (blind || row === undefined) {
                 if (cmd && changesDocument({ cmd })) unspelled += 1;
                 continue;
             }
-            rows.set(seq, cmd);
+            rows.set(seq, row);
             unstored.push(seq);
         }
 
@@ -304,17 +318,14 @@ export class LogTail {
             if (namesPictures(queue[0]!.cmd)) break; // A replay has not got them.
             const sent = queue.shift()!;
             if (!isJournalled(sent.cmd)) continue;
-            for (const cmd of rowsOf(sent)) resumed.push({ seq: ++lastSeq, cmd });
+            for (const row of rowsOf(sent)) resumed.push({ ...row, seq: ++lastSeq });
             if (meta.mutates_doc) changes += 1;
         }
         this.lost += queue.filter(changesDocument).length;
         const lost = this.lost + unspelled;
         this.lost += changes; // Until `handedOver` says that it went well.
         return {
-            commands: [...rows]
-                .map(([seq, cmd]) => ({ seq, cmd }))
-                .sort((a, b) => a.seq - b.seq)
-                .concat(resumed),
+            commands: [...rows.values()].sort((a, b) => a.seq - b.seq).concat(resumed),
             lastSeq,
             unstored: unstored.concat(resumed.map((row) => row.seq)),
             resumed,
@@ -332,7 +343,7 @@ export class LogTail {
         this.newest = lastSeq;
         const there = new Set(commands.map((row) => row.seq));
         for (const seq of this.rows.keys()) if (!there.has(seq)) this.drop(seq);
-        for (const { seq, cmd } of resumed) this.hold(seq, cmd);
+        for (const row of resumed) this.hold(row.seq, row);
     }
 
     /** How many of `queue` have run: their rows are in a log that ends at `last`. */
@@ -347,14 +358,14 @@ export class LogTail {
         return ran;
     }
 
-    private hold(seq: number, cmd: Command | undefined): void {
-        if (this.rows.has(seq)) this.bytes -= weigh(this.rows.get(seq));
-        this.rows.set(seq, cmd);
-        this.bytes += weigh(cmd);
+    private hold(seq: number, row: LoggedCommand | undefined): void {
+        if (this.rows.has(seq)) this.bytes -= weigh(this.rows.get(seq)?.cmd);
+        this.rows.set(seq, row);
+        this.bytes += weigh(row?.cmd);
     }
 
     private drop(seq: number): void {
-        this.bytes -= weigh(this.rows.get(seq));
+        this.bytes -= weigh(this.rows.get(seq)?.cmd);
         this.rows.delete(seq);
     }
 
