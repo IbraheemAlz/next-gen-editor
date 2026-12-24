@@ -67,6 +67,10 @@ const C_HPS_BI: u16 = 0x4A61;
 const C_DXA_SPACE: u16 = 0x8840;
 const C_HPS_POS: u16 = 0x4845;
 const C_CHAR_SCALE: u16 = 0x4852;
+const C_HPS_KERN: u16 = 0x484B;
+const C_KCD: u16 = 0x2A34;
+/// The largest operand of `sprmCHpsKern` (2.6.1).
+const MAX_KERN_HALF_PT: u16 = 3276;
 const C_PLAIN: u16 = 0x2A33;
 const C_F_SPEC: u16 = 0x0855;
 const C_F_DATA: u16 = 0x0806;
@@ -281,6 +285,14 @@ const EFFECTS: [(u16, &str); 5] = [
     (C_F_IMPRINT, "imprint"),
 ];
 
+/// `<w:em w:val>` for the emphasis mark `kcd` of `sprmCKcd`; `None` for a value
+/// that names none.
+fn emphasis_mark(kcd: u8) -> Option<&'static str> {
+    ["none", "dot", "comma", "circle", "underDot"]
+        .get(usize::from(kcd))
+        .copied()
+}
+
 /// The character formatting of one level (a run's direct `Chpx` and its
 /// piece's `Prm`, or a style's `UpxChpx`) as read: plain values already
 /// on `style`; the toggles, the fonts and the character style still as
@@ -291,6 +303,8 @@ pub(crate) struct CharProps {
     /// The last ToggleOperand of each toggled property ([`toggled`]).
     toggles: [Option<Toggle>; TOGGLED],
     effects: [Option<Toggle>; EFFECTS.len()],
+    /// `sprmCKcd`: the mark on each letter, by its name in a `.docx`.
+    emphasis: Option<&'static str>,
     /// `sprmCIstd`: the character style (an `istd` into the STSH).
     pub(crate) istd: Option<u16>,
     /// `sprmCRgFtc0` (ASCII) / `sprmCRgFtc2` (other, high-ANSI) /
@@ -403,6 +417,17 @@ impl CharProps {
                     s.advanced.scale_pct = Some(v);
                 }
             }
+            /* Issue #912 — the size, in half-points, from which on pairs of
+            letters are kerned; 0 is never. */
+            C_HPS_KERN => {
+                if let Some(from) = u16_of(p).filter(|from| *from <= MAX_KERN_HALF_PT) {
+                    s.typography.kern_from_half_pt = Some(from);
+                }
+            }
+            C_KCD => {
+                let mark = p.operand.first().and_then(|kcd| emphasis_mark(*kcd));
+                self.emphasis = mark.or(self.emphasis);
+            }
             C_SHD80 => self.shading = shd80(p.operand).flatten(),
             C_SHD => self.shading = fill_said(p),
             C_ISTD => {
@@ -490,6 +515,15 @@ impl CharProps {
                 Some(Toggle::Off) => format!("<w:{name} w:val=\"0\"/>"),
                 Some(Toggle::Style) | None => continue,
             };
+            GrabBag::push_into(&mut own.grab_bag, says.into_bytes());
+        }
+        let kern = own.typography.kern_from_half_pt;
+        let named = [
+            kern.map(|from| format!("<w:kern w:val=\"{from}\"/>")),
+            self.emphasis
+                .map(|mark| format!("<w:em w:val=\"{mark}\"/>")),
+        ];
+        for says in named.into_iter().flatten() {
             GrabBag::push_into(&mut own.grab_bag, says.into_bytes());
         }
         /* The Latin slot: the ASCII font, else the high-ANSI one (the

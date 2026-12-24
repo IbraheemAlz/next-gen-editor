@@ -558,9 +558,9 @@ fn verified_hit_backstop_still_catches_a_bad_entry() {
 }
 
 /* ---- Issue #346: the stale-undo scenario through the real engine ----
-`SetTabStops` clears the layout cache, `Undo` / `Redo` do not. That is
-sound exactly because the key is a CONTENT key (the exhaustive destructure
-above): undoing a left -> right tab change at the same position changes
+Neither `SetTabStops` (issue #1319) nor `Undo` / `Redo` clears the layout
+cache. That is sound exactly because the key is a CONTENT key (the exhaustive
+destructure above): undoing a left -> right tab change at the same position changes
 the hashed tab kind, so the entry laid under the OTHER state is a miss,
 never a stale hit - and the entry that IS the right content is served
 again. These tests pin that end to end, so nobody "fixes" undo with a
@@ -643,8 +643,10 @@ fn undo_and_redo_of_a_tab_kind_change_lay_out_like_a_cold_engine() {
     let left = warm_layout(&e);
     assert_eq!(left, cold_layout(&e));
 
-    /* Left -> right at the SAME position: `SetTabStops` clears the cache,
-    the right-aligned paragraph is laid out and cached. */
+    /* Left -> right at the SAME position, over a cache that holds the left
+    entry (issue #1319: no command clears it): a key blind to the tab kind
+    would hit that one. */
+    let (_, misses) = paragraph_lookups(&e);
     set_tab(&mut e, bridge::BridgeTabKind::Right, None);
     let right = warm_layout(&e);
     assert_ne!(
@@ -652,10 +654,14 @@ fn undo_and_redo_of_a_tab_kind_change_lay_out_like_a_cold_engine() {
         "the fixture must discriminate: a right tab moves the text"
     );
     assert_eq!(right, cold_layout(&e));
+    assert_eq!(
+        paragraph_lookups(&e).1 - misses,
+        1,
+        "the right-tab paragraph was laid out, not hit on the other state's entry"
+    );
 
-    /* Undo: the document is the left-aligned one again, the cache holds
-    only the RIGHT entry. A key blind to the tab kind would hit it (and
-    paint the right-tab box over a left-tab document). */
+    /* Undo: the document is the left-aligned one again, and its entry is
+    still there. */
     let (_, misses) = paragraph_lookups(&e);
     e.do_undo();
     assert_eq!(
@@ -665,9 +671,9 @@ fn undo_and_redo_of_a_tab_kind_change_lay_out_like_a_cold_engine() {
     );
     assert_eq!(warm_layout(&e), cold_layout(&e));
     assert_eq!(
-        paragraph_lookups(&e).1 - misses,
-        1,
-        "the left-tab paragraph was laid out (a miss), not hit on the other state's entry"
+        paragraph_lookups(&e).1,
+        misses,
+        "the left-tab entry is served"
     );
 
     /* Redo: back to the right-aligned paragraph - and now BOTH entries

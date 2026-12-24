@@ -9,6 +9,9 @@
  * copied from a spreadsheet go in from the current cell on. Only the rows in
  * view are in the page, so a chart of four thousand rows opens like one of
  * four.
+ *
+ * With `make` it is the sheet of a new chart (`ChartsMenu`): Word's example
+ * numbers, and OK hands over what the sheet says.
  */
 import {
     For,
@@ -30,6 +33,7 @@ import {
     type ChartData,
     type ChartKind,
     type ChartLegendPlace,
+    type Event,
     type PictureAddress,
 } from '@nge/core';
 import { Dialog } from './Dialog';
@@ -39,6 +43,7 @@ import {
     MAX_SERIES,
     cellNumber,
     cellText,
+    exampleSheet,
     fromSheet,
     rowsShown,
     toSheet,
@@ -51,18 +56,20 @@ import {
     type Sheet,
 } from './chartData';
 import { focusEditorInput } from './focus';
+import type { IconName } from './icons';
 import { t } from './language';
 import { pictureToolsFor } from './pictureToolsState';
 import './OptionsForm.css';
 import './ChartDataDialog.css';
 
-const KINDS: readonly { value: ChartKind; label: string }[] = [
-    { value: 'column', label: 'Column chart' },
-    { value: 'bar', label: 'Bar chart' },
-    { value: 'line', label: 'Line chart' },
-    { value: 'area', label: 'Area chart' },
-    { value: 'pie', label: 'Pie chart' },
-    { value: 'doughnut', label: 'Doughnut chart' },
+/** The kinds of chart that are drawn and changed here. */
+export const CHART_KINDS: readonly { value: ChartKind; label: string; icon: IconName }[] = [
+    { value: 'column', label: 'Column chart', icon: 'chart-column' },
+    { value: 'bar', label: 'Bar chart', icon: 'chart-bar' },
+    { value: 'line', label: 'Line chart', icon: 'chart-line' },
+    { value: 'area', label: 'Area chart', icon: 'chart-area' },
+    { value: 'pie', label: 'Pie chart', icon: 'chart-pie' },
+    { value: 'doughnut', label: 'Doughnut chart', icon: 'chart-doughnut' },
 ];
 
 const LEGENDS: readonly { value: ChartLegendPlace; label: string }[] = [
@@ -75,13 +82,22 @@ const LEGENDS: readonly { value: ChartLegendPlace; label: string }[] = [
 
 /** What a series without a name of its own is called, as in a spreadsheet. */
 const seriesName = (n: number): string => t('Series {n}', { n });
+const categoryName = (n: number): string => t('Category {n}', { n });
 
 /** The height of a row, the same in `ChartDataDialog.css`. */
 const ROW = 30;
 
+/** A chart that is not in the document yet. */
+export interface NewChart {
+    readonly kind: ChartKind;
+    readonly insert: (data: ChartData) => Promise<Event>;
+}
+
 export interface ChartDataDialogProps {
     open: boolean;
     onClose: () => void;
+    /** Without it: the selected chart. */
+    make?: NewChart | undefined;
 }
 
 export const ChartDataDialog: Component<ChartDataDialogProps> = (props) => {
@@ -103,8 +119,35 @@ export const ChartDataDialog: Component<ChartDataDialogProps> = (props) => {
     let box: HTMLDivElement | undefined;
     let chart: PictureAddress | undefined;
     let sending = false;
+    /* The example numbers, for as long as the sheet shows them. */
+    let example: Sheet | undefined;
+
+    const showExample = (of: ChartKind): void => {
+        example = exampleSheet(of, seriesName, categoryName);
+        batch(() => {
+            setSheet(example);
+            setAt({ row: 0, column: 1 });
+        });
+    };
+    const chooseKind = (next: ChartKind | undefined): void => {
+        setKind(next);
+        /* Slices have other examples than columns; typed numbers stay. */
+        if (props.make && next && sheet() === example) showExample(next);
+    };
+    const begin = (make: NewChart): void => {
+        batch(() => {
+            showExample(make.kind);
+            setKind(make.kind);
+            setSeveral(false);
+            setTitle(t('Chart Title'));
+            setLegend('bottom');
+            setLabels(false);
+        });
+        queueMicrotask(() => go(0, 1));
+    };
 
     const load = async (): Promise<void> => {
+        if (props.make) return begin(props.make);
         chart = tools.picture();
         if (!chart) return;
         const evt = await cmd.getChart(chart);
@@ -278,9 +321,16 @@ export const ChartDataDialog: Component<ChartDataDialogProps> = (props) => {
         focusEditorInput();
     };
 
+    /** Who gets the numbers: the new chart, or the one in the document. */
+    const receiver = (): NewChart['insert'] | undefined => {
+        const old = chart;
+        return props.make?.insert ?? (old && ((data) => cmd.setChart(old, data)));
+    };
+
     const apply = async (): Promise<void> => {
         const now = sheet();
-        if (sending || !chart || !now) return;
+        const send = receiver();
+        if (sending || !now || !send) return;
         const numbers = fromSheet(now);
         if ('row' in numbers) {
             const text = cellText(now, numbers.row, numbers.series + 1);
@@ -298,7 +348,7 @@ export const ChartDataDialog: Component<ChartDataDialogProps> = (props) => {
         };
         sending = true;
         try {
-            const evt = await cmd.setChart(chart, data);
+            const evt = await send(data);
             if (evt.type === 'ERROR') setMessage(refusalText(evt));
             else close();
         } catch {
@@ -307,6 +357,14 @@ export const ChartDataDialog: Component<ChartDataDialogProps> = (props) => {
             sending = false;
         }
     };
+
+    const submit = () =>
+        ({
+            class: 'nge-btn nge-btn--primary',
+            type: 'submit',
+            form: `${id}-form`,
+            disabled: !sheet(),
+        }) as const;
 
     /** One cell; `row` -1: the name of a series. */
     const Cell: Component<{ row: number; column: number }> = (cell) => {
@@ -318,10 +376,10 @@ export const ChartDataDialog: Component<ChartDataDialogProps> = (props) => {
             const name = (): string =>
                 cellText(sheet()!, -1, cell.column) || seriesName(cell.column);
             const category = (): string =>
-                cellText(sheet()!, cell.row, 0) || t('Category {n}', { n: cell.row + 1 });
+                cellText(sheet()!, cell.row, 0) || categoryName(cell.row + 1);
             if (!sheet()) return '';
             if (cell.row < 0) return t('Name of series {n}', { n: cell.column });
-            if (cell.column === 0) return t('Category {n}', { n: cell.row + 1 });
+            if (cell.column === 0) return categoryName(cell.row + 1);
             return t('{series}, {category}', { series: name(), category: category() });
         };
         const number = (): boolean => cell.row >= 0 && cell.column > 0;
@@ -352,7 +410,7 @@ export const ChartDataDialog: Component<ChartDataDialogProps> = (props) => {
     return (
         <Dialog
             open={props.open}
-            title={t('Edit Chart Data')}
+            title={props.make ? t('Insert Chart') : t('Edit Chart Data')}
             size="lg"
             onClose={close}
             footer={
@@ -360,15 +418,18 @@ export const ChartDataDialog: Component<ChartDataDialogProps> = (props) => {
                     <button class="nge-btn" type="button" onClick={close}>
                         {t('Cancel')}
                     </button>
-                    <button
-                        class="nge-btn nge-btn--primary"
-                        type="submit"
-                        form={`${id}-form`}
-                        disabled={!sheet()}
-                        data-nge-command="SET_CHART"
+                    <Show
+                        when={props.make}
+                        fallback={
+                            <button {...submit()} data-nge-command="SET_CHART">
+                                {t('OK')}
+                            </button>
+                        }
                     >
-                        {t('OK')}
-                    </button>
+                        <button {...submit()} data-nge-command="INSERT_CHART">
+                            {t('OK')}
+                        </button>
+                    </Show>
                 </>
             }
         >
@@ -389,7 +450,9 @@ export const ChartDataDialog: Component<ChartDataDialogProps> = (props) => {
                             id={`${id}-kind`}
                             class="nge-form__select"
                             onChange={(e) =>
-                                setKind((e.currentTarget.value || undefined) as ChartKind | undefined)
+                                chooseKind(
+                                    (e.currentTarget.value || undefined) as ChartKind | undefined,
+                                )
                             }
                         >
                             <Show when={several()}>
@@ -397,7 +460,7 @@ export const ChartDataDialog: Component<ChartDataDialogProps> = (props) => {
                                     {t('Combination chart (as it is)')}
                                 </option>
                             </Show>
-                            <For each={KINDS}>
+                            <For each={CHART_KINDS}>
                                 {(row) => (
                                     <option value={row.value} selected={kind() === row.value}>
                                         {t(row.label)}

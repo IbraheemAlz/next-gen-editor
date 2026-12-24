@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import type { RevisionSnapshot } from '@nge/core';
-import { kindLabel, locationLabel, storyLabel } from './revisionLocation';
+import { afterEach, describe, expect, it } from 'vitest';
+import { setInterfaceLanguage, type RevisionSnapshot } from '@nge/core';
+import { kindLabel, placeLabel, storyLabel } from './revisionLocation';
 
 const rev = (extra: Partial<RevisionSnapshot>): RevisionSnapshot => ({
     block: 2,
@@ -12,21 +12,34 @@ const rev = (extra: Partial<RevisionSnapshot>): RevisionSnapshot => ({
     ...extra,
 });
 
-describe('locationLabel (issue #440)', () => {
-    it('reads a body revision as block + range', () => {
-        expect(locationLabel(rev({}))).toBe('block 2 · 3–7');
+describe('placeLabel (issue #1206)', () => {
+    afterEach(() => setInterfaceLanguage('en'));
+
+    const block = (idx: number) => ({ kind: 'BLOCK', idx }) as const;
+    const cell = (row: number) => ({ kind: 'CELL', row, col: 0 }) as const;
+
+    it('is the page, or nothing while nobody knows it', () => {
+        expect(placeLabel(rev({ page: 4 }))).toBe('Page 4');
+        expect(placeLabel(rev({}))).toBeUndefined();
+        expect(placeLabel(rev({ row: 1, depth: 1 }))).toBeUndefined();
     });
 
-    it('marks a change inside a top-level table', () => {
-        expect(locationLabel(rev({ depth: 1 }))).toBe('block 2 · table · 3–7');
-        expect(locationLabel(rev({ depth: 1, row: 0, start: 0, end: 0 }))).toBe(
-            'block 2 · table · row 1',
-        );
+    it('has the row of a change in a table', () => {
+        const steps = [block(2), cell(4), block(0)];
+        const text = rev({ page: 4, depth: 1, path: { steps } });
+        expect(placeLabel(text)).toBe('Page 4, table row 5');
+        const nested = { steps: [...steps, cell(0), block(0)] };
+        expect(placeLabel({ ...text, depth: 2, path: nested })).toBe('Page 4, table row 1');
+        /* A row that came or went: its path is the table's. */
+        const row = rev({ page: 4, depth: 1, row: 1, path: { steps: [block(2)] } });
+        expect(placeLabel(row)).toBe('Page 4, table row 2');
+        expect(placeLabel({ ...row, path: { steps } })).toBe('Page 4, table row 2');
     });
 
-    it('names the nesting depth of a change in a nested table', () => {
-        expect(locationLabel(rev({ depth: 3 }))).toBe('block 2 · table depth 3 · 3–7');
-        expect(locationLabel(rev({ depth: 2, row: 1 }))).toBe('block 2 · table depth 2 · row 2');
+    it('is said in Arabic', () => {
+        setInterfaceLanguage('ar');
+        expect(placeLabel(rev({ page: 4 }))).toBe('الصفحة 4');
+        expect(placeLabel(rev({ page: 4, row: 1 }))).toBe('الصفحة 4، الصف 2 من الجدول');
     });
 });
 
@@ -69,14 +82,11 @@ describe('kindLabel', () => {
     it('reads a change of a table, a row or a cell as a formatted table (issue #660)', () => {
         const table = rev({ kind: 'format', formatted: 'table', depth: 1, start: 0, end: 0 });
         expect(kindLabel(table)).toBe('Table formatted');
-        expect(locationLabel(table)).toBe('block 2 · table');
         expect(kindLabel({ ...table, row: 1 })).toBe('Table formatted');
-        expect(locationLabel({ ...table, row: 1 })).toBe('block 2 · table · row 2');
     });
 
     it('reads a section-property change as a formatted section (issue #967)', () => {
         const section = rev({ kind: 'format', formatted: 'section', start: 9, end: 9 });
         expect(kindLabel(section)).toBe('Section formatted');
-        expect(locationLabel(section)).toBe('up to block 2');
     });
 });

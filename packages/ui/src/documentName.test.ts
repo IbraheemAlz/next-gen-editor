@@ -65,6 +65,18 @@ describe('documentNameFor', () => {
         expect([doc.renamed(), doc.unsaved()]).toEqual([false, false]);
     });
 
+    it('is told to the client, which keeps it with the session (#1258)', () => {
+        const named: unknown[] = [];
+        const nameDocument = (name: unknown): unknown => named.push(name);
+        const doc = documentNameFor(Object.assign(engine(), { nameDocument }));
+        expect(named, 'nobody has said one yet').toEqual([]);
+        doc.settle('Report.docx');
+        doc.settle('Report.docx');
+        doc.rename('Plan');
+        doc.settle(undefined);
+        expect(named).toEqual(['Report.docx', 'Plan.docx', undefined]);
+    });
+
     it('takes no empty name, and its old one back', () => {
         const doc = documentNameFor(engine());
         doc.settle('Report.docx');

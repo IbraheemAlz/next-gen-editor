@@ -1,21 +1,17 @@
 import type { RevisionSnapshot, RevisionStory } from '@nge/core';
 import { t } from './language';
 
-/** Issue #440 — where a review-pane row's change sits: the top-level
- *  block, the table nesting depth when it is inside a table cell (or is a
- *  row change), then the row or the byte range. Issue #967 — a section's
- *  change is about all of it: the row says where the section ends. */
-export function locationLabel(rev: RevisionSnapshot): string {
-    if (rev.formatted === 'section') return `up to block ${rev.block}`;
-    const parts = [`block ${rev.block}`];
-    const depth = rev.depth ?? 0;
-    if (depth > 0) {
-        parts.push(depth === 1 ? 'table' : `table depth ${depth}`);
-    }
-    if (rev.row !== undefined) parts.push(`row ${rev.row + 1}`);
-    /* Issue #660 — a whole table has no bytes. */
-    else if (rev.formatted === undefined) parts.push(`${rev.start}–${rev.end}`);
-    return parts.join(' · ');
+/** Issue #1206 — where a change begins, for whoever looks for it: the page and,
+ *  in a table, the row (of the innermost one). `undefined` while nobody knows
+ *  the page, and for a change outside the body ({@link storyLabel}). */
+export function placeLabel(rev: RevisionSnapshot): string | undefined {
+    const { page } = rev;
+    if (page === undefined) return undefined;
+    const cell = rev.path?.steps.findLast((step) => step.kind === 'CELL');
+    const row = rev.row ?? cell?.row;
+    return row === undefined
+        ? t('Page {page}', { page })
+        : t('Page {page}, table row {row}', { page, row: row + 1 });
 }
 
 const STORY_LABELS: Readonly<Record<RevisionStory['area'], string>> = {

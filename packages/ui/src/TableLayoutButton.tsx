@@ -52,8 +52,11 @@ export const TableLayoutButton: Component = () => {
         'distributeTable',
         'autoFitTable',
         'sortTable',
-        'convertTableToText',
     );
+    /* Issue #920 — nothing records a table made into text, so a document for
+       tracked changes takes everything here but that. */
+    const convertGate = protectionGate(state, 'convertTableToText');
+    const notConverted = () => convertGate.refusal()?.title ?? untrackedReason(state);
     const table = () => state.tableProperties();
 
     /* The menu shows the table's values: ask when it opens. */
@@ -205,9 +208,9 @@ export const TableLayoutButton: Component = () => {
                     />
                     <Item
                         label={t('Convert to Text…')}
-                        disabled={untrackedReason(state) !== undefined}
+                        disabled={notConverted() !== undefined}
                         title={
-                            untrackedReason(state) ??
+                            notConverted() ??
                             t('Turn the selected rows, or the whole table, into text')
                         }
                         onPick={() => {

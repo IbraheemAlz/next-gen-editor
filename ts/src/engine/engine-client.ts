@@ -276,6 +276,9 @@ export interface RecoveryInfo {
     /** Issue #270 — why the recovery ran: a worker `trap`, or the Dev
      *  HUD's in-place `renderer-retry` (a planned respawn, no crash). */
     cause: RecoveryCause;
+    /** Issue #1258 — what the document is called (`nameDocument`), also where
+     *  another page gave it the name. */
+    documentName: string | undefined;
 }
 
 /** Issue #270 — see `RecoveryInfo.cause`. Issue #330 — `engine-reload`
@@ -290,6 +293,13 @@ export type RecoveryCause =
     | 'page-reload'
     | 'session-restore'
     | 'session-kept';
+
+/** Issue #1258 - the document comes back in a page that has not seen it. */
+const FROM_ANOTHER_PAGE: ReadonlySet<RecoveryCause> = new Set([
+    'page-reload',
+    'session-restore',
+    'session-kept',
+]);
 
 /** Issue #1024 - follows commands from the moment they go to the engine
  *  (`EngineClient.observeCommands`). */
@@ -586,6 +596,8 @@ export class EngineClient {
     /* Issue #1128 - the session this page writes into it. `undefined`: the one
        it holds, which a recovery at the start goes on with. */
     private logSession: string | undefined;
+    /** Issue #1258 - what the page calls the document in the window. */
+    private documentName: string | undefined;
     /* The log could not be looked into: nobody knows yet what it holds. */
     private logUnread = false;
     /** Issue #330 — set from the moment the shell is asked to remount a
@@ -1545,6 +1557,14 @@ export class EngineClient {
         for (const fn of this.pasteNoteListeners) fn(notes);
     }
 
+    /** Issue #1258 - what the document in the window is called from here on
+     *  (`undefined`: it has no name). It is kept with the session. */
+    nameDocument(name: string | undefined): void {
+        if (name === this.documentName) return;
+        this.documentName = name;
+        void this.send({ type: 'DOCUMENT_NAMED', name });
+    }
+
     /** Issue #837 - `html` is on the clipboard as the copy `copy`: this browser
      *  keeps the pictures it only names, in place of those of the copy before. */
     keepPictures(copy: string, html: string): void {
@@ -1705,6 +1725,7 @@ export class EngineClient {
         const stored = found && this.isOurs(found.session) ? found : undefined;
         if (stored) this.logSession = stored.session;
         const recoveryLog = stored ?? emptyRecoveryLog();
+        if (FROM_ANOTHER_PAGE.has(cause)) this.documentName = recoveryLog.documentName;
         /* Issue #98 - and what only this page has: the rows that were on their
            way into the storage, the commands the engine never came to. Where
            nothing is stored at all, a page that holds every row since the start
@@ -1814,7 +1835,10 @@ export class EngineClient {
             rescuedCommands: tail.unstored.length,
             lostCommands: tail.lost,
             cause,
+            documentName: this.documentName,
         };
+        /* Whatever it was called while there was no engine to tell. */
+        if (this.documentName) void this.send({ type: 'DOCUMENT_NAMED', name: this.documentName });
         this.noteGenerationStart();
         if (this.lastRecoveryInfo.logTruncated) {
             console.error(
@@ -2007,7 +2031,10 @@ export class EngineClient {
                 transfer,
                 write,
             );
-            if (settleOpen && r.ok && r.evt?.type !== 'ERROR') this.documentHeld = true;
+            if (settleOpen && r.ok && r.evt?.type !== 'ERROR') {
+                this.documentHeld = true;
+                this.documentName = undefined;
+            }
         } finally {
             if (write) this.pendingWrites -= 1;
             settleOpen?.();

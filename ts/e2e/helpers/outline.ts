@@ -27,13 +27,14 @@ export async function savedXml(page: Page): Promise<string> {
 
 const drawnAs = (drawn: string): string => {
     if (drawn.includes('txbxContent')) return 'text box';
+    if (/<c:chart\b/.test(drawn)) return 'chart';
     return drawn.includes('<wps:wsp') ? 'shape' : 'picture';
 };
 
 /** One line per body paragraph, in document order: its text, with the objects
  *  in it named where they stand. A table is the line `[table]` (its cells left
- *  out), an object drawn by Word is `[picture]`, `[text box]`, `[line]` or
- *  `[equation]`. The
+ *  out), an object drawn by Word is `[picture]`, `[text box]`, `[chart]`,
+ *  `[line]` or `[equation]`. The
  *  body's own `<w:sectPr>` is not listed. */
 export function outline(xml: string): string[] {
     const body = xml

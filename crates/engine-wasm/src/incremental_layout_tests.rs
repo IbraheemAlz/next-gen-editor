@@ -140,7 +140,7 @@ impl Twins {
 }
 
 /// Where two pages (or mirrors) differ, short enough to read.
-fn first_difference<T: std::fmt::Debug>(a: &T, b: &T) -> String {
+pub(crate) fn first_difference<T: std::fmt::Debug>(a: &T, b: &T) -> String {
     let (a, b) = (format!("{a:#?}"), format!("{b:#?}"));
     let line = a.lines().zip(b.lines()).position(|(x, y)| x != y);
     let from = line.unwrap_or(0).saturating_sub(12);
@@ -173,7 +173,7 @@ pub(crate) fn place(rng: &mut Rng, doc: &DocumentTree) -> BridgeLogicalPos {
     }
 }
 
-fn select(a: BridgeLogicalPos, b: BridgeLogicalPos) -> Command {
+pub(crate) fn select(a: BridgeLogicalPos, b: BridgeLogicalPos) -> Command {
     Command::SetSelection {
         range: BridgeLogicalRange {
             start: a,
@@ -183,7 +183,7 @@ fn select(a: BridgeLogicalPos, b: BridgeLogicalPos) -> Command {
     }
 }
 
-fn range_at(at: &BridgeLogicalPos) -> BridgeLogicalRange {
+pub(crate) fn range_at(at: &BridgeLogicalPos) -> BridgeLogicalRange {
     BridgeLogicalRange {
         start: at.clone(),
         end: at.clone(),
@@ -205,7 +205,7 @@ const PASTED_NOTE: &str = "<p>copied<a style=\"mso-footnote-id:ftn7\">\
     </a> a copied note</p></div></div>";
 
 /// What a user may do next.
-fn something(rng: &mut Rng, doc: &DocumentTree) -> Vec<Command> {
+pub(crate) fn something(rng: &mut Rng, doc: &DocumentTree) -> Vec<Command> {
     let at = place(rng, doc);
     let caret = select(at.clone(), at.clone());
     let delete = |forward, by_word| Command::DeleteAtCaret { forward, by_word };
@@ -341,14 +341,20 @@ fn something(rng: &mut Rng, doc: &DocumentTree) -> Vec<Command> {
     }
 }
 
-/// Layouts a test must have seen that kept pages in front, and as many that
-/// took pages from behind.
+/// Layouts a test must have seen that kept pages in front, and as many of the
+/// kind it is about ([`JOINED`], [`BANDS`]).
 const ENOUGH: usize = 6;
+
+/// Those that took pages from behind.
+const JOINED: fn(&Tally) -> usize = |tally| tally.joined;
+
+/// Those that put a header on the pages there were.
+const BANDS: fn(&Tally) -> usize = |tally| tally.bands;
 
 /// Random documents of `blocks` blocks, laid out `depth` points deep: `step`
 /// is done `steps` times to the twins on each, from the seed `first` on, until
-/// [`ENOUGH`] layouts were made from the one before. `SEEDS=200` takes that
-/// many documents, `SEED=7` this one.
+/// [`ENOUGH`] layouts were made from the one before, and so many of `kind`.
+/// `SEEDS=200` takes that many documents, `SEED=7` this one.
 ///
 /// Which document a seed makes changes with everything `varied_documents.rs`
 /// learns, and some are laid out whole at every edit: with line numbers, with
@@ -360,6 +366,7 @@ fn documents(
     (blocks, with): (usize, With),
     depth: f32,
     steps: usize,
+    kind: fn(&Tally) -> usize,
     mut step: impl FnMut(&mut Twins, &mut Rng, &str),
 ) {
     let number = |name| std::env::var(name).ok().and_then(|n| n.parse::<u64>().ok());
@@ -372,7 +379,7 @@ fn documents(
     kept_table::SHORTEST.with(|n| n.set(2));
     let before = tally();
     let enough =
-        |now: Tally| now.kept >= before.kept + ENOUGH && now.joined >= before.joined + ENOUGH;
+        |now: Tally| now.kept >= before.kept + ENOUGH && kind(&now) >= kind(&before) + ENOUGH;
     let reused = || tally().kept + tally().joined;
     for seed in seeds {
         let mut rng = Rng::new(seed);
@@ -399,19 +406,26 @@ fn documents(
 
 /// Something is done to the body, and now and then more of it is shown.
 fn run(first: u64, blocks: usize, steps: usize, with: With, depth: f32) {
-    documents(first, (blocks, with), depth, steps, |twins, rng, what| {
-        let doc = twins.quick.undo.current().clone();
-        let more_shown = depth < 1.0e6 && rng.chance(15);
-        for cmd in something(rng, &doc) {
-            twins.apply(&cmd, &format!("{what}: {}", short(&cmd)));
-        }
-        if more_shown {
-            for e in [&mut twins.quick, &mut twins.full] {
-                e.lazy_layout.min_target_y += 700.0;
+    documents(
+        first,
+        (blocks, with),
+        depth,
+        steps,
+        JOINED,
+        |twins, rng, what| {
+            let doc = twins.quick.undo.current().clone();
+            let more_shown = depth < 1.0e6 && rng.chance(15);
+            for cmd in something(rng, &doc) {
+                twins.apply(&cmd, &format!("{what}: {}", short(&cmd)));
             }
-            twins.compare(&format!("{what}: a longer band"));
-        }
-    });
+            if more_shown {
+                for e in [&mut twins.quick, &mut twins.full] {
+                    e.lazy_layout.min_target_y += 700.0;
+                }
+                twins.compare(&format!("{what}: a longer band"));
+            }
+        },
+    );
 }
 
 /// The first words of a command.
@@ -468,6 +482,26 @@ fn aligned_pages_are_laid_out_as_in_full() {
     run(61, 20, 8, with, 700.0);
 }
 
+/// Issue #185 — tables beside the text go with their paragraphs, and what they
+/// take from the text with them.
+#[test]
+fn tables_beside_the_text_are_laid_out_as_in_full() {
+    let some = With {
+        beside: true,
+        tables: true,
+        sections: true,
+        columns: true,
+        fields: true,
+        ..With::default()
+    };
+    let all = With {
+        beside: true,
+        ..With::EVERYTHING
+    };
+    run(61, 20, 8, some, 1.0e9);
+    run(81, 20, 8, all, 700.0);
+}
+
 /// Issue #1079 — a note longer than a page has the pages between to itself.
 #[test]
 fn long_notes_are_laid_out_as_in_full() {
@@ -488,7 +522,7 @@ fn long_notes_are_laid_out_as_in_full() {
 fn a_review_view_made_from_the_last_one_is_the_one_made_in_full() {
     let mut steps = 0;
     let plain = (30, With::default());
-    documents(2, plain, 1.0e9, 24, |twins, rng, what| {
+    documents(2, plain, 1.0e9, 24, JOINED, |twins, rng, what| {
         if !twins.quick.tracking_changes {
             twins.apply(&Command::ToggleTrackChanges { enabled: true }, "recording");
         }
@@ -660,9 +694,48 @@ fn a_page_with_an_edited_note_is_laid_out_as_in_full() {
         }
     };
     for (first, depth) in [(10, 1.0e9), (30, 700.0)] {
-        documents(first, (30, With::EVERYTHING), depth, 8, &mut step);
+        documents(first, (30, With::EVERYTHING), depth, 8, JOINED, &mut step);
     }
     assert!(notes_written > 5, "{notes_written}");
+}
+
+/// Issue #235 — sections of other margins on one page: its notes are as wide
+/// as the page, what goes on behind it as the next one.
+#[test]
+fn notes_of_a_shared_page_are_laid_out_as_in_full() {
+    for margins in [[20.0, 100.0], [100.0, 20.0]] {
+        let mut behind = vec![page_note_width_tests::PLAIN; 40];
+        behind[0] = &[2];
+        behind[2] = &[3];
+        behind[30] = &[4];
+        let notes = [30, 260, 12, 12];
+        let doc = page_note_width_tests::document(margins, [&[&[1]], &behind], &notes);
+        let mut twins = Twins::new(doc.clone(), 1.0e9);
+        twins.compare("opened");
+        for block in [0, 1, 4, 35] {
+            for text in ["a", "words "] {
+                let at = Some(bpos_top(block, 0));
+                let text = text.repeat(20);
+                let cmd = Command::InsertText { at, text };
+                twins.apply(&cmd, &format!("{margins:?}: in line {block}"));
+            }
+        }
+        for note in notes_of(&doc) {
+            assert!(enter_note(&mut twins.quick, note));
+            assert!(twins.in_full(|e| enter_note(e, note)));
+            for cmd in [
+                type_text("a"),
+                type_text(&"more words ".repeat(40)),
+                Command::Undo,
+                Command::ExitHeaderFooter,
+            ] {
+                twins.apply(&cmd, &format!("{margins:?}: in {note:?}"));
+            }
+        }
+    }
+    let tally = tally();
+    assert_eq!(tally.lost, 0, "a rule is missing");
+    assert!(tally.kept > 0 && tally.joined > 0, "{tally:?}");
 }
 
 /// A document of some forty pages; notes on two of them.
@@ -732,24 +805,131 @@ fn a_letter_in_a_note_lays_out_its_own_pages() {
     }
 }
 
-/// Issue #1337 — and the screen reader a header's own node.
+/// Issue #1337 — a header or footer stands on every page of its sections, each
+/// with its own number, on paper of other sizes. It may take room from their
+/// text, have none of its own any more, or a logo between their lines.
 #[test]
-fn a_letter_in_a_header_reads_the_header() {
-    let mut e = test_engine_with_doc(pages_with_notes());
-    e.lazy_layout.min_target_y = 1.0e9;
-    let mut apply = |cmd| {
-        let evt = block_on(e.apply(cmd));
-        assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
-        e.build_a11y_delta();
-        e.a11y_cache.as_ref().expect("a mirror").read
+fn pages_with_an_edited_header_are_laid_out_as_in_full() {
+    let mut step = |twins: &mut Twins, rng: &mut Rng, what: &str| {
+        let doc = twins.quick.undo.current().clone();
+        let mut cmds = if rng.chance(25) {
+            something(rng, &doc)
+        } else {
+            let shown = twins.quick.layout_snapshot.borrow();
+            let pages = shown.as_ref().map_or(1, |shown| shown.pages.len());
+            let long = "a longer line of it ".repeat(1 + rng.below(8));
+            let mut cmds = vec![Command::EnterHeaderFooter {
+                page: rng.below(pages) as u32,
+                area: *rng.pick(&[HeaderFooterArea::Header, HeaderFooterArea::Footer]),
+                slot: None,
+            }];
+            let delete = |by_word| Command::DeleteAtCaret {
+                forward: true,
+                by_word,
+            };
+            cmds.extend(match rng.below(8) {
+                0..=2 => vec![type_text("a"), type_text("b")],
+                3 => vec![type_text(&long), Command::Undo, Command::Redo],
+                4 => vec![
+                    Command::SplitParagraph { at: None },
+                    type_text("c"),
+                    Command::Undo,
+                ],
+                5 => vec![
+                    Command::InsertField {
+                        at: None,
+                        kind: *rng.pick(&[
+                            bridge::FieldKind::Page,
+                            bridge::FieldKind::NumPages,
+                            bridge::FieldKind::ChapterTitle,
+                        ]),
+                    },
+                    type_text("d"),
+                ],
+                6 => vec![
+                    Command::SelectAll,
+                    delete(false),
+                    type_text("e"),
+                    type_text("f"),
+                ],
+                _ => vec![delete(true), type_text("g")],
+            });
+            cmds
+        };
+        cmds.push(Command::ExitHeaderFooter);
+        for cmd in cmds {
+            twins.apply(&cmd, &format!("{what}: {}", short(&cmd)));
+        }
     };
-    apply(Command::EnterHeaderFooter {
-        page: 0,
-        area: HeaderFooterArea::Header,
-        slot: None,
-    });
-    for letter in ["a", "b"] {
-        assert_eq!(apply(type_text(letter)), 1, "{letter}");
+    for (first, depth) in [(10, 1.0e9), (30, 700.0)] {
+        documents(first, (30, With::EVERYTHING), depth, 12, BANDS, &mut step);
+    }
+}
+
+/// Issue #1337 — a letter in a header is put on the pages that show it, and
+/// none of them is laid out for it; the screen reader reads the header alone.
+#[test]
+fn a_letter_in_a_header_lays_out_no_page_that_shows_it() {
+    for area in [HeaderFooterArea::Header, HeaderFooterArea::Footer] {
+        let mut e = test_engine_with_doc(pages_with_notes());
+        e.lazy_layout.min_target_y = 1.0e9;
+        let mut apply = |cmd| {
+            let evt = block_on(e.apply(cmd));
+            assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
+            let target = e.band_target();
+            e.ensure_layout_snapshot(e.scale(), true, target)
+                .expect("a layout");
+            e.build_a11y_delta();
+            let read = e.a11y_cache.as_ref().expect("a mirror").read;
+            let mut texts = Vec::new();
+            for page in &e.layout_snapshot.borrow().as_ref().expect("pages").pages {
+                let band = match area {
+                    HeaderFooterArea::Header => &page.header,
+                    _ => &page.footer,
+                };
+                let mut text = String::new();
+                let mut add = |p: &ParagraphBox| {
+                    p.fields.iter().for_each(|f| {
+                        text += f.evaluated_text.as_deref().unwrap_or_default();
+                        text.push('/');
+                    });
+                };
+                band.iter().for_each(|b| b.for_each_paragraph(&mut add));
+                texts.push(text);
+            }
+            (tally(), read, texts)
+        };
+        for cmd in [
+            Command::EnterHeaderFooter {
+                page: 0,
+                area,
+                slot: None,
+            },
+            Command::InsertField {
+                at: None,
+                kind: bridge::FieldKind::Page,
+            },
+            type_text(" of "),
+        ] {
+            apply(cmd);
+        }
+        let (mut before, ..) = apply(Command::InsertField {
+            at: None,
+            kind: bridge::FieldKind::NumPages,
+        });
+        for cmd in [type_text("a"), type_text("b"), Command::Undo, Command::Redo] {
+            let what = format!("{area:?} {cmd:?}");
+            let (after, read, texts) = apply(cmd);
+            let fresh = after.fresh_pages - before.fresh_pages;
+            let pages = after.pages - before.pages;
+            assert_eq!((after.lost, after.bands), (0, before.bands + 1), "{what}");
+            assert!(pages > 40 && fresh <= 2, "{what}: {fresh} of {pages}");
+            assert_eq!(read, 1, "{what}: blocks read");
+            for (i, text) in texts.iter().enumerate() {
+                assert_eq!(*text, format!("{}/{pages}/", i + 1), "{what}");
+            }
+            before = after;
+        }
     }
 }
 
@@ -850,7 +1030,7 @@ fn boxes_of_borders_are_laid_out_as_in_full() {
         ..Default::default()
     };
     let plain = (60, With::default());
-    documents(2, plain, 1.0e9, 60, |twins, rng, what| {
+    documents(2, plain, 1.0e9, 60, JOINED, |twins, rng, what| {
         let blocks = twins.quick.undo.current().blocks.len();
         let at = bpos_top(rng.below(blocks) as u32, 0);
         let edge = rng.chance(75).then(|| line.clone());

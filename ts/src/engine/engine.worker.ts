@@ -29,6 +29,7 @@ import {
     storePart,
     sealStored,
     writeCleanMarker,
+    writeDocumentName,
     writeFirstWords,
     loadCleanMarker,
     writeJournalGap,
@@ -220,6 +221,8 @@ type ClientCommandMsg = {
 };
 /* Issue #895 - the file of save `save` (its request id) is on the disk. */
 type SaveWrittenMsg = { id: number; type: 'SAVE_WRITTEN'; save: number };
+/* Issue #1258 - what the page calls the document from here on. */
+type DocumentNamedMsg = { id: number; type: 'DOCUMENT_NAMED'; name: string | undefined };
 /* Issue #1022 - copy this session into the archive ring: another document is
    about to take its place, and all that was saved of it is a download. */
 type SetAsideMsg = { id: number; type: 'SET_ASIDE' };
@@ -302,6 +305,7 @@ type Msg =
     | PicturesPaintedMsg
     | ForceContextLossMsg
     | SaveWrittenMsg
+    | DocumentNamedMsg
     | SetAsideMsg
     | KeepPicturesMsg
     | RetireMsg;
@@ -2151,8 +2155,10 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
            (a PDF export) can then wait for the faces it turned out to need. */
         broadcastWantedFaces();
         const brought = evt.type === 'ERROR' ? undefined : msg.passwordId;
+        const another = startsNewDocument(msg.cmd) && evt.type !== 'ERROR';
+        if (another) noteName(undefined);
         const otherRows = notePassword(brought);
-        if (startsNewDocument(msg.cmd) && evt.type !== 'ERROR') ownCopy = undefined;
+        if (another) ownCopy = undefined;
         if (otherRows && sealing().sealed && ownCopy !== undefined) {
             const copy = ownCopy;
             ownCopy = undefined;
@@ -2215,9 +2221,7 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
                 seq = logCommand(row, resolved, row === clock ? {} : keeping);
             }
             /* Issue #268 — a new document: its first snapshot is pinned. */
-            if (startsNewDocument(msg.cmd) && evt.type !== 'ERROR') {
-                snap.pinNextSnapshot = true;
-            }
+            if (another) snap.pinNextSnapshot = true;
             /* Issue #85 — cadence snapshot, taken HERE (still inside this
                command's queue task, reply already posted) so its bytes
                describe exactly the state after `seq`: a command queued
@@ -2508,6 +2512,7 @@ function notePassword(brought?: string): boolean {
     if (before === undefined && notedWords !== undefined) {
         noteWrite(wordsMark.write({ text: notedWords, ...sealing() }));
     }
+    if (before === undefined && documentName !== undefined) noteName(documentName);
     notedWords = undefined;
     snap.aloneNextSnapshot = true;
     return true;
@@ -2643,6 +2648,21 @@ function noteWrite(mark: Promise<void>): void {
 function writeMarks(): void {
     noteWrite(cleanMarker.again());
     noteWrite(wordsMark.again());
+    noteWrite(nameMark.again());
+}
+
+/* Issue #1258 - its name is the page's: a page that brings the document back
+   knows neither it nor its file. */
+const nameMark = latestMark(
+    ({ name, ...then }: Pick<RowKeeping, 'sealed'> & { name: string | undefined }) =>
+        inLog(writeDocumentName)(name, { ...then, ...sealing() }),
+);
+let documentName: string | undefined;
+
+function noteName(name: string | undefined): void {
+    if (name === undefined && documentName === undefined) return;
+    documentName = name;
+    noteWrite(nameMark.write({ name, ...sealing() }));
 }
 
 /* Issue #1156 - by its first words the recovery bar names this document, should
@@ -2653,6 +2673,8 @@ let notedWords: string | undefined;
 function noteFirstWords(patches: readonly A11yPatch[]): void {
     const words = firstWords.apply(patches);
     if (words === notedWords) return;
+    /* Its password went: the name was not to be read until now. */
+    if (notedWords === undefined && documentName !== undefined) noteName(documentName);
     notedWords = words;
     noteWrite(wordsMark.write({ text: words, ...sealing() }));
 }
@@ -2986,6 +3008,15 @@ self.onmessage = (ev: MessageEvent<Msg>): void => {
     if (msg.type === 'SAVE_WRITTEN') {
         void enqueue(async () => {
             noteCleanMark(foldWritten(cleanMark, msg.save));
+            self.postMessage({ id: msg.id, ok: true });
+        });
+        return;
+    }
+
+    /* Issue #1258 - queued: behind the command that brought the document. */
+    if (msg.type === 'DOCUMENT_NAMED') {
+        void enqueue(async () => {
+            noteName(msg.name);
             self.postMessage({ id: msg.id, ok: true });
         });
         return;

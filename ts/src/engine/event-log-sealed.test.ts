@@ -66,10 +66,11 @@ function shows(value: unknown, needle: string): boolean {
     );
 }
 
-/** Three commands, the snapshot after the second, its package, and the words the
+/** Three commands, the snapshot after the second, its package, and what the
  *  recovery bar names it by. */
 async function session(keeping: { sealed?: true }): Promise<void> {
     await log.writeFirstWords(`${SECRET} 1`, keeping);
+    await log.writeDocumentName(`${SECRET}.docx`, keeping);
     await log.appendCommand(1, insert(`${SECRET} 1`), keeping);
     await log.appendCommand(2, insert(`${SECRET} 2`), { ...keeping, passwordId: 'p1' });
     await log.persistSnapshot(
@@ -146,6 +147,7 @@ describe('what no snapshot takes out', () => {
     it('is encrypted where it is, and comes back whole', async () => {
         await session({});
         await log.writeFirstWords(`${SECRET} 1`, sealed);
+        await log.writeDocumentName(`${SECRET}.docx`, sealed);
         await log.appendCommand(4, insert(`${SECRET} 4`), sealed);
         await log.sealStored();
         expect(await readableIn(SECRET)).toEqual([]);
@@ -192,6 +194,7 @@ describe('a snapshot that is alone', () => {
             { ...after, pin: true, alone: true },
         );
         await log.writeFirstWords('all of it', after);
+        await log.writeDocumentName('all of it', after);
         await log.appendCommand(4, insert('four'), after);
         expect(await readableIn(SECRET)).toEqual([]);
         const r = await log.loadRecoveryLog();
@@ -236,7 +239,9 @@ describe('the session set aside', () => {
         expect(await log.listArchive()).toEqual([]);
 
         await asTab(own);
-        expect(await log.listArchive()).toMatchObject([{ id, firstWords: `${SECRET} 1` }]);
+        expect(await log.listArchive()).toMatchObject([
+            { id, firstWords: `${SECRET} 1`, documentName: `${SECRET}.docx` },
+        ]);
         await log.restoreArchive(id);
         const r = await log.loadRecoveryLog();
         expect(r.commands.map((c) => c.seq)).toEqual([1, 2, 3]);
