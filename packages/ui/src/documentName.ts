@@ -5,7 +5,7 @@
  * lets it be changed; a host may put it into its tab (`tabTitle`).
  */
 import { batch, createEffect, createRoot, createSignal, on, type Accessor } from 'solid-js';
-import { unsavedChangesOf, type EngineHandle } from '@nge/core';
+import { unsavedChangesOf, wordFormatOf, type EngineHandle } from '@nge/core';
 
 export interface DocumentNameState {
     /** What it is called, with the extension; none: a new document. */
@@ -60,7 +60,7 @@ export function documentNameFor(engine: EngineHandle): DocumentNameState {
             },
             choose: (next) => (chosen = next),
             rename(stem) {
-                const next = fileNameOf(stem);
+                const next = fileNameOf(stem, name());
                 if (next === undefined) return;
                 chosen = undefined;
                 batch(() => {
@@ -85,15 +85,19 @@ const FORBIDDEN = /[\\/:*?"<>|\p{Cc}\u202A-\u202E\u2066-\u2069]/gu;
 /** A name as it may be typed. */
 export const allowedInName = (typed: string): string => typed.replace(FORBIDDEN, '');
 
-/** The Word file of what was typed: no dot or space at an end, `.docx` once.
- *  `undefined`: nothing is left of it. */
-export function fileNameOf(typed: string): string | undefined {
+/** What a document called `name` is saved as: a new one is a `.docx`. */
+export const extensionOf = (name: string | undefined): string =>
+    `.${wordFormatOf(name) ?? 'docx'}`;
+
+/** The Word file of what was typed: no dot or space at an end, and one
+ *  extension. It is that of `now`, the name the document has: a template stays
+ *  one, and macros stay in the file (issue #1421). `undefined`: nothing is left
+ *  of what was typed. */
+export function fileNameOf(typed: string, now?: string): string | undefined {
     const ends = /^[\s.]+|[\s.]+$/gu;
-    const stem = allowedInName(typed)
-        .replace(ends, '')
-        .replace(/\.docx$/i, '')
-        .replace(ends, '');
-    return stem === '' ? undefined : `${stem}.docx`;
+    const whole = allowedInName(typed).replace(ends, '');
+    const stem = (wordFormatOf(whole) ? stemOf(whole) : whole).replace(ends, '');
+    return stem === '' ? undefined : `${stem}${extensionOf(wordFormatOf(now) ? now : whole)}`;
 }
 
 const RTL = '[\\p{Script=Arabic}\\p{Script=Hebrew}\\p{Script=Syriac}\\p{Script=Thaana}]';

@@ -16,7 +16,13 @@ import {
     type Component,
 } from 'solid-js';
 import { useEngine } from '@nge/core';
-import { allowedInName, documentNameFor, nameDirection, stemOf } from './documentName';
+import {
+    allowedInName,
+    documentNameFor,
+    extensionOf,
+    nameDirection,
+    stemOf,
+} from './documentName';
 import { focusEditorInput } from './focus';
 import { t } from './language';
 import { middleCut } from './middleCut';
@@ -148,7 +154,7 @@ export const DocumentName: Component = () => {
                         onKeyDown={onKeyDown}
                         onBlur={apply}
                     />
-                    <span class="nge-docname__extension">.docx</span>
+                    <span class="nge-docname__extension">{extensionOf(doc.name())}</span>
                     <p
                         id={hint}
                         class="nge-docname__hint"

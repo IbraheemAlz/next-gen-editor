@@ -5,6 +5,7 @@ import type { EngineHandle } from '@nge/core';
 import {
     allowedInName,
     documentNameFor,
+    extensionOf,
     fileNameOf,
     nameDirection,
     stemOf,
@@ -21,6 +22,20 @@ describe('a name the user types', () => {
         expect(fileNameOf('Report.DOCX ')).toBe('Report.docx');
         expect(fileNameOf('Report v1.2')).toBe('Report v1.2.docx');
         expect(fileNameOf('تقرير نهائي')).toBe('تقرير نهائي.docx');
+    });
+
+    it('keeps what the document is: a template, a file with macros (#1421)', () => {
+        expect(fileNameOf('Orders 2', 'Orders.docm')).toBe('Orders 2.docm');
+        expect(fileNameOf('Letter 2', 'Letter.DOTX')).toBe('Letter 2.dotx');
+        expect(fileNameOf('Orders 2.docm', 'Orders.docm')).toBe('Orders 2.docm');
+        expect(fileNameOf('Orders 2.docx', 'Orders.docm')).toBe('Orders 2.docm');
+        expect(fileNameOf('Damaged.docm')).toBe('Damaged.docm');
+        expect(fileNameOf('Report', 'Report.doc')).toBe('Report.docx');
+        expect(['Orders.docm', 'Old.doc', undefined].map(extensionOf)).toEqual([
+            '.docm',
+            '.docx',
+            '.docx',
+        ]);
     });
 
     it('has no dot or space at an end, and is not empty', () => {
@@ -90,6 +105,18 @@ describe('documentNameFor', () => {
         doc.settle('Mine.docx');
         doc.settle('Next.docx');
         expect(named.at(-1)).toBe('Next.docx');
+    });
+
+    it('stays the kind of file it was opened as (#1421)', () => {
+        const doc = documentNameFor(engine());
+        doc.settle('Orders.docm');
+        doc.rename('Orders 2');
+        expect([doc.name(), doc.renamed()]).toEqual(['Orders 2.docm', true]);
+        doc.rename('Orders');
+        expect([doc.name(), doc.renamed()]).toEqual(['Orders.docm', false]);
+        doc.settle(undefined);
+        doc.rename('New');
+        expect(doc.name(), 'the next document is one of its own').toBe('New.docx');
     });
 
     it('takes no empty name, and its old one back', () => {
