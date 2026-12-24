@@ -225,6 +225,20 @@ for (const width of [1280, 1475]) {
         await walk.doors(page.locator('.editor-page').first(), 'picture');
         await page.keyboard.press('Escape');
         await tab(page, ar('Insert')).click();
+        await button(page, ar('Insert text box')).click();
+        await told(page);
+        await page.keyboard.press('Escape');
+        await tab(page, ar('Shape')).click();
+        await walk.look('shape');
+        await walk.doors(ribbon, 'shape');
+        await page.keyboard.press('Escape');
+        await tab(page, ar('Insert')).click();
+        await button(page, ar('Equation')).click();
+        await told(page);
+        await tab(page, ar('Equation')).click();
+        await walk.look('equation');
+        await walk.doors(ribbon, 'equation');
+        await tab(page, ar('Insert')).click();
         await walk.door(
             () => button(page, ar('Edit header')).click(),
             'header',
