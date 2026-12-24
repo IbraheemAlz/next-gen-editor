@@ -398,7 +398,9 @@ impl DocumentTree {
     /// fresh mark) and each middle paragraph's; the last pasted
     /// paragraph's mark gives way to the target's original one, which
     /// ends the tail (`Paragraph::concat`), so a one-paragraph paste
-    /// creates none. Rejecting the result removes the text and merges the
+    /// creates none. That original mark then has the last pasted
+    /// paragraph's look (issue #1085), which is a recorded change like a
+    /// command's. Rejecting the result removes the text and merges the
     /// paragraphs back; accepting keeps everything.
     pub fn tracked_insert_rich_blocks(
         &self,
@@ -450,6 +452,11 @@ impl DocumentTree {
         for i in created {
             let _ = mutate_paragraph_in_top(&mut blocks, &child(container, i), |p| {
                 p.mark_revisions = vec![mark_change(RevisionKind::Insert, author, date)];
+            });
+        }
+        if let Some(was) = target.as_ref().and_then(|(t, _)| self.paragraph_at_path(t)) {
+            let _ = mutate_paragraph_in_top(&mut blocks, &caret.path, |p| {
+                p.settle_replaced_props(was, ReviewStamp { author, date });
             });
         }
         out.blocks = blocks;
@@ -1354,23 +1361,29 @@ pub(crate) fn stamp_inserted(block: &Block, author: &str, date: &str) -> Block {
                 row.props.revisions = vec![mark_change(RevisionKind::Insert, author, date)];
             }
             for cell in t.rows.iter_mut().flat_map(|r| r.cells.iter_mut()) {
-                let n = cell.blocks.len();
-                for (i, b) in cell.blocks.iter_mut().enumerate() {
-                    let mut stamped = stamp_inserted(b, author, date);
-                    if let Block::Paragraph(p) = &mut stamped {
-                        p.mark_revisions = if i + 1 < n {
-                            vec![mark_change(RevisionKind::Insert, author, date)]
-                        } else {
-                            Vec::new()
-                        };
-                    }
-                    *b = stamped;
-                }
+                stamp_container_inserted(&mut cell.blocks, author, date);
             }
             t.dirty = true;
             t.source_xml = None;
             Block::Table(t)
         }
+    }
+}
+
+/// [`stamp_inserted`] for all that is in a cell or a note: the last mark ends
+/// the container, every other one was pasted too.
+pub(crate) fn stamp_container_inserted(blocks: &mut [Block], author: &str, date: &str) {
+    let n = blocks.len();
+    for (i, b) in blocks.iter_mut().enumerate() {
+        let mut stamped = stamp_inserted(b, author, date);
+        if let Block::Paragraph(p) = &mut stamped {
+            p.mark_revisions = if i + 1 < n {
+                vec![mark_change(RevisionKind::Insert, author, date)]
+            } else {
+                Vec::new()
+            };
+        }
+        *b = stamped;
     }
 }
 

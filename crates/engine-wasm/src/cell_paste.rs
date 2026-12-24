@@ -4,13 +4,16 @@
 
 use super::*;
 use engine::content_control::ControlRefusal;
-use engine::html::HtmlAdoption;
+use engine::html::{HtmlAdoption, PastedNote};
 use engine::{Block, GridRect, Table};
 
 /// What the parsed fragment needs of `doc`: its pictures and charts (their
 /// keys were minted against `doc`), its list definitions and the character
-/// styles its text is in (issues #579 / #968 / #714 / #801).
-pub(crate) fn adopt_fragment(doc: &mut DocumentTree, adopted: HtmlAdoption) {
+/// styles its text is in (issues #579 / #968 / #714 / #801). Answers the
+/// notes its references name (issue #1086): their stories follow once the
+/// references stand in the text (`DocumentTree::with_pasted_notes`).
+#[must_use]
+pub(crate) fn adopt_fragment(doc: &mut DocumentTree, adopted: HtmlAdoption) -> Vec<PastedNote> {
     doc.media.extend(adopted.media);
     if !adopted.charts.is_empty() {
         let mut charts = doc.charts.as_deref().cloned().unwrap_or_default();
@@ -23,6 +26,7 @@ pub(crate) fn adopt_fragment(doc: &mut DocumentTree, adopted: HtmlAdoption) {
     if let Some(styled) = &adopted.styled {
         doc.adopt_styles_of(styled);
     }
+    adopted.notes
 }
 
 /// Issue #731 — text that says no direction gets the one typing it would.
@@ -70,13 +74,14 @@ impl Engine {
         {
             return Some(refused);
         }
-        adopt_fragment(&mut doc, std::mem::take(adopted));
+        let notes = adopt_fragment(&mut doc, std::mem::take(adopted));
         let date = self.tracking_changes.then(|| self.current_review_date());
         let review = self.review_stamp(date.as_deref());
         let pasted = doc.paste_cells(&table, at, &with_typed_directions(cells), review);
         let Some((doc, caret)) = pasted else {
             return Some(self.selection_changed());
         };
+        let doc = doc.with_pasted_notes(&notes, review);
         let caret = to_bridge_pos(caret);
         Some(match self.story_active() {
             true => self.commit_story_edit(&doc, caret),

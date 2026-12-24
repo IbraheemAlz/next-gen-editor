@@ -622,7 +622,8 @@ pub enum Command {
     // ===================================================================
     /// Paste HTML at the caret, replacing any non-empty selection. The engine
     /// parses the markup into styled paragraphs (`engine::html`) and splices
-    /// them in — the rich counterpart of [`Command::PastePlain`].
+    /// them in, in the story being edited too (issue #1084) — the rich
+    /// counterpart of [`Command::PastePlain`].
     PasteHtml {
         html: String,
     },

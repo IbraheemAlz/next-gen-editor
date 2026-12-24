@@ -1603,6 +1603,9 @@ pub enum PictureSkipReason {
     /// Issue #968 - a drawing (a shape, a chart, SmartArt) that only the
     /// document it was copied in can show; its text is pasted.
     Drawing,
+    /// Issue #1084 - a text box pasted into a text box or a note, which hold
+    /// none (as in Word); its text is pasted.
+    TextBox,
 }
 
 /// Issue #616 - `count` pictures of one paste that did not come across for

@@ -1313,6 +1313,17 @@ impl StoryTarget {
         }
     }
 
+    /// Issue #1084 — what a paste into this story may bring.
+    fn paste_place(&self) -> engine::html::PastePlace {
+        use engine::html::PastePlace;
+        match self {
+            StoryTarget::Body => PastePlace::Body,
+            StoryTarget::Header { .. } | StoryTarget::Footer { .. } => PastePlace::HeaderFooter,
+            StoryTarget::Note { .. } => PastePlace::Note,
+            StoryTarget::TextBox { .. } => PastePlace::TextBox,
+        }
+    }
+
     /// The story this target edits (`None` for the body), as the engine
     /// addresses it — what a story transaction reads and writes back
     /// (`DocumentTree::story_blocks` / `with_story_blocks`). Two targets
@@ -11985,7 +11996,7 @@ impl Engine {
                             if let Some(styled) = &parsed.styled {
                                 doc.adopt_styles_of(styled);
                             }
-                            doc
+                            doc.with_pasted_notes(&parsed.notes, None)
                         };
                         doc.with_new_document_look(true)
                     } else {
@@ -22939,12 +22950,18 @@ impl Engine {
         `.docx` markup of the story they stand in. */
         let from = self.active_story.package_part();
         let objects = format_docx::ObjectCopier::new(source, &from);
+        /* Issue #1086 — the notes it refers to. */
+        let notes = source.copied_notes(&block_slice, false);
         let engine::html::ClipboardHtml { html, media } =
-            engine::html::to_clipboard_html_with(&block_slice, source, &objects);
+            engine::html::to_clipboard_html_with(&block_slice, source, &objects, &notes);
         /* Issue #914 — what the copy leaves out, for the paste of a cut. */
-        let own_html = doc.slice_with_hidden(&targets, &block_slice).map(|whole| {
+        let whole = doc.slice_with_hidden(&targets, &block_slice);
+        let all = whole.as_deref().unwrap_or(&block_slice);
+        let all_notes = source.copied_notes(all, true);
+        let hides = whole.is_some() || engine::html::CopiedNote::say_more(&all_notes, &notes);
+        let own_html = hides.then(|| {
             let objects = objects.with_hidden_text();
-            engine::html::to_clipboard_html_with(&whole, source, &objects).html
+            engine::html::to_clipboard_html_with(all, source, &objects, &all_notes).html
         });
         let media = media
             .into_iter()
@@ -22968,7 +22985,7 @@ impl Engine {
             (`w14:paraId`, …): the fragment's synthesized root re-declares
             the source root's bindings (the #100 rule, as on the save
             path), or the save-side gate refuses the fragment. */
-            let fragment_doc = self.with_shown_look(source.clipboard_fragment(block_slice));
+            let fragment_doc = self.with_shown_look(source.clipboard_fragment(block_slice, notes));
             let package = source.source_package.as_deref();
             format_docx::build_clipboard_fragment_docx(&fragment_doc, package, &from)
                 .unwrap_or_default()
@@ -23104,7 +23121,8 @@ impl Engine {
     }
 
     /// `Command::PasteHtml` (Backlog #12) — parse HTML into styled paragraphs
-    /// and splice them in at the caret, replacing any non-empty selection.
+    /// and splice them in at the caret, replacing any non-empty selection, in
+    /// the body or in the story being edited (issue #1084).
     /// The rich counterpart of `do_paste_plain`.
     fn do_paste_html(&mut self, html: String) -> Event {
         /* Issue #579 — a `data:` picture is registered under a key minted
@@ -23119,12 +23137,19 @@ impl Engine {
             .selection
             .as_ref()
             .map_or_else(|| bpos_top(0, 0), |s| s.caret.clone());
+        /* Issue #1084 — the story being edited, on its page. */
+        let place = self.active_story.paste_place();
+        if self.story_active() && self.story_blocks().is_none() {
+            return self.story_vanished();
+        }
+        let into = self.with_selection_page(DocumentTree::clone);
         let (blocks_in, mut adopted) = {
             let doc = self.undo.current();
-            let room = doc.text_area_at(&to_engine_pos(at.clone()).path);
-            let objects = format_docx::ObjectPaster::new(doc);
+            let room = into.text_area_at(&to_engine_pos(at.clone()).path);
+            let objects = format_docx::ObjectPaster::new(doc).in_line(place.in_line());
             let mut target = engine::html::HtmlTarget::new(doc)
                 .with_text_width(room.width_twips())
+                .landing_in(place)
                 .with_formula_reader(format_docx::pasted_formula)
                 .with_object_reader(&objects);
             let blocks = engine::html::from_html_blocks_into(&html, &mut target);
@@ -23151,13 +23176,8 @@ impl Engine {
         let (start, end) = ordered(sel.anchor, sel.caret);
         /* Issue #605 — as typing: the separators a double-click selects
         after a word stay before the next one. */
-        let end = typing_replace_end(
-            self.undo.current(),
-            &start,
-            end,
-            pasted_blocks_tail(&blocks_in),
-        );
-        let (mut base, start) = match self.paste_base("PasteHtml", &start, end) {
+        let end = typing_replace_end(&into, &start, end, pasted_blocks_tail(&blocks_in));
+        let (mut base, start) = match self.replace_base("PasteHtml", &into, &start, end) {
             Ok(d) => d,
             Err(e) => return *e,
         };
@@ -23165,7 +23185,7 @@ impl Engine {
         the replaced selection never drops a blob (#299), so they are
         still free in `base`. The numbering is the current tree's plus
         the lists the fragment needed (a deletion changes no definition). */
-        cell_paste::adopt_fragment(&mut base, adopted);
+        let notes = cell_paste::adopt_fragment(&mut base, adopted);
         /* Issue #731 — the first pasted paragraph's text lands in the
         paragraph at the caret: the typing rule decides that paragraph's
         direction (the pasted paragraphs after it keep their own). */
@@ -23185,10 +23205,17 @@ impl Engine {
             }
             None => base.insert_rich_blocks(to_engine_pos(start), &blocks_in),
         };
+        /* Issue #1086 — the notes of the references among it. */
+        let new_doc = new_doc.with_pasted_notes(&notes, review);
         let new_doc = hidden_view::shown_paste(new_doc, &from, &caret);
         /* Issue #662 — with review mode on the stamp is recorded. */
         let new_doc = with_typed_direction(new_doc, &landing, &landing, typed, review);
-        let reply = self.commit_edit(new_doc, to_bridge_pos(caret));
+        let caret = to_bridge_pos(caret);
+        let reply = if self.story_active() {
+            self.commit_story_edit(&new_doc, caret)
+        } else {
+            self.commit_edit(new_doc, caret)
+        };
         with_pictures_not_pasted(reply, skipped)
     }
 
@@ -36951,6 +36978,7 @@ fn pictures_not_pasted(
                 PictureSkip::LinkedFile => bridge::PictureSkipReason::LinkedFile,
                 PictureSkip::NoData => bridge::PictureSkipReason::NoData,
                 PictureSkip::Drawing => bridge::PictureSkipReason::Drawing,
+                PictureSkip::TextBox => bridge::PictureSkipReason::TextBox,
             },
             count,
         })
@@ -37000,6 +37028,9 @@ mod clipboard_fragment_tests;
 /// headless engine, paste into another under a NEW key (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod clipboard_media_tests;
+/// Issue #1086 — notes on the clipboard (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod clipboard_note_tests;
 /// Issue #968 — shapes, charts, text boxes and form fields cross the
 /// clipboard whole (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
@@ -37007,10 +37038,21 @@ mod clipboard_object_tests;
 /// Issue #805 — the pictures an opened page only links to (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod open_html_tests;
+/// Issue #1084 — text with its look pasted into a story (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod paste_in_story_tests;
 /// Issues #616 / #614 / #613 - a paste that leaves pictures behind says
 /// why; a pasted picture replaces the selection (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod paste_notice_tests;
+/// Issue #1085 — the look of a copied paragraph, in every story
+/// (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod paste_paragraph_look_tests;
+/// Issue #904 — paragraph commands on the cells selected in a story
+/// (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod story_cells_tests;
 
 /// Issue #599 - `&nbsp;` in pasted / opened HTML is U+00A0 through the real
 /// doors (paste, `.html` open, `.docx` save + reopen) (`fuzz-native`).
@@ -37144,6 +37186,9 @@ mod page_setup_layout_tests;
 #[cfg(test)]
 mod paper_size_tests;
 /* Issues #998 / #974 - the sections a page setup command is for. */
+/// Issue #1090 — and in an exported HTML file.
+#[cfg(test)]
+mod export_link_tests;
 #[cfg(test)]
 mod page_setup_scope_tests;
 /// Issues #1017 / #1018 — links in every story of a PDF, and to a bookmark in

@@ -10,7 +10,7 @@ use crate::html::{HtmlTarget, PictureSkip, escape_text_into, push_attr};
 use crate::html_tags::attr;
 use crate::html_text::push_text;
 use crate::{Block, DocumentTree, Field, FieldSource, ImageBlob};
-use crate::{InlineKind, InlineObject, Paragraph};
+use crate::{InlineKind, InlineObject, NoteKind, Paragraph};
 use std::cell::Cell;
 use std::sync::Arc;
 
@@ -35,6 +35,9 @@ pub trait ObjectWriter {
 
     /// What `field`, a text form field, was read from.
     fn form(&self, field: &FieldSource) -> Option<Vec<u8>>;
+
+    /// Writes what stands in the notes of `kind`, a part of their own.
+    fn in_notes(&self, kind: NoteKind) -> Box<dyn ObjectWriter + '_>;
 }
 
 /// Reads what an [`ObjectWriter`] wrote. Its input is as untrusted as all
@@ -68,6 +71,11 @@ impl<'a> Objects<'a> {
     pub(crate) fn new(write: Option<&'a dyn ObjectWriter>) -> Self {
         let written = Cell::new(0);
         Objects { write, written }
+    }
+
+    /// From here on `write` writes them.
+    pub(crate) fn written_by(&mut self, write: Option<&'a dyn ObjectWriter>) {
+        self.write = write;
     }
 
     /// Whether one more may travel.
@@ -192,6 +200,10 @@ impl HtmlTarget<'_> {
             self.media.skipped.push(PictureSkip::Drawing);
             return None;
         };
+        if let Some(why) = self.place.refuses(&pasted.object) {
+            self.media.skipped.push(why);
+            return None;
+        }
         self.media.added.extend(pasted.parts);
         self.charts.extend(pasted.charts);
         for story in pasted.object.stories_mut() {

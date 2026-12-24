@@ -245,6 +245,10 @@ mod html_field_tests;
 mod html_look_tests;
 /// Issues #781 / #749 — other word processors' clipboard HTML.
 #[cfg(test)]
+mod html_note_tests;
+#[cfg(test)]
+mod html_para_look_tests;
+#[cfg(test)]
 mod html_paste_tests;
 #[cfg(test)]
 mod html_sources_tests;
@@ -508,8 +512,10 @@ pub use html_list::definition as list_mark;
 mod html_list_read;
 /// Issue #858 — a formula across the HTML clipboard.
 pub mod html_math;
+mod html_note;
 pub mod html_object;
 mod html_para;
+mod html_para_look;
 /// The one reader of pasted HTML and `.html` files.
 mod html_reader;
 mod html_run;
@@ -9229,8 +9235,13 @@ impl DocumentTree {
     /// Section markers are stripped: a note body is not the body.
     pub fn with_updated_note_story(&self, kind: NoteKind, id: i32, body: Vec<Block>) -> Self {
         let mut next = self.clone();
+        next.set_note_story(kind, id, body);
+        next
+    }
+
+    pub(crate) fn set_note_story(&mut self, kind: NoteKind, id: i32, body: Vec<Block>) {
         let body = strip_section_markers(body);
-        let map = next.note_stories_mut(kind);
+        let map = self.note_stories_mut(kind);
         match map.get_mut(&id) {
             Some(story) => {
                 story.body = body;
@@ -9251,8 +9262,7 @@ impl DocumentTree {
                 );
             }
         }
-        next.notes_dirty.mark(kind);
-        next
+        self.notes_dirty.mark(kind);
     }
 
     /// Smallest positive id not used by any story of `kind` — Word's own
