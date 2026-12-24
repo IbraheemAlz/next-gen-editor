@@ -2,8 +2,8 @@
  * PageCounter - "Page 3 of 12" in the status bar, and the box behind it that
  * goes to a page (issue #850).
  *
- * The counter shows the page the user is at (the host knows it: `pageInView`,
- * the caret's page until one scrolls away from it). While the engine has laid out
+ * The counter shows the page the user is looking at (the host knows it:
+ * `pageInView`; without it, the caret's page). While the engine has laid out
  * only part of a long document the total reads "14+": there are at least that
  * many pages, and the number must not pass for the real one.
  *
@@ -34,7 +34,7 @@ import { noSuchPage, parsePageInput } from './pageInput';
 import './PageCounter.css';
 
 export interface PageCounterProps {
-    /** The page the user is at, 1-based. Default: the caret's. */
+    /** The page the user is looking at, 1-based. Default: the caret's. */
     pageInView?: Accessor<number | undefined> | undefined;
 }
 
