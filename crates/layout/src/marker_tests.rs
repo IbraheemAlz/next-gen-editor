@@ -549,6 +549,79 @@ fn a_number_without_room_behind_it_stands_alone() {
     assert_eq!(laid.para.lines.len(), 1);
 }
 
+/// Issue #1115 — a note mark in a superscript span (`<w:vertAlign>`, which
+/// `materialize_span` has already shrunk to 65 % and raised) is drawn at that
+/// span's own size and raise, as an ordinary superscript is, not shrunk again
+/// to 42 % of the text. A plain span still gets the mark's reduced size and
+/// its raise, and the mark is as wide in both (same size, same height).
+#[test]
+fn note_marker_of_a_superscript_span_is_not_shrunk_twice() {
+    use crate::paragraph::{
+        InlineObjectInfo, InlineObjectInfoKind, NOTE_MARK_RAISE, NOTE_MARK_SCALE,
+    };
+    let fonts = stack();
+    let text = "ab\u{FFFC}";
+    /* (size, raise, advance) of the mark's run in the span given. */
+    let mark = |span: StyleSpan| {
+        let objects = [InlineObjectInfo {
+            at: 2,
+            width_px: 0.0,
+            height_px: 0.0,
+            kind: InlineObjectInfoKind::NoteMarker {
+                text: "1".to_string(),
+                anchor: None,
+            },
+        }];
+        let spans = [span];
+        let para = layout_paragraph(ParagraphConfig {
+            text,
+            fonts: &fonts,
+            inline_objects: &objects,
+            spans: &spans,
+            base_direction: LTR,
+            max_width: COLUMN,
+            line_height: 14.0,
+            line_height_exact: false,
+            alignment: Alignment::Start,
+            indent_start_px: 0.0,
+            indent_end_px: 0.0,
+            first_line_indent_px: 0.0,
+            hanging_indent_px: 0.0,
+            marker_text: None,
+            px_size_for_marker: PX,
+            tab_stops_px: &[],
+            default_tab_px: 36.0,
+            hyphenation: None,
+            breaks: Default::default(),
+            font_line: None,
+        });
+        let run = para.lines[0]
+            .runs
+            .iter()
+            .find(|r| r.source_range.contains(&2))
+            .expect("the note mark");
+        let advance: f32 = run.glyphs.iter().map(|g| g.x_advance).sum();
+        (run.attrs.px_size, run.attrs.baseline_shift_px, advance)
+    };
+    let len = text.len() as u32;
+    let plain_size = 10.0;
+    let (size, raise, plain_advance) = mark(plain(len, plain_size));
+    near(size, plain_size * NOTE_MARK_SCALE, "a plain span: the mark's size");
+    near(raise, plain_size * NOTE_MARK_RAISE, "a plain span: its raise");
+
+    /* What `materialize_span` gives a `<w:vertAlign w:val="superscript"/>`
+    span of 10 pt text: 65 % of the size, raised by the superscript shift. */
+    let sup_size = plain_size * NOTE_MARK_SCALE;
+    let sup = StyleSpan {
+        baseline_shift_px: plain_size * NOTE_MARK_RAISE,
+        ..plain(len, sup_size)
+    };
+    let (size, raise, sup_advance) = mark(sup);
+    near(size, sup_size, "a superscript span: the mark is its size, not 42 %");
+    near(raise, plain_size * NOTE_MARK_RAISE, "a superscript span: no second raise");
+    near(sup_advance, plain_advance, "the same mark, the same width");
+}
+
 /// The first line that wraps behind a number is as wide as what the number
 /// leaves: no letter runs past the column.
 #[test]
