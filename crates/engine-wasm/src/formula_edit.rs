@@ -850,11 +850,14 @@ impl Engine {
         let frame = frame_of(geom, &start.path, start.offset);
         Some(EquationState {
             rects: frame
-                .map(|f| BridgeRect {
-                    x: f.x,
-                    y: f.line.baseline - f.math.ascent,
-                    w: f.math.width,
-                    h: f.math.ascent + f.math.descent,
+                .map(|f| {
+                    let (above, below) = f.math.frame();
+                    BridgeRect {
+                        x: f.x,
+                        y: f.line.baseline - above,
+                        w: f.math.width,
+                        h: above + below,
+                    }
                 })
                 .into_iter()
                 .collect(),
