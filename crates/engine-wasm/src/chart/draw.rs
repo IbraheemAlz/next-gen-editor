@@ -610,7 +610,8 @@ impl Painter<'_> {
         let category_labels: Row;
         let mut along = Along::Categories {
             count,
-            on_ticks: cat.on_ticks,
+            /* Bars always stand between two tick marks. */
+            on_ticks: cat.on_ticks && !spec.plots.iter().any(ChartPlot::is_bars),
         };
         if horizontal {
             /* Values along the bottom, categories on the left. */

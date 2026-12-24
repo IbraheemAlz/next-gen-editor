@@ -290,6 +290,12 @@ pub struct ChartPlot {
     pub series: Vec<ChartSeries>,
 }
 
+impl ChartPlot {
+    pub fn is_bars(&self) -> bool {
+        matches!(self.kind, PlotKind::Bar { .. })
+    }
+}
+
 /// `c:majorTickMark`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TickMark {

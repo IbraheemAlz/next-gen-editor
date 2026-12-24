@@ -253,6 +253,45 @@ fn a_chart_that_is_not_drawn_still_says_what_it_is() {
 }
 
 #[test]
+fn an_office_2016_chart_shows_its_fallback_picture() {
+    let cx = "http://schemas.microsoft.com/office/drawing/2014/chartex";
+    let drawing = |graphic: &str| {
+        format!(
+            "<w:drawing><wp:inline><wp:extent cx=\"914400\" cy=\"914400\"/>\
+             <wp:docPr id=\"1\" name=\"C\"/><a:graphic>{graphic}</a:graphic></wp:inline></w:drawing>"
+        )
+    };
+    let picture = drawing(
+        "<a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">\
+         <pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">\
+         <pic:blipFill><a:blip r:embed=\"rIdP\"/></pic:blipFill></pic:pic></a:graphicData>",
+    );
+    let chart = drawing(&format!(
+        "<a:graphicData uri=\"{cx}\"><cx:chart xmlns:cx=\"{cx}\" r:id=\"rIdC1\"/></a:graphicData>"
+    ));
+    let kind_of = |fallback: &str| {
+        let body = format!(
+            "<w:p><w:r><mc:AlternateContent \
+             xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\">\
+             <mc:Choice xmlns:cx1=\"http://schemas.microsoft.com/office/drawing/2015/9/8/chartex\" \
+             Requires=\"cx1\">{chart}</mc:Choice><mc:Fallback>{fallback}</mc:Fallback>\
+             </mc:AlternateContent></w:r></w:p>"
+        );
+        let part = format!("<cx:chartSpace xmlns:cx=\"{cx}\"><cx:chart/></cx:chartSpace>");
+        let doc = read_docx(&fx::docx_with_charts(&body, &[part]))
+            .expect("opens")
+            .document;
+        let Block::Paragraph(p) = &doc.blocks[0] else {
+            panic!("a paragraph")
+        };
+        p.inline_objects[0].kind.clone()
+    };
+    let shown = kind_of(&picture);
+    assert_eq!(shown.chart_part(), None, "the picture is shown");
+    assert!(matches!(shown, InlineKind::Image { rel_id, .. } if rel_id == "rIdP"));
+}
+
+#[test]
 fn a_damaged_part_is_a_chart_without_data() {
     let good = fx::chart_part_xml(Some("T"), &fx::line_plot_xml(), None);
     let mut cases: Vec<Vec<u8>> = vec![

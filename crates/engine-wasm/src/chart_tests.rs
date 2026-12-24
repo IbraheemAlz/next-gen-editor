@@ -626,6 +626,17 @@ fn areas_reach_down_to_the_axis_or_to_the_series_below() {
 }
 
 #[test]
+fn a_column_stands_over_its_name_whatever_the_axis_says() {
+    let mid_cat = "<c:crossBetween val=\"midCat\"/></c:valAx>";
+    let plot = fx::bar_plot_xml("col", "stacked").replace("</c:valAx>", mid_cat);
+    let d = chart(&plot, None);
+    for (bar, name) in filled(&d, SALES).iter().zip(fx::CHART_CATEGORIES) {
+        let l = text_at(&d, name);
+        close((l[0] + l[2]) / 2.0, (bar[0] + bar[2]) / 2.0, 0.6, name);
+    }
+}
+
+#[test]
 fn a_doughnut_has_a_ring_per_series_around_its_hole() {
     let d = chart(&fx::doughnut_plot_xml(), Some("b"));
     let rings: Vec<[f32; 4]> = [SALES, COSTS, THIRD, FOURTH]
