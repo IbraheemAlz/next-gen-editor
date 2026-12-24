@@ -128,4 +128,6 @@ fn normal_formats_the_layout_of_unstyled_paragraphs() {
 }
 
 /// Issue #556 — the six fixture paragraphs under `Normal`'s formatting.
-const PINNED_FINGERPRINT: &str = "0x0099cc2dce124f3f";
+/// Issue #826 — two Normal paragraphs (6 pt before, 12 pt after) sit 12 pt
+/// apart, no longer 18; was `0x0099cc2dce124f3f`.
+const PINNED_FINGERPRINT: &str = "0xa438c419d85841c9";

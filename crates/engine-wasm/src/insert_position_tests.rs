@@ -336,6 +336,8 @@ fn position_commands(from: BridgeLogicalPos, to: BridgeLogicalPos) -> Vec<Vec<Co
             at: at(),
             count: 2,
             gutter_pt: 12.0,
+            cols: Vec::new(),
+            separator: None,
         }),
         one(Command::InsertPageBreak { at: at() }),
         one(Command::InsertSectionBreak {

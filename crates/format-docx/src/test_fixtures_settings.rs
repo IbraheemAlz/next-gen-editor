@@ -1,7 +1,8 @@
 //! Issue #354 — `word/settings.xml` toggles the editor reads: a document
 //! Word saved with Track Changes on (`<w:trackRevisions/>`) and one laid
 //! out with mirrored margins (`<w:mirrorMargins/>`, Multiple pages:
-//! "Mirror margins" in Word's Page Setup). Hand-written OOXML in Word's own
+//! "Mirror margins" in Word's Page Setup), plus the bound document of issue
+//! #610 (`w:gutter`, `<w:gutterAtTop/>`). Hand-written OOXML in Word's own
 //! shape (A4, the settings children Word writes, in its order); the
 //! sources of `tools/roundtrip`'s `track_revisions.docx` /
 //! `mirror_margins.docx`, the engine-wasm pins and the
@@ -313,4 +314,49 @@ pub fn word_tabs_docx() -> Vec<u8> {
                    <w:pgMar w:top=\"1200\" w:right=\"1200\" w:bottom=\"1200\" w:left=\"1200\" \
                    w:header=\"500\" w:footer=\"500\" w:gutter=\"0\"/></w:sectPr>";
     package_with_settings(&body, sect_pr, &word_settings("", "", WORD_TABS_GRID_TWIPS))
+}
+
+/// The paragraphs of [`gutter_docx`], one per page. Short words only, so a
+/// full line ends within a word of the edge of its text area.
+pub const GUTTER_TEXTS: [&str; 3] = [
+    "One: a sheet bound along one edge needs room for the binding there, so \
+the text of a page is set in from that edge by the margin and by the gutter, \
+and only by the margin from the other one.",
+    "Two: turn the sheet and the bound edge is on the other side of the \
+text, so the page on the back is set in from the right by the margin and by \
+the gutter, and only by the margin from the left.",
+    "Three: the next sheet starts over with its bound edge on the left.",
+];
+
+/// [`gutter_docx`]'s `<w:pgMar>`: 1 in margins and a half-inch gutter on a
+/// Letter page, i.e. 6 in of text.
+pub const GUTTER_TWIPS: i32 = 720;
+pub const GUTTER_MARGIN_TWIPS: i32 = 1440;
+
+/// Issue #610 — three Letter pages with a binding gutter, as Word saves
+/// them: under `<w:mirrorMargins/>` (`mirror`) the gutter is on the inside
+/// edge — left on pages 1 and 3, right on page 2; `<w:gutterAtTop/>`
+/// (`at_top`) puts it above the text, unless the margins are mirrored.
+pub fn gutter_docx(mirror: bool, at_top: bool) -> Vec<u8> {
+    let next_page = "<w:pPr><w:pageBreakBefore/></w:pPr>";
+    let body: String = GUTTER_TEXTS
+        .iter()
+        .enumerate()
+        .map(|(i, t)| text_para(if i == 0 { "" } else { next_page }, t))
+        .collect();
+    let m = GUTTER_MARGIN_TWIPS;
+    let sect_pr = format!(
+        "<w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/>\
+         <w:pgMar w:top=\"{m}\" w:right=\"{m}\" w:bottom=\"{m}\" w:left=\"{m}\" \
+         w:header=\"720\" w:footer=\"720\" w:gutter=\"{GUTTER_TWIPS}\"/>\
+         <w:cols w:space=\"720\"/><w:docGrid w:linePitch=\"360\"/></w:sectPr>"
+    );
+    let mut toggles = String::new();
+    if mirror {
+        toggles.push_str("<w:mirrorMargins/>");
+    }
+    if at_top {
+        toggles.push_str("<w:gutterAtTop/>");
+    }
+    package_with_settings(&body, &sect_pr, &word_settings(&toggles, "", 720))
 }

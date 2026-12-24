@@ -34,6 +34,7 @@ import type {
     BridgeCellProperties,
     BridgeFontSources,
     BridgeIndent,
+    BridgeParagraphSpacing,
     BridgeSectionGeometry,
     BridgeSlotFormats,
     BridgeTabStop,
@@ -217,6 +218,12 @@ export interface EditorState {
      * when the caret has no addressable paragraph.
      */
     paragraphIndent: Accessor<BridgeIndent>;
+    /**
+     * Issue #815 — the space before / after (pt) of the paragraphs the
+     * selection reaches, as they lay out; a side is `undefined` when they
+     * differ (and before the first `SELECTION_CHANGED`).
+     */
+    paragraphSpacing: Accessor<BridgeParagraphSpacing>;
     /**
      * Issue #345 — the editing restriction the open document enforces
      * (`readOnly` / `comments` / `trackedChanges` / `forms`), or
@@ -780,6 +787,9 @@ export function createEditorState(): EditorState {
     const [tabStops, setTabStops] = createSignal<BridgeTabStop[]>([]);
     const ZERO_INDENT: BridgeIndent = { start_pt: 0, end_pt: 0, first_line_pt: 0 };
     const [paragraphIndent, setParagraphIndent] = createSignal<BridgeIndent>(ZERO_INDENT);
+    const NO_SPACING: BridgeParagraphSpacing = { before_pt: undefined, after_pt: undefined };
+    const [paragraphSpacing, setParagraphSpacing] =
+        createSignal<BridgeParagraphSpacing>(NO_SPACING);
     const [isTrackingChanges, setIsTrackingChanges] = createSignal(false);
     const [protection, setProtection] = createSignal<ProtectionMode | undefined>(undefined);
     const [paragraphBorders, setParagraphBorders] =
@@ -820,6 +830,7 @@ export function createEditorState(): EditorState {
                 setCellProperties(evt.cell_properties);
                 setTabStops(evt.tab_stops);
                 setParagraphIndent(evt.paragraph_indent ?? ZERO_INDENT);
+                setParagraphSpacing(evt.paragraph_spacing ?? NO_SPACING);
                 setIsTrackingChanges(evt.is_tracking_changes);
                 setProtection(evt.protection);
                 setParagraphBorders(evt.paragraph_borders);
@@ -911,6 +922,7 @@ export function createEditorState(): EditorState {
         cellProperties,
         tabStops,
         paragraphIndent,
+        paragraphSpacing,
         isTrackingChanges,
         protection,
         protectionRefusal: (...methods) =>
