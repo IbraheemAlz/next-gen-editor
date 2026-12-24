@@ -16,6 +16,9 @@ paths:
   - A4 cases (`a4-justified-mixed`, `editing-arabic`, `docx-round-trip`): `595 × 842`
   - Single-glyph + single-word cases (`glyph-a`, `hello-latin`, `hello-arabic`): `400 × 400`
 - `VIEWPORT=WxH` env var overrides.
+- The harness's canvas has no size in its style: the engine makes it as large as the page (A4: 596 px, 1191 at zoom 2),
+  one canvas pixel is one pixel of the picture, and the picture cuts the last, white column. Held at 595 px every A4
+  golden had lost the column in its middle (until 2026-12-24).
 
 ## Waiting for paint
 - **Never use `chrome --virtual-time-budget` alone** for capture. It does NOT wait for real network/WASM I/O — produces blank screenshots.

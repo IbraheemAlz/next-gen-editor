@@ -2946,6 +2946,7 @@ classify_variants! {
     GetChart { .. } => false,
     SetChart { .. } => true, // gen_image_command (#947)
     SetNoteNumbering { .. } => true, // gen_note_command (#1339)
+    SetCaretReading { .. } => false, // #1322 - the blind draw reaches it
     GetTableFrames { .. } => true, // gen_table_command (#1175)
     MoveTableLine { .. } => true, // gen_table_command (#1175)
     SelectTableLines { .. } => true, // gen_table_command (#1175)
@@ -3751,7 +3752,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 205;
+        const EXPECTED_VARIANT_COUNT: usize = 206;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

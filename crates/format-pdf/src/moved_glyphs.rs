@@ -36,7 +36,7 @@ use crate::{FAUX_ITALIC_SHEAR, FontObj};
 use layout::{PositionedGlyph, VisualRun};
 use rustybuzz::ttf_parser::GlyphId;
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use text_pipeline::{LoadedFont, ShapingDirection};
 
 /// A glyph the embedded program gets.
@@ -65,6 +65,8 @@ enum Room {
 pub(crate) struct MovedGlyphs {
     ids: BTreeMap<Moved, u16>,
     in_order: Vec<Moved>,
+    /// From where to where the glyphs asked about reach.
+    heights: HashMap<u16, [i16; 2]>,
     off: bool,
 }
 
@@ -114,7 +116,13 @@ pub(crate) fn code(
         Room::Wide(wide) if usual.contains(&wide) => Room::Own,
         room => room,
     };
-    if (room == Room::Own && glyph.y_offset == 0.0) || fo.moved.borrow().off {
+    let mut all = fo.moved.borrow_mut();
+    if all.off {
+        return None;
+    }
+    let hangs =
+        run.direction == ShapingDirection::Rtl && all.hangs(glyph.id, face, run.attrs.px_size);
+    if room == Room::Own && glyph.y_offset == 0.0 && !hangs {
         return None;
     }
     let by = way(run, face, [glyph.x_offset, glyph.y_offset])?;
@@ -123,7 +131,7 @@ pub(crate) fn code(
     let empty = || file.glyph_bounding_box(id).is_none();
     let as_it_is = match room {
         Room::None => by == [0, 0] && own == 0 && empty(),
-        Room::Own => by == [0, 0],
+        Room::Own => by == [0, 0] && !hangs,
         Room::Wide(_) => empty(),
     };
     if as_it_is {
@@ -134,7 +142,7 @@ pub(crate) fn code(
         room,
         reads: None,
     };
-    let id = fo.moved.borrow_mut().id_of(moved, face)?;
+    let id = all.id_of(moved, face)?;
     Some(fo.show_code(id))
 }
 
@@ -229,6 +237,18 @@ impl MovedGlyphs {
         self.in_order.clear();
     }
 
+    /// Whether PDFium takes `glyph` for a line of its own ([`reach`]) where it
+    /// stands: Amiri draws the first letter of محمد high above the line.
+    fn hangs(&mut self, glyph: u16, face: &LoadedFont, px_size: f32) -> bool {
+        let edges = self.heights.entry(glyph).or_insert_with(|| {
+            let ink = face.face_rustybuzz().glyph_bounding_box(GlyphId(glyph));
+            ink.map_or([0, 0], |ink| [ink.y_min, ink.y_max])
+        });
+        let em = face.units_per_em();
+        let tall = (f32::from(edges[1]) - f32::from(edges[0])) * px_size / f32::from(em);
+        tall > 4.5 && reach(*edges, em).is_some()
+    }
+
     fn id_of(&mut self, moved: Moved, face: &LoadedFont) -> Option<u16> {
         if self.off {
             return None;
@@ -306,7 +326,8 @@ fn least_room(units_per_em: u16) -> u16 {
 }
 
 /// PDFium ends a line between two glyphs higher than 4.5 pt when no part of the
-/// one is as high as any part of the other: a sign over a letter in a heading.
+/// one is as high as any part of the other: a sign over a letter in a heading, or
+/// a letter that the face itself draws high.
 /// So a glyph from `bottom` to `top` that is drawn above the letters gets a point
 /// down among them, one below them a point up among them, so far that the two
 /// meet. This is how high the point is (font units); `None` where it needs none.

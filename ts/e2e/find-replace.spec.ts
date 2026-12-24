@@ -466,3 +466,25 @@ test('the Headings tab lists the headings and goes to them', async ({ page }) =>
     await page.keyboard.type('Our ');
     expect((await documentText(page)).split('\n')[2]).toBe('Our Scope');
 });
+
+/* Issue #1291. */
+test('after a click on a heading one types there, the pane stays; the keys stay in the list', async ({
+    page,
+}) => {
+    await boot(page);
+    await open(page, '<h1>Introduction</h1><p>Text</p><h1>Scope</h1><p>More</p>', 'html');
+    await page.getByRole('button', { name: 'Find', exact: true }).click();
+    await page.getByRole('tab', { name: 'Headings' }).click();
+    const list = page.getByRole('list', { name: 'Headings' }).getByRole('button');
+    await list.nth(1).click();
+    /* At once: the letters wait behind the way to the heading. */
+    await page.keyboard.type('Our ');
+    await expect(list).toHaveText(['Introduction', 'Our Scope']);
+    expect(await documentText(page)).toBe('Introduction\nText\nOur Scope\nMore');
+
+    await list.nth(1).focus();
+    await page.keyboard.press('ArrowUp');
+    await page.keyboard.press('Enter');
+    await expect(list.nth(0)).toHaveAttribute('aria-current', 'location');
+    await expect(list.nth(0), 'the keys stay in the list').toBeFocused();
+});

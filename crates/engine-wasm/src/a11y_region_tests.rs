@@ -118,6 +118,7 @@ fn table(nodes: Vec<A11yNode>) -> A11yNode {
         block_index: 0,
         rows: vec![A11yRow {
             cells: vec![cell(nodes)],
+            header: false,
         }],
     })
 }

@@ -951,6 +951,11 @@ export interface EditorCommands {
      * `"You"`).
      */
     setReviewIdentity(author: string, date: string): Promise<Event>;
+    /** Issue #1322 — whether the engine says what the caret meets
+     *  (`ANNOUNCEMENT` with `spoken` parts). An engine starts without it, also
+     *  after a recovery. `passed`: forward, the letter or word gone over is
+     *  said, as on a Mac, not the one the caret then stands at. */
+    setCaretReading(on: boolean, passed: boolean): Promise<Event>;
     /** Issue #85 — `Command::Snapshot`: the versioned engine snapshot
      *  (`engine::snapshot` envelope: document + styles + stories + undo
      *  window + selection + layout config). Read-only; resolves with the
@@ -1751,6 +1756,7 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
             dispatch({ type: 'TOGGLE_TRACK_CHANGES', enabled }),
         setReviewIdentity: (author, date) =>
             dispatch({ type: 'SET_REVIEW_IDENTITY', author, date }),
+        setCaretReading: (on, passed) => dispatch({ type: 'SET_CARET_READING', on, passed }),
         snapshot: () => dispatch({ type: 'SNAPSHOT', seq: undefined }),
         /* Issue #304 — `revision_id` is omitted, never `undefined`, when
            absent (`exactOptionalPropertyTypes`). */
