@@ -24,6 +24,7 @@ const ALL_KINDS: ExportNoteKind[] = [
     'TextFontMissing',
     'TextNotDrawable',
     'TextNotPlaceable',
+    'TransparencyFlattened',
     'PictureWithoutAltText',
     'WrittenUnpacked',
 ];

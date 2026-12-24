@@ -58,6 +58,9 @@ fn classify(w: &PdfWarning) -> (ExportNoteKind, u32, Option<&'static str>) {
         PdfWarning::NonFiniteGeometry { count } => {
             (ExportNoteKind::TextNotPlaceable, clamp(*count), None)
         }
+        PdfWarning::TransparencyFlattened { count } => {
+            (ExportNoteKind::TransparencyFlattened, clamp(*count), None)
+        }
         PdfWarning::FigureWithoutAlt { .. } => (ExportNoteKind::PictureWithoutAltText, 1, None),
         PdfWarning::ObjectStreamsSkipped { .. } => (ExportNoteKind::WrittenUnpacked, 1, None),
     }

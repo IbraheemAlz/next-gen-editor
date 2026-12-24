@@ -11,7 +11,7 @@
 
 use std::collections::HashSet;
 
-use crate::toc::{HeadingLevels, entry_text};
+use crate::toc::{HeadingLevels, entry_text_at};
 use crate::{
     BlockPath, BodyFragment, DocumentTree, Paragraph, visit_rendered_paragraphs, xml_attr,
 };
@@ -25,7 +25,7 @@ pub struct OutlineHeading {
     pub path: BlockPath,
     /// 1-based level (`Heading 1` = 1).
     pub level: u8,
-    /// The heading's text on one line ([`entry_text`]); never empty.
+    /// The heading's text on one line ([`entry_text_at`]); never empty.
     pub text: String,
     /// The number a numbered heading shows (`2.1`).
     pub number: Option<String>,
@@ -85,17 +85,19 @@ impl DocumentTree {
     /// A heading without text is skipped, as in Word's navigation pane.
     pub fn headings(&self) -> Vec<OutlineHeading> {
         let levels = HeadingLevels::of(self);
+        let hidden = self.hidden_text();
         let mut out = Vec::new();
         visit_rendered_paragraphs(self.blocks.iter(), &mut Vec::new(), 0, &mut |steps, p| {
             let Some(level) = levels.level(p) else { return };
-            let text = entry_text(p);
+            let path = BlockPath {
+                steps: steps.to_vec(),
+            };
+            let text = entry_text_at(self, &path, p, &hidden);
             if text.is_empty() {
                 return;
             }
             out.push(OutlineHeading {
-                path: BlockPath {
-                    steps: steps.to_vec(),
-                },
+                path,
                 level,
                 text,
                 number: p.resolved_marker.clone().filter(|m| !m.is_empty()),

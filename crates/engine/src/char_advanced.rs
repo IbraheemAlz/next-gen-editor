@@ -52,6 +52,19 @@ impl CharAdvanced {
         }
     }
 
+    /// What these values set beyond a style that gives `given`: a value the
+    /// style gives too is not the run's own.
+    pub(crate) fn beyond(self, given: Self) -> Self {
+        fn own<T: PartialEq>(value: Option<T>, given: Option<T>) -> Option<T> {
+            if value == given { None } else { value }
+        }
+        Self {
+            spacing_twips: own(self.spacing_twips, given.spacing_twips),
+            scale_pct: own(self.scale_pct, given.scale_pct),
+            position_half_pt: own(self.position_half_pt, given.position_half_pt),
+        }
+    }
+
     /// Each value inside what Word accepts.
     pub fn clamped(self) -> Self {
         let max = MAX_CHAR_OFFSET_PT as i32;

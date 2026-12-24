@@ -286,8 +286,7 @@ fn a_hidden_picture_takes_no_room() {
         width_px: 50.0,
         height_px: 80.0,
         kind: InlineObjectInfoKind::Image {
-            rel_id: rel.into(),
-            frame: None,
+            picture: crate::InlinePicture::Media(rel.into()),
         },
     };
     let objects = [picture(1, "hidden"), picture(5, "shown")];
@@ -299,7 +298,10 @@ fn a_hidden_picture_takes_no_room() {
         .runs
         .iter()
         .flat_map(|r| &r.glyphs)
-        .filter_map(|g| g.inline_image_rel_id.as_deref())
+        .filter_map(|g| match &g.inline_picture {
+            Some(crate::InlinePicture::Media(key)) => Some(key.as_str()),
+            _ => None,
+        })
         .collect();
     assert_eq!(drawn, ["shown"]);
 }

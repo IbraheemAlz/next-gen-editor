@@ -30,7 +30,7 @@ use std::collections::HashSet;
 use crate::fields::FieldInstruction;
 use crate::link_style::link_look_of;
 use crate::outline::is_hidden_bookmark;
-use crate::toc::{entry_text, is_toc_bookmark};
+use crate::toc::{entry_text_at, is_toc_bookmark};
 use crate::tracked::{subtract, union};
 use crate::{
     Block, BlockPath, Bookmark, DocumentTree, Field, Hyperlink, InlineKind, LinkStyle, LogicalPos,
@@ -844,7 +844,8 @@ impl DocumentTree {
     /// The text that names the place at `at` to a reader: its paragraph's, on
     /// one line.
     pub fn place_title(&self, at: &LogicalPos) -> Option<String> {
-        let text = entry_text(self.paragraph_at_path(&at.path)?);
+        let p = self.paragraph_at_path(&at.path)?;
+        let text = entry_text_at(self, &at.path, p, &self.hidden_text());
         (!text.is_empty()).then_some(text)
     }
 

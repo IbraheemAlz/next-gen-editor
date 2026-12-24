@@ -584,7 +584,11 @@ fn build_table_box(
             if !matches!(cell.props.v_merge, engine::VMergeRole::Continue) {
                 for b in &cell.blocks {
                     let mut lb = build_layout_block(b, doc, fonts, content_w, para_texts, next_id);
-                    cy = layout::join_stacked(&mut content_blocks, &mut lb, cy);
+                    cy = layout::join_stacked(
+                        LayoutBlock::last_shown(&mut content_blocks),
+                        &mut lb,
+                        cy,
+                    );
                     let mut origin = lb.origin();
                     origin.x = pad_l + lb.placement_dx();
                     origin.y = cy + pad_t;

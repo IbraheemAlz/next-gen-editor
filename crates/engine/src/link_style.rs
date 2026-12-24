@@ -85,7 +85,10 @@ impl LinkStyle {
             font_bindings: _,
             color_theme,
             lang: _,
+            vanish: _,
+            advanced,
         } = &self.run;
+        out.advanced = out.advanced.beyond(*advanced);
         drop_given!(
             font_size,
             font_size_cs,
@@ -106,6 +109,7 @@ impl LinkStyle {
             grab_bag,
             font_bindings,
             lang,
+            vanish,
         );
         /* `w:val` and the theme reference are ONE colour. */
         if (color.is_some() || color_theme.is_some())

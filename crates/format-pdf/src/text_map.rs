@@ -350,7 +350,7 @@ pub(crate) fn text_not_drawn(
     stand_in: Option<u16>,
 ) -> bool {
     let missing = run.glyphs[c.glyphs.clone()].iter().any(|g| {
-        let own_ink = g.float.is_none() && g.inline_image_rel_id.is_none() && g.leader.is_none();
+        let own_ink = g.float.is_none() && g.inline_picture.is_none() && g.leader.is_none();
         own_ink && !g.synthetic && (g.id == 0 || Some(g.id) == stand_in)
     });
     missing

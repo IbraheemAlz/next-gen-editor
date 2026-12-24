@@ -27,10 +27,10 @@ function characters(n: number, one: string, many: string): string {
     return `${n} ${plural(n, 'character', 'characters')} ${plural(n, one, many)}`;
 }
 
-/** What a kind is about: something missing from the pages (a picture or
- *  text), a complete file with an accessibility gap, or a file that shows
- *  everything (nothing to tell the user). */
-type NoteClass = 'picture' | 'text' | 'accessibility' | 'complete';
+/** What a kind is about: something missing from the pages (a picture, text,
+ *  what a see-through shape covers), a complete file with an accessibility
+ *  gap, or a file that shows everything (nothing to tell the user). */
+type NoteClass = 'picture' | 'text' | 'drawing' | 'accessibility' | 'complete';
 
 interface NoteCopy {
     about: NoteClass;
@@ -87,6 +87,13 @@ const COPY: Record<ExportNoteKind, NoteCopy> = {
         about: 'text',
         line: (n) => `${characters(n.count, 'has', 'have')} no usable position on the page.`,
     },
+    TransparencyFlattened: {
+        about: 'drawing',
+        line: (n) =>
+            n.count === 1
+                ? '1 see-through fill or line is solid, so what lies under it does not show.'
+                : `${n.count} see-through fills or lines are solid, so what lies under them does not show.`,
+    },
     PictureWithoutAltText: {
         about: 'accessibility',
         line: (n) =>
@@ -107,7 +114,7 @@ export function describeExportNote(n: ExportNote): string {
 /** Whether the note is about something the pages do not show. */
 export function isMissingFromExport(n: ExportNote): boolean {
     const about = COPY[n.kind].about;
-    return n.count > 0 && (about === 'picture' || about === 'text');
+    return n.count > 0 && (about === 'picture' || about === 'text' || about === 'drawing');
 }
 
 const PICTURE_ACTION =
@@ -116,6 +123,9 @@ const PICTURE_ACTION =
 const TEXT_ACTION =
     'Try another font for that text, or save the document as a Word file and ' +
     'print it from an application that has the font.';
+
+const DRAWING_ACTION =
+    'This kind of PDF has no transparency. Export as PDF or PDF/A-2u to keep it.';
 
 /**
  * The notice an export report warrants; `[]` for a complete PDF. ONE
@@ -146,7 +156,9 @@ export function exportNotices(notes: readonly ExportNote[]): RecoveryNotice[] {
             lines: told.map(describeExportNote),
             action: missing.some((n) => COPY[n.kind].about === 'picture')
                 ? PICTURE_ACTION
-                : TEXT_ACTION,
+                : missing.some((n) => COPY[n.kind].about === 'text')
+                  ? TEXT_ACTION
+                  : DRAWING_ACTION,
         },
     ];
 }

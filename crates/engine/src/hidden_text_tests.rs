@@ -483,7 +483,7 @@ fn text_typed_beside_hidden_text_shows_in_the_formatting_of_the_visible_text() {
     let mut d = doc(vec![p]);
     let typed = |d: &DocumentTree, at: u32| {
         let p = d.paragraph_at_path(&BlockPath::top(0)).unwrap();
-        d.hidden_text().typing_style(p, at)
+        d.hidden_text().typing_style(p, at, &[])
     };
     // Both ends of the hidden run are the place after the bold `B`.
     assert_eq!((typed(&d, 2), typed(&d, 8)), (bold.clone(), bold.clone()));
@@ -521,7 +521,7 @@ fn text_typed_under_a_style_that_hides_says_that_it_shows() {
         .insert("Notes".into(), style("Notes", None, off(true)));
     let mut p = runs(&[(SECRET, false)]);
     p.style_id = Some("Notes".into());
-    assert_eq!(d.hidden_text().typing_style(&p, 6), off(false));
+    assert_eq!(d.hidden_text().typing_style(&p, 6, &[]), off(false));
     // A character style is folded into its run: the run keeps naming it.
     let mut p = runs(&[(SECRET, true)]);
     p.spans[0].style.char_style = Some("Hush".into());
@@ -529,7 +529,7 @@ fn text_typed_under_a_style_that_hides_says_that_it_shows() {
     mark.bold = Some(true);
     p.mark_style = Some(Box::new(mark.clone()));
     mark.vanish = Some(false);
-    assert_eq!(d.hidden_text().typing_style(&p, 6), mark);
+    assert_eq!(d.hidden_text().typing_style(&p, 6, &[]), mark);
 }
 
 #[test]

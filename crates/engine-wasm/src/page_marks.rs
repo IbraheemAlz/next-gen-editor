@@ -89,6 +89,7 @@ fn letters(w: &Watermark, fonts: &FontStack, key: &mut impl Hasher) -> Option<(V
         caps_transform: false,
         baseline_shift_px: 0.0,
         cs: None,
+        fx: Default::default(),
     }];
     let base_direction = match text_pipeline::first_strong_direction(&w.text) {
         Some(ShapingDirection::Rtl) => ShapingDirection::Rtl,

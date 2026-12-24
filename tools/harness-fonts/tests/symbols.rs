@@ -63,6 +63,7 @@ fn glyphs_at(fonts: &FontStack, text: &str, at: usize) -> Vec<(u16, f32)> {
             caps_transform: false,
             baseline_shift_px: 0.0,
             cs: None,
+            fx: Default::default(),
         }],
         base_direction: ShapingDirection::Ltr,
         max_width: 10_000.0,

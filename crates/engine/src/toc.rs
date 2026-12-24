@@ -35,7 +35,7 @@
 //! lets the layout post-pass compare page vectors across rounds.
 
 use crate::{
-    Block, DocumentTree, Field, FieldSpan, HiddenText, Hyperlink, Indent, LogicalPos,
+    Block, BlockPath, DocumentTree, Field, FieldSpan, HiddenText, Hyperlink, Indent, LogicalPos,
     ParaProperties, Paragraph, PathStep, Spacing, TabKind, TabLeader, TabStop, TocSwitches,
     TypedField,
 };
@@ -183,6 +183,17 @@ impl<'d> HeadingLevels<'d> {
 /// what its heading hides.
 pub fn entry_text(p: &Paragraph, hidden: &HiddenText<'_>) -> String {
     entry_text_of(&hidden.visible(p).text)
+}
+
+/// [`entry_text`] of the paragraph `p` at `path` of `doc`, the tree `hidden`
+/// is of: a table style may hide the text of a cell.
+pub(crate) fn entry_text_at(
+    doc: &DocumentTree,
+    path: &BlockPath,
+    p: &Paragraph,
+    hidden: &HiddenText<'_>,
+) -> String {
+    entry_text_of(&hidden.visible_at(doc, path, p).text)
 }
 
 /// [`entry_text`] over a slice of a paragraph's text.

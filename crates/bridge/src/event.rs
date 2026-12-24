@@ -1469,6 +1469,10 @@ pub enum ExportNoteKind {
     TextNotDrawable,
     /// Glyphs without a usable position or size (issue #681).
     TextNotPlaceable,
+    /// See-through fills or lines of drawings (issue #856), written opaque
+    /// because this kind of PDF allows no transparency (PDF/A-1b, PDF/X-3):
+    /// what lies under them does not show.
+    TransparencyFlattened,
     /// PDF/UA: a picture without alternative text in the document - the
     /// file says only "Image" there (issue #711).
     PictureWithoutAltText,

@@ -1155,6 +1155,7 @@ fn push_formula(cmds: &mut Vec<DisplayCmd>, math: &layout::math::MathBox, x: f64
                 .collect(),
             faux_bold: run.faux_bold,
             faux_italic: run.faux_italic,
+            x_scale: 1.0,
             bg_color: None,
             overlaps: true,
         }));
