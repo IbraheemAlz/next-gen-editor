@@ -147,7 +147,9 @@ pub fn row_exceptions_docx() -> Vec<u8> {
     let table = |more: &str| {
         format!(
             r#"<w:tbl><w:tblPr>{more}<w:tblBorders>{borders}</w:tblBorders><w:tblLayout w:type="fixed"/>{MARGINS}</w:tblPr><w:tblGrid>{}</w:tblGrid>{rows}</w:tbl><w:p/>"#,
-            COLUMNS.map(|w| format!(r#"<w:gridCol w:w="{w}"/>"#)).concat()
+            COLUMNS
+                .map(|w| format!(r#"<w:gridCol w:w="{w}"/>"#))
+                .concat()
         )
     };
     docx_with_body(&[table(""), table("<w:bidiVisual/>")].concat())

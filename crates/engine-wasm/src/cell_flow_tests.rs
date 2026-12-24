@@ -50,6 +50,15 @@ fn width_of(cell: &TableCellBox) -> f32 {
 }
 
 const FIXED: &str = r#"<w:tblLayout w:type="fixed"/>"#;
+const FILLER: &str = "<w:p><w:r><w:t>line</w:t></w:r></w:p>";
+
+/// How many of [`FILLER`] leave about `room` points of a page's 698.
+fn lines_before(room: f32) -> usize {
+    let e = open(&FILLER.repeat(3));
+    let (pages, ..) = e.build_pages(1.0, false, None).expect("layout");
+    let step = pages[0].blocks[1].origin().y - pages[0].blocks[0].origin().y;
+    ((698.0 - room) / step).floor() as usize
+}
 
 /// A row grows until the lines of its turned text stand side by side in the
 /// column: a wide one takes several, a narrow one the whole text in one.
@@ -255,13 +264,12 @@ fn fitted_text_is_as_wide_as_its_cell() {
 fn turned_text_is_not_cut_by_a_page_break() {
     let up = r#"<w:textDirection w:val="btLr"/>"#;
     let long = "words of an upright cell that go on for many lines ".repeat(12);
-    let filler = "<w:p><w:r><w:t>line</w:t></w:r></w:p>";
     /* The pieces of the row: its page, its height, its turned cell. */
     let pieces = |turned: &str, before: usize| {
         let row = row("", &format!("{}{}", cell(up, turned), cell("", &long)));
         let e = open(&format!(
             r#"{}<w:tbl><w:tblPr>{FIXED}{PLAIN}</w:tblPr><w:tblGrid><w:gridCol w:w="400"/><w:gridCol w:w="2000"/></w:tblGrid>{row}</w:tbl><w:p/>"#,
-            filler.repeat(before)
+            FILLER.repeat(before)
         ));
         let (pages, ..) = e.build_pages(1.0, false, None).expect("layout");
         let rows = pages.iter().enumerate().flat_map(|(i, page)| {
@@ -273,13 +281,6 @@ fn turned_text_is_not_cut_by_a_page_break() {
     let whole = pieces("Turned", 0);
     assert_eq!(whole.len(), 1, "it fits on the first page");
     let height = whole[0].1.size.height;
-    let step = {
-        let e = open(&filler.repeat(3));
-        let (pages, ..) = e.build_pages(1.0, false, None).expect("layout");
-        pages[0].blocks[1].origin().y - pages[0].blocks[0].origin().y
-    };
-    /* 698 pt of text area: leave room for about `room` points. */
-    let lines_before = |room: f32| ((698.0 - room) / step).floor() as usize;
 
     let cut = pieces("Turned", lines_before(height / 2.0));
     assert_eq!(
@@ -296,6 +297,52 @@ fn turned_text_is_not_cut_by_a_page_break() {
     let moved = pieces(sentence, lines_before(height / 2.0));
     assert_eq!(moved.iter().map(|(page, _)| *page).collect::<Vec<_>>(), [1]);
     assert_eq!(lines(&moved[0].1.cells[0]), 1);
+}
+
+/// A footnote referred to from turned text stands on the page of that text,
+/// and the lines of the cell beside it make room for it.
+#[test]
+fn a_note_of_turned_text_stands_on_its_page() {
+    use super::cell_note_tests::{caret_at, in_cell, insert};
+    let up = r#"<w:textDirection w:val="btLr"/>"#;
+    let long = "words of an upright cell that go on for many lines ".repeat(12);
+    let row = row("", &format!("{}{}", cell(up, "Turned"), cell("", &long)));
+    let before = lines_before(150.0);
+    let mut e = open(&format!(
+        r#"{}<w:tbl><w:tblPr>{FIXED}{PLAIN}</w:tblPr><w:tblGrid><w:gridCol w:w="400"/><w:gridCol w:w="2000"/></w:tblGrid>{row}</w:tbl><w:p/>"#,
+        FILLER.repeat(before)
+    ));
+    /* The upright lines on each page, and the page of the turned cell. */
+    let parts = |e: &Engine| {
+        let (pages, _, _, info) = e.build_pages(1.0, false, None).expect("layout");
+        assert!(info.degradations.is_empty(), "{:?}", info.degradations);
+        let of_page = |p: &PageBox| {
+            let rows = p.blocks.iter().filter_map(LayoutBlock::as_table);
+            let row = rows.flat_map(|t| &t.rows).next()?;
+            let notes = p.footnotes.entries.len();
+            Some((lines(&row.cells[0]), lines(&row.cells[1]), notes))
+        };
+        pages.iter().map(of_page).collect::<Vec<_>>()
+    };
+    let plain = parts(&e);
+    let (turned, upright, notes) = plain[0].expect("the row begins on the first page");
+    assert_eq!((turned, notes), (1, 0), "{plain:?}");
+    let block = before as u32;
+    caret_at(&mut e, &in_cell(&[(block, 0, 0)], 3));
+    insert(&mut e, engine::NoteKind::Footnote, "What it says.");
+    let noted = parts(&e);
+    let (turned, fewer, notes) = noted[0].expect("the row still begins there");
+    assert_eq!((turned, notes), (1, 1), "{noted:?}");
+    assert!(
+        fewer < upright,
+        "{fewer} of {upright} lines beside the note"
+    );
+    let (_, rest, notes) = noted[1].expect("the row goes on");
+    assert_eq!((fewer + rest, notes), (lines_of(&plain), 0));
+}
+
+fn lines_of(parts: &[Option<(usize, usize, usize)>]) -> usize {
+    parts.iter().flatten().map(|part| part.1).sum()
 }
 
 /// The text of a PDF reads whichever way its lines run.
