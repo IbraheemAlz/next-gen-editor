@@ -15,13 +15,8 @@
  * Validates the entire ins/del/rPrChange parser path — before this,
  * the only coverage was the `.docx` round-trip byte-diff harness.
  */
-import { createEffect, For, Show, useContext, type Component } from 'solid-js';
-import {
-    createEditorCommands,
-    createEditorState,
-    useDebugSurfaces,
-    useEngine,
-} from '@nge/core';
+import { createEffect, For, on, Show, useContext, type Component } from 'solid-js';
+import { createEditorCommands, createEditorState, useEngine } from '@nge/core';
 import { holdPlace } from './cardFocus';
 import { cardTone, changeCards, type ChangeCard } from './changeCards';
 import { createDocumentRows, createKeptList, createRowsInFlight } from './documentRows';
@@ -31,7 +26,7 @@ import { protectionGate } from './protectionGate';
 import { reviewDate } from './reviewDate';
 import { authorName } from './reviewer';
 import { ListsShown, reviewPaneFor } from './reviewPane';
-import { locationLabel, storyLabel } from './revisionLocation';
+import { placeLabel, storyLabel } from './revisionLocation';
 import './TrackChangesSidebar.css';
 
 export interface TrackChangesSidebarProps {
@@ -41,18 +36,22 @@ export interface TrackChangesSidebarProps {
 
 export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) => {
     const engine = useEngine();
-    /* Blocks and bytes: nothing a writer reads. */
-    const debugSurfaces = useDebugSurfaces();
     const cmd = createEditorCommands();
     /* Issue #449 - accepting / rejecting a revision is refused by every
        protection mode (the "Accept all" / "Reject all" buttons of
        ReviewControls lock for the same reason). */
     const state = createEditorState();
     const revisionGate = protectionGate(state, 'resolveSelectedChanges');
-    const { rows, error, refresh } = createDocumentRows(
+    const { rows, error, refresh, askSoon } = createDocumentRows(
         engine,
         'revisionsSnapshot',
         useContext(ListsShown),
+    );
+    /* Issue #1206 - a change says its page once that is laid out, and has
+       another one where the view leaves out what stands in front of it. */
+    const pages = () => [state.pageCount()?.laid, state.markupView()];
+    createEffect(
+        on(pages, () => rows()?.some((r) => r.story === undefined) && askSoon(), { defer: true }),
     );
     const cards = createKeptList(() => {
         const known = rows();
@@ -147,8 +146,8 @@ export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) 
                                                 <span class="nge-tc__story">{label()}</span>
                                             )}
                                         </Show>
-                                        <Show when={debugSurfaces}>
-                                            <span class="nge-tc__loc">{locationLabel(card.first)}</span>
+                                        <Show when={placeLabel(card.first)}>
+                                            {(place) => <span class="nge-tc__place">{place()}</span>}
                                         </Show>
                                     </span>
                                 </button>

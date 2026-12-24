@@ -83,6 +83,8 @@ mod caret_reading;
 /// Issue #256 — a page break in a table cell does nothing.
 mod cell_breaks;
 mod change_bars;
+/// Issue #1206 — the page a tracked change is on.
+mod change_pages;
 /// Issue #1337 — which notes, headers and footers an edit changed.
 mod changed_stories;
 mod chart;
@@ -2406,9 +2408,10 @@ impl Engine {
     /// end_offset)` byte range with the revision's kind (`Insert` /
     /// `Delete`), author, and date. The TS shell uses this to render
     /// hover tooltips over revision-marked text in the canvas.
-    pub fn revisions_snapshot(&self) -> Result<JsValue, JsValue> {
+    pub fn revisions_snapshot(&mut self) -> Result<JsValue, JsValue> {
         let doc = self.undo.current();
-        let rows = revision_rows_as(doc, &|| self.painted_note_markers(doc));
+        let mut rows = revision_rows_as(doc, &|| self.painted_note_markers(doc));
+        self.say_pages(&mut rows);
         serde_wasm_bindgen::to_value(&rows)
             .map_err(|e| JsValue::from_str(&format!("encode revisions: {e}")))
     }
@@ -2592,6 +2595,9 @@ struct RevisionOut {
     /// Which formatting it changed (`engine::LOOKS`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     look: Vec<&'static str>,
+    /// Issue #1206 — the page it begins on ([`Engine::say_pages`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    page: Option<u32>,
 }
 
 fn is_zero_u32(v: &u32) -> bool {
@@ -2691,6 +2697,7 @@ fn revision_rows_as(doc: &DocumentTree, notes: engine::NoteLabels) -> Vec<Revisi
                 text: words.text,
                 holds: words.holds,
                 look: words.look,
+                page: None,
             })
         })
         .collect()
@@ -12551,7 +12558,7 @@ impl Engine {
                 look,
                 story,
             } => self.do_set_shape_look(path, at, look, &story),
-            Command::SetSelection { range, caret } => self.do_set_selection(range, caret),
+            Command::SetSelection { range, caret } => self.go_to_selection(range, caret),
             Command::ExtendSelection { to, .. } => self.do_extend_selection(to),
             Command::SelectAll => self.do_select_all(),
             Command::MoveCaret {
@@ -18331,6 +18338,17 @@ impl Engine {
         self.caret_affinity = CaretAffinity::default();
         self.store_selection(anchor, caret, None);
         self.selection_changed()
+    }
+
+    /// `Command::SetSelection`. The caret may be on a page nobody has laid out
+    /// yet: its line is there when the reply says where it is (issue #1282).
+    fn go_to_selection(&mut self, range: BridgeLogicalRange, caret: BridgeLogicalPos) -> Event {
+        let laid_out = self.lazy_layout.min_target_y;
+        let reply = self.do_set_selection(range, caret);
+        match self.selection.as_ref().map(|s| s.caret.clone()) {
+            Some(caret) => self.arrived(&caret, laid_out, reply),
+            None => reply,
+        }
     }
 
     /// `Command::ExtendSelection` — keep the anchor, move the caret to `to`.

@@ -373,6 +373,13 @@ export interface EngineClientLike {
      */
     savedAsDownload?(): void;
     setSessionAside?(): Promise<SessionAside | undefined>;
+    /**
+     * Issue #1258 - optional: what the document in the window is called from
+     * here on (`undefined`: it has no name). The client keeps it with the
+     * session: `RecoveryReport.documentName` says it where the document comes
+     * back, `PreviousSessionInfo.documentName` where it is offered.
+     */
+    nameDocument?(name: string | undefined): void;
     restartInPlace?(): Promise<void>;
     prepareCarryOver?(): Promise<void>;
     /**
@@ -442,6 +449,8 @@ export interface PreviousSessionInfo {
     /** Issue #1156 - the first words of its document (60 characters at most);
      *  '' = it has no text. Absent when an older version kept it. */
     firstWords?: string;
+    /** Issue #1258 - what the document is called, when it has a name. */
+    documentName?: string;
     /** Issue #653 - how many sessions nobody had decided on were given up for
      *  this one: only the latest are kept. */
     gaveWay?: number;
@@ -538,6 +547,9 @@ export interface RecoveryReport {
         | 'page-reload'
         | 'session-restore'
         | 'session-kept';
+    /** Issue #1258 - what the document is called (`nameDocument`), also where
+     *  the page that brings it back has never seen it. */
+    documentName?: string | undefined;
 }
 
 /** Which formatting a tracked change is about, as `engine::LOOKS` lists it
@@ -643,6 +655,10 @@ export interface RevisionSnapshot {
      *  body, 1 = a top-level table's cell or row, 2 = a table nested in a
      *  cell, …). */
     depth?: number;
+    /** Issue #1206 — the page it begins on, counted as the status bar counts
+     *  (the first is 1). Absent for a change outside the body and on a page
+     *  that is not laid out yet. */
+    page?: number;
     /** Issue #368 — the story the change is in when it is not the body:
      *  `block`, `start`, `end` and `path` are rooted in it. */
     story?: RevisionStory;

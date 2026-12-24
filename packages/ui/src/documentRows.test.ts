@@ -161,6 +161,24 @@ describe('when the rows are asked for', () => {
         expect(r.asked).toHaveLength(1);
     });
 
+    it('soon after something else they tell of, if anybody sees them', async () => {
+        const [shown, show] = createSignal(true);
+        const r = rig(shown);
+        r.asked[0]!.answer([row(1)]);
+        await rest();
+        r.list.askSoon();
+        r.list.askSoon();
+        expect(r.asked, 'it may be followed by more').toHaveLength(1);
+        await rest();
+        expect(r.asked).toHaveLength(2);
+        r.asked[1]!.answer([row(1)]);
+        await rest();
+        show(false);
+        r.list.askSoon();
+        await rest();
+        expect(r.asked).toHaveLength(2);
+    });
+
     it('says from the edit to the answer that they are old', async () => {
         const r = rig();
         r.asked[0]!.answer([]);

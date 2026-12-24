@@ -31,6 +31,8 @@ export interface DocumentRows<T> {
     /** Ask now, after a command of the pane's own; settles when the rows are
      *  the ones it left. */
     refresh(): Promise<void>;
+    /** Something else the rows tell of has changed: ask as after an edit. */
+    askSoon(): void;
     /** Whether they are being asked for, or will be: the document was edited
      *  since. */
     stale(): boolean;
@@ -82,6 +84,11 @@ export function createDocumentRows<K extends keyof Snapshots>(
         return next;
     };
 
+    const askSoon = () => {
+        rest();
+        if (shown()) settling = setTimeout(() => void refresh(), SETTLE_MS);
+    };
+
     let revision: number | undefined;
     onCleanup(
         engine.subscribe((evt) => {
@@ -97,9 +104,8 @@ export function createDocumentRows<K extends keyof Snapshots>(
             const now = revisionOf(evt);
             if (now === undefined || now === revision) return;
             revision = now;
-            rest();
-            if (shown()) settling = setTimeout(() => void refresh(), SETTLE_MS);
-            else setRows(undefined);
+            askSoon();
+            if (!shown()) setRows(undefined);
         }),
     );
     onCleanup(rest);
@@ -107,7 +113,7 @@ export function createDocumentRows<K extends keyof Snapshots>(
         if (shown()) void refresh();
     });
     const stale = () => settling !== undefined || asking !== undefined;
-    return { rows, error, refresh, stale };
+    return { rows, error, refresh, askSoon, stale };
 }
 
 /** `list` with one object per `id` for as long as the id is in it: a `<For>`
