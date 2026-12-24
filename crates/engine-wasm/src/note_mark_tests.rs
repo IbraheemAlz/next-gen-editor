@@ -215,14 +215,29 @@ fn run_around(docx: &[u8], part: &str, inner: &str) -> String {
     xml[from..from + len].to_owned()
 }
 
-/// Typed "m", a raised "2", the button off again, " end here", a note: text
-/// typed with the button off says that it stands on the line. Its mark must
-/// not say so too, or Word shows a plain "1" there.
+/// A note behind text whose style raises it and that a person put back on the
+/// line: that text says so, its mark must not, or Word shows a plain "1" there.
+/// Behind text that nothing raises (typed "m", a raised "2", the button off
+/// again, " end here") the button leaves nothing to say (issue #1199).
 #[test]
 fn a_mark_behind_text_with_superscript_switched_off_is_raised_in_the_file() {
-    for (kind, part) in KINDS.into_iter().zip(["footnote", "endnote"]) {
-        let mut e = at_scale_1(DocumentTree::from_text(""));
+    let raising = "</w:pPr><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr></w:style>\
+                   <w:style w:type=\"paragraph\" w:styleId=\"Last\">\
+                   <w:name w:val=\"Last\"/><w:pPr>";
+    let empty = notes_docx("<w:p/><w:sectPr/>", "", "", raising, "");
+    let raising = || format_docx::read_docx(&empty).expect("read").document;
+    let plain = || DocumentTree::from_text("");
+    let kinds = || KINDS.into_iter().zip(["footnote", "endnote"]);
+    let on_the_line = Some(engine::VertAlign::Baseline);
+    let cases = kinds()
+        .map(|kind| (kind, plain(), None))
+        .chain(kinds().map(|kind| (kind, raising(), on_the_line)));
+    for ((kind, part), doc, says) in cases {
+        let mut e = at_scale_1(doc);
         caret_at(&mut e, &bpos_top(0, 0));
+        if says.is_some() {
+            superscript_button(&mut e);
+        }
         typed(&mut e, "m");
         superscript_button(&mut e);
         typed(&mut e, "2");
@@ -232,7 +247,7 @@ fn a_mark_behind_text_with_superscript_switched_off_is_raised_in_the_file() {
         let doc = e.undo.current();
         let p = doc.paragraph_at_path(&EngineBlockPath::top(0));
         let before = p.expect("the text").style_at(5);
-        assert_eq!(before.vert_align, Some(engine::VertAlign::Baseline));
+        assert_eq!(before.vert_align, says);
 
         let Event::DocumentSaved { bytes, .. } = ok(&mut e, Command::SaveDocx) else {
             panic!("a saved file");

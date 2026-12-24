@@ -8,7 +8,7 @@ use crate::html::{
 use crate::html_note::CopiedNote;
 use crate::html_object::ObjectWriter;
 use crate::{
-    Block, BlockPath, DocumentTree, FieldSource, InlineKind, InlineObject, LogicalPos, NoteAnchor,
+    Block, BlockPath, DocumentTree, Field, InlineKind, InlineObject, LogicalPos, NoteAnchor,
     NoteKind, Paragraph, ReviewStamp, RevisionKind, SpanStyle,
 };
 
@@ -19,7 +19,7 @@ impl ObjectWriter for NoObjects {
         None
     }
 
-    fn form(&self, _: &FieldSource) -> Option<Vec<u8>> {
+    fn form(&self, _: &Field) -> Option<Vec<u8>> {
         None
     }
 

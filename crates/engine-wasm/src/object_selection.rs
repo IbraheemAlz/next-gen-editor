@@ -171,7 +171,10 @@ impl Engine {
             }
             _ => None,
         };
-        let left = entered.is_some() || selected.as_ref().is_some_and(goes_behind);
+        /* Issue #1305 — Enter on a shape is about the shape: it gets a text. */
+        let stays = matches!(cmd, Command::SplitParagraph { at: None })
+            && self.selected_empty_shape().is_some();
+        let left = entered.is_some() || !stays && selected.as_ref().is_some_and(goes_behind);
         if left && entered.is_none() {
             self.selection = selected.clone().map(behind);
         }

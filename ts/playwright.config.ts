@@ -74,6 +74,10 @@ const upWhen = (says: RegExp, url: string) =>
 
 export default defineConfig({
     testDir: './e2e',
+    /* A book of 300 pages has the time of an hour's typing: its ten tests take
+     * about 20 minutes, as long as all others together. `PW_BOOK=1 pnpm exec
+     * playwright test book-` runs them. */
+    testIgnore: process.env.PW_BOOK ? [] : /\/book-[a-z]+\.spec\.ts$/,
     timeout: 30_000,
     /* A machine many checkouts share answers late, not wrongly: a run on one
      * may wait longer for what a test expects (`E2E_EXPECT_TIMEOUT`, in ms). */

@@ -135,8 +135,9 @@ fn every_character_is_drawn_in_the_font_of_its_slot() {
     );
 }
 
-/// Recorded with this issue.
-const PINNED_MIXED_SLOTS: u64 = 0x1ab2_3119_7ab6_c469;
+/// Recorded with this issue; #912 / #1232 moved it (no kerning the file does
+/// not ask for, no height from the paragraph mark).
+const PINNED_MIXED_SLOTS: u64 = 0x71fb_e14a_bbac_659b;
 
 /// A run that names one font is what it was, however it spells that.
 #[test]

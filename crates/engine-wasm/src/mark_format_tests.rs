@@ -3,10 +3,9 @@
 //! Word's pilcrow is part of a selection that runs past the paragraph's
 //! last character, and of Select All, a triple-click paragraph selection
 //! and a cell selection; character formatting then applies to the mark
-//! too. The mark's face sizes the paragraph's LAST line (issues #463 /
-//! #475, `mark_line_metrics`), so "select all -> 8 pt" used to leave
-//! every last line at the old pitch. A selection that stops at the last
-//! character does not reach the mark.
+//! too: an empty paragraph is as high as its mark, and what is typed into
+//! one takes the mark's look. A selection that stops at the last character
+//! does not reach the mark.
 //!
 //! The tests drive real `Command`s through `Engine::apply` (the selection
 //! commands included — the engine, not the range, knows a Select All) and
@@ -176,10 +175,9 @@ fn fingerprint(e: &Engine) -> u64 {
     layout::geometry_fingerprint(&pages)
 }
 
-/// Select All -> 8: every mark (the last one included) takes 8, so every
+/// Select All -> 8: every mark (the last one included) takes 8, and every
 /// line shrinks to an 8 px line — the geometry of the document authored
-/// at 8 throughout. Before #489 each (single-line) paragraph kept the
-/// 16 px pitch of its unformatted mark.
+/// at 8 throughout.
 #[test]
 fn select_all_formats_every_mark_and_every_line_shrinks() {
     let mut e = tests::test_engine_with_doc(three());
@@ -212,8 +210,8 @@ fn a_selection_into_the_next_paragraph_formats_the_crossed_mark() {
 }
 
 /// A selection that stops at the last character — of one paragraph, or
-/// the last paragraph of a longer one — does NOT reach that mark: the
-/// text is 8, the line keeps the mark's 16 px pitch (Word).
+/// the last paragraph of a longer one — does NOT reach that mark. The line
+/// follows its text alone (`layout::line_pitch`).
 #[test]
 fn a_selection_that_stops_at_the_last_character_leaves_the_mark() {
     let mut e = tests::test_engine_with_doc(three());
@@ -221,17 +219,17 @@ fn a_selection_that_stops_at_the_last_character_leaves_the_mark() {
     format_selection(&mut e, size_patch(SMALL));
     assert_eq!(text_sizes(&e), vec![None, Some(SMALL), None]);
     assert_eq!(mark_sizes(&e), vec![None, None, None]);
-    assert_heights(&line_heights(&e), &[single(DEFAULT); 3]);
+    assert_heights(
+        &line_heights(&e),
+        &[single(DEFAULT), single(SMALL), single(DEFAULT)],
+    );
 
     let mut e = tests::test_engine_with_doc(three());
     select(&mut e, bpos_top(0, 0), end_of(2));
     format_selection(&mut e, size_patch(SMALL));
     assert_eq!(text_sizes(&e), vec![Some(SMALL); 3]);
     assert_eq!(mark_sizes(&e), vec![Some(SMALL), Some(SMALL), None]);
-    assert_heights(
-        &line_heights(&e),
-        &[single(SMALL), single(SMALL), single(DEFAULT)],
-    );
+    assert_heights(&line_heights(&e), &[single(SMALL); 3]);
 }
 
 /// A point on body paragraph `block`'s (only) line, near its start, in

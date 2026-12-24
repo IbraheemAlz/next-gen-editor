@@ -95,6 +95,7 @@ import {
     createEditorCommands,
     createEditorState,
     looksLikePicture,
+    nextDocumentFor,
     readAsWritten,
     recoveredWhole,
     tError,
@@ -446,6 +447,17 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
         onCleanup(() => window.removeEventListener('keydown', handler, true));
     });
 
+    /** Issue #259 - until `work` is done, what is typed is for the document it
+     *  brings (or for this one, when none comes). */
+    const bringing = async <T,>(work: () => Promise<T>): Promise<T> => {
+        const over = nextDocumentFor(engine).announce();
+        try {
+            return await work();
+        } finally {
+            over();
+        }
+    };
+
     /** Send the command that puts another document in this one's place. */
     const replacing = async (send: () => Promise<Event>): Promise<Event> => {
         const aside = await engine.setSessionAside?.();
@@ -499,7 +511,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
         /* First, like every other entry (issue #1044): a large file takes a
          * while, and a menu opened meanwhile is not this one's to close. */
         closeAll();
-        const evt = await openFile(picked);
+        const evt = await bringing(() => openFile(picked));
         /* Else picking the same file again would be no change. */
         if (fileInput) fileInput.value = '';
         if (typeof evt === 'string') {
@@ -544,7 +556,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
         const picked = locked();
         if (!picked || unlocking() || password() === '') return;
         setUnlocking(true);
-        const evt = await openFile(picked, password());
+        const evt = await bringing(() => openFile(picked, password()));
         setUnlocking(false);
         if (typeof evt === 'string') {
             setPasswordError(evt);
@@ -571,7 +583,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
         }
         let evt: Event;
         try {
-            evt = await replacing(() => cmd.closeDocument());
+            evt = await bringing(() => replacing(() => cmd.closeDocument()));
         } catch {
             sayRestarted('closed');
             return;
@@ -608,6 +620,10 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
 
     const leaveDocument = async (reason: LeaveReason, file?: PickedFile) => {
         closeAll();
+        /* Chosen with the keys, the menu gives them back to its button, and a
+         * space typed for the new document opened the menu again (#259). A
+         * question asked now takes them, and gives them back here. */
+        focusEditorInput();
         setOneMoreClick(false);
         await leave.request(reason, file);
     };

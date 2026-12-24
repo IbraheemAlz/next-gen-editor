@@ -78,12 +78,15 @@ impl Paginator<'_> {
     }
 
     /// What stands on the page being filled can still move on it when more
-    /// joins it.
+    /// joins it. So can the text of a column (issue #1056): a note that comes
+    /// with a later one takes room from all of them.
     pub fn text_can_move(&self) -> bool {
         let PageAlign {
             active, in_front, ..
         } = self.page_align;
-        !active.is_top() || in_front.is_some_and(|v| !v.is_top())
+        !active.is_top()
+            || in_front.is_some_and(|v| !v.is_top())
+            || self.columns.is_multi() && !self.note_bodies.is_empty()
     }
 
     /// Put `blocks`, the text of the page being left, and the endnotes below
@@ -94,9 +97,7 @@ impl Paginator<'_> {
         columns: Option<&ColumnLayout>,
         v_align: PageVAlign,
     ) {
-        let foot = self.geometry.content_height()
-            - self.cur_footnote_height
-            - self.footer_intrusion(self.page_role());
+        let foot = self.text_foot();
         let mut bottom = blocks_height(blocks);
         if !self.cur_endnotes.is_empty() {
             bottom = bottom.max(self.cur_y);

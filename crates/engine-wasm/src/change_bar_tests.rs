@@ -76,6 +76,47 @@ fn a_bar_stands_beside_each_changed_line_in_the_two_views_that_have_bars() {
     assert!(e.change_bars_event().is_none(), "nothing changed any more");
 }
 
+/// Issue #1126 — Simple Markup and No Markup show the same document; its pages
+/// have the bars of the view all the same, whichever of the two came first.
+#[test]
+fn the_bars_go_and_come_with_the_view() {
+    let painted = |e: &Engine| {
+        let snapshot = e.layout_snapshot.borrow();
+        let page = &snapshot.as_ref().expect("laid out").pages[0];
+        page.decor.change_bars.bars.len()
+    };
+    let pdf = |e: &mut Engine| {
+        let conformance = bridge::PdfConformance::Plain;
+        match apply(
+            e,
+            Command::ExportPdf {
+                conformance,
+                page_background: None,
+            },
+        ) {
+            Event::PdfExported { bytes, .. } => bytes,
+            other => panic!("{other:?}"),
+        }
+    };
+    let views = [(V::SimpleMarkup, 2), (V::NoMarkup, 0)];
+    let alone = views.map(|(v, _)| {
+        let mut e = engine_with(reviewed());
+        view(&mut e, v);
+        pdf(&mut e)
+    });
+    assert_ne!(alone[0], alone[1]);
+    for order in [[0, 1, 0], [1, 0, 1]] {
+        let mut e = engine_with(reviewed());
+        for i in order {
+            let (v, has) = views[i];
+            view(&mut e, v);
+            assert_eq!(painted(&e), has, "{v:?} on the page");
+            assert_eq!(bars(&mut e).len(), has, "{v:?} for the shell");
+            assert!(pdf(&mut e) == alone[i], "{v:?} in the PDF");
+        }
+    }
+}
+
 #[test]
 fn a_note_and_a_row_have_their_bars() {
     let doc = paragraphs(&["one", "two", "three"]);

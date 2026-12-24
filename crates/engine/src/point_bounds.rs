@@ -104,6 +104,14 @@ pub fn line_spacing_multiple_in_bound(multiplier: f32) -> bool {
         || (MIN_LINE_SPACING_MULTIPLE..=MAX_LINE_SPACING_MULTIPLE).contains(&multiplier)
 }
 
+/// The lowest line an "Exactly" / "At least" spacing takes, Word's.
+pub const MIN_LINE_HEIGHT_PT: f32 = 0.7;
+
+/// A line height in points the command path accepts.
+pub fn line_height_in_bound(pt: f32) -> bool {
+    (MIN_LINE_HEIGHT_PT..=MAX_POINT_FIELD_PT).contains(&pt)
+}
+
 /// The axis on which a set of margins swallows the page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextAreaAxis {

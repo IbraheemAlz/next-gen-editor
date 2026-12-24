@@ -30,16 +30,48 @@ pub struct ShapeSpec {
     pub props: Vec<(u16, i32)>,
     /// Properties that are text.
     pub texts: Vec<(u16, String)>,
+    /// Properties that are other data ([`array`]).
+    pub data: Vec<(u16, Vec<u8>)>,
+    /// What it looks like (`MSOSPT`): the frame of a picture when it does not
+    /// say.
+    pub form: Option<u16>,
+    /// The shapes in it, the lowest first, when it is a group.
+    pub members: Vec<ShapeSpec>,
+    /// Left, top, right, bottom of the box its members are placed in.
+    pub space: [i32; 4],
     /// The character that anchors it, counted in its part.
     pub cp: u32,
-    /// Left, top, right, bottom in twips.
+    /// Left, top, right, bottom in twips; of a member, in the units of its
+    /// group.
     pub rect: [i32; 4],
     /// `Spa`'s flags: what it is placed from and how the text wraps.
     pub place: u16,
 }
 
+/// The data of a property that is an array of `size`-byte elements
+/// (2.2.51 `IMsoArray`).
+pub fn array(size: u16, elements: &[u8]) -> Vec<u8> {
+    let bytes = if size == 0xFFF0 { 4 } else { size };
+    let count = (elements.len() / usize::from(bytes)) as u16;
+    let mut b: Vec<u8> = [count, count, size].map(u16::to_le_bytes).concat();
+    b.extend(elements);
+    b
+}
+
+/// An array of points whose coordinates have 16 bits.
+pub fn short_points(points: &[(i16, i16)]) -> Vec<u8> {
+    let bytes = |&(x, y): &(i16, i16)| [x.to_le_bytes(), y.to_le_bytes()].concat();
+    array(0xFFF0, &points.iter().flat_map(bytes).collect::<Vec<u8>>())
+}
+
 impl ShapeSpec {
     fn bytes(&self) -> Vec<u8> {
+        self.records(false)
+    }
+
+    /// The shape with its members, itself a member of a group or not.
+    fn records(&self, member: bool) -> Vec<u8> {
+        let sides = |b: &[i32; 4]| b.map(i32::to_le_bytes).concat();
         let fsp = [self.id.to_le_bytes(), self.flags.to_le_bytes()].concat();
         let (mut table, mut behind) = (Vec::new(), Vec::new());
         for (id, value) in &self.props {
@@ -53,14 +85,30 @@ impl ShapeSpec {
             table.extend((data.len() as i32).to_le_bytes());
             behind.extend(data);
         }
+        for (id, data) in &self.data {
+            table.extend((id | 0x8000).to_le_bytes());
+            table.extend((data.len() as i32).to_le_bytes());
+            behind.extend(data);
+        }
         table.extend(behind);
-        let count = (self.props.len() + self.texts.len()) as u16;
+        let count = (self.props.len() + self.texts.len() + self.data.len()) as u16;
+        let mut parts = Vec::new();
+        if !self.members.is_empty() {
+            parts.push(record(1, 0, 0xF009, &sides(&self.space)));
+        }
+        parts.push(record(2, self.form.unwrap_or(75), 0xF00A, &fsp));
+        parts.push(record(3, count, 0xF00B, &table));
+        if member {
+            parts.push(record(0, 0, 0xF00F, &sides(&self.rect)));
+        }
+        let shape = container(0xF004, &parts);
+        if self.members.is_empty() {
+            return shape;
+        }
+        let members = self.members.iter().map(|m| m.records(true));
         container(
-            0xF004,
-            &[
-                record(2, 75, 0xF00A, &fsp),
-                record(3, count, 0xF00B, &table),
-            ],
+            0xF003,
+            &[shape].into_iter().chain(members).collect::<Vec<_>>(),
         )
     }
 }
@@ -98,6 +146,9 @@ pub struct DrawingsSpec {
     pub store: Vec<Vec<u8>>,
     pub shapes: Vec<ShapeSpec>,
     pub header_shapes: Vec<ShapeSpec>,
+    /// Further characters of the main text that anchor one of `shapes`, behind
+    /// theirs.
+    pub more_anchors: Vec<ShapeSpec>,
 }
 
 impl DrawingsSpec {
