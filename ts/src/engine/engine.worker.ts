@@ -11,6 +11,7 @@ import type {
 } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
 import { commandMeta } from '@nge/core/command-meta';
 import type { OnDemandFont } from '@nge/core';
+import { CanvasRepaint } from './canvas-repaint';
 import {
     PictureLoader,
     type MediaEntry,
@@ -484,7 +485,7 @@ const canvasContext = new CanvasContextWatcher({
         void enqueue(async () => {
             /* `false` = no engine canvas at `idx` (a Vello boot surface owns
                no 2D context): nothing to repaint. */
-            if (engine?.forget_canvas_memo(idx)) schedulePageCanvasRepaint();
+            if (engine?.forget_canvas_memo(idx)) canvasRepaint.ask();
         });
     },
 });
@@ -615,27 +616,15 @@ function enqueue<T>(task: () => Promise<T>): Promise<T> {
     return run;
 }
 
-/* Issue #51 — one repaint per REGISTER_PAGE_CANVAS burst, not one per
-   page. The setTimeout(0) hop lets every registration message already
-   sitting in the event loop enqueue first; the flag resets when the
-   repaint task STARTS, so a registration landing after that point
-   schedules a fresh repaint and never misses its canvas. */
-let pageCanvasRepaintQueued = false;
-function schedulePageCanvasRepaint(): void {
-    if (pageCanvasRepaintQueued) return;
-    pageCanvasRepaintQueued = true;
-    setTimeout(() => {
-        void enqueue(async () => {
-            pageCanvasRepaintQueued = false;
-            try {
-                await repaintAllPages();
-                pictures.look();
-            } catch (e: unknown) {
-                console.error('[worker] page-canvas repaint failed', e);
-            }
-        });
-    }, 0);
-}
+/* Issue #51 — one repaint per REGISTER_PAGE_CANVAS burst, not one per page. */
+const canvasRepaint = new CanvasRepaint(enqueue, async () => {
+    try {
+        await repaintAllPages();
+        pictures.look();
+    } catch (e: unknown) {
+        console.error('[worker] page-canvas repaint failed', e);
+    }
+});
 
 /** Bring every registered page canvas up to date and broadcast the
  *  resulting `Painted`. Runs INSIDE a queue task (the callers hold it). */
@@ -2582,12 +2571,7 @@ const pictureIo: PictureLoaderIo<ImageBitmap> = {
 const pictures = new PictureLoader(pictureIo);
 
 /** Once the pages show the pictures of every command sent so far. */
-async function picturesPainted(): Promise<void> {
-    do {
-        await enqueue(async () => undefined);
-        await pictures.settled();
-    } while (pageCanvasRepaintQueued);
-}
+const picturesPainted = (): Promise<void> => canvasRepaint.settled(() => pictures.settled());
 
 /** For whoever reads the pixels of a page. */
 async function inTurnBehindPictures(task: () => Promise<void>): Promise<void> {
@@ -2930,7 +2914,7 @@ self.onmessage = (ev: MessageEvent<Msg>): void => {
                 replyError(msg.id, e);
                 return;
             }
-            schedulePageCanvasRepaint();
+            canvasRepaint.ask();
         });
         return;
     }
