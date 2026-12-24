@@ -1724,6 +1724,23 @@ pub enum Command {
         #[serde(default)]
         story: Vec<TextBoxHop>,
     },
+    /// Issue #896 — what somebody who cannot see the object anchored at
+    /// `(path, at)` is told about it: `text` replaces its description (blank
+    /// = none), `decorative` marks it as one a screen reader passes over
+    /// (left out where the markup has no room for the mark,
+    /// `PictureDetails.decorative`). One undo step, none when it says so
+    /// already. Refused with `NoSuchTarget` where nothing that can be
+    /// described stands: a picture, a shape and a chart can.
+    SetImageAltText {
+        path: BlockPath,
+        at: u32,
+        text: String,
+        #[serde(default)]
+        decorative: bool,
+        /// The story `path` is rooted in (`ImageRect.story`).
+        #[serde(default)]
+        story: Vec<TextBoxHop>,
+    },
 }
 
 /// Issue #866 — what a cross-reference repeats of its target.

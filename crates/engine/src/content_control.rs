@@ -38,9 +38,9 @@ The head of a control as a small element list.
 
 /// One element of a control's head, in document order.
 pub(crate) struct Node {
-    parent: Option<usize>,
+    pub(crate) parent: Option<usize>,
     /// The local name (no prefix).
-    name: Range<usize>,
+    pub(crate) name: Range<usize>,
     /// The start tag, `<` to `>`.
     pub(crate) tag: Range<usize>,
     /// One past the element's end tag (the end of the bytes for the two
@@ -51,7 +51,7 @@ pub(crate) struct Node {
 }
 
 /// First occurrence of `needle` in `xml` at or after `from`.
-fn find(xml: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
+pub(crate) fn find(xml: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
     xml.get(from..)?
         .windows(needle.len())
         .position(|w| w == needle)
@@ -59,7 +59,7 @@ fn find(xml: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
 }
 
 /// One past the `>` that ends the tag starting at `lt` (quoted `>` skipped).
-fn tag_end(xml: &[u8], lt: usize) -> Option<usize> {
+pub(crate) fn tag_end(xml: &[u8], lt: usize) -> Option<usize> {
     let mut quote = None;
     for (i, &c) in xml.iter().enumerate().skip(lt + 1) {
         match quote {
@@ -139,7 +139,7 @@ fn nodes(xml: &[u8]) -> Vec<Node> {
 
 /// The byte range of the value (between the quotes) of the attribute with
 /// local name `name` in the start tag `tag`.
-fn attr_range(xml: &[u8], tag: &Range<usize>, name: &[u8]) -> Option<Range<usize>> {
+pub(crate) fn attr_range(xml: &[u8], tag: &Range<usize>, name: &[u8]) -> Option<Range<usize>> {
     let mut i = tag.start + 1;
     while i < tag.end && !is_xml_space(xml[i]) && xml[i] != b'>' && xml[i] != b'/' {
         i += 1;
@@ -172,7 +172,7 @@ fn attr_range(xml: &[u8], tag: &Range<usize>, name: &[u8]) -> Option<Range<usize
 }
 
 /// `&amp;`, `&#x5D;` … of an attribute value, decoded.
-fn decode(raw: &[u8]) -> String {
+pub(crate) fn decode(raw: &[u8]) -> String {
     let s = String::from_utf8_lossy(raw);
     if !s.contains('&') {
         return s.into_owned();
@@ -212,7 +212,7 @@ fn decode(raw: &[u8]) -> String {
 }
 
 /// `text` as an attribute value.
-fn encode(text: &str) -> String {
+pub(crate) fn encode(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     crate::html::escape_attr_into(text, &mut out);
     out
@@ -240,8 +240,8 @@ impl<'a> Head<'a> {
         Some(Self { xml, nodes, pr })
     }
 
-    /// The bytes of a legacy form field (`crate::form_field`): the same
-    /// element list, no `<w:sdtPr>`.
+    /// The bytes of a legacy form field (`crate::form_field`) or of a drawn
+    /// object (`crate::object_props`): the same element list, no `<w:sdtPr>`.
     pub(crate) fn of_field(xml: &'a [u8]) -> Self {
         Self {
             xml,
@@ -267,7 +267,7 @@ impl<'a> Head<'a> {
         self.child(self.pr?, name)
     }
 
-    fn attr(&self, i: usize, name: &[u8]) -> Option<String> {
+    pub(crate) fn attr(&self, i: usize, name: &[u8]) -> Option<String> {
         attr_range(self.xml, &self.nodes[i].tag, name).map(|r| decode(&self.xml[r]))
     }
 
@@ -291,7 +291,7 @@ impl<'a> Head<'a> {
     }
 
     /// The prefix of element `i`, colon included (`w14:`).
-    fn prefix(&self, i: usize) -> &'a [u8] {
+    pub(crate) fn prefix(&self, i: usize) -> &'a [u8] {
         let n = &self.nodes[i];
         &self.xml[n.tag.start + 1..n.name.start]
     }

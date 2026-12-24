@@ -1800,6 +1800,16 @@ fn a_picture_command_that_sets_what_is_there_is_not_an_edit() {
                 story: Vec::new(),
             },
         ),
+        (
+            "picture: alternative text",
+            Command::SetImageAltText {
+                path: path(),
+                at: 1,
+                text: "A red square".into(),
+                decorative: false,
+                story: Vec::new(),
+            },
+        ),
     ] {
         let mut e = engine_with(floating_picture_doc());
         /* The redo branch of `repeat_violation` types at the caret: keep it

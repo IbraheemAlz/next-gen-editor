@@ -434,6 +434,11 @@ export interface EditorCommands {
      *  `PICTURE_DETAILS` reply): the natural size here and, with `data`,
      *  the picture's file. A pure read. */
     getPictureDetails(picture: PictureAddress, data?: boolean): Promise<Event>;
+    /** Issue #896 — describe a picture, a shape or a chart for somebody who
+     *  cannot see it (`SET_IMAGE_ALT_TEXT`), or mark it as decorative: a
+     *  screen reader then passes it over. One undo step, none when it says
+     *  so already. */
+    setImageAltText(picture: PictureAddress, text: string, decorative?: boolean): Promise<Event>;
 
     /** Issues #850 / #846 — every heading of the document in order (path,
      *  level, text, number) and every bookmark, wherever it is (`hidden`:
@@ -1161,6 +1166,15 @@ function build(
                 path: picture.path,
                 at: picture.at,
                 data,
+                story: picture.story ?? [],
+            }),
+        setImageAltText: (picture, text, decorative = false) =>
+            dispatch({
+                type: 'SET_IMAGE_ALT_TEXT',
+                path: picture.path,
+                at: picture.at,
+                text,
+                decorative,
                 story: picture.story ?? [],
             }),
         getDocumentOutline: () => dispatch({ type: 'GET_DOCUMENT_OUTLINE' }),

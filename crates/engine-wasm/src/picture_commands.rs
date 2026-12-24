@@ -101,6 +101,28 @@ impl Engine {
         self.commit_image_edit(&hops, |d| d.try_set_picture_frame_at(&path, at, change))
     }
 
+    /// `Command::SetImageAltText` (issue #896) - what an object says to
+    /// somebody who cannot see it.
+    pub(crate) fn do_set_image_alt_text(
+        &mut self,
+        path: BridgeBlockPath,
+        at: u32,
+        text: &str,
+        decorative: bool,
+        story: &[bridge::TextBoxHop],
+    ) -> Event {
+        const NAME: &str = "SetImageAltText";
+        let path = bridge_to_engine_path(path);
+        let hops = match self.resolve_story_image(NAME, story, &path, at) {
+            Ok((hops, Some(io))) if io.alt_text().is_some() => hops,
+            Ok(_) => return no_picture(NAME, "nothing to describe at that address"),
+            Err(e) => return *e,
+        };
+        self.commit_image_edit(&hops, |d| {
+            d.try_set_alt_text_at(&path, at, text, decorative)
+        })
+    }
+
     /// `Command::GetPictureDetails` - what a picture tool asks before it
     /// opens. A pure read.
     pub(crate) fn do_get_picture_details(
@@ -128,6 +150,7 @@ impl Engine {
     ) -> PictureDetails {
         let media = &self.undo.current().media;
         let key = io.kind.image_media_key().filter(|_| is_picture(io));
+        let alt = io.alt_text();
         PictureDetails {
             natural_size: key.and_then(|key| self.natural_picture_size(key, path, hops)),
             data: key
@@ -137,6 +160,8 @@ impl Engine {
                     mime: blob.content_type.clone(),
                     bytes: blob.data.clone(),
                 }),
+            decorative: alt.as_ref().and_then(|a| a.decorative),
+            description: alt.map(|a| a.text),
         }
     }
 

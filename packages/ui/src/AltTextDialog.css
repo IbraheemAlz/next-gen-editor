@@ -1,0 +1,22 @@
+/* AltTextDialog — sibling stylesheet (issue #896). */
+.nge-alt-text__box {
+    box-sizing: border-box;
+    width: 100%;
+    padding: var(--nge-space-2);
+    border: 1px solid var(--nge-color-border);
+    border-radius: var(--nge-radius-sm);
+    background: var(--nge-color-bg);
+    color: var(--nge-color-text);
+    font: 400 var(--nge-font-size-md)/1.4 var(--nge-font-ui);
+    resize: vertical;
+}
+
+.nge-alt-text__box:focus-visible {
+    outline: 2px solid var(--nge-color-primary);
+    outline-offset: 1px;
+}
+
+.nge-alt-text__box:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}

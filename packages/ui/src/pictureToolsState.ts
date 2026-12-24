@@ -26,6 +26,8 @@ export interface ToolPicture extends PictureAddress {
     /** It has a picture file: it can be cropped, turned and mirrored. A
      *  drawing, a chart and a horizontal line have none. */
     readonly hasFile: boolean;
+    /** Word's horizontal line: it has a size and nothing else. */
+    readonly line: boolean;
     readonly floating: boolean;
     readonly wrap: ImageWrapMode | undefined;
     readonly framing: Framing;

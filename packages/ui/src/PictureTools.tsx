@@ -1,18 +1,20 @@
 /**
  * PictureTools — Word's tools for the frame of the selected picture (issue
  * #853): crop, turn, mirror, "Size and Position", and back to the picture as
- * it came. Every tool is ONE `Command::SetImageFraming`, one undo step.
+ * it came. Every one of these is ONE `Command::SetImageFraming`, one undo
+ * step. "Alt text" (issue #896) says what it shows.
  *
  * No props: it works on `pictureToolsFor(engine)`, so it can stand in the bar
  * above the picture and in any toolbar. It shows only what can be done: a
- * drawing, a chart or a line has a size and a place, but nothing to crop or
- * turn.
+ * drawing or a chart has a size, a place and a description, but nothing to
+ * crop or turn; a horizontal line has a size.
  *
  * Word's words: "Rotate Right 90°", "Flip Horizontal". A picture that is
  * turned already is mirrored as it is SEEN (`mirrored`).
  */
 import { Show, createSignal, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState, useEngine } from '@nge/core';
+import { AltTextDialog } from './AltTextDialog';
 import { focusEditorInput } from './focus';
 import { PictureSizeDialog } from './PictureSizeDialog';
 import {
@@ -32,7 +34,9 @@ export const PictureTools: Component = () => {
     const state = createEditorState();
     const tools = pictureToolsFor(useEngine());
     const gate = protectionGate(state, 'setImageFraming');
+    const altGate = protectionGate(state, 'setImageAltText');
     const [sizing, setSizing] = createSignal(false);
+    const [describing, setDescribing] = createSignal(false);
 
     const reframe = (next: (f: Framing) => Framing): void => {
         /* What was cropped so far counts: it is its own step. */
@@ -160,7 +164,27 @@ export const PictureTools: Component = () => {
                             </button>
                         </Show>
                     </div>
+                    <Show when={!picture().line}>
+                        <div class="nge-picture-tools__group">
+                            <button
+                                class="nge-btn"
+                                type="button"
+                                data-nge-command="SET_IMAGE_ALT_TEXT"
+                                title={altGate.title(
+                                    'What somebody who cannot see it is told about it',
+                                )}
+                                disabled={altGate.locked()}
+                                onClick={() => {
+                                    tools.finishCrop();
+                                    setDescribing(true);
+                                }}
+                            >
+                                Alt text…
+                            </button>
+                        </div>
+                    </Show>
                     <PictureSizeDialog open={sizing()} onClose={() => setSizing(false)} />
+                    <AltTextDialog open={describing()} onClose={() => setDescribing(false)} />
                 </div>
             )}
         </Show>

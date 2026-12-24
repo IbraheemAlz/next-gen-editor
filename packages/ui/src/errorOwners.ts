@@ -22,6 +22,8 @@ const SHOWN_BY_THEIR_CONTROL: ReadonlySet<string> = new Set([
     'INSERT_CAPTION',
     'INSERT_TABLE_OF_FIGURES',
     'INSERT_REFERENCE',
+    /* Issue #896 - `AltTextDialog` says why under its boxes. */
+    'SET_IMAGE_ALT_TEXT',
 ]);
 
 /** Whether the control that sent the refused command shows the refusal. */

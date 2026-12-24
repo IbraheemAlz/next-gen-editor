@@ -37,6 +37,8 @@ export type { InsertImageButtonProps } from './InsertImageButton';
 export { ImageWrapPicker } from './ImageWrapPicker';
 export type { ImageWrapPickerProps, ImageWrapTarget } from './ImageWrapPicker';
 export { PictureTools } from './PictureTools';
+export { AltTextDialog } from './AltTextDialog';
+export type { AltTextDialogProps } from './AltTextDialog';
 export { PictureSizeDialog } from './PictureSizeDialog';
 export type { PictureSizeDialogProps } from './PictureSizeDialog';
 export { pictureToolsFor } from './pictureToolsState';

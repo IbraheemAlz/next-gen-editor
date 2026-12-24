@@ -3267,17 +3267,21 @@ fn emit_inline_object(
                 }
                 return;
             }
+            /* Issue #896 — a drawing made here says what the picture said
+            about itself before: its description, the decorative mark. */
+            let doc_pr = obj.doc_pr_xml();
+            let doc_pr = fam(&doc_pr);
+            let size = (*width_emu, *height_emu);
             match obj.anchor.as_deref() {
                 /* Issue #69 — a floating picture is a `<wp:anchor>` run. */
-                Some(anchor) => emit_anchored_image_drawing(
-                    rel_id,
-                    (*width_emu, *height_emu),
-                    framing,
-                    anchor,
-                    style,
-                    out,
-                ),
-                None => emit_image_drawing(rel_id, (*width_emu, *height_emu), framing, style, out),
+                Some(anchor) => {
+                    let anchor = engine::FloatAnchor {
+                        doc_pr_xml: Some(doc_pr.into_owned()),
+                        ..anchor.clone()
+                    };
+                    emit_anchored_image_drawing(rel_id, size, framing, &anchor, style, out);
+                }
+                None => emit_image_drawing(rel_id, size, framing, &doc_pr, style, out),
             }
         }
         InlineKind::FootnoteRef {
@@ -3437,6 +3441,7 @@ fn emit_image_drawing(
     rel_id: &str,
     (width_emu, height_emu): (i64, i64),
     framing: &engine::ImageFraming,
+    doc_pr: &str,
     style: &SpanStyle,
     out: &mut String,
 ) {
@@ -3453,7 +3458,7 @@ fn emit_image_drawing(
     ));
     /* Issue #191 — what a rotated picture reaches past its extent. */
     emit_effect_extent(framing.effect_extent_emu(cx, cy), out);
-    out.push_str("<wp:docPr id=\"1\" name=\"Picture\"/>");
+    out.push_str(doc_pr);
     emit_pic_graphic(rel_id, cx, cy, framing, out);
     out.push_str("</wp:inline></w:drawing></w:r>");
 }
@@ -11252,7 +11257,8 @@ mod tests {
     /// descr, `<a:extLst>` kept). Issue #191 — a resize changes only the
     /// extents in those bytes (it used to regenerate the picture from the
     /// typed fields, dropping its alternative text); a picture whose
-    /// element cannot be patched still regenerates.
+    /// element cannot be patched still regenerates, around its own
+    /// `<wp:docPr>` (issue #896).
     #[test]
     fn a_resized_picture_keeps_its_source_but_the_extents() {
         let drawing = concat!(
@@ -11317,7 +11323,14 @@ mod tests {
                 && out.contains(r#"<a:xfrm rot="5400000">"#),
             "{out}"
         );
-        assert!(!out.contains("alt text that must survive"), "{out}");
+        /* Issue #896 — also then it says what it said about itself. */
+        assert!(
+            out.contains(
+                r#"<wp:docPr id="3" name="Picture 3" descr="alt text that must survive"/>"#
+            ),
+            "{out}"
+        );
+        assert!(!out.contains("28A0092B"), "{out}");
     }
 
     /// Issue #112 — the trailing `<w:sectPr>` is the source's bytes until

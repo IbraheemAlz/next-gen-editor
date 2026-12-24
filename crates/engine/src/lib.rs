@@ -111,6 +111,10 @@ pub use image_natural::{
 };
 /// Issue #853 — crop, turn, mirror, size and place of a picture, in one edit.
 mod picture_edit;
+/* Issue #896 — alternative text, the decorative mark: what an object's own
+markup says about it. */
+mod object_props;
+pub use object_props::AltText;
 pub use picture_edit::PictureFrameChange;
 /// Issue #825 — how a counter is spelled (letters, Roman numerals, words), once.
 mod counter_format;
@@ -3693,87 +3697,6 @@ impl InlineObject {
     pub fn is_floating(&self) -> bool {
         self.anchor.is_some()
     }
-
-    /// Issue #165 — the accessible `(name, description)` of a text box:
-    /// its `<wp:docPr name descr>` (read from the anchor's verbatim
-    /// `doc_pr_xml`, else from the first `<wp:docPr>` in the box's
-    /// verbatim source container — an in-line box keeps it there), or
-    /// the VML `<v:shape alt>` as the description for a bare VML box.
-    /// Blank values are `None`; `None` for anything but a text box.
-    pub fn text_box_label(&self) -> Option<(Option<String>, Option<String>)> {
-        let InlineKind::TextBox { story, .. } = &self.kind else {
-            return None;
-        };
-        let from_anchor = self
-            .anchor
-            .as_deref()
-            .and_then(|a| a.doc_pr_xml.as_deref())
-            .and_then(|x| start_tag(x, "<wp:docPr"));
-        let from_source = || {
-            story
-                .source_xml
-                .as_deref()
-                .and_then(|x| start_tag(x, "<wp:docPr"))
-        };
-        if let Some(tag) = from_anchor.or_else(from_source) {
-            return Some((xml_attr(tag, "name"), xml_attr(tag, "descr")));
-        }
-        let alt = story
-            .source_xml
-            .as_deref()
-            .and_then(|x| start_tag(x, "<v:shape"))
-            .and_then(|tag| xml_attr(tag, "alt"));
-        Some((None, alt))
-    }
-
-    /// Issue #215 — the accessible `(name, description)` of a picture,
-    /// mirroring [`Self::text_box_label`]: its `<wp:docPr name descr>`
-    /// (read from the anchor's verbatim `doc_pr_xml` for a float, else
-    /// from the object's OWN verbatim `source_xml` — an inline picture
-    /// keeps it there), or the VML `<v:shape alt>` as the description for
-    /// a bare VML picture. Blank values are `None`; `None` for anything
-    /// but an image.
-    pub fn image_label(&self) -> Option<(Option<String>, Option<String>)> {
-        if !matches!(self.kind, InlineKind::Image { .. }) {
-            return None;
-        }
-        let source = || {
-            self.source_xml
-                .as_deref()
-                .and_then(|b| core::str::from_utf8(b).ok())
-        };
-        let from_anchor = self
-            .anchor
-            .as_deref()
-            .and_then(|a| a.doc_pr_xml.as_deref())
-            .and_then(|x| start_tag(x, "<wp:docPr"));
-        let from_source = || source().and_then(|x| start_tag(x, "<wp:docPr"));
-        if let Some(tag) = from_anchor.or_else(from_source) {
-            return Some((xml_attr(tag, "name"), xml_attr(tag, "descr")));
-        }
-        let alt = source()
-            .and_then(|x| start_tag(x, "<v:shape"))
-            .and_then(|tag| xml_attr(tag, "alt"));
-        Some((None, alt))
-    }
-}
-
-/// Issue #165 — the first start tag in `xml` opening with `open` (e.g.
-/// `"<wp:docPr"`), up to its `>`: the element name must end right after
-/// `open` (so `<v:shape` never matches `<v:shapetype`).
-fn start_tag<'a>(xml: &'a str, open: &str) -> Option<&'a str> {
-    let mut from = 0;
-    while let Some(rel) = xml[from..].find(open) {
-        let start = from + rel;
-        let after = start + open.len();
-        let next = xml[after..].chars().next()?;
-        if next.is_whitespace() || next == '>' || next == '/' {
-            let end = after + xml[after..].find('>')?;
-            return Some(&xml[start..end]);
-        }
-        from = after;
-    }
-    None
 }
 
 /// Issue #165 — the unescaped value of attribute `key` in a start tag

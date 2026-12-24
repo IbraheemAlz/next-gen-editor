@@ -748,6 +748,14 @@ fn emit_inline_object(obj: &InlineObject, w: &mut Writer<'_>, out: &mut String) 
                 push_attr(out, "data-media-key", key);
             }
             embedded.write_attrs(out);
+            /* Issue #896 — what the picture says about itself goes along. */
+            let alt = obj.alt_text().unwrap_or_default();
+            if !alt.text.is_empty() {
+                push_attr(out, "alt", &alt.text);
+            }
+            if alt.decorative == Some(true) {
+                push_attr(out, "data-nge-decorative", "1");
+            }
             out.push_str(&format!(
                 " data-width-emu=\"{width_emu}\" data-height-emu=\"{height_emu}\""
             ));
@@ -2211,7 +2219,7 @@ fn parse_img(body: &str, target: &mut HtmlTarget<'_>) -> Option<InlineObject> {
         })
         .unwrap_or(0)
         .clamp(0, crate::MAX_DRAWING_EMU);
-    Some(InlineObject {
+    let mut picture = InlineObject {
         /* `at` is filled in by the caller once the paragraph's running
         text length is known. */
         at: 0,
@@ -2226,7 +2234,12 @@ fn parse_img(body: &str, target: &mut HtmlTarget<'_>) -> Option<InlineObject> {
         anchor: None,
         source_xml: None,
         drawing: None,
-    })
+    };
+    picture.set_alt_text(
+        &extract_attr(body, "alt").unwrap_or_default(),
+        extract_attr(body, "data-nge-decorative").is_some(),
+    );
+    Some(picture)
 }
 
 /// Parse one CSS `border-X: Wpx STYLE COLOR;` shorthand into a

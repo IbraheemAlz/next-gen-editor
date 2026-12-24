@@ -145,3 +145,98 @@ pub(crate) fn run_picture_frame_roundtrip() -> Result<()> {
     );
     Ok(())
 }
+
+/// Step 267 - issue #896: alternative text and the decorative mark.
+///
+/// a. Each picture of the fixture described anew: only the value of `descr`
+///    changes, line breaks as character references.
+/// b. Marked as decorative: `<wp:docPr>` gains the extension, nothing else
+///    moves, and the text stays for the day the mark goes.
+/// c. The old text again is the source, byte for byte.
+/// d. A picture made here, in the line and floating, says it in the drawing
+///    the writer builds, and the next save repeats those bytes.
+pub(crate) fn run_alt_text_roundtrip() -> Result<()> {
+    let archive = read_docx(&framed_pictures_docx()).context("step 267: read")?;
+    let source = framed_pictures_document_xml();
+    let doc = &archive.document;
+    let describe = |doc: &DocumentTree, i: usize, text: &str, decorative: bool| {
+        let (at, _, _) = picture(doc, i)?;
+        doc.try_set_alt_text_at(&BlockPath::top(i as u32), at, text, decorative)
+            .with_context(|| format!("step 267: picture {i} says that already"))
+    };
+    let told = |doc: &DocumentTree, i: usize| -> Result<engine::AltText> {
+        doc.blocks[i]
+            .as_paragraph()
+            .and_then(|p| p.inline_objects.first())
+            .and_then(engine::InlineObject::alt_text)
+            .with_context(|| format!("step 267: picture {i} cannot be described"))
+    };
+    let mark = r#"<a:extLst xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:ext uri="{C183D7F6-B498-43B3-948B-1728B52AA6E4}"><adec:decorative xmlns:adec="http://schemas.microsoft.com/office/drawing/2017/decorative" val="1"/></a:ext></a:extLst>"#;
+    for i in 0..5 {
+        let was = told(doc, i)?;
+        let old = format!(r#"descr="{}""#, was.text);
+        /* a. */
+        let text = "Two \"halves\"\nred & blue";
+        let new = r#"descr="Two &quot;halves&quot;&#xA;red &amp; blue""#;
+        let described = describe(doc, i, text, false)?;
+        let want = with_paragraph(&source, i, |p| p.replace(&old, new));
+        for reread in expect("step 267a", &archive, &described, &want)? {
+            if told(&reread, i)?.text != text {
+                bail!("step 267a: picture {i} re-read as {:?}", told(&reread, i)?);
+            }
+        }
+        /* b. */
+        let decorative = describe(&described, i, text, true)?;
+        let want = with_paragraph(&source, i, |p| {
+            p.replace(&format!("{old}/>"), &format!("{new}>{mark}</wp:docPr>"))
+        });
+        for reread in expect("step 267b", &archive, &decorative, &want)? {
+            let back = told(&reread, i)?;
+            if back.decorative != Some(true) || back.text != text {
+                bail!("step 267b: picture {i} re-read as {back:?}");
+            }
+        }
+        /* c. */
+        let back = describe(&described, i, &was.text, false)?;
+        expect("step 267c", &archive, &back, &source)?;
+    }
+    /* d. */
+    let blob = engine::ImageBlob {
+        content_type: "image/png".into(),
+        data: format_docx::test_fixtures::flag_png(),
+    };
+    for floating in [false, true] {
+        let mut made = DocumentTree::from_paragraphs(["made here".to_string()])
+            .insert_inline_image_at(
+                engine::LogicalPos::new(BlockPath::top(0), 0),
+                blob.clone(),
+                914_400,
+                457_200,
+            );
+        if floating {
+            let p = made.blocks[0].as_paragraph_mut().context("a paragraph")?;
+            p.inline_objects[0].anchor = Some(Box::default());
+        }
+        let made = describe(&made, 0, "Made <here>", true)?;
+        let bytes = format_docx::save_docx(&made).context("step 267d: save")?;
+        let first = String::from_utf8(super::extract_doc_xml(&bytes)?)?;
+        let props = format!(
+            r#"<wp:docPr id="1" name="Picture" descr="Made &lt;here&gt;">{mark}</wp:docPr>"#
+        );
+        if !first.contains(&props) {
+            bail!("step 267d: the drawing does not say it: {first}");
+        }
+        let reread = read_docx(&bytes).context("step 267d: re-read")?.document;
+        if told(&reread, 0)? != told(&made, 0)? {
+            bail!("step 267d: re-read as {:?}", told(&reread, 0)?);
+        }
+        let again = format_docx::save_docx(&reread).context("step 267d: save again")?;
+        if super::extract_doc_xml(&again)? != first.as_bytes() {
+            bail!("step 267d: the next save writes other bytes");
+        }
+    }
+    println!(
+        "[roundtrip] step 267 OK — a description changes `descr` only, the decorative mark adds its extension only; a picture made here says both"
+    );
+    Ok(())
+}

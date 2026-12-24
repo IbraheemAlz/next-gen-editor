@@ -25,6 +25,7 @@ const asToolPicture = (im: ImageRectCss): ToolPicture => {
         at: im.at,
         story: im.story,
         hasFile: im.mediaKey !== '',
+        line: im.line,
         floating: im.floating,
         wrap: im.wrap,
         framing: im.framing,

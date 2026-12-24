@@ -16,6 +16,7 @@ const picture = (part: Partial<ToolPicture> = {}): ToolPicture => ({
     path: { steps: [{ kind: 'BLOCK', idx: 0 }] },
     at: 0,
     hasFile: true,
+    line: false,
     floating: true,
     wrap: 'square',
     framing: UNFRAMED,

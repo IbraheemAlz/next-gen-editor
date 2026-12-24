@@ -17,11 +17,11 @@ fn block_on<F: std::future::Future>(fut: F) -> F::Output {
     }
 }
 
-fn send(e: &mut Engine, cmd: Command) -> Event {
+pub(crate) fn send(e: &mut Engine, cmd: Command) -> Event {
     block_on(e.apply(cmd))
 }
 
-fn apply(e: &mut Engine, cmd: Command) -> Event {
+pub(crate) fn apply(e: &mut Engine, cmd: Command) -> Event {
     let evt = send(e, cmd);
     assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
     evt
@@ -37,12 +37,12 @@ fn blob() -> engine::ImageBlob {
 /// 2 in x 1 in.
 const EXTENT: (i64, i64) = (1_828_800, 914_400);
 
-fn with_picture(doc: &DocumentTree, path: EngineBlockPath) -> DocumentTree {
+pub(crate) fn with_picture(doc: &DocumentTree, path: EngineBlockPath) -> DocumentTree {
     doc.insert_inline_image_at(EnginePos::new(path, 0), blob(), EXTENT.0, EXTENT.1)
 }
 
 /// `doc` with the picture at the start of its body block `block` changed.
-fn with_object(
+pub(crate) fn with_object(
     doc: &DocumentTree,
     block: usize,
     change: impl FnOnce(&mut engine::InlineObject),
@@ -60,12 +60,12 @@ fn in_cell(table: EngineBlockPath, block: u32) -> EngineBlockPath {
         .push(EnginePathStep::Block(block))
 }
 
-fn text_doc() -> DocumentTree {
+pub(crate) fn text_doc() -> DocumentTree {
     DocumentTree::from_paragraphs(["one".to_string(), "two".to_string(), "three".to_string()])
 }
 
 /// The one picture `GetImageRects` lists.
-fn the_picture(e: &mut Engine) -> bridge::ImageRect {
+pub(crate) fn the_picture(e: &mut Engine) -> bridge::ImageRect {
     let Event::ImageRects { images } = apply(e, Command::GetImageRects) else {
         panic!("rects");
     };
@@ -84,7 +84,7 @@ fn framing_command(im: &bridge::ImageRect, framing: PictureFraming) -> Command {
     }
 }
 
-fn undo_depth(e: &Engine) -> u32 {
+pub(crate) fn undo_depth(e: &Engine) -> u32 {
     e.undo.depth()
 }
 
@@ -100,12 +100,10 @@ fn cropped_and_turned() -> PictureFraming {
     }
 }
 
-/// Every place a picture can stand: the frame is reported there, the command
-/// at the reported address changes it (and nothing else), one undo step takes
-/// it back exactly and a redo brings it again.
-#[test]
-fn a_picture_is_framed_wherever_it_stands() {
-    /* Body, a table cell, a table inside a cell. */
+/// An engine per place a picture can stand, holding one picture there
+/// ([`EXTENT`]) and showing it: the body, a table cell, a table in a cell, a
+/// header, a footer, both kinds of note, a text box.
+pub(crate) fn every_place() -> Vec<(String, Engine)> {
     let table = text_doc().insert_table(EngineBlockPath::top(1), 2, 2);
     let cell = in_cell(EngineBlockPath::top(1), 0);
     let nested = table.insert_table(cell.clone(), 1, 2);
@@ -114,6 +112,7 @@ fn a_picture_is_framed_wherever_it_stands() {
         .find(|p| nested.table_at_path(p).is_some())
         .map(|p| in_cell(p, 0))
         .expect("a table in the cell");
+    let mut out = Vec::new();
     for (place, path, doc) in [
         ("body", EngineBlockPath::top(1), text_doc()),
         ("cell", cell, table),
@@ -121,7 +120,7 @@ fn a_picture_is_framed_wherever_it_stands() {
     ] {
         assert!(doc.paragraph_at_path(&path).is_some(), "{place}: {path:?}");
         let e = tests::test_engine_with_doc(with_picture(&doc, path));
-        check_framing(place, e);
+        out.push((place.to_string(), e));
     }
     /* The stories. */
     for area in [
@@ -165,7 +164,18 @@ fn a_picture_is_framed_wherever_it_stands() {
         }
         /* The shell asks for the pictures only when a paint counts one. */
         assert_eq!(e.picture_count(), 1, "{area:?}");
-        check_framing(&format!("{area:?}"), e);
+        out.push((format!("{area:?}"), e));
+    }
+    out
+}
+
+/// Every place a picture can stand: the frame is reported there, the command
+/// at the reported address changes it (and nothing else), one undo step takes
+/// it back exactly and a redo brings it again.
+#[test]
+fn a_picture_is_framed_wherever_it_stands() {
+    for (place, e) in every_place() {
+        check_framing(&place, e);
     }
 }
 
@@ -188,7 +198,7 @@ fn a_logo_in_a_header_counts_while_the_header_is_open() {
     assert_eq!(e.picture_count(), 0);
 }
 
-fn caret(e: &Engine) -> bridge::LogicalPos {
+pub(crate) fn caret(e: &Engine) -> bridge::LogicalPos {
     e.selection.as_ref().expect("a caret").caret.clone()
 }
 

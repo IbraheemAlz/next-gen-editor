@@ -8489,6 +8489,7 @@ fn collect_paragraph_image_rects(
                         story_rid: String::new(),
                         rtl: false,
                         story_area: None,
+                        line: false,
                     });
                 }
                 pen += g.x_advance;
@@ -8533,6 +8534,7 @@ fn float_image_rect(
         story_rid: String::new(),
         rtl: false,
         story_area: None,
+        line: false,
     }
 }
 
@@ -10779,11 +10781,13 @@ fn a11y_inline_marks(
                 /* Issue #859 — a chart nobody described says its kind and
                 title, not "Chart 1". */
                 let name = chart_description(&io.kind, charts).or(name);
+                /* Issue #896 — a decorative one says nothing, as in the PDF. */
+                let shown = !io.is_decorative();
                 marks.push(A11ySentinelMark {
                     at: io.at,
                     text: String::new(),
                     note_ref: None,
-                    object: Some(bridge::A11yObjectRef {
+                    object: shown.then(|| bridge::A11yObjectRef {
                         kind: bridge::A11yObjectKind::Image,
                         id,
                         alt: descr.or(name),
@@ -11950,6 +11954,13 @@ impl Engine {
                 data,
                 story,
             } => self.do_get_picture_details(path, at, data, &story),
+            Command::SetImageAltText {
+                path,
+                at,
+                text,
+                decorative,
+                story,
+            } => self.do_set_image_alt_text(path, at, &text, decorative, &story),
             Command::SetSelection { range, caret } => self.do_set_selection(range, caret),
             Command::ExtendSelection { to, .. } => self.do_extend_selection(to),
             Command::SelectAll => self.do_select_all(),
@@ -17412,6 +17423,7 @@ impl Engine {
             {
                 /* Issue #860 — the object is as wide as its text line; what
                 is selected and resized is the bar in it. */
+                im.line = true;
                 let scale = self.scale();
                 let (x, width) = l.bar(im.rect.w, scale);
                 im.rect.x += x;
@@ -38804,3 +38816,6 @@ mod page_margin_tests;
 every story. */
 #[cfg(test)]
 mod picture_command_tests;
+/* Issue #896 - what a picture says to somebody who cannot see it. */
+#[cfg(test)]
+mod alt_text_tests;

@@ -269,6 +269,10 @@ pub struct ImageRect {
     /// empty `story` (positions resolve in the active part).
     #[serde(default)]
     pub story_area: Option<crate::HeaderFooterArea>,
+    /// Issue #896 — Word's horizontal line: it has a size, and nothing else a
+    /// picture tool could change (no description, no wrap, no place).
+    #[serde(default)]
+    pub line: bool,
 }
 
 /// Issue #853 — how a picture sits in its frame (`<a:srcRect>`, `<a:xfrm rot
@@ -335,6 +339,13 @@ pub struct PictureDetails {
     /// The picture's file, when it was asked for and the document has it.
     #[tsify(optional)]
     pub data: Option<PictureData>,
+    /// Issue #896 — its alternative text (empty: it has none); absent for an
+    /// object that cannot be described, a horizontal line.
+    #[tsify(optional)]
+    pub description: Option<String>,
+    /// Marked as decorative; absent where the object cannot be marked.
+    #[tsify(optional)]
+    pub decorative: Option<bool>,
 }
 
 /// Issue #206 — one step into a text-box story: the text box anchored at

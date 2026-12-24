@@ -692,6 +692,7 @@ fn touches_images(cmd: &bridge::Command) -> bool {
             | C::MoveImage { .. }
             | C::SetImageWrap { .. }
             | C::SetImageFraming { .. }
+            | C::SetImageAltText { .. }
             | C::PasteHtml { .. }
     )
 }

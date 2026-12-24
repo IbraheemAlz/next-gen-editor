@@ -274,6 +274,8 @@ export interface ImageRectCss {
     /** Issue #554 — the picture's paragraph runs right-to-left, so its
      *  visual left edge is the byte offset AFTER the sentinel. */
     rtl: boolean;
+    /** Issue #896 — Word's horizontal line: a size and nothing else. */
+    line: boolean;
 }
 export interface ImageAddr {
     path: BlockPath;
@@ -693,6 +695,7 @@ export function createEngineStore(client: EngineClient) {
                 storyRid: im.story_rid ?? '',
                 storyArea: im.story_area,
                 rtl: im.rtl ?? false,
+                line: im.line ?? false,
             }));
             batch(() => {
                 setImageRectsSig(rects);

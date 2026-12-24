@@ -1886,7 +1886,7 @@ fn gen_note_command(u: &mut Unstructured) -> Option<Command> {
 /// path + byte offset — curated so it actually hits an image often,
 /// with every wrap mode, instead of only the blind half's reject path.
 fn gen_image_command(u: &mut Unstructured) -> Option<Command> {
-    Some(match small(u, 4) {
+    Some(match small(u, 5) {
         0 => Command::InsertImage {
             at: pos(u),
             image: ImageBlob {
@@ -1956,6 +1956,19 @@ fn gen_image_command(u: &mut Unstructured) -> Option<Command> {
                     .unwrap_or(false)
                     .then(|| emu_or_hostile(u, 2_000_000)),
             }),
+            story: story_chain(u),
+        },
+        /* Issue #896 - described, undescribed and marked again and again:
+        the same markup is rewritten each time. */
+        5 => Command::SetImageAltText {
+            path: BlockPath::top(small(u, 3)),
+            at: if u.ratio(1, 2).unwrap_or(true) {
+                0
+            } else {
+                small(u, 40)
+            },
+            text: text(u),
+            decorative: u.ratio(1, 2).unwrap_or(false),
             story: story_chain(u),
         },
         _ => {
@@ -2382,6 +2395,7 @@ classify_variants! {
     InsertHorizontalLine => false,
     SetImageFraming { .. } => true, // gen_image_command (#853)
     GetPictureDetails { .. } => false,
+    SetImageAltText { .. } => true, // gen_image_command (#896)
 }
 
 thread_local! {
@@ -3182,7 +3196,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 161;
+        const EXPECTED_VARIANT_COUNT: usize = 162;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,
