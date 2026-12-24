@@ -210,9 +210,12 @@ fn rows_of_towers(rows: usize) -> engine::Table {
 /// Issue #924 — level 5, a fixed-layout table that says nothing about its
 /// two columns, shares its 199.79 pt in whole twips (was
 /// `0x8b9904289fa97a0d`); no line moved.
+///
+/// Issue #1274 — a word exactly as wide as its column stays whole in both
+/// mixed towers (were `0xe62bdbbee6f758b9` / `0x3f1f2bc701da8122`).
 const PINNED_MIXED_TOWER_7: u64 = 0x989e666b5baf579e;
 const PINNED_PLAIN_TOWER_9: u64 = 0xa85fb93315b4310d;
-const PINNED_ROWS_OF_TOWERS_40: u64 = 0x3f1f2bc701da8122;
+const PINNED_ROWS_OF_TOWERS_40: u64 = 0xd2fad35dafe17d69;
 
 /// Grid layouts (memo misses) the body build of `doc` runs.
 fn grid_layouts_for(doc: DocumentTree) -> (u64, Vec<PageBox>, LazyLayoutInfo) {
