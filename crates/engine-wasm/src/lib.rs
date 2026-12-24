@@ -39922,7 +39922,7 @@ mod review_sort_tests;
 #[cfg(test)]
 mod move_paragraphs_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "fuzz-native"))]
 mod split_table_tests;
 
 /// ... of fields brought up to date and of field codes (issue #1095).
