@@ -91,6 +91,15 @@ export class ClipboardReadError extends Error {
     }
 }
 
+/** Issue #653 — the clipboard holds more than one paste may (`paste-plan.ts`):
+ *  nothing was pasted. */
+export class PasteTooLargeError extends Error {
+    constructor() {
+        super('the clipboard holds more than one paste may');
+        this.name = 'PasteTooLargeError';
+    }
+}
+
 /** Issue #650 — the clipboard write succeeded, but the cut could not
  *  delete what it copied: the document changed between the copy and the
  *  delete, a story / cell-rectangle selection moved, or the engine refused
@@ -298,6 +307,9 @@ export interface PasteOptions {
      *  drops) and the picture files a screenshot puts there. `null` /
      *  absent (or empty): the async `navigator.clipboard` read. */
     data?: DataTransfer | null;
+    /** Issue #653 — called when only the text goes in, because its HTML is too
+     *  much for one paste. */
+    onUnformatted?: () => void;
     /** Issue #789 — called right before a picture file is inserted, in the
      *  same task: `INSERT_IMAGE` replaces selected text, not a picture. */
     beforePicture?: () => void;
@@ -378,8 +390,8 @@ async function pastePicture(
  *  engine never sees any rich markup — Word's "Paste Special →
  *  Unformatted Text". Answers the reply to the command that inserted,
  *  `undefined` when none did; throws `ClipboardReadError` when the browser let
- *  nothing be read. One command at most, and for text on `data` in the caller's
- *  own task. */
+ *  nothing be read, `PasteTooLargeError` when it is too much. One command at
+ *  most, and for text on `data` in the caller's own task. */
 export async function paste(
     client: PasteClient,
     opts: PasteOptions = {},
@@ -395,8 +407,7 @@ export async function paste(
         try {
             flavours = await readAsyncFlavours();
         } catch {
-            const text = await readAsyncText();
-            return text ? client.dispatch({ type: 'PASTE_PLAIN', text }) : undefined;
+            flavours = { html: '', plain: await readAsyncText(), images: [], files: [] };
         }
     }
     const plan = planPaste(flavours, opts.forcePlain === true);
@@ -404,7 +415,10 @@ export async function paste(
         case 'html':
             return client.dispatch({ type: 'PASTE_HTML', html: wholeCopy(plan.html) });
         case 'plain':
+            if (plan.unformatted) opts.onUnformatted?.();
             return client.dispatch({ type: 'PASTE_PLAIN', text: plan.text });
+        case 'too-much':
+            throw new PasteTooLargeError();
         case 'image': {
             const blob = flavours.files[plan.index];
             return blob ? pastePicture(client, blob, opts) : undefined;

@@ -5,7 +5,7 @@ import type { Command, Event } from '../engine/types';
 import { ClipboardReadError, paste } from './clipboard';
 
 const denied = () => Promise.reject(new DOMException('denied', 'NotAllowedError'));
-const clipboard = (read: () => Promise<unknown>, readText: () => Promise<string>): void =>
+const clipboard = (read: () => Promise<unknown>, readText: () => Promise<string>) =>
     vi.stubGlobal('navigator', { clipboard: { read, readText } });
 const client = (sent: Command[] = []) => ({
     dispatch: async (cmd: Command): Promise<Event> => {
@@ -14,7 +14,7 @@ const client = (sent: Command[] = []) => ({
     },
 });
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => void vi.unstubAllGlobals());
 
 describe('paste() without a `paste` event', () => {
     it('denied: ClipboardReadError, and no command', async () => {

@@ -41,6 +41,7 @@ import {
 } from '../input/image-keys';
 import {
     ClipboardReadError,
+    PasteTooLargeError,
     ClipboardWriteError,
     CutNotDeletedError,
     copy,
@@ -543,7 +544,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
        the task of the insert, so nothing can come between the two. */
     const pasteAt = async (
         place: Place,
-        opts: Omit<PasteOptions, 'beforePicture'>,
+        opts: Pick<PasteOptions, 'data' | 'forcePlain'>,
     ): Promise<void> => {
         const picture = selectedImageForKeys();
         const own = picture !== undefined && !props.store.selectedImage()?.inserted;
@@ -558,6 +559,10 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
         };
         const reply = await paste(client, {
             ...opts,
+            onUnformatted: () =>
+                props.store.setUiError(
+                    'Only the text was pasted — the copy is too large to keep its formatting.',
+                ),
             beforePicture: () =>
                 void place.run(async () => {
                     /* The user may have left the picture while its file was read. */
@@ -577,7 +582,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
        task; a picture, or a clipboard the browser has to be asked for, once it
        is read, and the keys pressed meanwhile come behind it. */
     const pasteHere = (
-        opts: Omit<PasteOptions, 'beforePicture'>,
+        opts: Pick<PasteOptions, 'data' | 'forcePlain'>,
         place: Place = order.place(),
     ): void => {
         pasteAt(place, opts)
@@ -586,7 +591,9 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
                     err instanceof ClipboardReadError
                         ? 'Paste failed — the browser did not let the page read the clipboard. ' +
                               `Allow it, or press ${onApple() ? '⌘V' : 'Ctrl+V'} in the document.`
-                        : 'Paste failed — an editor error occurred.',
+                        : err instanceof PasteTooLargeError
+                          ? 'Paste failed — the copy is too large. Copy it in smaller parts.'
+                          : 'Paste failed — an editor error occurred.',
                 );
             })
             .finally(() => place.leave());
