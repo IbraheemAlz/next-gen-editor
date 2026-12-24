@@ -88,6 +88,8 @@ pub(crate) fn site_of(p: &ParagraphBox, band: ColumnBand, margin: (f32, f32)) ->
         glyph_x: margin.0 + p.origin.x,
         line_top: top,
         line_height: 0.0,
+        baseline: top,
+        foot: Point::default(),
         para_top: top,
         para_height: p.text_height(),
         column_x: margin.0 + band.x,

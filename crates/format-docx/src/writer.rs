@@ -11662,7 +11662,7 @@ mod tests {
         assert!(
             out.contains(r#"<w:r><w:rPr><w:noProof/></w:rPr><w:drawing>"#)
                 && out.contains(r#"<wp:extent cx="1828800" cy="457200"/>"#)
-                && out.contains(r#"<wp:effectExtent l="0" t="685800" r="0" b="685800"/>"#)
+                && out.contains(r#"<wp:effectExtent l="0" t="0" r="0" b="0"/>"#)
                 && out.contains(r#"<a:xfrm rot="5400000">"#),
             "{out}"
         );

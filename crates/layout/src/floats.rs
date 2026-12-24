@@ -30,6 +30,10 @@ pub(crate) struct AnchorSite {
     /// Top edge and height of the anchor line.
     pub line_top: f32,
     pub line_height: f32,
+    /// Its baseline, and where on it a text box in line with the text stands
+    /// ([`crate::boxes::PositionedGlyph::x_offset`]).
+    pub baseline: f32,
+    pub foot: Point,
     /// Top edge and height of the anchor paragraph box.
     pub para_top: f32,
     pub para_height: f32,
@@ -303,6 +307,11 @@ pub(crate) fn collect_paragraph_floats(
                         glyph_x: line_x + pen,
                         line_top: para_y + line.origin.y,
                         line_height: line.height,
+                        baseline: para_y + line.origin.y + line.baseline,
+                        foot: Point {
+                            x: g.x_offset,
+                            y: g.y_offset,
+                        },
                         /* Issue #648 — the paragraph frame is its text:
                         a border's room is outside it. */
                         para_top: para_y + para.text_top(),
@@ -406,16 +415,22 @@ pub(crate) fn place_float(
         Some(Point { x, y }) => (Point { x, y: top + y }, Point { x: 0.0, y: top }),
         None => (Point { x, y }, Point { x: fx, y: fy }),
     };
-    /* Issue #167 — a text box in the line of text stands at its character;
-    what it is measured from once it floats is its column and its paragraph,
-    as for a picture. */
+    /* Issue #167 — a text box in the line of text stands at its character, on
+    the baseline like a picture; what it is measured from once it floats is its
+    column and its paragraph, as for a picture. */
     let in_line = f.text_box.as_ref().is_some_and(|tb| tb.inline);
-    let frame_origin = match in_line {
-        true => Point {
-            x: site.column_x,
-            y: site.para_top,
-        },
-        false => frame_origin,
+    let (origin, frame_origin) = match in_line {
+        true => (
+            Point {
+                x: site.glyph_x + site.foot.x,
+                y: site.baseline - site.foot.y - f.height,
+            },
+            Point {
+                x: site.column_x,
+                y: site.para_top,
+            },
+        ),
+        false => (origin, frame_origin),
     };
     FloatBox {
         origin,

@@ -53,8 +53,8 @@ const DOCUMENT = ((): string => {
 })();
 
 /** The same with the paragraph of the cropped flag in a cell whose text runs
- *  up. Its margins of 10 pt hold the border, which has no room in the line
- *  (issue #1276). */
+ *  up. Its margins of 10 pt hold the border, for which the file asks no room in
+ *  the line (issue #1276). */
 const MARGINS = ['top', 'left', 'bottom', 'right'].map((s) => `<w:${s} w:w="200" w:type="dxa"/>`);
 const IN_TURNED_TEXT = DOCUMENT.replace(
     /<w:p><w:r><w:t xml:space="preserve">Cropped .*?<\/w:p>/s,

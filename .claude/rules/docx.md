@@ -920,8 +920,11 @@ the writer replays:
   used). Issue #191 — an edited
   picture's `<w:drawing>` is PATCHED (`schema::drawing_patch`): only
   `<wp:extent>`, the picture's `<a:ext>`, the rotation's share of
-  `<wp:effectExtent>`, a relative `<wp14:sizeRelH>` / `V` the new size
-  replaces, and what was edited (position, wrap, crop, turn: `pictures.md`)
+  `<wp:effectExtent>` (`schema/effect_extent.rs`, the one reading of it for
+  writer and layout: past the box that lies on its side as the object does, so
+  0 for a quarter turn, as Word writes; a file of ours from before #1276 counts
+  from the extent until the next turn), a relative `<wp14:sizeRelH>` / `V` the
+  new size replaces, and what was edited (position, wrap, crop, turn: `pictures.md`)
   change, so alternative text, outline and effects keep their bytes; the patch
   is verified by the same re-scan, and a picture it cannot express regenerates
   from the typed fields, `framing` included. Harness: `tools/roundtrip` step 95

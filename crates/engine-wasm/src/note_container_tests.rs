@@ -308,7 +308,10 @@ fn cell_and_text_box_notes_land_in_their_pages_band() {
     assert_eq!(fp, PINNED_NOTE_CELL_AND_BOX, "cell/box note fixture moved");
 }
 
-const PINNED_NOTE_CELL_AND_BOX: u64 = 0xfe01e691593acc15;
+/// Issue #1276 — moved with the line of the text box, which is as high as the
+/// box (the line height did not count one before, and the box lay over what
+/// stood above it); was `0xfe01e691593acc15`.
+const PINNED_NOTE_CELL_AND_BOX: u64 = 0xe06f323c6e859747;
 
 /// Acceptance (#278): a header footnote is placed once, in the band of
 /// the first page showing the header, ahead of that page's body note;

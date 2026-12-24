@@ -18,11 +18,13 @@
 //!   then reaches past the picture, and the part of the frame that covers
 //!   no picture is PADDING - it stays unpainted (the page shows through),
 //!   the picture fills the rest.
-//! - **Layout** of a rotated picture takes the rotated frame's bounding box
-//!   ([`ImageFraming::bounds`]): `<wp:effectExtent>` (20.4.2.6) holds what a
-//!   drawing needs beyond its extent on each edge, "used to calculate the
-//!   appropriate wrapping for wrap types without a wrapping polygon and the
-//!   appropriate line height for inline objects".
+//! - **Layout** gives an object the box of its extent, on its side for one
+//!   that lies on its side ([`ImageFraming::line_box`]), and on each edge what
+//!   `<wp:effectExtent>` (20.4.2.6) says it needs beyond that, "used to
+//!   calculate the appropriate wrapping for wrap types without a wrapping
+//!   polygon and the appropriate line height for inline objects". A turned
+//!   picture says there what its bounding box ([`ImageFraming::bounds`]) has
+//!   more ([`ImageFraming::effect_extent_emu`]).
 //!
 //! Values are bounded like every other drawing measure: the reader, the
 //! HTML paste door and [`crate::DocumentTree::repair_bounds`] all go
@@ -216,8 +218,27 @@ impl ImageFraming {
         }
     }
 
-    /// The size of the rotated `width x height` frame's bounding box - what
-    /// the layout reserves. Any unit; unrotated sizes come back untouched.
+    /// Issues #945 / #1276 - turned so far that Word lays the object's box on
+    /// its side: from 45 to 135 and from 225 to 315 degrees. Measured in Word
+    /// for the web at 44 and 46, 134 and 136, 224 and 226, 314 and 316; the
+    /// four angles themselves were not.
+    pub fn lies_on_its_side(&self) -> bool {
+        const EIGHTH: i32 = FULL_TURN / 8;
+        (EIGHTH..3 * EIGHTH).contains(&self.rotation.rem_euclid(FULL_TURN / 2))
+    }
+
+    /// The box Word gives a `width x height` object before what its
+    /// `<wp:effectExtent>` adds on the four sides: its extent, on its side
+    /// where the object is. The object stands centred on it.
+    pub fn line_box<T>(&self, width: T, height: T) -> (T, T) {
+        match self.lies_on_its_side() {
+            true => (height, width),
+            false => (width, height),
+        }
+    }
+
+    /// The size of the rotated `width x height` frame's bounding box: what it
+    /// covers. Any unit; unrotated sizes come back untouched.
     pub fn bounds(&self, width: f64, height: f64) -> (f64, f64) {
         if self.rotation == 0 {
             return (width, height);
@@ -237,15 +258,31 @@ impl ImageFraming {
     }
 
     /// `(left = right, top = bottom)` of the `<wp:effectExtent>` a rotated
-    /// picture needs: how far the bounding box reaches past each edge of the
-    /// frame. Never negative: an axis on which the turned frame is SMALLER
-    /// than the frame adds nothing.
+    /// picture needs: how far its bounding box reaches past each edge of its
+    /// [`Self::line_box`]. So a quarter turn needs none, and that is what Word
+    /// writes for one (#868, read from a saved file). Never negative: an axis
+    /// on which the turned frame is SMALLER than the box adds nothing.
     pub fn effect_extent_emu(&self, width_emu: i64, height_emu: i64) -> (i64, i64) {
-        let (bw, bh) = self.bounds_emu(width_emu, height_emu);
-        (
-            ((bw - width_emu) / 2).max(0),
-            ((bh - height_emu) / 2).max(0),
+        self.beyond(
+            (width_emu, height_emu),
+            self.line_box(width_emu, height_emu),
         )
+    }
+
+    /// [`Self::effect_extent_emu`] counted from the extent as it stands in the
+    /// file, never on its side. This editor wrote it so until issue #1276: a
+    /// picture 2 in wide and 1 in high, on its side, said half an inch above
+    /// and below.
+    pub fn upright_effect_extent_emu(&self, width_emu: i64, height_emu: i64) -> (i64, i64) {
+        self.beyond((width_emu, height_emu), (width_emu, height_emu))
+    }
+
+    /// How far a turned frame of `size` reaches past `boxed`, about whose
+    /// centre it is turned: `(left = right, top = bottom)`.
+    fn beyond(&self, size: (i64, i64), boxed: (i64, i64)) -> (i64, i64) {
+        let (bw, bh) = self.bounds_emu(size.0, size.1);
+        let past = |bounds: i64, boxed: i64| (bounds.saturating_sub(boxed) / 2).max(0);
+        (past(bw, boxed.0), past(bh, boxed.1))
     }
 
     /// The linear part `[a, b, c, d]` of "mirror, then turn clockwise" about
@@ -413,12 +450,44 @@ mod tests {
         let (w, h) = turned(30).bounds(200.0, 100.0);
         assert!((w - (200.0 * 0.866_025_4 + 50.0)).abs() < 1e-3, "{w}");
         assert!((h - (100.0 + 100.0 * 0.866_025_4)).abs() < 1e-3, "{h}");
+    }
+
+    /// Issues #945 / #1276 - the angles Word was measured at, and what it
+    /// writes for a picture it turned itself (#868): 40 x 20 pt by 30 degrees,
+    /// 100 x 50 pt by 90.
+    #[test]
+    fn an_object_on_its_side_has_its_box_on_its_side() {
+        for upright in [0, 30, 44, 136, 180, 224, 316] {
+            assert_eq!(turned(upright).line_box(80, 20), (80, 20), "{upright}");
+        }
+        for lying in [46, 60, 90, 134, 226, 270, 314] {
+            assert_eq!(turned(lying).line_box(80, 20), (20, 80), "{lying}");
+        }
         assert_eq!(
-            turned(90).effect_extent_emu(1_828_800, 914_400),
-            (0, 457_200),
-            "a landscape picture on its side needs room above and below only"
+            turned(30).effect_extent_emu(508_000, 254_000),
+            (29_470, 109_985)
         );
+        assert_eq!(turned(90).effect_extent_emu(1_270_000, 635_000), (0, 0));
         assert_eq!(turned(0).effect_extent_emu(1_828_800, 914_400), (0, 0));
+        /* The box and what is beyond it hold the turned frame. */
+        for angle in (0..360).step_by(5) {
+            let f = turned(angle);
+            let (w, h) = f.line_box(1_828_800, 914_400);
+            let (across, down) = f.effect_extent_emu(1_828_800, 914_400);
+            let (bw, bh) = f.bounds_emu(1_828_800, 914_400);
+            assert!(w + 2 * across >= bw - 1, "{angle}: {w} {across} {bw}");
+            assert!(h + 2 * down >= bh - 1, "{angle}: {h} {down} {bh}");
+        }
+        assert_eq!(
+            turned(90).upright_effect_extent_emu(1_828_800, 914_400),
+            (0, 457_200),
+            "as this editor counted it before"
+        );
+        assert_eq!(
+            turned(30).upright_effect_extent_emu(508_000, 254_000),
+            turned(30).effect_extent_emu(508_000, 254_000),
+            "one that does not lie on its side is counted one way"
+        );
     }
 
     #[test]
