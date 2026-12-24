@@ -24606,12 +24606,18 @@ impl Engine {
     /// again).
     fn commit_page_setup(&mut self, new_doc: Option<DocumentTree>) -> Event {
         let story = self.story_history();
+        let caret = self.laid_out_caret();
         if !self.push_sections(new_doc) {
             return self.selection_changed();
         }
         /* Issue #1113 — the open header may stand on another page now. */
         self.story_validity_guard(story.as_ref());
         self.dirty.invalidate(full_page_rect(self.scale()));
+        /* Issue #1332 — on the new paper the caret's line can stand below the
+        pages laid out so far, and the answer says where it is. */
+        if let Some(Err(e)) = caret.map(|at| self.lazy_nav_reach_pos(&at)) {
+            return *e;
+        }
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
         }

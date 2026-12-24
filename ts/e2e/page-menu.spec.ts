@@ -461,9 +461,9 @@ test('in a table: its rows stand below the text\'s, all of them in the window', 
     await expect(row(page, 'Merge cells')).toHaveAttribute('title', 'Select several cells to merge');
     await row(page, 'Insert row below').click();
     await expect(page.locator('.a11y-mirror table tr')).toHaveCount(3);
-    /* The caret is where the press put it. */
+    /* The caret goes into the new row, under the place of the press (#1104). */
     await page.keyboard.type('Q');
-    expect(await documentText(page)).toContain('BQ1');
+    expect(await documentText(page)).toContain('A1\tB1\n\tQ\nA2\tB2');
 });
 
 test('in a header: into it from the margin, out of it again; the keys follow', async ({ page }) => {
