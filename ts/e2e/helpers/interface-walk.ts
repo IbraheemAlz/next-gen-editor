@@ -114,13 +114,13 @@ async function faults(page: Page): Promise<string[]> {
         /* A menu lies on what is under it: only what shares a box counts. */
         const layer = (el: Element) =>
             el.closest('[role="menu"], [role="dialog"], [role="alertdialog"], .nge-ribbon__body');
-        /* A row that stays at the foot of its list lies on what scrolls by. */
-        const stays = (el: Element): boolean => {
-            const end = layer(el);
-            for (let up: Element | null = el; up && up !== end; up = up.parentElement)
+        /* The rows of a list that scrolls go by under what stands still in it. */
+        const stands = controls.map((el) => {
+            for (let up: Element | null = el; up && up !== layer(el); up = up.parentElement) {
                 if (getComputedStyle(up).position === 'sticky') return true;
+            }
             return false;
-        };
+        });
         boxes.forEach((a, i) => {
             const el = controls[i]!;
             if (a.width <= 1 || a.height <= 1) return;
@@ -128,10 +128,10 @@ async function faults(page: Page): Promise<string[]> {
             boxes.slice(i + 1).forEach((b, k) => {
                 const other = controls[i + 1 + k]!;
                 if (el.contains(other) || layer(el) !== layer(other)) return;
+                if (stands[i] !== stands[i + 1 + k]) return;
                 const x = Math.min(a.right, b.right) - Math.max(a.left, b.left);
                 const y = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
-                if (x > 1 && y > 1 && stays(el) === stays(other))
-                    out.add(`"${name(el)}" lies on "${name(other)}"`);
+                if (x > 1 && y > 1) out.add(`"${name(el)}" lies on "${name(other)}"`);
             });
         });
         if (document.documentElement.scrollWidth > width) out.add('the page scrolls sideways');
