@@ -183,6 +183,8 @@ mod picture_insert;
 /// Issue #853 — where the pictures of tables and notes stand.
 mod picture_rects;
 mod plain_paste;
+/// Issue #1046 — what is put in takes the place of what is selected.
+mod put_in_place;
 use plain_paste::PutOver;
 /// Issue #831 — what time a command records its changes at.
 mod command_clock;
@@ -22098,20 +22100,19 @@ impl Engine {
         is snapped - capped at the paragraph's length, floored to a char
         boundary - so the caret below, `at.offset + cached.len()`, is never
         formed from a raw `u32::MAX` (the 24 `rpc_command` overflows). */
-        let story = if self.story_active() {
-            match self.story_doc() {
-                Some(t) => Some(t),
-                None => return self.story_vanished(),
-            }
-        } else {
-            None
-        };
-        let at = match Self::resolve_edit_pos_in(
-            story.as_ref().unwrap_or_else(|| self.undo.current()),
-            "InsertField",
-            at,
-        ) {
+        let story = self.active_story.part();
+        if story.is_some() && self.story_doc().is_none() {
+            return self.story_vanished();
+        }
+        let before = self.selection_doc();
+        let at = match Self::resolve_edit_pos_in(&before, "InsertField", at) {
             Ok(p) => p,
+            Err(e) => return *e,
+        };
+        /* Issue #1046 — over the selection, like everything that goes in. */
+        let ((start, end), at_caret) = self.replaced_at(at);
+        let place = match self.cleared_place("InsertField", &before, (&start, end), "0") {
+            Ok(place) => place,
             Err(e) => return *e,
         };
         /* Issue #77 — the cached text is the value the environment resolves
@@ -22133,37 +22134,33 @@ impl Engine {
             in every language of Word. */
             bridge::FieldKind::ChapterTitle => ("STYLEREF 1", "1"),
         };
-        let cached = story
-            .as_ref()
-            .unwrap_or_else(|| self.undo.current())
-            .inserted_field_value(&to_engine_pos(at.clone()), instruction, &self.field_env())
+        let pos = to_engine_pos(place.at.clone());
+        let look = place.look.as_ref().map(|l| &l.outside);
+        let cached = place
+            .base
+            .inserted_field_value(&pos, instruction, look, &self.field_env())
             .or_else(|| {
-                let (home, at) = (self.live_story(), to_engine_pos(at.clone()));
-                let doc = self.undo.current();
-                doc.inserted_style_ref_value(&home, &at, instruction)
+                let home = self.live_story();
+                let whole = match &story {
+                    Some(part) => write_story(self.undo.current(), part, &place.base),
+                    None => place.base.clone(),
+                };
+                whole.inserted_style_ref_value(&home, &pos, instruction)
             })
             .unwrap_or_else(|| placeholder.to_string());
-        /* `at.offset` is the snapped offset (<= the paragraph's byte
-        length), so the sums below are bounded by memory that exists and
-        cannot wrap. */
-        if let Some(temp) = story {
-            let new_doc = temp.insert_field_at(to_engine_pos(at.clone()), instruction, &cached);
-            let new_doc = self.recorded_insertion(new_doc, &temp, &at, cached.len());
-            let new_doc = hidden_view::shown_insertion(new_doc, &at, cached.len());
-            let caret = BridgeLogicalPos {
-                path: at.path,
-                offset: at.offset + cached.len() as u32,
-            };
+        let new_doc = place.base.insert_field_at(pos, instruction, &cached);
+        let new_doc = self.recorded_insertion(new_doc, &place.base, &place.at, cached.len());
+        /* `place.at` was validated (<= the paragraph's byte length), so the
+        sum is bounded by memory that exists and cannot wrap. */
+        let caret = BridgeLogicalPos {
+            offset: place.at.offset + cached.len() as u32,
+            ..place.at.clone()
+        };
+        let armed = self.pending_format.clone().filter(|_| at_caret);
+        let new_doc = self.settled_in_place(new_doc, &before, place, cached.len(), armed);
+        if story.is_some() {
             return self.commit_story_edit(&new_doc, caret);
         }
-        let doc = self.undo.current();
-        let new_doc = doc.insert_field_at(to_engine_pos(at.clone()), instruction, &cached);
-        let new_doc = self.recorded_insertion(new_doc, doc, &at, cached.len());
-        let new_doc = hidden_view::shown_insertion(new_doc, &at, cached.len());
-        let caret = BridgeLogicalPos {
-            path: at.path,
-            offset: at.offset + cached.len() as u32,
-        };
         self.invalidate_layout_snapshot();
         self.commit_edit(new_doc, caret)
     }
@@ -22384,44 +22381,33 @@ impl Engine {
         text: &str,
         armed: Option<TypingFormat>,
     ) -> Result<(DocumentTree, BridgeLogicalPos), Box<Event>> {
-        let end = self.typing_replace_end(doc, start, end, text);
-        let replaced = replaced_text_style(doc, start, &end);
-        let (from, to) = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
-        let (base, start) = self.replace_base("InsertText", doc, start, end)?;
-        let was_empty = paragraph_is_empty(&base, &start);
+        let place = self.cleared_place("InsertText", doc, (start, end), text)?;
+        let start = place.at.clone();
         /* Issue #731 — text typed into an empty paragraph with no
         direction of its own makes it explicitly RTL when the text's first
         strong character is (the IME commit and a one-line paste come
         through here too). Same undo step as the text. */
-        let direction = typed_direction_at(&base, &start.path, text);
+        let direction = typed_direction_at(&place.base, &start.path, text);
         let at = to_engine_pos(start.clone());
-        let replaced = replaced.or_else(|| Some(self.typing_look_on_page(&base, &at)?.into()));
         let (author, date) = (self.review_author.clone(), self.current_review_date());
         let new_doc = if self.tracking_changes {
-            base.tracked_insert_text(at.clone(), text, author.clone(), date.clone())
+            let (author, date) = (author.clone(), date.clone());
+            place
+                .base
+                .tracked_insert_text(at.clone(), text, author, date)
         } else {
-            base.insert_text(at.clone(), text)
+            place.base.insert_text(at.clone(), text)
         };
         /* Issue #1132 — a correction goes into the field's result. */
-        let new_doc = self.typed_into_result(new_doc, doc, (&from, &to), &at, text);
-        /* Issue #1120 — over a content control's first words: its text. */
-        let new_doc = doc.text_in_its_control(new_doc, (&from, &to), &at, text.len() as u32);
+        let replaced = (&place.from, &place.to);
+        let new_doc = self.typed_into_result(new_doc, doc, replaced, &at, text);
         /* Issue #662 — with review mode on the direction is recorded too. */
         let review = self.tracking_changes.then_some(engine::ReviewStamp {
             author: &author,
             date: &date,
         });
         let new_doc = with_typed_direction(new_doc, &start.path, &start.path, direction, review);
-        let mut new_doc = restyle_replacement(new_doc, replaced, &start, text.len());
-        /* Sticky formatting (Backlog #11, issue #296): the style armed at the
-        caret goes over the inserted run. Typing does NOT disarm it — it
-        stays armed across consecutive keystrokes so a whole typed run shares
-        the style, and is dropped only when the caret moves. */
-        new_doc = char_style::with_typing_format(new_doc, &start, text.len(), armed);
-        /* Issue #293 — text typed into an empty paragraph formats its mark. */
-        if was_empty {
-            new_doc = new_doc.mark_follows_text(&at.path, review);
-        }
+        let new_doc = self.settled_in_place(new_doc, doc, place, text.len(), armed);
         Ok((new_doc, start))
     }
 
@@ -40090,6 +40076,10 @@ mod live_place_tests;
 /// Issues #1024 / #903 — what every command does with a picture selected.
 #[cfg(test)]
 mod object_selection_tests;
+
+/// Issue #1046 — ... and with text or the prompt of a control selected.
+#[cfg(test)]
+mod insert_over_selection_tests;
 
 /// Issues #1143 / #1146 — "off" over a style that says "on", on the page.
 #[cfg(test)]

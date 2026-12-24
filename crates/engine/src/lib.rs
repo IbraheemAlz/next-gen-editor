@@ -10788,18 +10788,24 @@ impl DocumentTree {
 
     /// Issue #782 — the value a field with `instruction` inserted at `at`
     /// ([`Self::insert_field_at`]) shows under `env`, its names in the
-    /// language of the run it lands in. `None` when `env` does not resolve
+    /// language of the run it lands in, which has the formatting `look` when
+    /// it takes the place of other text. `None` when `env` does not resolve
     /// the kind (a page number) or `at` addresses no paragraph.
     pub fn inserted_field_value(
         &self,
         at: &LogicalPos,
         instruction: &str,
+        look: Option<&SpanStyle>,
         env: &FieldEnv,
     ) -> Option<String> {
         /* A digit says nothing about the script, so the text beside the
         insertion point decides it ([`StyleCascade::field_language`]). */
-        let probe = self.insert_field_at(at.clone(), instruction, "0");
+        let mut probe = self.insert_field_at(at.clone(), instruction, "0");
         let start = self.paragraph_at_path(&at.path)?.snap_offset(at.offset);
+        if let Some(look) = look {
+            let first = LogicalPos::new(at.path.clone(), start);
+            probe = probe.set_span_style(first, start + 1, look.clone());
+        }
         let para = probe.paragraph_at_path(&at.path)?;
         let field = para
             .fields

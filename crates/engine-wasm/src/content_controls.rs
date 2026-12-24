@@ -57,23 +57,16 @@ fn control_text(doc: &DocumentTree, c: &PlacedControl) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// What the emptied control `c` shows: the glossary entry it names (in
+/// The words the emptied control `c` shows: the glossary entry it names (in
 /// `package`, the document's), else what it showed when the document was
 /// opened, else Word's text for its kind.
-fn placeholder_content(
-    package: Option<&engine::SourcePackage>,
-    c: &PlacedControl,
-) -> ControlContent {
+fn placeholder_text(package: Option<&engine::SourcePackage>, c: &PlacedControl) -> String {
     let named = c.control.placeholder_part.as_deref().and_then(|name| {
         glossary::placeholder_text(package?.entry(glossary::GLOSSARY_PART)?, name)
     });
-    ControlContent {
-        text: named
-            .or_else(|| c.placeholder_text.clone())
-            .unwrap_or_else(|| c.control.default_placeholder().to_owned()),
-        style: glossary::placeholder_style(package.and_then(|p| p.entry("word/styles.xml"))),
-        symbol: None,
-    }
+    named
+        .or_else(|| c.placeholder_text.clone())
+        .unwrap_or_else(|| c.control.default_placeholder().to_owned())
 }
 
 /// `doc`, the story `c` is in, with `shown` in it: in the look of its text, or
@@ -98,7 +91,12 @@ pub(crate) fn filled(
     let without_day = |xml: &[u8]| cc::with_full_date(xml, None).unwrap_or_else(|| xml.to_vec());
     match (shown, &c.control.kind) {
         (Shown::Nothing, _) => {
-            doc.with_control_content(c, &placeholder_content(package, c), |xml| {
+            content = ControlContent {
+                text: placeholder_text(package, c),
+                style: glossary::placeholder_style(doc),
+                symbol: None,
+            };
+            doc.with_control_content(c, &content, |xml| {
                 cc::with_placeholder_flag(&without_day(xml), true)
             })
         }
@@ -744,15 +742,10 @@ impl Engine {
                 Some(at) => at.clone(),
                 None => selected()?.0,
             },
-            Command::InsertImage { at, .. } => {
-                let at = self.caret_place(at)?;
-                match selected() {
-                    Some((start, end)) if start == at || end == at => return Some((start, end)),
-                    _ => at,
-                }
+            Command::InsertImage { at, .. } | Command::InsertField { at, .. } => {
+                return Some(self.replaced_at(self.caret_place(at)?).0);
             }
-            Command::InsertField { at, .. }
-            | Command::SetFieldInstruction { at, .. }
+            Command::SetFieldInstruction { at, .. }
             | Command::InsertFootnote { at }
             | Command::InsertEndnote { at }
             | Command::InsertTextBox { at, .. }
@@ -1169,8 +1162,8 @@ impl Engine {
                 };
                 /* The first entry Word gives a new list says what the
                 placeholder says and brings it back. */
-                let nothing = item.value.is_empty()
-                    || item.display == placeholder_content(self.package(), &c).text;
+                let nothing =
+                    item.value.is_empty() || item.display == placeholder_text(self.package(), &c);
                 let as_it_is = match nothing {
                     true => c.control.placeholder,
                     false => own_text && text_now == item.display,

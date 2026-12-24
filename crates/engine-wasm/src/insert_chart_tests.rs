@@ -259,9 +259,10 @@ fn a_selection_makes_room_for_it() {
             .text
             .to_string()
     };
-    assert_eq!(text(&e), "\u{FFFC}text");
+    /* The space behind the word stays, as when one types over it (#1046). */
+    assert_eq!(text(&e), "\u{FFFC} text");
     ok(&mut e, insert(ChartKind::Pie));
-    assert_eq!(text(&e), "\u{FFFC}\u{FFFC}text", "none replaces the other");
+    assert_eq!(text(&e), "\u{FFFC}\u{FFFC} text", "none replaces the other");
     let all = objects(&mut e);
     let charts: Vec<&ImageRect> = all.iter().filter(|im| im.chart).collect();
     let kinds: Vec<_> = charts.iter().map(|im| told(&mut e, im).kind).collect();

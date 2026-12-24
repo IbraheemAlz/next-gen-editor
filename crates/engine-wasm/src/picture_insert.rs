@@ -8,7 +8,8 @@ use crate::{
     BridgeImageBlob, BridgeLogicalPos, CaretAffinity, Engine, EngineBlockPath, EnginePos,
     SelectionKind, SelectionState, bridge_to_engine_path, engine_to_bridge_path, full_page_rect,
     hidden_view::{OBJECT_LEN, shown_insertion},
-    ordered, to_engine_pos, write_story,
+    put_in_place::OBJECT,
+    to_bridge_pos, to_engine_pos, write_story,
 };
 use bridge::{AnnouncementPriority, ErrorKind, Event, ImageFit};
 use engine::DocumentTree;
@@ -31,25 +32,25 @@ impl Engine {
         images: Vec<BridgeImageBlob>,
         fit: ImageFit,
     ) -> Event {
-        let selected = self.settled_selection().map(|s| ordered(s.anchor, s.caret));
         /* Issue #613 - an insert at the caret replaces a selection and takes
         the caret along; at any other place both stay where they are. */
-        let (start, end, at_caret) = match selected {
-            Some((start, end)) if at == start || at == end => (start, end, true),
-            _ => (at.clone(), at, false),
-        };
+        let ((start, end), at_caret) = self.replaced_at(at);
         /* A story's tree on its page: a picture is made to fit there. */
         let doc = self.with_selection_page(DocumentTree::clone);
         if let Some(refused) = refused(NAME, self.undo.current(), &images) {
             return refused;
         }
-        let (mut tree, at) = match self.replace_base(NAME, &doc, &start, end) {
-            Ok(base) => base,
+        let mut place = match self.cleared_place(NAME, &doc, (&start, end), OBJECT) {
+            Ok(place) => place,
             Err(e) => return *e,
         };
-        let EnginePos { path, offset: from } = landing_place(&mut tree, at);
-        let count = images.len() as u32;
-        let (tree, behind) = self.with_pictures(tree, &path, from, images, fit);
+        let pos = landing_place(&mut place.base, place.at);
+        place.at = to_bridge_pos(pos.clone());
+        let EnginePos { path, offset: from } = pos;
+        let count = images.len();
+        let (tree, behind) = self.with_pictures(place.base.clone(), &path, from, images, fit);
+        let armed = self.pending_format.clone().filter(|_| at_caret);
+        let tree = self.settled_in_place(tree, &doc, place, count * OBJECT_LEN, armed);
 
         let edited = match self.active_story.part() {
             Some(part) => write_story(self.undo.current(), &part, &tree),

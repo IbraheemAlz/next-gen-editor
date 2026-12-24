@@ -166,7 +166,7 @@ fn ends(e: &Engine) -> (u32, u32) {
     (sel.anchor.offset, sel.caret.offset)
 }
 
-type State = (
+pub(super) type State = (
     Vec<u8>,
     Option<(BridgeLogicalPos, BridgeLogicalPos)>,
     Option<engine::StoryRef>,
@@ -175,7 +175,7 @@ type State = (
 
 /// What a command leaves: the file it would save, the selection, the story,
 /// the number of undo steps.
-fn state(e: &Engine) -> State {
+pub(super) fn state(e: &Engine) -> State {
     let ends = |s: &SelectionState| (s.anchor.clone(), s.caret.clone());
     (
         format_docx::save_docx(e.undo.current()).expect("a package"),
@@ -215,7 +215,7 @@ fn session(name: &'static str, steps: impl Fn(&Place) -> Vec<Command>) -> (Engin
 
 /// Every command that puts something in, but for `BeginComposition`, whose
 /// text comes later.
-fn inserts() -> Vec<Command> {
+pub(super) fn inserts() -> Vec<Command> {
     vec![
         Command::InsertText {
             at: None,
