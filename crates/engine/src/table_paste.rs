@@ -217,9 +217,11 @@ impl DocumentTree {
         if let Some(from) = props {
             let to = &mut cell.props;
             to.shading = from.shading;
+            to.shading_pattern.clone_from(&from.shading_pattern);
             to.borders.clone_from(&from.borders);
             to.v_align = from.v_align;
             to.v_align_top = from.v_align_top;
+            to.text = from.text;
             to.cell_margins = from.cell_margins;
         }
     }

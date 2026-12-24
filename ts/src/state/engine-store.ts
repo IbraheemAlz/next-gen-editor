@@ -6,7 +6,7 @@
  * converted to CSS pixels here so the DOM overlays land correctly on
  * high-DPI displays. */
 import { batch, createSignal, getOwner, onCleanup } from 'solid-js';
-import type { EngineClient } from '../engine/engine-client';
+import type { CommandObserver, EngineClient } from '../engine/engine-client';
 import type {
     Alignment,
     AttrsMixed,
@@ -25,6 +25,8 @@ import type {
     TextAttrs,
 } from '../engine/types';
 import { topPos } from '../engine/types';
+import { bandOf, type Band } from '@nge/core';
+import { commandMeta } from '@nge/core/command-meta';
 import { isShownByItsControl } from '@nge/ui/error-owners';
 import { framingOf, type Framing } from '@nge/ui/picture-model';
 import {
@@ -36,7 +38,7 @@ import {
 } from '../input/image-keys';
 import { ObjectSelection, type SelectedObject } from './object-selection';
 import { oneBehind } from './one-behind';
-import { onFrame } from '../input/picture-frame';
+import { boxPart, onFrame } from '../input/picture-frame';
 import {
     applyCaretAtOnce,
     createCaretFrameScheduler,
@@ -193,15 +195,30 @@ export function fieldCodeViewForKeys(): boolean {
 }
 
 /**
- * Which margin band a PAGE-LOCAL device-px Y lands in on page `idx`,
+ * Which margin band a PAGE-LOCAL device-px point is in on page `idx`,
  * or `null` for the content area / before the first paginated paint
  * (no gate — pre-paint clicks keep the legacy caret behaviour, the
  * same fallback-then-exact duality the selection overlays use).
+ * Issue #162 — a text box is where it is anchored, however far it reaches: a
+ * point in one of the edited header is the header's, below its band too, and
+ * one in a box of the text is the text's, also in the margin.
  */
 export function headerFooterZoneAt(
     pageIdx: number,
-    localDeviceY: number,
-): 'Header' | 'Footer' | null {
+    { x, y: localDeviceY }: { x: number; y: number },
+): Band | null {
+    const pageTop = latestPageTops?.[pageIdx];
+    if (pageTop !== undefined) {
+        const dpr = deviceRatio();
+        const active = activeStoryForKeys();
+        const inBox = imageRectsSig().some(
+            (im) =>
+                im.textBox &&
+                pictureHittable(im, active) &&
+                boxPart(im.rect, x / dpr, (pageTop + localDeviceY) / dpr) !== undefined,
+        );
+        if (inBox) return bandOf(active) ?? null;
+    }
     /* Issue #71 — prefer the effective content extents (band-intrusion
      * aware); fall back to raw margins for pre-extents paints. */
     const top =
@@ -255,8 +272,11 @@ export interface ImageRectCss {
     /** Issue #191 — clockwise rotation about the rect's centre, degrees. */
     rotationDeg: number;
     /** Issue #853 — what is cropped away, the turn and the mirror, as the
-     *  picture tools change them. All zero for a drawing. */
+     *  picture tools change them. A drawing has no crop, and all zero is what
+     *  one says that cannot be turned. */
     framing: Framing;
+    /** Issue #1099 — the tools can turn and mirror it. */
+    canTurn: boolean;
     widthEmu: number;
     heightEmu: number;
     /** Issue #69 — `true` for a floating (`<wp:anchor>`) image: the body
@@ -291,11 +311,17 @@ export interface ImageRectCss {
      *  or endnote being edited (issue #853), `'TextBox'` for a text-box
      *  picture, `undefined` for a body picture. */
     storyArea: HeaderFooterArea | undefined;
+    /** Issue #162 — `ImageRect.band`: the header or footer it stands in, itself
+     *  or in a text box there. */
+    band: HeaderFooterArea | undefined;
     /** Issue #554 — the picture's paragraph runs right-to-left, so its
      *  visual left edge is the byte offset AFTER the sentinel. */
     rtl: boolean;
     /** Issue #896 — Word's horizontal line: a size and nothing else. */
     line: boolean;
+    /** Issue #167 — a text box: its border takes hold of it, a press inside
+     *  it is for its text. */
+    textBox: boolean;
 }
 export interface ImageAddr {
     path: BlockPath;
@@ -359,24 +385,29 @@ export const sameImageAddr = (a: ImageAddr, b: ImageAddr): boolean =>
 /** The picture under a document-absolute CSS point that a click may select
  *  while the engine edits `active` (`pictureHittable`, issue #573: only
  *  the active story's drawings when a header / footer is edited, never a
- *  header / footer picture otherwise), if any. No side effect. Nested
- *  pictures are listed after their box's, so the innermost hit wins. `only`
- *  narrows the candidates further. */
+ *  header / footer picture otherwise), if any. No side effect. The list is in
+ *  the order of painting, what stands in a box behind the box, so the last hit
+ *  is on top. Issue #167 — a text box is hit by its border; its inside is its
+ *  text's, whatever lies under it. `only` narrows the candidates further. */
 export function imageAtPoint(
     cssX: number,
     cssY: number,
     active: ActiveStory | undefined,
     only: (im: ImageRectCss) => boolean = () => true,
 ): ImageRectCss | undefined {
-    const hits = imageRectsSig().filter(
-        (im) =>
+    let hit: ImageRectCss | undefined;
+    for (const im of imageRectsSig()) {
+        if (!pictureHittable(im, active) || !only(im)) continue;
+        if (im.textBox) {
+            const part = boxPart(im.rect, cssX, cssY);
+            if (part) hit = part === 'border' ? im : undefined;
+        } else if (onFrame(im.rect, im.rotationDeg, cssX, cssY)) {
             /* Issue #191 — on the turned picture itself: a press beside it, in
                its bounding box, belongs to the text. */
-            onFrame(im.rect, im.rotationDeg, cssX, cssY) &&
-            pictureHittable(im, active) &&
-            only(im),
-    );
-    return hits[hits.length - 1];
+            hit = im;
+        }
+    }
+    return hit;
 }
 
 /** Select `im` as an object, for the next command and on the page (handles, no
@@ -427,7 +458,7 @@ function imageAddr(object: SelectedObject, listed: boolean): ImageAddr | null {
  *  `KeyedImage`). */
 export type SelectedImageForKeys = Pick<
     ImageRectCss,
-    'path' | 'at' | 'story' | 'storyRid' | 'storyArea' | 'rtl' | 'floating'
+    'path' | 'at' | 'story' | 'storyRid' | 'storyArea' | 'band' | 'rtl' | 'floating'
 >;
 
 /** Issue #863 — the selected picture or shape as the page shows it, for the
@@ -453,6 +484,7 @@ export function selectedImageForKeys(): SelectedImageForKeys | undefined {
             story: sel.story,
             storyRid: sel.storyRid ?? '',
             storyArea: sel.storyArea,
+            band: undefined,
             rtl: sel.unlisted.rtl,
             floating: false,
         };
@@ -492,7 +524,7 @@ export function noteStoryEntry(target: ActiveStory | undefined, settled: Promise
 /** The last broadcast editing story as `ActiveStory`. */
 function editingStoryForKeys(): ActiveStory | undefined {
     const s = editingStorySig();
-    return s && { area: s.area, rid: s.rid };
+    return s && { area: s.area, rid: s.rid, band: s.band };
 }
 
 /** Issue #506 — the story the engine's caret is in for the next command
@@ -501,6 +533,27 @@ function editingStoryForKeys(): ActiveStory | undefined {
 export function activeStoryForKeys(): ActiveStory | undefined {
     return pendingStoryEntry ? pendingStoryEntry.target : editingStoryForKeys();
 }
+
+/* Issue #898 — whether the engine's caret is in an equation, as far as the
+ * page has heard, and the commands on their way that may move it. */
+let caretInEquation = false;
+const movesAhead = new Set<Command>();
+
+/** Whether the next command finds the caret in an equation. One that is still
+ *  on its way in counts (Alt+= with Escape right behind it); `undefined`: an
+ *  arrow key or a click that is not answered yet may have gone into one. */
+export function equationForKeys(): boolean | undefined {
+    if (caretInEquation) return true;
+    if (movesAhead.size === 0) return false;
+    return [...movesAhead].some((cmd) => cmd.type === 'INSERT_EQUATION') || undefined;
+}
+
+const equationObserver: CommandObserver = {
+    posted: (cmd) => {
+        if (commandMeta(cmd.type).moves_selection) movesAhead.add(cmd);
+    },
+    answered: (cmd) => void movesAhead.delete(cmd),
+};
 
 /** The current selection: its logical range plus rendered rectangles. */
 export interface SelectionView {
@@ -650,6 +703,7 @@ export function createEngineStore(client: EngineClient) {
         if (object && !listed && (!addr || addr.unlisted)) void refreshImageRects();
     });
     client.observeCommands(objects);
+    client.observeCommands(equationObserver);
 
     /* Issue #44 — query image geometry and mirror it (device px → CSS
        px) into the module-level signal the overlay + pointer path read.
@@ -666,6 +720,7 @@ export function createEngineStore(client: EngineClient) {
                 rect: toCssRect(im.rect, dpr),
                 rotationDeg: im.rotation_deg ?? 0,
                 framing: framingOf(im.framing),
+                canTurn: im.can_turn ?? false,
                 widthEmu: im.width_emu,
                 heightEmu: im.height_emu,
                 floating: im.floating,
@@ -678,8 +733,10 @@ export function createEngineStore(client: EngineClient) {
                 story: im.story ?? [],
                 storyRid: im.story_rid ?? '',
                 storyArea: im.story_area,
+                band: im.band,
                 rtl: im.rtl ?? false,
                 line: im.line ?? false,
+                textBox: im.text_box ?? false,
             }));
             batch(() => {
                 setImageRectsSig(rects);
@@ -771,6 +828,7 @@ export function createEngineStore(client: EngineClient) {
             setParagraphAlignment(ev.paragraph_alignment);
             setBaseDirection(ev.direction);
             setSelectionKind(ev.selection_kind);
+            caretInEquation = ev.selection_kind.kind === 'EQUATION';
             setEditingStorySig(ev.editing_story);
             setFieldCodeViewSig(ev.field_code_view);
             /* Issue #853 — the pictures of a header, footer or note are listed
@@ -804,6 +862,7 @@ export function createEngineStore(client: EngineClient) {
                boot paint will already be at this zoom. */
             setEngineZoomSig(ev.zoom);
         } else if (ev.type === 'RECOVERED') {
+            movesAhead.clear();
             /* Issue #97/#280 — the respawned engine's restored zoom. */
             setEngineZoomSig(ev.zoom ?? 1);
         } else if (ev.type === 'PAINTED') {

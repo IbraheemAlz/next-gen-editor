@@ -171,3 +171,53 @@ test('a deletion over one end of the list leaves text, and no half field', async
         await expectList();
     }
 });
+
+/* Issues #1171 / #1218 — a second list: one that begins where the first ends
+ * used to end the engine at F9, and one inserted below rebuilt the first. */
+test('a second list has its own place and leaves the first one alone', async ({ page }) => {
+    const begin = (instruction: string) =>
+        `${mark('begin')}${code(instruction)}${mark('separate')}`;
+    const run = (words: string) => `<w:r><w:t>${words}</w:t></w:r>`;
+    const number = `${begin('SEQ Figure \\* ARABIC')}${run('1')}${mark('end')}`;
+    const label = '<w:r><w:t xml:space="preserve">Figure </w:t></w:r>';
+    const caption = `<w:p><w:pPr><w:pStyle w:val="Caption"/></w:pPr>${label}${number}${run(': Boats')}</w:p>`;
+    await boot(page);
+    await open(
+        page,
+        [
+            `<w:p>${begin('TOC \\o &quot;1-3&quot; \\h')}${run('Old')}</w:p>`,
+            `<w:p>${mark('end')}${begin('TOC \\h \\c &quot;Figure&quot;')}${run('Old too')}</w:p>`,
+            `<w:p>${mark('end')}</w:p>`,
+            heading('One', 1),
+            text('words'),
+            caption,
+        ].join(''),
+    );
+    await caret(page, 4, 5);
+    await press(page, 'F9');
+    const both = ['One\t1', 'Figure 1: Boats\t1', '', 'One', 'words', 'Figure 1: Boats'];
+    expect(await lines(page)).toEqual(both);
+
+    /* A new heading, and a third list below: the first two wait for F9. */
+    await caret(page, 3, 3);
+    await press(page, 'Enter');
+    await page.keyboard.type('Two');
+    await settle(page);
+    await press(page, 'Control+Alt+Digit1');
+    await caret(page, 5, 0);
+    await (await ribbonTool(page, 'References', 'Table of Contents')).click();
+    await settle(page);
+    /* The caret is behind it. (Reading the lines selects them all.) */
+    await page.keyboard.type('x');
+    await settle(page);
+    expect(await lines(page)).toEqual([
+        ...both.slice(0, 4),
+        'Two',
+        'One\t1',
+        'Two\t1',
+        'xwords',
+        'Figure 1: Boats',
+    ]);
+    await press(page, 'F9');
+    expect((await lines(page)).slice(0, 3)).toEqual(['One\t1', 'Two\t1', 'Figure 1: Boats\t1']);
+});

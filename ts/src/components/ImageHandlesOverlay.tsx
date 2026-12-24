@@ -11,9 +11,12 @@
  *     side. The opposite edge stays where it is (issue #853); a picture in
  *     the line of text has no choice, it grows from its place in the line.
  *   - The round handle above the frame turns the picture, in steps of 15
- *     degrees with Shift. Only a picture that has a file can be turned.
- *   - A floating picture (issue #69) is moved by its body. An inline one has
- *     no body layer: a press on it reaches the canvas and keeps it selected.
+ *     degrees with Shift; a shape, a line and a group too (issue #1099).
+ *   - A floating picture (issue #69) is moved by its body, a floating text box
+ *     (issue #167) by its border: a press inside it is for its text. The press
+ *     that selects one of them moves it too (`object-grab.ts`). An inline one
+ *     has no body layer: a press on it reaches the canvas and keeps it
+ *     selected.
  *   - One small button, "Layout options", stands outside its upper right
  *     corner, as in Word; every other tool is on the ribbon's Picture tab. It
  *     goes while something is dragged or cropped.
@@ -24,7 +27,7 @@
  *
  * Issue #206 — a picture inside a text box carries its `story` chain; every
  * command hands it back. */
-import { For, Show, createSignal } from 'solid-js';
+import { For, Show, createSignal, onCleanup } from 'solid-js';
 import { createEditorState } from '@nge/core';
 import { LayoutOptionsButton } from '@nge/ui';
 import { DEGREE, inOneTurn } from '@nge/ui/picture-model';
@@ -43,6 +46,7 @@ import {
 } from '../input/picture-frame';
 import { sameImageAddr, type EngineStore, type ImageRectCss } from '../state/engine-store';
 import type { CropMode } from '../state/picture-crop-mode';
+import { onGrab } from '../state/object-grab';
 import { emuPerPx, pictureKey } from '../state/picture-desk';
 import { CropOverlay } from './CropOverlay';
 import { boxStyle, onPage } from './overlay-box';
@@ -71,10 +75,19 @@ const HANDLES: HandleDef[] = [
 
 const MIN_PX = 12;
 
+/** Travel (CSS px) up to which the press that selects an object is a click. */
+const CLICK_SLOP_PX = 4;
+
 /** The side of the button "Layout options" and its distance from the picture,
  *  CSS px. */
 const OPTIONS = 32;
 const OPTIONS_GAP = 8;
+
+/** A press on the overlay is the overlay's alone. */
+function own(e: PointerEvent): void {
+    e.preventDefault();
+    e.stopPropagation();
+}
 
 /** Follows the pointer until it is released, wherever it goes. `onEnd` hears
  *  whether it was let go of or taken away by the browser. */
@@ -83,8 +96,6 @@ function follow(
     onMove: (ev: PointerEvent) => void,
     onEnd: (released: boolean) => void,
 ): void {
-    e.preventDefault();
-    e.stopPropagation();
     const target = e.currentTarget as HTMLElement;
     try {
         /* Guarded: a synthetic event, or a browser that rejects the id, must
@@ -158,7 +169,8 @@ export function ImageHandlesOverlay(props: {
             : { x: last, y: seen.y - OPTIONS - OPTIONS_GAP };
     };
 
-    const startMove = (e: PointerEvent): void => {
+    /** `slop`: the travel that is still no drag. */
+    const startMove = (e: PointerEvent, slop = 0): void => {
         const im = selected();
         if (!im || !im.floating || refusal() !== undefined) return;
         const per = emuPerPx(im);
@@ -167,10 +179,14 @@ export function ImageHandlesOverlay(props: {
             dy: ev.clientY - e.clientY,
         });
         let moved = { dx: 0, dy: 0 };
+        let dragged = slop === 0;
         follow(
             e,
             (ev) => {
-                moved = offset(ev);
+                const to = offset(ev);
+                dragged ||= Math.hypot(to.dx, to.dy) > slop;
+                if (!dragged) return;
+                moved = to;
                 setLive({
                     frame: { ...im.rect, x: im.rect.x + moved.dx, y: im.rect.y + moved.dy },
                     deg: im.rotationDeg,
@@ -193,9 +209,10 @@ export function ImageHandlesOverlay(props: {
         );
     };
 
+    onCleanup(onGrab(props.pageIdx, (press) => startMove(press, CLICK_SLOP_PX)));
+
     const startResize = (handle: HandleDef, e: PointerEvent): void => {
-        e.preventDefault();
-        e.stopPropagation();
+        own(e);
         const im = selected();
         if (!im || refusal() !== undefined) return;
         const { w, h } = im.rect;
@@ -262,6 +279,7 @@ export function ImageHandlesOverlay(props: {
         const im = selected();
         const frame = (e.currentTarget as HTMLElement).parentElement?.getBoundingClientRect();
         if (!im || !frame || refusal() !== undefined) return;
+        own(e);
         const centre = { x: frame.left + frame.width / 2, y: frame.top + frame.height / 2 };
         const seen = (ev: PointerEvent) => ({
             dx: ev.clientX - centre.x,
@@ -315,14 +333,20 @@ export function ImageHandlesOverlay(props: {
                             <Show when={selected()?.floating}>
                                 <div
                                     class="image-body-drag"
+                                    classList={{ 'image-body-drag--border': selected()?.textBox }}
                                     title={
                                         refusal()?.title ??
-                                        'Drag to reposition the floating image'
+                                        (selected()?.textBox
+                                            ? 'Drag to move the text box'
+                                            : 'Drag to reposition the floating image')
                                     }
-                                    onPointerDown={startMove}
+                                    onPointerDown={(e) => {
+                                        own(e);
+                                        startMove(e);
+                                    }}
                                 />
                             </Show>
-                            <Show when={selected()?.mediaKey !== '' && refusal() === undefined}>
+                            <Show when={selected()?.canTurn && refusal() === undefined}>
                                 <div
                                     class="image-rotate"
                                     title="Drag to rotate. Hold Shift for steps of 15°."

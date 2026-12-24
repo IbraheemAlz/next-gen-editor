@@ -6,6 +6,7 @@
 use crate::schema::grab_bag::NamespaceScope;
 use quick_xml::events::Event;
 use quick_xml::reader::Reader;
+use std::borrow::Cow;
 
 /// A top-level child of the root: qualified name and byte range.
 pub(super) struct Child {
@@ -113,6 +114,16 @@ pub(super) fn scan(xml: &[u8], root_name: &[u8]) -> Option<PartLayout> {
     })
 }
 
+/// A source part without what its root holds (issue #136).
+pub(super) struct Envelope<'a> {
+    /// What stands in front of the root.
+    pub prolog: &'a [u8],
+    /// The start tag of the root; one that closed itself is opened up.
+    pub root_tag: Cow<'a, [u8]>,
+    /// The end tag of the root and what follows it.
+    pub tail: Cow<'a, [u8]>,
+}
+
 /// One byte edit of a source part: `[start, end)` becomes `text`. Edits
 /// never overlap; those that insert at one offset go in as they are listed.
 pub(super) struct Edit {
@@ -133,6 +144,27 @@ impl Edit {
 }
 
 impl PartLayout {
+    /// The part `xml` around the content of its root.
+    pub fn envelope<'a>(&self, xml: &'a [u8]) -> Option<Envelope<'a>> {
+        let (start, end) = self.root;
+        let prolog = xml.get(..start)?;
+        let tag = xml.get(start..end)?;
+        if !self.self_closing {
+            return Some(Envelope {
+                prolog,
+                root_tag: tag.into(),
+                tail: xml.get(self.close..)?.into(),
+            });
+        }
+        let opened = open_up(std::str::from_utf8(tag).ok()?, "");
+        let (root_tag, end_tag) = opened.split_at(opened.rfind("</")?);
+        Some(Envelope {
+            prolog,
+            root_tag: root_tag.as_bytes().to_vec().into(),
+            tail: [end_tag.as_bytes(), xml.get(end..)?].concat().into(),
+        })
+    }
+
     /// Insert `text` after the child at index `after`, or, with `None`,
     /// before every child. A self-closing root has no inside yet: see
     /// [`Self::apply`].

@@ -158,7 +158,7 @@ pub(crate) fn overlays(closed: Vec<Closed>, in_table: bool, before: &mut [ParaOu
             if !in_table && head.mark.depth == 0 {
                 let len = head.paragraph.text.len() as u32;
                 let first = overlay(start.min(len), len, instruction, Some(FieldSpan::Head));
-                head.paragraph.fields.push(with_lock(first, locked));
+                head.paragraph.add_outer_head(with_lock(first, locked));
                 let tail = overlay(0, end, String::new(), Some(FieldSpan::Tail));
                 out.fields.push(tail);
             }

@@ -227,3 +227,65 @@ fn a_field_that_is_never_closed_survives_an_edit() {
         assert_eq!(document_xml_of(&bytes), xml.replace(was, is));
     }
 }
+
+/// Issue #1171 — a second field over several paragraphs begins at the byte the
+/// first one ends at, or both begin at one byte: a letter typed beside them is
+/// all that changes.
+#[test]
+fn two_fields_that_meet_keep_their_order_when_the_paragraph_is_edited() {
+    let mark = |kind: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#);
+    let begin = |code: &str| {
+        let code =
+            format!(r#"<w:r><w:instrText xml:space="preserve"> {code} </w:instrText></w:r>"#);
+        [mark("begin"), code, mark("separate")].concat()
+    };
+    let text = |text: &str| format!("<w:r><w:t>{text}</w:t></w:r>");
+    let p = |parts: &[String]| format!("<w:p>{}</w:p>", parts.concat());
+    let link = |text: &str| {
+        format!(r#"<w:hyperlink w:anchor="Here"><w:r><w:t>{text}</w:t></w:r></w:hyperlink>"#)
+    };
+    let place = r#"<w:bookmarkStart w:id="7" w:name="Here"/><w:bookmarkEnd w:id="7"/>"#;
+    let contents = begin(r#"TOC \o &quot;1-3&quot; \h"#);
+    let figures = begin(r#"TOC \h \c &quot;Figure&quot;"#);
+    let other = begin("INCLUDETEXT a.docx");
+    let meets = |between: &str| {
+        [
+            p(&[contents.clone(), link("Old")]),
+            p(&[mark("end"), between.into(), figures.clone(), link("List")]),
+            p(&[mark("end")]),
+        ]
+        .concat()
+    };
+    let nested = [
+        p(&[other, contents.clone(), text("List")]),
+        p(&[text("Old"), mark("end"), text("Mine")]),
+        p(&[text("Mine"), mark("end")]),
+    ];
+    let empty = p(&[contents.clone(), mark("end"), text("List")]);
+    let two = vec![(0, 1), (1, 2)];
+    for (body, block, regions) in [
+        (meets(""), 1, two.clone()),
+        (meets(place), 1, two),
+        (nested.concat(), 0, vec![(0, 1)]),
+        (empty, 0, vec![(0, 0)]),
+    ] {
+        let (xml, archive) = open(&body);
+        let doc = &archive.document;
+        let of = |doc: &DocumentTree| -> Vec<(u32, u32)> {
+            let regions = doc.toc_regions().into_iter();
+            regions.map(|r| (r.first, r.last)).collect()
+        };
+        assert_eq!(of(doc), regions, "{body}");
+        let bytes = write_docx(&archive, doc).expect("write");
+        assert_eq!(document_xml_of(&bytes), xml, "untouched");
+        let at = LogicalPos::new(BlockPath::top(block), 2);
+        let typed = doc.insert_text(at, "X");
+        let (again, saved_xml, _) = saved(&archive, &typed);
+        assert_eq!(saved_xml, xml.replace("List", "LiXst"));
+        assert_eq!(of(&again), regions, "{body}");
+        let (updated, _) = typed.regenerate_tocs(PAGE);
+        let (again, _, _) = saved(&archive, &updated);
+        assert_eq!(texts(&again), texts(&updated));
+        assert!(!again.regenerate_tocs(PAGE).1, "{body}: up to date");
+    }
+}

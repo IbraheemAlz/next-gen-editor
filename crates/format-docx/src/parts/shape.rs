@@ -22,7 +22,7 @@ use crate::schema::measure::{EMU_EXTENT, MeasureSpec, attr_angle, attr_emu};
 use crate::style_resolver::StyleResolver;
 use engine::drawing::{
     Drawing, MAX_SHAPES, OnResize, Shape, ShapeFill, ShapeFrame, ShapeGeometry, ShapeLine,
-    ShapeText, UnsupportedDrawing,
+    ShapeText, Turns, UnsupportedDrawing,
 };
 use engine::numbering::{NumberingDefinitions, resolve_story_markers};
 use engine::{Block, InlineKind, InlineObject, TextBoxStory};
@@ -368,30 +368,18 @@ impl Space {
     pub fn place(&self, child: ShapeFrame) -> ShapeFrame {
         let g = &self.frame;
         let (sx, sy) = self.scale();
-        let mut f = ShapeFrame {
+        let f = ShapeFrame {
             x_emu: child.x_emu.saturating_sub(self.origin.0),
             y_emu: child.y_emu.saturating_sub(self.origin.1),
             ..child
         }
-        .stretched(sx, sy);
-        /* From the group's centre: mirrored, then turned with it. A mirror
-        turns the sense of a rotation round. */
-        let half = |v: i64| v as f64 / 2.0;
-        let mut x = f.x_emu as f64 + half(f.width_emu) - half(g.width_emu);
-        let mut y = f.y_emu as f64 + half(f.height_emu) - half(g.height_emu);
-        let mut turn = i64::from(f.rotation);
-        if g.flip_h {
-            (x, turn, f.flip_h) = (-x, -turn, !f.flip_h);
+        .stretched(sx, sy)
+        .carried(&g.framing(), (g.width_emu, g.height_emu));
+        ShapeFrame {
+            x_emu: f.x_emu.saturating_add(g.x_emu),
+            y_emu: f.y_emu.saturating_add(g.y_emu),
+            ..f
         }
-        if g.flip_v {
-            (y, turn, f.flip_v) = (-y, -turn, !f.flip_v);
-        }
-        let (sin, cos) = g.framing().sin_cos();
-        let (x, y) = (x * cos - y * sin, x * sin + y * cos);
-        f.x_emu = (g.x_emu as f64 + half(g.width_emu) + x - half(f.width_emu)).round() as i64;
-        f.y_emu = (g.y_emu as f64 + half(g.height_emu) + y - half(f.height_emu)).round() as i64;
-        f.rotation = engine::ImageFraming::normalize_rotation(turn + i64::from(g.rotation));
-        f
     }
 }
 
@@ -417,6 +405,8 @@ impl Reader<'_> {
         let whole = Space::whole(w, h);
         let mut shapes = Vec::new();
         let mut on_resize = OnResize::Stretch;
+        let mut group = None;
+        let mut turns = Turns::AsDrawn;
         if content.is("pic") {
             return None;
         } else if content.is("wsp") {
@@ -432,6 +422,11 @@ impl Reader<'_> {
                 None,
             ));
         } else if content.is("wgp") || content.is("lockedCanvas") {
+            if content.is("wgp") {
+                group = Some(group_frame(content).framing());
+            } else {
+                turns = Turns::Not;
+            }
             self.group(content, &whole, true, None, &mut shapes);
         } else if content.is("wpc") {
             let fill = content
@@ -462,16 +457,18 @@ impl Reader<'_> {
             };
             return Some(Drawing::unsupported(what, w, h).into());
         }
-        Some(
-            Drawing {
-                width_emu: w,
-                height_emu: h,
-                shapes,
-                on_resize,
-                ..Default::default()
-            }
-            .into(),
-        )
+        let drawing = Drawing {
+            width_emu: w,
+            height_emu: h,
+            shapes,
+            on_resize,
+            turns,
+            ..Default::default()
+        };
+        Some(match group {
+            Some(turn) => drawing.into_group(turn).into(),
+            None => drawing.into(),
+        })
     }
 
     fn fill(&self, parent: &Node, group: Option<&ShapeFill>) -> Option<ShapeFill> {
@@ -688,6 +685,29 @@ impl PartScope<'_> {
 /// The frame of a shape as its own `spPr` writes it.
 fn own_frame(sp: &Node) -> ShapeFrame {
     sp.at(&["spPr", "xfrm"]).map(frame).unwrap_or_default()
+}
+
+/// The frame a group says it has.
+fn group_frame(g: &Node) -> ShapeFrame {
+    g.at(&["grpSpPr", "xfrm"]).map(frame).unwrap_or_default()
+}
+
+/// Issue #1099 — how the shape or the group of a `<w:drawing>` says it is
+/// turned and mirrored: what [`Drawing::turn`] of it is read from. `None` for
+/// everything else.
+pub(crate) fn turn_of(src: &[u8]) -> Option<engine::ImageFraming> {
+    let top = parse(src);
+    let object = top.first()?;
+    let place = object.child("inline").or_else(|| object.child("anchor"))?;
+    let content = place.at(&["graphic", "graphicData"])?.children.first()?;
+    let said = if content.is("wsp") {
+        own_frame(content)
+    } else if content.is("wgp") {
+        group_frame(content)
+    } else {
+        return None;
+    };
+    Some(said.framing())
 }
 
 /// `<a:xfrm>` / `<dsp:txXfrm>`.

@@ -2,10 +2,11 @@
 //! one `<m:oMath>` / `<m:oMathPara>` element into the
 //! [`engine::math::MathFormula`] a paragraph's inline object holds.
 //!
-//! The formula is for looking at. What a save writes is the element's own
-//! bytes ([`engine::InlineObject::source_xml`]), so whatever this reader does
-//! not model is still in the file: an element it does not know shows the text
-//! inside it, a property it does not know is passed over.
+//! What a save writes is the element's own bytes
+//! ([`engine::InlineObject::source_xml`]), so whatever this reader does not
+//! model is still in the file: an element it does not know shows the text
+//! inside it, a property it does not know is passed over. An edit (issue
+//! #898) makes new bytes of the tree and of the old ones ([`write`]).
 //!
 //! The walk keeps its own stack (a formula nests as deep as its author, or an
 //! attacker, wants) and builds through [`engine::math::MathBuilder`], which
@@ -27,7 +28,8 @@ use crate::schema::{comment_anchors, family, mce};
 use engine::html_field::may_be_pasted;
 use engine::math::{
     BoxLines, FractionKind, LimitPlace, MAX_MATH_COLUMNS, MathAlphabet, MathArg, MathBlockAlign,
-    MathBuilder, MathColumnAlign, MathFormat, MathFormula, MathGap, MathJustify, MathKind, MathRun,
+    MathBuilder, MathColumnAlign, MathFormat, MathFormula, MathGap, MathJustify, MathKind,
+    MathOrigin, MathRun,
 };
 use engine::{CommentAnchorKind, InlineKind, InlineObject, SpanStyle};
 use quick_xml::events::{BytesStart, Event};
@@ -37,9 +39,20 @@ use quick_xml::writer::Writer;
 use std::borrow::Cow;
 use std::sync::Arc;
 
-#[path = "omml_vanish.rs"]
-mod vanish;
-pub(crate) use vanish::vanish_span;
+#[path = "omml_change.rs"]
+mod change;
+#[path = "omml_index.rs"]
+mod index;
+#[path = "omml_look.rs"]
+mod look;
+#[path = "omml_write.rs"]
+mod write;
+pub(crate) use change::whole_change;
+pub(crate) use look::look_span;
+pub use write::{OpenFormula, formula_from, new_formula, open_formula};
+
+/// The character style of "Type equation here." in a formula nobody wrote in.
+const PLACEHOLDER_STYLE: &str = "PlaceholderText";
 
 /// The namespace of Office Math (Transitional).
 pub(crate) const NS_MATH: &str = "http://schemas.openxmlformats.org/officeDocument/2006/math";
@@ -97,12 +110,12 @@ pub(crate) fn formula_object(at: u32, xml: &[u8], ns: &NamespaceScope) -> Option
 
 /// Issue #858 — the bytes a formula is written with: its source element.
 /// One without (no reader makes one, but a restored snapshot may hold it)
-/// becomes a formula of its linear text rather than nothing. `vanish`: what
-/// the span over it says about hidden text ([`vanish`]).
-pub(crate) fn formula_xml<'a>(
+/// becomes a formula of its linear text rather than nothing. `over`: the
+/// span over it ([`look`]).
+pub fn formula_xml<'a>(
     source: Option<&'a [u8]>,
     formula: &MathFormula,
-    vanish: Option<bool>,
+    over: &SpanStyle,
 ) -> Cow<'a, [u8]> {
     let xml = source.map_or_else(
         || {
@@ -114,7 +127,7 @@ pub(crate) fn formula_xml<'a>(
         },
         Cow::Borrowed,
     );
-    vanish::with_vanish(xml, vanish)
+    look::with_look(xml, formula, over)
 }
 
 /// The comment anchors inside a formula's bytes. A formula is one object in
@@ -340,10 +353,7 @@ fn transplanted(xml: &[u8]) -> Option<Vec<u8>> {
 /// out while others show; a formula hidden as a whole keeps them, for it is
 /// the span over it that hides it ([`vanish_span`]) and can be taken away.
 pub fn read_formula(xml: &[u8]) -> MathFormula {
-    let mut walk = Walk::over(xml, false);
-    if walk.said.in_part() {
-        walk = Walk::over(xml, true);
-    }
+    let walk = Walk::over_shown(xml, false);
     walk.tree.finish(walk.display, walk.justify)
 }
 
@@ -413,6 +423,8 @@ struct Run {
     align: bool,
     /// `<m:brk>`: the run starts a line.
     starts_line: bool,
+    /// Its number in the [`index::Index`].
+    element: u32,
 }
 
 /// Properties that make sense only together, read before they are applied.
@@ -448,21 +460,35 @@ struct Walk {
     /// a line of its own already — is not a second one.
     broken: bool,
     /// What the runs say about hidden text.
-    said: vanish::Said,
+    said: look::Said,
     /// Leave the hidden ones out.
     only_shown: bool,
+    /// Where the elements lie, when an edit asks.
+    index: Option<index::Index>,
+    /// The bytes did not read to their end.
+    broken_off: bool,
 }
 
 impl Walk {
-    fn over(xml: &[u8], only_shown: bool) -> Self {
+    fn over(xml: &[u8], only_shown: bool, indexed: bool) -> Self {
         let mut walk = Walk {
             only_shown,
+            index: indexed.then(index::Index::default),
             ..Walk::default()
         };
         /* A part's bytes were parsed before the formula was cut out of them;
         if they do not read after all, what was read stands. */
-        let _ = walk.read(xml);
+        walk.broken_off = walk.read(xml).is_err();
         walk
+    }
+
+    /// The walk that leaves hidden runs out while others show.
+    fn over_shown(xml: &[u8], indexed: bool) -> Self {
+        let walk = Walk::over(xml, false, indexed);
+        match walk.said.in_part() {
+            true => Walk::over(xml, true, indexed),
+            false => walk,
+        }
     }
 
     fn read(&mut self, xml: &[u8]) -> Result<(), DocxError> {
@@ -471,22 +497,35 @@ impl Walk {
         let mut buf = Vec::new();
         loop {
             let start = reader.buffer_position() as usize;
-            match reader.read_event_into(&mut buf)? {
+            let event = reader.read_event_into(&mut buf)?;
+            let end = reader.buffer_position() as usize;
+            match event {
                 Event::Start(e) => match self.enter(&e) {
-                    Enter::Open(frame) => self.open.push(frame),
+                    Enter::Open(frame) => {
+                        self.index_open(&frame, e.name().as_ref(), start..end);
+                        self.open.push(frame);
+                    }
                     whole => {
                         let bytes = capture_subtree(xml, start, &mut reader, &e)?;
+                        if matches!(whole, Enter::RunFormat) {
+                            self.index_properties(reader.buffer_position() as usize);
+                        }
                         self.whole(whole, &bytes.unwrap_or_default());
                     }
                 },
-                Event::Empty(e) => {
-                    if let Enter::Open(frame) = self.enter(&e) {
+                Event::Empty(e) => match self.enter(&e) {
+                    Enter::Open(frame) => {
+                        self.index_open(&frame, e.name().as_ref(), start..end);
                         self.leave(frame);
+                        self.index_close(e.name().as_ref(), end..end);
                     }
-                }
-                Event::End(_) => {
+                    Enter::RunFormat => self.index_properties(end),
+                    Enter::ControlFormat | Enter::Skip => {}
+                },
+                Event::End(e) => {
                     if let Some(frame) = self.open.pop() {
                         self.leave(frame);
+                        self.index_close(e.name().as_ref(), start..end);
                     }
                 }
                 Event::Text(t) if matches!(self.open.last(), Some(Frame::Text)) => {
@@ -600,11 +639,13 @@ impl Walk {
                 Enter::Open(Frame::Text)
             }
             b"w:br" | b"w:cr" => {
+                self.index_mixed();
                 self.flush_run();
                 self.line_break();
                 Enter::Open(through)
             }
             b"w:tab" | b"w:noBreakHyphen" | b"w:sym" if in_run => {
+                self.index_mixed();
                 self.run.text.push(match name {
                     b"w:tab" => ' ',
                     b"w:noBreakHyphen" => engine::run_content::NON_BREAKING_HYPHEN,
@@ -665,6 +706,7 @@ impl Walk {
         match frame {
             Frame::Node { .. } => {
                 self.flush_run();
+                self.index_node();
                 self.tree.close();
                 self.nodes -= 1;
             }
@@ -711,8 +753,15 @@ impl Walk {
         if self.run.text.is_empty() && !self.run.align {
             return;
         }
-        if std::mem::take(&mut self.run.starts_line) && self.nodes == 1 && self.line_used {
-            self.broken = true;
+        if std::mem::take(&mut self.run.starts_line) {
+            if let Some(element) = self
+                .index
+                .as_mut()
+                .and_then(|index| index.element(self.run.element))
+            {
+                element.starts_line = true;
+            }
+            self.broken |= self.nodes == 1 && self.line_used;
         }
         self.settle_break();
         let run = &mut self.run;
@@ -731,20 +780,24 @@ impl Walk {
         } else {
             (None, None)
         };
-        self.tree.run(
-            MathRun {
-                text: std::mem::take(&mut run.text),
-                alphabet: run.alphabet,
-                bold,
-                italic,
-                normal_text: run.normal,
-                literal: run.literal,
-                align_here: std::mem::take(&mut run.align),
-                font_family,
-                font_family_cs,
-            },
-            format_of(&run.format),
-        );
+        let read = MathRun {
+            text: std::mem::take(&mut run.text),
+            alphabet: run.alphabet,
+            bold,
+            italic,
+            normal_text: run.normal,
+            literal: run.literal,
+            align_here: std::mem::take(&mut run.align),
+            font_family,
+            font_family_cs,
+            placeholder: run.format.char_style.as_deref() == Some(PLACEHOLDER_STYLE),
+        };
+        let format = format_of(&run.format);
+        if let Some(index) = &mut self.index {
+            index.run_read(run.element, MathKind::Run(read.clone()), format);
+            self.tree.next_run_from(MathOrigin(run.element));
+        }
+        self.tree.run(read, format);
     }
 
     /// Something follows: the line break in front of it is one.
@@ -1049,7 +1102,7 @@ fn is_on(e: &BytesStart) -> bool {
 
 fn format_of(style: &SpanStyle) -> MathFormat {
     MathFormat {
-        color: style.named_color(),
+        color: style.color,
         half_points: style.font_size.map(|pt| (pt * 2.0).round() as u16),
         size_step: 0,
     }

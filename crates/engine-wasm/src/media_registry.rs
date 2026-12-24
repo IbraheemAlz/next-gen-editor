@@ -27,21 +27,26 @@ use engine::ImageBlob;
 /// picture the clipboard copies by key only); the ONE definition.
 pub(crate) use engine::media::media_fingerprint as fingerprint;
 
-/// The media keys with no up-to-date bitmap, sorted (a deterministic decode
-/// order). `registered(key)` answers the fingerprint the key's cached bitmap
-/// was decoded from, `None` when nothing is cached for it.
+/// The names with no up-to-date bitmap (`foreign_pictures::bitmaps`), sorted
+/// (a deterministic decode order). `registered(name)` answers the fingerprint
+/// of the file its cached bitmap was decoded from, `None` when nothing is
+/// cached for it.
 pub(crate) fn pending_keys(
     media: &HashMap<String, ImageBlob>,
     registered: impl Fn(&str) -> Option<u64>,
-) -> Vec<&str> {
-    let mut out: Vec<&str> = media
+) -> Vec<String> {
+    let mut out: Vec<String> = media
         .iter()
-        /* A pasted chart is a part of its own among the blobs (#968). */
-        .filter(|(_, blob)| !blob.content_type.starts_with("application/"))
-        .filter(|(key, blob)| registered(key) != Some(fingerprint(&blob.data)))
-        .map(|(key, _)| key.as_str())
+        .flat_map(|(key, blob)| {
+            let now = Some(fingerprint(&blob.data));
+            let names = crate::foreign_pictures::bitmaps(key, blob);
+            let registered = &registered;
+            names
+                .into_iter()
+                .filter(move |name| registered(name) != now)
+        })
         .collect();
-    out.sort_unstable();
+    engine::sort::natural(&mut out);
     out
 }
 
@@ -69,6 +74,23 @@ mod tests {
         let mut media = HashMap::new();
         media.insert("nge_img_1".to_string(), blob(b"abc"));
         assert_eq!(pending_keys(&media, |_| None), vec!["nge_img_1"]);
+    }
+
+    /// Issue #1242 — `image1.tmp` is a picture all the same; the parts of a
+    /// pasted chart (#968) are none.
+    #[test]
+    fn an_unusual_file_ending_does_not_hide_a_picture() {
+        let mut media = HashMap::new();
+        let of = |content_type: &str| ImageBlob {
+            content_type: content_type.to_string(),
+            ..blob(&png_like(b"pixels"))
+        };
+        media.insert("a".to_string(), of("application/octet-stream"));
+        media.insert(
+            "b".to_string(),
+            of("application/vnd.openxmlformats-officedocument.drawingml.chart+xml"),
+        );
+        assert_eq!(pending_keys(&media, |_| None), vec!["a"]);
     }
 
     #[test]

@@ -75,15 +75,61 @@ pub(crate) fn borders_to_engine(
         right: asked(named.right, &b.right),
         between: asked(named.between, &b.between),
     };
+    let inside_h = b.between.clone().map(stroke_to_engine);
+    let across = lines_to_engine(b.clone());
     let borders = CellBorders {
         top: b.top.map(stroke_to_engine),
         left: b.left.map(stroke_to_engine),
         bottom: b.bottom.map(stroke_to_engine),
         right: b.right.map(stroke_to_engine),
-        inside_h: b.between.map(stroke_to_engine),
-        ..CellBorders::default()
+        inside_h,
+        ..across
     };
     (borders, edges)
+}
+
+/// Issue #1067 — the lines a change of several cells names. One without a
+/// value stays as every cell has it, and so does one of a style that cannot be
+/// asked for; one of style `None` is taken away.
+pub(crate) fn lines_to_engine(b: BridgeCellBorders) -> CellBorders {
+    let line = |s: Option<BridgeBorderStroke>| {
+        s.filter(|s| s.style != BridgeBorderStyle::Art)
+            .map(stroke_to_engine)
+    };
+    CellBorders {
+        top: line(b.top),
+        left: line(b.left),
+        bottom: line(b.bottom),
+        right: line(b.right),
+        tl2br: line(b.tl2br),
+        tr2bl: line(b.tr2bl),
+        ..CellBorders::default()
+    }
+}
+
+/// The lines several cells share, the other way round: no value where they
+/// differ, or where a picture border stands, which a tool can only leave
+/// alone.
+pub(crate) fn shared_lines_to_bridge(b: &CellBorders) -> BridgeCellBorders {
+    let line = |e: &Option<BorderStroke>| {
+        let s = e.as_ref()?;
+        let style = style_to_bridge(&s.style);
+        (style != BridgeBorderStyle::Art).then(|| BridgeBorderStroke {
+            style,
+            size_eighth_pt: s.size_eighth_pt,
+            color: s.color.map(crate::rgba_to_bridge_color),
+            space_pt: None,
+        })
+    };
+    BridgeCellBorders {
+        top: line(&b.top),
+        left: line(&b.left),
+        bottom: line(&b.bottom),
+        right: line(&b.right),
+        tl2br: line(&b.tl2br),
+        tr2bl: line(&b.tr2bl),
+        between: None,
+    }
 }
 
 /// An edge as a border tool shows it: an explicit `none` (a removal) is no
@@ -98,13 +144,15 @@ pub(crate) fn painted_stroke(edge: &Option<BorderStroke>) -> Option<BridgeBorder
     })
 }
 
-/// The sides of a cell that have a line.
+/// The lines a cell has, the two across it included.
 pub(crate) fn cell_borders_to_bridge(b: &CellBorders) -> BridgeCellBorders {
     BridgeCellBorders {
         top: painted_stroke(&b.top),
         left: painted_stroke(&b.left),
         bottom: painted_stroke(&b.bottom),
         right: painted_stroke(&b.right),
+        tl2br: painted_stroke(&b.tl2br),
+        tr2bl: painted_stroke(&b.tr2bl),
         between: None,
     }
 }
@@ -129,6 +177,7 @@ pub(crate) fn paragraph_borders_to_bridge(
         bottom: edge(&b.bottom, apart.bottom),
         right: edge(&b.right, apart.right),
         between: edge(&b.inside_h, apart.between),
+        ..BridgeCellBorders::default()
     }
 }
 

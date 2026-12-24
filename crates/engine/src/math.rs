@@ -8,8 +8,10 @@
 //! typesets (`layout::math`) and [`MathFormula::linear_text`] spells as one
 //! line of text (the accessibility label, the plain-text copy, the PDF's
 //! extracted text). What the file says stays on the object as bytes
-//! (`InlineObject::source_xml`), and that is what a save writes: the tree is
-//! never written back, so nothing it leaves out can be lost.
+//! (`InlineObject::source_xml`), and that is what a save writes, so nothing
+//! the tree leaves out can be lost. An edit (issue #898, [`crate::math_edit`])
+//! makes a new tree AND new bytes; the tree is what a reader of those bytes
+//! makes of them.
 //!
 //! # A flat tree
 //!
@@ -122,6 +124,10 @@ pub struct MathRun {
     /// `<w:rFonts w:ascii>` / `w:cs` of a normal-text run.
     pub font_family: Option<String>,
     pub font_family_cs: Option<String>,
+    /// `<w:rStyle w:val="PlaceholderText"/>`: "Type equation here.", what an
+    /// empty formula says (issue #898). It is no text of the formula: the
+    /// first character typed takes its place.
+    pub placeholder: bool,
 }
 
 impl Default for MathRun {
@@ -136,8 +142,27 @@ impl Default for MathRun {
             align_here: false,
             font_family: None,
             font_family_cs: None,
+            placeholder: false,
         }
     }
+}
+
+/// Which element of the file a node came from, while the formula is open for
+/// changing (issue #898): the writer gives the node that element's own
+/// spelling back. `0` = none; it is no part of what the node is.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MathOrigin(pub u32);
+
+impl PartialEq for MathOrigin {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for MathOrigin {}
+
+impl Hash for MathOrigin {
+    fn hash<H: Hasher>(&self, _: &mut H) {}
 }
 
 /// What an argument is to the object above it.
@@ -346,7 +371,7 @@ pub enum MathKind {
 
 impl MathKind {
     /// An object: a node that nests (what [`MAX_MATH_DEPTH`] counts).
-    fn is_object(&self) -> bool {
+    pub fn is_object(&self) -> bool {
         !matches!(
             self,
             MathKind::Line | MathKind::Arg(_) | MathKind::Run(_) | MathKind::MatrixRow
@@ -354,7 +379,7 @@ impl MathKind {
     }
 
     /// A row: a node whose children are runs and objects in reading order.
-    fn is_row(&self) -> bool {
+    pub fn is_row(&self) -> bool {
         matches!(self, MathKind::Line | MathKind::Arg(_))
     }
 
@@ -412,9 +437,25 @@ pub struct MathNode {
     #[serde(default)]
     pub format: MathFormat,
     len: u32,
+    #[serde(skip)]
+    pub origin: MathOrigin,
 }
 
 impl MathNode {
+    /// A node whose subtree holds `len` nodes, itself included.
+    pub(crate) fn new(kind: MathKind, format: MathFormat, len: usize, origin: MathOrigin) -> Self {
+        Self {
+            kind,
+            format,
+            len: len as u32,
+            origin,
+        }
+    }
+
+    pub(crate) fn set_len(&mut self, len: usize) {
+        self.len = len as u32;
+    }
+
     /// Nodes in this subtree, this one included.
     pub fn len(&self) -> usize {
         self.len as usize
@@ -528,6 +569,33 @@ impl MathFormula {
         }
     }
 
+    /// The formula of `nodes`, when they are one ([`Self::is_sound`]).
+    pub(crate) fn of_nodes(
+        display: bool,
+        justify: MathJustify,
+        nodes: Vec<MathNode>,
+    ) -> Option<Self> {
+        let mut formula = MathFormula {
+            display,
+            justify,
+            nodes,
+            spelled: Spelled::default(),
+        };
+        formula.clamp_measures();
+        formula.is_sound().then_some(formula)
+    }
+
+    /// The same formula on a line of its own (`display`) or in the text, and
+    /// where it stands there.
+    pub fn placed(&self, display: bool, justify: MathJustify) -> Self {
+        MathFormula {
+            display,
+            justify,
+            nodes: self.nodes.clone(),
+            spelled: Spelled::default(),
+        }
+    }
+
     /// `<m:oMathPara>`: the formula stands on a line of its own, in display
     /// style. `false`: it stands in a line of text.
     pub fn is_display(&self) -> bool {
@@ -539,6 +607,10 @@ impl MathFormula {
     }
 
     /// Every node, in document order.
+    pub(crate) fn formats_mut(&mut self) -> impl Iterator<Item = &mut MathFormat> {
+        self.nodes.iter_mut().map(|node| &mut node.format)
+    }
+
     pub fn nodes(&self) -> &[MathNode] {
         &self.nodes
     }
@@ -684,6 +756,7 @@ pub struct MathBuilder {
     /// Text that found no row to stand in: appended to the last line.
     left_over: String,
     cut: bool,
+    run_origin: MathOrigin,
 }
 
 impl MathBuilder {
@@ -708,11 +781,8 @@ impl MathBuilder {
             self.last_line = Some(self.nodes.len());
         }
         self.open.push(self.nodes.len());
-        self.nodes.push(MathNode {
-            kind,
-            format,
-            len: 1,
-        });
+        self.nodes
+            .push(MathNode::new(kind, format, 1, MathOrigin::default()));
     }
 
     /// Has the open object at `at` its one `arg` already?
@@ -768,14 +838,23 @@ impl MathBuilder {
             .last()
             .is_some_and(|&at| self.nodes[at].kind.is_row());
         if row_open && self.nodes.len() < MAX_MATH_NODES {
-            self.nodes.push(MathNode {
-                kind: MathKind::Run(run),
-                format,
-                len: 1,
-            });
+            let origin = std::mem::take(&mut self.run_origin);
+            self.nodes
+                .push(MathNode::new(MathKind::Run(run), format, 1, origin));
         } else {
             self.left_over.push_str(&run.text);
         }
+    }
+
+    /// `false` once text was cut or left its place: the formula says less
+    /// than what was read.
+    pub fn is_whole(&self) -> bool {
+        !self.cut && self.left_over.is_empty()
+    }
+
+    /// The element the next run comes from.
+    pub fn next_run_from(&mut self, origin: MathOrigin) {
+        self.run_origin = origin;
     }
 
     /// Close everything that is open and hand the formula over.
@@ -790,23 +869,16 @@ impl MathBuilder {
         if !self.left_over.is_empty() {
             /* The last line's subtree ends the vector: a run pushed behind
             it is inside it once the line counts it. */
+            let plain = |kind| MathNode::new(kind, MathFormat::default(), 1, MathOrigin::default());
             let line = self.last_line.unwrap_or_else(|| {
-                self.nodes.push(MathNode {
-                    kind: MathKind::Line,
-                    format: MathFormat::default(),
-                    len: 1,
-                });
+                self.nodes.push(plain(MathKind::Line));
                 self.nodes.len() - 1
             });
             self.nodes[line].len += 1;
-            self.nodes.push(MathNode {
-                kind: MathKind::Run(MathRun {
-                    text: std::mem::take(&mut self.left_over),
-                    ..MathRun::default()
-                }),
-                format: MathFormat::default(),
-                len: 1,
-            });
+            self.nodes.push(plain(MathKind::Run(MathRun {
+                text: std::mem::take(&mut self.left_over),
+                ..MathRun::default()
+            })));
         }
         let mut formula = MathFormula {
             display,
