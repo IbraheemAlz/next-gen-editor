@@ -234,6 +234,44 @@ test('after a reload nobody knows the password: the next save asks for it', asyn
     expect(await documentText(page)).toBe(`Unsaved. ${TEXT}`);
 });
 
+test('a password typed as the editor finishes loading stays in its box', async ({ page }) => {
+    test.setTimeout(90_000);
+    page.on('dialog', (d) => void d.accept());
+    await useDisk(page, { 'Secret.docx': SECRET });
+    await boot(page);
+    await open(page, 'Secret.docx', 'pass');
+    await logged(page, 'Unsaved. '.length, () => type(page, 'Unsaved. '));
+    await page.reload();
+    await page.waitForFunction(() => (window as any).__paintIdle === true);
+
+    /* Ctrl+S is heard on the loading screen, too. When it goes, the editor takes
+     * the focus only if nobody has it: the rest of the password would stand in
+     * the document. */
+    let release = (): void => undefined;
+    const held = new Promise<void>((go) => (release = go));
+    await page.route('**/fonts/*.ttf', async (route) => {
+        await held;
+        await route.continue();
+    });
+    await page.getByRole('button', { name: 'Recover', exact: true }).click();
+    const loading = page.locator('.boot-overlay');
+    await expect(loading).toBeVisible();
+    await expect(page.locator('.a11y-mirror')).toContainText('Unsaved.', { timeout: 30_000 });
+    await save(page);
+    const box = page
+        .getByRole('dialog', { name: 'Password needed' })
+        .getByLabel('Password', { exact: true });
+    await expect(box).toBeFocused();
+    await page.keyboard.type('pa');
+    release();
+    await expect(loading).toHaveCount(0);
+    await settle(page);
+    await page.keyboard.type('ss');
+    await settle(page);
+    expect(await box.evaluate((el) => (el as HTMLInputElement).value.length)).toBe(4);
+    expect(await documentText(page)).toBe(`Unsaved. ${TEXT}`);
+});
+
 test('a crash before the first snapshot: the document is back, and still has its password', async ({
     page,
 }) => {

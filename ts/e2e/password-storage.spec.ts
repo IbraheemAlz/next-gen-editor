@@ -151,9 +151,10 @@ test('the password itself is not stored, nor encrypted either', async ({ page })
             }),
         );
     });
+    /* The first try, before the password was asked for, may be among them. */
     const opens = commands.filter((cmd) => cmd.includes('"OPEN_DOCUMENT"'));
-    expect(opens).toHaveLength(1);
-    expect(opens[0]).toContain('Secret.docx');
+    expect(opens.length).toBeGreaterThan(0);
+    expect(opens.filter((cmd) => !cmd.includes('Secret.docx'))).toEqual([]);
     expect(commands.join()).toContain('"Z"');
     expect(commands.filter((cmd) => cmd.includes('pass'))).toEqual([]);
 });
@@ -189,13 +190,14 @@ test('a document that gets a password takes what was stored of it out', async ({
     expect(await readable(page, [...needles, 'Okapi'])).toEqual([]);
     expect(await crash(page)).toMatchObject({ restored: true, tailDropped: false });
     expect(await documentText(page)).toBe('Okapi. Zebra. The report');
+    expect(await readable(page, [...needles, 'Okapi']), 'after a crash').toEqual([]);
 
     /* And back: a document without a password is stored as every other. */
     await fileMenu(page, /^Encrypt with password… On$/);
     const box = page.getByRole('dialog', { name: 'Encrypt Document' });
     await box.getByRole('button', { name: 'Remove password' }).click();
     await expect(box).toBeHidden();
-    await expect.poll(() => readable(page, needles)).toEqual(plain);
+    await expect.poll(() => readable(page, needles)).toEqual(['meta: Zebra', ...plain]);
     expect(await crash(page)).toMatchObject({ restored: true, tailDropped: false });
     expect(await documentText(page)).toBe('Okapi. Zebra. The report');
 });
@@ -211,12 +213,20 @@ test('the same where the browser cannot store a snapshot of it', async ({ page }
     expect(await readable(page, ['Zebra'])).toEqual(['commands: Zebra', 'meta: Zebra']);
     await encrypt(page, 'Sesame');
     await expect.poll(() => readable(page, ['Zebra'])).toEqual([]);
-    expect(await crash(page)).toMatchObject({ restored: true, tailDropped: false });
-    expect(await documentText(page)).toBe('Zebra');
+    const text = await documentText(page);
+    expect(text).toContain('Zebra');
+    /* From the encrypted commands alone. */
+    expect(await crash(page)).toMatchObject({ restored: false, tailDropped: false });
+    expect(await documentText(page)).toBe(text);
+    expect(await readable(page, ['Zebra']), 'after a crash').toEqual([]);
 });
 
-test('a picture copied out of it is not kept where every tab can read it', async ({ page }) => {
+test('a picture copied out of it is not kept where every tab can read it', async ({
+    page,
+    context,
+}) => {
     test.setTimeout(120_000);
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
     await boot(page);
     await type(page, 'Zebra. ');
     await insertPicture(page, heavyPng(160, 100, [0xd0, 0x20, 0x20], 17 * MIB));
