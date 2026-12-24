@@ -33,7 +33,11 @@ const samePlace = (a: DocumentPlace | undefined, b: DocumentPlace): boolean =>
 
 export const LinkDialog: Component<LinkDialogProps> = (props) => {
     const cmd = createEditorCommands();
-    const [tab, setTab] = createSignal<Tab>('address');
+    const [tab, showTab] = createSignal<Tab>('address');
+    const setTab = (id: Tab): void => {
+        setRefusal('');
+        showTab(id);
+    };
     const [link, setLink] = createSignal<LinkInfo>();
     const [text, setText] = createSignal('');
     const [address, setAddress] = createSignal('');

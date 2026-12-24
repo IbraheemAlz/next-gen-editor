@@ -131,6 +131,9 @@ test('an address no editor opens is refused with a message; Escape leaves the te
     await page.keyboard.press('Enter');
     await expect(modal(page).getByRole('alert')).toContainText('can be linked');
     await expect(modal(page)).toBeVisible();
+    /* The message is about the address: it does not follow to the places. */
+    await modal(page).getByRole('tab', { name: 'Headings and Bookmarks' }).click();
+    await expect(modal(page).getByRole('alert')).toBeEmpty();
     await page.keyboard.press('Escape');
     await expect(modal(page)).toHaveCount(0);
     /* The selection and the keyboard are back. */
