@@ -410,7 +410,6 @@ pub use table_style::{
 mod text_remap;
 mod tracked;
 mod tracked_fields;
-mod tracked_toc;
 mod tracked_format;
 #[cfg(test)]
 mod tracked_format_tests;
@@ -421,6 +420,7 @@ mod tracked_sort;
 mod tracked_table_tests;
 #[cfg(test)]
 mod tracked_tests;
+mod tracked_toc;
 mod typing_format;
 #[cfg(test)]
 mod typing_format_tests;

@@ -38782,9 +38782,11 @@ mod review_section_tests;
 #[cfg(test)]
 mod review_sort_tests;
 
-/// ... of many commands after one another, chosen at random.
+/// ... of fields brought up to date and of field codes (issue #1095).
 #[cfg(test)]
 mod review_field_tests;
+
+/// ... of many commands after one another, chosen at random.
 #[cfg(test)]
 mod review_random_tests;
 

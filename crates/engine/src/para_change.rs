@@ -40,8 +40,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    BlockPath, DocumentTree, GrabBag, ListItem, LogicalPos, ParaProperties, Paragraph, RangeTarget,
-    ReviewStamp, Revision, StyleCascade,
+    BlockPath, DocumentTree, GrabBag, ListItem, LogicalPos, PARAGRAPH_IDENTITY_ATTRS,
+    ParaProperties, Paragraph, RangeTarget, ReviewStamp, Revision, SourceAttr, SourceMarkup,
+    StyleCascade,
 };
 
 /// Issue #382 — one `<w:pPrChange>` (module docs).
@@ -226,6 +227,50 @@ impl Paragraph {
         self.direct_overrides.change = Some(change);
         self.dirty = true;
         true
+    }
+}
+
+impl Paragraph {
+    /// Take from `was` what rides on a paragraph's properties without being
+    /// one of them ([`PropsState`]): how its mark looks, and a change of its
+    /// properties somebody has still to decide.
+    pub(crate) fn keep_attachments_of(&mut self, was: &Paragraph) {
+        let rides = |f: &&Vec<u8>| is_mark_rpr_fragment(f) || is_change_fragment(f);
+        self.mark_style = was.mark_style.clone();
+        for (mine, theirs) in [
+            (&mut self.direct_overrides, &was.direct_overrides),
+            (&mut self.props, &was.props),
+        ] {
+            let own = GrabBag::fragments_of(&mine.grab_bag).iter();
+            let kept = GrabBag::fragments_of(&theirs.grab_bag).iter();
+            let fragments: Vec<Vec<u8>> = own
+                .filter(|f| !rides(f))
+                .chain(kept.filter(rides))
+                .cloned()
+                .collect();
+            mine.grab_bag = (!fragments.is_empty()).then(|| Box::new(GrabBag { fragments }));
+            mine.change = theirs.change.clone();
+        }
+    }
+
+    /// Be the paragraph of the file `was` is: its attributes and how its
+    /// properties are spelled; without `identity` not what names it, which
+    /// two paragraphs must not share.
+    pub(crate) fn keep_source_of(&mut self, was: &Paragraph, identity: bool) {
+        let Some(was) = was.source_markup.as_deref() else {
+            return;
+        };
+        let text_len = self.text.len() as u32;
+        let markup = self.source_markup.get_or_insert_with(|| {
+            Box::new(SourceMarkup {
+                text_len,
+                ..SourceMarkup::default()
+            })
+        });
+        let names = |a: &SourceAttr| PARAGRAPH_IDENTITY_ATTRS.contains(&a.name.as_str());
+        let attrs = was.attrs.iter().filter(|a| identity || !names(a));
+        markup.attrs = attrs.cloned().collect();
+        markup.ppr = was.ppr.clone();
     }
 }
 

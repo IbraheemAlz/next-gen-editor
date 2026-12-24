@@ -1,11 +1,15 @@
 //! Issue #1095 — a table of contents brought up to date in review mode.
 //!
 //! Its result is paragraphs, so the old entries are deleted and the new ones
-//! inserted as paragraphs: text and marks. Three shapes of a result ask for
-//! three places of the new ones ([`Ends`]). The field's `begin` stays in front
-//! of the old entries and its `end` goes behind the new ones, so whatever is
-//! decided leaves a table of contents. The reviewer's own older record is
-//! taken back first: there is one record, of the entries there were at first.
+//! inserted as paragraphs: text and marks. In Word's own files the field ends
+//! at the start of a paragraph behind the last entry, and every entry goes or
+//! comes whole. Where the last entry shares its paragraph with something that
+//! stays (the field's own end, text behind it, a section break), the last new
+//! entry goes in front of the old one there, so that paragraph keeps its mark.
+//! The field's `begin` stays in front of everything and its `end` behind it, so
+//! whatever is decided leaves a table of contents. The reviewer's own older
+//! record is taken back first: there is one record, of the entries there were
+//! at first.
 
 use std::collections::HashSet;
 
@@ -117,127 +121,158 @@ impl DocumentTree {
         let mut new: Vec<Paragraph> = new
             .into_iter()
             .filter_map(|p| {
-                let stamped = stamp_inserted(&Block::Paragraph(p), review.author, review.date);
-                let Block::Paragraph(mut p) = stamped else {
-                    return None;
-                };
-                p.mark_revisions = vec![mark(RevisionKind::Insert)];
-                Some(p)
+                let p = stamp_inserted(&Block::Paragraph(p), review.author, review.date);
+                Some(Paragraph {
+                    mark_revisions: vec![mark(RevisionKind::Insert)],
+                    ..p.as_paragraph()?.clone()
+                })
             })
             .collect();
-        if new.is_empty() {
-            return None;
-        }
-        let ends_section = |b: u32| {
-            let block = self.blocks.get(b as usize);
-            matches!(block, Some(Block::Paragraph(p)) if p.section_end.is_some())
-        };
-        /* The paragraph whose mark is not the result's to delete, and where
-        the result ends in it. */
-        let with_a_mark = r.tail_kept && r.tail_end == 0;
-        let owner = if with_a_mark && ends_section(r.last - 1) {
-            r.last - 1
-        } else {
-            r.last
-        };
+        let entry = new.first()?.clone();
+        let owner = r.result_last();
+        let shares = self.toc_shares_its_last_mark(r);
+        let paragraph = |b: u32| self.blocks.get(b as usize).and_then(Block::as_paragraph);
+        let (first, was) = (paragraph(r.first)?, paragraph(owner)?);
+        let start = first.fields.get(r.field_index)?.start;
         let mut doc = self.clone();
         for b in r.first..=owner {
             doc = doc.with_paragraph(&BlockPath::top(b), |p| {
-                let head = p.fields.get(r.field_index).filter(|_| b == r.first);
-                let from = head.map_or(0, |f| f.start);
+                let from = if b == r.first { start } else { 0 };
                 let to = match b == r.last {
                     true => r.tail_end,
                     false => p.text.len() as u32,
                 };
                 tracked_delete_span(p, from, to, review.author, review.date);
-                let kinds = |m: &Revision| m.kind == RevisionKind::Delete;
-                if b < owner && !p.mark_revisions.iter().any(kinds) {
+                let dead = |m: &Revision| m.kind == RevisionKind::Delete;
+                if (b < owner || !shares) && !p.mark_revisions.iter().any(dead) {
                     p.mark_revisions.push(mark(RevisionKind::Delete));
                 }
             })?;
         }
-        if with_a_mark && owner == r.last {
-            /* Every old entry goes with its mark, every new one brings one. */
-            let count = new.len() as u32;
-            let mut blocks = doc.blocks.clone();
-            for (k, p) in new.into_iter().enumerate() {
-                blocks.insert(r.last as usize + k, Block::Paragraph(p));
-            }
-            doc.blocks = blocks;
-            doc.remap_block_splice(&[], r.last, 0, count);
-            return Some(doc);
+        if shares {
+            let last = new.last_mut()?;
+            last.keep_attachments_of(was);
+            last.settle_props_change(was, Some(review));
         }
-        /* The last old entry shares its paragraph with what stands behind the
-        result: the first new one goes in there, behind it. */
-        let Some(Block::Paragraph(was)) = self.blocks.get(owner as usize) else {
-            return None;
+        if start > 0 {
+            /* The text in front of the field stays, in the look of the first
+            entry behind it. */
+            let led = |p: &mut Paragraph| {
+                *p = with_paragraph_format_of(p.clone(), &entry);
+                p.keep_attachments_of(first);
+                p.settle_props_change(first, Some(review));
+            };
+            if !shares || owner > r.first {
+                doc = doc.with_paragraph(&BlockPath::top(r.first), led)?;
+            } else if new.len() > 1 {
+                led(&mut new[0]);
+            }
+        }
+        if shares {
+            return doc.with_shared_entry(r, new, mark(RevisionKind::Insert));
+        }
+        let count = new.len() as u32;
+        doc.insert_paragraphs(owner + 1, new);
+        doc.remap_block_splice(&[], owner + 1, 0, count);
+        Some(doc)
+    }
+
+    /// `new` in front of the struck last entry of `r` in the paragraph it
+    /// shares ([`Self::toc_shares_its_last_mark`]): the last new one in that
+    /// paragraph, the others in front of it in their own. Text behind the
+    /// field gets a paragraph for itself, parted by the mark `inserted`.
+    fn with_shared_entry(
+        mut self,
+        r: &TocRegion,
+        mut new: Vec<Paragraph>,
+        inserted: Revision,
+    ) -> Option<Self> {
+        let owner = r.result_last();
+        let mut p = self.blocks.get(owner as usize)?.as_paragraph()?.clone();
+        let ends = |p: &Paragraph, span| p.fields.iter().position(|f| f.span == Some(span));
+        let (one, ends_here) = (owner == r.first, owner == r.last);
+        let from = match one {
+            true => p.fields.get(r.field_index)?.start,
+            false => 0,
         };
-        let Some(Block::Paragraph(p)) = doc.blocks.get(owner as usize) else {
-            return None;
-        };
-        let mut p = p.clone();
-        let cut = match owner == r.last {
-            true => r.tail_end,
-            false => p.text.len() as u32,
-        };
-        let head_start = (r.first == owner)
-            .then(|| p.fields.get(r.field_index).map(|f| f.start))
-            .flatten();
-        let tail = match owner == r.last {
-            true => Some(p.fields.remove(region_tail_index(&p, head_start)?)),
+        let tail = match ends_here {
+            true => Some(region_tail_index(&p, one.then_some(from))?),
             false => None,
         };
-        let head = head_start.and_then(|_| {
-            let at = |f: &Field| f.span == Some(FieldSpan::Head);
-            let i = p.fields.iter().position(at)?;
-            Some(p.fields.remove(i))
-        });
-        let (left, right) = p.split_at(cut);
-        let mut line = vec![joined(&left, &new.remove(0), review)];
-        line.append(&mut new);
-        let tail_at = if r.tail_kept && owner == r.last {
-            line.push(right);
-            0
-        } else {
-            let last = line.pop()?;
-            let end = last.text.len() as u32;
-            let mut end_piece = with_paragraph_format_of(last.concat(&right), &last);
-            end_piece.mark_style = was.mark_style.clone();
-            if line.is_empty() || left.text.is_empty() {
-                end_piece.props.change = None;
-                end_piece.direct_overrides.change = None;
-                end_piece.settle_props_change(was, Some(review));
-            }
-            line.push(end_piece);
-            end
+        let tail = tail.map(|i| p.fields.remove(i));
+        let head = match one {
+            true => Some(ends(&p, FieldSpan::Head)?),
+            false => None,
         };
-        if let Some(head) = head {
-            let end = line[0].text.len() as u32;
-            line[0].fields.push(Field { end, ..head });
+        let head = head.map(|i| p.fields.remove(i));
+        let mut behind = None;
+        if r.tail_kept && ends_here {
+            let (left, mut right) = p.split_at(r.tail_end);
+            p = left;
+            p.mark_revisions = vec![inserted];
+            right.bookmarks = std::mem::take(&mut p.bookmarks);
+            behind = Some(right);
         }
+        let last = new.pop()?;
+        let alone = new.is_empty();
+        let (lead, rest) = match one {
+            true => p.split_at(from),
+            false => (Paragraph::default(), p),
+        };
+        let shared = match new.first_mut().filter(|_| one) {
+            _ if alone => lead.concat(&last).concat(&rest),
+            Some(entry) => {
+                *entry = with_paragraph_format_of(lead.concat(entry), entry);
+                last.concat(&rest)
+            }
+            None => last.concat(&rest),
+        };
+        let mut shared = with_paragraph_format_of(shared, &last);
+        if !alone || from == 0 {
+            shared.keep_source_of(&rest, true);
+        }
+        let ends_at = shared.text.len() as u32;
+        let (others, joined) = (new.len() as u32, last.text.len() as u32);
+        new.push(shared);
+        if let Some(head) = head {
+            let end = new[0].text.len() as u32;
+            new[0].fields.push(Field { end, ..head });
+        }
+        let parted = behind.is_some();
+        new.extend(behind);
         if let Some(tail) = tail {
-            line.last_mut()?.fields.push(Field {
+            let end = if parted { 0 } else { ends_at };
+            new.last_mut()?.fields.push(Field {
                 start: 0,
-                end: tail_at,
+                end,
                 ..tail
             });
         }
-        for p in &mut line {
+        for p in &mut new {
             p.fields.sort_by_key(|f| (f.start, f.span.is_none()));
             p.dirty = true;
         }
-        let count = line.len() as u32;
-        let mut blocks = doc.blocks.clone();
-        blocks.remove(owner as usize);
-        for (k, p) in line.into_iter().enumerate() {
-            blocks.insert(owner as usize + k, Block::Paragraph(p));
+        self.blocks.remove(owner as usize);
+        self.insert_paragraphs(owner, new);
+        /* The anchors go where their text went. */
+        if one && !alone {
+            self.remap_paragraph_split(&BlockPath::top(owner), from);
+            self.remap_block_splice(&[], owner + 1, 0, others - 1);
+        } else {
+            self.remap_block_splice(&[], owner, 0, others);
         }
-        doc.blocks = blocks;
-        if count > 1 {
-            doc.remap_paragraph_split(&BlockPath::top(owner), cut);
-            doc.remap_block_splice(&[], owner + 1, 0, count - 2);
+        let shared = BlockPath::top(owner + others);
+        self.remap_text_edit(&shared, if alone { from } else { 0 }, 0, joined);
+        if parted {
+            self.remap_paragraph_split(&shared, ends_at);
         }
-        Some(doc)
+        Some(self)
+    }
+
+    fn insert_paragraphs(&mut self, at: u32, new: Vec<Paragraph>) {
+        for (k, p) in new.into_iter().enumerate() {
+            self.blocks.insert(at as usize + k, Block::Paragraph(p));
+        }
     }
 
     /// A table of contents nothing is left of goes whole: a field nobody sees
@@ -295,14 +330,4 @@ impl DocumentTree {
         };
         inserted(r.last) || r.first.checked_sub(1).is_some_and(inserted)
     }
-}
-
-/// The new entry `new` behind the old one, `left`, in one paragraph.
-fn joined(left: &Paragraph, new: &Paragraph, review: ReviewStamp<'_>) -> Paragraph {
-    let mut p = with_paragraph_format_of(left.concat(new), new);
-    p.mark_style = left.mark_style.clone();
-    if !left.text.is_empty() {
-        p.settle_props_change(left, Some(review));
-    }
-    p
 }

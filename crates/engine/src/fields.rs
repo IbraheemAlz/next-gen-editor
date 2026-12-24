@@ -1439,7 +1439,8 @@ fn restamp_table(
                 row: ri as u32,
                 col: ci as u32,
             });
-            let changed = restamp_block_list(cell.blocks.iter(), steps, depth + 1, resolve, how, edits);
+            let changed =
+                restamp_block_list(cell.blocks.iter(), steps, depth + 1, resolve, how, edits);
             steps.pop();
             if let Some(blocks) = changed {
                 table.get_or_insert_with(|| t.clone()).rows[ri].cells[ci].blocks = blocks;

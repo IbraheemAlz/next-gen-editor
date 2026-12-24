@@ -133,10 +133,12 @@ fn record(
     if at_first {
         p.revisions = std::mem::take(&mut p.revisions)
             .into_iter()
-            .flat_map(|r| match r.kind == RevisionKind::Delete && r.start < e && s < r.end {
-                true => outside(r, s, e),
-                false => vec![r],
-            })
+            .flat_map(
+                |r| match r.kind == RevisionKind::Delete && r.start < e && s < r.end {
+                    true => outside(r, s, e),
+                    false => vec![r],
+                },
+            )
             .collect();
         p.dirty = true;
         return edits;

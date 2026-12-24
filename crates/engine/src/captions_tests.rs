@@ -143,7 +143,10 @@ fn a_new_caption_renumbers_only_the_ones_behind_it() {
         .map(|b| b.as_paragraph().is_some_and(|p| p.dirty))
         .collect();
     assert_eq!(dirty, [false, false, false, false, true, false, true]);
-    assert!(doc.renumber_sequences(None).is_none(), "nothing left to number");
+    assert!(
+        doc.renumber_sequences(None).is_none(),
+        "nothing left to number"
+    );
 }
 
 #[test]

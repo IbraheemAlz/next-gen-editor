@@ -232,9 +232,7 @@ fn pages_across_tocs(
         let Some(EnginePathStep::Block(block)) = path.steps.first().copied() else {
             return None;
         };
-        let region = regions
-            .iter()
-            .find(|r| (r.first..=r.last).contains(&block));
+        let region = regions.iter().find(|r| (r.first..=r.last).contains(&block));
         let offset = match region {
             Some(r) if r.tail_kept && block == r.last => r.tail_end,
             Some(r) if block != r.first => return None,

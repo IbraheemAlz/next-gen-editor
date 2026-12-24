@@ -82,6 +82,19 @@ pub struct TocRegion {
     pub tail_kept: bool,
 }
 
+impl TocRegion {
+    /// Whether the field ends at the start of a paragraph BEHIND its result,
+    /// so that the result ends with a paragraph mark, as Word writes it.
+    pub(crate) fn ends_behind(&self) -> bool {
+        self.tail_kept && self.tail_end == 0 && self.last > self.first
+    }
+
+    /// The paragraph with the last entry.
+    pub(crate) fn result_last(&self) -> u32 {
+        self.last - u32::from(self.ends_behind())
+    }
+}
+
 /// One heading (or caption) a TOC collects.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TocHeading {
@@ -614,19 +627,18 @@ impl DocumentTree {
             Word writes it), so the replacement below never glues it to an
             entry. The content ordinal does not move. */
             let mut r = r.clone();
-            let split = r.tail_kept && r.tail_end > 0;
+            let shares = doc.toc_shares_its_last_mark(&r);
+            let split = r.tail_kept && !r.ends_behind();
             if split && let Some((next, head_at)) = doc.split_off_toc_tail(&r) {
                 doc = next;
                 r.last += 1;
                 r.tail_end = 0;
                 r.field_index = head_at;
             }
-            /* The result's last paragraph: the one before a kept Tail
-            paragraph, else the Tail paragraph itself. */
-            let result_last = if r.tail_kept { r.last - 1 } else { r.last };
+            let result_last = r.result_last();
             let (styled, style) = doc.with_toc_style(&sw);
             let mut fresh =
-                styled.toc_result_paragraphs(&r, &sw, &entries, result_last, style.as_deref());
+                styled.toc_result_paragraphs(&r, &sw, &entries, shares, style.as_deref());
             let old = doc.paragraphs_between(r.first, result_last);
             if !split && same_result(&old, &fresh) {
                 continue;
@@ -676,11 +688,18 @@ impl DocumentTree {
         entries: &[TocEntry],
         style: Option<&str>,
     ) -> bool {
-        let result_last = if r.tail_kept { r.last - 1 } else { r.last };
-        let ends_inside = r.tail_kept && r.tail_end > 0;
-        let old = || self.paragraphs_between(r.first, result_last);
-        let fresh = || self.toc_result_paragraphs(r, sw, entries, result_last, style);
-        !ends_inside && same_result(&old(), &fresh())
+        let shares = self.toc_shares_its_last_mark(r);
+        let old = || self.paragraphs_between(r.first, r.result_last());
+        let fresh = || self.toc_result_paragraphs(r, sw, entries, shares, style);
+        (r.ends_behind() || !r.tail_kept) && same_result(&old(), &fresh())
+    }
+
+    /// Whether the paragraph with the last entry of `r` is the document's too:
+    /// the field ends inside it, or a section does with it. Such a paragraph
+    /// stays when the entries change.
+    pub(crate) fn toc_shares_its_last_mark(&self, r: &TocRegion) -> bool {
+        let last = self.blocks.get(r.result_last() as usize);
+        !r.ends_behind() || matches!(last, Some(Block::Paragraph(p)) if p.section_end.is_some())
     }
 
     /// Issue #696 — split region `r`'s Tail paragraph at the field `end`
@@ -769,13 +788,13 @@ impl DocumentTree {
     /// and the old result's last mark (a section break, a trailing block
     /// envelope; for a result ending inside its paragraph, the paragraph
     /// mark after the `end`) ends the last entry. Bookmarks the old result
-    /// held move to its start.
+    /// held move to its start. `shares`: [`Self::toc_shares_its_last_mark`].
     fn toc_result_paragraphs(
         &self,
         r: &TocRegion,
         sw: &TocSwitches,
         entries: &[TocEntry],
-        result_last: u32,
+        shares: bool,
         style: Option<&str>,
     ) -> Vec<Paragraph> {
         let para = |b: u32| match self.blocks.get(b as usize) {
@@ -783,7 +802,8 @@ impl DocumentTree {
             _ => self.new_paragraph(),
         };
         /* The old result, the region's own field ends taken out. */
-        let mut old: Vec<Paragraph> = (r.first..=result_last).map(para).collect();
+        let mut old: Vec<Paragraph> = (r.first..=r.result_last()).map(para).collect();
+        let (was_first, was_last) = (old[0].clone(), old[old.len() - 1].clone());
         let head = old[0]
             .fields
             .get(r.field_index)
@@ -876,6 +896,17 @@ impl DocumentTree {
             });
         }
         paras[n - 1] = pl;
+        /* Issue #1095 — a paragraph with text of the document in it is still
+        the one it was: its mark, and what the file calls it. */
+        if prefix_len > 0 {
+            paras[0].keep_attachments_of(&was_first);
+        }
+        if shares && (n > 1 || prefix_len == 0) {
+            let last = &mut paras[n - 1];
+            last.keep_attachments_of(&was_last);
+            let named = old.len() == 1 && prefix_len > 0;
+            last.keep_source_of(&was_last, !named);
+        }
         for p in paras.iter_mut() {
             p.fields.sort_by_key(|f| (f.start, f.span.is_none()));
         }
