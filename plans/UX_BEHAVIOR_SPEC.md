@@ -545,6 +545,10 @@ Every command of this section is one undo step (none when nothing changes), work
 A file's page number without a stored result (Word for the web, docx.js and
 python-docx write those) shows its number and is saved as it came. (issue #1051)
 
+### X.4b — Different first page, different odd and even pages (issue #1118) `[DONE]`
+
+Switched in an open header or footer, the page shows the header of its new kind at once, an empty one when it has none, with the caret in it. That is one step: one Ctrl+Z gives back the header, the switch and the caret, one Ctrl+Y brings them again.
+
 ### X.5 — Insert > Symbol (issue #851)
 
 - The symbols used last (one row, kept across sessions) come first, then the groups; the row does not change while the picker is open.

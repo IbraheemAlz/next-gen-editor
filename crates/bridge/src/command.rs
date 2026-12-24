@@ -845,12 +845,23 @@ pub enum Command {
     /// displays the First-role band (blank until one is authored).
     SetTitlePage {
         enabled: bool,
+        /// Issue #750 — with a header or footer open, the band its page
+        /// shows after the switch. Only the layout can tell: absent from a
+        /// live dispatch, filled in by the event log, as in
+        /// [`Command::EnterHeaderFooter`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        slot: Option<HeaderFooterSlot>,
     },
     /// Issue #74 — document-wide `<w:evenAndOddHeaders/>` toggle
     /// (settings.xml). Even-NUMBERED pages then display Even-role
     /// bands (blank until authored).
     SetEvenOddHeaders {
         enabled: bool,
+        /// As in [`Command::SetTitlePage`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        slot: Option<HeaderFooterSlot>,
     },
     /// Issue #43 — author a dynamic field at `at` (body paragraph or
     /// header/footer story; rejected with `Event::Error` inside table
@@ -2152,7 +2163,8 @@ pub enum LinkAddress {
     Place { place: DocumentPlace },
 }
 
-/// Issue #708 — the band a [`Command::EnterHeaderFooter`] resolved to:
+/// Issue #708 — the band a [`Command::EnterHeaderFooter`], or a switch of
+/// the open band's kind of page ([`Command::SetTitlePage`]), resolved to:
 /// the top-level block that owns the page's section (any block of the
 /// section) and the page's slot role. Layout-free input for the replay.
 #[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]

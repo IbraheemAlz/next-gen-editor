@@ -12332,8 +12332,10 @@ impl Engine {
             }
             Command::ExitHeaderFooter => self.do_exit_header_footer(),
             Command::SetHeaderFooterLink { linked } => self.do_set_header_footer_link(linked),
-            Command::SetTitlePage { enabled } => self.do_set_title_page(enabled),
-            Command::SetEvenOddHeaders { enabled } => self.do_set_even_odd_headers(enabled),
+            Command::SetTitlePage { enabled, slot } => self.do_set_title_page(enabled, slot),
+            Command::SetEvenOddHeaders { enabled, slot } => {
+                self.do_set_even_odd_headers(enabled, slot)
+            }
             Command::SetPageColor { color } => self.do_set_page_color(color),
             Command::SetWatermark { watermark } => self.do_set_watermark(watermark),
             Command::InsertHorizontalLine => self.do_insert_horizontal_line(),
@@ -21225,8 +21227,15 @@ impl Engine {
     /// covering section (the active story's when one is open, else the
     /// caret's). In story mode the shown band may change role —
     /// re-anchor the story exactly as a fresh enter would.
-    fn do_set_title_page(&mut self, enabled: bool) -> Event {
+    fn do_set_title_page(
+        &mut self,
+        enabled: bool,
+        slot: Option<bridge::HeaderFooterSlot>,
+    ) -> Event {
         let (anchor_block, story) = self.section_anchor_for_toggles();
+        if story.is_some() {
+            self.flush_composition_for_story_switch();
+        }
         let pos = EnginePos {
             path: EngineBlockPath::top(anchor_block),
             offset: 0,
@@ -21243,13 +21252,7 @@ impl Engine {
         self.invalidate_layout_snapshot();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Some((page, area)) = story {
-            /* Re-run enter: the anchor page's role may have flipped
-            between Default and First. May materialize (second undo
-            entry) — accepted, documented, tested. Issue #708: the role
-            comes from the layout, so a crash-recovery replay of this
-            re-entry is counted layout-dependent (journalling it resolved
-            is #750). */
-            return self.do_enter_header_footer(page, area, None);
+            return self.re_enter_band(page, area, slot);
         }
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -21257,11 +21260,35 @@ impl Engine {
         self.selection_changed()
     }
 
+    /// Enter the open band again after a switch that may have flipped its
+    /// page's role (Default, First, Even). A page without a part for its new
+    /// role gets an empty one: one undo step with the switch (issue #1118),
+    /// or the first Ctrl+Z takes back a part nobody saw being made. The role
+    /// comes from the layout; a replay is told it (`slot`, issue #750).
+    fn re_enter_band(
+        &mut self,
+        page: u32,
+        area: bridge::HeaderFooterArea,
+        slot: Option<bridge::HeaderFooterSlot>,
+    ) -> Event {
+        self.undo.coalesce_next_push();
+        let evt = self.do_enter_header_footer(page, area, slot);
+        self.undo.end_coalesce();
+        evt
+    }
+
     /// `Command::SetEvenOddHeaders` (issue #74) — document-wide
     /// `<w:evenAndOddHeaders/>`. Same story re-anchor rule as
     /// [`Self::do_set_title_page`].
-    fn do_set_even_odd_headers(&mut self, enabled: bool) -> Event {
+    fn do_set_even_odd_headers(
+        &mut self,
+        enabled: bool,
+        slot: Option<bridge::HeaderFooterSlot>,
+    ) -> Event {
         let (_, story) = self.section_anchor_for_toggles();
+        if story.is_some() {
+            self.flush_composition_for_story_switch();
+        }
         let doc = self.undo.current().try_with_even_odd_headers(enabled);
         /* Issue #812 — see `do_set_title_page`. */
         if !self.push_edit_if_changed(doc) {
@@ -21270,7 +21297,7 @@ impl Engine {
         self.invalidate_layout_snapshot();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Some((page, area)) = story {
-            return self.do_enter_header_footer(page, area, None);
+            return self.re_enter_band(page, area, slot);
         }
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -32118,7 +32145,7 @@ mod tests {
         };
         /* Different First Page ON: page 0 now displays the First
         role — the story re-anchors (materializing a First part). */
-        let evt = engine.do_set_title_page(true);
+        let evt = engine.do_set_title_page(true, None);
         let Event::SelectionChanged {
             editing_story: Some(story),
             section_geometry: Some(geom),
@@ -32136,7 +32163,7 @@ mod tests {
     #[test]
     fn even_odd_toggle_selects_the_even_role_on_page_two() {
         let mut engine = test_engine_with_doc(two_page_doc("first", "second"));
-        let evt = engine.do_set_even_odd_headers(true);
+        let evt = engine.do_set_even_odd_headers(true, None);
         let Event::SelectionChanged {
             section_geometry: Some(geom),
             ..
@@ -38766,6 +38793,9 @@ mod floating_steps_tests;
 /* Issue #1105 - one between selected letters stays. */
 #[cfg(test)]
 mod floating_delete_tests;
+
+#[cfg(test)]
+mod header_switch_undo_tests;
 
 #[cfg(test)]
 mod picture_insert_tests;

@@ -14,7 +14,8 @@
 //!   ([`Engine::journal_entry`], classified once by
 //!   `bridge::CommandMeta::journal`): the selection session it left
 //!   ([`SelectionSession`], replayed by `Command::RestoreSelection`), or
-//!   for a band entry the band it resolved (`EnterHeaderFooter.slot`).
+//!   for a band entry the band it resolved (`EnterHeaderFooter.slot`; the
+//!   two header switches enter the open band again, issue #750).
 //! * The replay counts every tail command into exactly one bucket
 //!   ([`ReplayOutcome`]): applied, refused by an argument guard (#503),
 //!   dependent on the layout it does not have ([`LayoutAudit`] — a raw
@@ -270,6 +271,16 @@ impl Engine {
                 slot: Some(slot),
             };
         }
+        /* Issue #750 — the band an open header went to; `None` in the text,
+        where the switch reads no layout. */
+        if ok && let Command::SetTitlePage { enabled, .. } = *cmd {
+            let slot = self.open_band_slot();
+            return Command::SetTitlePage { enabled, slot };
+        }
+        if ok && let Command::SetEvenOddHeaders { enabled, .. } = *cmd {
+            let slot = self.open_band_slot();
+            return Command::SetEvenOddHeaders { enabled, slot };
+        }
         if ok && let Some(measured) = self.measured_drop_cap(cmd) {
             return measured;
         }
@@ -315,30 +326,36 @@ impl Engine {
         page: u32,
         area: bridge::HeaderFooterArea,
     ) -> Option<bridge::HeaderFooterSlot> {
-        let (section_block, role) = match (&self.active_story, area) {
-            (
-                StoryTarget::Header {
-                    page: p,
-                    section_block,
-                    role,
-                    ..
-                },
-                bridge::HeaderFooterArea::Header,
-            )
-            | (
-                StoryTarget::Footer {
-                    page: p,
-                    section_block,
-                    role,
-                    ..
-                },
-                bridge::HeaderFooterArea::Footer,
-            ) if *p == page => (*section_block, *role),
-            _ => return None,
+        let entered = match &self.active_story {
+            StoryTarget::Header { page: p, .. } => {
+                *p == page && area == bridge::HeaderFooterArea::Header
+            }
+            StoryTarget::Footer { page: p, .. } => {
+                *p == page && area == bridge::HeaderFooterArea::Footer
+            }
+            _ => false,
+        };
+        entered.then(|| self.open_band_slot())?
+    }
+
+    /// The `(section, role)` of the band being edited.
+    fn open_band_slot(&self) -> Option<bridge::HeaderFooterSlot> {
+        let (StoryTarget::Header {
+            section_block,
+            role,
+            ..
+        }
+        | StoryTarget::Footer {
+            section_block,
+            role,
+            ..
+        }) = &self.active_story
+        else {
+            return None;
         };
         Some(bridge::HeaderFooterSlot {
-            section_block,
-            role: hf_role_to_bridge(role),
+            section_block: *section_block,
+            role: hf_role_to_bridge(*role),
         })
     }
 
