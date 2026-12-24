@@ -192,6 +192,8 @@ discipline.
   A modal's focus trap is `createFocusTrap` (`focusTrap.ts`), shared by
   `Dialog` and `TrapOverlay` (issue #683: focus seeds on "Reload engine", no
   Escape binding on a crash overlay). e2e: `ts/e2e/menu-keyboard.spec.ts`.
+  A press beside a `Dialog` closes it only until something was entered in it
+  (issue #1164).
 - **Colour tokens that carry text are text-grade (issue #684).**
   `--nge-color-warning` / `-success` / `-accent-ins` are fill and border
   colours (about 3.2 : 1 on white). Text uses `--nge-color-warning-text` /

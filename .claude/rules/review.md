@@ -1,11 +1,11 @@
 ---
-description: Review mode — the four markup views, going from change to change, what is recorded.
+description: Review mode — the four markup views, going from change to change, what is recorded; the column with changes and comments.
 paths:
   - "crates/engine/src/{review_view,change_steps,change_words,changed_places,recorded,section_change,para_change,revision*}*.rs"
   - "crates/engine-wasm/src/{review_*,change_bar*}.rs"
   - "crates/layout/src/change_bars.rs"
-  - "packages/ui/src/{Markup,Change,change,TrackChanges,Review}*"
-  - "ts/e2e/{markup-views,change-steps,tracked-*}.spec.ts"
+  - "packages/ui/src/{Markup,Change,change,TrackChanges,Review,review,Comment,comment,card,documentRows}*"
+  - "ts/e2e/{markup-views,change-steps,tracked-*,review-*,comment*}.spec.ts"
 ---
 
 # Review mode (issues #47 / #67 / #368 / #830 / #967 / #867 / #1101)
@@ -48,3 +48,20 @@ paths:
 - **One harness checks every recorded command**, `review_record_tests::check`:
   Reject All = the package before, byte for byte; Accept All = the command
   without review mode; the same after a reopen; one undo step.
+
+## The column beside the page (#1164 / #1165 / #1168 / #1169)
+
+- **A list is a walk over the whole document**, so `createDocumentRows` asks
+  when the edits pause, one question at a time, and for no list in a closed
+  column (`ListsShown`). A command of the column itself calls `refresh()`.
+- **A card stays the same element while its id is listed** (`createKeptList`),
+  with its focus and its open boxes. The command that takes a card away goes
+  through `holdPlace`: the keyboard is on the next card then.
+- **What somebody writes in a comment box is in `commentDrafts.ts`**, not in the
+  box: the document that took it, Cancel and another document end it, never a
+  click beside it, a refusal, an undo or a crash.
+- **Going to a comment puts a caret in front of its text and selects nothing:**
+  the document has the focus after a click on a card, and the next letter would
+  replace a selection. It is sent in the task of the click, unless the list is
+  old (`stale()`).
+- **One name** signs comments, answers and recorded changes: `reviewer.ts`.
