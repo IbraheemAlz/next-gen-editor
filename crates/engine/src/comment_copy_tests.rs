@@ -116,7 +116,8 @@ fn no_mark_is_left_where_the_comment_was() {
     doc.move_thread(&[1], &CommentRange { id: 1, start, end });
     doc.drop_marks_of(&HashSet::from([1]));
     let p = doc.blocks[0].as_paragraph().expect("a paragraph");
-    assert_eq!(p.source_markup.as_ref().map(|m| m.markers.len()), Some(0));
+    let mut markers = p.source_markup.iter().flat_map(|m| &m.markers);
+    assert_eq!(markers.next(), None);
     let left = p.body_xml.as_ref().expect("the other marks");
     assert_eq!((left.before.len(), left.after.len()), (2, 0));
     let range = &doc.comment_ranges[0];
@@ -137,4 +138,84 @@ fn answers_that_go_in_a_circle_end() {
     let threads = Threads::of(&doc);
     assert_eq!(threads.from(1), [1]);
     assert_eq!(threads.from(2).len(), 198);
+}
+
+/// Issue #1401 — a mark can stand in front of a table, of a row, of a cell and
+/// of a line in it. It goes from there, and whatever has it in its own bytes
+/// is written anew; what has none stays as it was read.
+#[test]
+fn a_mark_goes_from_every_place_it_can_stand_at() {
+    let mark = |id: u32| BodyFragment::Verbatim {
+        xml: format!("<w:commentRangeEnd w:id=\"{id}\"/>").into_bytes(),
+    };
+    let table = |place: usize, id: u32| {
+        let at = |n: usize| {
+            let (before, after) = (vec![mark(id)], vec![mark(9), mark(id)]);
+            let around = BodyPassthrough {
+                before,
+                after,
+                ..Default::default()
+            };
+            (n == place).then(|| Box::new(around))
+        };
+        let line = Paragraph {
+            text: "text".into(),
+            source_xml: Some(b"<w:p/>".to_vec()),
+            body_xml: at(0),
+            ..Paragraph::default()
+        };
+        let cell = TableCell {
+            blocks: vec![Block::Paragraph(line)],
+            source_markup: Some(Box::new(crate::CellSourceMarkup {
+                body_xml: at(1),
+                ..Default::default()
+            })),
+            ..TableCell::default()
+        };
+        let row = TableRow {
+            cells: vec![cell],
+            source_markup: Some(Box::new(crate::RowSourceMarkup {
+                body_xml: at(2),
+                ..Default::default()
+            })),
+            ..TableRow::default()
+        };
+        Block::Table(crate::Table {
+            grid: vec![2000],
+            rows: vec![row].into(),
+            body_xml: at(3),
+            source_xml: Some(b"<w:tbl/>".to_vec()),
+            ..crate::Table::default()
+        })
+    };
+    let count = |block: &Block, id: u32| {
+        let there = format!("{block:?}");
+        there.matches(&format!("{:?}", mark(id))).count()
+    };
+    /* Whether the table and the line in it are written anew. */
+    let anew = |block: &Block| {
+        let Block::Table(t) = block else {
+            panic!("a table");
+        };
+        let line = t.rows[0].cells[0].blocks[0].as_paragraph().expect("a line");
+        assert_eq!(
+            (t.dirty, line.dirty),
+            (t.source_xml.is_none(), line.source_xml.is_none())
+        );
+        (t.dirty, line.dirty)
+    };
+    for place in 0..4 {
+        let mut doc = DocumentTree::from_blocks([table(place, 1), table(place, 2)]);
+        doc.drop_marks_of(&HashSet::from([1]));
+        let (moved, other) = (&doc.blocks[0], &doc.blocks[1]);
+        assert_eq!((count(moved, 1), count(moved, 9)), (0, 1), "{place}");
+        assert_eq!(anew(moved), (place < 3, false), "{place}");
+        assert_eq!((count(other, 2), count(other, 9)), (2, 1), "{place}");
+        assert_eq!(anew(other), (false, false), "{place}");
+
+        let mut blocks = [table(place, 1)];
+        name_no_comments(&mut blocks);
+        assert_eq!((count(&blocks[0], 1), count(&blocks[0], 9)), (0, 0));
+        assert_eq!(anew(&blocks[0]), (place < 3, false), "{place}");
+    }
 }

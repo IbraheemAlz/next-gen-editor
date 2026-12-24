@@ -89,7 +89,8 @@ paths:
   comment up, so nothing a clipboard says becomes a comment, and another document brings none. A comment whose text is
   gone comes along, thread and all; any other stays, and the pasted text gets a copy of it. In review mode it is there
   twice until that is decided (`without_doubled_comments`). A header, a note and a text box take none. The Word fragment
-  for hosts has no mark of any comment (`name_no_comments`): it would refer to comments that are not in it.
+  for hosts has no mark of any comment (`name_no_comments`): it would refer to comments that are not in it. A file
+  has marks between blocks, rows and cells too: `Marks::drop_in` is the one walk that takes them away (#1401).
 - **A line break says what it clears** as `<br clear>`, in sides of the page (#1352). What a run says itself beside its
   character style is `html_char_style::own_words`, an exhaustive destructuring of `SpanStyle` (#1284).
 - **An object without HTML of its own** (shape, group, text box, chart, check box, form list) is a small `.docx`
