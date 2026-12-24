@@ -386,5 +386,66 @@ fn a_twin_that_reads_the_same_is_still_adopted() {
         .set_paragraph_indent(at(0, 0), at(0, 0), 72.0, 0.0, 0.0);
     let out = save(&archive, &edited);
     assert!(out.contains(spacing), "{out}");
-    assert!(out.contains(r#"<w:ind w:start="1440"/>"#), "{out}");
+    assert!(out.contains(r#"<w:ind w:left="1440"/>"#), "{out}");
+}
+
+/// Issue #1203 — Word for the web reads `w:left` / `w:right` and `left` /
+/// `right` only: what we write is spelled that way, and a changed `<w:ind>`
+/// names a side once, whatever the source called it. Beside the Strict
+/// spelling Word's own one counts. An untouched paragraph keeps its bytes.
+#[test]
+fn a_changed_indent_and_alignment_are_spelled_as_word_reads_them() {
+    let p = |ppr: &str| format!("<w:p><w:pPr>{ppr}</w:pPr><w:r><w:t>a</w:t></w:r></w:p>");
+    let sources = [
+        r#"<w:ind w:start="720" w:startChars="300" w:end="360" w:hanging="360"/><w:jc w:val="end"/>"#,
+        r#"<w:ind w:left="720" w:end="0"/>"#,
+        r#"<w:ind w:start="0"/>"#,
+        r#"<w:ind w:start="1440" w:left="720"/>"#,
+    ];
+    for strict in [false, true] {
+        let ns = match strict {
+            true => crate::schema::NS_W_STRICT,
+            false => crate::schema::NS_W,
+        };
+        let paragraphs: String = sources.iter().map(|s| p(s)).collect();
+        let body = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="{ns}"><w:body>{paragraphs}<w:sectPr/></w:body></w:document>"#
+        );
+        let docx = super::tests::build_docx_with_styles(ADOPT_STYLES_XML, &body);
+        let archive = read_docx(&docx).expect("read");
+        assert_eq!(
+            save(&archive, &archive.document),
+            body,
+            "no edit, no change"
+        );
+        let start = |b: usize| {
+            archive.document.blocks[b]
+                .as_paragraph()
+                .unwrap()
+                .props
+                .indent
+        };
+        assert_eq!(start(3).start_twips, 720, "`w:left` counts");
+
+        let doc = edit_props(&archive.document, 0, |p| p.indent.end_twips = 180);
+        let doc = edit_props(&doc, 1, |p| p.indent.start_twips = 1080);
+        let doc = edit_props(&doc, 2, |p| p.alignment = Some(engine::Alignment::End));
+        let doc = edit_props(&doc, 3, |p| p.indent.start_twips = 1080);
+        let out = save(&archive, &doc);
+        let (left, right, end) = match strict {
+            false => ("w:left", "w:right", "right"),
+            true => ("w:start", "w:end", "end"),
+        };
+        for want in [
+            format!(
+                r#"<w:ind {left}="720" {right}="180" w:hanging="360" w:startChars="300"/><w:jc w:val="end"/>"#
+            ),
+            format!(r#"<w:ind {left}="1080" {right}="0"/>"#),
+            format!(r#"<w:ind w:start="0"/><w:jc w:val="{end}"/>"#),
+            format!(r#"<w:ind {left}="1080"/>"#),
+        ] {
+            assert!(out.contains(&p(&want)), "{want}\n{out}");
+        }
+    }
 }

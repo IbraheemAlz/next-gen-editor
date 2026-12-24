@@ -25,7 +25,8 @@
  *     item, so a `focusout` close would unmount the item mid-click.
  *   - closing hands focus back to the trigger unless focus already moved to
  *     somewhere outside the menu (after a mouse click that is the editor's
- *     input, so typing continues; after Enter on an item it is the trigger).
+ *     input, so typing continues; after Enter on an item it is the trigger);
+ *   - a menu goes with the row of the ribbon it hangs from (`popupHost.ts`).
  *
  * The decisions (which key lands where) are the pure `menuNav.ts`; this file
  * only turns them into focus moves and a signal write.
@@ -60,6 +61,7 @@ import {
     type MenuNavItem,
     type TextDirection,
 } from './menuNav';
+import { closeWithHost } from './popupHost';
 
 export interface MenuOptions {
     /** The menu this one is a submenu of: its trigger is an item of that
@@ -203,6 +205,7 @@ export function createMenu(options: MenuOptions = {}): MenuController {
     };
 
     const toggle = () => (open() ? close() : openMenu('first'));
+    closeWithHost(() => close({ restoreFocus: false }));
 
     /* While open: focus the starting item once the list is in the DOM, and
        dismiss on a press outside. The effect runs after the render that

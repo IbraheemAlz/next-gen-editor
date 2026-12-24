@@ -53,7 +53,7 @@ fn paragraph(n: usize) -> LayoutBlock {
 
 /// A cell stacking `(lines, before, after)` paragraphs, pushed down by a
 /// `vAlign` offset of `shift`.
-fn cell(paras: &[(usize, f32, f32)], shift: f32) -> TableCellBox {
+pub(crate) fn cell(paras: &[(usize, f32, f32)], shift: f32) -> TableCellBox {
     let mut at = StackCursor::default();
     let mut content: Vec<LayoutBlock> = Vec::new();
     for &(n, before, after) in paras {
@@ -86,7 +86,7 @@ fn cell(paras: &[(usize, f32, f32)], shift: f32) -> TableCellBox {
     }
 }
 
-fn row(mut cells: Vec<TableCellBox>) -> TableRowBox {
+pub(crate) fn row(mut cells: Vec<TableCellBox>) -> TableRowBox {
     for (i, c) in cells.iter_mut().enumerate() {
         c.grid_col = i as u32;
     }
@@ -100,7 +100,7 @@ fn row(mut cells: Vec<TableCellBox>) -> TableRowBox {
             width: 200.0,
             height,
         },
-        cells,
+        cells: cells.into(),
         header: false,
         cant_split: false,
         source_row: 0,

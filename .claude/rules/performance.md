@@ -10,7 +10,7 @@ paths:
   - "tools/perf/**"
 ---
 
-# Speed of long documents (issues #922 / #870 / #829)
+# Speed of long documents (issues #922 / #870 / #829 / #1071)
 
 **A key costs what it changes plus the pages on screen, never the length of the document** (page 400 of 500: a letter 125 → 16 ms, an arrow 121 → 7). A step on the path of a key (layout, paint, reply, broadcast, shell effect) that walks every block, page or node is a regression. `node tools/perf/run.mjs --strict` gates it; natively: `cargo test -p engine-wasm --release --lib profile_long_document -- --ignored --nocapture`.
 
@@ -23,4 +23,16 @@ paths:
 - **A wrapped float costs the paragraphs it cuts**, not its page (`wrap::cuts_meet`, #870).
 - **The screen reader's mirror** (`a11y_memory.rs`): an edit reads and sends its own blocks; what stands behind only moves its number (`A11yPatch::Shift`, first in the delta, #829). A node that names its place joins `shift_node`; what makes the rest read anew (notes, section ends, directions, rules) is listed in `a11y_since`.
 - **The shell:** page cards always exist, their canvas and overlays only around the view and at the caret (`mounted-pages.ts`). A per-page component goes inside `PageContent`; nothing may assume that a page has a canvas. A signal that every page reads fires only when its value changed (`pageGeometry`).
-- **Still whole:** a table is ONE block, laid out and copied for every edit in it (#1071).
+
+## Long tables (#1071 / #796 / #62)
+
+A table is ONE block of the body, and a key in it still costs its own row: a letter in a table of 5,000 rows (186 pages) went from 740 ms to 34, and eighty undo steps of it fit into 280 MiB.
+
+- **`Table::rows` is a `Vector` like the blocks:** which rows an edit changed is a pointer question. Read with `iter`, change through `get_mut`; `iter_mut` copies every row it hands out that an undo step holds too.
+- **`kept_table.rs` keeps the last layout of each long table of the body** (32 rows and more) and lays out the rows that changed, those merged with them, and those the table's formatting has something new to say about. A row that is taken over depends on what the module's head lists; whatever else may move it joins that list, and `kept_table_tests` (taken over = laid out, random tables and edits).
+- **A new width of the columns moves rows, it does not lay them out:** a paragraph says from which width on it stands on its line (`ParaFlow::fits_from`), and `TablePlan::take_in` moves a cell whose paragraphs all do. In a table without stated widths a letter in the widest cell moves every column.
+- **What a walk over all rows asks of a row is answered by `RowCells::facts`** (its lines, merges, notes, floats, fields, how far it reaches), kept with the cells and gone with the first write to them. A new question per row joins `RowFacts`; no step of a key reads the cells of all rows.
+- **The rows behind the page being filled wait outside the flow** (`paginate/table_rest.rs`): cutting off a page costs that page.
+- **The screen reader gets the rows that changed** (`A11yPatch::Rows`). Its table is laid out as blocks (`a11y.css`): Chrome lays a real one out as a whole for every changed row.
+- **A recovery snapshot writes the whole document down.** Its undo window is weighed by the blocks at every depth, one that cannot be stored is tried again on its clock, never behind every key (`snapshotDue`), and its bytes are counted before they are written: nine copies of that table were 228 MB, and the store refused them.
+- **Still whole:** a table in a cell, a note, a text box, a header or a footer; in a section with balanced columns the rows do not wait.

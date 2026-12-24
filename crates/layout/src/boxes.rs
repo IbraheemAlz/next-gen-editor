@@ -986,6 +986,10 @@ pub struct ParaFlow {
     /// on body-story paragraphs (header / footer / note / cell stories
     /// ignore the property, as Word does).
     pub page_break_before: bool,
+    /// Issue #1071 — the paragraph is ONE line in every width from this one
+    /// on, and nothing but where that line stands depends on the width
+    /// ([`ParagraphBox::move_to_width`]).
+    pub fits_from: Option<f32>,
 }
 
 impl ParagraphBox {
@@ -1341,7 +1345,7 @@ pub struct TableRowBox {
     /// Relative to parent [`TableBox`] origin.
     pub origin: Point,
     pub size: Size,
-    pub cells: Vec<TableCellBox>,
+    pub cells: crate::RowCells,
     /// Audit gap A.M9 — `<w:trPr><w:tblHeader/>` toggle. When `true`,
     /// the paginator clones this row at the top of every page the table
     /// continues onto after a split. Header rows still pay their own
@@ -1362,6 +1366,11 @@ pub struct TableRowBox {
     /// clone keeps its source header's index, so hit-testing maps every
     /// fragment row back to the right model row.
     pub source_row: u32,
+    /// Issue #1071 — the paragraphs in the row's cells are numbered
+    /// ([`ParagraphBox::source_paragraph_id`]) from this one on: a row that is
+    /// taken over from the last layout keeps its cells wherever it stands. 0
+    /// where they have the numbers of the document.
+    pub first_paragraph: u32,
     /// Issue #169 — `<w:trHeight w:hRule="exact">`: `size.height` IS the
     /// declared height (the row neither grows to fit its content nor
     /// shrinks below it), and content that overflows it is clipped to
@@ -1398,6 +1407,10 @@ pub struct TableRowBox {
     /// Issue #47 — the row itself is a tracked change (inserted, deleted), so
     /// all of its lines count as changed ([`crate::change_bars`]).
     pub changed: bool,
+    /// Issue #131 — a header row's copy on top of a later part of its table.
+    /// It shows the marks of its notes again; the notes stand once, where the
+    /// row itself is.
+    pub repeated: bool,
 }
 
 /// Issue #877 — the space around a cell's own box, inside its place in the

@@ -250,6 +250,16 @@ fn the_painter_paints_a_word_from_a_caret_and_a_range_from_a_range() {
     select(&mut e, (1, 0), (1, 3));
     apply(&mut e, Command::PasteFormatting);
     assert!(bold(&e, 1, 0) && !bold(&e, 1, 3));
+    assert_eq!(para(&e, 1).props.alignment, None);
+
+    /* From a bare caret the paragraph goes along. */
+    caret(&mut e, 0, 2);
+    format(&mut e, F::AlignCenter);
+    apply(&mut e, Command::CopyFormatting);
+    caret(&mut e, 1, 4);
+    apply(&mut e, Command::PasteFormatting);
+    assert!(bold(&e, 1, 5));
+    assert_eq!(para(&e, 1).props.alignment, Some(engine::Alignment::Center));
 
     /* A new document drops it: its styles are not that document's. */
     assert!(e.copied_format.is_some());

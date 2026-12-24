@@ -54,7 +54,7 @@ fn stock_numbers(id: u32) -> String {
         .map(|l| {
             format!(
                 "<w:lvl w:ilvl=\"{l}\"><w:start w:val=\"1\"/><w:numFmt w:val=\"{}\"/>\
-                 <w:lvlText w:val=\"%{}.\"/><w:pPr><w:ind w:start=\"{}\" w:hanging=\"360\"/></w:pPr></w:lvl>",
+                 <w:lvlText w:val=\"%{}.\"/><w:pPr><w:ind w:left=\"{}\" w:hanging=\"360\"/></w:pPr></w:lvl>",
                 formats[l % 3],
                 l + 1,
                 720 + 360 * l
@@ -392,7 +392,7 @@ fn a_level_with_a_locally_bound_prefix_is_not_copied() {
     );
     let from_the_model = own_override(&part(ns, ""));
     assert!(
-        from_the_model.contains("<w:ind w:start=\"360\"/>") && !from_the_model.contains("x:glow"),
+        from_the_model.contains("<w:ind w:left=\"360\"/>") && !from_the_model.contains("x:glow"),
         "{from_the_model}"
     );
     assert!(
@@ -463,7 +463,7 @@ fn a_new_list_finds_its_place_in_any_part() {
     let doc = archive.document.shift_list_indent_at(&BlockPath::top(0), 1);
     let moved = twice.replace(
         "<w:lvlText w:val=\"%1)\"/>",
-        "<w:lvlText w:val=\"%1)\"/><w:pPr><w:ind w:start=\"360\"/></w:pPr>",
+        "<w:lvlText w:val=\"%1)\"/><w:pPr><w:ind w:left=\"360\"/></w:pPr>",
     );
     assert_eq!(saved(&archive, &doc.expect("a list")), moved);
 }

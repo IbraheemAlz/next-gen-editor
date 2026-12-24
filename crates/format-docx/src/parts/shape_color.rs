@@ -198,7 +198,7 @@ impl ShapeTheme {
                 Some(((at.round() as i64).clamp(0, FULL_SCALE), self.color(g, ph)?))
             })
             .collect();
-        stops.sort_by_key(|(at, _)| *at);
+        engine::sort::by_key(&mut stops, |(at, _)| *at);
         let run = if let Some(p) = f.child("path") {
             let edge = |k: &str| {
                 p.child("fillToRect")

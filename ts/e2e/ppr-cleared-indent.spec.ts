@@ -57,7 +57,8 @@ test('an indent cleared with "Decrease indent" stays cleared in the saved file',
     const saved = await saveViaMenu(page);
     const xml = readZipEntry(saved, 'word/document.xml');
     /* The cleared start indent is gone; the end indent stays. */
-    expect(xml).toContain('<w:ind w:end="360"/>');
+    /* A changed indent is written in Word's own spelling (#1203). */
+    expect(xml).toContain('<w:ind w:right="360"/>');
     expect(xml).not.toContain('w:start="720"');
 
     /* The saved file opens as it was saved. */

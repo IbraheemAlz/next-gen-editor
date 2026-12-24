@@ -72,6 +72,7 @@ const report = (o: Partial<TelemetryRecoveryReport> = {}): TelemetryRecoveryRepo
     logTruncated: false,
     snapshotFallbacks: 0,
     packageFallbacks: 0,
+    appliedCommands: 0,
     rendererDowngrade: undefined,
     ...o,
 });
@@ -486,7 +487,16 @@ describe('CRASH sample (#86 / #315)', () => {
         expect(crashes()[0]).not.toHaveProperty('recovery');
 
         for (const l of [...client.recoveryListeners]) {
-            l(report({ pinnedBase: true, tailDropped: true, snapshotFallbacks: 2, journalGap: 3 }));
+            l(
+                report({
+                    pinnedBase: true,
+                    tailDropped: true,
+                    snapshotFallbacks: 2,
+                    journalGap: 3,
+                    appliedCommands: 41,
+                    lostCommands: 1,
+                }),
+            );
         }
         await vi.advanceTimersByTimeAsync(0);
         const recovered = crashes().find((c) => c.recovery_outcome === 'RECOVERED')!;
@@ -499,6 +509,8 @@ describe('CRASH sample (#86 / #315)', () => {
             snapshot_fallbacks: 2,
             package_fallbacks: 0,
             journal_gap: 3,
+            replayed_commands: 41,
+            lost_commands: 1,
         });
     });
 
@@ -508,7 +520,7 @@ describe('CRASH sample (#86 / #315)', () => {
         for (const l of [...client.recoveryListeners]) l(report());
         await vi.advanceTimersByTimeAsync(0);
         const recovered = crashes().find((c) => c.recovery_outcome === 'RECOVERED')!;
-        expect(recovered.recovery?.journal_gap).toBe(0);
+        expect(recovered.recovery).toMatchObject({ journal_gap: 0, lost_commands: 0 });
     });
 
     it('carries the crash-loop downgrade on the follow-up', async () => {

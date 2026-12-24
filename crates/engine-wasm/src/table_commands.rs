@@ -154,7 +154,8 @@ fn tile(
                 ..Default::default()
             };
             n
-        ],
+        ]
+        .into(),
         ..Default::default()
     };
     let format = match doc.with_table_style(&id) {
@@ -319,7 +320,7 @@ impl Engine {
             .filter(|s| !s.is_default && !is_builtin(&s.id))
             .map(|s| (self.table_style_name(&s.id), s.id.clone()))
             .collect();
-        own.sort();
+        engine::sort::natural(&mut own);
         let tiles = own
             .into_iter()
             .map(|(name, id)| (id, name, Section::Document))

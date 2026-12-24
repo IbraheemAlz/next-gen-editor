@@ -106,8 +106,9 @@ The target word boundary algorithm is UAX #29's `WB1`–`WB14`.
 
 | Motion | Target rule |
 | --- | --- |
-| Ctrl+Backspace | Delete from caret backward to the previous word boundary. `[PARTIAL]` — engine has `DELETE_AT_CARET { forward: false, by_word: true }`, not yet wired in the TS shell. |
-| Ctrl+Delete | Delete from caret forward to the next word boundary. `[PARTIAL]` — symmetric. |
+| Ctrl+Backspace | Delete from caret backward to the previous word boundary. `[DONE]` |
+| Ctrl+Delete | Delete from caret forward to the next word boundary. `[DONE]` |
+| Cmd+Backspace (Mac), and the browser's other "delete to the start / end of the line" | From the caret to that end of its visual line; at the end itself the break goes and the lines join. A selection goes alone. One undo step. `[DONE]` (issue #673) |
 
 ### II.3 — Word segment classification
 
@@ -201,6 +202,8 @@ A "container" is any sub-tree of the document that can host paragraphs: the body
 
 Anchor + caret may sit in different paragraphs within the same container. `cmp_doc_order(anchor, caret)` puts them in canonical order; `selection_rects_geom` emits rects for every line in the bracketed paragraphs. `[DONE]`
 
+While something is selected no caret blinks (Google Docs and Word for the web draw none); it is back where the selection is left. `[DONE]` (`caret-extent.spec.ts`)
+
 ### IV.2 — Selection that includes a whole table
 
 When the selection range strictly brackets a table (start.path precedes `[Block(t_idx)]`, end.path follows it, AND end.path is not a descendant of the table), the entire table renders as **filled cells** — every line inside every cell gets a `hit_left .. hit_left + hit_width` rect instead of a per-text-span clip. `[DONE]` (commit `b4f6823`).
@@ -214,6 +217,8 @@ E.g., anchor in body paragraph 0, caret in cell(1, 2). **The selection snaps to 
 ### IV.4 — Cell-rectangular selection (drag inside a table)
 
 A drag whose start AND end both fall inside the same table renders as a **rectangular block of cells** (`SelectionKind::TableCells`), not a linear text range. The selection covers every cell whose row ∈ [from_row, to_row] AND col ∈ [from_col, to_col]. `[DONE]` (Phase 5 PR 4.4).
+
+A selected cell is highlighted whole, from border to border on every page it stands on, so an empty one shows that it is selected and no white is left between two (issue #1130, `CellBoxes`; the box a click resolves by). `[DONE]`
 
 **Linear vs cell selection switchover** — currently determined by `derive_selection_kind` on every selection mutation. The kind is sticky once set; a drag that starts cell-rectangular stays cell-rectangular even if the cursor briefly exits the table. `[DONE]`
 
@@ -490,8 +495,8 @@ Document them here so they aren't lost; pick them up when a user requests them.
 
 ### IX.4 — Change Case
 
-`[DONE]` The Windows rules. Word for the web has no menu for it, but the key works there; the one press measured made lowercase words capitals at once (`shift f three` -> `SHIFT F THREE`), its further presses are not measured:
-- **Shift+F3** goes lowercase → capitalized → UPPERCASE. "Capitalized" is Sentence case when the selection holds the end of a sentence, else Capitalize Each Word. The "Aa" menu sets one of the five cases. A bare caret changes its word.
+`[DONE]` Word for the web has the key (measured 2026-12-24) and no menu; Google Docs has the menu and no key.
+- **Shift+F3** goes lowercase → Capitalize Each Word → UPPERCASE → lowercase, over whole sentences too: Sentence case is no step of it (Word for the web; Windows takes it there). Text in none of the three becomes UPPERCASE. The "Aa" menu sets one of the five cases (Windows). A bare caret changes its word (Windows; Word for the web does nothing).
 - Unicode's full mapping: `ß` → `SS`, a word-final sigma is `ς`, Turkish and Azerbaijani text (by its language) pairs `i` / `İ` and `ı` / `I`; formatting, links and comments keep their extents when a letter changes length, and the selection stays on the same letters. Scripts without case (Arabic) are never touched. A field's result and text recorded as deleted stay.
 
 ### IX.5 — Enter behind a heading (issue #294)
