@@ -47,6 +47,10 @@ export type { CommentsRailProps } from './CommentsRail';
 export { CommentHighlights } from './CommentHighlights';
 export type { CommentHighlightsProps } from './CommentHighlights';
 export { CommentConnectors } from './CommentConnectors';
+export { NavigationPane, FindButton } from './NavigationPane';
+export type { NavigationPaneProps } from './NavigationPane';
+export { FindHighlights } from './FindHighlights';
+export type { FindHighlightsProps } from './FindHighlights';
 export { commentFocusFor } from './commentFocus';
 export type { CommentFocus } from './commentFocus';
 

@@ -262,6 +262,11 @@ export type {
     StyleGalleryEntry,
     StylePreview,
     OutlineHeading,
+    FindQuery,
+    FindRow,
+    FindPageHighlights,
+    MatchTarget,
+    ReplaceReport,
     OutlineBookmark,
 } from './types';
 

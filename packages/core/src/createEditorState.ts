@@ -417,6 +417,14 @@ export interface EditorState {
      * so an open menu's rows are not re-created. Shared like `zoom`.
      */
     styleGallery: Accessor<StyleGalleryEntry[] | undefined>;
+    /**
+     * Issue #845 — moves whenever the document's content may have changed:
+     * an edit, undo or redo (`SELECTION_CHANGED.document_revision`), and a
+     * document that opened, closed or was recovered. What it holds means
+     * nothing; ask again for anything read from the document (a search, its
+     * outline) when it moves. Shared like `zoom`.
+     */
+    documentRevision: Accessor<number>;
 }
 
 /**
@@ -488,6 +496,7 @@ interface ViewState {
     previousSessions: Accessor<PreviousSessionInfo[]>;
     fontSubstitutions: Accessor<FontSubstitution[]>;
     styleGallery: Accessor<StyleGalleryEntry[] | undefined>;
+    documentRevision: Accessor<number>;
 }
 
 const viewStates = new WeakMap<EngineHandle, ViewState>();
@@ -608,7 +617,22 @@ function viewStateFor(engine: EngineHandle): ViewState {
             undefined,
             { equals: sameGallery },
         );
+        /* Issue #845 — a respawned engine or another document may count
+           from the number the last one stopped at, so it is only compared,
+           never shown. */
+        const [documentRevision, setDocumentRevision] = createSignal(0);
+        let engineRevision: number | undefined;
         engine.subscribe((evt: Event) => {
+            if (evt.type === 'SELECTION_CHANGED') {
+                if (evt.document_revision !== engineRevision) setDocumentRevision((n) => n + 1);
+                engineRevision = evt.document_revision;
+            } else if (
+                evt.type === 'DOCUMENT_LOADED' ||
+                evt.type === 'DOCUMENT_CLOSED' ||
+                evt.type === 'RECOVERED'
+            ) {
+                setDocumentRevision((n) => n + 1);
+            }
             if (evt.type === 'PAINTED' && evt.page_tops.length > 0) {
                 setPageGeometry({
                     tops: evt.page_tops,
@@ -732,6 +756,7 @@ function viewStateFor(engine: EngineHandle): ViewState {
             previousSessions,
             fontSubstitutions,
             styleGallery,
+            documentRevision,
         };
     });
     viewStates.set(engine, state);
@@ -926,5 +951,6 @@ export function createEditorState(): EditorState {
         fontSubstitutions: view.fontSubstitutions,
         commentHighlights: view.commentHighlights,
         styleGallery: view.styleGallery,
+        documentRevision: view.documentRevision,
     };
 }

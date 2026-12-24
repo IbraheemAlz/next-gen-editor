@@ -115,6 +115,7 @@ const ROLES: Record<string, Role> = {
     'comment-highlight-edge': 'overlay',
     'comment-highlight-active': 'overlay',
     'comment-highlight-resolved': 'overlay',
+    'find-highlight': 'overlay',
     overlay: 'overlay',
 };
 
