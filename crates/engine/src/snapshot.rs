@@ -1161,6 +1161,7 @@ mod tests {
                     instruction: "FILENAME".into(),
                     span: None,
                     source: Some(Box::new(crate::FieldSource {
+                        locked: true,
                         instruction: "FILENAME".into(),
                         open: br#"<w:fldSimple w:instr=" FILENAME ">"#.to_vec(),
                         close: b"</w:fldSimple>".to_vec(),

@@ -18,6 +18,7 @@
 use im::vector as chunks;
 use serde::{Serialize, Serializer};
 use std::fmt;
+use std::ops::Range;
 use std::sync::Arc;
 
 /// See the module docs. The methods are those of [`im::Vector`].
@@ -95,6 +96,21 @@ impl<T> Vector<T> {
         self.items.truncate(len);
     }
 
+    /// The elements of `self` and those of `other` between the ones the two
+    /// share at their front and at their back: what an edit reached.
+    pub fn changed(&self, other: &Self) -> (Range<usize>, Range<usize>) {
+        if self.ptr_eq(other) {
+            return (0..0, 0..0);
+        }
+        let same = |(a, b): &(&Arc<T>, &Arc<T>)| Arc::ptr_eq(a, b);
+        let front = self.iter_shared().zip(other.iter_shared());
+        let front = front.take_while(same).count();
+        let back = self.iter_shared().rev().zip(other.iter_shared().rev());
+        let back = back.take(self.len().min(other.len()) - front);
+        let back = back.take_while(same).count();
+        (front..self.len() - back, front..other.len() - back)
+    }
+
     /// Whether the two hold the very same elements: nothing changed from one
     /// to the other.
     pub fn ptr_eq(&self, other: &Self) -> bool {
@@ -128,6 +144,14 @@ impl<T: Clone> Vector<T> {
     /// When `index` is past the end.
     pub fn set(&mut self, index: usize, value: T) -> T {
         Arc::unwrap_or_clone(self.items.set(index, Arc::new(value)))
+    }
+
+    /// [`Self::set`] of an element another list holds: it stays the same one.
+    ///
+    /// # Panics
+    /// When `index` is past the end.
+    pub fn share(&mut self, index: usize, value: Arc<T>) {
+        self.items.set(index, value);
     }
 
     /// # Panics

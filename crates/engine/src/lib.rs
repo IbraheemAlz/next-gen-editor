@@ -265,6 +265,9 @@ mod list_edit;
 /// Issue #689 — which list a list toggle continues or starts.
 #[cfg(test)]
 mod list_toggle_tests;
+/// Issue #1205 — fields that keep the result they have.
+#[cfg(test)]
+mod locked_field_tests;
 mod text_count;
 pub use list_edit::INDENT_STOP_TWIPS;
 #[cfg(test)]
@@ -359,7 +362,7 @@ pub use section_scope::SectionScope;
 mod text_box_history;
 #[cfg(test)]
 mod text_box_history_tests;
-pub use text_box_history::text_box_after_history_step;
+pub use text_box_history::{text_box_after_history_step, text_box_after_update};
 #[cfg(test)]
 mod row_snap_tests;
 #[cfg(test)]
@@ -553,6 +556,7 @@ mod page_breaks;
 #[cfg(test)]
 mod page_breaks_tests;
 pub mod page_decor;
+mod page_labels;
 /// Issue #1050 — the page numbers of the headers and footers.
 pub mod page_numbers;
 pub use drop_cap::{DropCapSettings, DropCapSite, DropCapSize};
@@ -572,9 +576,13 @@ pub mod text_ground;
 pub mod text_input;
 pub mod theme;
 
+/// Issue #148 — `TC` fields, the entries marked in the text.
+mod tc_fields;
 pub mod toc;
 /// Issue #860 — the text watermark of the headers.
 pub mod watermark;
+/// Issue #1177 — a field over several paragraphs is whole, or it is text.
+mod whole_fields;
 /// Issue #932 - what a document that does not say looks like, and a new one.
 pub mod word_defaults;
 /// Epic #555 rows 20 / 22, issue #598 — the ONE word model (double-click,
@@ -582,16 +590,17 @@ pub mod word_defaults;
 pub mod words;
 pub use fields::{
     FieldCodeRefusal, FieldEnv, FieldInstruction, FieldSite, FieldStory, FieldSwitch, PageContext,
-    TocCaptions, TocSwitches, TypedField, render_date_time_picture,
+    TocCaptions, TocMarked, TocSwitches, TypedField, render_date_time_picture,
 };
 pub use package::{MediaRef, PackageEntry, SourcePackage};
+pub use page_labels::PageLabels;
 pub use protection::{DocumentProtection, FormEdit, FormRegion, ProtectionEdit};
 pub use theme::{
     ColorScheme, ColorSchemeMapping, DocumentTheme, FontBinding, FontClass, FontScheme,
     ResolvedFont, RunFontBindings, SchemeColor, ThemeColorRef, ThemeFontLang, ThemeFontRef,
     ThemeFonts,
 };
-pub use toc::{TocEntry, TocHeading};
+pub use toc::{TocEntry, TocHeading, TocPlace};
 
 /// Top-level document block (Phase 5 PR 1). Tables sit alongside
 /// paragraphs in the body; future block variants (Phase 7 floating
@@ -4333,9 +4342,23 @@ pub struct FieldSource {
     /// `</w:fldSimple>`, or the complex field's end-`fldChar` run.
     #[serde(with = "serde_bytes")]
     pub close: Vec<u8>,
+    /// Issue #1205 — `w:fldLock`: [`Field::is_locked`].
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
 }
 
 impl FieldSource {
+    /// What a field without a source form keeps of its file: that it is
+    /// `locked`, if it is.
+    pub fn of_lock(locked: bool) -> Option<Box<Self>> {
+        locked.then(|| {
+            Box::new(Self {
+                locked,
+                ..Self::default()
+            })
+        })
+    }
+
     /// The source bytes still spell `instruction`.
     pub fn is_current(&self, instruction: &str) -> bool {
         self.instruction == instruction
@@ -4371,6 +4394,14 @@ impl Field {
     /// `true` for a paragraph-local field (the caret-atomic kind).
     pub fn is_local(&self) -> bool {
         self.span.is_none()
+    }
+
+    /// Issue #1205 — somebody locked it (Ctrl+F11 in Word): it goes on
+    /// showing the result it has, on the page, in the file and after F9
+    /// (ECMA-376 §17.16.18). Who works out a value asks
+    /// [`Paragraph::live_fields`].
+    pub fn is_locked(&self) -> bool {
+        self.source.as_deref().is_some_and(|s| s.locked)
     }
 
     /// Extract the leading keyword from `instruction` — the part Word
@@ -5967,7 +5998,11 @@ impl Paragraph {
         grows the field (the cached result was hand-edited — the next
         resolution overwrites it wholesale). */
         for f in &mut self.fields {
-            if f.start >= off {
+            /* Issue #984 — the end of a multi-paragraph field is a point,
+            and text typed at it follows it: below the entries of a table of
+            contents it is the document's own. */
+            let ends_here = f.span == Some(FieldSpan::Tail) && f.end == off;
+            if f.start >= off && !ends_here {
                 f.start += len;
                 f.end += len;
             } else if f.end > off {
@@ -12333,16 +12368,13 @@ impl DocumentTree {
                 .map_or(0, |p| p.snap_offset(off))
         };
         let (s_snap, e_snap) = (snap_in(sp_idx, start.offset), snap_in(ep_idx, end.offset));
-        let head = container
-            .get(sp_idx as usize)
-            .and_then(|b| b.as_paragraph())
-            .map(|p| p.split_at(start.offset).0)
-            .unwrap_or_default();
-        let tail = container
-            .get(ep_idx as usize)
-            .and_then(|b| b.as_paragraph())
-            .map(|p| p.split_at(end.offset).1)
-            .unwrap_or_default();
+        let nothing = Paragraph::default();
+        let at = |idx: u32| container.get(idx as usize).and_then(|b| b.as_paragraph());
+        let (first, last) = (at(sp_idx), at(ep_idx));
+        let (head, tail) = whole_fields::beside_gap(
+            (first.unwrap_or(&nothing), start.offset),
+            (last.unwrap_or(&nothing), end.offset),
+        );
         /* Issue #862 — text does not cross the edge of a content control, and
         a control outlives its first and last paragraph. */
         let len = |k: u32| {

@@ -32,7 +32,7 @@ use crate::{
 /// Word's built-in paragraph-style ids a style menu offers before a
 /// document defines them. [`builtin_paragraph_style`] also knows the ones
 /// only a command of their own brings in (`Caption`, `TableofFigures`,
-/// `Header`, `Footer`, `FootnoteText`, `EndnoteText`).
+/// `TOC1`–`TOC9`, `Header`, `Footer`, `FootnoteText`, `EndnoteText`).
 pub const BUILTIN_PARAGRAPH_STYLES: [&str; 16] = [
     "Normal",
     "NoSpacing",
@@ -98,6 +98,12 @@ fn quoted(before_twips: i32, after_twips: Option<i32>, side_twips: i32) -> ParaP
     p.indent.start_twips = side_twips;
     p.indent.end_twips = side_twips;
     p
+}
+
+/// The level a contents style (`TOC1`–`TOC9`) is for.
+fn toc_level(id: &str) -> Option<u8> {
+    let level = id.strip_prefix("TOC")?.parse::<u8>().ok()?;
+    (1..=9).contains(&level).then_some(level)
 }
 
 /// Word's built-in definition of the paragraph style `id`, based on and
@@ -196,6 +202,13 @@ pub fn builtin_paragraph_style(id: &str, normal: &str) -> Option<ParagraphStyle>
             spaced(0, 0),
             SpanStyle::default(),
         ),
+        /* Issue #146 — the entries of a table of contents. How far a level
+        steps in, [`DocumentTree::with_style_for`] knows. */
+        _ if toc_level(id).is_some() => (
+            format!("toc {}", toc_level(id).unwrap_or(1)),
+            spaced(0, 100),
+            SpanStyle::default(),
+        ),
         /* Issue #1050 — what Insert Page Numbers uses: a tab stop in the
         middle and one at the right of Word's default text area. */
         "Header" | "Footer" => {
@@ -292,7 +305,7 @@ impl DocumentTree {
         let cascade = StyleCascade::new(&self.styles);
         let existing_default = cascade.default_style().map(|s| s.id.clone());
         let normal = existing_default.clone().unwrap_or_else(|| "Normal".into());
-        let Some(def) = builtin_paragraph_style(id, &normal) else {
+        let Some(mut def) = builtin_paragraph_style(id, &normal) else {
             return (self.clone(), id.to_owned());
         };
         let named = |name: &str| {
@@ -324,6 +337,13 @@ impl DocumentTree {
             out.styles.insert(normal.clone(), normal_def);
         }
         if id != normal {
+            /* A level of a table of contents steps in by the size of the
+            body text: 220 twips at 11 pt, 240 at 12. */
+            if let Some(level) = toc_level(id) {
+                let body = out.resolve_text_style(Some(&normal), None).font_size;
+                let step = body.unwrap_or(crate::word_defaults::NEW_SIZE_PT) * 20.0;
+                def.para.indent.start_twips = i32::from(level - 1) * step.round() as i32;
+            }
             out.styles.insert(id.into(), def);
             /* Issue #801 — Word defines a heading, the title, the subtitle
             and the quotes as LINKED styles: applied to a few words they act

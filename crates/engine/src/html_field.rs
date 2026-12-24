@@ -18,6 +18,9 @@ use crate::{Field, FieldSpan};
 /// The instruction of the field whose result an element holds.
 const FIELD: &str = "data-nge-field";
 
+/// Issue #1205 — how Word declares that a field is locked.
+const LOCK: &str = "mso-field-lock";
+
 /// The longest field code a paste takes.
 const MAX_CODE: usize = 2048;
 
@@ -108,10 +111,19 @@ pub(crate) fn attributes(field: &Field) -> Option<String> {
         word.push(c);
     }
     word.push_str(" \"");
+    word.push_str(&lock(field));
     let mut out = String::new();
     push_attr(&mut out, FIELD, code);
     push_attr(&mut out, "style", &word);
     Some(out)
+}
+
+/// What the declarations of `field` say of its lock, behind another one.
+fn lock(field: &Field) -> String {
+    match field.is_locked() {
+        true => format!(";{LOCK}:yes"),
+        false => String::new(),
+    }
 }
 
 /// The comment that starts or ends a field over several paragraphs in the
@@ -129,7 +141,8 @@ pub(crate) fn comment(field: &Field) -> Option<(u32, String)> {
             /* No comment ends in it. */
             crate::html::escape_attr_into(code, &mut text);
             let text = text.replace("--", "-&#45;");
-            let inside = format!("{}{text} {}", element("begin"), element("separator"));
+            let begin = element(&format!("begin{}", lock(field)));
+            let inside = format!("{begin}{text} {}", element("separator"));
             (field.start, inside)
         }
         FieldSpan::Tail => (field.end, element("end")),
@@ -173,10 +186,15 @@ pub(crate) fn declared_code(body: &str, css: &str) -> Option<String> {
     pasted_code(&code)
 }
 
+/// Whether the declarations `css` lock their field.
+pub(crate) fn declared_lock(css: &str) -> bool {
+    value_of(css, LOCK).is_some_and(|v| v.eq_ignore_ascii_case("yes"))
+}
+
 /// A piece of what stands in Word's `<!--[if supportFields]>`.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum FieldPart {
-    Begin,
+    Begin { locked: bool },
     Code(String),
     Separator,
     End,
@@ -204,7 +222,9 @@ pub(crate) fn field_parts(body: &str) -> Option<Vec<FieldPart>> {
             Some(Markup::Tag(tag)) => {
                 let css = attr(tag.body, "style").unwrap_or_default();
                 let part = match value_of(&css, "mso-element").filter(|_| !tag.end) {
-                    Some("field-begin") => Some(FieldPart::Begin),
+                    Some("field-begin") => Some(FieldPart::Begin {
+                        locked: declared_lock(&css),
+                    }),
                     Some("field-separator") => Some(FieldPart::Separator),
                     Some("field-end") => Some(FieldPart::End),
                     _ => None,
@@ -232,9 +252,17 @@ pub(crate) struct OpenField {
     pub(crate) head: Option<usize>,
     /// There is a field in its code.
     pub(crate) nested: bool,
+    pub(crate) locked: bool,
 }
 
 impl OpenField {
+    pub(crate) fn begun(locked: bool) -> Self {
+        OpenField {
+            locked,
+            ..OpenField::default()
+        }
+    }
+
     pub(crate) fn push_code(&mut self, text: &str) {
         if self.code.len() <= MAX_CODE {
             self.code.push_str(text);

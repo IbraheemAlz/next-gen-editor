@@ -36,8 +36,9 @@ paths:
   page, so a place in the document is also in `data-nge-href`.
 - **Hidden text is on no flavour.** The copy that has it (`CLIPBOARD_PAYLOAD.own_html`) stays in the page
   (`own-copy.ts`) and only the paste of that very copy, in that page, gets it. Deleted text is on none.
-- **A field** is `data-nge-field` (and Word's `mso-field-code`) around its result; one over several paragraphs is
-  written as Word's `supportFields` comments; a `HYPERLINK` is a link. A text form field also has its settings.
+- **A field** is `data-nge-field` (and Word's `mso-field-code`, `mso-field-lock`) around its result; one over several
+  paragraphs is written as Word's `supportFields` comments; a `HYPERLINK` is a link. A text form field also has its
+  settings.
 - **What a table's style makes of the text in a cell** (`html_cell_text`) stands on one `<span>` per paragraph;
   `data-nge-given` lets our paste drop it where the table gets it from its style again.
 - **How a paragraph looks (#1085) is `html_para_look`, both ways.** The CSS says everything it shows; `data-nge-own`
