@@ -3,7 +3,14 @@ import { join } from 'node:path';
 import { test, expect, type Page } from '@playwright/test';
 import { clipboardFlavours, clipboardText, copied, firePaste } from './helpers/clipboard';
 import { documentXml, storedDocx } from './helpers/docx';
-import { boot, documentText, settle, viewAtRest, viewportScroll } from './helpers/editor';
+import {
+    boot,
+    documentText,
+    scrollViewportTo,
+    settle,
+    viewAtRest,
+    viewportScroll,
+} from './helpers/editor';
 import { engineWorker, eventLog } from './helpers/event-log';
 import { openFile, saveFile } from './helpers/files';
 
@@ -171,6 +178,20 @@ test('viewAtRest returns after the scroll an answer brings', async ({ page }) =>
     });
     await viewAtRest(page);
     expect((await viewportScroll(page)).scrollTop).toBe(100);
+});
+
+test('scrollViewportTo proves that the view stayed, up as well as down', async ({ page }) => {
+    await boot(page);
+    for (const [from, to] of [[0, 200], [200, 0]] as const) {
+        await scrollViewportTo(page, from);
+        /* What a late caret reveal does: the view is taken back, once. */
+        await page.evaluate((from) => {
+            const view = document.querySelector<HTMLElement>('.editor-viewport')!;
+            view.addEventListener('scroll', () => (view.scrollTop = from), { once: true });
+        }, from);
+        await scrollViewportTo(page, to);
+        expect((await viewportScroll(page)).scrollTop, `from ${from}`).toBe(to);
+    }
 });
 
 /* Chrome syncs a download to the disk in the desktop's Downloads folder before

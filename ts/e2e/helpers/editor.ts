@@ -129,9 +129,9 @@ export async function viewAtRest(page: Page): Promise<void> {
  *  event into an `EXPAND_LAYOUT`), and reads it back. A document that is
  *  still too short is waited for - the next attempt re-raises the scroll
  *  event that drives the expansion. Resolves with the achieved metrics
- *  (`scrollTop >= target`); on timeout throws with the achieved
- *  `scrollHeight` / `clientHeight`, which tells a still-growing layout from
- *  a document that is too short for `target`. */
+ *  (`scrollTop` is `target`, scrolling up as well as down); on timeout throws
+ *  with the achieved `scrollHeight` / `clientHeight`, which tells a
+ *  still-growing layout from a document that is too short for `target`. */
 export async function scrollViewportTo(
     page: Page,
     target: number,
@@ -153,7 +153,7 @@ export async function scrollViewportTo(
                 clientHeight: v.clientHeight,
             };
         }, target);
-        if (got.scrollTop >= target - 1) return got;
+        if (Math.abs(got.scrollTop - Math.max(0, target)) <= 1) return got;
         if (Date.now() >= deadline) {
             throw new Error(
                 `could not scroll .editor-viewport to ${target}px: reached ${got.scrollTop}px ` +
