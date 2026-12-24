@@ -19,7 +19,10 @@ const MARK: &[u8] = b"<w:rPr><w:b/><w:noProof/><w:kern w:val=\"28\"/></w:rPr>";
 
 fn british() -> Option<Box<Lang>> {
     let val = Some("en-GB".into());
-    Some(Box::new(Lang { val, bidi: None }))
+    Some(Box::new(Lang {
+        val,
+        ..Lang::default()
+    }))
 }
 
 /// Everything a run can look like.
