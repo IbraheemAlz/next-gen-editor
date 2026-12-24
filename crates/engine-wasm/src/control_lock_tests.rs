@@ -371,6 +371,8 @@ fn on_paragraphs(at: Place) -> Vec<Value> {
         json!({"type": "FORMAT_SELECTION", "op": "SpacingDouble"}),
         json!({"type": "SORT_PARAGRAPHS", "keys": [{"kind": "Text", "descending": true}],
                "separator": {"kind": "PARAGRAPH"}, "header": false}),
+        json!({"type": "MOVE_PARAGRAPHS", "up": true}),
+        json!({"type": "MOVE_PARAGRAPHS", "up": false}),
         json!({"type": "SET_PARAGRAPH_PROPERTIES",
                "patch": {"set": {"outline_level": 2}, "from_style": []}}),
         json!({"type": "CONVERT_TEXT_TO_TABLE", "separator": {"kind": "COMMA"}, "columns": 2}),
