@@ -47,7 +47,8 @@
  * it holds changes nobody saved (`leaveDocument.ts`, on the client's
  * `hasUnsavedChanges`) the user is asked first: Save / Don't save / Cancel.
  * Open asks at the menu click, before the file picker, so that Cancel costs
- * nothing.
+ * nothing. A file dropped on the page (`acceptDrops`) is an Open too: the same
+ * question, the same password prompt, the same words for a refusal.
  *
  * Issue #682 — File / Export / PDF are three `createMenu` controllers (a
  * submenu opens on the forward arrow, leaves on the back arrow): the
@@ -125,7 +126,13 @@ export interface FileMenuProps {
     /** Whether to bind `Ctrl/Cmd+S` to Save and `Ctrl/Cmd+P` to Print.
      *  Default true. */
     bindShortcuts?: boolean;
+    /** Whether a document file dropped anywhere on the page opens, as from
+     *  Open. Default false: the page belongs to the host. */
+    acceptDrops?: boolean;
 }
+
+/** What a dropped file must end in to be opened (`OPEN_ACCEPT`). */
+const OPENABLE = /\.(docx?|txt|html?)$/i;
 
 /** How long a message at the bottom of the window stays. */
 const MESSAGE_MS = 6000;
@@ -167,6 +174,8 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
     /* Issue #399 — what is about to replace the document, while the user is
      * asked about its unsaved changes; and the save that answer started. */
     const [leaving, setLeaving] = createSignal<LeaveReason | undefined>(undefined);
+    /* The file a drop brought: opening it needs no file picker. */
+    let dropped: File | undefined;
     const [leaveSaving, setLeaveSaving] = createSignal(false);
     const [leaveError, setLeaveError] = createSignal<string | undefined>(undefined);
 
@@ -339,7 +348,10 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
     const replaceDocument = async (reason: LeaveReason) => {
         setLeaving(undefined);
         if (reason === 'open') {
-            fileInput?.click();
+            const file = dropped;
+            dropped = undefined;
+            if (file === undefined) fileInput?.click();
+            else await onPickFile(file);
             return;
         }
         const evt = await cmd.closeDocument();
@@ -349,12 +361,36 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
         focusEditorInput();
     };
 
-    const leaveDocument = async (reason: LeaveReason) => {
+    const leaveDocument = async (reason: LeaveReason, file?: File) => {
         closeAll();
+        dropped = file;
         setLeaveError(undefined);
         if (await mustAskBeforeLeaving(engine, () => cmd.requestStats())) setLeaving(reason);
         else await replaceDocument(reason);
     };
+
+    /* The whole page takes a dropped file: without the `preventDefault` the
+     * browser would leave the editor and show the file itself. */
+    createEffect(() => {
+        if (props.acceptDrops !== true) return;
+        const onDragOver = (e: DragEvent) => {
+            e.preventDefault();
+            if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+        };
+        const onDrop = (e: DragEvent) => {
+            e.preventDefault();
+            const file = e.dataTransfer?.files[0];
+            /* One question at a time. */
+            if (leaving() !== undefined || locked()) return;
+            if (file && OPENABLE.test(file.name)) void leaveDocument('open', file);
+        };
+        document.addEventListener('dragover', onDragOver);
+        document.addEventListener('drop', onDrop);
+        onCleanup(() => {
+            document.removeEventListener('dragover', onDragOver);
+            document.removeEventListener('drop', onDrop);
+        });
+    });
 
     const saveAndLeave = async () => {
         const reason = leaving();

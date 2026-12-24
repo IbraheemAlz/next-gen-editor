@@ -109,7 +109,7 @@ export const SdkShelf: Component<SdkShelfProps> = (props) => {
             <div class="nge-root nge-shell">
                 <header class="nge-shell__topbar">
                     <div class="nge-shell__toolbar-row">
-                        <FileMenu />
+                        <FileMenu acceptDrops />
                         <StylesDropdown />
                         <HistoryButtons />
                     </div>

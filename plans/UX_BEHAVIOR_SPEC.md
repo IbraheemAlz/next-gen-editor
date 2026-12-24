@@ -350,7 +350,7 @@ Document them here so they aren't lost; pick them up when a user requests them.
 ### IX.1 — New, Close, Open: unsaved changes (issue #399)
 
 - File > New gives a blank document on the host's page (A4 or Letter). File > Close closes the document; the window then shows a blank one, there is no empty state. Neither can be undone: one Ctrl+Z does not bring the old document back. `[DONE]`
-- With unsaved changes New, Close and Open ask **Save your changes?** with **Save**, **Don't save**, **Cancel**. Escape is Cancel. Without changes they do not ask. `[INVARIANT]`
+- With unsaved changes New, Close and Open ask **Save your changes?** with **Save**, **Don't save**, **Cancel**. Escape is Cancel. Without changes they do not ask. A document file dropped on the page is an Open. `[INVARIANT]`
 - Save writes the `.docx` first and goes on only when it was written. A failed save says why in the box and stays; a save that had to repair the document stays too, so the repair notice can be read.
 - After New or Close a reload does not offer the old document and the browser does not warn: the blank document is a new, clean session.
 - Ctrl+N opens a browser window and stays the browser's.

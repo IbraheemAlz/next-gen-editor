@@ -239,3 +239,42 @@ test('after New, the view starts at the top and a long new document lays out as 
         .toMatch(/^Page (\d+) of \1$/);
     await expect(page.locator('.a11y-mirror')).toContainText('Line 600 of the new document');
 });
+
+test('a file dropped on the page asks first, then opens like File > Open', async ({ page }) => {
+    await boot(page);
+    const drop = (path: string, name: string) =>
+        page.evaluate(
+            ({ bytes, name }) => {
+                const files = new DataTransfer();
+                files.items.add(new File([new Uint8Array(bytes)], name));
+                document.querySelector('.editor-viewport')!.dispatchEvent(
+                    new DragEvent('drop', {
+                        bubbles: true,
+                        cancelable: true,
+                        dataTransfer: files,
+                    }),
+                );
+            },
+            { bytes: [...readFileSync(path)], name },
+        );
+
+    await typeInto(page, 'Unsaved work');
+    await drop(FIXTURE, 'Dropped.docx');
+    await expect(dialog(page)).toBeVisible();
+    await page.keyboard.press('Escape');
+    expect(await documentText(page), 'Cancel keeps the document').toBe('Unsaved work');
+
+    await drop(FIXTURE, 'Dropped.docx');
+    await page.getByRole('button', { name: 'Don’t save' }).click();
+    await expect.poll(() => documentText(page)).not.toBe('Unsaved work');
+    /* It is the open document in every way: a save carries its name. */
+    const download = page.waitForEvent('download');
+    await page.keyboard.press('ControlOrMeta+s');
+    expect((await download).suggestedFilename()).toBe('Dropped.docx');
+
+    /* A file that is no document is refused in words, and changes nothing. */
+    const text = await documentText(page);
+    await drop(PERF_50P.replace(/50p\.docx$/, '../../README.md'), 'Broken.docx');
+    await expect(page.locator('.nge-fm__error')).toBeVisible();
+    expect(await documentText(page)).toBe(text);
+});
