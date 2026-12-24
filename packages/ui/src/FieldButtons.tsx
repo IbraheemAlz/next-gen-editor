@@ -324,6 +324,7 @@ export const FieldAtCaret: Component = () => {
                                     ref={input}
                                     class="nge-fields__input"
                                     type="text"
+                                    dir="ltr"
                                     value={draft()}
                                     spellcheck={false}
                                     autocomplete="off"
