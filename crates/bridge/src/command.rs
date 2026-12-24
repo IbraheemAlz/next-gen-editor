@@ -2367,6 +2367,17 @@ pub enum Command {
         #[tsify(optional)]
         passed: bool,
     },
+    /// Issue #1240 — the selected paragraphs go past the block above (`up`) or
+    /// below them, in the body, a cell or a story; with the selection inside a
+    /// table its rows do. A table is one block, and so is a content control
+    /// around several. The selection goes along. One undo step, none at the
+    /// first or the last place. Answers `SelectionChanged`. Refused with
+    /// `UnsupportedHere` for a paragraph with a section break and for one
+    /// that would tear a field apart, with `CannotTrackChange` in review mode
+    /// for paragraphs and for a row that cannot be recorded.
+    MoveParagraphs {
+        up: bool,
+    },
 }
 
 /// Issue #1339 — how the footnotes or the endnotes are numbered: what

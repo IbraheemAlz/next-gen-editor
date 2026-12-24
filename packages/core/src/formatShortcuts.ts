@@ -1,6 +1,7 @@
 /**
- * Issue #848 — Word's formatting shortcuts, the breaks (issues #871 / #1041)
- * and the new comment (issue #1280), as ONE table. The host's key
+ * Issue #848 — Word's formatting shortcuts, the breaks (issues #871 / #1041),
+ * the new comment (issue #1280) and the keys that move a paragraph (issue
+ * #1240), as ONE table. The host's key
  * handler asks {@link formatShortcut} what a press does; a toolbar button
  * writes its key into its tooltip with {@link withShortcut}, so the two
  * never disagree. The table with its sources is UX_BEHAVIOR_SPEC §IX.
@@ -117,6 +118,11 @@ const TABLE = {
         run: { type: 'INSERT_COLUMN_BREAK' },
     },
     equation: { keys: [['alt', 'Equal']], run: { type: 'INSERT_EQUATION' } },
+    'move-up': { keys: [['alt-shift', 'ArrowUp']], run: { type: 'MOVE_PARAGRAPHS', up: true } },
+    'move-down': {
+        keys: [['alt-shift', 'ArrowDown']],
+        run: { type: 'MOVE_PARAGRAPHS', up: false },
+    },
     'formatting-marks': { keys: [['ctrl-shift', 'KeyP']], run: 'formatting-marks' },
 } as const satisfies Readonly<Record<string, Row>>;
 

@@ -98,6 +98,8 @@ mod bookmarks;
 pub use bookmarks::{
     BookmarkNameError, BookmarkRange, MAX_BOOKMARK_NAME_CHARS, bookmarks_of, check_bookmark_name,
 };
+/// Issue #1240 — paragraphs and rows past what stands beside them.
+mod block_move;
 /// Issue #866 — captions and the `SEQ` fields that number them.
 mod captions;
 /// Issue #1249 — where places stand after an edit that moved blocks or cells.

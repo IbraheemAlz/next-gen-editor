@@ -50,6 +50,7 @@ const STRUCTURAL: (keyof EditorCommands)[] = [
     'insertRow',
     'deleteTableSelection',
     'sortTable',
+    'moveParagraphs',
     'setTableProperties',
     'insertCaption',
     'updateFields',
