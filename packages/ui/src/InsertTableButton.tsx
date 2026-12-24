@@ -9,7 +9,6 @@
  */
 import { createMemo, createSignal, For, Show, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState, type TextFieldsReport } from '@nge/core';
-import { TextToTableDialog } from './ConvertTableDialogs';
 import { createMenu } from './createMenu';
 import { focusEditorInput } from './focus';
 import { Chevron, Icon } from './icons';
@@ -18,6 +17,7 @@ import { protectionGate } from './protectionGate';
 import { untrackedReason } from './reviewGate';
 import { readFields } from './SeparatorSelect';
 import { GRID, moveInGrid, sizeName, type TableSize } from './tableSizeModel';
+import { TextToTableDialog } from './TextToTableDialog';
 import './InsertTableButton.css';
 
 const SQUARES: readonly TableSize[] = Array.from({ length: GRID.cols * GRID.rows }, (_, i) => ({
@@ -30,8 +30,8 @@ const squareId = ({ cols, rows }: TableSize) => `${cols}x${rows}`;
 export const InsertTableButton: Component = () => {
     const cmd = createEditorCommands();
     const state = createEditorState();
-    /* Issue #449 - INSERT_TABLE is refused by every protection mode. */
-    const gate = protectionGate(state, 'insertTableAtCaret');
+    /* Issue #449 - every protection mode refuses both commands. */
+    const gate = protectionGate(state, 'insertTableAtCaret', 'convertTextToTable');
     const ready = createMemo(() => state.selection() !== undefined && !gate.locked());
 
     const menu = createMenu();

@@ -28,7 +28,7 @@ const SHOWN_BY_THEIR_CONTROL: ReadonlySet<string> = new Set([
     'INSERT_REFERENCE',
     /* Issue #896 - `AltTextDialog` says why under its boxes. */
     'SET_IMAGE_ALT_TEXT',
-    /* Issue #920 - `ConvertTableDialogs` say why under their boxes. */
+    /* Issue #920 - `ConvertDialog` says why under its boxes. */
     'CONVERT_TEXT_TO_TABLE',
     'CONVERT_TABLE_TO_TEXT',
     /* Issue #1024 - a click on a picture that is gone by then: the page has

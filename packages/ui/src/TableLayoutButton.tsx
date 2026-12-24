@@ -12,7 +12,6 @@ import {
     type CellVerticalAlignment,
     type TablePropertiesReport,
 } from '@nge/core';
-import { TableToTextDialog } from './ConvertTableDialogs';
 import { createMenu } from './createMenu';
 import { createTableTools } from './createTableTools';
 import { Chevron, Icon, Tick, type IconName } from './icons';
@@ -21,6 +20,7 @@ import { untrackedReason } from './reviewGate';
 import { SortDialog } from './SortDialog';
 import type { SortTarget } from './sortForm';
 import { TablePropertiesDialog } from './TablePropertiesDialog';
+import { TableToTextDialog } from './TableToTextDialog';
 import './TableLayoutButton.css';
 
 const VERTICAL: CellVerticalAlignment[] = ['Top', 'Center', 'Bottom'];
