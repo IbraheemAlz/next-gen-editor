@@ -10,6 +10,7 @@ pub mod boxes;
 mod break_rules;
 pub mod change_bars;
 mod char_fx;
+pub mod check_box;
 pub mod column_flow;
 #[cfg(test)]
 mod column_flow_tests;
@@ -68,6 +69,7 @@ pub use boxes::{
     WrapSide, stacked_height,
 };
 pub use break_rules::{BreakRules, INERT_BREAK};
+pub use check_box::{CheckBoxShape, CheckMark, check_mark, without_drawn_boxes};
 pub use column_flow::{ColumnReflow, refit_fragment};
 pub use drawing::{
     DrawingBox, DrawingImage, DrawingItem, DrawingText, FramedPicture, InlinePicture,

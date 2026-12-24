@@ -67,26 +67,42 @@ fn checkbox_paragraph() -> String {
     )
 }
 
-/// The field is ONE content marker at its offset; the markers inside it
+/// Issue #275 — the field is ONE object of the text; the markers inside it
 /// (the name bookmark, the text-less run) are part of its bytes, not
 /// separate markers; nothing reaches the field model.
 #[test]
-fn form_field_reads_as_one_content_span() {
+fn form_field_reads_as_one_object() {
     let (_, archive) = open(&checkbox_paragraph());
     let p = archive.document.nth_paragraph(0).unwrap();
-    assert_eq!(p.text, "unchecked:  after");
+    assert_eq!(p.text, "unchecked: \u{FFFC} after\u{FFFC}");
     assert!(p.fields.is_empty(), "{:?}", p.fields);
     let m = p.source_markup.as_deref().unwrap();
-    let content: Vec<_> = m
-        .markers
+    assert!(!m.markers.iter().any(|mk| mk.role.must_survive()));
+    let fields: Vec<_> = p
+        .inline_objects
         .iter()
-        .filter(|mk| mk.role == engine::MarkerRole::Content)
+        .map(|o| {
+            let InlineKind::FormField { field } = &o.kind else {
+                panic!("{:?}", o.kind);
+            };
+            (o.at as usize, field.shown_text(), o.source_xml.as_deref())
+        })
         .collect();
-    assert_eq!(content.len(), 2, "{:?}", m.markers);
-    assert_eq!(content[0].at, "unchecked: ".len() as u32);
-    assert_eq!(content[0].xml, CHECKBOX.as_bytes());
-    assert_eq!(content[1].at, p.text.len() as u32);
-    assert_eq!(content[1].xml, DROPDOWN.as_bytes());
+    assert_eq!(
+        fields,
+        [
+            (
+                "unchecked: ".len(),
+                "\u{2610}".to_owned(),
+                Some(CHECKBOX.as_bytes())
+            ),
+            (
+                p.text.len() - 3,
+                "one".to_owned(),
+                Some(DROPDOWN.as_bytes())
+            ),
+        ]
+    );
     assert!(
         !m.markers
             .iter()
@@ -118,18 +134,61 @@ fn form_field_survives_edits_around_it() {
     );
     let edited = archive
         .document
-        .insert_text(at(0, "unchecked:  aft".len()), "Y");
+        .insert_text(at(0, "unchecked: \u{FFFC} aft".len()), "Y");
     assert_eq!(
         save(&archive, &edited),
         xml.replacen(" after", " aftYer", 1)
     );
-    /* Deleting the text on both sides keeps both fields. */
+    /* Deleting the text on both sides keeps both fields; a range over one
+    takes it along, as in Word. */
     let len = archive.document.nth_paragraph(0).unwrap().text.len();
-    let edited = archive.document.delete_range(at(0, 0), at(0, len));
+    let before = "unchecked: ".len();
+    let edited = archive
+        .document
+        .delete_range(at(0, before + 3), at(0, len - 3))
+        .delete_range(at(0, 0), at(0, before));
     let out = save(&archive, &edited);
     assert!(out.contains(CHECKBOX) && out.contains(DROPDOWN), "{out}");
     let back = read_docx(&write_docx(&archive, &edited).unwrap()).unwrap();
-    assert_eq!(back.document.paragraph_text(0), Some(""));
+    assert_eq!(back.document.paragraph_text(0), Some("\u{FFFC}\u{FFFC}"));
+    let edited = archive.document.delete_range(at(0, 0), at(0, len - 3));
+    let out = save(&archive, &edited);
+    assert!(
+        !out.contains("FORMCHECKBOX") && out.contains(DROPDOWN),
+        "{out}"
+    );
+}
+
+/// Issue #275 — a ticked box and another list entry rewrite `<w:checked>` /
+/// `<w:result>` alone.
+#[test]
+fn a_changed_form_field_rewrites_its_value_alone() {
+    use engine::form_field::{with_checked, with_selected};
+    let (xml, archive) = open(&checkbox_paragraph());
+    let changed = |i: usize, f: &dyn Fn(&[u8]) -> Option<Vec<u8>>| {
+        let mut doc = archive.document.clone();
+        let Some(engine::Block::Paragraph(mut p)) = doc.blocks.get(0).cloned() else {
+            panic!("paragraph");
+        };
+        let o = &mut p.inline_objects[i];
+        o.source_xml = f(o.source_xml.as_deref().expect("bytes"));
+        p.dirty = true;
+        p.source_xml = None;
+        doc.blocks.set(0, engine::Block::Paragraph(p));
+        save(&archive, &doc)
+    };
+    assert_eq!(
+        changed(0, &|x| with_checked(x, true)),
+        xml.replacen(
+            r#"<w:default w:val="0"/>"#,
+            r#"<w:default w:val="0"/><w:checked/>"#,
+            1
+        )
+    );
+    assert_eq!(
+        changed(1, &|x| with_selected(x, 1)),
+        xml.replacen("<w:ddList>", r#"<w:ddList><w:result w:val="1"/>"#, 1)
+    );
 }
 
 /// A form field inside a table cell survives a cell edit (cells parse
@@ -152,12 +211,56 @@ fn form_field_in_a_table_cell_survives_a_cell_edit() {
     assert!(out.contains(">Zcell<"), "{out}");
 }
 
+/// Issue #275 — a tracked deletion over a form field: its code is spelled
+/// `<w:delInstrText>` there, reads back as the same field, and is itself
+/// again when the deletion is rejected.
+#[test]
+fn a_deleted_form_field_says_so_in_its_code() {
+    let (xml, archive) = open(&checkbox_paragraph());
+    let box_at = "unchecked: ".len();
+    let deleted = archive.document.tracked_delete_range(
+        at(0, box_at),
+        at(0, box_at + 3),
+        "A".into(),
+        "2026-12-24T00:00:00Z".into(),
+    );
+    let bytes = write_docx(&archive, &deleted).expect("write");
+    crate::check_document_xml_well_formed(&bytes).expect("well-formed");
+    let out = document_xml_of(&bytes);
+    let runs = CHECKBOX.replace("w:instrText", "w:delInstrText");
+    assert!(out.contains(&runs) && !out.contains(CHECKBOX), "{out}");
+    let back = read_docx(&bytes).expect("re-read");
+    let p = back.document.nth_paragraph(0).unwrap();
+    assert!(matches!(
+        p.inline_objects[0].kind,
+        InlineKind::FormField { .. }
+    ));
+    assert_eq!(
+        (p.revisions[0].start, p.revisions[0].end),
+        (box_at as u32, box_at as u32 + 3)
+    );
+    let rejected = back
+        .document
+        .reject_revision_at(0, box_at as u32, box_at as u32 + 3);
+    let saved = write_docx(&back, &rejected).expect("write");
+    assert_eq!(document_xml_of(&saved), xml);
+}
+
+/// A text field with no result: nothing to draw, so it stays markup.
+const EMPTY_TEXT: &str = concat!(
+    r#"<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:name w:val="Text1"/><w:enabled/><w:textInput/></w:ffData></w:fldChar></w:r>"#,
+    r#"<w:r><w:instrText xml:space="preserve"> FORMTEXT </w:instrText></w:r>"#,
+    r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
+);
+
 /// Stale offsets (an edit path that does not remap the markup) never drop
-/// a form field: it is written at its offset clamped to the text, and
-/// the write records a note.
+/// a form field kept as markup: it is written at its offset clamped to the
+/// text, and the write records a note.
 #[test]
 fn stale_markup_keeps_the_form_field_and_notes_it() {
-    let (_, archive) = open(&checkbox_paragraph());
+    let (_, archive) = open(&format!(
+        r#"<w:p><w:r><w:t>a</w:t></w:r>{EMPTY_TEXT}<w:bookmarkEnd w:id="0"/><w:r><w:t>b</w:t></w:r></w:p>"#
+    ));
     let mut doc = archive.document.clone();
     let Some(engine::Block::Paragraph(mut p)) = doc.blocks.get(0).cloned() else {
         panic!("paragraph");
@@ -170,12 +273,12 @@ fn stale_markup_keeps_the_form_field_and_notes_it() {
     let (bytes, notes) = write_docx_with_notes(&archive, &doc).expect("write");
     crate::check_document_xml_well_formed(&bytes).expect("well-formed");
     let out = document_xml_of(&bytes);
-    assert!(out.contains(CHECKBOX) && out.contains(DROPDOWN), "{out}");
+    assert!(out.contains(EMPTY_TEXT), "{out}");
     assert!(
         !out.contains(r#"<w:bookmarkEnd w:id="0"/>"#),
         "verbatim markers stay dropped when stale"
     );
-    assert_eq!(notes, vec![WriteNote::StaleMarkupClamped { markers: 2 }]);
+    assert_eq!(notes, vec![WriteNote::StaleMarkupClamped { markers: 1 }]);
     /* The plain write path records nothing and leaks nothing. */
     assert_eq!(write_docx(&archive, &doc).unwrap(), bytes);
 }

@@ -81,6 +81,7 @@ impl Engine {
                 editing_story,
                 field_at_caret,
                 link_at_caret,
+                control,
                 is_tracking_changes,
                 ..
             } => {
@@ -119,6 +120,10 @@ impl Engine {
                 }
                 if let Some(link) = link_at_caret {
                     link_out(&way, link);
+                }
+                if let Some(control) = control {
+                    let at = &mut control.range;
+                    (at.start, at.end) = way.range(&at.start, &at.end);
                 }
                 *is_tracking_changes = self.tracking_changes;
             }

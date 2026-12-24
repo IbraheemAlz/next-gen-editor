@@ -27,8 +27,8 @@ use crate::stories::StoryRef;
 use crate::text_remap::TextEdit;
 use crate::{
     Block, BlockPath, CellMove, DocumentTree, Paragraph, PathStep, Revision, RevisionKind,
-    SpanStyle, StyleRun, delete_block_at_path, mutate_paragraph_in_top, parent_container_len,
-    replace_block_in_top,
+    SpanStyle, StyleRun, delete_block_at_path, envelope, mutate_paragraph_in_top,
+    parent_container_len, replace_block_in_top,
 };
 
 impl DocumentTree {
@@ -489,7 +489,7 @@ impl DocumentTree {
         };
         let mut t = t.clone();
         for &r in gone.iter().rev() {
-            t.rows.remove(r as usize);
+            envelope::remove_handing_over(&mut t.rows, r as usize);
         }
         /* Issue #634 — a vertical merge whose first row went restarts in
         the next row it reaches (the accepted deletion took the merged
@@ -500,11 +500,12 @@ impl DocumentTree {
         if t.rows.is_empty() {
             let alone = parent_container_len(self, table) == Some(1);
             if alone {
-                let empty = Block::Paragraph(self.new_paragraph());
-                let _ = replace_block_in_top(&mut self.blocks, table, empty);
+                let fresh = Block::Paragraph(self.new_paragraph());
+                let fresh = envelope::in_place_of(&Block::Table(t), fresh);
+                let _ = replace_block_in_top(&mut self.blocks, table, fresh);
                 self.remap_block_splice(container, *idx, 1, 1);
             } else {
-                let _ = delete_block_at_path(&mut self.blocks, table);
+                let _ = envelope::remove_block(&mut self.blocks, table);
                 self.remap_block_splice(container, *idx, 1, 0);
             }
             return !alone;
@@ -599,9 +600,24 @@ impl DocumentTree {
         else {
             return false;
         };
+        /* Issue #862 — nor when text would cross the edge of a control. */
+        let cut = envelope::Cut {
+            keeps_first: !head.text.is_empty(),
+            ..Default::default()
+        };
+        let Some((siblings, k)) = self.blocks_around(&path) else {
+            return false;
+        };
+        let joined = match envelope::seam(siblings, k, k + 1, cut) {
+            Some(envelope::Seam::Two { .. }) => return false,
+            Some(envelope::Seam::One(joined)) => Some(joined),
+            None => None,
+        };
+        let last_went = joined.as_ref().is_some_and(|j| j.last_went);
         let dropped = head
             .section_end
             .as_deref()
+            .filter(|_| !last_went)
             .map(|s| (s.header_refs.clone(), s.footer_refs.clone()));
         let head_len = head.text.len() as u32;
         if vanishes_whole(head) {
@@ -611,9 +627,23 @@ impl DocumentTree {
             let _ = delete_block_at_path(&mut self.blocks, &path);
             self.remap_block_splice(container, i, 1, 0);
         } else {
-            let merged = merge_pair(head, tail);
+            let mut merged = if last_went {
+                /* One mark is left, with what is pending on the other one. */
+                Paragraph {
+                    mark_revisions: tail.mark_revisions.clone(),
+                    ..head.with_line_behind(tail)
+                }
+            } else {
+                merge_pair(head, tail)
+            };
+            if let Some(joined) = &joined {
+                merged.body_xml = joined.body_xml.clone();
+            }
             let _ = delete_block_at_path(&mut self.blocks, &next);
             let _ = replace_block_in_top(&mut self.blocks, &path, Block::Paragraph(merged));
+            if let Some(joined) = &joined {
+                joined.hand_over(&mut self.blocks, container, i as usize);
+            }
             self.remap_paragraph_merge(&path, head_len, i + 1, 0);
         }
         if let Some((headers, footers)) = dropped
@@ -630,7 +660,7 @@ impl DocumentTree {
     /// first terminal (`section_end`) at or after `from`, else the body's
     /// final section. The `delete_range` backfill (issue #70), for one
     /// dropped terminal.
-    fn backfill_dropped_refs(
+    pub(crate) fn backfill_dropped_refs(
         &mut self,
         from: u32,
         headers: &crate::HeaderFooterRefs,

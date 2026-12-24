@@ -507,6 +507,38 @@ fn push_picture(
     cmds.push(DisplayCmd::PopTransform);
 }
 
+/// Issues #862 / #275 — the lines of a drawn check box: filled rectangles,
+/// the slanted ones turned about their middle.
+fn push_check_box(cmds: &mut Vec<DisplayCmd>, shape: &layout::CheckBoxShape, color: Color) {
+    let half = f64::from(shape.stroke).max(1.0) / 2.0;
+    for [a, b] in shape.strokes() {
+        let (dx, dy) = (f64::from(b.x - a.x), f64::from(b.y - a.y));
+        let centre = kurbo::Vec2::new(f64::from(a.x + b.x) / 2.0, f64::from(a.y + b.y) / 2.0);
+        let fill = |w: f64, h: f64| DisplayCmd::FillRect {
+            rect: Rect::new(
+                centre.x - w / 2.0,
+                centre.y - h / 2.0,
+                centre.x + w / 2.0,
+                centre.y + h / 2.0,
+            ),
+            paint: Paint::solid(color),
+        };
+        if dy == 0.0 {
+            cmds.push(fill(dx.abs(), half * 2.0));
+        } else if dx == 0.0 {
+            cmds.push(fill(half * 2.0, dy.abs()));
+        } else {
+            cmds.push(DisplayCmd::PushTransform(
+                Affine::translate(centre)
+                    * Affine::rotate(dy.atan2(dx))
+                    * Affine::translate(-centre),
+            ));
+            cmds.push(fill(dx.hypot(dy), half * 2.0));
+            cmds.push(DisplayCmd::PopTransform);
+        }
+    }
+}
+
 /// Issue #83 — paint one text box: shape fill, the story clipped to the
 /// shape rect, then the outline on top. The clip is belt and braces:
 /// Canvas2D blits glyphs with `put_image_data`, which ignores the clip,
@@ -1024,6 +1056,10 @@ fn paint_paragraph(
                 }
                 if let Some(math) = &run.math {
                     push_formula(cmds, math, run_x0, run_baseline);
+                }
+                /* Issues #862 / #275 — a check box no face draws. */
+                if let Some(shape) = run.check_box_at(run_x0 as f32, run_baseline as f32) {
+                    push_check_box(cmds, &shape, text_color);
                 }
                 if !glyphs.is_empty() {
                     let (bg_color, composite) = lands_on(

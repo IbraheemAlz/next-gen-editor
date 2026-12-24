@@ -40,6 +40,10 @@ import type { ProtectionMode } from './types';
 export interface ProtectionContext {
     readonly mode: ProtectionMode | undefined;
     readonly inStory: boolean;
+    /** Issue #862 - the selection is in a content control whose content is
+     *  locked: the engine's control gate refuses run formatting there,
+     *  whatever the document's protection. */
+    readonly contentLocked?: boolean;
     readonly original?: boolean;
 }
 
@@ -50,11 +54,14 @@ export type ProtectionRefusalKind =
     /** The mode does not admit the command's class. */
     | 'mode'
     /** The mode admits the class, but a story is being edited. */
-    | 'story';
+    | 'story'
+    /** The content control around the selection is locked. */
+    | 'control';
 
 export interface ProtectionRefusal {
     readonly kind: ProtectionRefusalKind;
-    /** `undefined` for `'original'`. */
+    /** `undefined` when a content control refuses (`kind: 'control'`), and
+     *  for `'original'`. */
     readonly mode: ProtectionMode | undefined;
     /** The command the refusal was computed for (a facade method that
      *  dispatches several reports the first one refused). */
@@ -72,6 +79,14 @@ export const PROTECTION_MODE_PHRASE: Readonly<Record<ProtectionMode, string>> = 
     forms: 'filling in forms',
 };
 
+/** Commands that change characters without being of the `formatting` class:
+ *  the control gate refuses them in locked content too (`control_gate`). */
+const CHANGES_CHARACTERS: ReadonlySet<string> = new Set([
+    'CLEAR_FORMATTING',
+    'PASTE_FORMATTING',
+    'CHANGE_CASE',
+]);
+
 /** Would the engine refuse command `type` in this context? `undefined`
  *  when it would not (or when the answer depends on the caret / payload,
  *  see the module docs). */
@@ -87,6 +102,17 @@ export function commandRefusal(
             mode: undefined,
             command: type,
             title: 'Not available in the Original view: choose another markup view to edit',
+        };
+    }
+    if (
+        context.contentLocked === true &&
+        (protection === 'formatting' || CHANGES_CHARACTERS.has(type))
+    ) {
+        return {
+            kind: 'control',
+            mode: undefined,
+            command: type,
+            title: 'Not available: the content of this control is locked',
         };
     }
     if (mode === undefined) return undefined;
@@ -119,7 +145,13 @@ export function methodRefusal(
     context: ProtectionContext,
     ...methods: readonly (keyof EditorCommands)[]
 ): ProtectionRefusal | undefined {
-    if (context.mode === undefined && context.original !== true) return undefined;
+    if (
+        context.mode === undefined &&
+        context.contentLocked !== true &&
+        context.original !== true
+    ) {
+        return undefined;
+    }
     for (const method of methods) {
         const target = FACADE_METHOD_COMMANDS[method];
         if (typeof target === 'string') continue;

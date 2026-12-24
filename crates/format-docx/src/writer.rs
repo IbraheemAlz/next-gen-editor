@@ -1362,13 +1362,12 @@ fn serialize_paragraph_body(para: &Paragraph, out: &mut String, hyperlink_rel_ma
         c == '\u{2028}'
             || c == '\u{000C}'
             || c == engine::text_input::COLUMN_BREAK
-            /* Issue #357 — `<w:cr/>`; issue #335 — a hyphen element is a
-            leaf of its own; the `<w:dir>` / `<w:bdo>` controls become
-            wrappers. */
+            /* Issue #357 — `<w:cr/>`; issue #335 — a tab or a hyphen
+            element is a leaf of its own; the `<w:dir>` / `<w:bdo>` controls
+            become wrappers. */
             || c == engine::run_content::CARRIAGE_RETURN
             || engine::run_content::is_bidi_wrapper_control(c)
-            || c == engine::run_content::SOFT_HYPHEN
-            || c == engine::run_content::NON_BREAKING_HYPHEN
+            || run_leaf_element(c).is_some()
     });
     let has_source_runs = markup.is_some_and(|m| {
         if m.offsets_valid(para.text.len()) {
@@ -2335,7 +2334,10 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
         if let Some(obj) = obj_at.get(&lo)
             && object_leaf.is_none()
         {
-            emit_inline_object(obj, &style_at(lo), src, out, hyperlink_rel_map);
+            match form_field_xml(obj, in_del) {
+                Some(runs) => out.push_str(&runs),
+                None => emit_inline_object(obj, &style_at(lo), src, out, hyperlink_rel_map),
+            }
             /* Skip to the byte after the anchor's UTF-8 length — the
             object consumes the full anchor character. The cut set
             already placed a boundary at `lo + OBJECT_REPLACE_UTF8.len()`,
@@ -3314,6 +3316,11 @@ fn emit_inline_object(
             out.push_str(elem);
             out.push_str("/></w:r>");
         }
+        /* Issue #275 — a legacy form field without its runs
+        (`form_field_xml`) is at least what it shows. */
+        InlineKind::FormField { field } => {
+            serialize_run_kind(&field.shown_text(), style, false, out)
+        }
         /* Issue #858 — a formula stands between the runs, and is always
         written from its own bytes. */
         InlineKind::Math { formula } => {
@@ -3347,6 +3354,26 @@ fn emit_inline_object(
             }
         }
     }
+}
+
+/// Issue #275 — the runs of a legacy form field, `begin` to `end`, as they
+/// came. Only the element of its code follows the place: `<w:delInstrText>`
+/// in a tracked deletion, `<w:instrText>` anywhere else (§17.16.13).
+fn form_field_xml(obj: &InlineObject, in_del: bool) -> Option<String> {
+    let (InlineKind::FormField { .. }, Some(source)) = (&obj.kind, obj.source_xml.as_deref())
+    else {
+        return None;
+    };
+    let runs = String::from_utf8_lossy(source);
+    let (from, to) = if in_del {
+        ("w:instrText", "w:delInstrText")
+    } else {
+        ("w:delInstrText", "w:instrText")
+    };
+    Some(
+        runs.replace(&format!("<{from}"), &format!("<{to}"))
+            .replace(&format!("</{from}>"), &format!("</{to}>")),
+    )
 }
 
 /// Issue #357 — the run-content element an inline object that is a mere
@@ -11990,7 +12017,7 @@ mod tests {
 
     /// Issues #243 × #244 / #245 — comment anchors and hyperlinks compose
     /// with the inline verbatim spans: a comment start captured inside a
-    /// legacy form field's `begin … end` content span rides the span's
+    /// legacy form field's `begin … end` runs rides the field's
     /// bytes (never duplicated by synthesis), and a hyperlink inside a
     /// run-level content control keeps its own `r:id` and attributes. The
     /// edited save is exactly source + the inserted bytes.
@@ -12026,11 +12053,13 @@ mod tests {
         assert_eq!(p.hyperlinks.len(), 1);
         let m = p.source_markup.as_deref().expect("markup");
         assert!(
-            m.markers
+            p.inline_objects
                 .iter()
-                .any(|mk| mk.role == engine::MarkerRole::Content
-                    && String::from_utf8_lossy(&mk.xml).contains("<w:commentRangeStart")),
-            "the comment start rides the form field's content span"
+                .any(|o| matches!(o.kind, InlineKind::FormField { .. })
+                    && o.source_xml.as_deref().is_some_and(
+                        |x| String::from_utf8_lossy(x).contains("<w:commentRangeStart")
+                    )),
+            "the comment start rides the form field's bytes"
         );
         assert!(
             m.markers

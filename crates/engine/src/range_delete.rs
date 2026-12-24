@@ -67,9 +67,11 @@
 //! deletion has to create is minted through [`DocumentTree::new_paragraph`]
 //! (issue #560).
 
+use im::Vector;
+
 use crate::{
     Block, BlockPath, CellMove, DocumentTree, GridRect, LogicalPos, PathStep, RangeTarget,
-    ReviewStamp, RevisionKind, Table, VMergeRole, order_positions, replace_block_in_top,
+    ReviewStamp, RevisionKind, Table, VMergeRole, envelope, order_positions, replace_block_in_top,
     row_extents, same_parent, visible_pieces,
 };
 
@@ -445,17 +447,22 @@ impl DocumentTree {
                 } else {
                     doc.end_position_of(&from.path)
                 };
+                let blocks = |doc: &Self| crate::parent_container_len(doc, &from.path);
+                let before = blocks(&doc)?;
                 doc = doc.delete_range(from.clone(), to_end);
+                /* One paragraph is left of them, or two with the edge of a
+                control between them (issue #862). */
+                let t = j - (before - blocks(&doc)?) as u32;
                 start_gone = self.snap_pos(from.clone()).offset == 0
                     && doc
                         .paragraph_at_path(&from.path)
                         .is_some_and(|p| p.section_end.is_none())
-                    && (!end_whole || doc.paragraph_at_path(&child(c, i + 2)).is_some());
+                    && (!end_whole || doc.paragraph_at_path(&child(c, t + 1)).is_some());
                 if start_gone {
                     doc = doc.splice_container(c, i, 1, Vec::new())?;
-                    i
+                    t - 1
                 } else {
-                    i + 1
+                    t
                 }
             }
             /* The end paragraph keeps its tail; whatever lies between the
@@ -722,17 +729,34 @@ impl DocumentTree {
         let (at, remove) = (at as usize, remove as usize);
         let inserted = insert.len() as u32;
         let mut out = self.clone();
+        /* Issue #862 — one block for another stays in the controls it was in,
+        one that goes hands its ends of them on. */
+        fn splice<R: envelope::Run<Item = Block>>(
+            run: &mut R,
+            at: usize,
+            remove: usize,
+            mut insert: Vec<Block>,
+            put: impl Fn(&mut R, usize, Block),
+        ) {
+            if remove == 1 && insert.len() == 1 {
+                if let (Some(old), Some(new)) = (run.take(at), insert.pop()) {
+                    put(run, at, envelope::in_place_of(&old, new));
+                }
+                return;
+            }
+            for _ in 0..remove {
+                envelope::remove_handing_over(run, at);
+            }
+            for (k, b) in insert.into_iter().enumerate() {
+                put(run, at + k, b);
+            }
+        }
         match c.split_last() {
             None => {
                 if at + remove > out.blocks.len() {
                     return None;
                 }
-                for _ in 0..remove {
-                    out.blocks.remove(at);
-                }
-                for (k, b) in insert.into_iter().enumerate() {
-                    out.blocks.insert(at + k, b);
-                }
+                splice(&mut out.blocks, at, remove, insert, Vector::insert);
             }
             Some((PathStep::Cell { row, col }, table_steps)) => {
                 let table_path = BlockPath {
@@ -747,7 +771,7 @@ impl DocumentTree {
                 if at + remove > cell.blocks.len() {
                     return None;
                 }
-                cell.blocks.splice(at..at + remove, insert);
+                splice(&mut cell.blocks, at, remove, insert, Vec::insert);
                 t.dirty = true;
                 t.source_xml = None;
                 let mut blocks = out.blocks.clone();
@@ -769,9 +793,7 @@ impl DocumentTree {
         let mut table = self.table_at_path(t)?.clone();
         let before = table.rows.len() as u32;
         for &r in rows.iter().rev() {
-            if (r as usize) < table.rows.len() {
-                table.rows.remove(r as usize);
-            }
+            envelope::remove_handing_over(&mut table.rows, r as usize);
         }
         table.heal_orphan_continuations();
         table.dirty = true;

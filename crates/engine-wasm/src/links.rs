@@ -72,7 +72,7 @@ fn rect_on_line(
 impl Engine {
     /// What a link command acts on in `doc`, the tree the selection
     /// addresses. A selection with no text to link counts as its start.
-    fn link_scope(&self, doc: &DocumentTree) -> Option<engine::LinkScope> {
+    pub(crate) fn link_scope(&self, doc: &DocumentTree) -> Option<engine::LinkScope> {
         let sel = self.selection.as_ref()?;
         let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
         let caret = to_engine_pos(start.clone());
@@ -92,10 +92,13 @@ impl Engine {
                 }
                 _ => None,
             };
-            Event::LinkContext {
-                link,
-                text: scope.and_then(|s| doc.link_text(&s)),
-            }
+            /* Issue #862 — a link takes the place of a selected prompt, as
+            typed text does: the prompt is not what it shows. */
+            let text = match self.selected_placeholder(doc) {
+                Some(_) => Some(String::new()),
+                None => scope.and_then(|s| doc.link_text(&s)),
+            };
+            Event::LinkContext { link, text }
         })
     }
 
@@ -135,7 +138,27 @@ impl Engine {
                 None => return self.story_vanished(),
             },
         };
-        let Some(scope) = self.link_scope(&tree) else {
+        /* Issue #862 — over a selected prompt the link goes into the emptied
+        control, in the look of the control's text. */
+        let prompt = address
+            .as_ref()
+            .and_then(|_| self.selected_placeholder(&tree))
+            .and_then(|(start, end)| {
+                let look = content_controls::placeholder_replacement_style(&tree, &start, &end);
+                let (tree, at) = content_controls::clear_placeholder(&tree, &start, &end)?;
+                Some((tree, to_engine_pos(at), look))
+            });
+        let (tree, scope, look) = match prompt {
+            Some((tree, at, look)) => {
+                let scope = tree.link_scope(Some(&at), &[]);
+                (tree, scope, look)
+            }
+            None => {
+                let scope = self.link_scope(&tree);
+                (tree, scope, None)
+            }
+        };
+        let Some(scope) = scope else {
             return Event::error_kind(
                 bridge::ErrorKind::NotInParagraph,
                 "SetLink: the caret is in no paragraph",
@@ -172,7 +195,7 @@ impl Engine {
         let edit = engine::LinkEdit {
             address: address.as_deref(),
             text: text.as_deref(),
-            typing: self.pending_format.as_ref(),
+            typing: self.pending_format.as_ref().or(look.as_ref()),
         };
         let Some((mut edited, caret)) = tree.try_set_link(&scope, edit, review) else {
             return self.selection_changed();
@@ -216,6 +239,11 @@ impl Engine {
         let doc = match self.active_story.part() {
             None => edited,
             Some(part) => write_story(base, &part, &edited),
+        };
+        /* Issue #862 — text put into a control by hand. */
+        let doc = match &caret {
+            Some(at) => self.settle_live_story(doc, &to_bridge_pos(at.clone())).0,
+            None => doc,
         };
         self.undo.push(doc);
         if let Some(at) = caret {

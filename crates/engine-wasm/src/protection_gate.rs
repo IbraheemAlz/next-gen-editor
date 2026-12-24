@@ -40,12 +40,12 @@ use bridge::{ProtectionClass, ProtectionMode};
 use engine::{FormEdit, FormRegion, ReviewView};
 
 /// What the forms check needs to know about a text command.
-struct TextTarget {
-    start: BridgeLogicalPos,
-    end: BridgeLogicalPos,
-    edit: FormEdit,
+pub(crate) struct TextTarget {
+    pub(crate) start: BridgeLogicalPos,
+    pub(crate) end: BridgeLogicalPos,
+    pub(crate) edit: FormEdit,
     /// The text inserted at `start` (`""` for a pure deletion).
-    text: String,
+    pub(crate) text: String,
     /// For a collapsed-caret deletion: the range BEFORE the atomic-field
     /// widening (`delete_target_raw`) — a text form field's result is
     /// edited a character at a time, never deleted whole.
@@ -53,7 +53,7 @@ struct TextTarget {
 }
 
 /// What a text command amounts to before dispatch.
-enum TextIntent {
+pub(crate) enum TextIntent {
     /// An edit of this shape.
     Edit(TextTarget),
     /// Changes nothing (no composition to commit, nothing to delete at a
@@ -97,7 +97,7 @@ impl Engine {
     /// edit. Issue #745 — `MoveCaret { NextCell }` (what Tab becomes in a
     /// cell) appends a row when it leaves a table's last cell, and is then
     /// held to `InsertRow`'s class; every other cell step stays exempt.
-    fn protection_class(&self, cmd: &Command) -> ProtectionClass {
+    pub(crate) fn protection_class(&self, cmd: &Command) -> ProtectionClass {
         let appends_row = matches!(
             cmd,
             Command::MoveCaret {
@@ -206,6 +206,12 @@ impl Engine {
                     Command::ToggleTrackChanges { enabled: false } => Some(
                         self.protection_refusal(mode, cmd, "Track Changes cannot be turned off."),
                     ),
+                    /* Issue #862 — a control's value is replaced, not marked. */
+                    Command::SetControlValue { .. } => Some(self.protection_refusal(
+                        mode,
+                        cmd,
+                        "this change cannot be recorded as a tracked change.",
+                    )),
                     Command::InsertText { at: None, .. } if self.selection.is_none() => {
                         Some(self.protection_refusal(
                             mode,
@@ -257,6 +263,11 @@ impl Engine {
             TextIntent::Unknown => return Some(self.protection_refusal(mode, cmd, refuse_why)),
             TextIntent::Edit(t) => t,
         };
+        /* Issue #448 — Space on a selected old check box ticks it: the
+        control gate, right behind this one. */
+        if target.text == " " && self.space_ticks(&target.start, &target.end) {
+            return None;
+        }
         let doc = self.undo.current().clone();
         /* A collapsed Backspace / Delete inside a text form field edits
         one character of its result (the generic path widens to the
@@ -283,33 +294,10 @@ impl Engine {
             Some(FormRegion::TextField { field }) => Some(self.perform_form_edit(cmd, |e| {
                 e.fill_text_field(&doc, &target.start, &target.end, field, &target.text)
             })),
-            Some(FormRegion::RunSdt { open, .. }) => {
-                let replaces_from_opener = !target.text.is_empty()
-                    && target.start.offset == open
-                    && target.start.offset < target.end.offset;
-                if replaces_from_opener {
-                    /* Text inserted AT the opener lands before the control
-                    (issue #245 travel rule): insert at the end of the
-                    replaced range — inside — then remove the old text. */
-                    let at_end = doc.insert_text(to_engine_pos(target.end.clone()), &target.text);
-                    let new_doc = at_end.delete_range(
-                        to_engine_pos(target.start.clone()),
-                        to_engine_pos(target.end.clone()),
-                    );
-                    /* Issue #512 audit: `target.start` comes out of
-                    `text_intent`, which only builds it from the live
-                    selection (every store clamped), `clamp_pos` or
-                    `resolve_edit_range` / `resolve_edit_pos` - never a raw
-                    wire offset - so the add cannot wrap. */
-                    let caret = BridgeLogicalPos {
-                        path: target.start.path.clone(),
-                        offset: target.start.offset + target.text.len() as u32,
-                    };
-                    Some(self.perform_form_edit(cmd, |e| e.commit_edit(new_doc, caret)))
-                } else {
-                    None
-                }
-            }
+            /* Issue #862 — the control gate, right behind this one, knows
+            placeholders, check boxes, what a control does not take and how
+            text replaces the beginning of its content. */
+            Some(FormRegion::RunSdt { .. }) => None,
         }
     }
 
@@ -321,7 +309,11 @@ impl Engine {
     /// [`Engine::commit_composition_with`] (issue #663: over the selection
     /// it started with; a selection moved while composing stays where it
     /// went).
-    fn perform_form_edit(&mut self, cmd: &Command, edit: impl FnOnce(&mut Self) -> Event) -> Event {
+    pub(crate) fn perform_form_edit(
+        &mut self,
+        cmd: &Command,
+        edit: impl FnOnce(&mut Self) -> Event,
+    ) -> Event {
         if matches!(cmd, Command::EndComposition { .. })
             && let Some(c) = self.take_composition()
         {
@@ -342,6 +334,13 @@ impl Engine {
     ) -> Event {
         let path = bridge_to_engine_path(start.path.clone());
         match doc.fill_form_text_field(&path, field, start.offset, end.offset, text) {
+            /* Issue #448 — `<w:maxLength>`. */
+            Some((new_doc, _)) if !text.is_empty() && new_doc.form_text_overflows(&path, field) => {
+                Event::error_kind(
+                    bridge::ErrorKind::FormFieldFull,
+                    "form field edit: the field takes no more characters",
+                )
+            }
             Some((new_doc, caret)) => {
                 let caret = BridgeLogicalPos {
                     path: start.path.clone(),
@@ -358,7 +357,7 @@ impl Engine {
 
     /// The edit a text-class command will make, resolved the way its
     /// handler resolves it.
-    fn text_intent(&mut self, cmd: &Command) -> TextIntent {
+    pub(crate) fn text_intent(&mut self, cmd: &Command) -> TextIntent {
         /* Issue #47 — a step beside the caret is the page's: what is judged
         here is what the handler then does. */
         let step = match cmd {
@@ -376,6 +375,9 @@ impl Engine {
         };
         let typing = |at: BridgeLogicalPos, text: &str| {
             let (start, end) = selection_or(at);
+            /* A double-clicked word keeps the space behind it (#598): the
+            edit may stop inside a control the selection leaves. */
+            let end = self.with_selection_doc(|d| typing_replace_end(d, &start, end, text));
             TextIntent::Edit(TextTarget {
                 start,
                 end,
@@ -533,6 +535,9 @@ impl Engine {
                     None => TextIntent::Inert,
                 }
             }
+            /* Issue #862 — a control is form content; the handler refuses a
+            locked one and a place without a control. */
+            Command::SetControlValue { .. } => TextIntent::Inert,
             _ => TextIntent::Unknown,
         }
     }

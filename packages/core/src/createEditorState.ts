@@ -33,6 +33,7 @@ import type {
     BridgeDropCap,
     BridgeStoryRef,
     BridgeFieldRef,
+    ControlState,
     LinkInfo,
     BridgeCellProperties,
     BridgeFontSources,
@@ -280,9 +281,10 @@ export interface EditorState {
      * the first refusal among the commands they send (derived from the
      * generated `PROTECTION_ADMITS` table and `FACADE_METHOD_COMMANDS`,
      * never restated), `undefined` when none would be refused. The Original
-     * view refuses every edit the same way (#47). Reactive: it reads
-     * {@link EditorState.protection}, {@link EditorState.editingStory} and
-     * {@link EditorState.markupView}.
+     * view refuses every edit the same way (#47), and so does locked content
+     * (#862). Reactive: it reads {@link EditorState.protection},
+     * {@link EditorState.editingStory}, {@link EditorState.markupView} and
+     * {@link EditorState.contentControl}.
      * `refusal.title` is the tooltip for the disabled control.
      */
     protectionRefusal: (...methods: (keyof EditorCommands)[]) => ProtectionRefusal | undefined;
@@ -344,6 +346,14 @@ export interface EditorState {
     /** Issue #846 — the link the collapsed caret touches, with where it
      *  leads and where it stands on the caret's line (`LinkInfo.rect`). */
     linkAtCaret: Accessor<LinkInfo | undefined>;
+    /**
+     * Issue #862 - the innermost content control the selection is in: its
+     * kind and value, title, locks, colour, and the rects of its content
+     * (one per line, absolute document device px like `rects`). `undefined`
+     * outside every control. `ContentControls` draws the frame, the list and
+     * the calendar from it.
+     */
+    contentControl: Accessor<ControlState | undefined>;
     /**
      * Issue #52 — the ENGINE's user zoom fraction (`1` = 100 %), read
      * back from `SELECTION_CHANGED.zoom` (every `SET_ZOOM` /
@@ -988,6 +998,7 @@ export function createEditorState(): EditorState {
     const [fieldCodeView, setFieldCodeView] = createSignal(false);
     const [fieldAtCaret, setFieldAtCaret] =
         createSignal<BridgeFieldRef | undefined>(undefined);
+    const [contentControl, setContentControl] = createSignal<ControlState | undefined>(undefined);
     const [linkAtCaret, setLinkAtCaret] = createSignal<LinkInfo | undefined>(undefined);
 
     /** Issue #557 — the caret the previous `SELECTION_CHANGED` left. */
@@ -1033,6 +1044,7 @@ export function createEditorState(): EditorState {
                 setEditingStory(evt.editing_story);
                 setFieldCodeView(evt.field_code_view);
                 setFieldAtCaret(evt.field_at_caret);
+                setContentControl(evt.control);
                 setLinkAtCaret(evt.link_at_caret);
                 /* Issue #387 — last, so a reveal effect reads the new caret.
                    Issue #557 — and only when the caret moved: a reply that
@@ -1138,6 +1150,7 @@ export function createEditorState(): EditorState {
                 {
                     mode: protection(),
                     inStory: editingStory() !== undefined,
+                    contentLocked: contentControl()?.content_locked === true,
                     original: markupView() === 'ORIGINAL',
                 },
                 ...methods,
@@ -1148,6 +1161,7 @@ export function createEditorState(): EditorState {
         editingStory,
         fieldCodeView,
         fieldAtCaret,
+        contentControl,
         linkAtCaret,
         zoom: view.zoom,
         deviceScale: view.deviceScale,

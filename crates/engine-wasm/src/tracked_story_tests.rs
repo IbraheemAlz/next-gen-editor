@@ -467,6 +467,9 @@ fn a_body_decision_leaves_the_text_box_it_moves() {
     let mut e = engine_with(DocumentTree::from_text("body text"));
     track(&mut e, true);
     type_text(&mut e, "new ");
+    /* The box itself is no change (one put in under review would go with
+    its own rejection, #830). */
+    track(&mut e, false);
     ok(
         &mut e,
         Command::InsertTextBox {
@@ -475,6 +478,7 @@ fn a_body_decision_leaves_the_text_box_it_moves() {
             height_emu: 685_800,
         },
     );
+    track(&mut e, true);
     type_text(&mut e, "boxed");
     let boxed = active(&e);
     /* Its own change: the box stays open. */

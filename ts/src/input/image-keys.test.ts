@@ -51,6 +51,16 @@ describe('leavesPicture', () => {
         expect(answered(page, before, 'ERROR'), 'there is no such page').toBe(false);
     });
 
+    it('a value chosen for a content control does: the control is selected', () => {
+        const choose: Command = {
+            type: 'SET_CONTROL_VALUE',
+            at: range(1, 4).start,
+            value: { type: 'ITEM', index: 1 },
+        };
+        expect(answered(choose, range(1, 4, 9))).toBe(true);
+        expect(answered(choose, before, 'ERROR'), 'its content is locked').toBe(false);
+    });
+
     it('a comment that is selected does; its own selection and a key that left it do not', () => {
         const comment = range(1, 2, 8);
         const select = (r: typeof comment): Command => ({

@@ -522,3 +522,125 @@ pub enum RendererDowngradeReason {
     /// on every recovery would crash-loop.
     CrashLoop,
 }
+
+/// Issues #862 / #448 — what [`crate::Command::SetControlValue`] puts into a
+/// content control or legacy form field.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE")]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum ControlValue {
+    /// A check box: ticked, not ticked, or (absent) the other state.
+    Check {
+        #[serde(default)]
+        #[tsify(optional)]
+        checked: Option<bool>,
+    },
+    /// A drop-down list or combo box: item `index` of
+    /// [`ControlKind::DropDownList`] / [`ControlKind::ComboBox`] `items`.
+    Item { index: u32 },
+    /// A date control: a Gregorian day (the control may show it in another
+    /// calendar).
+    Date { year: i32, month: u32, day: u32 },
+}
+
+/// Issue #862 — one entry of a list control.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+pub struct ControlItem {
+    /// The text the list shows and the document gets.
+    pub text: String,
+    pub value: String,
+}
+
+/// Issue #862 — what a control is, with the data its popup needs.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ControlKind {
+    RichText,
+    PlainText,
+    CheckBox {
+        checked: bool,
+    },
+    DropDownList {
+        items: Vec<ControlItem>,
+        /// The entry the control shows, if it shows one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        selected: Option<u32>,
+    },
+    ComboBox {
+        items: Vec<ControlItem>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        selected: Option<u32>,
+    },
+    Date {
+        /// The stored day, Gregorian: `[year, month, day]`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        day: Option<ControlDay>,
+        /// Shown in the Hijri calendar.
+        hijri: bool,
+        /// `w:lid` (`ar-SA`); empty when the control names none.
+        language: String,
+    },
+    Picture,
+    RepeatingSection,
+    RepeatingSectionItem,
+    Other,
+}
+
+/// Issue #862 — a Gregorian day.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ControlDay {
+    pub year: i32,
+    pub month: u32,
+    pub day: u32,
+}
+
+/// Issue #862 — how a control shows itself (`w15:appearance`).
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ControlAppearance {
+    /// A frame with the title, while the caret is inside.
+    #[default]
+    Frame,
+    /// A tag at each end.
+    Tags,
+    /// Nothing.
+    Hidden,
+}
+
+/// Issues #862 / #448 — the content control (or legacy form field) the
+/// selection is in, innermost first ([`crate::Event::SelectionChanged`]
+/// `control`).
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug)]
+pub struct ControlState {
+    pub kind: ControlKind,
+    /// `w:alias` (a legacy field: its name); empty when it has none.
+    pub title: String,
+    /// `w:tag`.
+    pub tag: String,
+    /// The content, for [`crate::Command::SetControlValue`] `at`.
+    pub range: LogicalRange,
+    /// The content's rectangles, one per line, in the coordinates of
+    /// `SelectionChanged.rects`; an empty control has one without width.
+    pub rects: Vec<Rect>,
+    /// Around whole paragraphs: the frame runs to the text margin.
+    pub block: bool,
+    /// The content is the placeholder.
+    pub placeholder: bool,
+    /// The content cannot be edited.
+    pub content_locked: bool,
+    /// The control cannot be deleted.
+    pub control_locked: bool,
+    pub appearance: ControlAppearance,
+    /// `w15:color`: the frame's colour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub color: Option<Color>,
+    /// The paragraph reads from right to left.
+    pub rtl: bool,
+    /// The reply to a click that hit the content itself (not the empty
+    /// part of the line beside it): a check box is ticked by it.
+    pub clicked: bool,
+}

@@ -50,6 +50,22 @@ describe('planOnDemand (#763)', () => {
         /* ... or a box, when the colour face could not be fetched. */
         expect(planOnDemand(smile, FACES, emoji).unavailable).toBe('😀');
     });
+
+    it('takes a symbol from the face for formulas last (#1029)', () => {
+        const faces: OnDemandFont[] = [
+            ...FACES,
+            { id: 'math', url: 'm.ttf', ranges: 'U+2208,U+2714' },
+        ];
+        const math = new Set(['math']);
+        const none = new Set<string>();
+        const text = (t: string) => ({ text: t, emoji: '' });
+        expect(planOnDemand(text('∈✔'), faces, none).load).toEqual(['symbols', 'math']);
+        /* A formula brought it: the check mark still gets its own face. */
+        expect(planOnDemand(text('∈✔中'), faces, math, math)).toEqual({
+            load: ['symbols'],
+            unavailable: '中',
+        });
+    });
 });
 
 const MATH = { id: 'math', label: 'Math', url: 'math.ttf' };
@@ -58,13 +74,14 @@ function harness(
     fail: string[] = [],
     onLoad: () => Promise<void> = async () => undefined,
     boot: string[] = [],
+    faces: OnDemandFont[] = FACES,
 ) {
     vi.stubGlobal(
         'fetch',
         vi.fn(async (url: string) => {
             if (url.endsWith('fonts.json')) {
                 const fonts = boot.map((id) => ({ id, label: id, url: `${id}.ttf` }));
-                const manifest = { defaults: boot, fonts, on_demand: FACES, math: MATH };
+                const manifest = { defaults: boot, fonts, on_demand: faces, math: MATH };
                 return { ok: true, status: 200, json: async () => manifest };
             }
             const ok = !fail.some((f) => url.endsWith(f));
@@ -252,6 +269,36 @@ describe('FontRegistry on demand (#763)', () => {
         emit({ type: 'DOCUMENT_LOADED' } as Event);
         await registry.settled();
         expect(registry.unavailable()).toBe('中');
+    });
+
+    it('calls nothing missing that the face for formulas draws (#1029)', async () => {
+        /* The engine names it again with the face, before the shell is told
+         * that the face is there: a text face might have it. */
+        const again = (): Promise<void> => {
+            h.miss('∈');
+            h.emit({ type: 'FONT_LOADED' } as Event);
+            return new Promise((r) => setTimeout(r));
+        };
+        const faces = [...FACES, { ...MATH, ranges: 'U+2208' }];
+        const h = harness([], again, [], faces);
+        const told: string[] = [];
+        const stop = createRoot((dispose) => {
+            createEffect(() => told.push(h.registry.unavailable()));
+            return dispose;
+        });
+        h.miss('∈');
+        expect(await h.registry.settled()).toBe(true);
+        expect(h.asked()).toEqual(['math', 'REQUEST_PAINT']);
+        h.emit({ type: 'PONG' } as Event);
+        h.miss('∈');
+        expect(await h.registry.settled()).toBe(false);
+        expect(told).toEqual(['']);
+        stop();
+        /* It cannot be fetched: now there is no font for it. */
+        const without = harness(['math.ttf'], undefined, [], faces);
+        without.miss('∈');
+        await without.registry.settled();
+        expect(without.registry.unavailable()).toBe('∈');
     });
 
     it('takes the list back when the document is closed', async () => {
