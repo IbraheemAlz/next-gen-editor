@@ -316,18 +316,22 @@ export const cellsOf = (xml: string): string[] =>
                 .join(' | '),
         );
 
-/** What stands on every page, header, footer and notes with it: the text a
- *  reader takes out of the exported PDF, one string a page, a line of the page
- *  as `|`. */
-export async function pages(page: Page): Promise<string[]> {
-    await settle(page);
-    const pdf = await bytesOf(page, { type: 'EXPORT_PDF', conformance: 'Plain' }, 'PDF_EXPORTED');
-    return pdfPagePieces(pdf).map((pieces) =>
+/** What a reader takes out of a PDF: one string a page, its lines between
+ *  `|`. */
+export const pdfPages = (pdf: Buffer): string[] =>
+    pdfPagePieces(pdf).map((pieces) =>
         pieces
             .join('')
             .split('\n')
             .filter((l) => l !== '')
             .join('|'),
+    );
+
+/** What stands on every page, header, footer and notes with it. */
+export async function pages(page: Page): Promise<string[]> {
+    await settle(page);
+    return pdfPages(
+        await bytesOf(page, { type: 'EXPORT_PDF', conformance: 'Plain' }, 'PDF_EXPORTED'),
     );
 }
 
