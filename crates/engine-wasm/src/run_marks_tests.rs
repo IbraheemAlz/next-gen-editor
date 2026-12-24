@@ -145,6 +145,68 @@ fn screen(e: &Engine) -> Vec<String> {
         .collect()
 }
 
+/// Every run on the first page: its text, its face, the room of each glyph.
+fn faces(e: &Engine) -> Vec<(String, String, Vec<f32>)> {
+    let (pages, ..) = e.build_pages(1.0, false, None).expect("layout");
+    let doc = e.undo.current();
+    let blocks = pages[0].blocks.iter().filter_map(|b| b.as_paragraph());
+    let mut out = Vec::new();
+    for (p, i) in blocks.zip(0..) {
+        let text = &doc.nth_paragraph(i).expect("a paragraph").text;
+        for run in p.lines.iter().flat_map(|l| l.runs.iter()) {
+            let of = run.source_range.start as usize..run.source_range.end as usize;
+            let room = run.glyphs.iter().map(|g| g.x_advance).collect();
+            out.push((text[of].to_string(), run.font.clone(), room));
+        }
+    }
+    out
+}
+
+/// What is typed looks the same in the saved file: every character keeps its
+/// face and its room, the digits between two Arabic words too, which stand on
+/// the line as a run of their own. On a new document, and on the page a host
+/// starts with `RenderPage`, which names no font.
+#[test]
+fn typed_text_keeps_its_faces_in_the_saved_file() {
+    let editor = |doc: DocumentTree| {
+        let mut e = crate::font_substitution_tests::engine_with_editor_faces(doc);
+        let default = |script, ids: &[&str]| bridge::FontPriority {
+            script,
+            ids: ids.iter().map(|id| id.to_string()).collect(),
+        };
+        let priorities = vec![
+            default(bridge::Script::Latin, &["liberation"]),
+            default(bridge::Script::Arabic, &["amiri", "noto-naskh"]),
+            default(bridge::Script::Common, &["liberation"]),
+        ];
+        ok(&mut e, Command::SetFontPriority { priorities });
+        e
+    };
+    for (new, digits) in [(true, "liberation"), (false, "amiri")] {
+        let mut e = editor(DocumentTree::from_text(""));
+        if new {
+            ok(&mut e, Command::CloseDocument { defaults: None });
+        }
+        ok(&mut e, select(pos(0, 0), pos(0, 0)));
+        keys(&mut e, "@ word (@) 12 @ x 3 (4)");
+        let typed = faces(&e);
+        let of = |text: &str| typed.iter().find(|run| run.0 == text).map(|run| &*run.1);
+        assert_eq!(of("12"), Some(digits), "{typed:?}");
+
+        let mut back = editor(DocumentTree::new());
+        let open = Command::OpenDocument {
+            bytes: saved(&mut e),
+            format: DocFormat::Docx,
+            name: None,
+            defaults: None,
+            limits: None,
+            password: None,
+        };
+        ok(&mut back, open);
+        assert_eq!(faces(&back), typed);
+    }
+}
+
 /// Every story takes the same rule, and Arabic in an empty paragraph makes it
 /// a right-to-left one (issue #731) with a right-to-left mark.
 #[test]
