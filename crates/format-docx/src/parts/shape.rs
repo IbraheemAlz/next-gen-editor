@@ -590,6 +590,7 @@ impl Reader<'_> {
             }
             (None, Some(body)) => {
                 story.body = super::shape_text::paragraphs(body, self.scope.theme);
+                story.unstyled = true;
                 body.child("bodyPr")
             }
             (None, None) => return None,
