@@ -1,5 +1,6 @@
 //! Font loading + glyph metrics + glyph rasterization via `swash`.
 
+use crate::color_glyph::pictures_fit;
 use crate::coverage::needs_glyph;
 use crate::named_face::{Letters, serves_its_name};
 use crate::owned_face::OwnedFace;
@@ -13,8 +14,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use swash::FontRef;
-use swash::scale::{Render, ScaleContext, Source};
-use swash::zeno::Format;
+use swash::scale::ScaleContext;
+use swash::zeno::{Bounds, Mask, Origin};
 use thiserror::Error;
 
 /// Font identifier — a key into the engine's font map.
@@ -29,7 +30,8 @@ pub enum FontError {
     #[error("rasterizer produced no image")]
     NoImage,
     /// Issue #422 — the requested pixel size is non-finite, not positive,
-    /// or above [`MAX_RASTER_PX`]; nothing was rasterized.
+    /// or above [`MAX_RASTER_PX`], or the letter itself is too large for a
+    /// mask at that size (issue #1394); nothing was rasterized.
     #[error("glyph pixel size outside the rasterizable range")]
     SizeOutOfRange,
 }
@@ -45,6 +47,22 @@ pub enum FontError {
 /// Canvas2D renderer fills its [`LoadedFont::glyph_outline`] as a path
 /// instead (issue #436).
 pub const MAX_RASTER_PX: f32 = 4096.0;
+
+/// Issue #1394 — whether an outline may have a mask. How large a letter is
+/// at a size is what its font says, and a document brings fonts with it: in an
+/// em of 16 units a letter of 12 pt can be 65 534 px to a side. A mask holds
+/// what a letter as large as [`MAX_RASTER_PX`] fills, and no side of it is
+/// longer than four of those: the widest letter of the shipped faces, 11.5 em,
+/// has one up to 960 px.
+fn fits_a_mask(b: Bounds) -> bool {
+    let far = 4.0 * MAX_RASTER_PX;
+    let near = |v: f32| v.abs() <= far;
+    near(b.min.x)
+        && near(b.min.y)
+        && near(b.max.x)
+        && near(b.max.y)
+        && (b.width() + 1.0) * (b.height() + 1.0) <= MAX_RASTER_PX * MAX_RASTER_PX
+}
 
 /// Issue #436 — the largest pixel size [`LoadedFont::glyph_outline`] scales
 /// an outline to. An outline's memory is its point count, independent of
@@ -293,6 +311,9 @@ impl LoadedFont {
         font is drawn. */
         let outlines = has(b"glyf") || has(b"CFF ") || has(b"CFF2");
         if !has(b"cmap") || !(outlines || color) {
+            return Err(FontError::Parse);
+        }
+        if color && !pictures_fit(rb_face) {
             return Err(FontError::Parse);
         }
         let family_names = name_table_families(rb_face);
@@ -568,19 +589,32 @@ impl LoadedFont {
         let face = self.face();
         let mut ctx = ScaleContext::new();
         let mut scaler = ctx.builder(face).size(px_size).hint(true).build();
-        let image = Render::new(&[Source::Outline])
-            .format(Format::Alpha)
-            .render(&mut scaler, gid)
-            .ok_or(FontError::NoImage)?;
+        let outline = scaler.scale_outline(gid).ok_or(FontError::NoImage)?;
+        if !fits_a_mask(outline.bounds()) {
+            return Err(FontError::SizeOutOfRange);
+        }
+        /* `inspect` works the size out. Without it the library takes the height
+        for 0, and `top` is the letter's lowest edge. */
+        let (alpha, placement) = Mask::new(outline.path())
+            .origin(Origin::BottomLeft)
+            .inspect(|_, _, _| {})
+            .render();
         Ok(RasterizedGlyph {
-            width: image.placement.width,
-            height: image.placement.height,
-            left: image.placement.left,
-            top: image.placement.top,
-            alpha: image.data,
+            width: placement.width,
+            height: placement.height,
+            left: placement.left,
+            top: placement.top,
+            alpha,
         })
     }
 }
+
+/// Issue #1395 — the most families a face says it is, and the longest record
+/// that is a name: a table can hold 65 535 of them with 64 KB each, and each is
+/// compared with those before it. Windows knows no name longer than 31
+/// characters, and a face names itself in a few languages.
+const MAX_FAMILY_NAMES: usize = 64;
+const MAX_NAME_BYTES: usize = 1024;
 
 /// Issue #329 — decode the family names (name IDs 16 and 1) of a face's
 /// `name` table: Unicode / Windows records are UTF-16BE, Macintosh Roman
@@ -591,6 +625,9 @@ fn name_table_families(face: &rustybuzz::Face<'_>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for wanted in [TYPOGRAPHIC_FAMILY, FAMILY] {
         for name in face.names() {
+            if out.len() == MAX_FAMILY_NAMES {
+                return out;
+            }
             if name.name_id != wanted {
                 continue;
             }
@@ -604,10 +641,13 @@ fn name_table_families(face: &rustybuzz::Face<'_>) -> Vec<String> {
     out
 }
 
-/// The text of a `name` record; `None` for a blank one and for an encoding
-/// that is not read.
+/// The text of a `name` record; `None` for a blank one, one too long to be a
+/// name, and for an encoding that is not read.
 fn decoded_name(name: &rustybuzz::ttf_parser::name::Name<'_>) -> Option<String> {
     use rustybuzz::ttf_parser::PlatformId;
+    if name.name.len() > MAX_NAME_BYTES {
+        return None;
+    }
     let text = match name.platform_id {
         PlatformId::Unicode | PlatformId::Windows => {
             let units: Vec<u16> = name

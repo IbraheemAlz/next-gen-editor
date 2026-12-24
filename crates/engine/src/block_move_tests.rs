@@ -52,6 +52,7 @@ fn body(from: u32, to: u32) -> ParagraphRun {
         container: Vec::new(),
         from,
         to,
+        accepted: false,
     }
 }
 
@@ -246,6 +247,7 @@ fn a_cell_has_its_own_paragraphs() {
         container: vec![PathStep::Block(1), PathStep::Cell { row: 0, col: 0 }],
         from: 1,
         to: 1,
+        accepted: false,
     };
     let (out, now) = d.try_move_blocks(&run, true).expect("may").expect("moves");
     let texts = |d: &DocumentTree| {

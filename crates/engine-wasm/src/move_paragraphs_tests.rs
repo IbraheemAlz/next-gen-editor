@@ -1,11 +1,13 @@
 //! Issue #1240 — Alt+Shift+Up / Down as commands: what moves, where the
 //! selection is afterwards, one undo step, every story, and review mode.
 
-use crate::review_record_tests::{A4, assert_same_package, check, open, p, parts, save, track};
+use crate::review_record_tests::{
+    A4, assert_same_package, check, open, p, parts, save, struck_mark, track,
+};
 use crate::review_table_tests::grid;
 use crate::story_tab_tests::{apply, engine_with};
 use crate::*;
-use bridge::{ErrorKind, HeaderFooterArea};
+use bridge::{ErrorKind, HeaderFooterArea, MarkupView};
 use format_docx::test_fixtures as fixtures;
 
 fn at(steps: &[BridgePathStep], offset: u32) -> BridgeLogicalPos {
@@ -258,4 +260,52 @@ fn review_mode_records_a_row_and_refuses_a_paragraph() {
     assert_same_package(&parts(&save(&mut e)), &before_tracked, "nothing changed");
     /* Nothing above it: nothing to refuse either. */
     go(&mut e, true);
+}
+
+/// Issue #1409 — where the page shows every change as accepted, a line may be
+/// several paragraphs of the file, whose marks are struck. It goes, and is
+/// passed, in one piece.
+#[test]
+fn a_line_of_several_paragraphs_goes_in_one_piece() {
+    let body = struck_mark("One ") + &p("two.") + &p("Three.") + &p("Four.");
+    let source = fixtures::settings_docx(&body, A4, "", "");
+    let moved = |view: MarkupView, block: u32, up: bool| {
+        let mut e = open(&source);
+        run(&mut e, Command::SetMarkupView { view });
+        select(&mut e, bpos_top(block, 1), bpos_top(block, 1));
+        go(&mut e, up);
+        let stored = read(&e);
+        run(&mut e, Command::AcceptAllRevisions);
+        (stored, read(&e))
+    };
+    for view in [MarkupView::NoMarkup, MarkupView::SimpleMarkup] {
+        for (block, up) in [(0, false), (1, false), (2, true)] {
+            let (stored, shown) = moved(view, block, up);
+            assert_eq!(stored, "Three.|One |two.|Four.", "{view:?} {block} {up}");
+            assert_eq!(shown, "Three.|One two.|Four.", "{view:?} {block} {up}");
+        }
+        /* The first line of the page: there is nothing above it. */
+        assert_eq!(moved(view, 1, true).0, "One |two.|Three.|Four.");
+    }
+    /* All Markup shows two paragraphs, and one of them goes. */
+    let (stored, _) = moved(MarkupView::AllMarkup, 0, false);
+    assert_eq!(stored, "two.|One |Three.|Four.");
+}
+
+/// A struck mark in front of a table joins nothing. In front of text it would.
+#[test]
+fn no_line_becomes_one_with_other_text() {
+    let body = struck_mark("One.") + &grid() + &p("After.");
+    let mut e = open(&fixtures::settings_docx(&body, A4, "", ""));
+    let view = MarkupView::NoMarkup;
+    run(&mut e, Command::SetMarkupView { view });
+    let before = read(&e);
+    select(&mut e, bpos_top(0, 1), bpos_top(0, 1));
+    let evt = apply(&mut e, Command::MoveParagraphs { up: false });
+    let kind = Some(ErrorKind::UnsupportedHere);
+    assert!(
+        matches!(&evt, Event::Error { kind: k, .. } if *k == kind),
+        "{evt:?}"
+    );
+    assert_eq!(read(&e), before);
 }

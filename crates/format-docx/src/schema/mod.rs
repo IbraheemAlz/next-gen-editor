@@ -22,6 +22,9 @@ pub(crate) mod drawing_patch;
 #[cfg(test)]
 mod drawing_patch_tests;
 pub(crate) mod drawing_places;
+pub mod effect_extent;
+#[cfg(test)]
+mod effect_extent_tests;
 pub mod family;
 #[cfg(test)]
 mod fill_rect_tests;

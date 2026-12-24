@@ -884,9 +884,20 @@ fn emit_builtin_table_styles(
     engine::sort::natural(&mut ids);
     for id in ids {
         use engine::builtin_table_styles::{TABLE_NORMAL, builtin_table_style_xml};
-        let Some(mut xml) = builtin_table_style_xml(id, doc.theme.as_deref()) else {
+        /* Issue #1331 — a built-in under an id of its own. */
+        let builtin = doc.builtin_table_style_of(id);
+        let builtin = builtin.as_deref().unwrap_or(id);
+        let Some(mut xml) = builtin_table_style_xml(builtin, doc.theme.as_deref()) else {
             continue;
         };
+        if builtin != id {
+            let own = |id: &str| {
+                let mut x = String::from(" w:styleId=\"");
+                push_escaped_attr(id, &mut x);
+                x + "\""
+            };
+            xml = xml.replacen(&own(builtin), &own(id), 1);
+        }
         let based_on = |base: &str| {
             let mut x = String::from("<w:basedOn w:val=\"");
             push_escaped_attr(base, &mut x);
@@ -11662,7 +11673,7 @@ mod tests {
         assert!(
             out.contains(r#"<w:r><w:rPr><w:noProof/></w:rPr><w:drawing>"#)
                 && out.contains(r#"<wp:extent cx="1828800" cy="457200"/>"#)
-                && out.contains(r#"<wp:effectExtent l="0" t="685800" r="0" b="685800"/>"#)
+                && out.contains(r#"<wp:effectExtent l="0" t="0" r="0" b="0"/>"#)
                 && out.contains(r#"<a:xfrm rot="5400000">"#),
             "{out}"
         );

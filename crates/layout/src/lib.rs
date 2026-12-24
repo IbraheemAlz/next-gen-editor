@@ -7,6 +7,7 @@
 /* The model of a table asks for it, see `engine`. */
 #![recursion_limit = "256"]
 
+mod band_blocks;
 pub mod band_drawings;
 #[cfg(test)]
 mod band_drawings_tests;
@@ -94,6 +95,7 @@ mod wrap_fixtures;
 /// Issue #139 — text in the openings of a wrap polygon.
 mod wrap_through;
 
+pub use band_blocks::BandBlocks;
 pub use band_drawings::BandDrawing;
 pub use border_paint::{
     BorderEdge, BorderPiece, BorderSide, BorderUnits, border_pieces, border_thickness,

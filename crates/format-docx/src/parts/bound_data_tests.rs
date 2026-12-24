@@ -293,3 +293,22 @@ fn a_part_that_is_no_plain_xml_is_left_alone() {
     assert_eq!(with(b"<r><a>1</b></r>"), None);
     assert_eq!(with(b""), None);
 }
+
+/// Issue #1393 — data are somebody's own document, which nobody measures when
+/// the file is opened: a tag and a nesting without end stop their reader.
+#[test]
+fn data_past_the_limits_of_a_part_are_not_read() {
+    let read = |attributes: usize, depth: usize| {
+        let mut package = package();
+        let entry = (package.entries.iter_mut()).find(|e| e.name == FORM_PART);
+        let many: String = (0..attributes).map(|i| format!(" a{i}=''")).collect();
+        let (open, close) = ("<b>".repeat(depth), "</b>".repeat(depth));
+        let xml =
+            format!("<form xmlns='urn:nge:form'><x{many}/>{open}{close}<notes>n</notes></form>");
+        entry.expect("the form").data = xml.into_bytes().into();
+        stored(Some(&package), &form("/form/notes"))
+    };
+    assert_eq!(read(500, 200), value("n"));
+    assert_eq!(read(600, 0), Stored::Unusable);
+    assert_eq!(read(0, 300), Stored::Unusable);
+}

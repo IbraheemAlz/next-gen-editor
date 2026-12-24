@@ -94,6 +94,7 @@ impl Para {
                 height_px: 40.0,
                 kind: InlineObjectInfoKind::Image {
                     picture: InlinePicture::Media("rId9".into()),
+                    foot: Default::default(),
                 },
             })
             .collect();

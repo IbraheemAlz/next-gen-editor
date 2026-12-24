@@ -145,6 +145,8 @@ mod note_nav;
 mod note_numbers;
 mod note_options;
 mod note_separators;
+/// Issues #945 / #1276 — the room an object takes in its line of text.
+mod object_room;
 /// Issues #1024 / #903 — a picture, shape or line selected as an object.
 mod object_selection;
 /// Issue #491 — open-time `DocxError` → typed `Event::Error` (one table).
@@ -1113,6 +1115,15 @@ impl Drop for StrictLayoutNotes {
 /// Issue #87 — take every note recorded since the last drain.
 fn drain_layout_notes() -> Vec<LayoutDegraded> {
     LAYOUT_NOTES.with(|n| std::mem::take(&mut *n.borrow_mut()))
+}
+
+/// What `lay` makes, without the notes it leaves: of something laid out when it
+/// is read, long after its layout was reported.
+fn without_layout_notes<T>(lay: impl FnOnce() -> T) -> T {
+    let recorded = drain_layout_notes();
+    let made = lay();
+    LAYOUT_NOTES.with(|n| *n.borrow_mut() = recorded);
+    made
 }
 
 #[cfg(test)]
@@ -3816,20 +3827,6 @@ fn image_wrap_mode(anchor: &engine::FloatAnchor) -> bridge::ImageWrapMode {
     }
 }
 
-/// Issue #191 — the box a line reserves for an inline picture whose
-/// unrotated frame is `size`: the frame itself, or a turned one's bounding
-/// box.
-fn inline_picture_bounds(size: layout::Size, framing: &engine::ImageFraming) -> layout::Size {
-    if framing.rotation == 0 {
-        return size;
-    }
-    let (w, h) = framing.bounds(f64::from(size.width), f64::from(size.height));
-    layout::Size {
-        width: w as f32,
-        height: h as f32,
-    }
-}
-
 /// Phase 7 — build the layout-side inline object table for one paragraph.
 /// EMU dimensions become layout pixels at the current scale: 914400 EMU is
 /// one inch, one inch is 72 pt, so `px = emu * scale / 12700`. The
@@ -3898,6 +3895,7 @@ fn build_inline_object_infos(
                     height_px: drawing.size.height,
                     kind: layout::paragraph::InlineObjectInfoKind::Image {
                         picture: layout::InlinePicture::Drawing(std::sync::Arc::new(drawing)),
+                        foot: layout::Point::default(),
                     },
                 }
             }
@@ -3921,18 +3919,15 @@ fn build_inline_object_infos(
                 /* Issue #69 — a `<wp:anchor>` image floats: the sentinel
                 reserves no width and the positioning spec rides to the
                 paginator (`layout::floats`) with EMUs already scaled to
-                layout px. `<wp:inline>` keeps the Phase 7 in-line box.
-                Issue #191 — of a turned picture, the line reserves the
-                bounding box of its frame (`<wp:effectExtent>`: "the
-                appropriate line height for inline objects"). */
+                layout px. `<wp:inline>` keeps the Phase 7 in-line box and
+                (issue #1276) the room its file says it needs. */
                 /* Issue #859 — a chart paints as a drawing of its own. */
                 let chart = chart_picture(kind, size, scale, fonts, sctx.charts);
                 let drawing = match chart {
                     Some(_) => None,
                     None => drawing_of(obj, *width_emu, *height_emu),
                 };
-                /* A drawing reserves its extent whatever it is turned by: its
-                shapes hold their own turn. */
+                /* The shapes of a drawing hold their own turn. */
                 let (size, framing) = drawing
                     .as_ref()
                     .map_or((size, *framing), |d| (d.size, Default::default()));
@@ -3951,10 +3946,18 @@ fn build_inline_object_infos(
                             wrap: float_wrap_from_anchor(anchor, scale),
                         },
                     ),
-                    None => (
-                        inline_picture_bounds(size, &framing),
-                        layout::paragraph::InlineObjectInfoKind::Image { picture },
-                    ),
+                    None => {
+                        let room = object_room::in_line(obj, size, scale);
+                        let picture = match room.is_the_frame(size) {
+                            true => picture,
+                            false => picture.with_frame(size),
+                        };
+                        let foot = room.foot;
+                        (
+                            room.size,
+                            layout::paragraph::InlineObjectInfoKind::Image { picture, foot },
+                        )
+                    }
                 };
                 layout::paragraph::InlineObjectInfo {
                     at: obj.at,
@@ -4010,8 +4013,8 @@ fn build_inline_object_infos(
                 },
             },
             /* Issue #83 — a text box rides the float path (an in-line
-            one pinned to its own glyph: character / line frames at zero
-            offset, no wrap). Its story is laid out after pagination
+            one stands on the baseline at its own glyph, `layout::floats`, and
+            nothing wraps around it). Its story is laid out after pagination
             (`attach_text_box_frames`), when the box's page is final. */
             engine::InlineKind::TextBox {
                 width_emu,
@@ -4054,15 +4057,28 @@ fn build_inline_object_infos(
                         layout::FloatWrap::default(),
                     ),
                 };
+                let size = layout::Size {
+                    width: engine::emu_to_pt(*width_emu) * scale,
+                    height: engine::emu_to_pt(*height_emu) * scale,
+                };
+                let (reserved, foot) = match obj.anchor {
+                    Some(_) => (size, layout::Point::default()),
+                    None => {
+                        let room = object_room::in_line(obj, size, scale);
+                        (room.size, room.foot)
+                    }
+                };
                 layout::paragraph::InlineObjectInfo {
                     at: obj.at,
-                    width_px: engine::emu_to_pt(*width_emu) * scale,
-                    height_px: engine::emu_to_pt(*height_emu) * scale,
+                    width_px: reserved.width,
+                    height_px: reserved.height,
                     kind: layout::paragraph::InlineObjectInfoKind::TextBox {
                         spec,
                         wrap,
                         text_box: Box::new(glyph),
                         drawing,
+                        size,
+                        foot,
                     },
                 }
             }
@@ -5772,24 +5788,30 @@ fn reshape_band_fields(
     relay: &mut field_layout::Relay<'_>,
 ) {
     for is_header in [true, false] {
-        reshape_band(page, is_header, sctx, relay);
+        let band = match is_header {
+            true => page.header.as_ref(),
+            false => page.footer.as_ref(),
+        };
+        let place = layout::BandPlace::on(page, is_header);
+        let Some(shown) = band.and_then(|band| band_with_values(band, &place, sctx, relay)) else {
+            continue;
+        };
+        match is_header {
+            true => page.header = Some(shown),
+            false => page.footer = Some(shown),
+        }
     }
 }
 
-/// [`reshape_band_fields`] of the header or of the footer.
-fn reshape_band(
-    page: &mut PageBox,
-    is_header: bool,
+/// `band`, whose fields know what they say on the page it stands on at
+/// `place`, with that in its lines. `None` when it shows it as it is.
+fn band_with_values(
+    band: &layout::HeaderFooterBox,
+    place: &layout::BandPlace,
     sctx: StyleContext,
     relay: &mut field_layout::Relay<'_>,
-) {
+) -> Option<layout::HeaderFooterBox> {
     let doc = &relay.live.stored;
-    let band = if is_header {
-        page.header.as_ref()
-    } else {
-        page.footer.as_ref()
-    };
-    let Some(band) = band else { return };
     let mut has_resolved = false;
     band.for_each_paragraph(&mut |p| {
         if p.fields.iter().any(|f| f.evaluated_text.is_some()) {
@@ -5797,19 +5819,14 @@ fn reshape_band(
         }
     });
     if !has_resolved {
-        return;
+        return None;
     }
-    let Some(rid) = band.source_rid.clone() else {
-        return;
+    let rid = band.source_rid.as_deref()?;
+    let table = match place.is_header {
+        true => &doc.headers,
+        false => &doc.footers,
     };
-    let table = if is_header {
-        &doc.headers
-    } else {
-        &doc.footers
-    };
-    let Some(source) = table.get(&rid) else {
-        return;
-    };
+    let source = table.get(rid)?;
     /* Pair source block j with band block j (the builder
     preserves order) and splice each resolved field, table cells
     included (issue #126). */
@@ -5817,25 +5834,20 @@ fn reshape_band(
     for (sb, bb) in spliced.iter_mut().zip(&band.blocks) {
         field_layout::splice_block_fields(sb, bb);
     }
-    if let Some(mut new_band) = build_header_footer_box(
+    let mut shown = build_header_footer_box(
         &spliced,
-        &layout::BandPlace::on(page, is_header),
+        place,
         relay.fonts,
         relay.cfg,
         relay.scale,
         sctx,
         relay.cache,
-        Some(&rid),
-    ) {
-        for ((fresh, placed), sb) in new_band.blocks.iter_mut().zip(&band.blocks).zip(source) {
-            field_layout::band_block_to_source(fresh, placed, sb);
-        }
-        if is_header {
-            page.header = Some(new_band);
-        } else {
-            page.footer = Some(new_band);
-        }
+        Some(rid),
+    )?;
+    for ((fresh, placed), sb) in shown.blocks.iter_mut().zip(&band.blocks).zip(source) {
+        field_layout::band_block_to_source(fresh, placed, sb);
     }
+    Some(shown)
 }
 
 /// Let the paragraphs of the body on `page` show the values of their fields
@@ -6029,7 +6041,7 @@ fn lay_out_header_footer_box(
         out = story_wrap::settle_blocks(out, cfg.line_height * scale, &page_of, &mut lay);
     }
     layout::HeaderFooterBox {
-        blocks: out,
+        blocks: out.into(),
         source_rid: source_rid.map(str::to_string),
     }
 }
@@ -6073,7 +6085,7 @@ fn lay_out_band_blocks(
                     content_width,
                     sctx,
                     cuts,
-                    cache,
+                    &mut cache.bands,
                 );
                 /* Phase 2 audit (gap D.1) — propagate field overlays so
                 the paginator can re-evaluate PAGE / NUMPAGES per page.
@@ -7808,7 +7820,8 @@ fn layout_paragraph_cached(
 /// footer beside `cuts`. Each page shows its own, with its number in it, and
 /// every pass over the pages asks for all of them, once for each round in which
 /// the text settles beside a logo. What depends on the place on the page is in
-/// the cuts, so they are part of the key. A band is never hyphenated.
+/// the cuts, so they are part of the key. A band is never hyphenated, so its
+/// paragraphs are kept apart from the body's ([`LayoutCache::bands`]).
 #[allow(clippy::too_many_arguments)]
 fn band_paragraph_cached(
     para: &engine::Paragraph,
@@ -7824,7 +7837,7 @@ fn band_paragraph_cached(
     let key = paragraph_layout_key(para, cfg, scale, max_width, sctx);
     let key = text_box_fit::keyed(key, para, fonts, cfg, scale, sctx);
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    ("band", key).hash(&mut h);
+    key.hash(&mut h);
     for &layout::WrapCutout { x0, x1, y0, y1 } in cuts {
         [x0, x1, y0, y1].map(f32::to_bits).hash(&mut h);
     }
@@ -9021,10 +9034,10 @@ fn collect_table_line_geom_at(
 /// Issue #44 — collect on-canvas rects for every inline image (and, since
 /// issue #856, drawing: no media key) in a paragraph box. Mirrors the
 /// display-list image math in `render::scene`
-/// exactly: the image's bottom edge sits flush with the line baseline,
-/// its height is the glyph's `inline_object_height` (the grown ascent),
-/// and its width is the reserved glyph advance — issue #191: of a turned
-/// picture that is the bounding box, and the rect is the frame centred in it.
+/// exactly: the rect is the unturned frame, where it stands in the room the
+/// line keeps for the object (`PositionedGlyph::picture_frame_at`, issues #191
+/// / #1276); with no room asked for past it, from the pen to the end of the
+/// advance and up from the baseline.
 /// Coordinates are absolute device px, matching `LineGeom` /
 /// `SelectionChanged.rects`. `column_x` is the left edge of the column the
 /// paragraph flows in: with the paragraph's top the corner a picture is
@@ -16349,7 +16362,7 @@ impl Engine {
         let mut page_content_tops = Vec::with_capacity(pages.len());
         let mut page_content_bottoms = Vec::with_capacity(pages.len());
         let mut top_acc = 0.0f32;
-        for page in pages {
+        for (i, (page, facts)) in pages.iter().zip(&snap.facts).enumerate() {
             page_tops.push(top_acc);
             page_heights.push(page.size.height);
             page_widths.push(page.size.width);
@@ -16362,8 +16375,14 @@ impl Engine {
             its margin pushes the body edge, so the zone gate covers the
             whole painted band; issue #872 — under an exact margin the
             text the band prints over stays the body's. */
-            page_content_tops.push(page.body_top());
-            page_content_bottoms.push(page.body_bottom());
+            let (top, bottom) = match self.page_ctxs.get(i) {
+                Some(Some(_)) => (page.body_top(), page.body_bottom()),
+                /* Nobody sees it: no reason to lay its header out (issue
+                #1379). It is painted, and this said again, when it shows. */
+                _ => facts.body,
+            };
+            page_content_tops.push(top);
+            page_content_bottoms.push(bottom);
             top_acc += page.size.height + gap;
         }
         let mut stats = RenderStats {
@@ -23727,7 +23746,8 @@ impl Engine {
             (`w14:paraId`, …): the fragment's synthesized root re-declares
             the source root's bindings (the #100 rule, as on the save
             path), or the save-side gate refuses the fragment. */
-            let fragment = source.clipboard_fragment(block_slice, notes);
+            let mut fragment = source.clipboard_fragment(block_slice, notes);
+            format_docx::chart_edit::bring_chart_files(source, &mut fragment);
             let fragment_doc = self.with_fitted_boxes(self.with_shown_look(fragment));
             let package = source.source_package.as_deref();
             format_docx::build_clipboard_fragment_docx(&fragment_doc, package, &from)
@@ -26414,11 +26434,7 @@ impl Engine {
                     run.faux_bold,
                     run.faux_italic,
                 );
-                if self
-                    .atlas
-                    .get_or_rasterize(&key, font, run.px_size)
-                    .is_some()
-                {
+                if self.atlas.get_or_rasterize(&key, font, run.px_size).is_ok() {
                     rasterized += 1;
                 }
             }
@@ -39903,6 +39919,10 @@ mod picture_replace_tests;
 /* Issue #1338 - a picture with a border in text that runs up or down. */
 #[cfg(test)]
 mod picture_turned_text_tests;
+
+/* Issues #945 / #1276 - the room an object takes in its line of text. */
+#[cfg(test)]
+mod object_room_tests;
 
 /* Issue #1097 - a photo stands the way it was held. */
 #[cfg(test)]

@@ -2586,8 +2586,8 @@ fn emit_paragraph_text(
 
     /* Issue #121 — inline images (and, issue #856, drawings), over the
     highlights and under the glyphs. Same rect as
-    `render/scene.rs::paint_paragraph`: the pen position, `x_advance` wide,
-    bottom edge flush with the LINE baseline, `inline_object_height` tall. */
+    `render/scene.rs::paint_paragraph`: where the frame stands in the room the
+    LINE keeps for it (`PositionedGlyph::picture_frame_at`, issue #1276). */
     for line in &para.lines {
         let line_x = para_x + line.origin.x;
         let baseline = para_y + line.origin.y + line.baseline;
@@ -5880,11 +5880,11 @@ mod tests {
             LayoutBlock::Table(_) => unreachable!(),
         };
         page.header = Some(layout::HeaderFooterBox {
-            blocks: vec![LayoutBlock::Paragraph(band_para.clone())],
+            blocks: vec![LayoutBlock::Paragraph(band_para.clone())].into(),
             source_rid: None,
         });
         page.footer = Some(layout::HeaderFooterBox {
-            blocks: vec![LayoutBlock::Paragraph(band_para)],
+            blocks: vec![LayoutBlock::Paragraph(band_para)].into(),
             source_rid: None,
         });
 
@@ -5936,7 +5936,7 @@ mod tests {
                 LayoutBlock::Table(_) => unreachable!(),
             };
             page.footer = Some(layout::HeaderFooterBox {
-                blocks: vec![LayoutBlock::Paragraph(para)],
+                blocks: vec![LayoutBlock::Paragraph(para)].into(),
                 source_rid: None,
             });
             page

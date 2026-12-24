@@ -319,7 +319,7 @@ fn a_letter_under_a_logo_costs_its_pages() {
 fn with_bands_counted(doc: &DocumentTree, cache: bool, times: usize) -> (Vec<PageBox>, usize) {
     let e = crate::tests::test_engine_with_doc(doc.clone());
     if !cache {
-        e.layout_cache.borrow_mut().paragraphs =
+        e.layout_cache.borrow_mut().bands =
             crate::paragraph_cache::ParagraphCache::with_limits(0, 1);
     }
     let mut last = (Vec::new(), 0);
@@ -385,6 +385,22 @@ fn headers_out_of_the_cache_are_the_ones_laid_out() {
         each_time > 60 && anew * 3 < each_time * 2,
         "{anew} of {each_time}"
     );
+}
+
+/// Issue #1383 — headers have a room of their own in the cache. However much
+/// they hold, one for each page, the text of the body stays.
+#[test]
+fn headers_do_not_push_the_text_out_of_the_cache() {
+    let header = paragraph("", &[LOGO.run(), words(6), field("PAGE")]);
+    let text = |n: usize| words(6).replace("a letter", &format!("letter {n}"));
+    let body: String = (0..60).map(|n| paragraph("", &[text(n)])).collect();
+    let e = open(&body, &header, "");
+    let pages = pages_of(&e).len();
+    let cache = e.layout_cache.borrow();
+    assert_eq!(cache.paragraphs.len(), 60, "the paragraphs of the body");
+    assert!(pages > 4 && cache.bands.len() > pages, "{pages} pages");
+    let all = cache.observed();
+    assert_eq!(all.paragraph_entries, 60 + cache.bands.len() as u64);
 }
 
 /// Issue #1383 — the same words, equally wide, in the header and in the body.

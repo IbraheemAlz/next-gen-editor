@@ -52,7 +52,11 @@ paths:
   XML shape caps run over every part the reader may walk (every `.xml` /
   `.rels` entry but custom XML data and `docProps/*` other than
   `core.xml` — the #353 main part can live anywhere), and depth inside a
-  table nested past the #111 cap is not counted (it is opaque bytes). Overflow is
+  table nested past the #111 cap is not counted (it is opaque bytes). A tag
+  holds at most 512 attributes (`MAX_XML_ATTRIBUTES`, issue #1393):
+  `attributes()` compares each name with all before it, so whoever reads a
+  part that is not measured (`parts/bound_data.rs`, a UTF-16 one in the
+  repair) asks `has_too_many_attributes` first. Overflow is
   `DocxError::PackageTooLarge` → `Event::Error { kind: PackageTooLarge }`
   (the shell's File-menu banner), never a trap.
 - **Well-formedness (issues #439 / #434).** quick-xml tolerates what it
@@ -757,7 +761,9 @@ paths:
   respells one the document already has. Never look a built-in up by its id
   alone: Word stores its names in English but not its ids (an Arabic Word's
   `Table Grid` is `a3`), so ask `DocumentTree::table_style_for` and
-  `builtin_table_style_of`. A table the editor inserts is
+  `builtin_table_style_of`. A table may name a built-in that its file does not
+  define, and shows without it: the definition we bring stands under a free id
+  then (`TableGrid1`, #1331), or that table would get its lines. A table the editor inserts is
   Word's: style `TableGrid`, `<w:tblLook>` 04A0, a `<w:tcW>` per cell, no
   direct borders.
   Word for the web's "Table Grid" (base borders + base pPr, no part) is
@@ -920,8 +926,11 @@ the writer replays:
   used). Issue #191 — an edited
   picture's `<w:drawing>` is PATCHED (`schema::drawing_patch`): only
   `<wp:extent>`, the picture's `<a:ext>`, the rotation's share of
-  `<wp:effectExtent>`, a relative `<wp14:sizeRelH>` / `V` the new size
-  replaces, and what was edited (position, wrap, crop, turn: `pictures.md`)
+  `<wp:effectExtent>` (`schema/effect_extent.rs`, the one reading of it for
+  writer and layout: past the box that lies on its side as the object does, so
+  0 for a quarter turn, as Word writes; a file of ours from before #1276 counts
+  from the extent until the next turn), a relative `<wp14:sizeRelH>` / `V` the
+  new size replaces, and what was edited (position, wrap, crop, turn: `pictures.md`)
   change, so alternative text, outline and effects keep their bytes; the patch
   is verified by the same re-scan, and a picture it cannot express regenerates
   from the typed fields, `framing` included. Harness: `tools/roundtrip` step 95

@@ -964,26 +964,18 @@ fn paint_line(
                 continue;
             }
             if let Some(picture) = &glyph.inline_picture {
-                /* It stands on the baseline (its bottom edge); its
-                `inline_object_height` extends upward, matching the
-                line's grown ascent. */
-                let x0 = (line_x as f64) + (pen as f64);
-                let y1 = baseline;
-                let y0 = y1 - (glyph.inline_object_height as f64);
-                let x1 = x0 + (glyph.x_advance as f64);
-                let rect = Rect::new(x0, y0, x1, y1);
+                /* Where in the room the line keeps for it: the glyph's
+                offsets (`PositionedGlyph::picture_frame_at`). */
+                let size = glyph.picture_size();
+                let x0 = (line_x as f64) + (pen as f64) + (glyph.x_offset as f64);
+                let y1 = baseline - (glyph.y_offset as f64);
+                let y0 = y1 - (size.height as f64);
+                let rect = Rect::new(x0, y0, x0 + (size.width as f64), y1);
                 match picture {
                     InlinePicture::Media(key) => {
                         push_picture(cmds, rect, key.clone(), &Default::default());
                     }
-                    /* Issue #191 — its own frame, centred in the box
-                    the line reserved. */
                     InlinePicture::Framed(p) => {
-                        let size = p.frame.size;
-                        let rect = Rect::from_center_size(
-                            rect.center(),
-                            (f64::from(size.width), f64::from(size.height)),
-                        );
                         let framing = &p.frame.framing;
                         match p.drawn.as_deref() {
                             Some(d) => paint_framed_drawing(d, rect, framing, units, cmds),

@@ -9,6 +9,7 @@
 //! part of its own with the id (`<ds:datastoreItem ds:itemID>`, ECMA-376 Part 1
 //! §22.5.2.1), whatever the files are called.
 
+use crate::opc::limits::{PackageLimits, has_too_many_attributes};
 use crate::opc::part_names::target_candidates;
 use crate::opc::relationships::{TargetMode, parse_relationships};
 use crate::opc::word_file::source_of;
@@ -68,6 +69,9 @@ fn item_id(xml: &[u8]) -> Option<String> {
     loop {
         match reader.read_event().ok()? {
             Event::Start(tag) | Event::Empty(tag) => {
+                if has_too_many_attributes(&tag) {
+                    return None;
+                }
                 let mut attrs = tag.attributes().flatten();
                 let id = attrs.find(|a| a.key.local_name().as_ref() == b"itemID")?;
                 return Some(id.unescape_value().ok()?.trim().to_uppercase());
@@ -215,6 +219,10 @@ fn follow(body: &[u8], place: &BoundPlace) -> Option<(Found, Option<Range<usize>
             Event::DocType(_) => return unusable(),
             Event::Start(_) | Event::Empty(_) if target.is_some() => return unusable(),
             Event::Start(ref tag) | Event::Empty(ref tag) => {
+                /* Issue #1393 — data are not measured when a file is opened. */
+                if depth == PackageLimits::DEFAULT.max_xml_depth || has_too_many_attributes(tag) {
+                    return unusable();
+                }
                 let empty = matches!(event, Event::Empty(_));
                 let (ns, _) = reader.resolve_element(tag.name());
                 let on_way = way.steps_on(depth, &ns, tag);

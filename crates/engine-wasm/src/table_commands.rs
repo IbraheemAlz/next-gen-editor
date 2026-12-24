@@ -150,10 +150,12 @@ fn tile(
     look: engine::TableLook,
 ) -> bridge::TableStyleTile {
     let n = bridge::TABLE_STYLE_TILE_SIZE;
+    let styled = doc.with_table_style(&id);
+    let named = styled.as_ref().and_then(|d| d.table_style_for(&id));
     let table = engine::Table {
         grid: vec![1000; n],
         props: engine::TableProperties {
-            table_style_id: Some(id.clone()),
+            table_style_id: Some(named.unwrap_or(&id).to_owned()),
             look: Some(look),
             ..Default::default()
         },
@@ -167,10 +169,7 @@ fn tile(
         .into(),
         ..Default::default()
     };
-    let format = match doc.with_table_style(&id) {
-        Some(styled) => styled.table_format(&table),
-        None => doc.table_format(&table),
-    };
+    let format = styled.as_ref().unwrap_or(doc).table_format(&table);
     let edge = |stroke: &Option<engine::BorderStroke>| {
         stroke
             .as_ref()

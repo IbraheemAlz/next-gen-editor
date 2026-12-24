@@ -86,36 +86,42 @@ const TRANSFORM: &str =
 const GROUP_TRANSFORM: &str = "<a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"1828800\" cy=\"914400\"/>\
      <a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"200\" cy=\"100\"/></a:xfrm>";
 
-/// A quarter turn reaches half the difference of the sides past the frame.
-const QUARTER_EFFECT: &str = "<wp:effectExtent l=\"0\" t=\"457200\" r=\"0\" b=\"457200\"/>";
+/// What Word is told a tilted 2 x 1 in object takes.
+const TILTED_EFFECT: &str =
+    "<wp:effectExtent l=\"106093\" t=\"395947\" r=\"106093\" b=\"395947\"/>";
 
 /// The acceptance of #1099: only the shape's own transform, and the room Word
-/// is told a turned object takes, change.
+/// is told a turned object takes, change. On its side it takes none (#1276).
 #[test]
 fn a_shape_is_turned_in_its_own_transform() {
     let (xml, doc) = package(&inline(&shape(TRANSFORM)));
     let quarter = turned(&doc, 90, false, false);
     let (new, again) = saved(&quarter);
-    let wanted = xml.replace("<a:xfrm>", "<a:xfrm rot=\"5400000\">").replace(
-        "cy=\"914400\"/><wp:docPr",
-        &format!("cy=\"914400\"/>{QUARTER_EFFECT}<wp:docPr"),
-    );
+    let wanted = xml.replace("<a:xfrm>", "<a:xfrm rot=\"5400000\">");
     assert_eq!(new, wanted);
     same(drawing(&again), drawing(&quarter));
 
-    /* Mirrored as well, then back: the file is as it was but for the room. */
-    let mirrored = turned(&again, 90, true, true);
+    /* Tilted and mirrored, then back: the file is as it was but for the room. */
+    let mirrored = turned(&again, 30, true, true);
     let (new, again) = saved(&mirrored);
-    let attrs = "rot=\"5400000\" flipH=\"1\" flipV=\"1\"";
-    assert_eq!(new, wanted.replace("rot=\"5400000\"", attrs));
+    let tilted = xml
+        .replace(
+            "<a:xfrm>",
+            "<a:xfrm rot=\"1800000\" flipH=\"1\" flipV=\"1\">",
+        )
+        .replace(
+            "cy=\"914400\"/><wp:docPr",
+            &format!("cy=\"914400\"/>{TILTED_EFFECT}<wp:docPr"),
+        );
+    assert_eq!(new, tilted);
     same(drawing(&again), drawing(&mirrored));
     let (new, again) = saved(&turned(&again, 0, false, false));
     let none = "<wp:effectExtent l=\"0\" t=\"0\" r=\"0\" b=\"0\"/>";
     assert_eq!(
         new,
-        wanted
-            .replace(" rot=\"5400000\"", "")
-            .replace(QUARTER_EFFECT, none)
+        tilted
+            .replace(" rot=\"1800000\" flipH=\"1\" flipV=\"1\"", "")
+            .replace(TILTED_EFFECT, none)
     );
     same(drawing(&again), drawing(&doc));
 }

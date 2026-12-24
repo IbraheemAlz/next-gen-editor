@@ -17,6 +17,7 @@ use crate::opc::rows::{EMPTY_RELS_XML, NewRel, add_relationships};
 use crate::parts::chart::parse_chart_xml;
 use crate::schema::family::{NsFamily, to_family};
 use engine::{DocumentTree, ImageBlob};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 pub(crate) const WORKBOOK_CONTENT_TYPE: &str =
@@ -42,6 +43,22 @@ pub(crate) fn rows_of(doc: &DocumentTree, chart: &str) -> Vec<(Relationship, Opt
         (r, entry.filter(|e| there(e)))
     };
     rows.into_iter().map(with_file).collect()
+}
+
+/// Give `piece`, cut out of `doc`, the files only the document has of the
+/// charts in it. The package it was read from has those of before an edit, and
+/// none of a chart that was put in here (issue #1396).
+pub fn bring_chart_files(doc: &DocumentTree, piece: &mut DocumentTree) {
+    let mut charts = BTreeSet::new();
+    piece.chart_parts(&mut charts);
+    for chart in &charts {
+        let led_to = rows_of(doc, chart).into_iter().filter_map(|(_, e)| e);
+        for entry in led_to.chain([rels_entry_name(chart)]) {
+            if let Some(blob) = doc.media.get(&entry) {
+                piece.media.insert(entry, blob.clone());
+            }
+        }
+    }
 }
 
 /// Where the numbers of a chart are written down.

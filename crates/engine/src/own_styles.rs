@@ -529,6 +529,7 @@ impl DocumentTree {
         self.named_character_styles()
             .into_iter()
             .for_each(&mut take);
+        self.named_table_styles().into_iter().for_each(&mut take);
         for id in self.ids_in_source() {
             take(&id);
         }

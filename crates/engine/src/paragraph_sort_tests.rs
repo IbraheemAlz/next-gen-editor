@@ -22,6 +22,7 @@ fn run(from: u32, to: u32) -> ParagraphRun {
         container: Vec::new(),
         from,
         to,
+        accepted: false,
     }
 }
 

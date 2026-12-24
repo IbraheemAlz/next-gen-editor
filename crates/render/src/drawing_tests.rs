@@ -154,7 +154,10 @@ fn an_inline_drawing_stands_where_a_picture_would() {
         at: 2,
         width_px: 40.0,
         height_px: 30.0,
-        kind: InlineObjectInfoKind::Image { picture },
+        kind: InlineObjectInfoKind::Image {
+            picture,
+            foot: Default::default(),
+        },
     };
     let yellow = Some([255, 255, 0, 255]);
     let picture = page(

@@ -241,22 +241,6 @@ pub(crate) fn show_values(
     shapes: &ShapeContext<'_>,
     of_bands: &ShapeContext<'_>,
 ) {
-    fn again(drawing: &mut Arc<DrawingBox>, shapes: &ShapeContext<'_>) {
-        if let Some(live) = drawing.live.clone() {
-            let (width, height) = (live.width_emu, live.height_emu);
-            let mut drawn = shapes.drawing(&live.drawing, width, height);
-            drawn.live = Some(live);
-            *drawing = Arc::new(drawn);
-        }
-    }
-    fn in_text(p: &mut layout::ParagraphBox, shapes: &ShapeContext<'_>) {
-        let runs = p.lines.iter_mut().flat_map(|line| &mut line.runs);
-        for glyph in runs.flat_map(|run| &mut run.glyphs) {
-            if let Some(layout::InlinePicture::Drawing(drawing)) = &mut glyph.inline_picture {
-                again(drawing, shapes);
-            }
-        }
-    }
     fn beside(float: &mut layout::FloatBox, shapes: &ShapeContext<'_>) {
         if let Some(drawing) = &mut float.drawing {
             again(drawing, shapes);
@@ -274,9 +258,8 @@ pub(crate) fn show_values(
     for notes in [&mut page.footnotes, &mut page.endnotes] {
         notes.for_each_paragraph_mut(&mut text);
     }
-    let mut text = |p: &mut layout::ParagraphBox| in_text(p, of_bands);
     for band in [&mut page.header, &mut page.footer].into_iter().flatten() {
-        band.for_each_paragraph_mut(&mut text);
+        show_values_in_band(band, of_bands);
     }
     for float in &mut page.floats {
         let shapes = match float.anchor {
@@ -284,6 +267,29 @@ pub(crate) fn show_values(
             _ => of_bands,
         };
         beside(float, shapes);
+    }
+}
+
+/// [`show_values`] of a header or a footer alone: of what stands in its text.
+pub(crate) fn show_values_in_band(band: &mut layout::HeaderFooterBox, shapes: &ShapeContext<'_>) {
+    band.for_each_paragraph_mut(&mut |p| in_text(p, shapes));
+}
+
+fn in_text(p: &mut layout::ParagraphBox, shapes: &ShapeContext<'_>) {
+    let runs = p.lines.iter_mut().flat_map(|line| &mut line.runs);
+    for glyph in runs.flat_map(|run| &mut run.glyphs) {
+        if let Some(layout::InlinePicture::Drawing(drawing)) = &mut glyph.inline_picture {
+            again(drawing, shapes);
+        }
+    }
+}
+
+fn again(drawing: &mut Arc<DrawingBox>, shapes: &ShapeContext<'_>) {
+    if let Some(live) = drawing.live.clone() {
+        let (width, height) = (live.width_emu, live.height_emu);
+        let mut drawn = shapes.drawing(&live.drawing, width, height);
+        drawn.live = Some(live);
+        *drawing = Arc::new(drawn);
     }
 }
 

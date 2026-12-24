@@ -1715,6 +1715,7 @@ version = "0.5.0-beta.3"
 dependencies = [
  "icu_properties",
  "icu_segmenter",
+ "png",
  "rustybuzz",
  "swash",
  "thiserror 1.0.69",

@@ -40,7 +40,7 @@
 //! documents, recovery — [`LayoutCache::clear`]).
 
 use super::*;
-use crate::paragraph_cache::{ParagraphCache, paragraph_box_bytes};
+use crate::paragraph_cache::{PARAGRAPH_CACHE_MAX_ENTRIES, ParagraphCache, paragraph_box_bytes};
 use crate::shown_rows::layout_table_box_uncached;
 use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
@@ -50,6 +50,9 @@ const TABLE_CACHE_BUDGET_BYTES: usize = 32 << 20;
 /// A box estimated larger than this is laid out every paint, uncached
 /// (it would evict most of the cache to make room for itself).
 const TABLE_CACHE_MAX_ENTRY_BYTES: usize = TABLE_CACHE_BUDGET_BYTES / 8;
+/// Estimated bytes of the header and footer paragraphs kept, beside those of
+/// the body.
+const BAND_CACHE_BUDGET_BYTES: usize = 32 << 20;
 /// Entry cap of the box cache, on top of the byte budget.
 const TABLE_CACHE_MAX_BOXES: usize = 4096;
 /// Entry cap of the intrinsic-width cache (a few dozen bytes each).
@@ -66,6 +69,10 @@ const TABLE_CACHE_MAX_INTRINSIC: usize = 16384;
 /// picture on the page is a field missing from a key.
 pub(crate) struct LayoutCache {
     pub(crate) paragraphs: ParagraphCache,
+    /// Issue #1383 — the paragraphs of headers and footers, one for each page
+    /// where a page number is in them. They have a room of their own: a large
+    /// emblem beside the number must not push the text of the body out.
+    pub(crate) bands: ParagraphCache,
     pub(crate) tables: TableCache,
     /// Issue #236 — the note numbers the last pages showed: the first guess of
     /// the next layout, which checks it, so [`Self::clear`] may leave it.
@@ -76,6 +83,10 @@ impl LayoutCache {
     pub(crate) fn new() -> Self {
         Self {
             paragraphs: ParagraphCache::new(),
+            bands: ParagraphCache::with_limits(
+                BAND_CACHE_BUDGET_BYTES,
+                PARAGRAPH_CACHE_MAX_ENTRIES,
+            ),
             tables: TableCache::new(),
             note_numbers: None,
         }
@@ -85,6 +96,7 @@ impl LayoutCache {
     /// counters keep running).
     pub(crate) fn clear(&mut self) {
         self.paragraphs.clear();
+        self.bands.clear();
         self.tables.clear();
     }
 
@@ -92,13 +104,13 @@ impl LayoutCache {
     /// `EngineStats`. Not `stats()`: that name already reaches the
     /// paragraph cache through `Deref`.
     pub(crate) fn observed(&self) -> LayoutCacheObserved {
-        let paragraph = self.paragraphs.stats();
+        let (body, bands) = (self.paragraphs.stats(), self.bands.stats());
         let table = self.tables.stats();
         LayoutCacheObserved {
-            paragraph_bytes: self.paragraphs.bytes() as u64,
-            paragraph_entries: self.paragraphs.len() as u64,
-            paragraph_hits: paragraph.hits,
-            paragraph_misses: paragraph.misses,
+            paragraph_bytes: (self.paragraphs.bytes() + self.bands.bytes()) as u64,
+            paragraph_entries: (self.paragraphs.len() + self.bands.len()) as u64,
+            paragraph_hits: body.hits + bands.hits,
+            paragraph_misses: body.misses + bands.misses,
             table_bytes: self.tables.bytes as u64,
             table_entries: self.tables.boxes.len() as u64,
             table_hits: table.hits,

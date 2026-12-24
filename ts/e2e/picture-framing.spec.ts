@@ -236,10 +236,8 @@ test('a picture on its side is resized by the handle that pulls the way it stand
     expect(Math.abs(top(after) - top(before))).toBeLessThan(2);
 
     const saved = drawings(await saveXml(page));
-    /* The bounding box's share of `effectExtent` follows the new width. */
-    const spill = (after.width_emu - FRAME.h) / 2;
+    /* Its box in the line lies on its side as it does, so nothing of it reaches
+       past that and it asks for no room there (issue #1276), as in Word. */
     expect(saved[2]).toContain('<a:xfrm rot="5400000">');
-    expect(saved[2]).toMatch(/<wp:effectExtent l="0" t="(\d+)" r="0" b="\1"\/>/);
-    const t = Number(/<wp:effectExtent l="0" t="(\d+)"/.exec(saved[2]!)![1]);
-    expect(Math.abs(t - spill)).toBeLessThanOrEqual(1);
+    expect(saved[2]).toContain('<wp:effectExtent l="0" t="0" r="0" b="0"/>');
 });

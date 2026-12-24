@@ -274,8 +274,10 @@ pub(super) struct Tally {
     pub(super) fresh_pages: usize,
     pub(super) lost: usize,
     pub(super) other_total: usize,
-    /// Those that put a header or footer on the pages of the last one.
+    /// Those that put a header or footer on the pages of the last one, and how
+    /// many of them were read on one.
     pub(super) bands: usize,
+    pub(super) shaped_bands: usize,
 }
 
 #[cfg(test)]
@@ -289,6 +291,7 @@ impl Tally {
         lost: 0,
         other_total: 0,
         bands: 0,
+        shaped_bands: 0,
     };
 
     fn count(f: impl FnOnce(&mut Self)) {

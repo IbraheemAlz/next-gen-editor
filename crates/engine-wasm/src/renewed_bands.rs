@@ -5,9 +5,81 @@
 //! where they are: then the pages of the last layout get the new part, each
 //! with its own number in it, and so does every point from which the flow goes
 //! on. Where the text has to give way, nothing is reused.
+//!
+//! A number is another text on every page, which costs a line to shape. So a
+//! page gets the part with what to do about its fields, and that is done when
+//! somebody reads it ([`layout::BandBlocks`], issue #1379): of a hundred pages
+//! the ones on the screen.
 
 use super::*;
-use layout::{BandPlace, HeaderBands, HeaderFooterBox, band_frame_page};
+use crate::live_fields::LiveDoc;
+use layout::{BandBlocks, BandPlace, HeaderBands, HeaderFooterBox, LayoutBlock, band_frame_page};
+use std::sync::{Mutex, PoisonError};
+
+/// What a part is laid out with on a page, for as long as one may be read.
+struct OnPages {
+    doc: DocumentTree,
+    live: LiveDoc,
+    markers: HashMap<engine::NoteAnchor, String>,
+    fonts: FontStack,
+    cfg: RenderConfig,
+    scale: f32,
+    /// What a field can ask, without the page.
+    env: engine::FieldEnv,
+    /// What of them is the same on every page.
+    cache: Mutex<LayoutCache>,
+}
+
+impl OnPages {
+    fn of(engine: &Engine, inputs: &Inputs) -> Self {
+        Self {
+            doc: inputs.doc.clone(),
+            live: inputs.live.clone(),
+            markers: inputs.markers.clone(),
+            fonts: engine.font_stack(&inputs.cfg.font_id),
+            cfg: inputs.cfg.clone(),
+            scale: f32::from_bits(inputs.scale),
+            env: engine.field_env(),
+            cache: Mutex::new(LayoutCache::new()),
+        }
+    }
+
+    /// The blocks of `band` at `place`, on the page `env` speaks of.
+    fn lay_out(
+        &self,
+        band: &HeaderFooterBox,
+        place: &BandPlace,
+        env: &engine::FieldEnv,
+    ) -> Vec<LayoutBlock> {
+        #[cfg(test)]
+        Tally::count(|t| t.shaped_bands += 1);
+        let mut band = band.clone();
+        band.evaluate_fields(env);
+        let sctx = StyleContext::of(&self.doc).with_note_markers(&self.markers);
+        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut relay = field_layout::Relay {
+            fonts: &self.fonts,
+            cfg: &self.cfg,
+            scale: self.scale,
+            cache: &mut cache,
+            live: &self.live,
+            note: None,
+            wanted: Vec::new(),
+        };
+        without_layout_notes(|| {
+            let mut shown = band_with_values(&band, place, sctx, &mut relay).unwrap_or(band);
+            let shapes = shape_layout::ShapeContext {
+                fonts: &self.fonts,
+                cfg: &self.cfg,
+                scale: self.scale,
+                sctx,
+                fields: Some(env),
+            };
+            shape_layout::show_values_in_band(&mut shown, &shapes);
+            shown.blocks.into_vec()
+        })
+    }
+}
 
 /// The parts whose text changed, each laid out once for the pages of a
 /// geometry.
@@ -18,8 +90,13 @@ struct NewBands<'a> {
     was: DocumentTree,
     /// The headers (`true`) and footers, by relationship id.
     parts: Vec<(bool, String)>,
-    fonts: FontStack,
-    made: Vec<(PaginatorGeometry, bool, String, Option<HeaderFooterBox>)>,
+    on_pages: Arc<OnPages>,
+    made: Vec<(
+        PaginatorGeometry,
+        bool,
+        String,
+        Option<Arc<HeaderFooterBox>>,
+    )>,
 }
 
 /// The geometry `page` was laid out with: an even page has its margins the
@@ -37,7 +114,7 @@ fn geometry_of(page: &PageBox, mirrored: bool) -> PaginatorGeometry {
 
 impl NewBands<'_> {
     fn scale(&self) -> f32 {
-        f32::from_bits(self.inputs.scale)
+        self.on_pages.scale
     }
 
     fn mirrored(&self) -> bool {
@@ -61,7 +138,7 @@ impl NewBands<'_> {
         on: &PaginatorGeometry,
         header: bool,
         rid: &str,
-    ) -> Option<&Option<HeaderFooterBox>> {
+    ) -> Option<Option<Arc<HeaderFooterBox>>> {
         let known = |(g, h, r, _): &(_, bool, String, _)| g == on && *h == header && r == rid;
         let at = match self.made.iter().position(known) {
             Some(at) => at,
@@ -76,7 +153,7 @@ impl NewBands<'_> {
                         (header, rid),
                         on,
                         edited,
-                        &self.fonts,
+                        &self.on_pages.fonts,
                         &self.inputs.cfg,
                         self.scale(),
                         sctx,
@@ -87,11 +164,12 @@ impl NewBands<'_> {
                 if !self.leaves_the_text(on, header, &was, &now) {
                     return None;
                 }
-                self.made.push((*on, header, rid.to_string(), now));
+                self.made
+                    .push((*on, header, rid.to_string(), now.map(Arc::new)));
                 self.made.len() - 1
             }
         };
-        Some(&self.made[at].3)
+        Some(self.made[at].3.clone())
     }
 
     /// Whether the text has as much room with `now` as with `was`, and the
@@ -114,7 +192,7 @@ impl NewBands<'_> {
                 margins: on.margins.for_page(page_number, self.mirrored()),
                 ..band_place(on, header, self.scale())
             };
-            let blocks = band.as_ref().map(|b| b.blocks.clone());
+            let blocks = band.as_ref().map(|b| b.blocks.to_vec());
             band_frame_page(blocks.unwrap_or_default(), &place).floats
         };
         let stay = |page_number| {
@@ -153,8 +231,12 @@ impl NewBands<'_> {
                 let band = if header { &page.header } else { &page.footer };
                 if let Some(rid) = self.part_of(header, band) {
                     let on = geometry_of(page, self.mirrored());
-                    let band = self.on(&on, header, &rid)?.clone();
-                    self.show(page, header, band, pass.total);
+                    let band = self.on(&on, header, &rid)?;
+                    let band = band.map(|band| self.shown(page, header, band, pass.total));
+                    match header {
+                        true => page.header = band,
+                        false => page.footer = band,
+                    }
                     shows_one = true;
                 }
             }
@@ -191,35 +273,24 @@ impl NewBands<'_> {
     /// `band` on `page`, of `total`, with the values of its fields there. What
     /// it asks of the pages around for the first time is said behind the flow
     /// ([`Reuse::retitle`]).
-    fn show(
+    fn shown(
         &self,
-        page: &mut PageBox,
+        page: &PageBox,
         header: bool,
-        mut band: Option<HeaderFooterBox>,
+        band: Arc<HeaderFooterBox>,
         total: usize,
-    ) {
+    ) -> HeaderFooterBox {
+        let place = BandPlace::on(page, header);
         let number = page.decor.number.clone().map(|s| (page.page_number, s));
-        let env = self.engine.field_env();
-        let env = env.with_page(number, Some(total as u32));
-        if let Some(band) = &mut band {
-            band.evaluate_fields(&env.with_texts(page.decor.texts.clone()));
+        let texts = page.decor.texts.clone();
+        let on_pages = Arc::clone(&self.on_pages);
+        HeaderFooterBox {
+            source_rid: band.source_rid.clone(),
+            blocks: BandBlocks::later(move || {
+                let env = on_pages.env.with_page(number.clone(), Some(total as u32));
+                on_pages.lay_out(&band, &place, &env.with_texts(texts.clone()))
+            }),
         }
-        match header {
-            true => page.header = band,
-            false => page.footer = band,
-        }
-        let sctx = StyleContext::of(&self.inputs.doc).with_note_markers(&self.inputs.markers);
-        let mut cache = self.engine.layout_cache.borrow_mut();
-        let mut relay = field_layout::Relay {
-            fonts: &self.fonts,
-            cfg: &self.inputs.cfg,
-            scale: self.scale(),
-            cache: &mut cache,
-            live: &self.inputs.live,
-            note: None,
-            wanted: Vec::new(),
-        };
-        reshape_band(page, header, sctx, &mut relay);
     }
 
     /// The bands of a section with the parts that changed.
@@ -232,7 +303,7 @@ impl NewBands<'_> {
         let mut now = (**bands).clone();
         for band in [&mut now.default, &mut now.first, &mut now.even] {
             if let Some(rid) = self.part_of(header, band) {
-                *band = self.on(on, header, &rid)?.clone();
+                *band = self.on(on, header, &rid)?.map(Arc::unwrap_or_clone);
             }
         }
         Some(Arc::new(now))
@@ -259,7 +330,7 @@ impl Engine {
             inputs: &reuse.inputs,
             was,
             parts,
-            fonts: self.font_stack(&reuse.inputs.cfg.font_id),
+            on_pages: Arc::new(OnPages::of(self, &reuse.inputs)),
             made: Vec::new(),
         };
         let _ = drain_layout_notes();

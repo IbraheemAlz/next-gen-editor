@@ -145,18 +145,23 @@ fn a_turn_and_a_mirror_change_the_transform_and_the_effect_extent() {
             r#"l="0" t="0" r="19050" b="0""#
         )
     );
-    /* On its other side: the same box, so the extent does not move. */
+    /* On its other side: the turn needs no room there either (issue #1276),
+    so what this file counted for the old one goes. */
     frame(&mut obj, |f| {
         (f.rotation, f.flip_h, f.flip_v) = (16_200_000, true, false);
     });
     assert_eq!(
         patched(&obj, &src),
         src.replace(r#"rot="5400000""#, r#"rot="16200000""#)
+            .replace(
+                r#"l="0" t="457200" r="19050" b="438150""#,
+                r#"l="0" t="0" r="19050" b="0""#
+            )
     );
 }
 
-/// Word leaves the effect extent of a floating picture at 0 when the picture
-/// lies on its side. The next turn says what it needs.
+/// Word leaves the effect extent at 0 when the picture lies on its side. The
+/// next turn says what it needs.
 #[test]
 fn a_new_turn_does_not_inherit_a_missing_effect_extent() {
     let zero = r#"<wp:effectExtent l="0" t="0" r="0" b="0"/>"#;

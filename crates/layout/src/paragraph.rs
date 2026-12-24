@@ -59,11 +59,16 @@ pub struct InlineObjectInfo {
 /// space for. The self-mark heading a note body has no anchor.
 #[derive(Debug, Clone)]
 pub enum InlineObjectInfoKind {
-    /// An in-line picture or (issue #856) drawing. Issue #191 — of a
-    /// cropped, turned or mirrored picture the owning `width_px` /
-    /// `height_px` are what the line reserves for it: the bounding box of
-    /// the turned frame the picture carries.
-    Image { picture: crate::InlinePicture },
+    /// An in-line picture or (issue #856) drawing. Issues #945 / #1276 — the
+    /// owning `width_px` / `height_px` are the room the line keeps for it:
+    /// its box (that of an object on its side lies on its side too) and what
+    /// its file says it takes past that.
+    Image {
+        picture: crate::InlinePicture,
+        /// Where it stands in that room: the lower left corner of its
+        /// unturned frame, from the pen to the right and from the baseline up.
+        foot: crate::boxes::Point,
+    },
     NoteMarker {
         text: String,
         anchor: Option<engine::NoteAnchor>,
@@ -102,6 +107,10 @@ pub enum InlineObjectInfoKind {
         /// Issue #856 — the shape's own geometry when it is no plain
         /// rectangle (an ellipse, a rounded rectangle, a turned box).
         drawing: Option<std::sync::Arc<crate::DrawingBox>>,
+        /// Its own size, and of one in line with the text where it stands in
+        /// the room the line keeps, as in [`Self::Image`].
+        size: crate::boxes::Size,
+        foot: crate::boxes::Point,
     },
     /// Issue #357 — a `<w:sym>`: the sentinel shapes as `text` (the
     /// symbol's Unicode equivalent, `engine::run_content::symbol_char`)
@@ -2411,7 +2420,7 @@ fn line_runs(
                     (inline or floating) override the glyph. */
                     let info = sentinel_object(cfg.inline_objects, abs_cluster);
                     let (picture, float) = match info.map(|i| &i.kind) {
-                        Some(InlineObjectInfoKind::Image { picture }) => {
+                        Some(InlineObjectInfoKind::Image { picture, .. }) => {
                             (Some(picture.clone()), None)
                         }
                         /* Issue #69 — a floating object's sentinel: the
@@ -2442,12 +2451,14 @@ fn line_runs(
                             wrap,
                             text_box,
                             drawing,
+                            size,
+                            ..
                         }) => (
                             None,
                             Some(Box::new(crate::boxes::FloatGlyph {
                                 rel_id: String::new(),
-                                width: info.map_or(0.0, |i| i.width_px),
-                                height: info.map_or(0.0, |i| i.height_px),
+                                width: size.width,
+                                height: size.height,
                                 framing: engine::ImageFraming::default(),
                                 spec: *spec,
                                 wrap: wrap.clone(),
@@ -2460,13 +2471,20 @@ fn line_runs(
                     /* `is_float` ⇒ the glyph reserves nothing; an in-line
                     text box is a float that still reserves its box. */
                     let is_float = info.is_some_and(|i| is_floating(&i.kind));
+                    let (x_offset, y_offset) = match info.map(|i| &i.kind) {
+                        Some(
+                            InlineObjectInfoKind::Image { foot, .. }
+                            | InlineObjectInfoKind::TextBox { foot, .. },
+                        ) => (foot.x, foot.y),
+                        _ => (g.x_offset, g.y_offset),
+                    };
                     PositionedGlyph {
                         id: g.glyph_id as u16,
                         cluster: cluster_src,
                         x_advance: text_glyph_advance(info, g.x_advance),
                         y_advance: g.y_advance,
-                        x_offset: g.x_offset,
-                        y_offset: g.y_offset,
+                        x_offset,
+                        y_offset,
                         synthetic: false,
                         inline_picture: picture,
                         inline_footnote_marker: None,

@@ -768,6 +768,28 @@ fn pages_with_notes() -> DocumentTree {
     e.undo.current().clone()
 }
 
+/// From here on the changes are tracked, and the page shows them as Word does
+/// when it opens: it is another document then, made anew for every edit (issue
+/// #1148).
+fn review() -> [Command; 3] {
+    [
+        Command::ToggleTrackChanges { enabled: true },
+        type_text("x"),
+        Command::SetMarkupView {
+            view: MarkupView::SimpleMarkup,
+        },
+    ]
+}
+
+/// What the page shows, a review view as well, is laid out down to its end.
+fn lay_out_the_page(e: &mut Engine) {
+    e.in_view(|e| {
+        let target = e.band_target();
+        e.ensure_layout_snapshot(e.scale(), true, target)
+            .expect("a layout");
+    });
+}
+
 /// Issue #1337 — a letter in a note costs the pages of the note, and the
 /// screen reader the one paragraph that refers to it.
 #[test]
@@ -775,18 +797,21 @@ fn a_letter_in_a_note_lays_out_its_own_pages() {
     let doc = pages_with_notes();
     let notes = notes_of(&doc);
     assert_eq!(notes.len(), 3);
-    for note in notes {
+    let plain = notes.iter().map(|&note| (note, false));
+    for (note, reviewed) in plain.chain([(notes[0], true), (notes[2], true)]) {
         let mut e = test_engine_with_doc(doc.clone());
         e.lazy_layout.min_target_y = 1.0e9;
         let lay = |e: &mut Engine| {
-            let target = e.band_target();
-            e.ensure_layout_snapshot(e.scale(), true, target)
-                .expect("a layout");
+            lay_out_the_page(e);
             e.build_a11y_delta();
             tally()
         };
         lay(&mut e);
         assert!(enter_note(&mut e, note));
+        for cmd in review().into_iter().filter(|_| reviewed) {
+            let evt = block_on(e.apply(cmd));
+            assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
+        }
         for cmd in [type_text("a"), type_text("b"), Command::Undo] {
             let before = lay(&mut e);
             let evt = block_on(e.apply(cmd.clone()));
@@ -794,13 +819,14 @@ fn a_letter_in_a_note_lays_out_its_own_pages() {
             let after = lay(&mut e);
             let pages = after.pages - before.pages;
             let fresh = after.fresh_pages - before.fresh_pages;
-            assert_eq!(after.lost, 0, "{note:?} {cmd:?}");
+            let what = format!("{note:?} {cmd:?}, reviewed: {reviewed}");
+            assert_eq!(after.lost, 0, "{what}");
             assert!(
                 pages > 40 && (1..=3).contains(&fresh),
-                "{note:?} {cmd:?}: {fresh} of {pages}"
+                "{what}: {fresh} of {pages}"
             );
             let read = e.a11y_cache.as_ref().expect("a mirror").read;
-            assert_eq!(read, 1, "{note:?} {cmd:?}: blocks read");
+            assert_eq!(read, 1, "{what}: blocks read");
         }
     }
 }
@@ -868,20 +894,29 @@ fn pages_with_an_edited_header_are_laid_out_as_in_full() {
 
 /// Issue #1337 — a letter in a header is put on the pages that show it, and
 /// none of them is laid out for it; the screen reader reads the header alone.
+/// Not either where it takes room from their text, as long as that is the same.
+/// Issue #1379 — the number of a page is written into it for the ones that
+/// somebody looks at.
 #[test]
 fn a_letter_in_a_header_lays_out_no_page_that_shows_it() {
-    for area in [HeaderFooterArea::Header, HeaderFooterArea::Footer] {
+    use HeaderFooterArea::{Footer, Header};
+    for (area, lines, reviewed) in [
+        (Header, 1, false),
+        (Footer, 1, false),
+        (Header, 7, false),
+        (Header, 1, true),
+    ] {
         let mut e = test_engine_with_doc(pages_with_notes());
         e.lazy_layout.min_target_y = 1.0e9;
         let mut apply = |cmd| {
             let evt = block_on(e.apply(cmd));
             assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
-            let target = e.band_target();
-            e.ensure_layout_snapshot(e.scale(), true, target)
-                .expect("a layout");
+            lay_out_the_page(&mut e);
             e.build_a11y_delta();
+            let shaped = tally().shaped_bands;
             let read = e.a11y_cache.as_ref().expect("a mirror").read;
             let mut texts = Vec::new();
+            let mut high = true;
             for page in &e.layout_snapshot.borrow().as_ref().expect("pages").pages {
                 let band = match area {
                     HeaderFooterArea::Header => &page.header,
@@ -896,35 +931,45 @@ fn a_letter_in_a_header_lays_out_no_page_that_shows_it() {
                 };
                 band.iter().for_each(|b| b.for_each_paragraph(&mut add));
                 texts.push(text);
+                let height = band.as_ref().map_or(0.0, |b| b.content_height());
+                high &= height > page.margins.top - page.header_offset;
             }
-            (tally(), read, texts)
+            (shaped, tally(), read, texts, high)
         };
-        for cmd in [
-            Command::EnterHeaderFooter {
-                page: 0,
-                area,
-                slot: None,
-            },
-            Command::InsertField {
-                at: None,
-                kind: bridge::FieldKind::Page,
-            },
-            type_text(" of "),
-        ] {
-            apply(cmd);
-        }
-        let (mut before, ..) = apply(Command::InsertField {
-            at: None,
-            kind: bridge::FieldKind::NumPages,
+        apply(Command::EnterHeaderFooter {
+            page: 0,
+            area,
+            slot: None,
         });
+        let field = |kind| Command::InsertField { at: None, kind };
+        let line = [type_text("a line"), Command::SplitParagraph { at: None }];
+        let mut before = tally();
+        for cmd in (1..lines)
+            .flat_map(|_| line.clone())
+            .chain([
+                field(bridge::FieldKind::Page),
+                type_text(" of "),
+                field(bridge::FieldKind::NumPages),
+            ])
+            .chain(review().into_iter().filter(|_| reviewed))
+        {
+            (_, before, ..) = apply(cmd);
+        }
         for cmd in [type_text("a"), type_text("b"), Command::Undo, Command::Redo] {
-            let what = format!("{area:?} {cmd:?}");
-            let (after, read, texts) = apply(cmd);
+            let what = format!("{area:?} of {lines}, reviewed: {reviewed}, {cmd:?}");
+            let (shaped, after, read, texts, high) = apply(cmd);
+            assert_eq!(high, lines > 1, "{what}");
             let fresh = after.fresh_pages - before.fresh_pages;
             let pages = after.pages - before.pages;
             assert_eq!((after.lost, after.bands), (0, before.bands + 1), "{what}");
-            assert!(pages > 40 && fresh <= 2, "{what}: {fresh} of {pages}");
+            assert!(pages > 40 && fresh <= 3, "{what}: {fresh} of {pages}");
             assert_eq!(read, 1, "{what}: blocks read");
+            let first = shaped - before.shaped_bands;
+            let then = after.shaped_bands - shaped;
+            /* The bar beside a changed line is on every page. */
+            assert!(reviewed || first <= 4, "{what}: {first} of {pages} shaped");
+            assert!(first + then <= pages, "{what}: {first} and {then} shaped");
+            assert!(first + then + fresh >= pages, "{what}: {then} read");
             for (i, text) in texts.iter().enumerate() {
                 assert_eq!(*text, format!("{}/{pages}/", i + 1), "{what}");
             }

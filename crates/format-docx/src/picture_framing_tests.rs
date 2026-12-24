@@ -202,7 +202,6 @@ fn a_regenerated_picture_spells_its_framing() {
         "<a:srcRect l=\"-25000\" t=\"-25000\" r=\"-25000\" b=\"-25000\"/>",
         "<a:xfrm rot=\"5400000\"><a:off",
         "<a:xfrm rot=\"1800000\" flipH=\"1\"><a:off",
-        "<wp:effectExtent l=\"0\" t=\"457200\" r=\"0\" b=\"457200\"/>",
         "<wp:effectExtent l=\"106093\" t=\"395947\" r=\"106093\" b=\"395947\"/>",
     ] {
         assert_eq!(xml.matches(want).count(), 1, "{want}: {xml}");
@@ -211,6 +210,12 @@ fn a_regenerated_picture_spells_its_framing() {
         xml.matches("<a:srcRect").count(),
         2,
         "a whole picture has none"
+    );
+    let none = "<wp:effectExtent l=\"0\" t=\"0\" r=\"0\" b=\"0\"/>";
+    assert_eq!(
+        xml.matches(none).count(),
+        4,
+        "nor does a quarter turn: {xml}"
     );
     let back = read_docx(&saved).expect("reread").document;
     for (i, want) in expected().into_iter().enumerate() {

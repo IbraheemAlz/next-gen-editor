@@ -234,8 +234,10 @@ fn layout_reserves_the_turned_frame() {
 }
 
 /// Pinned geometry of `framed_pictures_docx`: every line and float, and each
-/// framed picture's size, crop, rotation and mirror.
-const FRAMED_PICTURES_FINGERPRINT: &str = "0xafd78309ab9cc723";
+/// framed picture's size, crop, rotation and mirror. Issue #1276 — the glyph of
+/// the picture on its side says itself where the frame stands in its box, which
+/// is where it stood; was `0xafd78309ab9cc723`.
+const FRAMED_PICTURES_FINGERPRINT: &str = "0xf72a5b46b3298af8";
 
 /// Issue #767 - a line is broken by the width a picture COVERS: in a 2.5 in
 /// column the 2 x 1 in frame lying on its side (1 in wide) stays beside its
@@ -361,7 +363,14 @@ fn resize_and_drag_keep_the_framing_in_the_saved_file() {
     assert_eq!(count("<a:xfrm rot=\"1800000\" flipH=\"1\">"), 1);
     assert_eq!(count("cx=\"914400\" cy=\"914400\""), 2, "both extents");
     assert_eq!(count("cx=\"1371600\" cy=\"685800\""), 2);
-    assert_eq!(count("t=\"342900\" r=\"0\" b=\"342900\""), 1);
+    /* On its side it asks for no room past its box (issue #1276). */
+    assert!(
+        xml.contains(concat!(
+            "<wp:extent cx=\"1371600\" cy=\"685800\"/>",
+            "<wp:effectExtent l=\"0\" t=\"0\" r=\"0\" b=\"0\"/>"
+        )),
+        "{xml}"
+    );
     assert_eq!(count("<wp:posOffset>635000</wp:posOffset>"), 1);
     /* Everything else of the three pictures survived. */
     for keep in [

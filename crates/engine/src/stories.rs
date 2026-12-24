@@ -471,6 +471,8 @@ impl DocumentTree {
     /// `<w:hdr>` stays valid), and what the edit added to the shared parts
     /// reaches the document. `None` when the story is gone.
     pub fn with_story_edit(&self, at: &StoryRef, edited: &DocumentTree) -> Option<Self> {
+        let renamed = edited.beside_undefined_names(self);
+        let edited = renamed.as_ref().unwrap_or(edited);
         let mut blocks: Vec<Block> = edited.blocks.iter().cloned().collect();
         if blocks.is_empty() {
             blocks.push(Block::Paragraph(edited.new_paragraph()));

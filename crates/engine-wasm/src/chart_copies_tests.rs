@@ -120,7 +120,8 @@ fn in_the_file(docx: &[u8]) -> Vec<f64> {
             let led = path.join("/");
             assert!(names.contains(led.as_str()), "{rels} leads to {led}");
             if led.ends_with(".xlsx") {
-                assert!(extensions.contains(&"xlsx".to_string()) || parts.contains(&led));
+                let typed = parts.contains(&led.to_ascii_lowercase());
+                assert!(typed || extensions.contains(&"xlsx".to_string()));
                 books.push((format!("{folder}{}", part.trim_end_matches(".rels")), led));
             }
         }
@@ -236,4 +237,77 @@ fn a_new_chart_is_copied_beside_itself() {
     let new = saved(&mut e);
     assert_eq!(in_the_file(&new), [3.0, 8.0]);
     assert_eq!(told(&mut opened(new)), [3.0, 8.0]);
+}
+
+/// The chart `n` of the page as the clipboard holds it for this page.
+fn copy_of(e: &mut Engine, n: usize) -> String {
+    let im = pictures(e).swap_remove(n);
+    apply(e, select(&im));
+    let copy = Command::GetSelectionAsClipboard {
+        include_docx: Some(false),
+    };
+    match apply(e, copy) {
+        Event::ClipboardPayload { html, own_html, .. } => own_html.unwrap_or(html),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The copy of a changed chart says what the chart says now, in a workbook
+/// with the same numbers, and not what the document was opened with.
+#[test]
+fn a_changed_chart_is_copied_as_it_is_now() {
+    let mut e = twice();
+    change(&mut e, 0, 99.0);
+    let html = copy_of(&mut e, 0);
+    paste_behind(&mut e, html);
+    assert_eq!(told(&mut e), [99.0, 4.3, 99.0]);
+    assert_eq!(in_the_file(&saved(&mut e)), [4.3, 99.0, 99.0]);
+
+    change(&mut e, 2, 5.0);
+    let new = saved(&mut e);
+    assert_eq!(in_the_file(&new), [4.3, 5.0, 99.0]);
+    assert_eq!(told(&mut opened(new)), [99.0, 4.3, 5.0]);
+}
+
+/// Cut and put in elsewhere it is the same chart.
+#[test]
+fn a_changed_chart_is_moved_as_it_is_now() {
+    let mut e = twice();
+    change(&mut e, 0, 99.0);
+    let html = copy_of(&mut e, 0);
+    let delete = Command::DeleteAtCaret {
+        forward: false,
+        by_word: false,
+    };
+    apply(&mut e, delete);
+    assert_eq!(told(&mut e), [4.3]);
+    paste_behind(&mut e, html);
+    assert_eq!(told(&mut e), [4.3, 99.0]);
+    let new = saved(&mut e);
+    assert_eq!(in_the_file(&new), [4.3, 99.0]);
+    assert_eq!(told(&mut opened(new)), [4.3, 99.0]);
+}
+
+/// Another program gets a file with the copied chart: the numbers of now are
+/// in its workbook too, and a chart that was put in here brings one.
+#[test]
+fn another_program_gets_a_copied_chart_with_its_workbook() {
+    let mut changed = twice();
+    change(&mut changed, 0, 99.0);
+    let mut alone = opened(fx::chart_data_docx());
+    change(&mut alone, 0, 7.0);
+    let mut new = tests::test_engine_with_doc(text_doc());
+    apply(&mut new, insert(3.0));
+    for (e, n) in [(&mut changed, 99.0), (&mut alone, 7.0), (&mut new, 3.0)] {
+        let im = pictures(e).swap_remove(0);
+        apply(e, select(&im));
+        let copy = Command::GetSelectionAsClipboard {
+            include_docx: Some(true),
+        };
+        let Event::ClipboardPayload { docx_fragment, .. } = apply(e, copy) else {
+            panic!("a clipboard");
+        };
+        assert_eq!(in_the_file(&docx_fragment), [n]);
+        assert_eq!(told(&mut opened(docx_fragment)), [n]);
+    }
 }

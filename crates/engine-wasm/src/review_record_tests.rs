@@ -21,6 +21,13 @@ pub(super) fn p(text: &str) -> String {
     format!("<w:p><w:r><w:t xml:space=\"preserve\">{text}</w:t></w:r></w:p>")
 }
 
+/// A paragraph whose mark somebody struck.
+pub(super) fn struck_mark(text: &str) -> String {
+    let mark = "<w:pPr><w:rPr><w:del w:id=\"7\" w:author=\"Reader\" \
+                w:date=\"2026-12-24T10:00:00Z\"/></w:rPr></w:pPr>";
+    p(text).replacen("<w:p>", &format!("<w:p>{mark}"), 1)
+}
+
 /// Three paragraphs, the middle one in several runs.
 pub(super) fn letter() -> Vec<u8> {
     let body = format!(
