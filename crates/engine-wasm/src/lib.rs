@@ -12219,13 +12219,22 @@ impl Engine {
                 DocFormat::Html => self.save_html_bytes(),
                 DocFormat::PlainText => self.save_plain_text_bytes(),
             },
-            Command::ExportPdf { conformance } => self.do_export_pdf(match conformance {
-                PdfConformance::Plain => format_pdf::PdfProfile::Plain,
-                PdfConformance::A1b => format_pdf::PdfProfile::A1b,
-                PdfConformance::A2u => format_pdf::PdfProfile::A2u,
-                PdfConformance::X3 => format_pdf::PdfProfile::X3,
-                PdfConformance::Ua1 => format_pdf::PdfProfile::Ua1,
-            }),
+            Command::ExportPdf {
+                conformance,
+                page_background,
+            } => {
+                let profile = match conformance {
+                    PdfConformance::Plain => format_pdf::PdfProfile::Plain,
+                    PdfConformance::A1b => format_pdf::PdfProfile::A1b,
+                    PdfConformance::A2u => format_pdf::PdfProfile::A2u,
+                    PdfConformance::X3 => format_pdf::PdfProfile::X3,
+                    PdfConformance::Ua1 => format_pdf::PdfProfile::Ua1,
+                };
+                match page_background {
+                    Some(false) => self.export_pdf_on_white(profile),
+                    _ => self.do_export_pdf(profile),
+                }
+            }
             Command::CloseDocument { defaults } => self.do_close_document(defaults),
             Command::DeleteRange { range } => self.do_delete_range(range),
             Command::ReplaceRange { range, text } => self.do_replace_range(range, text),
@@ -16231,13 +16240,26 @@ impl Engine {
     /// Issue #190 — what the exporter left out rides the reply
     /// (`PdfExported::notes`, [`export_report::bridge_export_notes`]).
     fn do_export_pdf(&self, profile: format_pdf::PdfProfile) -> Event {
+        self.export_pdf_of(self.undo.current(), profile)
+    }
+
+    /// Issue #937 — the same without the page colour. The document is laid out
+    /// as if it had none: text without a colour of its own is white on a dark
+    /// page (issue #1019) and must not be white on white paper.
+    fn export_pdf_on_white(&self, profile: format_pdf::PdfProfile) -> Event {
+        let mut doc = self.undo.current().clone();
+        doc.settings.display_background = false;
+        self.export_pdf_of(&doc, profile)
+    }
+
+    fn export_pdf_of(&self, doc: &engine::DocumentTree, profile: format_pdf::PdfProfile) -> Event {
         /* `false` — a PDF export is the committed document, never the
         in-progress IME composition. */
         /* `target_y: None` — PDF export is a full-document materialization,
         not a viewport paint. The cull budget would corrupt page count. */
         /* Issue #77 — a PDF is the result view whatever the screen shows. */
         let (mut pages, font_stack, _box_paths, _info) = match self.build_pages_of(
-            self.undo.current().clone(),
+            doc.clone(),
             1.0,
             false,
             None,
@@ -16253,7 +16275,6 @@ impl Engine {
         `doc.blocks`, skipping `VMergeRole::Continue`). Paragraphs split
         across pages share an id, so both halves resolve to the same
         source text. */
-        let doc = self.undo.current();
         let mut para_texts: Vec<&str> = Vec::new();
         /* Issue #360 — the semantic side table (headings → outline,
         hyperlinks + bookmarks → link annotations) is indexed like
@@ -37453,6 +37474,9 @@ mod pdf_reading_tests;
 /// Issue #360 — PDF outline / links / XMP / tagging, end to end.
 #[cfg(test)]
 mod pdf_semantics_tests;
+/// Issue #937 — a print without the page colour.
+#[cfg(test)]
+mod print_background_tests;
 /// Issue #460 — uneven `<w:cols>`, the line between and RTL sections, end
 /// to end.
 #[cfg(test)]

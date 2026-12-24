@@ -158,6 +158,7 @@ fn the_pdf_has_the_bars_of_the_view() {
             &mut e,
             Command::ExportPdf {
                 conformance: PdfConformance::Plain,
+                page_background: None,
             },
         ) else {
             panic!("exported");
