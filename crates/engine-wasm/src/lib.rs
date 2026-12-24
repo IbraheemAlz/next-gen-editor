@@ -12364,7 +12364,7 @@ impl Engine {
                 look,
                 story,
             } => self.do_set_shape_look(path, at, look, &story),
-            Command::SetSelection { range, caret } => self.do_set_selection(range, caret),
+            Command::SetSelection { range, caret } => self.go_to_selection(range, caret),
             Command::ExtendSelection { to, .. } => self.do_extend_selection(to),
             Command::SelectAll => self.do_select_all(),
             Command::MoveCaret {
@@ -18099,6 +18099,17 @@ impl Engine {
         self.caret_affinity = CaretAffinity::default();
         self.store_selection(anchor, caret, None);
         self.selection_changed()
+    }
+
+    /// `Command::SetSelection`. The caret may be on a page nobody has laid out
+    /// yet: its line is there when the reply says where it is (issue #1282).
+    fn go_to_selection(&mut self, range: BridgeLogicalRange, caret: BridgeLogicalPos) -> Event {
+        let laid_out = self.lazy_layout.min_target_y;
+        let reply = self.do_set_selection(range, caret);
+        match self.selection.as_ref().map(|s| s.caret.clone()) {
+            Some(caret) => self.arrived(&caret, laid_out, reply),
+            None => reply,
+        }
     }
 
     /// `Command::ExtendSelection` — keep the anchor, move the caret to `to`.

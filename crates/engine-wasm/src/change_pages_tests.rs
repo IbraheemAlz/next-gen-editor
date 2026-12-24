@@ -1,5 +1,5 @@
 //! Issue #1206 — the page a card of the review pane names is the one its
-//! change begins on.
+//! change begins on. Issue #1282 — a caret set far below is on a page.
 
 use super::*;
 use crate::story_tab_tests::{apply, engine_with};
@@ -159,4 +159,9 @@ fn a_view_has_pages_of_its_own_and_a_far_page_is_none_yet() {
         near(&clean),
         near(&marked)
     );
+
+    /* Issue #1282 — going there lays the pages out, and then it is known. */
+    let page = drawn_on(&mut e, pos(2900, 0));
+    assert!(page > Some(30), "{page:?}");
+    assert_eq!(listed(&mut e).last(), Some(&("far".to_owned(), page)));
 }
