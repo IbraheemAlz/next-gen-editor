@@ -58,6 +58,8 @@ paths:
 - **One command, one time** (`command_clock.rs`, #831): the command's row of the
   journal says it (`recordedAt`), so a replay records at the same time and finds
   again what a decision of the same stretch was about.
+- The hidden mark a list of contents put on a heading goes with a rejection as
+  long as no file holds it (`without_unnamed_toc_marks`); a `_Ref…` stays.
 - **What Word does not record, we do not either:** a picture's size, place and
   wrap, which header a section shows, mirrored margins, odd and even headers.
 - **One harness checks every recorded command**, `review_record_tests::check`:

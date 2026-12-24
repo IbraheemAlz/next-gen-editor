@@ -170,7 +170,11 @@ impl DocumentTree {
         if !accept {
             out.drop_notes_gone_since(self);
         }
-        (out.with_whole_fields(self), map)
+        let out = out.with_whole_fields(self);
+        match accept {
+            true => (out, map),
+            false => (out.without_unnamed_toc_marks(), map),
+        }
     }
 
     /// Issue #830 — a rejected note is gone whole: the story of every note

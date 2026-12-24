@@ -267,8 +267,9 @@ fn every_command_of_the_class_is_recorded_whole() {
         println!("{}", cmd.kind().name());
         let edit = |e: &mut Engine| done(send(e, at, &cmd));
         match cmd {
-            /* The mark of what it repeats stays, unseen. */
-            Command::InsertReference { .. } => {
+            /* The mark of what it repeats stays, unseen; that of a list of
+            contents where the file was saved in between. */
+            Command::InsertReference { .. } | Command::InsertToc { .. } => {
                 check_rejected(&source, &edit, assert_reads_the_same);
             }
             _ => check(&source, &edit),
