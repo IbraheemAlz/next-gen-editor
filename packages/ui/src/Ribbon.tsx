@@ -1,0 +1,634 @@
+/**
+ * Ribbon — issue #863: the strip of tabs above the page and the one row of
+ * controls under it, as in Word for the web.
+ *
+ *   <Ribbon start={<FileMenu />} end={<EditingMode />}>
+ *       <RibbonTab label="Home">
+ *           <RibbonGroup label="Font" icon={<Icon name="font" />} keep={3}
+ *                        more={<SuperSubButtons />}>
+ *               <FontPickers />
+ *           </RibbonGroup>
+ *       </RibbonTab>
+ *       <RibbonTab label="Table" when={inTable()}> … </RibbonTab>
+ *   </Ribbon>
+ *
+ * What it promises:
+ *   - `role="tablist"` / `tab` / `tabpanel`; the arrow keys, Home and End move
+ *     between the tabs and open them, Tab goes on into the row. Ctrl+F6 goes
+ *     from the document to the open tab and back, Escape goes back too.
+ *   - A click never takes the focus or the selection from the document: only
+ *     a box one types into takes the focus.
+ *   - A row is one line at any width. When the room is short, what a group has
+ *     in `more` goes behind its "…" first, then the words of the buttons go,
+ *     then whole groups behind one button each (`ribbonModel.fitGroups`;
+ *     `keep` says which goes last). Only where not even these fit is there a
+ *     second line. All widths are measured, there are no breakpoints. A
+ *     group's DOM never moves, so its state stays.
+ *   - A contextual tab (`when`) appears without opening itself, and Home opens
+ *     when the thing it is about is left.
+ *   - The panels of closed tabs stay mounted: a component keeps its keys and
+ *     its dialogs (Ctrl+K, Ctrl+D) wherever its button is.
+ *
+ * What a control does for it: its word stands in a `.nge-btn__word` beside its
+ * icon (dropped words stay the button's name for a screen reader), and a
+ * button that is pressed again and again (indent) carries `data-nge-again`, so
+ * the popover it is in stays open.
+ */
+import {
+    batch,
+    createContext,
+    createEffect,
+    createMemo,
+    createSignal,
+    createUniqueId,
+    For,
+    on,
+    onCleanup,
+    onMount,
+    Show,
+    useContext,
+    type Accessor,
+    type JSX,
+    type ParentComponent,
+} from 'solid-js';
+import { createMenu } from './createMenu';
+import { focusEditorInput } from './focus';
+import { Chevron, Icon } from './icons';
+import { keepInWindow } from './keepInWindow';
+import {
+    fitGroups,
+    fitStrip,
+    fitTabs,
+    openTab,
+    tabKeyTarget,
+    type GroupFit,
+    type GroupWidths,
+    type StripFit,
+} from './ribbonModel';
+import './Ribbon.css';
+
+interface TabEntry {
+    readonly id: string;
+    readonly label: string;
+    readonly contextual: boolean;
+    readonly shown: Accessor<boolean>;
+}
+
+interface RibbonApi {
+    add(tab: TabEntry): () => void;
+    /** Id of the tab that is open. */
+    readonly open: Accessor<string | undefined>;
+}
+
+/** Widths of a group's parts, as they stand in the row now. */
+interface PartWidths {
+    readonly main: number;
+    /** The part behind "…", with the gap in front of it; 0: there is none. */
+    readonly more: number;
+    readonly dots: number;
+    readonly fold: number;
+    /** What the group takes around them. */
+    readonly frame: number;
+}
+
+/** One group of the open tab, as its row sees it. */
+interface GroupHandle {
+    readonly parts: readonly HTMLElement[];
+    measure(): PartWidths;
+    setFit(fit: GroupFit): void;
+    readonly keep: number;
+}
+
+/** The two measurements of a group, with its words and without them. */
+function widthsOf(words: PartWidths, tight: PartWidths, keep: number): GroupWidths {
+    const { frame } = words;
+    if (words.main + words.more === 0) return { all: 0, more: 0, tight: 0, fold: 0, keep };
+    const dots = words.more > 0 ? words.dots : 0;
+    return {
+        all: frame + words.main + words.more,
+        more: frame + words.main + dots,
+        tight: frame + tight.main + dots,
+        fold: frame + words.fold,
+        keep,
+    };
+}
+
+interface RowApi {
+    add(group: GroupHandle): () => void;
+    /** The group whose popover is open, if any: one at a time. */
+    readonly opened: Accessor<GroupHandle | undefined>;
+    setOpened(group: GroupHandle | undefined): void;
+}
+
+const RibbonContext = createContext<RibbonApi>();
+const RowContext = createContext<RowApi>();
+
+function inside<T>(value: T | undefined, what: string): T {
+    if (value === undefined) throw new Error(`${what} must stand inside its parent`);
+    return value;
+}
+
+const widthOf = (el: Element | undefined): number =>
+    el === undefined ? 0 : Math.ceil(el.getBoundingClientRect().width);
+
+/** The space at the two ends of a line: `padding` or `margin`. */
+const inlineSpace = (el: Element, of: 'padding' | 'margin'): number => {
+    const style = getComputedStyle(el);
+    return (
+        parseFloat(style[`${of}InlineStart`]) + parseFloat(style[`${of}InlineEnd`])
+    );
+};
+
+const isRtl = (el: Element): boolean => getComputedStyle(el).direction === 'rtl';
+
+/** What one types into or chooses from: it needs the focus. */
+const TAKES_FOCUS = 'input, select, textarea, label, [contenteditable="true"]';
+
+export interface RibbonProps {
+    /** Before the tabs, on every tab: File, undo, redo. */
+    start?: JSX.Element;
+    /** At the far end of the strip, on every tab. */
+    end?: JSX.Element;
+}
+
+export const Ribbon: ParentComponent<RibbonProps> = (props) => {
+    const [tabs, setTabs] = createSignal<readonly TabEntry[]>([]);
+    const [chosen, setChosen] = createSignal<string | undefined>(undefined);
+    const shown = createMemo(() => tabs().filter((tab) => tab.shown()));
+    const open = createMemo(() =>
+        openTab(
+            shown().map((tab) => tab.id),
+            chosen(),
+        ),
+    );
+    /* The table was left: its tab is not to open by itself in the next one. */
+    createEffect(() => {
+        if (chosen() !== undefined && chosen() !== open()) setChosen(undefined);
+    });
+
+    const [stripFit, setStripFit] = createSignal<StripFit>(
+        { tight: false, stacked: false },
+        { equals: (a, b) => a.tight === b.tight && a.stacked === b.stacked },
+    );
+    /** Ids of the tabs in the strip; the others are in its "…" menu. */
+    const [inStrip, setInStrip] = createSignal<ReadonlySet<string>>(new Set<string>());
+    const away = createMemo(() => shown().filter((tab) => !inStrip().has(tab.id)));
+    const others = createMenu();
+
+    let root!: HTMLDivElement;
+    let strip!: HTMLDivElement;
+    let start!: HTMLDivElement;
+    let end!: HTMLDivElement;
+    let dots!: HTMLDivElement;
+    const buttons = new Map<string, HTMLButtonElement>();
+
+    const fit = () => {
+        const list = shown();
+        if (!strip.isConnected || list.length === 0) return;
+        const style = getComputedStyle(strip);
+        const room =
+            strip.clientWidth -
+            parseFloat(style.paddingInlineStart) -
+            parseFloat(style.paddingInlineEnd);
+        const gap = parseFloat(style.columnGap) || 0;
+        strip.dataset['measuring'] = 'full';
+        const widths = list.map((tab) => widthOf(buttons.get(tab.id)));
+        const measured = {
+            start: widthOf(start) + gap,
+            tabs: widths.reduce((sum, w) => sum + w, 0) + gap,
+            end: widthOf(end),
+        };
+        const dotsWidth = widthOf(dots);
+        strip.dataset['measuring'] = 'tight';
+        const endTight = widthOf(end);
+        delete strip.dataset['measuring'];
+        const now = fitStrip(room, { ...measured, endTight });
+        const at = list.findIndex((tab) => tab.id === open());
+        const visible = now.stacked
+            ? fitTabs(room, widths, at, dotsWidth)
+            : widths.map((_, index) => index);
+        batch(() => {
+            setStripFit(now);
+            setInStrip(new Set(visible.map((index) => list[index]!.id)));
+        });
+    };
+
+    createEffect(on([shown, open], fit));
+    onMount(() => {
+        const observer = new ResizeObserver(fit);
+        observer.observe(strip);
+        /* A word that changed (a count, another language): a frame later, so
+         * that two boxes never chase each other within one. */
+        let frame: number | undefined;
+        const parts = new ResizeObserver(() => {
+            frame ??= requestAnimationFrame(() => {
+                frame = undefined;
+                fit();
+            });
+        });
+        parts.observe(start);
+        parts.observe(end);
+        onCleanup(() => {
+            observer.disconnect();
+            parts.disconnect();
+            if (frame !== undefined) cancelAnimationFrame(frame);
+        });
+    });
+
+    const goTo = (id: string | undefined) => {
+        if (id === undefined) return;
+        setChosen(id);
+        buttons.get(id)?.focus();
+    };
+
+    const onTabsKey = (e: KeyboardEvent) => {
+        if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+        const list = shown();
+        const at = list.findIndex((tab) => tab.id === open());
+        const to = tabKeyTarget(e.key, at, list.length, isRtl(strip));
+        if (to === undefined) return;
+        e.preventDefault();
+        goTo(list[to]?.id);
+    };
+
+    /* While an input method composes, the click ends it the usual way: the
+     * hidden input loses the focus, and the text commits before the command. */
+    let composing = false;
+    onMount(() => {
+        const onComposition = (e: Event) => (composing = e.type === 'compositionstart');
+        const onKey = (e: KeyboardEvent) => {
+            if (e.key !== 'F6' || !(e.ctrlKey || e.metaKey) || e.altKey) return;
+            if (document.querySelector('[aria-modal="true"]') !== null) return;
+            e.preventDefault();
+            e.stopPropagation();
+            if (root.contains(document.activeElement)) focusEditorInput();
+            else goTo(open());
+        };
+        const onMouseDown = (e: MouseEvent) => {
+            if (composing || !(e.target instanceof Element)) return;
+            if (!e.target.closest(TAKES_FOCUS)) e.preventDefault();
+        };
+        root.addEventListener('mousedown', onMouseDown);
+        document.addEventListener('compositionstart', onComposition, true);
+        document.addEventListener('compositionend', onComposition, true);
+        document.addEventListener('keydown', onKey, true);
+        onCleanup(() => {
+            document.removeEventListener('compositionstart', onComposition, true);
+            document.removeEventListener('compositionend', onComposition, true);
+            document.removeEventListener('keydown', onKey, true);
+        });
+    });
+
+    const onRootKey = (e: KeyboardEvent) => {
+        /* A dialog opened from here stands elsewhere in the page. */
+        if (e.key !== 'Escape' || e.defaultPrevented || !root.contains(e.target as Node)) return;
+        e.preventDefault();
+        focusEditorInput();
+    };
+
+    const api: RibbonApi = {
+        add(tab) {
+            setTabs((all) => [...all, tab]);
+            return () => setTabs((all) => all.filter((other) => other !== tab));
+        },
+        open,
+    };
+
+    return (
+        <div ref={root} class="nge-ribbon" onKeyDown={onRootKey}>
+            <div
+                ref={strip}
+                class="nge-ribbon__strip"
+                data-stacked={stripFit().stacked ? '' : undefined}
+                data-tight={stripFit().tight ? '' : undefined}
+            >
+                <div ref={start} class="nge-ribbon__start">
+                    {props.start}
+                </div>
+                <div class="nge-ribbon__middle">
+                    <div
+                        class="nge-ribbon__tabs"
+                        role="tablist"
+                        aria-label="Ribbon"
+                        onKeyDown={onTabsKey}
+                    >
+                        <For each={shown()}>
+                            {(tab) => (
+                                <button
+                                    ref={(el) => {
+                                        buttons.set(tab.id, el);
+                                        onCleanup(() => buttons.delete(tab.id));
+                                    }}
+                                    class="nge-ribbon__tab"
+                                    type="button"
+                                    role="tab"
+                                    id={`${tab.id}-tab`}
+                                    aria-controls={tab.id}
+                                    aria-selected={open() === tab.id}
+                                    tabindex={open() === tab.id ? 0 : -1}
+                                    data-contextual={tab.contextual ? '' : undefined}
+                                    data-away={inStrip().has(tab.id) ? undefined : ''}
+                                    onClick={() => setChosen(tab.id)}
+                                >
+                                    {tab.label}
+                                </button>
+                            )}
+                        </For>
+                    </div>
+                    <div
+                        ref={dots}
+                        class="nge-ribbon__others"
+                        data-away={away().length === 0 ? '' : undefined}
+                    >
+                        <button
+                            class="nge-btn nge-btn--icon"
+                            type="button"
+                            aria-label="More tabs"
+                            title="More tabs"
+                            {...others.trigger}
+                        >
+                            <Icon name="more" />
+                        </button>
+                        <Show when={others.open()}>
+                            <ul class="nge-menu" {...others.list}>
+                                <For each={away()}>
+                                    {(tab) => (
+                                        <li role="none">
+                                            <button
+                                                class="nge-menu__item"
+                                                type="button"
+                                                role="menuitem"
+                                                onClick={() => {
+                                                    others.close();
+                                                    setChosen(tab.id);
+                                                }}
+                                            >
+                                                {tab.label}
+                                            </button>
+                                        </li>
+                                    )}
+                                </For>
+                            </ul>
+                        </Show>
+                    </div>
+                </div>
+                <div ref={end} class="nge-ribbon__end">
+                    {props.end}
+                </div>
+            </div>
+            <RibbonContext.Provider value={api}>{props.children}</RibbonContext.Provider>
+        </div>
+    );
+};
+
+export interface RibbonTabProps {
+    label: string;
+    /** A contextual tab: there while this is true. */
+    when?: boolean;
+}
+
+/** One tab: its name in the strip, its `RibbonGroup`s in the row. */
+export const RibbonTab: ParentComponent<RibbonTabProps> = (props) => {
+    const ribbon = inside(useContext(RibbonContext), 'RibbonTab');
+    const id = createUniqueId();
+    const contextual = 'when' in props;
+    onCleanup(
+        ribbon.add({
+            id,
+            label: props.label,
+            contextual,
+            shown: () => !contextual || props.when === true,
+        }),
+    );
+    const isOpen = () => ribbon.open() === id;
+    const [groups, setGroups] = createSignal<readonly GroupHandle[]>([]);
+    const [opened, setOpened] = createSignal<GroupHandle | undefined>(undefined);
+    let row!: HTMLDivElement;
+
+    const fit = () => {
+        if (!isOpen() || !row.isConnected) return;
+        const room = row.clientWidth - inlineSpace(row, 'padding');
+        const list = groups();
+        row.dataset['measuring'] = 'words';
+        const words = list.map((group) => group.measure());
+        row.dataset['measuring'] = 'tight';
+        const tight = list.map((group) => group.measure());
+        delete row.dataset['measuring'];
+        const widths = list.map((group, index) =>
+            widthsOf(words[index]!, tight[index]!, group.keep),
+        );
+        const fits = fitGroups(room, widths);
+        const taken = widths.reduce((sum, width, index) => sum + width[fits[index]!], 0);
+        row.toggleAttribute('data-wrap', taken > room);
+        batch(() => list.forEach((group, index) => group.setFit(fits[index]!)));
+    };
+
+    createEffect(() => {
+        setOpened(undefined);
+        if (!isOpen()) return;
+        fit();
+        const width = new ResizeObserver(fit);
+        width.observe(row);
+        let frame: number | undefined;
+        const contents = new ResizeObserver(() => {
+            frame ??= requestAnimationFrame(() => {
+                frame = undefined;
+                fit();
+            });
+        });
+        for (const group of groups()) for (const part of group.parts) contents.observe(part);
+        onCleanup(() => {
+            width.disconnect();
+            contents.disconnect();
+            if (frame !== undefined) cancelAnimationFrame(frame);
+        });
+    });
+
+    const api: RowApi = {
+        add(group) {
+            setGroups((all) => [...all, group]);
+            return () => setGroups((all) => all.filter((other) => other !== group));
+        },
+        opened,
+        setOpened: (group) => setOpened(() => group),
+    };
+
+    return (
+        <div
+            ref={row}
+            class="nge-ribbon__row"
+            role="tabpanel"
+            id={id}
+            aria-labelledby={`${id}-tab`}
+            hidden={!isOpen()}
+        >
+            <RowContext.Provider value={api}>{props.children}</RowContext.Provider>
+        </div>
+    );
+};
+
+export interface RibbonGroupProps {
+    /** Its name: for screen readers, and on its button when it is folded. */
+    label: string;
+    /** The picture on that button. */
+    icon: JSX.Element;
+    /** The higher, the longer the group stays as it is in a narrow window. */
+    keep?: number;
+    /** The controls that go behind the group's "…" first. */
+    more?: JSX.Element;
+    /** No line between this group and the one before it. */
+    joined?: boolean;
+}
+
+/** Is `target` a plain command, after which the popover has done its work? A
+ *  switch, a box, a button with a list of its own and one that is pressed
+ *  again and again leave it open. */
+function endsPopover(target: EventTarget | null): boolean {
+    if (!(target instanceof Element)) return false;
+    const item = target.closest('[role^="menuitem"]');
+    if (item !== null) return !item.hasAttribute('aria-haspopup');
+    const button = target.closest('button');
+    if (button === null || button.closest('[role="dialog"]') !== null) return false;
+    return (
+        /* A dialog over the page, not a box that hangs from the button. */
+        button.matches('[aria-haspopup="dialog"]:not([aria-expanded])') ||
+        !button.matches('[aria-haspopup], [aria-expanded], [aria-pressed], [data-nge-again]')
+    );
+}
+
+export const RibbonGroup: ParentComponent<RibbonGroupProps> = (props) => {
+    const row = inside(useContext(RowContext), 'RibbonGroup');
+    const id = createUniqueId();
+    const [fit, setFit] = createSignal<GroupFit>('all');
+    const hasMore = 'more' in props;
+    let root!: HTMLDivElement;
+    let body!: HTMLDivElement;
+    let items!: HTMLDivElement;
+    let more: HTMLDivElement | undefined;
+    let fold!: HTMLButtonElement;
+    let dots: HTMLButtonElement | undefined;
+
+    const handle: GroupHandle = {
+        get parts() {
+            return more === undefined ? [items] : [items, more];
+        },
+        get keep() {
+            return props.keep ?? 0;
+        },
+        measure() {
+            const gap = parseFloat(getComputedStyle(body).columnGap) || 0;
+            const main = widthOf(items);
+            const rest = widthOf(more);
+            /* Nothing in it at the moment: no separator, no button. */
+            root.toggleAttribute('data-empty', main + rest === 0);
+            root.toggleAttribute('data-rest', rest > 0);
+            return {
+                main,
+                more: rest === 0 ? 0 : rest + gap,
+                dots: widthOf(dots) + gap,
+                fold: widthOf(fold) + inlineSpace(fold, 'margin'),
+                frame: inlineSpace(root, 'padding'),
+            };
+        },
+        setFit,
+    };
+    onMount(() => onCleanup(row.add(handle)));
+
+    const open = () => fit() !== 'all' && row.opened() === handle;
+    const trigger = () => (fit() === 'fold' ? fold : dots);
+    const popover = () => (fit() === 'fold' ? body : more);
+    const close = () => {
+        if (popover()?.contains(document.activeElement)) trigger()?.focus();
+        row.setOpened(undefined);
+    };
+    const toggle = () => (open() ? close() : row.setOpened(handle));
+
+    /* A window made wider took the group out of its popover. */
+    createEffect(
+        on(fit, () => row.opened() === handle && row.setOpened(undefined), { defer: true }),
+    );
+
+    createEffect(() => {
+        if (!open()) return;
+        const box = popover();
+        if (box === undefined) return;
+        const place = () => keepInWindow(box);
+        place();
+        const onPointerDown = (e: PointerEvent) => {
+            if (e.target instanceof Node && !root.contains(e.target)) row.setOpened(undefined);
+        };
+        const onKey = (e: KeyboardEvent) => {
+            if (e.key !== 'Escape' || e.isComposing) return;
+            /* A menu or a box inside the popover closes first. */
+            if (e.target instanceof Element && e.target.closest('[role="menu"], [role="dialog"]')) {
+                return;
+            }
+            e.preventDefault();
+            e.stopPropagation();
+            close();
+        };
+        const onClick = (e: MouseEvent) => {
+            /* After the command itself: its handler runs later in this task. */
+            if (endsPopover(e.target)) setTimeout(() => open() && close());
+        };
+        document.addEventListener('pointerdown', onPointerDown, true);
+        document.addEventListener('keydown', onKey, true);
+        window.addEventListener('resize', place);
+        box.addEventListener('click', onClick);
+        onCleanup(() => {
+            document.removeEventListener('pointerdown', onPointerDown, true);
+            document.removeEventListener('keydown', onKey, true);
+            window.removeEventListener('resize', place);
+            box.removeEventListener('click', onClick);
+            box.style.translate = '';
+        });
+    });
+
+    return (
+        <div
+            ref={root}
+            class="nge-ribbon__group"
+            role="group"
+            aria-label={props.label}
+            data-fit={fit()}
+            data-open={open() ? '' : undefined}
+            data-joined={props.joined ? '' : undefined}
+        >
+            <button
+                ref={fold}
+                class="nge-btn nge-ribbon__fold"
+                type="button"
+                aria-label={props.label}
+                title={props.label}
+                aria-expanded={open()}
+                aria-controls={`${id}-body`}
+                onClick={toggle}
+            >
+                {props.icon}
+                <Chevron />
+            </button>
+            <div ref={body} class="nge-ribbon__body" id={`${id}-body`}>
+                <div ref={items} class="nge-ribbon__items">
+                    {props.children}
+                </div>
+                <Show when={hasMore}>
+                    <button
+                        ref={(el) => (dots = el)}
+                        class="nge-btn nge-btn--icon nge-ribbon__dots"
+                        type="button"
+                        aria-label={`More ${props.label.toLowerCase()} options`}
+                        title={`More ${props.label.toLowerCase()} options`}
+                        aria-expanded={open()}
+                        aria-controls={`${id}-more`}
+                        onClick={toggle}
+                    >
+                        <Icon name="more" />
+                    </button>
+                    <div ref={(el) => (more = el)} class="nge-ribbon__more" id={`${id}-more`}>
+                        {props.more}
+                    </div>
+                </Show>
+            </div>
+        </div>
+    );
+};

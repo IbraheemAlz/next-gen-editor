@@ -6,7 +6,7 @@
     align-items: center;
     justify-content: center;
     padding: var(--nge-space-4);
-    background: rgba(15, 23, 42, 0.45);
+    background: var(--nge-color-backdrop);
     animation: nge-dialog-fade-in 120ms ease-out;
 }
 
@@ -62,7 +62,7 @@
 
 .nge-dialog__desc {
     margin: 0;
-    padding: 0 var(--nge-space-4) var(--nge-space-2);
+    padding: var(--nge-space-3) var(--nge-space-4) 0;
     color: var(--nge-color-text-muted);
     font-size: var(--nge-font-size-sm);
 }
@@ -88,7 +88,7 @@
 .nge-btn.nge-btn--primary {
     background: var(--nge-color-primary);
     border-color: var(--nge-color-primary);
-    color: #ffffff;
+    color: var(--nge-color-on-primary);
 }
 
 .nge-btn.nge-btn--primary:hover {
@@ -202,7 +202,7 @@
 
 .nge-form__radio[data-selected="true"] {
     border-color: var(--nge-color-primary);
-    background: rgba(37, 99, 235, 0.06);
+    background: var(--nge-color-primary-tint);
     color: var(--nge-color-primary);
 }
 

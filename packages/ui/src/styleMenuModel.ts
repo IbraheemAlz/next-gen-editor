@@ -107,7 +107,7 @@ export function previewCss(entry: StyleGalleryEntry): string {
         const hex = [p.color.r, p.color.g, p.color.b]
             .map((c) => c.toString(16).padStart(2, '0'))
             .join('');
-        parts.push(`color: #${hex}`);
+        parts.push(`--nge-styles-color: #${hex}`);
     }
     return parts.join('; ');
 }

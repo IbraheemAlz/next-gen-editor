@@ -27,7 +27,9 @@ import {
     useEngine,
     type RevisionSnapshot,
 } from '@nge/core';
+import { Icon } from './icons';
 import { protectionGate } from './protectionGate';
+import { reviewPaneFor } from './reviewPane';
 import { kindLabel, locationLabel, storyLabel } from './revisionLocation';
 import './TrackChangesSidebar.css';
 
@@ -56,6 +58,8 @@ export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) 
     const revisionGate = protectionGate(state, 'acceptRevision', 'rejectRevision');
     const [revisions, setRevisions] = createSignal<RevisionSnapshot[]>([]);
     const [error, setError] = createSignal<string | null>(null);
+    const pane = reviewPaneFor(engine);
+    createEffect(() => pane.report('changes', revisions().length));
 
     /* Issue #304 — address the row by its stable `revision_id`, not by
        its range: two wrappers over the same bytes (`<w:moveTo><w:del>`)
@@ -131,7 +135,7 @@ export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) 
                     title="Refresh"
                     onClick={() => void refresh()}
                 >
-                    ⟳
+                    <Icon name="refresh" size={16} />
                 </button>
             </header>
             <Show when={error()}>
@@ -175,7 +179,8 @@ export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) 
                                         title={revisionGate.title('Accept revision')}
                                         onClick={() => void accept(rev)}
                                     >
-                                        ✓ Accept
+                                        <Icon name="accept" size={16} />
+                                        Accept
                                     </button>
                                     <button
                                         class="nge-btn nge-tc__action nge-tc__action--reject"
@@ -185,7 +190,8 @@ export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) 
                                         title={revisionGate.title('Reject revision')}
                                         onClick={() => void reject(rev)}
                                     >
-                                        ✗ Reject
+                                        <Icon name="reject" size={16} />
+                                        Reject
                                     </button>
                                 </div>
                             </li>

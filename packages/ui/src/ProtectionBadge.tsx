@@ -21,6 +21,7 @@
  */
 import { Show, type Component } from 'solid-js';
 import { createEditorState, type ProtectionMode } from '@nge/core';
+import { Icon } from './icons';
 import './ProtectionBadge.css';
 
 /** Label + tooltip for each enforced mode. */
@@ -54,9 +55,7 @@ export const ProtectionBadge: Component = () => {
                     title={PROTECTION_LABELS[mode()].hint}
                     aria-label={`Protected document: ${PROTECTION_LABELS[mode()].label}`}
                 >
-                    <span class="nge-protection__icon" aria-hidden="true">
-                        🔒
-                    </span>
+                    <Icon name="lock" size={14} />
                     {PROTECTION_LABELS[mode()].label}
                 </span>
             )}

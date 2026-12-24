@@ -5,14 +5,36 @@
  * highlight. UI state only (the engine has no notion of it), one signal
  * per engine handle — like `ZoomControls`' fit-width mode — so every page
  * overlay and the rail agree whenever each was mounted.
+ *
+ * Issue #863 — the rail holds the list of comments; what the buttons of the
+ * Review tab need of it stands here too (`list`).
  */
 import { createRoot, createSignal, type Accessor } from 'solid-js';
-import type { EngineHandle } from '@nge/core';
+import type { EngineHandle, LogicalRange } from '@nge/core';
+
+export interface CommentPlace {
+    /** The thread's root id. */
+    readonly id: number;
+    readonly range: LogicalRange;
+}
+
+/** What the mounted rail knows and does. */
+export interface CommentList {
+    /** In document order. */
+    readonly threads: Accessor<readonly CommentPlace[]>;
+    /** Select its text and show it. */
+    goTo(id: number): void;
+    /** With its replies. */
+    remove(id: number): void;
+}
 
 export interface CommentFocus {
     /** The active comment thread's root id, `null` for none. */
     activeId: Accessor<number | null>;
     setActiveId: (id: number | null) => void;
+    /** `undefined` while no rail is mounted. */
+    list: Accessor<CommentList | undefined>;
+    setList: (list: CommentList | undefined) => void;
 }
 
 const focusStates = new WeakMap<EngineHandle, CommentFocus>();
@@ -22,7 +44,13 @@ export function commentFocusFor(engine: EngineHandle): CommentFocus {
     if (existing) return existing;
     const state = createRoot(() => {
         const [activeId, setActive] = createSignal<number | null>(null);
-        return { activeId, setActiveId: (id: number | null) => setActive(id) };
+        const [list, setList] = createSignal<CommentList | undefined>();
+        return {
+            activeId,
+            setActiveId: (id: number | null) => void setActive(id),
+            list,
+            setList: (next: CommentList | undefined) => void setList(next),
+        };
     });
     focusStates.set(engine, state);
     return state;

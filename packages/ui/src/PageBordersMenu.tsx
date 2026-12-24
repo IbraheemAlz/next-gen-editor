@@ -20,6 +20,7 @@ import {
     type PageBordersPatch,
 } from '@nge/core';
 import { createMenu, type MenuController } from './createMenu';
+import { Chevron } from './icons';
 import { PageBordersIcon } from './layoutIcons';
 import {
     AUTOMATIC,
@@ -51,18 +52,18 @@ const LineSample: Component<{ style: string; pt: number }> = (props) => (
 const Submenu: Component<{ label: string; menu: MenuController; children: JSX.Element }> = (
     props,
 ) => (
-    <li role="none" class="nge-layout-menu__anchor">
+    <li role="none" class="nge-menu__anchor">
         <button
             role="menuitem"
-            class="nge-layout-menu__item"
+            class="nge-menu__item"
             type="button"
             {...props.menu.trigger}
         >
             <span>{props.label}</span>
-            <span class="nge-layout-menu__more" aria-hidden="true" />
+            <span class="nge-menu__more" aria-hidden="true" />
         </button>
         <Show when={props.menu.open()}>
-            <ul class="nge-layout-menu__list nge-layout-menu__list--sub" {...props.menu.list}>
+            <ul class="nge-menu nge-menu--sub" {...props.menu.list}>
                 {props.children}
             </ul>
         </Show>
@@ -95,9 +96,9 @@ export const PageBordersMenu: Component = () => {
     };
 
     return (
-        <div class="nge-layout-menu">
+        <div class="nge-menu-button">
             <button
-                class="nge-btn nge-layout__btn"
+                class="nge-btn"
                 type="button"
                 title={
                     untrackedReason(state) ??
@@ -108,13 +109,13 @@ export const PageBordersMenu: Component = () => {
                 }
                 {...menu.trigger}
             >
-                <PageBordersIcon sides={BOX} size={16} />
-                <span class="nge-layout__label">Page Borders</span>
-                <span aria-hidden="true">▾</span>
+                <PageBordersIcon sides={BOX} size={20} />
+                <span class="nge-btn__word">Page Borders</span>
+                <Chevron />
             </button>
             <Show when={menu.open() ? view() : undefined}>
                 {(v) => (
-                    <ul class="nge-layout-menu__list" {...menu.list}>
+                    <ul class="nge-menu" {...menu.list}>
                         <li role="none">
                             <div class="nge-layout-menu__row" role="group" aria-label="Sides">
                                 <button
@@ -163,7 +164,7 @@ export const PageBordersMenu: Component = () => {
                                         <button
                                             role="menuitemradio"
                                             aria-checked={v().weight === w.id}
-                                            class="nge-layout-menu__item"
+                                            class="nge-menu__item"
                                             type="button"
                                             onClick={() => void send({ size_eighth_pt: w.id })}
                                         >
@@ -181,7 +182,7 @@ export const PageBordersMenu: Component = () => {
                                         <button
                                             role="menuitemradio"
                                             aria-checked={v().style === s.id}
-                                            class="nge-layout-menu__item"
+                                            class="nge-menu__item"
                                             type="button"
                                             onClick={() => void send({ style: s.id })}
                                         >
@@ -197,7 +198,7 @@ export const PageBordersMenu: Component = () => {
                                 <button
                                     role="menuitemradio"
                                     aria-checked={v().color === AUTOMATIC}
-                                    class="nge-layout-menu__item"
+                                    class="nge-menu__item"
                                     type="button"
                                     onClick={() => void send({ color: borderColor(AUTOMATIC) })}
                                 >
@@ -225,9 +226,9 @@ export const PageBordersMenu: Component = () => {
                                 </div>
                             </li>
                         </Submenu>
-                        <li role="separator" class="nge-layout-menu__sep" />
+                        <li role="separator" class="nge-menu__separator" />
                         <li role="none">
-                            <div class="nge-layout-menu__heading" aria-hidden="true">
+                            <div class="nge-menu__heading" aria-hidden="true">
                                 Apply to
                             </div>
                             <div role="group" aria-label="Apply to">
@@ -236,7 +237,7 @@ export const PageBordersMenu: Component = () => {
                                         <button
                                             role="menuitemradio"
                                             aria-checked={v().pages === p.id}
-                                            class="nge-layout-menu__item"
+                                            class="nge-menu__item"
                                             type="button"
                                             onClick={() => void send({}, p.id)}
                                         >
@@ -246,11 +247,11 @@ export const PageBordersMenu: Component = () => {
                                 </For>
                             </div>
                         </li>
-                        <li role="separator" class="nge-layout-menu__sep" />
+                        <li role="separator" class="nge-menu__separator" />
                         <li role="none">
                             <button
                                 role="menuitem"
-                                class="nge-layout-menu__item"
+                                class="nge-menu__item"
                                 type="button"
                                 disabled={!v().any}
                                 title={v().any ? undefined : 'There is no page border here'}

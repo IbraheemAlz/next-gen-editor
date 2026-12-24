@@ -1,6 +1,7 @@
 /**
- * measure — lengths in the page-layout dialogs: what a field shows for a
- * length in points, and what a typed text means. Pure and DOM-free.
+ * measure — lengths in the page-layout dialogs and the boxes of the ribbon:
+ * what a field shows for a length in points, and what a typed text means. Pure
+ * and DOM-free.
  *
  * A field shows at most two decimals (Word's), so what it shows is not the
  * value: the owner keeps the exact points and writes them back only when the
@@ -13,7 +14,7 @@ export type MeasureUnit = 'in' | 'pt';
 
 export const PT_PER_INCH = 72;
 
-const PT_PER: Record<MeasureUnit, number> = { in: PT_PER_INCH, pt: 1 };
+export const PT_PER: Record<MeasureUnit, number> = { in: PT_PER_INCH, pt: 1 };
 
 /** The arrow keys' and the spin buttons' step, in the unit. */
 export const MEASURE_STEP: Record<MeasureUnit, number> = { in: 0.1, pt: 1 };
@@ -46,4 +47,18 @@ export function readMeasure(
         return undefined;
     }
     return Math.min(max, Math.max(min, typed * PT_PER[unit]));
+}
+
+/** The points a text typed into a box of the ribbon stands for, held inside
+ *  `min ..= max`; `undefined` when it is no number. The document stores twips
+ *  (1/20 pt). */
+export function typedPoints(
+    text: string,
+    unit: MeasureUnit,
+    min: number,
+    max: number,
+): number | undefined {
+    const typed = Number.parseFloat(text.trim().replace(',', '.'));
+    if (!Number.isFinite(typed)) return undefined;
+    return Math.round(Math.min(max, Math.max(min, typed * PT_PER[unit])) * 20) / 20;
 }

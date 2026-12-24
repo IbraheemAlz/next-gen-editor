@@ -23,11 +23,17 @@ const DIR = fileURLToPath(new URL('../../packages/ui/src/', import.meta.url));
 
 const stripComments = (css: string): string => css.replace(/\/\*[\s\S]*?\*\//g, '');
 
-/** Token name (`--nge-color-bg`) -> its declared value, from theme.css. */
-function readTokens(): Map<string, string> {
-    const css = stripComments(readFileSync(`${DIR}theme.css`, 'utf8'));
+type Tokens = ReadonlyMap<string, string>;
+
+/** Token name (`--nge-color-bg`) -> its declared value, of the rule in
+ *  theme.css whose selector starts with `selector`. */
+function readTokens(selector: string): Tokens {
+    const css = stripComments(readFileSync(`${DIR}theme.css`, 'utf8')).replace(/@import[^;]*;/g, '');
+    const block = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find((m) =>
+        m[1]!.trim().startsWith(selector),
+    );
     const tokens = new Map<string, string>();
-    for (const m of css.matchAll(/(--nge-color-[a-z0-9-]+)\s*:\s*([^;]+);/g)) {
+    for (const m of (block?.[2] ?? '').matchAll(/(--nge-color-[a-z0-9-]+)\s*:\s*([^;]+);/g)) {
         tokens.set(m[1]!, m[2]!.trim());
     }
     return tokens;
@@ -73,10 +79,13 @@ function contrast(a: Rgba, b: Rgba): number {
     return (hi + 0.05) / (lo + 0.05);
 }
 
-const tokens = readTokens();
+const LIGHT = readTokens(':root,');
+/** What the dark set names itself (issue #863). */
+const DARK_OWN = readTokens(":root[data-nge-theme='dark']");
+const DARK: Tokens = new Map([...LIGHT, ...DARK_OWN]);
 
 /** A colour operand: a token (`bg`), or a literal hex / rgba. */
-function resolve(operand: string): Rgba {
+function resolve(tokens: Tokens, operand: string): Rgba {
     const value = tokens.get(`--nge-color-${operand}`);
     if (value !== undefined) return parseColor(value);
     return parseColor(operand);
@@ -84,11 +93,11 @@ function resolve(operand: string): Rgba {
 
 /* Roles. `ground` = a background text sits on; `text` = a colour set as text
    (so it must clear 4.5 : 1 on the grounds it is used on); `fill` = a solid
-   background under text (white / `bg` text must clear 4.5 : 1 on it);
+   background under text (`on-primary` / `bg` text must clear 4.5 : 1 on it);
    `tint` = a translucent badge background; `decor` = borders and strokes
    only (3 : 1 against the ground, NEVER `color` / `background`); `overlay` =
    translucent canvas overlays that carry no text. */
-type Role = 'ground' | 'text' | 'fill' | 'tint' | 'decor' | 'overlay';
+type Role = 'ground' | 'text' | 'fill' | 'tint' | 'decor' | 'overlay' | 'page';
 const ROLES: Record<string, Role> = {
     bg: 'ground',
     surface: 'ground',
@@ -99,9 +108,15 @@ const ROLES: Record<string, Role> = {
     'text-muted': 'text',
     primary: 'text',
     'primary-hover': 'fill',
+    'on-primary': 'text',
+    'primary-tint': 'tint',
+    pressed: 'ground',
+    'pressed-edge': 'decor',
     danger: 'text',
+    'danger-tint': 'tint',
     success: 'decor',
     'success-text': 'text',
+    'success-tint': 'tint',
     warning: 'decor',
     'warning-text': 'text',
     'warning-solid': 'fill',
@@ -111,18 +126,17 @@ const ROLES: Record<string, Role> = {
     'accent-move': 'text',
     'comment-bg': 'ground',
     'comment-card-active': 'ground',
-    'comment-highlight': 'overlay',
-    'comment-highlight-edge': 'overlay',
-    'comment-highlight-active': 'overlay',
-    'comment-highlight-resolved': 'overlay',
-    'find-highlight': 'overlay',
-    overlay: 'overlay',
+    'comment-edge': 'overlay',
+    'comment-highlight': 'page',
+    'comment-highlight-edge': 'page',
+    'comment-highlight-active': 'page',
+    'comment-highlight-resolved': 'page',
+    'find-highlight': 'page',
+    backdrop: 'overlay',
+    desk: 'overlay',
 };
 
 const GROUNDS = ['bg', 'surface', 'surface-alt'];
-/** The literal tint `TrackChangesSidebar.css` puts behind a hovered Accept. */
-const ACCEPT_HOVER_TINT = 'rgba(22, 163, 74, 0.06)';
-
 interface Pair {
     fg: string;
     /** The backgrounds `fg` is read on; a translucent one is composited over
@@ -138,57 +152,74 @@ interface Pair {
 }
 
 const PAIRS: Pair[] = [
-    { fg: 'text', on: [...GROUNDS, 'comment-bg', 'comment-card-active'], min: 4.5, where: 'body text' },
+    { fg: 'text', on: [...GROUNDS, 'pressed', 'comment-bg', 'comment-card-active'], min: 4.5, where: 'body text' },
     { fg: 'text-muted', on: GROUNDS, min: 4.5, where: 'hints, shortcuts, headings' },
     { fg: 'primary', on: GROUNDS, min: 4.5, where: 'primary-coloured icons / links' },
+    { fg: 'primary', on: ['primary-tint'], over: ['bg'], min: 4.5, where: 'the chosen one of a radio group' },
     { fg: 'danger', on: ['bg'], min: 4.5, where: 'error banners and messages' },
+    { fg: 'danger', on: ['danger-tint'], over: ['bg'], min: 4, where: 'the hover of a delete / reject button' },
     { fg: 'accent-del', on: ['bg'], min: 4.5, where: 'tracked-deletion label' },
     { fg: 'accent-move', on: ['bg'], min: 4.5, where: 'tracked-move label' },
     { fg: 'success-text', on: GROUNDS, min: 4.5, where: 'insertion label' },
-    { fg: 'success-text', on: [ACCEPT_HOVER_TINT], over: ['bg'], min: 4.5, where: 'Accept hover in the review sidebar' },
+    { fg: 'success-text', on: ['success-tint'], over: ['bg'], min: 4.5, where: 'Accept hover in the review sidebar' },
     { fg: 'warning-text', on: [...GROUNDS, 'warning-tint'], min: 4.5, where: '"Engine pending" badge, HUD / hint text' },
-    { fg: '#ffffff', on: ['primary', 'primary-hover', 'danger', 'warning-solid'], min: 4.5, where: 'white on a solid fill (active buttons, trap header)' },
+    { fg: 'on-primary', on: ['primary', 'primary-hover', 'danger', 'warning-solid'], min: 4.5, where: 'text on a solid fill (active buttons, trap header)' },
     { fg: 'bg', on: ['warning-solid'], min: 4.5, where: 'banner / toast icon glyph' },
     /* Non-text boundaries (WCAG 1.4.11). */
     { fg: 'warning', on: ['bg'], min: 3, where: 'badge border' },
     { fg: 'success', on: ['bg'], min: 3, where: 'success border' },
     { fg: 'accent-ins', on: ['bg'], min: 3, where: 'insertion stripe' },
+    { fg: 'pressed-edge', on: ['bg'], min: 3, where: 'the edge of a switch that is on' },
 ];
 
 describe('theme.css colour tokens (issue #684)', () => {
     it('reads the tokens it audits', () => {
         for (const name of ['bg', 'warning', 'warning-text', 'success-text']) {
-            expect(tokens.has(`--nge-color-${name}`), name).toBe(true);
+            expect(LIGHT.has(`--nge-color-${name}`), name).toBe(true);
+            expect(DARK_OWN.has(`--nge-color-${name}`), `dark ${name}`).toBe(true);
         }
     });
 
-    for (const pair of PAIRS) {
-        for (const bg of pair.on) {
-            it(`${pair.fg} on ${bg} is >= ${pair.min} : 1 (${pair.where})`, () => {
-                const fg = resolve(pair.fg);
-                const back = resolve(bg);
-                const grounds = back.a < 1 ? (pair.over ?? GROUNDS) : [undefined];
-                for (const g of grounds) {
-                    const ground = g === undefined ? undefined : resolve(g);
-                    const solid = ground === undefined ? back : over(back, ground);
-                    const ratio = contrast(over(fg, solid), solid);
-                    expect(
-                        ratio,
-                        `${pair.fg} on ${bg}${g === undefined ? '' : ` over ${g}`} = ${ratio.toFixed(2)}`,
-                    ).toBeGreaterThanOrEqual(pair.min);
-                }
-            });
+    for (const [theme, tokens] of [
+        ['light', LIGHT],
+        ['dark', DARK],
+    ] as const) {
+        for (const pair of PAIRS) {
+            for (const bg of pair.on) {
+                it(`${theme}: ${pair.fg} on ${bg} is >= ${pair.min} : 1 (${pair.where})`, () => {
+                    const fg = resolve(tokens, pair.fg);
+                    const back = resolve(tokens, bg);
+                    const grounds = back.a < 1 ? (pair.over ?? GROUNDS) : [undefined];
+                    for (const g of grounds) {
+                        const ground = g === undefined ? undefined : resolve(tokens, g);
+                        const solid = ground === undefined ? back : over(back, ground);
+                        const ratio = contrast(over(fg, solid), solid);
+                        expect(
+                            ratio,
+                            `${pair.fg} on ${bg}${g === undefined ? '' : ` over ${g}`} = ${ratio.toFixed(2)}`,
+                        ).toBeGreaterThanOrEqual(pair.min);
+                    }
+                });
+            }
         }
     }
 
     it('the failing originals stay failing: the fix is the new tokens, not a relaxed bar', () => {
-        const white = resolve('#ffffff');
-        expect(contrast(resolve('warning'), white)).toBeLessThan(4.5);
-        expect(contrast(resolve('success'), white)).toBeLessThan(4.5);
+        const white = resolve(LIGHT, '#ffffff');
+        expect(contrast(resolve(LIGHT, 'warning'), white)).toBeLessThan(4.5);
+        expect(contrast(resolve(LIGHT, 'success'), white)).toBeLessThan(4.5);
+    });
+
+    it('the dark set leaves out only what lies on the page (issue #863)', () => {
+        const missing = [...LIGHT.keys()]
+            .filter((name) => !DARK_OWN.has(name))
+            .map((name) => name.replace('--nge-color-', ''));
+        expect(missing.filter((name) => ROLES[name] !== 'page')).toEqual([]);
+        expect([...DARK_OWN.keys()].filter((name) => !LIGHT.has(name))).toEqual([]);
     });
 
     it('every colour token declares a role', () => {
-        const declared = [...tokens.keys()].map((k) => k.replace('--nge-color-', '')).sort();
+        const declared = [...LIGHT.keys()].map((k) => k.replace('--nge-color-', '')).sort();
         expect(declared).toEqual(Object.keys(ROLES).sort());
     });
 

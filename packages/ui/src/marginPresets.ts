@@ -3,6 +3,7 @@
  * 2026-12-24) and what a set of margins leaves of a page. Points, DOM-free.
  */
 import type { BridgeSectionGeometry } from '@nge/core';
+import type { Sides } from './paperSizes';
 
 export interface Margins {
     top: number;
@@ -42,6 +43,12 @@ type SectionPage = Pick<
     | 'text_width_pt'
 >;
 
+/** The section's page as it lies. */
+export const sectionPage = (g: SectionPage): Sides => ({
+    width: g.width_pt,
+    height: g.height_pt,
+});
+
 export function sectionMargins(g: SectionPage): Margins {
     return {
         top: g.margin_top_pt,
@@ -66,16 +73,15 @@ export function sameMargins(a: Margins, b: Margins): boolean {
  *  (`engine::MIN_TEXT_AREA_PT`, which refuses less). */
 const MIN_TEXT_AREA_PT = 7.2;
 
-/** Do `margins` leave room for text on the section's page, turned when
- *  `turned`? A binding gutter keeps its share of the width. The engine has
- *  the last word; this answers before anything is sent. */
-export function marginsFit(g: SectionPage, margins: Margins, turned = false): boolean {
-    const [width, height] = turned ? [g.height_pt, g.width_pt] : [g.width_pt, g.height_pt];
+/** Do `margins` leave room for text on the section's page, or on the `page`
+ *  it is about to get? A binding gutter keeps its share of the width. The
+ *  engine has the last word; this answers before anything is sent. */
+export function marginsFit(g: SectionPage, margins: Margins, page = sectionPage(g)): boolean {
     const between = g.width_pt - g.margin_left_pt - g.margin_right_pt;
     const gutter = Math.max(0, between - (g.text_width_pt ?? between));
     const slack = 0.01;
     return (
-        width - margins.left - margins.right - gutter >= MIN_TEXT_AREA_PT - slack &&
-        height - margins.top - margins.bottom >= MIN_TEXT_AREA_PT - slack
+        page.width - margins.left - margins.right - gutter >= MIN_TEXT_AREA_PT - slack &&
+        page.height - margins.top - margins.bottom >= MIN_TEXT_AREA_PT - slack
     );
 }

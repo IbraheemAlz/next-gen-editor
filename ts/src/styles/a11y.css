@@ -1,13 +1,16 @@
 /* Phase 4 §10 — accessibility shadow tree + live region.
    Both are visually hidden but present in the DOM + accessibility tree. */
 
+/* In the corner, not parked far outside: in a right-to-left page that is a
+   place the window scrolls to, and the editor was gone. */
 .a11y-mirror {
     position: absolute;
-    left: -10000px;
-    top: 0;
+    inset-block-start: 0;
+    inset-inline-start: 0;
     width: 1px;
     height: 1px;
     overflow: hidden;
+    clip-path: inset(50%);
 }
 
 /* Issue #758 — the marker of a mirrored list item is text (`.a11y-marker`,

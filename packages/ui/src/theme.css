@@ -17,10 +17,13 @@
  */
 
 @import './Shell.css';
+@import './Menu.css';
 
 :root,
 .nge-root {
-    /* Colour */
+    color-scheme: light;
+
+    /* Colour. The dark set below names the same tokens again. */
     --nge-color-bg:           #ffffff;
     --nge-color-surface:      #f8fafc;
     --nge-color-surface-alt:  #f1f5f9;
@@ -30,7 +33,12 @@
     --nge-color-text-muted:   #475569;
     --nge-color-primary:      #2563eb;
     --nge-color-primary-hover:#1d4ed8;
+    --nge-color-on-primary:   #ffffff;  /* text on a solid primary, danger or warning fill */
+    --nge-color-primary-tint: rgba(37, 99, 235, 0.08);
+    --nge-color-pressed:      #dbe7fd;  /* a switch that is on, the choice in force */
+    --nge-color-pressed-edge: #6490ea;
     --nge-color-danger:       #dc2626;
+    --nge-color-danger-tint:  rgba(220, 38, 38, 0.08);
     /* Issue #684 - `success` / `warning` / `accent-ins` are FILL and BORDER
        colours (3.2-3.3 : 1 on white: fine for a 3 : 1 non-text boundary, a
        failure as text). Text and white-on-colour use the text-grade tokens
@@ -39,6 +47,7 @@
        fails when a stylesheet sets `color` / `background` from a decor token. */
     --nge-color-success:      #16a34a;
     --nge-color-success-text: #15803d;
+    --nge-color-success-tint: rgba(22, 163, 74, 0.06);
     --nge-color-warning:      #d97706;
     --nge-color-warning-text: #92400e;  /* amber text on bg / surface / the tint */
     --nge-color-warning-solid:#b45309;  /* amber fill under white text */
@@ -48,6 +57,7 @@
     --nge-color-accent-move:  #6a1b9a;
     --nge-color-comment-bg:   #fef9c3;
     --nge-color-comment-card-active: #fde68a;
+    --nge-color-comment-edge: rgba(202, 138, 4, 0.25);
     /* Issue #387 — on-canvas comment highlights (multiplied over the page). */
     --nge-color-comment-highlight:          rgba(250, 204, 21, 0.30);
     --nge-color-comment-highlight-edge:     rgba(202, 138, 4, 0.55);
@@ -55,7 +65,8 @@
     --nge-color-comment-highlight-resolved: rgba(148, 163, 184, 0.18);
     /* Issue #845 — every match of a search (multiplied over the page). */
     --nge-color-find-highlight: rgba(255, 235, 59, 0.80);
-    --nge-color-overlay:      rgba(15, 23, 42, 0.06);
+    --nge-color-backdrop:     rgba(15, 23, 42, 0.45);  /* behind a dialog */
+    --nge-color-desk:         #e8eaed;  /* around the pages */
 
     /* Typography */
     --nge-font-ui:            ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -96,6 +107,51 @@
     --nge-z-hud:              1100;
 }
 
+/* Issue #863 — the dark set, for the controls around the document. The page
+ * itself stays white (`editor.css`), so the marks that lie on it (comment and
+ * search highlights) keep their light values. `theme.ts` puts the attribute on
+ * the root element. A raised ground is LIGHTER here, a card or a menu stands
+ * out from the shelf behind it by that, not by its shadow. */
+:root[data-nge-theme='dark'],
+:root[data-nge-theme='dark'] .nge-root {
+    color-scheme: dark;
+
+    --nge-color-bg:           #2a2b2f;
+    --nge-color-surface:      #1f2024;
+    --nge-color-surface-alt:  #3a3c43;
+    --nge-color-border:       #43454c;
+    --nge-color-border-strong:#63666f;
+    --nge-color-text:         #f1f3f5;
+    --nge-color-text-muted:   #b9bec8;
+    --nge-color-primary:      #7fadff;
+    --nge-color-primary-hover:#a3c4ff;
+    --nge-color-on-primary:   #0b1730;
+    --nge-color-primary-tint: rgba(127, 173, 255, 0.14);
+    --nge-color-pressed:      #2f4469;
+    --nge-color-pressed-edge: #7fadff;
+    --nge-color-danger:       #ff8f86;
+    --nge-color-danger-tint:  rgba(255, 143, 134, 0.14);
+    --nge-color-success:      #3fb950;
+    --nge-color-success-text: #5fd97e;
+    --nge-color-success-tint: rgba(63, 185, 80, 0.14);
+    --nge-color-warning:      #e0992f;
+    --nge-color-warning-text: #fbcb5c;
+    --nge-color-warning-solid:#fbbf24;
+    --nge-color-warning-tint: rgba(251, 191, 36, 0.12);
+    --nge-color-accent-ins:   #3fb950;
+    --nge-color-accent-del:   #ff8f86;
+    --nge-color-accent-move:  #d9aef2;
+    --nge-color-comment-bg:   #3b3823;
+    --nge-color-comment-card-active: #564e20;
+    --nge-color-comment-edge: rgba(250, 204, 21, 0.28);
+    --nge-color-backdrop:     rgba(0, 0, 0, 0.60);
+    --nge-color-desk:         #141518;
+
+    --nge-shadow-sm:          0 1px 2px rgba(0, 0, 0, 0.40);
+    --nge-shadow-md:          0 6px 16px rgba(0, 0, 0, 0.45);
+    --nge-shadow-lg:          0 12px 32px rgba(0, 0, 0, 0.55);
+}
+
 /* Base button reset shared by every component. Keeps the prefix
  * discipline tight; never bleeds onto host-app buttons. */
 .nge-btn {
@@ -129,7 +185,18 @@
 .nge-btn[data-active="true"] {
     background: var(--nge-color-primary);
     border-color: var(--nge-color-primary);
-    color: #ffffff;
+    color: var(--nge-color-on-primary);
+}
+
+/* On for part of the selection. */
+.nge-btn[data-mixed="true"] {
+    background-image: repeating-linear-gradient(
+        45deg,
+        transparent 0,
+        transparent 4px,
+        var(--nge-color-surface-alt) 4px,
+        var(--nge-color-surface-alt) 8px
+    );
 }
 
 .nge-btn[disabled] {

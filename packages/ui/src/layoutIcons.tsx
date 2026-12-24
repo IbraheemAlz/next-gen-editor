@@ -5,12 +5,15 @@
  * (`aria-hidden`): the label beside them names the choice.
  */
 import { For, type Component, type ParentComponent } from 'solid-js';
-import type { PageBorderSides } from '@nge/core';
+import type { PageBorderSides, PageEdge, PageSide } from '@nge/core';
 import type { ColumnPreset } from './columnsModel';
 import type { Margins } from './marginPresets';
 
 const PAGE = { x: 4.5, y: 2.5, width: 15, height: 19 };
-const LINE_GAP = 2.5;
+
+/** On a button the lines are as heavy as those of the other icons, and
+ *  farther apart. */
+const isSmall = (size: number | undefined): boolean => size !== undefined && size <= 20;
 
 /** The sheet's text columns, left to right: `[x, width]`. */
 const COLUMN_BANDS: Record<ColumnPreset | 'more', readonly (readonly [number, number])[]> = {
@@ -40,18 +43,39 @@ const COLUMN_BANDS: Record<ColumnPreset | 'more', readonly (readonly [number, nu
     ],
 };
 
-const Sheet: ParentComponent<{ size?: number | undefined }> = (props) => (
+const Sheet: ParentComponent<{ size?: number | undefined; landscape?: boolean | undefined }> = (
+    props,
+) => (
     <svg
+        class="nge-icon"
         width={props.size ?? 24}
         height={props.size ?? 24}
         viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
+        style={{ 'stroke-width': isSmall(props.size) ? '1.6' : '1' }}
         aria-hidden="true"
     >
-        <rect x={PAGE.x} y={PAGE.y} width={PAGE.width} height={PAGE.height} rx="0.5" />
+        <rect
+            x={PAGE.x}
+            y={PAGE.y}
+            width={PAGE.width}
+            height={PAGE.height}
+            rx="0.5"
+            transform={props.landscape ? 'rotate(90 12 12)' : undefined}
+        />
         {props.children}
     </svg>
+);
+
+/** A bare sheet, upright or on its side; `measured`: with an arrow along two
+ *  of its sides. */
+export const PageIcon: Component<{ landscape?: boolean; measured?: boolean; size?: number }> = (
+    props,
+) => (
+    <Sheet size={props.size} landscape={props.landscape}>
+        {props.measured && (
+            <path d="M8 17.5h8M9.7 15.8 8 17.5l1.7 1.7M14.3 15.8l1.7 1.7-1.7 1.7M12 5.5v7M10.3 7.2 12 5.5l1.7 1.7M10.3 10.8l1.7 1.7 1.7-1.7" />
+        )}
+    </Sheet>
 );
 
 /** A sheet laid out in the preset's columns. */
@@ -60,8 +84,9 @@ export const ColumnsIcon: Component<{ columns: ColumnPreset | 'more'; size?: num
 ) => {
     const lines = () => {
         const out: string[] = [];
+        const gap = isSmall(props.size) ? 4 : 2.5;
         for (const [x, width] of COLUMN_BANDS[props.columns]) {
-            for (let y = 6; y <= 18.5; y += LINE_GAP) out.push(`M${x} ${y}h${width}`);
+            for (let y = 6; y <= 18.5; y += gap) out.push(`M${x} ${y}h${width}`);
         }
         return out.join('');
     };
@@ -71,6 +96,19 @@ export const ColumnsIcon: Component<{ columns: ColumnPreset | 'more'; size?: num
         </Sheet>
     );
 };
+
+const NUMBER_X: Record<PageSide, number> = { Left: 8, Center: 12, Right: 16 };
+
+/** A sheet with a "1" where its number stands. */
+export const PageNumberIcon: Component<{ edge: PageEdge; side: PageSide }> = (props) => (
+    <Sheet>
+        <path d={props.edge === 'Top' ? 'M7 12h10M7 15h10M7 18h10' : 'M7 6h10M7 9h10M7 12h10'} />
+        <path
+            d={`M${NUMBER_X[props.side] - 1} ${props.edge === 'Top' ? 6 : 16}l1.2-.9v4`}
+            stroke-width="1.6"
+        />
+    </Sheet>
+);
 
 /** The border of a page, one side after the other. */
 const BORDER_LINES: Record<keyof PageBorderSides, string> = {

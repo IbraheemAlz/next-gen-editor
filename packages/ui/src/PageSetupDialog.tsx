@@ -1,9 +1,10 @@
 /**
- * PageSetupDialog — modal editor for the section containing the caret:
- * orientation (`<w:pgSz>`), the section's direction (`<w:sectPr><w:bidi/>`,
- * issue #705) and the four margins (`<w:pgMar>`); and, for the whole
- * document, mirrored margins (`<w:mirrorMargins/>`, issue #610: Word's
- * "Multiple pages"), which name the side margins Inside and Outside.
+ * PageSetupDialog — modal editor for the section containing the caret: its
+ * paper (issue #863) and orientation (`<w:pgSz>`), its direction
+ * (`<w:sectPr><w:bidi/>`, issue #705) and the four margins (`<w:pgMar>`);
+ * and, for the whole document, mirrored margins (`<w:mirrorMargins/>`, issue
+ * #610: Word's "Multiple pages"), which name the side margins Inside and
+ * Outside.
  *
  * Opens with the section's own values, read back through
  * `createEditorState().sectionGeometry()` (1-inch margins before the engine
@@ -24,23 +25,36 @@ import {
 } from '@nge/core';
 import { Dialog } from './Dialog';
 import { refusalText } from './ErrorToast';
-import { marginsFit, sectionMargins, sideLabel, type Margins } from './marginPresets';
+import { PageIcon } from './layoutIcons';
+import {
+    marginsFit,
+    sectionMargins,
+    sectionPage,
+    sideLabel,
+    type Margins,
+} from './marginPresets';
 import { measureLabel, PT_PER_INCH, type MeasureUnit } from './measure';
 import { MeasureField } from './MeasureField';
-import { changedParts, type PageSetup } from './pageSetupModel';
+import { changedParts, orientationOf, turned, type PageSetup } from './pageSetupModel';
+import { PAPERS, paperOf, type Sides } from './paperSizes';
 
-/** Word's largest margin, 22 in (`engine::point_bounds`). */
-const MAX_MARGIN_PT = 22 * PT_PER_INCH;
+/** Word's largest margin and page side, 22 in, and its shortest side, 0.1 in
+ *  (`engine::point_bounds`). */
+const MAX_PT = 22 * PT_PER_INCH;
+const MIN_SIDE_PT = 0.1 * PT_PER_INCH;
 
 export interface PageSetupDialogProps {
     open: boolean;
     onClose: () => void;
     /** Default margin width (inches) when the dialog opens. */
     defaultMarginInches?: number;
-    /** What has the focus as the dialog opens: its first control, or the
-     *  margins ("Custom Margins" in the Margins menu). */
-    startAt?: 'page' | 'margins';
+    /** What has the focus as the dialog opens. Default: its first control. */
+    startAt?: PageSetupPart;
 }
+
+/** `margins`: "Custom Margins" in the Margins menu; `paper`: "More Paper
+ *  Sizes" in the Size menu. */
+export type PageSetupPart = 'page' | 'margins' | 'paper';
 
 const SIDES: readonly { side: keyof Margins; label: (mirrored: boolean) => string }[] = [
     { side: 'top', label: () => 'Top' },
@@ -48,6 +62,15 @@ const SIDES: readonly { side: keyof Margins; label: (mirrored: boolean) => strin
     { side: 'left', label: (mirrored) => sideLabel('left', mirrored) },
     { side: 'right', label: (mirrored) => sideLabel('right', mirrored) },
 ];
+
+const PAGE_SIDES: readonly { side: keyof Sides; label: string }[] = [
+    { side: 'width', label: 'Width' },
+    { side: 'height', label: 'Height' },
+];
+
+const ORIENTATIONS: readonly PageOrientation[] = ['Portrait', 'Landscape'];
+
+const A4 = PAPERS.find((p) => p.id === 'a4')!;
 
 export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
     const cmd = createEditorCommands();
@@ -59,12 +82,14 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
     const [unit, setUnit] = createSignal<MeasureUnit>('in');
     /** The section as the dialog found it. */
     const [before, setBefore] = createSignal<PageSetup>({
-        orientation: 'Portrait',
+        page: A4,
         direction: 'Ltr',
         margins: uniform(),
         mirrorMargins: false,
     });
-    const [orientation, setOrientation] = createSignal<PageOrientation>('Portrait');
+    const [page, setPage] = createSignal<Sides>(A4);
+    /** "Custom size" was chosen: the paper is the sides the user will enter. */
+    const [custom, setCustom] = createSignal(false);
     const [direction, setDirection] = createSignal<Direction>('Ltr');
     const [margins, setMargins] = createSignal<Margins>(uniform());
     const [mirrorMargins, setMirrorMargins] = createSignal(false);
@@ -84,14 +109,15 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
                 if (!open) return;
                 const g = state.sectionGeometry();
                 const found: PageSetup = {
-                    orientation: g?.orientation ?? 'Portrait',
+                    page: g ? sectionPage(g) : A4,
                     direction: g?.direction ?? 'Ltr',
                     margins: g ? sectionMargins(g) : uniform(),
                     mirrorMargins: g?.mirror_margins ?? false,
                 };
                 setBefore(found);
                 setUnit('in');
-                setOrientation(found.orientation);
+                setPage(found.page);
+                setCustom(false);
                 setDirection(found.direction);
                 setMargins(found.margins);
                 setMirrorMargins(found.mirrorMargins);
@@ -105,13 +131,30 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
         setMargins(next);
         setError('');
     };
-    const marginRange = () =>
-        `from ${measureLabel(0, unit())} to ${measureLabel(MAX_MARGIN_PT, unit())}`;
+    const editPage = (next: Sides) => {
+        setPage(next);
+        setCustom(false);
+        setError('');
+    };
+    const range = (least: number) =>
+        `from ${measureLabel(least, unit())} to ${measureLabel(MAX_PT, unit())}`;
+    let widthRow: HTMLDivElement | undefined;
+    const choosePaper = (id: string) => {
+        const paper = PAPERS.find((p) => p.id === id);
+        if (paper) {
+            /* The sheet lies the way the page does. */
+            const { width, height } = paper;
+            editPage(turned({ width, height }, orientationOf(page())));
+        } else {
+            setCustom(true);
+            widthRow?.querySelector('input')?.select();
+        }
+    };
 
     const apply = async () => {
         if (refused || busy()) return;
         const patch = changedParts(before(), {
-            orientation: orientation(),
+            page: page(),
             direction: direction(),
             margins: margins(),
             mirrorMargins: mirrorMargins(),
@@ -124,8 +167,8 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
            distance it is and stays exact while that distance goes back
            (issue #872). */
         const g = state.sectionGeometry();
-        const turned = patch.orientation !== undefined;
-        if (g && (turned || patch.margins) && !marginsFit(g, margins(), turned)) {
+        const moved = patch.orientation ?? patch.paper ?? patch.margins;
+        if (g && moved && !marginsFit(g, margins(), page())) {
             setError('These margins leave no room for text on this page. Make them smaller.');
             return;
         }
@@ -145,7 +188,7 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
         <Dialog
             open={props.open}
             title="Page Setup"
-            description="Orientation, direction and margins of the section containing the caret. Mirrored margins are for the whole document."
+            description="Paper, direction and margins of the section containing the caret. Mirrored margins are for the whole document."
             onClose={props.onClose}
             size="md"
             footer={
@@ -184,30 +227,68 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
                 }}
             >
                 <div class="nge-form__row">
+                    <label class="nge-form__label" for="nge-page-paper">Paper size</label>
+                    <select
+                        id="nge-page-paper"
+                        class="nge-form__select"
+                        value={custom() ? 'custom' : (paperOf(page())?.id ?? 'custom')}
+                        autofocus={props.startAt === 'paper'}
+                        onChange={(e) => choosePaper(e.currentTarget.value)}
+                    >
+                        <For each={PAPERS}>{(p) => <option value={p.id}>{p.label}</option>}</For>
+                        <option value="custom">Custom size</option>
+                    </select>
+                </div>
+
+                <div class="nge-form__grid-4" ref={widthRow}>
+                    <For each={PAGE_SIDES}>
+                        {({ side, label }) => (
+                            <div class="nge-form__inline">
+                                <label class="nge-form__label" for={`nge-page-${side}`}>
+                                    {label} ({unit()})
+                                </label>
+                                <MeasureField
+                                    id={`nge-page-${side}`}
+                                    title={`Enter a side ${range(MIN_SIDE_PT)}`}
+                                    value={page()[side]}
+                                    unit={unit()}
+                                    min={MIN_SIDE_PT}
+                                    max={MAX_PT}
+                                    onCommit={(pt) => editPage({ ...page(), [side]: pt })}
+                                    onReject={() => {
+                                        refused = true;
+                                        setError(`Enter a side ${range(MIN_SIDE_PT)}.`);
+                                    }}
+                                />
+                            </div>
+                        )}
+                    </For>
+                </div>
+
+                <div class="nge-form__row">
                     <span class="nge-form__label">Orientation</span>
                     <div class="nge-form__radiogroup" role="radiogroup" aria-label="Orientation">
-                        <button
-                            type="button"
-                            role="radio"
-                            class="nge-form__radio"
-                            aria-checked={orientation() === 'Portrait'}
-                            data-selected={orientation() === 'Portrait'}
-                            onClick={() => setOrientation('Portrait')}
-                        >
-                            <span aria-hidden="true">▯</span>
-                            <span>Portrait</span>
-                        </button>
-                        <button
-                            type="button"
-                            role="radio"
-                            class="nge-form__radio"
-                            aria-checked={orientation() === 'Landscape'}
-                            data-selected={orientation() === 'Landscape'}
-                            onClick={() => setOrientation('Landscape')}
-                        >
-                            <span aria-hidden="true">▭</span>
-                            <span>Landscape</span>
-                        </button>
+                        <For each={ORIENTATIONS}>
+                            {(orientation) => {
+                                const chosen = () => orientationOf(page()) === orientation;
+                                return (
+                                    <button
+                                        type="button"
+                                        role="radio"
+                                        class="nge-form__radio"
+                                        aria-checked={chosen()}
+                                        data-selected={chosen()}
+                                        onClick={() => setPage(turned(page(), orientation))}
+                                    >
+                                        <PageIcon
+                                            landscape={orientation === 'Landscape'}
+                                            size={16}
+                                        />
+                                        <span>{orientation}</span>
+                                    </button>
+                                );
+                            }}
+                        </For>
                     </div>
                 </div>
 
@@ -286,18 +367,18 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
                                     </label>
                                     <MeasureField
                                         id={`nge-margin-${side}`}
-                                        title={`Enter a margin ${marginRange()}`}
+                                        title={`Enter a margin ${range(0)}`}
                                         value={margins()[side]}
                                         unit={unit()}
                                         min={0}
-                                        max={MAX_MARGIN_PT}
+                                        max={MAX_PT}
                                         autofocus={side === 'top' && props.startAt === 'margins'}
                                         onCommit={(pt) =>
                                             editMargins({ ...margins(), [side]: pt })
                                         }
                                         onReject={() => {
                                             refused = true;
-                                            setError(`Enter a margin ${marginRange()}.`);
+                                            setError(`Enter a margin ${range(0)}.`);
                                         }}
                                     />
                                 </div>

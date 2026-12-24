@@ -1,12 +1,37 @@
-.nge-itable {
-    gap: var(--nge-space-1);
+/* Insert > Table: the grid of squares (issue #863). */
+.nge-itable__size {
+    color: var(--nge-color-text-muted);
 }
 
-.nge-itable__icon {
-    font-size: 14px;
-    line-height: 1;
+/* Its name in line with the squares above it. */
+.nge-itable__more {
+    width: auto;
+    margin: 0 calc(-1 * var(--nge-space-2)) calc(-1 * var(--nge-space-1));
 }
 
-.nge-itable__label {
-    font-size: var(--nge-font-size-sm);
+.nge-itable__grid {
+    display: grid;
+    grid-template-columns: repeat(10, 20px);
+    gap: 3px;
+}
+
+.nge-itable__cell {
+    box-sizing: border-box;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 1px solid var(--nge-color-border-strong);
+    border-radius: 3px;
+    background: var(--nge-color-bg);
+    cursor: pointer;
+}
+
+.nge-itable__cell[data-covered='true'] {
+    border-color: var(--nge-color-primary);
+    background: var(--nge-color-pressed);
+}
+
+.nge-itable__cell:focus-visible {
+    outline: 2px solid var(--nge-color-primary);
+    outline-offset: 1px;
 }

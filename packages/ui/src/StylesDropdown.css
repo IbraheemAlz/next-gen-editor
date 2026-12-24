@@ -3,57 +3,27 @@
     display: inline-flex;
 }
 
-.nge-styles__trigger {
-    min-width: 130px;
+.nge-btn.nge-styles__trigger {
+    width: 144px;
     justify-content: space-between;
-    gap: var(--nge-space-2);
 }
 
 /* Issue #658 — a document's own style names can be long. */
 .nge-styles__label {
-    max-width: 180px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
-.nge-styles__chevron {
-    color: var(--nge-color-text-muted);
-    font-size: 10px;
-}
-
+/* Issue #658 — a document can define dozens of styles. */
 .nge-styles__menu {
-    position: absolute;
-    top: calc(100% + var(--nge-space-1));
-    inset-inline-start: 0;
-    z-index: var(--nge-z-popover);
-    min-width: 220px;
-    margin: 0;
-    padding: var(--nge-space-1);
-    list-style: none;
-    background: var(--nge-color-bg);
-    border: 1px solid var(--nge-color-border);
-    border-radius: var(--nge-radius-md);
-    box-shadow: var(--nge-shadow-md);
-    font-family: var(--nge-font-ui);
-    /* Issue #658 — a document can define dozens of styles. */
+    min-width: 260px;
     max-height: min(70vh, 520px);
     overflow-y: auto;
 }
 
-/* Issue #658 — "More styles": the document's styles outside the gallery. */
-.nge-styles__separator {
-    margin: var(--nge-space-1) 0;
-    border-top: 1px solid var(--nge-color-border);
-}
-
 .nge-styles__heading {
     display: block;
-    padding: var(--nge-space-1) var(--nge-space-3);
-    color: var(--nge-color-text-muted);
-    font: 600 var(--nge-font-size-xs)/1.4 var(--nge-font-ui);
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
 }
 
 .nge-styles__group {
@@ -69,7 +39,7 @@
     min-height: 36px;
     padding: var(--nge-space-1) var(--nge-space-3);
     border: none;
-    border-radius: var(--nge-radius-sm);
+    border-radius: var(--nge-radius-md);
     background: transparent;
     color: var(--nge-color-text);
     font: 500 var(--nge-font-size-sm)/1 var(--nge-font-ui);
@@ -78,9 +48,17 @@
 }
 
 .nge-styles__item:hover,
-.nge-styles__item:focus-visible,
-.nge-styles__item[aria-checked="true"] {
+.nge-styles__item:focus-visible {
     background: var(--nge-color-surface-alt);
+}
+
+.nge-styles__item:focus-visible {
+    outline: none;
+    box-shadow: inset 0 0 0 2px var(--nge-color-primary);
+}
+
+.nge-styles__item[aria-checked='true'] {
+    background: var(--nge-color-pressed);
 }
 
 /* Issue #801 — under "tracked changes only" text can take a character style,
@@ -98,7 +76,17 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     line-height: 1.2;
-    color: var(--nge-color-text);
+    color: var(--nge-styles-color, var(--nge-color-text));
+}
+
+/* A style's colour is made for white paper: on a dark menu it is that colour,
+   lit up. */
+:root[data-nge-theme='dark'] .nge-styles__preview {
+    color: color-mix(
+        in oklab,
+        var(--nge-styles-color, var(--nge-color-text)) 40%,
+        var(--nge-color-text)
+    );
 }
 
 /* Issue #748 — the row's keyboard shortcut, end-aligned. */
@@ -111,18 +99,10 @@
 }
 
 .nge-styles__note {
-    margin-top: var(--nge-space-1);
+    margin-block-start: var(--nge-space-1);
     padding: var(--nge-space-2) var(--nge-space-3);
-    border-top: 1px solid var(--nge-color-border);
+    border-block-start: 1px solid var(--nge-color-border);
     color: var(--nge-color-text-muted);
     font-size: var(--nge-font-size-xs);
     line-height: 1.4;
-}
-
-.nge-styles__note code {
-    background: var(--nge-color-surface-alt);
-    padding: 1px 4px;
-    border-radius: var(--nge-radius-sm);
-    font-family: var(--nge-font-mono);
-    font-size: 11px;
 }

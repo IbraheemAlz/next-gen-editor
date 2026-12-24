@@ -10,18 +10,41 @@
     align-items: center;
 }
 
-/* JIT load spinner — sits over the select's trailing edge while a
- * font's bytes are being fetched + pushed to the engine. */
-.nge-font__spinner {
+.nge-ribbon .nge-font__family {
+    width: 156px;
+    padding-inline-end: 24px;
+    text-overflow: ellipsis;
+}
+
+.nge-ribbon .nge-font__size {
+    width: 52px;
+    padding-inline-end: 2px;
+    font-variant-numeric: tabular-nums;
+}
+
+/* It has the list of sizes; the two small arrows took its room. */
+.nge-font__size::-webkit-inner-spin-button {
+    margin: 0;
+    appearance: none;
+}
+
+/* Beside the arrow of the box: the bytes of a font on their way, or (issue
+ * #423) that the family comes from the document's theme or is drawn with
+ * another face. The words are for a screen reader and the tooltip. */
+.nge-font__spinner,
+.nge-font__source {
     position: absolute;
     inset-inline-end: 22px;
+    pointer-events: none;
+}
+
+.nge-font__spinner {
     width: 12px;
     height: 12px;
     border: 2px solid var(--nge-color-border-strong);
     border-top-color: var(--nge-color-primary);
     border-radius: 50%;
     animation: nge-font-spin 0.6s linear infinite;
-    pointer-events: none;
 }
 
 @keyframes nge-font-spin {
@@ -30,40 +53,22 @@
     }
 }
 
-.nge-font__family {
-    height: 28px;
-    padding: 0 var(--nge-space-2);
-    border: 1px solid var(--nge-color-border);
-    border-radius: var(--nge-radius-md);
-    background: var(--nge-color-surface);
-    color: var(--nge-color-text);
-    font: 500 var(--nge-font-size-sm)/1 var(--nge-font-ui);
-    min-width: 140px;
-}
-
-.nge-font__family:disabled,
-.nge-font__size:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-}
-
-.nge-font__size {
-    width: 56px;
-    height: 28px;
-    padding: 0 var(--nge-space-2);
-    border: 1px solid var(--nge-color-border);
-    border-radius: var(--nge-radius-md);
-    background: var(--nge-color-surface);
-    color: var(--nge-color-text);
-    font: 500 var(--nge-font-size-sm)/1 var(--nge-font-ui);
-    text-align: center;
-    font-variant-numeric: tabular-nums;
-}
-
-/* Issue #423 — the resolved family comes from the document theme. Subtle:
- * muted, small, never louder than the family name itself. */
 .nge-font__source {
+    display: inline-flex;
+    padding-inline-start: 2px;
+    background: var(--nge-color-bg);
     color: var(--nge-color-text-muted);
-    font: 500 var(--nge-font-size-xs)/1 var(--nge-font-ui);
+}
+
+.nge-font__origin {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
     white-space: nowrap;
+}
+
+.nge-font__family:disabled ~ .nge-font__source {
+    opacity: 0.5;
 }

@@ -1,132 +1,5 @@
-/* The popup menus of the layout ribbon (Columns, Breaks, Line Numbers, Page
- * Borders, Margins). */
-.nge-layout-menu {
-    position: relative;
-    display: inline-flex;
-}
-
-.nge-layout-menu__list {
-    position: absolute;
-    top: calc(100% + 4px);
-    inset-inline-start: 0;
-    z-index: var(--nge-z-popover);
-    min-width: 240px;
-    margin: 0;
-    padding: var(--nge-space-1);
-    list-style: none;
-    background: var(--nge-color-surface);
-    border: 1px solid var(--nge-color-border);
-    border-radius: var(--nge-radius-md);
-    box-shadow: var(--nge-shadow-md);
-}
-
-.nge-layout-menu__list--narrow {
-    min-width: 160px;
-}
-
-/* The list of an item, beside it. */
-.nge-layout-menu__anchor {
-    position: relative;
-}
-
-.nge-layout-menu__list--sub {
-    top: calc(-1 * var(--nge-space-1));
-    inset-inline-start: 100%;
-    min-width: 176px;
-}
-
-/* No room on that side of the window (`createMenu`): the other one. */
-.nge-layout-menu__list[data-flip] {
-    inset-inline: auto 0;
-}
-
-.nge-layout-menu__list--sub[data-flip] {
-    inset-inline: auto 100%;
-}
-
-.nge-layout-menu__item {
-    display: flex;
-    width: 100%;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--nge-space-3);
-    padding: var(--nge-space-2);
-    border: none;
-    border-radius: var(--nge-radius-sm);
-    background: transparent;
-    color: var(--nge-color-text);
-    font: 500 var(--nge-font-size-sm)/1.2 var(--nge-font-ui);
-    text-align: start;
-    cursor: pointer;
-}
-
-/* A choice with a picture: the picture, then its name. */
-.nge-layout-menu__item--icon {
-    justify-content: flex-start;
-    padding-block: var(--nge-space-1);
-}
-
-/* What the section has now. */
-.nge-layout-menu__item[aria-checked="true"] {
-    background: var(--nge-color-surface-alt);
-    box-shadow: inset 2px 0 0 var(--nge-color-primary);
-}
-
-[dir="rtl"] .nge-layout-menu__item[aria-checked="true"] {
-    box-shadow: inset -2px 0 0 var(--nge-color-primary);
-}
-
-.nge-layout-menu__item:hover:not([disabled]),
-.nge-layout-menu__item:focus-visible:not([disabled]),
-.nge-layout-menu__item[aria-expanded="true"] {
-    background: var(--nge-color-primary);
-    color: #ffffff;
-}
-
-.nge-layout-menu__item:focus-visible {
-    outline: none;
-}
-
-.nge-layout-menu__item[disabled] {
-    opacity: 0.5;
-    cursor: not-allowed;
-}
-
-.nge-layout-menu__aside {
-    color: var(--nge-color-text-muted);
-    font-size: var(--nge-font-size-xs);
-}
-
-.nge-layout-menu__item:hover:not([disabled]) .nge-layout-menu__aside,
-.nge-layout-menu__item:focus-visible:not([disabled]) .nge-layout-menu__aside {
-    color: rgba(255, 255, 255, 0.8);
-}
-
-.nge-layout-menu__sep {
-    height: 1px;
-    margin: var(--nge-space-1) 0;
-    background: var(--nge-color-border);
-}
-
-/* "This one has a list": points where the list opens. */
-.nge-layout-menu__more {
-    width: 6px;
-    height: 6px;
-    border-block-start: 1.5px solid currentColor;
-    border-inline-end: 1.5px solid currentColor;
-    transform: rotate(45deg);
-}
-
-[dir="rtl"] .nge-layout-menu__more {
-    transform: rotate(-45deg);
-}
-
-.nge-layout-menu__heading {
-    padding: var(--nge-space-1) var(--nge-space-2);
-    color: var(--nge-color-text-muted);
-    font: 600 var(--nge-font-size-xs)/1.2 var(--nge-font-ui);
-}
-
+/* What only the layout menus show: pictures, samples, measures. The lists and
+ * their rows are `Menu.css`. */
 /* Page Borders: a picture per side. */
 .nge-layout-menu__row {
     display: flex;
@@ -188,7 +61,7 @@
 
 .nge-layout-menu__swatch[aria-checked="true"] {
     box-shadow:
-        0 0 0 2px var(--nge-color-surface),
+        0 0 0 2px var(--nge-color-bg),
         0 0 0 4px var(--nge-color-primary);
 }
 
@@ -204,6 +77,7 @@
 
 .nge-layout-menu__measures {
     display: grid;
-    grid-template-columns: 74px 1fr;
+    grid-template-columns: repeat(2, minmax(72px, max-content));
     column-gap: var(--nge-space-2);
+    white-space: nowrap;
 }

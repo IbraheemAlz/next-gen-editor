@@ -1,10 +1,10 @@
 /*
  * @nge/ui — shell grid.
  *
- * Classic word-processor frame: stacked toolbar rows, ruler, main row
- * (canvas + right rails), pinned status bar. CSS Grid with named
- * template areas owns the page layout; child `.editor-*` styles (in
- * `ts/src/styles/editor.css`) own the gray desk + A4 page card inside
+ * Classic word-processor frame: the ribbon, the ruler, the main row (canvas
+ * and, while it is open, the review column), the status bar. CSS Grid with
+ * named template areas owns the page layout; child `.editor-*` styles (in
+ * `ts/src/styles/editor.css`) own the desk and the page cards inside
  * `.nge-shell__canvas`.
  *
  * `min-height: 0` / `min-width: 0` on the inner flex containers is
@@ -21,36 +21,24 @@
         "ruler  ruler"
         "main   rails"
         "status status";
-    grid-template-rows: auto auto 1fr auto;
-    grid-template-columns: 1fr var(--nge-rails-width);
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr) auto;
     background: var(--nge-color-surface);
     color: var(--nge-color-text);
     overflow: hidden;
 }
 
+/* Its menus lie over the page. */
 .nge-shell__topbar {
     grid-area: topbar;
-    display: flex;
-    flex-direction: column;
-    background: var(--nge-color-bg);
+    min-width: 0;
+    background: var(--nge-color-surface);
     border-bottom: 1px solid var(--nge-color-border);
-}
-
-.nge-shell__toolbar-row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--nge-space-2);
-    padding: var(--nge-space-2) var(--nge-space-3);
-    border-bottom: 1px solid var(--nge-color-border);
-}
-
-.nge-shell__toolbar-row:last-child {
-    border-bottom: 0;
 }
 
 .nge-shell__ruler {
     grid-area: ruler;
+    min-width: 0;
     background: var(--nge-color-bg);
     border-bottom: 1px solid var(--nge-color-border);
 }
@@ -75,33 +63,61 @@
     grid-area: rails;
     display: flex;
     flex-direction: column;
+    width: var(--nge-rails-width);
     min-height: 0;
     overflow-y: auto;
-    background: var(--nge-color-bg);
+    background: var(--nge-color-surface);
     border-inline-start: 1px solid var(--nge-color-border);
+}
+
+.nge-shell__rails[hidden] {
+    display: none;
+}
+
+.nge-shell__rails > * {
+    flex: none;
 }
 
 .nge-shell__rails > * + * {
     border-top: 1px solid var(--nge-color-border);
 }
 
+.nge-shell__rails-head {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    padding: var(--nge-space-1) var(--nge-space-3);
+    background: inherit;
+}
+
+.nge-shell__rails-head > h2 {
+    flex: 1;
+    margin: 0;
+    font: 600 var(--nge-font-size-lg)/1.2 var(--nge-font-ui);
+}
+
+.nge-shell__rails-head > .nge-btn {
+    border-color: transparent;
+    background: transparent;
+}
+
+/* No room beside a page (`reviewPane.ts` `PANE_BESIDE`): it lies over it. */
+@media (max-width: 999.98px) {
+    .nge-shell__rails {
+        grid-area: main;
+        justify-self: end;
+        z-index: var(--nge-z-overlay);
+        max-width: 100%;
+        height: 100%;
+        box-shadow: var(--nge-shadow-lg);
+    }
+}
+
 .nge-shell__statusbar {
     grid-area: status;
-    display: flex;
-    align-items: stretch;
-    background: var(--nge-color-bg);
-    border-top: 1px solid var(--nge-color-border);
-}
-
-.nge-shell__statusbar > :first-child {
-    flex: 1 1 auto;
     min-width: 0;
-    border-top: 0;
-}
-
-.nge-shell__statusbar > :not(:first-child) {
-    flex: 0 0 auto;
-    align-self: center;
-    padding: 0 var(--nge-space-3);
-    border-inline-start: 1px solid var(--nge-color-border);
+    background: var(--nge-color-surface);
+    border-top: 1px solid var(--nge-color-border);
 }

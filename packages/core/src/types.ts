@@ -101,6 +101,8 @@ export type {
     DropCapKind,
     DropCapMeasure,
     BridgePageNumbers,
+    PageEdge,
+    PageSide,
     BridgeWatermark,
     BridgePageMargins,
     BridgePaper,

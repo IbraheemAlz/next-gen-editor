@@ -84,3 +84,23 @@ export function activeCommentId(
     }
     return best ? best.id : null;
 }
+
+/** The comment before or after the one the caret is in, else before or after
+ *  the caret; past the last one the first again. `comments` in document
+ *  order. */
+export function commentBeside(
+    caret: LogicalPos | undefined,
+    active: number | null,
+    comments: readonly { id: number; range: LogicalRange }[],
+    forward: boolean,
+): number | undefined {
+    const n = comments.length;
+    if (n === 0) return undefined;
+    const at = comments.findIndex((c) => c.id === active);
+    if (at >= 0) return comments[(at + (forward ? 1 : n - 1)) % n]!.id;
+    const after = caret
+        ? comments.findIndex((c) => comparePos(c.range.start, caret) > 0)
+        : 0;
+    const next = after < 0 ? n : after;
+    return comments[(forward ? next : next - 1 + n) % n]!.id;
+}

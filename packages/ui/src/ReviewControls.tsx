@@ -1,290 +1,371 @@
 /**
- * ReviewControls — toolbar shelf for review workflow.
+ * The controls of the Review tab, and the two at the end of the tab strip
+ * (issues #14 / #863):
  *
- * Sprint 14 (#14) — Track Changes toggle wired through real
- * `Command::ToggleTrackChanges`. The toggle's "active" state binds
- * to `state.isTrackingChanges()` (broadcast on every
- * `SELECTION_CHANGED`) — NOT a local Solid signal — so a tracked-
- * changes toggle issued by macro, undo, or another tab stays in
- * sync. New Comment keeps its Sprint 7 behaviour; Accept/Reject All
- * dispatch the engine's `ACCEPT_ALL_REVISIONS` / `REJECT_ALL_REVISIONS`
- * (issue #262 — one undo step each).
+ *   - `TrackChangesButton`, `EditingModeMenu` — whether changes are recorded:
+ *     one engine state (`state.isTrackingChanges()`, on every
+ *     `SELECTION_CHANGED`), two places, as in Word for the web.
+ *   - `NewCommentButton` — on the selected text; also stands on Insert.
+ *   - `CommentTools` — delete the comment the caret is in, go to the one
+ *     before / after it, through the comments list itself (`commentFocus`).
+ *   - `ShowCommentsButton` — the review column beside the page
+ *     (`reviewPane`).
+ *   - `AllRevisionsButtons` — accept / reject everything, one engine command
+ *     and one undo step each (issue #262).
  *
- * The author input also feeds `Command::SetReviewIdentity`, so
- * tracked revisions carry the typed author instead of the engine's
- * "You" default.
+ * Whoever writes is one name per engine: the box of the comment draft sets it,
+ * `ReviewIdentity` (mounted once) hands it to the engine, so recorded changes
+ * carry it too. What the engine refuses, the File menu's banner and the toast
+ * say.
  */
 import {
     createEffect,
     createMemo,
+    createRoot,
     createSignal,
-    onCleanup,
     Show,
     type Component,
+    type Signal,
 } from 'solid-js';
-import { createEditorCommands, createEditorState, useEngine } from '@nge/core';
+import {
+    createEditorCommands,
+    createEditorState,
+    useEngine,
+    type EngineHandle,
+} from '@nge/core';
+import { commentBeside } from './commentConnector';
+import { commentFocusFor } from './commentFocus';
+import { createMenu } from './createMenu';
+import { createPopover } from './createPopover';
 import { focusEditorInput } from './focus';
+import { Chevron, Icon, Tick } from './icons';
 import { protectionGate } from './protectionGate';
+import { reviewPaneFor } from './reviewPane';
 import './ReviewControls.css';
 
-export interface ReviewControlsProps {
-    /** Default author for new comments. */
-    defaultAuthor?: string;
+const authors = new WeakMap<EngineHandle, Signal<string>>();
+
+function authorOf(engine: EngineHandle): Signal<string> {
+    const existing = authors.get(engine);
+    if (existing) return existing;
+    const author = createRoot(() => createSignal('You'));
+    authors.set(engine, author);
+    return author;
 }
 
-export const ReviewControls: Component<ReviewControlsProps> = (props) => {
+/** Tells the engine who writes. No date: it stamps each change itself. */
+export const ReviewIdentity: Component = () => {
     const cmd = createEditorCommands();
     const state = createEditorState();
-    const engine = useEngine();
-    /* Sprint 14 (#14) — track state comes from the engine via
-     * Event::SelectionChanged.is_tracking_changes, NOT a local
-     * Solid signal. */
-    const tracking = () => state.isTrackingChanges();
-    const [error, setError] = createSignal<string | null>(null);
-    const [commentDraftOpen, setCommentDraftOpen] = createSignal(false);
-    const [commentText, setCommentText] = createSignal('');
-    const [commentAuthor, setCommentAuthor] = createSignal(
-        props.defaultAuthor ?? 'You',
-    );
-
-    /* Issue #34/#51 follow-on — `createMemo`, NOT a plain closure. The
-     * identity-push effect below reads this; a raw
-     * `state.selection() !== undefined` closure re-notifies on EVERY
-     * selection update, and `setReviewIdentity`'s reply is itself a
-     * SELECTION_CHANGED — a self-sustaining dispatch storm that
-     * throttled every real command behind it (found while chasing the
-     * insert-latency regression). A boolean memo only notifies its
-     * readers when the VALUE flips (false → true, once per boot). */
+    const [author] = authorOf(useEngine());
+    /* A memo, not a closure (issues #34 / #51): the command's own reply is a
+     * SELECTION_CHANGED, so an effect that read the selection itself would
+     * send the next one, without end. Not before INIT either (issue #55). */
     const ready = createMemo(() => state.selection() !== undefined);
-    /* Comments anchor in the body only (`InsertComment` is refused while a
-     * header, footer, note or text box is edited): disabled there, with the
-     * reason. Issue #368 — review mode and Accept / Reject cover every
-     * story, so those buttons work wherever the caret is. */
-    const inStory = () => state.editingStory() !== undefined;
-    /* Issue #345 — the open document's enforced protection: Track
-     * Changes is locked by every mode (`trackedChanges` forces it on),
-     * accepting / rejecting is refused by every mode, comments only by
-     * `readOnly` / `forms`. Issue #449 — the refusal comes from the one
-     * query (`state.protectionRefusal`: the generated class table +
-     * the facade map), the same one every other shelf control asks.
-     * Disabled with a reason, never a silent refusal. */
-    const trackGate = protectionGate(state, 'toggleTrackChanges');
-    const commentGate = protectionGate(state, 'insertComment');
-    const revisionsGate = protectionGate(state, 'acceptAllRevisions', 'rejectAllRevisions');
-    /* `trackedChanges` ADMITS the toggle class, yet the engine refuses to
-     * switch recording off (it is forced on): the one refinement that
-     * depends on the payload, so it is stated here. */
-    const trackLocked = () => state.protection() !== undefined;
-    const trackTitle = (label: string) => {
-        const refusal = trackGate.refusal();
-        if (refusal !== undefined) return refusal.title;
-        if (trackLocked()) return 'Track Changes is required by this document’s protection (tracked changes only)';
-        return label;
-    };
-    const commentTitle = (label: string) =>
-        commentGate.refusal()?.title ??
-        (inStory() ? 'Not available while editing a header, footer, note or text box' : label);
-    const commentLocked = commentGate.locked;
-    const revisionsLocked = revisionsGate.locked;
-
-    /* Propagate the author input to the engine review identity so
-     * tracked revisions stop being stamped with the "You" default.
-     * Empty date keeps the engine's per-mutation date stamping.
-     *
-     * Issue #55 — gated on `ready()` (the engine has emitted its first
-     * SELECTION_CHANGED). This effect used to dispatch unconditionally on
-     * mount — ReviewControls sits in the always-mounted toolbar row, so it
-     * fired before `Command::Init` resolved, rejecting with "engine not
-     * initialized"; void-discarded, that surfaced as an unhandled promise
-     * rejection on every single boot. `ready()` tracks `state.selection()`,
-     * which only becomes defined post-INIT, so the effect naturally
-     * re-fires once the engine comes up. The `.catch` is a backstop for a
-     * later, genuinely failed identity push (e.g. mid-flight worker
-     * respawn) — never let this dispatch go unobserved again. */
     createEffect(() => {
         if (!ready()) return;
-        void cmd.setReviewIdentity(commentAuthor(), '').catch((e: unknown) => {
+        cmd.setReviewIdentity(author(), '').catch((e: unknown) => {
             console.error('setReviewIdentity failed', e);
         });
     });
+    return null;
+};
 
-    /* Sprint 14 (#14) — dispatch + let the engine's
-     * SelectionChanged reply drive the visual active state.
-     * `tracking()` reads `state.isTrackingChanges()` so the toggle
-     * lights up only when the engine confirms recording is on. */
-    const onToggleTracking = async () => {
-        const next = !tracking();
-        try {
-            if (next) {
-                /* Guarantee the identity lands before recording starts —
-                 * the worker queue serializes it ahead of the toggle. */
-                await cmd.setReviewIdentity(commentAuthor(), '');
-            }
-            await cmd.toggleTrackChanges(next);
-        } catch (e) {
-            setError(String(e));
-            setTimeout(() => setError(null), 6000);
-        }
+/** Recording changes, and why it cannot be switched. */
+function createTracking() {
+    const cmd = createEditorCommands();
+    const state = createEditorState();
+    const gate = protectionGate(state, 'toggleTrackChanges');
+    /* `trackedChanges` protection ADMITS the command, yet the engine refuses to
+     * switch recording off: that depends on the payload, so it is said here. */
+    const locked = () => state.protection() !== undefined;
+    return {
+        on: () => state.isTrackingChanges(),
+        locked,
+        title: (label: string) =>
+            gate.refusal()?.title ??
+            (locked()
+                ? 'Track Changes is required by this document’s protection (tracked changes only)'
+                : label),
+        set: (on: boolean) => {
+            if (on === state.isTrackingChanges()) return;
+            cmd.toggleTrackChanges(on).catch((e: unknown) => {
+                console.error('toggleTrackChanges failed', e);
+            });
+        },
     };
+}
 
-    /* Surface engine ERROR events tied to review actions in the
-     * inline banner (separate from the FileMenu's global toast). */
-    createEffect(() => {
-        const unsub = engine.subscribe((evt) => {
-            if (
-                evt.type === 'ERROR' &&
-                /* Issue #345 — protection refusals are toasted by the
-                   ErrorToast. */
-                evt.kind !== 'Protected' &&
-                (evt.message.includes('ToggleTrackChanges') ||
-                    evt.message.includes('AcceptRevision') ||
-                    evt.message.includes('RejectRevision') ||
-                    evt.message.includes('AllRevisions') ||
-                    evt.message.includes('Comment'))
-            ) {
-                setError(evt.message);
-                setTimeout(() => setError(null), 6000);
-            }
-        });
-        onCleanup(unsub);
+export const TrackChangesButton: Component = () => {
+    const tracking = createTracking();
+    return (
+        <button
+            class="nge-btn nge-review__btn--track"
+            type="button"
+            aria-label="Track changes"
+            aria-pressed={tracking.on()}
+            data-active={tracking.on()}
+            title={tracking.title(
+                tracking.on() ? 'Track Changes — recording' : 'Track Changes — off',
+            )}
+            disabled={tracking.locked()}
+            onClick={() => tracking.set(!tracking.on())}
+        >
+            <Icon name="track-changes" />
+            <span class="nge-btn__word">Track Changes</span>
+        </button>
+    );
+};
+
+/** Word's "Editing" button: how what you do reaches the document. */
+export const EditingModeMenu: Component = () => {
+    const state = createEditorState();
+    const tracking = createTracking();
+    const menu = createMenu();
+    const modes = [
+        { on: false, icon: 'edit', word: 'Editing', hint: 'Change the document directly' },
+        { on: true, icon: 'track-changes', word: 'Reviewing', hint: 'Record every change as a suggestion' },
+    ] as const;
+    const now = () => modes[tracking.on() ? 1 : 0];
+    return (
+        <div class="nge-menu-button">
+            <button
+                class="nge-btn"
+                type="button"
+                title={tracking.title('How your changes reach the document')}
+                disabled={state.selection() === undefined || tracking.locked()}
+                {...menu.trigger}
+            >
+                <Icon name={now().icon} />
+                <span class="nge-btn__word">{now().word}</span>
+                <Chevron />
+            </button>
+            <Show when={menu.open()}>
+                <ul class="nge-menu nge-review__modes" {...menu.list}>
+                    {modes.map((mode) => (
+                        <li role="none">
+                            <button
+                                role="menuitemradio"
+                                aria-checked={tracking.on() === mode.on}
+                                class="nge-menu__item"
+                                type="button"
+                                onClick={() => {
+                                    menu.close();
+                                    tracking.set(mode.on);
+                                }}
+                            >
+                                <Tick on={tracking.on() === mode.on} />
+                                <Icon name={mode.icon} />
+                                <span>
+                                    {mode.word}
+                                    <span class="nge-menu__hint">{mode.hint}</span>
+                                </span>
+                            </button>
+                        </li>
+                    ))}
+                </ul>
+            </Show>
+        </div>
+    );
+};
+
+export const NewCommentButton: Component = () => {
+    const cmd = createEditorCommands();
+    const state = createEditorState();
+    const engine = useEngine();
+    const [author, setAuthor] = authorOf(engine);
+    const [text, setText] = createSignal('');
+    /* Admitted by comments-only and tracked-changes protection, refused by
+     * read-only and forms (issue #345). A comment stands in the body. */
+    const gate = protectionGate(state, 'insertComment');
+    const blocked = () =>
+        gate.refusal()?.title ??
+        (state.editingStory() !== undefined
+            ? 'Not available while editing a header, footer, note or text box'
+            : undefined);
+    let box: HTMLTextAreaElement | undefined;
+    const draft = createPopover({
+        onOpen: () => {
+            setText('');
+            box?.focus();
+        },
     });
-
-    /* Draft focus lifecycle (issue #35). Opening the draft moves focus
-       into its textarea so typing lands in the comment, never the
-       document; closing (cancel, Escape, or submit) hands focus back to
-       the editor so typing resumes in the document. */
-    let draftTextarea: HTMLTextAreaElement | undefined;
-    createEffect(() => {
-        if (commentDraftOpen()) draftTextarea?.focus();
-    });
-    const closeDraft = () => {
-        setCommentDraftOpen(false);
-        setCommentText('');
-        focusEditorInput();
-    };
-
-    const submitComment = async () => {
-        if (!ready() || commentText().trim() === '') return;
-        await cmd.insertComment(commentText().trim(), commentAuthor());
-        setCommentText('');
-        setCommentDraftOpen(false);
-        focusEditorInput();
-    };
-
-    /* Issue #262 — one engine command each: the engine walks the
-     * document in order (paragraph-mark revisions merge paragraphs),
-     * keeps comment anchors in step and pushes ONE undo step. (These
-     * used to loop over per-row accepts: neither atomic nor able to
-     * resolve a tracked paragraph merge.) */
-    const acceptAll = async () => {
-        await cmd.acceptAllRevisions();
-    };
-
-    const rejectAll = async () => {
-        await cmd.rejectAllRevisions();
+    const submit = async () => {
+        const words = text().trim();
+        if (words === '') return;
+        draft.close();
+        reviewPaneFor(engine).showNew();
+        await cmd.insertComment(words, author());
     };
 
     return (
-        <div class="nge-review" role="group" aria-label="Review">
+        <div class="nge-menu-button">
             <button
-                class="nge-btn nge-review__btn nge-review__btn--track"
-                type="button"
-                aria-label="Track changes"
-                aria-pressed={tracking()}
-                data-active={tracking()}
-                title={trackTitle(
-                    tracking() ? 'Track Changes — recording' : 'Track Changes — off',
-                )}
-                disabled={trackLocked()}
-                onClick={() => void onToggleTracking()}
-            >
-                <span aria-hidden="true">⌖</span>
-                <span>Track</span>
-            </button>
-
-            <button
-                class="nge-btn nge-review__btn"
+                class="nge-btn"
                 type="button"
                 aria-label="New comment"
-                title={commentTitle('New comment on selected range')}
-                disabled={!ready() || inStory() || commentLocked()}
-                onClick={() => setCommentDraftOpen((v) => !v)}
+                title={blocked() ?? 'New comment on selected range'}
+                disabled={state.selection() === undefined || blocked() !== undefined}
+                {...draft.trigger}
             >
-                <span aria-hidden="true">💬</span>
-                <span>New comment</span>
+                <Icon name="comment-add" />
+                <span class="nge-btn__word">New Comment</span>
             </button>
-
-            <button
-                class="nge-btn nge-review__btn"
-                type="button"
-                aria-label="Accept all revisions"
-                title={revisionsGate.title('Accept all tracked changes')}
-                disabled={revisionsLocked()}
-                onClick={() => void acceptAll()}
-            >
-                <span aria-hidden="true">✓✓</span>
-                <span>Accept all</span>
-            </button>
-
-            <button
-                class="nge-btn nge-review__btn"
-                type="button"
-                aria-label="Reject all revisions"
-                title={revisionsGate.title('Reject all tracked changes')}
-                disabled={revisionsLocked()}
-                onClick={() => void rejectAll()}
-            >
-                <span aria-hidden="true">✗✗</span>
-                <span>Reject all</span>
-            </button>
-
-            <Show when={commentDraftOpen()}>
-                <div
-                    class="nge-review__draft"
-                    role="dialog"
+            <Show when={draft.open()}>
+                <form
+                    class="nge-popover nge-review__draft"
                     aria-label="New comment"
-                    onKeyDown={(e) => {
-                        if (e.key === 'Escape') closeDraft();
+                    {...draft.box}
+                    onSubmit={(e) => {
+                        e.preventDefault();
+                        void submit();
                     }}
                 >
                     <input
                         class="nge-review__input"
                         type="text"
+                        aria-label="Author"
                         placeholder="Author"
-                        value={commentAuthor()}
-                        onInput={(e) => setCommentAuthor(e.currentTarget.value)}
+                        value={author()}
+                        onInput={(e) => setAuthor(e.currentTarget.value)}
                     />
                     <textarea
-                        ref={draftTextarea}
+                        ref={box}
                         class="nge-review__textarea"
+                        aria-label="Comment text"
                         placeholder="Comment text…"
-                        value={commentText()}
+                        value={text()}
                         rows={3}
-                        onInput={(e) => setCommentText(e.currentTarget.value)}
+                        onInput={(e) => setText(e.currentTarget.value)}
                     />
                     <div class="nge-review__draft-actions">
-                        <button
-                            class="nge-btn"
-                            type="button"
-                            onClick={closeDraft}
-                        >
+                        <button class="nge-btn" type="button" onClick={() => draft.close()}>
                             Cancel
                         </button>
                         <button
                             class="nge-btn nge-btn--primary"
-                            type="button"
-                            disabled={commentText().trim() === ''}
-                            onClick={() => void submitComment()}
+                            type="submit"
+                            disabled={text().trim() === ''}
                         >
                             Comment
                         </button>
                     </div>
-                </div>
-            </Show>
-
-            <Show when={error()}>
-                <div class="nge-review__error" role="alert">{error()}</div>
+                </form>
             </Show>
         </div>
+    );
+};
+
+export const CommentTools: Component = () => {
+    const state = createEditorState();
+    const focus = commentFocusFor(useEngine());
+    const gate = protectionGate(state, 'deleteComment');
+    const threads = () => focus.list()?.threads() ?? [];
+    const go = (forward: boolean) => {
+        const id = commentBeside(state.selection()?.start, focus.activeId(), threads(), forward);
+        if (id === undefined) return;
+        focus.list()?.goTo(id);
+        focusEditorInput();
+    };
+    return (
+        <>
+            <button
+                class="nge-btn"
+                type="button"
+                aria-label="Delete this comment"
+                title={gate.title(
+                    focus.activeId() === null
+                        ? 'Put the caret into a commented text to delete its comment'
+                        : 'Delete the comment at the caret, with its replies',
+                )}
+                disabled={focus.activeId() === null || gate.locked()}
+                onClick={() => {
+                    const id = focus.activeId();
+                    if (id !== null) focus.list()?.remove(id);
+                }}
+            >
+                <Icon name="comment-delete" />
+                <span class="nge-btn__word">Delete</span>
+            </button>
+            <button
+                class="nge-btn nge-btn--icon"
+                type="button"
+                data-nge-again
+                aria-label="Previous comment"
+                title={threads().length === 0 ? 'No comments in this document' : 'Previous comment'}
+                disabled={threads().length === 0}
+                onClick={() => go(false)}
+            >
+                <Icon name="comment-previous" />
+            </button>
+            <button
+                class="nge-btn nge-btn--icon"
+                type="button"
+                data-nge-again
+                aria-label="Next comment"
+                title={threads().length === 0 ? 'No comments in this document' : 'Next comment'}
+                disabled={threads().length === 0}
+                onClick={() => go(true)}
+            >
+                <Icon name="comment-next" />
+            </button>
+        </>
+    );
+};
+
+/** The column with the comments and the recorded changes: on the Review tab
+ *  and, by its short name, at the end of the strip. */
+export const ShowCommentsButton: Component<{ word?: string }> = (props) => {
+    const pane = reviewPaneFor(useEngine());
+    return (
+        <button
+            class="nge-btn"
+            type="button"
+            aria-pressed={pane.open()}
+            data-active={pane.open()}
+            title={
+                pane.open()
+                    ? 'Hide the comments and the recorded changes'
+                    : 'Show the comments and the recorded changes beside the page'
+            }
+            onClick={() => pane.toggle()}
+        >
+            <Icon name="comments" />
+            <span class="nge-btn__word">{props.word ?? 'Show Comments'}</span>
+        </button>
+    );
+};
+
+export const AllRevisionsButtons: Component = () => {
+    const cmd = createEditorCommands();
+    const state = createEditorState();
+    /* Every protection mode refuses to settle a change (issue #345). */
+    const gate = protectionGate(state, 'acceptAllRevisions', 'rejectAllRevisions');
+    const disabled = () => state.selection() === undefined || gate.locked();
+    return (
+        <>
+            <button
+                class="nge-btn"
+                type="button"
+                aria-label="Accept all revisions"
+                title={gate.title('Accept all tracked changes')}
+                disabled={disabled()}
+                onClick={() => void cmd.acceptAllRevisions()}
+            >
+                <Icon name="accept" />
+                <span class="nge-btn__word">Accept All</span>
+            </button>
+            <button
+                class="nge-btn"
+                type="button"
+                aria-label="Reject all revisions"
+                title={gate.title('Reject all tracked changes')}
+                disabled={disabled()}
+                onClick={() => void cmd.rejectAllRevisions()}
+            >
+                <Icon name="reject" />
+                <span class="nge-btn__word">Reject All</span>
+            </button>
+        </>
     );
 };

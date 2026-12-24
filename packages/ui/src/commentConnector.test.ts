@@ -4,6 +4,7 @@ import {
     activeCommentId,
     anchorPoint,
     caretInComment,
+    commentBeside,
     connectorPath,
     inBand,
 } from './commentConnector';
@@ -83,5 +84,32 @@ describe('activeCommentId', () => {
     it('is null outside every range or without a selection', () => {
         expect(activeCommentId(range(pos(0, 30), pos(0, 30)), cs)).toBeNull();
         expect(activeCommentId(undefined, cs)).toBeNull();
+    });
+});
+
+describe('commentBeside', () => {
+    const at = (id: number, block: number, from: number, to: number) => ({
+        id,
+        range: range(pos(block, from), pos(block, to)),
+    });
+    const list = [at(7, 0, 2, 5), at(3, 1, 0, 4), at(9, 4, 1, 1)];
+
+    it('steps from the comment the caret is in, around the ends', () => {
+        expect(commentBeside(pos(1, 2), 3, list, true)).toBe(9);
+        expect(commentBeside(pos(1, 2), 3, list, false)).toBe(7);
+        expect(commentBeside(pos(4, 1), 9, list, true)).toBe(7);
+        expect(commentBeside(pos(0, 3), 7, list, false)).toBe(9);
+    });
+    it('steps from the caret when it is in none', () => {
+        expect(commentBeside(pos(0, 0), null, list, true)).toBe(7);
+        expect(commentBeside(pos(0, 0), null, list, false)).toBe(9);
+        expect(commentBeside(pos(2, 0), null, list, true)).toBe(9);
+        expect(commentBeside(pos(2, 0), null, list, false)).toBe(3);
+        expect(commentBeside(pos(8, 0), null, list, true)).toBe(7);
+        expect(commentBeside(pos(8, 0), null, list, false)).toBe(9);
+    });
+    it('has none to offer without comments', () => {
+        expect(commentBeside(pos(0, 0), null, [], true)).toBeUndefined();
+        expect(commentBeside(undefined, null, list, true)).toBe(7);
     });
 });

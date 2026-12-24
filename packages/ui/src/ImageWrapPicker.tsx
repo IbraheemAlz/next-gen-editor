@@ -31,6 +31,7 @@ import {
     type TextBoxHop,
 } from '@nge/core';
 import { focusEditorInput } from './focus';
+import { Icon, type IconName } from './icons';
 import { protectionGate } from './protectionGate';
 import './ImageWrapPicker.css';
 
@@ -52,21 +53,46 @@ export interface ImageWrapPickerProps {
     image: () => ImageWrapTarget | undefined;
 }
 
-const MODES: { mode: ImageWrapMode; label: string; glyph: string; hint: string }[] = [
-    { mode: 'square', label: 'Square', glyph: '▤', hint: 'Text wraps around the picture’s box' },
-    { mode: 'tight', label: 'Tight', glyph: '◧', hint: 'Text wraps close to the picture’s outline' },
-    { mode: 'through', label: 'Through', glyph: '◨', hint: 'Text flows through the picture’s outline' },
+export const WRAP_MODES: readonly {
+    mode: ImageWrapMode;
+    label: string;
+    icon: IconName;
+    hint: string;
+}[] = [
+    {
+        mode: 'square',
+        label: 'Square',
+        icon: 'wrap-square',
+        hint: 'Text wraps around the picture’s box',
+    },
+    {
+        mode: 'tight',
+        label: 'Tight',
+        icon: 'wrap-tight',
+        hint: 'Text wraps close to the picture’s outline',
+    },
+    {
+        mode: 'through',
+        label: 'Through',
+        icon: 'wrap-through',
+        hint: 'Text flows through the picture’s outline',
+    },
     {
         mode: 'top_and_bottom',
         label: 'Top and bottom',
-        glyph: '☰',
+        icon: 'wrap-top-and-bottom',
         hint: 'Text stays above and below the picture',
     },
-    { mode: 'behind_text', label: 'Behind text', glyph: '▢', hint: 'The picture sits behind the text' },
+    {
+        mode: 'behind_text',
+        label: 'Behind text',
+        icon: 'wrap-behind',
+        hint: 'The picture sits behind the text',
+    },
     {
         mode: 'in_front_of_text',
         label: 'In front of text',
-        glyph: '▣',
+        icon: 'wrap-in-front',
         hint: 'The picture sits over the text',
     },
 ];
@@ -95,10 +121,10 @@ export const ImageWrapPicker: Component<ImageWrapPickerProps> = (props) => {
                 onPointerDown={(e) => e.stopPropagation()}
             >
                 <span class="nge-image-wrap__label">Wrap</span>
-                <For each={MODES}>
+                <For each={WRAP_MODES}>
                     {(m) => (
                         <button
-                            class="nge-btn nge-image-wrap__btn"
+                            class="nge-btn nge-btn--icon nge-image-wrap__btn"
                             classList={{ 'nge-image-wrap__btn--on': target()?.wrap === m.mode }}
                             type="button"
                             data-nge-command="SET_IMAGE_WRAP"
@@ -114,9 +140,7 @@ export const ImageWrapPicker: Component<ImageWrapPickerProps> = (props) => {
                             disabled={!floating() || gate.locked()}
                             onClick={() => void choose(m.mode)}
                         >
-                            <span class="nge-image-wrap__glyph" aria-hidden="true">
-                                {m.glyph}
-                            </span>
+                            <Icon name={m.icon} size={18} />
                         </button>
                     )}
                 </For>

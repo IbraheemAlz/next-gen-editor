@@ -52,7 +52,7 @@
 .nge-borders__edge--on {
     background: var(--nge-color-primary);
     border-color: var(--nge-color-primary);
-    color: #ffffff;
+    color: var(--nge-color-on-primary);
 }
 
 .nge-borders__edge--top {
