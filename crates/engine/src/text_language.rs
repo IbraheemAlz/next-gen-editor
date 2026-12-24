@@ -3,6 +3,8 @@
 //! Asian text, of its complex-script text. A letter speaks the one of its
 //! script; a command names one language, for the letters it is written in.
 
+use text_pipeline::{Script, script_of};
+
 use crate::theme::{FontClass, ThemeFontLang, script_tag_for_lang};
 use crate::{Lang, SpanStyle};
 
@@ -29,20 +31,20 @@ impl LangSlot {
         }
     }
 
-    /// The one that speaks for `c`; `None` for what is no letter.
+    /// The one that speaks for `c`. `None`: `c` says nothing of a language, it
+    /// goes with the letters around it: a sign, a digit, and the vowel marks
+    /// and the tatweel of an Arabic word.
     pub fn of_letter(c: char) -> Option<Self> {
         if !c.is_alphabetic() {
             return None;
         }
-        Some(if c.is_ascii() {
-            Self::Latin
-        } else if text_pipeline::complex_script_tag(c).is_some() {
-            Self::ComplexScript
+        if text_pipeline::complex_script_tag(c).is_some() {
+            Some(Self::ComplexScript)
         } else if FontClass::of(c) == FontClass::EastAsian {
-            Self::EastAsian
+            Some(Self::EastAsian)
         } else {
-            Self::Latin
-        })
+            (script_of(c) != Script::Common).then_some(Self::Latin)
+        }
     }
 }
 
