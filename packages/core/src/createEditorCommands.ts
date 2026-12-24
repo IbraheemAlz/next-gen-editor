@@ -31,6 +31,7 @@ import type {
     Event,
     DocFormat,
     DocumentDefaults,
+    ChangeTarget,
     TextAttrsPatch,
     TextEffectsPatch,
     UnderlineStyle,
@@ -51,6 +52,7 @@ import type {
     ControlValue,
     LogicalPos,
     LogicalRange,
+    MarkupView,
     Rect,
     BlockPath,
     BridgeWatermark,
@@ -787,6 +789,16 @@ export interface EditorCommands {
     acceptAllRevisions(): Promise<Event>;
     /** Issue #262 — reject every tracked change in one engine command. */
     rejectAllRevisions(): Promise<Event>;
+    /** Issues #47 / #67 — how the page shows tracked changes: with every
+     *  mark, or clean, or as it was. A view, never a change of the document;
+     *  `state.markupView()` mirrors it. */
+    setMarkupView(view: MarkupView): Promise<Event>;
+    /** Selects a tracked change and brings it into view, in whatever story
+     *  it is; a view that hides the changes gives way to All Markup. */
+    goToChange(to: ChangeTarget): Promise<Event>;
+    /** Accepts (or rejects) the tracked changes the selection touches, or the
+     *  one the caret is in: one undo step. */
+    resolveSelectedChanges(accept: boolean): Promise<Event>;
     insertComment(
         text: string,
         author: string,
@@ -1443,6 +1455,10 @@ function build(
             }),
         acceptAllRevisions: () => dispatch({ type: 'ACCEPT_ALL_REVISIONS' }),
         rejectAllRevisions: () => dispatch({ type: 'REJECT_ALL_REVISIONS' }),
+        setMarkupView: (view) => dispatch({ type: 'SET_MARKUP_VIEW', view }),
+        goToChange: (to) => dispatch({ type: 'GO_TO_CHANGE', to }),
+        resolveSelectedChanges: (accept) =>
+            dispatch({ type: 'RESOLVE_SELECTED_CHANGES', accept }),
         insertComment: (text, author, range) =>
             dispatch({
                 type: 'INSERT_COMMENT',

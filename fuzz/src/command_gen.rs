@@ -2385,6 +2385,9 @@ classify_variants! {
     RemovePageNumbers => true, // gen_reference_command (#1050)
     SetPageNumbering { .. } => true, // gen_reference_command (#1050)
     InsertColumnBreak => false,
+    SetMarkupView { .. } => false,
+    GoToChange { .. } => false,
+    ResolveSelectedChanges { .. } => false,
 }
 
 thread_local! {
@@ -3185,7 +3188,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 163;
+        const EXPECTED_VARIANT_COUNT: usize = 166;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

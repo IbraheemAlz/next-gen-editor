@@ -8,6 +8,7 @@ mod bar_tabs;
 pub mod border_paint;
 pub mod boxes;
 mod break_rules;
+pub mod change_bars;
 mod char_fx;
 pub mod check_box;
 pub mod column_flow;
@@ -63,9 +64,9 @@ pub use boxes::{
     FloatGlyph, FloatOffsetPx, FloatSpec, FloatWrap, FontId, FootnoteEntry, GapRule,
     HeaderFooterBox, LayoutBlock, LayoutField, LineBox, LineHyphen, LineSegment, LiveText,
     MarkerBox, NoteBand, PageBorderBox, PageBox, PageDecor, ParaFlow, ParagraphBox, PictureFrame,
-    Point, PositionedGlyph, ReadsAs, Size, SpanFace, SpanFx, StackCursor, StyleSpan, TabLeaderKind,
-    TableBox, TableCellBox, TableRowBox, TextAttrs, TextBoxFrame, TextBoxGlyph, VisualRun,
-    WrapSide, stacked_height,
+    Point, PositionedGlyph, ReadsAs, ReviewMarks, Size, SpanFace, SpanFx, StackCursor, StyleSpan,
+    TabLeaderKind, TableBox, TableCellBox, TableRowBox, TextAttrs, TextBoxFrame, TextBoxGlyph,
+    VisualRun, WrapSide, stacked_height,
 };
 pub use break_rules::{BreakRules, INERT_BREAK};
 pub use check_box::{CheckBoxShape, CheckMark, check_mark, without_drawn_boxes};

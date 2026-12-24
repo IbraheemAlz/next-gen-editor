@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page } from '@playwright/test';
 import { readZipEntry } from '../zip-append';
-import { settle } from './editor';
+import { openTab, settle } from './editor';
 import { openFile } from './files';
 import { DOCX_MIME } from './tables';
 
@@ -10,6 +10,7 @@ import { DOCX_MIME } from './tables';
 
 /** Press the Track changes toggle and wait for the engine's answer. */
 export async function setTracking(page: Page, on: boolean): Promise<void> {
+    await openTab(page, 'Review');
     const toggle = page.getByRole('button', { name: 'Track changes', exact: true });
     await expect(toggle).toHaveAttribute('aria-pressed', String(!on));
     await toggle.click();
@@ -33,6 +34,30 @@ export async function decideAll(page: Page, what: 'Accept' | 'Reject'): Promise<
     await settle(page);
     await settle(page);
     await expect(reviewRows(page)).toHaveCount(0);
+}
+
+export type MarkupViewName = 'All Markup' | 'Simple Markup' | 'No Markup' | 'Original';
+
+/** The button that says how the page shows tracked changes. */
+export const viewButton = (page: Page, name: MarkupViewName): Locator =>
+    page.getByRole('button', { name: `Markup view: ${name}` });
+
+/** Choose a markup view from its menu. */
+export async function showMarkup(page: Page, name: MarkupViewName): Promise<void> {
+    await openTab(page, 'Review');
+    await page.getByRole('button', { name: /^Markup view:/ }).click();
+    await page.getByRole('menuitemradio', { name, exact: true }).click();
+    await expect(viewButton(page, name)).toBeVisible();
+}
+
+/** Press Previous / Next change, or Accept / Reject and move to next. */
+export async function step(
+    page: Page,
+    what: 'Previous change' | 'Next change' | 'Accept and move to next' | 'Reject and move to next',
+): Promise<void> {
+    await openTab(page, 'Review');
+    await page.getByRole('button', { name: what, exact: true }).click();
+    await settle(page);
 }
 
 /** File -> Save; the downloaded `.docx`. */

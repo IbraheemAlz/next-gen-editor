@@ -4704,6 +4704,7 @@ fn ppr_fixtures() -> Vec<SeedFixture> {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         }]),
     };

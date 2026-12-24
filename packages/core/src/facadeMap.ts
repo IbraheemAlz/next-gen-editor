@@ -210,6 +210,10 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     DISTRIBUTE_TABLE: 'distributeTable',
     AUTO_FIT_TABLE: 'autoFitTable',
     SORT_TABLE: 'sortTable',
+    /* ---- Review: views and steps (#47 / #67) ---------------------------- */
+    SET_MARKUP_VIEW: 'setMarkupView',
+    GO_TO_CHANGE: 'goToChange',
+    RESOLVE_SELECTED_CHANGES: 'resolveSelectedChanges',
 };
 
 /** What a facade member dispatches: live command types, `'host'` (a host
@@ -356,6 +360,9 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         distributeTable: ['DISTRIBUTE_TABLE'],
         autoFitTable: ['AUTO_FIT_TABLE'],
         sortTable: ['SORT_TABLE'],
+        setMarkupView: ['SET_MARKUP_VIEW'],
+        goToChange: ['GO_TO_CHANGE'],
+        resolveSelectedChanges: ['RESOLVE_SELECTED_CHANGES'],
         setPageMargins: ['SET_PAGE_MARGINS'],
         setPageMarginsAtCaret: ['SET_PAGE_MARGINS'],
         setPageOrientation: ['SET_PAGE_ORIENTATION'],

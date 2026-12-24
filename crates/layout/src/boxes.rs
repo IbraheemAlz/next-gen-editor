@@ -889,12 +889,40 @@ pub struct ParagraphBox {
     /// `Default` is "no spacing, no constraint", the historical
     /// behaviour of every layout-only paragraph.
     pub flow: ParaFlow,
-    /// Issue #262 — review decoration: the paragraph MARK carries a
-    /// tracked change (an inserted / deleted mark), painted as a pilcrow
-    /// in this colour just past the end of the last line. Paint-only —
-    /// it never moves geometry (not part of any fingerprint); a split
-    /// gives it to the tail, which owns the mark.
-    pub review_mark: Option<[u8; 4]>,
+    /// What tracked changes show beside the text ([`ReviewMarks`]).
+    /// Paint-only — it never moves geometry (not part of any fingerprint).
+    pub review_mark: Option<Box<ReviewMarks>>,
+}
+
+/// What a paragraph's tracked changes show beside its own text.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct ReviewMarks {
+    /// Issue #262 — the paragraph MARK carries a tracked change (an
+    /// inserted / deleted mark), painted as a pilcrow in this colour just
+    /// past the end of the last line. A split gives it to the tail, which
+    /// owns the mark.
+    pub pilcrow: Option<[u8; 4]>,
+    /// Issue #47 — the places (bytes of the source text) that changed: a bar
+    /// stands beside their lines ([`crate::change_bars`]). An empty one
+    /// means the line it is in.
+    pub changed: Vec<(u32, u32)>,
+}
+
+impl ReviewMarks {
+    /// `None` when there is nothing to show.
+    pub fn new(pilcrow: Option<[u8; 4]>, changed: Vec<(u32, u32)>) -> Option<Box<Self>> {
+        (pilcrow.is_some() || !changed.is_empty()).then(|| Box::new(Self { pilcrow, changed }))
+    }
+
+    /// The marks of a paragraph's two parts, the second one from byte `at`
+    /// of its text on. Issue #262 — the paragraph mark ends the second.
+    pub(crate) fn split_at(self, at: u32) -> (Option<Box<Self>>, Option<Box<Self>>) {
+        let before = self.changed.iter().copied().filter(|&(from, _)| from < at);
+        let before = Self::new(None, before.collect());
+        let after = self.changed.iter().copied();
+        let after = after.filter(|&(from, to)| from >= at || to > at);
+        (before, Self::new(self.pilcrow, after.collect()))
+    }
 }
 
 /// Issues #94 / #95 — per-paragraph pagination inputs carried on the
@@ -960,6 +988,11 @@ impl ParagraphBox {
             flow: ParaFlow::default(),
             review_mark: None,
         }
+    }
+
+    /// The colour of its tracked mark's pilcrow ([`ReviewMarks::pilcrow`]).
+    pub fn pilcrow(&self) -> Option<[u8; 4]> {
+        self.review_mark.as_ref()?.pilcrow
     }
 
     /// Issue #857 — whether this is a hidden paragraph's box
@@ -1291,6 +1324,9 @@ pub struct TableRowBox {
     /// `padding_bottom`): the row ends its table, or the part of it above a
     /// page break ([`crate::close_last_row`]).
     pub closed: bool,
+    /// Issue #47 — the row itself is a tracked change (inserted, deleted), so
+    /// all of its lines count as changed ([`crate::change_bars`]).
+    pub changed: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -1439,6 +1475,8 @@ pub struct PageDecor {
     /// the blocks' origins). [`PageBox::body_top`] and
     /// [`PageBox::body_bottom`] read it.
     pub exact_margins: engine::ExactMargins,
+    /// Issue #47 — the bars beside the page's changed lines.
+    pub change_bars: crate::change_bars::ChangeBars,
 }
 
 impl PageDecor {

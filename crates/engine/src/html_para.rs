@@ -469,6 +469,7 @@ impl Para {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         let mut mark = match self.mark.or(self.blank.filter(|_| p.text.is_empty())) {

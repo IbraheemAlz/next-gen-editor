@@ -35,7 +35,11 @@ impl Engine {
                 );
             }
         };
-        self.numbered_role = role.map_or_else(|| self.page_role_at_caret(), hf_role_to_engine);
+        /* The page the reader sees it on (#47). */
+        self.numbered_role = role.map_or_else(
+            || self.in_view(|e| e.page_role_at_caret()),
+            hf_role_to_engine,
+        );
         let new = NewPageNumber {
             header,
             place: match place {

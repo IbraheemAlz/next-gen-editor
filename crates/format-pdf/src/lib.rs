@@ -1695,6 +1695,22 @@ fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
         artifact_end(&mut content, res);
     }
 
+    /* Issue #47 — the bars beside changed lines, where scene.rs paints
+    them. */
+    let change_bars = &page.decor.change_bars;
+    if !change_bars.bars.is_empty() {
+        artifact_begin(&mut content, res, ArtifactKind::Layout);
+        content.save_state();
+        let [r, g, b] = [0, 1, 2].map(|i| f32::from(change_bars.color[i]) / 255.0);
+        content.set_fill_rgb(r, g, b);
+        for &(x, y, w, h) in &change_bars.bars {
+            content.rect(x, page_h - (y + h), w, h);
+        }
+        content.fill_nonzero();
+        content.restore_state();
+        artifact_end(&mut content, res);
+    }
+
     /* Issue #80 — note bands at the paginator's `NoteBand::y` (the
     SAME placement scene.rs paints): separator rule (30 % of the content
     width, full width for a continuation) + every entry's blocks. */
@@ -3691,6 +3707,7 @@ mod tests {
             border_above: 0.0,
             border_below: 0.0,
             closed: false,
+            changed: false,
         };
         let table = TableBox {
             origin: layout::Point { x: 0.0, y: 100.0 },
@@ -3810,6 +3827,7 @@ mod tests {
                 border_above: 0.0,
                 border_below: 0.0,
                 closed: false,
+                changed: false,
             };
             let table = TableBox {
                 origin: layout::Point { x: 0.0, y: 100.0 },
@@ -3918,6 +3936,7 @@ mod tests {
                 border_above: 0.0,
                 border_below: 0.0,
                 closed: false,
+                changed: false,
             };
             let table = TableBox {
                 origin: layout::Point { x: 0.0, y: 100.0 },
@@ -4042,6 +4061,7 @@ mod tests {
                 border_above: 0.0,
                 border_below: 0.0,
                 closed: false,
+                changed: false,
             };
             let mut table = TableBox {
                 origin: layout::Point { x: 0.0, y: 100.0 },
@@ -5639,6 +5659,7 @@ mod tests {
                 border_above: 0.0,
                 border_below: 0.0,
                 closed: false,
+                changed: false,
             })
             .collect();
         let table = TableBox {
@@ -5766,6 +5787,7 @@ mod tests {
                 border_above: 0.0,
                 border_below: 0.0,
                 closed: false,
+                changed: false,
             }
         };
         /* 698 pt body: a 650 pt first row leaves 48 pt — two of the

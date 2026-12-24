@@ -12,6 +12,7 @@ use crate::common::{
     FontPriority, ImageRect, LogicalPos, LogicalRange, Rect, RendererDowngrade, Script,
     SelectionKind, TextAttrs,
 };
+use crate::review::{ChangeBar, MarkupView};
 
 /// `serde(default)` for the user-zoom fields: an absent value means the
 /// engine's cold default (100 %), never `0.0`.
@@ -648,6 +649,21 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         control: Option<ControlState>,
+        /// Issue #47 — how the page shows tracked changes; absent for All
+        /// Markup. Every position in this event addresses the stored
+        /// document whatever the page shows.
+        #[serde(default, skip_serializing_if = "MarkupView::is_default")]
+        #[tsify(optional)]
+        markup_view: MarkupView,
+        /// The document has a tracked change; absent when it has none.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[tsify(optional)]
+        has_changes: bool,
+        /// Moves whenever the page shows another text: with the document,
+        /// and with the view.
+        #[serde(default)]
+        #[tsify(optional)]
+        page_revision: u64,
     },
     /// Issue #239 — reply to `SetZoom` / `SetDeviceScale` when no
     /// `RenderPage` has run yet: there is no layout config to fold the
@@ -936,6 +952,13 @@ pub enum Event {
     /// layout reaches it.
     CommentHighlights {
         highlights: Vec<CommentHighlight>,
+    },
+    /// Issue #47 — the bars beside changed lines, in the views that have
+    /// them. Broadcast like [`Event::CommentHighlights`]: unsolicited, after
+    /// every command that changed the document, its view or its painted
+    /// geometry, and one empty list when the last bar goes.
+    ChangeBars {
+        bars: Vec<ChangeBar>,
     },
 
     /// Issue #390 - health of the worker's durable event log, broadcast
@@ -1386,6 +1409,10 @@ error_kinds! {
     /// numbers, a drop cap). Nothing was changed: an edit the reviewer
     /// cannot see is worse than none.
     CannotTrackChange,
+    /// Issue #47 — the page shows the Original
+    /// ([`crate::MarkupView::Original`]), where an edit would not show.
+    /// Nothing was changed.
+    OriginalView,
 }
 
 /// Issue #345 — an enforced editing restriction (`w:documentProtection`
