@@ -23,7 +23,9 @@ impl Engine {
         });
         let ground = full.fill(theme).or(beneath).or_else(|| page_ground(doc));
         let look = CaretStyle {
-            language: full.language(engine::LangSlot::Latin, theme.map(|t| &t.font_lang)),
+            language: full
+                .language(engine::LangSlot::Latin, theme.map(|t| &t.font_lang))
+                .to_owned(),
             direct: own.clone(),
             full,
             char_style: None,
