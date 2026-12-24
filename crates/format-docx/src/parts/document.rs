@@ -325,10 +325,23 @@ impl FieldSourceTracker {
     }
 }
 
+/// Issue #1051 — what a page number without a result reads as: the overlay
+/// needs a character to stand on, and the layout puts the number there.
+const PAGE_NUMBER: &str = "1";
+
+/// Issue #1051 — Word works out a page number and a page count whenever it lays
+/// a page out, so a file may leave their result out. Word for the web does
+/// (Insert > Page Numbers), and so do the libraries that write such fields,
+/// some without a `separate`.
+fn needs_no_result(instruction: &str) -> bool {
+    let code = engine::FieldInstruction::parse(instruction);
+    matches!(code.keyword.as_str(), "PAGE" | "NUMPAGES")
+}
+
 /// Issue #81 — where the fldChar machine is in the block stream.
 struct FieldCursor<'a> {
     para_text: &'a str,
-    run_text: &'a str,
+    run_text: &'a mut String,
     /// Index the paragraph being parsed will take in `out_blocks`.
     block_idx: usize,
     in_table: bool,
@@ -455,7 +468,8 @@ struct AltFrame {
 /// evaluate to nothing, e.g. `<w:fldSimple w:instr="BIBLIOGRAPHY"/>`
 /// that hasn't been refreshed) still get parsed: the `cached_start`
 /// stays `None`, and `end` discards the entry without emitting an
-/// overlay because there is no byte range to anchor.
+/// overlay because there is no byte range to anchor. A page number is the
+/// exception ([`needs_no_result`]).
 fn handle_fld_char(
     e: &BytesStart<'_>,
     stack: &mut Vec<FieldBuilder>,
@@ -492,9 +506,23 @@ fn handle_fld_char(
             if stack.iter().any(|f| f.cached_start.is_none()) {
                 return;
             }
+            let instruction = top.instruction.trim().to_string();
+            if top.cached_start.is_none_or(|start| start == here)
+                && top.cached_block.is_none_or(|(b, _)| b == cur.block_idx)
+                && needs_no_result(&instruction)
+            {
+                cur.run_text.push_str(PAGE_NUMBER);
+                out_fields.push(engine::Field {
+                    start: here,
+                    end: here + PAGE_NUMBER.len() as u32,
+                    instruction,
+                    span: None,
+                    source: None,
+                });
+                return;
+            }
             if let Some(start) = top.cached_start {
                 let end = here;
-                let instruction = top.instruction.trim().to_string();
                 /* Issue #81 — a result that crossed into a later top-level
                 paragraph: Head on the separate's paragraph (already
                 emitted), Tail here. Tables on either end keep the pre-#81
@@ -2520,7 +2548,7 @@ pub(crate) fn parse_document_xml_with_events(
                             &mut field_stack,
                             FieldCursor {
                                 para_text: &para_text,
-                                run_text: &run_text,
+                                run_text: &mut run_text,
                                 block_idx: out_blocks.len(),
                                 in_table: in_tbl > 0,
                             },
@@ -2793,6 +2821,37 @@ pub(crate) fn parse_document_xml_with_events(
                                 None => markup.marker(para_text.len() as u32, frag, &ns),
                             }
                         }
+                    }
+                    b"w:fldSimple"
+                        if p_start_byte.is_some()
+                            && !in_run
+                            && !in_ppr
+                            && attr_val(&e, b"w:instr").is_some_and(|i| needs_no_result(&i)) =>
+                    {
+                        let instruction = attr_val(&e, b"w:instr").unwrap_or_default();
+                        let instruction = instruction.trim().to_string();
+                        let at = para_text.len() as u32;
+                        markup.wrapper_open(at);
+                        para_text.push_str(PAGE_NUMBER);
+                        markup.wrapper_close(true);
+                        let source = xml
+                            .get(prev_pos..here)
+                            .filter(|t| bound_by_root(t, &ns))
+                            .and_then(|t| t.strip_suffix(b"/>"))
+                            .map(|t| {
+                                Box::new(engine::FieldSource {
+                                    instruction: instruction.clone(),
+                                    open: [t, b">"].concat(),
+                                    close: b"</w:fldSimple>".to_vec(),
+                                })
+                            });
+                        para_fields.push(engine::Field {
+                            start: at,
+                            end: para_text.len() as u32,
+                            instruction,
+                            span: None,
+                            source,
+                        });
                     }
                     n if in_para
                         && !in_run
@@ -3214,7 +3273,7 @@ pub(crate) fn parse_document_xml_with_events(
                             &mut field_stack,
                             FieldCursor {
                                 para_text: &para_text,
-                                run_text: &run_text,
+                                run_text: &mut run_text,
                                 block_idx: out_blocks.len(),
                                 in_table: in_tbl > 0,
                             },
@@ -3633,8 +3692,13 @@ pub(crate) fn parse_document_xml_with_events(
                         anchor to re-evaluate; skip it (matches the
                         fldChar machine's guards). */
                         if let Some((instr, start, tag)) = fld_simple_stack.pop() {
-                            let end = (para_text.len() + run_text.len()) as u32;
                             let instr = instr.trim().to_string();
+                            if (para_text.len() + run_text.len()) as u32 == start
+                                && needs_no_result(&instr)
+                            {
+                                para_text.push_str(PAGE_NUMBER);
+                            }
+                            let end = (para_text.len() + run_text.len()) as u32;
                             markup.wrapper_close(end > start && !instr.is_empty());
                             if end > start && !instr.is_empty() {
                                 /* Issue #246 — remember the simple form. */

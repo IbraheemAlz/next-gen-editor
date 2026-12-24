@@ -61,6 +61,9 @@ export type { TableContextMenuProps } from './TableContextMenu';
 export { LayoutControls } from './LayoutControls';
 export { PageColorMenu } from './PageColorMenu';
 export { WatermarkMenu } from './WatermarkMenu';
+export { PageNumbersMenu } from './PageNumbersMenu';
+export { PageNumberingDialog } from './PageNumberingDialog';
+export type { PageNumberingDialogProps } from './PageNumberingDialog';
 export { HorizontalLineButton } from './HorizontalLineButton';
 export type { LayoutControlsProps } from './LayoutControls';
 

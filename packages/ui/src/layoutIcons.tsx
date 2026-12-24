@@ -5,9 +5,10 @@
  * (`aria-hidden`): the label beside them names the choice.
  */
 import { For, type Component, type ParentComponent } from 'solid-js';
-import type { PageBorderSides } from '@nge/core';
+import type { PageBorderSides, PageNumberPlace } from '@nge/core';
 import type { ColumnPreset } from './columnsModel';
 import type { Margins } from './marginPresets';
+import type { NumberedArea } from './pageNumbersModel';
 
 const PAGE = { x: 4.5, y: 2.5, width: 15, height: 19 };
 const LINE_GAP = 2.5;
@@ -101,6 +102,27 @@ export const LineNumbersIcon: Component<{ size?: number }> = (props) => (
     <Sheet size={props.size}>
         <path d="M10 6h7M10 10h7M10 14h7M10 18h7" />
         <path d="M7 5v2M7 9v2M7 13v2M7 17v2" stroke-width="1.5" />
+    </Sheet>
+);
+
+/** Where a number stands across the sheet. */
+const NUMBER_X: Record<PageNumberPlace, number> = { Left: 7, Center: 10.5, Right: 14 };
+
+/** A sheet with its page number in the header or footer. */
+export const PageNumberIcon: Component<{
+    area: NumberedArea;
+    place: PageNumberPlace;
+    size?: number;
+}> = (props) => (
+    <Sheet size={props.size}>
+        <path d={props.area === 'Header' ? 'M7 11h10M7 14h10M7 17h10' : 'M7 7h10M7 10h10M7 13h10'} />
+        <rect
+            x={NUMBER_X[props.place]}
+            y={props.area === 'Header' ? 5 : 16.5}
+            width="3"
+            height="2.5"
+            fill="currentColor"
+        />
     </Sheet>
 );
 

@@ -245,7 +245,8 @@ impl Engine {
     ///   (`EnterHeaderFooter.slot`: the replay must materialize a blank
     ///   chain's part exactly as the live entry did, which a selection
     ///   alone cannot); a drop cap (issue #865) with the size its letter
-    ///   came to (the replay has no fonts to measure);
+    ///   came to (the replay has no fonts to measure); page numbers (issue
+    ///   #1050) with the kind of page they went to;
     ///   every other one — and a refused one, whose state
     ///   is unchanged — as the selection session it left
     ///   (`Command::RestoreSelection`).
@@ -265,6 +266,21 @@ impl Engine {
         }
         if ok && let Some(measured) = self.measured_drop_cap(cmd) {
             return measured;
+        }
+        if ok
+            && let Command::InsertPageNumbers {
+                area,
+                place,
+                with_count,
+                ..
+            } = *cmd
+        {
+            return Command::InsertPageNumbers {
+                area,
+                place,
+                with_count,
+                role: Some(hf_role_to_bridge(self.numbered_role)),
+            };
         }
         /* Issue #864 — Distribute / AutoFit work from the laid-out sizes. */
         if let Some(entry) = self.table_journal_entry(cmd) {
@@ -308,11 +324,7 @@ impl Engine {
         };
         Some(bridge::HeaderFooterSlot {
             section_block,
-            role: match role {
-                engine::HeaderFooterRole::Default => bridge::BridgeHfRole::Default,
-                engine::HeaderFooterRole::First => bridge::BridgeHfRole::First,
-                engine::HeaderFooterRole::Even => bridge::BridgeHfRole::Even,
-            },
+            role: hf_role_to_bridge(role),
         })
     }
 

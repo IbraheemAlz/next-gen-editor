@@ -517,6 +517,35 @@ fn a_band_entry_journals_the_slot_it_resolved() {
     );
 }
 
+/// Issue #1050 — a page number goes to the kind of page the caret stands on,
+/// which only the layout knows: the journal keeps the answer.
+#[test]
+fn page_numbers_journal_the_kind_of_page() {
+    let mut s = Session::new(tests::test_engine_with_doc(DocumentTree::from_text("")));
+    s.run(open_text("body"));
+    s.run(Command::SetTitlePage { enabled: true });
+    s.run(Command::InsertPageNumbers {
+        area: HeaderFooterArea::Footer,
+        place: bridge::PageNumberPlace::Center,
+        with_count: true,
+        role: None,
+    });
+    let Some(Command::InsertPageNumbers { role, .. }) = s.journal.last() else {
+        panic!("journalled {:?}", s.journal.last());
+    };
+    assert_eq!(*role, Some(bridge::BridgeHfRole::First));
+    s.run(Command::SetPageNumbering {
+        format: "upperRoman".into(),
+        start_at: Some(2),
+    });
+    let (b, evt) = recover(&s.journal);
+    assert_eq!(counts(&evt), (4, 0, 0, 0), "{evt:?}");
+    assert!(state_parts(&b) == state_parts(&s.e), "the same document");
+    /* As it was sent, it needs the page: the recovery says so. */
+    let (_, evt) = recover(&s.raw);
+    assert_eq!(counts(&evt).2, 1, "{evt:?}");
+}
+
 /// Issue #708 — a refused resolved command is journalled as the (unchanged)
 /// session, so its replay is a faithful no-op instead of a `NotReady`
 /// that would read as a lost click.
