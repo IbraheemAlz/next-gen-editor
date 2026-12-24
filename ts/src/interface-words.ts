@@ -17,6 +17,9 @@ export interface Word {
     readonly how: 'translated' | 'bare' | 'label';
     /** `tn`: what is said of ONE thing; it may do without an entry. */
     readonly one?: true;
+    /** Translated once, when the module or the component starts: a switch of
+     *  the language does not reach it. */
+    readonly frozen?: true;
 }
 
 /** Attributes a person reads or hears, of elements and of our components. */
@@ -40,15 +43,23 @@ const READ = new Set([
 const LABELLED =
     /^(?:title|label|word|words|name|text|shown|hint|heading|legend|item|option|description|detail|message|tip|note|more|less|normal|above|below)$/i;
 
+/** Components of the shelf that translate the words they are given. */
+const TRANSLATE_WHAT_THEY_GET = new Set(['RibbonTab', 'RibbonGroup', 'ShowCommentsButton']);
+
 /** Calls whose strings nobody reads. */
 const UNREAD_CALLS =
-    /(?:^|\.)(?:console\.\w+|querySelector(?:All)?|matches|closest|addEventListener|removeEventListener|setAttribute|getAttribute|removeAttribute|hasAttribute|toggleAttribute|createElement(?:NS)?|matchMedia|getItem|setItem|removeItem|keep|kept|startsWith|endsWith|includes|indexOf|split|test|match|matchAll|replace|replaceAll|localeCompare|getPropertyValue|setProperty|removeProperty|protectionGate|protectionRefusal|installDevHook|onUiRequest|requestUi|getContext|postMessage|withdrawn|has|get|set|delete)$/;
+    /(?:^|\.)(?:console\.\w+|querySelector(?:All)?|matches|closest|addEventListener|removeEventListener|setAttribute|getAttribute|removeAttribute|hasAttribute|toggleAttribute|createElement(?:NS)?|matchMedia|getItem|setItem|removeItem|keep|kept|startsWith|endsWith|includes|indexOf|split|test|match|matchAll|replace|replaceAll|localeCompare|getPropertyValue|setProperty|removeProperty|protectionGate|protectionRefusal|installDevHook|onUiRequest|requestUi|getContext|post|postMessage|withdrawn|super|has|get|set|delete)$/;
 
 const LETTERS = /\p{L}{2,}/u;
 const WORDS = /(?:\p{L}{2,}|\{\w+\})[,.;:!?…]? \(?(?:\p{L}{2,}|\{\w+\})/u;
 const CAPITAL_WORD = /^\p{Lu}\p{Ll}+/u;
-/** `nge-btn nge-btn--sm`, `1px solid var(--x)`: code with spaces in it. */
-const CODE = /(?:^|\s)(?:nge-|\.|#[\w-]+\b)|--[\w-]+|^[a-z-]+(?: [a-z-]+)*:|\bvar\(|\bcalc\(|=>|^\w+\(/;
+/** `nge-btn nge-btn--sm`, `1px solid var(--x)`, `[role="dialog"] button`:
+ *  code with spaces in it. */
+const CODE =
+    /(?:^|\s)(?:nge-|\.|#[\w-]+\b)|--[\w-]+|^[a-z-]+(?: [a-z-]+)*:|\bvar\(|\bcalc\(|=>|^\w+\(|\[[\w-]+\W?=|^\(prefers-|^[a-z]+-\S+ [a-z]+-|^(?:[\da-f]{6} ?)+$/;
+/** Names of keys and of kinds of files are the same in every language. */
+const NAMES = /(?:(?:Ctrl|Shift|Alt|Esc)\b\+?)+(?:F?\d+|[A-Z])?\b|\bF\d+\b|(?<!\w)\.[a-z]+\b/g;
+const readsAsWords = (text: string): boolean => LETTERS.test(text.replace(NAMES, ''));
 
 /** A string, however it is written; `${…}` is a space in it. */
 function textOf(node: ts.Expression): string | undefined {
@@ -126,6 +137,34 @@ function unread(node: ts.Node): boolean {
     return false;
 }
 
+const isFunction = (node: ts.Node): node is ts.ArrowFunction | ts.FunctionExpression =>
+    ts.isFunctionLike(node) && 'body' in node && node.body !== undefined;
+
+const isJsx = (node: ts.Node): boolean =>
+    ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node) || ts.isJsxFragment(node);
+
+/** Whether a function makes elements: a component, a row of a `For`. It runs
+ *  once; only what stands in its JSX is read again. */
+function makesElements(fn: ts.ArrowFunction | ts.FunctionExpression): boolean {
+    if (!ts.isBlock(fn.body)) return outcomes(fn.body).some(isJsx);
+    const returns = (node: ts.Node): boolean => {
+        if (ts.isReturnStatement(node)) {
+            return node.expression !== undefined && outcomes(node.expression).some(isJsx);
+        }
+        return !isFunction(node) && ts.forEachChild(node, returns) === true;
+    };
+    return ts.forEachChild(fn.body, returns) === true;
+}
+
+/** Whether a call runs once and never again. */
+function runsOnce(call: ts.Node): boolean {
+    for (let up = call.parent; up; up = up.parent) {
+        if (ts.isJsxExpression(up) || ts.isJsxSpreadAttribute(up)) return false;
+        if (isFunction(up)) return makesElements(up);
+    }
+    return true;
+}
+
 /** The property a value stands under, through arrays and choices. */
 function propertyOf(node: ts.Node): string | undefined {
     for (let up = node.parent; up; up = up.parent) {
@@ -145,27 +184,35 @@ export function wordsOf(file: string, source: string): Word[] {
     );
     const words: Word[] = [];
     const taken = new Set<ts.Node>();
-    const add = (node: ts.Node, text: string, how: Word['how'], one?: true): void => {
+    const add = (
+        node: ts.Node,
+        text: string,
+        how: Word['how'],
+        more?: Pick<Word, 'one' | 'frozen'>,
+    ): void => {
         const line = tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1;
         const shown = how === 'translated' ? text : text.replace(/\s+/g, ' ').trim();
-        words.push({ line, text: shown, how, ...(one ? { one } : {}) });
+        words.push({ line, text: shown, how, ...more });
     };
 
     /** `t(…)`: a key has to stand there whole, or nobody finds it. */
     const translated = (node: ts.Expression | undefined, one?: true): void => {
         for (const outcome of node ? outcomes(node) : []) {
             const text = textOf(outcome);
-            if (text === undefined) continue;
+            if (text === undefined || text === '') continue;
             taken.add(outcome);
-            add(outcome, text, composed(outcome) ? 'bare' : 'translated', one);
+            add(outcome, text, composed(outcome) ? 'bare' : 'translated', {
+                ...(one ? { one } : {}),
+                ...(runsOnce(node!.parent) ? { frozen: true } : {}),
+            });
         }
     };
-    const drawn = (node: ts.Expression): void => {
+    const drawn = (node: ts.Expression, how: Word['how'] = 'bare'): void => {
         for (const outcome of outcomes(node)) {
             const text = textOf(outcome);
-            if (text === undefined || taken.has(outcome) || !LETTERS.test(text)) continue;
+            if (text === undefined || taken.has(outcome) || !readsAsWords(text)) continue;
             taken.add(outcome);
-            add(outcome, text, 'bare');
+            add(outcome, text, how);
         }
     };
 
@@ -179,11 +226,16 @@ export function wordsOf(file: string, source: string): Word[] {
                 translated(node.arguments[2]);
             }
         } else if (ts.isJsxText(node)) {
-            if (LETTERS.test(node.text)) add(node, node.text, 'bare');
+            if (readsAsWords(node.text)) add(node, node.text, 'bare');
         } else if (ts.isJsxAttribute(node) && READ.has(node.name.getText(tree))) {
             const value = node.initializer;
-            if (value && ts.isStringLiteral(value)) drawn(value);
-            else if (value && ts.isJsxExpression(value) && value.expression) drawn(value.expression);
+            const how = TRANSLATE_WHAT_THEY_GET.has(node.parent.parent.tagName.getText(tree))
+                ? 'label'
+                : 'bare';
+            if (value && ts.isStringLiteral(value)) drawn(value, how);
+            else if (value && ts.isJsxExpression(value) && value.expression) {
+                drawn(value.expression, how);
+            }
         } else if (ts.isJsxExpression(node) && node.expression && !ts.isJsxAttribute(node.parent)) {
             drawn(node.expression);
         } else if (textOf(node as ts.Expression) !== undefined) {

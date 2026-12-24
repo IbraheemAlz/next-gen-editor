@@ -138,7 +138,7 @@
     box-shadow: inset 2px 0 0 var(--nge-color-primary);
 }
 
-[dir="rtl"] .nge-content-control__item[aria-checked="true"] {
+.nge-content-control__item[aria-checked="true"]:dir(rtl) {
     box-shadow: inset -2px 0 0 var(--nge-color-primary);
 }
 
@@ -189,7 +189,7 @@
     height: 10px;
 }
 
-[dir="rtl"] .nge-content-date__step svg {
+.nge-content-date__step:dir(rtl) svg {
     transform: scaleX(-1);
 }
 

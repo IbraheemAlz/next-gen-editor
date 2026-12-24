@@ -450,6 +450,10 @@
         font: 14pt/1.5 system-ui, sans-serif;
         color: #000000;
     }
+
+    [data-nge-language="ar"] body::before {
+        content: "لطباعة المستند، اختر ملف > طباعة في المحرر (أو اضغط Ctrl+P).";
+    }
 }
 
 /* Issue #851 - Insert > Symbol shows its characters in the faces the document

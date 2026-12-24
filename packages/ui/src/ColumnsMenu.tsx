@@ -19,6 +19,7 @@ import {
 import { ColumnsDialog } from './ColumnsDialog';
 import { createMenu } from './createMenu';
 import { Chevron } from './icons';
+import { t } from './language';
 import { ColumnsIcon } from './layoutIcons';
 import { differ, sectionWords } from './pageSetupModel';
 import { protectionGate } from './protectionGate';
@@ -71,7 +72,7 @@ export const ColumnsMenu: Component<ColumnsMenuProps> = (props) => {
                 {...menu.trigger}
             >
                 <ColumnsIcon columns={current() ?? 'more'} size={20} />
-                <span class="nge-btn__word">Columns</span>
+                <span class="nge-btn__word">{t('Columns')}</span>
                 <Chevron />
             </button>
             <Show when={menu.open() ? columns() : undefined}>
@@ -91,12 +92,15 @@ export const ColumnsMenu: Component<ColumnsMenuProps> = (props) => {
                                             title={
                                                 fits()
                                                     ? undefined
-                                                    : `The text area is too narrow for ${p.count} columns`
+                                                    : t(
+                                                          'The text area is too narrow for {n} columns',
+                                                          { n: p.count },
+                                                      )
                                             }
                                             onClick={() => void choose(p.id)}
                                         >
                                             <ColumnsIcon columns={p.id} />
-                                            <span>{p.label}</span>
+                                            <span>{t(p.label)}</span>
                                         </button>
                                     </li>
                                 );
@@ -114,7 +118,7 @@ export const ColumnsMenu: Component<ColumnsMenuProps> = (props) => {
                                 }}
                             >
                                 <ColumnsIcon columns="more" />
-                                <span>More Columns</span>
+                                <span>{t('More Columns')}</span>
                             </button>
                         </li>
                     </ul>

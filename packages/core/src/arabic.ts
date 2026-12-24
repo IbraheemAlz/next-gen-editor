@@ -1782,11 +1782,82 @@ export const ARABIC: Words = {
     Options: 'خيارات',
     Close: 'إغلاق',
 
+    /* The ribbon itself. */
+    Ribbon: 'الشريط',
+    'More tabs': 'المزيد من علامات التبويب',
+    'More {group} options': 'المزيد من خيارات {group}',
+    '{what} ({keys})': '{what} ({keys})',
+    'Try again': 'حاول مرة أخرى',
+    Endnotes: 'التعليقات الختامية',
+
     /* Printing. */
     'The document could not be printed because the editor restarted. Try again.':
         'تعذّرت طباعة المستند لأن المحرر أُعيد تشغيله. حاول مرة أخرى.',
     'The document could not be printed: {why}': 'تعذّرت طباعة المستند: {why}',
     'The document could not be printed. Try again.': 'تعذّرت طباعة المستند. حاول مرة أخرى.',
+
+    /* The ribbon: Layout, breaks, text boxes, notes */
+    'Lay {sections} out in columns': 'تخطيط {sections} في أعمدة',
+    'More Columns': 'أعمدة إضافية',
+    'Set the margins of {sections}': 'تعيين هوامش {sections}',
+    'Turn the page of {sections}': 'تغيير اتجاه صفحة {sections}',
+    'Choose the paper size of {sections}': 'اختيار حجم الورق لـ {sections}',
+    'These margins leave no room for text on this page':
+        'لا تترك هذه الهوامش مكانًا للنص في هذه الصفحة',
+    'The margins leave no room for text on this page': 'لا تترك الهوامش مكانًا للنص في هذه الصفحة',
+    'Custom Margins': 'هوامش مخصصة',
+    'Define custom margins': 'تحديد هوامش مخصصة',
+    'More Paper Sizes...': 'أحجام ورق إضافية...',
+    'Line Numbers: number the lines in the margin': 'أرقام الأسطر: ترقيم الأسطر في الهامش',
+    'Suppress for Current Paragraph': 'منع الترقيم للفقرة الحالية',
+    'Line Numbering Options...': 'خيارات ترقيم الأسطر...',
+    'Page Borders': 'حدود الصفحة',
+    'Page Borders: draw a border around the page': 'حدود الصفحة: رسم حد حول الصفحة',
+    Sides: 'الجوانب',
+    Box: 'إطار',
+    Weight: 'العرض',
+    Colors: 'الألوان',
+    'There is no page border here': 'لا يوجد حد للصفحة هنا',
+    'Remove Page Border': 'إزالة حد الصفحة',
+    'Page Break': 'فاصل صفحات',
+    'Column Break': 'فاصل أعمدة',
+    Breaks: 'فواصل',
+    'Insert break': 'إدراج فاصل',
+    'Insert a page, column or section break': 'إدراج فاصل صفحات أو أعمدة أو مقاطع',
+    'Insert a page break at the caret — the text after it starts a new page':
+        'إدراج فاصل صفحات عند المؤشر — يبدأ النص الذي يليه في صفحة جديدة',
+    'Insert a column break at the caret — the text after it goes on in the next column':
+        'إدراج فاصل أعمدة عند المؤشر — يستمر النص الذي يليه في العمود التالي',
+    'Page breaks cannot be inserted inside a table': 'لا يمكن إدراج فواصل الصفحات داخل جدول',
+    'Column breaks cannot be inserted inside a table': 'لا يمكن إدراج فواصل الأعمدة داخل جدول',
+    'Section breaks cannot be inserted inside a table': 'لا يمكن إدراج فواصل المقاطع داخل جدول',
+    'Section Break (Next Page)': 'فاصل مقاطع (الصفحة التالية)',
+    'Start a new section on the next page': 'بدء مقطع جديد في الصفحة التالية',
+    'Section Break (Continuous)': 'فاصل مقاطع (مستمر)',
+    'Start a new section on the same page': 'بدء مقطع جديد في الصفحة نفسها',
+    'Section Break (Even Page)': 'فاصل مقاطع (صفحة زوجية)',
+    'Start a new section on the next EVEN-numbered page (a blank filler page is added when needed)':
+        'بدء مقطع جديد في الصفحة التالية ذات الرقم الزوجي (تُضاف صفحة فارغة عند الحاجة)',
+    'Section Break (Odd Page)': 'فاصل مقاطع (صفحة فردية)',
+    'Start a new section on the next ODD-numbered page (a blank filler page is added when needed — book chapters)':
+        'بدء مقطع جديد في الصفحة التالية ذات الرقم الفردي (تُضاف صفحة فارغة عند الحاجة — لفصول الكتب)',
+    'Paragraph borders': 'حدود الفقرة',
+    'Paragraph borders…': 'حدود الفقرة...',
+    'Page setup (paper size, orientation, section direction, margins)':
+        'إعداد الصفحة (حجم الورق والاتجاه واتجاه المقطع والهوامش)',
+    'Insert text box': 'إدراج مربع نص',
+    'Insert a text box at the caret': 'إدراج مربع نص عند المؤشر',
+    'Text Box': 'مربع نص',
+    'Close text box editing': 'إغلاق تحرير مربع النص',
+    'Return to the document body (Esc)': 'العودة إلى نص المستند (Esc)',
+    'Return to the document body': 'العودة إلى نص المستند',
+    'Close Text Box': 'إغلاق مربع النص',
+    'Return to the document body first': 'عُد إلى نص المستند أولًا',
+    'Text boxes inside table cells aren’t supported yet':
+        'مربعات النص داخل خلايا الجدول غير مدعومة بعد',
+    'Close the text box first': 'أغلق مربع النص أولًا',
+    'Close the header or footer first': 'أغلق رأس الصفحة أو تذييلها أولًا',
+    'Close the note first': 'أغلق الحاشية أولًا',
 };
 
 /** What the engine says to screen readers, with `{places}` for what it puts
