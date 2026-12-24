@@ -26,30 +26,39 @@
 //! The content-keyed table cache (issue #379) stores the STAMPED cell
 //! paragraph boxes, so its key must see the decorations
 //! ([`decor_key`]) and its verified hit must check them
-//! ([`decor_matches`]); both read the same four fields as the stamp.
+//! ([`decor_matches`]); both read the same four fields as the stamp. The
+//! colours of the theme (issue #1060) are the caller's: `paragraph_layout_key`
+//! hashes them beside [`decor_key`].
 
 use super::*;
+use engine::DocumentTheme;
 use std::hash::{Hash, Hasher};
 
 /// Put `para`'s decorations on its laid-out box `pb` (laid out at `scale`):
 /// a closed border box of its own with its room, the bars, the shading and
 /// the review mark.
-pub(crate) fn stamp_paragraph_decor(pb: &mut ParagraphBox, para: &engine::Paragraph, scale: f32) {
-    pb.set_borders(borders_of(para, pb.direction, scale));
+pub(crate) fn stamp_paragraph_decor(
+    pb: &mut ParagraphBox,
+    para: &engine::Paragraph,
+    theme: Option<&DocumentTheme>,
+    scale: f32,
+) {
+    pb.set_borders(borders_of(para, theme, pb.direction, scale));
     pb.bars = bars_of(para, scale);
-    stamp_fill_and_marks(pb, para, scale);
+    stamp_fill_and_marks(pb, para, theme, scale);
 }
 
 /// The `<w:shd>` fill of `para`, from indent to indent (issue #822).
 fn fill_of(
     para: &engine::Paragraph,
+    theme: Option<&DocumentTheme>,
     direction: ShapingDirection,
     scale: f32,
 ) -> Option<layout::ParagraphFill> {
-    let rgba = para.props.shading?;
+    let shade = para.props.shade(theme)?;
     let indents: [f32; 4] = effective_layout_indents(para, scale).into();
     Some(layout::ParagraphFill::around_indents(
-        rgba, direction, indents, scale,
+        shade, direction, indents, scale,
     ))
 }
 
@@ -57,12 +66,13 @@ fn fill_of(
 /// leave. `None` when nothing is drawn.
 fn borders_of(
     para: &engine::Paragraph,
+    theme: Option<&DocumentTheme>,
     direction: ShapingDirection,
     scale: f32,
 ) -> Option<Box<layout::ParagraphBorders>> {
-    let strokes = para.props.borders.as_ref()?;
+    let strokes = para.props.borders.clone()?.in_theme(theme);
     let indents: [f32; 4] = effective_layout_indents(para, scale).into();
-    layout::ParagraphBorders::around_indents(strokes, direction, indents, scale)
+    layout::ParagraphBorders::around_indents(&strokes, direction, indents, scale)
 }
 
 /// Issue #923 — `below`, the next block the reader sees in the flow, goes on
@@ -71,6 +81,7 @@ fn borders_of(
 pub(crate) fn note_follower(
     pb: &mut ParagraphBox,
     below: Option<&engine::Block>,
+    theme: Option<&DocumentTheme>,
     direction: impl Fn(&engine::Paragraph) -> ShapingDirection,
     scale: f32,
 ) {
@@ -78,7 +89,7 @@ pub(crate) fn note_follower(
         && let Some(next) = below.and_then(engine::Block::as_paragraph)
         && next.props.borders.is_some()
     {
-        borders.goes_on = borders_of(next, direction(next), scale)
+        borders.goes_on = borders_of(next, theme, direction(next), scale)
             .is_some_and(|next| borders.one_box_with(&next));
     }
 }
@@ -94,9 +105,14 @@ fn bars_of(para: &engine::Paragraph, scale: f32) -> Vec<f32> {
 }
 
 /// The paint-only half of [`stamp_paragraph_decor`].
-pub(crate) fn stamp_fill_and_marks(pb: &mut ParagraphBox, para: &engine::Paragraph, scale: f32) {
+pub(crate) fn stamp_fill_and_marks(
+    pb: &mut ParagraphBox,
+    para: &engine::Paragraph,
+    theme: Option<&DocumentTheme>,
+    scale: f32,
+) {
     /* Sprint 6 (UI Edition) — `<w:shd>` paragraph shading. */
-    pb.shading = fill_of(para, pb.direction, scale);
+    pb.shading = fill_of(para, theme, pb.direction, scale);
     pb.review_mark = marks_of(para);
 }
 
@@ -112,6 +128,7 @@ pub(crate) fn decor_key(para: &engine::Paragraph) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     format!("{:?}", para.props.borders).hash(&mut h);
     para.props.shading.hash(&mut h);
+    para.props.shading_pattern.hash(&mut h);
     for at in bars_of(para, 1.0) {
         at.to_bits().hash(&mut h);
     }
@@ -123,8 +140,13 @@ pub(crate) fn decor_key(para: &engine::Paragraph) -> u64 {
 /// stamp for `para` (the verified-hit check of a cached cell box). How the
 /// box joins its neighbours' (issue #648) follows from the cell's other
 /// paragraphs, which are in the table key and checked one by one.
-pub(crate) fn decor_matches(pb: &ParagraphBox, para: &engine::Paragraph, scale: f32) -> bool {
-    let same_borders = match (&pb.borders, borders_of(para, pb.direction, scale)) {
+pub(crate) fn decor_matches(
+    pb: &ParagraphBox,
+    para: &engine::Paragraph,
+    theme: Option<&DocumentTheme>,
+    scale: f32,
+) -> bool {
+    let same_borders = match (&pb.borders, borders_of(para, theme, pb.direction, scale)) {
         (None, None) => true,
         (Some(a), Some(b)) => {
             a.strokes == b.strokes && a.inset == b.inset && a.lines == b.lines && a.scale == b.scale
@@ -132,7 +154,7 @@ pub(crate) fn decor_matches(pb: &ParagraphBox, para: &engine::Paragraph, scale: 
         _ => false,
     };
     same_borders
-        && pb.shading == fill_of(para, pb.direction, scale)
+        && pb.shading == fill_of(para, theme, pb.direction, scale)
         && pb.bars == bars_of(para, scale)
         && pb.review_mark == marks_of(para)
 }

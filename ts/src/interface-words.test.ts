@@ -64,6 +64,9 @@ const AS_THEY_ARE: Readonly<Record<string, readonly string[]>> = {
     /* Mistakes and faults for the console. */
     'packages/core/src/fetchFace.ts': ['the server stopped answering'],
     'packages/ui/src/documentRows.ts': ['The engine does not list'],
+    /* How a colour is written, and the name of a font. */
+    'packages/ui/src/CellPropertiesDialog.tsx': ['#RRGGBB'],
+    'ts/src/emojiFaces.ts': ['NGE Emoji'],
     /* The text of the test server's first page. */
     'ts/src/App.tsx': ['Hello world مرحبا بالعالم'],
 };
@@ -113,6 +116,21 @@ describe('every word of the interface has its Arabic (issue #454)', () => {
         );
         const lines = new Map(missing.map((word) => [word.text, `${word.file}:${word.line}`]));
         expect([...lines].map(([text, at]) => `${JSON.stringify(text)}: '', // ${at}`)).toEqual([]);
+    });
+
+    it('knows the Arabic for the names of the equations', () => {
+        interface Named {
+            name: string;
+            title?: string;
+            items?: Named[];
+        }
+        const file = readFileSync(`${ROOT}packages/ui/src/equations.json`, 'utf8');
+        const { equations, structures } = JSON.parse(file) as Record<string, Named[]>;
+        const names = [...equations!, ...structures!]
+            .flatMap((one) => [one, ...(one.items ?? [])])
+            .flatMap(({ name, title }) => (title === undefined ? [name] : [name, title]));
+        expect(names.length).toBeGreaterThan(70);
+        expect(names.filter((name) => !(name in ARABIC))).toEqual([]);
     });
 
     it('knows the Arabic for what the engine announces', () => {

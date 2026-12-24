@@ -7,8 +7,8 @@
 //! know about it, and none can forget it.
 //!
 //! Issue #1177 — nor about a field over several paragraphs that lost one of
-//! its ends ([`DocumentTree::with_whole_fields`]): the same way, and that of
-//! the resolved revisions with it.
+//! its ends ([`DocumentTree::with_whole_fields`]); resolved revisions come
+//! without one.
 
 use super::*;
 

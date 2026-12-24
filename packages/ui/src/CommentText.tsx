@@ -1,5 +1,6 @@
 /**
- * What a comment says, and the box that corrects it (issue #1180).
+ * What a comment says and where it stands (`placeNote`), and the box that
+ * corrects it (issue #1180).
  *
  * "Edit" stands at the top of a comment and of every reply, beside the name,
  * as in Word. The box holds the text, a line for each paragraph: Ctrl+Enter or
@@ -20,6 +21,7 @@ import {
     type CommentSnapshot,
     type EditorState,
 } from '@nge/core';
+import { placeNote } from './commentPlace';
 import { createRowsInFlight } from './documentRows';
 import { Icon } from './icons';
 import { t } from './language';
@@ -127,69 +129,74 @@ export const CommentText: Component<{ comment: CommentSnapshot; edit: CommentEdi
     });
 
     return (
-        <Show
-            when={open()}
-            fallback={
-                <>
-                    <p class="nge-cm__text" dir="auto">
-                        {props.comment.text}
-                    </p>
-                    <button
-                        ref={(el) => (button = el)}
-                        class="nge-btn nge-cm__edit"
-                        type="button"
+        <>
+            <Show when={placeNote(props.comment)}>
+                {(note) => <p class="nge-cm__place">{note()}</p>}
+            </Show>
+            <Show
+                when={open()}
+                fallback={
+                    <>
+                        <p class="nge-cm__text" dir="auto">
+                            {props.comment.text}
+                        </p>
+                        <button
+                            ref={(el) => (button = el)}
+                            class="nge-btn nge-cm__edit"
+                            type="button"
+                            aria-label={name()}
+                            title={props.edit.gate.title(t('Edit'))}
+                            disabled={props.edit.gate.locked()}
+                            onClick={() => props.edit.open(props.comment)}
+                        >
+                            <Icon name="edit" size={16} />
+                        </button>
+                    </>
+                }
+            >
+                <div class="nge-cm__edit-draft" role="form" aria-label={name()}>
+                    <textarea
+                        ref={(el) => (box = el)}
+                        class="nge-cm__edit-box"
                         aria-label={name()}
-                        title={props.edit.gate.title(t('Edit'))}
-                        disabled={props.edit.gate.locked()}
-                        onClick={() => props.edit.open(props.comment)}
-                    >
-                        <Icon name="edit" size={16} />
-                    </button>
-                </>
-            }
-        >
-            <div class="nge-cm__edit-draft" role="form" aria-label={name()}>
-                <textarea
-                    ref={(el) => (box = el)}
-                    class="nge-cm__edit-box"
-                    aria-label={name()}
-                    dir={draft() === '' ? undefined : 'auto'}
-                    rows={3}
-                    readOnly={props.edit.keeping(props.comment.id)}
-                    value={draft() ?? ''}
-                    onInput={(e) => props.edit.write(props.comment.id, e.currentTarget.value)}
-                    onKeyDown={(e) => {
-                        if (e.isComposing) return;
-                        const kept = e.key === 'Enter' && shortcutChord(e) === 'ctrl';
-                        if (!kept && e.key !== 'Escape') return;
-                        e.preventDefault();
-                        e.stopPropagation();
-                        if (kept) keep();
-                        else props.edit.close(props.comment.id);
-                    }}
-                />
-                <div class="nge-cm__edit-actions">
-                    <button
-                        class="nge-btn nge-cm__action"
-                        type="button"
-                        title={t('Cancel (Esc)')}
-                        onClick={() => props.edit.close(props.comment.id)}
-                    >
-                        {t('Cancel')}
-                    </button>
-                    <button
-                        class="nge-btn nge-btn--primary nge-cm__action"
-                        type="button"
-                        title={props.edit.gate.title(
-                            t('Save ({keys})', { keys: onApple() ? '⌘Enter' : 'Ctrl+Enter' }),
-                        )}
-                        disabled={(draft() ?? '').trim() === '' || props.edit.gate.locked()}
-                        onClick={keep}
-                    >
-                        {t('Save')}
-                    </button>
+                        dir={draft() === '' ? undefined : 'auto'}
+                        rows={3}
+                        readOnly={props.edit.keeping(props.comment.id)}
+                        value={draft() ?? ''}
+                        onInput={(e) => props.edit.write(props.comment.id, e.currentTarget.value)}
+                        onKeyDown={(e) => {
+                            if (e.isComposing) return;
+                            const kept = e.key === 'Enter' && shortcutChord(e) === 'ctrl';
+                            if (!kept && e.key !== 'Escape') return;
+                            e.preventDefault();
+                            e.stopPropagation();
+                            if (kept) keep();
+                            else props.edit.close(props.comment.id);
+                        }}
+                    />
+                    <div class="nge-cm__edit-actions">
+                        <button
+                            class="nge-btn nge-cm__action"
+                            type="button"
+                            title={t('Cancel (Esc)')}
+                            onClick={() => props.edit.close(props.comment.id)}
+                        >
+                            {t('Cancel')}
+                        </button>
+                        <button
+                            class="nge-btn nge-btn--primary nge-cm__action"
+                            type="button"
+                            title={props.edit.gate.title(
+                                t('Save ({keys})', { keys: onApple() ? '⌘Enter' : 'Ctrl+Enter' }),
+                            )}
+                            disabled={(draft() ?? '').trim() === '' || props.edit.gate.locked()}
+                            onClick={keep}
+                        >
+                            {t('Save')}
+                        </button>
+                    </div>
                 </div>
-            </div>
-        </Show>
+            </Show>
+        </>
     );
 };

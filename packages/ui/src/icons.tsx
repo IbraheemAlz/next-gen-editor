@@ -169,6 +169,7 @@ const ICONS = {
     /* Tables */
     'table-design': `${GRID}M3 7.7h14M7.7 7.7V17M11 14.5l3.8-3.8 1.2 1.2-3.8 3.8-1.6.4z`,
     'table-layout': `${GRID}M3 7.7h14M10 7.7V17M5.3 12.3h2.4M12.3 12.3h2.4`,
+    'text-line': 'M2.5 14.5 6 5.5l3.5 9M3.8 11.3h4.4M11.8 10h5.7M15.2 7.7l2.3 2.3-2.3 2.3',
     'row-above': 'M3 10.5h14v6H3zM10 10.5v6M10 2.5V8M7.3 5.2h5.4',
     'row-below': 'M3 3.5h14v6H3zM10 3.5v6M10 12v5.5M7.3 14.8h5.4',
     'column-left': 'M10.5 3h6v14h-6zM10.5 10h6M2.5 10H8M5.2 7.3v5.4',

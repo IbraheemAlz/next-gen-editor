@@ -84,7 +84,7 @@ fn item(text: &str) -> Paragraph {
     let attr = |name: &str, value: &str| SourceAttr {
         name: name.into(),
         value: value.into(),
-        ws: None,
+        ..SourceAttr::default()
     };
     p.source_markup = Some(Box::new(SourceMarkup {
         text_len: p.text.len() as u32,

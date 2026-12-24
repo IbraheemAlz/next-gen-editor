@@ -25,6 +25,7 @@
 //! capped at [`MAX_TEXT_BOX_NESTING`]; a deeper box is not modeled (the
 //! host paragraph's passthrough keeps its bytes).
 
+use crate::schema::drawing_patch;
 use crate::schema::grab_bag::NamespaceScope;
 use crate::schema::measure::{
     EMU_COORD, EMU_EXTENT, MeasureSpec, attr_emu, css_length_emu, describe,
@@ -33,8 +34,9 @@ use crate::schema::wp_anchor::emit_anchor_open;
 use crate::style_resolver::StyleResolver;
 use crate::writer::text_box_rewritten;
 use engine::{
-    Block, FloatAlign, FloatAnchor, FloatOffset, HPosition, HRelativeFrom, InlineKind, Paragraph,
-    ShapeOutline, TextBoxStory, TextBoxVAlign, VPosition, VRelativeFrom, WrapKind,
+    Block, FloatAlign, FloatAnchor, FloatOffset, HPosition, HRelativeFrom, InlineKind,
+    InlineObject, Paragraph, ShapeOutline, TextBoxStory, TextBoxVAlign, VPosition, VRelativeFrom,
+    WrapKind,
 };
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
@@ -163,6 +165,12 @@ pub(crate) fn apply_body_pr(e: &BytesStart, story: &mut TextBoxStory) {
         Some("b") => TextBoxVAlign::Bottom,
         _ => TextBoxVAlign::Top,
     };
+}
+
+/// `true` when a `<wps:bodyPr>` turns the lines of its text (`vert="vert"`,
+/// `"vert270"`, …).
+pub(crate) fn is_turned(e: &BytesStart) -> bool {
+    attr(e, b"vert").is_some_and(|v| v != "horz")
 }
 
 /// A DrawingML colour element (`srgbClr`, `schemeClr`, `prstClr`,
@@ -380,6 +388,7 @@ pub(crate) fn parse_vml(
     let mut stroke_color = [0u8, 0, 0, 255];
     let mut stroke_w: i64 = 9_525;
     let mut inset: Option<String> = None;
+    let mut auto_fit = false;
     let mut wrap: Option<String> = None;
     let mut story_blocks: Option<Vec<Block>> = None;
     loop {
@@ -415,7 +424,13 @@ pub(crate) fn parse_vml(
                     stroke_w = w;
                 }
             }
-            b"v:textbox" => inset = attr(&e, b"inset"),
+            b"v:textbox" => {
+                inset = attr(&e, b"inset");
+                let style = VmlStyle::parse(attr(&e, b"style").unwrap_or_default(), "v:textbox");
+                let upright = style.get("layout-flow").is_none_or(|v| v == "horizontal");
+                let fits = style.get("mso-fit-shape-to-text").map(str::to_string);
+                auto_fit = upright && vml_on(fits, false);
+            }
             b"w10:wrap" => wrap = attr(&e, b"type"),
             b"w:txbxContent" if story_blocks.is_none() => {
                 let start = prev;
@@ -435,8 +450,8 @@ pub(crate) fn parse_vml(
     let body = story_blocks?;
     let style = shape_style?;
     let style = VmlStyle::parse(style, &shape_name);
-    let width_emu = style.len("width", EMU_EXTENT).unwrap_or(914_400).max(1);
-    let height_emu = style.len("height", EMU_EXTENT).unwrap_or(457_200).max(1);
+    let width_emu = style.len("width", EMU_EXTENT).unwrap_or(VML_BOX.0).max(1);
+    let height_emu = style.len("height", EMU_EXTENT).unwrap_or(VML_BOX.1).max(1);
 
     let mut story = TextBoxStory {
         body,
@@ -446,6 +461,7 @@ pub(crate) fn parse_vml(
             width_emu: stroke_w,
         }),
         v_align: style.v_align(),
+        auto_fit,
         ..TextBoxStory::default()
     };
     if let Some(ins) = inset {
@@ -472,6 +488,14 @@ pub(crate) fn apply_vml_inset(inset: &str, story: &mut TextBoxStory) {
     story.inset_right_emu = pick(2, story.inset_right_emu);
     story.inset_bottom_emu = pick(3, story.inset_bottom_emu);
 }
+
+/// A shape behind the text has a `z-index` below zero, the higher the nearer
+/// to the reader (ECMA-376 Part 4 §19.1.2.19). Word writes `relativeHeight`
+/// less this number there.
+pub(crate) const BEHIND_TEXT: i64 = 0x1E00_0000;
+
+/// How large a VML text box is whose style does not say it.
+pub(crate) const VML_BOX: (i64, i64) = (914_400, 457_200);
 
 /// The `style` attribute of a VML shape.
 pub(crate) struct VmlStyle {
@@ -565,6 +589,10 @@ impl VmlStyle {
             _ => VRelativeFrom::Paragraph,
         };
         let off = |k: &str| self.len(k, EMU_COORD).unwrap_or(0);
+        let apart = |side: &str| {
+            let key = format!("mso-wrap-distance-{side}");
+            self.len(&key, EMU_EXTENT).unwrap_or(0)
+        };
         let z: i64 = self
             .get("z-index")
             .and_then(|z| z.parse().ok())
@@ -578,8 +606,15 @@ impl VmlStyle {
                 relative_from: v_rel,
                 offset: v_align.map_or(FloatOffset::Emu(off("margin-top")), FloatOffset::Align),
             },
-            relative_height: z.unsigned_abs().min(u32::MAX as u64) as u32,
+            relative_height: match z < 0 {
+                true => z.saturating_add(BEHIND_TEXT).max(0) as u32,
+                false => z.min(i64::from(u32::MAX)) as u32,
+            },
             behind_doc: z < 0,
+            dist_left_emu: apart("left"),
+            dist_top_emu: apart("top"),
+            dist_right_emu: apart("right"),
+            dist_bottom_emu: apart("bottom"),
             wrap: match wrap {
                 Some("square") => WrapKind::Square,
                 Some("tight") => WrapKind::Tight,
@@ -612,25 +647,31 @@ pub(crate) fn story_element(blocks: &[Block], emit: EmitBlocks<'_>) -> String {
     s
 }
 
-/// The text box's container XML (no enclosing `<w:r>`): verbatim when
-/// clean, story-spliced when dirty, synthesized when engine-authored (or
-/// when a dirty box lost its splice ranges).
+/// The container XML of the text box `obj` (no enclosing `<w:r>`): verbatim
+/// when clean, story-spliced when dirty, synthesized when engine-authored (or
+/// when a dirty box lost its splice ranges). Of one that was moved, resized or
+/// given another wrap (#167) only that is new in its bytes; what they have no
+/// words for stays as it was.
 pub(crate) fn container_xml(
-    width_emu: i64,
-    height_emu: i64,
-    anchor: Option<&FloatAnchor>,
+    obj: &InlineObject,
     story: &TextBoxStory,
     emit: EmitBlocks<'_>,
 ) -> String {
     if let Some(src) = &story.source_xml {
-        if !text_box_rewritten(story) {
-            return src.clone();
-        }
-        if let Some(spliced) = splice_story(src, &story.story_ranges, &story.body, emit) {
-            return spliced;
+        let told = match text_box_rewritten(story) {
+            true => splice_story(src, &story.story_ranges, &story.body, emit),
+            false => Some(src.clone()),
+        };
+        if let Some(told) = told {
+            if drawing_patch::is_current(obj, told.as_bytes()) {
+                return told;
+            }
+            return drawing_patch::patch_drawing(obj, told.as_bytes())
+                .filter(|new| drawing_patch::is_current(obj, new.as_bytes()))
+                .unwrap_or(told);
         }
     }
-    synthesize(width_emu, height_emu, anchor, story, emit)
+    synthesize(obj, story, emit)
 }
 
 /// Replace every `<w:txbxContent>` range of `src` with the regenerated
@@ -679,12 +720,7 @@ pub(crate) fn has_dirty_text_box(para: &Paragraph) -> bool {
 pub(crate) fn splice_host(raw: &str, para: &Paragraph, emit: EmitBlocks<'_>) -> Option<String> {
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
     for io in &para.inline_objects {
-        let InlineKind::TextBox {
-            width_emu,
-            height_emu,
-            story,
-        } = &io.kind
-        else {
+        let InlineKind::TextBox { story, .. } = &io.kind else {
             continue;
         };
         if !text_box_rewritten(story) {
@@ -699,11 +735,7 @@ pub(crate) fn splice_host(raw: &str, para: &Paragraph, emit: EmitBlocks<'_>) -> 
         if raw.get(s..e)? != src {
             return None;
         }
-        edits.push((
-            s,
-            e,
-            container_xml(*width_emu, *height_emu, io.anchor.as_deref(), story, emit),
-        ));
+        edits.push((s, e, container_xml(io, story, emit)));
     }
     engine::sort::by_key(&mut edits, |(s, _, _)| *s);
     let mut out = String::with_capacity(raw.len() + 256);
@@ -733,23 +765,30 @@ pub(crate) fn color_xml([r, g, b, a]: [u8; 4]) -> String {
 /// Synthesize a `<w:drawing>` text box (`<wps:wsp>` inside a
 /// `<wp:anchor>` or `<wp:inline>`) from the typed model. The document
 /// root must bind `wps` (`writer::build_document_xml_with_root`).
-fn synthesize(
-    width_emu: i64,
-    height_emu: i64,
-    anchor: Option<&FloatAnchor>,
-    story: &TextBoxStory,
-    emit: EmitBlocks<'_>,
-) -> String {
-    let cx = width_emu.max(1);
-    let cy = height_emu.max(1);
+fn synthesize(obj: &InlineObject, story: &TextBoxStory, emit: EmitBlocks<'_>) -> String {
+    let (cx, cy) = match &obj.kind {
+        InlineKind::TextBox {
+            width_emu,
+            height_emu,
+            ..
+        } => ((*width_emu).max(1), (*height_emu).max(1)),
+        _ => VML_BOX,
+    };
+    /* What it says about itself goes along, floating or not (#896). */
+    let doc_pr = obj.doc_pr_xml().into_owned();
     let mut out = String::from("<w:drawing>");
-    match anchor {
-        Some(a) => emit_anchor_open(a, cx, cy, (0, 0), &mut out),
+    match obj.anchor.as_deref() {
+        Some(a) => {
+            let a = FloatAnchor {
+                doc_pr_xml: Some(doc_pr),
+                ..a.clone()
+            };
+            emit_anchor_open(&a, cx, cy, (0, 0), &mut out);
+        }
         None => out.push_str(&format!(
             "<wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">\
              <wp:extent cx=\"{cx}\" cy=\"{cy}\"/>\
-             <wp:effectExtent l=\"0\" t=\"0\" r=\"0\" b=\"0\"/>\
-             <wp:docPr id=\"1\" name=\"Text Box\"/>"
+             <wp:effectExtent l=\"0\" t=\"0\" r=\"0\" b=\"0\"/>{doc_pr}"
         )),
     }
     out.push_str(
@@ -778,7 +817,7 @@ fn synthesize(
     out.push_str("</wps:txbx>");
     out.push_str(&body_pr_xml(story, 0));
     out.push_str("</wps:wsp></a:graphicData></a:graphic>");
-    out.push_str(if anchor.is_some() {
+    out.push_str(if obj.anchor.is_some() {
         "</wp:anchor></w:drawing>"
     } else {
         "</wp:inline></w:drawing>"
