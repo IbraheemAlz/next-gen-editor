@@ -93,27 +93,20 @@ impl Engine {
         self.break_inserted(evt, "Column break inserted")
     }
 
-    /// `sign` typed over what is selected, in the body or the story that is
-    /// open.
+    /// `sign` typed over what is selected, else at `at`, in the body or the
+    /// story that is open.
     fn typed_break(&mut self, command: &str, at: Option<BridgeLogicalPos>, sign: char) -> Event {
-        let text = String::from(sign);
-        let armed = self.pending_format.clone();
-        let typed = self
-            .break_range_in_text(command, at)
-            .and_then(|(start, end)| {
-                self.with_selection_doc(|doc| self.typed_over(doc, &start, end, &text, armed))
-            });
-        let (doc, at) = match typed {
-            Ok(typed) => typed,
+        let (start, end) = match self.break_range_in_text(command, at) {
+            Ok(range) => range,
             Err(e) => return *e,
         };
-        let offset = at.offset + text.len() as u32;
-        let behind = BridgeLogicalPos { offset, ..at };
-        if self.story_active() {
-            self.commit_story_edit(&doc, behind)
-        } else {
-            self.commit_edit(doc, behind)
-        }
+        let text = String::from(sign);
+        self.put_over_selection(start.clone(), &|engine, doc, _, _| {
+            let armed = engine.pending_format.clone();
+            let (doc, at) = engine.typed_over(doc, &start, end.clone(), &text, armed)?;
+            let offset = at.offset + text.len() as u32;
+            Ok((doc, BridgeLogicalPos { offset, ..at }))
+        })
     }
 
     /// `Command::InsertTextWrappingBreak` (issue #1077): Shift+Enter, and the

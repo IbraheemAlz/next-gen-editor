@@ -858,7 +858,7 @@ command_meta! {
     InsertPageNumbers { .. } => M::FORMAT.journal_resolved().protection(P::Recorded) ; (),
     RemovePageNumbers => M::FORMAT.protection(P::Recorded) ; (),
     SetPageNumbering { .. } => M::FORMAT.protection(P::Recorded) ; (format: T::Exempt("a w:fmt value, looked up in the table of formats")),
-    // Issue #871 - the body only, like the page break.
+    // Issue #871 - where the page break goes.
     InsertColumnBreak => M::EDIT.body_and_bands().inserts().protection(P::Recorded).reach(R::Insertion) ; (),
     // Issue #47 - a view: no undo step, nothing a save writes. The page
     // changes under the reader, who looks at the page, not at the caret.
