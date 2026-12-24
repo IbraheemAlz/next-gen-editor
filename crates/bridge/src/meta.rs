@@ -892,6 +892,9 @@ command_meta! {
     SetFormattingMarks { .. } => M::VIEW ; (names: T::Nested),
     ConvertTextToTable { .. } => M::EDIT.reach(R::Paragraphs) ; (),
     ConvertTableToText { .. } => M::EDIT.reach(R::Table) ; (),
+    // Issue #1304 - like every picture command: the story is named.
+    SetShapeLook { .. } => M::FORMAT.reach(R::Object) ; (),
+    InsertShape { .. } => M::EDIT.inserts().reach(R::Insertion) ; (),
 }
 
 impl CommandKind {
@@ -1216,7 +1219,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 192;
+    const EXPECTED_VARIANT_COUNT: usize = 194;
 
     #[test]
     fn command_meta_is_exhaustive() {

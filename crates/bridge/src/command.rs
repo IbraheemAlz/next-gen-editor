@@ -12,6 +12,7 @@ use crate::common::{
 use crate::paragraph::ParagraphPropertiesPatch;
 use crate::password::Password;
 use crate::review::{ChangeTarget, MarkupView};
+use crate::shape::{ShapeLookPatch, ShapePreset};
 use crate::table::{
     CellMarginSides, ParagraphSortKey, TableAlignment, TableAutoFit, TableAxis, TableCellsPatch,
     TableColumnsPatch, TableRowsPatch, TableSortKey, TableStyleOptions, TableWidth, TextSeparator,
@@ -2181,6 +2182,36 @@ pub enum Command {
     /// changes or a content control would be cut, and in review mode.
     ConvertTableToText {
         separator: TextSeparator,
+    },
+    /// Issue #1304 — paint the shape or the text box anchored at `(path, at)`:
+    /// its area, its outline, the space between its edge and its text, and
+    /// (#1254) whether it is as high as its text. What `look` leaves out stays
+    /// as the file has it. One undo step, none when it looks like that
+    /// already. Refused with `UnsupportedHere` for a group and for what the
+    /// shape has no place for (a line has no area), with `NoSuchTarget` where
+    /// no shape stands. [`crate::ImageRect::look`] reads it back.
+    SetShapeLook {
+        path: BlockPath,
+        at: u32,
+        look: ShapeLookPatch,
+        /// The story `path` is rooted in (`ImageRect.story`).
+        #[serde(default)]
+        story: Vec<TextBoxHop>,
+    },
+    /// Issue #1305 — Insert > Shapes: a new shape in Word's look (the theme's
+    /// first accent), in front of the text, held by the paragraph at `at`; the
+    /// caret's when absent, behind what is selected. It is selected then:
+    /// `SetShapeLook`, `SetImageWrap`, `ResizeImage` … take over, and Enter
+    /// (`SplitParagraph` without a place) gives it a text, all but a line. In
+    /// the body, a table cell, a header or a footer; refused with `InStory` in
+    /// a note and in a text box, with `InTableCell` in a table inside a table.
+    InsertShape {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        at: Option<LogicalPos>,
+        shape: ShapePreset,
+        width_emu: i64,
+        height_emu: i64,
     },
 }
 

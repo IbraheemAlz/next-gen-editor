@@ -170,7 +170,9 @@ mod review_wire;
 mod run_marks;
 mod save_report;
 mod section_start;
+mod shape_insert;
 mod shape_layout;
+mod shape_look_commands;
 mod text_box_fit;
 mod text_box_object;
 mod text_effects;
@@ -8820,6 +8822,7 @@ fn collect_paragraph_image_rects(
                         band: None,
                         line: false,
                         text_box: false,
+                        look: None,
                     });
                 }
                 pen += g.x_advance;
@@ -8869,6 +8872,7 @@ fn float_image_rect(
         band: None,
         line: false,
         text_box: false,
+        look: None,
     }
 }
 
@@ -11670,6 +11674,17 @@ impl Engine {
         /* Issue #893 — a keystroke that ends an address makes it a link, in
         a step of its own. */
         let address = self.address_ended_by(&cmd);
+        /* Issue #1305 — what is typed on a selected shape is its text, as in
+        Word: the shape gets one first, in a step of its own. */
+        if self.is_typed_on_shape(&cmd) {
+            let before = self.undo.revision();
+            let evt = self.apply_one(Command::SplitParagraph { at: None }).await;
+            /* Refused when nothing changed: a replayed command commits its
+            edit and answers `NotReady`. */
+            if self.undo.revision() == before {
+                return evt;
+            }
+        }
         let revision = self.undo.revision();
         let evt = self.apply_one(cmd).await;
         /* Issue #898 — so does the structure that typing in a formula
@@ -12220,6 +12235,9 @@ impl Engine {
                 attr,
                 underline_style,
             } => self.toggle_formatting(attr, underline_style),
+            Command::SplitParagraph { at: None } if self.selected_empty_shape().is_some() => {
+                self.do_give_shape_text()
+            }
             Command::SplitParagraph { at } => self.do_split_paragraph(at),
             Command::MergeParagraph { .. } => phase3_stub("MergeParagraph"),
             Command::InsertImage {
@@ -12273,6 +12291,12 @@ impl Engine {
                 decorative,
                 story,
             } => self.do_set_image_alt_text(path, at, &text, decorative, &story),
+            Command::SetShapeLook {
+                path,
+                at,
+                look,
+                story,
+            } => self.do_set_shape_look(path, at, look, &story),
             Command::SetSelection { range, caret } => self.do_set_selection(range, caret),
             Command::ExtendSelection { to, .. } => self.do_extend_selection(to),
             Command::SelectAll => self.do_select_all(),
@@ -12599,6 +12623,14 @@ impl Engine {
                 width_emu,
                 height_emu,
             } => self.at_caret(at, |e, at| e.do_insert_text_box(at, width_emu, height_emu)),
+            Command::InsertShape {
+                at,
+                shape,
+                width_emu,
+                height_emu,
+            } => self.at_caret(at, |e, at| {
+                e.do_insert_shape(at, shape, (width_emu, height_emu))
+            }),
             Command::SetRenderDate {
                 year,
                 month,
@@ -17663,6 +17695,7 @@ impl Engine {
                 im.width_emu = *width_emu;
                 im.height_emu = *height_emu;
                 im.text_box = matches!(io.kind, engine::InlineKind::TextBox { .. });
+                im.look = shape_look_commands::shown_look(io);
                 /* Issue #163 — a box that fits its text is as high as it is
                 laid out. */
                 if io.fits_its_text() {
@@ -37569,6 +37602,13 @@ mod text_box_history_tests;
 /// Issue #162 — the text boxes of a header or footer while it is edited.
 #[cfg(test)]
 mod band_boxes_tests;
+/// Issue #1305 — Insert > Shapes, and a shape that gets a text.
+#[cfg(test)]
+mod shape_insert_tests;
+/// Issue #1304 — a shape or a text box is filled, outlined, given margins and
+/// fitted to its text, everywhere one stands.
+#[cfg(test)]
+mod shape_look_commands_tests;
 /// Issue #163 — a text box that is as high as its text.
 #[cfg(test)]
 mod text_box_fit_tests;

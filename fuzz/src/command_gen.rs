@@ -46,8 +46,8 @@ use bridge::{
     BridgeTabKind, BridgeTabStop, Command, Direction, DocumentPlace, FieldKind, HeaderFooterArea,
     ImageBlob, ImageFit, ImageWrapMode, InsertSide, LineNumberingPatch, ListKind, LogicalPos,
     LogicalRange, MoveDirection, PageBordersPatch, PageOrientation, PaperSize, PictureFraming,
-    PictureOffset, PictureSize, SectionBreakKind, SelectionModifier, TablePropertiesPatch,
-    TextAttrsPatch, TextBoxHop, UnderlineStyle,
+    PictureOffset, PictureSize, SectionBreakKind, SelectionModifier, ShapeInsets, ShapeLookPatch,
+    ShapePreset, TablePropertiesPatch, TextAttrsPatch, TextBoxHop, UnderlineStyle,
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -2119,7 +2119,7 @@ fn gen_list_command(u: &mut Unstructured) -> Option<Command> {
 /// path + byte offset — curated so it actually hits an image often,
 /// with every wrap mode, instead of only the blind half's reject path.
 fn gen_image_command(u: &mut Unstructured) -> Option<Command> {
-    Some(match small(u, 6) {
+    Some(match small(u, 8) {
         0 => Command::InsertImage {
             at: Some(pos(u)),
             image: ImageBlob {
@@ -2204,6 +2204,37 @@ fn gen_image_command(u: &mut Unstructured) -> Option<Command> {
             text: text(u),
             decorative: u.ratio(1, 2).unwrap_or(false),
             story: story_chain(u),
+        },
+        /* Issue #1304 - a shape made here or read from a file, painted again
+        and again: its markup is written anew each time. */
+        7 => Command::SetShapeLook {
+            path: BlockPath::top(small(u, 3)),
+            at: if u.ratio(1, 2).unwrap_or(true) {
+                0
+            } else {
+                small(u, 40)
+            },
+            look: ShapeLookPatch {
+                outline_width_emu: u
+                    .ratio(1, 2)
+                    .unwrap_or(false)
+                    .then(|| emu_or_hostile(u, 100_000)),
+                insets: u.ratio(1, 2).unwrap_or(false).then(|| ShapeInsets {
+                    left_emu: emu_or_hostile(u, 200_000),
+                    top_emu: small_i64(u, 200_000).abs(),
+                    right_emu: small_i64(u, 200_000).abs(),
+                    bottom_emu: small_i64(u, 200_000).abs(),
+                }),
+                ..ShapeLookPatch::arbitrary(u).ok()?
+            },
+            story: story_chain(u),
+        },
+        /* Issue #1305 - at the caret as often as at a place of its own. */
+        8 => Command::InsertShape {
+            at: u.ratio(1, 2).unwrap_or(false).then(|| pos(u)),
+            shape: ShapePreset::arbitrary(u).ok()?,
+            width_emu: emu_or_hostile(u, 1_800_000),
+            height_emu: small_i64(u, 900_000).abs().max(1),
         },
         /* Issue #934 - in every header, often in place of the last one. */
         6 => Command::SetPictureWatermark {
@@ -2784,6 +2815,8 @@ classify_variants! {
     SetFormattingMarks { .. } => false, // #1261 - the blind draw reaches it
     ConvertTextToTable { .. } => true, // gen_table_command (#920)
     ConvertTableToText { .. } => true, // gen_table_command (#920)
+    SetShapeLook { .. } => true, // gen_image_command (#1304)
+    InsertShape { .. } => true, // gen_image_command (#1305)
 }
 
 thread_local! {
@@ -3586,7 +3619,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 192;
+        const EXPECTED_VARIANT_COUNT: usize = 194;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

@@ -68,6 +68,7 @@ export type {
     SelectionKind,
     SelectionModifier,
     SelectionUnit,
+    ShapeLook,
     TextAttrs,
     TextAttrsPatch,
     UnderlineStyle,

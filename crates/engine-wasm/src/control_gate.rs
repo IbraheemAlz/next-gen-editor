@@ -419,6 +419,9 @@ impl Engine {
         }
         | Command::SetImageAltText {
             path, at, story, ..
+        }
+        | Command::SetShapeLook {
+            path, at, story, ..
         }) = cmd
         else {
             return None;

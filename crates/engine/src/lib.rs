@@ -158,6 +158,8 @@ pub use object_props::{AltText, with_link_row};
 pub use picture_edit::{PictureFrameChange, PictureWrap};
 /// Issue #825 — how a counter is spelled (letters, Roman numerals, words), once.
 mod counter_format;
+/// Issue #1305 — a new object that floats: its place, its number, its mark.
+mod object_insert;
 pub use counter_format::{MAX_LETTER_COUNTER, PageNumFormat};
 /// Issue #503 - Word's bounds for the page / paragraph point fields
 /// (margins, indents, gutters, tab stops, line-spacing multiples).
@@ -12028,7 +12030,7 @@ impl DocumentTree {
     /// answers whether it changed it. `None` when it did not (or there is
     /// no picture): the paragraph keeps its source bytes and the caller
     /// pushes no undo step.
-    fn try_edit_picture_at(
+    pub fn try_edit_picture_at(
         &self,
         path: &BlockPath,
         at: u32,

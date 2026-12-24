@@ -23,6 +23,7 @@ import type {
     Point,
     Rect,
     SelectionKind,
+    ShapeLook,
     TextAttrs,
 } from '../engine/types';
 import { topPos } from '../engine/types';
@@ -332,6 +333,8 @@ export interface ImageRectCss {
     /** Issue #167 — a text box: its border takes hold of it, a press inside
      *  it is for its text. */
     textBox: boolean;
+    /** Issue #1304 — how a shape or text box is painted. */
+    look: ShapeLook | undefined;
 }
 export interface ImageAddr {
     path: BlockPath;
@@ -749,6 +752,7 @@ export function createEngineStore(client: EngineClient) {
                 rtl: im.rtl ?? false,
                 line: im.line ?? false,
                 textBox: im.text_box ?? false,
+                look: im.look,
             }));
             batch(() => {
                 setImageRectsSig(rects);

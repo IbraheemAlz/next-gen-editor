@@ -102,6 +102,7 @@ mod numbering;
 /// Issues #578 / #581 — a drawing without source bytes, written from its model.
 #[path = "writer_drawing.rs"]
 mod drawing;
+pub(crate) use drawing::{NAMESPACES, SHAPE_URI, drawing_xml, is_connector};
 /// Issues #60 / #242 / #285 — the relationships of the links a save writes.
 #[path = "writer_links.rs"]
 mod links;

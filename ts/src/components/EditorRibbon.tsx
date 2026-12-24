@@ -87,6 +87,9 @@ import {
     RibbonTab,
     RotateMenu,
     RulerButton,
+    ShapeFillMenu,
+    ShapeOutlineMenu,
+    ShapesMenu,
     ShowCommentsButton,
     SortButton,
     SpacingBoxes,
@@ -99,6 +102,7 @@ import {
     TableLayoutButton,
     TextBoxButton,
     TextDirectionButton,
+    TextMarginsButton,
     ThemeMenu,
     TocButton,
     TrackChangesButton,
@@ -256,6 +260,7 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                     }
                 >
                     <TextBoxButton />
+                    <ShapesMenu />
                     <DropCapMenu />
                 </RibbonGroup>
             </RibbonTab>
@@ -395,6 +400,13 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
 
             <RibbonTab label="Shape" when={isShape()}>
                 <Show when={isDrawing()}>
+                    <RibbonGroup label="Shape styles" icon={<Icon name="shape-fill" />} keep={4}>
+                        <ShapeFillMenu />
+                        <ShapeOutlineMenu />
+                    </RibbonGroup>
+                    <RibbonGroup label="Text" icon={<Icon name="text-margins" />} keep={0}>
+                        <TextMarginsButton />
+                    </RibbonGroup>
                     <RibbonGroup label="Accessibility" icon={<Icon name="alt-text" />} keep={1}>
                         <AltTextButton />
                     </RibbonGroup>

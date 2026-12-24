@@ -51,7 +51,7 @@ const LineSample: Component<{ style: string; pt: number }> = (props) => (
 );
 
 /** An item that opens a list of its own. */
-const Submenu: Component<{ label: string; menu: MenuController; children: JSX.Element }> = (
+export const Submenu: Component<{ label: string; menu: MenuController; children: JSX.Element }> = (
     props,
 ) => (
     <li role="none" class="nge-menu__anchor">

@@ -50,6 +50,8 @@ import type {
     PictureFraming,
     PictureOffset,
     PictureSize,
+    ShapeLookPatch,
+    ShapePreset,
     MoveDirection,
     ControlValue,
     LogicalPos,
@@ -487,6 +489,23 @@ export interface EditorCommands {
      *  screen reader then passes it over. One undo step, none when it says
      *  so already. */
     setImageAltText(picture: PictureAddress, text: string, decorative?: boolean): Promise<Event>;
+    /** Issue #1304 — paint a shape or a text box (`SET_SHAPE_LOOK`): its area,
+     *  its outline, the space around its text, and (#1254) whether it is as
+     *  high as its text. What `look` leaves out stays as the file has it;
+     *  `ImageRect.look` reads it back (absent: a picture, a chart, a group,
+     *  which cannot be painted). One undo step, none when it looks so. */
+    setShapeLook(shape: PictureAddress, look: ShapeLookPatch): Promise<Event>;
+    /** Issue #1305 — Insert > Shapes (`INSERT_SHAPE`): a new shape in front of
+     *  the text, held by the paragraph of the caret (or at `at`), 5 x 2.5 cm
+     *  unless told otherwise, and selected. Enter on it (`splitParagraph`)
+     *  gives it a text. Refused in a note, a text box and a table inside a
+     *  table. */
+    insertShape(
+        shape: ShapePreset,
+        widthEmu?: number,
+        heightEmu?: number,
+        at?: LogicalPos,
+    ): Promise<Event>;
     /** Issue #898 — an equation at the caret, what `linear` (Unicode's plain
      *  form of mathematics, `⬚` an empty place) says built up in it; without
      *  it an empty one, or one of the selected words. With the caret in an
@@ -1339,6 +1358,22 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                 text,
                 decorative,
                 story: picture.story ?? [],
+            }),
+        setShapeLook: (shape, look) =>
+            dispatch({
+                type: 'SET_SHAPE_LOOK',
+                path: shape.path,
+                at: shape.at,
+                look,
+                story: shape.story ?? [],
+            }),
+        insertShape: (shape, widthEmu = 1_800_000, heightEmu = 900_000, at) =>
+            dispatch({
+                type: 'INSERT_SHAPE',
+                ...placed(at),
+                shape,
+                width_emu: widthEmu,
+                height_emu: heightEmu,
             }),
         insertEquation: (linear = '', replace = false) =>
             dispatch({ type: 'INSERT_EQUATION', linear, replace }),
