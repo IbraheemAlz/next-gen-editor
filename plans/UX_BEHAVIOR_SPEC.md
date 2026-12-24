@@ -261,6 +261,8 @@ Epic #555 row 28, Word for the web (2026-12-23), one planner for the body and ev
 
 ### IV.12 — Table tools (styles, properties, distribute, sort)
 
+**Insert > Table** (issue #1049) opens a grid of 10 columns x 8 rows. The squares up to the pointer (or the arrow keys, mirrored in a right-to-left interface) are marked and named, columns first: "7 × 4 table". A click, Enter or letting go of a drag inserts that size at the caret. "Insert Table..." below takes two numbers, up to 63 columns.
+
 Issue #864, after Word for the web (measured 2026-12-24; what it does not have is Word desktop's). Every command is one undo step, and none when it changes nothing. They act on the innermost table the selection is in.
 
 1. **Table style.** The gallery changes `<w:tblStyle>` only: the style options and what a cell sets itself stay. "Clear" removes the style. A table that states no options has Header Row and First Column on, no bands. "Table Color" keeps the pattern of the current style and changes its accent.

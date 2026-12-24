@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, settle } from './helpers/editor';
 import { documentXml, storedDocx } from './helpers/docx';
+import { pickTableSize } from './helpers/tables';
 
 /* Epic #555 — the TABLE rows of the cursor-behaviour matrix (rows 18, 24,
  * 25, 26, 27, 28), pinned through the REAL UI. The expected behaviour is the
@@ -149,7 +150,7 @@ async function tableDoc(page: Page, empty: string[] = []): Promise<void> {
     await input.focus();
     await page.keyboard.press('Control+A');
     await page.keyboard.type('Intro');
-    await page.getByRole('button', { name: 'Insert 3×3 table' }).click();
+    await pickTableSize(page);
     await expect(page.locator('.a11y-mirror td[role="gridcell"]')).toHaveCount(9);
     await input.focus();
     for (let r = 0; r < 3; r++) {
@@ -313,7 +314,7 @@ test('row 25: Left/Right skip a vertical merge continuation and cross a horizont
     await input.focus();
     await page.keyboard.press('Control+A');
     await page.keyboard.type('Intro');
-    await page.getByRole('button', { name: 'Insert 3×3 table' }).click();
+    await pickTableSize(page);
     await expect(page.locator('.a11y-mirror td[role="gridcell"]')).toHaveCount(9);
     await input.focus();
 

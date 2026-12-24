@@ -105,3 +105,9 @@ export async function selectionBoxes(page: Page, n: number): Promise<Rect[]> {
             .sort((a, b) => a.y - b.y || a.x - b.x),
     );
 }
+
+/** Insert > Table at the caret: the square `cols` x `rows` of its grid. */
+export async function pickTableSize(page: Page, cols = 3, rows = 3): Promise<void> {
+    await page.getByRole('button', { name: 'Insert table' }).click();
+    await page.getByRole('menuitem', { name: `${cols} × ${rows} table`, exact: true }).click();
+}

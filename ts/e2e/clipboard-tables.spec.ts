@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, settle } from './helpers/editor';
+import { pickTableSize } from './helpers/tables';
 
 /* Issues #617 / #810 — a selection that crosses containers survives the
  * clipboard, through the REAL UI.
@@ -68,7 +69,7 @@ async function tableDoc(page: Page, before: string, cells: string[], after: stri
     await input.focus();
     await page.keyboard.press('Control+A');
     await page.keyboard.type(before);
-    await page.getByRole('button', { name: 'Insert 3×3 table' }).click();
+    await pickTableSize(page);
     await expect(page.locator('.a11y-mirror td[role="gridcell"]')).toHaveCount(9);
     await input.focus();
     for (const [i, text] of cells.entries()) {

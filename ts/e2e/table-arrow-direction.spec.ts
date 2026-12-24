@@ -1,8 +1,9 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, settle } from './helpers/editor';
+import { pickTableSize } from './helpers/tables';
 
 /* Issues #552 / #507 — through the REAL UI (keyboard on the hidden
- * textarea, the toolbar's "Insert 3×3 table" button):
+ * textarea, the toolbar's Table grid):
  *
  *  - the editor boots an LTR document, so the empty paragraph Enter opens
  *    after the Latin seed text is LTR: the a11y mirror says `dir="ltr"` and
@@ -70,7 +71,7 @@ test('an empty paragraph and an inserted table are LTR; arrows walk the cells in
 
     /* The toolbar's table button: a 3 x 3 table after the caret's
        paragraph, the caret parked in cell (0, 0). */
-    await page.getByRole('button', { name: 'Insert 3×3 table' }).click();
+    await pickTableSize(page);
     await expect(mirror.locator('td[role="gridcell"]')).toHaveCount(9);
     const cellDirs = await mirror
         .locator('td[role="gridcell"] p')

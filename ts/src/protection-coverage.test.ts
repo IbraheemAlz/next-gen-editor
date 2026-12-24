@@ -29,6 +29,7 @@ const OPENED_BY: Record<string, string> = {
     'ColumnsDialog.tsx': 'ColumnsMenu.tsx',
     'DropCapDialog.tsx': 'DropCapMenu.tsx',
     'FontDialog.tsx': 'FontPickers.tsx',
+    'InsertTableDialog.tsx': 'InsertTableButton.tsx',
     'LineNumbersDialog.tsx': 'LineNumbersMenu.tsx',
     'LinkDialog.tsx': 'LinkButton.tsx',
     'PageNumberingDialog.tsx': 'PageNumbersMenu.tsx',
