@@ -671,6 +671,10 @@ pub enum Event {
         #[serde(default)]
         #[tsify(optional)]
         page_revision: u64,
+        /// Issue #898 — the equation the selection is in or covers alone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        equation: Option<crate::EquationState>,
     },
     /// Issue #239 — reply to `SetZoom` / `SetDeviceScale` when no
     /// `RenderPage` has run yet: there is no layout config to fold the
@@ -1363,6 +1367,9 @@ error_kinds! {
     InTableCell,
     /// `SetFieldInstruction` found no field at the caret.
     NoFieldAtCaret,
+    /// Issue #898 — the equation holds something the editor does not read, and
+    /// a change would lose it. Nothing changed.
+    EquationReadOnly,
     /// The command's target (a comment, style, picture, field, table, text
     /// box chain) does not exist (any more).
     NoSuchTarget,

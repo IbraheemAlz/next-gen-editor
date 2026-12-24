@@ -5,7 +5,7 @@ use super::story_tab_tests::{apply, engine_with};
 use super::*;
 use format_docx::test_fixtures::formulas as omml;
 
-fn with_fonts(mut e: Engine) -> Engine {
+pub(super) fn with_fonts(mut e: Engine) -> Engine {
     for (id, bytes) in [
         (
             "test-arabic",
@@ -22,7 +22,7 @@ fn with_fonts(mut e: Engine) -> Engine {
     e
 }
 
-fn open(body: &str) -> Engine {
+pub(super) fn open(body: &str) -> Engine {
     open_in(with_fonts(engine_with(DocumentTree::from_text(""))), body)
 }
 

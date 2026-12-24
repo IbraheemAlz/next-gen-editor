@@ -58,7 +58,9 @@ impl Engine {
             return self.geometry_at_caret(&sel.caret);
         }
         let (start, end) = match &sel.kind {
-            SelectionKind::Linear | SelectionKind::Object { .. } => {
+            SelectionKind::Linear
+            | SelectionKind::Object { .. }
+            | SelectionKind::Equation { .. } => {
                 let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
                 (start.path, end.path)
             }

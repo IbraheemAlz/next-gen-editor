@@ -892,6 +892,22 @@ impl Engine {
         }
     }
 
+    /// Store an edit of the document the selection is in, as one undo step,
+    /// with the selection it leaves.
+    pub(crate) fn commit_selecting(&mut self, doc: DocumentTree, sel: SelectionState) -> Event {
+        let SelectionState {
+            anchor,
+            caret,
+            kind,
+            ..
+        } = sel;
+        if self.story_active() {
+            self.commit_story_edit_as(&doc, anchor, caret, kind)
+        } else {
+            self.commit_edit_as(doc, anchor, caret, kind)
+        }
+    }
+
     /// What the emptied control `c` shows: the glossary entry it names,
     /// else what it showed when the document was opened, else Word's text
     /// for its kind.
