@@ -18,7 +18,9 @@ fn block_on<F: std::future::Future>(fut: F) -> F::Output {
 
 fn gallery(e: &mut Engine) -> Vec<bridge::StyleGalleryEntry> {
     match block_on(e.apply(Command::GetStyleGallery)) {
-        Event::StyleGallery { paragraph_styles } => paragraph_styles,
+        Event::StyleGallery {
+            paragraph_styles, ..
+        } => paragraph_styles,
         other => panic!("expected StyleGallery, got {other:?}"),
     }
 }
@@ -113,4 +115,36 @@ fn the_seeded_document_offers_the_latent_built_ins() {
     );
     assert!(rows[0].is_default && rows.iter().all(|r| r.latent));
     assert!(rows[..6].iter().all(|r| r.quick) && rows[6..].iter().all(|r| !r.quick));
+}
+
+/// Issue #801 — the character styles ride the same reply, the default one
+/// (applying it clears) first, each with the look a row is drawn in.
+#[test]
+fn the_reply_lists_the_character_styles_too() {
+    let mut e = crate::tests::test_engine_with_doc(DocumentTree::from_text("seed"));
+    let rows = match block_on(e.apply(Command::GetStyleGallery)) {
+        Event::StyleGallery {
+            character_styles, ..
+        } => character_styles,
+        other => panic!("expected StyleGallery, got {other:?}"),
+    };
+    let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "DefaultParagraphFont",
+            "SubtleEmphasis",
+            "Emphasis",
+            "IntenseEmphasis",
+            "Strong",
+            "SubtleReference",
+            "IntenseReference",
+            "BookTitle",
+        ]
+    );
+    assert!(rows[0].is_default && rows[1..].iter().all(|r| r.quick && r.latent));
+    let look = |i: usize| rows[i].preview.as_ref().expect("a preview");
+    assert!(look(2).italic && !look(2).bold);
+    assert!(look(4).bold && !look(4).small_caps);
+    assert!(look(6).bold && look(6).small_caps && !look(6).caps && !look(6).strike);
 }

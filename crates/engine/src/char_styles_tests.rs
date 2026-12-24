@@ -321,3 +321,113 @@ fn character_styles_ride_snapshots_only_when_there_are_any() {
     let one = rmp_serde::to_vec_named(&d.char_styles["Strong"]).expect("encode");
     assert!(!has_key(&one, b"link"), "unset optional fields stay out");
 }
+
+/// The menu's second list: Word's character styles, in Word's order and
+/// spelling, offered by a document that defines none.
+#[test]
+fn the_gallery_offers_words_character_styles() {
+    let mut d = DocumentTree::from_text("text");
+    d.style_run_defaults.font_size = Some(11.0);
+    let rows = d.character_gallery();
+    let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "Default Paragraph Font",
+            "Subtle Emphasis",
+            "Emphasis",
+            "Intense Emphasis",
+            "Strong",
+            "Subtle Reference",
+            "Intense Reference",
+            "Book Title",
+        ]
+    );
+    assert!(rows.iter().all(|r| r.latent));
+    assert!(rows[0].is_default && !rows[0].quick);
+    assert!(rows[1..].iter().all(|r| r.quick && !r.is_default));
+    let look = |i: usize| rows[i].preview.clone().expect("a preview");
+    let plain = look(0);
+    assert_eq!(
+        (plain.font_size, plain.bold, plain.italic),
+        (Some(11.0), None, None)
+    );
+    assert_eq!(
+        (look(2).italic, look(2).font_size),
+        (Some(true), Some(11.0))
+    );
+    assert_eq!((look(4).bold, look(4).italic), (Some(true), None));
+    assert_eq!(look(5).small_caps, Some(true));
+}
+
+#[test]
+fn the_gallery_lists_a_documents_own_character_styles() {
+    let mut d = doc("some text");
+    let quick = StyleGallery {
+        q_format: true,
+        ..Default::default()
+    };
+    d.char_styles.get_mut("Strong").unwrap().gallery = quick;
+    let unused = StyleGallery {
+        semi_hidden: true,
+        unhide_when_used: true,
+        ..Default::default()
+    };
+    let hidden = StyleGallery {
+        hidden: true,
+        ..Default::default()
+    };
+    for (id, name, gallery) in [
+        ("Code", "Code", StyleGallery::default()),
+        ("Betont", "Subtle Emphasis", quick),
+        ("FootnoteReference", "footnote reference", unused),
+        ("Secret", "Secret", hidden),
+    ] {
+        let style = CharacterStyle {
+            name: name.into(),
+            gallery,
+            ..character(id, None, bold())
+        };
+        d.char_styles.insert(id.into(), style);
+    }
+    d.add_character_half("Heading1");
+    let listed = |d: &DocumentTree| -> Vec<(String, bool, bool)> {
+        d.character_gallery()
+            .into_iter()
+            .map(|r| (r.id, r.quick, r.latent))
+            .collect()
+    };
+    let row = |id: &str, quick: bool, latent: bool| (id.to_owned(), quick, latent);
+    let mut expected = vec![
+        row(DEFAULT_CHARACTER_STYLE, false, false),
+        /* Word's name under the document's id: offered once. */
+        row("Betont", true, false),
+        row("IntenseEmphasis", true, true),
+        row("Strong", true, false),
+        row("SubtleReference", true, true),
+        row("IntenseReference", true, true),
+        row("BookTitle", true, true),
+        /* The document says which of its styles are quick ones. */
+        row("Emphasis", false, false),
+        row("Code", false, false),
+    ];
+    assert_eq!(listed(&d), expected);
+
+    /* Text in a semi-hidden style brings the style up. */
+    let used = d.apply_style(
+        pos(0),
+        pos(4),
+        SpanStyle::char_style_patch(Some("FootnoteReference")),
+    );
+    expected.push(row("FootnoteReference", false, false));
+    assert_eq!(listed(&used), expected);
+    let name = used.character_gallery().pop().unwrap().name;
+    assert_eq!(name, "Footnote Reference");
+
+    /* The half of a linked style is listed as that style. */
+    let paragraphs = d.style_gallery();
+    let of = |id: &str| paragraphs.iter().find(|r| r.id == id).unwrap();
+    let half = of("Heading1").character_half.as_deref();
+    assert_eq!(half, Some("Heading1Char"));
+    assert_eq!(of("Quote").character_half, None);
+}

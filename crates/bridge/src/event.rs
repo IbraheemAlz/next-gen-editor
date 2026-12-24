@@ -685,6 +685,13 @@ pub enum Event {
     /// order and names; the UI only renders the list.
     StyleGallery {
         paragraph_styles: Vec<StyleGalleryEntry>,
+        /// Issue #801 — the character styles, by the same rules
+        /// (`engine::DocumentTree::character_gallery`): the default one
+        /// (`is_default`: applying it takes the text out of every other)
+        /// first; the character half of a linked paragraph style is not
+        /// listed apart (`StyleGalleryEntry::character_half`).
+        #[serde(default)]
+        character_styles: Vec<StyleGalleryEntry>,
     },
 
     /// Reply to `Command::GetSelectionAsClipboard` — the selection as
@@ -836,7 +843,8 @@ macro_rules! error_kinds {
 /// Issue #658 — one row of [`Event::StyleGallery`].
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug)]
 pub struct StyleGalleryEntry {
-    /// The `w:styleId` `Command::ApplyStyle` takes.
+    /// The `w:styleId` `Command::ApplyStyle` (a character style's:
+    /// `Command::ApplyCharacterStyle`) takes.
     pub id: String,
     /// The name to show (`Heading 1` for Word's stored `heading 1`; any
     /// other `<w:name>` as written; the id for an unnamed style).
@@ -847,8 +855,14 @@ pub struct StyleGalleryEntry {
     /// document without one); applying it sends its id like any other.
     pub latent: bool,
     /// The document's default paragraph style — what a paragraph naming no
-    /// style (`SelectionChanged.paragraph_style_id` absent) is in.
+    /// style (`SelectionChanged.paragraph_style_id` absent) is in; among the
+    /// character styles, the default one of those.
     pub is_default: bool,
+    /// Issue #801 — the character half of this paragraph style (`<w:link>`):
+    /// text in it (`SelectionChanged.character_style_id`) is in this style.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub character_half: Option<String>,
     /// The style's resolved text formatting for a preview (for a latent
     /// entry, the Word definition applying it materializes, #785).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -870,6 +884,12 @@ pub struct StylePreview {
     /// Any visible underline.
     #[serde(default)]
     pub underline: bool,
+    #[serde(default)]
+    pub strike: bool,
+    #[serde(default)]
+    pub caps: bool,
+    #[serde(default)]
+    pub small_caps: bool,
     /// The explicit text colour; absent for automatic (and theme-only)
     /// colours.
     #[serde(default, skip_serializing_if = "Option::is_none")]

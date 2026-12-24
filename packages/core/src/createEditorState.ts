@@ -123,6 +123,10 @@ export interface EditorState {
      *  truthful StylesDropdown active indicator. `undefined` when
      *  detached or before the first SELECTION_CHANGED. */
     paragraphStyleId: Accessor<string | undefined>;
+    /** Issue #801 — the character style (`<w:rStyle>`) of what is typed at
+     *  the caret, or the one ALL the selected text is in; `undefined` when
+     *  there is none. */
+    characterStyleId: Accessor<string | undefined>;
     /** Issue #744 — the list level (`<w:ilvl>`, 0-based) of the caret
      *  paragraph, `undefined` when it is in no list (or before the first
      *  SELECTION_CHANGED): what the list numbering menu enables on. */
@@ -417,6 +421,9 @@ export interface EditorState {
      * so an open menu's rows are not re-created. Shared like `zoom`.
      */
     styleGallery: Accessor<StyleGalleryEntry[] | undefined>;
+    /** Issue #801 — the CHARACTER styles of the same reply, the default one
+     *  (applying it takes text out of every other) first. */
+    characterStyleGallery: Accessor<StyleGalleryEntry[] | undefined>;
 }
 
 /**
@@ -488,6 +495,7 @@ interface ViewState {
     previousSessions: Accessor<PreviousSessionInfo[]>;
     fontSubstitutions: Accessor<FontSubstitution[]>;
     styleGallery: Accessor<StyleGalleryEntry[] | undefined>;
+    characterStyleGallery: Accessor<StyleGalleryEntry[] | undefined>;
 }
 
 const viewStates = new WeakMap<EngineHandle, ViewState>();
@@ -608,6 +616,14 @@ function viewStateFor(engine: EngineHandle): ViewState {
             undefined,
             { equals: sameGallery },
         );
+        const [characterStyleGallery, setCharacterStyleGallery] = createSignal<
+            StyleGalleryEntry[] | undefined
+        >(undefined, { equals: sameGallery });
+        /** The list described the document that was open. */
+        const forgetStyles = () => {
+            setStyleGallery(undefined);
+            setCharacterStyleGallery(undefined);
+        };
         engine.subscribe((evt: Event) => {
             if (evt.type === 'PAINTED' && evt.page_tops.length > 0) {
                 setPageGeometry({
@@ -632,10 +648,11 @@ function viewStateFor(engine: EngineHandle): ViewState {
                    repopulates; until then nothing stale is drawn. */
                 setCommentHighlights([]);
                 setLastSaveNotes([]);
-                setStyleGallery(undefined);
+                forgetStyles();
                 setLastPasteNotes([]);
             } else if (evt.type === 'STYLE_GALLERY') {
                 setStyleGallery(evt.paragraph_styles);
+                setCharacterStyleGallery(evt.character_styles);
             } else if (evt.type === 'DOCUMENT_SAVED') {
                 /* Issue #485 - every save replaces the report (a clean
                    save, an HTML / plain-text export, sends none). */
@@ -691,7 +708,7 @@ function viewStateFor(engine: EngineHandle): ViewState {
             } else if (evt.type === 'RECOVERED') {
                 setCanvasContext(noCanvasLoss());
                 /* Issue #658 — a restored session may be another document. */
-                setStyleGallery(undefined);
+                forgetStyles();
                 /* Issue #97 — the respawned engine folded the replayed
                    SET_ZOOM / SET_DEVICE_SCALE into its restored config (or
                    came back cold at 100 %); the controls follow IT, not
@@ -725,13 +742,14 @@ function viewStateFor(engine: EngineHandle): ViewState {
                 /* Issue #485 - and the closed document's save report. */
                 setLastSaveNotes([]);
                 /* Issue #658 - and its style list. */
-                setStyleGallery(undefined);
+                forgetStyles();
                 /* Issue #616 - and its last paste report. */
                 setLastPasteNotes([]);
             },
             previousSessions,
             fontSubstitutions,
             styleGallery,
+            characterStyleGallery,
         };
     });
     viewStates.set(engine, state);
@@ -757,6 +775,7 @@ export function createEditorState(): EditorState {
     const [paragraphDirection, setParagraphDirection] = createSignal<Direction | undefined>(undefined);
     const [selectionKind, setSelectionKind] = createSignal<SelectionKind | undefined>(undefined);
     const [paragraphStyleId, setParagraphStyleId] = createSignal<string | undefined>(undefined);
+    const [characterStyleId, setCharacterStyleId] = createSignal<string | undefined>(undefined);
     const [listIlvl, setListIlvl] = createSignal<number | undefined>(undefined);
     const [canUndo, setCanUndo] = createSignal(false);
     const [canRedo, setCanRedo] = createSignal(false);
@@ -805,6 +824,7 @@ export function createEditorState(): EditorState {
                 setParagraphDirection(evt.paragraph_direction);
                 setSelectionKind(evt.selection_kind);
                 setParagraphStyleId(evt.paragraph_style_id);
+                setCharacterStyleId(evt.character_style_id);
                 setListIlvl(evt.list_ilvl);
                 setCanUndo(evt.can_undo);
                 setCanRedo(evt.can_redo);
@@ -886,6 +906,7 @@ export function createEditorState(): EditorState {
         paragraphDirection,
         selectionKind,
         paragraphStyleId,
+        characterStyleId,
         listIlvl,
         canUndo,
         canRedo,
@@ -926,5 +947,6 @@ export function createEditorState(): EditorState {
         fontSubstitutions: view.fontSubstitutions,
         commentHighlights: view.commentHighlights,
         styleGallery: view.styleGallery,
+        characterStyleGallery: view.characterStyleGallery,
     };
 }
