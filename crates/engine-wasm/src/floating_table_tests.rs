@@ -652,3 +652,56 @@ fn a_tracked_cell_keeps_the_place_in_every_view() {
         text_runs_around(&page, tables(&page)[0]);
     }
 }
+
+/// Issue #1391 — of a table made two the part behind stands below the first
+/// and below what is between them, on the page, after an undo and a redo and
+/// in the saved file.
+#[test]
+fn the_parts_of_one_do_not_lie_over_each_other() {
+    let places = [
+        r#"w:vertAnchor="page" w:horzAnchor="page" w:tblpX="1440" w:tblpY="2880""#,
+        r#"w:vertAnchor="margin" w:horzAnchor="margin" w:tblpXSpec="right" w:tblpY="600""#,
+        r#"w:vertAnchor="text" w:horzAnchor="margin" w:tblpY="1""#,
+    ];
+    let to_text = Command::ConvertTableToText {
+        separator: bridge::TextSeparator::Tab,
+    };
+    for place in places {
+        for cmd in [Command::SplitTable, to_text.clone()] {
+            let body = format!("{}{}{}", long(1), table(&placed(place), "", 6), long(12));
+            let docx = format_docx::test_fixtures::docx_with_body(&format!("{body}{PAGE}"));
+            let mut e = crate::table_geometry_tests::open(&docx);
+            let whole = pages_of(&e);
+            let (start, caret) = (at(&[1, 3, 0], 0), at(&[1, 3, 1], 1));
+            let range = BridgeLogicalRange {
+                start,
+                end: caret.clone(),
+            };
+            apply(&mut e, Command::SetSelection { range, caret });
+            apply(&mut e, cmd.clone());
+            let cut = pages_of(&e);
+            let parts = tables(&cut[0]);
+            let [first, behind] = parts[..] else {
+                panic!("{cmd:?} at {place}: {parts:?}");
+            };
+            assert_eq!(first[..2], tables(&whole[0])[0][..2], "{place}");
+            assert!(behind[1] >= first[3] - 0.5, "{cmd:?} at {place}: {parts:?}");
+            let between = cut[0].blocks[2].as_paragraph().expect("the line between");
+            let end = cut[0].margins.top + between.origin.y + between.size.height;
+            assert!(
+                behind[1] >= end - 0.5,
+                "{cmd:?} at {place}: {end}, {parts:?}"
+            );
+
+            let saved = crate::picture_wrap_tests::saved(&mut e);
+            assert_eq!(part(&saved).matches("<w:tblpPr").count(), 1);
+            let again = crate::table_geometry_tests::open(&saved);
+            assert_eq!(tables(&pages_of(&again)[0]), parts);
+
+            apply(&mut e, Command::Undo);
+            assert_eq!(pages_of(&e), whole);
+            apply(&mut e, Command::Redo);
+            assert_eq!(tables(&pages_of(&e)[0]), parts);
+        }
+    }
+}

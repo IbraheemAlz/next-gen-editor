@@ -265,7 +265,7 @@ fn child<'a>(xml: &'a [u8], name: &str) -> Option<&'a [u8]> {
     child_at(xml, name).map(|(start, end)| &xml[start..end])
 }
 
-fn cut_child(xml: &mut Vec<u8>, name: &str) {
+pub(crate) fn cut_child(xml: &mut Vec<u8>, name: &str) {
     while let Some((start, end)) = child_at(xml, name) {
         xml.drain(start..end);
     }
