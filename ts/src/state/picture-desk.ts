@@ -77,7 +77,7 @@ export function createPictureDesk(store: EngineStore, client: EngineClient): Cro
         tools,
         place: (key) => {
             const im = store.imageRects().find((r) => pictureKey(r) === key);
-            return im && { frame: im.rect, emuPerPx: emuPerPx(im) };
+            return im && { frame: im.rect, degrees: im.rotationDeg, emuPerPx: emuPerPx(im) };
         },
         load: async (p) => {
             const evt = await client.dispatch({
