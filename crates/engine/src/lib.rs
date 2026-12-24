@@ -226,6 +226,9 @@ mod count_tests;
 mod field_audit_tests;
 #[cfg(test)]
 mod html_field_tests;
+/// Issue #718 — each look of a run through a copy and a paste.
+#[cfg(test)]
+mod html_look_tests;
 /// Issues #781 / #749 — other word processors' clipboard HTML.
 #[cfg(test)]
 mod html_paste_tests;
@@ -3810,6 +3813,11 @@ pub struct TextBoxStory {
     /// `true` once the engine mutated the story: the writer regenerates
     /// the `<w:txbxContent>` elements.
     pub dirty: bool,
+    /// DrawingML text (`<a:p>`: SmartArt, a locked canvas): the paragraph
+    /// styles and defaults of the document are not for it, so nothing
+    /// cascades it again.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unstyled: bool,
 }
 
 impl Default for TextBoxStory {
@@ -3828,6 +3836,7 @@ impl Default for TextBoxStory {
             story_ranges: Vec::new(),
             host_range: None,
             dirty: false,
+            unstyled: false,
         }
     }
 }
