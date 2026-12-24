@@ -140,6 +140,30 @@ fn every_drawing_of_a_document_is_drawn_in_another_one() {
     assert_eq!(sizes(&mut b), []);
 }
 
+/// Issue #1129 — what is pasted is another drawing than the one copied: it has
+/// another number in the file, and those of the file keep theirs.
+#[test]
+fn a_pasted_drawing_has_a_number_of_its_own() {
+    let shared = |docx: &[u8]| {
+        let doc = format_docx::read_docx(docx).expect("a document").document;
+        doc.source_package
+            .expect("its package")
+            .drawings_alike
+            .clone()
+    };
+    let file = fx::shapes_docx();
+    let mut a = open(&file);
+    select_all(&mut a);
+    let (.., own) = copied(&mut a);
+    let mut b = saying("There");
+    for (e, alike) in [(&mut a, shared(&file)), (&mut b, Vec::new())] {
+        let before = objects(e).len();
+        assert_eq!((paste(e, &own), paste(e, &own)), (vec![], vec![]));
+        assert!(objects(e).len() > before);
+        assert_eq!(shared(&saved(e)), alike);
+    }
+}
+
 #[test]
 fn a_chart_is_copied_moved_and_recovered() {
     let docx = fx::one_chart_docx(&fx::chart_part_xml(

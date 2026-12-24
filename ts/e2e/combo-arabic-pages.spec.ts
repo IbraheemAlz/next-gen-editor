@@ -87,9 +87,6 @@ test('page numbers: left is left, «1 من 3» goes from the right, words can st
     expect((await spoken(page)).at(-1)).toMatch(/^rtl: صفحة 1 من \d تقريبًا$/);
     expect((await span(page, 1030, 1080))[1]).toBeGreaterThan(RIGHT - 6);
     await keys(page, 'Escape', 'Control+Home');
-    /* The page whose footer was open shows the stored count until something in
-       the text changes (#1106). */
-    await type(page, 'و');
     const look = await picture(page);
     await open(page, await saveFile(page));
     expect((await picture(page))!.equals(look!), 'the same page after save and reopen').toBe(true);

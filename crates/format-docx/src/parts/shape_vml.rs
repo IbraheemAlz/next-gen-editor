@@ -7,7 +7,7 @@
 //! document writes once, at the first use: [`VmlTypes`] keeps them for the
 //! rest of the part.
 
-use super::shape::{Lowered, PartScope, Space};
+use super::shape::{Lowered, PartScope, Space, frame_without_picture};
 use super::shape_color::{capped, hex, named};
 use super::shape_tree::Node;
 use super::textbox::{VmlStyle, apply_vml_inset, may_nest};
@@ -294,6 +294,7 @@ impl Vml<'_> {
                     if !c.on_vml("stroked", false) {
                         shape.line = None;
                     }
+                    frame_without_picture(&mut shape);
                 }
                 out.push(shape);
             }

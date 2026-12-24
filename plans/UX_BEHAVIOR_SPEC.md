@@ -314,7 +314,7 @@ The flavours are read from the `paste` event's own `clipboardData` (every flavou
 
 ### V.2a — Pictures a paste leaves behind
 
-`[INVARIANT]` (Honest UX, issue #616) — a paste never drops a picture in silence. The reply to `PASTE_HTML` counts the pictures that did not come across per reason (`SELECTION_CHANGED.pictures_not_pasted`): over the clipboard budget, an unsupported format (EMF / WMF / TIFF / BMP / SVG), only a web address, only a linked file (`file:`, `cid:`, `blob:`, a relative path), no picture data. A picture the shell refuses itself (V.2 item 1) is reported the same way (`EngineClient.reportPasteNotes`). `@nge/core` `lastPasteNotes()` holds the last such report and `@nge/ui` `RecoveryBanner` shows it (`data-kind="paste-notes"`, one line per reason) until dismissed or the next one.
+`[INVARIANT]` (Honest UX, issue #616) — a paste never drops a picture in silence. The reply to `PASTE_HTML` counts the pictures that did not come across per reason (`SELECTION_CHANGED.pictures_not_pasted`): over the clipboard budget, an unsupported format (EMF / WMF / TIFF / BMP / SVG), only a web address, only a linked file (`file:`, `cid:`, `blob:`, a relative path; a picture the copied document itself only links to, #225), no picture data. A picture the shell refuses itself (V.2 item 1) is reported the same way (`EngineClient.reportPasteNotes`). `@nge/core` `lastPasteNotes()` holds the last such report and `@nge/ui` `RecoveryBanner` shows it (`data-kind="paste-notes"`, one line per reason) until dismissed or the next one.
 
 **Web pictures are not downloaded (decision, issue #614).** The editor is cross-origin isolated (`Cross-Origin-Embedder-Policy: require-corp`): a cross-origin picture whose server sends no CORS / CORP headers cannot be read at all, and a paste must not reach out to the network on the user's behalf (it would also reveal the user's address to whoever hosts the picture). COOP / COEP are never weakened for it. An `https:` picture is reported (`WEB_ADDRESS`); the user saves it and inserts it with Insert → Image. A browser's "Copy image" carries the picture's bytes as well and pastes as a picture (V.2 item 1).
 
@@ -550,6 +550,9 @@ Every command of this section is one undo step (none when nothing changes), work
 |---|---|
 | The six places | Header or footer, left / center / right of the PAPER, in a right-to-left document too. A line of its own at the top of the header (footer) |
 | Which pages | The kind of page the caret stands on (first, even, other), in every section that shows that kind; a section linked to the one before is not given a second number |
+| While a header or footer is being edited | Every page shows its own number, the page it was opened on too, and so does a PDF made meanwhile (issue #1106) `[INVARIANT]` |
+| A field that says how | `\* roman`, `\* Ordinal` (in the language of the text) and `\# "000"` go before the section's format; what we cannot write keeps its stored number (issue #1123) |
+| Saving | A header or footer nobody edited keeps the number stored in it: Word works it out when it opens the file (issue #1119) `[INVARIANT]` |
 | A number is there already | Another place or count replaces it, text beside it stays; the same choice again changes nothing. Word leaves an empty line behind, we do not `[INVARIANT]` |
 | Include Page Count | "3 of 12"; "3 من 12" where the text reads from right to left. Unticked again the next time |
 | Page Number Settings | The caret's section: the format, and "Continue from previous section" or "Start at" (0 to 32767) |
@@ -563,6 +566,10 @@ python-docx write those) shows its number and is saved as it came. (issue #1051)
 ### X.4b — Different first page, different odd and even pages (issue #1118) `[DONE]`
 
 Switched in an open header or footer, the page shows the header of its new kind at once, an empty one when it has none, with the caret in it. That is one step: one Ctrl+Z gives back the header, the switch and the caret, one Ctrl+Y brings them again.
+
+Layout > Margins, Size, Orientation, Columns and the rest of the page setup work while a header or footer is open: for
+the section of its page, and the header stays open (issue #1113, as in Word for the web). A document's first header
+belongs to every section linked to it, whichever page it is typed on (issue #1220).
 
 ### X.5 — Insert > Symbol (issue #851)
 
@@ -597,6 +604,8 @@ Reference: Word for the web, measured 2026-12-24 (issues #846 / #149).
 - A pointer that rests on a link for half a second gets a tip: the document's own tip for it, where it leads in full, and how to follow it. A key, a press, a scroll or leaving the link takes it away.
 - An address from a file that no editor opens (`javascript:`, `file:`, a relative path) is shown in full and stays closed. The exported PDF makes no such address clickable either.
 - Remove keeps the text and takes the link's look off.
+- A picture, a shape or a chart with a link of its own is followed the same way (issue #894); its card stands at the frame while it is selected. Of a linked picture inside linked text the text's link counts.
+- A cross-reference is followed the same way (issue #1035). Its card has no tools: what it says and where it leads is the field's.
 
 ---
 

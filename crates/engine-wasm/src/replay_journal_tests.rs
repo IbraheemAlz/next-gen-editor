@@ -97,7 +97,7 @@ const STATE_PARTS: [&str; 5] = [
     "undo depth",
 ];
 
-fn state_parts(e: &Engine) -> StateParts {
+pub(super) fn state_parts(e: &Engine) -> StateParts {
     fn enc<T: ::serde::Serialize>(v: &T) -> Vec<u8> {
         engine::snapshot::encode(v).expect("plain data encodes")
     }
@@ -650,6 +650,41 @@ fn page_numbers_journal_the_kind_of_page() {
     /* As it was sent, it needs the page: the recovery says so. */
     let (_, evt) = recover(&s.raw);
     assert_eq!(counts(&evt).2, 1, "{evt:?}");
+}
+
+/// Issue #1113 — page setup in an open header is for the section of its
+/// page, which a replay knows from the entry, and Undo keeps the header.
+#[test]
+fn page_setup_in_a_header_replays_without_layout() {
+    let mut s = Session::new(tests::test_engine_with_doc(DocumentTree::from_text("")));
+    s.run(open_text("one\ntwo"));
+    s.run(Command::InsertSectionBreak {
+        at: Some(bpos_top(1, 0)),
+        kind: Default::default(),
+    });
+    s.run(Command::EnterHeaderFooter {
+        page: 1,
+        area: HeaderFooterArea::Header,
+        slot: None,
+    });
+    s.run(type_text("Head"));
+    let turn = Command::SetPageOrientation {
+        at: None,
+        orientation: BridgePageOrientation::Landscape,
+    };
+    for cmd in [turn.clone(), Command::Undo, turn, type_text("!")] {
+        let evt = s.run(cmd);
+        assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
+    }
+    let turned = s.e.undo.current().effective_sections();
+    let turned: Vec<bool> = turned
+        .iter()
+        .map(|s| s.geometry.width > s.geometry.height)
+        .collect();
+    assert_eq!(turned, [false, true]);
+    let (b, evt) = recover(&s.journal);
+    assert_eq!(counts(&evt), (8, 0, 0, 0), "{evt:?}");
+    assert!(state_parts(&b) == state_parts(&s.e), "the same document");
 }
 
 /// Issue #708 — a refused resolved command is journalled as the (unchanged)
