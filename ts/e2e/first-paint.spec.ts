@@ -11,7 +11,22 @@ import { test, expect, type Page } from '@playwright/test';
  *
  *     HEADFUL=1 pnpm exec playwright test first-paint --headed
  *
- * It self-skips otherwise so the default (headless) e2e sweep stays
+ * When it fails where nobody can look, its message says which of these it is. On
+ * 2026-12-24 it failed on GitHub in four runs and passed in the ones before and
+ * after; one of the failing commits passes ten times out of ten elsewhere.
+ *
+ * 1. `inkAfterPaint` is 0 and `inkAfterEdit` is not: the browser lost a frame
+ *    (`chrome://gpu` says whether its graphics process ended). A user looks at a
+ *    blank page until the first key, for the engine paints no page that did not
+ *    change, not even when it is asked to. The editor is to repair: the frame behind
+ *    the loading screen ("settle", `App.tsx`) has to be painted whatever was there.
+ * 2. `engine` is missing, there was no answer within a second: the worker is busy or
+ *    goes round for ever, and the browser shows a canvas when its worker rests
+ *    (#1179 had that). Look for what `engine.worker.ts` does after the start.
+ * 3. Neither brings the letters though the engine answers, or `frames` is about 0:
+ *    the browser draws nothing in that window. It is the machine, not the editor.
+ *
+ * Without a window it skips itself, so the default (headless) e2e sweep stays
  * green and honest — a headless pass here would prove nothing. CI runs it
  * in a window on a virtual screen (`ci.yml`, job `qa-harness`, issue #699).
  */
@@ -97,6 +112,7 @@ test.describe('first paint stays visible (#54)', () => {
         page.on('console', (line) => said.push(`${line.type()}: ${line.text()}`));
         page.on('response', (r) => r.status() >= 400 && said.push(`${r.status()}: ${r.url()}`));
         const blank: string[] = [];
+        const times: number[] = [];
         for (let i = 1; i <= RELOADS; i++) {
             said.length = 0;
             await page.goto('/');
@@ -104,6 +120,7 @@ test.describe('first paint stays visible (#54)', () => {
                 timeout: 20_000,
             });
             const painted = await page.evaluate(() => Math.round(performance.now()));
+            times.push(painted);
             /* The worker answers when it has painted; the browser shows that
                frame when the worker rests, a moment later while it still
                reads fonts. A page that stays blank is the fault. */
@@ -116,6 +133,9 @@ test.describe('first paint stays visible (#54)', () => {
                 await page.screenshot({ path: test.info().outputPath(`load-${i}.png`) });
             }
         }
+        const cores = await page.evaluate(() => navigator.hardwareConcurrency);
+        const machine = `Chrome ${browser.version()}, ${cores} processors`;
+        console.log(`${machine}; painted after ${times.join(', ')} ms`);
         if (blank.length === 0) return;
         /* It fails where nobody can look (issue #699): which loads, what was
            there, what brings the letters, and what the browser draws with. */
@@ -125,7 +145,7 @@ test.describe('first paint stays visible (#54)', () => {
             .evaluate(() => document.querySelector('info-view')?.shadowRoot?.textContent)
             .catch(() => undefined);
         const report = gpu?.slice(gpu.indexOf('Graphics Feature Status')) ?? 'chrome://gpu is silent';
-        blank.push(`Chrome ${browser.version()}`, report.replace(/\s+/g, ' ').slice(0, 4_000));
+        blank.push(machine, report.replace(/\s+/g, ' ').slice(0, 4_000));
         throw new Error(`the first page stays blank\n${blank.join('\n')}`);
     });
 });
