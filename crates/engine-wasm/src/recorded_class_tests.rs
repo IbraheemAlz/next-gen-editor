@@ -74,6 +74,7 @@ const SAMPLES: &[(At, &str)] = &[
     ),
     (INTRO, r#""INSERT_PAGE_BREAK""#),
     (INTRO, r#""INSERT_COLUMN_BREAK""#),
+    (INTRO, r#""INSERT_TEXT_WRAPPING_BREAK""#),
     (INTRO, r#""INSERT_SECTION_BREAK","kind":"Continuous""#),
     (INTRO, r#""INSERT_FIELD","kind":"Author""#),
     (INTRO, r#""INSERT_FOOTNOTE""#),

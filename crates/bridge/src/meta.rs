@@ -916,7 +916,7 @@ command_meta! {
     NewStyle { .. } => M::FORMAT.reach(R::Paragraphs) ; (name: T::Line, based_on: T::Line, next: T::Line),
     UpdateStyle { .. } => M::FORMAT.reach(R::Paragraphs) ; (style_id: T::Line),
     // Issue #1077 - goes wherever text does.
-    InsertTextWrappingBreak => M::EDIT.inserts().reach(R::Insertion) ; (),
+    InsertTextWrappingBreak => M::EDIT.inserts().protection(P::Recorded).reach(R::Insertion) ; (),
     // Issues #447 / #1343 - the journal keeps both without the password: that
     // it was right, and the hash the file has.
     StopProtection { .. } => M::FORMAT.protection(P::Exempt).journal_resolved() ; (),
