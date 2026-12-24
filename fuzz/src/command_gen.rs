@@ -1819,6 +1819,7 @@ fn gen_table_command(u: &mut Unstructured) -> Option<Command> {
             separator: u.arbitrary().unwrap_or_default(),
         },
         13 => Command::MoveParagraphs { up: some(u) },
+        14 => Command::SplitTable,
         _ => Command::SetTableProperties {
             table_path,
             patch: TablePropertiesPatch {
@@ -2972,6 +2973,7 @@ classify_variants! {
     ApplyFormattingPatches { .. } => false, // #1345 - the blind draw reaches it
     ConvertNotes { .. } => true, // gen_note_command (#1340)
     MoveParagraphs { .. } => true, // gen_table_command (#1240)
+    SplitTable => true, // gen_table_command (#1356)
 }
 
 thread_local! {
@@ -3774,7 +3776,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 210;
+        const EXPECTED_VARIANT_COUNT: usize = 211;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

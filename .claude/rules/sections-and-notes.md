@@ -15,7 +15,7 @@ paths:
 - **A break is a character** (U+000C page, U+000E column), so typing, deleting, copying, undo and review
   need no rule of their own. The keys and the menu are `engine/src/page_breaks.rs`: a page break is a
   paragraph of its own (#1041, measured), a column break only the character (#871). In a cell, a note or a
-  band neither is offered.
+  band neither is offered; Ctrl+Shift+Enter in a table splits it (#1356).
 - **The "Text Wrapping" break is a line break that says more (#1077, measured):** U+2028 and its source marker
   (`<w:br w:clear>`, `engine::BreakClear`), so everything a line break can it can too, in a cell and in every story;
   what types over it or takes it away takes the marker along. `ParagraphConfig::breaks.clearing` hands the places to

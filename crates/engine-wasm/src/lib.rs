@@ -252,6 +252,8 @@ mod row_exceptions_tests;
 mod shown_rows;
 #[cfg(test)]
 mod shown_rows_tests;
+/// Issue #1356 — one table made two.
+mod split_table;
 mod table_cache;
 /// Issue #864 — table styles, Table Properties, distribute, AutoFit, sort.
 mod table_commands;
@@ -11978,6 +11980,7 @@ impl Engine {
         let cmd = self.resolve_tab_key(cmd);
         let cmd = self.resolve_enter_on_box(cmd);
         let cmd = self.resolve_step_out(cmd);
+        let cmd = self.resolve_break_in_table(cmd);
         /* Issue #1350 — what one corrects is what one sees. */
         let cmd = self.with_what_is_shown(cmd);
         /* Issue #893 — a keystroke that ends an address makes it a link, in
@@ -12959,6 +12962,7 @@ impl Engine {
                 self.apply_formatting("ApplyFormattingPatches", None, &patches)
             }
             Command::MoveParagraphs { up } => self.do_move_paragraphs(up),
+            Command::SplitTable => self.do_split_table(),
             Command::SetPictureWatermark {
                 image,
                 scale,
@@ -39848,6 +39852,9 @@ mod review_sort_tests;
 
 #[cfg(test)]
 mod move_paragraphs_tests;
+
+#[cfg(test)]
+mod split_table_tests;
 
 /// ... of fields brought up to date and of field codes (issue #1095).
 #[cfg(test)]

@@ -63,6 +63,7 @@ const UNRECORDED: (keyof EditorCommands)[] = [
     'splitCell',
     'setDropCap',
     'sortParagraphs',
+    'splitTable',
     'modifyStyle',
     'setImageFraming',
     'addBookmark',

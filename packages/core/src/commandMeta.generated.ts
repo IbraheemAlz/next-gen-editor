@@ -289,6 +289,7 @@ export const COMMAND_META: { readonly [K in CommandType]: CommandMeta } = {
     APPLY_FORMATTING_PATCHES: { variant: 'ApplyFormattingPatches', mutates_doc: true, moves_selection: false, logged: true, journal: 'named', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'formatting', reach: 'characters', reads_clock: false },
     CONVERT_NOTES: { variant: 'ConvertNotes', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'recorded', reach: 'outside', reads_clock: false },
     MOVE_PARAGRAPHS: { variant: 'MoveParagraphs', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'recorded', reach: 'paragraphs', reads_clock: false },
+    SPLIT_TABLE: { variant: 'SplitTable', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reach: 'table', reads_clock: false },
 };
 
 /** Issue #345 — the protection classes each enforced mode admits

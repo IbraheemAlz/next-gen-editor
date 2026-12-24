@@ -470,6 +470,7 @@ Document them here so they aren't lost; pick them up when a user requests them.
 | Ctrl+Alt+- | optional hyphen | Win |
 | Alt+= (no key on a Mac) | equation at the caret (issue #898) | web, Win |
 | Ctrl+Shift+P | formatting marks on / off (#1261; Word: Ctrl+Shift+8) | Docs |
+| Ctrl+Shift+Enter | in a table: cut above this row (Split Table, #1356); elsewhere a column break (#871) | Win; web not measured |
 | Alt+Shift+Up / Down (no key on a Mac) | the selected paragraphs, or the rows of the table they are in, past what stands beside them (issue #1240) | Win; web not measured |
 | Ctrl+Alt+M | a new comment on the selected words (#1280); where one is refused, the reason | web (its right-click menu, 2026-12-24) |
 

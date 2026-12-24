@@ -1922,7 +1922,8 @@ pub enum Command {
     /// column break (U+000E, saved as `<w:br w:type="column"/>`) at the
     /// caret, in place of the selection. The text behind it goes on at the
     /// top of the next column (the next page from the last one), in the same
-    /// paragraph. Rejected inside a table cell like the page break.
+    /// paragraph. With the selection in a table it is [`Command::SplitTable`],
+    /// as that key is in Word (issue #1356).
     InsertColumnBreak,
     /// Issue #1050 — Word's Insert > Page Numbers: the number of the page in
     /// a line of its own at the top of the header (footer), in every section
@@ -2440,6 +2441,15 @@ pub enum Command {
     MoveParagraphs {
         up: bool,
     },
+    /// Issue #1356 — Word's Layout > Split Table: the innermost table the
+    /// selection is in is cut in front of its first selected row. The rows
+    /// from there on are a table of their own, like the first in all but its
+    /// rows, behind an empty paragraph the caret goes into; at the first row
+    /// that paragraph comes in front of the whole table. One undo step.
+    /// Answers `SelectionChanged`. Refused with `NoSuchTarget` outside a
+    /// table, with `UnsupportedHere` where a content control around rows would
+    /// be torn apart, with `CannotTrackChange` in review mode.
+    SplitTable,
 }
 
 /// Issue #1340 — the notes [`Command::ConvertNotes`] is about.

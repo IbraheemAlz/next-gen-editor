@@ -177,6 +177,7 @@ export function keyGroups(
                 row('List item one level up, from its start', ['shift', 'Tab']),
                 row('Next cell of the table', ['none', 'Tab']),
                 row('Previous cell of the table', ['shift', 'Tab']),
+                row('Split the table above this row', ['ctrl-shift', 'Enter']),
             ],
         },
         {

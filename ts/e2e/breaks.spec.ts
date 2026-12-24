@@ -138,12 +138,12 @@ test('a break right behind a click goes to the click', async ({ page }) => {
     expect(await lines(page)).toEqual(['first line', 'second', PAGE, 'X line']);
 });
 
-test('in a table cell the keys do nothing and say nothing', async ({ page }) => {
+/* Ctrl+Shift+Enter splits the table there (`split-table.spec.ts`). */
+test('in a table cell Ctrl+Enter does nothing and says nothing', async ({ page }) => {
     await open(page, tbl([4000], [[p('cell')]]) + p('after'), 'after');
     await caretRectAt(page, inCell(block(0), 0, 0), 2);
     const before = await saved(page);
     await page.keyboard.press('Control+Enter');
-    await page.keyboard.press('Control+Shift+Enter');
     expect(await saved(page)).toEqual(before);
     await expectNoMessage(toast(page));
     await openTab(page, 'Layout');

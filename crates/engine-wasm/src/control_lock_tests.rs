@@ -459,7 +459,7 @@ fn put_in(at: Place) -> Vec<Value> {
 }
 
 /// Every command on the table at `block`, about its row `row` and its grid
-/// column `col`; two of them ask the selection where they are.
+/// column `col`; a few of them ask the selection where they are.
 fn on_table(block: u32, row: u32, col: u32) -> Vec<Value> {
     let table = Place {
         block,
@@ -481,6 +481,7 @@ fn on_table(block: u32, row: u32, col: u32) -> Vec<Value> {
         json!({"type": "DELETE_TABLE_SELECTION", "axis": "Rows"}),
         json!({"type": "DELETE_TABLE_SELECTION", "axis": "Columns"}),
         json!({"type": "CONVERT_TABLE_TO_TEXT", "separator": {"kind": "TAB"}}),
+        json!({"type": "SPLIT_TABLE"}),
         json!({"type": "MERGE_CELLS", "table_path": t, "from_row": row, "from_col": col,
                "to_row": row, "to_col": next_col}),
         json!({"type": "MERGE_CELLS", "table_path": t, "from_row": row, "from_col": col,
