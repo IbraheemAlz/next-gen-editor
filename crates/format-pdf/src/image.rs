@@ -8,11 +8,10 @@
 //! - **JPEG** passes through untouched as `/DCTDecode`. Only the frame
 //!   header (`SOF0`/`SOF1`/`SOF2`) is parsed, for width, height, component
 //!   count and sample precision — no pixel decode, no re-encode, no quality
-//!   loss, and the stream is exactly the file's bytes. Still bounded by
-//!   [`MAX_IMAGE_PIXELS`] (issue #227's fuzz sweep) even though nothing
-//!   here allocates a pixel buffer for it — SOF0's 16-bit width/height
-//!   fields (up to 65535×65535) would otherwise land unchecked in the
-//!   PDF's `/Width`/`/Height` XObject entries.
+//!   loss, and the stream is exactly the file's bytes. Its bound is
+//!   [`MAX_JPEG_PIXELS`], far above that of the decoded formats (issue
+//!   #1413): no pixel buffer is allocated for it here, only what the PDF's
+//!   `/Width` / `/Height` may claim is held (issue #227's fuzz sweep).
 //! - **PNG** is decoded with the `png` crate (already in the wasm graph via
 //!   `vello`), normalized to 8-bit Gray / RGB (palette expanded, 16-bit
 //!   stripped), and re-deflated as `/FlateDecode` samples. Alpha becomes a
@@ -133,6 +132,11 @@ use std::io::Cursor;
 /// buffer inside the worker's wasm heap. 40 MP ≈ 160 MiB of RGBA scratch.
 pub const MAX_IMAGE_PIXELS: u64 = 40_000_000;
 
+/// Issue #1413 — the same for a JPEG, which goes into the file as it is: no
+/// buffer here depends on it, so the photo of a phone (48 to 200 megapixels)
+/// passes. Only a header that claims what no camera makes is refused.
+pub const MAX_JPEG_PIXELS: u64 = 1_000_000_000;
+
 /// Issue #710 — the most pixels ONE export decodes, summed over its
 /// pictures (ten maximum-size images). The exporter prepares, compresses
 /// and drops one image at a time, so memory no longer grows with the
@@ -210,7 +214,8 @@ pub enum ImageSkipReason {
     UnsupportedEncoding { detail: String },
     /// The bytes are truncated or corrupt.
     Malformed { detail: String },
-    /// The decoded image would exceed [`MAX_IMAGE_PIXELS`].
+    /// The decoded image would exceed [`MAX_IMAGE_PIXELS`], a JPEG
+    /// [`MAX_JPEG_PIXELS`].
     TooLarge { width: u32, height: u32 },
     /// Issue #710 — embedding the image would exceed the export's
     /// aggregate `budget` ([`MAX_EXPORT_IMAGE_PIXELS`] decoded pixels or
@@ -405,16 +410,15 @@ pub fn parse_jpeg_frame(data: &[u8]) -> Result<JpegFrame, ImageSkipReason> {
 
 fn prepare_jpeg(data: &[u8]) -> Result<PreparedImage, ImageSkipReason> {
     let frame = parse_jpeg_frame(data)?;
-    /* Issue #227 fuzz finding — `/DCTDecode` is a passthrough (no pixel
-    buffer allocated here, unlike every other format), so this was the
-    one decoder never running `check_dimensions`. That does not cost an
-    allocation, but it DOES let a JPEG declare dimensions no other
-    format would be allowed to (SOF0's width/height are 16-bit fields,
-    so up to 65535×65535) into the PDF's `/Width`/`/Height` XObject
-    entries. Apply the same bound every other format already has, for
-    the same reason: a declared size this large is never a real
-    Office-authored image. */
-    check_dimensions("JPEG", frame.width, frame.height)?;
+    /* `/DCTDecode` is a passthrough: no pixel buffer is allocated here,
+    unlike for every other format, so the bound of those is not a JPEG's
+    (issue #1413: it left the photos of today's phones out of the PDF). What
+    SOF0's 16-bit fields can claim, up to 65535×65535, still does not land
+    unchecked in `/Width` / `/Height` (issue #227). */
+    let (width, height) = (frame.width, frame.height);
+    if u64::from(width) * u64::from(height) > MAX_JPEG_PIXELS {
+        return Err(ImageSkipReason::TooLarge { width, height });
+    }
     /* `/DCTDecode` is Huffman baseline / extended / progressive, 8-bit. */
     if !matches!(frame.marker, 0xC0..=0xC2) {
         return Err(ImageSkipReason::UnsupportedEncoding {
@@ -1837,37 +1841,48 @@ mod tests {
         assert!(p.alpha.is_none());
     }
 
-    /// Issue #227 — the `format_pdf_image_decode` fuzz target's own
-    /// invariant check (every successful decode's pixel count must fit
-    /// `MAX_IMAGE_PIXELS`) caught a real gap: `prepare_jpeg` never called
-    /// `check_dimensions`, so SOF0's 16-bit width/height fields could
-    /// declare up to 65535×65535 and sail straight through — no pixel
-    /// buffer is allocated for the DCT-passthrough path, but the
-    /// declared size still lands in the PDF's `/Width`/`/Height` XObject
-    /// entries unchecked. `fuzz/corpus/image_decode/
-    /// jpeg_oversized_dims_sof0.bin` is the minimized fuzz reproducer
-    /// (15616×16388, found within the 2-minute nightly run this issue's
-    /// task required).
-    #[test]
-    fn jpeg_oversized_dimensions_are_rejected_not_passed_through() {
-        let j = jpeg(4, 4, 3);
+    /// A JPEG whose header says it is `width` by `height`.
+    fn jpeg_claiming(width: u16, height: u16) -> Vec<u8> {
+        let mut j = jpeg(4, 4, 3);
         let sof = j.windows(2).position(|w| w == [0xFF, 0xC0]).unwrap();
         // SOF0 layout after the marker: 2-byte length, 1-byte precision,
         // then height (2 bytes BE), then width (2 bytes BE).
-        let mut oversized = j.clone();
         let dims_at = sof + 2 + 2 + 1;
-        oversized[dims_at..dims_at + 2].copy_from_slice(&16388u16.to_be_bytes());
-        oversized[dims_at + 2..dims_at + 4].copy_from_slice(&15616u16.to_be_bytes());
+        j[dims_at..dims_at + 2].copy_from_slice(&height.to_be_bytes());
+        j[dims_at + 2..dims_at + 4].copy_from_slice(&width.to_be_bytes());
+        j
+    }
+
+    /// Issue #227 — the `format_pdf_image_decode` fuzz target caught a real
+    /// gap: SOF0's 16-bit width/height fields could declare up to
+    /// 65535×65535 and land unchecked in the PDF's `/Width`/`/Height`
+    /// XObject entries, though no pixel buffer is allocated for them.
+    #[test]
+    fn jpeg_oversized_dimensions_are_rejected_not_passed_through() {
+        let oversized = jpeg_claiming(65535, 65535);
         assert!(
             matches!(
                 prepare_image(&oversized, "image/jpeg", AlphaMode::SoftMask),
                 Err(ImageSkipReason::TooLarge {
-                    width: 15616,
-                    height: 16388
+                    width: 65535,
+                    height: 65535
                 })
             ),
-            "a JPEG declaring dimensions past MAX_IMAGE_PIXELS must be a typed TooLarge skip"
+            "a JPEG declaring dimensions past MAX_JPEG_PIXELS must be a typed TooLarge skip"
         );
+    }
+
+    /// Issue #1413 — a photo of 48 or 200 megapixels is in the PDF as it is:
+    /// the bound of the formats that are decoded is not a JPEG's.
+    #[test]
+    fn a_photo_of_many_megapixels_goes_through() {
+        for (width, height) in [(8064, 6048), (16320, 12240)] {
+            let j = jpeg_claiming(width, height);
+            let p = prepare_image(&j, "image/jpeg", AlphaMode::SoftMask).unwrap();
+            assert_eq!(p.encoding, ImageEncoding::Dct);
+            assert_eq!((p.width, p.height), (u32::from(width), u32::from(height)));
+            assert_eq!(p.data, j, "the file's exact bytes");
+        }
     }
 
     #[test]

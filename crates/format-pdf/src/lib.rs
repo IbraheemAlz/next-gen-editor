@@ -245,7 +245,7 @@ pub use image::test_images;
 pub use image::{AlphaMode, ImageColor, ImageEncoding, PreparedImage, prepare_image};
 pub use image::{
     ExportImageBudget, ImageSkipReason, MAX_EXPORT_IMAGE_BYTES, MAX_EXPORT_IMAGE_PIXELS,
-    MAX_IMAGE_PIXELS,
+    MAX_IMAGE_PIXELS, MAX_JPEG_PIXELS,
 };
 pub use image::{reads_tiff, tiff_as_png};
 pub use semantic::{

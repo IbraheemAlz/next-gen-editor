@@ -1139,7 +1139,8 @@ pub fn run_layout_paginate(data: &[u8]) {
 ///
 /// Asserts the typed-skip contract (module doc of `format_pdf`'s
 /// `image.rs`, issue #208's allocation-bounds audit): never a panic, no
-/// allocation described by anything past `MAX_IMAGE_PIXELS`, and a
+/// allocation described by anything past `MAX_IMAGE_PIXELS` (a JPEG, which is
+/// handed on as it is, claims `MAX_JPEG_PIXELS` at most, issue #1413), and a
 /// SUCCESSFUL decode is XObject-ready — real dimensions, a sample buffer
 /// sized exactly `width * height * channel_count` (channel count from
 /// `ImageColor`) for `ImageEncoding::Raw`, and non-empty passthrough
@@ -1178,10 +1179,14 @@ pub fn run_format_pdf_image_decode(data: &[u8]) {
                 img.width > 0 && img.height > 0,
                 "a successfully decoded image must have real dimensions"
             );
+            let bound = match img.encoding {
+                format_pdf::ImageEncoding::Dct => format_pdf::MAX_JPEG_PIXELS,
+                _ => format_pdf::MAX_IMAGE_PIXELS,
+            };
             assert!(
-                u64::from(img.width) * u64::from(img.height) <= format_pdf::MAX_IMAGE_PIXELS,
-                "decoded image ({}, {}) exceeds MAX_IMAGE_PIXELS — check_dimensions \
-                 must run before any decode this size could complete",
+                u64::from(img.width) * u64::from(img.height) <= bound,
+                "image ({}, {}) exceeds its bound of {bound} pixels: it must be \
+                 checked before any decode this size could complete",
                 img.width,
                 img.height
             );
