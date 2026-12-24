@@ -69,10 +69,6 @@ pub struct DrawingScan {
     /// no picture and for one inside a group (whose extent is the GROUP's:
     /// the picture's own frame is not modelled).
     pub framing: ImageFraming,
-    /// Issue #191 — `<wp:extent>` spells the turned frame's BOUNDING box, not
-    /// the frame ([`settle_rotated_extent`]); [`Self::cx`] / [`Self::cy`] are
-    /// the frame's.
-    pub extent_is_bounds: bool,
 }
 
 impl DrawingScan {
@@ -334,15 +330,13 @@ fn scan_element(fragment: &[u8]) -> DrawingScan {
     if out.rel_id.is_none() || pic.grouped {
         out.framing = ImageFraming::default();
     }
-    settle_rotated_extent(&mut out, pic.ext);
     out
 }
 
 /// Issue #191 — the walk's place inside the drawing's own `<pic:pic>`: its
 /// crop is the `<a:srcRect>` of its `<pic:blipFill>`, its rotation and flips
-/// the attributes of its `<a:xfrm>`, its frame that transform's `<a:ext>`
-/// (the name `<a:ext>` is also an `<a:extLst>` entry's, so only inside the
-/// transform).
+/// the attributes of its `<a:xfrm>`. Its frame, unturned, is the drawing's
+/// `<wp:extent>` (issue #868, measured).
 #[derive(Default)]
 struct PicFrame {
     /// A group, canvas or shape was opened: the pictures inside are framed
@@ -351,10 +345,8 @@ struct PicFrame {
     in_pic: bool,
     /// The first picture is the object ([`DrawingScan::rel_id`]'s rule).
     done: bool,
-    in_xfrm: bool,
     crop_read: bool,
     xfrm_read: bool,
-    ext: Option<(i64, i64)>,
 }
 
 impl PicFrame {
@@ -365,7 +357,6 @@ impl PicFrame {
             | b"pic:pic" => true,
             b"a:srcRect" => self.in_pic && !self.crop_read,
             b"a:xfrm" => self.in_pic && !self.xfrm_read,
-            b"a:ext" => self.in_xfrm && self.ext.is_none(),
             _ => false,
         }
     }
@@ -373,30 +364,22 @@ impl PicFrame {
     fn start(&mut self, e: &BytesStart, out: &mut DrawingScan) {
         match e.name().as_ref() {
             b"pic:pic" => self.in_pic = !self.grouped && !self.done,
-            b"a:xfrm" => {
-                self.in_xfrm = true;
-                self.read(e, out);
-            }
-            b"a:srcRect" | b"a:ext" => self.read(e, out),
+            b"a:srcRect" | b"a:xfrm" => self.read(e, out),
             _ => self.grouped = true,
         }
     }
 
     /// A self-closing element: read, but nothing opens.
     fn empty(&mut self, e: &BytesStart, out: &mut DrawingScan) {
-        if matches!(e.name().as_ref(), b"a:srcRect" | b"a:xfrm" | b"a:ext") {
+        if matches!(e.name().as_ref(), b"a:srcRect" | b"a:xfrm") {
             self.read(e, out);
         }
     }
 
     fn end(&mut self, qname: &[u8]) {
-        match qname {
-            b"pic:pic" => {
-                self.done |= self.in_pic;
-                self.in_pic = false;
-            }
-            b"a:xfrm" => self.in_xfrm = false,
-            _ => {}
+        if qname == b"pic:pic" {
+            self.done |= self.in_pic;
+            self.in_pic = false;
         }
     }
 
@@ -430,33 +413,8 @@ impl PicFrame {
                 out.framing.flip_h = on_off(attr_val(e, b"flipH"));
                 out.framing.flip_v = on_off(attr_val(e, b"flipV"));
             }
-            /* Only a rotated frame has a second opinion to settle. */
-            b"a:ext" if out.framing.rotation != 0 => {
-                self.ext = attr_emu(e, b"cx", EMU_EXTENT).zip(attr_emu(e, b"cy", EMU_EXTENT));
-            }
             _ => {}
         }
-    }
-}
-
-/// Issue #191 — which size a rotated picture's frame has. `<wp:extent>` is
-/// "the size of the actual DrawingML object" (20.4.2.7), and Word writes the
-/// UNROTATED frame there: the numbers of the picture's own `<a:ext>`. A
-/// producer that spells the turned frame's bounding box instead is
-/// recognised by `<a:ext>` (by definition the frame before its rotation)
-/// turning into exactly that box, within 1 %: then `<a:ext>` is the size.
-fn settle_rotated_extent(out: &mut DrawingScan, ext: Option<(i64, i64)>) {
-    let (Some(cx), Some(cy), Some((w, h))) = (out.cx, out.cy, ext) else {
-        return;
-    };
-    if out.framing.rotation == 0 || w <= 0 || h <= 0 {
-        return;
-    }
-    let near = |a: i64, b: i64| (a - b).abs() <= b.abs() / 100;
-    let (bw, bh) = out.framing.bounds_emu(w, h);
-    if near(cx, bw) && near(cy, bh) && !(near(cx, w) && near(cy, h)) {
-        (out.cx, out.cy) = (Some(w), Some(h));
-        out.extent_is_bounds = true;
     }
 }
 
@@ -809,7 +767,6 @@ mod tests {
             }
         );
         assert_eq!((s.cx, s.cy), (Some(200), Some(100)));
-        assert!(!s.extent_is_bounds);
         /* Word's own spelling of "no crop", and a self-closing transform. */
         let s = scan_drawing(framed((200, 100), "<a:srcRect/>", "<a:xfrm/>").as_bytes());
         assert!(s.framing.is_identity());
@@ -836,25 +793,20 @@ mod tests {
         assert_eq!((s.cx, s.cy), (Some(200), Some(100)));
     }
 
-    /// Issue #191 — the frame of a rotated picture: `<wp:extent>`, unless it
-    /// spells the bounding box of the turned `<a:ext>`.
+    /// Issue #868 — the frame of a rotated picture is `<wp:extent>`, always:
+    /// Word writes the unrotated size there (measured), whatever the angle.
     #[test]
-    fn a_rotated_pictures_frame_is_unrotated() {
-        let quarter = r#" rot="5400000""#;
-        let scan = |extent, ext: (i64, i64)| {
-            let s = scan_drawing(framed(extent, "", &xfrm(quarter, ext.0, ext.1)).as_bytes());
-            (s.cx, s.cy, s.extent_is_bounds)
-        };
-        let word = scan((200_000, 100_000), (200_000, 100_000));
-        assert_eq!(word, (Some(200_000), Some(100_000), false));
-        let boxed = scan((100_000, 200_000), (200_000, 100_000));
-        assert_eq!(boxed, (Some(200_000), Some(100_000), true));
-        /* Neither: the drawing's extent stands. */
-        let odd = scan((150_000, 150_000), (200_000, 100_000));
-        assert_eq!(odd, (Some(150_000), Some(150_000), false));
-        /* A square turned a quarter is its own bounding box. */
-        let square = scan((100_500, 100_000), (100_000, 100_000));
-        assert_eq!(square, (Some(100_500), Some(100_000), false));
+    fn a_rotated_pictures_frame_is_the_drawings_extent() {
+        for (extent, ext) in [
+            ((200_000, 100_000), (200_000, 100_000)),
+            ((100_000, 200_000), (200_000, 100_000)),
+            ((150_000, 150_000), (200_000, 100_000)),
+        ] {
+            let turned = xfrm(r#" rot="5400000""#, ext.0, ext.1);
+            let s = scan_drawing(framed(extent, "", &turned).as_bytes());
+            assert_eq!((s.cx, s.cy), (Some(extent.0), Some(extent.1)));
+            assert_eq!(s.framing.rotation, 5_400_000);
+        }
     }
 
     /// Issue #191 — VML's spellings: crop fractions (`f` = 65 536ths),

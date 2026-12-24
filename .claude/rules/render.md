@@ -1087,8 +1087,7 @@ hard failure so CI catches a new loop instead of a silent recovery.
   Scene, PDF and the click sorts read `FloatBox::layer()`, never `behind_doc`.
   Word also pales the bands while the body is edited (#1243).
 - A fixed offset places the frame, an alignment keyword the painted box; a
-  wrap polygon turns with the picture. Neither is verified against Word yet
-  (#868).
+  wrap polygon turns with the picture (#868, measured).
 - The layout cache keys hash the framing (a crop moves no geometry). A test of
   that needs a page WITHOUT a wrapping float: one makes every paragraph of its
   page lay out again uncached, which hides a key that misses a field (#870).
