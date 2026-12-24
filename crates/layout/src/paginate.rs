@@ -360,6 +360,22 @@ impl PageGeometry {
     pub fn content_height(&self) -> f32 {
         self.height - self.margins.top - self.margins.bottom
     }
+
+    /// Issue #71 — how far a `header` (or a footer) reaches past its margin.
+    /// Body content on such a page keeps clear of the band instead of
+    /// overlapping it (Word treats the header offset as a soft minimum; a
+    /// footer grows upward) — unless the margin is exact (issue #872).
+    pub fn intrusion(&self, band: Option<&HeaderFooterBox>, header: bool) -> f32 {
+        let (exact, offset, margin) = match header {
+            true => (self.exact.top, self.header_offset, self.margins.top),
+            false => (self.exact.bottom, self.footer_offset, self.margins.bottom),
+        };
+        if exact {
+            return 0.0;
+        }
+        let height = band.map_or(0.0, HeaderFooterBox::content_height);
+        (offset + height - margin).max(0.0)
+    }
 }
 
 /// Page-flow accumulator. Construct with `new`, feed [`LayoutBlock`]s via
@@ -1156,32 +1172,15 @@ impl<'r> Paginator<'r> {
         self.page_num.number(first.saturating_add(before), first)
     }
 
-    /// Issue #71 — how far the given role's HEADER band spills past
-    /// the top margin. Body content on such a page starts below the
-    /// band instead of overlapping it (Word treats the header offset
-    /// as a soft minimum) — unless the margin is exact (issue #872).
+    /// How far the given role's header spills past the top margin
+    /// ([`PageGeometry::intrusion`]).
     fn header_intrusion(&self, role: HeaderRole) -> f32 {
-        if self.geometry.exact.top {
-            return 0.0;
-        }
-        let h = self
-            .headers
-            .resolve(role)
-            .map_or(0.0, HeaderFooterBox::content_height);
-        (self.geometry.header_offset + h - self.geometry.margins.top).max(0.0)
+        self.geometry.intrusion(self.headers.resolve(role), true)
     }
 
-    /// Footer twin of [`Self::header_intrusion`] — the band grows
-    /// UPWARD past the bottom margin, shrinking the body budget.
+    /// Footer twin of [`Self::header_intrusion`].
     fn footer_intrusion(&self, role: HeaderRole) -> f32 {
-        if self.geometry.exact.bottom {
-            return 0.0;
-        }
-        let h = self
-            .footers
-            .resolve(role)
-            .map_or(0.0, HeaderFooterBox::content_height);
-        (self.geometry.footer_offset + h - self.geometry.margins.bottom).max(0.0)
+        self.geometry.intrusion(self.footers.resolve(role), false)
     }
 
     /// Where `cur_y` opens on the page/column currently being filled:
@@ -3254,7 +3253,7 @@ impl<'r> Paginator<'r> {
                 Self::for_each_field_paragraph(block, &mut evaluate);
             }
             for hf in [header.as_mut(), footer.as_mut()].into_iter().flatten() {
-                hf.for_each_paragraph_mut(&mut evaluate);
+                hf.evaluate_fields(&env);
             }
         }
         for band in [&mut footnotes, &mut endnotes] {
@@ -3425,6 +3424,13 @@ impl<'r> Paginator<'r> {
             stamp_page_count(&mut self.pages[self.pages_kept..], total, language);
         }
         std::mem::take(&mut self.pages)
+    }
+}
+
+impl HeaderFooterBox {
+    /// Let its fields say what they do on the page `env` is of.
+    pub fn evaluate_fields(&mut self, env: &engine::FieldEnv) {
+        self.for_each_paragraph_mut(&mut |p| Paginator::evaluate_fields_on_paragraph(p, env));
     }
 }
 

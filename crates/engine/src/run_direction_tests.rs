@@ -537,7 +537,7 @@ fn a_letter_compares_only_the_parts_it_changed() {
         .unwrap();
     note.body = vec![Block::Paragraph(marked(&format!("a {A} note"), LTR))];
     let (n, now) = compared(edit);
-    assert_eq!(n, 49, "the endnotes");
+    assert_eq!(n, 1, "the endnote");
     assert!(runs(now.endnote_stories[&7].body[0].as_paragraph().unwrap()).contains("[@]"));
 }
 

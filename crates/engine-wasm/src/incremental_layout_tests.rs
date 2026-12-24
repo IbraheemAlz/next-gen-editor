@@ -786,24 +786,129 @@ fn a_letter_in_a_note_lays_out_its_own_pages() {
     }
 }
 
-/// Issue #1337 — and the screen reader a header's own node.
+/// Issue #1337 — a header or footer stands on every page of its sections, each
+/// with its own number, on paper of other sizes. It may take room from their
+/// text, have none of its own any more, or a logo between their lines.
 #[test]
-fn a_letter_in_a_header_reads_the_header() {
-    let mut e = test_engine_with_doc(pages_with_notes());
-    e.lazy_layout.min_target_y = 1.0e9;
-    let mut apply = |cmd| {
-        let evt = block_on(e.apply(cmd));
-        assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
-        e.build_a11y_delta();
-        e.a11y_cache.as_ref().expect("a mirror").read
+fn pages_with_an_edited_header_are_laid_out_as_in_full() {
+    let mut step = |twins: &mut Twins, rng: &mut Rng, what: &str| {
+        let doc = twins.quick.undo.current().clone();
+        let mut cmds = if rng.chance(25) {
+            something(rng, &doc)
+        } else {
+            let shown = twins.quick.layout_snapshot.borrow();
+            let pages = shown.as_ref().map_or(1, |shown| shown.pages.len());
+            let long = "a longer line of it ".repeat(1 + rng.below(8));
+            let mut cmds = vec![Command::EnterHeaderFooter {
+                page: rng.below(pages) as u32,
+                area: *rng.pick(&[HeaderFooterArea::Header, HeaderFooterArea::Footer]),
+                slot: None,
+            }];
+            let delete = |by_word| Command::DeleteAtCaret {
+                forward: true,
+                by_word,
+            };
+            cmds.extend(match rng.below(8) {
+                0..=2 => vec![type_text("a"), type_text("b")],
+                3 => vec![type_text(&long), Command::Undo, Command::Redo],
+                4 => vec![
+                    Command::SplitParagraph { at: None },
+                    type_text("c"),
+                    Command::Undo,
+                ],
+                5 => vec![
+                    Command::InsertField {
+                        at: None,
+                        kind: *rng.pick(&[bridge::FieldKind::Page, bridge::FieldKind::NumPages]),
+                    },
+                    type_text("d"),
+                ],
+                6 => vec![
+                    Command::SelectAll,
+                    delete(false),
+                    type_text("e"),
+                    type_text("f"),
+                ],
+                _ => vec![delete(true), type_text("g")],
+            });
+            cmds
+        };
+        cmds.push(Command::ExitHeaderFooter);
+        for cmd in cmds {
+            twins.apply(&cmd, &format!("{what}: {}", short(&cmd)));
+        }
     };
-    apply(Command::EnterHeaderFooter {
-        page: 0,
-        area: HeaderFooterArea::Header,
-        slot: None,
-    });
-    for letter in ["a", "b"] {
-        assert_eq!(apply(type_text(letter)), 1, "{letter}");
+    for (first, depth) in [(10, 1.0e9), (30, 700.0)] {
+        documents(first, (30, With::EVERYTHING), depth, 12, &mut step);
+    }
+    let tally = tally();
+    assert!(tally.bands >= 2 * ENOUGH, "{tally:?}");
+}
+
+/// Issue #1337 — a letter in a header is put on the pages that show it, and
+/// none of them is laid out for it; the screen reader reads the header alone.
+#[test]
+fn a_letter_in_a_header_lays_out_no_page_that_shows_it() {
+    for area in [HeaderFooterArea::Header, HeaderFooterArea::Footer] {
+        let mut e = test_engine_with_doc(pages_with_notes());
+        e.lazy_layout.min_target_y = 1.0e9;
+        let mut apply = |cmd| {
+            let evt = block_on(e.apply(cmd));
+            assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
+            let target = e.band_target();
+            e.ensure_layout_snapshot(e.scale(), true, target)
+                .expect("a layout");
+            e.build_a11y_delta();
+            let read = e.a11y_cache.as_ref().expect("a mirror").read;
+            let mut texts = Vec::new();
+            for page in &e.layout_snapshot.borrow().as_ref().expect("pages").pages {
+                let band = match area {
+                    HeaderFooterArea::Header => &page.header,
+                    _ => &page.footer,
+                };
+                let mut text = String::new();
+                let mut add = |p: &ParagraphBox| {
+                    p.fields.iter().for_each(|f| {
+                        text += f.evaluated_text.as_deref().unwrap_or_default();
+                        text.push('/');
+                    });
+                };
+                band.iter().for_each(|b| b.for_each_paragraph(&mut add));
+                texts.push(text);
+            }
+            (tally(), read, texts)
+        };
+        for cmd in [
+            Command::EnterHeaderFooter {
+                page: 0,
+                area,
+                slot: None,
+            },
+            Command::InsertField {
+                at: None,
+                kind: bridge::FieldKind::Page,
+            },
+            type_text(" of "),
+        ] {
+            apply(cmd);
+        }
+        let (mut before, ..) = apply(Command::InsertField {
+            at: None,
+            kind: bridge::FieldKind::NumPages,
+        });
+        for cmd in [type_text("a"), type_text("b"), Command::Undo, Command::Redo] {
+            let what = format!("{area:?} {cmd:?}");
+            let (after, read, texts) = apply(cmd);
+            let fresh = after.fresh_pages - before.fresh_pages;
+            let pages = after.pages - before.pages;
+            assert_eq!((after.lost, after.bands), (0, before.bands + 1), "{what}");
+            assert!(pages > 40 && fresh <= 2, "{what}: {fresh} of {pages}");
+            assert_eq!(read, 1, "{what}: blocks read");
+            for (i, text) in texts.iter().enumerate() {
+                assert_eq!(*text, format!("{}/{pages}/", i + 1), "{what}");
+            }
+            before = after;
+        }
     }
 }
 

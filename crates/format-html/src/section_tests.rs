@@ -2,7 +2,6 @@
 
 use crate::{to_html, to_html_fragment};
 use engine::{Block, DocumentTree, HeaderFooterRefs, Paragraph, SectionProps};
-use std::collections::HashMap;
 
 fn para(text: &str) -> Block {
     Block::Paragraph(Paragraph {
@@ -39,7 +38,7 @@ fn section(header: Option<&str>, footer: Option<&str>) -> SectionProps {
 /// `blocks` with a part for each of `headers` and `footers`: its id and its
 /// text.
 fn doc(blocks: Vec<Block>, headers: &[(&str, &str)], footers: &[(&str, &str)]) -> DocumentTree {
-    let parts = |of: &[(&str, &str)]| -> HashMap<String, Vec<Block>> {
+    let parts = |of: &[(&str, &str)]| -> engine::Parts<String, Vec<Block>> {
         let part = |(id, text): &(&str, &str)| ((*id).into(), vec![para(text)]);
         of.iter().map(part).collect()
     };

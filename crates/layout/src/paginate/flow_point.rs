@@ -244,6 +244,29 @@ impl FlowPoint {
         std::iter::once(note_bodies).chain(next)
     }
 
+    /// The headers (`true`) and the footers of the pages from here on, each
+    /// with the geometry of those pages: of the page being filled, and of the
+    /// ones behind it when a section began on it.
+    pub fn bands_mut(
+        &mut self,
+    ) -> impl Iterator<Item = (PageGeometry, bool, &mut Arc<HeaderBands>)> {
+        let Paginator {
+            geometry,
+            next_geometry,
+            headers,
+            footers,
+            next_bands,
+            ..
+        } = &mut *self.state;
+        let next = next_geometry.unwrap_or(*geometry);
+        let behind = next_bands
+            .iter_mut()
+            .flat_map(move |(headers, footers, _)| [(next, true, headers), (next, false, footers)]);
+        [(*geometry, true, headers), (*geometry, false, footers)]
+            .into_iter()
+            .chain(behind)
+    }
+
     /// The point of the same flow in a document whose paragraphs from here on
     /// have ids that are larger by `by`.
     pub fn renumber(&mut self, by: i64) {

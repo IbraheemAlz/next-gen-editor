@@ -26,7 +26,7 @@ fn body(doc: &DocumentTree) -> Vec<InlineObject> {
     objects(&doc.blocks.iter().cloned().collect::<Vec<_>>())
 }
 
-fn only_part(parts: &std::collections::HashMap<String, Vec<Block>>) -> Vec<InlineObject> {
+fn only_part(parts: &engine::Parts<String, Vec<Block>>) -> Vec<InlineObject> {
     assert_eq!(parts.len(), 1);
     objects(parts.values().next().unwrap())
 }

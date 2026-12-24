@@ -5711,82 +5711,78 @@ fn apply_page_decor(
     changed
 }
 
-/// Phase 2 audit (gap D.1 follow-up) — lay out one section's header
-/// (or footer) paragraphs into a [`layout::HeaderFooterBox`]. The
-/// input is the full `engine::Paragraph` model now, not plain text:
-/// style spans, hyperlinks, revisions and `Field` overlays all
-/// propagate into the laid-out `ParagraphBox` so the paginator's
-/// per-page field evaluator can stamp PAGE / NUMPAGES.
-///
-/// Each paragraph runs through the same `build_style_spans` →
-/// `apply_hyperlink_overlay` → `apply_revision_overlay` →
-/// `layout_paragraph` pipeline as a body paragraph. Indents,
-/// alignment, base direction and line-height inherit from the
-/// paragraph's `props` exactly as in the body path. Returns `None`
-/// when every paragraph is empty.
 /// Issue #43 — post-pagination field-resolution reshape. Bands re-lay
 /// from their SOURCE part blocks (via `HeaderFooterBox::source_rid`)
 /// with each page's resolved PAGE/NUMPAGES/DATE text spliced in, the band
-/// being edited too (issue #1106). `composed` is a live composition with the
-/// part it is in. The body: [`reshape_body_fields`].
+/// being edited too (issue #1106). The body: [`reshape_body_fields`].
 fn reshape_band_fields(
     page: &mut PageBox,
     sctx: StyleContext,
     relay: &mut field_layout::Relay<'_>,
 ) {
-    let doc = &relay.live.stored;
     for is_header in [true, false] {
-        let band = if is_header {
-            page.header.as_ref()
-        } else {
-            page.footer.as_ref()
-        };
-        let Some(band) = band else { continue };
-        let mut has_resolved = false;
-        band.for_each_paragraph(&mut |p| {
-            if p.fields.iter().any(|f| f.evaluated_text.is_some()) {
-                has_resolved = true;
-            }
-        });
-        if !has_resolved {
-            continue;
+        reshape_band(page, is_header, sctx, relay);
+    }
+}
+
+/// [`reshape_band_fields`] of the header or of the footer.
+fn reshape_band(
+    page: &mut PageBox,
+    is_header: bool,
+    sctx: StyleContext,
+    relay: &mut field_layout::Relay<'_>,
+) {
+    let doc = &relay.live.stored;
+    let band = if is_header {
+        page.header.as_ref()
+    } else {
+        page.footer.as_ref()
+    };
+    let Some(band) = band else { return };
+    let mut has_resolved = false;
+    band.for_each_paragraph(&mut |p| {
+        if p.fields.iter().any(|f| f.evaluated_text.is_some()) {
+            has_resolved = true;
         }
-        let Some(rid) = band.source_rid.clone() else {
-            continue;
-        };
-        let table = if is_header {
-            &doc.headers
-        } else {
-            &doc.footers
-        };
-        let Some(source) = table.get(&rid) else {
-            continue;
-        };
-        /* Pair source block j with band block j (the builder
-        preserves order) and splice each resolved field, table cells
-        included (issue #126). */
-        let mut spliced: Vec<engine::Block> = source.clone();
-        for (sb, bb) in spliced.iter_mut().zip(&band.blocks) {
-            field_layout::splice_block_fields(sb, bb);
+    });
+    if !has_resolved {
+        return;
+    }
+    let Some(rid) = band.source_rid.clone() else {
+        return;
+    };
+    let table = if is_header {
+        &doc.headers
+    } else {
+        &doc.footers
+    };
+    let Some(source) = table.get(&rid) else {
+        return;
+    };
+    /* Pair source block j with band block j (the builder
+    preserves order) and splice each resolved field, table cells
+    included (issue #126). */
+    let mut spliced: Vec<engine::Block> = source.clone();
+    for (sb, bb) in spliced.iter_mut().zip(&band.blocks) {
+        field_layout::splice_block_fields(sb, bb);
+    }
+    if let Some(mut new_band) = build_header_footer_box(
+        &spliced,
+        &layout::BandPlace::on(page, is_header),
+        relay.fonts,
+        relay.cfg,
+        relay.scale,
+        sctx,
+        relay.cache,
+        Some(&rid),
+    ) {
+        for ((fresh, placed), sb) in new_band.blocks.iter_mut().zip(&band.blocks).zip(source) {
+            field_layout::band_block_to_source(fresh, placed, sb);
         }
-        if let Some(mut new_band) = build_header_footer_box(
-            &spliced,
-            &layout::BandPlace::on(page, is_header),
-            relay.fonts,
-            relay.cfg,
-            relay.scale,
-            sctx,
-            relay.cache,
-            Some(&rid),
-        ) {
-            for ((fresh, placed), sb) in new_band.blocks.iter_mut().zip(&band.blocks).zip(source) {
-                field_layout::band_block_to_source(fresh, placed, sb);
-            }
-            if is_header {
-                page.header = Some(new_band);
-            } else {
-                page.footer = Some(new_band);
-            }
+        if is_header {
+            page.header = Some(new_band);
+        } else {
+            page.footer = Some(new_band);
         }
     }
 }
@@ -5870,6 +5866,19 @@ fn transplant_reshaped_paragraph(
     paragraph_decor::stamp_fill_and_marks(placed, source, theme, scale);
 }
 
+/// Phase 2 audit (gap D.1 follow-up) — lay out one section's header
+/// (or footer) paragraphs into a [`layout::HeaderFooterBox`]. The
+/// input is the full `engine::Paragraph` model now, not plain text:
+/// style spans, hyperlinks, revisions and `Field` overlays all
+/// propagate into the laid-out `ParagraphBox` so the paginator's
+/// per-page field evaluator can stamp PAGE / NUMPAGES.
+///
+/// Each paragraph runs through the same `build_style_spans` →
+/// `apply_hyperlink_overlay` → `apply_revision_overlay` →
+/// `layout_paragraph` pipeline as a body paragraph. Indents,
+/// alignment, base direction and line-height inherit from the
+/// paragraph's `props` exactly as in the body path. Returns `None`
+/// when every paragraph is empty.
 #[allow(clippy::too_many_arguments)]
 fn build_header_footer_box(
     blocks: &[engine::Block],
@@ -5891,6 +5900,53 @@ fn build_header_footer_box(
     Some(lay_out_header_footer_box(
         blocks, place, fonts, cfg, scale, sctx, cache, source_rid,
     ))
+}
+
+/// Where the header or the footer stands on the pages of `geom`.
+fn band_place(geom: &PaginatorGeometry, is_header: bool, scale: f32) -> layout::BandPlace {
+    layout::BandPlace {
+        is_header,
+        page: Size {
+            width: geom.width,
+            height: geom.height,
+        },
+        margins: geom.margins,
+        offset: match is_header {
+            true => geom.header_offset,
+            false => geom.footer_offset,
+        },
+        page_number: 1,
+        scale,
+    }
+}
+
+/// The header or footer `rid` of `doc` as it stands on the pages of `geom`,
+/// `None` when it has nothing to show there. The part being `edited` has.
+#[allow(clippy::too_many_arguments)]
+fn band_of(
+    doc: &DocumentTree,
+    (is_header, rid): (bool, &str),
+    geom: &PaginatorGeometry,
+    edited: bool,
+    fonts: &FontStack,
+    cfg: &RenderConfig,
+    scale: f32,
+    sctx: StyleContext,
+    cache: &mut LayoutCache,
+) -> Option<layout::HeaderFooterBox> {
+    let table = if is_header {
+        &doc.headers
+    } else {
+        &doc.footers
+    };
+    let blocks = table.get(rid)?;
+    let place = band_place(geom, is_header, scale);
+    let rid = Some(rid);
+    if edited {
+        let band = lay_out_header_footer_box(blocks, &place, fonts, cfg, scale, sctx, cache, rid);
+        return Some(band);
+    }
+    build_header_footer_box(blocks, &place, fonts, cfg, scale, sctx, cache, rid)
 }
 
 /// [`build_header_footer_box`] without its "nothing to paint" gate: lays
@@ -15203,12 +15259,7 @@ impl Engine {
         slot inherits the nearest earlier section's, per role. Bands
         are built from the RESOLVED refs; storage stays absence-based. */
         let resolved_refs = engine::resolve_hf_inheritance(&sections);
-        /* The part being edited. */
-        let edited_part: Option<(&str, bool)> = match &self.active_story {
-            StoryTarget::Header { rid, .. } => Some((rid.as_str(), true)),
-            StoryTarget::Footer { rid, .. } => Some((rid.as_str(), false)),
-            StoryTarget::Body | StoryTarget::Note { .. } | StoryTarget::TextBox { .. } => None,
-        };
+        let edited_part = self.edited_part();
         /* Issue #922 — where the flow stands, for whoever starts from here
         the next time. */
         macro_rules! flow {
@@ -15310,59 +15361,31 @@ impl Engine {
             /* Phase 6b — resolve header / footer text the parser stashed
             on `doc.headers` / `doc.footers` (keyed by `r:id`) into laid-
             out paragraphs the renderer paints into the margin bands. */
-            let place = |is_header: bool| layout::BandPlace {
-                is_header,
-                page: Size {
-                    width: geom.width,
-                    height: geom.height,
-                },
-                margins: geom.margins,
-                offset: match is_header {
-                    true => geom.header_offset,
-                    false => geom.footer_offset,
-                },
-                page_number: 1,
-                scale,
-            };
             let sect_resolved = &resolved_refs[sect_idx];
-            let mut lay_band = |slot: Option<&str>,
-                                table: &std::collections::HashMap<String, Vec<engine::Block>>,
-                                is_header: bool|
-             -> Option<layout::HeaderFooterBox> {
-                let rid = slot?;
-                let blocks = table.get(rid)?;
-                if bands == BandScope::Editing && edited_part == Some((rid, is_header)) {
-                    return Some(lay_out_header_footer_box(
-                        blocks,
-                        &place(is_header),
-                        &font_stack,
-                        &cfg,
-                        scale,
-                        sctx,
-                        &mut cache,
-                        Some(rid),
-                    ));
-                }
-                build_header_footer_box(
-                    blocks,
-                    &place(is_header),
+            let mut lay_band = |slot: Option<&str>, is_header: bool| {
+                let part = (is_header, slot?);
+                let edited = bands == BandScope::Editing && edited_part == Some(part);
+                band_of(
+                    &doc,
+                    part,
+                    &geom,
+                    edited,
                     &font_stack,
                     &cfg,
                     scale,
                     sctx,
                     &mut cache,
-                    Some(rid),
                 )
             };
             let headers = layout::HeaderBands {
-                default: lay_band(sect_resolved.0.default.as_deref(), &doc.headers, true),
-                first: lay_band(sect_resolved.0.first.as_deref(), &doc.headers, true),
-                even: lay_band(sect_resolved.0.even.as_deref(), &doc.headers, true),
+                default: lay_band(sect_resolved.0.default.as_deref(), true),
+                first: lay_band(sect_resolved.0.first.as_deref(), true),
+                even: lay_band(sect_resolved.0.even.as_deref(), true),
             };
             let footers = layout::HeaderBands {
-                default: lay_band(sect_resolved.1.default.as_deref(), &doc.footers, false),
-                first: lay_band(sect_resolved.1.first.as_deref(), &doc.footers, false),
-                even: lay_band(sect_resolved.1.even.as_deref(), &doc.footers, false),
+                default: lay_band(sect_resolved.1.default.as_deref(), false),
+                first: lay_band(sect_resolved.1.first.as_deref(), false),
+                even: lay_band(sect_resolved.1.even.as_deref(), false),
             };
             if is_continuous {
                 /* Audit gap A.M12 — in-place section swap. Keep the
@@ -17812,6 +17835,15 @@ impl Engine {
         geom
     }
 
+    /// The header (`true`) or footer being edited, by relationship id.
+    fn edited_part(&self) -> Option<(bool, &str)> {
+        match &self.active_story {
+            StoryTarget::Header { rid, .. } => Some((true, rid)),
+            StoryTarget::Footer { rid, .. } => Some((false, rid)),
+            StoryTarget::Body | StoryTarget::Note { .. } | StoryTarget::TextBox { .. } => None,
+        }
+    }
+
     /// Issue #505 — `(rid, is_header)` of the active header / footer
     /// story when its part is EMPTY (no table, every paragraph without
     /// text: [`build_header_footer_box`]'s "nothing to paint" gate).
@@ -17821,13 +17853,7 @@ impl Engine {
     /// with content lays out the same in or out of the story.
     fn active_empty_part(&self) -> Option<(String, bool)> {
         let doc = self.undo.current();
-        let (rid, is_header) = match &self.active_story {
-            StoryTarget::Header { rid, .. } => (rid, true),
-            StoryTarget::Footer { rid, .. } => (rid, false),
-            StoryTarget::Body | StoryTarget::Note { .. } | StoryTarget::TextBox { .. } => {
-                return None;
-            }
-        };
+        let (is_header, rid) = self.edited_part()?;
         let table = if is_header {
             &doc.headers
         } else {
@@ -17837,7 +17863,7 @@ impl Engine {
             engine::Block::Paragraph(p) => p.text.is_empty(),
             engine::Block::Table(_) => false,
         });
-        empty.then(|| (rid.clone(), is_header))
+        empty.then(|| (rid.to_string(), is_header))
     }
 
     /// Issue #44 — flatten the current document into absolute-device-px
