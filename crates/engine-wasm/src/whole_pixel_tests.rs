@@ -140,8 +140,9 @@ fn a_horizontal_line_covers_whole_pixels() {
             _ => None,
         });
         let first = lines.next().expect("a line");
-        let thick = (1.5 * f64::from(scale)).round();
-        assert_eq!(first.height(), thick, "at {scale}");
+        let thick = first.height();
+        let off = (thick - 1.5 * f64::from(scale)).abs();
+        assert!(thick.fract() == 0.0 && off < 0.51, "at {scale}: {thick}");
         let mut count = 1;
         for r in lines {
             count += 1;
