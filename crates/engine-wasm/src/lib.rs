@@ -5926,6 +5926,15 @@ fn multiline_typed_direction(
     })
 }
 
+/// Issue #1001 — a document made here (the start page, File > New, a `.txt`
+/// or `.html` file) asks for Word 2013's layout, as a new one in Word does.
+/// Saved without a mode it would open in Word in compatibility mode, as a
+/// Word 2007 document. A `.docx` that was read keeps what it says.
+fn in_word_2013_mode(mut doc: DocumentTree) -> DocumentTree {
+    doc.settings.compatibility_mode = Some(15);
+    doc
+}
+
 /// Issue #731 — the one-paragraph document `RenderPage` seeds: `text`
 /// typed into a fresh document's empty paragraph, so the typing rule
 /// ([`typed_text_direction`]) decides its direction — an Arabic seed is an
@@ -5935,7 +5944,7 @@ fn seeded_document(text: &str) -> DocumentTree {
         steps: vec![BridgePathStep::Block { idx: 0 }],
     };
     with_typed_direction(
-        DocumentTree::from_text(text),
+        in_word_2013_mode(DocumentTree::from_text(text)),
         &top,
         &top,
         typed_text_direction(true, None, text),
@@ -13959,6 +13968,9 @@ impl Engine {
         by `push_block` (paginator may emit prior pages first). */
         let mut emitted_pages: Vec<PageBox> = Vec::new();
         let mut emitted_paths: Vec<Vec<EngineBlockPath>> = Vec::new();
+        /* Issue #927 — what the last of them counts as
+        (`Paginator::finish_counted`). */
+        let mut number_in_front = 0_u32;
         /* Issue #876 — the pages that are only the empty side of a sheet. */
         let mut blank_sheets: Vec<usize> = Vec::new();
         /* Audit gap C.H1 — viewport-cull bookkeeping. `processed_blocks`
@@ -14053,7 +14065,8 @@ impl Engine {
                 /* NextPage / EvenPage / OddPage section break — finish
                 the prior paginator (which flushes the in-progress
                 page if any), then build a fresh one below. */
-                let (mut pages, notes) = p.finish_with_notes();
+                let (mut pages, notes, number) = p.finish_counted();
+                number_in_front = number;
                 degradations.extend(notes.into_iter().map(bridge_degradation));
                 let consume = pages.len();
                 emitted_pages.append(&mut pages);
@@ -14068,11 +14081,11 @@ impl Engine {
             it — and paints as an empty sheet: no bands, no body, no page
             decoration. */
             if sect_idx > 0 && !is_continuous {
-                let previous = emitted_pages.last().map_or(0, |p| p.page_number);
                 if section_start::SheetSides::of(&doc.settings)
-                    .blank_sheet_before(section, previous)
+                    .blank_sheet_before(section, number_in_front)
                 {
-                    let incoming = previous.saturating_add(1);
+                    let incoming = number_in_front.saturating_add(1);
+                    number_in_front = incoming;
                     let filler_geom = emitted_pages
                         .last()
                         .map(|p| (p.size, p.header_offset, p.footer_offset))
@@ -14269,8 +14282,7 @@ impl Engine {
                 /* Audit gap A.M11 — install pgNumType + the number of the
                 page in front: a section without a restart goes on from it
                 (§17.6.12), whatever restarted before. */
-                let doc_offset = emitted_pages.last().map_or(0, |p| p.page_number);
-                pag.set_page_numbering(section.page_num, doc_offset);
+                pag.set_page_numbering(section.page_num, number_in_front);
                 /* Issue #80 — `<w:footnotePr><w:pos>` for this section. */
                 pag.set_footnote_position(
                     doc.resolved_note_props(engine::NoteKind::Footnote, Some(section))
@@ -18227,34 +18239,35 @@ impl Engine {
         text at its `w:szCs` 14 pt beside Latin text at 11 pt is not a
         mixed size, each script is uniform (the box shows the first
         character's slot, as for a caret). */
-        type Flags = (bool, bool, engine::UnderlineStyle, bool, bool);
+        type Flags = (bool, bool, engine::UnderlineStyle, bool);
         type Face = (f32, Option<engine::FontFamily>);
-        let mut first: Option<Flags> = None;
-        let mut first_face: [Option<Face>; 2] = [None, None];
-        let mut mixed = bridge::AttrsMixed::default();
+        /* What shows and, apart from it, the hidden text (issue #857): that
+        one has a say only where nothing else is selected. */
+        let mut firsts: [Option<Flags>; 2] = [None, None];
+        let mut first_faces: [[Option<Face>; 2]; 2] = Default::default();
+        let mut mixes = [bridge::AttrsMixed::default(); 2];
         let mut record = |s: SpanStyle, complex: bool| {
+            let hidden = usize::from(s.vanish == Some(true));
+            let (first, first_face) = (&mut firsts[hidden], &mut first_faces[hidden]);
+            let mixed = &mut mixes[hidden];
             let flags: Flags = (
                 s.bold.unwrap_or(false),
                 s.italic.unwrap_or(false),
                 s.underline.unwrap_or(engine::UnderlineStyle::None),
                 s.strike.unwrap_or(false),
-                s.vanish.unwrap_or(false),
             );
             let face: Face = (
                 s.font_size.unwrap_or(default_size),
                 s.resolve_font(theme, engine::FontClass::Latin, None)
                     .map(|r| r.family),
             );
-            match &first {
-                None => first = Some(flags),
+            match first {
+                None => *first = Some(flags),
                 Some(f) => {
                     mixed.bold |= f.0 != flags.0;
                     mixed.italic |= f.1 != flags.1;
                     mixed.underline |= f.2 != flags.2;
                     mixed.strike |= f.3 != flags.3;
-                    if f.4 != flags.4 {
-                        mixed.hidden = Some(true);
-                    }
                 }
             }
             match &first_face[usize::from(complex)] {
@@ -18282,7 +18295,15 @@ impl Engine {
                 record(styles.text_style(&base, p.mark_style.as_deref()), false);
             }
         }
-        mixed
+        let [shown, hidden] = mixes;
+        match firsts {
+            [Some(_), Some(_)] => bridge::AttrsMixed {
+                hidden: Some(true),
+                ..shown
+            },
+            [Some(_), None] => shown,
+            _ => hidden,
+        }
     }
 
     /// Issue #509 — for each toggle flag, is it set on EVERY character of
@@ -18319,6 +18340,11 @@ impl Engine {
         }
         if samples.is_empty() {
             return None;
+        }
+        /* Hidden text (issue #857) is not on the page: it has a say only
+        where nothing else is selected. */
+        if samples.iter().any(|s| s.vanish != Some(true)) {
+            samples.retain(|s| s.vanish != Some(true));
         }
         let all = |pred: &dyn Fn(&SpanStyle) -> bool| samples.iter().all(pred);
         Some(RangeFlags {
@@ -18593,13 +18619,20 @@ impl Engine {
             doc.paragraph_at_path(&engine_path).map_or_else(
                 || (SpanStyle::default(), SpanStyle::default(), false, "Arab"),
                 |p| {
+                    let layer = doc.table_layer_at(&engine_path);
+                    let hidden = doc.hidden_text().in_table_cell(layer.as_ref());
+                    /* A range reads its first character that SHOWS (issue
+                    #857), a hidden one only where nothing behind it does. */
+                    let (len, ranges) = (p.text.len() as u32, hidden.ranges(p));
+                    let over = |r: &&(u32, u32)| r.0 <= pos.offset && pos.offset < r.1;
+                    let at = match ranges.iter().find(over) {
+                        Some(&(_, end)) if !collapsed && end < len => end,
+                        _ => pos.offset,
+                    };
                     let direct = if collapsed {
-                        let layer = doc.table_layer_at(&engine_path);
-                        doc.hidden_text()
-                            .in_table_cell(layer.as_ref())
-                            .typing_style(p, pos.offset, &doc.link_styles)
+                        hidden.typing_style(p, at, &doc.link_styles)
                     } else {
-                        p.style_at(pos.offset)
+                        p.style_at(at)
                     };
                     (
                         /* Issue #558 — with the default character style;
@@ -18610,8 +18643,8 @@ impl Engine {
                             Some(&direct),
                         ),
                         direct,
-                        reads_complex_script(p, pos.offset, collapsed),
-                        caret_script_tag(p, pos.offset),
+                        reads_complex_script(p, at, collapsed),
+                        caret_script_tag(p, at),
                     )
                 },
             )
@@ -23320,7 +23353,7 @@ impl Engine {
         doc: DocumentTree,
         defaults: Option<DocumentDefaults>,
     ) -> Event {
-        self.open_built_document(doc, defaults, true, true, Vec::new())
+        self.open_built_document(in_word_2013_mode(doc), defaults, true, true, Vec::new())
     }
 
     /// [`Self::open_synthesized_document`]'s body. `host_page_setup`:
@@ -23411,7 +23444,7 @@ impl Engine {
         at the commit point (the gate no longer exits for us). */
         self.exit_story_to_body();
         self.document_name = None;
-        let mut doc = DocumentTree::from_text("");
+        let mut doc = in_word_2013_mode(DocumentTree::from_text(""));
         apply_host_defaults(&mut doc, defaults, true);
         if let Err(e) = self.install_new_document(doc) {
             return *e;

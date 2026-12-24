@@ -47,6 +47,7 @@ import { Dialog } from './Dialog';
 import { effectsPatch, effectsProblem, effectsSeed, NO_EFFECTS } from './fontEffects';
 import { FontEffectsSection } from './FontEffectsSection';
 import { slotFromTheme } from './fontSourceMarkers';
+import { NumberField } from './NumberField';
 import './FontDialog.css';
 
 type SlotKey = 'latin' | 'complex_script';
@@ -341,10 +342,9 @@ const SlotSection: Component<{
                 <label class="nge-form__label" for={`${props.id}-size`}>
                     Size (pt)
                 </label>
-                <input
+                <NumberField
                     id={`${props.id}-size`}
                     class="nge-form__input nge-font-dialog__size"
-                    type="number"
                     min={MIN_PT}
                     max={MAX_PT}
                     step="0.5"
@@ -352,7 +352,7 @@ const SlotSection: Component<{
                     data-nge-command="APPLY_FORMATTING"
                     data-nge-font-slot={props.slot}
                     data-nge-field="size"
-                    onInput={(e) => props.onSize(roundPt(parseFloat(e.currentTarget.value)))}
+                    onNumber={(pt) => props.onSize(roundPt(pt))}
                 />
             </div>
             <div class="nge-font-dialog__styles" role="group" aria-label={`${props.legend} style`}>

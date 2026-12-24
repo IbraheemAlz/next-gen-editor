@@ -218,3 +218,27 @@ fn a_new_part_carries_the_documents_tab_grid() {
     let back = parse_settings_xml(xml.as_bytes()).unwrap();
     assert_eq!(back.default_tab_stop_twips, Some(360));
 }
+
+/// Issue #1001 - the version a document is laid out by is written into a part
+/// of its own, at its place in the schema order. A document that names none
+/// gets no part for it.
+#[test]
+fn a_minted_part_names_the_compatibility_mode() {
+    let mut s = settings(false, true, false);
+    s.compatibility_mode = Some(15);
+    let xml = build_settings_xml(&s).expect("minted");
+    assert!(
+        xml.ends_with(
+            "<w:evenAndOddHeaders/><w:compat><w:compatSetting w:name=\"compatibilityMode\" \
+             w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"15\"/></w:compat>\
+             </w:settings>"
+        ),
+        "{xml}"
+    );
+    let back = parse_settings_xml(xml.as_bytes()).unwrap();
+    assert_eq!(back.compatibility_mode, Some(15));
+    let mut alone = settings(false, false, false);
+    assert_eq!(build_settings_xml(&alone), None);
+    alone.compatibility_mode = Some(15);
+    assert!(build_settings_xml(&alone).is_some());
+}

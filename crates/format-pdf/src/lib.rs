@@ -802,9 +802,15 @@ pub fn export_pdf_document(
     ids naming the same picture share one XObject), and allocated AFTER
     every pre-existing object so image-free output is byte-identical. */
     let mut report = PdfExportReport::default();
+    /* A document has one page colour (issue #860). */
+    let paper = pages
+        .first()
+        .and_then(|page| page.decor.background)
+        .filter(|_| options.page_background)
+        .unwrap_or([255; 3]);
     let alpha_mode = match profile {
         PdfProfile::Plain | PdfProfile::A2u | PdfProfile::Ua1 => AlphaMode::SoftMask,
-        PdfProfile::A1b | PdfProfile::X3 => AlphaMode::FlattenOnWhite,
+        PdfProfile::A1b | PdfProfile::X3 => AlphaMode::Flatten(paper),
     };
     let page_rels: Vec<Vec<Cow<'_, str>>> = pages.iter().map(page_image_rels).collect();
     let mut image_names: HashMap<String, String> = HashMap::new();
@@ -838,7 +844,11 @@ pub fn export_pdf_document(
             image_names.insert(key.to_string(), existing.resource.clone());
             continue;
         }
-        let prepared = image::prepare(&blob.data, &blob.content_type, alpha_mode, !conformant)
+        let alpha = match alpha_mode {
+            AlphaMode::Flatten(paper) if washed => AlphaMode::Flatten(paper.map(before_washout)),
+            mode => mode,
+        };
+        let prepared = image::prepare(&blob.data, &blob.content_type, alpha, !conformant)
             .and_then(|img| {
                 if img.encoding == ImageEncoding::Raw {
                     decoded_pixels += u64::from(img.width) * u64::from(img.height);
@@ -931,9 +941,10 @@ pub fn export_pdf_document(
         glyph). */
         let sem_ctx = semantic::SemCtx::new(semantics, para_texts, !pdfx, tagged);
         let notes = RefCell::new(TextNotes::default());
-        let drawings = RefCell::new(drawing::DrawingResources::new(
-            alpha_mode == AlphaMode::FlattenOnWhite,
-        ));
+        let drawings = RefCell::new(drawing::DrawingResources::new(matches!(
+            alpha_mode,
+            AlphaMode::Flatten(_)
+        )));
         let res = Res {
             fonts: &font_objs,
             images: &image_names,
@@ -1391,6 +1402,15 @@ fn image_key<'a>(rel_id: &'a str, framing: &engine::ImageFraming) -> Cow<'a, str
     } else {
         Cow::Borrowed(rel_id)
     }
+}
+
+/// The sample a washed-out picture's `/Decode` turns into `v`: the paper in a
+/// flattened picture must come out in its own colour. A page darker than the
+/// washout can make anything keeps the darkest there is.
+fn before_washout(v: u8) -> u8 {
+    let pale = engine::WASHOUT_STRENGTH;
+    let sample = (f32::from(v) / 255.0 - (1.0 - pale)) / pale;
+    (sample.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
 /// Issue #121 — relationship ids of every image `build_page_content` can

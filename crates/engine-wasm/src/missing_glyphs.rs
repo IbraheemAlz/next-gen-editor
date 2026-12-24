@@ -45,7 +45,7 @@ impl Engine {
     }
 
     /// Name what the open document needs beyond the pages laid out so far:
-    /// every paragraph of it is read, those of text boxes and shapes too.
+    /// every paragraph a reader sees, those of text boxes and shapes too.
     fn read_document_glyphs(&mut self) {
         if self.fonts.is_empty() || !std::mem::take(&mut self.document_unread) {
             return;
@@ -55,6 +55,7 @@ impl Engine {
         let mut seen = HashSet::new();
         self.undo
             .current()
+            .without_hidden_text()
             .for_each_paragraph_anywhere(&mut |para| note_paragraph(para, &stack, &mut seen));
     }
 
@@ -112,3 +113,7 @@ fn note_formula(
     rest.retain(|c| !math.covers(c));
     layout::note_unseen_text(&rest, fonts, seen);
 }
+
+#[cfg(test)]
+#[path = "missing_glyphs_tests.rs"]
+mod tests;

@@ -7,8 +7,13 @@
 //! selection includes a paragraph ([`RangeTarget::includes_paragraph`], "If
 //! you want to copy text and paragraph formatting, select an entire
 //! paragraph, including the paragraph mark") — that paragraph's style, its
-//! direct properties, its list and its mark. A bare caret copies the
-//! formatting typing there would produce, never the paragraph's.
+//! direct properties, its list and its mark. Both halves are then of that
+//! ONE paragraph: an empty first paragraph gives its mark's formatting, not
+//! the next paragraph's text. A bare caret copies the formatting typing
+//! there would produce, never the paragraph's.
+//!
+//! Hidden text (issue #857) is no source: the first character is the first
+//! one a reader sees, and what is painted shows, whatever hides its source.
 //!
 //! # What painting does ([`DocumentTree::try_paste_formatting`])
 //!
@@ -222,7 +227,7 @@ fn direct_formatting(source: &CopiedText, base: &SpanStyle) -> SpanStyle {
 
 impl DocumentTree {
     /// `own` (run formatting in the paragraph `para` at `path`) as the
-    /// painter carries it.
+    /// painter carries it: never hidden (module docs).
     fn copied_text(
         &self,
         path: &BlockPath,
@@ -231,16 +236,23 @@ impl DocumentTree {
         defaults: &SpanStyle,
     ) -> CopiedText {
         let look = self.resolve_text_style_at(path, para.style_id.as_deref(), Some(&own));
+        /* Over nothing: the look without what belongs to the source's text
+        (its language, its direction, its history). */
+        let own = repainted_run(&SpanStyle::default(), &own);
         CopiedText {
-            /* Over nothing: the look without what belongs to the source's
-            text (its language, its direction, its history). */
-            own: repainted_run(&SpanStyle::default(), &own),
-            look: spelled(defaults, look),
+            own: SpanStyle {
+                vanish: None,
+                ..own
+            },
+            look: SpanStyle {
+                vanish: Some(false),
+                ..spelled(defaults, look)
+            },
         }
     }
 
     /// Issue #847 — the formatting of the selection `targets` (module docs):
-    /// of its first character that is no object, else of its first
+    /// of its first character that shows and is no object, else of its first
     /// paragraph's mark. `defaults`: what layout falls back to where no
     /// level says anything (the text size and font). `None` for a selection
     /// that reaches no paragraph.
@@ -249,26 +261,37 @@ impl DocumentTree {
         targets: &[RangeTarget],
         defaults: &SpanStyle,
     ) -> Option<CopiedFormat> {
-        let first_char = targets.iter().find_map(|t| {
+        let hidden = self.hidden_text();
+        let shows = |t: &&RangeTarget| {
+            self.paragraph_at_path(&t.path)
+                .is_some_and(|p| !hidden.paragraph_at(self, &t.path, p))
+        };
+        let first_char = |t: &RangeTarget| {
             let para = self.paragraph_at_path(&t.path)?;
-            let objects = para.object_extents();
+            let mut skipped = para.object_extents();
+            skipped.extend(hidden.visible_at(self, &t.path, para).hidden());
             let (lo, hi) = (para.snap_offset(t.lo), para.snap_offset(t.hi));
             let at = para
                 .text
                 .get(lo as usize..hi as usize)?
                 .char_indices()
                 .map(|(i, _)| lo + i as u32)
-                .find(|&at| !objects.iter().any(|&(a, b)| a <= at && at < b))?;
-            Some((&t.path, para, para.style_at(at)))
-        });
-        let first = targets.first()?;
+                .find(|&at| !skipped.iter().any(|&(a, b)| a <= at && at < b))?;
+            Some((t.path.clone(), para, para.style_at(at)))
+        };
+        let first = targets.iter().find(shows).or(targets.first())?;
         let first_para = self.paragraph_at_path(&first.path)?;
+        let whole = first.includes_paragraph(first_para);
         let mark = first_para.mark_style.as_deref().cloned();
-        let (path, para, own) =
-            first_char.unwrap_or((&first.path, first_para, mark.clone().unwrap_or_default()));
+        let (path, para, own) = if whole {
+            first_char(first)
+        } else {
+            targets.iter().find_map(first_char)
+        }
+        .unwrap_or((first.path.clone(), first_para, mark.clone().unwrap_or_default()));
         Some(CopiedFormat {
-            text: self.copied_text(path, para, own, defaults),
-            paragraph: first.includes_paragraph(first_para).then(|| {
+            text: self.copied_text(&path, para, own, defaults),
+            paragraph: whole.then(|| {
                 let mut props = first_para.direct_overrides.clone();
                 props.change = None;
                 props.list_item = first_para.direct_list_binding();

@@ -302,6 +302,33 @@ fn the_thicker_stroke_wins_a_shared_line() {
     assert_eq!(ink, vec![([98.5, 0.0, 101.5, H], BLUE)]);
 }
 
+/// Which one that is does not depend on the zoom: at 100 % both are one
+/// pixel wide.
+#[test]
+fn the_choice_between_two_strokes_is_the_same_at_every_zoom() {
+    let mut t = grid(1, 2, &None, &None);
+    t.rows[0].cells[0].borders.right = stroke("single", 6, BLUE);
+    t.rows[0].cells[1].borders.left = stroke("single", 4, RED);
+    let colours = |t: &TableBox| {
+        [0.5, 4.0 / 3.0, 4.0].map(BorderUnits::screen).map(|units| {
+            let mut out = Vec::new();
+            table_border_pieces(t, [0.0, 0.0], units, &mut |p| out.push(p.color));
+            out
+        })
+    };
+    let blue = vec![[BLUE[0], BLUE[1], BLUE[2], 255]];
+    assert_eq!(colours(&t), [blue.clone(), blue.clone(), blue.clone()]);
+
+    /* Equally thick: the darker one, whichever cell names it. */
+    const GREY: [u8; 3] = [200, 200, 200];
+    t.rows[0].cells[0].borders.right = stroke("single", 4, GREY);
+    t.rows[0].cells[1].borders.left = stroke("single", 4, BLUE);
+    assert_eq!(colours(&t), [blue.clone(), blue.clone(), blue.clone()]);
+    t.rows[0].cells[0].borders.right = stroke("single", 4, BLUE);
+    t.rows[0].cells[1].borders.left = stroke("single", 4, GREY);
+    assert_eq!(colours(&t), [blue.clone(), blue.clone(), blue]);
+}
+
 #[test]
 fn a_line_stops_at_a_merged_cell() {
     let line = stroke("double", 8, RED);

@@ -141,3 +141,110 @@ fn header_rows_stay_and_merged_rows_are_refused() {
         SortRefusal::BadKeys
     );
 }
+
+#[test]
+fn numbers_are_read_as_people_write_them() {
+    for (text, want) in [
+        /* A label is no sign. */
+        ("INV-001", 1.0),
+        ("Item (2)", 2.0),
+        ("Room - 5", 5.0),
+        ("No.5", 5.0),
+        ("(5", 5.0),
+        ("Balance -5", -5.0),
+        ("-$ 5", -5.0),
+        ("$-5", -5.0),
+        ("(250)", -250.0),
+        ("\u{200F}-5", -5.0),
+        /* A comma, a point and a space are what stands behind them. */
+        (".5", 0.5),
+        ("1,75", 1.75),
+        ("2,5 kg", 2.5),
+        ("0,125", 0.125),
+        ("1,200", 1200.0),
+        ("1,234,567.89", 1_234_567.89),
+        ("1.234,56", 1234.56),
+        ("1.234.567", 1_234_567.0),
+        ("1.234", 1.234),
+        ("1.2.3", 1.2),
+        ("12\u{A0}500,5", 12_500.5),
+        ("1'250", 1250.0),
+        ("5'11", 5.0),
+        ("٢٫٥", 2.5),
+    ] {
+        assert_eq!(first_number(text), Some(want), "{text}");
+    }
+}
+
+#[test]
+fn dates_are_read_without_a_year_and_in_levant_months() {
+    for (text, want) in [
+        ("5 Feb", (i32::MIN, 2, 5)),
+        ("Dec 3", (i32::MIN, 12, 3)),
+        ("February 2026", (2026, 2, 1)),
+        ("5 كانون الثاني 2026", (2026, 1, 5)),
+        ("٥ تشرين الأول ٢٠٢٦", (2026, 10, 5)),
+        ("5 تشرين الثاني 2026", (2026, 11, 5)),
+        ("كانون الأول 2026", (2026, 12, 1)),
+    ] {
+        assert_eq!(read_date(text), Some(want), "{text}");
+    }
+}
+
+/// The column `cells` sorted as `kind`.
+fn sorted(cells: &[&str], kind: SortKind) -> Vec<String> {
+    let rows: Vec<&[&str]> = cells.chunks(1).collect();
+    let (doc, path) = table_of(&rows);
+    let last = cells.len() as u32 - 1;
+    let out = doc.try_sort_rows(&path, (0, last), &[key(0, kind)], false);
+    column(&out.unwrap().unwrap(), &path, 0)
+}
+
+#[test]
+fn a_column_of_labels_decimals_or_days_sorts() {
+    for (kind, cells, want) in [
+        (
+            SortKind::Number,
+            ["INV-010", "INV-002", "INV-001"],
+            ["INV-001", "INV-002", "INV-010"],
+        ),
+        (
+            SortKind::Number,
+            ["10", "1,75", "2,5"],
+            ["1,75", "2,5", "10"],
+        ),
+        (
+            SortKind::Date,
+            ["3 Dec", "31 Jan", "5 Feb"],
+            ["31 Jan", "5 Feb", "3 Dec"],
+        ),
+    ] {
+        assert_eq!(sorted(&cells, kind), want);
+    }
+}
+
+/// Review mode keeps the deleted text in the cell: "5" replaced by "7" is
+/// seven, not fifty-seven.
+#[test]
+fn deleted_text_does_not_count() {
+    let (doc, path) = table_of(&[&["57"], &["9"], &["8"]]);
+    let cell = BlockPath {
+        steps: vec![
+            PathStep::Block(0),
+            PathStep::Cell { row: 0, col: 0 },
+            PathStep::Block(0),
+        ],
+    };
+    let doc = doc.tracked_delete_range(
+        LogicalPos::new(cell.clone(), 0),
+        LogicalPos::new(cell, 1),
+        "A".to_owned(),
+        "2026-12-24T00:00:00Z".to_owned(),
+    );
+    assert_eq!(column(&doc, &path, 0), ["57", "9", "8"], "still there");
+    let out = doc
+        .try_sort_rows(&path, (0, 2), &[key(0, SortKind::Number)], false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(column(&out, &path, 0), ["57", "8", "9"]);
+}

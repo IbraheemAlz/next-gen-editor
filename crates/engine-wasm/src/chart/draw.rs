@@ -287,10 +287,13 @@ impl Painter<'_> {
         }
         self.frame(spec, whole);
         let points: usize = spec.series().map(|s| s.values.len().max(1)).sum();
-        if !spec.is_drawn() || points > MAX_DRAWN_POINTS {
+        /* What decides the kind of chart: a file may name a group in front
+        of it and put no series into it. */
+        let leading = spec.plots.iter().find(|p| !p.series.is_empty());
+        let Some(plot) = leading.filter(|_| points <= MAX_DRAWN_POINTS) else {
             self.named_frame(spec, whole);
             return;
-        }
+        };
         let mut area = Rect {
             x: 0.0,
             y: PAD * u,
@@ -298,10 +301,10 @@ impl Painter<'_> {
             h: whole.h - 2.0 * PAD * u,
         };
         let overlaid = self.title(spec, whole, &mut area);
-        let legend = self.legend(spec, whole, &mut area);
-        match spec.plots[0].kind {
-            PlotKind::Pie { .. } | PlotKind::Doughnut { .. } => self.round(spec, area),
-            _ => self.axes_plot(spec, area),
+        let legend = self.legend(spec, plot, whole, &mut area);
+        match plot.kind {
+            PlotKind::Pie { .. } | PlotKind::Doughnut { .. } => self.round(spec, plot, area),
+            _ => self.axes_plot(spec, plot.kind, area),
         }
         for (label, x, y) in std::mem::take(&mut self.notes) {
             self.text(label, x, y);
@@ -375,15 +378,20 @@ impl Painter<'_> {
 
     /* ------------------------------ legend ------------------------------ */
 
-    /// What the legend lists: the points of a pie, else the series.
-    fn legend_entries(&mut self, spec: &ChartSpec, font: &ChartFont) -> Vec<Entry> {
+    /// What the legend lists: the points of a pie, else the series. `plot`
+    /// has a series.
+    fn legend_entries(
+        &mut self,
+        spec: &ChartSpec,
+        plot: &ChartPlot,
+        font: &ChartFont,
+    ) -> Vec<Entry> {
         let hidden = |i: usize| {
             spec.legend
                 .as_ref()
                 .is_some_and(|l| l.hidden.contains(&(i as u32)))
         };
         let mut out = Vec::new();
-        let plot = &spec.plots[0];
         if by_point(plot) {
             let s = &plot.series[0];
             let n = s.values.len().max(s.categories.len());
@@ -442,13 +450,19 @@ impl Painter<'_> {
 
     /// The legend: its keys painted, its labels returned with their place;
     /// its room is taken from `area`.
-    fn legend(&mut self, spec: &ChartSpec, whole: Rect, area: &mut Rect) -> Vec<(Label, f32, f32)> {
+    fn legend(
+        &mut self,
+        spec: &ChartSpec,
+        plot: &ChartPlot,
+        whole: Rect,
+        area: &mut Rect,
+    ) -> Vec<(Label, f32, f32)> {
         let u = self.u;
         let Some(legend) = &spec.legend else {
             return Vec::new();
         };
         let font = legend.font.over(&spec.font);
-        let entries = self.legend_entries(spec, &font);
+        let entries = self.legend_entries(spec, plot, &font);
         if entries.is_empty() {
             return Vec::new();
         }
@@ -551,11 +565,11 @@ impl Painter<'_> {
 
     /* ---------------------------- bars, lines ---------------------------- */
 
-    fn axes_plot(&mut self, spec: &ChartSpec, area: Rect) {
+    fn axes_plot(&mut self, spec: &ChartSpec, kind: PlotKind, area: Rect) {
         let u = self.u;
         let (cat, val) = (&spec.category_axis, &spec.value_axis);
         let horizontal = matches!(
-            spec.plots[0].kind,
+            kind,
             PlotKind::Bar {
                 horizontal: true,
                 ..
@@ -664,7 +678,7 @@ impl Painter<'_> {
             let mut left_labels = label_ticks(self, &s);
             let left = side_room(&left_labels, u);
             let w = (area.w - left - right).max(u);
-            let texts = if matches!(spec.plots[0].kind, PlotKind::Scatter { .. }) {
+            let texts = if matches!(kind, PlotKind::Scatter { .. }) {
                 let fixed = Fixed {
                     min: cat.min,
                     max: cat.max,
@@ -950,7 +964,7 @@ impl Painter<'_> {
         overlap: f64,
     ) {
         let stacked = plot.grouping != ChartGrouping::Standard;
-        let n = if stacked { 1 } else { plot.series.len() };
+        let n = if stacked { 1 } else { plot.series.len().max(1) };
         let (gap, overlap) = (gap as f32 / 100.0, overlap as f32 / 100.0);
         /* One bar's width, as a share of the axis. */
         let bar = 1.0 / count as f32 / (n as f32 - (n - 1) as f32 * overlap + gap).max(0.01);
@@ -1208,9 +1222,9 @@ impl Painter<'_> {
     /* -------------------------- pie, doughnut -------------------------- */
 
     /// A pie, or the rings of a doughnut (the first series innermost).
-    fn round(&mut self, spec: &ChartSpec, area: Rect) {
+    /// `plot` has a series.
+    fn round(&mut self, spec: &ChartSpec, plot: &ChartPlot, area: Rect) {
         let u = self.u;
-        let plot = &spec.plots[0];
         let (first_slice, hole, rings) = match plot.kind {
             PlotKind::Pie { first_slice } => (first_slice, 0.0, &plot.series[..1]),
             PlotKind::Doughnut { first_slice, hole } => (first_slice, hole, &plot.series[..]),

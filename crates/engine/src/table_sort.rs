@@ -151,48 +151,50 @@ fn without_accent(c: char) -> char {
 ///   and by `.` where another mark follows (`1.234,56`): three digits stand
 ///   behind such a mark. Any other `.`, `٫` or `,` starts the decimals
 ///   (`2,5`).
-/// - It is negative behind a minus or inside parentheses. Both belong to a
-///   label instead when a word stands right before them (`INV-001`,
-///   `Item (2)`).
+/// - It is negative behind a minus or inside parentheses, unless a word
+///   stands right before them: that is a label (`INV-001`, `Item (2)`).
 pub(crate) fn first_number(text: &str) -> Option<f64> {
     let chars: Vec<char> = text.chars().collect();
     let is_digit = |i: usize| chars.get(i).is_some_and(|&c| digit(c).is_some());
+    let three = |mark: usize| (1..=3).all(|k| is_digit(mark + k)) && !is_digit(mark + 4);
     let first = (0..chars.len()).find(|&i| is_digit(i))?;
-    let start = first - usize::from(first > 0 && matches!(chars[first - 1], '.' | '٫'));
+    /* ".5", but not the point of "No.5". */
+    let pointed = first > 0
+        && matches!(chars[first - 1], '.' | '٫')
+        && !(first > 1 && chars[first - 2].is_alphabetic());
+    let start = first - usize::from(pointed);
     let mut number = String::new();
-    let (mut end, mut run, mut points_part, mut parted) = (start, 0, false, false);
+    let (mut end, mut run, mut points_part, mut decimals) = (start, 0, false, false);
     while end < chars.len() {
         let c = chars[end];
         if let Some(d) = digit(c) {
             number.push(char::from(b'0' + d as u8));
             run += 1;
-        } else if !is_digit(end + 1) {
+        } else if decimals || !is_digit(end + 1) {
             break;
         } else {
-            let three = (1..=3).all(|k| is_digit(end + k)) && !is_digit(end + 4);
-            let thousands = three && (1..=3).contains(&run) && number != "0";
-            let another = matches!(chars.get(end + 4), Some('.' | ',')) && is_digit(end + 5);
+            let thousands = three(end) && (1..=3).contains(&run) && number != "0";
+            let another = || match chars.get(end + 4) {
+                Some(',') => is_digit(end + 5),
+                Some('.') => three(end + 4),
+                _ => false,
+            };
             let parts = match c {
                 '٬' => true,
                 ',' => thousands && !points_part,
-                '.' => thousands && (points_part || another),
+                '.' => thousands && (points_part || another()),
                 '\u{A0}' | '\u{202F}' | '\'' | '\u{2019}' => thousands,
                 _ => false,
             };
-            if !parts {
-                if matches!(c, '.' | '٫' | ',') {
-                    number.push('.');
-                    end += 1;
-                    while let Some(d) = chars.get(end).and_then(|&c| digit(c)) {
-                        number.push(char::from(b'0' + d as u8));
-                        end += 1;
-                    }
-                }
+            if parts {
+                points_part |= c == '.';
+                run = 0;
+            } else if matches!(c, '.' | '٫' | ',') {
+                number.push('.');
+                decimals = true;
+            } else {
                 break;
             }
-            points_part |= c == '.';
-            parted = true;
-            run = 0;
         }
         end += 1;
     }
@@ -201,7 +203,8 @@ pub(crate) fn first_number(text: &str) -> Option<f64> {
     let negative = before.iter().rposition(|c| !beside(c)).is_some_and(|i| {
         let alone = before[..i].iter().all(beside);
         match before[i] {
-            '(' => (alone || parted) && chars[end..].contains(&')'),
+            '(' => alone && chars[end..].contains(&')'),
+            /* "Balance -5" is one too, "Room - 5" is not. */
             '-' | '\u{2212}' => alone || (i + 1 == start && beside(&before[i - 1])),
             _ => false,
         }
@@ -234,9 +237,9 @@ const NO_YEAR: i32 = i32::MIN;
 /// two digits is in 1930–2029, as in Word; a date without one
 /// (`5 February`) has [`NO_YEAR`].
 pub(crate) fn read_date(text: &str) -> Option<(i32, u32, u32)> {
+    /* Each with its number of digits. */
     let mut numbers: Vec<(u32, usize)> = Vec::new();
-    let mut month: Option<(u32, usize)> = None;
-    let mut order = 0;
+    let mut month: Option<u32> = None;
     let mut word = String::new();
     let mut last_word = String::new();
     let mut number: Option<(u32, usize)> = None;
@@ -246,17 +249,14 @@ pub(crate) fn read_date(text: &str) -> Option<(i32, u32, u32)> {
             number = Some((n.saturating_mul(10).saturating_add(d), len + 1));
             continue;
         }
-        if let Some((n, len)) = number.take() {
-            numbers.push((n, len));
-            order += 1;
-        }
-        /* A vowel mark belongs to its word. */
-        if c.is_alphabetic() || (!word.is_empty() && collation_key(c.encode_utf8(&mut [0; 4])).is_empty()) {
+        numbers.extend(number.take());
+        if c.is_alphabetic() {
             word.push(c);
         } else if !word.is_empty() {
-            let named =
-                month_named(&format!("{last_word} {word}")).or_else(|| month_named(&word));
-            month = month.or(named.map(|m| (m, order)));
+            /* Some names are two words (تشرين الأول). */
+            month = month
+                .or_else(|| month_named(&format!("{last_word} {word}")))
+                .or_else(|| month_named(&word));
             last_word = std::mem::take(&mut word);
         }
     }
@@ -269,10 +269,10 @@ pub(crate) fn read_date(text: &str) -> Option<(i32, u32, u32)> {
         })
     };
     let (y, m, d) = match (month, numbers.as_slice()) {
-        (Some((m, _)), &[a, b, ..]) if a.1 >= 3 => (year(a)?, m, b.0),
-        (Some((m, _)), &[d, y, ..]) => (year(y)?, m, d.0),
-        (Some((m, _)), &[y]) if y.1 >= 3 => (year(y)?, m, 1),
-        (Some((m, _)), &[d]) => (NO_YEAR, m, d.0),
+        (Some(m), &[a, b, ..]) if a.1 >= 3 => (year(a)?, m, b.0),
+        (Some(m), &[d, y, ..]) => (year(y)?, m, d.0),
+        (Some(m), &[y]) if y.1 >= 3 => (year(y)?, m, 1),
+        (Some(m), &[d]) => (NO_YEAR, m, d.0),
         (None, &[a, b, c, ..]) if a.1 >= 3 => (year(a)?, b.0, c.0),
         (None, &[a, b, c, ..]) if b.0 > 12 => (year(c)?, a.0, b.0),
         (None, &[a, b, c, ..]) => (year(c)?, b.0, a.0),
@@ -296,9 +296,9 @@ fn month_named(word: &str) -> Option<u32> {
         &["يوليو", "تموز"],
         &["اغسطس", "اب"],
         &["سبتمبر", "ايلول"],
-        &["اكتوبر"],
-        &["نوفمبر"],
-        &["ديسمبر"],
+        &["اكتوبر", "تشرين الاول"],
+        &["نوفمبر", "تشرين الثاني"],
+        &["ديسمبر", "كانون الاول"],
     ];
     let key = collation_key(word);
     let english = |m: &&str| key.starts_with(*m) && key.is_ascii();
@@ -310,7 +310,8 @@ fn month_named(word: &str) -> Option<u32> {
     Some(at as u32 + 1)
 }
 
-/// The text of the cell over grid column `col` of row `row`.
+/// The text of the cell over grid column `col` of row `row`, without what is
+/// tracked as deleted.
 fn cell_text(table: &Table, row: usize, col: u32) -> String {
     let Some(cell) = table
         .cell_at_grid(row as u32, col)
@@ -323,7 +324,9 @@ fn cell_text(table: &Table, row: usize, col: u32) -> String {
         if !out.is_empty() {
             out.push(' ');
         }
-        out.push_str(&p.text);
+        for (lo, hi) in p.live_ranges(0, p.text.len() as u32) {
+            out.push_str(p.text.get(lo as usize..hi as usize).unwrap_or(""));
+        }
     }
     out
 }

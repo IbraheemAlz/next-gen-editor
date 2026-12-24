@@ -427,6 +427,9 @@ pub struct Paginator<'r> {
     /// Issue #927 — the numbering a continuous section brings, from the page
     /// after the one it shares ([`Self::continue_page_numbering`]).
     next_page_num: Option<engine::PageNumType>,
+    /// Issue #927 — the number the last flushed page has for the pages
+    /// behind it: its own, or the restart of a continuous section on it.
+    number_in_front: u32,
     /// Issue #43 / #77 — the field-evaluation environment (render
     /// date + clock, document name, author) every non-page field kind
     /// resolves against; the page context is filled per flush. All
@@ -512,6 +515,7 @@ impl<'r> Paginator<'r> {
             doc_page_offset: 0,
             numbered_from: 0,
             next_page_num: None,
+            number_in_front: 0,
             field_env: engine::FieldEnv::default(),
             fields_frozen: false,
             watchdog: Watchdog::default(),
@@ -3443,7 +3447,9 @@ impl<'r> Paginator<'r> {
             }
         }
         self.pages.push(page);
+        self.number_in_front = page_number;
         if let Some(next) = self.next_page_num.take() {
+            self.number_in_front = next.start.unwrap_or(page_number);
             self.take_page_numbering(next, self.pages.len() - 1);
         }
 
@@ -3479,9 +3485,16 @@ impl<'r> Paginator<'r> {
     /// Issue #141 — the notes are taken AFTER the final flushes: the last
     /// page's float clamp, and the continuation drain's own
     /// `FootnoteOverflow` / `PageCap`, are recorded while finishing.
-    pub fn finish_with_notes(mut self) -> (Vec<PageBox>, Vec<LayoutDegradation>) {
+    pub fn finish_with_notes(self) -> (Vec<PageBox>, Vec<LayoutDegradation>) {
+        let (pages, notes, _) = self.finish_counted();
+        (pages, notes)
+    }
+
+    /// [`Self::finish_with_notes`] plus the number a section that starts on
+    /// the next page and restarts nothing goes on from.
+    pub fn finish_counted(mut self) -> (Vec<PageBox>, Vec<LayoutDegradation>, u32) {
         let pages = self.finish_pages();
-        (pages, self.watchdog.take_notes())
+        (pages, self.watchdog.take_notes(), self.number_in_front)
     }
 
     /// Finalize — drain the in-progress page and return every page emitted.

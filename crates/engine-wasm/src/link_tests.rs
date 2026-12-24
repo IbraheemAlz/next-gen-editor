@@ -420,6 +420,71 @@ fn an_unsafe_or_missing_address_is_refused_and_changes_nothing() {
     assert_eq!((e.undo.depth(), e.mutation_seq), before);
 }
 
+/// A link to a bookmark has the name the bookmark has, however it was typed:
+/// other readers of the file compare names exactly.
+#[test]
+fn a_link_to_a_bookmark_takes_its_spelling() {
+    let marked = concat!(
+        r#"<w:p><w:bookmarkStart w:id="3" w:name="Budget"/>"#,
+        r#"<w:r><w:t>Costs</w:t></w:r><w:bookmarkEnd w:id="3"/></w:p>"#,
+    );
+    let mut e = open(docx(&format!("{marked}{LINKED}")));
+    select(&mut e, 1, 0, 3);
+    let name = "BUDGET".to_string();
+    let place = LinkAddress::Place {
+        place: DocumentPlace::Bookmark { name },
+    };
+    let evt = set_link(&mut e, Some(place), None);
+    assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
+    let made = &links(&para(&e, 1))[0];
+    assert_eq!(*made, ("See".to_string(), "#Budget".to_string()));
+}
+
+/// TEMPORARY probe of review finding links.md L5: writes what a save holds,
+/// asserts nothing. To be removed.
+#[test]
+fn l5_probe() {
+    use std::io::Read;
+    let header = format!(
+        r#"<w:hdr xmlns:w="{W}" xmlns:r="{R}"><w:p><w:hyperlink r:id="rId1"><w:r><w:t>the site</w:t></w:r></w:hyperlink></w:p></w:hdr>"#
+    );
+    let rels = format!(
+        r#"<Relationships xmlns="{REL}"><Relationship Id="rId1" Type="{R}/hyperlink" Target="https://a.example/" TargetMode="External"/></Relationships>"#
+    );
+    let two = r#"<w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="rId20"/></w:sectPr></w:pPr><w:r><w:t>One</w:t></w:r></w:p><w:p><w:r><w:t>Two</w:t></w:r></w:p>"#;
+    let enter = || Command::EnterHeaderFooter {
+        page: 1,
+        area: bridge::HeaderFooterArea::Header,
+        slot: None,
+    };
+    let part = ("header1.xml", "header", "header", &*header, &*rels);
+    let mut e = open(docx_with(two, &[part]));
+    let mut out = String::new();
+    out += &format!("enter: {:?}\n", apply(&mut e, enter()));
+    out += &format!("links inherited: {:?}\n", links(&edited(&e, 0)));
+    apply(&mut e, Command::SetHeaderFooterLink { linked: false });
+    out += &format!("links forked: {:?}\n", links(&edited(&e, 0)));
+    let Event::DocumentSaved { bytes, .. } = apply(&mut e, Command::SaveDocx) else {
+        panic!("SaveDocx");
+    };
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).expect("zip");
+    for i in 0..z.len() {
+        let mut f = z.by_index(i).expect("entry");
+        let mut xml = String::new();
+        let name = f.name().to_string();
+        if name.contains("header") && f.read_to_string(&mut xml).is_ok() {
+            out += &format!("{name}: {xml}\n");
+        } else {
+            out += &format!("{name}\n");
+        }
+    }
+    let mut again = open(bytes);
+    apply(&mut again, enter());
+    out += &format!("links reopened: {:?}\n", links(&edited(&again, 0)));
+    let to = "/tmp/claude-1000/s/964833777813/scratchpad/links/l5.txt";
+    let _ = std::fs::write(to, out);
+}
+
 /// Every story: a link is made, read back, changed and removed where the caret
 /// is, and the caret can be sent back to a place in the body.
 #[test]

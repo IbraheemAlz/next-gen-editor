@@ -5,6 +5,7 @@ import {
     caretAtEdge,
     isModifierOnly,
     isTextKey,
+    leavesPicture,
     pictureHittable,
     pictureSelection,
     planImageKey,
@@ -28,6 +29,46 @@ const key = (k: string, mods: Partial<KeyInfo> = {}): KeyInfo => ({
 
 const LTR = { rtl: false };
 const RTL = { rtl: true };
+
+describe('leavesPicture', () => {
+    const path = (idx: number) => ({ steps: [{ kind: 'BLOCK' as const, idx }] });
+    const range = (idx: number, from: number, to = from) => ({
+        start: { path: path(idx), offset: from },
+        end: { path: path(idx), offset: to },
+    });
+    const img = { path: path(4), at: 7 };
+    const before = range(0, 5);
+    const answered = (cmd: Command, to = before, type = 'SELECTION_CHANGED'): boolean =>
+        leavesPicture(cmd, { type, range: to } as unknown as Event, img, before);
+
+    it('going to a page, a place or a match does, also where the caret is already', () => {
+        const page: Command = { type: 'GO_TO_PAGE', page: 3 };
+        expect(answered(page, range(9, 0))).toBe(true);
+        expect(answered(page)).toBe(true);
+        expect(answered({ type: 'GO_TO_PLACE', place: { type: 'HEADING', path: path(2) } })).toBe(true);
+        expect(answered(page, before, 'ERROR'), 'there is no such page').toBe(false);
+    });
+
+    it('a comment that is selected does; its own selection and a key that left it do not', () => {
+        const comment = range(1, 2, 8);
+        const select = (r: typeof comment): Command => ({
+            type: 'SET_SELECTION',
+            range: r,
+            caret: r.end,
+        });
+        expect(answered(select(comment), comment)).toBe(true);
+        expect(answered(select(range(1, 7, 10))), 'the same bytes elsewhere').toBe(true);
+        expect(answered(pictureSelection(img))).toBe(false);
+        expect(answered(caretAtEdge({ path: path(2), at: 1 }, 'after'))).toBe(false);
+    });
+
+    it('an undone step elsewhere does; one that moves no caret was its own', () => {
+        expect(answered({ type: 'UNDO' }, range(2, 1))).toBe(true);
+        expect(answered({ type: 'REDO' }, range(2, 1))).toBe(true);
+        expect(answered({ type: 'UNDO' })).toBe(false);
+        expect(answered({ type: 'REQUEST_STATS' })).toBe(false);
+    });
+});
 
 describe('planImageKey (#554)', () => {
     it('Delete and Backspace remove the picture', () => {

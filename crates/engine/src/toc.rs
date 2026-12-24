@@ -37,7 +37,7 @@
 use crate::{
     Block, BlockPath, DocumentTree, Field, FieldSpan, HiddenText, Hyperlink, Indent, LogicalPos,
     ParaProperties, Paragraph, PathStep, Spacing, TabKind, TabLeader, TabStop, TocSwitches,
-    TypedField,
+    TypedField, VisibleText,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -177,12 +177,13 @@ impl<'d> HeadingLevels<'d> {
 }
 
 /// Fold a heading paragraph's text into entry text (tabs, breaks and
-/// form feeds become spaces, object sentinels vanish, edges trimmed) —
-/// the TOC entry text, and (issue #360) the PDF outline entry title.
+/// form feeds become spaces, a symbol or a formula reads as its text, the
+/// other objects vanish, edges trimmed) — the TOC entry text, and (issue
+/// #360) the PDF outline entry title.
 /// Issue #857 — the text a reader sees: a table of contents never prints
 /// what its heading hides.
 pub fn entry_text(p: &Paragraph, hidden: &HiddenText<'_>) -> String {
-    entry_text_of(&hidden.visible(p).text)
+    entry_text_of(p, &hidden.visible(p), 0)
 }
 
 /// [`entry_text`] of the paragraph `p` at `path` of `doc`, the tree `hidden`
@@ -193,11 +194,13 @@ pub(crate) fn entry_text_at(
     p: &Paragraph,
     hidden: &HiddenText<'_>,
 ) -> String {
-    entry_text_of(&hidden.visible_at(doc, path, p).text)
+    entry_text_of(p, &hidden.visible_at(doc, path, p), 0)
 }
 
-/// [`entry_text`] over a slice of a paragraph's text.
-fn entry_text_of(text: &str) -> String {
+/// [`entry_text`] of `p` as `shown` shows it, from the visible byte `from`.
+fn entry_text_of(p: &Paragraph, shown: &VisibleText<'_>, from: u32) -> String {
+    let p = shown.paragraph(p);
+    let text = p.displayed_slice_with_symbols(from as usize, p.text.len(), false);
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
         match ch {
@@ -381,8 +384,8 @@ impl DocumentTree {
                 continue;
             };
             let shown = hidden.visible(p);
-            let from = shown.to_visible(p.snap_offset(from)) as usize;
-            let text = entry_text_of(shown.text.get(from..).unwrap_or(""));
+            let from = shown.to_visible(p.snap_offset(from));
+            let text = entry_text_of(p, &shown, from);
             if text.is_empty() {
                 continue;
             }

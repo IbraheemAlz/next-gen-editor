@@ -55,6 +55,7 @@ import type {
     Event,
     HeaderFooterArea,
     LogicalPos,
+    LogicalRange,
     MoveDirection,
     TextBoxHop,
 } from '../engine/types';
@@ -363,6 +364,44 @@ export function pictureSelection(img: Pick<KeyedImage, 'path' | 'at'>): Command 
     const start: LogicalPos = { path: img.path, offset: img.at };
     const end: LogicalPos = { path: img.path, offset: img.at + SENTINEL_LEN };
     return { type: 'SET_SELECTION', range: { start, end }, caret: end };
+}
+
+const pathKey = (path: BlockPath): string =>
+    path.steps.map((s) => (s.kind === 'BLOCK' ? `${s.idx}` : `${s.row}:${s.col}`)).join('/');
+
+/** Whether the reply to `cmd` took the caret away from the selected picture,
+ *  so its object selection is over: the page, place or match the user went
+ *  to, a comment's text, a step undone somewhere else. A picture left
+ *  selected hides that caret and takes the next key. Its own selection (copy,
+ *  the link dialog, the formatting keys) keeps it, and so does undoing what
+ *  was done to it, which moves no caret (`before`: the selection until now). */
+export function leavesPicture(
+    cmd: Command,
+    evt: Event,
+    img: Pick<KeyedImage, 'path' | 'at'>,
+    before: LogicalRange,
+): boolean {
+    if (evt.type !== 'SELECTION_CHANGED') return false;
+    switch (cmd.type) {
+        case 'GO_TO_MATCH':
+        case 'GO_TO_PAGE':
+        case 'GO_TO_PLACE':
+            return true;
+        case 'SET_SELECTION': {
+            const { start, end } = cmd.range;
+            const is = (pos: LogicalPos, offset: number): boolean =>
+                pos.offset === offset && pathKey(pos.path) === pathKey(img.path);
+            /* A caret is a key's own way out of a picture (`caretAtEdge`); it
+               can be answered after the next picture was clicked. */
+            const caret = JSON.stringify(start) === JSON.stringify(end);
+            return !caret && !(is(start, img.at) && is(end, img.at + SENTINEL_LEN));
+        }
+        case 'UNDO':
+        case 'REDO':
+            return JSON.stringify(evt.range) !== JSON.stringify(before);
+        default:
+            return false;
+    }
 }
 
 /** Whether the engine's reply to `pictureSelection(img)` selected exactly

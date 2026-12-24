@@ -15,6 +15,11 @@ use text_pipeline::{FontStack, KernCorner, is_complex_script};
 /// everything below it, so an endless pile would take for ever.
 const MAX_TYPED_ACCENTS: usize = 8;
 
+/// An accent typed behind its letter.
+fn is_typed_accent(c: char) -> bool {
+    matches!(c, '\u{300}'..='\u{36F}' | '\u{20D0}'..='\u{20FF}')
+}
+
 /// A box under construction: its left edge on `x = 0`, its baseline on
 /// `y = 0`, `y` growing down.
 #[derive(Debug, Clone, Default)]
@@ -143,11 +148,14 @@ impl Style {
 }
 
 /// One thing in a row.
+#[derive(Default)]
 struct Atom {
     piece: Piece,
     /// `None`: a typed space, which is no neighbour to anyone.
     class: Option<(Class, Class)>,
     mark: Option<Mark>,
+    /// The accents typed over it, in this run and the ones behind it.
+    accents: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -279,7 +287,7 @@ impl<'a> Setter<'a> {
                     atoms.push(Atom {
                         class: Some((piece.left, piece.right)),
                         piece,
-                        mark: None,
+                        ..Atom::default()
                     });
                 }
             }
@@ -302,9 +310,8 @@ impl<'a> Setter<'a> {
             ..self.look(format, style)
         };
         let mark = |mark| Atom {
-            piece: Piece::default(),
-            class: None,
             mark: Some(mark),
+            ..Atom::default()
         };
         if run.align_here {
             atoms.push(mark(Mark::Align));
@@ -320,7 +327,7 @@ impl<'a> Setter<'a> {
             atoms.push(Atom {
                 piece,
                 class: Some((Class::Ord, Class::Ord)),
-                mark: None,
+                ..Atom::default()
             });
             return;
         }
@@ -329,10 +336,17 @@ impl<'a> Setter<'a> {
             true => !run.italic && run.alphabet == MathAlphabet::Roman,
             false => is_complex_script(c) || c.is_alphabetic() && !run.italic,
         };
+        let is_digit = |c: char| matches!(c, '0'..='9' | '٠'..='٩' | '۰'..='۹');
         let mut rest = run.text.as_str();
-        let mut accents = 0;
         while let Some(c) = rest.chars().next() {
-            let word = rest.find(|c| !in_word(c)).unwrap_or(rest.len());
+            let mut word = rest.find(|c| !in_word(c)).unwrap_or(rest.len());
+            /* An accent belongs to the letter in front of it, not to the word. */
+            if rest[word..].starts_with(is_typed_accent)
+                && let Some(last) = rest[..word].chars().next_back()
+                && !is_complex_script(last)
+            {
+                word -= last.len_utf8();
+            }
             if word > c.len_utf8() || (word > 0 && !is_symbol_letter(c)) {
                 let (word, after) = rest.split_at(word);
                 rest = after;
@@ -340,10 +354,11 @@ impl<'a> Setter<'a> {
                 atoms.push(Atom {
                     piece,
                     class: Some((Class::Ord, Class::Ord)),
-                    mark: None,
+                    ..Atom::default()
                 });
                 continue;
             }
+            let before = &run.text[..run.text.len() - rest.len()];
             rest = &rest[c.len_utf8()..];
             match (c, marks) {
                 ('&', Marks::Align | Marks::AlignAndNumber) => {
@@ -368,30 +383,30 @@ impl<'a> Setter<'a> {
                         width,
                         ..Piece::default()
                     },
-                    class: None,
-                    mark: None,
+                    ..Atom::default()
                 });
                 continue;
             }
-            let class = match run.literal {
+            /* The comma of "1,000" is part of the number. */
+            let in_number = c == ',' && before.ends_with(is_digit) && rest.starts_with(is_digit);
+            let class = match run.literal || in_number {
                 true => Class::Ord,
                 false => class_of(super::atoms::drawn(c)),
             };
-            /* An accent typed behind its letter stands over it. */
-            let accent = matches!(c, '\u{300}'..='\u{36F}' | '\u{20D0}'..='\u{20FF}');
-            accents = if accent { accents + 1 } else { 0 };
-            if accent
-                && accents <= MAX_TYPED_ACCENTS
+            if is_typed_accent(c)
                 && let Some(last) = atoms.last_mut()
+                && last.mark.is_none()
+                && last.accents < MAX_TYPED_ACCENTS
             {
                 let base = std::mem::take(&mut last.piece);
                 last.piece = self.accented(base, Some(c), &look);
+                last.accents += 1;
                 continue;
             }
             atoms.push(Atom {
                 piece: self.faces.char(c, &look),
                 class: Some((class, class)),
-                mark: None,
+                ..Atom::default()
             });
         }
     }

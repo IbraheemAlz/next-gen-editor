@@ -17,6 +17,13 @@ import {
     type BridgeBorderStyle,
     type BridgeCellBorders,
 } from '@nge/core';
+import {
+    DEFAULT_BORDER_EIGHTH_PT,
+    MAX_BORDER_EIGHTH_PT,
+    MIN_BORDER_EIGHTH_PT,
+    penWidth,
+} from './borderPen';
+import { NumberField } from './NumberField';
 import { fromHex } from './pagePalette';
 import './BorderEditor.css';
 
@@ -26,12 +33,6 @@ const BORDER_STYLES: BridgeBorderStyle[] = [
     'Dotted',
     'Dashed',
 ];
-
-/* Issue #503 — Word draws a line from 1/4 pt to 6 pt (`w:sz` 2..=48
-   eighths of a point); the engine refuses a drawn stroke outside it
-   (`OutOfRange`, `engine::border_bounds`). */
-const MIN_BORDER_EIGHTH_PT = 2;
-const MAX_BORDER_EIGHTH_PT = 48;
 
 type Edge = 'top' | 'right' | 'bottom' | 'left';
 const EDGES: Edge[] = ['top', 'right', 'bottom', 'left'];
@@ -48,12 +49,13 @@ export const BorderEditor: Component<BorderEditorProps> = (props) => {
        stored per-edge strokes so different edges can carry different
        styles (pick pen → click top; change pen → click bottom). */
     const [penStyle, setPenStyle] = createSignal<BridgeBorderStyle>('Single');
-    const [penWidthEighth, setPenWidthEighth] = createSignal(4); // 0.5pt
+    /** As typed; `penWidth` is what it draws. */
+    const [penWidthEighth, setPenWidthEighth] = createSignal(DEFAULT_BORDER_EIGHTH_PT);
     const [penColorHex, setPenColorHex] = createSignal('#000000');
 
     const pen = (): BridgeBorderStroke => ({
         style: penStyle(),
-        size_eighth_pt: penWidthEighth(),
+        size_eighth_pt: penWidth(penWidthEighth()),
         color: fromHex(penColorHex()),
     });
 
@@ -127,29 +129,19 @@ export const BorderEditor: Component<BorderEditorProps> = (props) => {
                         Width
                     </label>
                     <div class="nge-form__inline">
-                        <input
+                        <NumberField
                             id={`${props.idPrefix}-border-width`}
                             class="nge-form__input"
-                            type="number"
                             min={MIN_BORDER_EIGHTH_PT}
                             max={MAX_BORDER_EIGHTH_PT}
                             step={1}
                             value={penWidthEighth()}
-                            onInput={(e) =>
-                                setPenWidthEighth(
-                                    Math.min(
-                                        MAX_BORDER_EIGHTH_PT,
-                                        Math.max(
-                                            MIN_BORDER_EIGHTH_PT,
-                                            parseInt(e.currentTarget.value, 10) || 4,
-                                        ),
-                                    ),
-                                )
-                            }
+                            onNumber={setPenWidthEighth}
+                            onLeave={() => setPenWidthEighth(penWidth)}
                             style={{ width: '72px' }}
                         />
                         <span class="nge-form__hint">
-                            ⅛ pt — {(penWidthEighth() / 8).toFixed(2)} pt
+                            ⅛ pt — {(penWidth(penWidthEighth()) / 8).toFixed(2)} pt
                         </span>
                     </div>
                 </div>

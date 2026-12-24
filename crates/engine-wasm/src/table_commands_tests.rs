@@ -269,6 +269,46 @@ fn a_table_inserted_in_a_header_has_lines_and_is_saved_with_them() {
     assert!(of_header(&saved(&e)));
 }
 
+/// Issue #809 — a table in a header has the width of the header, not of a
+/// default A4 page: when it is inserted, and when a command measures it.
+/// (A table as wide as a landscape page lost a third of its width to "Fixed
+/// column width".)
+#[test]
+fn a_header_table_is_as_wide_as_its_landscape_page() {
+    let mut doc = DocumentTree::from_text("body");
+    let page = &mut doc.body_section.geometry;
+    (page.width, page.height) = (page.height, page.width);
+    let room = (page.content_width() * 20.0) as i32;
+    let mut e = decor_engine(&format_docx::save_docx(&doc).expect("save"));
+    enter_header(&mut e);
+    run(&mut e, Command::InsertTableAtCaret { rows: 1, cols: 3 });
+    let width = |e: &Engine| {
+        first_table(e.undo.current().headers.values().flatten())
+            .grid
+            .iter()
+            .sum::<i32>()
+    };
+    assert!((width(&e) - room).abs() <= 1, "{} of {room}", width(&e));
+    for mode in [bridge::TableAutoFit::Window, bridge::TableAutoFit::Fixed] {
+        let table_path = report(&mut e).table_path;
+        let before = depth(&e);
+        run(
+            &mut e,
+            Command::AutoFitTable {
+                table_path,
+                mode,
+                measured: Vec::new(),
+            },
+        );
+        assert_eq!(depth(&e), before + 1, "{mode:?}");
+        assert!(
+            (width(&e) - room).abs() <= 3,
+            "{mode:?}: {} of {room}",
+            width(&e)
+        );
+    }
+}
+
 #[test]
 fn a_header_table_brings_its_style_into_the_document() {
     let mut e = engine(["a", "b", "c"]);
@@ -449,6 +489,27 @@ fn distributed_columns_and_rows_look_even_and_replay_the_same() {
                 .all(|(a, b)| a.props == b.props)
         );
     }
+}
+
+/// `<w:trHeight>` counts a row without its top border: measured with it, the
+/// rows grew by the border on every press.
+#[test]
+fn distributing_even_rows_again_changes_nothing() {
+    let mut e = engine(["a", "b", "c"]);
+    let distribute = Command::DistributeTable {
+        table_path: path(),
+        axis: bridge::TableAxis::Rows,
+        from: 0,
+        to: 2,
+        measured: Vec::new(),
+    };
+    let shown = report(&mut e).row_height_shown_pt;
+    let before = depth(&e);
+    run(&mut e, distribute.clone());
+    assert_eq!(depth(&e), before + 1);
+    assert_eq!(report(&mut e).row_height_shown_pt, shown, "as high as ever");
+    run(&mut e, distribute);
+    assert_eq!(depth(&e), before + 1, "even rows are even");
 }
 
 #[test]

@@ -208,7 +208,7 @@ impl Paragraph {
 
     /// The parts of `[lo, hi)` that are not tracked as deleted (or moved
     /// away).
-    fn live_ranges(&self, lo: u32, hi: u32) -> Vec<(u32, u32)> {
+    pub(crate) fn live_ranges(&self, lo: u32, hi: u32) -> Vec<(u32, u32)> {
         let dead = union(
             self.revisions
                 .iter()
@@ -625,7 +625,7 @@ impl DocumentTree {
     fn rewrite_link(&self, r: Rewrite<'_>, review: Option<ReviewStamp<'_>>) -> Option<(Self, u32)> {
         let para = self.paragraph_at_path(r.path)?;
         if let Some(stamp) = review
-            && self.display_text(r.path, r.lo, r.hi).is_some()
+            && para.display_text(r.lo, r.hi).is_some()
         {
             return Some(self.replace_link_tracked(para, &r, stamp));
         }

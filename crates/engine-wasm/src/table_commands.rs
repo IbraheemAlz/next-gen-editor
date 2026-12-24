@@ -356,7 +356,10 @@ impl Engine {
     }
 
     /// The row heights and column widths the table at `path` is laid out
-    /// with, in twips; `None` without a layout (a crash-recovery replay).
+    /// with, in twips; `None` without a layout (a crash-recovery replay). A
+    /// row is as high as its `<w:trHeight>` would say (issue #875): an
+    /// exact one with its top border, any other without it, the last one
+    /// without the line that closes the table.
     pub(crate) fn measure_table(
         &self,
         doc: &DocumentTree,
@@ -388,8 +391,12 @@ impl Engine {
             &mut self.layout_cache.borrow_mut(),
         );
         let twips = |px: f32| (px / scale * 20.0).round() as i32;
+        let height = |r: &TableRowBox| {
+            let above = if r.exact_height { 0.0 } else { r.border_above };
+            twips(r.size.height - r.closing() - above)
+        };
         Some((
-            laid.rows.iter().map(|r| twips(r.size.height)).collect(),
+            laid.rows.iter().map(height).collect(),
             laid.columns.iter().map(|&w| twips(w)).collect(),
         ))
     }

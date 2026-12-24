@@ -272,6 +272,54 @@ fn word_list_marker_spans_without_the_conditional_are_dropped_too() {
     ));
 }
 
+/// A linked picture stays one: alone in its link (a logo on a web page), and
+/// in the middle of the link's text, which is still ONE link.
+#[test]
+fn a_link_keeps_the_picture_in_it() {
+    let pasted = |text: &str, link: (u32, u32)| {
+        let at = text.find('\u{FFFC}').expect("a picture") as u32;
+        let copied = Paragraph {
+            text: text.into(),
+            inline_objects: vec![crate::InlineObject {
+                at,
+                kind: crate::InlineKind::Image {
+                    rel_id: "rId5".into(),
+                    width_emu: 914_400,
+                    height_emu: 457_200,
+                    media_key: None,
+                    framing: Default::default(),
+                },
+                anchor: None,
+                source_xml: None,
+                drawing: None,
+            }],
+            hyperlinks: vec![crate::Hyperlink {
+                start: link.0,
+                end: link.1,
+                target: "https://a.example/".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let html = crate::html::to_html_blocks(&[Block::Paragraph(copied)]);
+        let back = crate::html::from_html_blocks(&html);
+        let p = back[0].as_paragraph().expect("a paragraph");
+        assert_eq!(p.text, text, "{html}");
+        assert_eq!(p.inline_objects.len(), 1, "{html}");
+        let links = p.links();
+        links
+            .iter()
+            .map(|l| (l.start, l.end, l.address.clone()))
+            .collect::<Vec<_>>()
+    };
+    let to = "https://a.example/".to_string();
+    assert_eq!(pasted("a\u{FFFC}b", (1, 4)), [(1, 4, to.clone())]);
+    assert_eq!(pasted("see \u{FFFC} here", (0, 12)), [(0, 12, to)]);
+    let unsafe_link = "<p><a href=\"javascript:x\"><img data-rel-id=\"rId5\"></a></p>";
+    let p = &from_html(unsafe_link)[0];
+    assert_eq!((p.inline_objects.len(), p.hyperlinks.len()), (1, 0));
+}
+
 #[test]
 fn other_conditionals_keep_their_content() {
     /* `<![if !vml]>` holds Word's fallback `<img>` for a picture: content. */

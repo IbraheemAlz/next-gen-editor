@@ -279,7 +279,10 @@ impl DocumentTree {
     /// its insets, as it is laid out.
     fn story_page(&self, at: &StoryRef) -> PageGeometry {
         let named = |refs: &HeaderFooterRefs, rid: &String| {
-            [&refs.first, &refs.default, &refs.even].contains(&&Some(rid.clone()))
+            [&refs.first, &refs.default, &refs.even]
+                .into_iter()
+                .flatten()
+                .any(|r| r == rid)
         };
         let section = match &at.root {
             StoryRoot::Header(rid) => self.section_props().find(|s| named(&s.header_refs, rid)),

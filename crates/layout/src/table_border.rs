@@ -27,8 +27,8 @@
 //! # Lines
 //!
 //! [`table_border_pieces`] paints the whole grid at once, because the lines
-//! cross: both cells beside a line name a stroke and the thicker one is
-//! drawn, once. A horizontal line owns every junction and runs from the
+//! cross: both cells beside a line name a stroke and one of them is drawn,
+//! once (`outranks`). A horizontal line owns every junction and runs from the
 //! outer edge of the first vertical line to the outer edge of the last one;
 //! the vertical lines fill the space between. Of a compound border, the
 //! line nearest to a cell closes a rectangle around that cell, the first
@@ -39,6 +39,7 @@
 use crate::border_paint::{BorderPiece, BorderUnits, Profile, border_thickness};
 use crate::boxes::{Point, TableBox, TableRowBox};
 use engine::{BorderStroke, VMergeRole};
+use std::cmp::Ordering;
 
 /// The room `edge` takes across itself, in layout units at `scale` units
 /// per point: nothing for no border and for `none`.
@@ -52,6 +53,23 @@ pub fn border_room(edge: &Option<BorderStroke>, scale: f32) -> f32 {
 /// the half of the `line` that stands inside the cell when that is more.
 pub fn cell_inset(margin: f32, line: f32) -> f32 {
     margin.max(line / 2.0)
+}
+
+/// Whether `new` is drawn on a line that `old`, the stroke of an earlier
+/// cell in reading order, is named for as well (ECMA-376 17.4.66): the
+/// thicker one, then the darker one, then the earlier one. Measured without
+/// the painter's minimum line, or a thin line would win on the screen and
+/// lose in the PDF.
+fn outranks(new: &BorderStroke, old: &BorderStroke) -> bool {
+    let thick = |s| border_thickness(s, BorderUnits::layout(1.0));
+    let light = |s: &BorderStroke| {
+        let [r, g, b, _] = s.color.unwrap_or([0, 0, 0, 255]).map(u32::from);
+        r + b + 2 * g
+    };
+    match thick(new).total_cmp(&thick(old)) {
+        Ordering::Equal => light(new) < light(old),
+        o => o == Ordering::Greater,
+    }
 }
 
 impl TableRowBox {
@@ -239,13 +257,11 @@ impl<'a> Grid<'a> {
             xs,
             ys,
         };
-        /* The stroke of a line two cells share: the thicker one, the later
-        cell's between equals. */
         let put = |slot: &mut Option<(&'a BorderStroke, Profile)>,
                    edge: &'a Option<BorderStroke>| {
             if let Some(s) = edge
                 && let Some(p) = Profile::new(s, units)
-                && slot.as_ref().is_none_or(|(_, old)| p.total >= old.total)
+                && slot.as_ref().is_none_or(|(old, _)| outranks(s, old))
             {
                 *slot = Some((s, p));
             }

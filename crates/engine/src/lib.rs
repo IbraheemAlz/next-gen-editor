@@ -339,6 +339,7 @@ pub mod drawing;
 pub use date_language::{ArabicMonths, DateLanguage};
 pub mod horizontal_line;
 pub mod html;
+mod html_hidden;
 /// Issues #970 / #993 — a list across the HTML clipboard.
 mod html_list;
 /// Issue #858 — a formula across the HTML clipboard.
@@ -1492,8 +1493,9 @@ pub struct DocumentSettings {
     /// Issue #879 — `<w:compatSetting w:name="compatibilityMode">`
     /// ([MS-DOCX] 2.4.1): the Word version whose layout the document asks
     /// for (15 = Word 2013 and later). `None` = the element is absent. Read
-    /// it through [`Self::compatibility_mode`]. Read-only ingest; absent
-    /// from snapshots while unset.
+    /// it through [`Self::compatibility_mode`]. What a file says stays; a
+    /// document made here asks for 15 (issue #1001). Absent from snapshots
+    /// while unset.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compatibility_mode: Option<u32>,
 }
@@ -10990,8 +10992,8 @@ impl DocumentTree {
     }
 
     /// [`Self::toggle_list_on_range`] that reports what it did: the new
-    /// tree, `None` when every targeted paragraph already is level-0 item
-    /// of the chosen list (issue #690 — the command then changes nothing
+    /// tree, `None` when every targeted paragraph already is an item of
+    /// the chosen list (issue #690 — the command then changes nothing
     /// and must not take an undo step), and the list it bound the range
     /// to (`None` when the range addresses no paragraph). `join` binds
     /// the range to that list instead of choosing one (when it is a
@@ -11020,7 +11022,6 @@ impl DocumentTree {
             .filter(|n| self.numbering.list_kind_of(*n) == Some(kind))
             .or_else(|| self.list_to_join(&paths, kind))
             .unwrap_or_else(|| Arc::make_mut(&mut next_numbering).start_new_list(kind));
-        let target = ListItem { num_id, ilvl: 0 };
         let mut blocks = self.blocks.clone();
         /* Issue #630 — the binding is the paragraph's own (direct)
         `<w:numPr>`, so a later restyle keeps it. A paragraph already in
@@ -11028,6 +11029,12 @@ impl DocumentTree {
         it is (#690). */
         let cascade = self.style_cascade();
         let changed = mutate_changed_paragraphs_in_top(&mut blocks, &paths, |_, para| {
+            /* Issue #1004 — an item keeps its level, so a nested list stays
+            nested when its kind changes. */
+            let target = ListItem {
+                num_id,
+                ilvl: para.list_item.map_or(0, |item| item.ilvl),
+            };
             if para.list_item == Some(target) {
                 return false;
             }
@@ -11253,10 +11260,18 @@ impl DocumentTree {
     /// tables), so a paragraph right below a table continues a list that
     /// ends in the table's last cell, as the counters would.
     fn list_to_join(&self, paths: &[BlockPath], kind: numbering::ListSynthesisKind) -> Option<u32> {
+        /* Issue #972 — the numbers of the headings are no list a text
+        paragraph continues: it would be the next heading, and every later
+        heading would move on. */
+        let headings = toc::HeadingLevels::of(self);
+        let of_headings = self
+            .paragraph_at_path(paths.first()?)
+            .is_some_and(|p| headings.level(p).is_some());
         let list_of = |p: &Paragraph| {
             p.list_item
                 .map(|item| item.num_id)
                 .filter(|n| self.numbering.list_kind_of(*n) == Some(kind))
+                .filter(|_| headings.level(p).is_some() == of_headings)
         };
         let first = paths.first()?.steps.as_slice();
         let last = paths.last()?.steps.as_slice();
@@ -15363,7 +15378,11 @@ fn has_rendered_list_paragraph<'a>(
     depth: u32,
 ) -> bool {
     blocks.into_iter().any(|block| match block {
-        Block::Paragraph(p) => p.list_item.is_some(),
+        /* Issue #982 — or one that still shows the number of the list it
+        just left, the last item of the document's only list. */
+        Block::Paragraph(p) => {
+            p.list_item.is_some() || p.resolved_marker.is_some() || p.resolved_list_indent.is_some()
+        }
         Block::Table(t) if depth < MAX_TABLE_NESTING => t
             .rows
             .iter()

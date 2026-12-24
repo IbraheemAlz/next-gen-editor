@@ -901,10 +901,7 @@ fn with_hidden_note(address: &str) -> DocumentTree {
 /// hidden words.
 #[test]
 fn a_link_made_beside_hidden_text_shows() {
-    let hidden = |doc: &DocumentTree| {
-        let ranges = doc.hidden_text().ranges(first(doc));
-        ranges.to_vec()
-    };
+    let hidden = |doc: &DocumentTree| doc.hidden_text().ranges(first(doc));
     let doc = with_hidden_note("");
     assert_eq!(hidden(&doc), [(0, 5)]);
     let new = LinkEdit {
@@ -921,7 +918,8 @@ fn a_link_made_beside_hidden_text_shows() {
         let style = p.style_at(5);
         assert_eq!(style.bold, Some(true), "{review:?}: as the visible text");
         assert_eq!(style.char_style.as_deref(), Some("Hyperlink"));
-        assert_eq!(out.link_address_at(&at(5)).as_deref(), Some(A));
+        assert_eq!(p.links()[0].address, A);
+        assert_eq!((p.links()[0].start, p.links()[0].end), (5, 6));
     }
 }
 
@@ -941,8 +939,10 @@ fn hidden_words_of_a_link_are_not_its_display_text() {
     };
     for review in [None, Some(REVIEW)] {
         let (out, _) = doc.try_set_link(&link, edit, review).expect("a change");
+        let out = out.resolve_all_revisions(true);
         let p = first(&out);
         assert_eq!(p.text, "note Price", "{review:?}");
+        assert_eq!(out.hidden_text().ranges(p), [(0, 5)], "{review:?}");
         assert_eq!(p.links().len(), 1, "{review:?}");
         assert_eq!(p.links()[0].address, B, "{review:?}");
     }

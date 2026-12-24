@@ -148,6 +148,48 @@ fn the_shift_return_switch_is_in_the_paragraph_key() {
     assert_ne!(key(doc), key(&other));
 }
 
+/// Shift+Enter in a justified cell says nothing about the width its column
+/// asks for: the columns are those of the same table aligned left, both where
+/// a cell states a width (`w:tcW`) and where none does.
+#[test]
+fn a_soft_break_in_a_justified_cell_does_not_widen_its_column() {
+    let columns = |jc: &str, grid: [i32; 2], width: &str| {
+        let cell = |jc: &str, run: &str| {
+            format!(
+                "<w:tc><w:tcPr>{width}</w:tcPr><w:p><w:pPr><w:jc w:val=\"{jc}\"/></w:pPr>\
+                 <w:r>{run}</w:r></w:p></w:tc>"
+            )
+        };
+        let body = format!(
+            "<w:tbl><w:tblPr><w:tblW w:w=\"0\" w:type=\"auto\"/></w:tblPr><w:tblGrid>\
+             <w:gridCol w:w=\"{}\"/><w:gridCol w:w=\"{}\"/></w:tblGrid><w:tr>{}{}</w:tr></w:tbl><w:p/>",
+            grid[0],
+            grid[1],
+            cell(jc, "<w:t>No. 5</w:t><w:br/><w:t>of 10</w:t>"),
+            cell(
+                "left",
+                "<w:t>The quick brown fox jumps over the lazy dog and then on through \
+                 the open gate to the far end of the field.</w:t>"
+            ),
+        );
+        let e = open(settings_docx(&body, &sect_pr(), "", ""));
+        let pages = build(&e);
+        let table = pages[0].blocks[0].as_table().expect("a table");
+        let broken = table.rows[0].cells[0].content[0].as_paragraph();
+        assert_eq!(broken.expect("a paragraph").lines.len(), 2);
+        table.columns.clone()
+    };
+    for (grid, width) in [
+        ([0, 0], "<w:tcW w:w=\"0\" w:type=\"auto\"/>"),
+        ([0, 0], ""),
+        ([1000, 5000], ""),
+    ] {
+        let left = columns("left", grid, width);
+        assert_eq!(columns("both", grid, width), left, "{grid:?} {width}");
+        assert!(left[0] < left[1] / 2.0, "{left:?}");
+    }
+}
+
 /* ---------------- issue #876: blank sheets ---------------- */
 
 /// One section: the page its paragraph `text` is on, `kind` (`w:type`) and
@@ -234,6 +276,70 @@ fn even_and_odd_sections_count_on_from_the_page_in_front() {
     let mut want = vec![(1, false), (1, false)];
     want.extend(tail);
     assert_eq!(sheets(&e), want, "one-sided");
+}
+
+/// Issue #927 — a continuous section goes on with the page numbers of the
+/// page it starts on (§17.6.12), not with the count of the sheets.
+#[test]
+fn a_continuous_section_keeps_counting() {
+    let e = open(sections_docx(
+        "",
+        &[
+            Section("one", NEXT, None),
+            Section(
+                "ten</w:t><w:br w:type=\"page\"/><w:t>eleven",
+                NEXT,
+                Some(10),
+            ),
+            Section(
+                "also eleven</w:t><w:br w:type=\"page\"/><w:t>twelve",
+                "continuous",
+                None,
+            ),
+            Section("thirteen", NEXT, None),
+        ],
+    ));
+    let numbers: Vec<u32> = build(&e).iter().map(|p| p.page_number).collect();
+    assert_eq!(numbers, [1, 10, 11, 12, 13]);
+}
+
+/// Issue #927 — a continuous section that restarts: the page it starts on
+/// keeps the number of the section in front and counts as its first one, for
+/// the pages behind it and for the next section (the standard's text; Word was
+/// not measured).
+#[test]
+fn a_continuous_restart_counts_from_the_page_it_starts_on() {
+    let numbers = |restarted: &'static str| -> Vec<u32> {
+        let e = open(sections_docx(
+            "",
+            &[
+                Section("five", NEXT, Some(5)),
+                Section(restarted, "continuous", Some(20)),
+                Section("next", NEXT, None),
+            ],
+        ));
+        build(&e).iter().map(|p| p.page_number).collect()
+    };
+    assert_eq!(numbers("a</w:t><w:br w:type=\"page\"/><w:t>b"), [5, 21, 22]);
+    assert_eq!(numbers("a"), [5, 21]);
+}
+
+/// The page number stays at the top of its range (issue #732), also in the
+/// sections behind the one that reached it, and a restart leaves it.
+#[test]
+fn page_numbers_stop_at_the_top_of_the_range() {
+    let top = u32::MAX;
+    let e = open(sections_docx(
+        "",
+        &[
+            Section("top</w:t><w:br w:type=\"page\"/><w:t>top", NEXT, Some(top)),
+            Section("still", NEXT, None),
+            Section("still", "continuous", None),
+            Section("five", NEXT, Some(5)),
+        ],
+    ));
+    let numbers: Vec<u32> = build(&e).iter().map(|p| p.page_number).collect();
+    assert_eq!(numbers, [top, top, top, 5]);
 }
 
 /// The sheet is really empty (no page border either), the page count counts
