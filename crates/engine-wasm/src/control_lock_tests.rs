@@ -427,6 +427,8 @@ fn put_in(at: Place) -> Vec<Value> {
         json!({"type": "INSERT_FIELD", "kind": "Page"}),
         json!({"type": "INSERT_TABLE_AT_CARET", "rows": 2, "cols": 2}),
         json!({"type": "INSERT_SHAPE", "shape": "ellipse", "width_emu": 914400, "height_emu": 457200}),
+        json!({"type": "INSERT_CHART", "data": {"kind": "line", "labels": false, "categories": ["A", "B"],
+               "series": [{"name": "S", "values": [1.0, 2.0]}]}}),
         json!({"type": "INSERT_REFERENCE", "bookmark": "Place", "content": "Text", "link": true}),
         json!({"type": "SET_LINK", "target": link, "text": null}),
         picture(),

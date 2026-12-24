@@ -416,8 +416,15 @@ fn fields(e: &El, open: &mut Vec<bool>, say: &mut impl FnMut(String)) {
 mod tests {
     use super::*;
 
+    fn engine_of(text: &str) -> engine_wasm::Engine {
+        engine_wasm::Engine::new_headless(engine::DocumentTree::from_text(text))
+    }
+
     fn saved(text: &str) -> Vec<u8> {
-        let mut engine = engine_wasm::Engine::new_headless(engine::DocumentTree::from_text(text));
+        save(&mut engine_of(text))
+    }
+
+    fn save(engine: &mut engine_wasm::Engine) -> Vec<u8> {
         match engine.apply_sync(bridge::Command::SaveDocument {
             format: bridge::DocFormat::Docx,
         }) {
@@ -497,9 +504,12 @@ mod tests {
     /// hold no text there, but the notes have to exist.
     #[test]
     fn a_note_the_settings_name_is_no_story() {
-        let names = r#"<w:footnotePr><w:footnote w:id="7"/></w:footnotePr></w:settings>"#;
-        let bad = with_part(&saved("one"), SETTINGS, |xml| {
-            xml.replacen("</w:settings>", names, 1)
+        let mut engine = engine_of("one");
+        engine.apply_sync(bridge::Command::InsertFootnote { at: None });
+        let good = save(&mut engine);
+        assert_eq!(package_faults(&good), Vec::<String>::new());
+        let bad = with_part(&good, SETTINGS, |xml| {
+            xml.replacen(r#"<w:footnote w:id="0"/>"#, r#"<w:footnote w:id="7"/>"#, 1)
         });
         assert_eq!(package_faults(&bad), ["word/settings.xml: no footnote 7"]);
     }
