@@ -126,7 +126,11 @@ fn open(bytes: Vec<u8>) -> Engine {
         limits: None,
         password: None,
     };
-    apply(&mut e, open);
+    let loaded = apply(&mut e, open);
+    assert!(
+        matches!(&loaded, Event::DocumentLoaded { warnings, .. } if warnings.is_empty()),
+        "nothing to tell: {loaded:?}"
+    );
     e
 }
 
