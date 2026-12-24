@@ -225,20 +225,33 @@ fn delete_in_an_empty_paragraph_before_a_header_table_removes_it() {
 }
 
 #[test]
-fn review_mode_only_moves_into_a_header_table() {
-    /* Not even an empty paragraph goes in review mode (the join has no
-    tracked-change form); the caret enters the table (the body twin is
-    `delete_before_a_table_in_review_mode_only_moves`). */
-    let (mut e, rid) = header_table_engine();
-    let table = e.undo.current().headers[&rid][0].clone();
-    set_header(&mut e, &rid, vec![para_block(""), table]);
-    put_caret(&mut e, bpos_top(0, 0));
-    e.tracking_changes = true;
-    let revision = e.undo.revision();
-    delete(&mut e, true, false);
-    assert_eq!(e.undo.revision(), revision);
-    assert_eq!(header_blocks(&e, &rid), 2);
-    assert_eq!(caret(&e), cell_pos(1, 0, 0, 0));
+fn delete_in_an_empty_paragraph_above_a_header_table_goes_up() {
+    /* Issue #756 — with a paragraph above it the caret goes to its end; in
+    review mode the paragraph's mark is recorded as deleted (the body twin
+    is `delete_before_a_table_in_review_mode_moves_or_records`). */
+    for tracking in [false, true] {
+        let (mut e, rid) = header_table_engine();
+        let table = e.undo.current().headers[&rid][0].clone();
+        set_header(
+            &mut e,
+            &rid,
+            vec![para_block("Head"), para_block(""), table],
+        );
+        put_caret(&mut e, bpos_top(1, 0));
+        e.tracking_changes = tracking;
+        delete(&mut e, true, false);
+        assert_eq!(
+            header_blocks(&e, &rid),
+            if tracking { 3 } else { 2 },
+            "tracking={tracking}"
+        );
+        assert_eq!(caret(&e), bpos_top(0, 4), "tracking={tracking}");
+        let accepted = e.undo.current().resolve_all_revisions(true);
+        assert_eq!(accepted.headers[&rid].len(), 2);
+        assert!(accepted.headers[&rid][1].as_table().is_some());
+        type_text(&mut e, "Q");
+        assert_eq!(header_text(&e, &rid, &bpos_top(0, 0)), "HeadQ");
+    }
 }
 
 #[test]

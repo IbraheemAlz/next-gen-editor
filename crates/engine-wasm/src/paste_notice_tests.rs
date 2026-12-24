@@ -235,3 +235,70 @@ fn a_picture_inserted_elsewhere_keeps_the_selection_and_its_text() {
     let sel = e.selection.clone().expect("a selection");
     assert_eq!((sel.anchor, sel.caret), (pos(0, 1), pos(0, 3)));
 }
+
+/// Issue #789 — a plain paste whose every character the text door drops (a
+/// bare object sentinel, control characters) brings nothing, so it replaces
+/// nothing: the selected text or picture stays, and stays selected. It used to
+/// replace the selection by nothing, which deleted it.
+#[test]
+fn a_plain_paste_that_brings_nothing_keeps_what_is_selected() {
+    for tracking in [false, true] {
+        for bare in ["\u{FFFC}", "\u{1}\u{2}", ""] {
+            let mut e = Engine::new_headless(DocumentTree::from_text("abcdef"));
+            insert_png_at(&mut e, pos(0, 3));
+            ok(&mut e, Command::ToggleTrackChanges { enabled: tracking });
+            /* Some text, the picture alone, everything. */
+            for (from, to) in [(0, 2), (3, 6), (0, 9)] {
+                select(&mut e, pos(0, from), pos(0, to));
+                let before = (e.undo.depth(), e.mutation_seq);
+                let reply = ok(&mut e, Command::PastePlain { text: bare.into() });
+                let case = format!("{bare:?} over {from}..{to}, review mode {tracking}");
+                let Event::SelectionChanged { range, .. } = reply else {
+                    panic!("{case}: expected SelectionChanged");
+                };
+                assert_eq!(
+                    (range.start, range.end),
+                    (pos(0, from), pos(0, to)),
+                    "{case}"
+                );
+                assert_eq!(first_text(&e), "abc\u{FFFC}def", "{case}");
+                assert_eq!(picture_count(&e), 1, "{case}");
+                assert_eq!((e.undo.depth(), e.mutation_seq), before, "{case}: no edit");
+            }
+        }
+    }
+}
+
+/// The same inside a story (a header here).
+#[test]
+fn a_plain_paste_that_brings_nothing_keeps_a_storys_selection() {
+    let mut e = tests::test_engine_with_doc(DocumentTree::from_text("body"));
+    let _ = e.apply_sync(Command::EnterHeaderFooter {
+        page: 0,
+        area: bridge::HeaderFooterArea::Header,
+        slot: None,
+    });
+    assert!(e.story_active(), "inside the header");
+    let _ = e.apply_sync(Command::InsertText {
+        at: None,
+        text: "head".into(),
+    });
+    let _ = e.apply_sync(Command::SetSelection {
+        range: BridgeLogicalRange {
+            start: pos(0, 0),
+            end: pos(0, 4),
+        },
+        caret: pos(0, 4),
+    });
+    let header =
+        |e: &Engine| e.with_selection_doc(|d| d.paragraph_text(0).unwrap_or_default().to_string());
+    assert_eq!(header(&e), "head");
+    let depth = e.undo.depth();
+    let _ = e.apply_sync(Command::PastePlain {
+        text: "\u{FFFC}".into(),
+    });
+    assert_eq!(header(&e), "head");
+    assert_eq!(e.undo.depth(), depth, "no undo step");
+    let sel = e.selection.clone().expect("a selection");
+    assert_eq!((sel.anchor, sel.caret), (pos(0, 0), pos(0, 4)));
+}

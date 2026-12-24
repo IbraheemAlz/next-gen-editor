@@ -12,7 +12,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Command, Event, LogicalRange } from '../engine/types';
 import type { SentWrites } from '../engine/engine-client';
-import { ClipboardWriteError, CutNotDeletedError, cut, planCutDelete } from './clipboard';
+import { ClipboardWriteError, CutNotDeletedError, cut, paste, planCutDelete } from './clipboard';
 
 const pos = (block: number, offset: number) => ({
     path: { steps: [{ kind: 'BLOCK', idx: block }] },
@@ -165,5 +165,55 @@ describe('cut()', () => {
         await cut(client);
         expect(written).toEqual([]);
         expect(client.deletes()).toEqual([]);
+    });
+});
+
+/* Issue #789 - a paste over a selected picture: what it replaces is selected
+ * right before the command that inserts, in the same task. */
+describe('paste() with `replacing` (#789)', () => {
+    const transfer = (flavours: Record<string, string>): DataTransfer =>
+        ({
+            types: Object.keys(flavours),
+            items: [],
+            getData: (t: string) => flavours[t] ?? '',
+        }) as unknown as DataTransfer;
+    const run = (flavours: Record<string, string>, forcePlain = false) => {
+        const order: string[] = [];
+        const done = paste(
+            {
+                dispatch: async (cmd: Command) => {
+                    order.push(cmd.type);
+                    return { type: 'SELECTION_CHANGED' } as unknown as Event;
+                },
+            },
+            {
+                data: transfer(flavours),
+                forcePlain,
+                replacing: () => {
+                    order.push('replacing');
+                    return undefined;
+                },
+            },
+        );
+        return { order, done };
+    };
+
+    it('runs in the same task as the insert, just ahead of it', async () => {
+        for (const [flavours, plain, command] of [
+            [{ 'text/plain': 'x' }, false, 'PASTE_PLAIN'],
+            [{ 'text/plain': 'x', 'text/html': '<p>x</p>' }, false, 'PASTE_HTML'],
+            [{ 'text/plain': 'x', 'text/html': '<p>x</p>' }, true, 'PASTE_PLAIN'],
+        ] as const) {
+            const { order, done } = run(flavours, plain);
+            expect(order, 'before anything was awaited').toEqual(['replacing', command]);
+            await done;
+            expect(order).toHaveLength(2);
+        }
+    });
+
+    it('is not called when there is nothing to paste: the picture stays', async () => {
+        const { order, done } = run({ 'text/plain': '' });
+        await done;
+        expect(order).toEqual([]);
     });
 });

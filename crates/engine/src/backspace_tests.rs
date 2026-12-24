@@ -117,13 +117,76 @@ fn one_symbol_is_never_taken_apart() {
     }
 }
 
+/// Issue #811 (Word for the web, 2026-12-24) — a ZWNJ or a ZWJ is a key
+/// the user pressed: it goes alone, its letter stays.
+#[test]
+fn a_joiner_goes_alone_and_leaves_its_letter() {
+    let (zwnj, zwj) = ("\u{200C}", "\u{200D}");
+    assert_eq!(
+        presses(&format!("\u{645}\u{6CC}{zwnj}")),
+        ["\u{645}\u{6CC}", "\u{645}", ""].map(String::from),
+        "Persian Shift+Space"
+    );
+    assert_eq!(
+        presses(&format!("\u{628}\u{647}{zwj}")),
+        ["\u{628}\u{647}", "\u{628}", ""].map(String::from)
+    );
+    /* beh + fatha + ZWJ (a forced joining form): one press each. */
+    assert_eq!(
+        presses(&format!("\u{628}\u{64E}{zwj}")),
+        ["\u{628}\u{64E}", "\u{628}", ""].map(String::from)
+    );
+    /* A haraka typed behind the ZWNJ goes first. */
+    assert_eq!(
+        presses(&format!("\u{628}{zwnj}\u{64E}")),
+        [&format!("\u{628}{zwnj}"), "\u{628}", ""].map(String::from)
+    );
+    /* Two of them, a Devanagari half form, and one with no letter. */
+    assert_eq!(
+        presses(&format!("\u{645}{zwnj}{zwnj}")),
+        [&format!("\u{645}{zwnj}"), "\u{645}", ""].map(String::from)
+    );
+    assert_eq!(
+        presses(&format!("\u{915}\u{94D}{zwj}"))[0],
+        "\u{915}\u{94D}"
+    );
+    assert_eq!(presses(zwnj), [""].map(String::from));
+    /* An invisible mark behind it is still no press of its own. */
+    assert_eq!(presses(&format!("\u{645}{zwnj}\u{FE0F}"))[0], "\u{645}");
+}
+
+/// Issue #811 — behind an emoji or a picture a joiner that joins nothing
+/// goes alone too; between two emoji it is part of the one symbol.
+#[test]
+fn a_joiner_behind_a_symbol_goes_alone_unless_it_joins_two_emoji() {
+    let man = "\u{1F468}";
+    for symbol in [man, "\u{2764}\u{FE0F}", "1\u{20E3}", "\u{FFFC}"] {
+        for joiner in ["\u{200C}", "\u{200D}"] {
+            assert_eq!(
+                presses(&format!("{symbol}{joiner}")),
+                [symbol, ""].map(String::from),
+                "{symbol:?} + {joiner:?}"
+            );
+        }
+    }
+    /* The ZWJ before a letter, or before an emoji but behind a letter,
+    joins no emoji sequence. */
+    let before = |text: &str, at: u32| para(text).backspace_offset(at);
+    assert_eq!(before(&format!("{man}\u{200D}x"), 7), 4);
+    assert_eq!(before(&format!("\u{647}\u{200D}{man}"), 5), 2);
+    /* Between two emoji the sequence is never taken apart, also for an
+    explicit offset inside it (no caret stop lies there). */
+    assert_eq!(before(&format!("{man}\u{200D}{man}"), 7), 0);
+}
+
 /// An invisible mark never costs a key press of its own: it goes with the
 /// character it follows — a visible mark, or the letter.
 #[test]
 fn an_invisible_mark_goes_with_what_it_follows() {
-    /* beh + fatha + ZWJ (a forced joining form). */
+    /* A letter + a combining grapheme joiner, alone and behind a haraka. */
+    assert_eq!(presses("a\u{34F}"), [""].map(String::from));
     assert_eq!(
-        presses("\u{628}\u{64E}\u{200D}"),
+        presses("\u{628}\u{64E}\u{34F}"),
         ["\u{628}", ""].map(String::from)
     );
     /* A letter with a variation selector, then a haraka on it. */

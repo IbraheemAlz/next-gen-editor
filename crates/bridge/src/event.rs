@@ -612,6 +612,12 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         link_at_caret: Option<LinkInfo>,
+        /// Issue #788 — the words of the selected text, by the rule of
+        /// [`EngineStats::word_count`] (Word's "3 of 104 words"). `None` for
+        /// a collapsed caret, so typing costs no count.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        selection_words: Option<u32>,
     },
     /// Issue #239 — reply to `SetZoom` / `SetDeviceScale` when no
     /// `RenderPage` has run yet: there is no layout config to fold the
@@ -2033,12 +2039,11 @@ pub struct EngineStats {
     /// Sprint 8 (UI Edition) — total paragraph count across the
     /// active document, including paragraphs nested in tables.
     pub paragraph_count: u32,
-    /// Sprint 8 (UI Edition) — whitespace-split word count. Cheap
-    /// and Latin-script-leaning; UAX-#29 segmentation is queued
-    /// as a follow-up.
+    /// Words of the body, its tables, footnotes and endnotes, as Word for
+    /// the web counts them (issue #788, `engine::text_count`): no headers,
+    /// footers, text boxes or tracked deletions.
     pub word_count: u32,
-    /// Sprint 8 (UI Edition) — Unicode scalar character count
-    /// (matches Word's "Characters (with spaces)").
+    /// Characters (Unicode scalars, spaces included) of the same text.
     pub character_count: u32,
     /// Issue #500 (item 3) — estimated bytes held by the paragraph layout
     /// cache (`engine-wasm/src/paragraph_cache.rs`, #457; its budget is

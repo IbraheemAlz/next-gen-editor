@@ -154,6 +154,9 @@
     outline-offset: 0;
     pointer-events: none;
     z-index: 2;
+    /* Issue #789 — Tab to another picture scrolls it into view with room for
+       its toolbar and handles. */
+    scroll-margin: 48px 16px;
 }
 
 /* Issue #69 — floating-image body layer: the only part of the outline

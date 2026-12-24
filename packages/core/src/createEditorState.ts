@@ -216,6 +216,12 @@ export interface EditorState {
      *  engine on every `RECOVERED` (issue #66). */
     renderer: Accessor<string>;
     /**
+     * Issue #788 — the words of the selected text (`SELECTION_CHANGED.
+     * selection_words`), counted like `stats().word_count`; `undefined`
+     * while nothing is selected.
+     */
+    selectionWords: Accessor<number | undefined>;
+    /**
      * Sprint 10 — page geometry of the section under the caret. Drives
      * `PageSetupDialog` prefill (margin / orientation / columns).
      * `undefined` before the first `SELECTION_CHANGED`, or when the
@@ -895,6 +901,7 @@ export function createEditorState(): EditorState {
     const [estimatedDocumentHeight, setEstimatedDocumentHeight] = createSignal(0);
     const [layoutDegraded, setLayoutDegraded] = createSignal<LayoutDegraded[]>([]);
     const [renderer, setRenderer] = createSignal(engine.renderer);
+    const [selectionWords, setSelectionWords] = createSignal<number | undefined>(undefined);
     const [sectionGeometry, setSectionGeometry] =
         createSignal<BridgeSectionGeometry | undefined>(undefined);
     const [pageMarks, setPageMarks] =
@@ -924,6 +931,7 @@ export function createEditorState(): EditorState {
         switch (evt.type) {
             case 'SELECTION_CHANGED': {
                 setSelection(evt.range);
+                setSelectionWords(evt.selection_words);
                 setCaret(evt.caret);
                 setRects(evt.rects);
                 setAttrsAtCaret(evt.attrs_at_caret);
@@ -1042,6 +1050,7 @@ export function createEditorState(): EditorState {
         },
         pageWidthAt100: view.pageWidthAt100,
         renderer,
+        selectionWords,
         sectionGeometry,
         pageMarks,
         cellProperties,

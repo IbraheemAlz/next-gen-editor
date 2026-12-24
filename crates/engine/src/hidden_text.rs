@@ -19,7 +19,8 @@
 //!   and the layout composer (`layout::hidden`) work on it;
 //! - [`DocumentTree::without_hidden_text`] — the tree a reader sees, for
 //!   whoever hands the document to someone else (clipboard, HTML / plain
-//!   text export, the word count).
+//!   text export). The word count is not one: Word for the web counts hidden
+//!   words (`text_count`, issue #788).
 //!
 //! What Word prints (its reading view, 2026-12-24): a hidden run leaves no
 //! gap (`AB[secret]CD` reads `ABCD`), and a paragraph hidden together with
@@ -220,8 +221,8 @@ impl DocumentTree {
     /// hidden text and without the paragraphs nothing of which shows, in
     /// every story (body, headers, footers, notes, text boxes, table
     /// cells). For whoever hands the text on — the clipboard, the HTML and
-    /// plain-text exports, the word count; never for a `.docx` save, which
-    /// keeps everything. Borrowed when nothing is hidden.
+    /// plain-text exports; never for a `.docx` save, which keeps everything.
+    /// Borrowed when nothing is hidden.
     ///
     /// A container keeps at least one paragraph, and a hidden paragraph
     /// that ends a section stays as an empty one: the break is structure,

@@ -348,14 +348,18 @@ fn a_copy_leaves_hidden_text_behind() {
     );
 }
 
+/// Word for the web counts them (measured, issue #788: `text_count`).
 #[test]
-fn hidden_words_are_not_counted() {
+fn hidden_words_are_counted() {
     let d = doc(vec![
         runs(&[("one two ", false), ("three four", true)]),
         mark_hidden(runs(&[("five", true)])),
     ]);
-    let shown = doc(vec![runs(&[("one two ", false)])]);
-    assert_eq!(d.word_count(), 2);
+    let shown = doc(vec![
+        runs(&[("one two three four", false)]),
+        runs(&[("five", false)]),
+    ]);
+    assert_eq!(d.word_count(), 5);
     assert_eq!(d.character_count(), shown.character_count());
 }
 
