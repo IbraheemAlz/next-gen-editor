@@ -3,8 +3,9 @@
 //! A cell stacked its paragraphs edge to edge: a table built on Word's
 //! default template (Normal = 8 pt after) had visibly shorter rows than in
 //! Word, and every page break below it drifted. A cell now follows the
-//! body's rule — the previous paragraph's space-after plus the next one's
-//! space-before between two paragraphs, the first paragraph's
+//! body's rule — the larger of the previous paragraph's space-after and
+//! the next one's space-before between two paragraphs (#826), the first
+//! paragraph's
 //! space-before under the cell's top padding, the last one's space-after
 //! above its bottom padding — read from the paragraph the cell LAYS OUT
 //! (its table style's layer folded in, #356), and the row height, the hit
@@ -115,14 +116,14 @@ fn tables(pages: &[PageBox]) -> Vec<&TableBox> {
         .collect()
 }
 
-/// The issue's acceptance: `one` (24 pt after) and `two` (24 pt before)
-/// sit 48 pt apart, as in the body, and the row grows by the spacing —
+/// The issue's acceptance: `one` (24 pt after) and `two` (36 pt before)
+/// sit 36 pt apart, as in the body, and the row grows by the spacing —
 /// the first paragraph's space-before and the last one's space-after
 /// included (Word applies both inside a cell).
 #[test]
 fn cell_paragraphs_keep_their_spacing_and_the_row_grows_by_it() {
     let table = table_of(vec![vec![
-        paras(vec![spaced("one", 12, 24), spaced("two", 24, 6)]),
+        paras(vec![spaced("one", 12, 24), spaced("two", 36, 6)]),
         paras(vec![spaced("beside", 0, 0)]),
     ]]);
     let mut e = tests::test_engine_with_doc(doc_with(table));
@@ -132,7 +133,7 @@ fn cell_paragraphs_keep_their_spacing_and_the_row_grows_by_it() {
     let two = line(&geom, &cell_path(0, 0, 1));
     let beside = line(&geom, &cell_path(0, 1, 0));
     let cell = *one.cells.last().expect("cell");
-    near(two.y_top - (one.y_top + one.height), 48.0 * s, "the gap");
+    near(two.y_top - (one.y_top + one.height), 36.0 * s, "the gap");
     near(one.y_top - cell.y0, 12.0 * s, "above the first paragraph");
     near(
         cell.y1 - (two.y_top + two.height),
@@ -141,7 +142,7 @@ fn cell_paragraphs_keep_their_spacing_and_the_row_grows_by_it() {
     );
     near(
         cell.y1 - cell.y0,
-        one.height + two.height + 66.0 * s,
+        one.height + two.height + 54.0 * s,
         "the row height",
     );
     /* The neighbour starts at the cell top: it has no space-before. */
@@ -151,7 +152,8 @@ fn cell_paragraphs_keep_their_spacing_and_the_row_grows_by_it() {
     near(outro.y_top, cell.y1, "the paragraph under the table");
 
     /* Issue #572 — the gap belongs to its paragraphs: the upper 24 pt to
-    `one` (its space-after), the lower 24 pt to `two` (its space-before);
+    `one` (its space-after), the 12 pt under it to `two` (what its
+    space-before adds);
     the cell's own edges to its first / last line. */
     near(one.band_top, cell.y0, "first line's band top");
     near(
@@ -159,7 +161,7 @@ fn cell_paragraphs_keep_their_spacing_and_the_row_grows_by_it() {
         one.y_top + one.height + 24.0 * s,
         "one's band",
     );
-    near(two.band_top, two.y_top - 24.0 * s, "two's band");
+    near(two.band_top, two.y_top - 12.0 * s, "two's band");
     near(two.band_bottom, cell.y1, "last line's band bottom");
     let gap = one.y_top + one.height;
     let x = one.slots[0].x + 1.0;
@@ -314,8 +316,9 @@ fn the_table_style_layer_decides_the_cell_spacing() {
 
 /// A row cut at a page boundary: the parts keep every gap between two
 /// paragraphs that stay together, the continuation opens at the cell's
-/// top (no space-before of the block it opens with — the body's page-top
-/// rule), and nothing crosses the page's content box.
+/// top (the 12 pt after above the break are more than the 6 before its first
+/// paragraph asks for, issue #821), and nothing crosses the page's content
+/// box.
 #[test]
 fn a_spaced_row_splits_across_pages_like_the_body() {
     let n = 60usize;
@@ -343,7 +346,7 @@ fn a_spaced_row_splits_across_pages_like_the_body() {
         );
         for w in cell.content.windows(2) {
             let bottom = w[0].origin().y + w[0].size().height;
-            near(w[1].origin().y - bottom, 18.0, &format!("part {k} gap"));
+            near(w[1].origin().y - bottom, 12.0, &format!("part {k} gap"));
         }
         let last = cell.content.last().expect("content");
         let bottom = last.origin().y + last.size().height;

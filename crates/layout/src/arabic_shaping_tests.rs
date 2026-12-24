@@ -109,6 +109,7 @@ fn config<'a>(
         marker_text: None,
         px_size_for_marker: PX,
         tab_stops_px: &[],
+        default_tab_px: crate::tabs::DEFAULT_TAB_GRID_PT,
         font_line: None,
         hyphenation: None,
     }
@@ -120,7 +121,7 @@ fn justified(fonts: &FontStack, text: &str, extra: f32) -> LineBox {
     let cfg = config(fonts, text, &spans, Alignment::Justify, 10_000.0);
     let mut line = build_line(&cfg, &paragraph_bidi(&cfg), 0, text.len());
     let target = line.width + extra;
-    justify_line(&mut line, target, text, fonts);
+    justify_line(&mut line, target, text, fonts, None);
     line
 }
 

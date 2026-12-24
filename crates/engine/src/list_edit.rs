@@ -84,19 +84,20 @@ impl DocumentTree {
         }
         let para = self.paragraph_at_path(path)?;
         let cascade = self.style_cascade();
+        /* Issue #819 — the style's own indent ("List Paragraph" has one):
+        a zero is spelled where it must be held off. */
+        let inherited = cascade
+            .para(&self.style_defaults, para.style_id.as_deref())
+            .indent;
         let mut blocks = self.blocks.clone();
         if para.list_item.is_some() {
-            /* What layout showed (`effective_indent_twips`): a set direct
-            slot wins over the numbering level's. */
-            let shown = para.resolved_list_indent.unwrap_or_default();
-            let own = para.props.indent;
-            let pick = |own: i32, level: i32| if own != 0 { own } else { level };
-            let kept = Indent {
-                start_twips: pick(own.start_twips, shown.start_twips),
-                end_twips: pick(own.end_twips, shown.end_twips),
-                first_line_twips: 0,
-                hanging_twips: 0,
-            };
+            /* What layout showed, without the marker's gutter. */
+            let shown = para.shown_indent();
+            let mut kept = Indent::default();
+            kept.set_start(shown.start_twips);
+            kept.set_end(shown.end_twips);
+            kept.set_first_line(0);
+            let kept = kept.zeros_over(&inherited);
             mutate_changed_paragraphs_in_top(&mut blocks, std::slice::from_ref(path), |_, p| {
                 cascade.bind_list(p, &self.style_defaults, None);
                 p.direct_overrides.indent = kept;
@@ -110,7 +111,9 @@ impl DocumentTree {
         let start = para.direct_overrides.indent.start_twips;
         let stepped = ((start - 1) / INDENT_STOP_TWIPS) * INDENT_STOP_TWIPS;
         mutate_changed_paragraphs_in_top(&mut blocks, std::slice::from_ref(path), |_, p| {
-            p.direct_overrides.indent.start_twips = stepped;
+            let own = &mut p.direct_overrides.indent;
+            own.set_start(stepped);
+            own.zero.start &= inherited.start_twips != 0;
             cascade.recompute(p, &self.style_defaults);
             true
         });

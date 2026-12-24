@@ -605,6 +605,7 @@ command_meta! {
     SetParagraphBorders { .. } => M::FORMAT ; (),
     SetPageMargins { .. } => M::FORMAT.body_only() ; (),
     SetPageOrientation { .. } => M::FORMAT.body_only() ; (),
+    SetSectionDirection { .. } => M::FORMAT.body_only() ; (),
     ToggleList { .. } => M::FORMAT ; (),
     ChangeListLevel { .. } => M::FORMAT ; (),
     // Issue #768 - Tab on a list's first item (through TabKey).
@@ -613,6 +614,7 @@ command_meta! {
     SetListNumbering { .. } => M::FORMAT ; (),
     SetParagraphIndent { .. } => M::FORMAT ; (),
     SetLineSpacing { .. } => M::FORMAT ; (),
+    SetParagraphSpacing { .. } => M::FORMAT ; (),
     SetParagraphShading { .. } => M::FORMAT ; (),
     // Issue #368 - review mode covers every story: a header, footer, note
     // or text box records like the body, and a decision reaches any story
@@ -936,7 +938,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 120;
+    const EXPECTED_VARIANT_COUNT: usize = 122;
 
     #[test]
     fn command_meta_is_exhaustive() {

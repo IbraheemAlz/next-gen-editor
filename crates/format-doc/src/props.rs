@@ -12,9 +12,11 @@
 // the run's paragraph and character styles are known (issue #575); font
 // slots kept as `ftc` indices into the font table; every measure is
 // clamped to the engine's Word bounds (`engine::point_bounds`,
-// `engine::MIN/MAX_FONT_SIZE_PT`); borders, shading, tabs, hidden and
-// raised text are not applied yet (issue #626). See THIRD-PARTY-NOTICES.md
-// at the repository root.
+// `engine::MIN/MAX_FONT_SIZE_PT`); the text columns (their own widths, the
+// line between), the section direction and the gutter are read into the
+// `.docx` model (issue #729); borders, shading, tabs, hidden and raised
+// text are not applied yet (issue #626). See THIRD-PARTY-NOTICES.md at the
+// repository root.
 
 //! Single property modifiers onto the engine model ([MS-DOC] 2.6.1
 //! Character Properties, 2.6.2 Paragraph Properties, 2.6.4 Section
@@ -27,8 +29,9 @@
 //! the chain, exactly like a `.docx` style's `<w:pPr>` / `<w:rPr>`.
 
 use engine::{
-    Alignment, GrabBag, LineHeight, MAX_POINT_FIELD_TWIPS, PageGeometry, ParaProperties,
-    SectionType, SpanStyle, TextDirection, UnderlineStyle, VertAlign, fit_margins_to_text_area,
+    Alignment, ColumnDef, ColumnSpec, GrabBag, LineHeight, MAX_COLUMNS, MAX_POINT_FIELD_TWIPS,
+    PageGeometry, ParaProperties, SectionType, SpanStyle, TextDirection, UnderlineStyle, VertAlign,
+    clamp_column_count, fit_margins_to_text_area,
 };
 
 use crate::ffn::FontTable;
@@ -88,6 +91,15 @@ const S_DXA_LEFT: u16 = 0xB021;
 const S_DXA_RIGHT: u16 = 0xB022;
 const S_DYA_TOP: u16 = 0x9023;
 const S_DYA_BOTTOM: u16 = 0x9024;
+const S_DZA_GUTTER: u16 = 0xB025;
+const S_F_RTL_GUTTER: u16 = 0x322A;
+const S_C_COLUMNS: u16 = 0x500B;
+const S_DXA_COLUMNS: u16 = 0x900C;
+const S_F_EVENLY_SPACED: u16 = 0x3005;
+const S_DXA_COL_WIDTH: u16 = 0xF203;
+const S_DXA_COL_SPACING: u16 = 0xF204;
+const S_L_BETWEEN: u16 = 0x3019;
+const S_F_BIDI: u16 = 0x3228;
 
 /// Word's 16-colour `Ico` palette (2.9.119 Ico); index 0 is "automatic".
 const ICO: [[u8; 3]; 17] = [
@@ -370,20 +382,23 @@ impl ParaProps {
             Word 97's spelling of the same values. */
             P_DXA_LEFT | P_DXA_LEFT80 => {
                 if let Some(v) = signed(p) {
-                    props.indent.start_twips = v;
+                    props.indent.set_start(v);
                 }
             }
             P_DXA_RIGHT | P_DXA_RIGHT80 => {
                 if let Some(v) = signed(p) {
-                    props.indent.end_twips = v;
+                    props.indent.set_end(v);
                 }
             }
             /* dxaLeft1: the first line's offset from the left indent; a
             negative value is a hanging indent. */
             P_DXA_LEFT1 | P_DXA_LEFT1_80 => {
                 if let Some(v) = signed(p) {
-                    props.indent.first_line_twips = v.max(0);
-                    props.indent.hanging_twips = (-v).max(0);
+                    if v < 0 {
+                        props.indent.set_hanging(-v);
+                    } else {
+                        props.indent.set_first_line(v);
+                    }
                 }
             }
             P_DYA_BEFORE => {
@@ -460,21 +475,30 @@ impl ParaProps {
 }
 
 /// The section properties of one `Sepx` (2.9.253) over the default SEP.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SectionGeometry {
     pub(crate) geometry: PageGeometry,
     pub(crate) section_type: SectionType,
+    /// Issue #729 — the text columns, at most [`MAX_COLUMNS`]. While the
+    /// sprms are read, `cols` holds the widths by column index; `finish`
+    /// settles which of them the section uses.
+    pub(crate) columns: ColumnSpec,
+    /// `sprmSFBiDi`: the columns are filled from right to left.
+    pub(crate) bidi: bool,
 }
 
 impl Default for SectionGeometry {
     /// The SEP defaults a `Sepx` modifies (2.6.4: a section property a
     /// Sepx does not set keeps its default): US Letter, 1.25 in left and
-    /// right margins, 1 in top and bottom, header / footer 0.5 in, a new
-    /// page.
+    /// right margins, 1 in top and bottom, header / footer 0.5 in, no
+    /// gutter, a new page, one left-to-right column (evenly spaced ones are
+    /// half an inch apart, the English default of `sprmSDxaColumns`).
     fn default() -> Self {
         SectionGeometry {
             geometry: PageGeometry::from_twips(12240, 15840, 1440, 1800, 1440, 1800, 720, 720),
             section_type: SectionType::NextPage,
+            columns: ColumnSpec::single(),
+            bidi: false,
         }
     }
 }
@@ -493,6 +517,8 @@ impl SectionGeometry {
         let margin = |p: &Prl| {
             i16_of(p).map(|v| (i32::from(v).abs().min(MAX_POINT_FIELD_TWIPS)) as f32 / 20.0)
         };
+        /* An unsigned measure (XAS_nonNeg, the gutter): 0..=22 in. */
+        let extent = |twips: u16| f32::from(twips.min(MAX_POINT_FIELD_TWIPS as u16)) / 20.0;
         match p.op {
             S_XA_PAGE => g.width = side(p).unwrap_or(g.width),
             S_YA_PAGE => g.height = side(p).unwrap_or(g.height),
@@ -502,6 +528,41 @@ impl SectionGeometry {
             S_DYA_BOTTOM => g.margin_bottom = margin(p).unwrap_or(g.margin_bottom),
             S_DYA_HDR_TOP => g.header_offset = margin(p).unwrap_or(g.header_offset),
             S_DYA_HDR_BOTTOM => g.footer_offset = margin(p).unwrap_or(g.footer_offset),
+            S_DZA_GUTTER => g.gutter = u16_of(p).map_or(g.gutter, extent),
+            S_F_RTL_GUTTER => g.rtl_gutter = bool8(p).unwrap_or(g.rtl_gutter),
+            S_F_BIDI => self.bidi = bool8(p).unwrap_or(self.bidi),
+            /* The operand is one less than the number of columns (at most
+            43); whatever it says is held to the model's limit. */
+            S_C_COLUMNS => {
+                if let Some(v) = u16_of(p) {
+                    self.columns.count = clamp_column_count(u64::from(v) + 1);
+                }
+            }
+            S_DXA_COLUMNS => {
+                self.columns.gutter_pt = u16_of(p).map_or(self.columns.gutter_pt, extent);
+            }
+            S_F_EVENLY_SPACED => {
+                self.columns.equal_width = bool8(p).unwrap_or(self.columns.equal_width);
+            }
+            S_L_BETWEEN => self.columns.separator = bool8(p).unwrap_or(self.columns.separator),
+            /* SDxaColWidthOperand / SDxaColSpacingOperand: the column's
+            index (u8), then its width / the space after it (twips). */
+            S_DXA_COL_WIDTH | S_DXA_COL_SPACING => {
+                let index = p.operand.first().copied().map(usize::from);
+                if let (Some(i), Some(v)) = (index, crate::le::u16_at(p.operand, 1))
+                    && i < MAX_COLUMNS
+                {
+                    let cols = &mut self.columns.cols;
+                    if cols.len() <= i {
+                        cols.resize(i + 1, ColumnDef::default());
+                    }
+                    if p.op == S_DXA_COL_WIDTH {
+                        cols[i].width_pt = extent(v);
+                    } else {
+                        cols[i].space_pt = extent(v);
+                    }
+                }
+            }
             /* SBkcOperand (2.6.4 sprmSBkc): 0 continuous, 1 new column,
             2 new page, 3 even page, 4 odd page. A column break has no
             model equivalent: it starts a new page. */
@@ -518,9 +579,25 @@ impl SectionGeometry {
     }
 
     /// Margins that leave no text area are scaled back, the same repair
-    /// the `.docx` reader applies (`fit_margins_to_text_area`).
+    /// the `.docx` reader applies (`fit_margins_to_text_area`), and the
+    /// columns become the model's: explicit widths only while the columns
+    /// are not evenly spaced and every one of them has its width (the format
+    /// requires it; with one missing the columns are equal).
     pub(crate) fn finish(mut self) -> SectionGeometry {
         fit_margins_to_text_area(&mut self.geometry);
+        let read = std::mem::take(&mut self.columns);
+        let explicit = read
+            .cols
+            .get(..usize::from(read.count))
+            .filter(|cols| !read.equal_width && cols.iter().all(|c| c.width_pt > 0.0));
+        let settled = match explicit {
+            Some(cols) => ColumnSpec::uneven(cols.to_vec(), read.gutter_pt),
+            None => ColumnSpec::equal(read.count, read.gutter_pt),
+        };
+        self.columns = ColumnSpec {
+            separator: read.separator,
+            ..settled
+        };
         self
     }
 }

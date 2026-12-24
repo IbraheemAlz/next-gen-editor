@@ -41,7 +41,7 @@
 
 use arbitrary::{Arbitrary, Unstructured};
 use bridge::{
-    Alignment, BlockPath, BridgeBorderStroke, BridgeBorderStyle, BridgeCellBorders,
+    Alignment, BlockPath, BridgeBorderStroke, BridgeBorderStyle, BridgeCellBorders, BridgeColumn,
     BridgeParaPropertiesPatch, BridgeStyleProperties, BridgeTabKind, BridgeTabStop, Command,
     Direction, FieldKind, HeaderFooterArea, ImageBlob, ImageFit, ImageWrapMode, InsertSide,
     ListKind, LogicalPos, LogicalRange, MoveDirection, SectionBreakKind, SelectionModifier,
@@ -1265,11 +1265,7 @@ fn gen_targeted_command(u: &mut Unstructured) -> Option<Command> {
                 ])
                 .ok()?,
         },
-        18 => Command::SetColumns {
-            at: pos(u),
-            count: (small(u, 3) as u8) + 1,
-            gutter_pt: unsigned_points_or_hostile(u, 40),
-        },
+        18 => gen_columns_command(u),
         // ---- story (header/footer) -----------------------------------------------
         19 => Command::EnterHeaderFooter {
             page: small(u, 3),
@@ -1389,6 +1385,54 @@ fn gen_targeted_command(u: &mut Unstructured) -> Option<Command> {
     })
 }
 
+/// Issue #815 - an optional space before / after.
+fn maybe_gap(u: &mut Unstructured) -> Option<f32> {
+    u.ratio(2, 3)
+        .unwrap_or(false)
+        .then(|| unsigned_points_or_hostile(u, 80))
+}
+
+/// Issues #460 / #705 / #729 - the section's text columns: equal ones or a
+/// width list, `count` and the length of the list around Word's 45 a
+/// quarter of the time, every measure at the 22 in bound's edges now and
+/// then; and, one draw in five, the section's direction.
+fn gen_columns_command(u: &mut Unstructured) -> Command {
+    let at = pos(u);
+    if u.ratio(1, 5).unwrap_or(false) {
+        return Command::SetSectionDirection {
+            at,
+            direction: if u.ratio(1, 2).unwrap_or(false) {
+                Direction::Rtl
+            } else {
+                Direction::Ltr
+            },
+        };
+    }
+    let past_the_limit = u.ratio(1, 4).unwrap_or(false);
+    let count = if past_the_limit {
+        [0, 44, 45, 46, u8::MAX][small(u, 4) as usize]
+    } else {
+        small(u, 3) as u8 + 1
+    };
+    let listed = match u.ratio(1, 2) {
+        Ok(true) if past_the_limit => 44 + small(u, 2),
+        Ok(true) => small(u, 4),
+        _ => 0,
+    };
+    Command::SetColumns {
+        at,
+        count,
+        gutter_pt: unsigned_points_or_hostile(u, 40),
+        cols: (0..listed)
+            .map(|_| BridgeColumn {
+                width_pt: unsigned_points_or_hostile(u, 300),
+                space_pt: unsigned_points_or_hostile(u, 40),
+            })
+            .collect(),
+        separator: u.arbitrary().unwrap_or(None),
+    }
+}
+
 /// Issue #503 - the page / paragraph point commands the curated arms above
 /// do not reach: `SetPageMargins`, `SetTabStops` and `ModifyStyle`'s
 /// paragraph patch, each with Word's 22 in bound's edges (and absurd
@@ -1398,7 +1442,12 @@ fn gen_targeted_command(u: &mut Unstructured) -> Option<Command> {
 /// Residue: `SetCellBorders` / `SetParagraphBorders` with stroke widths at
 /// Word's 2..=48 edges, and tab-stop lists around Word's 64.
 fn gen_measure_command(u: &mut Unstructured) -> Option<Command> {
-    Some(match small(u, 4) {
+    Some(match small(u, 5) {
+        4 => Command::SetParagraphSpacing {
+            range: range(u),
+            before_pt: maybe_gap(u),
+            after_pt: maybe_gap(u),
+        },
         2 => Command::SetCellBorders {
             table_path: BlockPath::top(small(u, 3)),
             row: small(u, 2),
@@ -1423,6 +1472,7 @@ fn gen_measure_command(u: &mut Unstructured) -> Option<Command> {
                 BridgeTabKind::Right,
                 BridgeTabKind::Decimal,
                 BridgeTabKind::Clear,
+                BridgeTabKind::Bar,
             ];
             /* A quarter of the time a list around Word's 64-stop limit. */
             let n = if u.ratio(1, 4).unwrap_or(false) {
@@ -1449,6 +1499,7 @@ fn gen_measure_command(u: &mut Unstructured) -> Option<Command> {
             let indent_end_pt = some(u).then(|| points_or_hostile(u, 200));
             let first_line_pt = some(u).then(|| points_or_hostile(u, 200));
             let line_spacing_multiplier = some(u).then(|| multiplier_or_hostile(u));
+            let (space_before_pt, space_after_pt) = (maybe_gap(u), maybe_gap(u));
             Command::ModifyStyle {
                 style_id: "Normal".to_string(),
                 properties: BridgeStyleProperties {
@@ -1457,6 +1508,8 @@ fn gen_measure_command(u: &mut Unstructured) -> Option<Command> {
                         indent_end_pt,
                         first_line_pt,
                         line_spacing_multiplier,
+                        space_before_pt,
+                        space_after_pt,
                         ..Default::default()
                     }),
                     ..Default::default()
@@ -1921,7 +1974,7 @@ classify_variants! {
     SetCellShading { .. } => true, // gen_targeted_command
     SetCellBorders { .. } => true, // gen_targeted_command + gen_measure_command (#503 residue)
     SetTableProperties { .. } => true, // gen_targeted_command (#177)
-    SetColumns { .. } => true,                 // gen_targeted_command
+    SetColumns { .. } => true,          // gen_columns_command (#705)
     InsertPageBreak { .. } => false,
     InsertSectionBreak { .. } => true, // gen_targeted_command
     EnterHeaderFooter { .. } => true,   // gen_targeted_command
@@ -1941,12 +1994,14 @@ classify_variants! {
     SetParagraphBorders { .. } => true, // gen_measure_command (#503 residue)
     SetPageMargins { .. } => true, // gen_measure_command (#503)
     SetPageOrientation { .. } => false,
+    SetSectionDirection { .. } => true, // gen_columns_command (#705)
     ToggleList { .. } => true, // gen_targeted_command
     ChangeListLevel { .. } => false,
     ShiftListIndent { .. } => false,
     SetListNumbering { .. } => false,
     SetParagraphIndent { .. } => true, // gen_targeted_command
     SetLineSpacing { .. } => true,         // gen_targeted_command
+    SetParagraphSpacing { .. } => true,    // gen_measure_command (#815)
     SetParagraphShading { .. } => false,
     ToggleTrackChanges { .. } => false,
     AcceptRevision { .. } => false,
@@ -2776,7 +2831,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 120;
+        const EXPECTED_VARIANT_COUNT: usize = 122;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

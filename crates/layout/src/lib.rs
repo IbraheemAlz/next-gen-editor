@@ -16,6 +16,7 @@ mod fragment_layout_tests;
 pub mod hyphen;
 #[cfg(test)]
 mod line_compose_tests;
+mod line_fill;
 #[cfg(test)]
 mod line_width_tests;
 pub mod mark;
@@ -26,11 +27,14 @@ pub mod paginate;
 pub mod para_border;
 pub mod paragraph;
 pub mod pattern;
+#[cfg(test)]
+mod tab_tests;
 pub mod table_bidi;
 pub mod table_place;
 mod table_split;
 #[cfg(test)]
 mod table_split_tests;
+pub mod tabs;
 pub mod watchdog;
 pub mod wrap;
 #[cfg(test)]
@@ -41,11 +45,11 @@ pub use border_paint::{
 };
 pub use boxes::{
     COLUMN_RULE_WIDTH, CellAnchorRef, ColumnRegion, ComplexScriptAttrs, FloatAnchorRef, FloatBox,
-    FloatGlyph, FloatOffsetPx, FloatSpec, FloatWrap, FontId, FootnoteEntry, HeaderFooterBox,
-    LayoutBlock, LayoutField, LineBox, LineHyphen, LineSegment, MarkerBox, NoteBand, PageBorderBox,
-    PageBox, PageDecor, ParaFlow, ParagraphBox, PictureFrame, Point, PositionedGlyph, Size,
-    SpanFace, StyleSpan, TabLeaderKind, TableBox, TableCellBox, TableRowBox, TextAttrs,
-    TextBoxFrame, TextBoxGlyph, VisualRun, WrapSide, stacked_height,
+    FloatGlyph, FloatOffsetPx, FloatSpec, FloatWrap, FontId, FootnoteEntry, GapRule,
+    HeaderFooterBox, LayoutBlock, LayoutField, LineBox, LineHyphen, LineSegment, MarkerBox,
+    NoteBand, PageBorderBox, PageBox, PageDecor, ParaFlow, ParagraphBox, PictureFrame, Point,
+    PositionedGlyph, Size, SpanFace, StackCursor, StyleSpan, TabLeaderKind, TableBox, TableCellBox,
+    TableRowBox, TextAttrs, TextBoxFrame, TextBoxGlyph, VisualRun, WrapSide, stacked_height,
 };
 pub use column_flow::{ColumnReflow, refit_fragment};
 pub use engine::{ColumnBand, ColumnLayout};
