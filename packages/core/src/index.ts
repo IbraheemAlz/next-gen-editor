@@ -137,6 +137,7 @@ export type {
     CheckpointStatus,
     FileSave,
     PreviousSessionInfo,
+    RendererChoice,
     SessionAside,
 } from './types';
 
@@ -146,6 +147,7 @@ export {
     recoveryDegraded,
     checkpointNotices,
     previousSessionNotice,
+    rendererNotice,
 } from './recovery';
 
 /* Issue #342 — per-command metadata generated from `bridge::meta` (also

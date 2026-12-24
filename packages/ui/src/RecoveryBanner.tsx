@@ -16,6 +16,10 @@
  * included — the Dev HUD shows those). A newer recovery replaces a
  * dismissed banner's content and shows it again.
  *
+ * Issue #331 - and a page that started on the compatibility renderer because
+ * the chosen one had failed again and again. Both notices about it (`data-kind=
+ * "renderer-downgrade"`) have the button that tries it again.
+ *
  * Issue #485 - the same banner carries the writer's save report: a save
  * that replaced characters (or clamped markup) says so, one line per note
  * kind (`data-kind="save-notes"`), until dismissed or the next save.
@@ -37,12 +41,14 @@
 import { createEffect, createMemo, createSignal, For, Show, type Component } from 'solid-js';
 import {
     checkpointNotices,
+    createEditorCommands,
     createEditorState,
     missingFontNotice,
     exportNotices,
     pasteNotices,
     previousSessionNotice,
     recoveryNotices,
+    rendererNotice,
     saveNotices,
     useEngine,
     useFontRegistry,
@@ -51,6 +57,7 @@ import {
     type RecoveryNotice,
     type RecoveryNoticeOptions,
     type RecoveryReport,
+    type RendererChoice,
     type SaveNote,
 } from '@nge/core';
 import './RecoveryBanner.css';
@@ -67,6 +74,7 @@ export interface RecoveryBannerProps {
 
 export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
     const state = createEditorState();
+    const cmd = createEditorCommands();
     const engine = useEngine();
     /* Issue #388 - "Recover previous document?" is dismissed per offer
        (the session stays archived: the next boot offers it again). Issue
@@ -100,6 +108,7 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
     };
     /* The report the user dismissed; a newer report shows again. */
     const [dismissed, setDismissed] = createSignal<RecoveryReport | undefined>(undefined);
+    const [rendererDismissed, setRendererDismissed] = createSignal<RendererChoice>();
     /* Issue #333 - the checkpoint warning is dismissed per failure run:
        a recovery to "ok" and a later failure shows it again. */
     const [checkpointDismissed, setCheckpointDismissed] = createSignal(false);
@@ -137,6 +146,10 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
             dismissed() === state.lastRecovery() && state.lastRecovery() !== undefined
                 ? []
                 : recoveryNotices(state.lastRecovery(), options);
+        const renderer =
+            rendererDismissed() === state.rendererChoice()
+                ? []
+                : rendererNotice(state.rendererChoice(), state.rendererDowngrade());
         /* Issue #390 - the typed `CheckpointState`: a failed checkpoint, or
            (worse) a failed command journal. */
         const health = state.checkpointState();
@@ -160,6 +173,7 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
         return [
             ...previous,
             ...recovery,
+            ...renderer,
             ...checkpoint,
             ...saved,
             ...exported,
@@ -203,6 +217,22 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
                                     {(action) => (
                                         <p class="nge-recovery-banner__action">{action()}</p>
                                     )}
+                                </Show>
+                                <Show
+                                    when={
+                                        notice.kind === 'renderer-downgrade' &&
+                                        cmd.canRetryGpuRenderer
+                                    }
+                                >
+                                    <div class="nge-recovery-banner__choices">
+                                        <button
+                                            class="nge-btn nge-recovery-banner__retry"
+                                            type="button"
+                                            onClick={() => void cmd.retryGpuRenderer()}
+                                        >
+                                            Retry
+                                        </button>
+                                    </div>
                                 </Show>
                                 <Show when={notice.kind === 'previous-session'}>
                                     <For each={state.previousSessions()}>
@@ -255,6 +285,7 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
                     aria-label="Dismiss recovery notice"
                     onClick={() => {
                         setDismissed(() => state.lastRecovery());
+                        setRendererDismissed(() => state.rendererChoice());
                         setCheckpointDismissed(true);
                         setSaveDismissed(() => state.lastSaveNotes());
                         setPasteDismissed(() => state.lastPasteNotes());

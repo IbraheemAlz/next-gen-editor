@@ -196,6 +196,38 @@ export const DevHud: Component<DevHudProps> = (props) => {
                     <dt>Renderer</dt>
                     <dd>{state.renderer()}</dd>
 
+                    {/* Issue #444 - what was chosen in Settings, and why it
+                        does not draw (#331). */}
+                    <Show when={state.rendererChoice().chosen}>
+                        {(chosen) => (
+                            <>
+                                <dt>Chosen</dt>
+                                <dd
+                                    class="nge-hud__chosen"
+                                    title="Chosen in Settings; kept across reloads"
+                                >
+                                    {chosen()}
+                                    {state.rendererChoice().fallback === 'no-adapter'
+                                        ? ' (no graphics adapter)'
+                                        : ''}
+                                </dd>
+                                <Show
+                                    when={
+                                        chosen() === 'vello' && state.rendererChoice().exitsUnknown
+                                    }
+                                >
+                                    <dt>Failures</dt>
+                                    <dd
+                                        class="nge-hud__exits"
+                                        title="The browser's storage is blocked: a tab that crashed cannot be told from one that was closed"
+                                    >
+                                        counted in this page only
+                                    </dd>
+                                </Show>
+                            </>
+                        )}
+                    </Show>
+
                     {/* Issue #99 — why this session is no longer on Vello.
                         Issue #240 — the downgrade is sticky across reloads
                         (persisted, 24 h decay); "Retry" forgets it and
@@ -210,7 +242,7 @@ export const DevHud: Component<DevHudProps> = (props) => {
                                     class="nge-hud__warn"
                                     title={`Forced ${d().to} after ${d().consecutive_traps} consecutive failures on ${d().from}; sticky across reloads for 24 h`}
                                 >
-                                    {d().from} → {d().to} ({d().consecutive_traps} traps)
+                                    {d().from} → {d().to} ({d().consecutive_traps} failures)
                                 </dd>
                                 <Show when={cmd.canRetryGpuRenderer}>
                                     <dt />

@@ -13,13 +13,20 @@
  * Headless and pure: `@nge/ui`'s `RecoveryBanner` renders the list, and a
  * host with its own chrome can render it however it likes.
  */
-import type { PreviousSessionInfo, RecoveryReport } from './types';
+import type {
+    PreviousSessionInfo,
+    RecoveryReport,
+    RendererChoice,
+    RendererDowngrade,
+} from './types';
 
 export type RecoveryNoticeKind =
     | 'log-truncated'
     | 'tail-dropped'
     | 'package-lost'
     | 'renderer-downgrade'
+    /* Issue #331 - asked for the GPU renderer, no graphics adapter. */
+    | 'renderer-unavailable'
     | 'checkpoint-failing'
     | 'journal-failing'
     | 'journal-gap'
@@ -195,14 +202,44 @@ export function recoveryNotices(
             kind: 'renderer-downgrade',
             title: 'Switched to the compatibility renderer',
             detail:
-                `The ${d.from} renderer crashed ${d.consecutive_traps} times in a row, so the ` +
+                `The ${d.from} renderer failed ${d.consecutive_traps} times in a row, so the ` +
                 `editor now draws with ${d.to}. Your document is intact.`,
-            action:
-                'Drawing may be slower. To try the GPU renderer again, use Retry in the ' +
-                'Dev HUD (Ctrl+Shift+D).',
+            action: RETRY_RENDERER,
+        });
+    }
+    if (report.rendererUnavailable) {
+        notices.push({
+            kind: 'renderer-unavailable',
+            title: 'The GPU renderer is not available here',
+            detail:
+                'This browser has no graphics adapter for it, so the editor goes on drawing ' +
+                `with ${report.renderer}. Your document is intact.`,
+            action: 'Check whether the browser has graphics acceleration switched on.',
         });
     }
     return notices;
+}
+
+const RETRY_RENDERER =
+    'Drawing may be slower. Retry starts the engine with the GPU renderer again and keeps ' +
+    'the document.';
+
+/** Issue #331 - the GPU renderer was chosen, and the page started without it. */
+export function rendererNotice(
+    choice: RendererChoice,
+    downgrade: RendererDowngrade | undefined,
+): RecoveryNotice[] {
+    if (choice.fallback !== 'failed-before' || downgrade === undefined) return [];
+    return [
+        {
+            kind: 'renderer-downgrade',
+            title: 'Running on the compatibility renderer',
+            detail:
+                `The ${downgrade.from} renderer had failed ${downgrade.consecutive_traps} times ` +
+                `in a row, so the editor started with ${downgrade.to}.`,
+            action: RETRY_RENDERER,
+        },
+    ];
 }
 
 /** Issue #315 — whether a recovery report describes a degraded recovery

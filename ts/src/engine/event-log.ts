@@ -987,3 +987,22 @@ export async function clearRendererStreak(): Promise<void> {
     tx.objectStore('meta').delete(STREAK_ID);
     await txDone(tx);
 }
+
+/* Issue #444 - the renderer somebody chose, for every tab, until another choice. */
+const PREF_ID = 'renderer-pref';
+
+export async function loadRendererPref(): Promise<'vello' | 'canvas2d' | undefined> {
+    const db = await getDb(PRIMARY_DB);
+    const tx = db.transaction('meta', 'readonly');
+    const req = tx.objectStore('meta').get(PREF_ID);
+    await txDone(tx);
+    const kind = (req.result as { kind?: unknown } | undefined)?.kind;
+    return kind === 'vello' || kind === 'canvas2d' ? kind : undefined;
+}
+
+export async function saveRendererPref(kind: 'vello' | 'canvas2d' | undefined): Promise<void> {
+    const db = await getDb(PRIMARY_DB);
+    const tx = db.transaction('meta', 'readwrite');
+    tx.objectStore('meta').put({ id: PREF_ID, kind });
+    await txDone(tx);
+}

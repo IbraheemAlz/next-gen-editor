@@ -6,6 +6,7 @@ import {
     checkpointNotices,
     previousSessionNotice,
     recoveryDegraded,
+    rendererNotice,
     recoveryNotices,
 } from './recovery';
 import type { PreviousSessionInfo, RecoveryReport } from './types';
@@ -164,9 +165,35 @@ describe('recoveryNotices (#315)', () => {
         expect(kinds(report({ rendererDowngraded: true }))).toEqual([]);
         const [n] = recoveryNotices(report({ rendererDowngraded: true, rendererDowngrade: downgrade }));
         expect(n?.kind).toBe('renderer-downgrade');
-        expect(n?.detail).toContain('vello renderer crashed 2 times');
+        /* Issue #271 - a tab that died counts, too: "failed", not "crashed". */
+        expect(n?.detail).toContain('vello renderer failed 2 times');
         expect(n?.detail).toContain('draws with canvas2d');
         expect(n?.detail).toContain('Your document is intact');
+    });
+
+    /* Issue #331 */
+    it('says when the GPU renderer was asked for and cannot be had', () => {
+        expect(kinds(report({ rendererUnavailable: false }))).toEqual([]);
+        const [n] = recoveryNotices(report({ rendererUnavailable: true, renderer: 'canvas2d' }));
+        expect(n?.kind).toBe('renderer-unavailable');
+        expect(n?.detail).toContain('no graphics adapter');
+        expect(n?.detail).toContain('drawing with canvas2d');
+    });
+
+    it('says when a start was moved to the plain renderer, and only then', () => {
+        const downgrade = {
+            from: 'vello',
+            to: 'canvas2d',
+            reason: 'CRASH_LOOP' as const,
+            consecutive_traps: 3,
+        };
+        expect(rendererNotice({ chosen: 'vello' }, downgrade), 'said by the recovery').toEqual([]);
+        expect(rendererNotice({ chosen: 'vello', fallback: 'no-adapter' }, undefined)).toEqual([]);
+        const [n] = rendererNotice({ chosen: 'vello', fallback: 'failed-before' }, downgrade);
+        expect(n?.kind).toBe('renderer-downgrade');
+        expect(n?.title).toBe('Running on the compatibility renderer');
+        expect(n?.detail).toContain('had failed 3 times in a row');
+        expect(n?.detail).toContain('started with canvas2d');
     });
 
     it('orders by severity when several apply, and every notice is complete', () => {
