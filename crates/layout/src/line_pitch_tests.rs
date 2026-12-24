@@ -260,6 +260,19 @@ fn a_picture_stands_on_the_baseline() {
     half_more(&[("\u{FFFC}", 11.0)]).is(40.0, 6.25);
 }
 
+/// A picture smaller than a line of its run stands at the bottom of one: in a
+/// resume of Word's a decorative line of no height takes 13.3 pt in Segoe UI
+/// 10, in a brochure one of 17 pt takes 34.5 in Arial 30.
+#[test]
+fn a_small_picture_alone_takes_a_line() {
+    para(&[("\u{FFFC}", 36.0)]).is(41.4, 0.0);
+    let half_more = Para {
+        multiple: 1.5,
+        ..para(&[("\u{FFFC}", 36.0)])
+    };
+    half_more.is(41.4, 20.7);
+}
+
 /// A bullet of 24 pt lifts the line, and hangs below it without counting.
 #[test]
 fn a_bullet_counts_above_the_baseline_only() {

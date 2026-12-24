@@ -17,8 +17,10 @@
 //! * "exactly" puts the baseline at four fifths of the line, whatever stands in
 //!   it;
 //! * a picture stands on the baseline and reaches as far up as it is high. The
-//!   multiple counts on the text beside it; on a line of pictures alone on the
-//!   size of the run they stand in, and nothing hangs below the baseline;
+//!   multiple counts on the text beside it. On a line of pictures alone the run
+//!   they stand in counts like a picture as high as one of its lines, and
+//!   nothing hangs below the baseline: a decorative line of no height still
+//!   takes a line;
 //! * a list item's number reaches up like a picture: its ascent makes the line
 //!   higher, its descent does not (issue #886).
 
@@ -132,7 +134,7 @@ fn from_faces(
     }
     let ((ascent, descent), single) = match (text, beside_pictures) {
         (Some(size), _) => (size, size.0 + size.1),
-        (None, Some(size)) => ((0.0, 0.0), size.0 + size.1),
+        (None, Some(size)) => ((size.0 + size.1, 0.0), size.0 + size.1),
         (None, None) => {
             let size = blank.unwrap_or(pitch.empty);
             (size, size.0 + size.1)
