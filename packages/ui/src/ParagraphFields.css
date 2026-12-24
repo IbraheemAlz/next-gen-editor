@@ -15,7 +15,8 @@
 
 .nge-paragraph__field {
     display: grid;
-    grid-template-columns: 1fr 124px;
+    /* Wider only for a list with a long word, as in Arabic. */
+    grid-template-columns: 1fr minmax(124px, max-content);
     align-items: center;
     gap: var(--nge-space-2);
 }

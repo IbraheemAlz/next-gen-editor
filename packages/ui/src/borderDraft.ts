@@ -151,8 +151,9 @@ export function borderSetting(
     return sides.every((line) => line?.shadow === true) ? 'shadow' : undefined;
 }
 
-/** Has a line drawn on `edge` a shadow? As the line there, else as the box
- *  around it; `undefined` leaves each of the selected paragraphs its own. */
+/** Has a line drawn on `edge` a shadow? As the line there, else when all the
+ *  other sides have one; `undefined` leaves each of the selected paragraphs its
+ *  own. */
 export function shadowOn(
     borders: BridgeCellBorders,
     edge: Edge,
@@ -160,7 +161,9 @@ export function shadowOn(
 ): boolean | undefined {
     if (mixed || edge === 'between') return undefined;
     const now = borders[edge];
-    return now ? now.shadow : SIDES.some((side) => borders[side]?.shadow === true);
+    if (now) return now.shadow;
+    const others = SIDES.flatMap((side) => borders[side] ?? []);
+    return others.length > 0 && others.every((line) => line.shadow === true);
 }
 
 /** What a click makes of an edge, as in Word: `line`, or nothing where it has

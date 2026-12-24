@@ -3,6 +3,7 @@ import { boot, ribbonTool, settle } from './helpers/editor';
 import { documentXml, storedDocx } from './helpers/docx';
 import { pixels } from './helpers/images';
 import { openThroughFileMenu, partXml, saveThroughFileMenu } from './helpers/review';
+import { block, caretRectAt } from './helpers/tables';
 
 /* Issue #1170 - "Shadow" in the paragraph border dialog and in the Page Borders
  * menu: a band as thick as the line, below the box and on the side its reading
@@ -28,6 +29,13 @@ async function openFile(page: Page, body: string): Promise<void> {
 
 const saved = async (page: Page): Promise<string> =>
     partXml(await saveThroughFileMenu(page), 'word/document.xml');
+
+/** The height of a paragraph's first line on page 1, in points. */
+async function heightOf(page: Page, paragraph: number): Promise<number> {
+    const dpr = await page.evaluate(() => window.devicePixelRatio || 1);
+    const { y, h } = await caretRectAt(page, block(paragraph));
+    return ((y + h / 2) / dpr) * 0.75;
+}
 
 /** How thick the red stretches are that a line through page 1 crosses, in
  *  points: along `x` at the height `at`, or along `y`. */
@@ -68,7 +76,9 @@ test('a paragraph gets a shadow, an Arabic one on the other side, and loses it a
 }) => {
     await boot(page);
     const gap = '<w:spacing w:before="0" w:after="600"/>';
-    await openFile(page, para(gap, 'first') + para(`<w:bidi/>${gap}`, 'ثانية'));
+    /* The one between them: two boxes that touch would be one. */
+    const body = para(gap, 'first') + para('', 'between') + para(`<w:bidi/>${gap}`, 'ثانية');
+    await openFile(page, body);
 
     let dialog = await openDialog(page);
     await expect(setting(dialog, 'None')).toHaveAttribute('aria-pressed', 'true');
@@ -81,7 +91,8 @@ test('a paragraph gets a shadow, an Arabic one on the other side, and loses it a
 
     /* 3 pt all around, 3 more where the shadow lies. */
     const across = [55, 545] as const;
-    expect(await red(page, 'x', 83, across)).toEqual([3, 6]);
+    const first = await heightOf(page, 0);
+    expect(await red(page, 'x', first, across)).toEqual([3, 6]);
     expect(await red(page, 'y', 300, [66, 110])).toEqual([3, 6]);
     const boxed = await saved(page);
     expect(boxed.match(/ w:shadow="1"/g)).toHaveLength(4);
@@ -94,7 +105,7 @@ test('a paragraph gets a shadow, an Arabic one on the other side, and loses it a
     await dialog.locator('#nge-para-border-width').fill('24');
     await setting(dialog, 'Shadow').click();
     await apply(page, dialog);
-    expect(await red(page, 'x', 135, across)).toEqual([6, 3]);
+    expect(await red(page, 'x', await heightOf(page, 2), across)).toEqual([6, 3]);
 
     /* Saved and opened again it is there, and "Box" takes it away. */
     const file = await saveThroughFileMenu(page);
@@ -102,16 +113,16 @@ test('a paragraph gets a shadow, an Arabic one on the other side, and loses it a
     await input(page).focus();
     await page.keyboard.press('Control+Home');
     await settle(page);
-    expect(await red(page, 'x', 83, across)).toEqual([3, 6]);
+    expect(await red(page, 'x', first, across)).toEqual([3, 6]);
     dialog = await openDialog(page);
     await expect(setting(dialog, 'Shadow')).toHaveAttribute('aria-pressed', 'true');
     await setting(dialog, 'Box').click();
     await apply(page, dialog);
-    expect(await red(page, 'x', 83, across)).toEqual([3, 3]);
+    expect(await red(page, 'x', first, across)).toEqual([3, 3]);
     expect((await saved(page)).match(/ w:shadow="1"/g)).toHaveLength(4);
     await page.keyboard.press('Control+z');
     await settle(page);
-    expect(await red(page, 'x', 83, across)).toEqual([3, 6]);
+    expect(await red(page, 'x', first, across)).toEqual([3, 6]);
 });
 
 test('the border of a page gets a shadow, by the keyboard alone', async ({ page }) => {
