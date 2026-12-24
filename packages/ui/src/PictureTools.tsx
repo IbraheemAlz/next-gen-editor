@@ -124,12 +124,13 @@ export const PictureSizeBoxes: Component<PictureToolProps> = (props) => {
     };
     const title = (side: string, other: string) =>
         gate.title(props.image()?.keepsProportions ? `${side}; the ${other} follows` : side);
-    const common = { unit: 'in', step: 0.1, min: 3.6, max: 1584, command: 'RESIZE_IMAGE' } as const;
+    const common = { unit: 'in', step: 0.1, min: 3.6, max: 1584 } as const;
     return (
         <>
             <ToolbarNumber
                 {...common}
                 face="Height"
+                data-nge-command="RESIZE_IMAGE"
                 label="Height (inches)"
                 title={title('Height', 'width')}
                 value={points(props.image()?.heightEmu)}
@@ -139,6 +140,7 @@ export const PictureSizeBoxes: Component<PictureToolProps> = (props) => {
             <ToolbarNumber
                 {...common}
                 face="Width"
+                data-nge-command="RESIZE_IMAGE"
                 label="Width (inches)"
                 title={title('Width', 'height')}
                 value={points(props.image()?.widthEmu)}

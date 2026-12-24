@@ -32,7 +32,9 @@ export interface ToolbarNumberProps {
     min: number;
     max: number;
     disabled: boolean;
-    command: string;
+    /** The command it sends, written out where the box is used
+     *  (`tools/parity` reads it there). */
+    'data-nge-command': string;
     onCommit: (pt: number) => Promise<unknown>;
 }
 
@@ -71,7 +73,7 @@ export const ToolbarNumber: Component<ToolbarNumberProps> = (props) => {
                 aria-label={props.label}
                 title={props.title}
                 disabled={props.disabled}
-                data-nge-command={props.command}
+                {...{ 'data-nge-command': props['data-nge-command'] }}
                 onInput={() => draft.typed()}
                 onChange={(e) => {
                     if (!handingBack) void draft.commit(e.currentTarget.value);

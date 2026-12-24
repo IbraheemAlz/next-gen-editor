@@ -207,7 +207,7 @@ export const IndentBoxes: Component = () => {
                 min={-MAX_INDENT_PT}
                 max={MAX_INDENT_PT}
                 disabled={state.selection() === undefined || gate.locked()}
-                command="SET_PARAGRAPH_INDENT"
+                data-nge-command="SET_PARAGRAPH_INDENT"
                 onCommit={(pt) =>
                     cmd.setParagraphIndent(leading() ? { startPt: pt } : { endPt: pt })
                 }
@@ -248,7 +248,7 @@ export const SpacingBoxes: Component = () => {
             min={0}
             max={MAX_SPACING_PT}
             disabled={state.selection() === undefined || gate.locked()}
-            command="SET_PARAGRAPH_SPACING"
+            data-nge-command="SET_PARAGRAPH_SPACING"
             onCommit={(pt) =>
                 cmd.setParagraphSpacing(
                     props.side === 'before' ? { beforePt: pt } : { afterPt: pt },
