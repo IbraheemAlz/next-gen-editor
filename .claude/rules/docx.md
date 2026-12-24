@@ -777,12 +777,18 @@ The `tools/roundtrip/` harness asserts:
 - Bags never cascade (`merged_with` keeps the patch's bag, else the
   receiver's); style definitions carry none. Adjacent spans coalesce only
   when the whole `SpanStyle` — bag included — is equal.
-- The writer synthesizes the part root but re-declares the source root's
-  attributes (`DocxArchive::document_root_attrs`), so root-bound foreign
-  prefixes (`w14:`, `mc:`) stay well-formed on passthrough AND regenerated
-  content. A fragment relying on a prefix bound only on an intermediate
-  ancestor is dropped at capture (`grab_bag::bound_by_root`) rather than
-  written unbound.
+- **A part written again keeps everything around its blocks (issues #112 /
+  #136):** what stands in front of the root, its start tag, its end tag and what
+  follows. For the main part that is the `DocumentEnvelope`, for a header or a
+  footer `part_edit`'s `PartLayout::envelope` of the source part, or of the one a
+  "Link to Previous" copy was made of. `writer_roots.rs` `complete` is the ONE
+  place that adds to a root: a binding for a prefix the content uses and nobody
+  binds, as another root of the document binds it, else as it is known; no save
+  is refused for a name. Without the source part the root is made here, with the
+  attributes the tree recorded (`document_root_attrs`, `part_root_attrs`).
+  Harness: `tools/roundtrip` step 336. A fragment relying on a prefix bound only
+  on an intermediate ancestor is dropped at capture (`grab_bag::bound_by_root`)
+  rather than written unbound.
 - **Two save paths (issues #100 / #134).** The live editor (engine-wasm
   `SaveDocx` / `SaveDocument`) has no `DocxArchive`; it calls
   `format_docx::save_docx(&DocumentTree)`. A tree read from `.docx`
@@ -793,9 +799,9 @@ The `tools/roundtrip/` harness asserts:
   through `write_docx` — siblings byte-identical, new pictures get media
   parts + rels + content-type defaults (#135, `media_plan.rs`). Only an
   engine-authored tree (no package) falls back to `build_minimal_docx`. So the reader ALSO records the
-  roots on the tree: `DocumentTree::document_root_attrs` (document + header/
-  footer roots) and `DocumentTree::part_root_attrs` (per-entry, e.g. note
-  parts whose root binds prefixes the document root does not). Any part a
+  roots on the tree: `DocumentTree::document_root_attrs` (the document's) and
+  `DocumentTree::part_root_attrs` (a note part's by its entry, a header's or a
+  footer's by its relationship id, where they say something else). Any part a
   writer regenerates from the tree alone must re-declare the matching
   entry. `check_document_xml_well_formed` / `check_part_xml_well_formed`
   are namespace-aware: an unbound prefix fails the guard.

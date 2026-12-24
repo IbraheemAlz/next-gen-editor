@@ -52,7 +52,7 @@ fn body_of(bytes: &[u8]) -> String {
     xml[from..to].to_string()
 }
 
-fn type_at(e: &mut Engine, at: BridgeLogicalPos, text: &str) {
+pub(super) fn type_at(e: &mut Engine, at: BridgeLogicalPos, text: &str) {
     let range = BridgeLogicalRange {
         start: at.clone(),
         end: at.clone(),
@@ -69,7 +69,7 @@ fn type_at(e: &mut Engine, at: BridgeLogicalPos, text: &str) {
 
 /// What `out` holds more than `source`, when it is `source` with something
 /// put in at one place.
-fn added<'a>(source: &str, out: &'a str) -> Option<&'a str> {
+pub(super) fn added<'a>(source: &str, out: &'a str) -> Option<&'a str> {
     let head = source
         .bytes()
         .zip(out.bytes())

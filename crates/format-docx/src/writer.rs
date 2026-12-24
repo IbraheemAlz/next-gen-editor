@@ -63,6 +63,10 @@ pub mod regen_check;
 #[path = "writer_ppr_splice.rs"]
 mod ppr_splice;
 
+/// Issues #112 / #136 — the start tag of a regenerated part's root.
+#[path = "writer_roots.rs"]
+mod roots;
+
 /// Issue #371 — `styles.xml` patched, not regenerated.
 #[path = "writer_styles_patch.rs"]
 mod styles_patch;
@@ -99,6 +103,7 @@ mod wrapper_sides;
 
 use change_tags::ChangeTags;
 use links::{LinkIds, any_paragraph, has_external_link, open_hyperlink};
+use roots::RootAttrs;
 
 /// Standard OOXML document namespace boilerplate (matches what Word emits).
 const DOC_XML_HEADER: &str = concat!(
@@ -4673,9 +4678,12 @@ fn build_document_xml_with_root(
     emit_trailing_sect_pr(doc, captured, &mut body);
     if captured {
         push_utf8(&envelope.prolog, &mut out);
-        out.push_str(&patch_root_bindings(
+        let known = known_roots(doc);
+        out.push_str(&roots::complete(
             &envelope.root_tag,
-            &bindings_used_by(&body, needs_wps),
+            &body,
+            needs_wps,
+            &known,
         ));
         push_utf8(
             &crate::page_background::patched(&envelope.root_to_body, doc.settings.page_color),
@@ -4714,6 +4722,14 @@ fn build_document_xml_with_root(
         out.push_str("</w:body></w:document>");
     }
     out
+}
+
+/// The roots the text of `doc` was read under, the document's first.
+fn known_roots(doc: &DocumentTree) -> Vec<&RootAttrs> {
+    let parts = doc.part_root_attrs.values().map(Vec::as_slice);
+    std::iter::once(&doc.document_root_attrs[..])
+        .chain(parts)
+        .collect()
 }
 
 /// The trailing body-level `<w:sectPr>` (see the comment inside).
@@ -5010,87 +5026,6 @@ fn fam(s: &str) -> Cow<'_, str> {
 /// A minted part's root start tag in the current write's family.
 fn mint_root(part: Vec<u8>) -> Vec<u8> {
     crate::schema::family::root_tag_to_family(part, WRITE_FAMILY.with(|f| f.get()))
-}
-
-/// Issue #112 — the namespace bindings the rendered `body` needs from the
-/// root, among those a regenerated element can introduce (`w` always; `r`
-/// for hyperlinks / references; the DrawingML set for pictures; `wps` for
-/// an engine-authored text box), with the URIs the synthesized headers
-/// bind. A prefix counts only when the body uses it WITHOUT declaring it
-/// on an ancestor of its own (`grab_bag::unbound_prefixes`) — Word declares
-/// `a` / `pic` on `<a:graphic>` / `<pic:pic>` inline, and a root that never
-/// bound them must stay byte-identical.
-fn bindings_used_by(body: &str, needs_wps: bool) -> Vec<(&'static str, &'static str)> {
-    let unbound = crate::schema::grab_bag::unbound_prefixes(body.as_bytes());
-    const CANDIDATES: [(&str, &str); 8] = [
-        ("w", crate::schema::NS_W),
-        (
-            "r",
-            "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
-        ),
-        (
-            "wp",
-            "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing",
-        ),
-        ("a", "http://schemas.openxmlformats.org/drawingml/2006/main"),
-        (
-            "pic",
-            "http://schemas.openxmlformats.org/drawingml/2006/picture",
-        ),
-        (
-            "wp14",
-            "http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing",
-        ),
-        ("wps", crate::parts::textbox::NS_WPS),
-        ("m", omml::NS_MATH),
-    ];
-    let family = WRITE_FAMILY.with(|f| f.get());
-    CANDIDATES
-        .into_iter()
-        .filter(|(prefix, _)| {
-            *prefix == "w" || (*prefix == "wps" && needs_wps) || unbound.contains(*prefix)
-        })
-        .map(|(prefix, uri)| (prefix, crate::schema::family::uri_in(uri, family)))
-        .collect()
-}
-
-/// `true` when `tag` (a start tag) carries an `xmlns:{prefix}=` attribute,
-/// whatever whitespace precedes it (Word writes spaces; other producers
-/// break attributes across lines).
-fn declares_prefix(tag: &str, prefix: &str) -> bool {
-    let probe = format!("xmlns:{prefix}=");
-    let mut from = 0;
-    while let Some(at) = tag[from..].find(&probe) {
-        let idx = from + at;
-        if idx > 0 && tag.as_bytes()[idx - 1].is_ascii_whitespace() {
-            return true;
-        }
-        from = idx + probe.len();
-    }
-    false
-}
-
-/// Issue #112 — the source root start tag with every `required` binding
-/// it lacks appended before its closing `>`. A Word-authored root already
-/// declares them all, so the common case is the tag verbatim.
-fn patch_root_bindings(root_tag: &[u8], required: &[(&str, &str)]) -> String {
-    let tag = String::from_utf8_lossy(root_tag).into_owned();
-    let mut extra = String::new();
-    for (prefix, uri) in required {
-        if !declares_prefix(&tag, prefix) {
-            extra.push_str(&format!(" xmlns:{prefix}=\"{uri}\""));
-        }
-    }
-    if extra.is_empty() {
-        return tag;
-    }
-    match tag.strip_suffix("/>") {
-        Some(head) => format!("{head}{extra}/>"),
-        None => match tag.strip_suffix('>') {
-            Some(head) => format!("{head}{extra}>"),
-            None => tag,
-        },
-    }
 }
 
 /// Audit gap A.M11 — emit `<w:pgNumType w:start w:fmt/>`. Skips entirely
@@ -5784,44 +5719,46 @@ fn write_docx_raw(
              -> Result<(), DocxError> {
                 /* Resolve the part's archive name first — its rels
                 file name derives from it. */
-                let (part_name, exists) = match existing_rels.items.iter().find(|r| &r.id == rid) {
-                    Some(rel) => {
-                        /* Rels targets are relative to the main part
-                        (issue #353: `word/` for the usual layout). */
-                        let target = crate::opc::archive::resolve_in_package(
-                            &archive.other_entries,
-                            names.main.as_str(),
-                            &rel.target,
-                        );
-                        (target, true)
-                    }
-                    None => {
-                        let prefix = if header { "header" } else { "footer" };
-                        /* "Link to Previous" off: the part is a copy, its
-                        markup names rows of the original's rels. It stands
-                        beside the original, so that their targets hold. */
-                        let original = doc
-                            .copied_from(rid)
-                            .find_map(|from| existing_rels.by_id(from))
-                            .map(|rel| {
-                                crate::opc::archive::resolve_in_package(
-                                    &archive.other_entries,
-                                    names.main.as_str(),
-                                    &rel.target,
-                                )
-                            });
-                        let dir = match &original {
-                            Some(part) => &part[..part.rfind('/').map_or(0, |i| i + 1)],
-                            None => main_dir_prefix.as_str(),
-                        };
-                        let name = next_hf_part_name(prefix, &archive.other_entries, planned, dir);
-                        if let Some(original) = &original {
-                            part_rels.copy(original, &name, &archive.other_entries);
+                let (part_name, exists, source) =
+                    match existing_rels.items.iter().find(|r| &r.id == rid) {
+                        Some(rel) => {
+                            /* Rels targets are relative to the main part
+                            (issue #353: `word/` for the usual layout). */
+                            let target = crate::opc::archive::resolve_in_package(
+                                &archive.other_entries,
+                                names.main.as_str(),
+                                &rel.target,
+                            );
+                            (target.clone(), true, Some(target))
                         }
-                        planned.push(name.clone());
-                        (name, false)
-                    }
-                };
+                        None => {
+                            let prefix = if header { "header" } else { "footer" };
+                            /* "Link to Previous" off: the part is a copy, its
+                            markup names rows of the original's rels. It stands
+                            beside the original, so that their targets hold. */
+                            let original = doc
+                                .copied_from(rid)
+                                .find_map(|from| existing_rels.by_id(from))
+                                .map(|rel| {
+                                    crate::opc::archive::resolve_in_package(
+                                        &archive.other_entries,
+                                        names.main.as_str(),
+                                        &rel.target,
+                                    )
+                                });
+                            let dir = match &original {
+                                Some(part) => &part[..part.rfind('/').map_or(0, |i| i + 1)],
+                                None => main_dir_prefix.as_str(),
+                            };
+                            let name =
+                                next_hf_part_name(prefix, &archive.other_entries, planned, dir);
+                            if let Some(original) = &original {
+                                part_rels.copy(original, &name, &archive.other_entries);
+                            }
+                            planned.push(name.clone());
+                            (name, false, original)
+                        }
+                    };
                 /* Issue #72 — a link of a regenerated paragraph is a row
                 of the PART's rels. */
                 let ids = part_rels.link_ids(
@@ -5829,7 +5766,22 @@ fn write_docx_raw(
                     &links::regenerated_links(blocks, None),
                     &archive.other_entries,
                 )?;
-                let bytes = build_hf_xml(blocks, header, &ids, &archive.document_root_attrs);
+                /* Issue #136 — the part it replaces or is a copy of; without
+                its package, what the tree remembers of that part's root. */
+                let mut entries = archive.other_entries.iter();
+                let source = source.and_then(|name| entries.find(|(n, _)| *n == name));
+                let recorded = std::iter::once(rid.as_str())
+                    .chain(doc.copied_from(rid))
+                    .find_map(|rid| doc.part_root_attrs.get(rid));
+                let known = known_roots(doc);
+                let bytes = build_hf_xml(
+                    blocks,
+                    header,
+                    &ids,
+                    source.map(|(_, bytes)| bytes.as_slice()),
+                    recorded.map_or(&[], Vec::as_slice),
+                    &known,
+                );
                 if exists {
                     hf_replacements.insert(part_name, bytes);
                 } else {
@@ -6322,16 +6274,48 @@ fn push_wps_binding<'a>(blocks: impl IntoIterator<Item = &'a Block>, root: &mut 
 }
 
 /// Phase 3 (#39) — serialize one header/footer story into a complete
-/// `word/headerN.xml` / `word/footerN.xml` part. The root element picks
-/// its OWN xmlns variant by scanning the part's paragraphs — a header
-/// can carry a logo image or a hyperlink the body doesn't have, so the
-/// body's root-variant choice must never be reused here.
+/// `word/headerN.xml` / `word/footerN.xml` part.
+///
+/// Issue #136 — `source`, the part it replaces or is a copy of, keeps
+/// everything around its blocks: its root can bind what the document's does
+/// not, and its paragraphs use it. A part without one gets a root that picks
+/// its OWN xmlns variant by scanning the part's paragraphs — a header can carry
+/// a logo image or a hyperlink the body doesn't have — and declares what
+/// `recorded` (the root its text was read under, if known) and the document's
+/// root, the first of `known`, declare.
 fn build_hf_xml(
     blocks: &[Block],
     header: bool,
     hyperlink_rel_map: &LinkIds,
-    root_attrs: &[(String, String)],
+    source: Option<&[u8]>,
+    recorded: &RootAttrs,
+    known: &[&RootAttrs],
 ) -> Vec<u8> {
+    /* Issue #72 — parts are block lists now; `emit_block` gives table
+    support AND the clean-paragraph `source_xml` passthrough, so
+    unedited paragraphs inside an edited story keep their original
+    markup (rsids, proofErr) instead of force-regenerating.
+    `hyperlink_rel_map` is the PART-LOCAL target→r:id table (the
+    caller minted/spliced `word/_rels/<part>.xml.rels`) — hyperlinks
+    in regenerated paragraphs keep working instead of degrading to
+    plain text. */
+    let mut body = String::with_capacity(512);
+    emit_blocks(blocks, &mut body, hyperlink_rel_map);
+    let needs_wps = crate::parts::textbox::blocks_need_wps(blocks);
+    let around = source.and_then(|xml| {
+        let layout = [b"w:hdr", b"w:ftr"].map(|root| part_edit::scan(xml, root));
+        layout.into_iter().flatten().next()?.envelope(xml)
+    });
+    if let Some(around) = around {
+        let root = roots::complete(&around.root_tag, &body, needs_wps, known);
+        return [
+            around.prolog,
+            root.as_bytes(),
+            body.as_bytes(),
+            &around.tail,
+        ]
+        .concat();
+    }
     /* Issue #83 — a text box is DrawingML too, and one without source bytes
     needs `wps` (as in the main part). */
     let has_image = any_paragraph(blocks, &paragraph_has_image)
@@ -6363,18 +6347,15 @@ fn build_hf_xml(
     /* Issue #84 — Word binds the same prefix set on every part root; a
     header story's passthrough paragraphs and grab-bag fragments need
     the document root's foreign bindings (`w14`, `mc`, …) here too. */
-    let extra = extra_root_attrs(&out, root_attrs);
-    out.push_str(&extra);
+    for root in std::iter::once(recorded).chain(known.first().copied()) {
+        let extra = extra_root_attrs(&out, root);
+        out.push_str(&extra);
+    }
     out.push('>');
-    /* Issue #72 — parts are block lists now; `emit_block` gives table
-    support AND the clean-paragraph `source_xml` passthrough, so
-    unedited paragraphs inside an edited story keep their original
-    markup (rsids, proofErr) instead of force-regenerating.
-    `hyperlink_rel_map` is the PART-LOCAL target→r:id table (the
-    caller minted/spliced `word/_rels/<part>.xml.rels`) — hyperlinks
-    in regenerated paragraphs keep working instead of degrading to
-    plain text. */
-    emit_blocks(blocks, &mut out, hyperlink_rel_map);
+    let start = out.rfind("<w:").unwrap_or(0);
+    let root = roots::complete(out[start..].as_bytes(), &body, needs_wps, known);
+    out.replace_range(start.., &root);
+    out.push_str(&body);
     out.push_str("</");
     out.push_str(tag);
     out.push('>');
@@ -11619,14 +11600,6 @@ mod tests {
         assert!(
             out.contains(" xmlns:wp=\"") && out.contains(" xmlns:pic=\""),
             "{out}"
-        );
-        assert_eq!(
-            patch_root_bindings(b"<w:document xmlns:w=\"x\">", &[("w", "x")]),
-            "<w:document xmlns:w=\"x\">"
-        );
-        assert_eq!(
-            patch_root_bindings(b"<w:document xmlns:w=\"x\"/>", &[("r", "y")]),
-            "<w:document xmlns:w=\"x\" xmlns:r=\"y\"/>"
         );
     }
 

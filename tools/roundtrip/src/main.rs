@@ -563,6 +563,7 @@ fn run_default() -> Result<()> {
     kept_markup::run_phonetic_guide_roundtrip()?;
     kept_markup::run_field_code_roundtrip()?;
     kept_markup::run_change_tag_roundtrip()?;
+    kept_markup::run_header_root_roundtrip()?;
     /* Step 242 — issue #872: exact margins keep their sign beside another
     page-setup change. */
     page_setup::run_exact_margins_roundtrip()?;

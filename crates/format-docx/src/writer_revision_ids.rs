@@ -338,11 +338,23 @@ fn tag_end(xml: &[u8], from: usize) -> usize {
 }
 
 /// The `w:id` attribute value within `xml[from..to)` (one start tag's
-/// attribute list). Issue #656 — the list is read attribute by attribute
-/// (`name = "value"`), so a ` w:id='7'` spelled INSIDE another value (an
-/// author's name) is never taken for the tag's id; a malformed list ends
-/// the read.
+/// attribute list).
 fn id_attr(xml: &[u8], from: usize, to: usize) -> Option<(usize, usize, IdValue)> {
+    let (s, e) = attr_span(xml, from, to, b"w:id")?;
+    Some((s, e, id_value(&xml[s..e])))
+}
+
+/// Where the value of the attribute `wanted` stands within `xml[from..to)`
+/// (one start tag's attribute list). Issue #656 — the list is read attribute
+/// by attribute (`name = "value"`), so a ` w:id='7'` spelled INSIDE another
+/// value (an author's name) is never taken for the tag's id; a malformed list
+/// ends the read.
+pub(super) fn attr_span(
+    xml: &[u8],
+    from: usize,
+    to: usize,
+    wanted: &[u8],
+) -> Option<(usize, usize)> {
     let skip_ws = |mut j: usize| {
         while j < to && xml[j].is_ascii_whitespace() {
             j += 1;
@@ -371,8 +383,8 @@ fn id_attr(xml: &[u8], from: usize, to: usize) -> Option<(usize, usize, IdValue)
         }
         let vs = j + 1;
         let ve = vs + xml[vs..to].iter().position(|&b| b == quote)?;
-        if name == b"w:id" {
-            return Some((vs, ve, id_value(&xml[vs..ve])));
+        if name == wanted {
+            return Some((vs, ve));
         }
         j = ve + 1;
     }

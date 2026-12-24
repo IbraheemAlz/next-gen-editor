@@ -21,7 +21,7 @@ pub(super) fn apply(e: &mut Engine, cmd: Command) -> Event {
 }
 
 /// The boot font, which a recovered engine is sent again.
-fn load_font(e: &mut Engine) {
+pub(super) fn load_font(e: &mut Engine) {
     let face = include_bytes!("../../../ts/fonts/LiberationSans-Regular.ttf").to_vec();
     let font = LoadedFont::parse("test-latin".to_string(), face).expect("parse test font");
     e.fonts.insert("test-latin".to_string(), Arc::new(font));

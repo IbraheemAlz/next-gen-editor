@@ -1,10 +1,12 @@
-//! Steps 331 to 335 — what stands around and between the words of a
-//! paragraph (issues #151 / #272 / #306 / #450 / #458 / #466): a letter typed
-//! anywhere in the paragraph is the only thing a save adds.
+//! Steps 331 to 336 — what stands around and between the words of a
+//! paragraph (issues #151 / #272 / #306 / #450 / #458 / #466) and around the
+//! blocks of a header (#136): a letter typed anywhere in there is the only
+//! thing a save adds.
 
+use super::field_updates::{NS_W, document, package, part};
 use super::{assert_document_xml_well_formed, extract_doc_xml, read_docx, rewritten_region};
 use anyhow::{Context, Result, bail};
-use engine::{BlockPath, LogicalPos};
+use engine::{BlockPath, LogicalPos, StoryRef, StoryRoot};
 use format_docx::test_fixtures::docx_with_body;
 use format_docx::write_docx;
 
@@ -239,5 +241,39 @@ pub(super) fn run_change_tag_roundtrip() -> Result<()> {
         "[roundtrip] step 335 OK — {} kinds of tracked changes keep every attribute at an edit",
         tags.len()
     );
+    Ok(())
+}
+
+/// Step 336 — a header whose root binds and spells what the document's does
+/// not, with comments around it (issue #136): a letter typed into it is all
+/// the save adds, and no save is refused for a name only that root knows.
+pub(super) fn run_header_root_roundtrip() -> Result<()> {
+    let source = format!(
+        "<?xml version='1.0' encoding=\"UTF-8\"?>\n<!-- by acme -->\n<w:hdr xmlns:w=\"{NS_W}\" \
+         xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\"\n  \
+         xmlns:acme = 'urn:acme' mc:Ignorable=\"acme\" >\n  <w:p acme:key=\"7\"><w:r>\
+         <w:t>onetwo</w:t></w:r></w:p>\n  <!-- last -->\n</w:hdr >\n<!-- end -->\n"
+    );
+    let body = "<w:p/><w:sectPr><w:headerReference w:type=\"default\" r:id=\"rId2\"/></w:sectPr>";
+    let fixture = package(&document(body), Some(&source));
+    let archive = read_docx(&fixture).context("336: read")?;
+    let doc = &archive.document;
+    let header = StoryRef::of(StoryRoot::Header("rId2".into()));
+    let tree = doc.story_tree(&header).context("336: no header")?;
+    let edited = tree.insert_text(LogicalPos::new(BlockPath::top(0), 3), "X");
+    let edited = doc
+        .with_story_blocks(&header, edited.blocks.iter().cloned().collect())
+        .context("336: no header")?;
+    for (doc, want) in [
+        (doc, source.clone()),
+        (&edited, source.replace("onetwo", "oneXtwo")),
+    ] {
+        let saved = write_docx(&archive, doc).context("336: save")?;
+        let out = part(&saved, "word/header1.xml")?;
+        if out != want {
+            bail!("336: header1.xml\nwant {want}\ngot  {out}");
+        }
+    }
+    println!("[roundtrip] step 336 OK — an edited header keeps its root and what is around it");
     Ok(())
 }

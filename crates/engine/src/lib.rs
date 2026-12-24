@@ -836,7 +836,9 @@ pub struct DocumentTree {
     pub document_root_attrs: Shared<Vec<(String, String)>>,
     /// Issue #100 — root attributes of the OTHER parts the writer may
     /// regenerate from the tree alone, keyed by archive entry name
-    /// (`word/footnotes.xml`, `word/endnotes.xml`). A note part's root can
+    /// (`word/footnotes.xml`, `word/endnotes.xml`) or, for a header or a
+    /// footer whose root says something else than the document's (issue #136),
+    /// by its relationship id. A note part's root can
     /// bind prefixes the document root does not (`w14` for a note
     /// paragraph's `w14:paraId`); the UI save path has no archive to read
     /// them from, so the reader records them here. Empty for an
