@@ -616,11 +616,22 @@ fn notes_that_change_places_keep_what_they_show() {
 }
 
 /// Issue #1237 — the file a picture showed before another one took its place
-/// goes into neither part.
+/// goes into neither part, the link on that picture goes along.
 #[test]
 fn a_converted_note_leaves_a_replaced_file_behind() {
+    const LINK: &str = "https://on-the-picture.example/";
     for kind in KINDS {
-        let mut doc = read(&zipped(&secret_docx(kind, "", &[])));
+        let mut source = with_an_own_note(kind);
+        let mut patch = |name: String, from: &str, to: &str| {
+            let xml = String::from_utf8(source[&name].clone()).expect("utf-8");
+            assert_eq!(xml.matches(from).count(), 1, "{xml}");
+            source.insert(name, xml.replace(from, to).into_bytes());
+        };
+        let name = "<wp:docPr id=\"1\" name=\"Picture\"";
+        let linked = format!("{name}><a:hlinkClick r:id=\"rId2\"/></wp:docPr>");
+        patch(notes_part(kind), &format!("{name}/>"), &linked);
+        patch(notes_rels(kind), "https://secret.example/", LINK);
+        let mut doc = read(&zipped(&source));
         let stories = match kind {
             NoteKind::Footnote => &mut doc.footnote_stories,
             NoteKind::Endnote => &mut doc.endnote_stories,
@@ -654,7 +665,13 @@ fn a_converted_note_leaves_a_replaced_file_behind() {
         let again = read(&saved);
         let shown = shows(&again, kind.other(), "secret");
         assert_eq!(again.media[&shown[0]].data, b"other".to_vec());
-        assert_eq!(shown[1..], SECRET_SHOWN[1..]);
+        assert_eq!(shown[1..], [CHART, LINK]);
+        let rels = text_of(&saved, &notes_rels(kind.other()));
+        let row = rels.split("<Relationship ").find(|row| row.contains(LINK));
+        let id = row.and_then(|row| row.split('"').nth(1)).expect("its row");
+        let notes = text_of(&saved, &notes_part(kind.other()));
+        let link = format!("<a:hlinkClick r:id=\"{id}\"/>");
+        assert!(id != "rId2" && notes.contains(&link), "{id}: {notes}");
     }
 }
 

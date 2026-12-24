@@ -242,26 +242,20 @@ fn each_markup(blocks: &mut [Block], own: &dyn Fn(&str) -> bool, f: &mut dyn FnM
                     }
                 }
                 for object in &mut p.inline_objects {
-                    match naming_its_file(object) {
-                        /* Issue #1237 - the markup is the note's own, the file
-                        is not: never the one that was replaced. */
-                        Some(named) => *object = named,
-                        None => {
-                            if let InlineKind::Image {
-                                rel_id: key,
-                                media_key: None,
-                                ..
-                            } = &object.kind
-                                && own(key)
-                            {
-                                continue;
-                            }
-                        }
+                    let put_in = matches!(
+                        &object.kind,
+                        InlineKind::Image { rel_id: key, media_key: None, .. } if own(key)
+                    );
+                    /* Issue #1237 - in the place of another one it has that
+                    one's bytes: the link on it goes along, its file not. */
+                    if put_in && let Some(named) = naming_its_file(object) {
+                        *object = named;
                     }
                     if let Some(xml) = &mut object.source_xml {
                         f(xml);
                     }
                     match &mut object.kind {
+                        InlineKind::Image { .. } if put_in => {}
                         InlineKind::Image { rel_id, .. } => {
                             let mut said = format!("<a r:id=\"{rel_id}\">").into_bytes();
                             f(&mut said);
