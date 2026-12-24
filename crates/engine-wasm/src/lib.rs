@@ -5795,14 +5795,7 @@ fn build_header_footer_box(
         return None;
     }
     Some(lay_out_header_footer_box(
-        blocks,
-        place,
-        fonts,
-        cfg,
-        scale,
-        sctx,
-        cache,
-        source_rid,
+        blocks, place, fonts, cfg, scale, sctx, cache, source_rid,
     ))
 }
 
@@ -5827,16 +5820,7 @@ fn lay_out_header_footer_box(
 ) -> layout::HeaderFooterBox {
     let width = place.text_width();
     let mut lay = |plan: &layout::WrapPlan| {
-        lay_out_band_blocks(
-            blocks,
-            width,
-            fonts,
-            cfg,
-            scale,
-            sctx,
-            cache,
-            plan,
-        )
+        lay_out_band_blocks(blocks, width, fonts, cfg, scale, sctx, cache, plan)
     };
     let mut out = lay(&layout::WrapPlan::new());
     if story_wrap::holds_objects(blocks, true) {
@@ -8180,17 +8164,16 @@ fn build_line_run_geom(line: &LineBox, line_abs_x: f32, faces: &FaceMap) -> Vec<
         }
         pen += run_advance;
         /* Issue #1014 — a list's entry of several scripts is several runs over
-        one object: it has one stop in front of it and one behind. */
+        one object: it has one stop in front of it and one behind, and the part
+        that stands furthest to the right has the one on the right. */
         if spells_object
             && let Some(first) = runs.last_mut()
             && first.src_start == run.source_range.start
             && first.src_end == run.source_range.end
         {
-            match run.direction {
-                ShapingDirection::Ltr => drop(first.slots.pop()),
-                ShapingDirection::Rtl => drop(slots.pop()),
-            }
-            first.slots.append(&mut slots);
+            let right = slots[usize::from(!rtl)];
+            first.slots.retain(|s| s.byte != right.byte);
+            first.slots.push(right);
             continue;
         }
         runs.push(RunGeom {
@@ -19263,11 +19246,20 @@ impl Engine {
         } else {
             CaretAffinity::LeadingX
         };
-        let rest = |stop| self.with_selection_doc(|d| CaretWalk::of(d).before_floats(stop));
-        let from = match step {
-            Some(Step::To(stop, affinity, hint)) => {
-                return (rest(stop), affinity.unwrap_or(key), hint);
+        let before = |stop| self.with_selection_doc(|d| CaretWalk::of(d).before_floats(stop));
+        /* In front of the floating objects there, unless the caret is drawn
+        somewhere else then (their two sides may be read two ways, or stand on
+        two lines). */
+        let rest = |geom: &[LineGeom], stop, affinity: Option<_>, hint| {
+            let drawn = affinity.unwrap_or(key);
+            let at = before(BridgeLogicalPos::clone(&stop));
+            match visual_walk::drawn_there(geom, (&stop, drawn, hint), &at) {
+                Some(there) => (at, there.unwrap_or(key), hint),
+                None => (stop, drawn, hint),
             }
+        };
+        let from = match step {
+            Some(Step::To(stop, affinity, hint)) => return rest(geom, stop, affinity, hint),
             Some(Step::Leaves(edge)) => edge,
             None => {
                 let line = geom.iter().find(|l| {
@@ -19285,7 +19277,7 @@ impl Engine {
                         path: caret.path.clone(),
                         offset,
                     };
-                    return (rest(stop), key, LineHint::Following);
+                    return (before(stop), key, LineHint::Following);
                 }
                 caret.clone()
             }
@@ -19313,7 +19305,7 @@ impl Engine {
             if let Some(Step::To(stop, affinity, hint)) =
                 visual_walk::come_in(&geom, &stepped, backward)
             {
-                return (rest(stop), affinity.unwrap_or(key), hint);
+                return rest(&geom, stop, affinity, hint);
             }
         }
         (stepped, key, LineHint::Following)

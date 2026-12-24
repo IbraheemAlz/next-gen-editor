@@ -333,6 +333,23 @@ pub(super) fn affinity_at(line: &LineGeom, byte: u32, x: f32) -> Option<CaretAff
     })
 }
 
+/// Which of its places `at` is drawn at where the caret is drawn for `stop`
+/// (with the affinity and on the line it says); `None`: at none.
+pub(super) fn drawn_there(
+    geom: &[LineGeom],
+    (stop, affinity, hint): (&BridgeLogicalPos, CaretAffinity, LineHint),
+    at: &BridgeLogicalPos,
+) -> Option<Option<CaretAffinity>> {
+    let line = line_holding(geom, stop, hint)?;
+    if !std::ptr::eq(line, line_holding(geom, at, hint)?) {
+        return None;
+    }
+    let x = slot_x_for_byte_with_affinity(line, stop.offset, affinity);
+    let its = affinity_at(line, at.offset, x);
+    let there = slot_x_for_byte_with_affinity(line, at.offset, its.unwrap_or_default());
+    ((there - x).abs() <= ONE_PLACE).then_some(its)
+}
+
 /// The step to `stop` of `lines[i]`.
 fn to(lines: &[&LineGeom], i: usize, stop: Stop) -> Step {
     let line = lines[i];

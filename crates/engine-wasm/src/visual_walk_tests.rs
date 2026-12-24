@@ -145,6 +145,22 @@ enum Runs {
     Anyhow,
 }
 
+/// A walk ends on the last line of the text, with nothing of it further on.
+fn to_the_end(e: &Engine, last: &Place, on: MoveDirection) -> Walked<()> {
+    let end = e.with_selection_doc(|d| story_edge_pos(d, true));
+    let geom = e.geometry_at_caret(&end).expect("the lines");
+    let line = geom.iter().rfind(|l| l.path == end.path).expect("a line");
+    let further = |s: &CaretSlot| match on {
+        MoveDirection::Right => s.x > last.x + 0.5,
+        _ => s.x < last.x - 0.5,
+    };
+    let there = (&last.line.path, last.line.offset) == (&line.path, line.start_byte);
+    match there && !line.slots.iter().any(further) {
+        true => Ok(()),
+        false => Err(format!("the walk ends at {last:?}")),
+    }
+}
+
 /// The whole story, there and back, plainly and with Shift. `rtl`: the way its
 /// paragraphs are read.
 fn there_and_back(e: &mut Engine, rtl: bool, runs: Runs, what: &str) -> Walked<()> {
@@ -176,6 +192,7 @@ fn go_through(e: &mut Engine, rtl: bool, runs: Runs) -> Walked<()> {
         let near = |all: &[Place]| all[i.saturating_sub(2)..(i + 2).min(all.len())].to_vec();
         return Err(format!("there {:?}, back {:?}", near(&there), near(&again)));
     }
+    to_the_end(e, &there[there.len() - 1], on)?;
     if runs == Runs::AsTyped {
         let met = met(e, &there);
         let all: BTreeSet<_> = met.iter().copied().collect();
@@ -487,6 +504,37 @@ fn with_pictures(r: &mut Rng, mut doc: DocumentTree) -> DocumentTree {
         }
     }
     doc
+}
+
+/// A floating picture where a line ends stands on that line, the text behind it
+/// on the next one: the caret goes on into it.
+#[test]
+fn past_a_floating_picture_between_two_lines() {
+    let mut walked = Vec::new();
+    for rtl in [true, false] {
+        let mut e = engine_with(DocumentTree::from_text(""));
+        typed(&mut e, &"هذا Word ثم 25 من English كلمة ".repeat(8));
+        read_all(&mut e, rtl);
+        let lines = e.geometry_at_caret(&bpos_top(0, 0)).expect("the lines");
+        let starts: Vec<u32> = lines.iter().map(|l| l.start_byte).skip(1).collect();
+        assert!(starts.len() > 1, "several lines");
+        for start in starts {
+            let png = engine::ImageBlob {
+                content_type: "image/png".into(),
+                data: format_pdf::test_images::png_rgba(2, 2, &[200; 16]).into(),
+            };
+            let at = EnginePos::new(EngineBlockPath::top(0), start);
+            let doc = e.undo.current().clone();
+            let mut doc = doc.insert_inline_image_at(at, png, 300_000, 200_000);
+            let mut p = doc.blocks[0].as_paragraph().expect("text").clone();
+            p.inline_objects[0].anchor = Some(Box::default());
+            doc.blocks.set(0, engine::Block::Paragraph(p));
+            let mut e = engine_with(doc);
+            let what = format!("rtl {rtl}, a picture in front of {start}");
+            walked.push(there_and_back(&mut e, rtl, Runs::Anyhow, &what));
+        }
+    }
+    all_well(walked);
 }
 
 /// Runs marked at random, as another program may have left them.
