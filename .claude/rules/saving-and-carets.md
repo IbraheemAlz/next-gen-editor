@@ -126,7 +126,7 @@ paths:
   slicing walk or a `same_parent` branch. A paste that opens with a table at the
   start of a paragraph goes ABOVE it (`paste_goes_above`: no empty head, unless a
   table is right in front), so a table cut and pasted back is where it was.
-  Copied cells pasted into a table's cells still nest a table (#833).
+  Copied cells pasted into a table's cells take their places (#833, `tables.md`).
   Review mode keeps #365 for Backspace; Delete and a replace mark the entered rows' cell text
   (`try_tracked_delete_range_rows`). A rectangle that is not the whole table marks
   only its own cells' text, whichever key (#618, `tracked_delete_cell_rect`).

@@ -1623,15 +1623,25 @@ fn gen_measure_command(u: &mut Unstructured) -> Option<Command> {
     })
 }
 
+fn cell_margins(u: &mut Unstructured) -> bridge::CellMarginSides {
+    let some = |u: &mut Unstructured| u.ratio(1, 2).unwrap_or(false);
+    bridge::CellMarginSides {
+        top: some(u).then(|| unsigned_points_or_hostile(u, 40)),
+        start: some(u).then(|| unsigned_points_or_hostile(u, 40)),
+        bottom: None,
+        end: some(u).then(|| unsigned_points_or_hostile(u, 400)),
+    }
+}
+
 /// Issue #864 - the table tools (style and options, sizes, distribute,
 /// AutoFit, sort) over small, usually existing grids: built-in, undefined
 /// and no styles, measures at Word's bounds and past them, journalled
 /// `measured` lists of the wrong length and with hostile entries.
 fn gen_table_command(u: &mut Unstructured) -> Option<Command> {
     use bridge::{
-        Alignment, CellVerticalAlignment, TableAlignment, TableAutoFit, TableAxis, TableCellsPatch,
-        TableColumnsPatch, TableRowHeight, TableRowsPatch, TableSortKey, TableSortKind,
-        TableStyleOptions, TableWidth,
+        Alignment, CellFill, CellMarginsPatch, CellVerticalAlignment, ParagraphSortKey,
+        TableAlignment, TableAutoFit, TableAxis, TableCellsPatch, TableColumnsPatch,
+        TableRowHeight, TableRowsPatch, TableSortKey, TableSortKind, TableStyleOptions, TableWidth,
     };
     let table_path = BlockPath::top(small(u, 3));
     let (from, to) = (small(u, 4), small(u, 4));
@@ -1654,7 +1664,10 @@ fn gen_table_command(u: &mut Unstructured) -> Option<Command> {
             percent: unsigned_points_or_hostile(u, 100),
         },
     };
-    Some(match small(u, 6) {
+    Some(match small(u, 8) {
+        6 => Command::DeleteTableSelection {
+            axis: *u.choose(&[TableAxis::Rows, TableAxis::Columns]).ok()?,
+        },
         0 => Command::ApplyTableStyle {
             table_path,
             style_id: some(u).then(|| {
@@ -1714,6 +1727,17 @@ fn gen_table_command(u: &mut Unstructured) -> Option<Command> {
             }
         }
         5 => Command::GetTableProperties,
+        7 => Command::SortParagraphs {
+            keys: (0..u.int_in_range(0..=4).unwrap_or(1))
+                .map(|_| ParagraphSortKey {
+                    field: some(u).then(|| small(u, 3)),
+                    kind: u.arbitrary().unwrap_or_default(),
+                    descending: some(u),
+                })
+                .collect(),
+            separator: u.arbitrary().unwrap_or_default(),
+            header: some(u),
+        },
         _ => Command::SetTableProperties {
             table_path,
             patch: TablePropertiesPatch {
@@ -1752,7 +1776,19 @@ fn gen_table_command(u: &mut Unstructured) -> Option<Command> {
                     to_col: small(u, 4),
                     vertical: some(u).then_some(CellVerticalAlignment::Bottom),
                     horizontal: some(u).then_some(Alignment::Center),
+                    fill: some(u).then(|| match some(u) {
+                        true => u.arbitrary().unwrap_or_default(),
+                        false => CellFill::None,
+                    }),
+                    borders: some(u).then(|| hostile_borders(u)),
+                    margins: some(u).then(|| match some(u) {
+                        true => CellMarginsPatch::Own {
+                            margins: cell_margins(u),
+                        },
+                        false => CellMarginsPatch::Table,
+                    }),
                 }),
+                cell_margins: some(u).then(|| cell_margins(u)),
             },
         },
     })
@@ -2458,6 +2494,9 @@ classify_variants! {
     SetImageFraming { .. } => true, // gen_image_command (#853)
     GetPictureDetails { .. } => false,
     SetImageAltText { .. } => true, // gen_image_command (#896)
+    DeleteTableSelection { .. } => true, // gen_table_command (#1064)
+    SortParagraphs { .. } => true, // gen_table_command (#921)
+    GetTextFields { .. } => false,
 }
 
 thread_local! {
@@ -3260,7 +3299,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 170;
+        const EXPECTED_VARIANT_COUNT: usize = 173;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

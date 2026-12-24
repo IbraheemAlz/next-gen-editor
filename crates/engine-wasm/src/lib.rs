@@ -130,6 +130,8 @@ pub(crate) use paragraph_cache_key::paragraph_layout_key;
 /// Issue #503 (residue) - the command-boundary border stroke width guard
 /// (`2..=96` eighths of a point, Word's 1/4 pt ..= 12 pt).
 mod border_guard;
+/// Issue #833 — copied cells take the places of a table's cells.
+mod cell_paste;
 /// Issue #865 — drop caps by command.
 mod drop_cap_commands;
 /// Issue #459 — the command-boundary EMU range guard (picture extents and
@@ -161,6 +163,8 @@ mod table_widths;
 /// Issue #467 — the command-boundary text guard (control characters,
 /// noncharacters) every text-bearing command passes through.
 mod text_input_guard;
+/// Issue #921 — paragraphs as records with fields: Sort.
+mod text_table_commands;
 /// Issue #893 — a typed address becomes a link.
 mod typed_links;
 /// Issue #774 — a typing / deleting burst is ONE undo step.
@@ -12244,6 +12248,13 @@ impl Engine {
                 side,
             } => self.do_insert_column(table_path, col, side),
             Command::DeleteColumn { table_path, col } => self.do_delete_column(table_path, col),
+            Command::DeleteTableSelection { axis } => self.do_delete_table_selection(axis),
+            Command::SortParagraphs {
+                keys,
+                separator,
+                header,
+            } => self.do_sort_paragraphs(keys, separator, header),
+            Command::GetTextFields { other } => self.do_get_text_fields(other),
             Command::MergeCells {
                 table_path,
                 from_row,
@@ -23127,6 +23138,10 @@ impl Engine {
             /* No parseable content — leave the document untouched. */
             return with_pictures_not_pasted(self.selection_changed(), skipped);
         }
+        /* Issue #833 — cells over a table's cells take their places. */
+        if let Some(reply) = self.paste_over_cells(&blocks_in, &mut adopted) {
+            return with_pictures_not_pasted(reply, skipped);
+        }
         let sel = self.selection.clone().unwrap_or(SelectionState {
             anchor: at.clone(),
             caret: at,
@@ -23150,19 +23165,7 @@ impl Engine {
         the replaced selection never drops a blob (#299), so they are
         still free in `base`. The numbering is the current tree's plus
         the lists the fragment needed (a deletion changes no definition). */
-        base.media.extend(adopted.media);
-        if !adopted.charts.is_empty() {
-            let mut charts = base.charts.as_deref().cloned().unwrap_or_default();
-            charts.extend(adopted.charts);
-            base.charts = Some(std::sync::Arc::new(charts));
-        }
-        if let Some(numbering) = adopted.numbering {
-            base.numbering = numbering;
-        }
-        /* Issue #801 — likewise the character styles its text is in. */
-        if let Some(styled) = &adopted.styled {
-            base.adopt_styles_of(styled);
-        }
+        cell_paste::adopt_fragment(&mut base, adopted);
         /* Issue #731 — the first pasted paragraph's text lands in the
         paragraph at the caret: the typing rule decides that paragraph's
         direction (the pasted paragraphs after it keep their own). */
@@ -24946,6 +24949,24 @@ impl Engine {
     fn do_delete_table(&mut self, path: bridge::BlockPath) -> Event {
         if let Err(e) = self.validate_table_cmd("DeleteTable", &path, None, None, |_| Ok(())) {
             return *e;
+        }
+        /* Issue #1064 — review mode: every row is marked deleted, as when
+        Backspace deletes the selected table (#757). */
+        if self.tracking_changes {
+            let epath = bridge_to_engine_path(path);
+            let date = self.current_review_date();
+            let author = self.review_author.clone();
+            let Some(gone) =
+                self.with_selection_page(|d| d.tracked_delete_whole_table(&epath, &author, &date))
+            else {
+                return self.selection_changed();
+            };
+            self.announce(AnnouncementPriority::Polite, "Table deleted");
+            let caret = to_bridge_pos(gone.start);
+            if self.story_active() {
+                return self.commit_story_edit(&gone.doc, caret);
+            }
+            return self.push_table_edit(gone.doc, Some(caret));
         }
         if self.story_active() {
             let epath = bridge_to_engine_path(path);
@@ -37258,9 +37279,24 @@ mod insert_table_at_caret_tests;
 #[cfg(test)]
 mod link_tests;
 
+/// Issue #919 — cell margins.
+#[cfg(test)]
+mod cell_margin_tests;
+/// Issue #833 — cells pasted over a table's cells.
+#[cfg(test)]
+mod cell_paste_tests;
+/// Issue #1023 — Cell Properties over several cells.
+#[cfg(test)]
+mod cell_patch_tests;
 /// Issue #864 — the table tools through `Engine::apply`.
 #[cfg(test)]
 mod table_commands_tests;
+/// Issue #1064 — Delete Rows / Delete Columns over the selection.
+#[cfg(test)]
+mod table_delete_command_tests;
+/// Issue #921 — paragraphs sorted, and their fields counted.
+#[cfg(test)]
+mod text_table_command_tests;
 
 /// Issue #379 — the content-keyed table layout cache across repaints.
 #[cfg(test)]

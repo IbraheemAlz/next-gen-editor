@@ -64,7 +64,9 @@ import type {
     TablePropertiesPatch,
     TableAutoFit,
     TableAxis,
+    ParagraphSortKey,
     TableSortKey,
+    TextSeparator,
     BridgeTabStop,
     InsertSide,
     PageOrientation,
@@ -620,6 +622,20 @@ export interface EditorCommands {
         keys: TableSortKey[],
         header: boolean,
     ): Promise<Event>;
+    /** Issue #1064 — delete every row / column the selection touches, one
+     *  undo step; the engine knows the selection. Columns are refused,
+     *  `CannotTrackChange`, while Track Changes is on. */
+    deleteTableSelection(axis: TableAxis): Promise<Event>;
+    /** Issue #921 — sort the paragraphs the selection reaches, by one to
+     *  three keys: the whole paragraph, or a field between two separators. */
+    sortParagraphs(
+        keys: ParagraphSortKey[],
+        separator: TextSeparator,
+        header: boolean,
+    ): Promise<Event>;
+    /** Issue #921 — how many paragraphs the selection reaches and how many
+     *  fields they have; answers `TEXT_FIELDS`. */
+    getTextFields(other?: string): Promise<Event>;
 
     /* Layout authoring (Sprint 2 UI Edition — shipped with the
      * matching Rust bridge additions in `crates/bridge/src/command.rs`
@@ -1311,6 +1327,11 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
             dispatch({ type: 'AUTO_FIT_TABLE', table_path, mode }),
         sortTable: (table_path, from, to, keys, header) =>
             dispatch({ type: 'SORT_TABLE', table_path, from, to, keys, header }),
+        deleteTableSelection: (axis) => dispatch({ type: 'DELETE_TABLE_SELECTION', axis }),
+        sortParagraphs: (keys, separator, header) =>
+            dispatch({ type: 'SORT_PARAGRAPHS', keys, separator, header }),
+        getTextFields: (other) =>
+            dispatch({ type: 'GET_TEXT_FIELDS', ...(other === undefined ? {} : { other }) }),
 
         setColumns: (at, count, gutter_pt, options) =>
             dispatch({ type: 'SET_COLUMNS', at, count, gutter_pt, ...options }),

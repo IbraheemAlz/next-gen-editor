@@ -11,8 +11,8 @@ use crate::common::{
 };
 use crate::review::{ChangeTarget, MarkupView};
 use crate::table::{
-    TableAlignment, TableAutoFit, TableAxis, TableCellsPatch, TableColumnsPatch, TableRowsPatch,
-    TableSortKey, TableStyleOptions, TableWidth,
+    CellMarginSides, ParagraphSortKey, TableAlignment, TableAutoFit, TableAxis, TableCellsPatch,
+    TableColumnsPatch, TableRowsPatch, TableSortKey, TableStyleOptions, TableWidth, TextSeparator,
 };
 
 /// A command issued to the engine. Serialized internally-tagged
@@ -1920,6 +1920,39 @@ pub enum Command {
         #[serde(default)]
         story: Vec<TextBoxHop>,
     },
+    /// Issue #1064 — Word's "Delete Rows" / "Delete Columns": every row (grid
+    /// column) of the innermost table the selection touches goes, in one
+    /// undo step; the engine knows the selection, so nothing is passed. With
+    /// only the caret in a merged cell that is the first row (column) it
+    /// spans. A merged cell that runs on below the rows stays with its
+    /// content, and with no row left the table goes. The caret goes to the
+    /// row (column) that took their place. In review mode the rows are
+    /// recorded as deleted; columns cannot be recorded yet and are refused
+    /// (`ErrorKind::CannotTrackChange`). Outside a table: `NoSuchTarget`.
+    DeleteTableSelection {
+        axis: TableAxis,
+    },
+    /// Issue #921 — Word's Sort for text: the paragraphs the live selection
+    /// reaches change places, ordered as [`Command::SortTable`] orders rows,
+    /// by the whole paragraph or by a field of it. `header` keeps the first
+    /// one where it is. One undo step, none when they are in order. Refused
+    /// with `UnsupportedHere` when a table, a section break or a field over
+    /// several paragraphs is among them, and in review mode
+    /// (`CannotTrackChange`).
+    SortParagraphs {
+        keys: Vec<ParagraphSortKey>,
+        separator: TextSeparator,
+        header: bool,
+    },
+    /// Issues #920 / #921 — how many paragraphs the live selection reaches
+    /// and how many fields they have, for the dialogs that ask by which. A
+    /// pure read; replies [`crate::Event::TextFields`].
+    GetTextFields {
+        /// Count the fields between this character too.
+        #[serde(default)]
+        #[tsify(optional)]
+        other: Option<char>,
+    },
 }
 
 /// Issue #1050 — where in a header or footer the page number stands.
@@ -2151,12 +2184,17 @@ pub struct TablePropertiesPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub cells: Option<TableCellsPatch>,
+    /// `<w:tblCellMar>` — the margins of every cell without its own (issue
+    /// #919).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub cell_margins: Option<CellMarginSides>,
 }
 
 /// Wire shape for `engine::CellBorders` — per-edge strokes for one
 /// cell. Phase 5 PR 3b: cell-level only; the `inside_*` edges apply
 /// only at table level and have no wire path yet.
-#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default)]
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub struct BridgeCellBorders {
     pub top: Option<BridgeBorderStroke>,
@@ -2168,7 +2206,7 @@ pub struct BridgeCellBorders {
 /// Wire shape for `engine::BorderStroke` — one edge. `size_eighth_pt`
 /// is `<w:sz>` (eighths of a point, OOXML unit). `color: None` →
 /// inherit from style.
-#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default)]
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub struct BridgeBorderStroke {
     pub style: BridgeBorderStyle,
@@ -2532,7 +2570,7 @@ pub enum InsertSide {
 
 /// Wire shape for `engine::BorderStyle`. PR 3b ships the common
 /// subset; round-tripped exotic styles stay engine-side.
-#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default)]
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub enum BridgeBorderStyle {
     #[default]
