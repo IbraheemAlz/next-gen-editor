@@ -34,6 +34,7 @@ use engine::{FloatAnchor, ImageCrop, ImageFraming, InlineKind, InlineObject};
 
 use super::drawing::{DrawingScan, scan_drawing};
 use super::drawing_places::{Places, attr, foreign_attrs, int_attr, with_attr, without_attr};
+use super::effect_extent::{EDGES, Stand, edges_of, exchanged};
 use super::mce::{branches, select_branch};
 use super::vml_patch::{self, Look, is_vml};
 use super::wp_anchor::{
@@ -125,7 +126,7 @@ fn turn(framing: &ImageFraming) -> Turn {
 
 /// What `obj` says of its crop, its turn and its mirrors: a shape or a group
 /// (issue #1099) in its drawing. `None` for an object without a word on it.
-fn framing_of(obj: &InlineObject) -> Option<ImageFraming> {
+pub(super) fn framing_of(obj: &InlineObject) -> Option<ImageFraming> {
     match (&obj.kind, &obj.drawing) {
         (InlineKind::Image { .. } | InlineKind::TextBox { .. }, Some(d)) => d.turn(),
         (InlineKind::Image { framing, .. }, None) => Some(*framing),
@@ -359,10 +360,6 @@ fn member_space((w, h): (i64, i64)) -> String {
 }
 
 impl Plan<'_> {
-    fn turned(&self) -> bool {
-        self.scan.framing.rotation != self.now.rotation
-    }
-
     fn resized(&self) -> bool {
         self.old != self.new
     }
@@ -417,45 +414,36 @@ impl Plan<'_> {
         self.effect_extent(edits);
     }
 
-    /// `<wp:effectExtent>` with the rotation's share exchanged: what an
-    /// effect (a shadow) adds on top stays. While the angle stays, an edge a
-    /// producer left at 0 although the turned frame reaches past it stays 0.
+    /// `<wp:effectExtent>` with the turn's share exchanged ([`exchanged`]).
     fn effect_extent(&self, edits: &mut Edits) {
-        let was = self.scan.framing.effect_extent_emu(self.old.0, self.old.1);
-        let now = self.now.effect_extent_emu(self.new.0, self.new.1);
-        if was == now {
-            return;
-        }
-        let Some(c) = self.at.child(edits.text, "wp:effectExtent") else {
-            /* Optional, right behind the extent. A resize alone goes by the
-            source, which said nothing. */
-            if self.turned()
-                && let Some(c) = self.at.child(edits.text, "wp:extent")
-            {
-                let mut new = String::new();
-                emit_effect_extent(now, &mut new);
-                edits.insert(c.span.end, new);
-            }
-            return;
+        let was = Stand {
+            size: self.old,
+            rotation: self.scan.framing.rotation,
         };
-        let mut out = edits.text[c.tag.clone()].to_string();
-        for (edge, was, now) in [
-            ("l", was.0, now.0),
-            ("t", was.1, now.1),
-            ("r", was.0, now.0),
-            ("b", was.1, now.1),
-        ] {
-            let v = match int_attr(&out, edge) {
-                Some(0) | None if !self.turned() && was > 0 => continue,
-                Some(v) => v.saturating_sub(was),
-                None if self.turned() => 0,
-                None => continue,
-            };
-            /* A new turn starts from what the old one did not account for. */
-            let v = if self.turned() { v.max(0) } else { v };
-            out = with_attr(&out, edge, &v.saturating_add(now).max(0).to_string());
+        let now = Stand {
+            size: self.new,
+            rotation: self.now.rotation,
+        };
+        let tag = self.at.child(edits.text, "wp:effectExtent").map(|c| &c.tag);
+        let said = tag.map_or([None; 4], |at| edges_of(&edits.text[at.clone()]));
+        let says = exchanged(said, was, now);
+        if says == said {
+            return;
         }
-        edits.set(&c.tag, out);
+        if let Some(at) = tag {
+            let mut out = edits.text[at.clone()].to_string();
+            for (edge, (said, says)) in EDGES.iter().zip(said.iter().zip(says)) {
+                if let Some(v) = says.filter(|_| *said != says) {
+                    out = with_attr(&out, edge, &v.to_string());
+                }
+            }
+            edits.set(at, out);
+        } else if let Some(c) = self.at.child(edits.text, "wp:extent") {
+            /* Optional, right behind the extent. */
+            let mut new = String::new();
+            emit_effect_extent(now.share(), &mut new);
+            edits.insert(c.span.end, new);
+        }
     }
 
     fn framing(&self, edits: &mut Edits) {

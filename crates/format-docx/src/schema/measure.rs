@@ -373,27 +373,35 @@ pub(crate) fn attr_vml_crop_edge(e: &BytesStart, key: &[u8]) -> i32 {
 /// unusable value (no number, or outside `xsd:int`) is reported and is no
 /// rotation.
 fn angle(raw: &str, per_unit: fn(&str) -> Option<f64>, attr: impl FnOnce() -> String) -> i32 {
+    turn(raw, per_unit).unwrap_or_else(|| {
+        warn(DocxWarning::InvalidMeasure {
+            attr: attr(),
+            value: raw.to_string(),
+        });
+        0
+    })
+}
+
+fn turn(raw: &str, per_unit: fn(&str) -> Option<f64>) -> Option<i32> {
     match read_number(raw, ANGLE, per_unit) {
-        Measure::Ok(v) => engine::ImageFraming::normalize_rotation(v.round() as i64),
-        Measure::Clamped(_) | Measure::Invalid => {
-            warn(DocxWarning::InvalidMeasure {
-                attr: attr(),
-                value: raw.to_string(),
-            });
-            0
-        }
+        Measure::Ok(v) => Some(engine::ImageFraming::normalize_rotation(v.round() as i64)),
+        Measure::Clamped(_) | Measure::Invalid => None,
     }
+}
+
+/// The unit of an `ST_Angle`: it has none.
+fn bare_angle(unit: &str) -> Option<f64> {
+    unit.is_empty().then_some(1.0)
+}
+
+/// An `<a:xfrm rot>` angle that was read, and reported, before.
+pub(crate) fn angle_of(raw: &str) -> i32 {
+    turn(raw, bare_angle).unwrap_or(0)
 }
 
 /// Issue #191 — an `<a:xfrm rot>` angle (`ST_Angle`). 0 when absent.
 pub(crate) fn attr_angle(e: &BytesStart, key: &[u8]) -> i32 {
-    attr_val(e, key).map_or(0, |raw| {
-        angle(
-            &raw,
-            |unit| unit.is_empty().then_some(1.0),
-            || describe(e, key),
-        )
-    })
+    attr_val(e, key).map_or(0, |raw| angle(&raw, bare_angle, || describe(e, key)))
 }
 
 /// Issue #191 — a VML `style` `rotation:` value: degrees, or 65 536ths of a

@@ -200,7 +200,9 @@ fn framed_pictures() -> [Framed; 5] {
             descr: "The flag on its side",
             crop: "",
             xfrm: " rot=\"5400000\"",
-            effect: (0, 457_200),
+            /* As Word writes a quarter turn (#868): its box lies on its side,
+            and nothing reaches past it. */
+            effect: (0, 0),
             float: false,
         },
         Framed {
