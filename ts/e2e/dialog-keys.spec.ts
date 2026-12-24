@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Locator, type Page } from '@playwright/test';
 import { boot, burst, documentText, openTab, ribbonTool, settle } from './helpers/editor';
 import {
     documentState,
@@ -7,7 +7,9 @@ import {
     modal,
     watchDocument,
 } from './helpers/dialogs';
+import { readZipEntry } from './helpers/docx';
 import { crash } from './helpers/event-log';
+import { saveFile } from './helpers/files';
 
 /* Who gets the keys while a dialog is open, what is said when the engine
  * refuses or restarts, and a press on the ruler that moves nothing. */
@@ -203,6 +205,60 @@ test('the digits of an Arabic keyboard count in the boxes of the ribbon and of a
     await expect(size).toHaveValue('24');
     await page.keyboard.press('Escape');
     await expectBackInText(page);
+});
+
+test('a length is typed with its unit, and a comma is a decimal point', async ({ page }) => {
+    await openText(page, 'a line');
+    const type = async (box: Locator, text: string) => {
+        await box.focus();
+        await page.keyboard.press('Control+a');
+        await page.keyboard.type(text);
+    };
+    await (await ribbonTool(page, 'Layout', 'Page setup')).click();
+    const margin = (side: string) => modal(page).getByLabel(side, { exact: true });
+    await type(margin('Left'), '2 cm');
+    /* The comma goes where the caret is. */
+    await type(margin('Right'), '15');
+    await page.keyboard.press('ArrowLeft');
+    await page.keyboard.type(',');
+    /* Once it is read it stands in the unit of the box, whose arrows step it. */
+    await expect(margin('Left')).toHaveValue('0.79');
+    await type(margin('Top'), '2 parsecs');
+    await page.keyboard.press('Enter');
+    await expect(modal(page).getByRole('alert')).toContainText('Enter a');
+    await expect(margin('Top')).toHaveValue('1');
+    await type(margin('Top'), '٢ سم');
+    /* A letter too much, taken back: the number counts all the same. */
+    await type(margin('Bottom'), '2x');
+    await page.keyboard.press('Backspace');
+    await page.keyboard.press('Enter');
+    await expectBackInText(page);
+
+    /* The same in the ribbon, and in a box that counts points alone. */
+    await openTab(page, 'Layout');
+    const before = page.getByLabel('Spacing before (pt)', { exact: true });
+    await type(before, '1 cm');
+    await page.keyboard.press('Enter');
+    await expect(input(page)).toBeFocused();
+    await settle(page);
+    await expect(before).toHaveValue('28.35');
+    await page.keyboard.press('Control+a');
+    await (await ribbonTool(page, 'Home', /^Font dialog/)).click();
+    await type(
+        modal(page).locator('[data-nge-font-slot="Latin"][data-nge-field="size"]'),
+        '10,5',
+    );
+    await page.keyboard.press('Enter');
+    await expectBackInText(page);
+
+    const xml = readZipEntry(await saveFile(page), 'word/document.xml');
+    const margins = /<w:pgMar [^>]*>/.exec(xml)?.[0];
+    expect(margins).toContain('w:left="1134"');
+    expect(margins).toContain('w:right="2160"');
+    expect(margins).toContain('w:top="1134"');
+    expect(margins).toContain('w:bottom="2880"');
+    expect(xml).toContain('w:before="567"');
+    expect(xml).toContain('<w:sz w:val="21"/>');
 });
 
 test('OK pressed twice at once converts once and makes one table', async ({ page }) => {

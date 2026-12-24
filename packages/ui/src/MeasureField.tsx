@@ -1,7 +1,7 @@
 /**
  * MeasureField — a length in a dialog: a number input that shows `value`
- * (points) in the dialog's unit. An angle and a percentage are held as they
- * are shown.
+ * (points) in the dialog's unit, and takes one typed with another ("2 cm").
+ * An angle and a percentage are held as they are shown.
  *
  * It commits on blur, Enter or a step (the input's `change`), never while the
  * user is still typing: the fields of a dialog can depend on each other, and
@@ -13,8 +13,10 @@
  * `onReject` so the dialog can say what it takes.
  */
 import type { Component } from 'solid-js';
+import { unitHint } from './FormFields';
 import { t } from './language';
 import { MEASURE_STEP, measureText, readMeasure, type FieldUnit } from './measure';
+import { showNumber } from './numberKeys';
 
 export interface MeasureFieldProps {
     /** The length in points; `undefined` = an empty field, disabled unless
@@ -46,8 +48,9 @@ export const MeasureField: Component<MeasureFieldProps> = (props) => {
             id={props.id}
             class="nge-form__input"
             type="number"
+            data-nge-typed=""
             aria-label={props.label}
-            title={props.title}
+            title={props.title ?? unitHint(props.unit)}
             min={measureText(props.min, props.unit)}
             max={measureText(props.max, props.unit)}
             step={MEASURE_STEP[props.unit]}
@@ -66,7 +69,7 @@ export const MeasureField: Component<MeasureFieldProps> = (props) => {
                     else props.onCommit(value);
                 }
                 /* Whatever became of it, the field shows the value. */
-                input.value = text();
+                showNumber(input, text());
             }}
         />
     );
