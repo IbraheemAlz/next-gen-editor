@@ -235,6 +235,8 @@ fn parts(package: &Package, faults: &mut Vec<String>) {
     }
 }
 
+const SETTINGS: &str = "word/settings.xml";
+
 /// The stories that end with a paragraph of their own.
 const STORIES: [&str; 6] = [
     "w:hdr",
@@ -316,17 +318,16 @@ fn story(package: &Package, part: &str, faults: &mut Vec<String>) {
             }
             /* In the settings the same words only name the notes that draw the
              * lines above the notes (§17.11.9). */
-            "w:footnote" if part == "word/settings.xml" => {
-                if !footnotes.contains(id) {
-                    say(format!("no footnote {id}"));
-                }
+            "w:footnote" if part == SETTINGS && !footnotes.contains(id) => {
+                say(format!("no footnote {id}"));
             }
-            "w:endnote" if part == "word/settings.xml" => {
-                if !endnotes.contains(id) {
-                    say(format!("no endnote {id}"));
-                }
+            "w:endnote" if part == SETTINGS && !endnotes.contains(id) => {
+                say(format!("no endnote {id}"));
             }
-            n if STORIES.contains(&n) && e.kids.last().is_none_or(|k| k.name != "w:p") => {
+            n if part != SETTINGS
+                && STORIES.contains(&n)
+                && e.kids.last().is_none_or(|k| k.name != "w:p") =>
+            {
                 say(format!("{n} does not end with a paragraph"));
             }
             _ => {}
@@ -497,7 +498,7 @@ mod tests {
     #[test]
     fn a_note_the_settings_name_is_no_story() {
         let names = r#"<w:footnotePr><w:footnote w:id="7"/></w:footnotePr></w:settings>"#;
-        let bad = with_part(&saved("one"), "word/settings.xml", |xml| {
+        let bad = with_part(&saved("one"), SETTINGS, |xml| {
             xml.replacen("</w:settings>", names, 1)
         });
         assert_eq!(package_faults(&bad), ["word/settings.xml: no footnote 7"]);
