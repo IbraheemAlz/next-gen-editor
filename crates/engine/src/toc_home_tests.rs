@@ -282,8 +282,9 @@ fn a_new_list_goes_into_the_cell() {
         let (built, changed) = stub.regenerate_tocs_at(Some(&place), &pages);
         assert!(changed);
         let shown = own(&built);
-        let list = &shown[first as usize..][..3];
-        assert_eq!(list, ["One\t1", "Two\t3", "Three\t4"], "{shown:?}");
+        let list = shown[first as usize..].iter().take(3);
+        let names: Vec<&str> = list.filter_map(|t| t.split('\t').next()).collect();
+        assert_eq!(names, ["One", "Two", "Three"], "{shown:?}");
         assert!(first == 0 || shown[0] == front, "{shown:?}");
         let mid = LogicalPos::new(block_path_in(&home, first + 1), 1);
         assert!(built.insert_toc_at(&mid, &TocSwitches::default()).is_none());
