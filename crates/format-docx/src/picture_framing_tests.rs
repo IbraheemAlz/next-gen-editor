@@ -380,6 +380,7 @@ fn a_package_less_document_keeps_its_framing() {
         },
         anchor: None,
         source_xml: None,
+        drawing: None,
     });
     let mut doc = DocumentTree::from_blocks([Block::Paragraph(p)]);
     doc.media.insert(

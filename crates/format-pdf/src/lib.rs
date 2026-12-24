@@ -577,7 +577,7 @@ pub enum PdfWarning {
     /// whole page's content stream unreadable.
     NonFiniteGeometry { count: usize },
     /// Issue #856 — `count` see-through fills or lines of drawings were
-    /// written opaque, mixed with white paper: PDF/A-1b and PDF/X-3 allow no
+    /// written opaque, mixed with the paper: PDF/A-1b and PDF/X-3 allow no
     /// transparency, so what lies under them is hidden.
     TransparencyFlattened { count: usize },
     /// Issue #711 — a tagged export's picture has no alternate text in the

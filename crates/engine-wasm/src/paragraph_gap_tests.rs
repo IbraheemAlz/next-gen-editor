@@ -30,6 +30,7 @@ fn with_object(head: &str, kind: engine::InlineKind) -> engine::Paragraph {
         at: head.len() as u32,
         kind,
         source_xml: None,
+        drawing: None,
         anchor: None,
     }];
     p

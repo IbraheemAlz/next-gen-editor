@@ -1604,6 +1604,11 @@ pub use paragraph_spacing::*;
 mod pictures;
 pub use pictures::*;
 
+/* Issue #856 — shapes, groups, lines, VML and the horizontal line. */
+#[path = "test_fixtures_shapes.rs"]
+mod shapes;
+pub use shapes::*;
+
 /* Issue #730 — Word's symbol-font bullets, a Symbol run and a `<w:sym>`. */
 #[path = "test_fixtures_symbol_fonts.rs"]
 mod symbol_fonts;

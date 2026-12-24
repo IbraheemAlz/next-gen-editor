@@ -61,9 +61,11 @@ import CELL_DECOR_DOCX_URL from '../../../crates/format-docx/tests/fixtures/cell
 import BORDER_STYLES_DOCX_URL from '../../../crates/format-docx/tests/fixtures/border_styles.docx?url';
 /* Issue #191 — the `picture-framing` golden. */
 import FRAMED_PICTURES_DOCX_URL from '../../../crates/format-docx/tests/fixtures/framed_pictures.docx?url';
-/* Issue #858 — the `formulas` golden (its document part, as text). */
-import FORMULAS_XML from '../../../crates/format-docx/tests/fixtures/formulas_document.xml?raw';
-import { storedDocx } from '../harness/stored-docx';
+/* Issues #858 / #856 — the `formulas` and `shapes` goldens: a document part
+ * committed as text, packed here. */
+import FORMULAS_DOCUMENT_URL from '../../../crates/format-docx/tests/fixtures/formulas_document.xml?url';
+import SHAPES_DOCUMENT_URL from '../../../crates/format-docx/tests/fixtures/shapes_document.xml?url';
+import { docxOfDocumentXml } from '../harness/stored-zip';
 /* Issue #860 — the `page-marks` golden. */
 import PAGE_MARKS_DOCX_URL from '../../../crates/format-docx/tests/fixtures/page_marks.docx?url';
 
@@ -493,6 +495,11 @@ async function fetchBytes(url: string): Promise<Uint8Array> {
     const r = await fetch(url);
     if (!r.ok) throw new Error(`fetch ${url}: HTTP ${r.status}`);
     return new Uint8Array(await r.arrayBuffer());
+}
+
+/** The `.docx` around a document part that is committed as text. */
+async function docxOfFixture(url: string): Promise<Uint8Array> {
+    return docxOfDocumentXml(new TextDecoder().decode(await fetchBytes(url)));
 }
 
 async function dispatch(cmd: Command): Promise<Event> {
@@ -1415,7 +1422,28 @@ async function handleInit(msg: InitMsg): Promise<void> {
             } as Command);
             paintEvt = await dispatch({
                 type: 'LOAD_DOCX',
-                bytes: storedDocx(FORMULAS_XML),
+                bytes: await docxOfFixture(FORMULAS_DOCUMENT_URL),
+            } as Command);
+            break;
+        }
+
+        case 'shapes': {
+            /* Issue #856 — the reference document's rows of shapes (presets,
+               gradient, dashes, a turned rectangle, an arrow, a group at half
+               scale, VML, the horizontal line), then text in shapes, a
+               freeform, a turned group and two floating shapes. A4 at 1:1. */
+            await dispatch({
+                type: 'RENDER_PAGE',
+                text: '',
+                font_id: LATIN_ID,
+                base_direction: 'LTR',
+                px_size: 15,
+                line_height: 22,
+                align: 'START',
+            } as Command);
+            paintEvt = await dispatch({
+                type: 'LOAD_DOCX',
+                bytes: await docxOfFixture(SHAPES_DOCUMENT_URL),
             } as Command);
             break;
         }

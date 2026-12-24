@@ -9,7 +9,7 @@
 //! Colours that are not opaque blend through an `ExtGState`: `/ca` / `/CA`
 //! for one alpha, a luminosity soft mask for a gradient whose stops differ.
 //! PDF/A-1b and PDF/X-3 forbid transparency altogether: there a paint is
-//! mixed with white paper, and the export report counts what that made
+//! mixed with the paper's colour, and the export report counts what that made
 //! opaque ([`PdfWarning::TransparencyFlattened`]).
 //!
 //! [`DrawingResources`] collects what the pages' resource dictionaries must

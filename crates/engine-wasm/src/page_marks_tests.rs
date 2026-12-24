@@ -164,6 +164,37 @@ fn a_line_is_as_wide_as_word_draws_it() {
     }
 }
 
+/// The line keeps to the indents of its paragraph: half of the text there,
+/// at the text's right edge.
+#[test]
+fn a_line_keeps_to_the_indents_of_its_paragraph() {
+    let mut p = engine::Paragraph {
+        text: "\u{FFFC}".into(),
+        inline_objects: vec![engine::InlineObject {
+            at: 0,
+            kind: engine::InlineKind::HorizontalLine(engine::horizontal_line::HorizontalLine {
+                width: engine::horizontal_line::HorizontalLineWidth::PerMille(500),
+                align: engine::horizontal_line::HorizontalLineAlign::Right,
+                ..Default::default()
+            }),
+            source_xml: None,
+            drawing: None,
+            anchor: None,
+        }],
+        ..Default::default()
+    };
+    p.props.indent.set_start(1_440);
+    let mut doc = engine::DocumentTree::new();
+    doc.blocks = vec![engine::Block::Paragraph(p)].into();
+    let e = crate::tests::test_engine_with_doc(doc);
+    let bars = paths(&pages(&e)[0]);
+    let [([x0, _, x1, _], _)] = bars[..] else {
+        panic!("one bar: {bars:?}");
+    };
+    assert!(near(x1 - x0, (WIDTH - 72.0) / 2.0, 0.2), "{x0} {x1}");
+    assert!(near(x1, LEFT + WIDTH, 0.2), "{x0} {x1}");
+}
+
 fn pdf(e: &Engine, options: format_pdf::PdfExportOptions) -> Vec<u8> {
     let (pages, fonts, _, _) = e.build_pages(1.0, false, None).expect("layout");
     let doc = e.undo.current();

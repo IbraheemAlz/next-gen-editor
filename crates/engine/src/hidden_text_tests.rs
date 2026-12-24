@@ -250,6 +250,7 @@ fn object(at: u32, kind: InlineKind) -> InlineObject {
         kind,
         anchor: None,
         source_xml: None,
+        drawing: None,
     }
 }
 

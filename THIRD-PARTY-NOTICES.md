@@ -179,3 +179,14 @@ Rights Reserved. Bitstream Vera is a trademark of Bitstream, Inc. The DejaVu
 changes and the math extensions are in the public domain. The license, which
 asks for this notice in every copy and forbids selling the font by itself, is
 in `ts/public/fonts/licenses/DejaVuMath-LICENSE.txt`.
+
+## ECMA-376: preset shape definitions
+
+`crates/layout/src/preset_shapes.txt` (issue #856) holds the geometry of the
+187 preset shapes of DrawingML: adjust values, guide formulas, paths and text
+rectangles. They are the definitions Ecma International publishes with the
+standard ECMA-376, "Office Open XML File Formats", part 1, 20.1.9
+(`presetShapeDefinitions.xml`), written down in this project's own notation;
+adjust handles and connection sites are left out. The file was read in the
+source repository of Apache POI (<https://github.com/apache/poi>, Apache
+License, Version 2.0), which redistributes it. No code of Apache POI is used.

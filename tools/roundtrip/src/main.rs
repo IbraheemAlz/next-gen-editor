@@ -58,6 +58,7 @@ mod revision_ids;
 mod revisions;
 mod run_content;
 mod settings_toggles;
+mod shapes;
 mod styles_patch;
 mod table_markup;
 mod table_merge;
@@ -502,6 +503,9 @@ fn run_default() -> Result<()> {
     page_marks::run_page_marks_roundtrip()?;
     /* Issue #864 — the table tools (step 185). */
     table_tools::run_table_tools_roundtrip()?;
+    /* Step 165 — issue #856: shapes, groups and VML are written from their
+    bytes; typing in one changes its text only. */
+    shapes::run_shapes_roundtrip()?;
 
     println!("\nPASS");
     Ok(())

@@ -247,6 +247,31 @@ paths:
   picture with an anchor (`page_vml::picture_anchor`), its washout
   (`gain` / `blacklevel`, `<a:lum>`) is `ImageFraming::washout` (#934); any
   other absolutely placed VML shape has no size.
+- **Shapes, groups, VML, SmartArt (issue #856).** `parts::shape` lowers an
+  object's bytes into `InlineObject::drawing` once the whole package is there
+  (`opc::archive::lower_shapes`: theme, `<v:shapetype>`s, the `dsp:` part and
+  the pictures of a group come from other parts); `shape_vml` does the same
+  for `<w:pict>`. `mc:AlternateContent` is resolved first (`schema::mce`), so a
+  `Choice` and its `Fallback` are never both read. Group space is folded into
+  each shape's frame at read time (`chOff` / `chExt`, nested turns and flips),
+  guides, paths, stops and shapes are capped, nesting is walked with a bound.
+  - The model is a READ-ONLY view: an object with a drawing is written from
+    its source bytes, so a zero-edit save and an edit beside it change nothing
+    in it. A resize or a drag patches the extent, the object's own `<a:ext>`
+    and the positions (`schema::drawing_patch`, the #191 patch; inside an
+    `mc:AlternateContent` the selected branch only); a wrap change and VML keep
+    the old bytes (#941). A NEW field of `engine::Drawing` needs its bound in
+    `Drawing::repair_bounds` (exhaustive destructure).
+  - An object with exactly ONE `<w:txbxContent>` stays a text box; one with
+    several becomes an atomic object (`InlineKind::Image` with no picture),
+    because the story writer puts one story into every `<w:txbxContent>` of
+    its object.
+  - Word's horizontal line and a floating text path (a watermark) are no
+    shapes: `parts::page_vml` reads them first (#860, above) and
+    `lower_object` leaves those kinds alone. WordArt in the text is a
+    labelled frame (#944).
+  - Fixture `tests/fixtures/shapes_document.xml` (Word for the web's rendering
+    of its rows was the reference). Harness: `tools/roundtrip` step 165.
 - **Font sizes (issue #501).** Word holds a character at 1 pt .. 1638 pt
   (`<w:sz w:val>` 2..=3276 half-points): `engine::MIN_FONT_SIZE_PT` /
   `MAX_FONT_SIZE_PT` are the ONE pair. The reader's `<w:sz>` / `<w:szCs>`

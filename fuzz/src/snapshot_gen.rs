@@ -1005,6 +1005,7 @@ pub fn hostile_offsets_document() -> engine::DocumentTree {
         },
         anchor: None,
         source_xml: None,
+        drawing: None,
     };
     let mut middle = Paragraph {
         text: "aé\u{FFFC}z".into(),
@@ -1064,6 +1065,7 @@ pub fn hostile_offsets_document() -> engine::DocumentTree {
             ..Default::default()
         })),
         source_xml: None,
+        drawing: None,
     });
     let table = Table {
         grid: vec![1_000_000_000],

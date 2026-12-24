@@ -964,7 +964,7 @@ fn collect_bookmark_names<'a>(
             Block::Paragraph(p) => {
                 out.extend(p.bookmarks.iter().map(|b| b.name.clone()));
                 for o in &p.inline_objects {
-                    if let crate::InlineKind::TextBox { story, .. } = &o.kind {
+                    for story in o.stories() {
                         collect_bookmark_names(story.body.iter(), out, depth + 1);
                     }
                 }

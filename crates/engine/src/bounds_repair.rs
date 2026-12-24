@@ -478,8 +478,18 @@ fn repair_object<'a>(io: &'a mut InlineObject, children: &mut Vec<&'a mut Block>
         kind,
         anchor,
         source_xml: _,
+        drawing,
     } = io;
     let mut n = anchor.as_deref_mut().map_or(0, repair_anchor);
+    /* Issue #856 — its shapes, and the text they carry. */
+    if let Some(d) = drawing {
+        let d = std::sync::Arc::make_mut(d);
+        n += d.repair_bounds();
+        for story in d.stories_mut() {
+            n += repair_text_box_story(story);
+            children.extend(story.body.iter_mut());
+        }
+    }
     match kind {
         InlineKind::Image {
             rel_id: _,
@@ -1040,6 +1050,7 @@ mod tests {
             },
             anchor: Some(Box::new(anchor)),
             source_xml: None,
+            drawing: None,
         });
         host.inline_objects.push(InlineObject {
             at: 3,
@@ -1057,6 +1068,7 @@ mod tests {
             },
             anchor: None,
             source_xml: None,
+            drawing: None,
         });
         let cell = TableCell {
             props: CellProperties {

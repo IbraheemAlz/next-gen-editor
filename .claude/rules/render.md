@@ -997,6 +997,41 @@ hard failure so CI catches a new loop instead of a silent recovery.
   bar, the a11y mirror a separator, a tagged PDF a decoration, HTML an `<hr>`,
   plain text nothing.
 
+## Shapes and vector drawings (issue #856)
+
+- **One model, one lowering, one item.** `engine::Drawing` (flat list of
+  `Shape`s in the object's own EMU space: frame + turn + flips, geometry,
+  fill, line, text) → `layout::paint_shape` (preset formulas or a path →
+  `PathItem`s and the text rectangle) → `layout::DrawingBox { size, items,
+  key }`, whose `DrawingItem::{Path, Image, Text}` are all a painter sees:
+  `render::scene` lowers them to `DrawPath` / `DrawImage` / glyph runs for
+  Canvas2D and Vello, `format-pdf/src/drawing.rs` to operators. A new kind of
+  drawing (charts, #859) BUILDS a `DrawingBox`; it never adds a display
+  command or a painter branch. A path's paint is a `Brush` (solid / linear /
+  radial), its stroke a `PathStroke`; both may be translucent, which PDF/A-1b
+  and PDF/X-3 flatten on the page's colour, else white
+  (`PdfWarning::TransparencyFlattened`).
+- **Presets are data.** `layout/src/preset_shapes.txt` holds all 187 shapes
+  of ECMA-376's `presetShapeDefinitions.xml` as guide formulas;
+  `shape_geometry.rs` is the ONE evaluator (also of `a:custGeom`). Never write
+  a preset as code. An unknown name draws its rectangle.
+- **A drawing is painted at the size of `<wp:extent>`** (`layout::fitted`
+  scales the shapes, never their line widths), THEN turned about its centre;
+  the line is as high as the extent, and a turned shape may lie over its
+  neighbours. Outlines are centred on the edge.
+- **Text in a shape.** The one text of an object is a text box's story
+  (`InlineKind::TextBox`, `Shape::own_story`): `shape_layout::fit_text_box`
+  sets it into the shape's text rectangle and the drawing paints fill and
+  outline. Every other text is `Shape::text`, laid out into a
+  `DrawingItem::Text` (painted, not editable, #940). Both go through the
+  story paragraph loop; the shape's font colour is a default UNDER the text's
+  own formatting.
+- Cache keys: `hash_inline_object` hashes the drawing, and the paragraphs of
+  every text inside it are mixed in with their own `paragraph_layout_key`
+  (they read styles). `drawing_box_bytes` weighs a box for the budget.
+- What is not understood is a light frame that NAMES it
+  (`UnsupportedDrawing::label`), never a grey block.
+
 ## PDF export
 
 - PDF user space has its origin **bottom-left, y-up**; the layout engine is

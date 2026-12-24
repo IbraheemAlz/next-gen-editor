@@ -809,6 +809,7 @@ fn a_link_over_a_picture_is_made_in_place() {
         },
         anchor: None,
         source_xml: None,
+        drawing: None,
     });
     let doc = tree(vec![p]);
     let scope = selection(&doc, 1, 6);
@@ -987,6 +988,7 @@ fn a_place_is_found_by_its_bookmark() {
         },
         anchor: None,
         source_xml: None,
+        drawing: None,
     });
     let mut doc = tree(vec![marked("One", "budget"), marked("Two", "Budget"), host]);
     doc.footnote_stories.insert(

@@ -424,6 +424,8 @@ pub struct TextBoxGlyph {
     /// its anchor paragraph lands on. Empty for every story without a
     /// reference (the nominal path).
     pub note_anchors: Vec<(engine::NoteAnchor, String)>,
+    /// Issue #856 — the colour the shape's style gives text that names none.
+    pub text_color: Option<[u8; 4]>,
 }
 
 impl PartialEq for TextBoxGlyph {
@@ -435,6 +437,7 @@ impl PartialEq for TextBoxGlyph {
             && self.outline == other.outline
             && self.inline == other.inline
             && self.note_anchors == other.note_anchors
+            && self.text_color == other.text_color
     }
 }
 

@@ -425,6 +425,7 @@ fn notes_fixture_doc() -> DocumentTree {
         },
         anchor: None,
         source_xml: None,
+        drawing: None,
     });
     let doc = doc.with_updated_note_story(
         engine::NoteKind::Footnote,
@@ -458,6 +459,7 @@ fn notes_fixture_doc() -> DocumentTree {
         },
         anchor: None,
         source_xml: None,
+        drawing: None,
     });
     doc.with_updated_note_story(
         engine::NoteKind::Endnote,

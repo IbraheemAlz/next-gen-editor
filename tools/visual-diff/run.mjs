@@ -104,6 +104,7 @@ const VIEWPORTS = {
     'border-styles': { width: 595, height: 842 },
     'picture-framing': { width: 595, height: 842 },
     'page-marks': { width: 595, height: 842 },
+    shapes: { width: 595, height: 842 },
     'theme-fonts': { width: 1190, height: 360 },
     'font-substitution': { width: 1190, height: 640 },
     formulas: { width: 1190, height: 920 },
