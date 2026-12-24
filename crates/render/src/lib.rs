@@ -4,6 +4,9 @@
 //! (LRU glyph cache), `canvas2d_backend` (display-list interpreter). The
 //! Vello (WebGPU) backend lands in batch 2 (PHASE_3_RENDER_RTL.md §9.2).
 
+/* The model of a table asks for it, see `engine`. */
+#![recursion_limit = "256"]
+
 pub mod atlas;
 pub mod backend;
 pub mod canvas2d_backend;

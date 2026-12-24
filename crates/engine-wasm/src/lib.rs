@@ -4,6 +4,9 @@
 //! undo/redo + `.docx` load/save + InsertText that triggers an automatic
 //! repaint when a layout config was cached by a prior `RenderPage`.
 
+/* The model of a table asks for it, see `engine`. */
+#![recursion_limit = "256"]
+
 use bridge::{
     A11yCell, A11yNode, A11yParagraph, A11yPatch, A11yRow, A11yRun, A11yTable, A11yTree,
     Alignment as BridgeAlignment, AnnouncementPriority, BlockPath as BridgeBlockPath,

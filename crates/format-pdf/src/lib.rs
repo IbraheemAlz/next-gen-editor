@@ -178,6 +178,9 @@
 //! (issue #711), a see-through colour a profile without transparency made
 //! opaque (issue #856, see the `drawing` module).
 
+/* The model of a table asks for it, see `engine`. */
+#![recursion_limit = "256"]
+
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use font_program::{FontProgram, GlyphCodes, Outlines};

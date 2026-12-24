@@ -37,15 +37,15 @@ fn long_table() -> DocumentTree {
         rows: (0..200).map(row).collect(),
         ..Default::default()
     };
-    let mut doc = DocumentTree::default();
-    doc.blocks = [
+    let blocks = [
         paragraph("above"),
         engine::Block::Table(table),
         paragraph("below"),
-    ]
-    .into_iter()
-    .collect();
-    doc
+    ];
+    DocumentTree {
+        blocks: blocks.into_iter().collect(),
+        ..Default::default()
+    }
 }
 
 fn caret_in(e: &mut Engine, row: u32, col: u32, offset: u32) {
