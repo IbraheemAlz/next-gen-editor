@@ -35,7 +35,9 @@
  * dismissed, another script appears, or another document opens. Issue #1135 -
  * and a font of the start that did not come (`awaited-font`), until it does.
  * Issue #1306 - and the fonts inside the document that are not used
- * (`document-fonts`).
+ * (`document-fonts`). Issue #907 - and the ones this computer may have
+ * (`replaced-fonts`), with the button that asks the browser for them; text
+ * without any font has it too.
  *
  * Issue #190 - and a PDF export or a print that left something out (pictures
  * a PDF cannot carry, characters no font draws): one line per kind
@@ -66,6 +68,7 @@ import {
     recoveryNotices,
     refusedFontNotice,
     rendererNotice,
+    replacedFontNotice,
     saveNotices,
     useEngine,
     useFontRegistry,
@@ -159,6 +162,18 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
     };
     const missingFont = perTitle(() => missingFontNotice(fonts.unavailable()));
     const awaitedFont = perTitle(() => awaitedFontNotice(fonts.awaited()));
+    /* Issue #907 - a question put aside is not asked again for the same fonts,
+       in the next document either. */
+    const { askable, use: useComputerFonts } = fonts.computer;
+    const [putAside, setPutAside] = createSignal<readonly string[]>([]);
+    const replacedFonts = createMemo(
+        () => {
+            const names = fonts.replaced().filter((name) => !putAside().includes(name));
+            return askable() ? replacedFontNotice(names) : undefined;
+        },
+        undefined,
+        { equals: (a, b) => a?.title === b?.title },
+    );
     /* Issue #1306 - dismissed per document. */
     const [refusedDismissed, setRefusedDismissed] = createSignal<RefusedFont[]>();
     const refusedFont = () => {
@@ -217,6 +232,7 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
             ...pasted,
             ...awaitedFont.shown(),
             ...missingFont.shown(),
+            ...[replacedFonts()].flatMap((notice) => notice ?? []),
             ...refusedFont(),
         ];
     });
@@ -270,6 +286,22 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
                                             onClick={() => void cmd.retryGpuRenderer()}
                                         >
                                             Retry
+                                        </button>
+                                    </div>
+                                </Show>
+                                <Show
+                                    when={
+                                        ['missing-font', 'replaced-fonts'].includes(notice.kind) &&
+                                        askable()
+                                    }
+                                >
+                                    <div class="nge-recovery-banner__choices">
+                                        <button
+                                            class="nge-btn nge-recovery-banner__use-fonts"
+                                            type="button"
+                                            onClick={() => void useComputerFonts()}
+                                        >
+                                            Use this computer's fonts
                                         </button>
                                     </div>
                                 </Show>
@@ -337,6 +369,7 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
                         setPasteDismissed(() => state.lastPasteNotes());
                         awaitedFont.dismiss();
                         missingFont.dismiss();
+                        if (askable()) setPutAside((names) => [...names, ...fonts.replaced()]);
                         setRefusedDismissed(fonts.documentFonts().refused);
                         setExportDismissed(() => state.lastExportNotes());
                         setElsewhereDismissed(true);

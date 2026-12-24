@@ -226,6 +226,7 @@ export {
     describeMissingText,
     missingFontNotice,
     refusedFontNotice,
+    replacedFontNotice,
 } from './missingFontNotice';
 
 /* Issue #500 - the engine's layout caches (`layoutCacheStats()`), worded. */

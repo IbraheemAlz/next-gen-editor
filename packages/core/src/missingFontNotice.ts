@@ -102,6 +102,32 @@ export function refusedFontNotice(refused: readonly RefusedFont[]): RecoveryNoti
     };
 }
 
+/** How many fonts the notice names. */
+const NAMED = 3;
+/** A font the document's own font table does not list comes as the engine
+ *  spells it, `sakkal-majalla`. */
+const readable = (name: string): string =>
+    /[\p{Lu}\s]/u.test(name)
+        ? name
+        : name.replaceAll('-', ' ').replace(/(^| )\p{Ll}/gu, (start) => start.toUpperCase());
+
+/** Issue #907 - the fonts of the document that others stand in for
+ *  (`FontRegistry.replaced()`), said while a click can bring them; none for
+ *  none. */
+export function replacedFontNotice(names: readonly string[]): RecoveryNotice | undefined {
+    if (names.length === 0) return undefined;
+    const more = names.length - NAMED;
+    const shown = names.slice(0, NAMED).map((name) => `“${readable(name)}”`);
+    const list = new Intl.ListFormat('en').format(more > 0 ? [...shown, `${more} more`] : shown);
+    return {
+        kind: 'replaced-fonts',
+        title: `This document uses ${list}, shown with other fonts`,
+        detail:
+            'Lines and pages may break elsewhere. If this computer has the fonts, the editor can ' +
+            'use them; the browser asks you once, and the fonts stay on this computer.',
+    };
+}
+
 /** Issue #1135 - the fonts the editor starts with and has not got
  *  (`FontRegistry.awaited()`); none for no names. */
 export function awaitedFontNotice(names: readonly string[]): RecoveryNotice | undefined {

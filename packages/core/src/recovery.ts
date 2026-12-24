@@ -48,6 +48,8 @@ export type RecoveryNoticeKind =
     | 'missing-font'
     /* Issue #1306 - fonts inside the document that are not used. */
     | 'document-fonts'
+    /* Issue #907 - fonts of the document this computer may have. */
+    | 'replaced-fonts'
     /* Issue #1135 - a font of the start that is still asked for. */
     | 'awaited-font'
     /* Issue #190 - a PDF export or a print that left something out

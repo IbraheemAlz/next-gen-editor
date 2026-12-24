@@ -259,3 +259,41 @@ fn a_font_that_is_damaged_or_may_not_travel_is_told_and_not_used() {
     wanted.sort_unstable();
     assert_eq!(wanted, ["Broken", "Locked"], "another file may do");
 }
+
+/// Issue #907 — the shell offers this computer's fonts for letters whose
+/// stand-in has other widths. Not for a paragraph mark or a space, nor for
+/// Latin letters in Arial, but for its Arabic ones.
+#[test]
+fn a_document_names_the_fonts_that_are_drawn_in_other_widths() {
+    let mut e = editor(DocumentTree::from_text(""));
+    let mut replaced = |runs: &str| {
+        open(&mut e, docx_with_body(&paragraph(runs)));
+        match e.missing_glyphs_event() {
+            Some(Event::MissingGlyphs {
+                families, replaced, ..
+            }) => {
+                assert!(
+                    replaced.iter().all(|f| families.contains(f)),
+                    "{families:?}"
+                );
+                replaced
+            }
+            None => Vec::new(),
+            other => panic!("{other:?}"),
+        }
+    };
+    let arabic = "\u{645}\u{633}\u{648}\u{62f}\u{629}";
+    for (family, text, want) in [
+        ("Nobody Has It", "word", vec!["nobody-has-it"]),
+        ("Nobody Has It", " ", vec![]),
+        ("Liberation Serif", "word", vec![]),
+        ("Arial", "word", vec![]),
+        ("Arial", arabic, vec!["arial"]),
+    ] {
+        assert_eq!(
+            replaced(&run(&fonts(family), text)),
+            want,
+            "{family}: {text}"
+        );
+    }
+}

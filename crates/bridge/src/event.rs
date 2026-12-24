@@ -1092,6 +1092,13 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[tsify(optional)]
         families: Vec<String>,
+        /// Issue #907 - those of them that letters of the document are set in
+        /// and that are drawn in a font of other widths. Said when the document
+        /// is read whole: opened, or another face is there. Additive: skipped
+        /// on the wire when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[tsify(optional)]
+        replaced: Vec<String>,
     },
 
     /// Issue #858 — the document holds a formula, on whatever page, and no

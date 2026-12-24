@@ -48,6 +48,9 @@
  *     store: at the start, the largest when a text names them or has letters no
  *     other font draws (#907). Both stand under the editor's fonts in a list
  *     (`groups()`), and a command calls them by name (`nameOf()`).
+ *   - those of the computer (issue #907, `localFonts.ts`) are listed once the
+ *     user has allowed it, and read when a text names one, has letters no other
+ *     font here has, or somebody picks one.
  *   - `loadMathFont()` (JIT, issue #858) loads the manifest's `math` face, the
  *     one formulas are set in, and repaints. The registry calls it itself when
  *     the engine has a formula and no such face (`MATH_FONT_WANTED`), and
@@ -72,11 +75,19 @@
  * `FontFamily` are now a complete data-driven pipeline end to end: drop a
  * `.ttf`, append a manifest row, and the new face renders when picked.
  */
-import { createSignal, getOwner, onCleanup, type Accessor } from 'solid-js';
+import {
+    createMemo,
+    createRoot,
+    createSignal,
+    getOwner,
+    onCleanup,
+    type Accessor,
+} from 'solid-js';
 import { createStore } from 'solid-js/store';
 import { enoughFaces, keepAsking } from './bootFaces';
 import { fetchFace } from './fetchFace';
-import { fontGroups, type FontGroup } from './fontChoices';
+import { familyId, fontGroups, type FontGroup } from './fontChoices';
+import { createLocalFonts, type LocalFonts } from './localFonts';
 import {
     planOnDemand,
     type MissingGlyphs,
@@ -181,6 +192,12 @@ export interface FontRegistry {
     documentFonts: Accessor<DocumentFonts>;
     /** Issue #1307 — the font files the user has added. */
     own: Pick<OwnFonts, 'faces' | 'add' | 'remove'>;
+    /** Issue #907 — the fonts of this computer: whether a click can bring them,
+     *  and that click. */
+    computer: Pick<LocalFonts, 'askable' | 'use'>;
+    /** Issue #907 — reactive: the fonts the document was opened with that are
+     *  not here and are drawn with others of other widths. */
+    replaced: Accessor<string[]>;
     /** Reactive boot-default ids. */
     defaults: Accessor<string[]>;
     /** Issue #329 — reactive substitute-face ids (`substitutes`). */
@@ -348,20 +365,17 @@ export function createFontRegistry(
         documentFont()?.id === id ? documentFont()!.drawn_with : id;
 
     const [documentFonts, setDocumentFonts] = createSignal(NO_DOCUMENT_FONTS);
-    const groups = (): FontGroup[] =>
-        fontGroups(fonts(), [
-            { label: 'In this document', families: documentFonts().families },
-            { label: 'Your fonts', families: own.faces().map((f) => f.family) },
-        ]);
     const listed = (id: string) =>
         groups()
             .flatMap((group) => group.fonts)
             .find((font) => font.id === id);
     /* The faces behind a row that is no face of the manifest: the user's own
-     * files, none for a font the document has with it. */
-    const facesOf = (id: string): string[] | undefined => {
+     * files, none for a font the document has with it, those of the computer. */
+    const facesOf = (id: string): readonly string[] | undefined => {
         const mine = own.of(id);
-        return mine.length > 0 || listed(id) ? mine : undefined;
+        if (mine.length > 0) return mine;
+        if (!listed(id)) return undefined;
+        return documentFonts().families.some((f) => familyId(f) === id) ? [] : local.of(id);
     };
     const ensureFont = (id: string): Promise<void> => {
         const faces = facesOf(id);
@@ -386,12 +400,12 @@ export function createFontRegistry(
                 ...styled,
                 ...(manifest.math ? [manifest.math] : []),
             ].find((f) => f.id === id);
-            if (!desc && !id.startsWith('own:')) {
-                throw new Error(`[@nge/core] font '${id}' not in manifest`);
-            }
+            const theirs = id.startsWith('own:') ? own : id.startsWith('local:') ? local : undefined;
+            const file = desc ? () => fetchFace(id, resolveUrl(desc.url)) : theirs?.file;
+            if (!file) throw new Error(`[@nge/core] font '${id}' not in manifest`);
             setStates(id, 'loading');
             try {
-                const bytes = await (desc ? fetchFace(id, resolveUrl(desc.url)) : own.file(id));
+                const bytes = await file(id);
                 /* The engine crashed meanwhile. The next one may be asking for
                  * this face already: it gets it once. */
                 if (mine !== epoch) return await ensureFace(id);
@@ -531,7 +545,19 @@ export function createFontRegistry(
             closed ? planFor(missing, closed).unavailable : '',
         );
         setUnavailable([...new Set(noFont.join(''))].join(''));
+        if (reports.every(({ closed }) => closed)) {
+            setLacking([...new Set(reports.flatMap(({ missing }) => missing.replaced ?? []))]);
+        }
     };
+    /* Issue #907 — and its fonts that others stand in for: those it was opened
+     * with, not what somebody types in. */
+    const [lacking, setLacking] = createSignal<readonly string[]>([]);
+    const [openedWith, setOpenedWith] = createSignal<readonly string[]>([]);
+    const replaced = (): string[] =>
+        lacking().filter((family) => {
+            const here = [own.of(family), local.of(family), namedFaces([family], fonts())];
+            return openedWith().includes(family) && here.every((ids) => ids.length === 0);
+        });
 
     /* On demand (issue #763). `asked` outlives a failed load on purpose: one
      * request per face and engine. */
@@ -609,23 +635,25 @@ export function createFontRegistry(
             const fresh = (id: string): boolean => !asked.has(id);
             const plan = planFor(report.missing, closed);
             const load = plan.load.filter(fresh);
+            /* The first list with a face that is still to be had. */
+            const wanted = (...lists: (readonly string[])[]): string[] =>
+                lists
+                    .map((ids) => ids.filter((id) => fresh(id) && states[id] !== 'loaded'))
+                    .find((ids) => ids.length > 0) ?? [];
             /* What no font here has may be in one of the user's. */
-            const waiting = (plan.unavailable === '' ? [] : own.faces())
-                .map((f) => f.id)
-                .filter((id) => fresh(id) && states[id] !== 'loaded');
+            const { unavailable: none } = plan;
+            const waiting =
+                none === '' ? [] : wanted(own.faces().map((f) => f.id), local.forText(none));
             if (waiting.length === 0) publishUnavailable();
             const failed = (id: string): boolean => states[id] === 'error';
             const styles = planStyles(report.missing.styles ?? [], styled, failed);
             /* Issue #1307 — the user's own file of a family before the one of
-             * the list, which is for the letters it lacks. */
-            const families = report.missing.families ?? [];
-            const mineOf = (family: string): string[] =>
-                own.of(family).filter((id) => fresh(id) && states[id] !== 'loaded');
-            const others = families.filter((family) => mineOf(family).length === 0);
-            const named = [...families.flatMap(mineOf), ...namedFaces(others, manifest.fonts)];
-            const text = [...new Set([...waiting, ...named, ...styles])].filter(
-                (id) => fresh(id) && states[id] !== 'loaded',
+             * the list, which is for the letters it lacks, and that before the
+             * computer's. */
+            const named = (report.missing.families ?? []).flatMap((family) =>
+                wanted(own.of(family), namedFaces([family], manifest.fonts), local.of(family)),
             );
+            const text = wanted([...new Set([...waiting, ...named, ...styles])]);
             for (const id of [...load, ...text]) asked.add(id);
             /* The symbols are painted at once: they are not to wait for the
              * emoji, larger files, nor one of those for the others. The faces
@@ -651,6 +679,7 @@ export function createFontRegistry(
             setDocumentFonts({ families: evt.families, refused: evt.refused });
             return;
         }
+        if (evt.type === 'DOCUMENT_LOADED') setOpenedWith(latest?.missing.replaced ?? []);
         if (evt.type !== 'MISSING_GLYPHS') {
             /* All a new document, or the same one with a new face, is missing
              * was reported right before this reply; older reports are void. */
@@ -659,7 +688,10 @@ export function createFontRegistry(
                 reports = latest ? [latest] : [];
                 /* Told anew: a notice dismissed for the document before this
                  * one is not dismissed for this one. */
-                if (opened) setUnavailable('');
+                if (opened) {
+                    setUnavailable('');
+                    setLacking([]);
+                }
                 publishUnavailable();
             }
             latest = undefined;
@@ -676,16 +708,29 @@ export function createFontRegistry(
         return any;
     };
 
+    const answerAgain = (): void => {
+        for (const report of reports) void track(answerMissing(report));
+    };
+    const local = createLocalFonts(answerAgain);
     const own = createOwnFonts(
         (cmd, transfer) => engine.dispatch(cmd, transfer),
         async (here, gone) => {
             for (const id of here) setStates(id, 'loaded');
             for (const id of gone) setStates(id, 'idle');
             /* Another tab added it: a text here may name it. */
-            if (here.length + gone.length === 0) {
-                for (const report of reports) void track(answerMissing(report));
-            } else await paint();
+            if (here.length + gone.length === 0) answerAgain();
+            else await paint();
         },
+    );
+    /* A computer has hundreds, and every row of a list asks. */
+    const groups = createRoot(() =>
+        createMemo(() =>
+            fontGroups(fonts(), [
+                { label: 'In this document', families: documentFonts().families },
+                { label: 'Your fonts', families: own.faces().map((f) => f.family) },
+                { label: 'On this computer', families: local.families() },
+            ]),
+        ),
     );
     const stateOf = (id: string): FontLoadState => {
         const all = (facesOf(id) ?? [faceOf(id)]).map((face) => states[face] ?? 'idle');
@@ -705,6 +750,7 @@ export function createFontRegistry(
         reports = [];
         latest = undefined;
         setUnavailable('');
+        setLacking([]);
         setDocumentFonts(NO_DOCUMENT_FONTS);
         /* Drop every residency flag back to idle. The store has no `clear`,
          * so blank each known key. */
@@ -724,6 +770,8 @@ export function createFontRegistry(
         nameOf: (id) => listed(id)?.label ?? id,
         documentFonts,
         own,
+        computer: local,
+        replaced,
         stateOf,
         isLoaded: (id) => stateOf(id) === 'loaded',
         scriptDefaults,

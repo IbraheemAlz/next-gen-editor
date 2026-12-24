@@ -2,6 +2,8 @@
  * OwnFontsDialog — issue #1307: font files of the user's own (a brand kit), for
  * every document opened in this browser. Opened by "Add a font…" at the end of
  * the font list. The files stay on this computer (`@nge/core` `ownFonts.ts`).
+ * Issue #907 - and the way to the fonts of this computer, while the browser can
+ * be asked for them.
  */
 import { createSignal, For, Show, type Component } from 'solid-js';
 import { useFontRegistry, type AddedFont } from '@nge/core';
@@ -75,6 +77,15 @@ export const OwnFontsDialog: Component<OwnFontsDialogProps> = (props) => {
                     void add(files);
                 }}
             />
+            <Show when={registry.computer.askable()}>
+                <button
+                    class="nge-btn nge-own-fonts__computer"
+                    type="button"
+                    onClick={() => void registry.computer.use().then(() => choose?.focus())}
+                >
+                    Use this computer's fonts
+                </button>
+            </Show>
             <p class="nge-own-fonts__message" role="status">
                 {busy() ? 'Adding…' : addedLine(added())}
             </p>

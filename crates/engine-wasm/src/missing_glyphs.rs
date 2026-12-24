@@ -1,5 +1,5 @@
-//! Issues #861 / #763 / #474 / #1196 — tell the shell what no loaded face
-//! draws: a character, the bold / italic of a family, or a family.
+//! Issues #861 / #763 / #474 / #1196 / #907 — tell the shell what no loaded
+//! face draws: a character, the bold / italic of a family, or a family.
 //!
 //! The symbols and emoji faces are not loaded at boot, nor any bold or italic
 //! file. The layout names every character it had to paint as the visible
@@ -20,7 +20,7 @@ use bridge::Event;
 use engine::InlineKind;
 use engine::math::{MathFormula, MathKind};
 use std::collections::{BTreeSet, HashSet};
-use text_pipeline::FontStack;
+use text_pipeline::{FamilyMatch, FontStack, Script};
 
 impl Engine {
     /// A face arrived: the next [`Self::missing_glyphs_event`] names all the
@@ -49,10 +49,12 @@ impl Engine {
     }
 
     /// Name what the open document needs beyond the pages laid out so far:
-    /// every paragraph a reader sees, those of text boxes and shapes too.
-    fn read_document_glyphs(&mut self) {
+    /// every paragraph a reader sees, those of text boxes and shapes too. The
+    /// answer is the families whose letters are drawn in other widths.
+    fn read_document_glyphs(&mut self) -> BTreeSet<String> {
+        let mut replaced = BTreeSet::new();
         if !self.has_faces() || !std::mem::take(&mut self.document_unread) {
-            return;
+            return replaced;
         }
         let primary = self.layout_cfg.as_ref().map_or("", |c| c.font_id.as_str());
         let stack = self.font_stack(primary);
@@ -61,18 +63,33 @@ impl Engine {
         doc.for_each_paragraph_anywhere(&mut |para| note_paragraph(para, &stack, &mut seen));
         /* Issues #474 / #1196 — its bold and italic text, and its fonts. */
         let mut families: HashSet<String> = HashSet::new();
+        let mut lettered: HashSet<(Script, String)> = HashSet::new();
         visit_document_faces(&doc, &mut |script, face| {
             let family = face.font_family.filter(|f| !families.contains(*f));
             if family.is_some() || face.bold || face.italic {
                 families.extend(family.map(String::from));
                 layout::text_face(&stack, script, face.font_family, face.bold, face.italic);
             }
+            /* A space in a font nobody has moves no line. */
+            if let Some(name) = face.font_family
+                && script != Script::Common
+                && lettered.insert((script, name.to_string()))
+                && match stack.resolve_family(name, script, false, false) {
+                    Some(r) => {
+                        matches!(r.matched, FamilyMatch::Substituted(row) if !row.metric_compatible)
+                    }
+                    None => true,
+                }
+            {
+                replaced.insert(name.to_string());
+            }
         });
+        replaced
     }
 
     /// What was named since the last call and not reported yet.
     pub(crate) fn missing_glyphs_event(&mut self) -> Option<Event> {
-        self.read_document_glyphs();
+        let replaced = self.read_document_glyphs();
         let named = layout::take_missing_text();
         let reported = &mut self.reported_missing;
         let text: String = named
@@ -111,6 +128,10 @@ impl Engine {
             emoji_clusters,
             styles,
             families,
+            replaced: replaced
+                .into_iter()
+                .map(|f| self.document_fonts.spelled(f))
+                .collect(),
         })
     }
 }

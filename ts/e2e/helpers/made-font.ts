@@ -15,10 +15,31 @@ export interface MadeFont {
     bold?: boolean;
     /** `fsType` of `OS/2`: 2 = not for use inside a file. */
     rights?: number;
+    /** How wide its letters are, times those of Liberation Sans. */
+    wide?: number;
+}
+
+/** Several fonts in one file, as a computer keeps them (`.ttc`). */
+export function collectionOf(fonts: readonly Buffer[]): Buffer {
+    const head = Buffer.alloc(12 + 4 * fonts.length);
+    head.write('ttcf');
+    head.writeUInt32BE(0x10000, 4);
+    head.writeUInt32BE(fonts.length, 8);
+    let at = head.length;
+    const parts = fonts.map((font, i) => {
+        const part = Buffer.from(font);
+        for (let row = 12; row < 12 + 16 * part.readUInt16BE(4); row += 16) {
+            part.writeUInt32BE(part.readUInt32BE(row + 8) + at, row + 8);
+        }
+        head.writeUInt32BE(at, 12 + 4 * i);
+        at += part.length;
+        return part;
+    });
+    return Buffer.concat([head, ...parts]);
 }
 
 /** Liberation Sans under another name, each letter 1.4 times as wide. */
-export function madeFont({ family, bold = false, rights = 0 }: MadeFont): Buffer {
+export function madeFont({ family, bold = false, rights = 0, wide = 1.4 }: MadeFont): Buffer {
     const tables: [string, Buffer][] = [];
     for (let i = 0; i < SANS.readUInt16BE(4); i += 1) {
         const row = 12 + 16 * i;
@@ -29,7 +50,7 @@ export function madeFont({ family, bold = false, rights = 0 }: MadeFont): Buffer
     const of = (tag: string): Buffer => tables.find(([name]) => name === tag)![1];
     const widths = of('hmtx');
     for (let i = 0; i < of('hhea').readUInt16BE(34); i += 1) {
-        widths.writeUInt16BE(Math.round(widths.readUInt16BE(4 * i) * 1.4), 4 * i);
+        widths.writeUInt16BE(Math.round(widths.readUInt16BE(4 * i) * wide), 4 * i);
     }
     of('OS/2').writeUInt16BE(bold ? 700 : 400, 4);
     of('OS/2').writeUInt16BE(rights, 8);
