@@ -713,6 +713,36 @@ fn a_replay_gives_the_same_formula_and_the_same_place() {
     assert!(live.in_equation());
 }
 
+/// Escape asks no page: a recovery that brought everything back spoke of an
+/// edit that "depends on the page layout".
+#[test]
+fn a_replayed_way_out_of_a_formula_is_nothing_to_warn_of() {
+    let mut live = blank("ab");
+    ok(&mut live, equation("x"));
+    assert!(live.in_equation());
+    let snapshot = live.snapshot_bytes().expect("a snapshot");
+    ok(&mut live, Command::StepOut);
+    assert!(!live.in_equation());
+
+    let mut back = blank("stale");
+    let recover = Command::Recover {
+        snapshot,
+        log_tail: vec![Command::StepOut],
+        renderer_downgrade: None,
+        package: None,
+    };
+    match ok(&mut back, recover) {
+        Event::Recovered {
+            applied_commands,
+            layout_dependent_commands,
+            ..
+        } => assert_eq!((applied_commands, layout_dependent_commands), (1, 0)),
+        other => panic!("{other:?}"),
+    }
+    let place = |e: &Engine| e.selection.clone().map(|s| (s.anchor, s.caret, s.kind));
+    assert_eq!(place(&back), place(&live));
+}
+
 /// An IME (or a dead key: `^` on many keyboards) composes into the formula.
 #[test]
 fn what_is_composed_goes_into_the_formula() {

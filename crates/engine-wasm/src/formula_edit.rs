@@ -426,11 +426,13 @@ impl Engine {
             self.enter_equation(EquationCaret { selection, ..place });
             return Some(self.selection_changed());
         }
-        /* The side of the formula the key points at, in the text's order. */
-        let rtl = self.reads_back(&place).unwrap_or(rtl);
+        /* The side of the formula the key points at, in the text's order. Only
+        a key that points at one asks the page: a replay has none, and Escape
+        counted as an edit it could not repeat. */
+        let backwards = || self.reads_back(&place).unwrap_or(rtl);
         let behind = match direction {
-            D::Left | D::WordLeft => rtl,
-            D::Right | D::WordRight => !rtl,
+            D::Left | D::WordLeft => backwards(),
+            D::Right | D::WordRight => !backwards(),
             D::PrevCell | D::Up | D::LineHome => false,
             _ => true,
         };
@@ -448,11 +450,10 @@ impl Engine {
                 kind: SelectionKind::Linear,
             });
         } else {
-            let x = self.caret_column(&place, &tree);
+            let to_a_line = matches!(direction, D::Up | D::Down);
+            let x = to_a_line.then(|| self.caret_column(&place, &tree));
             self.leave_equation(&place, behind);
-            if matches!(direction, D::Up | D::Down)
-                && let Some(sel) = self.selection.as_mut()
-            {
+            if let (Some(x), Some(sel)) = (x, self.selection.as_mut()) {
                 sel.ideal_x = x;
             }
         }
