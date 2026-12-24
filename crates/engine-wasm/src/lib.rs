@@ -10586,7 +10586,7 @@ fn a11y_runs(
     };
     let len = para.text.len() as u32;
     let mut runs: Vec<A11yRun> = Vec::new();
-    let links = para.links();
+    let links = para.followed_links();
     let mut text_end = 0;
     let mut push = |s: u32, e: u32, style: &SpanStyle| {
         /* Issue #857 — hidden text is not read out. */
@@ -37214,6 +37214,9 @@ mod nested_table_flow_tests;
 #[cfg(test)]
 mod insert_table_at_caret_tests;
 
+/// Issue #1035 — following a cross-reference.
+#[cfg(test)]
+mod follow_reference_tests;
 /// Issues #846 / #149 / #850 — links and the document's outline.
 #[cfg(test)]
 mod link_tests;

@@ -1,5 +1,6 @@
 /* Issue #149 — Ctrl/Cmd+click follows the link under the pointer: an address
- * opens beside the editor, a place in the document takes the caret there.
+ * opens beside the editor, a place in the document takes the caret there. A
+ * cross-reference leads to a place like any link (issue #1035).
  * While the key is held, the pointer over a link that can be followed is a
  * hand.
  *
@@ -37,7 +38,8 @@ export async function followLink(
  *  engine is asked, so a caret that is still on its way counts. */
 export async function followLinkAtCaret(client: EngineClient, explain: () => void): Promise<void> {
     const evt = await client.dispatch({ type: 'GET_LINK_CONTEXT' });
-    const to = evt.type === 'LINK_CONTEXT' ? evt.link?.destination : undefined;
+    const link = evt.type === 'LINK_CONTEXT' ? (evt.link ?? evt.reference) : undefined;
+    const to = link?.destination;
     if (to?.type === 'URL') await followLink(client, to);
     else if (to?.type === 'PLACE') await followLink(client, { place: to.name });
     else if (to) explain();

@@ -92,14 +92,35 @@ impl Engine {
                 }
                 _ => None,
             };
+            let reference = match &link {
+                None => self.selected_reference(doc),
+                Some(_) => None,
+            };
             /* Issue #862 — a link takes the place of a selected prompt, as
             typed text does: the prompt is not what it shows. */
             let text = match self.selected_placeholder(doc) {
                 Some(_) => Some(String::new()),
                 None => scope.and_then(|s| doc.link_text(&s)),
             };
-            Event::LinkContext { link, text }
+            Event::LinkContext {
+                link,
+                text,
+                reference,
+            }
         })
+    }
+
+    /// Issue #1035 — the cross-reference of `doc` the caret touches or the
+    /// selection lies in.
+    fn selected_reference(&self, doc: &DocumentTree) -> Option<bridge::LinkInfo> {
+        let sel = self.selection.as_ref()?;
+        let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
+        let path = bridge_to_engine_path(start.path.clone());
+        let link = doc
+            .paragraph_at_path(&path)?
+            .followed_touching(start.offset)?;
+        let inside = start == end || (start.path == end.path && end.offset <= link.end);
+        (inside && link.is_reference()).then(|| self.link_info(&path, &link, None))
     }
 
     /// `Command::SetLink`.
@@ -329,10 +350,12 @@ impl Engine {
             destination,
             tooltip: link.tooltip.clone(),
             rect,
+            reference: link.is_reference(),
         }
     }
 
-    /// `SelectionChanged.link_at_caret`: the link a collapsed caret touches.
+    /// `SelectionChanged.link_at_caret`: the link or cross-reference a
+    /// collapsed caret touches.
     pub(crate) fn link_at_caret(
         &self,
         geom: &[LineGeom],
@@ -342,8 +365,10 @@ impl Engine {
             return None;
         }
         let path = bridge_to_engine_path(sel.caret.path.clone());
-        let link = self
-            .with_selection_doc(|d| d.paragraph_at_path(&path)?.link_touching(sel.caret.offset))?;
+        let link = self.with_selection_doc(|d| {
+            let p = d.paragraph_at_path(&path)?;
+            p.followed_touching(sel.caret.offset)
+        })?;
         let rect = caret_line(geom, &sel.caret, self.caret_line_hint)
             .and_then(|line| rect_on_line(geom, line, &sel.caret.path, (link.start, link.end)));
         Some(self.link_info(&path, &link, rect))
@@ -406,8 +431,8 @@ impl Engine {
         }
     }
 
-    /// The link of the active story whose text or picture is at `at` of
-    /// `page`.
+    /// The link or cross-reference of the active story whose text or picture
+    /// is at `at` of `page`.
     fn link_under(
         &self,
         page: u32,
@@ -433,7 +458,7 @@ impl Engine {
         };
         let path = bridge_to_engine_path(line.path.clone());
         let link = self.with_selection_doc(|d| {
-            let links = d.paragraph_at_path(&path)?.links();
+            let links = d.paragraph_at_path(&path)?.followed_links();
             links.into_iter().find(|l| l.start <= byte && byte < l.end)
         });
         Ok(link.map(|l| {

@@ -362,7 +362,7 @@ fn a_link_at_the_caret_shows_its_text_or_its_address() {
 fn the_context_and_the_caret_name_the_link() {
     let mut e = open(docx(LINKED));
     select(&mut e, 0, 6, 6);
-    let Event::LinkContext { link, text } = apply(&mut e, Command::GetLinkContext) else {
+    let Event::LinkContext { link, text, .. } = apply(&mut e, Command::GetLinkContext) else {
         panic!("a LinkContext");
     };
     let link = link.expect("the link");
@@ -384,7 +384,10 @@ fn the_context_and_the_caret_name_the_link() {
     /* A selection is what a new link would show. */
     select(&mut e, 0, 0, 3);
     let evt = apply(&mut e, Command::GetLinkContext);
-    let Event::LinkContext { link: None, text } = evt else {
+    let Event::LinkContext {
+        link: None, text, ..
+    } = evt
+    else {
         panic!("no link: {evt:?}");
     };
     assert_eq!(text.as_deref(), Some("See"));

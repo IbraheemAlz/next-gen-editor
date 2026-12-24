@@ -16,6 +16,11 @@
 //! respells only them. A new address keeps the tooltip and drops
 //! what belonged to the old target.
 //!
+//! **A cross-reference leads somewhere too** (issue #1035), but it is no link
+//! to edit: its text and its target are the field's. [`Paragraph::links`] does
+//! not name it, so no command here touches it; whoever follows, shows or
+//! exports links asks [`Paragraph::followed_links`].
+//!
 //! **Review mode** has no mark for "this became a link" (ECMA-376 tracks
 //! runs, paragraph marks and rows). As in Word the change is a replacement:
 //! the old text, still in its old link or in none, is marked deleted and the
@@ -116,6 +121,8 @@ enum LinkSource {
     Element(usize),
     /// A `HYPERLINK` field.
     Field,
+    /// A cross-reference ([`Paragraph::followed_links`]).
+    Reference,
 }
 
 /// One link of a paragraph.
@@ -132,13 +139,20 @@ pub struct ParagraphLink {
 }
 
 impl ParagraphLink {
+    /// Whether it is a cross-reference, which only its field changes.
+    pub fn is_reference(&self) -> bool {
+        self.source == LinkSource::Reference
+    }
+
     /// This link of `para` as an edit leaves it: with `address` when it is
     /// given, everything else kept. A field becomes a `<w:hyperlink>`, which
     /// is what Word itself saves for one.
     fn edited(&self, para: &Paragraph, address: Option<&str>) -> Hyperlink {
         let mut link = match self.source {
             LinkSource::Element(i) => para.hyperlinks[i].clone(),
-            LinkSource::Field => Hyperlink::with_tip(&self.address, self.tooltip.as_deref()),
+            LinkSource::Field | LinkSource::Reference => {
+                Hyperlink::with_tip(&self.address, self.tooltip.as_deref())
+            }
         };
         if let Some(address) = address {
             link.target = address.to_owned();
@@ -156,6 +170,28 @@ fn field_link(field: &Field) -> Option<(String, Option<String>)> {
         return None;
     }
     code_link(&field.instruction)
+}
+
+/// Issue #1035 — where a cross-reference leads: with `\h` a `REF`, `PAGEREF`
+/// or `NOTEREF` is a link to its bookmark (ECMA-376 §17.16.5).
+fn field_reference(field: &Field) -> Option<String> {
+    let code = field.is_local().then(|| field.instruction_parsed())?;
+    if !matches!(code.keyword.as_str(), "REF" | "PAGEREF" | "NOTEREF") {
+        return None;
+    }
+    let name = code.args.first().filter(|_| code.has_switch("h"))?;
+    Some(format!("#{name}"))
+}
+
+/// The one of `links` a caret at byte `offset` is in or at the edge of;
+/// between two, the one that starts there.
+fn touched(links: &[ParagraphLink], offset: u32) -> Option<ParagraphLink> {
+    let holds = |l: &&ParagraphLink| l.start <= offset && offset < l.end;
+    links
+        .iter()
+        .find(holds)
+        .or_else(|| links.iter().find(|l| l.end == offset))
+        .cloned()
 }
 
 /// Issue #968 — whether the field `code` is a link that may be followed: to
@@ -226,13 +262,49 @@ impl Paragraph {
     /// The link a caret at byte `offset` is in or at the edge of; between two
     /// links, the one that starts there.
     pub fn link_touching(&self, offset: u32) -> Option<ParagraphLink> {
-        let links = self.links();
-        let holds = |l: &&ParagraphLink| l.start <= offset && offset < l.end;
-        links
-            .iter()
-            .find(holds)
-            .or_else(|| links.iter().find(|l| l.end == offset))
-            .cloned()
+        touched(&self.links(), offset)
+    }
+
+    /// Issue #1035 — everything in the paragraph that leads somewhere, in text
+    /// order: its links, and the cross-references that share no text with one
+    /// (the page number in an entry of a table of contents is part of the
+    /// entry's link) or with each other.
+    pub fn followed_links(&self) -> Vec<ParagraphLink> {
+        let mut all = self.links();
+        all.extend(
+            self.fields
+                .iter()
+                .filter(|f| f.start < f.end)
+                .filter_map(|f| {
+                    Some(ParagraphLink {
+                        start: f.start,
+                        end: f.end,
+                        address: field_reference(f)?,
+                        tooltip: None,
+                        source: LinkSource::Reference,
+                    })
+                }),
+        );
+        all.sort_by_key(|l| (l.start, std::cmp::Reverse(l.end)));
+        let mut out: Vec<ParagraphLink> = Vec::with_capacity(all.len());
+        let mut reached = 0;
+        for link in all {
+            if link.start < reached {
+                if link.is_reference() {
+                    continue;
+                }
+                out.pop_if(|around| around.is_reference());
+            }
+            reached = reached.max(link.end);
+            out.push(link);
+        }
+        out
+    }
+
+    /// [`Self::link_touching`], else the cross-reference there.
+    pub fn followed_touching(&self, offset: u32) -> Option<ParagraphLink> {
+        let link = self.link_touching(offset);
+        link.or_else(|| touched(&self.followed_links(), offset))
     }
 
     /// The parts of `[lo, hi)` that are not tracked as deleted (or moved

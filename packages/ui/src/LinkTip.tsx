@@ -1,7 +1,7 @@
 /**
- * LinkTip — where the link under a resting pointer leads (issue #891), before
- * anyone follows it: the document's own tip for it, the address in full
- * (`shownAddress`) and the way to follow it.
+ * LinkTip — where the link or cross-reference under a resting pointer leads
+ * (issues #891 / #1035), before anyone follows it: the document's own tip for
+ * it, the address in full (`shownAddress`) and the way to follow it.
  *
  * The engine is asked once per rest (`RESOLVE_LINK_AT_POINT` reads, it moves
  * no caret). Any key, press or scroll takes the tip away, and it never stands
@@ -97,7 +97,7 @@ export const LinkTip: Component<{ quiet: boolean }> = (props) => {
                         role="tooltip"
                         style={{ left: `${at().x}px`, top: `${at().y}px` }}
                     >
-                        <Show when={now().link.tooltip}>
+                        <Show when={now().link.reference ? 'Cross-reference' : now().link.tooltip}>
                             {(words) => <span dir="auto">{words()}</span>}
                         </Show>
                         <span

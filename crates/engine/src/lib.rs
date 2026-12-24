@@ -358,6 +358,8 @@ mod style_reset;
 #[cfg(test)]
 mod style_reset_tests;
 /* Issue #846 - links: finding, making, changing, removing; their look. */
+#[cfg(test)]
+mod followed_links_tests;
 mod link_style;
 #[cfg(test)]
 mod link_tests;

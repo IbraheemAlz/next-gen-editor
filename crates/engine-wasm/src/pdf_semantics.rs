@@ -222,7 +222,7 @@ fn paragraph_semantics(
             .map(|_| outline_title(doc, hidden, p))
             .unwrap_or_default(),
         links: p
-            .links()
+            .followed_links()
             .into_iter()
             .map(|l| LinkSpan {
                 start: l.start,

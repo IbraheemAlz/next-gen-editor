@@ -5,6 +5,9 @@
  * scrolls and zooms with the text. With it comes the tip of a link the pointer
  * rests on ({@link LinkTip}, issue #891).
  *
+ * A cross-reference has the card too (issue #1035), without the tools: its
+ * field decides what it says and where it leads.
+ *
  * The full stored address is always shown (`shownAddress`): a link's text can
  * say anything.
  * Nothing is fetched for it, not even a page title. An external link is a real
@@ -200,7 +203,7 @@ export const LinkCard: Component = () => {
                             ref={cardEl}
                             class="nge-linkcard"
                             role="dialog"
-                            aria-label="Link"
+                            aria-label={now().link.reference ? 'Cross-reference' : 'Link'}
                             style={{ left: `${at().x}px`, top: `${at().y}px` }}
                         >
                             <span class="nge-linkcard__icon" aria-hidden="true">
@@ -209,38 +212,42 @@ export const LinkCard: Component = () => {
                             <div class="nge-linkcard__text">
                                 <Title link={now().link} />
                                 <span class="nge-linkcard__address" dir="ltr">
-                                    {shownAddress(now().link.address)}
+                                    {now().link.reference
+                                        ? 'Cross-reference'
+                                        : shownAddress(now().link.address)}
                                 </span>
                             </div>
-                            <button
-                                type="button"
-                                class="nge-btn nge-btn--icon"
-                                aria-label="Copy link"
-                                title={copied() ? 'Copied' : 'Copy link'}
-                                onClick={() => void copy(now().link)}
-                            >
-                                <span aria-hidden="true">{copied() ? '✓' : '⧉'}</span>
-                            </button>
-                            <button
-                                type="button"
-                                class="nge-btn nge-btn--icon"
-                                aria-label="Edit link"
-                                title={editGate.title('Edit link')}
-                                disabled={editGate.locked()}
-                                onClick={edit}
-                            >
-                                <span aria-hidden="true">✎</span>
-                            </button>
-                            <button
-                                type="button"
-                                class="nge-btn nge-btn--icon"
-                                aria-label="Remove link"
-                                title={removeGate.title('Remove link')}
-                                disabled={removeGate.locked()}
-                                onClick={() => void remove()}
-                            >
-                                <span aria-hidden="true">✕</span>
-                            </button>
+                            <Show when={!now().link.reference}>
+                                <button
+                                    type="button"
+                                    class="nge-btn nge-btn--icon"
+                                    aria-label="Copy link"
+                                    title={copied() ? 'Copied' : 'Copy link'}
+                                    onClick={() => void copy(now().link)}
+                                >
+                                    <span aria-hidden="true">{copied() ? '✓' : '⧉'}</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    class="nge-btn nge-btn--icon"
+                                    aria-label="Edit link"
+                                    title={editGate.title('Edit link')}
+                                    disabled={editGate.locked()}
+                                    onClick={edit}
+                                >
+                                    <span aria-hidden="true">✎</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    class="nge-btn nge-btn--icon"
+                                    aria-label="Remove link"
+                                    title={removeGate.title('Remove link')}
+                                    disabled={removeGate.locked()}
+                                    onClick={() => void remove()}
+                                >
+                                    <span aria-hidden="true">✕</span>
+                                </button>
+                            </Show>
                         </div>
                     </Portal>
                 )}
