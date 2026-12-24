@@ -10925,6 +10925,13 @@ fn apply_host_defaults(
     doc.settings.widow_control_default = widow_control;
 }
 
+/// The document of File > New, on the host's page.
+fn empty_document(defaults: Option<DocumentDefaults>) -> DocumentTree {
+    let mut doc = in_word_2013_mode(DocumentTree::new_document());
+    apply_host_defaults(&mut doc, defaults, true);
+    doc
+}
+
 /// Issue #348 — the reader's resource limits under the host's
 /// `OpenDocument.limits` overrides; every unset bound keeps
 /// `format_docx::PackageLimits::DEFAULT`.
@@ -24912,9 +24919,7 @@ impl Engine {
         at the commit point (the gate no longer exits for us). */
         self.exit_story_to_body();
         self.document_name = None;
-        let mut doc = in_word_2013_mode(DocumentTree::new_document());
-        apply_host_defaults(&mut doc, defaults, true);
-        if let Err(e) = self.install_new_document(doc) {
+        if let Err(e) = self.install_new_document(empty_document(defaults)) {
             return *e;
         }
         /* The start of the program is this command too, sent before
@@ -24988,7 +24993,6 @@ impl Engine {
             &limits,
         ) {
             Ok(archive) => {
-                let paragraph_count = archive.document.paragraph_count();
                 /* Issue #341 — everything below only runs for a package
                 that parsed: a refused one (`Err` arm) must not have
                 closed the open header/footer / note / text-box story,
@@ -25009,14 +25013,25 @@ impl Engine {
                 is visibly degraded, never indistinguishable from a clean
                 one. */
                 let warnings = read_report::bridge_read_warnings(&archive.warnings);
-                /* Issue #1190 — a control shows what its data part says. */
-                let document = bound_data::with_data_shown(archive.document);
+                /* Issue #1209 — nothing of a file that is no Word document is
+                in the window, so nothing of it is kept: a save would put the
+                text into the workbook's own part, and nobody could open that. */
+                let is_word_file =
+                    !(archive.warnings).contains(&format_docx::DocxWarning::NotWordprocessingMl);
+                let document = match is_word_file {
+                    /* Issue #1190 — a control shows what its data part says. */
+                    true => bound_data::with_data_shown(archive.document),
+                    false => empty_document(defaults),
+                };
+                let paragraph_count = document.paragraph_count();
                 let installed = self.install_new_document(document);
-                self.file_password = file_password::FilePassword::of_opened(
-                    password,
-                    format_docx::sniff_compound_file(bytes)
-                        == Some(format_docx::CompoundFileKind::EncryptedPackage),
-                );
+                if is_word_file {
+                    self.file_password = file_password::FilePassword::of_opened(
+                        password,
+                        format_docx::sniff_compound_file(bytes)
+                            == Some(format_docx::CompoundFileKind::EncryptedPackage),
+                    );
+                }
                 if let Err(e) = installed {
                     return *e;
                 }
@@ -38555,6 +38570,9 @@ mod early_open_tests;
 /// Issues #190 / #849 — `EXPORT_PDF`'s notes, and the plain PDF a print is.
 #[cfg(test)]
 mod export_report_tests;
+/// Issue #1209 — a file that is no Word document at all.
+#[cfg(test)]
+mod no_word_file_tests;
 #[cfg(all(test, feature = "fuzz-native"))]
 mod odd_files_open_tests;
 #[cfg(all(test, feature = "fuzz-native"))]

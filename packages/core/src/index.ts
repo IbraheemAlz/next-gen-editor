@@ -286,7 +286,8 @@ export {
     openWarningCount,
     openWarningSummary,
     describeReadWarning,
-    readAsWritten,
+    fileRead,
+    type FileRead,
     type OpenFact,
 } from './openWarnings';
 

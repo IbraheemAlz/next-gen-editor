@@ -31,6 +31,18 @@ describe('conflictWords', () => {
         expect(words.text).toContain('“Report.docx” was moved, renamed or deleted');
         expect(words.replace).toBe('Save it there again');
     });
+
+    it.each([
+        ['nothing', 'The file could not be read', 'Nothing of “Book.docx” could be read'],
+        ['in-part', 'Not all of the file could be read', 'Some of “Book.docx” could not be read'],
+    ] as const)('a file that holds more (%s) stays, whatever is answered (#1209)', (now, title, why) => {
+        const words = conflictWords({ name: 'Book.docx', now }, format);
+        expect(words.title).toBe(title);
+        expect(words.text).toContain(why);
+        expect(words.text).toContain('The file stays as it is');
+        expect(words.copy).toBe('Save as a new file');
+        expect(words.replace).toBeUndefined();
+    });
 });
 
 describe('copyName', () => {

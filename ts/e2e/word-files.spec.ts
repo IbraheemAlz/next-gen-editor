@@ -4,11 +4,11 @@ import { answerBoxes, asked, onDisk, textOnDisk, useDisk, written } from './help
 import { readZipEntry } from './helpers/docx';
 import { downloaded, openFile } from './helpers/files';
 import { replyTo } from './helpers/replies';
-import { kindOf, MACROS, partNames, wordFile, workbook } from './helpers/word-files';
+import { kindOf, MACROS, partNames, wordFile } from './helpers/word-files';
 
 /* Issues #1193 and #1197 - the saved file is what it was: a template, a file
- * with macros, a signed contract. And one that could not be read as written is
- * not saved over. Everything goes through the real menu, boxes and keys. */
+ * with macros, a signed contract. Everything goes through the real menu, boxes
+ * and keys. (One that could not be read as it is: `half-read-file.spec.ts`.) */
 
 const input = (page: Page) => page.locator('textarea[data-nge-hidden-input]');
 const says = (page: Page) => page.locator('.nge-fm__save');
@@ -116,19 +116,6 @@ test('a signature stays until something is changed, and the user is told', async
     for (let i = 0; i < 4; i++) await page.keyboard.press('ControlOrMeta+z');
     await expect.poll(() => documentText(page)).toBe('We agree');
     expect(partNames(await save(page, 'Contract.docx')).sort()).toEqual(source);
-});
-
-test('a file that could not be read as written is not saved over', async ({ page }) => {
-    const book = workbook();
-    await useDisk(page, { 'Book.docx': book });
-    await boot(page);
-    await open(page, 'Book.docx');
-    await expect(opened(page)).toContainText('Opened with 1 issue');
-    await type(page, 'x');
-    await page.keyboard.press('ControlOrMeta+s');
-    await expect(page.locator('.nge-fm__error')).toContainText('you chose no place for it');
-    expect(await asked(page)).toEqual(['open', 'save Book.docx']);
-    expect((await onDisk(page, 'Book.docx')).equals(Buffer.from(book))).toBe(true);
 });
 
 test('where the browser has no boxes, a template is downloaded as one', async ({ page }) => {

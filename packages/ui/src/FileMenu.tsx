@@ -94,9 +94,9 @@ import {
 import {
     createEditorCommands,
     createEditorState,
+    fileRead,
     looksLikePicture,
     nextDocumentFor,
-    readAsWritten,
     recoveredWhole,
     tError,
     useEngine,
@@ -107,7 +107,7 @@ import {
 } from '@nge/core';
 import { createMenu } from './createMenu';
 import { Dialog } from './Dialog';
-import { documentNameFor } from './documentName';
+import { documentNameFor, stemOf } from './documentName';
 import { createDocumentSaves, type ExportFormat } from './documentSaves';
 import { downloadBlob, triggerDownload } from './download';
 import { unlessSaid } from './errorOwners';
@@ -123,7 +123,7 @@ import {
     type FileBoxes,
     type PickedFile,
 } from './fileAccess';
-import type { FileConflict } from './fileConflict';
+import { copyName, type FileConflict } from './fileConflict';
 import { FileConflictDialog } from './FileConflictDialog';
 import { FontWaitMessage, OneMoreClick, SaveMessage } from './FileMessages';
 import { createPasswordFlow, type PasswordBox } from './filePassword';
@@ -258,10 +258,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
      * not open again (and take the focus) when only `saving` changes. */
     const leaveReason = createMemo(() => (conflict() ? undefined : leaving()?.reason));
 
-    const stem = () => {
-        const name = docName() ?? props.defaultFilename ?? 'document';
-        return name.replace(/\.[^.]+$/, '');
-    };
+    const stem = () => stemOf(docName() ?? props.defaultFilename ?? 'document');
     /* Issue #1193 - which of Word's files the document is. */
     const wordFormat = () => wordFormatOf(docName()) ?? 'docx';
 
@@ -288,7 +285,11 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
     const saving = createSaveFlow({
         forFile: (name) => engine.saveForFile!(wordFormatOf(name)),
         askPlace: boxes.askPlace && askPlace,
-        download: () => cmd.saveDocument(wordFormat()),
+        download: (name) => {
+            const format = wordFormat();
+            if (name !== undefined) names.rename(stemOf(name));
+            return cmd.saveDocument(format);
+        },
         suggestedName: () => `${stem()}.${wordFormat()}`,
         onFile: (name) => {
             setDocName(name);
@@ -324,7 +325,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
             (report) => {
                 if (report === undefined) return;
                 if (report.cause === 'session-restore') anotherDocument();
-                else if (!recoveredWhole(report)) saving.replaced();
+                else if (!recoveredWhole(report)) saving.forgetFile();
                 /* Issue #1258 - this page has never seen it. */
                 if (!docName() && report.documentName) setDocName(report.documentName);
             },
@@ -499,14 +500,22 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                  * open, its name and its file alone. Still in the reply's own
                  * task: no other document can be in the window yet. */
                 if (evt.type !== 'ERROR') {
-                    setDocName(repair ? undefined : name);
+                    const read = fileRead(evt);
                     /* Issue #496 - what was read of a damaged file is in no
                      * file yet: "Not saved", and asked about before it goes. */
-                    if (repair) names.rename(name);
-                    /* A save must not take the place of a file that is not
-                     * all here: it asks for a name of its own. */
-                    if (readAsWritten(evt)) saving.replaced(ours, known);
-                    else saving.replaced();
+                    if (repair) {
+                        setDocName(undefined);
+                        names.rename(name);
+                        saving.replaced();
+                    } else if (read === 'whole') {
+                        setDocName(name);
+                        saving.replaced(ours, known);
+                    } else {
+                        /* Issue #1209 - a save must not take the place of a
+                         * file that is not all here. */
+                        setDocName(name, copyName(name));
+                        saving.replacedInPart({ name, now: read, beside: onDisk });
+                    }
                     /* Issue #1188 - that there is a file with a password is
                      * for nobody else to read. */
                     if (onDisk) void (pw === undefined ? recent.add(onDisk) : recent.forget(onDisk));

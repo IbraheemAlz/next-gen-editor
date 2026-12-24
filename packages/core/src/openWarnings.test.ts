@@ -8,7 +8,7 @@ import {
     openWarningCount,
     openWarningSummary,
     READ_WARNING_LABELS,
-    readAsWritten,
+    fileRead,
 } from './openWarnings';
 import type { Event, ReadWarning, ReadWarningKind } from './types';
 
@@ -80,11 +80,22 @@ describe('what a file is (#1193, #1197)', () => {
     it('a file that is not all in the document must not be saved over', () => {
         const opened = (...kinds: ReadWarningKind[]) =>
             ({ type: 'DOCUMENT_LOADED', paragraph_count: 1, warnings: report(...kinds) }) as Event;
-        expect(readAsWritten(opened('NotWordprocessingMl'))).toBe(false);
-        expect(readAsWritten(opened('MeasureClamped', 'MalformedPart'))).toBe(false);
-        expect(readAsWritten(opened('DamagedPicture'))).toBe(false);
-        expect(readAsWritten(opened('MeasureClamped', 'DigitallySigned'))).toBe(true);
-        expect(readAsWritten({ type: 'DOCUMENT_LOADED', paragraph_count: 1 } as Event)).toBe(true);
+        expect(fileRead(opened('NotWordprocessingMl'))).toBe('nothing');
+        expect(fileRead(opened('MalformedPart', 'NotWordprocessingMl'))).toBe('nothing');
+        expect(fileRead(opened('MeasureClamped', 'MalformedPart'))).toBe('in-part');
+        expect(fileRead(opened('DamagedPicture'))).toBe('in-part');
+        expect(fileRead(opened('MeasureClamped', 'DigitallySigned'))).toBe('whole');
+        expect(fileRead({ type: 'DOCUMENT_LOADED', paragraph_count: 1 } as Event)).toBe('whole');
+    });
+
+    it('and says so from the start (#1209)', () => {
+        const nothing = openWarningSummary(report('NotWordprocessingMl', 'MeasureClamped'));
+        expect(nothing).toContain('Nothing in this file could be read');
+        expect(nothing).toContain('the file itself was not changed');
+        const some = openWarningSummary(report('MalformedPart'));
+        expect(some).toContain('Some of this file could not be read as it was written');
+        expect(some).toContain('a save makes a new one');
+        expect(openWarningSummary(report('MeasureClamped'))).not.toContain('was not changed');
     });
 });
 
