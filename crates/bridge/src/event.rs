@@ -880,6 +880,13 @@ pub enum Event {
         #[tsify(optional)]
         table: Option<crate::TablePropertiesReport>,
     },
+    /// Issues #920 / #921 — reply to [`crate::Command::GetTextFields`];
+    /// `fields` is absent when nothing is selected.
+    TextFields {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        fields: Option<crate::TextFieldsReport>,
+    },
     /// Issue #864 — reply to [`crate::Command::GetTableStyleGallery`].
     TableStyleGallery {
         /// The accent the built-in tiles are drawn in.

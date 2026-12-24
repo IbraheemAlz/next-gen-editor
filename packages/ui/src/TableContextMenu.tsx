@@ -40,7 +40,8 @@ import { CellPropertiesDialog } from './CellPropertiesDialog';
 import { createTableTools, type TableCells } from './createTableTools';
 import { protectionGate } from './protectionGate';
 import { untrackedReason } from './reviewGate';
-import { SortTableDialog } from './SortTableDialog';
+import { SortDialog } from './SortDialog';
+import type { SortTarget } from './sortForm';
 import { TablePropertiesDialog } from './TablePropertiesDialog';
 import './TableContextMenu.css';
 
@@ -64,7 +65,7 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
     /* Issue #864 — the table tools, shared with "Table layout". */
     const tools = createTableTools(cmd, state);
     const [tableProps, setTableProps] = createSignal<TablePropertiesReport>();
-    const [sorting, setSorting] = createSignal<TablePropertiesReport>();
+    const [sorting, setSorting] = createSignal<SortTarget>();
     let menuEl: HTMLUListElement | undefined;
 
     const ctx = tools.cells;
@@ -287,14 +288,20 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
                         class="nge-tcm__item"
                         type="button"
                         role="menuitem"
-                        disabled={gate.locked() || table()?.sortable === false}
+                        disabled={
+                            gate.locked() ||
+                            table()?.sortable === false ||
+                            untrackedReason(state) !== undefined
+                        }
                         title={
                             gate.refusal()?.title ??
                             (table()?.sortable === false
                                 ? 'A table with cells merged across rows cannot be sorted'
-                                : undefined)
+                                : untrackedReason(state))
                         }
-                        onClick={() => void openWith(setSorting)}
+                        onClick={() =>
+                            void openWith((t) => setSorting(t && { of: 'rows', table: t }))
+                        }
                     >
                         Sort…
                     </button>
@@ -338,7 +345,7 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
             col={propsCtx()?.left ?? 0}
         />
         <TablePropertiesDialog table={tableProps()} onClose={() => setTableProps(undefined)} />
-        <SortTableDialog table={sorting()} onClose={() => setSorting(undefined)} />
+        <SortDialog target={sorting()} onClose={() => setSorting(undefined)} />
         </>
     );
 };

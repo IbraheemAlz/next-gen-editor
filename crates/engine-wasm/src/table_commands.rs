@@ -47,6 +47,14 @@ fn wire_margins(m: engine::CellMargins) -> bridge::CellMarginSides {
     }
 }
 
+pub(crate) fn sort_kind(kind: bridge::TableSortKind) -> engine::SortKind {
+    match kind {
+        bridge::TableSortKind::Text => engine::SortKind::Text,
+        bridge::TableSortKind::Number => engine::SortKind::Number,
+        bridge::TableSortKind::Date => engine::SortKind::Date,
+    }
+}
+
 fn cell_width(w: bridge::TableWidth) -> engine::CellWidth {
     match w {
         bridge::TableWidth::Auto => engine::CellWidth::Auto,
@@ -543,6 +551,7 @@ impl Engine {
                 .flat_map(|r| &r.cells)
                 .any(|c| c.props.v_merge != engine::VMergeRole::None),
             width_shown_pt: columns.map(|c| to_pt(c.iter().sum())),
+            draws_heading_row: doc.draws_heading_row(t),
             default_margins: wire_margins(format.props.cell_margins.resolved().into()),
             header: props.header,
             header_rows: format.header_rows() as u32,
@@ -907,6 +916,10 @@ impl Engine {
         keys: Vec<bridge::TableSortKey>,
         header: bool,
     ) -> Event {
+        /* Issue #1095 — rows that changed places leave no tracked change. */
+        if let Some(refused) = self.refuse_untracked("SortTable: a sort") {
+            return refused;
+        }
         if let Err(e) =
             self.validate_table_cmd("SortTable", &path, Some(from.max(to)), None, |_| Ok(()))
         {
@@ -917,11 +930,7 @@ impl Engine {
             .into_iter()
             .map(|k| engine::SortKey {
                 column: k.column,
-                kind: match k.kind {
-                    bridge::TableSortKind::Text => engine::SortKind::Text,
-                    bridge::TableSortKind::Number => engine::SortKind::Number,
-                    bridge::TableSortKind::Date => engine::SortKind::Date,
-                },
+                kind: sort_kind(k.kind),
                 descending: k.descending,
             })
             .collect();

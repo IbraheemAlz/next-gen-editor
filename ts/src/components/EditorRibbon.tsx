@@ -73,6 +73,7 @@ import {
     RibbonTab,
     RulerButton,
     ShowCommentsButton,
+    SortButton,
     SpacingBoxes,
     StrikeButton,
     StylesDropdown,
@@ -173,6 +174,7 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                             <ParagraphBordersButton />
                             <ParagraphShadingButton />
                             <RemoveListButton />
+                            <SortButton />
                         </>
                     }
                 >

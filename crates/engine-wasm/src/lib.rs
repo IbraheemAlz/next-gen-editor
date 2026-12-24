@@ -163,6 +163,8 @@ mod table_widths;
 /// Issue #467 — the command-boundary text guard (control characters,
 /// noncharacters) every text-bearing command passes through.
 mod text_input_guard;
+/// Issue #921 — paragraphs as records with fields: Sort.
+mod text_table_commands;
 /// Issue #893 — a typed address becomes a link.
 mod typed_links;
 /// Issue #774 — a typing / deleting burst is ONE undo step.
@@ -12228,6 +12230,12 @@ impl Engine {
             } => self.do_insert_column(table_path, col, side),
             Command::DeleteColumn { table_path, col } => self.do_delete_column(table_path, col),
             Command::DeleteTableSelection { axis } => self.do_delete_table_selection(axis),
+            Command::SortParagraphs {
+                keys,
+                separator,
+                header,
+            } => self.do_sort_paragraphs(keys, separator, header),
+            Command::GetTextFields { other } => self.do_get_text_fields(other),
             Command::MergeCells {
                 table_path,
                 from_row,
@@ -37267,6 +37275,9 @@ mod table_commands_tests;
 /// Issue #1064 — Delete Rows / Delete Columns over the selection.
 #[cfg(test)]
 mod table_delete_command_tests;
+/// Issue #921 — paragraphs sorted, and their fields counted.
+#[cfg(test)]
+mod text_table_command_tests;
 
 /// Issue #379 — the content-keyed table layout cache across repaints.
 #[cfg(test)]

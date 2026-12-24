@@ -17,7 +17,8 @@ import { createTableTools } from './createTableTools';
 import { Chevron, Icon, Tick, type IconName } from './icons';
 import { protectionGate } from './protectionGate';
 import { untrackedReason } from './reviewGate';
-import { SortTableDialog } from './SortTableDialog';
+import { SortDialog } from './SortDialog';
+import type { SortTarget } from './sortForm';
 import { TablePropertiesDialog } from './TablePropertiesDialog';
 import './TableLayoutButton.css';
 
@@ -31,7 +32,7 @@ export const TableLayoutButton: Component = () => {
     const tools = createTableTools(cmd, state);
     const menu = createMenu();
     const [properties, setProperties] = createSignal<TablePropertiesReport>();
-    const [sorting, setSorting] = createSignal<TablePropertiesReport>();
+    const [sorting, setSorting] = createSignal<SortTarget>();
 
     /* Issue #449 — the protection modes refuse every table edit. */
     const gate = protectionGate(
@@ -174,19 +175,25 @@ export const TableLayoutButton: Component = () => {
                     <li role="separator" class="nge-menu__separator" />
                     <Item
                         label="Sort…"
-                        disabled={table()?.sortable === false || (table()?.row_count ?? 0) < 2}
+                        disabled={
+                            table()?.sortable === false ||
+                            (table()?.row_count ?? 0) < 2 ||
+                            untrackedReason(state) !== undefined
+                        }
                         title={
                             table()?.sortable === false
                                 ? 'A table with cells merged across rows cannot be sorted'
-                                : 'Sort the rows'
+                                : (untrackedReason(state) ?? 'Sort the rows')
                         }
-                        onPick={() => void openWith(setSorting)}
+                        onPick={() =>
+                            void openWith((t) => setSorting(t && { of: 'rows', table: t }))
+                        }
                     />
                     <Item label="Table Properties…" onPick={() => void openWith(setProperties)} />
                 </ul>
             </Show>
             <TablePropertiesDialog table={properties()} onClose={() => setProperties(undefined)} />
-            <SortTableDialog table={sorting()} onClose={() => setSorting(undefined)} />
+            <SortDialog target={sorting()} onClose={() => setSorting(undefined)} />
         </div>
     );
 };

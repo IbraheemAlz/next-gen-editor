@@ -11,8 +11,8 @@ use crate::common::{
 };
 use crate::review::{ChangeTarget, MarkupView};
 use crate::table::{
-    CellMarginSides, TableAlignment, TableAutoFit, TableAxis, TableCellsPatch, TableColumnsPatch,
-    TableRowsPatch, TableSortKey, TableStyleOptions, TableWidth,
+    CellMarginSides, ParagraphSortKey, TableAlignment, TableAutoFit, TableAxis, TableCellsPatch,
+    TableColumnsPatch, TableRowsPatch, TableSortKey, TableStyleOptions, TableWidth, TextSeparator,
 };
 
 /// A command issued to the engine. Serialized internally-tagged
@@ -1929,6 +1929,27 @@ pub enum Command {
     /// (`ErrorKind::CannotTrackChange`). Outside a table: `NoSuchTarget`.
     DeleteTableSelection {
         axis: TableAxis,
+    },
+    /// Issue #921 — Word's Sort for text: the paragraphs the live selection
+    /// reaches change places, ordered as [`Command::SortTable`] orders rows,
+    /// by the whole paragraph or by a field of it. `header` keeps the first
+    /// one where it is. One undo step, none when they are in order. Refused
+    /// with `UnsupportedHere` when a table, a section break or a field over
+    /// several paragraphs is among them, and in review mode
+    /// (`CannotTrackChange`).
+    SortParagraphs {
+        keys: Vec<ParagraphSortKey>,
+        separator: TextSeparator,
+        header: bool,
+    },
+    /// Issues #920 / #921 — how many paragraphs the live selection reaches
+    /// and how many fields they have, for the dialogs that ask by which. A
+    /// pure read; replies [`crate::Event::TextFields`].
+    GetTextFields {
+        /// Count the fields between this character too.
+        #[serde(default)]
+        #[tsify(optional)]
+        other: Option<char>,
     },
 }
 

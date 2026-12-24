@@ -223,6 +223,48 @@ pub struct TableSortKey {
     pub descending: bool,
 }
 
+/// Issues #920 / #921 — what stands between the fields of a line of text.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum TextSeparator {
+    /// Nothing: every paragraph is one field.
+    #[default]
+    Paragraph,
+    Tab,
+    Comma,
+    /// One character.
+    Other {
+        character: char,
+    },
+}
+
+/// [`TableSortKey`] for paragraphs.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(default)]
+pub struct ParagraphSortKey {
+    /// Counted from 0; absent = the whole paragraph.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub field: Option<u32>,
+    pub kind: TableSortKind,
+    pub descending: bool,
+}
+
+/// The paragraphs the selection reaches, as [`crate::Command::GetTextFields`]
+/// reads them: with each separator, the most fields one of them has.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TextFieldsReport {
+    pub paragraphs: u32,
+    pub tabs: u32,
+    pub commas: u32,
+    /// With the character asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub other: Option<u32>,
+}
+
 /// The Row part of a Table Properties change: rows `from ..= to`.
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
@@ -324,6 +366,9 @@ pub struct TablePropertiesReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub width_shown_pt: Option<f32>,
+    /// The table's style draws the first row as a heading.
+    #[serde(default)]
+    pub draws_heading_row: bool,
     /// The table's margins for its cells, all four.
     #[serde(default)]
     pub default_margins: CellMarginSides,

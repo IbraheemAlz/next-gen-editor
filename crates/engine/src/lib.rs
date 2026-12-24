@@ -131,6 +131,9 @@ pub use columns::{
     ColumnBand, ColumnDef, ColumnLayout, ColumnSpec, DEFAULT_COLUMN_SPACE_PT, MAX_COLUMNS,
     clamp_column_count, column_count_in_bound,
 };
+/* Issues #920 / #921 — paragraphs as records with fields. */
+mod paragraph_run;
+pub use paragraph_run::{ParagraphRun, RunRefusal, TextSeparator, text_fields};
 /// Issue #815 — setting / reading a paragraph's space before / after.
 mod paragraph_spacing;
 pub use paragraph_spacing::ParagraphMeasures;
@@ -287,6 +290,8 @@ mod para_change_tests;
 mod paragraph_mark_tests;
 #[cfg(test)]
 mod paragraph_merge_tests;
+#[cfg(test)]
+mod paragraph_sort_tests;
 /// Issue #561 — a range deleted / copied across containers; issue #615 —
 /// snapped to whole rows of a table it enters, cleared or removed.
 mod range_delete;
@@ -397,7 +402,7 @@ pub use table_props::{
 mod table_props_tests;
 /// Issue #864 — rows sorted by the text, numbers or dates of columns.
 mod table_sort;
-pub use table_sort::{SortKey, SortKind, SortRefusal};
+pub use table_sort::{ParagraphSortKey, SortKey, SortKind, SortRefusal};
 #[cfg(test)]
 mod table_look_tests;
 #[cfg(test)]
