@@ -23,10 +23,14 @@
 //!   they stand in counts like a picture as high as one of its lines, and
 //!   nothing hangs below the baseline: a decorative line of no height still
 //!   takes a line;
+//! * the emphasis marks on letters and the box around them make their line
+//!   higher where they stand; of the space between the lines they take first
+//!   what is more than one line (issues #912 / #1208, [`crate::letter_paint`]);
 //! * a list item's number reaches up like a picture: its ascent makes the line
 //!   higher, its descent does not (issue #886).
 
 use crate::boxes::{LineBox, VisualRun};
+use crate::letter_paint::mark_room;
 use crate::paragraph::{FontLinePitch, ParagraphConfig};
 use text_pipeline::FontStack;
 
@@ -88,7 +92,7 @@ fn larger(x: (f32, f32), y: (f32, f32)) -> (f32, f32) {
 }
 
 /// Ascent and descent of the font `run` is measured by, at its size.
-fn face_of(fonts: &FontStack, run: &VisualRun) -> Option<(f32, f32)> {
+pub(crate) fn face_of(fonts: &FontStack, run: &VisualRun) -> Option<(f32, f32)> {
     let named = run.metrics_font.as_deref();
     let named = named.and_then(|id| fonts.line_metrics(id));
     let metrics = named.or_else(|| fonts.line_metrics(&run.font))?;
@@ -105,6 +109,9 @@ fn from_faces(
     let fonts = cfg.fonts;
     let mut raised: Vec<(f32, f32, f32)> = Vec::new();
     let mut picture = 0.0_f32;
+    /* Issues #912 / #1208 — what marks on letters and boxes around them
+    reach. */
+    let mut marked = (0.0_f32, 0.0_f32);
     /* The largest face of each kind of run the line holds. */
     type Largest = Option<(f32, f32)>;
     let (mut text, mut blank, mut beside_pictures) = (Largest::None, Largest::None, Largest::None);
@@ -131,6 +138,14 @@ fn from_faces(
             if run.attrs.fx.raise_px != 0.0 {
                 raised.push((size.0, size.1, run.attrs.fx.raise_px));
             }
+            let (letters, px) = (run.attrs.fx.letters, run.attrs.px_size);
+            let (above, below) = mark_room(letters.mark);
+            let line = letters.border.map_or(0.0, |b| b.room_px);
+            if above + below + line > 0.0 {
+                let up = run.attrs.baseline_shift_px;
+                let reach = (size.0 + above * px + up, size.1 + below * px - up);
+                marked = larger(marked, (reach.0 + line, reach.1 + line));
+            }
             &mut text
         };
         *kind = Some(kind.map_or(size, |most| larger(most, size)));
@@ -149,11 +164,13 @@ fn from_faces(
     });
     /* Issue #855 — a raised or lowered run makes room on top of that. */
     let (above, below) = crate::char_fx::growth(&raised, (ascent, descent));
+    let marks = larger((0.0, 0.0), (marked.0 - ascent, marked.1 - descent));
+    let (above, below) = larger((above, below), marks);
     let cut = pitch.multiple.min(1.0);
     let mut room = LineRoom {
         ascent: (ascent * cut + above).max(number * cut).max(picture),
         descent: descent * cut + below,
-        spare: single * (pitch.multiple - 1.0).max(0.0),
+        spare: (single * (pitch.multiple - 1.0).max(0.0) - marks.0 - marks.1).max(0.0),
     };
     room.ascent += (pitch.at_least - room.height()).max(0.0);
     room

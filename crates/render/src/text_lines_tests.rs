@@ -134,13 +134,19 @@ fn whole(r: &Rect) -> bool {
 }
 
 /// Per run of letters the pixel row they stand on, and the lines painted
-/// behind them (in the order of the display list: letters, then lines).
+/// behind them (in the order of the display list: letters, then lines), a wave
+/// drawn as one stroke by what it covers.
 fn lined(cmds: &[DisplayCmd]) -> Vec<(f64, Vec<Rect>)> {
     let mut out: Vec<(f64, Vec<Rect>)> = Vec::new();
     for c in cmds {
         match (c, out.last_mut()) {
             (DisplayCmd::DrawGlyphRun(run), _) => out.push((run.glyphs[0].y, Vec::new())),
             (DisplayCmd::FillRect { rect, .. }, Some((_, lines))) => lines.push(*rect),
+            (DisplayCmd::DrawPath { item, .. }, Some((_, lines))) => {
+                let [x0, y0, x1, y1] = item.path.bounds().expect("bounds").map(f64::from);
+                let half = f64::from(item.stroke.as_ref().expect("a pen").width) / 2.0;
+                lines.push(Rect::new(x0, y0 - half, x1, y1 + half));
+            }
             _ => {}
         }
     }
@@ -181,11 +187,20 @@ fn ten_underlined_lines_are_ten_equal_lines() {
             }
             assert!(places.iter().all(|p| p == &places[0]), "{what}: {places:?}");
             let px = f64::from(12.0 * scale);
-            let (down, thick) = places[0][0];
-            assert_eq!(thick as f64, (px * 0.06).round().max(1.0), "{what}");
+            let (down, high) = places[0][0];
+            let thick = (px * 0.06).round().max(1.0);
+            /* A wave of 8 pixels or more is one stroke, as deep as it swings. */
+            let stroke = (2.0 * scale).round() >= 8.0;
+            let wants = match style {
+                UnderlineStyle::Wavy if stroke => 1.0 + (px * 0.04).round().max(2.0),
+                UnderlineStyle::Wavy => 1.0,
+                UnderlineStyle::Double => (px * 0.028).round().max(1.0),
+                _ => thick,
+            };
+            assert_eq!(high as f64, wants, "{what}");
             let want = match style {
-                UnderlineStyle::None => px * -0.25 - thick as f64 / 2.0,
-                UnderlineStyle::Wavy => px * 0.1 - thick as f64,
+                UnderlineStyle::None => px * -0.25 - thick / 2.0,
+                UnderlineStyle::Wavy | UnderlineStyle::Double => px * 0.055,
                 _ => px * 0.1,
             };
             assert!((down as f64 - want).abs() <= 0.52, "{what}: {down}, {want}");
@@ -385,9 +400,21 @@ fn exact() -> BorderUnits<'static> {
 }
 
 fn underlined(units: BorderUnits<'_>, style: UnderlineStyle, x: (f64, f64), px: f64) -> Vec<Rect> {
-    let mut cmds = Vec::new();
-    lines_of(units, 40.0).under(&mut cmds, style, x, x.0, 0.0, px);
-    fills(&cmds, [0, 0, 0, 255])
+    let line = layout::TextLine {
+        x,
+        origin: x.0,
+        foot: 40.0,
+        down: 0.0,
+        px,
+        color: [0, 0, 0, 255],
+    };
+    let mut out = Vec::new();
+    line.under(style, units, &mut |ink| {
+        if let layout::LetterInk::Rect([x0, y0, x1, y1], _) = ink {
+            out.push(Rect::new(x0, y0, x1, y1));
+        }
+    });
+    out
 }
 
 /// Issue #422: the document that ran out of memory had a wavy line under a run
@@ -421,16 +448,13 @@ fn patterned_underline_over_a_giant_span_is_one_stroke() {
 #[test]
 fn patterned_underline_under_the_cap_matches_the_unbounded_loop() {
     let (x0, x1, t) = (12.3, 912.7, 22.0 * 0.06);
-    let got = underlined(exact(), UnderlineStyle::Wavy, (x0, x1), 22.0);
+    let got = underlined(exact(), UnderlineStyle::Dashed, (x0, x1), 22.0);
     let mut expect = Vec::new();
-    let half = (t * 2.0f64).max(2.0);
     let mut x = x0;
-    let mut up = true;
     while x < x1 {
-        let y = if up { 40.0 - t } else { 40.0 + t };
-        expect.push(Rect::new(x, y, (x + half).min(x1), y + t));
-        up = !up;
-        x += half;
+        expect.push(Rect::new(x, 40.0, (x + 4.0).min(x1), 40.0 + t));
+        x += 4.0;
+        x += 2.0;
     }
     assert_eq!(got, expect);
 }

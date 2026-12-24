@@ -219,6 +219,7 @@ mod image_export_tests;
 mod letter_slots;
 #[cfg(test)]
 mod letter_slots_tests;
+mod letters;
 mod moved_glyphs;
 #[cfg(test)]
 mod moved_glyphs_tests;
@@ -2526,8 +2527,8 @@ fn emit_block_borders(
 ///
 /// Three sub-passes mirror `render/scene.rs::paint_paragraph` layering:
 /// run highlight rects first (behind the glyphs), then the glyphs of the
-/// number and the lines in one `BT`/`ET` block, then underline / strike fills
-/// on top.
+/// number and the lines in one `BT`/`ET` block, then what is drawn at them
+/// ([`letters`]) on top.
 fn emit_paragraph_text(
     content: &mut Content,
     page_h: f32,
@@ -2619,6 +2620,11 @@ fn emit_paragraph_text(
             }
         }
     }
+
+    /* Issue #1208 — the shadow and the relief of letters, behind them. */
+    decoration_pass(content, res, |c| {
+        letters::copies(c, page_h, para, [para_x, para_y], res);
+    });
 
     content.begin_text();
     if let Some(marker) = &para.marker {
@@ -2724,64 +2730,10 @@ fn emit_paragraph_text(
         artifact_end(content, res);
     }
 
-    /* Decoration fills — over the glyphs, same metrics as
-    `render/scene.rs`: the underline just below the line's baseline, the
-    strike ~a quarter em above the run's own (issue #1208), thickness
-    scaling with the px size. */
-    let decorations = tagging
-        && runs()
-            .any(|r| (r.attrs.underline.is_visible() || r.attrs.strike) && run_advance(r) > 0.0);
-    if decorations {
-        artifact_begin(content, res, ArtifactKind::Decoration);
-    }
-    for line in para.painted_lines() {
-        let line_x = para_x + line.origin.x;
-        let baseline = para_y + line.origin.y + line.baseline;
-        let mut pen = 0.0_f32;
-        for run in &line.runs {
-            let advance = run_advance(run);
-            let x0 = line_x + pen;
-            let x1 = x0 + advance;
-            pen += advance;
-            let underline_visible = run.attrs.underline.is_visible();
-            if (!underline_visible && !run.attrs.strike) || x1 <= x0 {
-                continue;
-            }
-            let px = run.attrs.px_size;
-            let thickness = (px * 0.06).max(1.0);
-            let [r, g, b, _] = run.attrs.color;
-            content.set_fill_rgb(
-                f32::from(r) / 255.0,
-                f32::from(g) / 255.0,
-                f32::from(b) / 255.0,
-            );
-            /* Issue #899 — those of a formula follow its lines and parts. */
-            if let Some(math) = &run.math {
-                let baseline = baseline - run.attrs.baseline_shift_px;
-                formula::decorate(content, page_h, math, [x0, baseline], &run.attrs);
-                continue;
-            }
-            if underline_visible {
-                let top = baseline + px * 0.10;
-                emit_underline_pattern(
-                    content,
-                    page_h,
-                    run.attrs.underline,
-                    x0,
-                    x1,
-                    top,
-                    thickness,
-                );
-            }
-            if run.attrs.strike {
-                let mid = baseline - run.attrs.baseline_shift_px - px * 0.25;
-                fill_decoration_rect(content, page_h, x0, x1, mid - thickness / 2.0, thickness);
-            }
-        }
-    }
-    if decorations {
-        artifact_end(content, res);
-    }
+    /* What is drawn at the letters, over them. */
+    decoration_pass(content, res, |c| {
+        letters::ink(c, page_h, para, [para_x, para_y], res);
+    });
     /* Issue #307 — the tracked mark of the paragraph, as on the page. */
     if let Some((bars, color)) =
         layout::review_pilcrow::pilcrow_bars(para, (para_x, para_y), BorderUnits::PDF)
@@ -2865,7 +2817,8 @@ fn show_run(
             run.glyphs.iter().filter(|g| text_map::shows(g)).count();
         return run_advance(run);
     }
-    let [r, g, b, _] = run.attrs.color;
+    let look = layout::letter_paint::letters(&run.attrs, BorderUnits::PDF);
+    let [r, g, b, _] = look.color;
     content.set_font(Name(fo.resource.as_bytes()), run.attrs.px_size);
     content.set_fill_rgb(
         f32::from(r) / 255.0,
@@ -2873,7 +2826,17 @@ fn show_run(
         f32::from(b) / 255.0,
     );
     let mut ink = TextRenderingMode::Fill;
-    if run.attrs.faux_bold {
+    if let Some(width) = look.contour {
+        /* Issue #1208 — `1 Tr`: the line around each letter alone. */
+        content.set_stroke_rgb(
+            f32::from(r) / 255.0,
+            f32::from(g) / 255.0,
+            f32::from(b) / 255.0,
+        );
+        content.set_line_width(width as f32);
+        ink = TextRenderingMode::Stroke;
+        content.set_text_rendering_mode(ink);
+    } else if run.attrs.faux_bold {
         /* Faux bold — fill + stroke (`2 Tr`). The stroke width mirrors
         `render::synth::embolden`: its dilation radius is px_size / 22,
         and a centred stroke of that width adds the same total ink. */
@@ -2993,7 +2956,7 @@ fn show_run(
             res.notes.borrow_mut().not_drawn(cluster.source_text());
         }
     }
-    if run.attrs.faux_bold {
+    if ink != TextRenderingMode::Fill {
         /* Text state persists across BT/ET — restore fill-only. */
         content.set_text_rendering_mode(TextRenderingMode::Fill);
     }
@@ -3189,92 +3152,6 @@ fn fill_decoration_rect(
     }
     content.rect(x0, page_h - (top + thickness), x1 - x0, thickness);
     content.fill_nonzero();
-}
-
-/// Emit the underline rectangles for a single `(x0..x1, top)` span —
-/// the PDF twin of `render/scene.rs::push_underline_pattern`, with the
-/// same pattern math (all multiples of `thickness`) so PDF and canvas
-/// agree on the dotted / dashed / wavy approximations.
-fn emit_underline_pattern(
-    content: &mut Content,
-    page_h: f32,
-    style: engine::UnderlineStyle,
-    x0: f32,
-    x1: f32,
-    top: f32,
-    thickness: f32,
-) {
-    use engine::UnderlineStyle::*;
-    /* Issue #422 — same bound as the canvas twin: a non-finite span paints
-    nothing, an untileable one (more than `layout::MAX_PATTERN_TILES`
-    fills) paints as one solid stroke. */
-    if !(x0.is_finite() && x1.is_finite() && top.is_finite() && thickness.is_finite()) {
-        return;
-    }
-    let solid = |content: &mut Content| {
-        fill_decoration_rect(content, page_h, x0, x1, top, thickness);
-    };
-    match style {
-        None => {}
-        Single => solid(content),
-        Double => {
-            solid(content);
-            fill_decoration_rect(content, page_h, x0, x1, top + thickness * 2.0, thickness);
-        }
-        Dotted => {
-            let pitch = (thickness * 2.0).max(2.0);
-            let Some(bound) = pdf_tile_bound(x0, x1, pitch) else {
-                return solid(content);
-            };
-            let mut x = x0;
-            for _ in 0..bound {
-                if x >= x1 {
-                    break;
-                }
-                let end = (x + thickness).min(x1);
-                fill_decoration_rect(content, page_h, x, end, top, thickness);
-                x += pitch;
-            }
-        }
-        Dashed => {
-            let dash = (thickness * 4.0).max(3.0);
-            let gap = dash;
-            let Some(bound) = pdf_tile_bound(x0, x1, dash + gap) else {
-                return solid(content);
-            };
-            let mut x = x0;
-            for _ in 0..bound {
-                if x >= x1 {
-                    break;
-                }
-                let end = (x + dash).min(x1);
-                fill_decoration_rect(content, page_h, x, end, top, thickness);
-                x += dash + gap;
-            }
-        }
-        Wavy => {
-            /* Sawtooth: tile pairs of short rects on alternating rows.
-            Period = `4 * thickness`; each half-period is one short rect. */
-            let half = (thickness * 2.0).max(2.0);
-            let Some(bound) = pdf_tile_bound(x0, x1, half) else {
-                return solid(content);
-            };
-            let top_band = top - thickness;
-            let bottom_band = top + thickness;
-            let mut x = x0;
-            let mut up = true;
-            for _ in 0..bound {
-                if x >= x1 {
-                    break;
-                }
-                let end = (x + half).min(x1);
-                let band_top = if up { top_band } else { bottom_band };
-                fill_decoration_rect(content, page_h, x, end, band_top, thickness);
-                up = !up;
-                x += half;
-            }
-        }
-    }
 }
 
 /// Pass 1 — cell `<w:shd>` fills. Continue cells are skipped (the
@@ -3825,26 +3702,6 @@ mod pattern_bound_tests {
     fn fills(content: Content) -> usize {
         let bytes = content.finish().to_vec();
         bytes.windows(3).filter(|w| w == b" re").count()
-    }
-
-    #[test]
-    fn patterned_underline_over_a_giant_span_is_one_fill() {
-        for style in [
-            engine::UnderlineStyle::Wavy,
-            engine::UnderlineStyle::Dotted,
-            engine::UnderlineStyle::Dashed,
-        ] {
-            let mut c = Content::new();
-            emit_underline_pattern(&mut c, 842.0, style, 10.0, 640_730_000.0, 50.0, 1.0);
-            assert_eq!(fills(c), 1, "{style:?}");
-            let mut c = Content::new();
-            emit_underline_pattern(&mut c, 842.0, style, 0.0, f32::INFINITY, 50.0, 1.0);
-            assert_eq!(fills(c), 0, "{style:?}");
-            // Nominal spans still tile.
-            let mut c = Content::new();
-            emit_underline_pattern(&mut c, 842.0, style, 0.0, 300.0, 50.0, 1.0);
-            assert!(fills(c) > 10, "{style:?}");
-        }
     }
 
     #[test]

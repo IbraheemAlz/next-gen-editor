@@ -52,6 +52,7 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
         vert_align,
         vanish,
         advanced,
+        letters,
         typography,
         rtl,
         raw_font_family,
@@ -85,6 +86,7 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
     vert_align.as_ref().map(std::mem::discriminant).hash(h);
     vanish.hash(h);
     advanced.hash(h);
+    hash_letters(letters, h);
     typography.hash(h);
     rtl.hash(h);
     let lang = lang.as_deref();
@@ -95,6 +97,38 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
     font_bindings.hash(h);
     color_theme.hash(h);
     style.forces_complex_script().hash(h);
+}
+
+/// Issues #1208 / #912 — what is drawn at the letters is on their runs.
+fn hash_letters<H: Hasher>(letters: &engine::LetterLook, h: &mut H) {
+    let engine::LetterLook {
+        line_color,
+        line_color_theme,
+        double_strike,
+        border,
+        emphasis,
+        outline,
+        shadow,
+        emboss,
+        imprint,
+    } = letters;
+    (line_color, line_color_theme, double_strike).hash(h);
+    border.is_some().hash(h);
+    if let Some(engine::BorderStroke {
+        style,
+        size_eighth_pt,
+        color,
+        space_pt,
+        shadow,
+        frame,
+        color_theme,
+    }) = border.as_deref()
+    {
+        style.token().hash(h);
+        (size_eighth_pt, color, space_pt, shadow, frame, color_theme).hash(h);
+    }
+    emphasis.hash(h);
+    (outline, shadow, emboss, imprint).hash(h);
 }
 
 /// A run's (or a paragraph mark's) own formatting and, when it names a

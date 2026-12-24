@@ -116,6 +116,11 @@ fn a_character_style_says_what_it_leaves_to_the_paragraph() {
         small_caps: true,
         script: true,
         behind: true,
+        double_strike: true,
+        underline_color: true,
+        emphasis: true,
+        kerning: true,
+        ligatures: true,
     };
     assert_eq!(loud.silent, Some(silent));
 

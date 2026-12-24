@@ -11,6 +11,7 @@
 //! `HeaderFooterBox` wait for the styling / script / header-footer subsystems.
 
 use crate::band_blocks::BandBlocks;
+use crate::letter_paint::LetterFx;
 use crate::note_separator::NoteSeparator;
 use crate::page::Margins;
 use std::ops::Range;
@@ -203,14 +204,20 @@ pub struct SpanFx {
     /// says anything about.
     pub unkerned: bool,
     pub unjoined: bool,
+    /// What else it asks of its font.
+    pub typography: engine::Typography,
+    /// Issues #1208 / #912 — what is drawn at its letters.
+    pub letters: LetterFx,
 }
 
 impl SpanFx {
     /// What of it reaches a picture, a note marker or a symbol: they move
-    /// with their run, but are neither spaced nor scaled.
+    /// with their run and have its lines, but are neither spaced nor scaled.
     pub(crate) fn only_raised(&self) -> Self {
         Self {
             raise_px: self.raise_px,
+            automatic: self.automatic,
+            letters: self.letters,
             ..Self::default()
         }
     }
@@ -228,6 +235,8 @@ impl Default for SpanFx {
             automatic: false,
             unkerned: false,
             unjoined: false,
+            typography: engine::Typography::default(),
+            letters: LetterFx::default(),
         }
     }
 }

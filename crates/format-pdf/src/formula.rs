@@ -10,11 +10,10 @@
 
 use crate::text_map::UnicodeMap;
 use crate::{
-    ArtifactKind, FAUX_ITALIC_SHEAR, Res, artifact_begin, artifact_end, emit_underline_pattern,
-    fill_decoration_rect,
+    ArtifactKind, FAUX_ITALIC_SHEAR, Res, artifact_begin, artifact_end, fill_decoration_rect,
 };
 use layout::math::{MathBox, MathGlyphRun};
-use layout::{ParagraphBox, TextAttrs, VisualRun};
+use layout::{ParagraphBox, VisualRun};
 use pdf_writer::types::TextRenderingMode;
 use pdf_writer::{Content, Name, Str, TextStr};
 use std::collections::HashMap;
@@ -128,28 +127,6 @@ fn show_run(
     }
     if run.faux_bold {
         content.set_text_rendering_mode(TextRenderingMode::Fill);
-    }
-}
-
-/// Fill the strokes of `attrs` under and through `math`, which stands at
-/// `(x, baseline)`, in the colour set before.
-pub(crate) fn decorate(
-    content: &mut Content,
-    page_h: f32,
-    math: &MathBox,
-    [x, baseline]: [f32; 2],
-    attrs: &TextAttrs,
-) {
-    let thickness = |px: f32| (px * 0.06).max(1.0);
-    for s in math.underlines() {
-        let (style, top) = (attrs.underline, baseline + s.y);
-        let t = thickness(s.px_size);
-        emit_underline_pattern(content, page_h, style, x + s.x0, x + s.x1, top, t);
-    }
-    for s in math.strikes().filter(|_| attrs.strike) {
-        let t = thickness(s.px_size);
-        let top = baseline + s.y - t / 2.0;
-        fill_decoration_rect(content, page_h, x + s.x0, x + s.x1, top, t);
     }
 }
 

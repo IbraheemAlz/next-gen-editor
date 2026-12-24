@@ -157,6 +157,7 @@ fn spacing_scale_and_position_are_set_and_read_back() {
         spacing_pt: 3.0,
         scale_pct: 150.0,
         position_pt: -2.5,
+        ..TextEffects::default()
     };
     assert_eq!(read(&mut e).0, want);
     // Setting what is there is no edit.
@@ -187,10 +188,10 @@ fn differ(e: &mut Engine) -> [bool; 3] {
 #[test]
 fn what_the_selected_text_does_not_agree_on_is_said_for_each() {
     let one = |scale: Option<f32>, spacing: Option<f32>, position: Option<f32>| TextEffectsPatch {
-        hidden: None,
         scale_pct: scale,
         spacing_pt: spacing,
         position_pt: position,
+        ..Default::default()
     };
     let rows = [
         (one(Some(150.0), None, None), one(Some(100.0), None, None)),
@@ -225,10 +226,10 @@ fn values_beyond_words_range_are_held_inside_it() {
     set(
         &mut e,
         TextEffectsPatch {
-            hidden: None,
             spacing_pt: Some(1.0e9),
             scale_pct: Some(-5.0),
             position_pt: Some(-1.0e9),
+            ..Default::default()
         },
     );
     let got = read(&mut e).0;

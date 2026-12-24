@@ -35,7 +35,7 @@ fn style_to_bridge(style: &BorderStyle) -> BridgeBorderStyle {
     BridgeBorderStyle::deserialize(name).unwrap_or(BridgeBorderStyle::Art)
 }
 
-fn stroke_to_engine(s: BridgeBorderStroke) -> BorderStroke {
+pub(crate) fn stroke_to_engine(s: BridgeBorderStroke) -> BorderStroke {
     BorderStroke {
         style: style_to_engine(s.style),
         size_eighth_pt: s.size_eighth_pt,

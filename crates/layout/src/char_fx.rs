@@ -51,11 +51,13 @@ pub(crate) fn space_and_scale(
 /// does not ask for ligatures (issue #912), or it spaces the letters, and a
 /// ligature would keep some of them together and take their spacing. The
 /// optional ones are off then (`text_pipeline::ShapeContext::no_ligatures`).
+/// So they do under emphasis marks: each letter has its own.
 /// Not in the complex scripts: there `liga` holds what the script needs
 /// (shadda with kasra, the word Allah), and the letters keep their joined
 /// shapes.
 pub(crate) fn stands_apart(fx: &SpanFx, complex: bool) -> bool {
-    (fx.spacing_px != 0.0 || fx.unjoined) && !complex
+    let marked = fx.letters.mark != engine::EmphasisMark::None;
+    (fx.spacing_px != 0.0 || fx.unjoined || marked) && !complex
 }
 
 /// Whether the pairs of letters of text with the effects `fx` keep their own
@@ -63,6 +65,20 @@ pub(crate) fn stands_apart(fx: &SpanFx, complex: bool) -> bool {
 /// joined letters and marks by it.
 pub(crate) fn unkerned(fx: &SpanFx, complex: bool) -> bool {
     fx.unkerned && !complex
+}
+
+/// The features the font is asked for in text with the effects `fx` (issue
+/// #912).
+pub(crate) fn features(
+    fx: &SpanFx,
+    complex: bool,
+) -> impl Iterator<Item = ([u8; 4], bool)> + use<> {
+    let asks = if complex {
+        engine::Typography::default()
+    } else {
+        fx.typography
+    };
+    asks.features(stands_apart(fx, complex))
 }
 
 /// How much a line grows above and below for the runs `<w:position>` moves

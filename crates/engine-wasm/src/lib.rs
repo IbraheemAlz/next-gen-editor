@@ -3490,26 +3490,25 @@ fn vert_align_of(script: bridge::VerticalScript) -> engine::VertAlign {
     }
 }
 
-fn bridge_to_engine_underline(b: UnderlineStyle) -> engine::UnderlineStyle {
-    match b {
-        UnderlineStyle::None => engine::UnderlineStyle::None,
-        UnderlineStyle::Single => engine::UnderlineStyle::Single,
-        UnderlineStyle::Double => engine::UnderlineStyle::Double,
-        UnderlineStyle::Dotted => engine::UnderlineStyle::Dotted,
-        UnderlineStyle::Dashed => engine::UnderlineStyle::Dashed,
-        UnderlineStyle::Wavy => engine::UnderlineStyle::Wavy,
-    }
-}
+/// The kinds of underline have one name on both sides of the wire.
+macro_rules! underline_maps {
+    ($($kind:ident)*) => {
+        fn bridge_to_engine_underline(b: UnderlineStyle) -> engine::UnderlineStyle {
+            match b {
+                $(UnderlineStyle::$kind => engine::UnderlineStyle::$kind,)*
+            }
+        }
 
-fn engine_to_bridge_underline(e: engine::UnderlineStyle) -> UnderlineStyle {
-    match e {
-        engine::UnderlineStyle::None => UnderlineStyle::None,
-        engine::UnderlineStyle::Single => UnderlineStyle::Single,
-        engine::UnderlineStyle::Double => UnderlineStyle::Double,
-        engine::UnderlineStyle::Dotted => UnderlineStyle::Dotted,
-        engine::UnderlineStyle::Dashed => UnderlineStyle::Dashed,
-        engine::UnderlineStyle::Wavy => UnderlineStyle::Wavy,
-    }
+        fn engine_to_bridge_underline(e: engine::UnderlineStyle) -> UnderlineStyle {
+            match e {
+                $(engine::UnderlineStyle::$kind => UnderlineStyle::$kind,)*
+            }
+        }
+    };
+}
+underline_maps! {
+    None Single Double Dotted Dashed Wavy Words Thick DottedHeavy DashedHeavy DashLong
+    DashLongHeavy DotDash DotDashHeavy DotDotDash DotDotDashHeavy WavyHeavy WavyDouble
 }
 
 /// Build a fully-resolved `TextAttrs` for the `FormattingChanged` reply,
@@ -3534,10 +3533,10 @@ fn resolved_attrs(patch: &TextAttrsPatch, default_size: f32) -> TextAttrs {
         language: patch.language.clone().unwrap_or_default(),
         caps: patch.caps.unwrap_or(false),
         small_caps: patch.small_caps.unwrap_or(false),
-        effects: text_effects::of(&text_effects::with_patch(
-            SpanStyle::default(),
-            patch.effects,
-        )),
+        effects: text_effects::of(
+            &text_effects::with_patch(SpanStyle::default(), patch.effects),
+            None,
+        ),
     }
 }
 
@@ -3699,6 +3698,7 @@ fn apply_revision_overlay(spans: Vec<StyleSpan>, revisions: &[engine::Revision])
                 match r.kind {
                     engine::RevisionKind::Insert => {
                         sub.underline = engine::UnderlineStyle::Single;
+                        sub.fx.letters.line_color = None;
                         tint(&mut sub, REVISION_INSERT_COLOR);
                     }
                     engine::RevisionKind::Delete => {
@@ -3715,6 +3715,7 @@ fn apply_revision_overlay(spans: Vec<StyleSpan>, revisions: &[engine::Revision])
                     }
                     engine::RevisionKind::MoveTo => {
                         sub.underline = engine::UnderlineStyle::Double;
+                        sub.fx.letters.line_color = None;
                         tint(&mut sub, REVISION_MOVE_COLOR);
                     }
                     /* Sprint 14 (#14) — FormatChange has no text-wrap
@@ -3773,7 +3774,10 @@ fn apply_hyperlink_overlay(
             };
             let linked = hyperlinks.iter().any(|h| h.start <= s && h.end >= e);
             if linked {
-                sub.underline = engine::UnderlineStyle::Single;
+                /* Issue #1208 — a line of its own stays. */
+                if !sub.underline.is_visible() {
+                    sub.underline = engine::UnderlineStyle::Single;
+                }
                 /* Only overlay the hyperlink blue when the underlying run
                 carries the plain default colour — explicit `<w:rPr>`
                 colour wins (matches Word's behaviour where a hand-tinted
@@ -4895,6 +4899,8 @@ fn materialize_span(
             automatic: named.is_none(),
             unkerned: !style.typography.kerns(size),
             unjoined: !style.typography.joins(),
+            typography: style.typography,
+            letters: text_effects::letters(style, sctx.theme, scale),
             ..Default::default()
         },
     };
@@ -11775,7 +11781,8 @@ fn patch_to_span_style(
 ) -> SpanStyle {
     let style = patch_to_latin_span_style(attrs, family);
     let style = text_effects::with_patch(style, attrs.effects)
-        .with_color_behind(attrs.bg_color.map(|c| [c.r, c.g, c.b, c.a]));
+        .with_color_behind(attrs.bg_color.map(|c| [c.r, c.g, c.b, c.a]))
+        .with_one_strike();
     picked_font::into_font_slot(style, slot)
 }
 
@@ -11805,6 +11812,7 @@ fn patch_to_latin_span_style(
         small_caps: attrs.small_caps,
         vanish: None,
         advanced: Default::default(),
+        letters: Default::default(),
         typography: Default::default(),
         /* Audit gap A.M1 — `<w:vertAlign>` toggles map from the
         existing `script: Option<VerticalScript>` patch field. The
@@ -20392,7 +20400,7 @@ impl Engine {
             language: caret.language.clone(),
             caps: style.caps.unwrap_or(false),
             small_caps: style.small_caps.unwrap_or(false),
-            effects: text_effects::of(&style),
+            effects: text_effects::of(&style, theme),
         }
     }
 
@@ -40099,6 +40107,10 @@ mod style_off_tests;
 /// ... and every property set and taken back by hand, in the file (#1199).
 #[cfg(test)]
 mod set_by_hand_tests;
+
+/// ... with what is drawn at letters, in every place a look goes (#1208).
+#[cfg(test)]
+mod letter_look_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod formula_edit_tests;

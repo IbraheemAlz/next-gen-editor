@@ -64,24 +64,29 @@ pub struct ShapeContext<'a> {
     /// Issue #912 — byte ranges of the BUFFER whose pairs of letters are not
     /// kerned.
     pub no_kerning: &'a [Range<u32>],
+    /// Issue #912 — features of the font a byte range of the BUFFER asks for,
+    /// or asks to leave out.
+    pub features: &'a [(Range<u32>, [u8; 4], bool)],
 }
 
-/// What `context` switches off in a buffer of `len` bytes. The fields are set
+/// What `context` switches off, or on, in a buffer of `len` bytes. The fields are set
 /// by hand: rustybuzz 0.20's `Feature::new` stores the end of `a..b` as
 /// `b - 1` and its shaper then asks `cluster < end`, so the last character
 /// would keep its ligatures. A whole buffer is said with the open range, for
 /// which the shaper leaves the lookups out.
-fn switched_off(context: &ShapeContext<'_>, len: u32) -> Vec<Feature> {
-    let off = |tag: &[u8; 4], r: &Range<u32>| Feature {
+fn switched(context: &ShapeContext<'_>, len: u32) -> Vec<Feature> {
+    let set = |tag: &[u8; 4], r: &Range<u32>, on: bool| Feature {
         tag: Tag::from_bytes(tag),
-        value: 0,
+        value: u32::from(on),
         start: r.start,
         end: if r.end < len { r.end } else { u32::MAX },
     };
+    let off = |tag: &[u8; 4], r: &Range<u32>| set(tag, r, false);
     let ligatures = |r| [off(b"liga", r), off(b"clig", r)];
     let joined = context.no_ligatures.iter().flat_map(ligatures);
     let kerned = context.no_kerning.iter().map(|r| off(b"kern", r));
-    joined.chain(kerned).collect()
+    let asked = context.features.iter().map(|(r, tag, on)| set(tag, r, *on));
+    joined.chain(kerned).chain(asked).collect()
 }
 
 /// Issue #701 — `true` when `c` continues the grapheme cluster before it
@@ -189,7 +194,7 @@ pub fn shape_text_in_context(
     });
     /* Infer script + language from the input codepoints unless caller has set them. */
     buffer.guess_segment_properties();
-    let features = switched_off(&context, text.len() as u32);
+    let features = switched(&context, text.len() as u32);
     let plan = font.shape_plans().of(face, &buffer, &features);
     let glyph_buf = rustybuzz::shape_with_plan(face, &plan, buffer);
     let infos = glyph_buf.glyph_infos();
