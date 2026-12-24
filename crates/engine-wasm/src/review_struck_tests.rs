@@ -3,6 +3,7 @@
 //! document has not changed and nothing of it is written anew.
 
 use super::caret_in_result::tests as dates;
+use super::replay_journal_tests::{counts, recover_from, state_parts};
 use super::review_look_tests::{in_a_cell, select};
 use super::review_record_tests::{done, open, p, track};
 use super::tracked_story_tests::enter_story;
@@ -274,6 +275,79 @@ fn typing_keeps_its_own_end() {
     assert_eq!(caret(&e), bpos_top(0, 2));
     done(apply(&mut e, Command::Redo));
     assert_eq!(caret(&e), bpos_top(0, 3));
+}
+
+/// `keys` one after the other. Each comes with the snapshot in front of it and
+/// its row in the journal.
+fn journalled(e: &mut Engine, keys: Vec<Command>) -> (Vec<Vec<u8>>, Vec<Command>) {
+    let row = |cmd: Command| {
+        let base = e.snapshot_bytes().expect("a snapshot");
+        done(apply(e, cmd.clone()));
+        (base, e.journal_entry_for(&cmd, true))
+    };
+    keys.into_iter().map(row).unzip()
+}
+
+/// After a crash the journal is played again, without a page to ask and from
+/// wherever the last snapshot was taken: the same text, caret and steps.
+#[test]
+fn a_recovery_goes_over_struck_text_like_the_keys() {
+    for (forward, from) in [(false, 6), (true, 0)] {
+        let mut e = engine_with(DocumentTree::from_text("abcdef"));
+        track(&mut e, true);
+        select(&mut e, false, (0, 2), (0, 4));
+        press(&mut e, true, false);
+        select(&mut e, false, (0, from), (0, from));
+        let key = |forward| Command::DeleteAtCaret {
+            forward,
+            by_word: false,
+        };
+        let text = "x".to_owned();
+        let mut keys = vec![key(forward); 6];
+        keys.extend([Command::Undo, Command::Redo, key(!forward)]);
+        keys.extend([Command::InsertText { at: None, text }, key(!forward)]);
+        keys.extend([Command::Undo, key(forward)]);
+        let (bases, journal) = journalled(&mut e, keys);
+        for (row, base) in bases.iter().enumerate() {
+            let what = format!("on {forward}, from row {row}");
+            let (cold, evt) = recover_from(base, &journal[row..]);
+            let rows = (journal.len() - row) as u32;
+            assert_eq!(counts(&evt), (rows, 0, 0, 0), "{what}: {evt:?}");
+            assert!(state_parts(&cold) == state_parts(&e), "{what}");
+        }
+    }
+}
+
+/// The snapshot of a long document holds its last step alone. A key held down
+/// that goes on behind it, over struck letters to others, is in that step all
+/// the same: the Undo that took back all of it is counted (#1427).
+#[test]
+fn a_held_key_that_a_snapshot_cuts_in_two_is_one_step() {
+    let lines = vec!["abcdef".to_owned(); 1_300];
+    let mut e = engine_with(DocumentTree::from_paragraphs(lines));
+    track(&mut e, true);
+    select(&mut e, false, (0, 1), (0, 3));
+    press(&mut e, true, false);
+    select(&mut e, false, (0, 0), (0, 0));
+    let text_and_caret = |e: &Engine| state_parts(e)[..2].to_vec();
+    let was = text_and_caret(&e);
+    let key = Command::DeleteAtCaret {
+        forward: true,
+        by_word: false,
+    };
+    /* `a`, over `b` and `c`, `d`. */
+    let mut keys = vec![key; 4];
+    keys.push(Command::Undo);
+    let (bases, journal) = journalled(&mut e, keys);
+    assert!(text_and_caret(&e) == was, "one step");
+    for (row, base) in bases.iter().enumerate() {
+        let (cold, evt) = recover_from(base, &journal[row..]);
+        let whole = row == 0;
+        let keys = (4 - row) as u32;
+        let counted = if whole { (5, 0, 0, 0) } else { (keys, 0, 1, 0) };
+        assert_eq!(counts(&evt), counted, "from row {row}: {evt:?}");
+        assert_eq!(text_and_caret(&cold) == was, whole, "from row {row}");
+    }
 }
 
 /// How deep the pages of [`long`] are laid out before the key.
