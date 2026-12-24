@@ -179,12 +179,14 @@ file puts it, whole on one page, and the text runs around it as around a picture
   with both ends of the selection in one table its rows go, else the blocks of
   the selection. `pass` says for both what goes past what: a table, the blocks
   inside a content control the selection is not in, a field over several
-  paragraphs, rows with a cell merged over them are ONE neighbour; the edge of
-  a control the selection is in is a wall; at the ends nothing happens. The
-  new order goes through what Sort uses (`blocks_in_order`, `rows_in_order`,
-  `tracked_rows_in_order`): comments, bookmarks, envelopes and numbers follow
-  there and nowhere else. A story that would end in a table gets a paragraph.
-  Review mode records rows; paragraphs are refused (#1367).
+  paragraphs, a drop cap and its text, rows with a cell merged over them are
+  ONE neighbour; the edge of a control the selection is in is a wall; at the
+  ends nothing happens. The new order goes through what Sort uses
+  (`blocks_in_order`, `rows_in_order`, `tracked_rows_in_order`): comments,
+  bookmarks, envelopes and numbers follow there and nowhere else. A story that
+  would end in a table gets a paragraph.
+  Review mode records the rows one takes (`took`), never their neighbour, so a
+  second press leaves no second trace; paragraphs are refused (#1367).
 - **Split Table (issue #1356, `table_split.rs`)** cuts above the first
   selected row; an empty paragraph stands between, at the first row above the
   table. `Table::with_rows` makes the parts, for Convert to Text too. The
