@@ -342,3 +342,29 @@ fn an_update_keeps_the_open_box_open() {
     let said: Vec<String> = doc.text_box_addresses().into_iter().map(said).collect();
     assert_eq!(said, ["[2]", "[3]typed"]);
 }
+
+/// A letterhead is often a table: a box in one of its cells counts like any
+/// other, and F9 finds it there.
+#[test]
+fn a_box_in_a_cell_of_the_footer_counts_too() {
+    let doc = eleven_pages();
+    let table = field_cell_tests::table_of(vec![vec![doc.footers["ngeFtr1006"].clone()]]);
+    let doc = doc.with_updated_footer_part("ngeFtr1006", vec![engine::Block::Table(table)]);
+    let mut e = tests::test_engine_with_doc(doc);
+    for (n, page) in (1..).zip(&screen(&e)) {
+        let number = format!("Page {n} of 11!");
+        assert!(boxes(&page.floats).contains(&number), "{n}");
+    }
+
+    shared_page_tests::apply(&mut e, Command::UpdateFields);
+    let foot = e.undo.current().footers["ngeFtr1006"][0].clone();
+    let engine::Block::Table(table) = foot else {
+        panic!("a table");
+    };
+    let host = table.rows[0].cells[0].blocks[0]
+        .as_paragraph()
+        .expect("text");
+    let story = host.inline_objects[0].stories().next().expect("a box");
+    let said = |i: usize| story.body[i].as_paragraph().expect("text").text.as_str();
+    assert_eq!([said(0), said(1)], ["Page 1 of 11!", "p. 1 \u{FFFC}"]);
+}

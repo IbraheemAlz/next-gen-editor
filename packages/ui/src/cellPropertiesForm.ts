@@ -9,7 +9,7 @@
  * an Apply, and the commands after it sent those.
  */
 import { createComputed, createSignal, on, type Accessor } from 'solid-js';
-import type { BridgeCellBorders, BridgeCellProperties, Color } from '@nge/core';
+import type { BridgeCellBorders, BridgeCellProperties, TableCellsPatch } from '@nge/core';
 import { fromHex, toHex } from './pagePalette';
 
 const NO_BORDERS: BridgeCellBorders = {
@@ -19,14 +19,10 @@ const NO_BORDERS: BridgeCellBorders = {
     left: undefined,
 };
 
-/** A cell by its place in the table's grid (issue #484). */
-export interface GridCell {
-    row: number;
-    col: number;
-}
-
-/** One command of an Apply. */
-export type CellEdit = GridCell & ({ shading: Color | undefined } | { borders: BridgeCellBorders });
+/** Selected cells by their places in the table's grid (issue #484). */
+export type CellRange = Required<
+    Pick<TableCellsPatch, 'from_row' | 'from_col' | 'to_row' | 'to_col'>
+>;
 
 export interface CellPropertiesForm {
     /** The colour as it is typed; empty is no shading. */
@@ -34,8 +30,9 @@ export interface CellPropertiesForm {
     borders: Accessor<BridgeCellBorders>;
     setShading(hex: string): void;
     setBorders(next: BridgeCellBorders): void;
-    /** All commands of one Apply for `cells`, or why there are none. */
-    edits(cells: readonly GridCell[]): CellEdit[] | { error: string };
+    /** What Apply changes on `cells`, one command and one undo step (issue
+     *  #1023); `undefined` when that is nothing. */
+    patch(cells: CellRange): { patch: TableCellsPatch | undefined } | { error: string };
 }
 
 /** `shown` is the caret's cell as the engine last reported it. */
@@ -74,7 +71,7 @@ export function createCellPropertiesForm(
             touched.borders = true;
             setBorders(next);
         },
-        edits(cells) {
+        patch(cells) {
             const hex = shading().trim();
             const color = hex === '' ? undefined : fromHex(hex);
             if (hex !== '' && color === undefined) {
@@ -84,14 +81,15 @@ export function createCellPropertiesForm(
             /* Issue #642 - on ONE cell a value left as it opened is not sent:
                the border editor does not model every attribute a `.docx`
                stroke carries, so sending it again is not a no-op. */
-            const many = cells.length > 1;
+            const many = cells.from_row !== cells.to_row || cells.from_col !== cells.to_col;
             const fill =
                 touched.shading && (many || hex.toLowerCase() !== opened.shading.toLowerCase());
             const lines = touched.borders && (many || JSON.stringify(edges) !== opened.borders);
-            return cells.flatMap(({ row, col }) => [
-                ...(fill ? [{ row, col, shading: color }] : []),
-                ...(lines ? [{ row, col, borders: edges }] : []),
-            ]);
+            if (!fill && !lines) return { patch: undefined };
+            const patch: TableCellsPatch = { ...cells };
+            if (fill) patch.fill = color ? { kind: 'COLOR', color } : { kind: 'NONE' };
+            if (lines) patch.borders = edges;
+            return { patch };
         },
     };
 }

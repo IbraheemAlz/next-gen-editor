@@ -154,14 +154,16 @@ test('review mode records the haraka alone as deleted', async ({ page }) => {
     await track.click();
     await expect(track).toHaveAttribute('aria-pressed', 'true');
     const input = page.locator('textarea[data-nge-hidden-input]');
-    const acceptAll = await ribbonTool(page, 'Review', 'Accept all revisions');
+    /* Asked for at each click: a folded group closes behind it. */
+    const acceptAll = async () =>
+        (await ribbonTool(page, 'Review', 'Accept all revisions')).click();
 
     /* One press: nothing is removed yet; accepting removes the fatha alone. */
     await input.focus();
     await page.keyboard.press('Control+End');
     await page.keyboard.press('Backspace');
     await expectText(page, body, KATABA);
-    await acceptAll.click();
+    await acceptAll();
     await expectText(page, body, NO_FATHA);
     await input.focus();
     await page.keyboard.press('Control+z');
@@ -174,6 +176,6 @@ test('review mode records the haraka alone as deleted', async ({ page }) => {
     await page.keyboard.press('Backspace');
     await page.keyboard.press('Backspace');
     await expectText(page, body, KATABA);
-    await acceptAll.click();
+    await acceptAll();
     await expectText(page, body, NO_BEH);
 });

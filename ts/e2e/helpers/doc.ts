@@ -31,6 +31,8 @@ export interface DocRun {
     rtl?: boolean;
     /** `sprmCIstd`: the run's character style (an index into the sheet). */
     charStyle?: number;
+    /** More property modifiers of the run (`docSprm`), after the others. */
+    chpx?: number[];
 }
 
 export interface DocPara {
@@ -50,6 +52,8 @@ export interface DocPara {
     list?: boolean;
     /** `PapxInFkp.istd`: the paragraph style (default 0, Normal). */
     istd?: number;
+    /** Property modifiers of the paragraph's mark. */
+    markChpx?: number[];
 }
 
 /** `sprmTDefTable` (0xD608): `cb` (the rest + 1), the cell count, the
@@ -104,7 +108,22 @@ export const docSprm = {
     sizeHalfPoints: (hps: number) => [0x43, 0x4a, hps & 0xff, hps >>> 8],
     /** `sprmCRgFtc0`: the ASCII font, an index into the font table. */
     font: (ftc: number) => [0x4f, 0x4a, ftc & 0xff, ftc >>> 8],
+    /** Issue #1081 - text inserted (`sprmCFRMarkIns`) or deleted
+     *  (`sprmCFRMarkDel`) in review: by the author of that index in the list
+     *  given to `buildDoc`, at that time (`DTTM`, a clock without a zone). */
+    inserted: (author: number, when: Date) =>
+        [0x01, 0x08, 1, 0x04, 0x48, author, 0, 0x05, 0x68, ...dttm(when)],
+    deleted: (author: number, when: Date) =>
+        [0x00, 0x08, 1, 0x63, 0x48, author, 0, 0x64, 0x68, ...dttm(when)],
 };
+
+/** A `DTTM` ([MS-DOC] 2.9.65): minute, hour, day, month, years since 1900,
+ *  day of the week. */
+function dttm(d: Date): number[] {
+    const low = d.getMinutes() | (d.getHours() << 6) | (d.getDate() << 11);
+    const high = (d.getMonth() + 1) | ((d.getFullYear() - 1900) << 4) | (d.getDay() << 13);
+    return [low & 0xff, low >>> 8, high & 0xff, high >>> 8];
+}
 
 const TEXT_AT = 1024;
 const SECTOR = 512;
@@ -247,10 +266,24 @@ function fontTable(fonts: string[]): number[] {
     return v.buf;
 }
 
+/** The `SttbfRMark` bytes of `names`: extended (two-byte) strings. */
+function authorTable(names: string[]): number[] {
+    const v = new Bytes();
+    v.u16(0xffff); // fExtend
+    v.u16(names.length); // cData
+    v.u16(0); // cbExtra
+    for (const name of names) {
+        v.u16(name.length);
+        for (let i = 0; i < name.length; i++) v.u16(name.charCodeAt(i));
+    }
+    return v.buf;
+}
+
 /** The two streams of a document made of `paras`. */
 function streams(
     paras: DocPara[],
     sheet?: DocStyleSheet,
+    reviewers?: string[],
 ): { word: Uint8Array; table: Uint8Array } {
     const word = new Bytes();
     word.padTo(TEXT_AT);
@@ -269,12 +302,13 @@ function streams(
             if (r.charStyle !== undefined) {
                 g.push(0x30, 0x4a, r.charStyle & 0xff, r.charStyle >>> 8); // sprmCIstd
             }
+            g.push(...(r.chpx ?? []));
             if (word.length > start) chpx.push([start, word.length, g]);
         }
         const markAt = word.length;
         word.u16(p.cell || p.rowEnd ? 0x0007 : 0x000d);
         cps += 1;
-        chpx.push([markAt, word.length, []]);
+        chpx.push([markAt, word.length, p.markChpx ?? []]);
         const istd = p.istd ?? 0;
         const g: number[] = [istd & 0xff, istd >>> 8];
         if (p.rtl !== undefined) g.push(0x41, 0x24, p.rtl ? 1 : 0); // sprmPFBiDi
@@ -323,6 +357,7 @@ function streams(
     };
     const stsh = sheet ? place(styleSheet(sheet)) : [0, 0];
     const ffn = sheet ? place(fontTable(sheet.fonts)) : [0, 0];
+    const authors = reviewers ? place(authorTable(reviewers)) : [0, 0];
 
     /* The FIB. */
     word.put16(0x00, 0xa5ec); // wIdent
@@ -346,6 +381,7 @@ function streams(
     pair(13, btePapx);
     pair(15, ffn);
     pair(33, clx);
+    pair(51, authors);
     return { word: word.out(), table: table.out() };
 }
 
@@ -438,10 +474,14 @@ function compoundFile(entries: [string, Uint8Array][]): Uint8Array {
     return out;
 }
 
-/** The `.doc` file of `paras`, with `sheet`'s style sheet and font table
- *  when given. */
-export function buildDoc(paras: DocPara[], sheet?: DocStyleSheet): Uint8Array {
-    const { word, table } = streams(paras, sheet);
+/** The `.doc` file of `paras`, with `sheet`'s style sheet and font table and
+ *  the names of its `reviewers` (the first one is nobody known) when given. */
+export function buildDoc(
+    paras: DocPara[],
+    sheet?: DocStyleSheet,
+    reviewers?: string[],
+): Uint8Array {
+    const { word, table } = streams(paras, sheet, reviewers);
     return compoundFile([
         ['WordDocument', word],
         ['1Table', table],

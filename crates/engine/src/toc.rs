@@ -38,6 +38,7 @@
 
 use crate::ReviewStamp;
 use crate::captions::caption_field;
+use crate::tab_stops;
 use crate::text_input::{LINE_BREAK, is_break};
 use crate::tracked::{mark_change, stamp_inserted};
 use crate::{
@@ -970,8 +971,8 @@ impl DocumentTree {
 
     /// One entry paragraph in the style `style_id`: how it looks is the
     /// style's to say. As Word, it carries the tab stops the style does not
-    /// have: one for the page number at the column's edge, one behind a
-    /// heading's number.
+    /// have (issue #1073): one for the page number at the column's edge, one
+    /// behind a heading's number.
     fn toc_entry_paragraph(
         &self,
         e: &TocEntry,
@@ -980,16 +981,16 @@ impl DocumentTree {
         style_id: &str,
     ) -> Paragraph {
         let style = self.resolve_style_cascade(Some(style_id));
-        let styled = |kind| style.tab_stops.iter().any(|t| t.kind == kind);
+        let gives = |f: &dyn Fn(&TabStop) -> bool| tab_stops::shown(&style.tab_stops).any(f);
         let mut direct = ParaProperties::default();
         if e.rtl && self.style_cascade().direction(Some(style_id)) != Some(TextDirection::Rtl) {
             direct.direction = Some(TextDirection::Rtl);
         }
         let mut text = String::new();
         if let Some(number) = &e.number {
-            if !styled(TabKind::Left) {
-                let indent = style.indent.start_twips;
-                let end = indent.max(0) + number.chars().count() as i32 * TOC_NUMBER_CHAR_TWIPS;
+            let indent = style.indent.start_twips;
+            let end = indent.max(0) + number.chars().count() as i32 * TOC_NUMBER_CHAR_TWIPS;
+            if !gives(&|s| s.kind == TabKind::Left && s.position_pt * 20.0 > end as f32) {
                 let stop = (end / TOC_NUMBER_STOP_TWIPS + 1) * TOC_NUMBER_STOP_TWIPS;
                 direct.tab_stops.push(TabStop {
                     position_pt: stop as f32 / 20.0,
@@ -1006,7 +1007,7 @@ impl DocumentTree {
             match &sw.separator {
                 Some(separator) => text.push_str(separator),
                 None => {
-                    if !styled(TabKind::Right) {
+                    if !gives(&|s| s.kind == TabKind::Right) {
                         direct.tab_stops.push(TabStop {
                             position_pt: tab_pos_pt,
                             kind: TabKind::Right,

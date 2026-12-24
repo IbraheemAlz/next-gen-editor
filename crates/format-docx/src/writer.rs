@@ -37,12 +37,13 @@ use crate::schema::source_markup::{
 };
 use crate::schema::wp_anchor::{emit_anchor_open, emit_effect_extent, same_placement};
 use engine::char_styles::{CharacterStyle, DEFAULT_CHARACTER_STYLE, builtin_character_style};
+use engine::tab_stops;
 use engine::text_ground::highlight_name;
 use engine::{
     Alignment, Block, BorderStroke, CellBorders, CellWidth, DocumentTree, Field, FontFamily,
     Hyperlink, InlineKind, InlineObject, LineHeight, ParaProperties, Paragraph, PathStep, Revision,
-    RevisionKind, RowHeight, SourceMarkup, SourcePPr, SourceRun, SpanStyle, Table, TableCell,
-    TableRow, TextDirection, UnderlineStyle, VMergeRole,
+    RevisionKind, RowHeight, SourceMarkup, SourcePPr, SourceRun, SpanStyle, TabStop, Table,
+    TableCell, TableRow, TextDirection, UnderlineStyle, VMergeRole,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
@@ -1660,11 +1661,22 @@ fn without_inherited(para: &Paragraph, props: &ParaProperties) -> Option<ParaPro
         omit!(keep_next; direct.keep_next.is_none());
         omit!(keep_lines; direct.keep_lines.is_none());
         omit!(page_break_before; !direct.page_break_before);
-        omit!(tab_stops; direct.tab_stops.is_empty());
+        p.tab_stops = own_tab_stops(&p.tab_stops, &direct.tab_stops, &inherited.tab_stops);
         omit!(shading, shading_pattern; direct.shading.is_none() && direct.shading_pattern.is_none());
         omit!(borders, border_spelling; direct.borders.is_none());
         (p != *props).then_some(p)
     })
+}
+
+/// Issue #1073 — the tab stops a paragraph that shows `shown` has to spell
+/// where its styles give `inherited`: its `direct` ones, as long as the two
+/// make up what it shows (a tree built by hand has none on record).
+fn own_tab_stops(shown: &[TabStop], direct: &[TabStop], inherited: &[TabStop]) -> Vec<TabStop> {
+    if tab_stops::over(inherited.to_vec(), direct.to_vec()) == shown {
+        direct.to_vec()
+    } else {
+        tab_stops::own_for(shown, inherited, direct)
+    }
 }
 
 /// `<w:ind>` for `ind`, `None` when it says nothing. Issue #819 — a part
@@ -1728,13 +1740,31 @@ fn splice_source_ppr(sp: &SourcePPr, para: &Paragraph, live: &ParaProperties) ->
     if !source_bytes_trusted() {
         return None;
     }
+    let mut rec = sp.props.clone();
+    let mut live = Cow::Borrowed(live);
+    /* Issue #1073 — both sides with the stops the paragraph spells itself:
+    a `<w:tabs>` that changes never takes the style's along. */
+    WRITE_INHERITED_PROPS.with(|c| {
+        let table = c.borrow();
+        let Some(inherited) = table.as_ref().map(|t| t.of(para.style_id.as_deref())) else {
+            return;
+        };
+        let own = |shown: &[TabStop], direct: Option<&ParaProperties>| {
+            let direct = direct.map_or(&[][..], |d| &d.tab_stops);
+            own_tab_stops(shown, direct, &inherited.tab_stops)
+        };
+        rec.tab_stops = own(&rec.tab_stops, sp.direct.as_deref());
+        let stops = own(&live.tab_stops, Some(&para.direct_overrides));
+        if stops != live.tab_stops {
+            live.to_mut().tab_stops = stops;
+        }
+    });
     let live_children = ppr_children(
-        live,
+        &live,
         para.style_id.as_deref(),
         para.direct_list_binding(),
         para.section_end.as_deref(),
     );
-    let mut rec = sp.props.clone();
     rec.outline_level = None;
     rec.widow_control = None;
     rec.contextual_spacing = None;
@@ -3208,14 +3238,13 @@ fn emit_inline_object(
             `<w:object>`): byte-for-byte while the model agrees with it.
             An object without a picture (a shape, chart, OLE object) has
             no typed regeneration and is ALWAYS written from its bytes —
-            never dropped; a shape with the size and place it was given
-            (issue #856). Issue #358 — bytes that are not UTF-8 (junk the
+            never dropped —, with the size and place it was given (issues
+            #856 / #137). Issue #358 — bytes that are not UTF-8 (junk the
             reader never decoded) are written lossily instead of dropping
             the object. */
             let current = |bytes: &[u8]| preserved_drawing_is_current(obj, bytes);
-            let opaque = rel_id.is_empty() && obj.drawing.is_none();
             if let Some(bytes) = obj.source_xml.as_deref()
-                && (opaque || current(bytes))
+                && current(bytes)
             {
                 open_source_run(style, src, out);
                 out.push_str(&String::from_utf8_lossy(bytes));
@@ -3238,7 +3267,7 @@ fn emit_inline_object(
                 return;
             }
             if rel_id.is_empty() {
-                /* A shape changed in a way the patch cannot express (VML:
+                /* An object changed in a way the patch cannot express (VML:
                 issue #941) keeps its old bytes. One that never had any
                 (issue #581, an importer's) is written from its model. No
                 picture, no bytes and no drawing (a pre-#119 snapshot, or a
@@ -4583,6 +4612,7 @@ fn emit_trailing_sect_pr(doc: &DocumentTree, captured: bool, out: &mut String) {
         || !trailing.endnote_props.is_empty()
         || trailing.page_borders.is_some()
         || trailing.line_numbering.is_some()
+        || !trailing.v_align.is_top()
         || trailing.change.is_some()
         || !geometry_is_stock_a4(&trailing.geometry);
     /* Issue #865 — a section the file spelled out stays spelled out: taking
@@ -4611,8 +4641,7 @@ fn push_utf8(bytes: &[u8], out: &mut String) {
 /// exactly its live properties: they stand in for a regenerated
 /// `<w:sectPr>`. Issue #102 — else the source element with only the children
 /// that say something else now ([`ppr_splice::splice_sect_pr`]): the line
-/// grid, the paper tray, the vertical alignment of a cover page and whatever
-/// the model does not know stay. `None` when that would not read back as the
+/// grid, the paper tray and whatever else the model does not know stay. `None` when that would not read back as the
 /// live section (a malformed element): it is written anew.
 fn sect_pr_from_source(props: &engine::SectionProps) -> Option<Cow<'_, str>> {
     /* The re-parse fills a `<w:sectPr>` that omits `<w:pgSz>` / `<w:pgMar>`
@@ -4658,6 +4687,7 @@ fn same_section_props(a: &engine::SectionProps, b: &engine::SectionProps) -> boo
         endnote_props,
         page_borders,
         line_numbering,
+        v_align,
         change,
         source_xml: _,
     } = a;
@@ -4720,6 +4750,7 @@ fn same_section_props(a: &engine::SectionProps, b: &engine::SectionProps) -> boo
         && *endnote_props == b.endnote_props
         && *page_borders == b.page_borders
         && same_line_numbering(line_numbering, &b.line_numbering)
+        && *v_align == b.v_align
         && same_section_change(change.as_deref(), b.change.as_deref())
 }
 
@@ -5109,6 +5140,10 @@ fn sect_pr_children(props: &engine::SectionProps) -> Vec<(u16, String)> {
     its own says so: both come back with the second column, as in Word. */
     if !props.columns.is_implicit() {
         push(emitted(&|out| emit_cols(&props.columns, out)));
+    }
+    /* Issue #1080 — the default stays unsaid. */
+    if !props.v_align.is_top() {
+        push(format!("<w:vAlign w:val=\"{}\"/>", props.v_align.token()));
     }
     /* Issue #460 — CT_SectPr order: titlePg, textDirection, bidi,
     rtlGutter (#610). */
@@ -12051,6 +12086,10 @@ mod columns_tests;
 #[cfg(test)]
 #[path = "writer_section_splice_tests.rs"]
 mod section_splice_tests;
+
+#[cfg(test)]
+#[path = "page_valign_tests.rs"]
+mod page_valign_tests;
 
 /// Issue #865 — `<w:sectPrChange>`: what a section was, not what it is.
 #[cfg(test)]

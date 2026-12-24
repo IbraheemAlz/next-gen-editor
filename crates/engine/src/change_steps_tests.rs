@@ -77,8 +77,10 @@ fn a_formatted_paragraph_parts_no_change_that_runs_through_it() {
     assert_eq!(kinds, [(Insert, 3), (FormatChange, 2)]);
 }
 
+/// Word for the web shows one card, "Replaced two with 2"; another author's
+/// text behind it is a change of its own.
 #[test]
-fn a_replacement_is_two_changes_and_authors_keep_theirs_apart() {
+fn a_replacement_is_one_change_and_authors_keep_theirs_apart() {
     let doc = text(["one two three"]);
     let doc = doc
         .try_tracked_delete_range(pos(0, 4), pos(0, 7), A, DATE)
@@ -87,10 +89,14 @@ fn a_replacement_is_two_changes_and_authors_keep_theirs_apart() {
     let doc = doc.tracked_insert_text(pos(0, 7), "2", A.into(), DATE.into());
     let doc = doc.tracked_insert_text(pos(0, 8), "II", B.into(), DATE.into());
     use RevisionKind::{Delete, Insert};
-    assert_eq!(
-        covered(&doc),
-        [(Delete, 4, 7, 1), (Insert, 7, 8, 1), (Insert, 8, 10, 1)]
-    );
+    assert_eq!(covered(&doc), [(Delete, 4, 8, 2), (Insert, 8, 10, 1)]);
+    let changes = doc.changes();
+    assert_eq!([changes[0].replaced, changes[1].replaced], [true, false]);
+    for id in &changes[0].ids {
+        assert_eq!(doc.change_by_id(*id).as_ref(), Some(&changes[0]));
+    }
+    let (back, _) = doc.resolve_changes(&changes[0].ids, false).expect("back");
+    assert_eq!(back.to_plain_text(), "one twoII three");
     /* A caret between two changes is in the one behind it; inside one, in
     that. */
     let at = |offset| {
@@ -98,10 +104,56 @@ fn a_replacement_is_two_changes_and_authors_keep_theirs_apart() {
             .map(|c| c.start.offset)
     };
     assert_eq!(at(5), Some(4));
-    assert_eq!(at(7), Some(7));
+    assert_eq!(at(7), Some(4), "in the middle of the replacement");
     assert_eq!(at(9), Some(8));
     assert_eq!(at(2), None);
     assert_eq!(at(10), Some(8), "right behind it");
+}
+
+/// What Word for the web shows as one card, by where the typed text stands: in
+/// front of the deleted words too (Backspace, then typing); of three the first
+/// two; a day later all the same; an Enter behind them is a change of its own.
+#[test]
+fn the_first_two_that_touch_are_a_replacement() {
+    use RevisionKind::{Delete, Insert};
+    let typed = |doc: DocumentTree, at, text: &str, date: &str| {
+        doc.tracked_insert_text(pos(0, at), text, A.into(), date.into())
+    };
+    let struck = |doc: &DocumentTree, from, to| {
+        let range = doc.try_tracked_delete_range(pos(0, from), pos(0, to), A, DATE);
+        range.expect("a plain range").doc
+    };
+    let pairs = |doc: &DocumentTree| -> Vec<_> {
+        let changes = doc.changes();
+        changes
+            .iter()
+            .map(|c| (c.kind, c.start.offset, c.end.offset, c.replaced))
+            .collect()
+    };
+    let old = struck(&text(["one old two"]), 4, 7);
+    let before = typed(old.clone(), 4, "new", LATER);
+    assert_eq!(pairs(&before), [(Insert, 4, 10, true)]);
+    let (new, _) = before
+        .resolve_changes(&before.changes()[0].ids, true)
+        .expect("one decision");
+    assert_eq!(new.to_plain_text(), "one new two");
+
+    let both = typed(typed(old.clone(), 7, "II", DATE), 4, "I", DATE);
+    assert_eq!(pairs(&both), [(Insert, 4, 8, true), (Insert, 8, 10, false)]);
+
+    let twice = struck(&typed(text(["one old two"]), 7, "new", DATE), 4, 7);
+    let twice = struck(&twice, 10, 14);
+    assert_eq!(
+        pairs(&twice),
+        [(Delete, 4, 10, true), (Delete, 10, 14, false)]
+    );
+
+    let end = struck(&text(["one old", "two"]), 4, 7);
+    let enter = end.tracked_split_paragraph(pos(0, 7), A, DATE);
+    assert_eq!(
+        pairs(&enter),
+        [(Delete, 4, 7, false), (Insert, 7, 0, false)]
+    );
 }
 
 #[test]

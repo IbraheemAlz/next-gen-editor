@@ -76,7 +76,8 @@ fn a_field_is_its_result_for_everyone_else() {
     let slice: Vec<Block> = d.blocks.iter().cloned().collect();
     let html = to_clipboard_html(&slice, &d).html;
     let span = "<span data-nge-field=\"PAGE\" style=\"mso-field-code:&quot; PAGE &quot;\">7</span>";
-    assert_eq!(html, format!("<p>p {span}</p>"));
+    let look = "style=\"margin-top:0pt;margin-bottom:0pt;\" data-nge-own=\"\"";
+    assert_eq!(html, format!("<p {look}>p {span}</p>"));
 }
 
 fn contents() -> DocumentTree {

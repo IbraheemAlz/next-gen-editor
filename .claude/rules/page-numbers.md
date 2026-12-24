@@ -8,7 +8,7 @@ paths:
   - "crates/engine-wasm/src/box_field_tests.rs"
   - "packages/ui/src/PageNumb*"
   - "packages/ui/src/pageNumbersModel*"
-  - "ts/e2e/page-numbers.spec.ts"
+  - "ts/e2e/page-number*.spec.ts"
 ---
 
 # Page numbers (issues #1050 / #1051 / #784)
@@ -49,4 +49,4 @@ paths:
 - Behaviour: UX_BEHAVIOR_SPEC §X.4a. Specs: `page_numbers_tests.rs`,
   `page_number_commands_tests.rs`, `field_cell_tests.rs`,
   `live_field_tests.rs`, `box_field_tests.rs`, roundtrip step 317,
-  `page-numbers.spec.ts`.
+  `page-numbers.spec.ts`, `page-number-places.spec.ts`.

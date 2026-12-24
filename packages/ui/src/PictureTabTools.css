@@ -1,0 +1,25 @@
+/* Word's Layout Options: one small button outside the upper right corner of
+ * the selected object (the host places it). */
+.nge-layout-options > .nge-btn {
+    background: var(--nge-color-bg);
+    border: 1px solid var(--nge-color-border);
+    border-radius: var(--nge-radius-sm);
+    box-shadow: var(--nge-shadow-md);
+}
+
+/* "Size and Position": two columns of boxes, a heading above each part. */
+.nge-picture-size {
+    display: grid;
+    grid-template-columns: auto 1fr auto 1fr;
+    align-items: center;
+    gap: var(--nge-space-2) var(--nge-space-3);
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: none;
+}
+
+.nge-picture-size__legend,
+.nge-picture-size__wide {
+    grid-column: 1 / -1;
+}

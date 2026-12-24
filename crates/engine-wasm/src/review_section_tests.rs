@@ -102,6 +102,7 @@ fn commands(at: Option<BridgeLogicalPos>) -> Vec<Command> {
             direction: Some(Direction::Rtl),
             margins: Some(margins(36.0)),
             mirror_margins: None,
+            vertical_alignment: None,
         },
     ]
 }
@@ -201,6 +202,7 @@ fn a_page_setup_with_mirrored_margins_records_the_section_alone() {
         direction: None,
         margins,
         mirror_margins,
+        vertical_alignment: None,
     };
     done(apply(&mut e, setup(None, Some(true))));
     assert!(!e.undo.stored().has_revisions());
