@@ -31,7 +31,8 @@ fn told(object: &InlineObject) -> String {
 }
 
 /// The parts of the file `docx` that say what is in the document, by name:
-/// all but its properties, which say when it was saved.
+/// all but its properties, which say when it was saved, and its styles, which
+/// name the font of the session (a recovered one has none here).
 fn content(docx: &[u8]) -> std::collections::BTreeMap<String, Vec<u8>> {
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(docx)).expect("zip");
     let mut out = std::collections::BTreeMap::new();
@@ -41,7 +42,7 @@ fn content(docx: &[u8]) -> std::collections::BTreeMap<String, Vec<u8>> {
         std::io::Read::read_to_end(&mut part, &mut bytes).expect("its bytes");
         out.insert(part.name().to_string(), bytes);
     }
-    out.retain(|name, _| !name.starts_with("docProps/"));
+    out.retain(|name, _| !name.starts_with("docProps/") && name != "word/styles.xml");
     out
 }
 
