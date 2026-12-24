@@ -86,9 +86,23 @@ pub(super) fn deepest_bottom(blocks: &[LayoutBlock]) -> f32 {
         .fold(0.0, f32::max)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many lines and rows the tests had [`Paginator::fill_columns`] set.
+    pub(super) static LINES_SET: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl<'r> Paginator<'r> {
     /// `text` in columns `height` high.
     pub(super) fn fill_columns(&self, text: &ColumnText, height: f32) -> FilledColumns {
+        #[cfg(test)]
+        LINES_SET.with(|n| {
+            let lines = text.blocks.iter().map(|b| match b {
+                LayoutBlock::Paragraph(p) => p.lines.len(),
+                LayoutBlock::Table(t) => t.rows.len(),
+            });
+            n.set(n.get() + lines.sum::<usize>());
+        });
         let right = text.columns.bands().iter().map(engine::ColumnBand::right);
         let geometry = PageGeometry {
             width: right.fold(0.0, f32::max),

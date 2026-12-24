@@ -238,3 +238,31 @@ fn endnotes_in_columns_end_with_the_page_cap() {
     let lines = blocks.filter_map(|b| Some(b.as_paragraph()?.lines.len()));
     assert_eq!(lines.sum::<usize>(), 401);
 }
+
+/// Issue #1442 — a page looks for its part of a long note among the lines that
+/// can have room, not among all that are left.
+#[test]
+fn a_long_note_in_columns_is_searched_near_its_cut() {
+    const LINES: usize = 3_000;
+    let mut pag = Paginator::with_default_bands(page(180.0), None, None)
+        .with_note_bodies(fake_note_bodies(&[(1, LINES, LINE)]));
+    let spec = ColumnSpec::equal(2, engine::NOTE_COLUMN_SPACE_PT);
+    pag.set_footnote_columns(Some(spec), 1.0, false);
+    column_balance::LINES_SET.with(|n| n.set(0));
+    let line = fake_paragraph_with_footnote_ref(1, 1, LINE);
+    pag.push_block(LayoutBlock::Paragraph(line), 0.0, 0.0);
+    let pages = pag.finish();
+    let set = column_balance::LINES_SET.with(|n| n.get());
+    let entries = pages.iter().flat_map(|p| &p.footnotes.entries);
+    let shown = entries.flat_map(|e| &e.blocks).map(|b| match b {
+        LayoutBlock::Paragraph(p) => p.lines.len(),
+        LayoutBlock::Table(_) => 0,
+    });
+    assert_eq!(shown.sum::<usize>(), LINES, "every line has its page");
+    /* 22 lines a page; it was 40,000 on the first page alone. */
+    assert!(
+        set < 2_000 * pages.len(),
+        "{set} lines set, {} pages",
+        pages.len()
+    );
+}

@@ -326,14 +326,16 @@ impl<'r> Paginator<'r> {
         let mut fresh = fresh.into_iter();
         for c in fresh.by_ref() {
             /* Far too long to try. */
-            let long = blocks_height(&c.blocks) > 2.0 * room * columns.count() as f32;
+            let most = 2.0 * room * columns.count() as f32;
+            let long = blocks_height(&c.blocks) > most;
             let whole = (!long).then(|| with(&out.notes, &c.blocks));
             if let Some((true, h)) = whole {
                 out.notes.push(self.pending(c, h - height, false));
                 height = height.max(h);
                 continue;
             }
-            let (head, tail, first, h) = match self.cut_note(&c.blocks, |b| with(&out.notes, b)) {
+            let cut = self.cut_note(&c.blocks, most, |b| with(&out.notes, b));
+            let (head, tail, first, h) = match cut {
                 Some(cut) => cut,
                 None if opens && out.notes.is_empty() => {
                     let (head, tail, first) = first_note_slice(&c.blocks, self.gap_rule);
@@ -383,9 +385,14 @@ impl<'r> Paginator<'r> {
     /// `blocks` cut behind the last line, or row, up to which they have room
     /// (`with`), the notice that they go on included: `(head, tail, index of
     /// the block the tail opens with, room taken)`.
+    ///
+    /// Lines more than `most` below the start of the note never have room.
+    /// Issue #1442 — they are neither tried nor copied before the cut is
+    /// found: a note of 10,000 lines had each of them set thousands of times.
     fn cut_note(
         &self,
         blocks: &[LayoutBlock],
+        most: f32,
         with: impl Fn(&[LayoutBlock]) -> (bool, f32),
     ) -> Option<(Vec<LayoutBlock>, Vec<LayoutBlock>, u32, f32)> {
         let mut ends: Vec<f32> = Vec::new();
@@ -400,28 +407,34 @@ impl<'r> Paginator<'r> {
                 }
             }
         }
+        let near = &blocks[..blocks.partition_point(|b| b.origin().y <= most)];
+        let is_part = near.len() < blocks.len();
+        /* The first line is tried in any case. */
+        let last = ends.partition_point(|end| *end <= most).max(1);
         let mut found = None;
-        let (mut from, mut to) = (0, ends.len());
+        let (mut from, mut to) = (0, last.min(ends.len()));
         while from < to {
             let at = from + (to - from) / 2;
-            let (mut head, tail, first) =
-                split_note_blocks(blocks, ends[at] + BALANCE_ROOM_EPSILON, self.gap_rule);
+            let depth = ends[at] + BALANCE_ROOM_EPSILON;
+            let (mut head, tail, _) = split_note_blocks(near, depth, self.gap_rule);
             if head.is_empty() {
                 from = at + 1;
                 continue;
             }
-            if let Some(notice) = self.notice().filter(|_| !tail.is_empty()) {
+            if let Some(notice) = self.notice().filter(|_| is_part || !tail.is_empty()) {
                 append_stacked(&mut head, notice);
             }
             let (fits, height) = with(&head);
             if fits {
-                found = Some((head, tail, first, height));
+                found = Some((depth, head, height));
                 from = at + 1;
             } else {
                 to = at;
             }
         }
-        found
+        let (depth, head, height) = found?;
+        let (_, tail, first) = split_note_blocks(blocks, depth, self.gap_rule);
+        Some((head, tail, first, height))
     }
 
     /// How high the band gets with `more` whole at its end, down to its last
