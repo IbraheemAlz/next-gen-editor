@@ -98,7 +98,7 @@ fn the_first_note_of_an_arabic_page_has_its_line_on_the_right() {
             near(x, left, first);
 
             /* The next note does not move it. */
-            apply(&mut e, Command::InsertParagraph { at: None });
+            apply(&mut e, Command::SplitParagraph { at: None });
             type_text(&mut e, second);
             put_note(&mut e, kind, second);
             near(line(e.undo.current(), kind).0, left, second);
