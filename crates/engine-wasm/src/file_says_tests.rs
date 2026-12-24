@@ -389,6 +389,18 @@ fn a_crash_loses_nothing_of_it() {
     assert_eq!(said(&save(&mut crash(&e))).record.revision, Some(4));
 }
 
+/// Right behind a crash no font is there yet, and the page cannot be painted
+/// with the new date: the user gets the file all the same.
+#[test]
+fn a_page_that_cannot_be_painted_does_not_cost_the_file() {
+    let mut e = new_document();
+    let kind = bridge::FieldKind::Author;
+    ok(&mut e, Command::InsertField { at: None, kind });
+    let mut e = crash(&e);
+    e.fonts.clear();
+    assert_eq!(said(&save(&mut e)).record.revision, Some(1));
+}
+
 #[test]
 fn author_is_the_name_given_on_the_page_and_in_a_pdf() {
     let mut e = new_document();

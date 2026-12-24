@@ -154,12 +154,12 @@ impl Engine {
         if matches!(reply, Event::Error { .. }) {
             self.file_says = before;
         } else if self.file_says.record != before.record && self.undo.current().has_any_fields() {
-            /* Issue #1068 — SAVEDATE on the page is this save's now. */
+            /* Issue #1068 — SAVEDATE on the page is this save's now. The file
+            is there whatever becomes of the page: behind a crash the fonts
+            are still on their way. */
             self.invalidate_layout_snapshot();
             self.dirty.invalidate(full_page_rect(self.scale()));
-            if let Err(e) = self.maybe_repaint_result() {
-                return *e;
-            }
+            let _ = self.maybe_repaint_result();
         }
         reply
     }
