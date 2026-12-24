@@ -120,9 +120,10 @@ fn a_cell_rectangle_takes_the_gaps() {
     let evt = apply(&mut e, set(column, None, Some(8.0)));
     assert_eq!(shown(&evt), (Some(0.0), Some(8.0)));
     let after = |row, col| {
-        let path = bridge_to_engine_path(cell(row, col).path);
-        let gaps = e.undo.current().paragraph_gaps_at(&path).expect("cell");
-        gaps.after_twips
+        let paths = [bridge_to_engine_path(cell(row, col).path)];
+        let doc = e.undo.current();
+        let shown = doc.paragraph_settings(&paths).next();
+        shown.expect("cell").gaps.after_twips
     };
     assert_eq!(
         [after(0, 0), after(0, 1), after(1, 0), after(1, 1)],

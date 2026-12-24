@@ -171,7 +171,7 @@ fn an_empty_paragraph_caret_matches_the_caret_in_its_text() {
     near(typed.y, empty.y, "after typing (top)");
 }
 
-/// Double line spacing doubles the line box, the extra above the text
+/// Double line spacing doubles the line box, the extra below the text
 /// (Word); the caret stays the text's height, on the baseline.
 #[test]
 fn line_spacing_extra_stays_out_of_the_caret() {
@@ -190,11 +190,8 @@ fn line_spacing_extra_stays_out_of_the_caret() {
         "the line doubled: {line_h} vs {single_line_h}"
     );
     near(double.h, single.h, "caret height under double spacing");
-    near(
-        double.y + double.h,
-        y_top + line_h,
-        "caret bottom on the line bottom",
-    );
+    near(double.y, single.y, "the text stays where it was");
+    assert!(double.y + double.h < y_top + 0.6 * line_h);
     near(
         double.y,
         baseline - liberation(&e, boot_px(&e)).0,

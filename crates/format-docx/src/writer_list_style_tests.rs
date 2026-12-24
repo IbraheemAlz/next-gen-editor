@@ -377,14 +377,15 @@ fn a_numpr_with_only_a_level_moves_within_the_styles_list() {
         assert_eq!(levels(&read_docx(&bytes).expect("re-read").document), want);
     }
 
-    /* Tab on the paragraph that spells a level: the level alone changes. */
+    /* Shift+Tab on the paragraph that spells a level: it is on the level of
+    its style again and spells none (issue #1199). */
     let up = doc.change_list_level_on_range(at(1), at(1), -1);
     assert_eq!(para(&up, 1).list_item, item(2, 0));
     let (bytes, back) = save_and_reread(&archive, &up);
-    assert!(
-        entry(&bytes, "word/document.xml")
-            .contains(r#"<w:pStyle w:val="ListBullet"/><w:numPr><w:ilvl w:val="0"/></w:numPr>"#)
-    );
+    let own = r#"<w:pStyle w:val="ListBullet"/><w:numPr><w:ilvl w:val="1"/></w:numPr>"#;
+    let body = LIST_LEVEL_BODY.replace(own, r#"<w:pStyle w:val="ListBullet"/>"#);
+    assert_ne!(body, LIST_LEVEL_BODY);
+    assert!(entry(&bytes, "word/document.xml").contains(&body));
     assert_eq!(levels(&back.document), levels(&up));
 }
 

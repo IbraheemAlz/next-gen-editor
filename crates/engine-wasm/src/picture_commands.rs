@@ -61,7 +61,7 @@ fn stands_in(im: &bridge::ImageRect, root: &StoryRoot) -> bool {
     }
 }
 
-fn no_picture(command: &str, why: &str) -> Event {
+pub(crate) fn no_picture(command: &str, why: &str) -> Event {
     Event::error_kind(bridge::ErrorKind::NoSuchTarget, format!("{command}: {why}"))
 }
 

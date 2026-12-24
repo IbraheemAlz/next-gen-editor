@@ -60,8 +60,8 @@ impl Slot {
 /// What was read so far: of the text that shows, or of the hidden text.
 #[derive(Default)]
 struct Seen {
-    /// The first run's bold, italic, underline and strike.
-    first: Option<(bool, bool, engine::UnderlineStyle, bool)>,
+    /// The first run's toggles and its underline.
+    first: Option<(RangeFlags, engine::UnderlineStyle)>,
     mixed: bridge::AttrsMixed,
     /// Latin and complex-script: of the runs whose text shows the slot, of all.
     shown: [Slot; 2],
@@ -71,17 +71,24 @@ struct Seen {
 impl Seen {
     fn read(&mut self, full: &SpanStyle, faces: &[Face; 2]) {
         let shows = usize::from(full.forces_complex_script());
-        let toggles = (
-            faces[shows].bold,
-            faces[shows].italic,
-            full.underline.unwrap_or(engine::UnderlineStyle::None),
-            full.strike.unwrap_or(false),
-        );
-        let first = *self.first.get_or_insert(toggles);
-        self.mixed.bold |= first.0 != toggles.0;
-        self.mixed.italic |= first.1 != toggles.1;
-        self.mixed.underline |= first.2 != toggles.2;
-        self.mixed.strike |= first.3 != toggles.3;
+        let flags = RangeFlags::of(&full.clone().shown_set());
+        let line = full.underline.unwrap_or(engine::UnderlineStyle::None);
+        let (first, first_line) = *self.first.get_or_insert((flags, line));
+        let part = |on: fn(&RangeFlags) -> bool| on(&first) != on(&flags);
+        let also = |to: &mut Option<bool>, on: fn(&RangeFlags) -> bool| {
+            if part(on) {
+                *to = Some(true);
+            }
+        };
+        let mixed = &mut self.mixed;
+        mixed.bold |= part(|f| f.bold);
+        mixed.italic |= part(|f| f.italic);
+        mixed.underline |= first_line != line;
+        mixed.strike |= part(|f| f.strike);
+        also(&mut mixed.superscript, |f| f.superscript);
+        also(&mut mixed.subscript, |f| f.subscript);
+        also(&mut mixed.caps, |f| f.caps);
+        also(&mut mixed.small_caps, |f| f.small_caps);
         self.shown[shows].read(&faces[shows]);
         self.all[0].read(&faces[0]);
         self.all[1].read(&faces[1]);

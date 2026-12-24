@@ -4,9 +4,7 @@
 //! borders of "this section" alike, and one change of the document whatever
 //! their number.
 
-use crate::{
-    Block, BlockPath, DocumentTree, LogicalPos, PathStep, SectionProps, mutate_paragraph_in_top,
-};
+use crate::{BlockPath, DocumentTree, LogicalPos, PathStep, SectionProps, mutate_paragraph_in_top};
 
 /// Which sections a page-setup command is for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +44,20 @@ pub(crate) struct SectionAt {
     pub selected: bool,
 }
 
+/// Where in its top-level block a position stands: hidden text beside it does
+/// not count, a reader sees none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stand {
+    /// In a cell.
+    Table,
+    /// At the start of a paragraph, of an empty one too.
+    Start,
+    /// Behind these bytes of a paragraph.
+    Inside(u32),
+    /// At the end of a paragraph, behind these bytes of it.
+    End(u32),
+}
+
 /// The top-level block a position is in.
 fn top_block(pos: &LogicalPos) -> u32 {
     match pos.path.steps.first() {
@@ -67,25 +79,32 @@ impl DocumentTree {
                 with_end_mark,
             } => {
                 let (first, last) = (top_block(from), top_block(to));
-                let only_reaches = !with_end_mark && last > first && self.opens_a_section(to);
+                let only_reaches = !with_end_mark
+                    && last > first
+                    && matches!(self.stand_of(to), (block, Stand::Start) if self.begins_section(block));
                 (first, if only_reaches { last - 1 } else { last })
             }
         }
     }
 
-    /// `pos` stands at the start of a section, nothing a reader sees in
-    /// front of it.
-    fn opens_a_section(&self, pos: &LogicalPos) -> bool {
+    /// The top-level block `pos` is in, and where in it.
+    pub(crate) fn stand_of(&self, pos: &LogicalPos) -> (u32, Stand) {
         let block = top_block(pos);
-        let ends_one = |b: &Block| b.as_paragraph().is_some_and(|p| p.section_end.is_some());
-        pos.path == BlockPath::top(block)
-            && block > 0
-            && self.blocks.get(block as usize - 1).is_some_and(ends_one)
-            && self.paragraph_at_path(&pos.path).is_some_and(|p| {
-                self.hidden_text()
-                    .visible_at(self, &pos.path, p)
-                    .at_start(pos.offset)
-            })
+        let of_the_body = pos.path == BlockPath::top(block);
+        let p = of_the_body.then(|| self.paragraph_at_path(&pos.path));
+        let Some(p) = p.flatten() else {
+            return (block, Stand::Table);
+        };
+        let seen = self.hidden_text().visible_at(self, &pos.path, p);
+        let offset = p.snap_offset(pos.offset);
+        let stand = if seen.at_start(offset) {
+            Stand::Start
+        } else if seen.past_hidden_tail(offset) as usize == p.text.len() {
+            Stand::End(offset)
+        } else {
+            Stand::Inside(offset)
+        };
+        (block, stand)
     }
 
     /// Every section's properties, in document order.

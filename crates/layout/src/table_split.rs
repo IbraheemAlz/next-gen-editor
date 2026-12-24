@@ -5,8 +5,8 @@
 //!
 //! - [`split_row_in_cells`] — the continuation of ONE row inside its
 //!   cells: every cell's content is cut at the deepest line boundary
-//!   within the budget (paragraphs at a line, nested tables move whole —
-//!   nested-table splitting is a follow-up), the tail cells re-based so
+//!   within the budget (paragraphs at a line, nested tables like one of the
+//!   body, issue #159), the tail cells re-based so
 //!   hit-testing still maps to the model (`content_offset`). Issue #91
 //!   reached it only for rows taller than a page ([`SplitRule::AnyCell`]);
 //!   issue #155 also cuts a row that merely does not fit the rest of the
@@ -22,9 +22,18 @@
 use std::borrow::Cow;
 
 use crate::boxes::{
-    GapRule, LayoutBlock, ParagraphBox, Point, TableCellBox, TableRowBox, stacked_height,
+    GapRule, LayoutBlock, ParagraphBox, Point, Size, TableBox, TableCellBox, TableRowBox,
+    stacked_height,
 };
 use crate::para_border;
+use crate::table_border::close_last_row;
+use crate::table_merge::{part_rows, recompute_vmerge_spans, whole_rows};
+
+/// Whether `blocks` place anything: a hidden paragraph's box does not (issue
+/// #857).
+pub(crate) fn shows(blocks: &[LayoutBlock]) -> bool {
+    blocks.iter().any(|b| !b.is_collapsed())
+}
 
 /// Deepest bottom edge of a cell's stacked content — where its text ends,
 /// the last paragraph's space-after left out ([`stacked_height`] counts
@@ -48,12 +57,12 @@ fn lines_above_without_space(p: &ParagraphBox) -> usize {
 
 /// Cut one cell's content at the deepest line boundary within `budget`
 /// (content-box-relative). Whole blocks whose bottom fits stay in the
-/// head at their own origins; the first block that does not is a
-/// paragraph cut at a line (its head part may be empty) or a nested
-/// table that moves whole. The tail keeps the original gaps between the
+/// head at their own origins; the first block that does not is cut: a
+/// paragraph at a line, a nested table where [`split_nested`] says (nothing
+/// of either may have room). The tail keeps the original gaps between the
 /// blocks after the cut. The third value is the input index of the tail's
-/// first block (a cut paragraph repeats its own index — both halves are one
-/// model paragraph).
+/// first block (a cut block repeats its own index — both halves are one
+/// block of the model).
 ///
 /// Issue #821 — a cut BETWEEN two blocks shares their gap, as on Word's
 /// page (10 pt after, 20 before: 10 above the break and 10 below it): the
@@ -118,9 +127,20 @@ pub(crate) fn split_cell_blocks(
                 })
             }
             LayoutBlock::Table(t) => {
-                let mut t = t.clone();
-                t.origin.y = lead(i);
-                Some(LayoutBlock::Table(t))
+                let parts = split_nested(t, budget - origin.y, gap, !text_only);
+                let (above, below) = match parts {
+                    Some((above, below)) => (Some(above), below),
+                    None => (None, Some(t.clone())),
+                };
+                let y = if above.is_some() { 0.0 } else { lead(i) };
+                head.extend(above.map(LayoutBlock::Table));
+                if below.is_none() {
+                    tail_first = i + 1;
+                }
+                below.map(|mut t| {
+                    t.origin.y = y;
+                    LayoutBlock::Table(t)
+                })
             }
         };
         let mut y = 0.0;
@@ -154,6 +174,59 @@ pub(crate) fn split_cell_blocks(
         return (head, tail, tail_first);
     }
     (head, tail, blocks.len())
+}
+
+/// Issue #159 — cut a nested table where `avail` ends, like one of the body
+/// ([`part_rows`]), but without copies of its heading rows: Word repeats them
+/// in no nested table. The part below is `None` when only the height of a row
+/// had no room. `None`: not one line has.
+///
+/// On a page of the outer row's own (it cannot `may_move` on) a row that must
+/// not be split is split rather than clipped with all that stands below it.
+fn split_nested(
+    t: &TableBox,
+    avail: f32,
+    gap: GapRule,
+    may_move: bool,
+) -> Option<(TableBox, Option<TableBox>)> {
+    let mut above = t.rows.clone();
+    if !may_move && let Some(row) = above.get_mut(whole_rows(&t.rows, avail)) {
+        row.cant_split = false;
+    }
+    let all = 0..above.len();
+    let cut = part_rows(&mut above, all, avail, gap, may_move)?;
+    let goes_on = cut < above.len();
+    let (above, below) = table_parts(t, above, cut);
+    Some((above, goes_on.then_some(below)))
+}
+
+/// The two parts of `t`, whose `rows` a page break parts in front of row `n`:
+/// the table's own lines close the one and open the other.
+pub(crate) fn table_parts(
+    t: &TableBox,
+    mut rows: Vec<TableRowBox>,
+    n: usize,
+) -> (TableBox, TableBox) {
+    let mut below = rows.split_off(n);
+    if let Some(first) = below.first_mut() {
+        first.open(&t.outer_borders);
+    }
+    let part = |mut rows: Vec<TableRowBox>| {
+        recompute_vmerge_spans(&mut rows);
+        close_last_row(&mut rows, &t.outer_borders);
+        TableBox {
+            origin: t.origin,
+            size: Size {
+                width: t.size.width,
+                height: restack_rows(&mut rows),
+            },
+            columns: t.columns.clone(),
+            rows,
+            outer_borders: t.outer_borders.clone(),
+            placement_dx: t.placement_dx,
+        }
+    };
+    (part(rows), part(below))
 }
 
 /// The outcome of cutting one oversize row inside its cells.
@@ -218,6 +291,32 @@ pub(crate) fn raised(blocks: &[LayoutBlock], lead: f32) -> Cow<'_, [LayoutBlock]
     )
 }
 
+/// [`split_cell_blocks`] for the whole content of a cell.
+///
+/// [`SplitRule::AnyCell`] is the last resort, on a page of the row's own. A
+/// first paragraph that has no room there for its text AND its spacing would
+/// meet the same page again and never land, so its spacing gives way: the
+/// space below it is cut at the page's end, and one above it that alone fills
+/// the page is left out.
+pub(crate) fn split_content(
+    content: &[LayoutBlock],
+    room: f32,
+    rule: SplitRule,
+    gap: GapRule,
+) -> (Vec<LayoutBlock>, Vec<LayoutBlock>, usize) {
+    let cut = split_cell_blocks(content, room, gap, false);
+    if rule == SplitRule::EveryCell || shows(&cut.0) {
+        return cut;
+    }
+    let cut = split_cell_blocks(content, room, gap, true);
+    let first = content.iter().find(|b| !b.is_collapsed());
+    let lead = first.map_or(0.0, |b| b.origin().y);
+    if shows(&cut.0) || lead <= 0.0 {
+        return cut;
+    }
+    split_cell_blocks(&raised(content, lead), room, gap, true)
+}
+
 /// Issue #91 / #155 — continue a row inside its cells. Each
 /// non-`Continue` cell's content is cut at the deepest line boundary that
 /// fits `avail` minus the cell's vertical padding; either row is as tall as
@@ -230,12 +329,6 @@ pub(crate) fn raised(blocks: &[LayoutBlock], lead: f32) -> Cow<'_, [LayoutBlock]
 /// anything — the caller then moves the row whole or falls back to
 /// atomic placement (`OversizeLine`). Both parts are top-aligned (a
 /// `vAlign` offset does not survive the cut — issue #158).
-///
-/// [`SplitRule::AnyCell`] is the last resort, on a page of the row's own. A
-/// first paragraph that has no room there for its text AND its spacing would
-/// meet the same page again and never land, so its spacing gives way: the
-/// space below it is cut at the page's end, and one above it that alone fills
-/// the page is left out.
 pub(crate) fn split_row_in_cells(
     row: &TableRowBox,
     avail: f32,
@@ -251,8 +344,6 @@ pub(crate) fn split_row_in_cells(
     let mut any_tail = false;
     let mut head_h = 0.0_f32;
     let mut tail_h = 0.0_f32;
-    /* Issue #857 — a hidden paragraph's box places nothing. */
-    let shows = |blocks: &[LayoutBlock]| blocks.iter().any(|b| !b.is_collapsed());
     for cell in &row.cells {
         if matches!(cell.v_merge, engine::VMergeRole::Continue) {
             head_cells.push(cell.clone());
@@ -281,16 +372,7 @@ pub(crate) fn split_row_in_cells(
         }
         let content = top_aligned(&cell.content);
         let (head, tail, tail_first) = if inner > 0.0 {
-            let mut cut = split_cell_blocks(&content, inner, gap, false);
-            if rule == SplitRule::AnyCell && !shows(&cut.0) {
-                cut = split_cell_blocks(&content, inner, gap, true);
-                let first = content.iter().find(|b| !b.is_collapsed());
-                let lead = first.map_or(0.0, |b| b.origin().y);
-                if !shows(&cut.0) && lead > 0.0 {
-                    cut = split_cell_blocks(&raised(&content, lead), inner, gap, true);
-                }
-            }
-            cut
+            split_content(&content, inner, rule, gap)
         } else {
             (Vec::new(), content.to_vec(), 0)
         };
@@ -366,10 +448,13 @@ pub fn restack_rows(rows: &mut [TableRowBox]) -> f32 {
 /// Watchdog progress measure for a table: rows, plus the lines of every
 /// cell paragraph. A row continued inside its cells keeps its row count
 /// but strictly loses lines, so a legitimate multi-page row never reads
-/// as churn.
+/// as churn. The copies of the heading rows are nothing left to place.
 pub(crate) fn table_progress_units(rows: &[TableRowBox]) -> u64 {
-    let lines: u64 = rows.iter().map(|r| r.cells.facts().lines).sum();
-    ((rows.len() as u64) << 32) | (lines & 0xffff_ffff)
+    let own = rows.iter().filter(|r| !r.repeated);
+    let (count, lines) = own.fold((0_u64, 0_u64), |(n, lines), r| {
+        (n + 1, lines + r.cells.facts().lines)
+    });
+    (count << 32) | (lines & 0xffff_ffff)
 }
 
 /// Issues #155 / #160 — the heights, up to `limit`, at which `rows` can be cut:
@@ -398,8 +483,14 @@ pub(crate) fn cut_depths(rows: &[TableRowBox], limit: f32) -> Vec<f32> {
                 if from > limit {
                     break;
                 }
-                if let LayoutBlock::Paragraph(p) = block {
-                    depths.extend(p.lines.iter().map(|l| from + l.origin.y + l.height));
+                match block {
+                    LayoutBlock::Paragraph(p) => {
+                        depths.extend(p.lines.iter().map(|l| from + l.origin.y + l.height));
+                    }
+                    LayoutBlock::Table(t) => {
+                        let inner = cut_depths(&t.rows, limit - from);
+                        depths.extend(inner.into_iter().map(|d| from + d));
+                    }
                 }
                 let (_, after) = block.flow_spacing();
                 depths.push(from + block.size().height);

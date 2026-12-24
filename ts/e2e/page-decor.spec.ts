@@ -211,6 +211,7 @@ test('Page Borders: the box, its line, its pages, and gone again, one step each 
     expect(await menuItems(page)).toEqual({
         names: [
             'Box',
+            'Shadow',
             'Bottom border',
             'Top border',
             'Left border',
@@ -292,7 +293,7 @@ test('Page Borders by keyboard; a list that has no room opens to the other side 
     await expect(await bordersButton(page)).toBeFocused();
     await page.keyboard.press('Enter');
     await page.keyboard.press('Home');
-    for (let i = 0; i < 5; i += 1) await page.keyboard.press('ArrowDown');
+    for (let i = 0; i < 6; i += 1) await page.keyboard.press('ArrowDown');
     await expect(item(page, 'Weight')).toBeFocused();
     await page.keyboard.press('ArrowRight');
     await expect(item(page, '1 pt'), 'opens on what the line has').toBeFocused();

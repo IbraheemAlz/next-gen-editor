@@ -78,9 +78,12 @@ export { unsavedChangesOf } from './unsavedChanges';
 export type { UnsavedChanges } from './unsavedChanges';
 /* Issue #847 - the Format Painter's state. */
 export { createFormatPainter, formatPainterFor } from './formatPainter';
+export type { FormatPainter, PainterMode } from './formatPainter';
+/* Issue #259 - what is typed while a file is being opened is for that file. */
+export { nextDocumentFor } from './nextDocument';
+export type { NextDocument } from './nextDocument';
 /* Issue #938 - the theme colours of the document, for the palettes. */
 export { createThemeColors } from './themeColors';
-export type { FormatPainter, PainterMode } from './formatPainter';
 export { errorCommand } from './errorCommand';
 export type { ErrorEventLike } from './errorCommand';
 export type {
@@ -316,6 +319,13 @@ export type {
     PictureOffset,
     PictureDetails,
     PictureData,
+    ShapeDash,
+    ShapeInsets,
+    ShapeLook,
+    ShapeLookPatch,
+    ShapePaint,
+    ShapePreset,
+    TextBoxFit,
     SelectionModifier,
     SelectionUnit,
     MoveDirection,
@@ -326,7 +336,11 @@ export type {
     CellFill,
     CellTextDirection,
     CellMarginSides,
+    LineDistance,
+    ParagraphPropertiesPatch,
+    ParagraphSetting,
     ParagraphSortKey,
+    ParagraphValues,
     TextFieldsReport,
     TextSeparator,
     TableCellsPatch,

@@ -41,6 +41,23 @@ fn a_session_of_the_previous_build_keeps_its_page_colour() {
     assert_eq!(back.settings.shown_page_color(), cream);
 }
 
+/// Issue #1215: a build without a command for hyphenation knew the switch of
+/// the file only, and one older still not even that: the recovery takes it
+/// from the file, or the next save would drop it.
+#[test]
+fn a_session_of_an_older_build_hyphenates_as_its_file_says() {
+    let docx = format_docx::test_fixtures::hyphenation_docx(true);
+    let doc = format_docx::read_docx(&docx).expect("read").document;
+    let old = format_2(&test_engine_with_doc(doc), |s| s.auto_hyphenation = false);
+
+    let mut e = test_engine_with_doc(DocumentTree::from_text(""));
+    assert_eq!(e.restore_from_bytes(&old), Ok(2));
+    assert!(e.undo.current().settings.auto_hyphenation);
+    let saved = format_docx::save_docx(e.undo.current()).expect("save");
+    let back = format_docx::read_docx(&saved).expect("reopen").document;
+    assert!(back.settings.auto_hyphenation);
+}
+
 /// Issue #999: the format the Format Painter carries is one more way into
 /// the document: a damaged snapshot's is held to the same bounds.
 #[test]

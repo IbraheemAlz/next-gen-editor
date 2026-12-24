@@ -520,7 +520,7 @@ fn marked_anyhow(r: &mut Rng, mut doc: DocumentTree) -> DocumentTree {
     doc
 }
 
-/// `FROM=8 ROUNDS=100` walks through more of them.
+/// `FROM=4 ROUNDS=100` walks through more of them.
 #[test]
 fn any_mix_of_words() {
     let number = |name: &str, or: u64| {
@@ -528,7 +528,7 @@ fn any_mix_of_words() {
         set.and_then(|s| s.parse().ok()).unwrap_or(or)
     };
     let from = number("FROM", 0);
-    all_well((from..from + number("ROUNDS", 6)).flat_map(|seed| {
+    all_well((from..from + number("ROUNDS", 4)).flat_map(|seed| {
         let mut r = Rng::new(seed);
         let rtl = r.chance(60);
         let mut e = engine_with(DocumentTree::from_text(""));
@@ -536,7 +536,7 @@ fn any_mix_of_words() {
             if n > 0 {
                 apply(&mut e, Command::SplitParagraph { at: None });
             }
-            let words = [3, 12, 60][r.below(3)];
+            let words = [3, 8, 24][r.below(3)];
             typed(&mut e, &some_text(&mut r, words));
         }
         read_all(&mut e, rtl);

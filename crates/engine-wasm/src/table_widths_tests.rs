@@ -143,6 +143,58 @@ fn a_bordered_column_has_room_for_its_longest_word() {
     }
 }
 
+/// A column made exactly as wide as its longest word holds it: "Quantity" in
+/// a column of 900 twips lost its y to the rounding of single-precision sums.
+#[test]
+fn a_column_as_wide_as_a_word_never_cuts_it() {
+    let words = "Quantity Description Amount Unit price Order Terms Shipped person Subtotal \
+                 Weekend surcharge Documents seals Inspection customs including storage bonded \
+                 Repacking corner boards labels languages Transport Unloading containers covered";
+    let mut cut = Vec::new();
+    for half_points in 15..=48 {
+        let size = format!("<w:r><w:rPr><w:sz w:val=\"{half_points}\"/></w:rPr><w:t>");
+        for some in words.split_whitespace().collect::<Vec<_>>().chunks(8) {
+            let runs: Vec<String> = some
+                .iter()
+                .map(|w| format!("{size}{w}</w:t></w:r>"))
+                .collect();
+            let cells: Vec<[&str; 1]> = runs.iter().map(|r| [r.as_str()]).collect();
+            let cells: Vec<(Width, &[&str])> =
+                cells.iter().map(|c| (Width::Twips(20), &c[..])).collect();
+            let t = lay_out(&table("", &cells));
+            let narrow = t.rows[0].cells.iter().zip(some);
+            cut.extend(
+                narrow
+                    .filter(|(cell, _)| lines(cell) > 1)
+                    .map(|(_, word)| (half_points, *word)),
+            );
+        }
+    }
+    assert!(cut.is_empty(), "{} words were cut: {cut:?}", cut.len());
+}
+
+/// The number of a note counts to its word: a line never ends between them, so
+/// the column has room for both.
+#[test]
+fn a_column_has_room_for_a_word_and_the_number_of_its_note() {
+    let note = "<w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr>\
+                <w:footnoteReference w:id=\"2\"/></w:r>";
+    let (plain, noted) = (text("supporters"), format!("{}{note}", text("supporters")));
+    let t = lay_out(&table(
+        "",
+        &[(Width::Twips(20), &[&plain]), (Width::Twips(20), &[&noted])],
+    ));
+    let [plain, noted] = &t.rows[0].cells[..] else {
+        panic!("two cells")
+    };
+    assert_eq!((lines(plain), lines(noted)), (1, 1));
+    assert!(
+        noted.size.width > plain.size.width + 3.0,
+        "{:?}",
+        noted.size
+    );
+}
+
 /// A blank inside hidden text parts no word of what shows.
 #[test]
 fn hidden_text_breaks_no_word() {

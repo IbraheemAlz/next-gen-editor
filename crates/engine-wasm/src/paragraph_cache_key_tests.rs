@@ -350,7 +350,7 @@ fn layout_irrelevant_fields_do_not_change_the_key() {
         ("props.keep_next", |p| p.props.keep_next = Some(true)),
         ("props.keep_lines", |p| p.props.keep_lines = Some(true)),
         ("props.page_break_before", |p| {
-            p.props.page_break_before = true
+            p.props.page_break_before = Some(true)
         }),
         ("props.borders", |p| {
             p.props.borders = Some(engine::CellBorders::default())

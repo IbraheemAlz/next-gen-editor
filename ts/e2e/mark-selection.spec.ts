@@ -1,13 +1,14 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import { boot, documentText, settle } from './helpers/editor';
+import { savedXml } from './helpers/outline';
 
 /* Issue #608 — who selects a whole paragraph has its mark (Word's "smart
  * paragraph selection"), and a mark selected alone takes a size at once.
  *
- * The mark's face sizes the paragraph's last line, so each line's height tells
- * whether the mark was reached. The canvas is not read: a line's height and
- * place are those of its `.selection-rect` under Ctrl+A, an empty line's
- * height is the caret's. */
+ * Whether a mark was reached is read off the saved file: beside text it has no
+ * height (#1232). The canvas is not read: a line's height and place are those
+ * of its `.selection-rect` under Ctrl+A, an empty line's height, which is its
+ * mark's, is the caret's. */
 
 const SMALL = 8;
 const LARGE = 36;
@@ -44,6 +45,15 @@ async function lines(page: Page, n: number): Promise<Box[]> {
         );
     await expect.poll(async () => (await boxes()).length).toBe(n);
     return boxes();
+}
+
+/** For each paragraph of the file: does its mark have the size SMALL? */
+async function smallMarks(page: Page): Promise<boolean[]> {
+    const paragraphs = (await savedXml(page)).match(/<w:p[ >].*?<\/w:p>/gs) ?? [];
+    return paragraphs.map((p) => {
+        const mark = /<w:pPr>.*?<w:rPr>(.*?)<\/w:rPr>.*?<\/w:pPr>/s.exec(p)?.[1] ?? '';
+        return mark.includes(`<w:sz w:val="${SMALL * 2}"/>`);
+    });
 }
 
 const caretHeight = (page: Page): Promise<number> =>
@@ -87,18 +97,19 @@ test('a drag past the end of a paragraph takes its mark, one to its last letter 
     expect(first[0]!.width).toBeLessThan(before[0]!.width * 0.9);
     expect(first[0]!.height / before[0]!.height).toBeCloseTo(ratio, 1);
     expect(first[1]!.height).toBeCloseTo(before[1]!.height, 0);
+    expect(await smallMarks(page)).toEqual([true, false]);
 
     await dragOver(page, first[1]!, 0);
     await setSize(page, SMALL);
     const second = await lines(page, 2);
     expect(second[1]!.width, 'the text is small').toBeLessThan(before[1]!.width * 0.9);
-    expect(second[1]!.height, 'its mark is not').toBeCloseTo(before[1]!.height, 0);
+    expect(second[1]!.height / before[1]!.height).toBeCloseTo(ratio, 1);
+    expect(await smallMarks(page), 'its mark is not').toEqual([true, false]);
 
-    /* The mark alone is left: a drag past it makes the line as low. */
+    /* The mark alone is left: a drag past the text takes it. */
     await dragOver(page, second[1]!, 40);
     await setSize(page, SMALL);
-    const third = await lines(page, 2);
-    expect(third[1]!.height / before[1]!.height).toBeCloseTo(ratio, 1);
+    expect(await smallMarks(page)).toEqual([true, true]);
 });
 
 test('Home, Shift+End takes the mark of a paragraph of one line', async ({ page }) => {
@@ -114,6 +125,7 @@ test('Home, Shift+End takes the mark of a paragraph of one line', async ({ page 
     const after = await lines(page, 2);
     expect(after[1]!.height / before[1]!.height).toBeCloseTo(ratio, 1);
     expect(after[0]!.height).toBeCloseTo(before[0]!.height, 0);
+    expect(await smallMarks(page)).toEqual([false, true]);
 });
 
 test('Ctrl+A in an empty document, then a size: the empty line has it at once', async ({

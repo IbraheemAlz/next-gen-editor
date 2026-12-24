@@ -79,6 +79,20 @@ pub fn is_space_or_break(c: char) -> bool {
     c.is_whitespace() || c == COLUMN_BREAK
 }
 
+/// Issue #731 — a paragraph of `text` holds no text yet that says which way it
+/// is read: no letter of either direction (#1245), so a bracket, a number or a
+/// list's sign typed first leaves the decision to the word behind it, and so do
+/// spaces and inline objects (a picture, a note body's self-mark: a new
+/// footnote's body is the mark and a space, Word's empty-note shape).
+pub fn holds_no_text(text: &str) -> bool {
+    text.chars().all(is_no_text)
+}
+
+/// [`holds_no_text`] of one character.
+pub fn is_no_text(c: char) -> bool {
+    text_pipeline::first_strong_direction(c.encode_utf8(&mut [0; 4])).is_none()
+}
+
 /// What a character XML cannot carry becomes when it is repaired.
 pub const REPLACEMENT: char = '\u{FFFD}';
 /// The model's inline-object sentinel (issue #580): never accepted from a

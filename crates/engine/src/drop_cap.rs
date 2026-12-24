@@ -228,7 +228,7 @@ fn make_frame(props: &mut ParaProperties, cap: &DropCap, size: DropCapSize) {
         ("w:framePr", frame_element(cap).as_str()),
         ("w:textAlignment", "<w:textAlignment w:val=\"baseline\"/>"),
     ] {
-        replace_in_bag(&mut props.grab_bag, name, Some(element.as_bytes()));
+        replace_in_bag(&mut props.grab_bag, name, Some(element));
     }
 }
 

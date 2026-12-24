@@ -12,7 +12,7 @@ fn pages(pages: u32, change: impl Fn(u32, &mut engine::Paragraph)) -> Engine {
         let mut p = engine::Paragraph {
             text: format!("Page {i} of a long document"),
             props: engine::ParaProperties {
-                page_break_before: i > 0,
+                page_break_before: (i > 0).then_some(true),
                 ..Default::default()
             },
             ..Default::default()
