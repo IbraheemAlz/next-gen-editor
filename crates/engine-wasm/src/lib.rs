@@ -20627,23 +20627,12 @@ impl Engine {
         patch; the part is left as it is and nothing is pushed. */
         let changed = self.style_targets_in(&temp, &targets, style);
         if let Some(new_doc) = &changed {
-            /* Keep the selection (a formatting change should not collapse
-            it) — commit manually rather than through commit_story_edit. */
+            /* The selection stays as it is, as in the body (issue #1138):
+            commit manually rather than through commit_story_edit. */
             let target = self.active_story.part().expect("guarded by caller");
             let new_real = write_story(self.undo.current(), &target, new_doc);
             self.push_edit(new_real);
         }
-        let kind = self
-            .selection
-            .as_ref()
-            .filter(|s| ordered(s.anchor.clone(), s.caret.clone()) == (start.clone(), end.clone()))
-            .map_or(SelectionKind::Linear, |s| s.kind.clone());
-        self.selection = Some(SelectionState {
-            anchor: start,
-            caret: end,
-            ideal_x: None,
-            kind,
-        });
         if changed.is_some() {
             self.dirty.invalidate(full_page_rect(self.scale()));
             if let Err(e) = self.maybe_repaint_result() {
@@ -37752,6 +37741,9 @@ mod note_label_tests;
 #[cfg(test)]
 mod note_nav_tests;
 
+/// Issue #1138 — what a key does to a selection, in every kind of place.
+#[cfg(test)]
+mod story_selection_tests;
 /// Issue #1069 — new headers, footers and notes have Word's styles.
 #[cfg(test)]
 mod story_style_tests;

@@ -227,7 +227,7 @@ test.fixme('the first number of an inserted date corrected by hand is not double
     expect(await documentText(page)).toMatch(/^Riyadh, \d\d\/\d\d\/\d{4}$/);
 });
 
-test.fixme('a selection made backwards in the header goes on after Ctrl+B, as in the body (#1138)', async ({
+test('a selection made backwards in the header goes on after Ctrl+B, as in the body (#1138)', async ({
     page,
 }) => {
     await boot(page);
