@@ -177,7 +177,14 @@ test('the filter narrows the search and says so', async ({ page }) => {
     await expect(page.locator('.nge-navigation__options')).toHaveText(
         '(Match case, Whole words only)',
     );
+    /* Ctrl+F goes back to the box, its text and options kept. */
+    await page.keyboard.press('Control+f');
+    await expect(option('Match case')).toHaveCount(0);
+    await expect(box(page)).toBeFocused();
+    await expect(box(page)).toHaveValue('zcat');
+    await expect(count(page)).toHaveText('Result 1 of 1');
     /* The first Escape closes the menu, the next one the pane. */
+    await page.getByRole('button', { name: 'Search options' }).click();
     await page.keyboard.press('Escape');
     await expect(option('Match case')).toHaveCount(0);
     await expect(pane(page)).toBeVisible();

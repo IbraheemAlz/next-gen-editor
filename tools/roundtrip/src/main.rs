@@ -456,6 +456,8 @@ fn run_default() -> Result<()> {
     /* Step 76 — issue #732: a page-number restart at the top of its range
     survives every save. */
     reader_hardening::run_page_number_range_roundtrip()?;
+    /* Step 155 — issue #858: formulas keep their bytes. */
+    formulas::run_formulas_roundtrip()?;
     /* Step 80 — issue #782: DATE / TIME results saved in the language of
     their run (72 .. 79 belong to other branches). */
     field_updates::run_field_language_roundtrip()?;
@@ -489,8 +491,6 @@ fn run_default() -> Result<()> {
     numbering_part::run_numbering_patch_roundtrip()?;
     numbering_part::run_unused_nums_roundtrip()?;
     numbering_part::run_counter_formats_roundtrip()?;
-    /* Step 155 — issue #858: formulas keep their bytes. */
-    formulas::run_formulas_roundtrip()?;
     /* Step 115 — issues #846 / #285 / #164: links in every kind of story. */
     links::run_story_links_roundtrip()?;
     /* Steps 145 / 146 — issues #857 / #855: hidden text and character
