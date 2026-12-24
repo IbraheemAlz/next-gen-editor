@@ -55,9 +55,10 @@ function filled(
     });
 }
 
-/** Arabic words, plain numbers and what is isolated already need nothing
- *  around them. */
-const READS_IN_PLACE = /^(?:\d[\d.,]*|\u2068.*\u2069|[\p{Script_Extensions=Arabic}\p{M}\d\s]*)$/su;
+/** Arabic words (no other letters among them), plain numbers and what is
+ *  isolated already need nothing around them. */
+const READS_IN_PLACE =
+    /^(?:|\d[\d.,]*|\u2068.*\u2069|(?=.*\p{Script=Arabic})(?:\P{L}|\p{Script=Arabic})*)$/su;
 
 /** A value inside an Arabic sentence keeps its own order: `report.docx` or
  *  `-3` would else take the signs next to it along (U+2068 / U+2069). */
