@@ -94,14 +94,17 @@ fn cells(doc: &DocumentTree) -> Vec<Paragraph> {
         .collect()
 }
 
-/// Colour, weight and slant of the text in every cell, as it is shown.
-fn shown(doc: &DocumentTree) -> Vec<(String, Option<[u8; 4]>, bool, bool, bool)> {
+/// Text of a cell with its colour, weight (Latin, Arabic) and slant.
+type Look = (String, Option<[u8; 4]>, bool, bool, bool);
+
+/// The text of every cell as it is shown.
+fn shown(doc: &DocumentTree) -> Vec<Look> {
     let (table, t) = table_of(doc);
     let mut out = Vec::new();
     for (r, row) in t.rows.iter().enumerate() {
         for (c, cl) in row.cells.iter().enumerate() {
             let p = cl.blocks[0].as_paragraph().expect("text");
-            let own = p.spans.iter().next().map(|s| &s.style);
+            let own = p.spans.first().map(|s| &s.style);
             let s = doc.resolve_text_style_at(
                 &cell(table, r as u32, c as u32),
                 p.style_id.as_deref(),
@@ -186,7 +189,7 @@ fn a_stronger_look_is_not_overwritten() {
     .collect();
     let was = shown(&source);
     assert_eq!((was[0].1, was[0].2), (Some(blue), true));
-    assert_eq!(was[1].2, false);
+    assert!(!was[1].2);
 
     let styles = source.styles.clone();
     let html = copy_table(&mut engine_with(source), at);
@@ -209,14 +212,19 @@ fn a_table_in_a_cell_does_not_take_the_look_around_it() {
             text: "inner".into(),
             ..Paragraph::default()
         };
-        let mut t = Table::default();
-        t.grid = vec![2000];
-        let mut row = engine::TableRow::default();
-        let mut cl = engine::TableCell::default();
-        cl.blocks = vec![Block::Paragraph(p)];
-        row.cells = vec![cl];
-        t.rows = vec![row];
-        t
+        let cell = engine::TableCell {
+            blocks: vec![Block::Paragraph(p)],
+            ..Default::default()
+        };
+        let row = engine::TableRow {
+            cells: vec![cell],
+            ..Default::default()
+        };
+        Table {
+            grid: vec![2000],
+            rows: vec![row],
+            ..Default::default()
+        }
     };
     let Some(Block::Table(t)) = source.blocks.get_mut(at as usize) else {
         panic!("a table");

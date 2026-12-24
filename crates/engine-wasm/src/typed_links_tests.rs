@@ -178,7 +178,7 @@ fn in_review_mode_it_is_one_insertion() {
     let kinds: Vec<_> = p
         .revisions
         .iter()
-        .map(|r| (r.kind.clone(), r.start, r.end))
+        .map(|r| (r.kind, r.start, r.end))
         .collect();
     assert_eq!(kinds, [(engine::RevisionKind::Insert, 4, 24)]);
     apply(&mut e, Command::RejectAllRevisions);
@@ -228,7 +228,7 @@ fn a_replayed_session_has_the_same_links_and_steps() {
         .chars()
         .map(key)
         .collect();
-    let mut live = Engine::new_headless(DocumentTree::from_text(""));
+    let mut live = tests::test_engine_with_doc(DocumentTree::from_text(""));
     let snapshot = live.snapshot_bytes().expect("snapshot");
     park(&mut live, bpos_top(0, 0));
     let mut log_tail = vec![Command::SetSelection {
@@ -242,7 +242,7 @@ fn a_replayed_session_has_the_same_links_and_steps() {
         apply(&mut live, cmd.clone());
         log_tail.push(cmd);
     }
-    let mut again = Engine::new_headless(DocumentTree::from_text(""));
+    let mut again = tests::test_engine_with_doc(DocumentTree::from_text(""));
     let evt = apply(
         &mut again,
         Command::Recover {

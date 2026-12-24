@@ -496,6 +496,21 @@ fn a_payload_that_is_no_object_is_none() {
 }
 
 #[test]
+fn many_small_packages_do_not_unpack_to_a_large_one() {
+    let target = said("x");
+    let blank = vec![b' '; 40_000];
+    let payload = made_up(
+        &shape_with_text("<w:p/>"),
+        &[("customXml/item1.xml", &blank)],
+        &[],
+    );
+    assert!(payload.len() < 4_000, "{}", payload.len());
+    let paster = ObjectPaster::new(&target).with_room(100_000);
+    let pasted = [(); 4].map(|()| paster.object(&payload, &|_| false).is_some());
+    assert_eq!(pasted, [true, true, false, false]);
+}
+
+#[test]
 fn what_nobody_sees_does_not_leave_the_document() {
     let text = "<w:p><w:r><w:t>shown</w:t></w:r><w:del w:id=\"1\" w:author=\"A\"><w:r>\
         <w:delText>deleted</w:delText></w:r></w:del><w:r><w:rPr><w:vanish/></w:rPr>\

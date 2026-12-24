@@ -1199,6 +1199,8 @@ pub struct HtmlTarget<'a> {
     pub(crate) objects: Option<&'a dyn ObjectReader>,
     /// What the charts among them say, by the names of their parts.
     pub(crate) charts: Vec<(String, Arc<crate::chart::ChartSpec>)>,
+    /// How many of them were read, forms included.
+    pub(crate) carried: usize,
     /// Issue #858 — what reads a formula our own copy carries; `None`: its
     /// linear text is pasted.
     formulas: Option<crate::html_math::FormulaReader>,
@@ -1340,6 +1342,7 @@ impl<'a> HtmlTarget<'a> {
             },
             objects: None,
             charts: Vec::new(),
+            carried: 0,
             formulas: None,
             doc: None,
             numbering: None,

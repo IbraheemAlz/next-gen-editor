@@ -27,10 +27,11 @@ mod page_background;
 /// save and edit.
 #[cfg(test)]
 mod page_marks_tests;
-/// Issue #191 — crop, rotation and flips through read, save, resize, drag.
+/// Issue #222 — a picture pasted into another part of the package.
 #[cfg(test)]
 mod part_scope_tests;
 pub mod parts;
+/// Issue #191 — crop, rotation and flips through read, save, resize, drag.
 #[cfg(test)]
 mod picture_framing_tests;
 pub mod reader;
