@@ -24,6 +24,7 @@ use crate::html_field;
 use crate::html_hidden::displayed;
 pub use crate::html_inline::{InlineWriter, push_inline};
 pub use crate::html_list::{OpenLists, list_tag, number_attributes};
+use crate::html_list_level::{LevelLook, push_level_look, sheet_levels};
 use crate::html_list_read::{
     FragmentList, FragmentLists, InItem, ItemTag, ListElement, ListTag, Wanted,
 };
@@ -770,11 +771,13 @@ fn emit_blocks_into(blocks: &[Block], w: &mut Writer<'_>, out: &mut String) {
         let mut attributes = |own: bool, out: &mut String| {
             out.push_str(&format!(" data-nge-list=\"{}\"", item.num_id));
             w.push_list_id(item.num_id, out);
-            if own
-                && tag == "ol"
-                && let Some(doc) = w.source
-            {
-                out.push_str(&number_attributes(doc, p, item));
+            if own && let Some(doc) = w.source {
+                if tag == "ol" {
+                    out.push_str(&number_attributes(doc, p, item));
+                }
+                if let Some(level) = doc.numbering.level_for(item.num_id, item.ilvl) {
+                    push_level_look(level, out);
+                }
             }
         };
         lists.next_item(item, tag, rtl, &mut attributes, out);
@@ -1032,65 +1035,6 @@ pub(crate) fn extract_attr(body: &str, name: &str) -> Option<String> {
     attr(body, name).map(std::borrow::Cow::into_owned)
 }
 
-/// Issue #749 — the number format of every Word list level the fragment's
-/// `<style>` sheets declare: `(list, level) -> format` from `@list l0:level1
-/// { mso-level-number-format: alpha-lower; … }`; `None` for one that has no
-/// name here. A level the sheet does not declare is numbered.
-fn mso_list_kinds(sheets: &[&str]) -> HashMap<(u32, u8), Option<NumFmt>> {
-    let mut kinds = HashMap::new();
-    for css in sheets {
-        read_list_rules(css, &mut kinds);
-    }
-    kinds
-}
-
-/// [`mso_list_kinds`] over one style sheet's text.
-fn read_list_rules(css: &str, kinds: &mut HashMap<(u32, u8), Option<NumFmt>>) {
-    let mut rest = css;
-    while let Some(at) = find_ci(rest, "@list") {
-        rest = &rest[at + "@list".len()..];
-        let Some(open) = rest.find('{') else {
-            break;
-        };
-        let selector = rest[..open].trim().to_ascii_lowercase();
-        let close = rest[open..].find('}').map_or(rest.len(), |c| open + c);
-        let block = &rest[open + 1..close];
-        rest = &rest[close..];
-        /* `l0:level1` — a list-wide rule (`l0`) says nothing of a level. */
-        let Some((list, level)) = selector.split_once(':') else {
-            continue;
-        };
-        let (Some(list), Some(level)) = (
-            list.trim()
-                .strip_prefix('l')
-                .and_then(|n| n.parse::<u32>().ok()),
-            level
-                .trim()
-                .strip_prefix("level")
-                .and_then(|n| n.parse::<u8>().ok()),
-        ) else {
-            continue;
-        };
-        let format = block.split(';').find_map(|decl| {
-            let (k, v) = decl.split_once(':')?;
-            k.trim()
-                .eq_ignore_ascii_case("mso-level-number-format")
-                .then(|| v.trim().to_ascii_lowercase())
-        });
-        /* Word leaves its default, decimal, out. */
-        let format = match format.as_deref() {
-            None | Some("arabic") => Some(NumFmt::Decimal),
-            Some("bullet" | "image") => Some(NumFmt::Bullet),
-            Some("alpha-lower") => Some(NumFmt::LowerLetter),
-            Some("alpha-upper") => Some(NumFmt::UpperLetter),
-            Some("roman-lower") => Some(NumFmt::LowerRoman),
-            Some("roman-upper") => Some(NumFmt::UpperRoman),
-            Some(_) => None,
-        };
-        kinds.insert((list, level), format);
-    }
-}
-
 /// Byte index of the first ASCII-case-insensitive `needle` in `hay`.
 /// `needle` is ASCII, so the index is a char boundary.
 pub(crate) fn find_ci(hay: &str, needle: &str) -> Option<usize> {
@@ -1244,10 +1188,8 @@ fn picture_skip(body: &str, src: Option<&str>, refusal: Option<DataUriRefusal>) 
 ///   is kept where it is the target's own (issue #970,
 ///   `data-nge-list-id`) and of the same kind at that level (a paste back
 ///   into the same document continues its list); otherwise the target gets
-///   a list of the item's kind through
-///   [`crate::numbering::NumberingDefinitions::start_new_list`] —
-///   the definition the Bullets / Numbering commands use — once per list
-///   of the fragment;
+///   a list of its own, once per list of the fragment: the levels of a new
+///   one, in the look of its source ([`crate::html_list_level`], #1063);
 /// - paragraph formatting: every parsed paragraph's resolved `props` are
 ///   re-derived through the target's style cascade (its style id — a
 ///   heading's `HeadingN` — then what the markup set directly), as for any
@@ -1282,9 +1224,6 @@ pub struct HtmlTarget<'a> {
     pub(crate) place: PastePlace,
     /// The fragment's lists there.
     lists: FragmentLists,
-    /// Issue #749 — the number formats of the fragment's Word list levels
-    /// ([`mso_list_kinds`]).
-    mso_lists: HashMap<(u32, u8), Option<NumFmt>>,
     /// Issues #801 / #1085 — the target with the built-in styles the fragment
     /// needs.
     styled: Option<crate::DocumentTree>,
@@ -1451,7 +1390,6 @@ impl<'a> HtmlTarget<'a> {
             room: None,
             place: PastePlace::Body,
             lists: FragmentLists::default(),
-            mso_lists: HashMap::new(),
             styled: None,
             character_styles: HashMap::new(),
             paragraph_styles: HashMap::new(),
@@ -1506,8 +1444,8 @@ impl<'a> HtmlTarget<'a> {
     /// What a paragraph of the list `mso` asks for (issue #749): the level is
     /// Word's (1-based), the format its style sheet's.
     pub(crate) fn word_item(&self, mso: MsoList) -> Wanted {
-        let format = self.mso_lists.get(&(mso.list, mso.level));
-        let format = format.cloned().flatten();
+        let look = self.lists.sheet.get(&(mso.list, mso.level));
+        let format = look.and_then(|look| look.format.clone());
         let ordered = format != Some(NumFmt::Bullet);
         Wanted {
             source: FragmentList::Word {
@@ -1517,6 +1455,8 @@ impl<'a> HtmlTarget<'a> {
             ordered,
             level: mso.level - 1,
             format: format.filter(|_| ordered),
+            /* The sheet has every level of the list. */
+            look: LevelLook::default(),
             number: None,
         }
     }
@@ -1917,7 +1857,7 @@ fn adopt_html(html: &str, source: Source, target: &mut HtmlTarget<'_>) -> Vec<Bl
     let sheets = style_sheets(html);
     /* Issue #749 — the list levels Word's `@list` rules declare. */
     if target.numbering.is_some() {
-        target.mso_lists = mso_list_kinds(&sheets);
+        target.lists.sheet = sheet_levels(&sheets);
     }
     let sheet = Sheet::new(&sheets);
     let html = displayed(html, &sheet);

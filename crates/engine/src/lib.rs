@@ -520,6 +520,7 @@ mod html_hidden;
 mod html_inline;
 /// Issues #970 / #993 — a list across the HTML clipboard.
 mod html_list;
+mod html_list_level;
 pub use html_list::definition as list_mark;
 mod html_list_read;
 /// Issue #858 — a formula across the HTML clipboard.

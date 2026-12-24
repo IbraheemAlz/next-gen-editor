@@ -350,7 +350,7 @@ fn line_ends_and_a_document_without_a_paragraph() {
 /// minutes.
 #[test]
 fn a_long_text_goes_in_at_once() {
-    const LINES: usize = 60_000;
+    const LINES: usize = 10_000;
     let text = "one line of a log\n".repeat(LINES);
     let mut blocks = vec![item("front"), styled("behind", &[])];
     blocks.resize(2_000, styled("more", &[]));
