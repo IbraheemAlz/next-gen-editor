@@ -5,9 +5,9 @@
 //! so only those are flattened; the answer is the one the whole document's
 //! lines give. Two rules make it so:
 //!
-//! - A window holds paragraphs and table rows whole
-//!   ([`LayoutSnapshot::whole`]).
-//! - A search for the nearest line looks at every page that could hold a
+//! - A window holds the paragraphs and table rows on the pages asked for
+//!   whole ([`LayoutSnapshot::whole`]).
+//! - A search for the nearest line asks for every page that could hold a
 //!   nearer one than it has found ([`Engine::geometry_around`]).
 //!
 //! The other stories (a header, a note, a text box) are a page's worth of
@@ -245,27 +245,25 @@ impl Engine {
         loop {
             /* Pages are stacked: the ones near enough stand together. */
             let near = |i: &usize| at_least(i).is_some_and(|d| d <= limit);
-            let window = (0..bounds.len())
-                .find(near)
-                .zip((0..bounds.len()).rev().find(near));
-            let mut pages = 0..bounds.len();
-            let lines = self.geometry_of(|s| {
-                pages = window.map(|(first, last)| s.whole(first..last + 1))?;
-                Some(pages.clone())
-            })?;
+            let first = (0..bounds.len()).find(near).unwrap_or(0);
+            let last = (0..bounds.len()).rev().find(near);
+            let pages = first..last.map_or(bounds.len(), |last| last + 1);
+            let lines = self.geometry_of(|s| Some(s.whole(pages.clone())))?;
+            /* Issue #1251 - the pages the lines hold besides `pages` are there
+            for the rest of a row. Other rows on them are cut, and which cell
+            of a cut row is the nearest nobody knows: they count as pages
+            nobody has looked at. */
             let outside = (0..bounds.len())
                 .filter(|i| !pages.contains(i))
                 .filter_map(|i| at_least(&i))
                 .fold(f32::INFINITY, f32::min);
-            let found = nearest(&lines);
-            match found {
-                _ if outside == f32::INFINITY => return Ok(lines),
-                Some(d) if d + EQUALLY_FAR_PX < outside => return Ok(lines),
-                Some(d) => limit = d + EQUALLY_FAR_PX,
-                /* Twice as far each time, so a long stretch without a line
-                is no long walk. */
-                None => limit = outside.max(limit * 2.0),
+            let found = nearest(&lines).map(|d| d + EQUALLY_FAR_PX);
+            if outside == f32::INFINITY || found.is_some_and(|d| d < outside) {
+                return Ok(lines);
             }
+            /* Twice as far each time, so a long stretch without a line is no
+            long walk. */
+            limit = found.unwrap_or(outside).max(limit * 2.0);
         }
     }
 
