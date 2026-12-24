@@ -11983,6 +11983,7 @@ impl Engine {
         attribution all see the resolved command. */
         let cmd = self.resolve_tab_key(cmd);
         let cmd = self.resolve_enter_on_box(cmd);
+        let cmd = self.resolve_step_out(cmd);
         /* Issue #893 — a keystroke that ends an address makes it a link, in
         a step of its own. */
         let address = self.address_ended_by(&cmd);

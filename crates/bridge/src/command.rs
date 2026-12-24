@@ -2013,10 +2013,11 @@ pub enum Command {
     /// its note, and from a note back behind its reference; the view follows.
     /// Answers `SelectionChanged`; anywhere else nothing moves.
     GoToNote,
-    /// Issue #167 — Escape: one step outwards. From the text of a text box to
-    /// the box as an object ([`crate::SelectionKind::Object`], in the story
-    /// it stands in); from a selected object to the caret in front of it; from
-    /// a header or footer to the body, from a note behind its reference. In
+    /// Issue #167 — Escape: one step outwards. From an equation to the text
+    /// behind it; from the text of a text box to the box as an object
+    /// ([`crate::SelectionKind::Object`], in the story it stands in); from a
+    /// selected object to the caret in front of it; from a header or footer
+    /// to the body; from a note behind its reference, the view with it. In
     /// the body's text nothing happens. The engine says which: its selection
     /// is the live one.
     StepOut,

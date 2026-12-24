@@ -169,6 +169,7 @@ test('read-only: no control is left enabled that only produces a refusal', async
         /^(Ruler|Navigation|Dark Mode)$/,
         /^Settings/,
         /^Markup view: /,
+        /^Name of the document/,
     ];
     const surprising = enabled.filter((name) => !allowed.some((re) => re.test(name)));
     expect(surprising, `enabled under read-only protection: ${surprising.join(', ')}`).toEqual([]);
@@ -203,7 +204,10 @@ test('comments-only: the comment button stays enabled and takes a comment; the r
     await expect(insertTable(page)).toBeDisabled();
     await expect(insertImage(page)).toBeDisabled();
     await expect(newComment(page)).toBeEnabled();
-    await expect(newComment(page)).toHaveAttribute('title', 'New comment on selected range');
+    await expect(newComment(page)).toHaveAttribute(
+        'title',
+        'New comment on selected range (Ctrl+Alt+M)',
+    );
 
     /* A real comment goes through the real controls. */
     await (await ribbonTool(page, 'Review', 'New comment')).click();

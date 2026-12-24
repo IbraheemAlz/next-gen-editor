@@ -308,33 +308,16 @@ export function HiddenInput(props: {
             }
         }
 
-        /* Issue #898 — Escape leaves the equation the caret is in, before it
-           leaves the header that holds it. In the body also when the page
-           does not know yet: the engine leaves none when there is none. */
-        const equation = e.key === 'Escape' && equationForKeys();
-        if (equation || (equation === undefined && !editingStoryForPointer())) {
+        /* Escape goes one step out of what the caret is in: an equation (issue
+           #898), the text of a text box and then the box (#167), a note, back to
+           its reference (#133), a header or footer (#39). The engine says which:
+           the page may not have heard yet that the note is there. Lives HERE,
+           not on a second window-level listener: Dialog.tsx's own Escape handler
+           doesn't stopPropagation, so a global one would leave the header, too,
+           when a dialog closes. */
+        if (e.key === 'Escape' && (equationForKeys() !== false || editingStoryForPointer())) {
             e.preventDefault();
-            void post({ type: 'MOVE_CARET', direction: 'OutOfEquation', extend: false });
-            return;
-        }
-
-        /* Phase 3 (#39) — Esc leaves header/footer editing (Word
-           parity). Lives HERE, not on a second window-level listener:
-           HiddenInput already owns every editing-adjacent key, and
-           Dialog.tsx's own Escape handler doesn't stopPropagation — a
-           global listener would double-fire when a dialog closes while
-           a story is active. */
-        const story = e.key === 'Escape' ? editingStoryForPointer() : undefined;
-        if (story) {
-            e.preventDefault();
-            /* Issue #167 — out of a text box by one step: the text, the box,
-               the text around it. Issue #133 — from a note back to its
-               reference. */
-            const inNote = story.area === 'Footnote' || story.area === 'Endnote';
-            const inBox = story.area === 'TextBox';
-            void post({
-                type: inBox ? 'STEP_OUT' : inNote ? 'GO_TO_NOTE' : 'EXIT_HEADER_FOOTER',
-            });
+            void post({ type: 'STEP_OUT' });
             return;
         }
 
