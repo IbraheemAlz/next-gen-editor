@@ -1,17 +1,18 @@
 //! Layout > Breaks by command: Word's page break (`Ctrl+Enter`), column break
-//! (`Ctrl+Shift+Enter`) and section breaks. Page and column breaks are
-//! characters of the text (`engine::text_input`): they replace what is
-//! selected, are recorded in review mode, and are one undo step.
+//! (`Ctrl+Shift+Enter`), text wrapping break and section breaks. All but the
+//! last are characters of the text (`engine::text_input`): they replace what
+//! is selected, are recorded in review mode, and are one undo step.
 //!
-//! Body only: a break in a table cell does nothing on Word's page (issue
-//! #256), and Word for the web puts none there. The Breaks menu greys the
-//! entries in a table; the refusals here are what a key press gets. Header /
-//! footer, note and text-box stories are refused before, by `story_gate`.
+//! Body only, but for the text wrapping break, which goes where Shift+Enter
+//! goes: a break in a table cell does nothing on Word's page (issue #256), and
+//! Word for the web puts none there. The Breaks menu greys the entries in a
+//! table; the refusals here are what a key press gets. Header / footer, note
+//! and text-box stories are refused before, by `story_gate`.
 
 use crate::{BridgeLogicalPos, Engine, SplitParagraph, clamp_pos, ordered, to_engine_pos};
 use crate::{bridge_to_engine_path, engine_to_bridge_path};
 use bridge::{AnnouncementPriority, ErrorKind, Event, SectionBreakKind};
-use engine::text_input::COLUMN_BREAK;
+use engine::text_input::{COLUMN_BREAK, LINE_BREAK};
 
 impl Engine {
     /// What a break replaces, in document order: the selection, else the
@@ -99,6 +100,31 @@ impl Engine {
             Err(e) => *e,
         };
         self.break_inserted(evt, "Column break inserted")
+    }
+
+    /// `Command::InsertTextWrappingBreak` (issue #1077): Shift+Enter, and the
+    /// text behind it goes on below the floating objects beside the line.
+    pub(crate) fn do_insert_text_wrapping_break(&mut self) -> Event {
+        let Some(caret) = self.settled_selection().map(|s| s.caret) else {
+            return Event::error_kind(
+                ErrorKind::NoSelection,
+                "InsertTextWrappingBreak: no caret (set a selection first)",
+            );
+        };
+        let text = String::from(LINE_BREAK);
+        let evt = if self.equation_caret().is_some() {
+            /* Nothing stands beside the lines of a formula. */
+            self.do_insert_text_interactive(caret, text)
+        } else {
+            self.put_over_selection(caret, &|engine, doc, start, end| {
+                let armed = engine.pending_format.clone();
+                let (doc, at) = engine.typed_over(doc, start, end, &text, armed)?;
+                let doc = doc.with_text_wrapping_break(&to_engine_pos(at.clone()));
+                let offset = at.offset + text.len() as u32;
+                Ok((doc, BridgeLogicalPos { offset, ..at }))
+            })
+        };
+        self.break_inserted(evt, "Text wrapping break inserted")
     }
 
     fn break_inserted(&mut self, evt: Event, said: &str) -> Event {

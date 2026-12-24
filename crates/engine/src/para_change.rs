@@ -19,9 +19,7 @@
 //! style, direct properties and list binding (the paragraph MARK's run
 //! properties, which ride the same bag, stay) and re-cascades.
 //!
-//! Table-level changes (`<w:tblPrChange>`, `<w:trPrChange>`,
-//! `<w:tcPrChange>`, `<w:tblGridChange>`) are not modeled: they stay
-//! verbatim grab-bag bytes.
+//! How a table, its rows and cells are set: [`crate::table_change`].
 //!
 //! Issue #662 — a paragraph-level command made IN the editor with review
 //! mode on records one too, through ONE recorder
@@ -40,8 +38,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    BlockPath, DocumentTree, GrabBag, ListItem, LogicalPos, ParaProperties, Paragraph, RangeTarget,
-    ReviewStamp, Revision, StyleCascade,
+    BlockPath, DocumentTree, GrabBag, ListItem, LogicalPos, PARAGRAPH_IDENTITY_ATTRS,
+    ParaProperties, Paragraph, RangeTarget, ReviewStamp, Revision, RevisionKind, SourceAttr,
+    SourceMarkup, StyleCascade,
 };
 
 /// Issue #382 — one `<w:pPrChange>` (module docs).
@@ -148,7 +147,7 @@ pub(crate) fn reject(para: &mut Paragraph, cascade: &StyleCascade<'_>, defaults:
 /// paragraph property — the `<w:pPrChange>` element and the paragraph
 /// MARK's `<w:rPr>` (reject keeps the mark's, [`reject`]).
 #[derive(PartialEq)]
-struct PropsState {
+pub(crate) struct PropsState {
     style_id: Option<String>,
     props: ParaProperties,
 }
@@ -179,7 +178,7 @@ impl ParaPropsChange {
 
 impl Paragraph {
     /// The paragraph's current [`PropsState`].
-    fn props_state(&self) -> PropsState {
+    pub(crate) fn props_state(&self) -> PropsState {
         let mut props = without_attachments(self.direct_overrides.clone());
         props.list_item = self.direct_list_binding();
         PropsState {
@@ -230,6 +229,48 @@ impl Paragraph {
 }
 
 impl Paragraph {
+    /// Take from `was` what rides on a paragraph's properties without being
+    /// one of them ([`PropsState`]): how its mark looks, and a change of its
+    /// properties somebody has still to decide.
+    pub(crate) fn keep_attachments_of(&mut self, was: &Paragraph) {
+        let rides = |f: &&Vec<u8>| is_mark_rpr_fragment(f) || is_change_fragment(f);
+        self.mark_style = was.mark_style.clone();
+        for (mine, theirs) in [
+            (&mut self.direct_overrides, &was.direct_overrides),
+            (&mut self.props, &was.props),
+        ] {
+            let own = GrabBag::fragments_of(&mine.grab_bag).iter();
+            let kept = GrabBag::fragments_of(&theirs.grab_bag).iter();
+            let fragments: Vec<Vec<u8>> = own
+                .filter(|f| !rides(f))
+                .chain(kept.filter(rides))
+                .cloned()
+                .collect();
+            mine.grab_bag = (!fragments.is_empty()).then(|| Box::new(GrabBag { fragments }));
+            mine.change = theirs.change.clone();
+        }
+    }
+
+    /// Be the paragraph of the file `was` is: its attributes and how its
+    /// properties are spelled; without `identity` not what names it, which
+    /// two paragraphs must not share.
+    pub(crate) fn keep_source_of(&mut self, was: &Paragraph, identity: bool) {
+        let Some(was) = was.source_markup.as_deref() else {
+            return;
+        };
+        let text_len = self.text.len() as u32;
+        let markup = self.source_markup.get_or_insert_with(|| {
+            Box::new(SourceMarkup {
+                text_len,
+                ..SourceMarkup::default()
+            })
+        });
+        let names = |a: &SourceAttr| PARAGRAPH_IDENTITY_ATTRS.contains(&a.name.as_str());
+        let attrs = was.attrs.iter().filter(|a| identity || !names(a));
+        markup.attrs = attrs.cloned().collect();
+        markup.ppr = was.ppr.clone();
+    }
+
     /// Issue #1085 — [`Self::settle_props_change`] where a paste gave the
     /// mark of `was` the properties of another paragraph: what was recorded
     /// of that mark before is still what it had first.
@@ -241,6 +282,45 @@ impl Paragraph {
             self.direct_overrides.change = Some(first.clone());
         }
         self.settle_props_change(was, Some(stamp));
+    }
+
+    /// Issue #1219 — [`Self::settle_replaced_props`] of a paragraph put in under
+    /// review that runs on in `was`, whose mark stays. What was recorded of the
+    /// paragraph whose mark went says nothing any more.
+    pub(crate) fn settle_joined_props(&mut self, was: &Paragraph, stamp: ReviewStamp<'_>) {
+        if self.props_change().is_some() && self.props_change() != was.props_change() {
+            accept(self);
+        }
+        self.settle_replaced_props(was, stamp);
+    }
+
+    /// Issue #1216 — this new line stands behind `before` and nothing it could
+    /// join follows: it ends with the mark that was there first, `before` with
+    /// the new one. What is still to be decided of the old mark comes along,
+    /// and how that mark and its paragraph were set is recorded. Where `before`
+    /// holds only new text a rejection leaves this line alone: then it is the
+    /// element of the file that `before` was.
+    pub(crate) fn take_over_mark(&mut self, before: &mut Paragraph, stamp: ReviewStamp<'_>) {
+        let new = crate::tracked::mark_change(RevisionKind::Insert, stamp.author, stamp.date);
+        self.mark_revisions = std::mem::replace(&mut before.mark_revisions, vec![new]);
+        if self.mark_style != before.mark_style {
+            let own = std::mem::replace(&mut self.mark_style, before.mark_style.clone());
+            self.record_mark_format_change(stamp.author, stamp.date);
+            self.mark_style = own;
+        }
+        self.settle_replaced_props(before, stamp);
+        if self.source_markup.is_none()
+            && crate::revisions::holds_only_new_text(before)
+            && let Some(was) = before.source_markup.as_deref_mut()
+        {
+            self.source_markup = Some(Box::new(SourceMarkup {
+                text_len: self.text.len() as u32,
+                attrs: was.attrs.clone(),
+                ppr: was.ppr.clone(),
+                ..SourceMarkup::default()
+            }));
+            was.forget_identity();
+        }
     }
 
     /// Issue #1107 — [`Self::settle_replaced_props`] and the formatting of

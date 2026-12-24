@@ -260,7 +260,8 @@ impl Engine {
     ///   alone cannot); a drop cap (issue #865) with the size its letter
     ///   came to (the replay has no fonts to measure); a picture taken out of
     ///   the line of text (issue #137) with its place; page numbers (issue
-    ///   #1050) with the kind of page they went to;
+    ///   #1050) with the kind of page they went to; the two commands that
+    ///   bring a password (issue #447) with what became of it;
     ///   every other one — and a refused one, whose state
     ///   is unchanged — as the selection session it left
     ///   (`Command::RestoreSelection`).
@@ -308,6 +309,10 @@ impl Engine {
                 with_count,
                 role: Some(hf_role_to_bridge(self.numbered_role)),
             };
+        }
+        /* Issue #447 — without the password. */
+        if ok && let Some(entry) = self.protection_journal_entry(cmd) {
+            return entry;
         }
         /* Issue #47 — the change that was at hand. */
         if ok && let Some(decided) = self.decided_changes(cmd) {

@@ -133,27 +133,13 @@ fn what_cannot_be_sorted_is_refused_in_words_and_stays_as_it_is() {
     assert_eq!(kind, ErrorKind::InvalidArgument);
     assert_eq!(e.undo.depth(), depth);
 
-    /* Rows and paragraphs alike: nobody could take it back. */
-    let mut e = open(&docx(&format!("{}{}", lines(&["b", "a"]), grid(2, 1))));
+    /* Paragraphs in another order: nobody could take it back. The rows of a
+    table are recorded (`review_sort_tests`). */
+    let mut e = open(&docx(&lines(&["b", "a"])));
     track(&mut e, true);
     let depth = e.undo.depth();
     select(&mut e, pos(0, 0), pos(1, 1));
     let (kind, _) = refused(sort(&mut e, &[WHOLE], false));
-    assert_eq!(kind, ErrorKind::CannotTrackChange);
-    let rows = Command::SortTable {
-        table_path: BridgeBlockPath {
-            steps: vec![BridgePathStep::Block { idx: 2 }],
-        },
-        from: 0,
-        to: 1,
-        keys: vec![bridge::TableSortKey {
-            column: 0,
-            kind: TableSortKind::Text,
-            descending: true,
-        }],
-        header: false,
-    };
-    let (kind, _) = refused(apply(&mut e, rows));
     assert_eq!(kind, ErrorKind::CannotTrackChange);
     assert_eq!(
         (texts(&e), e.undo.depth()),

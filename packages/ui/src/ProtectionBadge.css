@@ -1,4 +1,4 @@
-/* Issue #345 — the enforced-protection status chip. */
+/* Issue #345 — the enforced-protection status chip; a button (issue #447). */
 .nge-protection {
     display: inline-flex;
     align-items: center;
@@ -8,6 +8,17 @@
     border: 1px solid var(--nge-color-border-strong);
     border-radius: var(--nge-radius-sm);
     color: var(--nge-color-text);
+    font: inherit;
     font-weight: 600;
     white-space: nowrap;
+    cursor: pointer;
+}
+
+.nge-protection:hover {
+    border-color: var(--nge-color-primary);
+}
+
+.nge-protection:focus-visible {
+    outline: 2px solid var(--nge-color-primary);
+    outline-offset: 1px;
 }

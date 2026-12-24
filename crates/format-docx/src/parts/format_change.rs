@@ -21,6 +21,11 @@
 //! in `engine::SectionProps::change`; its element rides the section's source
 //! bytes.
 //!
+//! Issue #660 — and a table's, a row's and a cell's (`<w:tblPrChange>`,
+//! `<w:trPrChange>`, `<w:tcPrChange>`, with the widths of
+//! `<w:tblGridChange>`): [`read_table_changes`], in `engine::PropsChange`;
+//! their elements ride the grab bags and the grid's source bytes.
+//!
 //! Issue #372 — a paragraph MARK's `<w:rPrChange>` (inside `<w:pPr><w:rPr>`)
 //! is lifted out of the mark's rPr fragment like its `<w:ins/>` /
 //! `<w:del/>` (`parts::document::split_mark_revisions`) and modeled by
@@ -29,13 +34,14 @@
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
 
+use crate::parts::table::{ParsedTable, parse_table_bytes};
 use crate::schema::ct_rpr::{
     apply_rpr, attr_val, mark_rpr_style, rpr_child_is_modeled, rpr_child_is_read,
     unmodeled_rpr_children,
 };
 use crate::schema::grab_bag::{NamespaceScope, slice_fragment, stash};
 use crate::style_resolver::StyleResolver;
-use engine::SpanStyle;
+use engine::{GrabBag, PropsChange, SpanStyle, TrackedProps};
 
 /// The revision template (`start` / `end` are the caller's: the run's
 /// text range) for the `<w:rPrChange>` start tag `e` whose whole element
@@ -198,6 +204,102 @@ pub(crate) fn section_change(
             source_xml: recorded,
             ..read
         },
+    })
+}
+
+thread_local! {
+    /// Issue #660 — set while recorded properties are being read: a change
+    /// inside them (hostile input) is left in the bag, as in a `<w:pPr>`.
+    static READING_RECORDED_TABLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Issue #660 — the tracked changes of how `table`, its rows and its cells
+/// are set, into the model beside the bytes they ride in. The properties they
+/// record are read by the table reader itself, each in a table of its own.
+/// `<w:tblGridChange>` names nobody (`CT_Markup`): its widths belong to the
+/// table's own record, and without one it stays bytes.
+#[inline(never)]
+pub(crate) fn read_table_changes(
+    table: &mut ParsedTable,
+    resolver: &StyleResolver<'_>,
+    ns: &NamespaceScope,
+) {
+    if READING_RECORDED_TABLE.get() {
+        return;
+    }
+    READING_RECORDED_TABLE.set(true);
+    let read = |around: [&str; 2], recorded: &[u8]| {
+        let xml = [around[0].as_bytes(), recorded, around[1].as_bytes()].concat();
+        parse_table_bytes(&xml, resolver, ns).ok()
+    };
+    let bag = table.props.grab_bag.as_deref();
+    if let Some((revision, mut recorded)) = record_in::<engine::TableProperties>(bag) {
+        let source = table.source_markup.as_ref().and_then(|m| m.grid.as_ref());
+        let grid = source
+            .and_then(|el| recorded_element(&el.xml, b"w:tblGridChange"))
+            .and_then(|change| recorded_element(&change, b"w:tblGrid"));
+        recorded.extend(grid.unwrap_or_default());
+        if let Some((grid, props, _)) = read(["<w:tbl>", "</w:tbl>"], &recorded) {
+            let moved = !grid.is_empty() && grid != table.grid;
+            table.props.change = Some(Box::new(PropsChange {
+                revision,
+                before: props.to_record(),
+                grid: if moved { grid } else { Vec::new() },
+            }));
+        }
+    }
+    for row in &mut table.rows {
+        let bag = row.props.grab_bag.as_deref();
+        if let Some((revision, recorded)) = record_in::<engine::RowProperties>(bag)
+            && let Some((_, _, mut rows)) = read(["<w:tbl><w:tr>", "</w:tr></w:tbl>"], &recorded)
+            && let Some(was) = rows.pop()
+        {
+            row.props.change = change_of(revision, &was.props);
+            let source = row.source_markup.as_mut().and_then(|m| m.tr_pr.as_mut());
+            if let Some(el) = source {
+                el.model.change.clone_from(&row.props.change);
+            }
+        }
+        for cell in &mut row.cells {
+            let bag = cell.props.grab_bag.as_deref();
+            if let Some((revision, recorded)) = record_in::<engine::CellProperties>(bag)
+                && let Some((_, _, mut rows)) =
+                    read(["<w:tbl><w:tr><w:tc>", "</w:tc></w:tr></w:tbl>"], &recorded)
+                && let Some(was) = rows.pop().and_then(|mut r| r.cells.pop())
+            {
+                cell.props.change = change_of(revision, &was.props);
+                let source = cell.source_markup.as_mut().and_then(|m| m.tc_pr.as_mut());
+                if let Some(el) = source {
+                    el.model.change.clone_from(&cell.props.change);
+                }
+            }
+        }
+    }
+    READING_RECORDED_TABLE.set(false);
+}
+
+fn change_of<T: TrackedProps>(revision: engine::Revision, was: &T) -> Option<Box<PropsChange<T>>> {
+    Some(Box::new(PropsChange {
+        revision,
+        before: was.to_record(),
+        grid: Vec::new(),
+    }))
+}
+
+/// The record of a change of `T` in `bag`: who made it, and the element that
+/// says how it was (nothing: `T` said nothing).
+fn record_in<T: TrackedProps>(bag: Option<&GrabBag>) -> Option<(engine::Revision, Vec<u8>)> {
+    let fragments = &bag?.fragments;
+    fragments.iter().find_map(|frag| {
+        let mut reader = Reader::from_reader(&frag[..]);
+        let mut buf = Vec::new();
+        let (Event::Start(e) | Event::Empty(e)) = reader.read_event_into(&mut buf).ok()? else {
+            return None;
+        };
+        (e.name().as_ref() == T::RECORD.as_bytes()).then(|| {
+            let recorded = recorded_element(frag, T::ELEMENT.as_bytes());
+            (record_of(&e, None), recorded.unwrap_or_default())
+        })
     })
 }
 

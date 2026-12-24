@@ -443,6 +443,23 @@ fn aligned_pages_are_laid_out_as_in_full() {
     nothing_was_lost();
 }
 
+/// Issue #1079 — a note longer than a page has the pages between to itself.
+#[test]
+fn long_notes_are_laid_out_as_in_full() {
+    let with = With {
+        notes: true,
+        long_notes: true,
+        sections: true,
+        columns: true,
+        ..With::default()
+    };
+    for seed in more(&[5]) {
+        run(seed, 20, 8, with, 1.0e9);
+        run(seed + 1, 20, 8, with, 700.0);
+    }
+    nothing_was_lost();
+}
+
 /// Issue #1148 — the page of a review view is another document, made anew for
 /// every edit.
 #[test]
@@ -557,6 +574,170 @@ fn a_letter_in_a_review_view_lays_out_its_own_pages() {
         );
         let mirror = e.a11y_cache.as_ref().expect("a mirror").read;
         assert_eq!(mirror, 1, "{view:?}");
+    }
+}
+
+/// The notes `doc` refers to, each once.
+fn notes_of(doc: &DocumentTree) -> Vec<engine::NoteAnchor> {
+    let mut notes: Vec<_> = doc.note_references().iter().map(|r| r.anchor).collect();
+    notes.dedup();
+    notes
+}
+
+/// Put the caret into `note`, as a click on it does.
+fn enter_note(e: &mut Engine, note: engine::NoteAnchor) -> bool {
+    let story = engine::StoryRef::of(engine::StoryRoot::Note(note.kind, note.id as i32));
+    let entry = e.story_entry(&story).unwrap_or_else(|e| panic!("{e:?}"));
+    let there = entry.is_some();
+    if let Some(entry) = entry {
+        e.enter_story(entry);
+    }
+    there
+}
+
+/// Issue #1337 — a note stands on the page that refers to it, on the next ones
+/// when it is long, behind the text when it is an endnote; in columns, in
+/// sections of other widths, below the text or at the foot of the page.
+#[test]
+fn a_page_with_an_edited_note_is_laid_out_as_in_full() {
+    let mut notes_written = 0;
+    for seed in more(&[10, 15]) {
+        kept_table::SHORTEST.with(|n| n.set(2));
+        let mut rng = Rng::new(seed);
+        let doc = varied_document(&mut rng, 30, With::EVERYTHING);
+        let depth = if seed % 3 == 0 { 700.0 } else { 1.0e9 };
+        let mut twins = Twins::new(doc, depth);
+        twins.compare(&format!("seed {seed}: opened"));
+        for step in 0..8 {
+            let what = format!("seed {seed} step {step}");
+            let doc = twins.quick.undo.current().clone();
+            let notes = notes_of(&doc);
+            let mut cmds = if notes.is_empty() || rng.chance(25) {
+                something(&mut rng, &doc)
+            } else {
+                let note = *rng.pick(&notes);
+                let entered = enter_note(&mut twins.quick, note);
+                assert_eq!(twins.in_full(|e| enter_note(e, note)), entered, "{what}");
+                if !entered {
+                    continue;
+                }
+                notes_written += 1;
+                twins.compare(&format!("{what}: into {note:?}"));
+                let long = "a longer remark that goes on ".repeat(1 + rng.below(60));
+                match rng.below(6) {
+                    0 | 1 => vec![type_text("a"), type_text("b")],
+                    2 => vec![type_text(&long), Command::Undo, Command::Redo],
+                    3 => vec![type_text(&long), type_text("c")],
+                    4 => vec![
+                        Command::SplitParagraph { at: None },
+                        type_text("d"),
+                        Command::Undo,
+                    ],
+                    _ => vec![
+                        Command::DeleteAtCaret {
+                            forward: true,
+                            by_word: true,
+                        },
+                        type_text("e"),
+                    ],
+                }
+            };
+            cmds.push(Command::ExitHeaderFooter);
+            for cmd in cmds {
+                let name: String = format!("{cmd:?}").chars().take(160).collect();
+                twins.apply(&cmd, &format!("{what}: {name}"));
+            }
+        }
+    }
+    assert!(notes_written > 5, "{notes_written}");
+    nothing_was_lost();
+}
+
+/// A document of some forty pages; notes on two of them.
+fn pages_with_notes() -> DocumentTree {
+    let text = "many words that fill a line of the page ".repeat(12);
+    let mut e = test_engine_with_doc(DocumentTree::from_paragraphs(
+        (0..300).map(|_| text.clone()),
+    ));
+    e.lazy_layout.min_target_y = 1.0e9;
+    for cmd in [
+        Command::InsertFootnote {
+            at: Some(bpos_top(150, 4)),
+        },
+        type_text("a footnote"),
+        Command::ExitHeaderFooter,
+        Command::InsertFootnote {
+            at: Some(bpos_top(20, 4)),
+        },
+        type_text("another one"),
+        Command::ExitHeaderFooter,
+        Command::InsertEndnote {
+            at: Some(bpos_top(100, 4)),
+        },
+        type_text("an endnote"),
+        Command::ExitHeaderFooter,
+    ] {
+        let evt = block_on(e.apply(cmd));
+        assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
+    }
+    e.undo.current().clone()
+}
+
+/// Issue #1337 — a letter in a note costs the pages of the note, and the
+/// screen reader the one paragraph that refers to it.
+#[test]
+fn a_letter_in_a_note_lays_out_its_own_pages() {
+    let doc = pages_with_notes();
+    let notes = notes_of(&doc);
+    assert_eq!(notes.len(), 3);
+    for note in notes {
+        let mut e = test_engine_with_doc(doc.clone());
+        e.lazy_layout.min_target_y = 1.0e9;
+        let lay = |e: &mut Engine| {
+            let target = e.band_target();
+            e.ensure_layout_snapshot(e.scale(), true, target)
+                .expect("a layout");
+            e.build_a11y_delta();
+            tally()
+        };
+        lay(&mut e);
+        assert!(enter_note(&mut e, note));
+        for cmd in [type_text("a"), type_text("b"), Command::Undo] {
+            let before = lay(&mut e);
+            let evt = block_on(e.apply(cmd.clone()));
+            assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
+            let after = lay(&mut e);
+            let pages = after.pages - before.pages;
+            let fresh = after.fresh_pages - before.fresh_pages;
+            assert_eq!(after.lost, 0, "{note:?} {cmd:?}");
+            assert!(
+                pages > 40 && (1..=3).contains(&fresh),
+                "{note:?} {cmd:?}: {fresh} of {pages}"
+            );
+            let read = e.a11y_cache.as_ref().expect("a mirror").read;
+            assert_eq!(read, 1, "{note:?} {cmd:?}: blocks read");
+        }
+    }
+}
+
+/// Issue #1337 — and the screen reader a header's own node.
+#[test]
+fn a_letter_in_a_header_reads_the_header() {
+    let mut e = test_engine_with_doc(pages_with_notes());
+    e.lazy_layout.min_target_y = 1.0e9;
+    let mut apply = |cmd| {
+        let evt = block_on(e.apply(cmd));
+        assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
+        e.build_a11y_delta();
+        e.a11y_cache.as_ref().expect("a mirror").read
+    };
+    apply(Command::EnterHeaderFooter {
+        page: 0,
+        area: HeaderFooterArea::Header,
+        slot: None,
+    });
+    for letter in ["a", "b"] {
+        assert_eq!(apply(type_text(letter)), 1, "{letter}");
     }
 }
 

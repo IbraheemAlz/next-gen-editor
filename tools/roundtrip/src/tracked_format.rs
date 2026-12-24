@@ -301,9 +301,8 @@ const QUOTE_STYLES_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalon
 <w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Quote"><w:name w:val="Quote"/><w:basedOn w:val="Normal"/><w:pPr><w:ind w:left="720"/></w:pPr></w:style></w:styles>"#;
 
 /// Centred now; before Ann's tracked change a right-aligned `Quote`
-/// paragraph with a frame. Then a table whose `<w:tblPr>` carries a
-/// `<w:tblPrChange>` — table-level changes are out of scope (#382): kept
-/// verbatim, never resolved.
+/// paragraph with a frame. Then a table with a `<w:tblPrChange>` (issue
+/// #660): an entry of its own, decided with the rest.
 const PPR_BODY: &str = concat!(
     r#"<w:p w:rsidR="00C0FFEE"><w:pPr><w:jc w:val="center"/><w:pPrChange w:id="7" w:author="Ann" w:date="2026-03-01T00:00:00Z"><w:pPr><w:pStyle w:val="Quote"/><w:framePr w:w="2880"/><w:jc w:val="right"/></w:pPr></w:pPrChange></w:pPr><w:r><w:t>changed</w:t></w:r></w:p>"#,
     r#"<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/><w:tblPrChange w:id="9" w:author="Ann"><w:tblPr/></w:tblPrChange></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#,
@@ -320,10 +319,11 @@ fn ppr_document() -> String {
 /// Issue #382 — step 69: a paragraph's tracked property change.
 ///
 /// a. `<w:pPrChange>` reads as one review entry (author, `w:id`, the
-///    recorded style / alignment); the untouched save is byte-identical.
+///    recorded style / alignment), the table's as another; the untouched
+///    save is byte-identical.
 /// b. Typing in the paragraph keeps the element: a pure insertion.
-/// c. Accept-all: the current properties stay, no `<w:pPrChange>` is
-///    saved (both paths); the table's `<w:tblPrChange>` stays verbatim.
+/// c. Accept-all: the current properties stay, no `<w:pPrChange>` and no
+///    `<w:tblPrChange>` is saved (both paths).
 /// d. Reject-all: the recorded style, alignment and frame come back, no
 ///    `<w:pPrChange>` is saved; the re-read holds no paragraph change.
 /// e. Issue #662 — a paragraph command made with review mode on (centre
@@ -339,8 +339,9 @@ pub(crate) fn run_paragraph_change_roundtrip() -> Result<()> {
     let change = doc
         .nth_paragraph(0)
         .and_then(engine::Paragraph::props_change);
-    let ok = entries.len() == 1
+    let ok = entries.len() == 2
         && entries[0].at.slot == engine::RevisionSlot::Props
+        && entries[1].at.slot == engine::RevisionSlot::Table
         && change.is_some_and(|c| {
             c.revision.author == "Ann"
                 && c.revision.id == Some(7)
@@ -372,22 +373,23 @@ pub(crate) fn run_paragraph_change_roundtrip() -> Result<()> {
     let (saved, got) = save_both("step 69c", &archive, &accepted)?;
     let reread = read_docx(&saved).context("step 69c: reopen")?;
     let p = reread.document.nth_paragraph(0).context("paragraph")?;
-    if got.contains("pPrChange")
-        || !got.contains(r#"<w:tblPrChange w:id="9" w:author="Ann"><w:tblPr/></w:tblPrChange>"#)
+    if got.contains("PrChange")
+        || !got.contains(r#"<w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr>"#)
         || p.props.alignment != Some(engine::Alignment::Center)
         || reread.document.has_revisions()
     {
         bail!("step 69c: accepted save\n{got}");
     }
     println!(
-        "[roundtrip] step 69c OK — accept-all keeps the properties, writes no <w:pPrChange> (tblPrChange verbatim)"
+        "[roundtrip] step 69c OK — accept-all keeps the properties, writes no <w:pPrChange> and no <w:tblPrChange>"
     );
 
     let rejected = doc.resolve_all_revisions(false);
     let (saved, got) = save_both("step 69d", &archive, &rejected)?;
     let reread = read_docx(&saved).context("step 69d: reopen")?;
     let p = reread.document.nth_paragraph(0).context("paragraph")?;
-    if got.contains("pPrChange")
+    if got.contains("PrChange")
+        || !got.contains(r#"<w:tblPr/>"#)
         || !got.contains(r#"<w:framePr w:w="2880"/>"#)
         || p.style_id.as_deref() != Some("Quote")
         || p.props.alignment != Some(engine::Alignment::End)

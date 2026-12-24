@@ -19,6 +19,8 @@ pub mod cell_turn;
 pub mod change_bars;
 mod char_fx;
 pub mod check_box;
+/// Issue #1077 — where the text goes on behind a "Text Wrapping" break.
+mod clear_break;
 pub mod column_flow;
 #[cfg(test)]
 mod column_flow_tests;
@@ -62,6 +64,7 @@ mod picture_line_tests;
 mod probe;
 #[cfg(test)]
 mod probe_tests;
+pub mod review_pilcrow;
 mod row_cells;
 pub mod shade;
 pub mod shape;

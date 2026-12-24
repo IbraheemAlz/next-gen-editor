@@ -20,7 +20,7 @@ use crate::hidden_text::{Gaps, SeamSide};
 use crate::stories::StoryRef;
 use crate::text_remap::TextEdit;
 use crate::{
-    Block, BlockPath, DocumentTree, LogicalPos, PathStep, first_paragraph_in_blocks,
+    Block, BlockPath, DocumentTree, LogicalPos, PathStep, RangeTarget, first_paragraph_in_blocks,
     last_paragraph_in_blocks,
 };
 
@@ -122,6 +122,11 @@ impl BlockList {
 }
 
 impl StoryMap {
+    /// Whether the paragraph at `path` lost some of its text.
+    pub(crate) fn lost_text(&self, path: &BlockPath) -> bool {
+        self.cuts.contains_key(&path.steps)
+    }
+
     /// `edits`, the removals the resolver made in the paragraph at `path`,
     /// from its end.
     pub(crate) fn text_went(&mut self, path: &BlockPath, edits: &[TextEdit]) {
@@ -496,6 +501,36 @@ impl ResolveMap {
         let stored = |row: u32| left.map_or(row, |l| l.get(row as usize).copied().unwrap_or(row));
         let rows = (stored(rows.0), stored(rows.1));
         (path, rows)
+    }
+
+    /// What `targets`, parts of the story `at` of the document before, are in
+    /// `after`: a paragraph that went is none, and the parts of those that
+    /// run on into each other are one.
+    pub fn targets_after(
+        &self,
+        after: &DocumentTree,
+        at: &StoryRef,
+        targets: &[RangeTarget],
+    ) -> Vec<RangeTarget> {
+        let mut out: Vec<RangeTarget> = Vec::with_capacity(targets.len());
+        for t in targets {
+            let place = |offset| self.after(after, at, &LogicalPos::new(t.path.clone(), offset));
+            let start = place(0);
+            if !start.exact {
+                continue;
+            }
+            let part = RangeTarget {
+                path: start.pos.path,
+                lo: place(t.lo).pos.offset,
+                hi: place(t.hi).pos.offset,
+                mark: t.mark,
+            };
+            match out.last_mut().filter(|last| last.path == part.path) {
+                Some(last) => (last.hi, last.mark) = (part.hi, part.mark),
+                None => out.push(part),
+            }
+        }
+        out
     }
 }
 

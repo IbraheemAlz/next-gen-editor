@@ -253,7 +253,7 @@ fn toggled(s: &mut SpanStyle, i: usize) -> &mut Option<bool> {
 
 /// Half-points → points, held to Word's character size bounds.
 fn half_points(hps: u16) -> f32 {
-    (f32::from(hps) / 2.0).clamp(engine::MIN_FONT_SIZE_PT, engine::MAX_FONT_SIZE_PT)
+    engine::clamp_font_size_pt(f32::from(hps) / 2.0)
 }
 
 /// What a character stands for when it is no text (`sprmCFSpec` and the
@@ -399,9 +399,8 @@ impl CharProps {
                 }
             }
             C_CHAR_SCALE => {
-                if let Some(v) = u16_of(p) {
+                if let Some(v) = u16_of(p).and_then(|v| engine::said_char_scale(v.into())) {
                     s.advanced.scale_pct = Some(v);
-                    s.advanced = s.advanced.clamped();
                 }
             }
             C_SHD80 => self.shading = shd80(p.operand).flatten(),

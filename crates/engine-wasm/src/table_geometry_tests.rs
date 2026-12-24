@@ -295,6 +295,56 @@ fn a_large_word_is_measured_as_it_is_set() {
     }
 }
 
+/// Issue #1039 — words the table's style hides take no room in their column,
+/// like words hidden in their run, at the second paint too. The row behind a
+/// head the style hides is no head: its words show.
+#[test]
+fn a_column_keeps_no_room_for_words_its_table_style_hides() {
+    type Cell = (usize, usize);
+    /* The part that hides, its bit of `w:tblLook`, the cells it is about. */
+    type Case = (&'static str, &'static str, fn(Cell) -> bool);
+    let cases: [Case; 3] = [
+        ("firstRow", "0020", |(row, _)| row == 0),
+        ("lastRow", "0040", |(row, _)| row == 2),
+        ("firstCol", "0080", |(_, col)| col == 0),
+    ];
+    for (part, look, quiet) in cases {
+        let style = format!(
+            "<w:style w:type=\"table\" w:styleId=\"Quiet\"><w:name w:val=\"Quiet\"/>\
+             <w:tblStylePr w:type=\"{part}\"><w:rPr><w:vanish/></w:rPr></w:tblStylePr></w:style>"
+        );
+        let columns = |tbl_pr: &str, r_pr: &str| {
+            let cell = |at: Cell| {
+                let text = match at {
+                    (_, 0) if quiet(at) => "Internationalization",
+                    (_, 0) => "a",
+                    _ => "two words",
+                };
+                let r_pr = if quiet(at) { r_pr } else { "" };
+                format!("<w:tc><w:p><w:r><w:rPr>{r_pr}</w:rPr><w:t>{text}</w:t></w:r></w:p></w:tc>")
+            };
+            let rows = [0, 1, 2].map(|r| look_row("", &[cell((r, 0)), cell((r, 1))]));
+            let e = open(&table_look_docx(
+                &look_table(tbl_pr, &[], &rows),
+                &style,
+                15,
+            ));
+            let [first, second] = [0, 1].map(|_| tables(&pages_at(&e, 1.0))[0].clone());
+            assert_eq!(first.columns, second.columns, "{part} {tbl_pr}{r_pr}");
+            assert_eq!(lines(&first, 1), 1, "{part} {tbl_pr}{r_pr}");
+            first.columns
+        };
+        let shown = columns("", "");
+        let hidden = columns("", "<w:vanish/>");
+        assert!(
+            shown[0] > shown[1] && hidden[0] < hidden[1],
+            "{shown:?} {hidden:?}"
+        );
+        let by_style = format!("<w:tblStyle w:val=\"Quiet\"/><w:tblLook w:val=\"{look}\"/>");
+        assert_eq!(columns(&by_style, ""), hidden, "{part}");
+    }
+}
+
 /// Issue #924 (Word's page, probe `nge-5-breaks` B6) — a fixed table whose
 /// grid has fewer columns than its rows is laid out by its cells' widths.
 #[test]

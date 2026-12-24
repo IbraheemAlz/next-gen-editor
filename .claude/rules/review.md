@@ -1,9 +1,9 @@
 ---
 description: Review mode — the four markup views, going from change to change, what is recorded; the column with changes and comments.
 paths:
-  - "crates/engine/src/{review_view,change_steps,change_words,changed_places,recorded,section_change,para_change,revision*}*.rs"
+  - "crates/engine/src/{review_view,change_steps,change_words,changed_places,recorded,section_change,para_change,table_change,tracked,revision,joined_look,move_marks}*.rs"
   - "crates/engine-wasm/src/{review_*,change_bar*}.rs"
-  - "crates/layout/src/change_bars.rs"
+  - "crates/layout/src/{change_bars,review_pilcrow}.rs"
   - "packages/ui/src/{Markup,Change,change,TrackChanges,Review,review,Comment,comment,card,documentRows}*"
   - "crates/engine/src/comment_*.rs"
   - "ts/e2e/{markup-views,change-steps,tracked-*,review-*,comment*}.spec.ts"
@@ -22,8 +22,9 @@ paths:
   find, copy) runs whole inside the view; an edit runs on the stored document
   (`decide_on_page`). Caches ask `Engine::page_revision()`, never
   `mutation_seq` alone.
-- A view is no edit: no undo step, never in a `.docx`; PDF, print, HTML and text
-  exports follow it. Original is read-only (`ErrorKind::OriginalView`);
+- A view is no edit: no undo step, never in a `.docx`; PDF and print follow it
+  (HTML and text exports too, but never with struck text: #1102,
+  `clipboard-and-links.md`). Original is read-only (`ErrorKind::OriginalView`);
   deciding, undo and comments work there.
 - **Previous / Next go over `Change`s, not over records** (`change_steps.rs`):
   what one decision takes with it is one change, in document order, stories
@@ -38,20 +39,53 @@ paths:
   decides through `ResolveSelectedChanges.changes`. A new kind of record needs
   its token and its words. Typed over a selection, the new text stands in front
   of the struck text, as in Google Docs (Word: behind it).
-- **A change nobody recorded must not exist, in any story.** Text goes through
-  the tracked recorders, a paragraph's properties through
-  `settle_paragraph_changes`, a section's through `Engine::commit_page_setup`:
-  one record, of how it was at first, gone when it is like that again. So is the
-  look a paragraph's mark takes from the first text typed or pasted into it
-  (`mark_follows_text`) and from an Enter at the end of a line that is empty
-  (#294) or all new (#1158): a rejection leaves nothing but that mark. Backspace
-  over one's own Enter takes it back (`delete_own_mark`, #1110). What
-  cannot be recorded is refused (`refuse_untracked`) and its control closed
-  (`untrackedReason`): a drop cap, a page number's line in a header. Neither
-  yet: table, row and cell properties (#660), columns and merged cells (#488),
-  a sort and a field update (#1095).
+- **A change nobody recorded must not exist, in any story.** One record, of how
+  it was at first, gone when it is like that again. Each kind has ONE recorder:
+  text the tracked ones, a paragraph's properties `settle_paragraph_changes`, a
+  section's `Engine::commit_page_setup`, how a table, a row, a cell and the grid
+  are set `Engine::apply_table_format` (`table_change.rs`, #660), a field's code
+  and its results `tracked_fields.rs` / `tracked_toc.rs`, sorted rows
+  `tracked_sort.rs` (#1095), page numbers `tracked_page_numbers.rs` (#1054).
+- **The look of a paragraph's mark is on the record too** where the first text
+  typed or pasted gives it one (`mark_follows_text`), and where an Enter at the
+  end of a line that is empty (#294) or all new (#1158) takes it away: a
+  rejection leaves nothing but that mark. Backspace over one's own Enter takes
+  it back (`delete_own_mark`, #1110).
+- What cannot be recorded is refused (`refuse_untracked`) and its control closed
+  (`untrackedReason`): a drop cap, columns, merged and split cells (#488), the
+  code of a table of contents, a row that moves with something that exists once,
+  what a row says over its table (`<w:tblPrEx>`, #1308), a sort of paragraphs.
+- **A document protected for tracked changes takes what is recorded, nothing
+  else** (`ProtectionClass::Recorded`, #814). A command joins the class with its
+  row in `recorded_class_tests`, which proves its whole record.
+- **A new line behind an old one** ends with the old mark where nothing it could
+  join follows or a section ends there: `Paragraph::take_over_mark` (#1216). A
+  new paragraph that runs on in an old one takes nothing of its look away:
+  `settle_joined_props`, in the join (#1219).
+- **One command, one time** (`command_clock.rs`, #831): the command's row of the
+  journal says it (`recordedAt`), so a replay records at the same time and finds
+  again what a decision of the same stretch was about.
+- The hidden mark a list of contents put on a heading goes with a rejection as
+  long as no file holds it (`without_unnamed_toc_marks`); a `_Ref…` stays.
 - **What Word does not record, we do not either:** a picture's size, place and
   wrap, which header a section shows, mirrored margins, odd and even headers.
+- **Whoever comes to decide the look of a joined paragraph takes it over (#1110,
+  `engine/src/joined_look.rs`).** Struck marks stay, so what is one paragraph
+  once accepted stands on the page as several, and the first of them with text
+  that stays gives it its look (`Paragraph::concat`). Text in front of struck
+  text, both halves of an Enter and what a deletion leaves are therefore set, on
+  the record, as the paragraph is at that moment without review mode. The
+  resolver cannot do it afterwards: a heading typed over and joined later reads
+  the same and stays one. `review_random_tests` holds both ways against each
+  other after every edit.
+- **A content control (#1120, #1121):** text over a control's first words is the
+  control's, in front of what is struck there (`text_in_its_control`); a
+  decision that empties a control puts its prompt back in the same step, in
+  every story (`Engine::with_prompts_back`).
+- **A change keeps its id** while others that are alike are decided (#383,
+  `decided_revision_ids`): a click that comes late decides nothing else. The
+  marks of a move between two paragraphs go with the decision
+  (`engine/src/move_marks.rs`).
 - **One harness checks every recorded command**, `review_record_tests::check`:
   Reject All = the package before, byte for byte; Accept All = the command
   without review mode; the same after a reopen; one undo step.

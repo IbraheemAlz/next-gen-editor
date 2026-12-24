@@ -635,6 +635,58 @@ fn a_tracked_delete_into_a_table_takes_the_front_mark_by_the_untracked_rule() {
     assert!(shape(&kept).starts_with(r#""", ["#), "{}", shape(&kept));
 }
 
+/// Issue #839 — a section break BETWEEN the start and the table goes with its
+/// paragraph: accepted, the text behind it is in the following section, which
+/// takes the headers it had none of its own for, as in the untracked deletion.
+#[test]
+fn a_tracked_delete_into_a_table_takes_a_section_break_on_the_way() {
+    let mut d = doc_of(vec![
+        para("One"),
+        para("Two"),
+        para("Three"),
+        grid(&[&["a1", "a2"], &["b1", "b2"]]),
+        para("After"),
+    ]);
+    if let Some(Block::Paragraph(p)) = d.blocks.get_mut(1) {
+        let mut section = crate::SectionProps::default();
+        section.header_refs.default = Some("rId7".into());
+        section.footer_refs.default = Some("rId8".into());
+        p.section_end = Some(Box::new(section));
+    }
+    d.body_section.footer_refs.default = Some("rId9".into());
+    let ends = |d: &DocumentTree| {
+        d.blocks
+            .iter()
+            .filter(|b| {
+                b.as_paragraph()
+                    .is_some_and(|p| p.section_end.as_deref().is_some())
+            })
+            .count()
+    };
+    let refs = |d: &DocumentTree| {
+        let of = |r: &crate::HeaderFooterRefs| r.default.clone();
+        (
+            of(&d.body_section.header_refs),
+            of(&d.body_section.footer_refs),
+        )
+    };
+    for rows in [RowDelete::Clear, RowDelete::Remove] {
+        let (from, to) = (at(&[b(0)], 0), at(&[b(3), c(0, 1), b(0)], 2));
+        let t = d
+            .try_tracked_delete_range_rows(from.clone(), to.clone(), ME, DATE, rows)
+            .expect("recorded");
+        let (untracked, _) = d.delete_range_at(from, to, rows);
+        let accepted = t.doc.resolve_all_revisions(true);
+        assert_eq!(shape(&accepted), shape(&untracked), "{rows:?}");
+        assert_eq!((ends(&accepted), ends(&untracked)), (0, 0), "{rows:?}");
+        assert_eq!(refs(&accepted), refs(&untracked), "{rows:?}");
+        assert_eq!(refs(&accepted), (Some("rId7".into()), Some("rId9".into())));
+        let rejected = t.doc.resolve_all_revisions(false);
+        assert_eq!((shape(&rejected), ends(&rejected)), (shape(&d), 1));
+        assert_eq!(refs(&rejected), refs(&d));
+    }
+}
+
 /// The row snap never leaves a malformed table (`table_shape_defects`, the
 /// fuzz invariant): removing rows that start a vertical merge heals the
 /// continuation below (`Table::heal_orphan_continuations`), clearing skips
