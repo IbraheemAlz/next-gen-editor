@@ -35,7 +35,9 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
+use engine::drawing::Drawing;
 use engine::media::mint_media_key;
 use engine::numbering::NumberingDefinitions;
 use engine::text_input::{COLUMN_BREAK, LINE_BREAK, PAGE_BREAK, REPLACEMENT};
@@ -46,7 +48,7 @@ use engine::{
 };
 
 use crate::anchors::{Anchors, What};
-use crate::art::{Art, Inline, framing, text_box};
+use crate::art::{Art, Inline};
 use crate::budget::Budget;
 use crate::error::DocError;
 use crate::fields::{Closed, OpenFields, Overlays, overlays};
@@ -255,10 +257,10 @@ fn in_instruction(c: char) -> Option<char> {
 
 /// Reads the stories of one document.
 pub(crate) struct Walk<'a> {
-    src: Source<'a>,
+    pub(crate) src: Source<'a>,
     /// The engine's cascade over the imported styles, built once.
     cascade: StyleCascade<'a>,
-    budget: Budget,
+    pub(crate) budget: Budget,
     cache: Option<CharCache>,
     views: HashMap<Option<u16>, Rc<StyleView>>,
     pub(crate) report: Report,
@@ -272,7 +274,7 @@ pub(crate) struct Walk<'a> {
     /// The pictures in the line, by where they stand in the Data stream.
     inlines: HashMap<u32, Inline<'a>>,
     /// The shapes whose text is shown, by the first character of it.
-    boxes: HashSet<u32>,
+    pub(crate) boxes: HashSet<u32>,
 }
 
 impl<'a> Walk<'a> {
@@ -577,7 +579,7 @@ impl<'a> Walk<'a> {
         kind: InlineKind,
         props: &Rc<CharProps>,
     ) -> Result<(), DocError> {
-        self.placed(build, kind, None, props)
+        self.placed(build, kind, None, None, props)
     }
 
     /// Add an object that stands at `anchor`, or in the line.
@@ -585,6 +587,7 @@ impl<'a> Walk<'a> {
         &mut self,
         build: &mut ParaBuild,
         kind: InlineKind,
+        drawing: Option<Drawing>,
         anchor: Option<FloatAnchor>,
         props: &Rc<CharProps>,
     ) -> Result<(), DocError> {
@@ -594,13 +597,13 @@ impl<'a> Walk<'a> {
             kind,
             anchor: anchor.map(Box::new),
             source_xml: None,
-            drawing: None,
+            drawing: drawing.map(Arc::new),
         });
         self.put(build, OBJECT, props)
     }
 
     /// The key of `blip` among the document's pictures.
-    fn media_key(&mut self, blip: &Blip<'_>) -> Result<Option<String>, DocError> {
+    pub(crate) fn media_key(&mut self, blip: &Blip<'_>) -> Result<Option<String>, DocError> {
         let bytes = blip.bytes();
         let place = (bytes.as_ptr() as usize, bytes.len());
         if let Some(key) = self.media_keys.get(&place) {
@@ -665,39 +668,16 @@ impl<'a> Walk<'a> {
     /// The character at `cp` that anchors a shape: a picture or a text box.
     fn shape(&mut self, story: &mut Story, cp: u32, props: &Rc<CharProps>) -> Result<(), DocError> {
         let art = self.src.art;
-        let Some(found) = art.floating(cp, story.part, &mut self.budget)? else {
+        let found = art.floating(cp, story.part, &mut self.budget)?;
+        let object = match &found {
+            Some(found) => self.drawn_object(found, story.part)?,
+            None => None,
+        };
+        let (Some(found), Some((kind, drawing))) = (found, object) else {
             self.report.add(LegacyContent::Pictures, 1);
             return Ok(());
         };
-        let (width_emu, height_emu) = found.size;
-        /* Each text is shown once. The frame of a picture may have one too,
-        which nothing shows. */
-        let text = found.text.filter(|t| self.boxes.insert(t.start));
-        let kind = if let Some(blip) = found.picture {
-            self.media_key(&blip)?.map(|rel_id| InlineKind::Image {
-                rel_id,
-                width_emu,
-                height_emu,
-                media_key: None,
-                framing: framing(found.shape),
-            })
-        } else if let Some(cps) = text {
-            let body = self.box_blocks(cps)?;
-            Some(InlineKind::TextBox {
-                width_emu,
-                height_emu,
-                story: Box::new(text_box(found.shape, body)),
-            })
-        } else {
-            None
-        };
-        match kind {
-            Some(kind) => self.placed(&mut story.build, kind, Some(found.anchor), props),
-            None => {
-                self.report.add(LegacyContent::Pictures, 1);
-                Ok(())
-            }
-        }
+        self.placed(&mut story.build, kind, drawing, found.anchor, props)
     }
 
     /// The paragraph that the mark `c` at `at` ends: 0x0D ends a paragraph,

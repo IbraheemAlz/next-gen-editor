@@ -98,6 +98,7 @@ pub mod shapes {
     pub use crate::parts::shape::{Space, is_plain_box};
     pub use crate::parts::shape_color::{capped, preset_dash};
     pub use crate::parts::shape_vml::{gradient_along, gradient_around, preset_by_number};
+    pub use crate::parts::vml_path::{MAX_FORMULAS, PathSource};
 }
 
 /// Issue #213 — build a clipboard `.docx` fragment for `doc`, and — when

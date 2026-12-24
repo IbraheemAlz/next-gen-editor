@@ -61,6 +61,9 @@ mod crypt;
 #[cfg(test)]
 mod describe;
 mod dop;
+mod drawing;
+#[cfg(test)]
+mod drawing_tests;
 mod error;
 mod ffn;
 mod fib;

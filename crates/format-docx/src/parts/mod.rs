@@ -29,4 +29,4 @@ pub mod styles;
 pub mod table;
 pub mod textbox;
 pub mod theme;
-mod vml_path;
+pub(crate) mod vml_path;

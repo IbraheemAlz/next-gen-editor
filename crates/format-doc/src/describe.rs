@@ -4,6 +4,7 @@
 
 use std::fmt::{Debug, Write};
 
+use engine::drawing::{ShapeFill, ShapeGeometry};
 use engine::{
     Block, DocumentTree, InlineKind, NoteType, Paragraph, Revision, SectionProps, SpanStyle,
     StyleRun, Table,
@@ -318,7 +319,27 @@ fn paragraph(out: &mut String, depth: usize, p: &Paragraph) {
             line(out, depth + 1, "anchor", &anchor);
         }
         if let Some(drawing) = &o.drawing {
-            line(out, depth + 1, "drawing", drawing);
+            /* Neither the names of its pictures nor the bytes of its texts;
+            each reader ends the line that closes an outline in its own way. */
+            let (mut drawing, mut texts) = (drawing.clone(), Vec::new());
+            for shape in &mut drawing.shapes {
+                if let ShapeFill::Picture { key, .. } = &mut shape.fill {
+                    *key = "a picture".into();
+                }
+                if let ShapeGeometry::Custom(path) = &mut shape.geometry {
+                    *path = path.replace("Z \n", "Z\n");
+                }
+                if let Some(text) = &mut shape.text {
+                    texts.push(std::mem::take(&mut text.story));
+                }
+            }
+            line(out, depth + 1, "drawing", &drawing);
+            for mut story in texts {
+                let body = std::mem::take(&mut story.body);
+                story.dirty = false;
+                line(out, depth + 2, "text", &story);
+                blocks(out, depth + 2, &body);
+            }
         }
     }
     for f in &p.fields {
