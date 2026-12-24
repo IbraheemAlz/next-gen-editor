@@ -176,7 +176,8 @@ export function describe(zip: Uint8Array): Record<string, string[]> {
             );
             return /\sTarget="([^"]*)"/.exec(rel?.[0] ?? '')?.[1] ?? id;
         };
-        out[name] = blocks(parse(readZipEntry(zip, `word/${name}.xml`)), address);
+        const lines = blocks(parse(readZipEntry(zip, `word/${name}.xml`)), address);
+        if (lines.length > 0) out[name] = lines;
     }
     return out;
 }
@@ -265,6 +266,18 @@ export const arabic = (text: string): string =>
 /** The link of {@link wordDocx}, to `https://example.com/`. */
 export const link = (text: string): string =>
     `<w:hyperlink r:id="rIdLink">${run(text, '<w:rStyle w:val="Hyperlink"/>')}</w:hyperlink>`;
+
+/** A field that shows `result`. */
+export const field = (code: string, result: string): string =>
+    '<w:r><w:fldChar w:fldCharType="begin"/></w:r>' +
+    `<w:r><w:instrText xml:space="preserve"> ${code} </w:instrText></w:r>` +
+    `<w:r><w:fldChar w:fldCharType="separate"/></w:r>${run(result)}` +
+    '<w:r><w:fldChar w:fldCharType="end"/></w:r>';
+
+/** A form field for text that still shows its prompt. */
+export const formField = (prompt: string): string =>
+    '<w:sdt><w:sdtPr><w:alias w:val="Name"/><w:id w:val="7"/><w:showingPlcHdr/><w:text/></w:sdtPr>' +
+    `<w:sdtContent>${run(prompt, '<w:color w:val="666666"/>')}</w:sdtContent></w:sdt>`;
 
 /** A package with Word's usual styles and lists around `body`. */
 export function wordDocx(body: string): Uint8Array {
@@ -392,7 +405,9 @@ export const FOOTNOTE: Place = {
     },
     /* A note opens with its number and a space, which nobody typed. */
     lines: (all) =>
-        (all.footnotes ?? []).map((l) => l.replace(/<[^>]*>"\{number\}"(<[^>]*>)?" /, '$1"')),
+        (all.footnotes ?? []).map((l) =>
+            l.replace(/<[^>]*>"\{number\}"(?:<>)?(<[^>]+>)?" /, '$1"'),
+        ),
 };
 
 export const TEXT_BOX: Place = {
@@ -427,9 +442,9 @@ const pressTimes = async (page: Page, key: string, times: number): Promise<void>
 };
 
 /** Does `acts`, takes them back one by one with Ctrl+Z and does them again with
- *  Ctrl+Y: every stop on the way is the document as it was there, and what is
- *  typed in the end stands where it did the first time. Answers what the
- *  document says. */
+ *  Ctrl+Y: every stop on the way is the document as it was there, and in the end
+ *  the caret (or the selection) stands where one typed on the first time.
+ *  Answers what the document says. */
 export async function thereAndBack(page: Page, acts: Act[]): Promise<Record<string, string[]>> {
     const stops = [await said(page)];
     for (const act of acts) {
@@ -437,14 +452,7 @@ export async function thereAndBack(page: Page, acts: Act[]): Promise<Record<stri
         stops.push(await said(page));
         expect(stops.at(-1), `${act.what}: the document changes`).not.toEqual(stops.at(-2));
     }
-    /* A letter at the caret, and gone again. */
-    const typed = async (): Promise<Record<string, string[]>> => {
-        await page.keyboard.type('x');
-        const with_ = await said(page);
-        await page.keyboard.press('Control+z');
-        return with_;
-    };
-    const letter = await typed();
+    const at = await selected(page);
     for (let i = acts.length - 1; i >= 0; i--) {
         await pressTimes(page, 'Control+z', acts[i]!.steps ?? 1);
         expect(await said(page), `Ctrl+Z takes back: ${acts[i]!.what}`).toEqual(stops[i]);
@@ -453,9 +461,16 @@ export async function thereAndBack(page: Page, acts: Act[]): Promise<Record<stri
         await pressTimes(page, 'Control+y', acts[i]!.steps ?? 1);
         expect(await said(page), `Ctrl+Y does again: ${acts[i]!.what}`).toEqual(stops[i + 1]);
     }
-    expect(await typed(), 'the caret is where it was').toEqual(letter);
+    expect(await selected(page), 'the caret is where it was').toEqual(at);
     return stops.at(-1)!;
 }
+
+/** Where the caret or the selection is, as the engine says it. */
+const selected = (page: Page): Promise<unknown> =>
+    page.evaluate(
+        async () =>
+            (await (window as any).__dispatch({ type: 'GET_SELECTION_AS_CLIPBOARD' })).range,
+    );
 
 /** The document as it is now, saved and opened: the same one. */
 export async function reopens(page: Page): Promise<void> {
