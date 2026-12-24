@@ -381,6 +381,7 @@ fn parse_table_bytes_at(
     /* Current row + cell scratch. */
     let mut cur_row: Option<TableRow> = None;
     let mut cur_cell: Option<TableCell> = None;
+    let mut cell_told = CellWarnings::new();
     /* When we hit a `<w:p>` inside a cell, capture its source bytes the
     same way `parts::document` does; on `</w:p>` push a `Block::Paragraph`
     onto the cell with `source_xml` populated for the writer's
@@ -685,7 +686,16 @@ fn parse_table_bytes_at(
                             at: cell_block_at(&rows, &cur_row, Some(cell)),
                             at_byte: base + prev_pos,
                         };
-                        push_cell_paragraph(cell, &mut cell_env, &raw, resolver, ns, sink, place)?;
+                        push_cell_paragraph(
+                            cell,
+                            &mut cell_told,
+                            &mut cell_env,
+                            &raw,
+                            resolver,
+                            ns,
+                            sink,
+                            place,
+                        )?;
                         cell_env.note_block_end(end_pos);
                     }
                     prev_pos = end_pos;
@@ -932,7 +942,8 @@ fn parse_table_bytes_at(
                             && let Some(row) = cur_row.as_mut()
                         {
                             cell_env.finish(&mut cell.blocks);
-                            read_tocs_whole(&mut cell.blocks, resolver, ns);
+                            let told = std::mem::take(&mut cell_told);
+                            read_tocs_whole(&mut cell.blocks, told, resolver, ns);
                             if let Some(m) = cell.source_markup.as_mut()
                                 && let Some(tc_pr) = m.tc_pr.as_mut()
                             {
@@ -961,6 +972,7 @@ fn parse_table_bytes_at(
                                 };
                                 push_cell_paragraph(
                                     cell,
+                                    &mut cell_told,
                                     &mut cell_env,
                                     &raw,
                                     resolver,
@@ -1159,13 +1171,21 @@ struct CellParaPlace {
     at_byte: usize,
 }
 
+/// Issue #1147 — what the reader has to tell of the paragraphs of a cell, each
+/// with its block. It is told at the end of the cell, for a paragraph may be
+/// read once more ([`read_tocs_whole`]), and the last reading is the one that
+/// counts.
+type CellWarnings = Vec<(usize, DocxWarning)>;
+
 /// Parse the cell paragraph `raw` and append it to `cell` (out of line, like
 /// [`push_nested_table`]: the paragraph temporaries stay off the walk's
 /// recursive frame — one per nesting level, on a debug build's bounded test
 /// stack). A refusal (issue #564) goes up; the cell is left as it was.
 #[inline(never)]
+#[allow(clippy::too_many_arguments)]
 fn push_cell_paragraph(
     cell: &mut TableCell,
+    told: &mut CellWarnings,
     cell_env: &mut BlockEnvelopes,
     raw: &[u8],
     resolver: &crate::style_resolver::StyleResolver<'_>,
@@ -1173,7 +1193,12 @@ fn push_cell_paragraph(
     sink: &mut CommentSink,
     place: CellParaPlace,
 ) -> Result<(), DocxError> {
-    let mut p = parse_cell_paragraph(raw, resolver, ns, sink, place)?;
+    let mut found = Vec::new();
+    let mut p = crate::error::collect_read_warnings(&mut found, |_| {
+        parse_cell_paragraph(raw, resolver, ns, sink, place)
+    })?;
+    let here = cell.blocks.len();
+    told.extend(found.into_iter().map(|w| (here, w)));
     p.body_xml = cell_env.take_before();
     cell.blocks.push(Block::Paragraph(p));
     Ok(())
@@ -1294,28 +1319,40 @@ fn parse_cell_paragraph(
 /// Issue #1147 — the tables of contents among the blocks of a cell. Each of
 /// its paragraphs is read by itself, so one whose result runs over several of
 /// them has left its ends among their markup. Those paragraphs are read once
-/// more, together, as the body reads its own.
+/// more, together, as the body reads its own. `told`: what the first reading
+/// has to tell.
 #[inline(never)]
 fn read_tocs_whole(
     blocks: &mut [Block],
+    mut told: CellWarnings,
     resolver: &crate::style_resolver::StyleResolver<'_>,
     ns: &NamespaceScope,
 ) {
     for (first, last) in engine::tocs_in_markup(blocks) {
-        read_together(&mut blocks[first..=last], resolver, ns);
+        let mut found = Vec::new();
+        let whole = crate::error::collect_read_warnings(&mut found, |_| {
+            read_together(&mut blocks[first..=last], resolver, ns)
+        });
+        if whole {
+            told.retain(|(at, _)| !(first..=last).contains(at));
+            told.extend(found.into_iter().map(|w| (first, w)));
+        }
+    }
+    for (_, w) in told {
+        crate::error::warn(w);
     }
 }
 
 /// The paragraphs `blocks` of a cell as the body would have read them. They
-/// stay as they are when that makes no table of contents of them.
+/// stay as they are (`false`) when that makes no table of contents of them.
 fn read_together(
     blocks: &mut [Block],
     resolver: &crate::style_resolver::StyleResolver<'_>,
     ns: &NamespaceScope,
-) {
+) -> bool {
     let source = |block: &Block| block.as_paragraph()?.source_xml.clone();
     let Some(sources) = blocks.iter().map(source).collect::<Option<Vec<_>>>() else {
-        return;
+        return false;
     };
     let parsed = crate::parts::document::parse_document_xml_with_events(
         &reroot_in_body(&sources.concat(), ns),
@@ -1324,7 +1361,7 @@ fn read_together(
         engine::PageGeometry::default(),
     );
     let Ok((tree, _)) = parsed else {
-        return;
+        return false;
     };
     let read: Vec<&engine::Paragraph> = tree.blocks.iter().map_while(Block::as_paragraph).collect();
     let is_toc =
@@ -1337,7 +1374,7 @@ fn read_together(
         && read[0].fields.iter().any(is_toc)
         && blocks.iter().zip(&read).all(same);
     if !whole {
-        return;
+        return false;
     }
     for (old, new) in blocks.iter_mut().zip(read) {
         if let Block::Paragraph(old) = old {
@@ -1348,6 +1385,7 @@ fn read_together(
             };
         }
     }
+    true
 }
 
 /// Push a nested table onto `cell` (out of line, issue #284: the

@@ -2,6 +2,7 @@
 //! ends in a later paragraph of the cell, as Word writes it.
 
 use super::*;
+use crate::error::DocxWarning;
 use engine::{Block, PathStep};
 
 const HOME: [PathStep; 2] = [PathStep::Block(0), PathStep::Cell { row: 0, col: 0 }];
@@ -159,6 +160,26 @@ fn a_letter_in_the_cell_is_all_that_changes() {
         assert_eq!(saved_xml, xml.replacen("Old", "OXld", 1), "{what}");
         assert!(again.toc_regions()[0].closed, "{what}");
     }
+}
+
+/// Who opens such a file is told of nothing: no mark of the list was ignored.
+/// What is wrong beside it or in it is said, once.
+#[test]
+fn a_list_that_is_read_whole_is_nothing_to_tell() {
+    let told = |cell: &str| open(&table(&[cell])).1.warnings;
+    for (what, cell, _) in cells() {
+        assert_eq!(told(&cell), [], "{what}");
+    }
+    let end = p(&[&mark("end")]);
+    let list = entry(&begin(), "Old") + &end;
+    let stray = DocxWarning::StrayFieldChar { kind: "end".into() };
+    assert_eq!(told(&(list.clone() + &end)), [stray.clone()]);
+    assert_eq!(told(&(end.clone() + &list)), [stray.clone()]);
+    let inside = entry(&begin(), "Old") + &p(&[&mark("end"), &mark("end")]);
+    assert_eq!(told(&inside), [stray]);
+    let odd = list.replacen("<w:p>", r#"<w:p><w:pPr><w:ind w:left="wide"/></w:pPr>"#, 1);
+    let found = told(&odd);
+    assert_eq!(found.len(), 1, "{found:?}");
 }
 
 /// A list begins in the paragraph another one ends in, and one stands in a
