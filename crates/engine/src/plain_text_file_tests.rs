@@ -2,7 +2,7 @@
 
 use crate::{
     Block, DocumentTree, InlineKind, InlineObject, NoteAnchor, NoteKind, NoteStory, NoteType,
-    Paragraph, SpanStyle, TextBoxStory,
+    Paragraph, SpanStyle, Table, TableCell, TableRow, TextBoxStory,
 };
 
 const OBJECT: char = '\u{fffc}';
@@ -176,5 +176,37 @@ fn the_text_of_a_box_has_lines_of_its_own_and_a_picture_none() {
     assert_eq!(
         d.to_plain_text_file(),
         "Before and after\nIn the box\nline two\nIn the box\nline two\nThe logo."
+    );
+}
+
+/// Issue #131 - a cell of a table refers to a note like any other text.
+#[test]
+fn the_notes_of_a_table_stand_among_the_others() {
+    let refers = |text: &str, id| paragraph(text, vec![reference(NoteKind::Footnote, id, false)]);
+    let cell = |p| TableCell {
+        blocks: vec![Block::Paragraph(p)],
+        ..TableCell::default()
+    };
+    let row = TableRow {
+        cells: vec![
+            cell(refers("cell\u{fffc}", 2)),
+            cell(paragraph("plain", vec![])),
+        ],
+        ..TableRow::default()
+    };
+    let mut d = doc(vec![refers("before\u{fffc}", 1)]);
+    d.blocks.push_back(Block::Table(Table {
+        rows: vec![row],
+        ..Table::default()
+    }));
+    d.blocks
+        .push_back(Block::Paragraph(refers("after\u{fffc}", 3)));
+    for (id, text) in [(1, "one"), (2, "two"), (3, "three")] {
+        let kind = NoteKind::Footnote;
+        d = with_note(d, NoteAnchor { kind, id }, vec![paragraph(text, vec![])]);
+    }
+    assert_eq!(
+        d.to_plain_text_file(),
+        "before[1]\ncell[2]\tplain\nafter[3]\n\n[1] one\n[2] two\n[3] three"
     );
 }
