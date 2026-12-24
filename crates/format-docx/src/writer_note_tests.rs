@@ -615,6 +615,49 @@ fn notes_that_change_places_keep_what_they_show() {
     }
 }
 
+/// Issue #1237 — the file a picture showed before another one took its place
+/// goes into neither part.
+#[test]
+fn a_converted_note_leaves_a_replaced_file_behind() {
+    for kind in KINDS {
+        let mut doc = read(&zipped(&secret_docx(kind, "", &[])));
+        let stories = match kind {
+            NoteKind::Footnote => &mut doc.footnote_stories,
+            NoteKind::Endnote => &mut doc.endnote_stories,
+        };
+        let body = &mut stories.get_mut(&2).expect("the note").body;
+        let alone = DocumentTree {
+            blocks: body.iter().cloned().collect(),
+            ..Default::default()
+        };
+        let place = engine::BlockPath::top(0);
+        let note = alone.paragraph_at_path(&place).expect("its text");
+        let picture = note.inline_objects.iter().find(|o| o.is_picture());
+        let new = engine::NewPicture {
+            blob: engine::ImageBlob {
+                content_type: "image/png".into(),
+                data: b"other".to_vec().into(),
+            },
+            natural_emu: (9, 9),
+            page_height_emu: None,
+        };
+        let alone = alone.try_replace_picture_at(&place, picture.expect("it").at, new);
+        let alone = alone.expect("replaced");
+        *body = alone.blocks.iter().cloned().collect();
+        for (key, blob) in alone.media.iter() {
+            doc.media.insert(key.clone(), blob.clone());
+        }
+
+        let saved = save(&converted(&doc, &[(kind, 2)]));
+        let left = parts(&saved);
+        assert!(!left.contains_key(PICTURE), "{kind:?}: {:?}", left.keys());
+        let again = read(&saved);
+        let shown = shows(&again, kind.other(), "secret");
+        assert_eq!(again.media[&shown[0]].data, b"other".to_vec());
+        assert_eq!(shown[1..], SECRET_SHOWN[1..]);
+    }
+}
+
 /// A document made here has a part for its converted note alone, with the
 /// styles of its kind.
 #[test]

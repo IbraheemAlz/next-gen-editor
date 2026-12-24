@@ -17,6 +17,7 @@ use crate::opc::archive::DocxArchive;
 use crate::opc::part_names::{PartNames, rels_entry_name};
 use crate::opc::relationships::{Relationship, TargetMode};
 use crate::opc::rows::{EMPTY_RELS_XML, NewRel, add_relationships};
+use crate::schema::picture_swap::naming_its_file;
 use engine::{
     Block, BodyFragment, BodyPassthrough, DocumentTree, InlineKind, MarkerRole, NoteAnchor,
     NoteKind,
@@ -240,6 +241,10 @@ fn each_markup(blocks: &mut [Block], f: &mut dyn FnMut(&mut [u8])) {
                     }
                 }
                 for object in &mut p.inline_objects {
+                    /* Issue #1237 - never the file another one replaced. */
+                    if let Some(named) = naming_its_file(object) {
+                        *object = named;
+                    }
                     if let Some(xml) = &mut object.source_xml {
                         f(xml);
                     }
