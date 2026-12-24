@@ -74,19 +74,27 @@ fn the_marks_of_a_move_go_with_the_decision() {
             assert_eq!(main_part(&mut e), before);
         }
         /* One of the two: the other one keeps its marks. */
-        decide_the_first(&mut e, true);
+        let records = records_of(&e, "move1");
+        assert_eq!(records.len(), 4, "a line and its mark, twice");
+        decide(&mut e, records[0], true);
         let after = main_part(&mut e);
         assert!(!after.contains("move1"), "{after}");
         assert_eq!(after.matches("RangeStart").count(), 2, "{after}");
         assert_eq!(after.matches("RangeEnd").count(), 2, "{after}");
+        assert_eq!(after.matches("<w:move").count(), 8, "{after}");
     }
 }
 
-/// Accept or reject one half of the move "move1".
-fn decide_the_first(e: &mut Engine, accept: bool) {
+/// The records of the move `name`: the text of its lines and their marks, at
+/// both places.
+fn records_of(e: &Engine, name: &str) -> Vec<u32> {
     let entries = e.undo.stored().revision_entries();
-    let of_first = |r: &&engine::RevisionEntry| r.revision.move_name.as_deref() == Some("move1");
-    let id = entries.iter().find(of_first).expect("the first move").id;
+    let of_it = |r: &&engine::RevisionEntry| r.revision.move_name.as_deref() == Some(name);
+    entries.iter().filter(of_it).map(|r| r.id).collect()
+}
+
+/// Accept or reject the record `id`.
+fn decide(e: &mut Engine, id: u32, accept: bool) {
     let (block, start, end, revision_id) = (0, 0, 0, Some(id));
     done(apply(
         e,
@@ -107,9 +115,16 @@ fn decide_the_first(e: &mut Engine, accept: bool) {
     ));
 }
 
-/// Issue #1312 — the marks of a move stand between the paragraphs of a cell,
-/// between its rows, in front of the table or in a paragraph of the cell: its
-/// two halves are one change wherever they are.
+/// `table` with `open` in front of its first cell and `close` behind it.
+fn beside_the_cell(table: &str, open: &str, close: &str) -> String {
+    let table = table.replacen("<w:tc>", &format!("{open}<w:tc>"), 1);
+    table.replacen("</w:tc>", &format!("</w:tc>{close}"), 1)
+}
+
+/// Issue #1312 — the marks of a move stand between the paragraphs of the text
+/// or of a cell, between the rows of a table, in front of it or in a
+/// paragraph: its two halves are one change wherever they are, a line and its
+/// mark together. Whichever of the records is decided, the whole move is.
 #[test]
 fn both_halves_of_a_move_are_decided_together_in_a_table_too() {
     let half = |way: &str, id: u32| {
@@ -136,8 +151,19 @@ fn both_halves_of_a_move_are_decided_together_in_a_table_too() {
     };
     let ([a, from, b], [c, to, d]) = (half("From", 10), half("To", 30));
     let plain = p("plain");
-    let first = |at: &str| to.replacen("</w:pPr>", &format!("</w:pPr>{at}"), 1);
+    /* `mark` in front of the text of `line`. */
+    let first = |mark: &str, line: &str| {
+        let at = ["</w:pPr>", "<w:p>"].into_iter().find(|t| line.contains(t));
+        let at = at.expect("a line");
+        line.replacen(at, &format!("{at}{mark}"), 1)
+    };
+    /* Word's way: opened in the first line, closed in the one behind it. */
+    let [words_from, words_to] = [(&a, &from, &b), (&c, &to, &d)]
+        .map(|(open, line, close)| first(open, line) + &first(close, &plain));
     let bodies = [
+        format!("{words_from}{words_to}"),
+        table(&format!("@{words_from}{words_to}")),
+        table(&format!("@{words_to}#@{plain}{words_from}")),
         /* From the text into a cell. */
         format!("{a}{from}{b}{}", table(&format!("@{c}{to}{d}"))),
         /* The marks between the rows, and around the table. */
@@ -147,25 +173,38 @@ fn both_halves_of_a_move_are_decided_together_in_a_table_too() {
             table(&format!("@{from}")),
             table(&format!("@{to}"))
         ),
+        /* Between the cells of a row. */
+        beside_the_cell(&table(&format!("@{from}")), &a, &b)
+            + &beside_the_cell(&table(&format!("@{to}")), &c, &d),
         /* Opened in one paragraph, closed behind it. */
-        table(&format!("@{a}{from}{b}#@{}{d}", first(&c))),
+        table(&format!("@{a}{from}{b}#@{}{d}", first(&c, &to))),
     ];
     for body in bodies {
         let mut e = open(&docx_with_styles(&body, ""));
         let before = main_part(&mut e);
+        let halves = e.undo.stored().changes();
+        assert_eq!(halves.len(), 2, "one card each: {halves:?}");
+        let records = records_of(&e, "move1");
+        assert_eq!(records.len(), 4, "a line and its mark, twice: {body}");
         for accept in [true, false] {
-            decide_the_first(&mut e, accept);
-            let after = main_part(&mut e);
-            assert_eq!(
-                after.matches(">first<").count(),
-                1,
-                "accept {accept}: {after}"
-            );
-            /* The marks of the move go; a paragraph mark that cannot go, in
-            front of a table or at the end of a cell, keeps its own record. */
-            assert!(!after.contains("Range"), "accept {accept}: {after}");
+            done(apply(
+                &mut e,
+                match accept {
+                    true => Command::AcceptAllRevisions,
+                    false => Command::RejectAllRevisions,
+                },
+            ));
+            let whole = main_part(&mut e);
+            assert_eq!(whole.matches(">first<").count(), 1, "{whole}");
+            assert!(!whole.contains("<w:move"), "accept {accept}: {whole}");
             done(apply(&mut e, Command::Undo));
-            assert_eq!(main_part(&mut e), before);
+            for (k, id) in records.iter().enumerate() {
+                decide(&mut e, *id, accept);
+                let after = main_part(&mut e);
+                assert_eq!(after, whole, "accept {accept}, record {k} of {body}");
+                done(apply(&mut e, Command::Undo));
+                assert_eq!(main_part(&mut e), before);
+            }
         }
     }
 }

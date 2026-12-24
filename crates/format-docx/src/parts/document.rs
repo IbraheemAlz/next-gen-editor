@@ -964,9 +964,14 @@ impl MoveRanges {
         }
     }
 
-    /// The name of the move a `<w:moveFrom>` (`from`) or `<w:moveTo>` here is
-    /// part of: that of the innermost open range of its side.
-    fn name(&self, from: bool) -> Option<String> {
+    /// The name of the move a change of `kind` here is part of: that of the
+    /// innermost open range of its side.
+    fn name(&self, kind: engine::RevisionKind) -> Option<String> {
+        let from = match kind {
+            engine::RevisionKind::MoveFrom => true,
+            engine::RevisionKind::MoveTo => false,
+            _ => return None,
+        };
         let innermost = self.0.iter().rev().find(|r| r.from == from);
         innermost.and_then(|r| r.name.clone())
     }
@@ -3021,12 +3026,7 @@ fn walk_document_xml(
                         }
                         /* Issue #247 — a move wrapper names its move by
                         the innermost open range of its side. */
-                        let move_name = match kind {
-                            engine::RevisionKind::MoveFrom | engine::RevisionKind::MoveTo => {
-                                moves.name(kind == engine::RevisionKind::MoveFrom)
-                            }
-                            _ => None,
-                        };
+                        let move_name = moves.name(kind);
                         revision_stack.push(RevisionOpen {
                             kind,
                             author: attr_val(&e, b"w:author").unwrap_or_default(),
@@ -4469,6 +4469,12 @@ fn walk_document_xml(
                             &style_id_for_paragraph,
                             direct_list_item,
                         );
+                        /* Issue #1312 — the mark stands at the end of its
+                        line and went with it, in the range that is open there
+                        (Word opens one behind the `<w:pPr>`). */
+                        for mark in &mut para_mark_revisions {
+                            mark.move_name = moves.name(mark.kind);
+                        }
                         /* Issues #262 / #303 — the recorded pPr bytes carry
                         the mark revisions: verified against them on write. */
                         if let Some(sp) = source_markup.as_deref_mut().and_then(|m| m.ppr.as_mut())
