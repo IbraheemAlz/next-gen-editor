@@ -339,8 +339,9 @@ fn a_break_is_recorded_in_review_mode() {
     assert_eq!(saved_xml(&mut e), original);
 }
 
-/// A break in a table cell does nothing on Word's page (issue #256): none is
-/// put there, and nothing else happens. Without a caret there is no place.
+/// A page break in a table cell does nothing on Word's page (issue #256): none
+/// is put there, and nothing else happens (the column break's key splits the
+/// table, `split_table_tests`). Without a caret there is no place.
 #[test]
 fn a_cell_and_a_missing_caret_refuse_a_break() {
     let mut e = engine(&["intro"]);
@@ -348,16 +349,11 @@ fn a_cell_and_a_missing_caret_refuse_a_break() {
     let before = saved_xml(&mut e);
     let depth = e.undo.depth();
     assert_eq!(caret(&e).path.steps.len(), 3, "the caret is in the cell");
-    for cmd in [
-        Command::InsertPageBreak { at: None },
-        Command::InsertColumnBreak,
-    ] {
-        let evt = apply(&mut e, cmd);
-        let Event::Error { kind, .. } = &evt else {
-            panic!("{evt:?}");
-        };
-        assert_eq!(*kind, Some(bridge::ErrorKind::InTableCell));
-    }
+    let evt = apply(&mut e, Command::InsertPageBreak { at: None });
+    let Event::Error { kind, .. } = &evt else {
+        panic!("{evt:?}");
+    };
+    assert_eq!(*kind, Some(bridge::ErrorKind::InTableCell));
     assert_eq!(e.undo.depth(), depth);
     assert_eq!(saved_xml(&mut e), before);
 

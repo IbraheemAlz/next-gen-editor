@@ -40,6 +40,7 @@ export {
 } from './createEditorCommands';
 export type {
     CaptionOptions,
+    CellSplit,
     ColumnOptions,
     EditorCommands,
     PageSetupPatch,

@@ -45,6 +45,21 @@ fn paths(page: &layout::PageBox) -> Vec<([f32; 4], [u8; 4])> {
         .collect()
 }
 
+/// The box of every horizontal line on the first page, in points. It covers
+/// whole pixels (#1372): ten to a point say where it is.
+fn bars(e: &Engine) -> Vec<[f32; 4]> {
+    let (pages, ..) = e.build_pages(10.0, false, None).expect("layout");
+    let scene = render::scene::build_document_scene(&pages[..1], 0.0);
+    let bars = scene.cmds.iter().filter_map(|c| match c {
+        /* What is higher is the colour of the page. */
+        DisplayCmd::FillRect { rect, .. } if rect.height() < 200.0 => {
+            Some([rect.x0, rect.y0, rect.x1, rect.y1].map(|v| v as f32 / 10.0))
+        }
+        _ => None,
+    });
+    bars.collect()
+}
+
 fn near(a: f32, b: f32, by: f32) -> bool {
     (a - b).abs() <= by
 }
@@ -142,7 +157,7 @@ fn a_watermark_takes_no_room() {
 fn a_line_is_as_wide_as_word_draws_it() {
     let e = open();
     let page = &pages(&e)[0];
-    let bars = &paths(page)[1..];
+    let bars = bars(&e);
     let want = [
         (LEFT, WIDTH, 1.5),
         (LEFT + WIDTH / 4.0, WIDTH / 2.0, 3.0),
@@ -151,7 +166,7 @@ fn a_line_is_as_wide_as_word_draws_it() {
         (LEFT, WIDTH, 1.5),
     ];
     assert_eq!(bars.len(), want.len());
-    for (([x0, y0, x1, y1], _), (x, w, h)) in bars.iter().zip(want) {
+    for ([x0, y0, x1, y1], (x, w, h)) in bars.iter().zip(want) {
         assert!(near(*x0, x, 0.1), "x {x0} {x}");
         assert!(near(x1 - x0, w, 0.2), "width {} {w}", x1 - x0);
         assert!(near(y1 - y0, h, 0.01), "height {} {h}", y1 - y0);
@@ -188,8 +203,8 @@ fn a_line_keeps_to_the_indents_of_its_paragraph() {
     let mut doc = engine::DocumentTree::new();
     doc.blocks = vec![engine::Block::Paragraph(p)].into();
     let e = crate::tests::test_engine_with_doc(doc);
-    let bars = paths(&pages(&e)[0]);
-    let [([x0, _, x1, _], _)] = bars[..] else {
+    let bars = bars(&e);
+    let [[x0, _, x1, _]] = bars[..] else {
         panic!("one bar: {bars:?}");
     };
     assert!(near(x1 - x0, (WIDTH - 72.0) / 2.0, 0.2), "{x0} {x1}");

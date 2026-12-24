@@ -3,7 +3,7 @@
 //! mode and in a replay after a crash.
 
 use super::*;
-use crate::review_record_tests::{caret, check, done, letter, open, p, parts, save, track};
+use crate::review_record_tests::{Parts, caret, check, done, letter, open, p, parts, save, track};
 use crate::story_tab_tests::apply;
 use bridge::{ErrorKind, HeaderFooterArea, StyleKind};
 
@@ -450,6 +450,28 @@ fn delete(style_id: &str) -> Command {
     }
 }
 
+/// The file without the style `id`, deleted last: no part names it, it opens as
+/// it was saved, and Undo gives the parts of `before` back.
+#[track_caller]
+fn gone_from_the_file(e: &mut Engine, id: &str, before: &Parts) -> Parts {
+    let saved = save(e);
+    let written = parts(&saved);
+    for part in ["word/document.xml", "word/styles.xml"] {
+        let named = format!("\"{id}\"");
+        assert!(before[part].contains(&named), "{}", before[part]);
+        assert!(!written[part].contains(&named), "{}", written[part]);
+    }
+    let mut again = open(&saved);
+    assert_eq!(shape(&again), shape(e));
+    assert_eq!(parts(&save(&mut again)), written);
+
+    apply(e, Command::Undo);
+    assert_eq!(&parts(&save(e)), before);
+    apply(e, Command::Redo);
+    assert_eq!(parts(&save(e)), written);
+    written
+}
+
 #[test]
 fn a_deleted_style_is_in_no_part_of_the_file_and_undo_brings_it_back() {
     let mut e = open(&family());
@@ -462,26 +484,16 @@ fn a_deleted_style_is_in_no_part_of_the_file_and_undo_brings_it_back() {
     assert_eq!(ids, [Some("Heading1"), Some("B"), Some("C"), None]);
     assert!(!gallery(&mut e).0.contains(&"A".to_owned()));
 
-    let saved = save(&mut e);
-    let written = parts(&saved);
-    for part in ["word/document.xml", "word/styles.xml"] {
-        assert!(!written[part].contains("\"A\""), "{}", written[part]);
-    }
+    let written = gone_from_the_file(&mut e, "A", &before);
     for kept in [
         "<w:name w:val=\"B\"/><w:basedOn w:val=\"Heading1\"/>",
         "<w:name w:val=\"C\"/><w:next w:val=\"Heading1\"/>",
     ] {
         assert!(written["word/styles.xml"].contains(kept), "{written:?}");
     }
-    let mut again = open(&saved);
-    assert_eq!(shape(&again), shape(&e));
-    assert_eq!(parts(&save(&mut again)), written);
-
     apply(&mut e, Command::Undo);
     assert_eq!(e.undo.current_step(), steps, "one step");
-    assert_eq!(parts(&save(&mut e)), before);
     apply(&mut e, Command::Redo);
-    assert_eq!(parts(&save(&mut e)), written);
     let refused = [
         ("Heading1", ErrorKind::InvalidArgument),
         ("A", ErrorKind::NoSuchTarget),
@@ -489,6 +501,52 @@ fn a_deleted_style_is_in_no_part_of_the_file_and_undo_brings_it_back() {
     for (id, why) in refused {
         assert_eq!(kind_of(apply(&mut e, delete(id))), Some(why), "{id}");
     }
+}
+
+/// The same of a style of characters: text in it, and a text and a paragraph
+/// mark whose recorded changes say that they were in it.
+#[test]
+fn a_deleted_character_style_is_in_no_part_of_the_file_either() {
+    let style = |id: &str, more: &str| {
+        format!(
+            "<w:style w:type=\"character\" w:customStyle=\"1\" w:styleId=\"{id}\">\
+             <w:name w:val=\"{id}\"/>{more}</w:style>"
+        )
+    };
+    let styles = style("Quiet", "<w:rPr><w:i/></w:rPr>")
+        + &style("Loud", "<w:basedOn w:val=\"Quiet\"/><w:rPr><w:b/></w:rPr>");
+    let named = |id: &str| format!("<w:rStyle w:val=\"{id}\"/>");
+    let was = |change: u32, id: &str| {
+        format!(
+            "<w:rPrChange w:id=\"{change}\" w:author=\"x\" w:date=\"2026-12-24T09:00:00Z\">\
+             <w:rPr>{}<w:noProof/></w:rPr></w:rPrChange>",
+            named(id)
+        )
+    };
+    let red = "<w:color w:val=\"FF0000\"/>";
+    let run = |rpr: &str| format!("<w:r><w:rPr>{rpr}</w:rPr><w:t>text</w:t></w:r>");
+    let body = format!(
+        "<w:p>{}</w:p><w:p>{}{}</w:p><w:p><w:pPr><w:rPr>{red}{}</w:rPr></w:pPr></w:p>",
+        run(&named("Loud")),
+        run(&(red.to_owned() + &was(5, "Loud"))),
+        run(&(red.to_owned() + &was(6, "Quiet"))),
+        was(7, "Loud"),
+    );
+    let file = format_docx::test_fixtures::package_with_styles(&body, "", &styles);
+    let mut e = open(&file);
+    let before = parts(&save(&mut e));
+    done(apply(&mut e, delete("Loud")));
+    let written = gone_from_the_file(&mut e, "Loud", &before);
+    /* The rest of the records is what it was. */
+    let document = &written["word/document.xml"];
+    for change in [5, 6, 7] {
+        assert!(document.contains(&was(change, "Quiet")), "{document}");
+    }
+    done(apply(&mut e, Command::RejectAllRevisions));
+    let text = paragraph(&e, 1);
+    let in_quiet = |run: &engine::StyleRun| run.style.char_style.as_deref() == Some("Quiet");
+    assert!(text.spans.iter().any(in_quiet), "{text:?}");
+    assert!(text.spans.iter().all(in_quiet), "{text:?}");
 }
 
 #[test]

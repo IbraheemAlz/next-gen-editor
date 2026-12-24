@@ -11,8 +11,8 @@ use super::*;
 use crate::story_tab_tests::apply;
 use format_docx::test_fixtures as fixtures;
 
-/// Every paragraph: its text and what stands in bold, how it is set and its
-/// list marker.
+/// Every paragraph: its text and what stands in bold, the breaks that go below
+/// the objects beside them, how it is set and its list marker.
 fn seen(doc: &DocumentTree) -> Vec<String> {
     let paragraph = |i: usize| -> Option<String> {
         let para = doc.nth_paragraph(i as u32)?;
@@ -31,10 +31,12 @@ fn seen(doc: &DocumentTree) -> Vec<String> {
             })
             .collect();
         Some(format!(
-            "{:?} {bold} {:?} {:?} {:?} {:?}",
+            "{:?} {bold} {:?} {:?} {:?} {:?} {:?} {:?}",
             para.text,
+            para.clearing_breaks(),
             para.props.alignment,
             para.props.indent,
+            para.props.spacing,
             para.props.direction,
             para.resolved_marker,
         ))
@@ -63,7 +65,7 @@ fn place(rng: &mut Rng, doc: &DocumentTree, block: usize) -> BridgeLogicalPos {
 fn command(rng: &mut Rng) -> Command {
     use bridge::Alignment as A;
     let delete = |forward, by_word| Command::DeleteAtCaret { forward, by_word };
-    match rng.below(14) {
+    match rng.below(16) {
         0..=3 => Command::InsertText {
             at: None,
             text: rng
@@ -92,12 +94,25 @@ fn command(rng: &mut Rng) -> Command {
             range: None,
             kind: bridge::ListKind::Bullet,
         },
+        13 => Command::InsertTextWrappingBreak,
+        14 => Command::SetParagraphProperties {
+            range: None,
+            patch: bridge::ParagraphPropertiesPatch {
+                set: bridge::ParagraphValues {
+                    first_line_pt: Some(*rng.pick(&[-18.0, 0.0, 18.0])),
+                    before_pt: Some(*rng.pick(&[0.0, 6.0])),
+                    ..Default::default()
+                },
+                from_style: Vec::new(),
+            },
+        },
         _ => Command::PastePlain {
             text: "pasted\nlines".into(),
         },
     }
 }
 
+/// `SEEDS=3000` tries that many, after a change to what records.
 #[test]
 fn any_edits_can_be_taken_back_or_kept() {
     let body = [
@@ -110,7 +125,8 @@ fn any_edits_can_be_taken_back_or_kept() {
     ];
     let source = fixtures::settings_docx(&body.concat(), A4, "", "");
     let before = parts(&save(&mut open(&source)));
-    for seed in 0..100 {
+    let seeds = std::env::var("SEEDS").ok().and_then(|n| n.parse().ok());
+    for seed in 0..seeds.unwrap_or(100) {
         let mut rng = Rng::new(seed + 1);
         let mut plain = open(&source);
         let mut e = open(&source);

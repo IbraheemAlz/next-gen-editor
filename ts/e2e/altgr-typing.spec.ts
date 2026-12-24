@@ -177,13 +177,16 @@ test('Ctrl+Alt with a letter that has no AltGr character is no Ctrl shortcut', a
 
 test('an AltGr character on a shortcut key is typed (AltGr+Space on BÉPO)', async ({ page }) => {
     /* French BÉPO: AltGr+Space is `_`. Ctrl+Space clears the character
-       formatting, Ctrl+Alt+C copies it (issues #847 / #848): not here. */
+       formatting, Ctrl+Alt+C copies it (issues #847 / #848): not here. Nor do
+       a Czech `[` and `Đ` make a footnote and an endnote (issue #1380). */
     await openWithText(page);
     await burst(page, [
         { key: 'b', code: 'KeyB', ctrl: true },
         { key: '_', code: 'Space', altGraph: true, ctrl: true, alt: true, types: '_' },
         { key: 'ć', code: 'KeyC', ctrl: true, alt: true, types: 'ć' },
+        { key: '[', code: 'KeyF', ctrl: true, alt: true, types: '[' },
+        { key: 'Đ', code: 'KeyD', ctrl: true, alt: true, types: 'Đ' },
     ]);
     expect((await seen(page)).bold).toBe(true);
-    expect(await documentText(page)).toBe('base _ć');
+    expect(await documentText(page)).toBe('base _ć[Đ');
 });

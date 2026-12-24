@@ -263,6 +263,14 @@ fn an_indent_step_in_a_list_is_a_level() {
         Some(before)
     );
 
+    /* Asked for the item alone, the list stays where it is. */
+    let alone = d
+        .try_step_items(pos(0, 1), pos(0, 1), true)
+        .expect("demoted");
+    let levels = [0, 1].map(|i| para(&alone, i).list_item.map(|i| i.ilvl));
+    assert_eq!(levels, [Some(1), Some(0)]);
+    assert_eq!(alone.numbering, d.numbering);
+
     /* A plain paragraph in the same range takes the indent. */
     let mixed = d
         .try_step_indent(pos(1, 0), pos(2, 1), true)

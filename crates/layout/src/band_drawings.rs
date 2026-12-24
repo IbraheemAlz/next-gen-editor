@@ -108,7 +108,7 @@ fn is_filled(f: &FloatBox) -> bool {
         || f.drawing.as_ref().is_none_or(|d| {
             d.items.iter().any(|item| match item {
                 DrawingItem::Path(path) => path.fill.is_some(),
-                DrawingItem::Image(_) | DrawingItem::Text(_) => true,
+                DrawingItem::Image(_) | DrawingItem::Text(_) | DrawingItem::Rule(..) => true,
                 DrawingItem::Clip(_)
                 | DrawingItem::ClipPath(_)
                 | DrawingItem::Unclip
