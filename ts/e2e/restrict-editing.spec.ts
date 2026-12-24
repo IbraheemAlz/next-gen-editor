@@ -57,6 +57,12 @@ async function askToStop(page: Page): Promise<void> {
     await expect(box(page).getByLabel('Password')).toBeFocused();
 }
 
+/** `text` and Enter, up to the answer: a hash takes as long as it takes. */
+async function tryPassword(page: Page, text: string): Promise<void> {
+    await page.keyboard.type(text);
+    await replyTo(page, ['STOP_PROTECTION'], () => page.keyboard.press('Enter'));
+}
+
 /** Every row of this tab's journal, as text. */
 async function journal(page: Page): Promise<string> {
     await eventLog(page);
@@ -116,12 +122,10 @@ test('a document is protected here with a password, and the password ends it', a
 
     await askToStop(page);
     await expect(box(page).getByRole('alert')).toBeEmpty();
-    await page.keyboard.type('sesame 7');
-    await page.keyboard.press('Enter');
+    await tryPassword(page, 'sesame 7');
     await expect(box(page).getByRole('alert')).toHaveText('That password is incorrect. Try again.');
     await expectNoMessage(page.locator('.nge-fm__error'));
-    await page.keyboard.type(PASSWORD);
-    await page.keyboard.press('Enter');
+    await tryPassword(page, PASSWORD);
     await expect(box(page)).toBeHidden();
     await expect(badge(page)).toHaveCount(0);
     await type(page, 'Free. ');
@@ -137,11 +141,9 @@ test('a crash changes nothing about it, and no password is stored', async ({ pag
     expect(await crash(page)).toMatchObject(whole);
     await expect(badge(page)).toHaveText('Comments only');
     await askToStop(page);
-    await page.keyboard.type('Sesam');
-    await page.keyboard.press('Enter');
+    await tryPassword(page, 'Sesam');
     await expect(box(page).getByRole('alert')).toContainText('incorrect');
-    await page.keyboard.type(PASSWORD);
-    await page.keyboard.press('Enter');
+    await tryPassword(page, PASSWORD);
     await expect(badge(page)).toHaveCount(0);
     await type(page, 'After. ');
     expect(await journal(page)).not.toContain('Sesam');
