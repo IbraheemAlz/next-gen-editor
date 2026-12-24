@@ -7,17 +7,26 @@ paths:
   - "crates/engine-wasm/src/snapshot*"
   - "crates/engine/src/snapshot*"
   - "packages/ui/src/RecoveryBanner*"
+  - "packages/ui/src/KeptDocument*"
   - "packages/ui/src/TrapOverlay*"
   - "packages/core/src/createEditorState*"
   - "ts/e2e/crash*"
   - "ts/e2e/unsaved*"
   - "ts/e2e/journal*"
   - "ts/e2e/event-log*"
+  - "ts/e2e/log-*"
   - "ts/e2e/tab-*"
   - "ts/e2e/early-open*"
 ---
 
 # Event log, crash recovery, unsaved work, tabs
+
+- **The recovery bar names a kept document by its first words (#1156).** The worker folds them out of the
+  accessibility patches it sends anyway (`first-words.ts`) into the log's `meta` row `first-words`. What a kept
+  session needs of `meta` is listed in `ARCHIVED_META_IDS` and cleared by `openEventLog`.
+- **The browser may refuse the log (#1128): blocked, full, damaged.** The editor starts without it. Every write of the
+  worker goes through `inLog`, which opens the log first; only `startLog` clears one, and sets aside what nobody could
+  look at. The log names its `session`: a recovery never takes another session's rows for this page's.
 
 ## Rules that stood in CLAUDE.md until 2026-12-24
 

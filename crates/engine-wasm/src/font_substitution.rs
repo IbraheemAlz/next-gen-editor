@@ -92,7 +92,7 @@ fn visit_document(
     visit_blocks(doc.blocks.iter(), 0, styles, None, visit);
     let mut stories: Vec<(&String, &Vec<engine::Block>)> =
         doc.headers.iter().chain(doc.footers.iter()).collect();
-    stories.sort_by(|a, b| a.0.cmp(b.0));
+    engine::sort::by(&mut stories, |a, b| a.0.cmp(b.0));
     for (_, blocks) in stories {
         visit_blocks(blocks.iter(), 0, styles, None, visit);
     }

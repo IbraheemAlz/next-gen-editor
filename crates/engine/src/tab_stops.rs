@@ -42,7 +42,7 @@ fn is_stop(stop: &&TabStop) -> bool {
 }
 
 fn sort(stops: &mut [TabStop]) {
-    stops.sort_by_key(|s| twips(s.position_pt));
+    crate::sort::by_key(stops, |s| twips(s.position_pt));
 }
 
 /// The stops of a level that says `own` over what the levels `below` it give.

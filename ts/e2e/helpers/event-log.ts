@@ -21,6 +21,8 @@ export interface EventLog {
     pinned: number | null;
     /** The keys of the stored source packages (issue #212). */
     packages: string[];
+    /** What the document begins with (issue #1156). */
+    firstWords: string | null;
 }
 
 /** This tab's log, with everything the worker was told so far in it. */
@@ -47,6 +49,7 @@ export async function eventLog(page: Page): Promise<EventLog> {
                     const gap = meta('journal-gap');
                     const pruned = meta('pruned');
                     const pinned = meta('pinned');
+                    const words = meta('first-words');
                     tx.onerror = () => reject(tx.error);
                     tx.oncomplete = () => {
                         db.close();
@@ -58,6 +61,7 @@ export async function eventLog(page: Page): Promise<EventLog> {
                             gap: gap.result?.seqs ?? [],
                             pruned: pruned.result?.through ?? 0,
                             pinned: pinned.result?.seq ?? null,
+                            firstWords: words.result?.text ?? null,
                         });
                     };
                 };

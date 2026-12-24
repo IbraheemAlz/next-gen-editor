@@ -145,6 +145,7 @@ export {
     recoveredWhole,
     recoveryDegraded,
     checkpointNotices,
+    openElsewhereNotice,
     previousSessionNotice,
 } from './recovery';
 

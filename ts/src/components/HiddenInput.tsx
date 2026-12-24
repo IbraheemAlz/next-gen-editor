@@ -289,7 +289,18 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
            a story is active. */
         if (e.key === 'Escape' && editingStoryForPointer()) {
             e.preventDefault();
-            void post({ type: 'EXIT_HEADER_FOOTER' });
+            /* Issue #133 — from a note back to its reference. */
+            const area = editingStoryForPointer()?.area;
+            const inNote = area === 'Footnote' || area === 'Endnote';
+            void post({ type: inNote ? 'GO_TO_NOTE' : 'EXIT_HEADER_FOOTER' });
+            return;
+        }
+
+        /* Issue #133 — Ctrl+F8 as in Word for the web: from a reference to
+           its note, and back. */
+        if (e.key === 'F8' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
+            e.preventDefault();
+            void post({ type: 'GO_TO_NOTE' });
             return;
         }
 
@@ -507,7 +518,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
            focus dependency. A miss falls through to the #48 async path
            unchanged. */
         const hit = order.waiting ? undefined : prefetch.take();
-        if (hit && (isEmptyPayload(hit) || (e && writeSync(e, hit)))) return;
+        if (hit && (isEmptyPayload(hit) || (e && writeSync(props.client, e, hit)))) return;
         order.run(() => copy(props.client)).catch((err: unknown) => {
             /* Only a ClipboardWriteError means the BROWSER blocked the
                write — anything else is an engine/dispatch failure and
@@ -547,7 +558,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
            that was just written. */
         const hit = order.waiting ? undefined : prefetch.take();
         if (hit && isEmptyPayload(hit)) return;
-        if (hit && e && writeSync(e, hit)) {
+        if (hit && e && writeSync(props.client, e, hit)) {
             props.client
                 .dispatch({ type: 'DELETE_AT_CARET', forward: false, by_word: false })
                 .catch(() => {

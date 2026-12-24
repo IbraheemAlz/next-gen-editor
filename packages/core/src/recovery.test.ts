@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import {
     checkpointNotices,
+    openElsewhereNotice,
     previousSessionNotice,
     recoveryDegraded,
     recoveryNotices,
@@ -269,5 +270,14 @@ describe('previousSessionNotice (#388)', () => {
         expect(detail(0, 0, 0)).toBe('3 earlier documents were kept aside (the newest: last edit around t50).');
         expect(detail(1, 0, 0)).toContain(' An older one is gone: only the latest are kept.');
         expect(detail(1, 1, 0)).toContain(' 2 older ones are gone: only the latest are kept.');
+    });
+});
+
+describe('openElsewhereNotice (#1058)', () => {
+    it('names the file that another tab has open too', () => {
+        expect(openElsewhereNotice(undefined)).toEqual([]);
+        const [n] = openElsewhereNotice('Report.docx');
+        expect(n?.kind).toBe('open-elsewhere');
+        expect(n?.title).toBe('“Report.docx” is also open in another tab.');
     });
 });
