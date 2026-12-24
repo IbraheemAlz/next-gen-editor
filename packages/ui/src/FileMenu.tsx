@@ -9,14 +9,19 @@
  *     documentDefaults>`, else A4), without undo history and unprotected;
  *     for the event log and the unload guard it is a new, clean session.
  *     There is no Ctrl+N: the browser keeps that key for a new window.
- *   - **Open** → hidden file input → `Command::OpenDocument`. Issue #339 —
+ *   - **Open** → the browser's box (`fileAccess.ts`; a hidden file input
+ *     where it has none) → `Command::OpenDocument`. Issue #339 —
  *     `.docx`, `.txt` and `.html` / `.htm` are all engine-real; the format
  *     comes from the file name (`docFormatForFileName`), so no entry here
  *     needs an "Engine pending" badge. Issue #567 — so is a legacy `.doc`
  *     (a read-only import; what it does not carry over is listed by the
- *     open-warnings banner, and the save names the download `.docx`).
- *   - **Save** → `Command::SaveDocument { format: Docx }`. Bound to
- *     `Ctrl/Cmd+S` globally.
+ *     open-warnings banner, and a save writes a new `.docx`).
+ *   - **Save** (`Ctrl/Cmd+S`) → `Command::SaveDocument { format: Docx }`,
+ *     into the file the document came from (issue #895, `saveFlow.ts`): in
+ *     Chrome and Edge the document counts as saved once that file is
+ *     written. **Save as…** (`Ctrl/Cmd+Shift+S`, F12) asks for a place. A
+ *     browser without the File System Access API makes a download of both,
+ *     and has no "Save as…" item.
  *   - **Print** (issue #849) → the plain PDF export (`PdfConformance`
  *     `Plain`, all pages) and the browser's print dialog on THAT PDF
  *     (`printFlow.ts` / `printSurface.ts`). `Ctrl/Cmd+P` is taken in the
@@ -55,11 +60,15 @@
  * primitive's, not this file's.
  *
  * Downloads (`download.ts`): every saved Word file is handed to the user,
- * whoever dispatched the save. A PDF, an HTML and a plain-text export are not:
- * they belong to the request they answer - an export downloads its own reply,
- * a print shows its own (issue #849; `documentSaves.ts`, issue #976). The
- * active document name (set by the last successful Open) drives the default
- * filename.
+ * whoever dispatched the save, unless its bytes go into a file of theirs. A
+ * PDF, an HTML and a plain-text export are not: they belong to the request
+ * they answer - an export downloads its own reply, a print shows its own
+ * (issue #849; `documentSaves.ts`, issue #976). The active document name (its
+ * file's) drives the default filename.
+ *
+ * Issue #1022 - nobody can say how a download ended. A document that was saved
+ * by one is therefore set aside before another takes its place, and the
+ * `RecoveryBanner` offers it once.
  *
  * What an export or a print left out of the PDF (issue #190) is said by the
  * `RecoveryBanner`, from `createEditorState().lastExportNotes()`.
@@ -68,6 +77,7 @@ import {
     createEffect,
     createMemo,
     createSignal,
+    on,
     onCleanup,
     Show,
     type Component,
@@ -75,6 +85,7 @@ import {
 import {
     createEditorCommands,
     createEditorState,
+    recoveredWhole,
     useEngine,
     useFontRegistry,
     type Event,
@@ -85,6 +96,18 @@ import { Dialog } from './Dialog';
 import { createDocumentSaves, type ExportFormat } from './documentSaves';
 import { downloadBlob, triggerDownload } from './download';
 import { isShownByItsControl } from './errorOwners';
+import { toastMessageFor } from './ErrorToast';
+import {
+    droppedFile,
+    fileBoxes,
+    isOpenable,
+    mayWriteBack,
+    OPEN_ACCEPT,
+    type BoxHost,
+    type FileBoxes,
+    type PickedFile,
+} from './fileAccess';
+import { FontWaitMessage, OneMoreClick, SaveMessage } from './FileMessages';
 import { fileShortcut } from './fileShortcuts';
 import { focusEditorInput } from './focus';
 import {
@@ -95,28 +118,13 @@ import {
 } from './leaveDocument';
 import { openErrorMessage } from './openErrorCopy';
 import { openPickedFile } from './openFile';
+import { createPdfMaker } from './pdfMaker';
 import { createPrintFlow, type PrintState } from './printFlow';
 import { PrintMessage } from './PrintMessage';
 import { createPrintSurface } from './printSurface';
+import { createSaveFlow, type SaveOutcome } from './saveFlow';
 import { UnsavedChangesDialog } from './UnsavedChangesDialog';
 import './FileMenu.css';
-
-/** Issue #339 — every format `OpenDocument` implements (see
- *  `docFormatForFileName` in @nge/core for the extension mapping). Issue
- *  #567 — a legacy Word 97-2003 `.doc` is engine-real too (read-only
- *  import; the engine routes it by its compound-file signature, a save
- *  writes `.docx`). */
-const OPEN_ACCEPT = [
-    '.docx',
-    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-    '.doc',
-    'application/msword',
-    '.txt',
-    'text/plain',
-    '.html',
-    '.htm',
-    'text/html',
-].join(',');
 
 const PDF_CONFORMANCES: {
     value: PdfConformance;
@@ -132,19 +140,23 @@ const PDF_CONFORMANCES: {
 export interface FileMenuProps {
     /** Default filename stem when the active document has no name. */
     defaultFilename?: string;
-    /** Whether to bind `Ctrl/Cmd+S` to Save and `Ctrl/Cmd+P` to Print.
-     *  Default true. */
+    /** Whether to bind `Ctrl/Cmd+S` to Save, `Ctrl/Cmd+Shift+S` and F12 to
+     *  Save as, `Ctrl/Cmd+P` to Print. Default true. */
     bindShortcuts?: boolean;
     /** Whether a document file dropped anywhere on the page opens, as from
      *  Open. Default false: the page belongs to the host. */
     acceptDrops?: boolean;
 }
 
-/** What a dropped file must end in to be opened (`OPEN_ACCEPT`). */
-const OPENABLE = /\.(docx?|txt|html?)$/i;
-
 /** How long a message at the bottom of the window stays. */
 const MESSAGE_MS = 6000;
+
+/** The alert at the bottom of the window. One that `stays` waits for the
+ *  user: a document that is not saved is not said in passing. */
+interface Banner {
+    readonly text: string;
+    readonly stays: boolean;
+}
 
 /* The banner text for an engine `ERROR` lives in `openErrorCopy.ts`
  * (`openErrorMessage`, issue #491: pure, unit-tested). */
@@ -161,20 +173,27 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
     const exportMenu = createMenu({ parent: fileMenu });
     const pdfMenu = createMenu({ parent: exportMenu });
     const [docName, setDocName] = createSignal<string | undefined>(undefined);
-    const [error, setError] = createSignal<string | null>(null);
+    const [error, setError] = createSignal<Banner | undefined>(undefined);
+    /* Issue #895 - the file being written, and the one just written. */
+    const [slowSave, setSlowSave] = createSignal<string | undefined>(undefined);
+    const [saved, setSaved] = createSignal<string | undefined>(undefined);
     let fileInput: HTMLInputElement | undefined;
-    /* The banner's own clock: a newer message gets its full time. */
-    let errorTimer: ReturnType<typeof setTimeout> | undefined;
-    const showError = (message: string) => {
-        setError(message);
-        clearTimeout(errorTimer);
-        errorTimer = setTimeout(() => setError(null), MESSAGE_MS);
+    /* One clock for the banner and "Saved": the newer message replaces the
+     * older one, and gets its full time. */
+    let messageTimer: ReturnType<typeof setTimeout> | undefined;
+    const say = (message: { error?: Banner; saved?: string }) => {
+        setError(message.error);
+        setSaved(message.saved);
+        clearTimeout(messageTimer);
+        const passes = message.saved !== undefined || message.error?.stays === false;
+        if (passes) messageTimer = setTimeout(() => say({}), MESSAGE_MS);
     };
-    onCleanup(() => clearTimeout(errorTimer));
+    const showError = (text: string, stays = false) => say({ error: { text, stays } });
+    onCleanup(() => clearTimeout(messageTimer));
     /* Issue #345 — the encrypted file waiting for its password. The File
      * itself is kept: `openDocument` TRANSFERS its bytes, so each attempt
      * re-reads them. */
-    const [locked, setLocked] = createSignal<File | null>(null);
+    const [locked, setLocked] = createSignal<PickedFile | null>(null);
     const [password, setPassword] = createSignal('');
     const [passwordError, setPasswordError] = createSignal<string | null>(null);
     const [unlocking, setUnlocking] = createSignal(false);
@@ -198,40 +217,75 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
         stem,
     });
 
+    /* Issue #895 - the user's own files, where the browser hands them out and
+     * the client can tell when one is written. */
+    const boxes: FileBoxes =
+        engine.saveForFile === undefined ? {} : fileBoxes(window as BoxHost);
+    const saving = createSaveFlow({
+        forFile: () => engine.saveForFile!(),
+        askPlace: boxes.askPlace,
+        download: () => cmd.saveDocument('docx'),
+        suggestedName: () => `${stem()}.docx`,
+        onFile: setDocName,
+        onSlow: setSlowSave,
+    });
+    /** Another document is in the window: nothing of the last one's file. */
+    const anotherDocument = () => {
+        saving.replaced();
+        setDocName(undefined);
+        if (error()?.stays) say({});
+    };
+    /* A save must never write into the user's file what a crash left of the
+     * document, let alone another one: it asks for a place again. */
+    createEffect(
+        on(
+            state.lastRecovery,
+            (report) => {
+                if (report === undefined || recoveredWhole(report)) return;
+                if (report.cause === 'session-restore') anotherDocument();
+                else saving.replaced();
+            },
+            { defer: true },
+        ),
+    );
+
     /** No answer came: the editor restarted under the request, and what it
      *  says about that does not name the request. */
     const sayRestarted = (what: string) =>
         showError(`The document could not be ${what} because the editor restarted. Try again.`);
 
     /* Subscribe to engine events so saves auto-download (an export is
-     * downloaded by the request it answers). `Event::Error` from any
-     * DocFormat path bubbles into the error banner. */
+     * downloaded by the request it answers, a save into a file is written by
+     * its own). `Event::Error` of an open bubbles into the error banner. */
     createEffect(() => {
         const unsub = engine.subscribe((evt) => {
             switch (evt.type) {
                 case 'DOCUMENT_SAVED':
-                    saves.onSaved(evt.bytes);
+                    if (engine.isForFile?.(evt)) break;
+                    if (saves.onSaved(evt.bytes)) engine.savedAsDownload?.();
+                    break;
+                /* An open or a close, this menu's or the host's. What this
+                   menu opened gets its name back in `openFile`. */
+                case 'DOCUMENT_LOADED':
+                case 'DOCUMENT_CLOSED':
+                    anotherDocument();
                     break;
                 case 'ERROR':
-                    /* Issue #348 — a refused open (the package exceeded
-                       the reader's resource limits) says so plainly; the
-                       previous document stays open. Issue #345 — so does
-                       an encrypted package opened through the API (an
-                       open from File → Open prompts for the password
-                       instead, and its errors belong to that dialog); a
-                       protection refusal is toasted by the ErrorToast
-                       (engine copy), not here. */
-                    if (evt.kind === 'Protected') break;
-                    if (isShownByItsControl(evt)) break;
+                    /* Said in one place (issue #960): by the control that
+                       asked, by the toast when it has words for the kind,
+                       else here. Issue #348 — a refused open (the package
+                       exceeded the reader's resource limits) says so
+                       plainly; the previous document stays open. Issue #345
+                       — so does an encrypted package opened through the API
+                       (an open from File → Open prompts for the password
+                       instead, and its errors belong to that dialog). */
+                    if (isShownByItsControl(evt) || toastMessageFor(evt) !== undefined) break;
                     if (
                         dialogOwnsErrors &&
                         (evt.kind === 'EncryptedDocument' || evt.kind === 'WrongPassword')
                     ) {
                         break;
                     }
-                    /* Issue #399 — the unsaved-changes box is asking, and says
-                       itself why its save failed. */
-                    if (leaving()?.saving) break;
                     showError(openErrorMessage(evt.kind, evt.message));
                     break;
             }
@@ -246,20 +300,16 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
     /* Issue #849 — print. The PDF is the engine's plain export of the whole
      * document; `printFlow.ts` owns the states, `printSurface.ts` the frame. */
     const [print, setPrint] = createSignal<PrintState>({ phase: 'idle' });
-    /* Issues #763 / #858 - a face still on its way belongs in the file and on
-     * the paper too: without it both would hold boxes, or formulas set in the
-     * text face. With none on its way the command goes out in this very task:
-     * the PDF is of the page as it was when it was asked for (#849), and a
-     * command sent a moment later would take the next keystrokes along. The
-     * export lays out every page, so it may itself find that a face is
-     * missing: then the file is made again with it. */
-    const exportPdf = async (conformance: PdfConformance) => {
-        if (fonts.loading()) await fonts.settled();
-        const reply = await cmd.exportPdf(conformance);
-        return fonts.loading() && (await fonts.settled()) ? cmd.exportPdf(conformance) : reply;
-    };
+    /* Issue #1025 - a PDF waits for the fonts its document still needs. An
+     * export and a print can wait at once, each with its own answer. */
+    const [printWaits, setPrintWaits] = createSignal(false);
+    const [exportWaits, setExportWaits] = createSignal(false);
+    const pdfMaker = (onWait: (waiting: boolean) => void) =>
+        createPdfMaker({ exportPdf: (conformance) => cmd.exportPdf(conformance), fonts, onWait });
+    const printPdf = pdfMaker(setPrintWaits);
+    const exportedPdf = pdfMaker(setExportWaits);
     const printing = createPrintFlow({
-        exportPdf: () => exportPdf('Plain'),
+        exportPdf: () => printPdf.make('Plain'),
         surface: createPrintSurface({
             download: (pdf) => downloadBlob(pdf, `${stem()}.pdf`),
         }),
@@ -284,41 +334,68 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
         void printing.request();
     };
 
-    /* Ctrl/Cmd+S and Ctrl/Cmd+P. In the CAPTURE phase, before anything that
-     * could stop the event: the browser's own answer to both keys (save /
-     * print this web page) is never what the user meant. */
+    /* Ctrl/Cmd+S, Ctrl/Cmd+Shift+S, F12 and Ctrl/Cmd+P. In the CAPTURE phase,
+     * before anything that could stop the event: the browser's own answer to
+     * these keys (save / print this web page) is never what the user meant. */
     createEffect(() => {
         if (props.bindShortcuts === false) return;
         const handler = (e: KeyboardEvent) => {
             const shortcut = fileShortcut(e);
             if (shortcut === undefined) return;
             e.preventDefault();
-            if (shortcut === 'save') void save();
             /* A key held down is one request. */
-            else if (!e.repeat) onPrint();
+            if (e.repeat) return;
+            if (shortcut === 'print') onPrint();
+            else void save(shortcut === 'save-as');
         };
         window.addEventListener('keydown', handler, true);
         onCleanup(() => window.removeEventListener('keydown', handler, true));
     });
 
-    /** Open `file` (with `pw` when given); the reply, or what to tell the
+    /** Send the command that puts another document in this one's place. */
+    const replacing = async (send: () => Promise<Event>): Promise<Event> => {
+        const aside = await engine.setSessionAside?.();
+        let evt: Event | undefined;
+        try {
+            evt = await send();
+            return evt;
+        } finally {
+            /* Not awaited: whoever asked goes on in the reply's own task. */
+            if (evt !== undefined && evt.type !== 'ERROR') void aside?.offer();
+            else void aside?.drop();
+        }
+    };
+
+    /** Open a file (with `pw` when given); the reply, or what to tell the
      *  user when there is none. */
-    const openFile = (file: File, pw?: string): Promise<Event | string> =>
+    const openFile = ({ file, onDisk }: PickedFile, pw?: string): Promise<Event | string> =>
         openPickedFile(file, async (bytes) => {
+            /* Now: the open takes the bytes away. */
+            const ours = mayWriteBack(file.name, bytes) ? onDisk : undefined;
             dialogOwnsErrors = true;
             try {
-                return await cmd.openDocument(
-                    bytes,
-                    file.name,
-                    pw === undefined ? undefined : { password: pw },
+                const evt = await replacing(() =>
+                    cmd.openDocument(
+                        bytes,
+                        file.name,
+                        pw === undefined ? undefined : { password: pw },
+                    ),
                 );
+                /* Issue #399 — a refused open leaves the document that is
+                 * open, its name and its file alone. Still in the reply's own
+                 * task: no other document can be in the window yet. */
+                if (evt.type !== 'ERROR') {
+                    setDocName(file.name);
+                    saving.replaced(ours);
+                }
+                return evt;
             } finally {
                 dialogOwnsErrors = false;
             }
         });
 
-    const onPickFile = async (file: File) => {
-        const evt = await openFile(file);
+    const onPickFile = async (picked: PickedFile) => {
+        const evt = await openFile(picked);
         closeAll();
         /* Else picking the same file again would be no change. */
         if (fileInput) fileInput.value = '';
@@ -326,25 +403,42 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
             showError(evt);
             return;
         }
-        /* Issue #399 — a refused open leaves the document that is open, and
-         * its name, alone. */
-        if (evt.type !== 'ERROR') {
-            setDocName(file.name);
-            return;
-        }
         /* Issue #345 — encrypted: ask for the password. */
-        if (evt.kind === 'EncryptedDocument') {
+        if (evt.type === 'ERROR' && evt.kind === 'EncryptedDocument') {
             setPassword('');
             setPasswordError(null);
-            setLocked(file);
+            setLocked(picked);
+        }
+    };
+
+    const [oneMoreClick, setOneMoreClick] = createSignal(false);
+    /** The browser's own box for a file. */
+    const chooseFile = async () => {
+        /* A save before this Open may have taken longer than a click counts:
+         * then no browser shows the box, and most say nothing about it. */
+        const forgotten = navigator.userActivation?.isActive === false;
+        setOneMoreClick(forgotten);
+        if (forgotten) return;
+        if (boxes.askFile === undefined) {
+            fileInput?.click();
+            return;
+        }
+        try {
+            await onPickFile(await boxes.askFile());
+        } catch (e) {
+            const name = e instanceof Error ? e.name : '';
+            if (name === 'AbortError') return;
+            /* Inside another site's frame there is only the plain box. */
+            if (name === 'SecurityError') fileInput?.click();
+            else showError('The file could not be read. It may have been moved or deleted.');
         }
     };
 
     const unlock = async () => {
-        const file = locked();
-        if (!file || unlocking() || password() === '') return;
+        const picked = locked();
+        if (!picked || unlocking() || password() === '') return;
         setUnlocking(true);
-        const evt = await openFile(file, password());
+        const evt = await openFile(picked, password());
         setUnlocking(false);
         if (typeof evt === 'string') {
             setPasswordError(evt);
@@ -358,42 +452,49 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
             );
             return;
         }
-        setDocName(file.name);
         setPassword('');
         setLocked(null);
     };
 
     /* Issue #399 — New / Close / Open: the document goes once its unsaved
      * changes are saved or given up. */
-    const replaceDocument = async (reason: LeaveReason, file: File | undefined) => {
+    const replaceDocument = async (reason: LeaveReason, file: PickedFile | undefined) => {
         if (reason === 'open') {
-            if (file === undefined) fileInput?.click();
-            else await onPickFile(file);
+            await (file === undefined ? chooseFile() : onPickFile(file));
             return;
         }
         let evt: Event;
         try {
-            evt = await cmd.closeDocument();
+            evt = await replacing(() => cmd.closeDocument());
         } catch {
             sayRestarted('closed');
             return;
         }
         /* A refusal is in the banner, and the document is still here. */
         if (evt.type === 'ERROR') return;
-        setDocName(undefined);
         focusEditorInput();
+    };
+
+    /** Save, and say so when the browser does not. */
+    const saveDocument = async (as: boolean): Promise<SaveOutcome> => {
+        const outcome = await (as ? saving.saveAs() : saving.save());
+        if (outcome.kind === 'saved') {
+            say(outcome.file === undefined ? {} : { saved: outcome.file });
+        }
+        return outcome;
     };
 
     const leave = createLeaveFlow({
         mustAsk: () => mustAskBeforeLeaving(engine, () => cmd.requestStats()),
-        save: () => cmd.saveDocument('docx'),
+        save: saveDocument,
         replace: replaceDocument,
-        say: showError,
+        say: (message) => showError(message, true),
         onQuestion: (question) => setLeaving(question),
     });
 
-    const leaveDocument = async (reason: LeaveReason, file?: File) => {
+    const leaveDocument = async (reason: LeaveReason, file?: PickedFile) => {
         closeAll();
+        setOneMoreClick(false);
         await leave.request(reason, file);
     };
 
@@ -407,11 +508,11 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
         };
         const onDrop = (e: DragEvent) => {
             e.preventDefault();
-            const file = e.dataTransfer?.files[0];
             /* Issue #1000 — an open dialog is about the document it was
              * opened on, and one question is asked at a time. */
             if (document.querySelector('[aria-modal="true"]')) return;
-            if (file && OPENABLE.test(file.name)) void leaveDocument('open', file);
+            if (!isOpenable(e.dataTransfer?.files[0]?.name ?? '')) return;
+            void droppedFile(e.dataTransfer)?.then((file) => leaveDocument('open', file));
         };
         document.addEventListener('dragover', onDragOver);
         document.addEventListener('drop', onDrop);
@@ -421,17 +522,14 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
         });
     });
 
-    const save = async () => {
-        try {
-            await cmd.saveDocument('docx');
-        } catch {
-            sayRestarted('saved');
-        }
+    const save = async (as: boolean) => {
+        const outcome = await saveDocument(as);
+        if (outcome.kind === 'not-saved') showError(outcome.why, true);
     };
 
-    const onSave = async () => {
+    const onSave = (as: boolean) => {
         closeAll();
-        await save();
+        void save(as);
     };
 
     /* The PDF is this request's: its bytes are downloaded here, its refusal
@@ -439,22 +537,22 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
     const onExportPdf = async (conformance: PdfConformance) => {
         closeAll();
         const name = `${stem()}.pdf`;
-        let evt: Event;
+        let evt: Event | undefined;
         try {
-            evt = await exportPdf(conformance);
+            evt = await exportedPdf.make(conformance);
         } catch {
             sayRestarted('exported');
             return;
         }
-        if (evt.type === 'PDF_EXPORTED') triggerDownload(evt.bytes, 'application/pdf', name);
-        else if (evt.type === 'ERROR') showError(openErrorMessage(evt.kind, evt.message));
+        if (evt?.type === 'PDF_EXPORTED') triggerDownload(evt.bytes, 'application/pdf', name);
+        else if (evt?.type === 'ERROR') showError(openErrorMessage(evt.kind, evt.message));
     };
 
-    /* A refusal is in the banner already, from the subscription above. */
     const onExport = async (format: ExportFormat) => {
         closeAll();
         try {
-            await saves.exportAs(format);
+            const evt = await saves.exportAs(format);
+            if (evt.type === 'ERROR') showError(openErrorMessage(evt.kind, evt.message));
         } catch {
             sayRestarted('exported');
         }
@@ -503,12 +601,26 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                                 type="button"
                                 role="menuitem"
                                 data-nge-command="SAVE_DOCUMENT"
-                                onClick={() => void onSave()}
+                                onClick={() => onSave(false)}
                             >
                                 <span>Save</span>
                                 <span class="nge-fm__shortcut">Ctrl+S</span>
                             </button>
                         </li>
+                        <Show when={boxes.askPlace}>
+                            <li role="none">
+                                <button
+                                    class="nge-fm__item"
+                                    type="button"
+                                    role="menuitem"
+                                    data-nge-command="SAVE_DOCUMENT"
+                                    onClick={() => onSave(true)}
+                                >
+                                    <span>Save as…</span>
+                                    <span class="nge-fm__shortcut">Ctrl+Shift+S</span>
+                                </button>
+                            </li>
+                        </Show>
                         <li class="nge-fm__separator" role="separator" />
                         <li role="none">
                             <button
@@ -613,7 +725,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                     style={{ display: 'none' }}
                     onChange={(e) => {
                         const file = e.currentTarget.files?.[0];
-                        if (file) void onPickFile(file);
+                        if (file) void onPickFile({ file });
                     }}
                 />
             </div>
@@ -622,15 +734,53 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                 {/* Issue #849 — what the print is doing. The live region is
                     always there; only its text comes and goes. */}
                 <div class="nge-fm__print" role="status" data-phase={print().phase}>
-                    <PrintMessage
-                        state={print()}
-                        preparing={preparingText()}
-                        onOpen={() => printing.openBlocked()}
-                        onDismiss={() => printing.dismiss()}
-                    />
+                    <Show
+                        when={printWaits()}
+                        fallback={
+                            <PrintMessage
+                                state={print()}
+                                preparing={preparingText()}
+                                onOpen={() => printing.openBlocked()}
+                                onDismiss={() => printing.dismiss()}
+                            />
+                        }
+                    >
+                        <FontWaitMessage
+                            what="print"
+                            onNow={() => printPdf.now()}
+                            onCancel={() => printPdf.cancel()}
+                        />
+                    </Show>
+                </div>
+                <div class="nge-fm__export" role="status">
+                    <Show when={exportWaits()}>
+                        <FontWaitMessage
+                            what="export"
+                            onNow={() => exportedPdf.now()}
+                            onCancel={() => exportedPdf.cancel()}
+                        />
+                    </Show>
+                </div>
+                <div class="nge-fm__save" role="status">
+                    <SaveMessage saving={slowSave()} saved={saved()} />
+                    <Show when={oneMoreClick()}>
+                        <OneMoreClick
+                            onChoose={() => void chooseFile()}
+                            onDismiss={() => setOneMoreClick(false)}
+                        />
+                    </Show>
                 </div>
                 <Show when={error()}>
-                    <div class="nge-fm__error" role="alert">{error()}</div>
+                    {(shown) => (
+                        <div class="nge-fm__error" role="alert">
+                            <span>{shown().text}</span>
+                            <Show when={shown().stays}>
+                                <button class="nge-btn" type="button" onClick={() => say({})}>
+                                    Dismiss
+                                </button>
+                            </Show>
+                        </div>
+                    )}
                 </Show>
             </div>
 
@@ -642,6 +792,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                 saving={leaving()?.saving === true}
                 error={leaving()?.error}
                 onSave={() => void leave.save()}
+                onSaveAs={leaving()?.elsewhere ? () => void leave.save(true) : undefined}
                 onDiscard={() => void leave.discard()}
                 onCancel={() => leave.cancel()}
             />
@@ -676,7 +827,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                     }}
                 >
                     <p class="nge-fm__pw-text">
-                        “{locked()?.name}” is encrypted. Enter its password to open it.
+                        “{locked()?.file.name}” is encrypted. Enter its password to open it.
                     </p>
                     <input
                         class="nge-fm__pw-input"

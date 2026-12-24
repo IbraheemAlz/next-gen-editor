@@ -12,13 +12,14 @@ import {
     openEventLog,
     setActiveLogDb,
     appendCommand,
+    archiveLog,
     persistSnapshot,
     writeCleanMarker,
     loadCleanMarker,
     writeJournalGap,
     clearJournalGap,
 } from './event-log';
-import { nextCleanState } from './clean-state';
+import { foldReply, foldWritten, type CleanMark } from './clean-state';
 import { refuseIllFormedText } from './text-guard';
 import {
     buildCheckpointState,
@@ -138,7 +139,15 @@ type ClientCommandMsg = {
     /** Issues #793 / #751 - the time the command was issued, for one that
      *  evaluates DATE / TIME fields (`render-clock.ts`). */
     clock?: RenderClock;
+    /** Issue #895 - a save whose bytes are still to be written into a file:
+     *  the document counts as saved once `SAVE_WRITTEN` names it. */
+    forFile?: true;
 };
+/* Issue #895 - the file of save `save` (its request id) is on the disk. */
+type SaveWrittenMsg = { id: number; type: 'SAVE_WRITTEN'; save: number };
+/* Issue #1022 - copy this session into the archive ring: another document is
+   about to take its place, and all that was saved of it is a download. */
+type SetAsideMsg = { id: number; type: 'SET_ASIDE' };
 /* Phase 8a — side-channel snapshot request. The reply carries the array
    the engine's `comments_snapshot()` wasm method returns; the TS shell
    feeds it into the comments sidebar signal. */
@@ -193,6 +202,8 @@ type Msg =
     | ProbePageInkMsg
     | ProbePagePixelsMsg
     | ForceContextLossMsg
+    | SaveWrittenMsg
+    | SetAsideMsg
     | RetireMsg;
 
 const LATIN_ID = 'liberation-sans';
@@ -220,7 +231,7 @@ let logSequence = 0;
 /* Issue #388 - whether the document equals what the user last saved (or
    opened / seeded); mirrored into the event log's `clean` marker so a
    later boot can offer an unsaved session back. */
-let cleanState = true;
+let cleanMark: CleanMark = { clean: true };
 const SNAPSHOT_EVERY = 200;
 /* Issue #85 — idle snapshot cadence: this long after the last logged
    command, with commands outstanding since the last snapshot, a snapshot
@@ -1580,7 +1591,7 @@ async function handleClientInit(msg: ClientInitMsg): Promise<void> {
         watchSurface(0, msg.canvas);
         if (msg.logDb) setActiveLogDb(msg.logDb);
         await openEventLog(msg.documentId);
-        cleanState = true;
+        cleanMark = { clean: true };
         snap.committedPackageHash = undefined;
         snap.pendingPackage = undefined;
         /* Issue #268 — the session's first snapshot is its pinned base. */
@@ -1637,7 +1648,7 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
         logSequence = msg.lastSeq;
         trapAfterCommands = null;
         /* Issue #388 - the recovered log keeps its own marker. */
-        cleanState = (await loadCleanMarker().catch(() => undefined)) !== false;
+        cleanMark = { clean: (await loadCleanMarker().catch(() => undefined)) !== false };
         /* Issue #85 — base snapshot + replayed tail, inside the engine.
            Issue #241 — the candidates are tried newest first: a snapshot
            that does not restore (unreadable row) falls back to the next
@@ -1862,10 +1873,19 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
         if (msg.cmd.type === 'CLOSE_DOCUMENT' && evt.type !== 'ERROR') {
             self.postMessage({ evt: { type: 'DOCUMENT_CLOSED' } satisfies Event });
         }
-        self.postMessage({ id: msg.id, ok: true, evt, elapsed, documentChanged });
+        self.postMessage({
+            id: msg.id,
+            ok: true,
+            evt,
+            elapsed,
+            documentChanged,
+            ...(msg.forFile ? { forFile: true } : {}),
+        });
         /* Issue #388 - fold the command into the clean marker (off the
            critical path, queued ahead of this command's log row). */
-        noteCleanState(msg.cmd, evt, documentChanged);
+        noteCleanMark(
+            foldReply(cleanMark, msg.cmd, evt, documentChanged, msg.forFile ? msg.id : undefined),
+        );
         /* D2.8 backpressure (PHASE_2_BRIDGE_MEMORY.md §12 risk 5): persist to
            the event log OFF the critical path. The RPC response is already
            sent, so event-log latency never throttles command throughput. */
@@ -2210,11 +2230,11 @@ async function decodeAndRegisterMedia(): Promise<number> {
 }
 
 /** Issue #388 - persist a change of the document's clean state. */
-function noteCleanState(cmd: Command, evt: Event, documentChanged: boolean): void {
-    const next = nextCleanState(cleanState, cmd, evt, documentChanged);
-    if (next === cleanState) return;
-    cleanState = next;
-    const write = writeCleanMarker(next).catch((e: unknown) =>
+function noteCleanMark(next: CleanMark): void {
+    const { clean } = cleanMark;
+    cleanMark = next;
+    if (next.clean === clean) return;
+    const write = writeCleanMarker(next.clean).catch((e: unknown) =>
         console.warn('[worker] clean marker not persisted', e),
     );
     pendingLogWrites = pendingLogWrites.then(() => write);
@@ -2450,6 +2470,32 @@ self.onmessage = (ev: MessageEvent<Msg>): void => {
             try {
                 const snapshot = engine.revisions_snapshot();
                 self.postMessage({ id: msg.id, ok: true, revisions: snapshot });
+            } catch (e: unknown) {
+                replyError(msg.id, e);
+            }
+        });
+        return;
+    }
+
+    /* Issue #895 - queued: an edit sent before the file was done is folded
+       before it, so a file that is older than the document cleans nothing. */
+    if (msg.type === 'SAVE_WRITTEN') {
+        void enqueue(async () => {
+            noteCleanMark(foldWritten(cleanMark, msg.save));
+            self.postMessage({ id: msg.id, ok: true });
+        });
+        return;
+    }
+
+    /* Issue #1022 - queued, so the copy holds every command sent before. */
+    if (msg.type === 'SET_ASIDE') {
+        void enqueue(async () => {
+            try {
+                /* As for a retirement: what is still on its way to the log. */
+                await pendingLogWrites;
+                if (journal.size > 0) await journal.drain();
+                const aside = await archiveLog(undefined, { replaced: true });
+                self.postMessage({ id: msg.id, ok: true, aside });
             } catch (e: unknown) {
                 replyError(msg.id, e);
             }

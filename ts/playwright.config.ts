@@ -91,7 +91,14 @@ export default defineConfig({
         baseURL: BASE_URL,
         channel: 'chrome',
         headless: true,
-        launchOptions: { env: { ...process.env, XDG_CONFIG_HOME: DESKTOP } as Record<string, string> },
+        launchOptions: {
+            env: { ...process.env, XDG_CONFIG_HOME: DESKTOP } as Record<string, string>,
+            /* Issue #895 - File > Open and Save show Chrome's own boxes, which
+             * nothing can drive: without the API they are a file input and a
+             * download, as in every other browser. A spec about the user's own
+             * files brings its own boxes (`e2e/helpers/disk.ts`). */
+            args: ['--disable-blink-features=FileSystemAccessLocal'],
+        },
     },
     webServer: [
         {

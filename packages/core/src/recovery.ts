@@ -258,9 +258,22 @@ export function previousSessionNotice(
                 kind: 'previous-session',
                 title: 'Recover a previous document?',
                 detail:
-                    `${list.length} earlier sessions with unsaved changes were kept aside ` +
-                    `(the newest: last edit around ${when}). This new session starts from a blank document.`,
+                    `${list.length} earlier documents were kept aside ` +
+                    `(the newest: last edit around ${when}).`,
                 action: 'Recover the one you want to carry on with, or discard them.',
+            },
+        ];
+    }
+    /* Issue #1022 - the browser does not say how a download ended. */
+    if (newest.replaced) {
+        return [
+            {
+                kind: 'previous-session',
+                title: 'Recover previous document?',
+                detail:
+                    `The document you had open (last edit around ${when}) was saved as a download. ` +
+                    'If that download was cancelled, its changes are in no file.',
+                action: 'Recover it if you do not have the file, or discard it.',
             },
         ];
     }
@@ -274,4 +287,16 @@ export function previousSessionNotice(
             action: 'Recover them to carry on where you left off, or discard them.',
         },
     ];
+}
+
+/**
+ * Issue #895 - whether the window holds the same document as before the
+ * recovery, with nothing of it lost. Only then may a save write into the file
+ * the document came from: that file may hold more than what came back.
+ */
+export function recoveredWhole(report: RecoveryReport): boolean {
+    return (
+        report.cause !== 'session-restore' &&
+        recoveryNotices(report).every((n) => n.kind === 'renderer-downgrade')
+    );
 }

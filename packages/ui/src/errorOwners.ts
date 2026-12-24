@@ -1,12 +1,13 @@
 /**
  * Which engine refusals are shown by the control that asked for them.
  *
- * Every `Event::Error` reaches the File menu's banner, the `ErrorToast` when
- * it has copy, and the shell's screen-reader announcement. A control that
- * shows the refusal itself, where the user is looking (the page box under the
- * page number, the print and export messages), would then say it two or three
- * times. Those commands are listed here, by wire name, and skipped by all
- * three; the Dev HUD's last-error row and telemetry still see every error.
+ * Every `Event::Error` is shown in one place: by the `ErrorToast` when it has
+ * copy for the kind, else by the File menu's banner; the shell's screen-reader
+ * announcement says it too. A control that shows the refusal itself, where the
+ * user is looking (the page box under the page number, the print and export
+ * messages), would then say it two or three times. Those commands are listed
+ * here, by wire name, and skipped by all three; the Dev HUD's last-error row
+ * and telemetry still see every error.
  */
 import { errorCommand, type ErrorEventLike, type ErrorKind } from '@nge/core';
 
@@ -16,6 +17,9 @@ const SHOWN_BY_THEIR_CONTROL: ReadonlySet<string> = new Set([
     /* Issues #190 / #849 - a PDF belongs to whoever asked for it, and so
        does its failure: `FileMenu` reads both from the reply. */
     'EXPORT_PDF',
+    /* Issue #895 - so does a save: the File menu's banner, or the box that
+       asks about unsaved changes. */
+    'SAVE_DOCUMENT',
     /* Issue #866 - the dialogs of the References menu say why in the box. */
     'ADD_BOOKMARK',
     'DELETE_BOOKMARK',

@@ -131,11 +131,14 @@ export type {
     CommentSnapshot,
     RecoveryReport,
     CheckpointStatus,
+    FileSave,
     PreviousSessionInfo,
+    SessionAside,
 } from './types';
 
 export {
     recoveryNotices,
+    recoveredWhole,
     recoveryDegraded,
     checkpointNotices,
     previousSessionNotice,

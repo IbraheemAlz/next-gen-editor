@@ -64,8 +64,9 @@ export async function step(
 export { saveFile as saveThroughFileMenu } from './files';
 
 /** File -> Open of `bytes`. */
-export async function openThroughFileMenu(page: Page, bytes: Buffer): Promise<void> {
-    await openFile(page, { name: 'reviewed.docx', mimeType: DOCX_MIME, buffer: bytes });
+export async function openThroughFileMenu(page: Page, bytes: Uint8Array): Promise<void> {
+    const buffer = Buffer.from(bytes);
+    await openFile(page, { name: 'reviewed.docx', mimeType: DOCX_MIME, buffer });
 }
 
 /** One part of a saved package as text. */

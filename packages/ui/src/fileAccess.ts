@@ -1,0 +1,116 @@
+/**
+ * Issue #895 - the user's own files, where the browser hands them out: the
+ * File System Access API (Chrome and Edge; not in a frame of another site). A
+ * file from it can be written back, one from a file input or a drop elsewhere
+ * only read.
+ *
+ * The DOM library of TypeScript knows the file handle, but neither the two
+ * boxes nor what a drop gives, so both are described here. Every function
+ * takes the object it reads them from: unit-tested without a browser.
+ */
+import type { DiskFile } from './saveFlow';
+
+export const WORD_MIME =
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+
+/** Every format `OpenDocument` reads (issue #339, `docFormatForFileName` in
+ *  `@nge/core`; #567: a legacy `.doc` too), as the browser's boxes want it. */
+const DOCUMENTS: Record<string, readonly string[]> = {
+    [WORD_MIME]: ['.docx'],
+    'application/msword': ['.doc'],
+    'text/plain': ['.txt'],
+    'text/html': ['.html', '.htm'],
+};
+
+/** The same list for an `<input type="file">`. */
+export const OPEN_ACCEPT = Object.entries(DOCUMENTS)
+    .flatMap(([mime, extensions]) => [...extensions, mime])
+    .join(',');
+
+/** Whether a file of this name opens as a document. */
+export function isOpenable(name: string): boolean {
+    const extension = /\.[^.]+$/.exec(name.toLowerCase())?.[0];
+    return Object.values(DOCUMENTS).some((all) => extension !== undefined && all.includes(extension));
+}
+
+/** A file the user chose or dropped. */
+export interface PickedFile {
+    readonly file: File;
+    /** The file itself, where a save may write into it. */
+    readonly onDisk?: DiskFile;
+}
+
+type FileHandle = DiskFile & { readonly kind?: string; getFile(): Promise<File> };
+
+interface BoxOptions {
+    types: { description: string; accept: Record<string, readonly string[]> }[];
+}
+
+export interface BoxHost {
+    showOpenFilePicker?(options: BoxOptions & { multiple: false }): Promise<FileHandle[]>;
+    showSaveFilePicker?(
+        options: BoxOptions & { suggestedName: string; excludeAcceptAllOption: true },
+    ): Promise<DiskFile>;
+}
+
+/** The browser's own boxes; a missing one is `undefined`. Both reject with an
+ *  `AbortError` when the user cancels, and with a `SecurityError` when this
+ *  page may not show them. */
+export interface FileBoxes {
+    askFile?: () => Promise<PickedFile>;
+    askPlace?: (suggestedName: string) => Promise<DiskFile>;
+}
+
+export function fileBoxes(host: BoxHost): FileBoxes {
+    const boxes: FileBoxes = {};
+    if (typeof host.showOpenFilePicker === 'function') {
+        boxes.askFile = async () => {
+            const [chosen] = await host.showOpenFilePicker!({
+                types: [{ description: 'Documents', accept: DOCUMENTS }],
+                multiple: false,
+            });
+            return { file: await chosen!.getFile(), onDisk: chosen! };
+        };
+    }
+    if (typeof host.showSaveFilePicker === 'function') {
+        /* Without "All files" the browser adds the extension to a typed name. */
+        boxes.askPlace = (suggestedName) =>
+            host.showSaveFilePicker!({
+                suggestedName,
+                types: [{ description: 'Word document', accept: { [WORD_MIME]: ['.docx'] } }],
+                excludeAcceptAllOption: true,
+            });
+    }
+    return boxes;
+}
+
+type DropItem = Pick<DataTransferItem, 'kind'> & {
+    getAsFileSystemHandle?(): Promise<FileHandle | null>;
+};
+
+/** The file that was dropped. Call it inside the `drop` event: afterwards the
+ *  browser has forgotten what was dropped. */
+export function droppedFile(
+    data: Pick<DataTransfer, 'files' | 'items'> | null,
+): Promise<PickedFile> | undefined {
+    const file = data?.files[0];
+    if (!data || file === undefined) return undefined;
+    const item = Array.from(data.items as ArrayLike<DropItem>).find((i) => i.kind === 'file');
+    const handle = item?.getAsFileSystemHandle?.() ?? Promise.resolve(null);
+    return handle
+        .catch(() => null)
+        .then((found) => (found?.kind === 'file' ? { file, onDisk: found } : { file }));
+}
+
+/** The `.docx` a save may write back into: a Word file by its name and by its
+ *  first bytes. Anything else (a `.doc`, a text or web page, an encrypted
+ *  file: we write none with a password) is saved as a new file. */
+export function mayWriteBack(name: string, bytes: Uint8Array): boolean {
+    return /\.docx$/i.test(name) && isZip(bytes);
+}
+
+const ZIP_SIGNATURE = [0x50, 0x4b, 0x03, 0x04];
+
+export function isZip(bytes: Uint8Array): boolean {
+    return ZIP_SIGNATURE.every((byte, i) => bytes[i] === byte);
+}

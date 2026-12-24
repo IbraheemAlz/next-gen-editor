@@ -43,7 +43,17 @@
  *
  * `documentChanged === undefined` means the reply did not say (a worker
  * that predates the field, a fake in a unit test): fall back to the
- * command's class, conservatively - a spurious prompt, never a lost edit. */
+ * command's class, conservatively - a spurious prompt, never a lost edit.
+ *
+ * Issue #895 - a save whose bytes go into a FILE (`EngineClient.saveForFile`)
+ * is no save yet when the engine has answered: the write can be refused, or
+ * run out of space. Such an answer leaves the mark alone (`foldReply` with
+ * the save's request id), and `foldWritten` cleans it once the file is on
+ * the disk - unless the document has changed since the engine answered.
+ *
+ * Issue #1022 - a DOWNLOAD cleans, because the page never hears how it ended:
+ * the browser's own box may have been cancelled. `CleanMark.download` keeps
+ * that doubt, so that a document replaced in this state is set aside first. */
 import { commandMeta } from '@nge/core/command-meta';
 import type { Command, Event } from './types';
 
@@ -69,4 +79,56 @@ export function nextCleanState(
     if (documentChanged !== undefined) return documentChanged ? false : clean;
     if (meta.mutates_doc) return false;
     return clean;
+}
+
+/** What the worker and the client each keep of the unsaved mark. */
+export interface CleanMark {
+    readonly clean: boolean;
+    /** Issue #895 - the first save since the document last changed whose
+     *  bytes were handed out to be written into a file (its request id; ids
+     *  only grow). Every save from it on holds the document as it is. */
+    readonly handedOut?: number;
+    /** Issue #1022 - the document as it is went out as a download, and into
+     *  no file we know of. */
+    readonly download?: true;
+}
+
+/** Whether the document in the engine is another one after the command: it
+ *  was edited, or replaced. */
+function documentMoved(cmd: Command, evt: Event, documentChanged?: boolean): boolean {
+    if (evt.type === 'ERROR') return false;
+    const meta = commandMeta(cmd.type);
+    return meta.new_document || (documentChanged ?? meta.mutates_doc);
+}
+
+/** {@link nextCleanState} over the whole mark. `forFile`: the request id of a
+ *  save that is still to be written into a file. */
+export function foldReply(
+    mark: CleanMark,
+    cmd: Command,
+    evt: Event,
+    documentChanged?: boolean,
+    forFile?: number,
+): CleanMark {
+    /* What the save itself moved (a DATE field it brought up to date) is in its
+       bytes. */
+    if (savedDocx(cmd, evt)) {
+        return forFile === undefined
+            ? { ...mark, clean: true }
+            : { ...mark, handedOut: mark.handedOut ?? forFile };
+    }
+    const clean = nextCleanState(mark.clean, cmd, evt, documentChanged);
+    if (documentMoved(cmd, evt, documentChanged)) return { clean };
+    return clean === mark.clean ? mark : { ...mark, clean };
+}
+
+/** The file of save `forFile` is on the disk. */
+export function foldWritten(mark: CleanMark, forFile: number): CleanMark {
+    if (mark.handedOut === undefined || forFile < mark.handedOut) return mark;
+    return { clean: true, handedOut: mark.handedOut };
+}
+
+/** The bytes just answered went out as a download. */
+export function foldDownload(mark: CleanMark): CleanMark {
+    return { ...mark, download: true };
 }

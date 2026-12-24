@@ -1705,6 +1705,12 @@ pub struct ExportNote {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[tsify(optional)]
     pub formats: Vec<String>,
+    /// The characters a [`ExportNoteKind::TextNotDrawable`] entry stands for
+    /// (issue #1025), each once: the first few, then `\u{2026}`. Text of the
+    /// document: never sent anywhere. Skipped when empty (every other kind).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[tsify(optional)]
+    pub characters: Vec<String>,
 }
 
 impl Event {
@@ -2875,11 +2881,13 @@ mod a11y_note_wire_tests {
                     kind: ExportNoteKind::PictureFormatUnsupported,
                     count: 2,
                     formats: vec!["EMF".into(), "SVG".into()],
+                    characters: vec![],
                 },
                 ExportNote {
                     kind: ExportNoteKind::TextNotDrawable,
                     count: 7,
                     formats: vec![],
+                    characters: vec!["\u{2714}".into()],
                 },
             ],
         })
@@ -2888,7 +2896,7 @@ mod a11y_note_wire_tests {
             partial["notes"],
             serde_json::json!([
                 { "kind": "PictureFormatUnsupported", "count": 2, "formats": ["EMF", "SVG"] },
-                { "kind": "TextNotDrawable", "count": 7 },
+                { "kind": "TextNotDrawable", "count": 7, "characters": ["\u{2714}"] },
             ])
         );
         let back: Event = serde_json::from_value(partial).unwrap();
