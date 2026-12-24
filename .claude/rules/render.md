@@ -881,12 +881,13 @@ hard failure so CI catches a new loop instead of a silent recovery.
   continued cell opens with the rest, `GapRule::added_before`. So a paragraph
   ends above the break only where its space-after has room too: when it has
   not, the last line goes on together with the space (in the body the line stays
-  and the space is cut at the page's end), and it leaves two lines on each side
-  under widow control as in the body (#172): `table_split::lines_that_stay`, by
-  the one rule `ParaFlow::lines_above`. On a page of the row's own the space
-  gives way, or the cut would never land. The #379 table key hashes the
-  resolved gaps, the rule and the widow switch, and the verified hit checks
-  them.
+  and the space is cut at the page's end). Widow control and "Keep lines
+  together" hold as in the body (#172 / #1450, Word's page):
+  `table_split::lines_that_stay`, by the one rule `ParaFlow::lines_above`. A
+  cell that could keep nothing above the break takes its whole row along; on a
+  page of the row's own the space and both switches give way, or the cut would
+  never land. The #379 table key hashes the resolved gaps, the rule and both
+  switches, and the verified hit checks them.
 - **A list marker never prints over its text (issue #819).** A list item
   with no room in front of it (`<w:ind w:left="0" w:firstLine="0"/>`) starts
   its first line with the marker (`layout::marker`, see

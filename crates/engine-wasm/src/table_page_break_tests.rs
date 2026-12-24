@@ -3,6 +3,7 @@
 //! together do not have to, and a table in a cell goes on like any other.
 //! Lines are 12 pt high and a page has 58 of them.
 
+use crate::story_tab_tests::apply;
 use crate::table_geometry_tests::{open, pages_at, tables};
 use crate::*;
 use format_docx::test_fixtures::*;
@@ -313,18 +314,37 @@ fn the_row_that_goes_on_has_its_heading_row() {
     assert!(below.is_some_and(|p| p.origin.y >= parts[1].size.height - 0.01));
 }
 
-/// A cell with one paragraph of `n` lines, a line break at the end of each.
+/// A cell with a paragraph for each of `paras`: so many lines, a line break at
+/// the end of each, and its look.
+fn cell_of_paragraphs(paras: &[(usize, &str)]) -> String {
+    let para = |&(n, look): &(usize, &str)| {
+        let lines = vec!["a"; n].join("</w:t><w:br/><w:t>");
+        look_para(&lines).replacen("<w:p>", &format!("<w:p><w:pPr>{look}</w:pPr>"), 1)
+    };
+    let paras: String = paras.iter().map(para).collect();
+    format!("<w:tc><w:tcPr/>{paras}</w:tc>")
+}
+
+/// A cell with one paragraph of `n` lines.
 fn cell_of_lines(n: usize, look: &str) -> String {
-    let lines = vec!["a"; n].join("</w:t><w:br/><w:t>");
-    look_cell("", &lines).replacen("<w:p>", &format!("<w:p><w:pPr>{look}</w:pPr>"), 1)
+    cell_of_paragraphs(&[(n, look)])
 }
 
 /// `above` lines of text, then a row with a cell for each of `cells`, of so many
 /// lines. How many lines of each cell stand on each page.
 fn lines_of_cells(above: usize, cells: &[usize], look: &str) -> Vec<Vec<usize>> {
     let cells: Vec<String> = cells.iter().map(|&n| cell_of_lines(n, look)).collect();
-    let body = body(above, &[look_row("", &cells)]);
-    let laid = pages_at(&open(&table_look_docx(&body, "", 15)), 1.0);
+    lines_on_pages(&open_rows(above, &[look_row("", &cells)]))
+}
+
+/// `above` lines of text and then a table of `rows`.
+fn open_rows(above: usize, rows: &[String]) -> Engine {
+    open(&table_look_docx(&body(above, rows), "", 15))
+}
+
+/// How many lines of each cell stand on each page.
+fn lines_on_pages(e: &Engine) -> Vec<Vec<usize>> {
+    let laid = pages_at(e, 1.0);
     let lines = |c: &TableCellBox| {
         let text = c.content.iter().filter_map(LayoutBlock::as_paragraph);
         text.map(|p| p.lines.len()).sum()
@@ -354,6 +374,73 @@ fn a_page_leaves_two_lines_of_a_cells_paragraph_on_each_side() {
     };
     assert_eq!(off(1, &[5, 4]), [[1, 1], [4, 3]]);
     assert_eq!(off(4, &[5, 5]), [[4, 4], [1, 1]]);
+}
+
+/// Issue #1450 — "Keep lines together" in a cell. The rows are the eight of
+/// Word's own page, whose pages have 8 lines: the paragraph goes on whole, what
+/// stands above it stays, and a cell that could keep nothing takes the row along.
+#[test]
+fn a_kept_paragraph_in_a_cell_goes_on_whole() {
+    const NO: &str = "<w:widowControl w:val=\"0\"/>";
+    const KEPT: &str = "<w:keepLines/><w:widowControl w:val=\"0\"/>";
+    let plain = |n: usize| cell_of_paragraphs(&vec![(1, NO); n]);
+    let kept = |n: usize| cell_of_paragraphs(&[(n, KEPT)]);
+    let parts = |room: usize, rows: &[[String; 2]]| {
+        let rows: Vec<String> = rows.iter().map(|cells| look_row("", cells)).collect();
+        lines_on_pages(&open_rows(58 - room, &rows))
+    };
+    assert_eq!(parts(3, &[[kept(6), plain(6)]]), [vec![], vec![6, 6]]);
+    assert_eq!(parts(3, &[[kept(6), plain(1)]]), [vec![], vec![6, 1]]);
+    let not_kept = cell_of_paragraphs(&[(6, NO)]);
+    assert_eq!(parts(3, &[[not_kept, plain(6)]]), [[3, 3], [3, 3]]);
+    let below_two = cell_of_paragraphs(&[(1, NO), (1, NO), (6, KEPT)]);
+    assert_eq!(parts(4, &[[below_two, plain(8)]]), [[2, 4], [6, 4]]);
+    /* Longer than a page: the row begins on a new one. */
+    let long = parts(3, &[[kept(70), plain(1)]]);
+    assert_eq!(long, [vec![], vec![58, 1], vec![12, 0]]);
+    assert_eq!(parts(5, &[[kept(4), kept(6)]]), [vec![], vec![4, 6]]);
+    let second = [[plain(1), plain(1)], [kept(6), plain(6)]];
+    assert_eq!(parts(4, &second), [[1, 1], [6, 6]]);
+    let then_plain = cell_of_paragraphs(&[(2, KEPT), (1, NO), (1, NO), (1, NO), (1, NO)]);
+    assert_eq!(parts(3, &[[then_plain, plain(6)]]), [[3, 3], [3, 3]]);
+}
+
+/// Issue #1450 — ticked in the Paragraph dialog the setting moves the row at
+/// once, and Undo brings it back: no layout of the table from before is taken.
+#[test]
+fn a_paragraph_kept_later_moves_its_row() {
+    use bridge::{ParagraphPropertiesPatch, ParagraphValues};
+    let six = || cell_of_lines(6, "<w:widowControl w:val=\"0\"/>");
+    let mut e = open_rows(55, &[look_row("", &[six(), six()])]);
+    let cut = [[3, 3], [3, 3]];
+    assert_eq!(lines_on_pages(&e), cut);
+    let steps = vec![
+        BridgePathStep::Block { idx: 55 },
+        BridgePathStep::Cell { row: 0, col: 1 },
+        BridgePathStep::Block { idx: 0 },
+    ];
+    let at = BridgeLogicalPos {
+        path: BridgeBlockPath { steps },
+        offset: 0,
+    };
+    let keep = Command::SetParagraphProperties {
+        range: Some(BridgeLogicalRange {
+            start: at.clone(),
+            end: at,
+        }),
+        patch: ParagraphPropertiesPatch {
+            set: ParagraphValues {
+                keep_lines: Some(true),
+                ..Default::default()
+            },
+            from_style: Vec::new(),
+        },
+    };
+    let answer = apply(&mut e, keep);
+    assert!(!matches!(answer, Event::Error { .. }), "{answer:?}");
+    assert_eq!(lines_on_pages(&e), [vec![], vec![6, 6]]);
+    apply(&mut e, Command::Undo);
+    assert_eq!(lines_on_pages(&e), cut);
 }
 
 /// Issue #1357 — a row "at least" so high keeps its height where a page break

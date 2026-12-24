@@ -8334,6 +8334,7 @@ fn layout_cell_blocks(
         /* Issue #126 — a cell's fields resolve per page like the body's. */
         pb.fields = field_layout::layout_fields(&p, sctx);
         pb.flow.widow_control = sctx.widow_control(&p);
+        pb.flow.keep_lines = p.props.keep_lines_on();
         (
             LayoutBlock::Paragraph(pb),
             paragraph_gap::gaps_px(&p, place, tl.scale, sctx),
