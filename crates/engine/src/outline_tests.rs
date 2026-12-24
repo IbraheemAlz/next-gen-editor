@@ -1,0 +1,170 @@
+//! Issues #846 / #850 — the headings of a document in order, and where its
+//! bookmarks start (`outline.rs`).
+
+use crate::{
+    Block, BlockPath, BodyFragment, BodyPassthrough, Bookmark, CellProperties, DocumentTree,
+    Paragraph, PathStep, SourceMarker, SourceMarkup, Table, TableCell, TableRow, VMergeRole,
+    is_hidden_bookmark,
+};
+
+fn heading(text: &str, level: u8) -> Paragraph {
+    Paragraph {
+        text: text.into(),
+        style_id: Some(format!("Heading{level}")),
+        ..Default::default()
+    }
+}
+
+fn body(text: &str) -> Paragraph {
+    Paragraph {
+        text: text.into(),
+        ..Default::default()
+    }
+}
+
+fn cell(blocks: Vec<Paragraph>, v_merge: VMergeRole) -> TableCell {
+    TableCell {
+        blocks: blocks.into_iter().map(Block::Paragraph).collect(),
+        props: CellProperties {
+            v_merge,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+fn doc(blocks: Vec<Block>) -> DocumentTree {
+    DocumentTree::from_blocks(blocks)
+}
+
+/// Headings come in document order with their level, their text on one
+/// line and the number they show; a heading in a table cell is listed with
+/// its full path, an empty heading and body text are not.
+#[test]
+fn headings_are_listed_in_document_order() {
+    let mut numbered = heading("Method\tand\u{2028}scope", 2);
+    numbered.resolved_marker = Some("1.1".into());
+    let table = Table {
+        rows: vec![TableRow {
+            cells: vec![
+                cell(vec![body("x"), heading("In a cell", 3)], VMergeRole::None),
+                cell(vec![heading("Covered", 1)], VMergeRole::Continue),
+            ],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let d = doc(vec![
+        Block::Paragraph(heading("Introduction", 1)),
+        Block::Paragraph(body("Text")),
+        Block::Paragraph(heading("", 1)),
+        Block::Paragraph(numbered),
+        Block::Table(table),
+    ]);
+    let got: Vec<_> = d
+        .headings()
+        .into_iter()
+        .map(|h| (h.path.steps, h.level, h.text, h.number))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (vec![PathStep::Block(0)], 1, "Introduction".into(), None),
+            (
+                vec![PathStep::Block(3)],
+                2,
+                "Method and scope".into(),
+                Some("1.1".into())
+            ),
+            (
+                vec![
+                    PathStep::Block(4),
+                    PathStep::Cell { row: 0, col: 0 },
+                    PathStep::Block(1),
+                ],
+                3,
+                "In a cell".into(),
+                None
+            ),
+        ]
+    );
+}
+
+fn marker(at: u32, name: &str) -> SourceMarker {
+    SourceMarker::verbatim(
+        at,
+        format!(r#"<w:bookmarkStart w:id="7" w:name="{name}"/>"#).into_bytes(),
+    )
+}
+
+/// All three places a bookmark can come from, each with the offset it
+/// starts at: modeled (`_Toc…`), a marker in the text, and the markup just
+/// before the paragraph. A name is listed once.
+#[test]
+fn a_bookmark_is_found_wherever_the_file_keeps_it() {
+    let mut p = body("Body text");
+    p.bookmarks = vec![
+        Bookmark {
+            name: "_Toc1".into(),
+            id: Some(1),
+        },
+        Bookmark {
+            name: "_Toc2".into(),
+            id: Some(2),
+        },
+    ];
+    p.source_markup = Some(Box::new(SourceMarkup {
+        text_len: 9,
+        markers: vec![marker(5, "Mid&amp;Way"), marker(2, "_Toc2")],
+        ..Default::default()
+    }));
+    p.body_xml = Some(Box::new(BodyPassthrough {
+        before: vec![BodyFragment::Verbatim {
+            xml: br#"<w:bookmarkStart w:name='Before' w:id="3"/><w:bookmarkEnd w:id="3"/>"#
+                .to_vec(),
+        }],
+        ..Default::default()
+    }));
+    assert_eq!(
+        p.bookmarks_at(),
+        [
+            ("_Toc1".into(), 0),
+            ("_Toc2".into(), 2),
+            ("Mid&Way".into(), 5),
+            ("Before".into(), 0),
+        ]
+    );
+
+    let places = doc(vec![Block::Paragraph(body("x")), Block::Paragraph(p)]).bookmark_places();
+    let got: Vec<_> = places
+        .iter()
+        .map(|b| (b.name.as_str(), b.path == BlockPath::top(1), b.offset))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("_Toc1", true, 0),
+            ("Before", true, 0),
+            ("_Toc2", true, 2),
+            ("Mid&Way", true, 5),
+        ],
+        "in document order"
+    );
+    assert!(is_hidden_bookmark("_Toc1") && !is_hidden_bookmark("Mid&Way"));
+}
+
+/// A marker past the text (a stale offset) still names a place in it.
+#[test]
+fn a_bookmark_past_the_text_is_at_its_end() {
+    let mut p = body("né");
+    p.source_markup = Some(Box::new(SourceMarkup {
+        text_len: 3,
+        markers: vec![marker(2, "Inside"), marker(99, "Past")],
+        ..Default::default()
+    }));
+    assert_eq!(
+        p.bookmarks_at(),
+        [("Inside".into(), 1), ("Past".into(), 3)],
+        "snapped to a character boundary, clamped to the text"
+    );
+}

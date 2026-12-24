@@ -619,6 +619,15 @@ impl MarkupCapture {
         }
     }
 
+    /// Issue #858 — an object standing between the runs (a formula) is the
+    /// text at `at`: like a run with content, it ends the boundary stretch.
+    pub fn object(&mut self, at: u32) {
+        if self.open && self.run.is_none() {
+            self.content(at);
+            self.boundary_barrier();
+        }
+    }
+
     /// Issue #246 — how many markers the paragraph captured so far.
     pub fn markers_len(&self) -> usize {
         self.markers.len()
@@ -1179,11 +1188,14 @@ impl MarkupCapture {
 
     /// `</w:p>`: the finished record, `None` when there is nothing worth
     /// keeping. `props` / `style_id` / `list_item` are the model state the
-    /// paragraph was built with — the writer's verification baseline.
+    /// paragraph was built with — the writer's verification baseline;
+    /// `direct` is what its `<w:pPr>` says itself, the part of the baseline
+    /// that survives a style edit (issue #841).
     pub fn finish(
         &mut self,
         text_len: u32,
         props: &ParaProperties,
+        direct: &ParaProperties,
         style_id: &Option<String>,
         list_item: Option<NumPr>,
     ) -> Option<Box<SourceMarkup>> {
@@ -1196,6 +1208,7 @@ impl MarkupCapture {
         let ppr = (!done.ppr_unusable).then(|| SourcePPr {
             xml: done.ppr_xml.unwrap_or_default(),
             props: props.clone(),
+            direct: Some(Box::new(direct.clone())),
             style_id: style_id.clone(),
             list_item,
             /* Issue #262 — stamped by the part parser. */
@@ -1264,6 +1277,11 @@ fn top_level_children(xml: &[u8]) -> Vec<Child> {
         buf.clear();
     }
     out
+}
+
+/// Whether the `<w:pPr>` / `<w:rPr>` fragment `xml` has a child `name`.
+pub fn has_top_level_child(xml: &[u8], name: &[u8]) -> bool {
+    top_level_children(xml).iter().any(|c| c.0 == name)
 }
 
 fn attrs_of(e: &BytesStart) -> RawAttrs {

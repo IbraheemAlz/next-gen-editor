@@ -78,6 +78,29 @@ test('a shadda and its vowel, a Hebrew point and a Latin accent take a press eac
     }
 });
 
+/* Issue #811 (Word for the web, 2026-12-24) — a ZWNJ (Persian Shift+Space)
+ * or a ZWJ right before the caret goes alone, the letter stays: the `x`
+ * typed next stands right behind the word. */
+test('Backspace behind a ZWNJ or a ZWJ takes the invisible character alone', async ({ page }) => {
+    const body = await empty(page);
+    for (const [word, joiner] of [
+        ['\u0645\u06CC', '\u200C'],
+        ['\u0628\u0647', '\u200D'],
+    ] as const) {
+        await page.keyboard.type(word + joiner);
+        await expectText(page, body, word + joiner);
+        await page.keyboard.press('Backspace');
+        await expectText(page, body, word);
+        await page.keyboard.type('x');
+        await expectText(page, body, word + 'x');
+        /* The next presses are letters: nothing invisible was left behind. */
+        for (const left of [word, word.slice(0, 1), '']) {
+            await page.keyboard.press('Backspace');
+            await expectText(page, body, left);
+        }
+    }
+});
+
 test('an emoji sequence goes in one press', async ({ page }) => {
     const body = await empty(page);
     for (const emoji of ['\u{1F468}\u200D\u{1F469}\u200D\u{1F467}', '\u2764\uFE0F', '1\uFE0F\u20E3']) {

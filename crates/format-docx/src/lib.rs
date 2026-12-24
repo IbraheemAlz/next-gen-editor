@@ -16,9 +16,16 @@
 //! [`write_docx`], [`DocxArchive`], [`DocxError`], and
 //! [`writer::build_minimal_docx`] keep their pre-refactor paths.
 
+#[cfg(test)]
+mod builtin_table_styles_tests;
 pub mod error;
 mod media_plan;
 pub mod opc;
+mod page_background;
+/// Issue #860 — page colour, watermarks and horizontal lines through read,
+/// save and edit.
+#[cfg(test)]
+mod page_marks_tests;
 pub mod parts;
 /// Issue #191 — crop, rotation and flips through read, save, resize, drag.
 #[cfg(test)]
@@ -50,6 +57,7 @@ pub use opc::archive::{
 };
 pub use opc::cfb::{CompoundFileKind, sniff_compound_file};
 pub use opc::limits::{PackageLimit, PackageLimits};
+pub use parts::omml::{pasted_formula, read_formula};
 pub use writer::{
     build_minimal_docx, save_docx, save_docx_with_notes, write_docx, write_docx_with_notes,
 };

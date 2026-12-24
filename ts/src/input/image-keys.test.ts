@@ -1,10 +1,12 @@
-/* Issues #554 / #506 - the keyboard with a picture object-selected. */
+/* Issues #554 / #506 / #789 - the keyboard with a picture object-selected. */
 import { describe, expect, it, vi } from 'vitest';
 import type { Command, Event } from '../engine/types';
 import {
+    adjacentPicture,
     caretAtEdge,
     isModifierOnly,
     isTextKey,
+    pasteOver,
     pictureHittable,
     pictureSelection,
     planImageKey,
@@ -151,14 +153,30 @@ describe('planImageKey (#554)', () => {
         });
     });
 
-    it('Tab, Home / End, PageUp / PageDown and the other named keys keep the caret BEFORE the picture (not part of #780)', () => {
-        for (const k of ['Tab', 'Home', 'End', 'PageUp', 'PageDown', 'Insert', 'ContextMenu']) {
-            expect(planImageKey(key(k), LTR), k).toEqual({
-                kind: 'caret',
-                edge: 'before',
-                consume: false,
-            });
+    it('Home / End and the other named keys put the caret BEFORE the picture and go on', () => {
+        const before = { kind: 'caret', edge: 'before', consume: false };
+        for (const k of ['Home', 'End', 'Insert', 'ContextMenu']) {
+            expect(planImageKey(key(k), LTR), k).toEqual(before);
         }
+        /* Shift+PageUp / PageDown extend a text selection from there. */
+        for (const k of ['PageUp', 'PageDown']) {
+            expect(planImageKey(key(k, { shiftKey: true }), LTR), k).toEqual(before);
+        }
+    });
+
+    it('Tab / Shift+Tab go to another picture, PageUp / PageDown scroll (#789, Word for the web)', () => {
+        for (const img of [LTR, RTL]) {
+            expect(planImageKey(key('Tab'), img)).toEqual({ kind: 'step', forward: true });
+            expect(planImageKey(key('Tab', { shiftKey: true }), img)).toEqual({
+                kind: 'step',
+                forward: false,
+            });
+            expect(planImageKey(key('PageDown'), img)).toEqual({ kind: 'scroll', forward: true });
+            expect(planImageKey(key('PageUp'), img)).toEqual({ kind: 'scroll', forward: false });
+        }
+        /* The browser's and the editor's other chords stay what they are. */
+        expect(planImageKey(key('Tab', { ctrlKey: true }), LTR)).toEqual({ kind: 'keep' });
+        expect(planImageKey(key('PageDown', { ctrlKey: true }), LTR)).toEqual({ kind: 'keep' });
     });
 
     it('isTextKey: one scalar or an input-method placeholder, never a named key', () => {
@@ -183,12 +201,13 @@ describe('planImageKey (#554)', () => {
         }
     });
 
-    it('Ctrl+V pastes at the caret, so the caret goes before the picture first', () => {
-        expect(planImageKey({ ...key('v', { ctrlKey: true }), code: 'KeyV' }, LTR)).toEqual({
-            kind: 'caret',
-            edge: 'before',
-            consume: false,
-        });
+    it('Ctrl/Cmd+V and Ctrl/Cmd+Shift+V keep the picture selected: the paste replaces it (#789)', () => {
+        for (const mods of [{ ctrlKey: true }, { metaKey: true }]) {
+            expect(planImageKey({ ...key('v', mods), code: 'KeyV' }, LTR)).toEqual({ kind: 'clipboard' });
+            expect(
+                planImageKey({ ...key('V', { ...mods, shiftKey: true }), code: 'KeyV' }, RTL),
+            ).toEqual({ kind: 'clipboard' });
+        }
     });
 
     it('Ctrl/Cmd+C and Ctrl/Cmd+X act on the picture itself (#506)', () => {
@@ -240,6 +259,14 @@ const boxed = body({
     storyRid: '1@0',
 });
 
+/** A picture of the header being edited (#573, below). */
+const inHeader = body({
+    path: { steps: [{ kind: 'BLOCK', idx: 0 }] },
+    at: 7,
+    storyRid: 'rId7',
+    storyArea: 'Header',
+});
+
 describe('caretAtEdge', () => {
     it('before = the sentinel offset, after = past its 3 bytes', () => {
         const pos = (offset: number) => ({ path: body().path, offset });
@@ -275,6 +302,63 @@ describe('pictureSelection / selectsPicture (#506)', () => {
         expect(selectsPicture(reply(5, 8, { area: 'TextBox', rid: '2@0' }), boxed)).toBe(false);
         expect(selectsPicture(reply(5, 8), boxed), 'still in the body').toBe(false);
         expect(selectsPicture({ type: 'PONG' } as Event, body())).toBe(false);
+    });
+});
+
+describe('pasteOver (#789)', () => {
+    it('replaces a picture the user selected: its sentinel, from where it starts', () => {
+        expect(pasteOver(body(), false)).toEqual({
+            select: pictureSelection(body()),
+            at: { path: body().path, offset: 5 },
+        });
+    });
+
+    it('keeps a picture that was only just put in: the paste goes to the caret behind it', () => {
+        expect(pasteOver(body(), true)).toBeUndefined();
+    });
+});
+
+/* Issue #789 - Tab / Shift+Tab: the next / previous picture of the same
+ * story in document order, whatever order the engine lists them in. */
+describe('adjacentPicture (#789)', () => {
+    const block = (idx: number) => ({ kind: 'BLOCK', idx }) as const;
+    const cell = (row: number, col: number) => ({ kind: 'CELL', row, col }) as const;
+    const at = (steps: KeyedImage['path']['steps'], offset: number): KeyedImage =>
+        body({ path: { steps }, at: offset });
+    /* A paragraph with two pictures, a table with pictures in three cells
+       (one of them in a nested table), a last paragraph. */
+    const order = [
+        at([block(2)], 5),
+        at([block(2)], 8),
+        at([block(3), cell(0, 1), block(0)], 4),
+        at([block(3), cell(1, 0), block(0)], 0),
+        at([block(3), cell(1, 0), block(1), cell(0, 0), block(0)], 0),
+        at([block(3), cell(1, 0), block(2)], 0),
+        at([block(10)], 0),
+    ];
+    /* The painter's order: floats after the text, pages mixed. */
+    const listed = [order[5]!, order[1]!, order[6]!, order[0]!, order[3]!, order[2]!, order[4]!, boxed];
+
+    it('walks every picture of the story in document order, both ways', () => {
+        for (const [i, from] of order.entries()) {
+            expect(adjacentPicture(listed, from, true), `next of ${i}`).toBe(order[i + 1]);
+            expect(adjacentPicture(listed, from, false), `previous of ${i}`).toBe(order[i - 1]);
+        }
+    });
+
+    it('stays inside the story: a box or a header has its own walk', () => {
+        const second = { ...boxed, at: 20 };
+        const all = [...listed, second, inHeader];
+        expect(adjacentPicture(all, boxed, true)).toBe(second);
+        expect(adjacentPicture(all, second, true)).toBeUndefined();
+        expect(adjacentPicture(all, inHeader, true)).toBeUndefined();
+        expect(adjacentPicture(all, inHeader, false)).toBeUndefined();
+        expect(adjacentPicture(all, order[6]!, true), 'the body ends there').toBeUndefined();
+    });
+
+    it('the only picture has no neighbour', () => {
+        expect(adjacentPicture([order[0]!], order[0]!, true)).toBeUndefined();
+        expect(adjacentPicture([order[0]!], order[0]!, false)).toBeUndefined();
     });
 });
 
@@ -368,12 +452,28 @@ describe('runImageKey (#554)', () => {
         }
     });
 
-    it('Tab still places the caret before the picture and lets the key go on', () => {
+    it('Home places the caret before the picture and lets the key go on', () => {
         const c = fakeClient();
-        const res = runImageKey(planImageKey(key('Tab'), LTR), body(), c, undefined);
+        const res = runImageKey(planImageKey(key('Home'), LTR), body(), c, undefined);
         expect(res.outcome).toBe('continue');
         expect(c.sent).toEqual([caretAtEdge(body(), 'before')]);
         expect(c.sent[0]).toMatchObject({ caret: { offset: 5 } });
+    });
+
+    it('Tab and PageUp / PageDown act on the view alone: no command, still selected, key consumed (#789)', () => {
+        const c = fakeClient();
+        const calls: string[] = [];
+        const view = {
+            step: (forward: boolean) => calls.push(`step ${forward}`),
+            scrollPage: (forward: boolean) => calls.push(`scroll ${forward}`),
+        };
+        const press = (k: string, mods: Partial<KeyInfo> = {}) =>
+            runImageKey(planImageKey(key(k, mods), LTR), body(), c, undefined, undefined, view);
+        for (const res of [press('Tab'), press('Tab', { shiftKey: true }), press('PageUp'), press('PageDown')]) {
+            expect(res).toEqual({ outcome: 'consumed', keepObject: true });
+        }
+        expect(calls).toEqual(['step true', 'step false', 'scroll false', 'scroll true']);
+        expect(c.sent).toEqual([]);
     });
 
     it('typing in a story the engine is not editing posts nothing (the key goes on at the engine caret)', () => {
@@ -396,8 +496,8 @@ describe('runImageKey (#554)', () => {
         expect(c.sent).toEqual([]);
     });
 
-    it('Ctrl+C / Ctrl+X keep the object selection and let the copy / cut event run; the handler posts the selection (#506)', () => {
-        for (const code of ['KeyC', 'KeyX']) {
+    it('Ctrl+C / Ctrl+X / Ctrl+V keep the object selection and let the clipboard event run; the handler posts the selection (#506, #789)', () => {
+        for (const code of ['KeyC', 'KeyX', 'KeyV']) {
             const c = fakeClient();
             const plan = planImageKey({ ...key(code.slice(3).toLowerCase(), { ctrlKey: true }), code }, LTR);
             expect(runImageKey(plan, body(), c, undefined)).toEqual({ outcome: 'continue', keepObject: true });
@@ -462,12 +562,6 @@ describe('runImageKey (#554)', () => {
  * of THAT story (clean-room memo §2: only the active story's drawing layer
  * is hit-testable). Its path is rooted in the part, its `story` chain is
  * empty, `storyArea` / `storyRid` name the part. */
-const inHeader = body({
-    path: { steps: [{ kind: 'BLOCK', idx: 0 }] },
-    at: 7,
-    storyRid: 'rId7',
-    storyArea: 'Header',
-});
 const HEADER = { area: 'Header', rid: 'rId7' };
 
 describe('header / footer pictures (#573)', () => {

@@ -175,17 +175,22 @@
 //! image budget — issue #710), text that could not be shown (a face not
 //! embedded, characters no face covers, non-finite geometry — issue #681),
 //! a tagged figure without alternate text, a tagged file kept unpacked
-//! (issue #711).
+//! (issue #711), a see-through colour a profile without transparency made
+//! opaque (issue #856, see the `drawing` module).
 
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use font_program::{FontProgram, GlyphCodes, Outlines};
-use layout::{BorderSide, LayoutBlock, PageBox, ParagraphBox, TabLeaderKind, TableBox, VisualRun};
+use layout::{
+    DrawingBox, InlinePicture, LayoutBlock, PageBox, ParagraphBox, TabLeaderKind, TableBox,
+    VisualRun,
+};
 use pdf_writer::types::{
     CidFontType, OutputIntentSubtype, PageMode, SystemInfo, TabOrder, TextRenderingMode,
     TrappingStatus, UnicodeCmap,
 };
 use pdf_writer::{Content, Date, Filter, Name, Pdf, Rect, Ref, Str, TextStr};
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
@@ -195,8 +200,13 @@ use text_pipeline::{FontStack, LoadedFont};
 
 #[cfg(test)]
 mod cff_test_font;
+mod color_glyphs;
+mod drawing;
+#[cfg(test)]
+mod drawing_tests;
 mod font_descriptor;
 mod font_program;
+mod formula;
 mod image;
 #[cfg(test)]
 mod image_export_tests;
@@ -491,9 +501,12 @@ impl FontObj {
 /// (`LoadedFont::glyph_id` / `glyph_metrics`) for the dot/hyphen/
 /// underscore fill character, which the `(String, FontObj)` resource
 /// table alone cannot answer.
+#[derive(Clone, Copy)]
 struct Res<'a> {
     fonts: &'a [(String, FontObj)],
     images: &'a HashMap<String, String>,
+    /// Issue #861 — the XObject of each colour glyph.
+    color: &'a HashMap<color_glyphs::ColorKey, String>,
     stack: &'a FontStack,
     /// Issue #360 — the semantic collector (outline destinations); `None`
     /// for the content-only test driver.
@@ -507,6 +520,8 @@ struct Res<'a> {
     para_texts: &'a [&'a str],
     /// Issue #681 — text the emitters could not put on the page.
     notes: &'a RefCell<TextNotes>,
+    /// Issue #856 — the graphics states and gradients the drawings use.
+    drawings: &'a RefCell<drawing::DrawingResources>,
 }
 
 /// Issue #681 — shaped text the content emitters could not show, counted
@@ -516,9 +531,10 @@ struct Res<'a> {
 struct TextNotes {
     /// Shown glyphs of runs whose font is not embedded, by font id.
     font_missing: BTreeMap<String, usize>,
-    /// Clusters holding a visible character that shaped to `.notdef`.
+    /// Clusters whose text is not drawn (`text_map::text_not_drawn`).
     missing_glyphs: usize,
-    /// Glyphs dropped for a non-finite position or run size.
+    /// Glyphs (and items of a drawing) dropped for a non-finite position or
+    /// size.
     non_finite: usize,
 }
 
@@ -551,17 +567,24 @@ pub enum PdfWarning {
     /// Issue #681 — runs set in `font` showed nothing: the face is not in
     /// the embedded set. `glyphs` glyphs are missing from the PDF.
     FontMissing { font: String, glyphs: usize },
-    /// Issue #681 — `count` characters shaped to `.notdef` (no face covers
-    /// them). PDF/A forbids showing `.notdef`, so each leaves a gap.
+    /// Issues #681 / #861 — `count` characters (grapheme clusters) no
+    /// loaded face draws. Each shows the visible stand-in `\u{25A1}` — a gap
+    /// when no face has even that, since PDF/A forbids showing `.notdef` —
+    /// and still extracts as the character itself.
     MissingGlyphs { count: usize },
-    /// Issue #681 — `count` glyphs had a non-finite position or size and
-    /// were left out: a `NaN` operand would make the whole page's content
-    /// stream unreadable.
+    /// Issue #681 — `count` glyphs (or items of a drawing) had a non-finite
+    /// position or size and were left out: a `NaN` operand would make the
+    /// whole page's content stream unreadable.
     NonFiniteGeometry { count: usize },
+    /// Issue #856 — `count` see-through fills or lines of drawings were
+    /// written opaque, mixed with the paper: PDF/A-1b and PDF/X-3 allow no
+    /// transparency, so what lies under them is hidden.
+    TransparencyFlattened { count: usize },
     /// Issue #711 — a tagged export's picture has no alternate text in the
     /// document (`<wp:docPr descr>`), so its `/Alt` is the generic
     /// "Image": the file is formally PDF/UA-1, but a screen reader learns
-    /// nothing about the picture. One warning per relationship id.
+    /// nothing about the picture. One warning per relationship id (empty for
+    /// the drawings, which have none).
     FigureWithoutAlt { rel_id: String },
     /// Issue #711 — the tagged file's dictionaries could not be packed into
     /// an object stream (`objstm::pack` refused the writer's layout); it is
@@ -648,6 +671,10 @@ pub struct PdfExportOptions {
     /// PDF/A-2u, whose untagged output stays byte-identical to the
     /// pre-#360 exporter (and smaller); `Ua1` *is* the tagged A-2u.
     pub tagged: bool,
+    /// Issue #860 — fill the pages with the document's page colour, as they
+    /// look on screen. On by default (Word's own PDF of a page shows it);
+    /// off is Word's print option "Print background colors" unticked.
+    pub page_background: bool,
 }
 
 impl PdfExportOptions {
@@ -656,7 +683,14 @@ impl PdfExportOptions {
         Self {
             profile,
             tagged: profile == PdfProfile::Ua1,
+            page_background: true,
         }
+    }
+
+    /// Issue #860 — with or without the page colour.
+    pub fn with_page_background(mut self, on: bool) -> Self {
+        self.page_background = on;
+        self
     }
 
     /// Tag the export (or not — `Ua1` stays tagged regardless).
@@ -710,42 +744,14 @@ pub fn export_pdf_document(
     text with no error. */
     let mut used: Vec<String> = Vec::new();
     for page in pages {
-        let mut collect = |para: &ParagraphBox| {
-            if let Some(marker) = &para.marker
-                && !used.iter().any(|u| u == &marker.run.font)
-            {
-                used.push(marker.run.font.clone());
-            }
-            for line in &para.lines {
-                for run in &line.runs {
-                    if !used.iter().any(|u| u == &run.font) {
-                        used.push(run.font.clone());
-                    }
+        color_glyphs::for_each_run(page, &mut |run| {
+            let text = color_glyphs::text_font(run, fonts).into_iter();
+            for font in text.chain(formula::fonts(run).map(String::as_str)) {
+                if !used.iter().any(|u| u == font) {
+                    used.push(font.to_string());
                 }
             }
-        };
-        for_each_paragraph(&page.blocks, &mut collect);
-        if let Some(hf) = &page.header {
-            for_each_paragraph(&hf.blocks, &mut collect);
-        }
-        if let Some(hf) = &page.footer {
-            for_each_paragraph(&hf.blocks, &mut collect);
-        }
-        page.footnotes.for_each_paragraph(&mut collect);
-        page.endnotes.for_each_paragraph(&mut collect);
-        /* Issue #83 — text-box stories embed their fonts too. */
-        for f in &page.floats {
-            if let Some(tb) = f.text_box.as_deref() {
-                /* Issue #165 — nested stories too. */
-                tb.for_each_story_blocks(&mut |blocks| for_each_paragraph(blocks, &mut collect));
-            }
-        }
-        /* Issue #328 — line numbers embed their face too. */
-        for n in &page.decor.line_numbers {
-            if !used.iter().any(|u| u == &n.run.font) {
-                used.push(n.run.font.clone());
-            }
-        }
+        });
     }
 
     let mut pdf = Pdf::new();
@@ -800,7 +806,7 @@ pub fn export_pdf_document(
         PdfProfile::Plain | PdfProfile::A2u | PdfProfile::Ua1 => AlphaMode::SoftMask,
         PdfProfile::A1b | PdfProfile::X3 => AlphaMode::FlattenOnWhite,
     };
-    let page_rels: Vec<Vec<&str>> = pages.iter().map(page_image_rels).collect();
+    let page_rels: Vec<Vec<Cow<'_, str>>> = pages.iter().map(page_image_rels).collect();
     let mut image_names: HashMap<String, String> = HashMap::new();
     let mut xobjs: Vec<ImageObj<'_>> = Vec::new();
     let mut tried: std::collections::HashSet<&str> = std::collections::HashSet::new();
@@ -810,10 +816,14 @@ pub fn export_pdf_document(
     let (max_pixels, max_bytes) = image::export_image_budgets();
     let mut decoded_pixels: u64 = 0;
     let mut embedded_bytes: u64 = 0;
-    for &rel in page_rels.iter().flatten() {
-        if !tried.insert(rel) {
+    for key in page_rels.iter().flatten() {
+        if !tried.insert(key.as_ref()) {
             continue;
         }
+        let (rel, washed) = match key.strip_suffix(WASHED) {
+            Some(rel) => (rel, true),
+            None => (key.as_ref(), false),
+        };
         let Some(blob) = media.get(rel) else {
             report.warnings.push(PdfWarning::ImageSkipped {
                 rel_id: rel.to_string(),
@@ -821,8 +831,11 @@ pub fn export_pdf_document(
             });
             continue;
         };
-        if let Some(existing) = xobjs.iter().find(|x| x.source == blob.data.as_slice()) {
-            image_names.insert(rel.to_string(), existing.resource.clone());
+        if let Some(existing) = xobjs
+            .iter()
+            .find(|x| x.washed == washed && x.source == blob.data.as_slice())
+        {
+            image_names.insert(key.to_string(), existing.resource.clone());
             continue;
         }
         let prepared = image::prepare(&blob.data, &blob.content_type, alpha_mode, !conformant)
@@ -848,7 +861,7 @@ pub fn export_pdf_document(
         match prepared {
             Ok(img) => {
                 let resource = format!("Im{}", xobjs.len());
-                image_names.insert(rel.to_string(), resource.clone());
+                image_names.insert(key.to_string(), resource.clone());
                 let id = alloc();
                 let smask = img.alpha.as_ref().map(|_| alloc());
                 xobjs.push(ImageObj {
@@ -856,6 +869,7 @@ pub fn export_pdf_document(
                     smask,
                     resource,
                     source: &blob.data,
+                    washed,
                     img,
                 });
             }
@@ -866,6 +880,34 @@ pub fn export_pdf_document(
         }
     }
     report.images_embedded = xobjs.len();
+    /* Issue #861 — then the pictures of the colour emoji the pages show. */
+    let page_colors: Vec<Vec<color_glyphs::ColorKey>> = pages
+        .iter()
+        .map(|page| color_glyphs::used(page, fonts))
+        .collect();
+    let mut color_names: HashMap<color_glyphs::ColorKey, String> = HashMap::new();
+    for key in page_colors.iter().flatten() {
+        let picture = fonts.face(&key.0).and_then(|f| f.color_glyph(key.1));
+        let (false, Some(glyph)) = (color_names.contains_key(key), picture) else {
+            continue;
+        };
+        let Ok(img) = image::prepare(glyph.png, "image/png", alpha_mode, !conformant) else {
+            continue;
+        };
+        let img = encode_image(img, glyph.png);
+        let resource = format!("Em{}", color_names.len());
+        color_names.insert(key.clone(), resource.clone());
+        let id = alloc();
+        let smask = img.alpha.as_ref().map(|_| alloc());
+        xobjs.push(ImageObj {
+            id,
+            smask,
+            resource,
+            source: glyph.png,
+            washed: false,
+            img,
+        });
+    }
 
     /* Build every page's content stream first — the digest in PDF/A `/ID`
     is keyed on the concatenated uncompressed content so split exports
@@ -883,26 +925,33 @@ pub fn export_pdf_document(
     contribute clusters from both halves into the same source text — the
     union is what the CMap actually wants. */
     let to_unicode = text_map::harvest(pages, para_texts, fonts);
-    let (contents, programs, collected, notes) = loop {
+    let (contents, programs, collected, notes, drawings) = loop {
         /* Issue #360 — a fresh collector per round: a rebuilt round
         re-reports every placement (and, issue #681, every dropped
         glyph). */
         let sem_ctx = semantic::SemCtx::new(semantics, para_texts, !pdfx, tagged);
         let notes = RefCell::new(TextNotes::default());
+        let drawings = RefCell::new(drawing::DrawingResources::new(
+            alpha_mode == AlphaMode::FlattenOnWhite,
+        ));
         let res = Res {
             fonts: &font_objs,
             images: &image_names,
+            color: &color_names,
             stack: fonts,
             sem: Some(&sem_ctx),
             to_unicode: &to_unicode,
             para_texts,
             notes: &notes,
+            drawings: &drawings,
         };
         let contents: Vec<Vec<u8>> = pages
             .iter()
             .enumerate()
             .map(|(i, page)| {
                 sem_ctx.begin_page(i, page.size.height);
+                let paper = page.decor.background.filter(|_| options.page_background);
+                drawings.borrow_mut().begin_page(i, paper);
                 build_page_content(page, &res)
             })
             .collect();
@@ -925,7 +974,13 @@ pub fn export_pdf_document(
             }
         }
         if !rejected {
-            break (contents, programs, sem_ctx.finish(), notes.into_inner());
+            break (
+                contents,
+                programs,
+                sem_ctx.finish(),
+                notes.into_inner(),
+                drawings.into_inner(),
+            );
         }
         for (_, fo) in &font_objs {
             let mut codes = fo.codes.borrow_mut();
@@ -935,6 +990,11 @@ pub fn export_pdf_document(
         }
     };
     report.warnings.extend(notes.into_warnings());
+    if drawings.flattened() > 0 {
+        report.warnings.push(PdfWarning::TransparencyFlattened {
+            count: drawings.flattened(),
+        });
+    }
     report
         .warnings
         .extend(collected.figures_without_alt().iter().map(|rel_id| {
@@ -974,6 +1034,7 @@ pub fn export_pdf_document(
     let root_lang = meta.lang.clone().unwrap_or_else(|| "en-US".to_string());
     let structure =
         tagged.then(|| collected.plan_structure(&annots, pages.len(), &root_lang, &mut alloc));
+    let drawing_objs = drawings.write(&mut pdf, &mut alloc);
     if conformant {
         let mut hash_in: Vec<u8> = Vec::new();
         for c in &contents {
@@ -1080,7 +1141,12 @@ pub fn export_pdf_document(
         key at all on an image-free page. */
         let mut names: Vec<&String> = page_rels[page_idx]
             .iter()
-            .filter_map(|rel| image_names.get(*rel))
+            .filter_map(|rel| image_names.get(rel.as_ref()))
+            .chain(
+                page_colors[page_idx]
+                    .iter()
+                    .filter_map(|key| color_names.get(key)),
+            )
             .collect();
         names.sort();
         names.dedup();
@@ -1092,6 +1158,7 @@ pub fn export_pdf_document(
                 }
             }
         }
+        drawings.write_page(page_idx, &drawing_objs, &mut resources);
     }
 
     for (((id, fo), program), cid_set) in font_objs.iter().zip(&programs).zip(&cid_sets) {
@@ -1220,6 +1287,8 @@ struct ImageObj<'a> {
     smask: Option<Ref>,
     resource: String,
     source: &'a [u8],
+    /// Issue #934 — Word's washout ([`image_key`]).
+    washed: bool,
     img: EncodedImage<'a>,
 }
 
@@ -1283,7 +1352,16 @@ fn write_image_xobject(pdf: &mut Pdf, x: &ImageObj<'_>) {
             ImageColor::Cmyk => xo.color_space().device_cmyk(),
         }
         xo.bits_per_component(8);
-        if img.invert_cmyk {
+        if x.washed {
+            let pale = engine::WASHOUT_STRENGTH;
+            match (img.color, img.invert_cmyk) {
+                (ImageColor::Gray, _) => xo.decode([1.0 - pale, 1.0]),
+                (ImageColor::Rgb, _) => xo.decode([1.0 - pale, 1.0].repeat(3)),
+                /* Ink, not light: white is 0. */
+                (ImageColor::Cmyk, false) => xo.decode([0.0, pale].repeat(4)),
+                (ImageColor::Cmyk, true) => xo.decode([pale, 0.0].repeat(4)),
+            };
+        } else if img.invert_cmyk {
             xo.decode([1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0]);
         }
         if let Some(sm) = x.smask {
@@ -1300,22 +1378,38 @@ fn write_image_xobject(pdf: &mut Pdf, x: &ImageObj<'_>) {
     }
 }
 
+/// Issue #934 — ends the name of a washed-out picture: no relationship id
+/// holds the character.
+const WASHED: char = '\u{1}';
+
+/// The name a picture goes by in this export: its relationship id. A washed-out
+/// one is an image object of its own (its `/Decode` maps every sample to
+/// `0.3 x value + 0.7`: no transparency, so every profile takes it).
+fn image_key<'a>(rel_id: &'a str, framing: &engine::ImageFraming) -> Cow<'a, str> {
+    if framing.washout {
+        Cow::Owned(format!("{rel_id}{WASHED}"))
+    } else {
+        Cow::Borrowed(rel_id)
+    }
+}
+
 /// Issue #121 — relationship ids of every image `build_page_content` can
 /// paint on `page`, in paint-walk order (duplicates kept; callers dedupe):
 /// inline image glyphs in the body, header/footer bands, note bands and
 /// visible text-box stories, then visible picture floats. Degenerate
 /// (zero-area) objects paint nothing and are not collected.
-fn page_image_rels<'a>(page: &'a PageBox) -> Vec<&'a str> {
-    let mut rels: Vec<&'a str> = Vec::new();
+fn page_image_rels<'a>(page: &'a PageBox) -> Vec<Cow<'a, str>> {
+    let mut rels: Vec<Cow<'a, str>> = Vec::new();
     let mut collect = |para: &'a ParagraphBox| {
         for line in &para.lines {
             for run in &line.runs {
                 for g in &run.glyphs {
-                    if let Some(rel) = g.inline_image_rel_id.as_deref()
+                    if let Some(picture) = &g.inline_picture
+                        && let Some(rel) = picture.media_key()
                         && g.x_advance > 0.0
                         && g.inline_object_height > 0.0
                     {
-                        rels.push(rel);
+                        rels.push(image_key(rel, &picture.framing()));
                     }
                 }
             }
@@ -1330,20 +1424,66 @@ fn page_image_rels<'a>(page: &'a PageBox) -> Vec<&'a str> {
     if let Some(hf) = &page.footer {
         for_each_paragraph(&hf.blocks, &mut collect);
     }
-    let visible = |f: &&layout::FloatBox| !f.hidden && f.size.width > 0.0 && f.size.height > 0.0;
-    let mut frame_floats: Vec<&'a str> = Vec::new();
-    for f in page.floats.iter().filter(visible) {
+    let mut frame_floats: Vec<Cow<'a, str>> = Vec::new();
+    for f in page.floats.iter().filter(|f| f.paints()) {
         if let Some(tb) = f.text_box.as_deref() {
             collect_frame_image_rels(tb, &mut collect, &mut frame_floats);
         }
     }
+    let mut in_drawings: Vec<Cow<'a, str>> = Vec::new();
+    for_each_drawing(page, &mut |d| {
+        in_drawings.extend(d.media_keys().map(Cow::Borrowed));
+        for t in d.texts() {
+            for_each_paragraph(&t.blocks, &mut collect);
+        }
+    });
     rels.extend(frame_floats);
-    for f in page.floats.iter().filter(visible) {
-        if f.text_box.is_none() {
-            rels.push(&f.rel_id);
+    for f in page.floats.iter().filter(|f| f.paints()) {
+        if f.text_box.is_none() && f.drawing.is_none() {
+            rels.push(image_key(&f.rel_id, &f.framing));
         }
     }
+    rels.extend(in_drawings);
     rels
+}
+
+/// Issue #856 — visit every drawing [`build_page_content`] can paint on
+/// `page`: at a glyph of any story, as a visible float, as the shape of a
+/// text box — and the drawings inside the text of those.
+fn for_each_drawing<'a>(page: &'a PageBox, visit: &mut dyn FnMut(&'a DrawingBox)) {
+    fn tree<'a>(d: &'a DrawingBox, visit: &mut dyn FnMut(&'a DrawingBox)) {
+        visit(d);
+        for t in d.texts() {
+            for_each_paragraph(&t.blocks, &mut |p| in_paragraph(p, visit));
+        }
+    }
+    fn in_paragraph<'a>(p: &'a ParagraphBox, visit: &mut dyn FnMut(&'a DrawingBox)) {
+        for g in p.lines.iter().flat_map(|l| &l.runs).flat_map(|r| &r.glyphs) {
+            if let Some(InlinePicture::Drawing(d)) = &g.inline_picture {
+                tree(d, visit);
+            }
+        }
+    }
+    fn in_floats<'a>(floats: &'a [layout::FloatBox], visit: &mut dyn FnMut(&'a DrawingBox)) {
+        for f in floats.iter().filter(|f| f.paints()) {
+            if let Some(d) = f.drawing.as_deref() {
+                tree(d, visit);
+            }
+            if let Some(tb) = f.text_box.as_deref() {
+                for_each_paragraph(&tb.blocks, &mut |p| in_paragraph(p, visit));
+                in_floats(&tb.floats, visit);
+            }
+        }
+    }
+    for_each_paragraph(&page.blocks, &mut |p| in_paragraph(p, visit));
+    for hf in [&page.header, &page.footer].into_iter().flatten() {
+        for_each_paragraph(&hf.blocks, &mut |p| in_paragraph(p, visit));
+    }
+    page.footnotes
+        .for_each_paragraph(&mut |p| in_paragraph(p, visit));
+    page.endnotes
+        .for_each_paragraph(&mut |p| in_paragraph(p, visit));
+    in_floats(&page.floats, visit);
 }
 
 /// Issue #165 / #197 — the images one visible text-box frame paints:
@@ -1353,16 +1493,14 @@ fn page_image_rels<'a>(page: &'a PageBox) -> Vec<&'a str> {
 fn collect_frame_image_rels<'a>(
     tb: &'a layout::TextBoxFrame,
     collect: &mut dyn FnMut(&'a ParagraphBox),
-    rels: &mut Vec<&'a str>,
+    rels: &mut Vec<Cow<'a, str>>,
 ) {
     for_each_paragraph(&tb.blocks, &mut |p| collect(p));
-    for f in &tb.floats {
-        if f.hidden || f.size.width <= 0.0 || f.size.height <= 0.0 {
-            continue;
-        }
+    for f in tb.floats.iter().filter(|f| f.paints()) {
         match f.text_box.as_deref() {
             Some(inner) => collect_frame_image_rels(inner, collect, rels),
-            None => rels.push(&f.rel_id),
+            None if f.drawing.is_some() => {}
+            None => rels.push(image_key(&f.rel_id, &f.framing)),
         }
     }
 }
@@ -1404,11 +1542,13 @@ fn build_content_noted(
         &Res {
             fonts: font_objs,
             images: &HashMap::new(),
+            color: &HashMap::new(),
             stack: fonts,
             sem: None,
             to_unicode: &HashMap::new(),
             para_texts: &[],
             notes: &notes,
+            drawings: &RefCell::new(drawing::DrawingResources::new(false)),
         },
     );
     (content, notes.into_inner())
@@ -1420,6 +1560,18 @@ fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
     let content_y = page.margins.top;
     let mut content = Content::new();
 
+    /* Issue #860 — the page colour, edge to edge, under everything. */
+    let paper = res.drawings.borrow().paper();
+    if let Some([r, g, b]) = paper {
+        decoration_pass(&mut content, res, |c| {
+            c.save_state();
+            let unit = |v: u8| f32::from(v) / 255.0;
+            c.set_fill_rgb(unit(r), unit(g), unit(b));
+            c.rect(0.0, 0.0, page.size.width, page_h);
+            c.fill_nonzero();
+            c.restore_state();
+        });
+    }
     /* Issue #83 / #121 — the behind-text float group (pictures + text
     boxes, z-ordered) paints first (scene.rs order). */
     emit_floats(&mut content, page, true, res);
@@ -1595,48 +1747,9 @@ fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
 /// Issue #328 — the `<w:pgBorders>` box through the table / paragraph
 /// border stroker (the scene's `paint_page_borders` twin).
 fn emit_page_borders(content: &mut Content, page_h: f32, b: &layout::PageBorderBox) {
-    let (x0, y0) = (b.origin.x, b.origin.y);
-    let (x1, y1) = (x0 + b.size.width, y0 + b.size.height);
-    stroke_border_edge(
-        content,
-        page_h,
-        &b.edges.top,
-        BorderSide::Top,
-        x0,
-        y0,
-        x1,
-        y0,
-    );
-    stroke_border_edge(
-        content,
-        page_h,
-        &b.edges.left,
-        BorderSide::Left,
-        x0,
-        y0,
-        x0,
-        y1,
-    );
-    stroke_border_edge(
-        content,
-        page_h,
-        &b.edges.right,
-        BorderSide::Right,
-        x1,
-        y0,
-        x1,
-        y1,
-    );
-    stroke_border_edge(
-        content,
-        page_h,
-        &b.edges.bottom,
-        BorderSide::Bottom,
-        x0,
-        y1,
-        x1,
-        y1,
-    );
+    stroke_borders(content, page_h, |emit| {
+        b.pieces(0.0, layout::BorderUnits::PDF, emit);
+    });
 }
 
 /// Issue #83 / #121 / #165 — one z-order group of the page's floating
@@ -1731,13 +1844,10 @@ fn emit_float_group(
 ) {
     let mut group: Vec<&layout::FloatBox> = floats
         .iter()
-        .filter(|f| f.behind_doc == behind && !f.hidden)
+        .filter(|f| f.behind_doc == behind && f.paints())
         .collect();
     group.sort_by_key(|f| f.z_order);
     for f in group {
-        if f.size.width <= 0.0 || f.size.height <= 0.0 {
-            continue;
-        }
         /* Issue #360 — a float anchored in a header / footer band is part
         of that pagination artifact. */
         let band = match f.anchor {
@@ -1748,11 +1858,16 @@ fn emit_float_group(
         if let Some(kind) = band {
             artifact_begin(content, res, kind);
         }
-        match f.text_box.as_deref() {
-            Some(tb) => emit_text_box(content, page_h, f, tb, base_x, base_y, res),
-            None => {
+        match (f.text_box.as_deref(), f.drawing.as_deref()) {
+            (Some(tb), _) => emit_text_box(content, page_h, f, tb, base_x, base_y, res),
+            (None, Some(d)) => {
                 let anchor = anchor_paragraph(blocks, f.anchor);
-                let mark = figure_begin(content, res, &f.rel_id, anchor, f.at);
+                let (x, y) = (base_x + f.origin.x, base_y + f.origin.y);
+                emit_figure_drawing(content, page_h, d, (x, y), anchor, f.at, res);
+            }
+            (None, None) => {
+                let anchor = anchor_paragraph(blocks, f.anchor);
+                let mark = figure_begin(content, res, &f.rel_id, &f.framing, anchor, f.at);
                 emit_image(
                     content,
                     page_h,
@@ -1784,19 +1899,49 @@ fn figure_begin(
     content: &mut Content,
     res: &Res<'_>,
     rel_id: &str,
+    framing: &engine::ImageFraming,
     parent: Option<u32>,
     at: u32,
 ) -> FigureMark {
     match res.sem {
-        Some(sem) if res.images.contains_key(rel_id) => {
-            let meta = parent.and_then(|id| {
-                sem.sem
-                    .paragraph(id)
-                    .and_then(|m| m.objects.iter().find(|o| o.at == at))
-            });
+        Some(sem) if res.images.contains_key(image_key(rel_id, framing).as_ref()) => {
+            let meta = object_semantics(sem, parent, at);
             sem.figure_begin(content, rel_id, parent, at, meta)
         }
         _ => FigureMark::None,
+    }
+}
+
+/// The side-table entry of the object at byte `at` of paragraph `parent`.
+fn object_semantics<'s>(
+    sem: &semantic::SemCtx<'s>,
+    parent: Option<u32>,
+    at: u32,
+) -> Option<&'s semantic::ObjectSemantics> {
+    sem.sem
+        .paragraph(parent?)
+        .and_then(|m| m.objects.iter().find(|o| o.at == at))
+}
+
+/// Issue #856 — paint a drawing at the layout point `(x, y)` as one figure
+/// with the alternate text the document gives it (or, when decorative, as an
+/// artifact); its text is part of the figure.
+fn emit_figure_drawing(
+    content: &mut Content,
+    page_h: f32,
+    d: &DrawingBox,
+    (x, y): (f32, f32),
+    parent: Option<u32>,
+    at: u32,
+    res: &Res<'_>,
+) {
+    let mark = match res.sem {
+        Some(sem) => sem.figure_begin(content, "", parent, at, object_semantics(sem, parent, at)),
+        None => FigureMark::None,
+    };
+    drawing::emit_drawing(content, page_h, d, x, y, res);
+    if let Some(sem) = res.sem {
+        sem.figure_end(content, mark);
     }
 }
 
@@ -1820,15 +1965,14 @@ fn emit_image(
     framing: &engine::ImageFraming,
     res: &Res<'_>,
 ) {
-    let Some(name) = res.images.get(rel_id) else {
+    let Some(name) = res.images.get(image_key(rel_id, framing).as_ref()) else {
         return;
     };
     /* Issue #681 — a non-finite operand would make the page unreadable. */
     if !(w > 0.0 && h > 0.0 && x.is_finite() && top.is_finite() && w.is_finite() && h.is_finite()) {
         return;
     }
-    let placed = framing.crop.picture_rect();
-    if placed.is_none() {
+    if framing.crop.picture_rect().is_none() {
         /* The crop leaves nothing to show. */
         return;
     }
@@ -1838,7 +1982,18 @@ fn emit_image(
     } else {
         content.transform(turned_unit_square(framing, [x, top, w, h], page_h));
     }
-    if let Some([px, py, pw, ph]) = placed.filter(|_| !framing.crop.is_none()) {
+    show_cropped(content, name, &framing.crop);
+    content.restore_state();
+}
+
+/// Issue #191 — paint the image `name` in the frame that is the current unit
+/// square (y up): whole, or the window its crop leaves. The caller has saved
+/// the graphics state.
+fn show_cropped(content: &mut Content, name: &str, crop: &engine::ImageCrop) {
+    let Some([px, py, pw, ph]) = crop.picture_rect() else {
+        return;
+    };
+    if !crop.is_none() {
         content.rect(0.0, 0.0, 1.0, 1.0);
         content.clip_nonzero();
         content.end_path();
@@ -1854,7 +2009,6 @@ fn emit_image(
         ]);
     }
     content.x_object(Name(name.as_bytes()));
-    content.restore_state();
 }
 
 /// Issue #191 — the matrix taking the image unit square (y up) onto the frame
@@ -1890,6 +2044,13 @@ fn emit_text_box(
 ) {
     let (x, w, h) = (base_x + f.origin.x, f.size.width, f.size.height);
     let pdf_y = page_h - (base_y + f.origin.y + h);
+    /* Issue #856 — a shape that is no plain rectangle: its own geometry,
+    under the story, an artifact like the rectangle's fill and line. */
+    if let Some(d) = f.drawing.as_deref() {
+        artifact_begin(content, res, ArtifactKind::Decoration);
+        drawing::emit_drawing(content, page_h, d, x, base_y + f.origin.y, res);
+        artifact_end(content, res);
+    }
     if let Some([r, g, b, _]) = tb.source.fill {
         artifact_begin(content, res, ArtifactKind::Decoration);
         content.save_state();
@@ -1996,9 +2157,8 @@ fn emit_block_shading(
     }
     /* `<w:pPr><w:shd>` — the rects `render/scene.rs` fills, borders and
     glyphs drawn on top in the later passes. */
-    for ([x0, y0, x1, y1], [r, g, b, _]) in
-        layout::paragraph_decor(blocks, i, layout::BorderUnits::PDF, clip).fills
-    {
+    let decor = layout::paragraph_decor(blocks, i, layout::BorderUnits::PDF, clip);
+    for ([x0, y0, x1, y1], [r, g, b, _]) in decor.fills {
         content.set_fill_rgb(
             f32::from(r) / 255.0,
             f32::from(g) / 255.0,
@@ -2007,6 +2167,13 @@ fn emit_block_shading(
         content.rect(origin_x + x0, page_h - (origin_y + y1), x1 - x0, y1 - y0);
         content.fill_nonzero();
     }
+    /* Issue #880 — the lines of bar tab stops belong to this pass: the text
+    runs over them. */
+    stroke_borders(content, page_h, |emit| {
+        for e in &decor.bars {
+            e.pieces([origin_x, origin_y], layout::BorderUnits::PDF, emit);
+        }
+    });
 }
 
 /// Pass 3 dispatcher — border strokes for `blocks[i]` (recurses into
@@ -2025,19 +2192,12 @@ fn emit_block_borders(
     if let LayoutBlock::Table(t) = &blocks[i] {
         return emit_table_borders(content, page_h, origin_x, origin_y, t);
     }
-    for e in layout::paragraph_decor(blocks, i, layout::BorderUnits::PDF, clip).edges {
-        let [x0, y0, x1, y1] = e.line;
-        stroke_border_edge(
-            content,
-            page_h,
-            &Some(e.stroke),
-            e.side,
-            origin_x + x0,
-            origin_y + y0,
-            origin_x + x1,
-            origin_y + y1,
-        );
-    }
+    let edges = layout::paragraph_decor(blocks, i, layout::BorderUnits::PDF, clip).edges;
+    stroke_borders(content, page_h, |emit| {
+        for e in &edges {
+            e.pieces([origin_x, origin_y], layout::BorderUnits::PDF, emit);
+        }
+    });
 }
 
 /// Emit text for one `ParagraphBox`. `origin_x` / `origin_y` are the
@@ -2103,22 +2263,23 @@ fn emit_paragraph_text(
         artifact_end(content, res);
     }
 
-    /* Issue #121 — inline images, over the highlights and under the
-    glyphs. Same rect as `render/scene.rs::paint_paragraph`: the pen
-    position, `x_advance` wide, bottom edge flush with the LINE baseline,
-    `inline_object_height` tall. */
-    if !res.images.is_empty() {
-        for line in &para.lines {
-            let line_x = para_x + line.origin.x;
-            let baseline = para_y + line.origin.y + line.baseline;
-            let mut pen = 0.0_f32;
-            for run in &line.runs {
-                for glyph in &run.glyphs {
-                    if let Some(rel) = glyph.inline_image_rel_id.as_deref() {
-                        let h = glyph.inline_object_height;
+    /* Issue #121 — inline images (and, issue #856, drawings), over the
+    highlights and under the glyphs. Same rect as
+    `render/scene.rs::paint_paragraph`: the pen position, `x_advance` wide,
+    bottom edge flush with the LINE baseline, `inline_object_height` tall. */
+    for line in &para.lines {
+        let line_x = para_x + line.origin.x;
+        let baseline = para_y + line.origin.y + line.baseline;
+        let mut pen = 0.0_f32;
+        for run in &line.runs {
+            for glyph in &run.glyphs {
+                let at = run.source_range.start + glyph.cluster;
+                let h = glyph.inline_object_height;
+                match &glyph.inline_picture {
+                    Some(picture @ (InlinePicture::Media(_) | InlinePicture::Framed(_))) => {
+                        let rel = picture.media_key().unwrap_or_default();
                         let mark = if h > 0.0 && glyph.x_advance > 0.0 {
-                            let at = run.source_range.start + glyph.cluster;
-                            figure_begin(content, res, rel, Some(id), at)
+                            figure_begin(content, res, rel, &picture.framing(), Some(id), at)
                         } else {
                             FigureMark::None
                         };
@@ -2135,8 +2296,13 @@ fn emit_paragraph_text(
                             sem.figure_end(content, mark);
                         }
                     }
-                    pen += glyph.x_advance;
+                    Some(InlinePicture::Drawing(d)) => {
+                        let place = (line_x + pen, baseline - h);
+                        emit_figure_drawing(content, page_h, d, place, Some(id), at, res);
+                    }
+                    None => {}
                 }
+                pen += glyph.x_advance;
             }
         }
     }
@@ -2164,6 +2330,13 @@ fn emit_paragraph_text(
         let baseline = para_y + line.origin.y + line.baseline;
         let mut pen = 0.0_f32;
         for run in &line.runs {
+            if let Some(math) = &run.math {
+                let at = [line_x + pen, baseline - run.attrs.baseline_shift_px];
+                let byte = run.source_range.start;
+                formula::show(content, page_h, math, id, byte, at, res);
+                pen += run_advance(run);
+                continue;
+            }
             let src = RunSource::body(para, text, line, run, res.stack);
             pen += show_run(content, page_h, run, &src, line_x + pen, baseline, res);
         }
@@ -2172,6 +2345,12 @@ fn emit_paragraph_text(
         sem.text_end(content);
     }
     content.end_text();
+    formula::rules(content, page_h, para, para_x, para_y, res);
+
+    /* Issue #861 — colour emoji: their pictures, over their text layer. */
+    decoration_pass(content, res, |c| {
+        color_glyphs::paint(c, page_h, para, [para_x, para_y], res);
+    });
 
     /* Issue #144 — tab leaders (`<w:tab w:leader>`, e.g. TOC dot
     leaders). `show_run` draws nothing for a leadered tab glyph (see
@@ -2322,6 +2501,11 @@ fn show_run(
     baseline: f32,
     res: &Res<'_>,
 ) -> f32 {
+    if let Some(advance) =
+        color_glyphs::show_text(content, page_h, run, src, [run_x, baseline], res)
+    {
+        return advance;
+    }
     let Some((_, fo)) = res.fonts.iter().find(|(id, _)| id == &run.font) else {
         /* Issue #681 — never silent: the report names the font. */
         let lost = run.glyphs.iter().filter(|g| text_map::shows(g)).count();
@@ -2370,11 +2554,12 @@ fn show_run(
     /* Issues #862 / #275 — a drawn check box is no missing glyph:
     `emit_check_box` paints it once the text object is closed. */
     let drawn = run.check_box_at(0.0, 0.0).is_some();
+    let face = res.stack.face(&run.font);
+    let stand_in = face.and_then(|f| f.glyph_id(engine::run_content::UNKNOWN_SYMBOL));
     let mut pen = 0.0_f32;
     for cluster in text_map::run_clusters(run, src) {
         let actual = text_map::actual_text(run, &cluster, decodes);
         let mut span_open = false;
-        let mut notdef = false;
         for glyph in &run.glyphs[cluster.glyphs.clone()] {
             /* Issue #69 — a floating object's sentinel glyph reserves no
             width and shows nothing in the line (the object is positioned
@@ -2389,10 +2574,6 @@ fn show_run(
             which PDF/A-1 and -2 forbid in ANY text-showing operator:
             advance the pen, draw nothing (`render/scene.rs` parity). */
             if !text_map::shows(glyph) {
-                notdef |= glyph.id == 0
-                    && glyph.float.is_none()
-                    && glyph.inline_image_rel_id.is_none()
-                    && glyph.leader.is_none();
                 pen += glyph.x_advance;
                 continue;
             }
@@ -2421,7 +2602,9 @@ fn show_run(
                     .actual_text(TextStr(text));
                 span_open = true;
             }
-            content.set_text_matrix([1.0, 0.0, shear, 1.0, gx, gy]);
+            /* Issue #855 — `<w:w>` stretches the glyph horizontally. */
+            let wide = run.attrs.fx.x_scale;
+            content.set_text_matrix([wide, 0.0, shear * wide, 1.0, gx, gy]);
             /* Issue #327 — the subset's renumbered id, not the shaped one. */
             let code = fo.show_code(glyph.id);
             content.show(Str(&code.to_be_bytes()));
@@ -2429,13 +2612,9 @@ fn show_run(
         if span_open {
             content.end_marked_content();
         }
-        /* Issue #681 — a character no face covers leaves a gap; say so. */
-        if notdef
-            && !drawn
-            && cluster
-                .source_text()
-                .is_some_and(text_map::has_visible_char)
-        {
+        /* Issues #681 / #861 — a character no face draws is a box (or a
+        gap) on the page; say so. */
+        if !drawn && text_map::text_not_drawn(run, &cluster, face, stand_in) {
             res.notes.borrow_mut().missing_glyphs += 1;
         }
     }
@@ -2967,53 +3146,6 @@ fn emit_table_borders(
             }
             let cell_x = row_x + cell.origin.x;
             let cell_y = row_y + cell.origin.y;
-            let cx1 = cell_x + cell.size.width;
-            let cy1 = cell_y + cell.size.height;
-            /* Issue #487 — the scene's interior-line orientation. */
-            let [top_side, left_side, right_side, bottom_side] = layout::table_cell_sides(
-                [cell_x, cell_y, cx1, cy1],
-                [tx, ty, tx + t.size.width, ty + t.size.height],
-            );
-            stroke_border_edge(
-                content,
-                page_h,
-                &cell.borders.top,
-                top_side,
-                cell_x,
-                cell_y,
-                cx1,
-                cell_y,
-            );
-            stroke_border_edge(
-                content,
-                page_h,
-                &cell.borders.left,
-                left_side,
-                cell_x,
-                cell_y,
-                cell_x,
-                cy1,
-            );
-            stroke_border_edge(
-                content,
-                page_h,
-                &cell.borders.right,
-                right_side,
-                cx1,
-                cell_y,
-                cx1,
-                cy1,
-            );
-            stroke_border_edge(
-                content,
-                page_h,
-                &cell.borders.bottom,
-                bottom_side,
-                cell_x,
-                cy1,
-                cx1,
-                cy1,
-            );
             /* Recurse — cell paragraphs + nested tables carry their own
             borders. Same padded content origins as `emit_table_text`. */
             let content_x = cell_x + cell.padding_left;
@@ -3039,105 +3171,48 @@ fn emit_table_borders(
             );
         }
     }
-    let tx1 = tx + t.size.width;
-    let ty1 = ty + t.size.height;
-    stroke_border_edge(
-        content,
-        page_h,
-        &t.outer_borders.top,
-        BorderSide::Top,
-        tx,
-        ty,
-        tx1,
-        ty,
-    );
-    stroke_border_edge(
-        content,
-        page_h,
-        &t.outer_borders.left,
-        BorderSide::Left,
-        tx,
-        ty,
-        tx,
-        ty1,
-    );
-    stroke_border_edge(
-        content,
-        page_h,
-        &t.outer_borders.right,
-        BorderSide::Right,
-        tx1,
-        ty,
-        tx1,
-        ty1,
-    );
-    stroke_border_edge(
-        content,
-        page_h,
-        &t.outer_borders.bottom,
-        BorderSide::Bottom,
-        tx,
-        ty1,
-        tx1,
-        ty1,
-    );
+    /* The table's own lines over what its cells hold, as the scene does. */
+    stroke_borders(content, page_h, |emit| {
+        layout::table_border_pieces(t, [tx, ty], layout::BorderUnits::PDF, emit);
+    });
 }
 
-/// Issue #487 — stroke one border edge through THE border-stroke
-/// routine (`layout::border_pieces`, shared with the display list).
-/// `(x0, y0)` and `(x1, y1)` are the edge's endpoints in *layout*
-/// coordinates (y-down, 1 unit = 1 pt); each piece's centre line is
-/// inverted and stroked with its own width (butt caps, the PDF default,
-/// so the stroke covers exactly the piece). Consecutive pieces of one
-/// width share a path and one `S`: a solid edge is the pre-#487 `w m l S`,
-/// a double line two segments, a dotted edge one path of dots. A line is
-/// at least 1/4 pt wide, so it stays visible when a viewer renders at low
+/// Issue #487 — stroke what `pieces` emits: border pieces of THE border
+/// routine (`layout::border_paint`, shared with the display list) in
+/// *layout* coordinates (y-down, 1 unit = 1 pt). Each piece's centre line is
+/// inverted and stroked with its own width (butt caps, the PDF default, so
+/// the stroke covers exactly the piece). Consecutive pieces of one colour
+/// and one width share a path and one `S`: a solid edge is `w m l S`, a
+/// double line two segments, a dotted edge one path of dots. A line is at
+/// least 1/4 pt wide, so it stays visible when a viewer renders at low
 /// zoom. In a tagged export the caller's decoration pass wraps every
 /// border as an `/Artifact`.
-#[allow(clippy::too_many_arguments)]
-fn stroke_border_edge(
+fn stroke_borders(
     content: &mut Content,
     page_h: f32,
-    edge: &Option<engine::BorderStroke>,
-    side: BorderSide,
-    x0: f32,
-    y0: f32,
-    x1: f32,
-    y1: f32,
+    pieces: impl FnOnce(&mut dyn FnMut(layout::BorderPiece)),
 ) {
-    let Some(stroke) = edge else { return };
-    let mut pieces = Vec::new();
-    layout::border_pieces(
-        stroke,
-        side,
-        x0,
-        y0,
-        x1,
-        y1,
-        layout::BorderUnits::PDF,
-        &mut |p| pieces.push(p),
-    );
-    let Some(first) = pieces.first() else {
-        return;
-    };
-    let [r, g, b, _] = stroke.color.unwrap_or([0, 0, 0, 255]);
-    content.set_stroke_rgb(
-        f32::from(r) / 255.0,
-        f32::from(g) / 255.0,
-        f32::from(b) / 255.0,
-    );
-    let mut width = first.width;
-    content.set_line_width(width);
-    for p in &pieces {
-        if p.width != width {
-            content.stroke();
-            width = p.width;
-            content.set_line_width(width);
+    let mut open: Option<([u8; 4], f32)> = None;
+    pieces(&mut |p| {
+        if open != Some((p.color, p.width)) {
+            if open.is_some() {
+                content.stroke();
+            }
+            if open.is_none_or(|(color, _)| color != p.color) {
+                let [r, g, b, _] = p.color.map(|v| f32::from(v) / 255.0);
+                content.set_stroke_rgb(r, g, b);
+            }
+            if open.is_none_or(|(_, width)| width != p.width) {
+                content.set_line_width(p.width);
+            }
+            open = Some((p.color, p.width));
         }
         content.move_to(p.x0, page_h - p.y0);
         content.line_to(p.x1, page_h - p.y1);
+    });
+    if open.is_some() {
+        content.stroke();
     }
-    content.stroke();
 }
 
 /// Embed one face as a `Type0` / `CIDFontType2` font with the TrueType bytes in
@@ -3392,6 +3467,7 @@ mod tests {
             caps_transform: false,
             baseline_shift_px: 0.0,
             cs: None,
+            fx: Default::default(),
         }
     }
 
@@ -3422,6 +3498,7 @@ mod tests {
             default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
             font_line: None,
             hyphenation: None,
+            breaks: Default::default(),
         });
         /* Phase 6 — `source_paragraph_id` is engine-wasm's job in
         production; the test stamps it manually so `/ToUnicode` lookups
@@ -3532,6 +3609,7 @@ mod tests {
             caps_transform: false,
             baseline_shift_px: 0.0,
             cs: None,
+            fx: Default::default(),
         }];
         let para = layout_paragraph(ParagraphConfig {
             text: "hi",
@@ -3553,6 +3631,7 @@ mod tests {
             default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
             font_line: None,
             hyphenation: None,
+            breaks: Default::default(),
         });
         let cell_borders = engine::default_word_borders();
         let cell = layout::TableCellBox {
@@ -3583,6 +3662,8 @@ mod tests {
             cant_split: false,
             source_row: 0,
             exact_height: false,
+            border_below: 0.0,
+            closed: false,
         };
         let table = TableBox {
             origin: layout::Point { x: 0.0, y: 100.0 },
@@ -3669,6 +3750,7 @@ mod tests {
                 default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
                 font_line: None,
                 hyphenation: None,
+                breaks: Default::default(),
             });
             let cell = layout::TableCellBox {
                 origin: layout::Point { x: 0.0, y: 0.0 },
@@ -3698,6 +3780,8 @@ mod tests {
                 cant_split: false,
                 source_row: 0,
                 exact_height: false,
+                border_below: 0.0,
+                closed: false,
             };
             let table = TableBox {
                 origin: layout::Point { x: 0.0, y: 100.0 },
@@ -3771,6 +3855,7 @@ mod tests {
                 default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
                 font_line: None,
                 hyphenation: None,
+                breaks: Default::default(),
             });
             assert_eq!(para.lines.len(), 3, "one word per line");
             let h = if exact { 30.0 } else { para.size.height };
@@ -3802,6 +3887,8 @@ mod tests {
                 cant_split: exact,
                 source_row: 0,
                 exact_height: exact,
+                border_below: 0.0,
+                closed: false,
             };
             let table = TableBox {
                 origin: layout::Point { x: 0.0, y: 100.0 },
@@ -3892,6 +3979,7 @@ mod tests {
                     default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
                     font_line: None,
                     hyphenation: None,
+                    breaks: Default::default(),
                 });
                 layout::TableCellBox {
                     origin: layout::Point { x, y: 0.0 },
@@ -3922,6 +4010,8 @@ mod tests {
                 cant_split: false,
                 source_row: 0,
                 exact_height: false,
+                border_below: 0.0,
+                closed: false,
             };
             let mut table = TableBox {
                 origin: layout::Point { x: 0.0, y: 100.0 },
@@ -4786,21 +4876,34 @@ mod tests {
             )
             .expect("export the text-layer page");
             std::fs::write(dir.join("text-layer.pdf"), &pdf).expect("write text-layer.pdf");
-            let ids = ["liberation", "amiri", "carlito", "noto-naskh"];
-            let sizes: Vec<String> = ids
-                .iter()
-                .filter_map(|id| {
-                    stack
-                        .face(id)
-                        .map(|f| format!("\"{id}\": {}", f.data().len()))
-                })
-                .collect();
+            let sizes_of = |ids: &[&str]| {
+                let sizes: Vec<String> = ids
+                    .iter()
+                    .filter_map(|id| {
+                        stack
+                            .face(id)
+                            .map(|f| format!("\"{id}\": {}", f.data().len()))
+                    })
+                    .collect();
+                format!("{{ {} }}\n", sizes.join(", "))
+            };
             std::fs::write(
                 dir.join("text-layer.font-sizes.json"),
-                format!("{{ {} }}\n", sizes.join(", ")),
+                sizes_of(&["liberation", "amiri", "carlito", "noto-naskh"]),
             )
             .expect("write font-size sidecar");
             eprintln!("wrote {}", dir.join("text-layer.pdf").display());
+            /* Issue #856 — every paint of a drawing: colours, alpha,
+            gradients, a fading one, dashes, turned text, a picture. */
+            let path = dir.join("drawings.pdf");
+            std::fs::write(&path, drawing_tests::every_paint(profile))
+                .unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
+            std::fs::write(
+                dir.join("drawings.font-sizes.json"),
+                sizes_of(&["liberation"]),
+            )
+            .expect("write font-size sidecar");
+            eprintln!("wrote {}", path.display());
             /* Issue #191 — cropped, padded, turned and mirrored pictures:
             the clip and the matrices inside `q` / `Q` (and, under ua1,
             inside each picture's `Figure` sequence). */
@@ -4824,6 +4927,25 @@ mod tests {
             )
             .expect("write font-size sidecar");
             eprintln!("wrote {}", dir.join("framed-pictures.pdf").display());
+            /* Issue #861 — colour emoji, as pictures. */
+            let (stack, page, texts) = text_map_tests::emoji_fixture();
+            let mut pdf = Vec::new();
+            export_pdf(
+                std::slice::from_ref(&page),
+                &stack,
+                &texts,
+                profile,
+                &mut pdf,
+            )
+            .expect("export the emoji page");
+            std::fs::write(dir.join("emoji.pdf"), &pdf).expect("write emoji.pdf");
+            let size = stack.face("liberation").expect("face").data().len();
+            std::fs::write(
+                dir.join("emoji.font-sizes.json"),
+                format!("{{ \"liberation\": {size} }}\n"),
+            )
+            .expect("write font-size sidecar");
+            eprintln!("wrote {}", dir.join("emoji.pdf").display());
         }
     }
 
@@ -4856,6 +4978,7 @@ mod tests {
             default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
             font_line: None,
             hyphenation: None,
+            breaks: Default::default(),
         });
         para.source_paragraph_id = 0;
         PageBox {
@@ -5074,11 +5197,10 @@ mod tests {
                 x_offset: 0.0,
                 y_offset: 0.0,
                 synthetic: false,
-                inline_image_rel_id: None,
+                inline_picture: None,
                 inline_footnote_marker: None,
                 inline_note_anchor: None,
                 inline_object_height: 0.0,
-                inline_picture: None,
                 float: None,
                 leader: None,
             }],
@@ -5094,9 +5216,11 @@ mod tests {
                 strike: false,
                 bg_color: None,
                 baseline_shift_px: 0.0,
+                fx: Default::default(),
             },
             metrics_font: None,
             reads_as: None,
+            math: None,
         };
         let para = ParagraphBox {
             origin: Point { x: 36.0, y: 0.0 },
@@ -5118,6 +5242,7 @@ mod tests {
             page_break_after_line: vec![],
             borders: None,
             shading: None,
+            bars: Vec::new(),
             keep_next: false,
             flow: layout::ParaFlow::default(),
             review_mark: None,
@@ -5251,7 +5376,12 @@ mod tests {
         let LayoutBlock::Paragraph(para) = &mut page.blocks[0] else {
             unreachable!("fixture emits one paragraph block");
         };
-        para.shading = Some([0xE8, 0xF0, 0xFF, 0xFF]);
+        para.shading = Some(layout::ParagraphFill {
+            rgba: [0xE8, 0xF0, 0xFF, 0xFF],
+            inset: [0.0; 2],
+            lines: [[0.0; 2]; 2],
+            scale: 1.0,
+        });
         para.set_borders(layout::ParagraphBorders::new(
             &engine::default_word_borders(),
             [0.0; 2],
@@ -5435,6 +5565,7 @@ mod tests {
             default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
             font_line: None,
             hyphenation: None,
+            breaks: Default::default(),
         });
         let glyphs_per_row: usize = para
             .lines
@@ -5475,6 +5606,8 @@ mod tests {
                 cant_split: false,
                 source_row: i as u32,
                 exact_height: false,
+                border_below: 0.0,
+                closed: false,
             })
             .collect();
         let table = TableBox {
@@ -5494,6 +5627,7 @@ mod tests {
             margins: Margins::uniform(72.0),
             header_offset: 36.0,
             footer_offset: 36.0,
+            exact: Default::default(),
         };
         let mut pag = layout::Paginator::with_default_bands(geom, None, None);
         pag.push_block(LayoutBlock::Table(table), 0.0, 0.0);
@@ -5553,6 +5687,7 @@ mod tests {
             default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
             font_line: None,
             hyphenation: None,
+            breaks: Default::default(),
         });
         let glyphs: usize = para
             .lines
@@ -5597,6 +5732,8 @@ mod tests {
                 cant_split: false,
                 source_row: i,
                 exact_height: false,
+                border_below: 0.0,
+                closed: false,
             }
         };
         /* 698 pt body: a 650 pt first row leaves 48 pt — two of the
@@ -5620,6 +5757,7 @@ mod tests {
             margins: Margins::uniform(72.0),
             header_offset: 36.0,
             footer_offset: 36.0,
+            exact: Default::default(),
         };
         let mut pag = layout::Paginator::with_default_bands(geom, None, None);
         pag.push_block(LayoutBlock::Table(table), 0.0, 0.0);

@@ -20,6 +20,7 @@ export type {
     ProtectionMode,
     PackageLimitsOverride,
     TextAttrsPatch,
+    TextEffectsPatch,
     UnderlineStyle,
     VerticalScript,
     FormattingToggle,
@@ -71,6 +72,7 @@ export type {
     Script,
     FontPriority,
     TextAttrs,
+    TextEffects,
     AttrsMixed,
     FontSource,
     FontSubstitution,
@@ -91,8 +93,11 @@ export type {
     A11yObjectKind,
     A11yObjectRef,
     AnnouncementPriority,
+    BridgePageMarks,
     BridgeSectionGeometry,
     BridgeColumn,
+    BridgeWatermark,
+    BridgePageMargins,
     BridgeCellProperties,
     TableCellAddress,
     BridgeParaPropertiesPatch,
@@ -106,11 +111,36 @@ export type {
     RendererDowngrade,
     RendererDowngradeReason,
     CommentHighlight,
+    OutlineHeading,
+    DocumentPlace,
+    LinkAddress,
+    LinkDestination,
+    LinkInfo,
+    OutlineBookmark,
+    FindQuery,
+    FindRow,
+    FindPageHighlights,
+    MatchTarget,
+    ReplaceReport,
     ReadWarning,
     ReadWarningKind,
     SaveNote,
     SaveNoteKind,
+    ExportNote,
+    ExportNoteKind,
     StyleGalleryEntry,
+    TableAlignment,
+    TableAutoFit,
+    TableAxis,
+    TablePropertiesReport,
+    TableRowHeight,
+    TableSortKey,
+    TableSortKind,
+    TableStyleOptions,
+    TableStyleSection,
+    TableStyleTile,
+    TableWidth,
+    CellVerticalAlignment,
     StylePreview,
     PictureNotPasted,
     PictureSkipReason,
@@ -210,6 +240,13 @@ export interface EngineClientLike {
     onPreviousSessions?(fn: (p: PreviousSessionInfo[]) => void): () => void;
     dismissPreviousSessions?(): Promise<void>;
     readonly hasUnsavedChanges?: boolean;
+    /**
+     * Issue #399 - how many commands that may move the selection or change
+     * the document are posted and not answered yet. `hasUnsavedChanges` is
+     * folded from the REPLIES, so its "no" is final only while this is 0
+     * (`@nge/ui` `mustAskBeforeLeaving`).
+     */
+    readonly writesInFlight?: number;
     restartInPlace?(): Promise<void>;
     prepareCarryOver?(): Promise<void>;
     /**

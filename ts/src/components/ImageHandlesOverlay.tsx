@@ -209,6 +209,10 @@ export function ImageHandlesOverlay(props: {
         const emuH = im.heightEmu;
         const degrees = im.rotationDeg;
         const aspect = startH / Math.max(1, startW);
+        /* Issue #860 - a horizontal line is thinner than the smallest picture:
+           a corner drag must not make it thicker. */
+        const minW = Math.min(MIN_PX, startW);
+        const minH = Math.min(MIN_PX, startH);
         /* Last computed target extent (EMU). The engine is dispatched
            ONCE, on pointerup — every animation frame would otherwise push
            its own UndoStack snapshot (~60/s), flooding the bounded (100)
@@ -231,11 +235,11 @@ export function ImageHandlesOverlay(props: {
         const onMove = (ev: PointerEvent): void => {
             /* Issue #191 — along the picture's own width and height. */
             const { dx, dy } = alongFrame(ev.clientX - startX, ev.clientY - startY, degrees);
-            let newW = Math.max(MIN_PX, startW + handle.dw * dx);
-            let newH = Math.max(MIN_PX, startH + handle.dh * dy);
+            let newW = Math.max(minW, startW + handle.dw * dx);
+            let newH = Math.max(minH, startH + handle.dh * dy);
             if (handle.corner) {
                 /* Aspect-locked: width drives height. */
-                newH = Math.max(MIN_PX, newW * aspect);
+                newH = Math.max(minH, newW * aspect);
             } else if (handle.dw === 0) {
                 newW = startW; // pure vertical handle
             } else if (handle.dh === 0) {

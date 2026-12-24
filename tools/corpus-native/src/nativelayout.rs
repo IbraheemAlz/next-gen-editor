@@ -66,6 +66,9 @@ fn twips_pt(twips: i32) -> f32 {
 }
 
 fn to_paginate_geometry(g: engine::PageGeometry) -> layout::PaginatePageGeometry {
+    /* Issue #872 — an exact margin: the distance, and that it is one. */
+    let exact = g.exact_margins();
+    let g = g.with_margin_distances();
     layout::PaginatePageGeometry {
         width: g.width,
         height: g.height,
@@ -77,6 +80,7 @@ fn to_paginate_geometry(g: engine::PageGeometry) -> layout::PaginatePageGeometry
         },
         header_offset: g.header_offset,
         footer_offset: g.footer_offset,
+        exact,
     }
 }
 
@@ -136,6 +140,7 @@ fn default_span(start: u32, end: u32) -> StyleSpan {
         caps_transform: false,
         baseline_shift_px: 0.0,
         cs: None,
+        fx: Default::default(),
     }
 }
 
@@ -167,6 +172,7 @@ fn style_span(start: u32, end: u32, style: &engine::SpanStyle) -> StyleSpan {
         caps_transform: style.caps.unwrap_or(false) || style.small_caps.unwrap_or(false),
         baseline_shift_px: 0.0,
         cs: None,
+        fx: Default::default(),
     }
     /* Issues #359 / #104 / #249 — complex-script text takes the run's
     complex-script twins (the corpus page counts must move with them). */
@@ -254,21 +260,24 @@ fn build_paragraph_box(
         default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
         font_line: None,
         hyphenation: None,
+        breaks: Default::default(),
     });
-    para_box.set_borders(p.props.borders.as_ref().and_then(|b| {
-        layout::ParagraphBorders::around_indents(
-            b,
-            direction,
-            [
-                indent_start_px,
-                indent_end_px,
-                first_line_indent_px,
-                hanging_indent_px,
-            ],
-            1.0,
-        )
-    }));
-    para_box.shading = p.props.shading;
+    let indents = [
+        indent_start_px,
+        indent_end_px,
+        first_line_indent_px,
+        hanging_indent_px,
+    ];
+    para_box.set_borders(
+        p.props
+            .borders
+            .as_ref()
+            .and_then(|b| layout::ParagraphBorders::around_indents(b, direction, indents, 1.0)),
+    );
+    para_box.shading = p
+        .props
+        .shading
+        .map(|rgba| layout::ParagraphFill::around_indents(rgba, direction, indents, 1.0));
     para_box
 }
 

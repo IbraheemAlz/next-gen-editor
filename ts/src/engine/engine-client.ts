@@ -164,11 +164,13 @@ export interface RecoveryInfo {
      *  engine came back without a layout config. */
     deviceScale: number | undefined;
     /**
-     * Issue #97 — the recovered engine holds a live session (document +
-     * layout config): either a base snapshot was restored, or the replayed
-     * tail itself re-seeded it (it carried the boot `RENDER_PAGE`). The
-     * shell must then NOT re-seed via `RENDER_PAGE`, which would wipe the
-     * replayed document and reset the zoom to 100 %.
+     * Issue #97 — the recovered engine has its layout config back (from the
+     * base snapshot, or replayed with the tail that carried the boot
+     * `RENDER_PAGE`): the shell only re-asserts the device scale. Issue
+     * #906 — it is about the LAYOUT alone: a session whose document was
+     * opened while the fonts were loading can come back with the document
+     * and without a config (`EngineClient.holdsDocument`), and then needs
+     * one before anything paints.
      */
     layoutRestored: boolean;
     /** Issue #99 — set when this generation was forced onto Canvas2D after
@@ -436,6 +438,12 @@ export class EngineClient {
     /** Issue #650 — see `sentWrites`. */
     private stateWritesSent = 0;
     private documentWritesSent = 0;
+    /** Issue #906 — see `openingDocument` / `holdsDocument`. */
+    private opening: Promise<void> | undefined;
+    private documentHeld = false;
+    /** Issue #906 — commands dispatched while `init()` is still preparing
+     *  the message that starts the engine (`undefined`: not preparing). */
+    private heldCommands: Array<() => void> | undefined;
     private documentId: string;
     private onCrash: () => void;
     private recovering = false;
@@ -592,7 +600,30 @@ export class EngineClient {
         this.worker.onerror = (e) => this.onWorkerError(e);
     }
 
+    /** Start the engine on `canvas`. Issue #906 — it first settles which
+     *  event log this tab owns and what the previous session left in it,
+     *  while the worker is already listening: a command dispatched in that
+     *  time waits for the engine instead of being answered "engine not
+     *  initialized" (a host that opens a file right after mounting). */
     async init(canvas: OffscreenCanvas): Promise<void> {
+        this.heldCommands = [];
+        try {
+            await this.start(canvas);
+        } finally {
+            this.releaseHeldCommands();
+        }
+    }
+
+    /** Post the commands held since `init()`, in order. Called right after
+     *  the message that creates the engine (`INIT` / `RECOVER`), which the
+     *  worker therefore handles first. */
+    private releaseHeldCommands(): void {
+        const held = this.heldCommands;
+        this.heldCommands = undefined;
+        held?.forEach((post) => post());
+    }
+
+    private async start(canvas: OffscreenCanvas): Promise<void> {
         /* Issue #426 - which event-log database is this tab's? Taken
            before anything reads or clears a log. Storage trouble falls
            back to the primary (the pre-#426 behaviour). */
@@ -658,7 +689,7 @@ export class EngineClient {
             await this.recover(canvas);
             return;
         }
-        const r = await this.send(
+        const started = this.send(
             {
                 type: 'INIT',
                 canvas,
@@ -669,6 +700,8 @@ export class EngineClient {
             },
             [canvas],
         );
+        this.releaseHeldCommands();
+        const r = await started;
         if (!r.ok) throw new Error(r.error);
         this.workerIsolated = r.crossOriginIsolated === true;
         this.activeRenderer = r.renderer ?? 'canvas2d';
@@ -1302,7 +1335,7 @@ export class EngineClient {
            itself traps, handle() runs onTrap() synchronously — ahead of this
            await's continuation — and must re-fire onCrash, not drop it. */
         this.recovering = false;
-        const r = await this.send(
+        const answered = this.send(
             {
                 type: 'RECOVER',
                 canvas,
@@ -1334,6 +1367,8 @@ export class EngineClient {
             /* Issue #260 — RECOVER rebuilds the whole engine: a write. */
             true,
         );
+        this.releaseHeldCommands();
+        const r = await answered;
         if (!r.ok) throw new Error(r.error);
         this.activeRenderer = r.renderer ?? 'canvas2d';
         if (r.crossOriginIsolated !== undefined) this.workerIsolated = r.crossOriginIsolated;
@@ -1341,13 +1376,15 @@ export class EngineClient {
         this.bootProbed = this.downgrade === undefined && this.userRenderer === undefined;
         const recovered = r.evt?.type === 'RECOVERED' ? r.evt : undefined;
         const deviceScale = recovered?.device_scale;
+        /* Issue #906 — a new engine: only what the log brought back. */
+        this.documentHeld = recovered?.document_restored === true;
         this.lastRecoveryInfo = {
             restored: r.restored === true,
             appliedCommands: r.appliedCommands ?? 0,
             renderer: this.activeRenderer,
             zoom: recovered?.zoom ?? 1,
             deviceScale,
-            layoutRestored: r.restored === true || deviceScale !== undefined,
+            layoutRestored: deviceScale !== undefined,
             rendererDowngrade: recovered?.renderer_downgrade,
             snapshotFallbacks: r.snapshotFallbacks ?? 0,
             logTruncated: r.restored !== true && r.logComplete === false,
@@ -1475,14 +1512,17 @@ export class EngineClient {
         if (meta.moves_selection || meta.mutates_doc) this.stateWritesSent += 1;
         if (meta.mutates_doc) this.documentWritesSent += 1;
         if (write) this.pendingWrites += 1;
+        const settleOpen = meta.new_document ? this.trackOpen() : undefined;
         let r: WorkerReply;
         try {
             /* Issues #793 / #751 - a command that evaluates DATE / TIME
                fields is stamped with the time it is issued. */
             const clock = clockFor(cmd);
             r = await this.send(clock === undefined ? { cmd } : { cmd, clock }, transfer, write);
+            if (settleOpen && r.ok && r.evt?.type !== 'ERROR') this.documentHeld = true;
         } finally {
             if (write) this.pendingWrites -= 1;
+            settleOpen?.();
         }
         if (!r.ok) throw new Error(r.error);
         /* Issue #742 - the worker's own answer to "did the engine's
@@ -1490,6 +1530,41 @@ export class EngineClient {
            marker. */
         this.clean = nextCleanState(this.clean, cmd, r.evt!, r.documentChanged);
         return r.evt!;
+    }
+
+    private trackOpen(): () => void {
+        let settle: () => void = () => undefined;
+        const opening = new Promise<void>((resolve) => {
+            settle = resolve;
+        });
+        this.opening = opening;
+        return () => {
+            if (this.opening === opening) this.opening = undefined;
+            settle();
+        };
+    }
+
+    /**
+     * Issue #906 — the newest command that replaces the document
+     * (`CommandMeta.new_document`: an open, a load, a close, the start page)
+     * while the engine has not answered it; it never rejects. Read again
+     * after it settles: another one may have been dispatched meanwhile.
+     */
+    get openingDocument(): Promise<void> | undefined {
+        return this.opening;
+    }
+
+    /**
+     * Issue #906 — whether the engine holds a document of this session: a
+     * command that replaces the document took effect (a refused open does
+     * not count), or a recovery brought one back. The boot reads it before
+     * it shows the start page: a document opened while the fonts were
+     * loading stays. Commands run in the order they are dispatched, so an
+     * answer read with no `openingDocument` left holds for a command
+     * dispatched in the same task.
+     */
+    get holdsDocument(): boolean {
+        return this.documentHeld;
     }
 
     /** Issue #486 — `performance.now()` when the last selection-moving
@@ -1654,6 +1729,13 @@ export class EngineClient {
                 ok: false,
                 error: 'engine worker trapped; recovery in progress',
                 trap: true,
+            });
+        }
+        /* Issue #906 — the engine is about to be created (see `init`). */
+        const held = payload.cmd === undefined ? undefined : this.heldCommands;
+        if (held) {
+            return new Promise<WorkerReply>((resolve) => {
+                held.push(() => resolve(this.send(payload, transfer, write)));
             });
         }
         return new Promise<WorkerReply>(

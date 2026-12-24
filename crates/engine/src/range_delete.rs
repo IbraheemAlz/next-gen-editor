@@ -19,13 +19,15 @@
 //!   every command see it; the deletion snaps again (idempotent), so an
 //!   explicit range acts the same. Two ends inside ONE table (different
 //!   cells) are a cell selection and are not snapped.
-//! - **Delete clears, Backspace / Cut remove** ([`RowDelete`]): the rows
-//!   of a table the range ENTERS (one end inside it) are cleared by Delete
-//!   — every cell keeps one empty paragraph, its end-of-cell mark, the rows
-//!   stay — and removed by Backspace, Cut and every replace (typing,
-//!   paste, Enter, an IME commit — Word for the web not observed for those
-//!   yet, #756); a table left with no rows goes. A table the range
-//!   brackets (neither end inside it) is removed by both.
+//! - **Delete and a replace clear, Backspace / Cut remove** ([`RowDelete`]):
+//!   the rows of a table the range ENTERS (one end inside it) are cleared
+//!   by Delete and by every replace (typing, paste, Enter, an IME commit:
+//!   Word for the web 2026-12-24, #756) — every cell keeps one empty
+//!   paragraph, its end-of-cell mark, the rows stay — and removed by
+//!   Backspace and Cut; a table left with no rows goes. A table the range
+//!   brackets (neither end inside it) is removed by all of them. The
+//!   replacement goes in where the range's start landed: behind the head
+//!   that stayed, else in the first cleared cell.
 //! - **A body paragraph the range covers whole goes with its mark**: a
 //!   range that starts at the very start of the paragraph before the
 //!   table it enters takes that paragraph's mark too (the range runs past
@@ -54,9 +56,9 @@
 //!   and a replace (typing, a paste) clears it and fills its first cell.
 //! - Review mode: the tracked twin (`try_tracked_delete_range_rows`,
 //!   issue #365) marks every row a range entering a table touches deleted
-//!   for Backspace; for Delete it marks the text of those rows' cells
-//!   deleted instead, so accepting it clears the cells like the untracked
-//!   Delete.
+//!   for Backspace; for Delete and a replace it marks the text of those
+//!   rows' cells deleted instead, so accepting it clears the cells like
+//!   the untracked edit.
 //!
 //! Every edit goes through the tree's existing primitives — the
 //! same-container [`DocumentTree::delete_range`] (section-marker fold,
@@ -66,22 +68,24 @@
 //! (issue #560).
 
 use crate::{
-    Block, BlockPath, CellMove, DocumentTree, GridRect, LogicalPos, PathStep, RangeTarget, Table,
-    VMergeRole, order_positions, replace_block_in_top, row_extents, same_parent,
+    Block, BlockPath, CellMove, DocumentTree, GridRect, LogicalPos, PathStep, RangeTarget,
+    ReviewStamp, RevisionKind, Table, VMergeRole, order_positions, replace_block_in_top,
+    row_extents, same_parent, visible_pieces,
 };
 
 /// Issue #615 — what a range deletion does with the rows of a table the
 /// range ENTERS from outside (one end inside the table, the other outside
 /// it; the range snaps to whole rows of it, [`DocumentTree::snap_range_to_rows`]).
-/// Word for the web: Delete clears them, Backspace / Cut remove them.
+/// Word for the web: Delete and a replace (issue #756) clear them,
+/// Backspace / Cut remove them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RowDelete {
-    /// Backspace, Cut and every replace of the selection (typing, paste,
-    /// Enter, an IME commit): the rows go; a table left with no rows goes.
+    /// Backspace and Cut: the rows go; a table left with no rows goes.
     #[default]
     Remove,
-    /// Delete: every cell of the rows is cleared to one empty paragraph
-    /// (its end-of-cell mark); the rows stay.
+    /// Delete and every replace of the selection (typing, paste, Enter, an
+    /// IME commit): every cell of the rows is cleared to one empty
+    /// paragraph (its end-of-cell mark); the rows stay.
     Clear,
 }
 
@@ -196,6 +200,64 @@ impl DocumentTree {
         Some((doc.with_list_markers_refreshed(), caret))
     }
 
+    /// Epic #555 row 28 — whether Delete at the paragraph at `para` removes
+    /// it: an EMPTY paragraph right above a table whose mark ends no section
+    /// (the break would go with it) and is not recorded as deleted already.
+    pub fn is_empty_paragraph_above_table(&self, para: &BlockPath) -> bool {
+        self.paragraph_at_path(para).is_some_and(|p| {
+            p.text.is_empty()
+                && p.section_end.is_none()
+                && !p
+                    .mark_revisions
+                    .iter()
+                    .any(|r| matches!(r.kind, RevisionKind::Delete | RevisionKind::MoveFrom))
+        }) && self.next_table_first_paragraph(para).is_some()
+    }
+
+    /// Issue #756 (Word for the web, 2026-12-24) — Delete in the EMPTY
+    /// paragraph at `para` right above a table
+    /// ([`Self::is_empty_paragraph_above_table`]): the paragraph goes
+    /// ([`Self::join_paragraph_into_next_table`]: nothing in it is lost, the
+    /// table moves up into its slot) and the caret lands at the END of the
+    /// paragraph above it; with none there — the table starts its story or
+    /// cell, or follows another table — at the start of the table's first
+    /// cell. With `review` its mark is recorded as deleted instead, which
+    /// removes the paragraph once accepted (issue #755) — except a mark
+    /// that reviewer inserted: that paragraph goes at once. `None`, nothing
+    /// changed, for any other paragraph.
+    pub fn remove_empty_paragraph_above_table(
+        &self,
+        para: &BlockPath,
+        review: Option<ReviewStamp<'_>>,
+    ) -> Option<(Self, LogicalPos)> {
+        if !self.is_empty_paragraph_above_table(para) {
+            return None;
+        }
+        let (PathStep::Block(i), c) = para.steps.split_last()? else {
+            return None;
+        };
+        let inserted_by = |author: &str| {
+            self.paragraph_at_path(para).is_some_and(|p| {
+                p.mark_revisions
+                    .iter()
+                    .any(|r| r.kind == RevisionKind::Insert && r.author == author)
+            })
+        };
+        let (doc, first_cell) = match review {
+            Some(stamp) if !inserted_by(stamp.author) => (
+                self.with_mark_recorded_deleted(para, stamp)?,
+                LogicalPos::new(self.next_table_first_paragraph(para)?, 0),
+            ),
+            _ => self.join_paragraph_into_next_table(para)?,
+        };
+        let above = i
+            .checked_sub(1)
+            .map(|above| child(c, above))
+            .filter(|above| doc.paragraph_at_path(above).is_some());
+        let caret = above.map_or(first_cell, |above| doc.end_position_of(&above));
+        Some((doc, caret))
+    }
+
     /// Issue #615 — the range `[start, end]` (either order; returned
     /// ordered) snapped to WHOLE ROWS of every table it enters from
     /// outside (memo §6; Word for the web, #615): where the two ends part
@@ -239,7 +301,7 @@ impl DocumentTree {
     /// containers the start's own table may be gone (a Tab-selected cell
     /// whose content begins with a nested table), and the range snaps to
     /// whole rows of a table it enters (issue #615), whose rows `rows`
-    /// clears (Delete) or removes (Backspace, Cut, a replace).
+    /// clears (Delete, a replace) or removes (Backspace, Cut).
     pub fn delete_range_at(
         &self,
         start: LogicalPos,
@@ -778,6 +840,7 @@ impl DocumentTree {
                     style_defaults: self.style_defaults.clone(),
                     style_run_defaults: self.style_run_defaults.clone(),
                     default_char_style: self.default_char_style.clone(),
+                    link_styles: self.link_styles.clone(),
                     ..DocumentTree::default()
                 };
                 let (Some(first), Some(last)) = (
@@ -835,17 +898,31 @@ impl DocumentTree {
     /// object replacement character handed to another application — or
     /// pasted back through a text door — is an object with no object
     /// (#580); the picture itself travels in the HTML flavour.
+    ///
+    /// Issue #857 — hidden text is left out too, and a paragraph nothing
+    /// of which shows gives no line of its own.
     pub fn targets_plain_text(&self, targets: &[RangeTarget]) -> String {
-        self.targets_text(targets, false)
+        let hidden = self.hidden_text();
+        let shown: Vec<RangeTarget> = targets
+            .iter()
+            .filter(|t| {
+                self.paragraph_at_path(&t.path)
+                    .is_none_or(|p| !hidden.paragraph_at(self, &t.path, p))
+            })
+            .cloned()
+            .collect();
+        self.targets_text(&shown, false)
     }
 
     /// The walk behind [`Self::targets_plain_text`] and
-    /// [`Self::text_range`]: `keep_pictures` keeps every picture's
-    /// U+FFFC sentinel (the model's text as it is).
-    pub(crate) fn targets_text(&self, targets: &[RangeTarget], keep_pictures: bool) -> String {
+    /// [`Self::text_range`]: `stored` gives the model's text as it is —
+    /// every picture's U+FFFC sentinel and the hidden text (issue #857)
+    /// included.
+    pub(crate) fn targets_text(&self, targets: &[RangeTarget], stored: bool) -> String {
         let (Some(first), Some(last)) = (targets.first(), targets.last()) else {
             return String::new();
         };
+        let hidden = self.hidden_text().shown(stored);
         let (fs, ls) = (&first.path.steps, &last.path.steps);
         /* A cell (a step prefix ending in its `Cell` step) the range
         crosses: not every target lies inside it. */
@@ -883,17 +960,20 @@ impl DocumentTree {
             if lo >= hi {
                 continue;
             }
-            /* Issue #730 — a symbol-font run and a `<w:sym>` read as the
-            character they stand for; issue #579 — a picture's sentinel is
-            left out unless `keep_pictures`. */
-            let text = p.displayed_slice_with_symbols(lo, hi, keep_pictures);
-            if crossed(steps) {
-                out.extend(text.chars().map(|ch| match ch {
-                    '\n' | '\r' | '\t' => ' ',
-                    other => other,
-                }));
-            } else {
-                out.push_str(&text);
+            let seen = hidden.visible_at(self, &t.path, p);
+            for (lo, hi) in visible_pieces(seen.hidden(), lo as u32, hi as u32) {
+                /* Issue #730 — a symbol-font run and a `<w:sym>` read as
+                the character they stand for; issue #579 — a picture's
+                sentinel is left out of the reader's text. */
+                let text = p.displayed_slice_with_symbols(lo as usize, hi as usize, stored);
+                if crossed(steps) {
+                    out.extend(text.chars().map(|ch| match ch {
+                        '\n' | '\r' | '\t' => ' ',
+                        other => other,
+                    }));
+                } else {
+                    out.push_str(&text);
+                }
             }
         }
         out

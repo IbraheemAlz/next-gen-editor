@@ -126,6 +126,8 @@ fn scan_element(fragment: &[u8]) -> DrawingScan {
     /* VML sizing applies only when no DrawingML object was found. */
     let mut vml_seen = false;
     let mut vml_absolute = false;
+    let mut vml_style = None;
+    let mut vml_wrap = engine::WrapKind::None;
     let mut pic = PicFrame::default();
 
     while let Ok(ev) = reader.read_event_into(&mut buf) {
@@ -211,10 +213,12 @@ fn scan_element(fragment: &[u8]) -> DrawingScan {
                         vml_seen = true;
                         pic.grouped = n == b"v:group";
                         apply_vml_style(&e, &mut out, &mut vml_absolute);
+                        vml_style = attr_val(&e, b"style");
                     }
                     b"v:imagedata" if !in_drawing && !drawing_done && out.rel_id.is_none() => {
                         apply_vml_imagedata(&e, &mut out);
                     }
+                    b"a:lum" if in_drawing => pic.lum(&e, &mut out),
                     _ => {}
                 }
             }
@@ -255,6 +259,16 @@ fn scan_element(fragment: &[u8]) -> DrawingScan {
                     }
                     b"v:imagedata" if !in_drawing && !drawing_done && out.rel_id.is_none() => {
                         apply_vml_imagedata(&e, &mut out);
+                    }
+                    b"a:lum" if in_drawing => pic.lum(&e, &mut out),
+                    b"w10:wrap" if !in_drawing && !drawing_done => {
+                        vml_wrap = match attr_val(&e, b"type").as_deref() {
+                            Some("square") => engine::WrapKind::Square,
+                            Some("tight") => engine::WrapKind::Tight,
+                            Some("through") => engine::WrapKind::Through,
+                            Some("topAndBottom") => engine::WrapKind::TopAndBottom,
+                            _ => engine::WrapKind::None,
+                        };
                     }
                     _ => {}
                 }
@@ -300,11 +314,22 @@ fn scan_element(fragment: &[u8]) -> DrawingScan {
         buf.clear();
     }
     if !out.drawing_ml && vml_absolute {
-        /* An absolutely positioned VML shape floats; the inline model has
-        no placement for it, so it reserves no space rather than pushing
-        the line apart. Its bytes still ride the object. */
-        out.cx = Some(0);
-        out.cy = Some(0);
+        match vml_style.filter(|_| out.rel_id.is_some() && !pic.grouped) {
+            /* Issue #934 — a picture (Word's picture watermark) stands where
+            its style says. */
+            Some(style) => {
+                let mut a = crate::parts::page_vml::picture_anchor(&style);
+                a.wrap = vml_wrap;
+                out.anchor = Some(Box::new(a));
+            }
+            /* Any other absolutely positioned VML shape floats; the inline
+            model has no placement for it, so it reserves no space rather
+            than pushing the line apart. Its bytes still ride the object. */
+            None => {
+                out.cx = Some(0);
+                out.cy = Some(0);
+            }
+        }
     }
     if out.rel_id.is_none() || pic.grouped {
         out.framing = ImageFraming::default();
@@ -375,6 +400,19 @@ impl PicFrame {
         }
     }
 
+    /// Issue #934 — `<a:lum bright="70000" contrast="-70000"/>` in the
+    /// picture's `<a:blip>`: the DrawingML spelling of Word's washout.
+    fn lum(&self, e: &BytesStart, out: &mut DrawingScan) {
+        let near = |name: &[u8], want: i64| {
+            attr_val(e, name)
+                .and_then(|v| v.trim().parse::<i64>().ok())
+                .is_some_and(|v| (v - want).abs() <= 1_000)
+        };
+        if self.in_pic {
+            out.framing.washout = near(b"bright", 70_000) && near(b"contrast", -70_000);
+        }
+    }
+
     fn read(&mut self, e: &BytesStart, out: &mut DrawingScan) {
         match e.name().as_ref() {
             b"a:srcRect" => {
@@ -431,6 +469,17 @@ fn apply_vml_imagedata(e: &BytesStart, out: &mut DrawingScan) {
         right: attr_vml_crop_edge(e, b"cropright"),
         bottom: attr_vml_crop_edge(e, b"cropbottom"),
     };
+    /* Issue #934 — Word's washout: `gain="19661f" blacklevel="22938f"`
+    (65 536ths, or plain fractions). Any other pair is not modelled. */
+    let near = |name: &[u8], want: f32| {
+        attr_val(e, name)
+            .and_then(|v| match v.trim().strip_suffix('f') {
+                Some(n) => n.parse::<f32>().ok().map(|n| n / 65_536.0),
+                None => v.trim().parse::<f32>().ok(),
+            })
+            .is_some_and(|v| (v - want).abs() < 0.01)
+    };
+    out.framing.washout = near(b"gain", 0.3) && near(b"blacklevel", 0.35);
 }
 
 fn apply_extent(e: &BytesStart, out: &mut DrawingScan) {
@@ -506,7 +555,7 @@ fn apply_vml_style(e: &BytesStart, out: &mut DrawingScan, absolute: &mut bool) {
 /// A CSS-style VML size to EMU (a bare number is points), reported to
 /// the reader as `attr` when unusable or clamped — issue #407: the old
 /// `as i64` cast turned `NaN` into 0 and `inf` into `i64::MAX`.
-fn vml_length_emu(value: &str, attr: impl FnOnce() -> String) -> Option<i64> {
+pub(crate) fn vml_length_emu(value: &str, attr: impl FnOnce() -> String) -> Option<i64> {
     css_length_emu(value, EMU_PER_PT, EMU_EXTENT, attr)
 }
 
@@ -756,6 +805,7 @@ mod tests {
                 rotation: 16_200_000,
                 flip_h: false,
                 flip_v: true,
+                washout: false,
             }
         );
         assert_eq!((s.cx, s.cy), (Some(200), Some(100)));
@@ -835,6 +885,7 @@ mod tests {
                 rotation: 5_400_000,
                 flip_h: true,
                 flip_v: false,
+                washout: false,
             }
         );
         let f = pict("rotation:-5898240fd;flip:x y", "");

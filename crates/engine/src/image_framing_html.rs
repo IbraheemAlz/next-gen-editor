@@ -67,6 +67,12 @@ impl FramedImg {
         if shown.is_none() {
             style.push_str(";visibility:hidden");
         }
+        if framing.washout {
+            style.push_str(&format!(
+                ";opacity:{}",
+                crate::image_framing::WASHOUT_STRENGTH
+            ));
+        }
         let (width_px, height_px) = crate::fit_extent_within_bound(
             (pw * EMU_PER_CSS_PX).round() as i64,
             (ph * EMU_PER_CSS_PX).round() as i64,
@@ -131,6 +137,9 @@ impl FramedImg {
         if framing.rotation != 0 {
             out.push_str(&format!(" data-nge-rotation=\"{}\"", framing.rotation));
         }
+        if framing.washout {
+            out.push_str(" data-nge-washout=\"1\"");
+        }
         let flip = match (framing.flip_h, framing.flip_v) {
             (true, true) => "h v",
             (true, false) => "h",
@@ -172,6 +181,7 @@ pub(crate) fn framing_from_attrs(attr: impl Fn(&str) -> Option<String>) -> Image
         rotation,
         flip_h: flips("h"),
         flip_v: flips("v"),
+        washout: attr("data-nge-washout").as_deref() == Some("1"),
     }
 }
 
@@ -192,6 +202,7 @@ mod tests {
             rotation: degrees * 60_000,
             flip_h,
             flip_v: false,
+            washout: false,
         }
     }
 

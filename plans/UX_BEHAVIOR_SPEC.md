@@ -30,7 +30,9 @@ The caret is the engine's primary navigational state. Every motion command mutat
 
 **Grapheme caret stops** `[DONE]` (epic #555 row 2, cursor memo §1 / §3) — the logical fallback steps (`step_left` / `step_right`) walk `grapheme_indices`, and the line geometry every spatial motion and hit-test reads (`Engine::document_geometry`) carries caret stops on grapheme boundaries only (`engine-wasm/src/grapheme_slots.rs`): a base and its marks are one stop, a ligature over several clusters (Amiri's `تب`, a Latin `fi`) is split evenly across its advance, and a run boundary inside a cluster (an emoji ZWJ sequence split across faces) offers no stop. A click can therefore never land inside a cluster either.
 
-**Backspace is finer than the caret** `[DONE]` (issue #776, oracle row J4: Word for the web and Google Docs, 2026-12-23) — a collapsed Backspace right after a letter and its combining marks (Unicode `Mn` / `Me`) deletes the LAST mark alone, one code point per press, then the bare letter: `كَتَبَ` → `كَتَب` → `كَتَ`; after shadda + fatha the fatha goes, then the shadda; the same for Hebrew points and decomposed Latin accents. The arrows, a forward Delete and Ctrl+Backspace are unchanged (whole clusters / words). What a reader sees as ONE symbol still goes in one press: an emoji with its ZWJ parts, skin tone, variation selector or keycap, a flag, a letter with an invisible mark (a variation selector goes with it), Hangul jamo, an inline object. A lam-alef is two letters: the alef goes. One rule (`engine::Paragraph::backspace_offset`, module `backspace`), read by the one planner (`Engine::collapsed_delete_plan`), so the body, table cells, headers / footers, notes, text boxes and review mode (the mark alone is recorded as deleted) agree. Open: a Backspace right after a ZWNJ still takes its letter too (#811).
+**Hidden text is stepped over** `[DONE]` (issue #857; Word's print and desktop default, 2026-12-24) — text formatted Hidden is not on the page, and no key stops in it: Left / Right cross it together with the visible character beside it, a paragraph hidden with its mark is no line and no stop, Backspace / Delete take the next VISIBLE character and leave the hidden text where it is. Hidden text between two selected visible characters is deleted with them (as in Word); at the edge of the selection it stays. What is typed or pasted beside hidden text is visible. Copying never takes hidden text along. To bring it back: select across it and clear the Hidden box of the Font dialog. One rule: `engine::HiddenText`, walked by `hidden_view::CaretWalk`.
+
+**Backspace is finer than the caret** `[DONE]` (issue #776, oracle row J4: Word for the web and Google Docs, 2026-12-23) — a collapsed Backspace right after a letter and its combining marks (Unicode `Mn` / `Me`) deletes the LAST mark alone, one code point per press, then the bare letter: `كَتَبَ` → `كَتَب` → `كَتَ`; after shadda + fatha the fatha goes, then the shadda; the same for Hebrew points and decomposed Latin accents. The arrows, a forward Delete and Ctrl+Backspace are unchanged (whole clusters / words). What a reader sees as ONE symbol still goes in one press: an emoji with its ZWJ parts, skin tone, variation selector or keycap, a flag, a letter with an invisible mark (a variation selector goes with it), Hangul jamo, an inline object. A lam-alef is two letters: the alef goes. A ZWNJ (Persian Shift+Space) or a ZWJ right before the caret goes alone too and leaves its letter (issue #811, Word for the web, 2026-12-24: `می` + ZWNJ + Backspace + `x` is `میx`); only a ZWJ between two emoji belongs to their one symbol. One rule (`engine::Paragraph::backspace_offset`, module `backspace`), read by the one planner (`Engine::collapsed_delete_plan`), so the body, table cells, headers / footers, notes, text boxes and review mode (the mark alone is recorded as deleted) agree.
 
 **Cross-paragraph wrap** `[DONE]` — `step_left` / `step_right` already descend into table cells via `doc_paragraph_neighbor`. Cell-paragraph at offset 0 + Left → end of preceding cell-paragraph (or out of the cell to the body paragraph above, if at row 0 col 0). Symmetric for Right.
 
@@ -238,24 +240,36 @@ Already supported via the existing `extend: e.shiftKey` pass-through plus the sp
 A range whose ends sit in different containers of one story (body text into a table, a cell into the body, a Tab-selected cell whose content starts / ends with / is a nested table) is deleted over EVERY paragraph it reaches — the paragraphs `range_targets` resolves for formatting (#509) — by one routine, `DocumentTree::delete_range_at` (`crates/engine/src/range_delete.rs`, issues #561 / #615). Pinned from the clean-room memo and the Word for the web oracle (#615, 2026-12-23: `Before` + a 3 x 3 table, caret at the start of `Before`, Shift+click in b2):
 
 1. **The range snaps to whole rows** of every table it enters from outside (IV.3; `delete_range_at` snaps again, so an explicit range acts the same).
-2. **Delete clears, Backspace / Cut remove** (`RowDelete`, chosen by `Engine::delete_range_in` from the key — Cut is sent as Backspace): Delete leaves the entered rows in place with every cell cleared to one empty paragraph (its end-of-cell mark; `DocumentTree::clear_cell_rect`) — rows 1-2 empty, row 3 untouched, caret in a1; Backspace and Cut remove those rows — only row 3 left — and a table left with no rows goes. Typing, pasting, Enter and an IME commit over such a range remove the rows too (Word for the web not observed for typing — #756; the replace follows Backspace / Cut, and the tracked twin). A table the range brackets (text on both sides) is removed by either key.
+2. **Delete and a replace clear, Backspace / Cut remove** (`RowDelete`, chosen by `Engine::row_delete_for_key` — Cut is sent as Backspace): Delete leaves the entered rows in place with every cell cleared to one empty paragraph (its end-of-cell mark; `DocumentTree::clear_cell_rect`) — rows 1-2 empty, row 3 untouched, caret in a1; Backspace and Cut remove those rows — only row 3 left — and a table left with no rows goes. Typing, pasting, Enter and an IME commit over such a range clear the rows and keep them, as Delete does (issue #756; Word for the web, 2026-12-24, measured for typing: from the start of `Before` the `X` stands in the first cell, from `Bef|ore` it follows `Bef`; one Ctrl+Z brings the text, the rows and the selection back). Every replace starts from ONE place, `Engine::replace_base`. A table the range brackets (text on both sides) is removed by either key and by a replace; so is one Select All runs past because it ends the story (#637).
 3. **A body paragraph covered whole goes with its mark**: a range starting at the very start of the paragraph before the table it enters removes that paragraph (Word: `Before` disappears), unless its mark ends a section or nothing would be left to hold the caret (the table went whole and no paragraph follows). Started mid-paragraph, the head stays.
 4. **Deletion never crosses a cell boundary** (memo §7). Paragraphs merge only inside one container; a body paragraph is never merged into a cell (nor a cell's into the body, nor one cell's into another's).
 5. **Inside one table** (a Tab-selected cell's content, an explicit range across its cells) the #561 rules hold: a cell the range reaches stays and loses the covered text, a cell covered whole keeps one empty paragraph, a row / table covered whole is removed; a table that IS the whole range is replaced by an empty paragraph (minted, issue #560).
-6. **Typing over / pasting over** such a range = the delete, then the insert where the range's start landed (`delete_range_at` returns it).
+6. **Typing over / pasting over** such a range = the clear of item 2, then the insert where the range's start landed (`delete_range_at` returns it): behind the head that stayed, else in the first cleared cell.
 7. **A `TABLE_CELLS` rectangle** clears exactly its cells (Word's Delete over a cell selection): `DocumentTree::clear_cell_rect`; the typed text goes into its first cell. A whole ROW selected is cleared by Backspace too (row C8: Google Docs does the same, Word deletes the row — owner decision, 2026-12-23: ours stays). The rectangle is grid columns: a cell whose span reaches into it is in it, a merged cell once (#810).
    - **Every cell of the table selected** (row C9, issue #757; Word for the web and Google Docs): **Backspace deletes the TABLE**, at any nesting depth and in any story (`Engine::whole_table_selected` → `DocumentTree::delete_whole_table`); Delete still clears every cell, and typing / pasting / Enter clears them and fills the first. The caret goes to the start of the paragraph after the table; with none there, to the first cell of a table that follows, else the end of the paragraph before; where neither can hold it (nothing is left, or a table precedes) an empty paragraph takes the table's place. **Cut** is the copy, then a Backspace, so it removes the table, and a paste brings it back (V.1, V.2; #617). A one-cell table has no cell rectangle: both keys clear its text.
-8. **Review mode**: Backspace / Cut / a replace keep the #365 rule — every row a range entering a table touches is marked deleted (`try_tracked_delete_range`); Delete (`try_tracked_delete_range_rows` with `RowDelete::Clear`) marks the CONTENTS of those rows' cells deleted and leaves the rows unmarked, so accepting it clears the cells like the untracked Delete. A cell RECTANGLE is its cells for every key, as with review mode off: the text of exactly those cells is marked, no row (issue #618, `tracked_delete_cell_rect`) — except Backspace over a table selected whole, which marks every row deleted, a one-row table's too (`tracked_delete_whole_table`, issue #757; a table the reviewer inserted goes at once). All of it holds in a header, footer, note or text box too (issue #368). (The start paragraph's mark is not recorded as deleted before a table yet: accepting leaves an empty paragraph where the untracked delete removes it — #755.)
+8. **Review mode**: Backspace / Cut keep the #365 rule — every row a range entering a table touches is marked deleted (`try_tracked_delete_range`); Delete and a replace (#756; `try_tracked_delete_range_rows` with `RowDelete::Clear`, the typed text going in at the range's start) mark the CONTENTS of those rows' cells deleted and leaves the rows unmarked, so accepting it clears the cells like the untracked edit. A cell RECTANGLE is its cells for every key, as with review mode off: the text of exactly those cells is marked, no row (issue #618, `tracked_delete_cell_rect`) — except Backspace over a table selected whole, which marks every row deleted, a one-row table's too (`tracked_delete_whole_table`, issue #757; a table the reviewer inserted goes at once). All of it holds in a header, footer, note or text box too (issue #368). (The start paragraph's mark is not recorded as deleted before a table yet: accepting leaves an empty paragraph where the untracked delete removes it — #755.)
 
-`[DONE]` (issues #561, #615, #618, #757).
+`[DONE]` (issues #561, #615, #618, #756, #757).
 
 ### IV.11 — A collapsed Delete / Backspace at a table's edge
 
 Epic #555 row 28, Word for the web (2026-12-23), one planner for the body and every story (`Engine::collapsed_delete_plan`):
 
 1. **Delete at the end of a non-empty paragraph right before a table** deletes NOTHING and moves the caret to the start of the table's first cell (`DocumentTree::next_table_first_paragraph`) — no edit, no undo step: `Y` + Delete + type `D` leaves `Y` and turns the first cell `c1` into `Dc1`. In review mode, and before a section break, the same.
-2. **Delete in an EMPTY paragraph right before a table** removes that paragraph (joined into the first cell, `join_paragraph_into_next_table`), caret at the first cell's start — not observed in Word for the web (#756); kept because it destroys no content, matches Word desktop, and is the only keyboard way to remove a blank line above a table that starts its story. Untracked only, and never across a section break (then it only moves, as 1).
+2. **Delete in an EMPTY paragraph right above a table** removes that paragraph and puts the caret at the END of the paragraph above it (issue #756, Word for the web, 2026-12-24: typing `Q` next continues that paragraph). With no paragraph above it — the table then starts its story or cell, or follows another table — the caret goes to the start of the table's first cell. One rule for the body and every story (`DocumentTree::remove_empty_paragraph_above_table`). In review mode the paragraph's mark is recorded as deleted (accepting it removes the paragraph; the reviewer's own new paragraph goes at once), the caret as above. A paragraph that ends a section stays, and one already recorded as deleted has nothing left to record: the caret then only moves into the table, as 1.
 3. **Backspace at the start of the paragraph right after a table**, and any collapsed Delete / Backspace at a cell's edge, deletes nothing and leaves the caret (memo §7). `[DONE]`
+
+### IV.12 — Table tools (styles, properties, distribute, sort)
+
+Issue #864, after Word for the web (measured 2026-12-24; what it does not have is Word desktop's). Every command is one undo step, and none when it changes nothing. They act on the innermost table the selection is in.
+
+1. **Table style.** The gallery changes `<w:tblStyle>` only: the style options and what a cell sets itself stay. "Clear" removes the style. A table that states no options has Header Row and First Column on, no bands. "Table Color" keeps the pattern of the current style and changes its accent.
+2. **Table Properties** shows the value the selected rows / columns / cells share; a value they do not share is an empty box. OK changes only what was edited. Boxes take points, `cm`, `mm` and `in`.
+3. **Distribute Columns / Rows** evens out the selected columns / rows, the whole table when only one is selected; together they stay as wide (columns), and a row is never lower than its fullest cell needs.
+4. **AutoFit** Contents clears every preferred width, Window makes the table 100 % of the text width, Fixed keeps the columns as they are.
+5. **Repeat Header Rows** makes the rows from the first down to the selected one repeat on every page; again: none.
+6. **Sort** orders rows by up to three columns as text, number or date; equal rows keep their order; repeating header rows, and the first row when it is said to be a heading, stay. A table with cells merged across rows is refused with a message. Order of text: `engine/src/table_sort.rs`.
+7. **Cell Properties** shows the lines the cell draws, its own or its table style's. Switched off is off, whatever the style says. Over several cells only what was touched is applied. The line between two cells also belongs to the other one (#954). `[DONE]`
 
 ---
 
@@ -305,7 +319,65 @@ Caret lands AFTER the pasted content. Selection collapses (anchor = caret). The 
 
 ---
 
-## VI. Roadmap (consume in this order)
+## VI. Find and Replace; the Navigation Pane
+
+Issue #845 (and the Headings half of #850), measured in Word for the web on 2026-12-24. `[DONE]` unless a line says otherwise.
+
+### VI.1 — The pane
+
+One pane at the start of the document, "Navigation", with three tabs (Headings | Find | Replace) over one search box, and a back arrow that closes it. `Ctrl+F` / `Cmd+F` opens Find, `Ctrl+H` Replace, and neither ever reaches the browser's own find. The box takes the focus and starts with the selected words (one paragraph, at most 255 characters); the last search stays when nothing is selected.
+
+| Key | Does |
+|---|---|
+| typing in the box | selects the first match from where the selection is; the focus stays in the box |
+| `Enter`, `F3`, down arrow button | next match, round to the first |
+| `Shift+Enter`, `Shift+F3` (in the pane), up arrow button | previous match, round to the last |
+| `Escape` | closes the pane; the match stays selected and the document has the focus |
+
+`F3` works from the document too, with the pane closed as well (it opens on the last search). `Shift+F3` there is Word's Change Case (§IX).
+
+Under the box: "Result 2 of 5", then one row per match with its line and the match in bold, the current one outlined; a row in a header, footer, note or text box says so. A click goes there. In the document every match is highlighted and the current one is the real selection. After an edit, an undo or a replace the count, the rows and the highlights are those of the document as it is.
+
+**Fast typing ends where slow typing does** `[INVARIANT]`: a step first sends the text that is still waiting, and only the newest text is searched for while a search is on its way.
+
+### VI.2 — What matches
+
+A match lies in one paragraph, across its formatting runs. Body first (a text box where its anchor stands, a table's cells row by row), then headers, footers, footnotes, endnotes; a header shown on many pages is one result.
+
+| | By default | Option |
+|---|---|---|
+| Capitals | ignored (Unicode: `straße` = `STRASSE`) | Match case |
+| Parts of words | found (`zcat` in `conzcat`) | Whole words only (the word rule of II) |
+| Accents | count: `cafe` does not find `café`; composed = decomposed | |
+| Kashida (U+0640) | ignored on both sides | |
+| Harakat, tanween, shadda, superscript alef | ignored on both sides | Match Arabic harakat |
+| `ا أ إ آ`, `ي ى`, `ة ه` | different letters | Treat … as the same |
+| No-break and other spaces, curly quotes, hyphens | equal to the plain one | |
+
+A line break inside a paragraph equals a space. A picture, a page break and a live field (a page number) are never inside a match; text deleted under Track Changes is not there. A match never holds half a letter (a letter without its marks, one letter of a lam-alef).
+
+*Our decision where the two differ:* Word for the web lets harakat count and offers no Arabic option. Our users write Arabic, desktop Word has these options, and Google Docs ignores harakat too.
+
+### VI.3 — Replacing
+
+**Replace** replaces the current match, if one is selected, and goes to the next; one undo step each. **Replace All** is ONE undo step over the whole document, every story included; then "All done!" and "'zcat' was replaced with 'zdog' in 2 places.", and nothing is highlighted any more.
+
+1. The new text takes the formatting of the first character it replaces. A link, a comment and a form field around the text stay.
+2. With Match case off it follows the match: `zcat` → `zdog`, `ZCAT` → `ZDOG`, `Zcat` → `Zdog`.
+3. The new text is never searched again (`a` → `aa` ends), and replacing a text with itself is no edit.
+4. In review mode each replacement is recorded as a typed one is: a deletion and an insertion.
+5. A read-only or comments-only document can be searched; the buttons are off and say why. In a protected form only the form's own controls are replaced in, and the pane says how many places stayed as before.
+6. Arabic text that is all a paragraph holds after the replacement makes it right-to-left, as when it is typed there.
+
+A match in a text box inside a header, a footer, a note or a nested table is listed, highlighted and replaced by Replace All, but cannot be gone to: its row is off and says so, and next / previous pass over it. `[TODO]` #162.
+
+### VI.4 — Headings
+
+The document's headings by the one outline rule (the TOC's), one step further in per level, the one the caret is under marked. A click puts the caret at the heading's start and shows it. The search box filters the list while this tab is open. Headings inside tables are not listed (Word). "Go to page" is `[TODO]` (#850).
+
+---
+
+## VII. Roadmap (consume in this order)
 
 Each section is its own commit / sprint. Sections III and IV cross-cut — III should land first so cross-container selections in BiDi paragraphs are correct.
 
@@ -321,7 +393,7 @@ Each section is its own commit / sprint. Sections III and IV cross-cut — III s
 
 ---
 
-## VII. Invariants (never regress)
+## VIII. Invariants (never regress)
 
 The bullet items tagged `[INVARIANT]` above, restated in one place:
 
@@ -333,7 +405,7 @@ The bullet items tagged `[INVARIANT]` above, restated in one place:
 
 ---
 
-## VIII. Out of scope (deliberately)
+## IX. Out of scope (deliberately)
 
 Don't implement these without an explicit user request:
 
@@ -342,7 +414,6 @@ Don't implement these without an explicit user request:
 - **Track-changes redline view** during editing (the data model exists; the rendering / accept-reject UI does not).
 - **Caret prediction / IME composition window styling** beyond the existing inline underline (Backlog #8).
 - **Multi-caret editing** (Sublime / VS Code style).
-- **Bookmark / anchor jumps** (Word's `<w:bookmarkStart>` is read but not navigable).
 
 Document them here so they aren't lost; pick them up when a user requests them.
 
@@ -408,3 +479,65 @@ Document them here so they aren't lost; pick them up when a user requests them.
 - Unicode's full mapping: `ß` → `SS`, a word-final sigma is `ς`, Turkish and Azerbaijani text (by its language) pairs `i` / `İ` and `ı` / `I`; formatting, links and comments keep their extents when a letter changes length, and the selection stays on the same letters. Scripts without case (Arabic) are never touched. A field's result and text recorded as deleted stay.
 
 Every command of this section is one undo step (none when nothing changes), works on a range, a cell rectangle and in every story, is recorded in review mode, and is refused where the document's protection says so.
+
+---
+
+## X. File menu, printing, Go to page, symbols
+
+### X.1 — New, Close, Open: unsaved changes (issue #399)
+
+- File > New gives a blank document on the host's page (A4 or Letter). File > Close closes the document; the window then shows a blank one, there is no empty state. Neither can be undone: one Ctrl+Z does not bring the old document back. `[DONE]`
+- With unsaved changes New, Close and Open ask **Save your changes?** with **Save**, **Don't save**, **Cancel**. Escape is Cancel. Without changes they do not ask. A document file dropped on the page is an Open. `[INVARIANT]`
+- Save writes the `.docx` first and goes on only when it was written. A failed save says why in the box and stays; a save that had to repair the document stays too, so the repair notice can be read.
+- After New or Close a reload does not offer the old document and the browser does not warn: the blank document is a new, clean session.
+- Ctrl+N opens a browser window and stays the browser's.
+
+### X.2 — Print (issue #849)
+
+- File > Print and Ctrl+P (Cmd+P) open the browser's print dialog on a PDF of the WHOLE document as it was at that moment, as Word for the web does. The web page itself is never printed. `[INVARIANT]`
+- The document stays editable meanwhile; what is typed after Ctrl+P is not in the print.
+- A print that takes longer than a moment says "Preparing the document for printing…". A second Ctrl+P while one is under way does nothing.
+- When the browser blocks the print window, one click opens it; when it shows no PDFs, the file is downloaded and a message says so. A failed print says why.
+
+### X.3 — What an export left out (issue #190)
+
+- A PDF (exported or printed) that lacks something the page shows says so in a notice, one line per kind ("1 picture could not be included …"), until it is dismissed or the next export replaces it. A complete export says nothing. `[INVARIANT]`
+
+### X.4 — Page counter and Go to page (issue #850)
+
+- The status bar shows the page in view: "Page 3 of 12", or "Page 3 of 14+" while the rest of a long document is not laid out yet.
+- A click opens a small box with that number selected. Enter puts the caret on the first line of the page typed and shows it from its top; focus goes back to the document. Arabic and Persian digits are read too.
+- Pages are counted from the start of the document, whatever number a section prints.
+- What is no page number, or a page the document does not have, is refused in the box and moves nothing. `[INVARIANT]`
+
+### X.5 — Insert > Symbol (issue #851)
+
+- The symbols used last (one row, kept across sessions) come first, then the groups; the row does not change while the picker is open.
+- A click, or Enter on the focused symbol, inserts it as if it had been typed: at the caret, in the caret's formatting, over a selection. The picker stays open. Escape closes it and typing goes on in the document.
+- The search takes the start of any word of the name, a code point (`20C1`, `U+20C1`), the character itself, or the Arabic words of an honorific; Enter inserts the first match.
+- Only characters the editor draws are offered. `[INVARIANT]`
+
+---
+
+## XI. Links
+
+Reference: Word for the web, measured 2026-12-24 (issues #846 / #149).
+
+### XI.1 — Making and changing one
+
+- Ctrl/Cmd+K or Insert > Link opens the dialog **Link** with the address box focused: display text, then the tabs *Enter Link* and *Headings and Bookmarks*. Enter inserts, Escape closes; both give the keyboard back to the document.
+- What it is about: the link the caret touches or the selection lies in; else the selected text (white space at its ends stays out); else a new link at the caret. A selection over several paragraphs, or one with a picture, has no display text to edit. A selected picture gets the link itself.
+- `example.com` is stored as `https://example.com`, `name@example.com` as `mailto:…`, `#Name` as a link to that bookmark. Another scheme than http, https, mailto, ftp or tel is refused with a message and the dialog stays open. A new link without a display text shows the address as it was typed.
+- The text takes the document's `Hyperlink` style and keeps the rest of its formatting. The caret goes to the link's end. One undo step. In review mode the old text is marked deleted and the new link stands beside it as an insertion.
+- A link to a heading puts a bookmark at the heading when it has none.
+
+### XI.2 — Typing at its ends
+
+`[INVARIANT]` Text typed at the start or the end of a link is **outside** it and does not look like one, also right after Insert; text typed inside is part of it. Word joins text typed at the END to the link. This difference is deliberate: Google Docs does what this editor always did.
+
+### XI.3 — The card and following it
+
+- A plain click on a link places the caret and shows a card under it: where it leads, the full stored address, Copy, Edit, Remove. A character that reorders the text around it is spelled out in the address (`%E2%80%AE`), so one address cannot be drawn as another. Escape, typing or a click elsewhere hides it. Nothing is fetched for it, not even the page's title.
+- Ctrl/Cmd+click follows the link. An address opens in a new tab (`noopener,noreferrer`), never in the editor's own. A place in the document takes the caret there and scrolls to it, also on a page that is not laid out yet. While the key is held the pointer over a link that can be followed is a hand.
+- An address from a file that no editor opens (`javascript:`, `file:`, a relative path) is shown in full and stays closed.
+- Remove keeps the text and takes the link's look off.

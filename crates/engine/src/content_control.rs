@@ -1483,6 +1483,7 @@ fn fill_range(
             },
             anchor: None,
             source_xml: None,
+            drawing: None,
         });
         out.inline_objects.sort_by_key(|o| o.at);
     }

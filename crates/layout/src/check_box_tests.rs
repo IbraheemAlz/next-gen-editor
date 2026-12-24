@@ -32,6 +32,7 @@ fn span(len: usize) -> StyleSpan {
         caps_transform: false,
         baseline_shift_px: 0.0,
         cs: None,
+        fx: Default::default(),
     }
 }
 
@@ -61,6 +62,7 @@ fn lay(text: &str, objects: &[InlineObjectInfo], rtl: bool) -> ParagraphBox {
         default_tab_px: crate::tabs::DEFAULT_TAB_GRID_PT,
         hyphenation: None,
         font_line: None,
+        breaks: Default::default(),
     })
 }
 

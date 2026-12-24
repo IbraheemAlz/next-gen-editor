@@ -88,6 +88,7 @@ mod tests {
             page_break_after_line: Vec::new(),
             borders: None,
             shading: None,
+            bars: Vec::new(),
             keep_next: false,
             flow: crate::boxes::ParaFlow::default(),
             review_mark: None,
@@ -139,6 +140,8 @@ mod tests {
             cant_split: false,
             source_row: 0,
             exact_height: false,
+            border_below: 0.0,
+            closed: false,
         }
     }
 
@@ -223,6 +226,7 @@ mod tests {
             margins: page.margin,
             header_offset: 36.0,
             footer_offset: 36.0,
+            exact: Default::default(),
         };
         let mut rows: Vec<TableRowBox> = (0..80).map(|_| row(THREE, 1, 20.0)).collect();
         /* One row taller than a page → split inside its cells. */

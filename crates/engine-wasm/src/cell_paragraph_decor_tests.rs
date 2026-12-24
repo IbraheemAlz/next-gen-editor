@@ -116,7 +116,7 @@ fn cell_paragraphs_carry_borders_shading_and_the_review_mark() {
 
     /* (0,0): yellow fill + a red bottom rule only. */
     let shaded = cell_para(t, 0, 0, 0);
-    assert_eq!(shaded.shading, Some(YELLOW));
+    assert_eq!(shaded.shading.map(|f| f.rgba), Some(YELLOW));
     let b = &shaded.borders.as_ref().expect("a bottom rule").strokes;
     let bottom = b.bottom.as_ref().expect("bottom edge");
     assert_eq!(bottom.color, Some(RED_RULE));
@@ -126,7 +126,7 @@ fn cell_paragraphs_carry_borders_shading_and_the_review_mark() {
 
     /* (0,1): a four-edge navy box over a pale-blue fill, then a bare one. */
     let boxed = cell_para(t, 0, 1, 0);
-    assert_eq!(boxed.shading, Some(PALE_BLUE));
+    assert_eq!(boxed.shading.map(|f| f.rgba), Some(PALE_BLUE));
     let b = &boxed.borders.as_ref().expect("a box").strokes;
     for edge in [&b.top, &b.left, &b.bottom, &b.right] {
         assert_eq!(edge.as_ref().and_then(|s| s.color), Some(NAVY_BOX));
@@ -378,7 +378,10 @@ fn a_body_edit_keeps_a_decorated_table_cached() {
     assert_eq!(grids, 0, "no table is re-laid after a body edit");
     assert_eq!(hits, 1, "the decorated table is a verified hit");
     let cached = table_of(&pages);
-    assert_eq!(cell_para(cached, 0, 0, 0).shading, Some(YELLOW));
+    assert_eq!(
+        cell_para(cached, 0, 0, 0).shading.map(|f| f.rgba),
+        Some(YELLOW)
+    );
     assert_eq!(
         cell_para(cached, 1, 0, 0).review_mark,
         Some(REVISION_INSERT_COLOR)
@@ -411,7 +414,7 @@ fn a_decoration_edit_in_a_cell_is_never_served_stale() {
             _ => panic!("cell ({row},{col}) opens with a paragraph"),
         }
     }
-    let mutations: [(&str, Mutation); 5] = [
+    let mutations: [(&str, Mutation); 6] = [
         ("shading colour", |d| {
             cell_paragraph(d, 0, 0).props.shading = Some([0, 255, 0, 255]);
         }),
@@ -429,6 +432,15 @@ fn a_decoration_edit_in_a_cell_is_never_served_stale() {
                     ..Default::default()
                 }),
                 ..Default::default()
+            });
+        }),
+        /* Issue #880 — no stop of the text layout. */
+        ("bar tab stop added", |d| {
+            let stops = &mut cell_paragraph(d, 0, 0).props.tab_stops;
+            stops.push(engine::TabStop {
+                position_pt: 30.0,
+                kind: engine::TabKind::Bar,
+                leader: engine::TabLeader::None,
             });
         }),
         ("mark revision cleared", |d| {
@@ -457,5 +469,8 @@ fn a_decoration_edit_in_a_cell_is_never_served_stale() {
 /// scale 1, Word's font-derived line pitch). Issue #702 — a word that
 /// fits only without its trailing space no longer wraps; was
 /// `0x2dffac664ee433f6`. Issue #648 — the first row grew by its
-/// paragraphs' border room (2.5 / 4 px); was `0x811551f768142d47`.
-const PINNED_FINGERPRINT: &str = "0x19574f8defb38e68";
+/// paragraphs' border room (2.5 / 4 px); was `0x811551f768142d47`. Issue
+/// #875 — every row grew by its top border's half point, the last one by
+/// the table's bottom border too, and the table stands with its outer
+/// edges on the margins; was `0x19574f8defb38e68`.
+const PINNED_FINGERPRINT: &str = "0xf041551c61aa49e9";

@@ -50,6 +50,7 @@ fn span(len: usize) -> StyleSpan {
         caps_transform: false,
         baseline_shift_px: 0.0,
         cs: None,
+        fx: Default::default(),
     }
 }
 
@@ -79,6 +80,7 @@ fn lay(
         tab_stops_px: &[],
         default_tab_px: crate::tabs::DEFAULT_TAB_GRID_PT,
         hyphenation: None,
+        breaks: Default::default(),
         font_line: None,
     })
 }
@@ -277,6 +279,7 @@ fn a_marker_glyph_fallback_takes_the_declared_common_face() {
             tab_stops_px: &[],
             default_tab_px: crate::tabs::DEFAULT_TAB_GRID_PT,
             hyphenation: None,
+            breaks: Default::default(),
             font_line: None,
         });
         let marker = para.marker.expect("marker box");

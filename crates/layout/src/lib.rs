@@ -4,23 +4,33 @@
 //! `LineBox` → `VisualRun` → `PositionedGlyph` — with parent-relative origins.
 //! `layout_paragraph` owns all geometry; the renderer is a pure tree walk.
 
+mod bar_tabs;
 pub mod border_paint;
 pub mod boxes;
+mod break_rules;
+mod char_fx;
 pub mod check_box;
 pub mod column_flow;
 #[cfg(test)]
 mod column_flow_tests;
 pub mod decor;
+pub mod drawing;
 pub mod floats;
 #[cfg(test)]
 mod fragment_layout_tests;
+mod glyph_fallback;
+mod hidden;
 pub mod hyphen;
+#[cfg(test)]
+mod justify_space_tests;
 #[cfg(test)]
 mod line_compose_tests;
 mod line_fill;
 #[cfg(test)]
 mod line_width_tests;
 pub mod mark;
+pub mod math;
+mod missing_text;
 #[cfg(test)]
 mod nbsp_tests;
 pub mod page;
@@ -28,43 +38,54 @@ pub mod paginate;
 pub mod para_border;
 pub mod paragraph;
 pub mod pattern;
+pub mod shape;
+pub mod shape_geometry;
 #[cfg(test)]
 mod tab_tests;
 pub mod table_bidi;
+pub mod table_border;
 pub mod table_place;
 mod table_split;
 #[cfg(test)]
 mod table_split_tests;
 pub mod tabs;
+pub mod vector;
 pub mod watchdog;
 pub mod wrap;
 #[cfg(test)]
 mod wrap_fixtures;
 
 pub use border_paint::{
-    BorderPiece, BorderSide, BorderUnits, border_pieces, border_thickness, table_cell_sides,
+    BorderEdge, BorderPiece, BorderSide, BorderUnits, border_pieces, border_thickness,
 };
 pub use boxes::{
     COLUMN_RULE_WIDTH, CellAnchorRef, ColumnRegion, ComplexScriptAttrs, FloatAnchorRef, FloatBox,
     FloatGlyph, FloatOffsetPx, FloatSpec, FloatWrap, FontId, FootnoteEntry, GapRule,
     HeaderFooterBox, LayoutBlock, LayoutField, LineBox, LineHyphen, LineSegment, MarkerBox,
     NoteBand, PageBorderBox, PageBox, PageDecor, ParaFlow, ParagraphBox, PictureFrame, Point,
-    PositionedGlyph, Size, SpanFace, StackCursor, StyleSpan, TabLeaderKind, TableBox, TableCellBox,
-    TableRowBox, TextAttrs, TextBoxFrame, TextBoxGlyph, VisualRun, WrapSide, stacked_height,
+    PositionedGlyph, Size, SpanFace, SpanFx, StackCursor, StyleSpan, TabLeaderKind, TableBox,
+    TableCellBox, TableRowBox, TextAttrs, TextBoxFrame, TextBoxGlyph, VisualRun, WrapSide,
+    stacked_height,
 };
-pub use check_box::{CheckBoxShape, CheckMark, check_mark};
+pub use break_rules::{BreakRules, INERT_BREAK};
+pub use check_box::{CheckBoxShape, CheckMark, check_mark, without_drawn_boxes};
 pub use column_flow::{ColumnReflow, refit_fragment};
+pub use drawing::{
+    DrawingBox, DrawingImage, DrawingItem, DrawingText, FramedPicture, InlinePicture,
+};
 pub use engine::{ColumnBand, ColumnLayout};
 pub use floats::{resolve_page_floats, story_frame_page};
 pub use mark::{empty_line_extents, empty_mark_pitch, mark_line_ratio};
+pub use missing_text::{MissingText, note_unseen_text, take_missing_text};
 pub use page::{A4Page, Margins};
 pub use paginate::{
     FOOTNOTE_SEPARATOR_HEIGHT_PT, HeaderBands, HeaderRole, NoteBody,
     PageGeometry as PaginatePageGeometry, Paginator, collect_note_anchors, page_note_ordinals,
-    split_paragraph_at_line,
+    split_paragraph_at_line, stamp_page_count,
 };
 pub use para_border::{
-    BorderJoin, DecorEdge, ParagraphBorders, ParagraphDecor, join_stacked, paragraph_decor,
+    BorderJoin, DecorEdge, ParagraphBorders, ParagraphDecor, ParagraphFill, join_stacked,
+    paragraph_decor, text_inset,
 };
 pub use paragraph::{
     FontLinePitch, InlineObjectInfo, ParagraphConfig, WrappedParagraph, layout_paragraph,
@@ -73,7 +94,12 @@ pub use paragraph::{
 };
 pub use pattern::{MAX_PATTERN_TILES, pattern_tile_bound};
 pub use table_bidi::mirror_bidi_visual;
+pub use table_border::{border_room, cell_inset, close_last_row, table_border_pieces};
 pub use table_place::{place_table, resolve_table_placement};
+pub use vector::{
+    GradientStop, LineCap, LineJoin, PathItem, PathSeg, Transform, VectorPaint, VectorPath,
+    VectorStroke,
+};
 pub use watchdog::{
     BlockFingerprint, DegradeReason, DegradeStage, FastPathMismatch, LayoutDegradation,
     PageRefConvergence, Watchdog, converge_page_refs, converge_stamped, geometry_fingerprint,

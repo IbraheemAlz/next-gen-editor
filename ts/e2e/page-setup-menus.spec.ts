@@ -6,7 +6,7 @@ import { boot, documentText, scrollViewportTo, settle } from './helpers/editor';
 import { pixels } from './helpers/images';
 import { openDocx, p } from './helpers/tables';
 
-/* Issues #705 / #812 / #610 - the Columns and Margins menus, the Columns
+/* Issues #705 / #812 / #610 / #874 - the Columns and Margins menus, the Columns
  * dialog and Page Setup, against what Word for the web does (observed live on
  * 2026-12-24 on a Letter page with 1 in margins, i.e. 6.5 in of text):
  *
@@ -25,9 +25,10 @@ const PX_PER_IN = 96;
 const PAGE_W_IN = 8.5;
 const TEXT_TOP_PX = PX_PER_IN;
 const BANNER = '.nge-recovery-banner[data-kinds~="previous-session"]';
-const GUTTER_FIXTURE = fileURLToPath(
-    new URL('../../crates/format-docx/tests/fixtures/gutter_mirrored.docx', import.meta.url),
-);
+const fixture = (name: string): Buffer =>
+    readFileSync(
+        fileURLToPath(new URL(`../../crates/format-docx/tests/fixtures/${name}`, import.meta.url)),
+    );
 
 /** 11 pt Liberation Sans, no paragraph spacing: about 51 lines to the page. */
 const STYLES = stylesXml(
@@ -134,6 +135,32 @@ async function firstInk(
     return xs.find((_, i) => read.slice(i * ys.length, (i + 1) * ys.length).some(isInk));
 }
 
+/** Page `idx` at the top of the viewport. */
+async function scrollToPage(page: Page, idx: number): Promise<void> {
+    const top = await card(page, idx).evaluate((el) => {
+        const v = document.querySelector<HTMLElement>('.editor-viewport')!;
+        return v.scrollTop + el.getBoundingClientRect().top - v.getBoundingClientRect().top;
+    });
+    await scrollViewportTo(page, Math.max(0, top - 10));
+}
+
+/** Record every reply, so the engine is seen to have ACCEPTED what it was
+ *  asked; `asked` reads those of `commands`. */
+async function recordReplies(page: Page): Promise<void> {
+    await page.evaluate(() => {
+        const w = window as any;
+        w.__replies = [];
+        w.__engineClient.onCommandReply((cmd: { type: string }, evt: { type: string }) =>
+            w.__replies.push(`${cmd.type}->${evt.type}`),
+        );
+    });
+}
+
+const asked = async (page: Page, commands: RegExp): Promise<string[]> =>
+    (await page.evaluate(() => (window as any).__replies as string[])).filter((r) =>
+        commands.test(r),
+    );
+
 const columnsButton = (page: Page) => page.getByRole('button', { name: 'Columns', exact: true });
 const marginsButton = (page: Page) => page.getByRole('button', { name: 'Margins', exact: true });
 const columnsDialog = (page: Page) => page.getByRole('dialog', { name: 'Columns' });
@@ -192,12 +219,14 @@ async function table(page: Page): Promise<[string, string][]> {
         );
 }
 
-async function savedDocumentXml(page: Page): Promise<string> {
+async function savedPart(page: Page, name: string): Promise<string> {
     const download = page.waitForEvent('download');
     await page.locator('.nge-fm__trigger').click();
     await page.locator('.nge-fm__item[data-nge-command="SAVE_DOCUMENT"]').first().click();
-    return readZipEntry(readFileSync(await (await download).path()), 'word/document.xml');
+    return readZipEntry(readFileSync(await (await download).path()), name);
 }
+
+const savedDocumentXml = (page: Page) => savedPart(page, 'word/document.xml');
 
 const hasUnsaved = (page: Page): Promise<boolean> =>
     page.evaluate(() => (window as any).__engineClient.hasUnsavedChanges === true);
@@ -477,14 +506,7 @@ test('OK, Apply and the checked menu items change nothing: no Undo step, no bann
                 '<w:col w:w="2640" w:space="720"/><w:col w:w="6000"/></w:cols>',
         ),
     );
-    /* Every reply, so the engine is seen to have ACCEPTED what it was asked. */
-    await page.evaluate(() => {
-        const w = window as any;
-        w.__replies = [];
-        w.__engineClient.onCommandReply((cmd: { type: string }, evt: { type: string }) =>
-            w.__replies.push(`${cmd.type}->${evt.type}`),
-        );
-    });
+    await recordReplies(page);
     const undoButton = page.getByRole('button', { name: 'Undo' });
     await expect(undoButton).toBeDisabled();
 
@@ -510,10 +532,7 @@ test('OK, Apply and the checked menu items change nothing: no Undo step, no bann
     await settle(page);
 
     /* The premise: the engine was asked, and refused nothing. */
-    const asked = (await page.evaluate(() => (window as any).__replies as string[])).filter((r) =>
-        /^SET_(COLUMNS|PAGE|SECTION)/.test(r),
-    );
-    expect(asked).toEqual([
+    expect(await asked(page, /^SET_(COLUMNS|PAGE|SECTION)/)).toEqual([
         'SET_COLUMNS->SELECTION_CHANGED',
         'SET_COLUMNS->SELECTION_CHANGED',
         'SET_PAGE_MARGINS->SELECTION_CHANGED',
@@ -686,7 +705,7 @@ test('a Word document with a gutter: the binding side of a mirrored page (#610)'
        set in from the left on page 1 and from the right on page 2. */
     test.setTimeout(60_000);
     await boot(page);
-    await openDocx(page, 'gutter.docx', readFileSync(GUTTER_FIXTURE));
+    await openDocx(page, 'gutter.docx', fixture('gutter_mirrored.docx'));
     await expect.poll(() => documentText(page), { timeout: 15_000 }).toContain('Three:');
 
     const one = await lineAt(page, 0, 200, TEXT_TOP_PX + 6);
@@ -694,12 +713,7 @@ test('a Word document with a gutter: the binding side of a mirrored page (#610)'
     expect(one.end).toBeLessThanOrEqual(7.5 * PX_PER_IN + 1);
     expect(one.end).toBeGreaterThan(6.7 * PX_PER_IN);
 
-    const top = await page.evaluate(() => {
-        const v = document.querySelector<HTMLElement>('.editor-viewport')!;
-        const el = document.querySelector<HTMLElement>('.editor-page[data-page-index="1"]')!;
-        return v.scrollTop + el.getBoundingClientRect().top - v.getBoundingClientRect().top;
-    });
-    await scrollViewportTo(page, top - 10);
+    await scrollToPage(page, 1);
     const two = await lineAt(page, 1, 200, TEXT_TOP_PX + 6);
     expectAt(two.start, 1, 'page 2: only the margin');
     expect(two.end, 'page 2 leaves the gutter on its right').toBeLessThanOrEqual(7 * PX_PER_IN + 1);
@@ -708,8 +722,115 @@ test('a Word document with a gutter: the binding side of a mirrored page (#610)'
     /* The gutter is not a margin: Page Setup shows the file's own inch, and
        an Apply that changes nothing leaves the document alone. */
     await page.getByRole('button', { name: 'Page setup' }).click();
-    await expect(pageSetup(page).getByLabel('Left')).toHaveValue('1');
+    await expect(pageSetup(page).getByLabel('Inside')).toHaveValue('1');
     await pageSetup(page).getByRole('button', { name: 'Apply' }).click();
     await settle(page);
     expect(await hasUnsaved(page)).toBe(false);
+});
+
+test('Page Setup: a turned page and a new margin in one visit are one Undo step (#874)', async ({
+    page,
+}) => {
+    test.setTimeout(60_000);
+    await openLetter(page);
+    await recordReplies(page);
+    /** The page's size in inches and where its text starts. */
+    const expectPage = async (w: number, h: number, left: number, what: string) => {
+        await settle(page);
+        const box = (await card(page, 0).boundingBox())!;
+        expectAt(box.width, w, `${what}: width`);
+        expectAt(box.height, h, `${what}: height`);
+        await toStart(page);
+        expectAt((await caretOn(page)).x, left, `${what}: left margin`);
+    };
+    await expectPage(8.5, 11, 1, 'as opened');
+
+    await page.getByRole('button', { name: 'Page setup' }).click();
+    const dialog = pageSetup(page);
+    await dialog.getByRole('radio', { name: 'Landscape' }).click();
+    await dialog.getByLabel('Left').fill('2');
+    await dialog.getByRole('button', { name: 'Apply' }).click();
+    await expect(dialog).toHaveCount(0);
+    await expectPage(11, 8.5, 2, 'applied');
+    expect(await asked(page, /^SET_(PAGE|SECTION)/)).toEqual([
+        'SET_PAGE_SETUP->SELECTION_CHANGED',
+    ]);
+    const xml = await savedDocumentXml(page);
+    expect(xml).toContain('<w:pgSz w:w="15840" w:h="12240" w:orient="landscape"/>');
+    expect(xml).toMatch(/<w:pgMar [^>]*w:left="2880"/);
+
+    /* One Ctrl+Z takes both back, and there is nothing else to undo. */
+    await undo(page);
+    await expectPage(8.5, 11, 1, 'undone');
+    await expect(page.getByRole('button', { name: 'Undo' })).toBeDisabled();
+    await page.getByRole('button', { name: 'Redo' }).click();
+    await expectPage(11, 8.5, 2, 'redone');
+});
+
+test('Page Setup: Mirror margins turns the even pages around, and the file says so (#610)', async ({
+    page,
+}) => {
+    /* Three A4 pages, one line each: 2 in inside, 0.5 in outside. */
+    test.setTimeout(90_000);
+    await boot(page);
+    const source = fixture('mirror_margins.docx');
+    await openDocx(page, 'mirror_margins.docx', source);
+    await expect.poll(() => documentText(page), { timeout: 15_000 }).toContain('Page three');
+    const settings = readZipEntry(source, 'word/settings.xml');
+    expect(settings).toContain('<w:mirrorMargins/>');
+
+    const starts = async (): Promise<number[]> => {
+        const xs: number[] = [];
+        for (const idx of [0, 1]) {
+            await scrollToPage(page, idx);
+            xs.push((await lineAt(page, idx, 300, TEXT_TOP_PX + 6)).start);
+        }
+        return xs;
+    };
+    const expectStarts = async (odd: number, even: number, what: string) => {
+        const [one, two] = await starts();
+        expectAt(one!, odd, `${what}: page 1`);
+        expectAt(two!, even, `${what}: page 2`);
+    };
+    await expectStarts(2, 0.5, 'as opened');
+
+    /* The dialog shows what the document says, in Word's words. */
+    const dialog = pageSetup(page);
+    const multiple = dialog.getByLabel('Multiple pages');
+    const labels = () =>
+        dialog.locator('.nge-form__grid-4 label').evaluateAll((els) =>
+            els.map((el) => el.textContent!.trim()),
+        );
+    await page.getByRole('button', { name: 'Page setup' }).click();
+    await expect(multiple).toHaveValue('mirror');
+    expect(await labels()).toEqual(['Top', 'Bottom', 'Inside', 'Outside']);
+    await expect(dialog.getByLabel('Inside')).toHaveValue('2');
+    await expect(dialog.getByLabel('Outside')).toHaveValue('0.5');
+
+    await multiple.selectOption({ label: 'Normal' });
+    expect(await labels()).toEqual(['Top', 'Bottom', 'Left', 'Right']);
+    await dialog.getByRole('button', { name: 'Apply' }).click();
+    await expect(dialog).toHaveCount(0);
+    await expectStarts(2, 2, 'without mirrored margins');
+    expect(await savedPart(page, 'word/settings.xml')).toBe(
+        settings.replace('<w:mirrorMargins/>', ''),
+    );
+    await marginsButton(page).click();
+    await expect(page.getByRole('menuitemradio', { name: /^Normal/ })).toContainText('Left: 1"');
+    await page.keyboard.press('Escape');
+
+    /* Back on, with a new inside margin in the same visit: one step. */
+    await page.getByRole('button', { name: 'Page setup' }).click();
+    await expect(multiple).toHaveValue('normal');
+    await multiple.selectOption({ label: 'Mirror margins' });
+    await dialog.getByLabel('Inside').fill('1.5');
+    await dialog.getByRole('button', { name: 'Apply' }).click();
+    await expect(dialog).toHaveCount(0);
+    await expectStarts(1.5, 0.5, 'mirrored again');
+    expect(await savedPart(page, 'word/settings.xml')).toBe(settings);
+    await marginsButton(page).click();
+    await expect(page.getByRole('menuitemradio', { name: /^Normal/ })).toContainText('Inside: 1"');
+    await page.keyboard.press('Escape');
+    await undo(page);
+    await expectStarts(2, 2, 'one Undo');
 });

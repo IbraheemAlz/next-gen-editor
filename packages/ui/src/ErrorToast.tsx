@@ -23,10 +23,12 @@
  *   kind, or whose kind has no copy, are not toasted: they are internal
  *   probes or have their own presentation (`PackageTooLarge` is shown by
  *   the File menu). Every error still lands in the Dev HUD's last-error
- *   row.
+ *   row. A refusal that the control which asked for it shows itself (the
+ *   page box, a PDF export - `errorOwners.ts`) is not toasted either.
  */
 import { createEffect, createSignal, onCleanup, Show, type Component } from 'solid-js';
 import { createEditorState, type EditorError, type ErrorKind } from '@nge/core';
+import { isShownByItsControl } from './errorOwners';
 import './ErrorToast.css';
 
 /** `ErrorKind` -> the user-facing sentence (what happened + what to do).
@@ -136,7 +138,7 @@ export function toastMessageFor(
     error: EditorError | undefined,
     copy: Partial<Record<ErrorKind, string>> = ERROR_TOAST_COPY,
 ): string | undefined {
-    if (!error || error.kind === undefined) return undefined;
+    if (!error || error.kind === undefined || isShownByItsControl(error)) return undefined;
     const text = copy[error.kind];
     return text === undefined && error.kind === 'Protected' ? refusalText(error) : text;
 }

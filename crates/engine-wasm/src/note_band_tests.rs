@@ -40,6 +40,7 @@ fn note_ref_para(head: &str, kind: engine::NoteKind, id: u32, tail: &str) -> eng
             kind: reference,
             anchor: None,
             source_xml: None,
+            drawing: None,
         }],
         ..Default::default()
     })
@@ -58,6 +59,7 @@ fn note_story(kind: engine::NoteKind, id: u32, text: &str) -> engine::NoteStory 
                 kind: engine::InlineKind::NoteSelfRef { kind },
                 anchor: None,
                 source_xml: None,
+                drawing: None,
             }],
             ..Default::default()
         })],
@@ -315,6 +317,7 @@ fn bottom_float_host() -> engine::Block {
                 ..engine::FloatAnchor::default()
             })),
             source_xml: None,
+            drawing: None,
         }],
         ..Default::default()
     })

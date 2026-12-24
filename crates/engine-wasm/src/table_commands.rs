@@ -1,0 +1,765 @@
+//! Issue #864 — the table tools behind "Table design" and "Table layout":
+//! styles and style options, Table Properties, distribute, AutoFit, sort.
+//!
+//! Every handler edits the tree the selection addresses (a story's too)
+//! through `Engine::apply_table_edit`: one undo step, none when nothing
+//! changed. What a command needs from the LAID-OUT table (the widths
+//! "Distribute Columns" makes even) is measured here and recorded in the
+//! crash-recovery journal ([`Engine::table_journal_entry`]), because a
+//! replay has no layout.
+//!
+//! With Track Changes on, Word records table property changes as
+//! `tblPrChange` / `trPrChange` / `tcPrChange`; the model does not hold
+//! those yet (#660), so the commands apply untracked. The paragraph
+//! alignment of the nine-button grid is recorded like any other.
+
+use super::*;
+use bridge::{TableAxis, TableStyleSection as Section};
+use engine::builtin_table_styles as builtin;
+
+/// A row / column list in twips, as the engine crate takes it.
+type Twips = Vec<i32>;
+
+fn to_twips(pt: f32) -> i32 {
+    (pt * 20.0).round() as i32
+}
+
+fn to_pt(twips: i32) -> f32 {
+    twips as f32 / 20.0
+}
+
+fn cell_width(w: bridge::TableWidth) -> engine::CellWidth {
+    match w {
+        bridge::TableWidth::Auto => engine::CellWidth::Auto,
+        bridge::TableWidth::Points { points } => engine::CellWidth::Dxa(to_twips(points)),
+        bridge::TableWidth::Percent { percent } => {
+            engine::CellWidth::Pct((percent * 50.0).round() as u16)
+        }
+    }
+}
+
+fn wire_width(w: Option<engine::CellWidth>) -> bridge::TableWidth {
+    match w {
+        Some(engine::CellWidth::Dxa(w)) if w > 0 => bridge::TableWidth::Points { points: to_pt(w) },
+        Some(engine::CellWidth::Pct(p)) if p > 0 => bridge::TableWidth::Percent {
+            percent: f32::from(p) / 50.0,
+        },
+        _ => bridge::TableWidth::Auto,
+    }
+}
+
+fn row_height(h: bridge::TableRowHeight) -> engine::RowHeight {
+    match h {
+        bridge::TableRowHeight::Auto => engine::RowHeight::Auto,
+        bridge::TableRowHeight::AtLeast { points } => engine::RowHeight::AtLeast {
+            twips: to_twips(points),
+        },
+        bridge::TableRowHeight::Exactly { points } => engine::RowHeight::Exact {
+            twips: to_twips(points),
+        },
+    }
+}
+
+fn wire_height(h: engine::RowHeight) -> bridge::TableRowHeight {
+    match h {
+        engine::RowHeight::Auto => bridge::TableRowHeight::Auto,
+        engine::RowHeight::AtLeast { twips } => bridge::TableRowHeight::AtLeast {
+            points: to_pt(twips),
+        },
+        engine::RowHeight::Exact { twips } => bridge::TableRowHeight::Exactly {
+            points: to_pt(twips),
+        },
+    }
+}
+
+fn look_of(o: bridge::TableStyleOptions) -> engine::TableLook {
+    engine::TableLook {
+        first_row: o.header_row,
+        last_row: o.total_row,
+        first_column: o.first_column,
+        last_column: o.last_column,
+        no_h_band: !o.banded_rows,
+        no_v_band: !o.banded_columns,
+    }
+}
+
+fn options_of(look: engine::TableLook) -> bridge::TableStyleOptions {
+    bridge::TableStyleOptions {
+        header_row: look.first_row,
+        total_row: look.last_row,
+        first_column: look.first_column,
+        last_column: look.last_column,
+        banded_rows: !look.no_h_band,
+        banded_columns: !look.no_v_band,
+    }
+}
+
+fn css(c: [u8; 4]) -> String {
+    format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2])
+}
+
+/// The value all of `values` share.
+fn shared<T: PartialEq>(mut values: impl Iterator<Item = T>) -> Option<T> {
+    let first = values.next()?;
+    values.all(|v| v == first).then_some(first)
+}
+
+/// The gallery tile of table style `id`: the engine's own resolver over a
+/// small table with the options `look`.
+fn tile(
+    doc: &DocumentTree,
+    id: String,
+    name: String,
+    section: Section,
+    look: engine::TableLook,
+) -> bridge::TableStyleTile {
+    let n = bridge::TABLE_STYLE_TILE_SIZE;
+    let table = engine::Table {
+        grid: vec![1000; n],
+        props: engine::TableProperties {
+            table_style_id: Some(id.clone()),
+            look: Some(look),
+            ..Default::default()
+        },
+        rows: vec![
+            engine::TableRow {
+                cells: vec![engine::TableCell::default(); n],
+                ..Default::default()
+            };
+            n
+        ],
+        ..Default::default()
+    };
+    let format = match doc.with_table_style(&id) {
+        Some(styled) => styled.table_format(&table),
+        None => doc.table_format(&table),
+    };
+    let edge = |stroke: &Option<engine::BorderStroke>| {
+        stroke
+            .as_ref()
+            .filter(|s| s.style != engine::BorderStyle::None)
+            .map(|s| css(s.color.unwrap_or([0, 0, 0, 255])))
+    };
+    let mut cells = Vec::with_capacity(n * n);
+    for r in 0..n {
+        for c in 0..n {
+            let run = format.layer(r, c).map(|l| &l.run);
+            let mut out = bridge::TableStyleTileCell {
+                text: run.and_then(|r| r.color).map(css),
+                bold: run.and_then(|r| r.bold).unwrap_or(false),
+                ..Default::default()
+            };
+            if let Some(cell) = format.cell(r, c) {
+                out.fill = cell.shading.map(css);
+                out.top = edge(&cell.borders.top);
+                out.start = edge(&cell.borders.left);
+                out.bottom = edge(&cell.borders.bottom);
+                out.end = edge(&cell.borders.right);
+            }
+            cells.push(out);
+        }
+    }
+    bridge::TableStyleTile {
+        id,
+        name,
+        section,
+        cells,
+    }
+}
+
+/// `align` on every paragraph of the cells of `rect`; `None` when they all
+/// have it.
+fn align_cells(
+    doc: &DocumentTree,
+    table: &EngineBlockPath,
+    rect: engine::GridRect,
+    align: engine::Alignment,
+    review: Option<engine::ReviewStamp<'_>>,
+) -> Option<DocumentTree> {
+    let mut out: Option<DocumentTree> = None;
+    for (row, cell) in doc.table_at_path(table)?.owners_in_rect(rect) {
+        let base = out.as_ref().unwrap_or(doc);
+        let mut path = table.clone();
+        path.steps.push(engine::PathStep::Cell {
+            row: row as u32,
+            col: cell as u32,
+        });
+        let Some((first, last)) = base.cell_paragraph_bounds(&path) else {
+            continue;
+        };
+        let end = base.paragraph_at_path(&last).map_or(0, |p| p.text.len());
+        let start = EnginePos {
+            path: first,
+            offset: 0,
+        };
+        let end = EnginePos {
+            path: last,
+            offset: end as u32,
+        };
+        let next = base.paragraph_command(start, end, review, |d, s, e| {
+            d.try_set_alignment(s, e, align)
+        });
+        out = next.or(out);
+    }
+    out
+}
+
+impl Engine {
+    /// `Command::ApplyTableStyle`.
+    pub(crate) fn do_apply_table_style(
+        &mut self,
+        path: bridge::BlockPath,
+        style_id: Option<String>,
+    ) -> Event {
+        if let Err(e) = self.validate_table_cmd("ApplyTableStyle", &path, None, None, |_| Ok(())) {
+            return *e;
+        }
+        if let Some(id) = &style_id
+            && builtin::builtin_table_style_name(id).is_none()
+            && !self.undo.current().table_styles.contains_key(id)
+        {
+            return Event::error_kind(
+                bridge::ErrorKind::NoSuchTarget,
+                "ApplyTableStyle: the document has no such table style",
+            );
+        }
+        let epath = bridge_to_engine_path(path);
+        let done = match &style_id {
+            Some(id) => format!("Table style {}", self.table_style_name(id)),
+            None => "Table style cleared".to_owned(),
+        };
+        self.apply_table_edit(
+            |d| d.try_apply_table_style(&epath, style_id.as_deref()),
+            &done,
+            true,
+        )
+    }
+
+    /// The name the gallery shows for a table style.
+    fn table_style_name(&self, id: &str) -> String {
+        self.undo
+            .current()
+            .table_styles
+            .get(id)
+            .map(|s| s.name.clone())
+            .filter(|n| !n.is_empty())
+            .or_else(|| builtin::builtin_table_style_name(id))
+            .unwrap_or_else(|| id.to_owned())
+    }
+
+    /// `Command::GetTableStyleGallery`: the document's own table styles by
+    /// name, then Word's built-in ones in `accent`, drawn with the style
+    /// options of the table the selection is in.
+    pub(crate) fn do_get_table_style_gallery(&self, accent: Option<u8>) -> Event {
+        let doc = self.undo.current();
+        let (look, current) = self
+            .selected_cells()
+            .and_then(|(path, _)| {
+                self.with_selection_doc(|d| {
+                    d.table_at_path(&bridge_to_engine_path(path))
+                        .map(|t| (t.props.effective_look(), t.props.table_style_id.clone()))
+                })
+            })
+            .unwrap_or((engine::TableLook::INSERTED, None));
+        let current = current.as_deref();
+        let accent = accent
+            .or_else(|| current.and_then(builtin::builtin_table_accent))
+            .unwrap_or(1)
+            .min(6);
+        let mut own: Vec<(String, String)> = doc
+            .table_styles
+            .values()
+            .filter(|s| !s.is_default && builtin::builtin_table_style_name(&s.id).is_none())
+            .map(|s| (self.table_style_name(&s.id), s.id.clone()))
+            .collect();
+        own.sort();
+        let tiles = own
+            .into_iter()
+            .map(|(name, id)| (id, name, Section::Document))
+            .chain(
+                builtin::builtin_table_gallery(accent)
+                    .into_iter()
+                    .map(|(id, name, s)| {
+                        let section = match s {
+                            builtin::TableStyleSection::Plain => Section::Plain,
+                            builtin::TableStyleSection::Grid => Section::Grid,
+                            builtin::TableStyleSection::List => Section::List,
+                        };
+                        (id, name, section)
+                    }),
+            )
+            .map(|(id, name, section)| tile(doc, id, name, section, look))
+            .collect();
+        Event::TableStyleGallery {
+            accent,
+            style_in_accent: current.and_then(|id| builtin::builtin_table_in_accent(id, accent)),
+            swatches: builtin::builtin_table_swatches(doc.theme.as_deref())
+                .into_iter()
+                .map(css)
+                .collect(),
+            tiles,
+        }
+    }
+
+    /// The innermost table the selection is in and the grid rectangle of it
+    /// that is selected: the cell rectangle, the cells a text selection
+    /// runs through, or the caret's cell.
+    fn selected_cells(&self) -> Option<(bridge::BlockPath, engine::GridRect)> {
+        let sel = self.selection.as_ref()?;
+        if let SelectionKind::TableCells {
+            table_path,
+            from_row,
+            from_col,
+            to_row,
+            to_col,
+        } = &sel.kind
+        {
+            return Some((
+                table_path.clone(),
+                engine::GridRect {
+                    top: *from_row.min(to_row),
+                    left: *from_col.min(to_col),
+                    bottom: *from_row.max(to_row),
+                    right: *from_col.max(to_col),
+                },
+            ));
+        }
+        let (table, at) = self.cell_region_at(&sel.caret.path)?;
+        let rect = match self.cell_region_at(&sel.anchor.path) {
+            Some((other, from)) if other == table => engine::GridRect {
+                top: at.top.min(from.top),
+                left: at.left.min(from.left),
+                bottom: at.bottom.max(from.bottom),
+                right: at.right.max(from.right),
+            },
+            _ => at,
+        };
+        Some((table, rect))
+    }
+
+    fn cell_region_at(
+        &self,
+        path: &BridgeBlockPath,
+    ) -> Option<(bridge::BlockPath, engine::GridRect)> {
+        let cell = innermost_cell_path(path)?;
+        let (&BridgePathStep::Cell { row, col }, table) = cell.steps.split_last()? else {
+            return None;
+        };
+        let table = BridgeBlockPath {
+            steps: table.to_vec(),
+        };
+        let region = self.with_selection_doc(|d| {
+            d.table_at_path(&bridge_to_engine_path(table.clone()))?
+                .cell_region(row, col)
+        })?;
+        Some((table, region))
+    }
+
+    /// The row heights and column widths the table at `path` is laid out
+    /// with, in twips; `None` without a layout (a crash-recovery replay).
+    pub(crate) fn measure_table(
+        &self,
+        doc: &DocumentTree,
+        path: &EngineBlockPath,
+    ) -> Option<(Twips, Twips)> {
+        self.measure(doc, path, doc.table_at_path(path)?)
+    }
+
+    /// [`Self::measure_table`] for `table` standing at `path`.
+    fn measure(
+        &self,
+        doc: &DocumentTree,
+        path: &EngineBlockPath,
+        table: &engine::Table,
+    ) -> Option<(Twips, Twips)> {
+        let cfg = self.layout_cfg.as_ref()?;
+        if self.fonts.is_empty() {
+            return None;
+        }
+        let scale = self.scale();
+        let room = doc.text_area_at(path).width_twips()?;
+        let laid = layout_table_box(
+            table,
+            twips_to_layout_px(room, scale),
+            &self.font_stack(&cfg.font_id),
+            cfg,
+            scale,
+            StyleContext::of(doc),
+            &mut self.layout_cache.borrow_mut(),
+        );
+        let twips = |px: f32| (px / scale * 20.0).round() as i32;
+        Some((
+            laid.rows.iter().map(|r| twips(r.size.height)).collect(),
+            laid.columns.iter().map(|&w| twips(w)).collect(),
+        ))
+    }
+
+    /// The one height rows `from ..= to` can share: their average, or what
+    /// the fullest of them needs when that is more.
+    fn even_row_height(
+        &self,
+        doc: &DocumentTree,
+        path: &EngineBlockPath,
+        (from, to): (usize, usize),
+    ) -> Option<Twips> {
+        let table = doc.table_at_path(path)?;
+        let laid = self.measure(doc, path, table)?.0;
+        let mut bare = table.clone();
+        for row in &mut bare.rows {
+            row.props.height = None;
+        }
+        let needed = self.measure(doc, path, &bare)?.0;
+        let rows = laid.get(from..=to)?;
+        let average = rows.iter().map(|&h| i64::from(h)).sum::<i64>() / rows.len() as i64;
+        let fullest = needed.get(from..=to)?.iter().copied().max()?;
+        Some(vec![(average as i32).max(fullest); laid.len()])
+    }
+
+    /// `Command::GetTableProperties`: the table the selection is in, as the
+    /// Table Properties dialog and the table menus show it.
+    pub(crate) fn do_get_table_properties(&self) -> Event {
+        Event::TableProperties {
+            table: self.table_report(),
+        }
+    }
+
+    fn table_report(&self) -> Option<bridge::TablePropertiesReport> {
+        let (table_path, rect) = self.selected_cells()?;
+        let path = bridge_to_engine_path(table_path.clone());
+        let doc = self.selection_doc();
+        let t = doc.table_at_path(&path)?;
+        let props = t.shared_props(rect);
+        let measured = self.measure_table(&doc, &path);
+        let shown = |sizes: Option<&Twips>, from: u32, to: u32| {
+            let sizes = sizes?.get(from as usize..=to as usize)?;
+            shared(sizes.iter().copied()).map(to_pt)
+        };
+        let (rows, columns) = match &measured {
+            Some((rows, columns)) => (Some(rows), Some(columns)),
+            None => (None, None),
+        };
+        let horizontal = shared(
+            doc.cell_rect_targets(&path, (rect.top, rect.bottom), (rect.left, rect.right))
+                .iter()
+                .filter_map(|target| doc.paragraph_at_path(&target.path))
+                .map(|p| p.props.alignment.unwrap_or(engine::Alignment::Start)),
+        );
+        Some(bridge::TablePropertiesReport {
+            row_count: t.rows.len() as u32,
+            column_count: t.grid_width() as u32,
+            from_row: rect.top,
+            from_col: rect.left,
+            to_row: rect.bottom,
+            to_col: rect.right,
+            alignment: match t.props.alignment {
+                Some(engine::Alignment::Center) => bridge::TableAlignment::Center,
+                Some(engine::Alignment::End) => bridge::TableAlignment::End,
+                _ => bridge::TableAlignment::Start,
+            },
+            indent_pt: to_pt(t.props.indent_twips),
+            width: wire_width(t.props.width),
+            style_id: t.props.table_style_id.clone(),
+            style_options: options_of(t.props.effective_look()),
+            autofit: matches!(t.props.layout, engine::TableLayout::Autofit),
+            bidi_visual: doc.table_is_bidi_visual(t),
+            sortable: !t
+                .rows
+                .iter()
+                .flat_map(|r| &r.cells)
+                .any(|c| c.props.v_merge != engine::VMergeRole::None),
+            width_shown_pt: columns.map(|c| to_pt(c.iter().sum())),
+            header: props.header,
+            header_rows: t.header_row_count() as u32,
+            allow_break: props.cant_split.map(|c| !c),
+            row_height: props.height.map(wire_height),
+            row_height_shown_pt: shown(rows, rect.top, rect.bottom),
+            column_width: props.column_width.map(|w| wire_width(Some(w))),
+            column_width_shown_pt: shown(columns, rect.left, rect.right),
+            vertical: props.v_align.map(|v| match v {
+                engine::VerticalAlign::Top => bridge::CellVerticalAlignment::Top,
+                engine::VerticalAlign::Center => bridge::CellVerticalAlignment::Center,
+                engine::VerticalAlign::Bottom => bridge::CellVerticalAlignment::Bottom,
+            }),
+            horizontal: horizontal.map(|a| match a {
+                engine::Alignment::Start => BridgeAlignment::Start,
+                engine::Alignment::Center => BridgeAlignment::Center,
+                engine::Alignment::End => BridgeAlignment::End,
+                engine::Alignment::Justify => BridgeAlignment::Justify,
+            }),
+            table_path,
+        })
+    }
+
+    /// `Command::SetTableProperties`: everything one OK of the dialog (or
+    /// one menu entry) changes, as one undo step.
+    pub(crate) fn do_set_table_properties(
+        &mut self,
+        path: bridge::BlockPath,
+        patch: bridge::TablePropertiesPatch,
+    ) -> Event {
+        /* Exhaustive: a new wire field is applied here or does not build. */
+        let bridge::TablePropertiesPatch {
+            bidi_visual,
+            alignment,
+            style_options,
+            indent_pt,
+            width,
+            rows,
+            columns,
+            cells,
+        } = patch;
+        /* Issue #116 — the same validated boundary as every table
+        command (typed error for a path that is no table). */
+        if let Err(e) = self.validate_table_cmd("SetTableProperties", &path, None, None, |_| Ok(()))
+        {
+            return *e;
+        }
+        let done = match (&bidi_visual, &alignment, &style_options, &rows, &cells) {
+            (Some(true), ..) => "Table set to right-to-left",
+            (Some(false), ..) => "Table set to left-to-right",
+            (None, None, Some(_), None, None) => "Table style options changed",
+            (None, None, None, Some(r), None) if r.header == Some(true) => "Header rows set",
+            (None, None, None, Some(r), None) if r.header == Some(false) => "Header rows removed",
+            (None, None, None, None, Some(_)) => "Cells aligned",
+            _ => "Table properties changed",
+        };
+        let rect = cells.as_ref().map(|c| engine::GridRect {
+            top: c.from_row.min(c.to_row),
+            left: c.from_col.min(c.to_col),
+            bottom: c.from_row.max(c.to_row),
+            right: c.from_col.max(c.to_col),
+        });
+        let horizontal = cells.as_ref().and_then(|c| c.horizontal).map(engine_align);
+        let edit = engine::TablePropsEdit {
+            bidi_visual,
+            alignment: alignment.map(|a| match a {
+                bridge::TableAlignment::Start => engine::Alignment::Start,
+                bridge::TableAlignment::Center => engine::Alignment::Center,
+                bridge::TableAlignment::End => engine::Alignment::End,
+            }),
+            indent_twips: indent_pt.map(to_twips),
+            width: width.map(cell_width),
+            look: style_options.map(look_of),
+            rows: rows.map(|r| engine::RowPropsEdit {
+                rows: (r.from, r.to),
+                header: r.header,
+                cant_split: r.allow_break.map(|b| !b),
+                height: r.height.map(row_height),
+            }),
+            columns: columns.and_then(|c| {
+                Some(engine::ColumnPropsEdit {
+                    cols: (c.from, c.to),
+                    width: cell_width(c.width?),
+                })
+            }),
+            cells: cells.zip(rect).map(|(c, rect)| engine::CellPropsEdit {
+                rect,
+                v_align: c.vertical.map(|v| match v {
+                    bridge::CellVerticalAlignment::Top => engine::VerticalAlign::Top,
+                    bridge::CellVerticalAlignment::Center => engine::VerticalAlign::Center,
+                    bridge::CellVerticalAlignment::Bottom => engine::VerticalAlign::Bottom,
+                }),
+            }),
+        };
+        let epath = bridge_to_engine_path(path);
+        /* Paragraph formatting inside a story is not recorded yet. */
+        let date =
+            (self.tracking_changes && !self.story_active()).then(|| self.current_review_date());
+        let author = self.review_author.clone();
+        self.apply_table_edit(
+            |d| {
+                let edited = d.try_edit_table_props(&epath, &edit);
+                let (Some(align), Some(rect)) = (horizontal, rect) else {
+                    return edited;
+                };
+                let review = date.as_deref().map(|date| engine::ReviewStamp {
+                    author: &author,
+                    date,
+                });
+                let base = edited.as_ref().unwrap_or(d);
+                align_cells(base, &epath, rect, align, review).or(edited)
+            },
+            done,
+            true,
+        )
+    }
+
+    /// `Command::DistributeTable`.
+    pub(crate) fn do_distribute_table(
+        &mut self,
+        path: bridge::BlockPath,
+        axis: TableAxis,
+        (from, to): (u32, u32),
+        measured: Twips,
+    ) -> Event {
+        let last = from.max(to);
+        let (row, col) = match axis {
+            TableAxis::Rows => (Some(last), None),
+            TableAxis::Columns => (None, Some(last)),
+        };
+        if let Err(e) = self.validate_table_cmd("DistributeTable", &path, row, col, |_| Ok(())) {
+            return *e;
+        }
+        let epath = bridge_to_engine_path(path);
+        let measured = match axis {
+            _ if !measured.is_empty() => measured,
+            TableAxis::Columns => self.shown_columns(&epath),
+            TableAxis::Rows => self
+                .even_row_height(
+                    &self.selection_doc(),
+                    &epath,
+                    (from.min(to) as usize, last as usize),
+                )
+                .unwrap_or_default(),
+        };
+        self.apply_table_edit(
+            |d| match axis {
+                TableAxis::Rows => d.try_distribute_rows(&epath, (from, to), &measured),
+                TableAxis::Columns => d.try_distribute_columns(&epath, (from, to), &measured),
+            },
+            match axis {
+                TableAxis::Rows => "Rows distributed evenly",
+                TableAxis::Columns => "Columns distributed evenly",
+            },
+            true,
+        )
+    }
+
+    /// `Command::AutoFitTable`.
+    pub(crate) fn do_autofit_table(
+        &mut self,
+        path: bridge::BlockPath,
+        mode: bridge::TableAutoFit,
+        measured: Twips,
+    ) -> Event {
+        if let Err(e) = self.validate_table_cmd("AutoFitTable", &path, None, None, |_| Ok(())) {
+            return *e;
+        }
+        let epath = bridge_to_engine_path(path);
+        let measured = if !measured.is_empty() {
+            measured
+        } else if mode == bridge::TableAutoFit::Contents
+            && let Some(fitted) =
+                self.selection_doc()
+                    .try_autofit_table(&epath, engine::AutoFit::Contents, &[])
+        {
+            self.measure_table(&fitted, &epath)
+                .map(|(_, columns)| columns)
+                .unwrap_or_default()
+        } else {
+            self.shown_columns(&epath)
+        };
+        let (mode, done) = match mode {
+            bridge::TableAutoFit::Contents => {
+                (engine::AutoFit::Contents, "Table fitted to its contents")
+            }
+            bridge::TableAutoFit::Window => {
+                (engine::AutoFit::Window, "Table fitted to the page width")
+            }
+            bridge::TableAutoFit::Fixed => (engine::AutoFit::Fixed, "Column widths fixed"),
+        };
+        self.apply_table_edit(|d| d.try_autofit_table(&epath, mode, &measured), done, true)
+    }
+
+    /// The laid-out column widths; none without a layout.
+    fn shown_columns(&self, path: &EngineBlockPath) -> Twips {
+        self.measure_table(&self.selection_doc(), path)
+            .map(|(_, columns)| columns)
+            .unwrap_or_default()
+    }
+
+    /// Issue #708 — the journalled form of a command that measured the
+    /// table: the sizes it left. Applied to the table as it was, they give
+    /// the table as it is now (sizes made even are even whatever they were
+    /// read from). `None` for every other command.
+    pub(crate) fn table_journal_entry(&self, cmd: &Command) -> Option<Command> {
+        let sizes = |path: &bridge::BlockPath, axis: TableAxis| {
+            self.with_selection_doc(|d| {
+                let t = d.table_at_path(&bridge_to_engine_path(path.clone()))?;
+                Some(match axis {
+                    TableAxis::Columns => t.grid.clone(),
+                    TableAxis::Rows => t
+                        .rows
+                        .iter()
+                        .map(|r| match r.props.height {
+                            Some(
+                                engine::RowHeight::AtLeast { twips }
+                                | engine::RowHeight::Exact { twips },
+                            ) => twips,
+                            _ => 0,
+                        })
+                        .collect(),
+                })
+            })
+            .unwrap_or_default()
+        };
+        match cmd {
+            Command::DistributeTable {
+                table_path,
+                axis,
+                from,
+                to,
+                ..
+            } => Some(Command::DistributeTable {
+                table_path: table_path.clone(),
+                axis: *axis,
+                from: *from,
+                to: *to,
+                measured: sizes(table_path, *axis),
+            }),
+            Command::AutoFitTable {
+                table_path, mode, ..
+            } => Some(Command::AutoFitTable {
+                table_path: table_path.clone(),
+                mode: *mode,
+                measured: sizes(table_path, TableAxis::Columns),
+            }),
+            _ => None,
+        }
+    }
+
+    /// `Command::SortTable`.
+    pub(crate) fn do_sort_table(
+        &mut self,
+        path: bridge::BlockPath,
+        (from, to): (u32, u32),
+        keys: Vec<bridge::TableSortKey>,
+        header: bool,
+    ) -> Event {
+        if let Err(e) =
+            self.validate_table_cmd("SortTable", &path, Some(from.max(to)), None, |_| Ok(()))
+        {
+            return *e;
+        }
+        let epath = bridge_to_engine_path(path);
+        let keys: Vec<engine::SortKey> = keys
+            .into_iter()
+            .map(|k| engine::SortKey {
+                column: k.column,
+                kind: match k.kind {
+                    bridge::TableSortKind::Text => engine::SortKind::Text,
+                    bridge::TableSortKind::Number => engine::SortKind::Number,
+                    bridge::TableSortKind::Date => engine::SortKind::Date,
+                },
+                descending: k.descending,
+            })
+            .collect();
+        let sorted =
+            self.with_selection_doc(|d| d.try_sort_rows(&epath, (from, to), &keys, header));
+        match sorted {
+            Ok(sorted) => self.apply_table_edit(move |_| sorted, "Table sorted", true),
+            Err(engine::SortRefusal::VerticalMerge) => Event::error_kind(
+                bridge::ErrorKind::UnsupportedHere,
+                "SortTable: a table with cells merged across rows cannot be sorted",
+            ),
+            Err(engine::SortRefusal::BadKeys) => Event::error_kind(
+                bridge::ErrorKind::InvalidArgument,
+                "SortTable: one to three columns of the table are needed to sort by",
+            ),
+            Err(engine::SortRefusal::NoTable) => Event::error_kind(
+                bridge::ErrorKind::NoSuchTarget,
+                "SortTable: no table at that position",
+            ),
+        }
+    }
+}

@@ -1,6 +1,7 @@
 //! Issue #455 — the paragraph decorations stamped onto a laid-out
-//! [`ParagraphBox`] AFTER layout: `<w:pBdr>` strokes, `<w:shd>` fill and
-//! the tracked paragraph-mark pilcrow colour. The text layout does not
+//! [`ParagraphBox`] AFTER layout: `<w:pBdr>` strokes, `<w:shd>` fill, the
+//! lines of bar tab stops (issue #880) and the tracked paragraph-mark
+//! pilcrow colour. The text layout does not
 //! depend on them, so the paragraph LRU key (`paragraph_layout_key`)
 //! leaves them out and the cached box carries none; every consumer that
 //! puts a paragraph on a page stamps them from the model through
@@ -24,17 +25,31 @@
 //! The content-keyed table cache (issue #379) stores the STAMPED cell
 //! paragraph boxes, so its key must see the decorations
 //! ([`decor_key`]) and its verified hit must check them
-//! ([`decor_matches`]); both read the same three fields as the stamp.
+//! ([`decor_matches`]); both read the same four fields as the stamp.
 
 use super::*;
 use std::hash::{Hash, Hasher};
 
 /// Put `para`'s decorations on its laid-out box `pb` (laid out at `scale`):
-/// a closed border box of its own with its room, the shading and the
-/// review mark.
+/// a closed border box of its own with its room, the bars, the shading and
+/// the review mark.
 pub(crate) fn stamp_paragraph_decor(pb: &mut ParagraphBox, para: &engine::Paragraph, scale: f32) {
     pb.set_borders(borders_of(para, pb.direction, scale));
-    stamp_fill_and_mark(pb, para);
+    pb.bars = bars_of(para, scale);
+    stamp_fill_and_mark(pb, para, scale);
+}
+
+/// The `<w:shd>` fill of `para`, from indent to indent (issue #822).
+fn fill_of(
+    para: &engine::Paragraph,
+    direction: ShapingDirection,
+    scale: f32,
+) -> Option<layout::ParagraphFill> {
+    let rgba = para.props.shading?;
+    let indents: [f32; 4] = effective_layout_indents(para, scale).into();
+    Some(layout::ParagraphFill::around_indents(
+        rgba, direction, indents, scale,
+    ))
 }
 
 /// The `<w:pBdr>` of `para` around the text area its resolved indents
@@ -49,10 +64,20 @@ fn borders_of(
     layout::ParagraphBorders::around_indents(strokes, direction, indents, scale)
 }
 
+/// Issue #880 — where the bar tab stops of `para` stand, from its leading
+/// margin like every stop.
+fn bars_of(para: &engine::Paragraph, scale: f32) -> Vec<f32> {
+    let stops = para.props.tab_stops.iter();
+    stops
+        .filter(|s| s.kind == engine::TabKind::Bar)
+        .map(|s| s.position_pt * scale)
+        .collect()
+}
+
 /// The paint-only half of [`stamp_paragraph_decor`].
-pub(crate) fn stamp_fill_and_mark(pb: &mut ParagraphBox, para: &engine::Paragraph) {
+pub(crate) fn stamp_fill_and_mark(pb: &mut ParagraphBox, para: &engine::Paragraph, scale: f32) {
     /* Sprint 6 (UI Edition) — `<w:shd>` paragraph shading. */
-    pb.shading = para.props.shading;
+    pb.shading = fill_of(para, pb.direction, scale);
     /* Issue #262 — the pilcrow of a tracked mark. */
     pb.review_mark = review_mark_color(para);
 }
@@ -63,6 +88,9 @@ pub(crate) fn decor_key(para: &engine::Paragraph) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     format!("{:?}", para.props.borders).hash(&mut h);
     para.props.shading.hash(&mut h);
+    for at in bars_of(para, 1.0) {
+        at.to_bits().hash(&mut h);
+    }
     review_mark_color(para).hash(&mut h);
     h.finish()
 }
@@ -74,10 +102,15 @@ pub(crate) fn decor_key(para: &engine::Paragraph) -> u64 {
 pub(crate) fn decor_matches(pb: &ParagraphBox, para: &engine::Paragraph, scale: f32) -> bool {
     let same_borders = match (&pb.borders, borders_of(para, pb.direction, scale)) {
         (None, None) => true,
-        (Some(a), Some(b)) => a.strokes == b.strokes && a.inset == b.inset && a.scale == b.scale,
+        (Some(a), Some(b)) => {
+            a.strokes == b.strokes && a.inset == b.inset && a.lines == b.lines && a.scale == b.scale
+        }
         _ => false,
     };
-    same_borders && pb.shading == para.props.shading && pb.review_mark == review_mark_color(para)
+    same_borders
+        && pb.shading == fill_of(para, pb.direction, scale)
+        && pb.bars == bars_of(para, scale)
+        && pb.review_mark == review_mark_color(para)
 }
 
 /// Whether two adjoining body blocks may end up in one border box

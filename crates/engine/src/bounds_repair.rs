@@ -106,7 +106,8 @@ fn repair_size(size: &mut Option<f32>) -> u32 {
 /// number of values moved.
 pub fn repair_span_style_sizes(style: &mut SpanStyle) -> u32 {
     /* Issue #679 — exhaustive: a new run property does not compile until
-    it is classified here. Only the two sizes are measures. */
+    it is classified here. The two sizes and the spacing / scale /
+    position are measures. */
     let SpanStyle {
         font_size,
         font_size_cs,
@@ -124,6 +125,8 @@ pub fn repair_span_style_sizes(style: &mut SpanStyle) -> u32 {
         caps: _,
         small_caps: _,
         vert_align: _,
+        vanish: _,
+        advanced,
         raw_font_family: _,
         font_theme: _,
         grab_bag: _,
@@ -131,7 +134,9 @@ pub fn repair_span_style_sizes(style: &mut SpanStyle) -> u32 {
         color_theme: _,
         lang: _,
     } = style;
-    repair_size(font_size) + repair_size(font_size_cs)
+    let bounded = advanced.clamped();
+    let moved = u32::from(std::mem::replace(advanced, bounded) != bounded);
+    repair_size(font_size) + repair_size(font_size_cs) + moved
 }
 
 fn repair_tab_stops(stops: &mut Vec<TabStop>) -> u32 {
@@ -473,8 +478,18 @@ fn repair_object<'a>(io: &'a mut InlineObject, children: &mut Vec<&'a mut Block>
         kind,
         anchor,
         source_xml: _,
+        drawing,
     } = io;
     let mut n = anchor.as_deref_mut().map_or(0, repair_anchor);
+    /* Issue #856 — its shapes, and the text they carry. */
+    if let Some(d) = drawing {
+        let d = std::sync::Arc::make_mut(d);
+        n += d.repair_bounds();
+        for story in d.stories_mut() {
+            n += repair_text_box_story(story);
+            children.extend(story.body.iter_mut());
+        }
+    }
     match kind {
         InlineKind::Image {
             rel_id: _,
@@ -496,8 +511,37 @@ fn repair_object<'a>(io: &'a mut InlineObject, children: &mut Vec<&'a mut Block>
             n += repair_text_box_story(story);
             children.extend(story.body.iter_mut());
         }
+        /* Issue #860. */
+        InlineKind::Watermark(w) => {
+            let crate::watermark::Watermark {
+                text: _,
+                font: _,
+                bold: _,
+                italic: _,
+                color: _,
+                width_emu,
+                height_emu,
+                /* An angle in 60 000ths of a degree: every value is one. */
+                rotation: _,
+            } = w.as_mut();
+            n += clamp_i64(width_emu, 0, MAX_EMU) + clamp_i64(height_emu, 0, MAX_EMU);
+        }
+        InlineKind::HorizontalLine(l) => {
+            let crate::horizontal_line::HorizontalLine {
+                width,
+                height_emu,
+                align: _,
+                color: _,
+            } = l;
+            n += clamp_i64(height_emu, 0, MAX_EMU);
+            /* A part of the text line is clamped where it is drawn. */
+            if let crate::horizontal_line::HorizontalLineWidth::Emu(w) = width {
+                n += clamp_i64(w, 0, MAX_EMU);
+            }
+        }
         /* Note ids key the note stories (a dangling one paints no
-        number); a symbol / positional tab carries no measure. */
+        number); a symbol / positional tab carries no measure. A formula
+        checks itself as it is read (issue #858, `math::MathFormula`). */
         InlineKind::FootnoteRef {
             id: _,
             custom_mark_follows: _,
@@ -514,7 +558,8 @@ fn repair_object<'a>(io: &'a mut InlineObject, children: &mut Vec<&'a mut Block>
             alignment: _,
             relative_to: _,
             leader: _,
-        } => {}
+        }
+        | InlineKind::Math { formula: _ } => {}
     }
     n
 }
@@ -701,6 +746,7 @@ fn repair_table<'a>(t: &'a mut Table, children: &mut Vec<&'a mut Block>) -> u32 
 fn repair_table_style(style: &mut TableStyle) -> u32 {
     let TableStyle {
         id: _,
+        name: _,
         based_on: _,
         is_default: _,
         table_borders,
@@ -773,6 +819,9 @@ impl DocumentTree {
         /* Issue #558 — the default character style's sizes too. */
         if let Some(style) = self.default_char_style.as_mut() {
             n += repair_span_style_sizes(style);
+        }
+        for style in &mut self.link_styles {
+            n += repair_span_style_sizes(&mut style.run);
         }
         for style in self.styles.values_mut() {
             n += repair_para_props(&mut style.para);
@@ -998,10 +1047,12 @@ mod tests {
                     rotation: -5_400_000,
                     flip_h: true,
                     flip_v: false,
+                    washout: false,
                 },
             },
             anchor: Some(Box::new(anchor)),
             source_xml: None,
+            drawing: None,
         });
         host.inline_objects.push(InlineObject {
             at: 3,
@@ -1019,6 +1070,7 @@ mod tests {
             },
             anchor: None,
             source_xml: None,
+            drawing: None,
         });
         let cell = TableCell {
             props: CellProperties {

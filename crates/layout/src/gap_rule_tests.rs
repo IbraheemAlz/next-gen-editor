@@ -115,6 +115,69 @@ fn a_page_top_and_a_table_have_no_space_after_to_weigh() {
     );
 }
 
+/// Issue #879 (Word's page) — a page break character drops the space-before of
+/// what stands on top of the new page; `pageBreakBefore` too, but not in the
+/// compatibility modes before 15. A section's first paragraph keeps it.
+#[test]
+fn a_page_break_drops_the_space_before_on_top_of_the_new_page() {
+    let breaks_after = || {
+        let mut p = fake_paragraph(1, 16.0);
+        p.page_break_after_line = vec![0];
+        LayoutBlock::Paragraph(p)
+    };
+    let breaks_before = || {
+        let mut p = fake_paragraph(1, 16.0);
+        p.flow.page_break_before = true;
+        LayoutBlock::Paragraph(p)
+    };
+    let plain = || LayoutBlock::Paragraph(fake_paragraph(1, 16.0));
+    let second_page = |pag: Paginator<'_>| {
+        let pages = pag.finish();
+        assert_eq!(pages.len(), 2);
+        tops(&pages[1].blocks)
+    };
+
+    let mut pag = paginator(GapRule::Larger);
+    pag.push_block(breaks_after(), 0.0, 8.0);
+    pag.push_block(plain(), 30.0, 10.0);
+    pag.push_block(plain(), 30.0, 0.0);
+    assert_eq!(second_page(pag), vec![0.0, 16.0 + 30.0]);
+
+    for (kept, top) in [(false, 0.0), (true, 30.0)] {
+        let mut pag = paginator(GapRule::Larger).with_page_break_before_gap(kept);
+        pag.push_block(plain(), 0.0, 8.0);
+        pag.push_block(breaks_before(), 30.0, 0.0);
+        assert_eq!(second_page(pag), vec![top]);
+        /* On top of the document it breaks nothing. */
+        let mut pag = paginator(GapRule::Larger).with_page_break_before_gap(kept);
+        pag.push_block(breaks_before(), 30.0, 0.0);
+        assert_eq!(tops(&pag.finish()[0].blocks), vec![30.0]);
+    }
+
+    let mut pag = paginator(GapRule::Larger);
+    pag.push_block(breaks_after(), 0.0, 8.0);
+    pag.set_section_cursor(a4_geometry());
+    pag.push_block(plain(), 30.0, 0.0);
+    assert_eq!(second_page(pag), vec![30.0]);
+}
+
+/// Issue #879 (Word's page) — a continuous section in the middle of a page:
+/// the space after the section above and the space before its own first
+/// paragraph add up, 10 + 30.
+#[test]
+fn a_continuous_section_adds_the_two_gaps() {
+    let plain = || LayoutBlock::Paragraph(fake_paragraph(1, 16.0));
+    let mut pag = paginator(GapRule::Larger);
+    pag.push_block(plain(), 0.0, 10.0);
+    pag.set_section_cursor(a4_geometry());
+    pag.push_block(plain(), 30.0, 10.0);
+    pag.push_block(plain(), 30.0, 0.0);
+    assert_eq!(
+        tops(&pag.finish()[0].blocks),
+        vec![0.0, 16.0 + 40.0, 72.0 + 30.0]
+    );
+}
+
 /// Issue #842 — an automatic space-before (`ParaFlow::auto_before`) stands
 /// only under another block: none at the top of a page or a column, however
 /// it was opened, and whole under a table or a paragraph.
@@ -275,7 +338,8 @@ fn a_shared_border_box_keeps_the_rules_gap_inside() {
 }
 
 /// A page break inside a member re-enters the flow at the cursor its gap
-/// already moved: neither the gap nor the join counts twice.
+/// already moved: neither the gap nor the join counts twice. The box stays
+/// open at the break (#823).
 #[test]
 fn a_forced_break_in_a_boxed_paragraph_counts_its_gap_once() {
     for (rule, gap) in [(GapRule::Larger, 12.0), (GapRule::Sum, 20.0)] {
@@ -288,32 +352,34 @@ fn a_forced_break_in_a_boxed_paragraph_counts_its_gap_once() {
         pag.push_block(broken, 12.0, 0.0);
         let pages = pag.finish();
         assert_eq!(tops(&pages[0].blocks), vec![0.0, 21.0 + gap], "{rule:?}");
-        assert_eq!(rooms(&pages[0].blocks), [(5.0, 0.0), (0.0, 5.0)]);
+        assert_eq!(rooms(&pages[0].blocks), [(5.0, 0.0), (0.0, 0.0)]);
         assert_eq!(tops(&pages[1].blocks), vec![0.0]);
-        assert_eq!(rooms(&pages[1].blocks), [(5.0, 5.0)]);
+        assert_eq!(rooms(&pages[1].blocks), [(0.0, 5.0)]);
     }
 }
 
-/// A note cut between two members: the head's box closes (and needs the
-/// room for it), the continuation opens its own, the gaps stay.
+/// A note cut between two members: their box stays open on both sides of the
+/// cut (#823), the gaps stay.
 #[test]
-fn a_cut_note_closes_its_box_and_keeps_its_gaps() {
+fn a_cut_note_leaves_its_box_open_and_keeps_its_gaps() {
     let body = stacked((0..4).map(|_| boxed(spaced(1, 6.0, 10.0))));
     assert_eq!(tops(&body), vec![6.0, 37.0, 63.0, 89.0]);
     let (head, tail, first) = split_note_blocks(&body, 58.0, GapRule::Larger);
     assert_eq!((tops(&head), first), (vec![6.0, 37.0], 2));
-    assert_eq!(rooms(&head), [(5.0, 0.0), (0.0, 5.0)]);
-    assert_eq!(tops(&tail), vec![0.0, 31.0]);
-    assert_eq!(rooms(&tail), [(5.0, 0.0), (0.0, 5.0)]);
-    /* 57 pt: no room to close the box under the second member. */
+    assert_eq!(rooms(&head), [(5.0, 0.0), (0.0, 0.0)]);
+    assert_eq!(tops(&tail), vec![0.0, 26.0]);
+    assert_eq!(rooms(&tail), [(0.0, 0.0), (0.0, 5.0)]);
+    /* 57 pt: a member is fitted with the room that would close the box under
+    it (#923), so the second one moves on; the box goes on with it. */
     let (head, tail, first) = split_note_blocks(&body, 57.0, GapRule::Larger);
     assert_eq!((tops(&head), first), (vec![6.0], 1));
-    assert_eq!(rooms(&head), [(5.0, 5.0)], "closed again");
-    assert_eq!(tops(&tail), vec![0.0, 31.0, 57.0]);
+    assert_eq!(rooms(&head), [(5.0, 0.0)], "open");
+    assert_eq!(tops(&tail), vec![0.0, 26.0, 52.0]);
 }
 
-/// Balanced columns: a box per column with the rule's gap inside, and the
-/// next section weighs its space-before against the space under them.
+/// Balanced columns: one box over both columns, open between them (#823),
+/// with the rule's gap inside; the next section weighs its space-before
+/// against the space under them.
 #[test]
 fn a_balanced_box_keeps_the_rules_gap_inside() {
     let mut pag = paginator(GapRule::Larger);
@@ -327,9 +393,9 @@ fn a_balanced_box_keeps_the_rules_gap_inside() {
     pag.push_block(spaced(1, 0.0, 0.0), 20.0, 0.0);
     let pages = pag.finish();
     let blocks = &pages[0].blocks;
-    assert_eq!(tops(blocks), vec![6.0, 37.0, 6.0, 37.0, 6.0 + 52.0 + 20.0]);
+    assert_eq!(tops(blocks), vec![6.0, 37.0, 6.0, 32.0, 6.0 + 52.0 + 20.0]);
     assert_eq!(
         rooms(&blocks[..4]),
-        [(5.0, 0.0), (0.0, 5.0), (5.0, 0.0), (0.0, 5.0)]
+        [(5.0, 0.0), (0.0, 0.0), (0.0, 0.0), (0.0, 5.0)]
     );
 }

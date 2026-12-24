@@ -28,6 +28,7 @@ import {
     selectionViewForPointer,
 } from '../state/engine-store';
 import { storyMatches, storyOfImage } from './image-keys';
+import { attachLinkFollow } from './link-follow';
 
 /** Pointer travel (CSS px) past which a press and its release are a drag, not
  *  a click. */
@@ -504,8 +505,10 @@ export function attachPointer(
     canvas.addEventListener('pointerup', onPointerUp);
     canvas.addEventListener('dblclick', onDblClick);
     canvas.addEventListener('click', onClick);
+    const detachLinks = attachLinkFollow(canvas, client, pageIdx, toLocal);
 
     return () => {
+        detachLinks();
         canvas.removeEventListener('pointerdown', onPointerDown);
         canvas.removeEventListener('mousedown', onMouseDown);
         canvas.removeEventListener('pointermove', onPointerMove);

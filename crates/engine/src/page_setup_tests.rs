@@ -1,6 +1,7 @@
 //! Page setup on the model: uneven columns set by a command and kept in
-//! step with the text area (issue #705), the binding gutter (issue #610)
-//! and the "nothing changed" answers (issue #812).
+//! step with the text area (issue #705), the binding gutter and mirrored
+//! margins (issue #610), the "nothing changed" answers (issue #812) and one
+//! visit to Page Setup as one change (issue #874).
 
 use crate::*;
 
@@ -377,6 +378,237 @@ fn a_gutter_is_the_sections_own_and_absent_when_unset() {
     assert!(!names(section(&plain), "rtl_gutter"));
     assert!(!names(settings(&plain), "gutter_at_top"));
     assert!(names(section(&doc), "rtl_gutter") && names(settings(&doc), "gutter_at_top"));
+}
+
+// ---- one visit, one change (issue #874), mirrored margins (issue #610) ---------
+
+const MARGINS: PageMargins = PageMargins {
+    top: 36.0,
+    right: 54.0,
+    bottom: 36.0,
+    left: 90.0,
+};
+
+/// Every part at once is the document the single setters make one by one,
+/// except that the explicit columns are fitted to the outcome once.
+#[test]
+fn a_page_setup_makes_every_part_it_names() {
+    let doc = letter_doc()
+        .try_set_section_columns_at(at(0), ColumnSpec::uneven(left_preset(), 36.0), None)
+        .expect("an edit");
+    let next = doc
+        .try_set_page_setup_at(
+            &at(0),
+            &PageSetupChange {
+                landscape: Some(true),
+                rtl: Some(true),
+                margins: Some(MARGINS),
+                mirror_margins: Some(true),
+            },
+        )
+        .expect("it fits")
+        .expect("a change");
+    let section = &next.body_section;
+    let g = section.geometry;
+    assert_eq!((g.width, g.height), (792.0, 612.0));
+    assert_eq!(
+        (g.margin_top, g.margin_right, g.margin_bottom, g.margin_left),
+        (36.0, 54.0, 36.0, 90.0)
+    );
+    assert!(section.bidi && next.settings.mirror_margins && next.settings_dirty);
+    /* 792 - 90 - 54 = 648 pt: the list fills it, its proportions kept. */
+    let cols = &section.columns.cols;
+    assert_eq!((sum(cols) * 20.0).round(), 12_960.0, "{cols:?}");
+    assert!((cols[0].width_pt - 132.0 * 648.0 / 468.0).abs() <= 0.05);
+    /* Nothing else moved. */
+    let mut undone = next.clone();
+    undone.body_section = doc.body_section.clone();
+    undone.settings = doc.settings.clone();
+    undone.settings_dirty = doc.settings_dirty;
+    assert_eq!(
+        crate::snapshot::encode(&undone).expect("encode"),
+        crate::snapshot::encode(&doc).expect("encode")
+    );
+}
+
+/// A part that is left out, or says what is there, changes nothing; all of
+/// them together are no change at all.
+#[test]
+fn a_page_setup_of_what_is_there_is_no_change() {
+    let doc = letter_doc();
+    let same = PageSetupChange {
+        landscape: Some(false),
+        rtl: Some(false),
+        margins: Some(PageMargins {
+            top: 72.0,
+            right: 72.0,
+            bottom: 72.0,
+            left: 72.0,
+        }),
+        mirror_margins: Some(false),
+    };
+    for change in [PageSetupChange::default(), same] {
+        assert_eq!(
+            doc.try_set_page_setup_at(&at(0), &change)
+                .map(|d| d.is_none()),
+            Ok(true)
+        );
+    }
+    /* One part of four: the others stay clean. */
+    let mirrored = doc
+        .try_set_page_setup_at(
+            &at(0),
+            &PageSetupChange {
+                mirror_margins: Some(true),
+                ..same
+            },
+        )
+        .expect("it fits")
+        .expect("a change");
+    assert_eq!(mirrored.body_section, doc.body_section);
+    assert!(mirrored.settings.mirror_margins && mirrored.settings_dirty);
+    assert!(mirrored.try_with_mirror_margins(true).is_none());
+    let turned = doc
+        .try_set_page_setup_at(
+            &at(0),
+            &PageSetupChange {
+                landscape: Some(true),
+                ..same
+            },
+        )
+        .expect("it fits")
+        .expect("a change");
+    assert_eq!(turned.settings, doc.settings);
+    assert!(!turned.settings_dirty);
+}
+
+/// The section is the caret's; the mirror setting is the document's.
+#[test]
+fn a_page_setup_is_of_one_section_and_its_mirror_of_the_document() {
+    let mut doc = letter_doc();
+    doc.blocks[0].as_paragraph_mut().expect("p").section_end = Some(Box::new(SectionProps {
+        geometry: PageGeometry::letter(),
+        ..SectionProps::default()
+    }));
+    doc.blocks.push_back(Block::Paragraph(Paragraph {
+        text: "after".into(),
+        ..Paragraph::default()
+    }));
+    let change = PageSetupChange {
+        margins: Some(MARGINS),
+        mirror_margins: Some(true),
+        ..PageSetupChange::default()
+    };
+    let inner = |d: &DocumentTree| {
+        let marker = d.blocks[0].as_paragraph().expect("p");
+        marker.section_end.as_deref().expect("section").clone()
+    };
+    let first = doc
+        .try_set_page_setup_at(&at(0), &change)
+        .expect("it fits")
+        .expect("a change");
+    assert_eq!(inner(&first).geometry.margin_left, 90.0);
+    assert_eq!(first.body_section, doc.body_section);
+    let second = first
+        .try_set_page_setup_at(&at(1), &change)
+        .expect("it fits")
+        .expect("a change");
+    assert_eq!(second.body_section.geometry.margin_left, 90.0);
+    assert_eq!(inner(&second), inner(&first));
+}
+
+/// Refused as a whole when no text is left on the page AS IT WILL LIE; the
+/// same margins pass on the page they are for.
+#[test]
+fn a_page_setup_is_measured_on_the_page_it_makes() {
+    let wide = PageMargins {
+        top: 72.0,
+        right: 303.0,
+        bottom: 72.0,
+        left: 303.0,
+    };
+    let change = |landscape: Option<bool>, mirror: Option<bool>| PageSetupChange {
+        landscape,
+        margins: Some(wide),
+        mirror_margins: mirror,
+        rtl: None,
+    };
+    let doc = letter_doc();
+    let refused = doc
+        .try_set_page_setup_at(&at(0), &change(None, Some(true)))
+        .expect_err("6 pt of text on a portrait page");
+    assert_eq!(refused.axis, TextAreaAxis::Horizontal);
+    assert_eq!(
+        refused.to_string(),
+        "left_pt + right_pt swallows the page - the margins must leave at least 7.2 pt (0.1 in) \
+         of text area on a 612 x 792 pt page"
+    );
+    assert!(
+        doc.try_set_page_setup_at(&at(0), &change(Some(true), None))
+            .is_ok()
+    );
+    /* Turned back with them: the page is refused, not made. */
+    let landscape = doc
+        .try_set_page_setup_at(&at(0), &change(Some(true), None))
+        .expect("it fits")
+        .expect("a change");
+    let back = PageSetupChange {
+        landscape: Some(false),
+        ..PageSetupChange::default()
+    };
+    assert!(landscape.try_set_page_setup_at(&at(0), &back).is_err());
+
+    /* A top gutter goes to the side with mirrored margins, and there it
+    leaves too little: 612 - 288 - 288 - 36 = 0. */
+    let mut bound = with_gutter(36.0, false);
+    bound.settings.gutter_at_top = true;
+    let tight = |mirror| PageSetupChange {
+        margins: Some(PageMargins {
+            right: 288.0,
+            left: 288.0,
+            ..MARGINS
+        }),
+        mirror_margins: mirror,
+        ..PageSetupChange::default()
+    };
+    assert!(bound.try_set_page_setup_at(&at(0), &tight(None)).is_ok());
+    let refused = bound
+        .try_set_page_setup_at(&at(0), &tight(Some(true)))
+        .expect_err("no room beside the gutter");
+    assert!(refused.to_string().ends_with("with a 36 pt gutter"));
+}
+
+/// `<w:gutterAtTop/>` says nothing in a mirrored document, so the switch
+/// moves the gutter to the side and the text of EVERY section gets narrower
+/// by it: the explicit columns follow, and come back with it.
+#[test]
+fn a_mirrored_top_gutter_refits_the_columns_of_every_section() {
+    let mut doc = with_gutter(36.0, false);
+    doc.settings.gutter_at_top = true;
+    doc.body_section.columns = ColumnSpec::uneven(left_preset(), 36.0);
+    doc.blocks[0].as_paragraph_mut().expect("p").section_end =
+        Some(Box::new(doc.body_section.clone()));
+    doc.blocks.push_back(Block::Paragraph(Paragraph {
+        text: "after".into(),
+        ..Paragraph::default()
+    }));
+    let twips = |d: &DocumentTree| {
+        let inner = d.blocks[0].as_paragraph().expect("p");
+        let inner = inner.section_end.as_deref().expect("section");
+        [&inner.columns, &d.body_section.columns].map(|c| (sum(&c.cols) * 20.0).round())
+    };
+    assert_eq!(twips(&doc), [9360.0, 9360.0]);
+    let on = doc.try_with_mirror_margins(true).expect("a change");
+    assert_eq!(twips(&on), [8640.0, 8640.0]);
+    assert!(on.blocks[0].as_paragraph().expect("p").dirty);
+    let off = on.try_with_mirror_margins(false).expect("a change");
+    assert_eq!(twips(&off), [9360.0, 9360.0]);
+    /* A gutter that stays where it is moves no column and no paragraph. */
+    doc.settings.gutter_at_top = false;
+    doc.blocks[0].as_paragraph_mut().expect("p").dirty = false;
+    let on = doc.try_with_mirror_margins(true).expect("a change");
+    assert_eq!(on.body_section, doc.body_section);
+    assert!(!on.blocks[0].as_paragraph().expect("p").dirty);
 }
 
 // ---- pictures and styles (issue #812) -----------------------------------------

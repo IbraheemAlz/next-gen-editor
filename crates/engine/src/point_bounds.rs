@@ -11,7 +11,7 @@
 //! of these fields:
 //!
 //! - the command path (engine-wasm `point_guard`, and the section-aware
-//!   margin check in `do_set_page_margins`) REFUSES a value outside the
+//!   margin check in `do_set_page_setup`) REFUSES a value outside the
 //!   bound with `ErrorKind::OutOfRange`, naming the command and the field;
 //! - the `.docx` reader CLAMPS: per attribute `schema::measure`
 //!   (`TWIPS` / `SIGNED_TWIPS` / `PAGE_SIZE` = +-22 in, a page at least
@@ -120,8 +120,9 @@ impl TextAreaAxis {
 
 /// `Ok` when margins `top` / `right` / `bottom` / `left` leave at least
 /// [`MIN_TEXT_AREA_PT`] of text area on a `width` x `height` page, on both
-/// axes (a negative margin counts as 0 - Word reads its magnitude as the
-/// body offset and lets the header overlap, so it never *adds* room).
+/// axes. A negative top / bottom margin is an exact one and takes its
+/// magnitude (issue #872, `PageGeometry::exact_margins`); a negative left /
+/// right one counts as 0: it never *adds* room.
 /// Summed in `f64`: the check sits exactly on the boundary for the stock
 /// margins and must not flip with `f32` rounding.
 pub fn margins_leave_text_area(
@@ -133,46 +134,46 @@ pub fn margins_leave_text_area(
     left: f32,
 ) -> Result<(), TextAreaAxis> {
     let leaves = |page: f32, a: f32, b: f32| {
-        f64::from(a.max(0.0)) + f64::from(b.max(0.0))
-            <= f64::from(page) - f64::from(MIN_TEXT_AREA_PT) + 1e-4
+        f64::from(a) + f64::from(b) <= f64::from(page) - f64::from(MIN_TEXT_AREA_PT) + 1e-4
     };
-    if !leaves(width, left, right) {
+    if !leaves(width, left.max(0.0), right.max(0.0)) {
         return Err(TextAreaAxis::Horizontal);
     }
-    if !leaves(height, top, bottom) {
+    if !leaves(height, top.abs(), bottom.abs()) {
         return Err(TextAreaAxis::Vertical);
     }
     Ok(())
 }
 
 /// The reader's repair for margins that together swallow the page: on an
-/// axis whose positive margins leave less than [`MIN_TEXT_AREA_PT`], both
-/// are scaled by one factor until they leave exactly that much (negative
-/// margins are left alone). A NaN or infinite margin cannot reach here
+/// axis whose margins leave less than [`MIN_TEXT_AREA_PT`], both are scaled
+/// by one factor until they leave exactly that much. A negative top / bottom
+/// margin takes part with its magnitude and keeps its sign (issue #872), a
+/// negative left / right one is left alone, as in
+/// [`margins_leave_text_area`]. A NaN or infinite margin cannot reach here
 /// (`measure` refuses it); a non-finite page side is not this function's
 /// business. Returns `true` when anything moved.
 pub fn fit_margins_to_text_area(g: &mut PageGeometry) -> bool {
-    fn fit(page: f32, a: &mut f32, b: &mut f32) -> bool {
-        let (pa, pb) = (a.max(0.0), b.max(0.0));
+    /* `takes`: how much of the page a margin takes. */
+    fn fit(page: f32, a: &mut f32, b: &mut f32, takes: fn(f32) -> f32) -> bool {
         let room = (page - MIN_TEXT_AREA_PT).max(0.0);
-        let sum = f64::from(pa) + f64::from(pb);
+        let sum = f64::from(takes(*a)) + f64::from(takes(*b));
         if sum <= f64::from(room) + 1e-4 {
             return false;
         }
         /* Aim a hair under the room so `f32` rounding of the scaled
         margins can never leave the pair a hair over it again. */
         let k = ((f64::from(room) - 0.01).max(0.0) / sum) as f32;
-        if *a > 0.0 {
-            *a *= k;
-        }
-        if *b > 0.0 {
-            *b *= k;
+        for margin in [a, b] {
+            if takes(*margin) > 0.0 {
+                *margin *= k;
+            }
         }
         true
     }
     let (w, h) = (g.width, g.height);
-    let horizontal = fit(w, &mut g.margin_left, &mut g.margin_right);
-    let vertical = fit(h, &mut g.margin_top, &mut g.margin_bottom);
+    let horizontal = fit(w, &mut g.margin_left, &mut g.margin_right, |m| m.max(0.0));
+    let vertical = fit(h, &mut g.margin_top, &mut g.margin_bottom, f32::abs);
     horizontal || vertical
 }
 
@@ -419,10 +420,8 @@ fn scan_tables<'a>(roots: impl IntoIterator<Item = &'a Block>) -> Option<String>
     while let Some(block) = stack.pop() {
         match block {
             Block::Paragraph(p) => {
-                for io in &p.inline_objects {
-                    if let crate::InlineKind::TextBox { story, .. } = &io.kind {
-                        stack.extend(story.body.iter());
-                    }
+                for story in p.inline_objects.iter().flat_map(|io| io.stories()) {
+                    stack.extend(story.body.iter());
                 }
             }
             Block::Table(t) => {
@@ -465,9 +464,8 @@ fn scan_paragraph(para: &Paragraph, depth: u32) -> Option<String> {
     {
         return Some(why);
     }
-    for io in &para.inline_objects {
-        if let crate::InlineKind::TextBox { story, .. } = &io.kind
-            && depth < MAX_SCAN_DEPTH
+    for story in para.inline_objects.iter().flat_map(|io| io.stories()) {
+        if depth < MAX_SCAN_DEPTH
             && let Some(why) = scan_blocks(story.body.iter(), depth + 1)
         {
             return Some(why);
@@ -650,6 +648,15 @@ mod tests {
             margins_leave_text_area(612.0, 792.0, 0.0, -50.0, 0.0, 700.0),
             Err(TextAreaAxis::Horizontal)
         );
+        // An exact top or bottom margin takes its distance (issue #872).
+        assert_eq!(
+            margins_leave_text_area(612.0, 792.0, -400.0, 0.0, 400.0, 0.0),
+            Err(TextAreaAxis::Vertical)
+        );
+        assert_eq!(
+            margins_leave_text_area(612.0, 792.0, -72.0, 72.0, -72.0, 72.0),
+            Ok(())
+        );
     }
 
     #[test]
@@ -676,7 +683,10 @@ mod tests {
             .is_ok(),
             "{g:?}"
         );
-        assert_eq!(g.margin_top, -36.0, "a negative margin is left alone");
+        assert!(
+            g.margin_top < 0.0 && g.margin_top > -36.0,
+            "an exact margin gives way like the other one and stays exact: {g:?}"
+        );
         assert!(g.margin_left > 0.0 && g.margin_left == g.margin_right);
         // Idempotent: a repaired geometry needs no second repair.
         assert!(!fit_margins_to_text_area(&mut g));

@@ -160,10 +160,8 @@ fn scan_blocks<'a>(roots: impl IntoIterator<Item = &'a Block>) -> Option<String>
                 if let Some(why) = p.section_end.as_deref().and_then(scan_section) {
                     return Some(format!("section break: {why}"));
                 }
-                for io in &p.inline_objects {
-                    if let crate::InlineKind::TextBox { story, .. } = &io.kind {
-                        stack.extend(story.body.iter());
-                    }
+                for story in p.inline_objects.iter().flat_map(|io| io.stories()) {
+                    stack.extend(story.body.iter());
                 }
             }
             Block::Table(t) => {

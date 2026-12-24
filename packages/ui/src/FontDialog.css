@@ -1,6 +1,7 @@
 /*
  * FontDialog — sibling stylesheet (issue #420). The two script-slot
- * sections sit side by side and stack on a narrow viewport; every value
+ * sections sit side by side and stack on a narrow viewport, the effects
+ * (issues #857 / #855) below them across the dialog; every value
  * comes from the theme tokens.
  */
 
@@ -56,6 +57,18 @@
     white-space: nowrap;
 }
 
+.nge-font-dialog__offsets {
+    display: grid;
+    grid-template-columns: 1fr 2fr 2fr;
+    gap: var(--nge-space-3);
+}
+
+.nge-font-dialog__by {
+    flex: none;
+    width: 68px;
+    font-variant-numeric: tabular-nums;
+}
+
 .nge-font-dialog__size {
     max-width: 96px;
     font-variant-numeric: tabular-nums;
@@ -98,4 +111,10 @@
 /* The toolbar opener (`FontPickers`). */
 .nge-font__more {
     white-space: nowrap;
+}
+
+@media (max-width: 560px) {
+    .nge-font-dialog__offsets {
+        grid-template-columns: 1fr;
+    }
 }

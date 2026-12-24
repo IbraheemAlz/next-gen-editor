@@ -40,7 +40,7 @@ use std::collections::{HashMap, HashSet};
 use text_pipeline::SymbolFont;
 
 use crate::numbering::{NumFmt, NumberingDefinitions};
-use crate::{Block, Indent, InlineKind, ListItem, Paragraph};
+use crate::{Block, Indent, ListItem, Paragraph};
 
 /// The running counts of one story (module docs).
 #[derive(Debug, Default)]
@@ -211,7 +211,7 @@ pub fn resolve_story_markers(blocks: &mut [Block], defs: &NumberingDefinitions) 
     let mut paragraphs = crate::rendered_paragraphs_mut(blocks.iter_mut());
     resolve_markers_in_place(&mut paragraphs, defs);
     for object in paragraphs.iter_mut().flat_map(|p| &mut p.inline_objects) {
-        if let InlineKind::TextBox { story, .. } = &mut object.kind {
+        for story in object.stories_mut() {
             resolve_story_markers(&mut story.body, defs);
         }
     }

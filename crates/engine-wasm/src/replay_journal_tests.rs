@@ -227,6 +227,57 @@ fn click_then_type(e: Engine) {
     );
 }
 
+/// Issue #850 — a "Go to page" resolves the page against the layout, so it
+/// is journalled as the caret it left, not as a page number: typing after
+/// the jump replays on that page, also when the jump left a header, and a
+/// refused jump replays as nothing.
+#[test]
+fn go_to_page_replays_at_the_position_it_resolved() {
+    let mut s = Session::new(tests::test_engine_with_doc(DocumentTree::from_text("")));
+    let lines: Vec<String> = (1..=400).map(|i| format!("Line {i}")).collect();
+    s.run(open_text(&lines.join("\n")));
+    assert!(matches!(
+        s.run(Command::GoToPage { page: 5 }),
+        Event::SelectionChanged { .. }
+    ));
+    let on_page_5 = s.e.selection.clone().expect("a selection").caret;
+    s.run(type_text("X"));
+    s.run(Command::EnterHeaderFooter {
+        page: 0,
+        area: HeaderFooterArea::Header,
+        slot: None,
+    });
+    s.run(type_text("head"));
+    assert!(matches!(
+        s.run(Command::GoToPage { page: 9_999 }),
+        Event::Error { .. }
+    ));
+    s.run(type_text("er"));
+    s.run(Command::GoToPage { page: 2 });
+    s.run(type_text("Y"));
+    let row = |caret: &BridgeLogicalPos| match caret.path.steps.first() {
+        Some(BridgePathStep::Block { idx }) => *idx as usize,
+        other => panic!("a body block, not {other:?}"),
+    };
+    let on_page_2 = s.e.selection.clone().expect("a selection").caret;
+    let mut live: Vec<String> = lines.clone();
+    live[row(&on_page_5)].insert(0, 'X');
+    live[row(&on_page_2)].insert(0, 'Y');
+    assert_eq!(s.text(), live.join("\n"));
+    assert!(
+        s.journal
+            .iter()
+            .all(|c| !matches!(c, Command::GoToPage { .. })),
+        "never journalled as a page number"
+    );
+
+    let (b, evt) = recover(&s.journal);
+    let replayed = counts(&evt);
+    assert_eq!(replayed.2, 0, "nothing needed the layout: {evt:?}");
+    assert_eq!(replayed.0 as usize, s.journal.len(), "{evt:?}");
+    assert_eq!(state_parts(&b), state_parts(&s.e), "{STATE_PARTS:?}");
+}
+
 #[test]
 fn click_then_type_replays_at_the_clicked_position() {
     click_then_type(tests::test_engine_with_doc(DocumentTree::from_text("")));
@@ -343,6 +394,7 @@ fn every_resolved_selection_move_replays_exactly_without_layout() {
                 caps: None,
                 small_caps: None,
                 font_slot: None,
+                effects: None,
             },
         },
     );
@@ -654,6 +706,58 @@ fn the_tab_key_replays_exactly_without_layout() {
     );
 }
 
+/// Issues #846 / #149 — making, following and removing a link reads the model
+/// and the selection, never the layout: the commands are journalled as sent
+/// and replay to the live session, the caret pages away included.
+#[test]
+fn link_commands_replay_exactly_without_layout() {
+    let mut s = Session::new(tests::test_engine_with_doc(DocumentTree::from_text("")));
+    let lines: Vec<String> = (0..400).map(|i| format!("line {i}")).collect();
+    s.run(open_text(&lines.join("\n")));
+    let heading = bridge::DocumentPlace::Heading { path: top(390) };
+    let at = |offset| BridgeLogicalPos {
+        path: top(2),
+        offset,
+    };
+    for cmd in [
+        Command::SetSelection {
+            range: BridgeLogicalRange {
+                start: at(0),
+                end: at(4),
+            },
+            caret: at(4),
+        },
+        Command::SetLink {
+            target: Some(bridge::LinkAddress::Place {
+                place: heading.clone(),
+            }),
+            text: None,
+        },
+        type_text("s"),
+        Command::GoToPlace { place: heading },
+        type_text("there "),
+        Command::SetLink {
+            target: Some(bridge::LinkAddress::Url {
+                url: "https://example.com".into(),
+            }),
+            text: Some("site".into()),
+        },
+        Command::RemoveLink,
+    ] {
+        let evt = s.run(cmd.clone());
+        assert!(!matches!(evt, Event::Error { .. }), "{cmd:?}: {evt:?}");
+    }
+    let live = s.text();
+    assert!(live.contains("lines 2\n"), "typed beside the link");
+    assert!(live.contains("there siteline 390"), "typed at the place");
+    let (b, evt) = recover(&s.journal);
+    let (applied, refused, layout_dependent, skipped) = counts(&evt);
+    assert_eq!((refused, layout_dependent, skipped), (0, 0, 0), "{evt:?}");
+    assert_eq!(applied as usize, s.journal.len());
+    assert_eq!(b.undo.current().to_plain_text(), live);
+    assert!(state_parts(&b) == state_parts(&s.e));
+}
+
 /// Issues #708 / #728 — a click that SWITCHES the edited story while an IME
 /// composition is open (here: into a text box, then back to the body)
 /// commits the composition into its own story first, as one undo step, and
@@ -835,4 +939,49 @@ fn a_cell_step_that_appends_a_row_is_journalled_as_sent() {
         state_parts(&b) == state_parts(&s.e),
         "the recovered engine equals the live one"
     );
+}
+
+/// Issue #787 — an Undo that moves the paragraph an open text box is
+/// anchored in follows the box without a layout too: the typing after it is
+/// recovered into the box it went to.
+#[test]
+fn an_undo_that_moves_the_open_text_box_replays_into_it() {
+    let mut s = Session::new(tests::test_engine_with_doc(DocumentTree::from_text("")));
+    let host = text_box_history_tests::long_host();
+    s.run(open_text(&format!("alpha\nbeta\n{host}\nsecond")));
+    for (block, says) in [(2, "one"), (3, "two")] {
+        s.run(Command::InsertTextBox {
+            at: bpos_top(block, 0),
+            width_emu: 914_400,
+            height_emu: 685_800,
+        });
+        s.run(type_text(says));
+        s.run(Command::ExitHeaderFooter);
+    }
+    s.run(Command::SetSelection {
+        range: BridgeLogicalRange {
+            start: bpos_top(0, 2),
+            end: bpos_top(0, 2),
+        },
+        caret: bpos_top(0, 2),
+    });
+    s.run(Command::SplitParagraph { at: None });
+    let (page, at) = text_box_history_tests::point_in_box(&s.e, 0);
+    s.run(Command::PlaceCaretAtPoint { page, at });
+    s.run(Command::Undo);
+    s.run(type_text("X"));
+    let doc = s.e.undo.current();
+    let (host, byte) = doc.text_box_addresses()[0].clone();
+    let story = doc.text_box_at(&host, byte).expect("the first box");
+    let says = &story.body[0].as_paragraph().expect("p").text;
+    assert!(says.contains('X') && says.len() == 4, "{says}");
+
+    let (cold, evt) = recover(&s.journal);
+    assert_eq!(counts(&evt), (s.journal.len() as u32, 0, 0, 0));
+    for (part, (live, replayed)) in STATE_PARTS
+        .iter()
+        .zip(state_parts(&s.e).iter().zip(&state_parts(&cold)))
+    {
+        assert_eq!(live, replayed, "{part}");
+    }
 }

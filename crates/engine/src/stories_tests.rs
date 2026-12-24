@@ -44,6 +44,7 @@ fn anchored(text: &str, kind: InlineKind) -> Block {
         kind,
         anchor: None,
         source_xml: None,
+        drawing: None,
     }];
     Block::Paragraph(p)
 }

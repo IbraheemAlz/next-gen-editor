@@ -100,12 +100,15 @@ pub fn to_html_fragment_with_note_markers(
 
 /// Shared body for [`to_html_with_note_markers`] /
 /// [`to_html_fragment_with_note_markers`]: header band, body blocks,
-/// trailing notes, footer band.
+/// trailing notes, footer band. Issue #857 — the document a reader sees:
+/// hidden text never leaves it this way.
 fn emit_document_body(
     doc: &DocumentTree,
     note_markers: &HashMap<engine::NoteAnchor, String>,
     out: &mut String,
 ) {
+    let shown = doc.without_hidden_text();
+    let doc = &*shown;
     let media = Media::new(doc, note_markers);
     emit_hf_band("header", doc, &doc.headers, |s| &s.header_refs, &media, out);
     emit_blocks(&doc.blocks_slice(), &media, out);
@@ -532,6 +535,11 @@ fn emit_inline_object(obj: &InlineObject, media: &Media<'_>, out: &mut String) {
         InlineKind::PositionalTab { .. } => out.push('\t'),
         /* Issue #275 — a form field exports as what it shows. */
         InlineKind::FormField { field } => escape_text_into(&field.shown_text(), out),
+        InlineKind::Math { formula } => engine::html_math::formula_html(formula, None, out),
+        /* Issue #860 — the pages' watermark has no place in a flow of
+        text; a horizontal line is an `<hr>`. */
+        InlineKind::HorizontalLine(l) => out.push_str(&l.to_html()),
+        InlineKind::Watermark(_) => {}
     }
 }
 
@@ -1012,6 +1020,7 @@ mod tests {
                 },
                 anchor: None,
                 source_xml: None,
+                drawing: None,
             }],
             ..Default::default()
         };
@@ -1054,6 +1063,7 @@ mod tests {
                 },
                 anchor: None,
                 source_xml: None,
+                drawing: None,
             }],
             ..Default::default()
         };
@@ -1086,6 +1096,7 @@ mod tests {
                 },
                 anchor: None,
                 source_xml: None,
+                drawing: None,
             }],
             ..Default::default()
         };
@@ -1337,6 +1348,7 @@ mod tests {
             },
             anchor: None,
             source_xml: None,
+            drawing: None,
         }
     }
 
@@ -1349,6 +1361,7 @@ mod tests {
             },
             anchor: None,
             source_xml: None,
+            drawing: None,
         }
     }
 
@@ -1527,6 +1540,7 @@ mod tests {
                 },
                 anchor: None,
                 source_xml: None,
+                drawing: None,
             }],
             ..Default::default()
         };
@@ -1566,6 +1580,7 @@ mod tests {
                 },
                 anchor: None,
                 source_xml: None,
+                drawing: None,
             }],
             ..Default::default()
         };

@@ -232,6 +232,46 @@ paths:
   `measure::attr_crop_edge` / `attr_angle` read them, `repair_bounds` holds a
   restored one, `first_image_beyond_bound` scans it. A picture inside a group,
   canvas or shape has no framing of its own.
+- **Page colour, watermark, horizontal line (issue #860).**
+  `parts/page_vml.rs` reads exactly two VML shapes, `v:shape` + `v:textpath`
+  (absolute: a text watermark) and `v:rect o:hr="t"` (a horizontal line); any
+  other `<w:pict>` goes on to the text box / picture readers. The source element
+  is written back while `is_current`, else `element` writes Word's own markup.
+  `DocumentTree::try_set_watermark` is the one writer of watermarks: every header
+  part the sections show, first and even ones included, a missing one created,
+  the header text kept. The page colour is two facts in two parts,
+  `<w:background w:color>` (`page_background.rs`) and the
+  `displayBackgroundShape` toggle; a `<v:background>` fill (picture, gradient)
+  is kept in the file and not drawn (#935). A floating VML picture
+  (`v:imagedata` in an absolutely placed shape: Word's picture watermark) is a
+  picture with an anchor (`page_vml::picture_anchor`), its washout
+  (`gain` / `blacklevel`, `<a:lum>`) is `ImageFraming::washout` (#934); any
+  other absolutely placed VML shape has no size.
+- **Shapes, groups, VML, SmartArt (issue #856).** `parts::shape` lowers an
+  object's bytes into `InlineObject::drawing` once the whole package is there
+  (`opc::archive::lower_shapes`: theme, `<v:shapetype>`s, the `dsp:` part and
+  the pictures of a group come from other parts); `shape_vml` does the same
+  for `<w:pict>`. `mc:AlternateContent` is resolved first (`schema::mce`), so a
+  `Choice` and its `Fallback` are never both read. Group space is folded into
+  each shape's frame at read time (`chOff` / `chExt`, nested turns and flips),
+  guides, paths, stops and shapes are capped, nesting is walked with a bound.
+  - The model is a READ-ONLY view: an object with a drawing is written from
+    its source bytes, so a zero-edit save and an edit beside it change nothing
+    in it. A resize or a drag patches the extent, the object's own `<a:ext>`
+    and the positions (`schema::drawing_patch`, the #191 patch; inside an
+    `mc:AlternateContent` the selected branch only); a wrap change and VML keep
+    the old bytes (#941). A NEW field of `engine::Drawing` needs its bound in
+    `Drawing::repair_bounds` (exhaustive destructure).
+  - An object with exactly ONE `<w:txbxContent>` stays a text box; one with
+    several becomes an atomic object (`InlineKind::Image` with no picture),
+    because the story writer puts one story into every `<w:txbxContent>` of
+    its object.
+  - Word's horizontal line and a floating text path (a watermark) are no
+    shapes: `parts::page_vml` reads them first (#860, above) and
+    `lower_object` leaves those kinds alone. WordArt in the text is a
+    labelled frame (#944).
+  - Fixture `tests/fixtures/shapes_document.xml` (Word for the web's rendering
+    of its rows was the reference). Harness: `tools/roundtrip` step 165.
 - **Font sizes (issue #501).** Word holds a character at 1 pt .. 1638 pt
   (`<w:sz w:val>` 2..=3276 half-points): `engine::MIN_FONT_SIZE_PT` /
   `MAX_FONT_SIZE_PT` are the ONE pair. The reader's `<w:sz>` / `<w:szCs>`
@@ -258,14 +298,22 @@ paths:
   (`fit_margins_to_text_area`, `DocxWarning::MeasureClamped` naming
   `w:pgMar/@w:…` with a "margins leave" note; the source bytes stay, so the
   verified `<w:sectPr>` passthrough re-derives the same repaired model).
+  A top / bottom margin below zero is an EXACT one (issue #872, `render.md`):
+  `PageGeometry` keeps the sign (`.docx` and `.doc`, reader and writer), the
+  bounds count its magnitude, everything outside the model gets the distance
+  (`Section::page_geometry`, the section-geometry reply), and
+  `SetPageMargins` with that same distance leaves it exact (harness:
+  `tools/roundtrip` step 242).
   HTML paste imports none of these properties. `engine-wasm` `point_guard`
-  REFUSES (`OutOfRange`, field named) `SetPageMargins` (0..=1584 each),
+  REFUSES (`OutOfRange`, field named) `SetPageMargins` and
+  `SetPageSetup.margins` (0..=1584 each),
   `SetColumns.gutter_pt` (0..=1584), `SetParagraphIndent` (±1584),
   `SetLineSpacing.multiplier` (≤ 0 clears, else 0.06..=132),
   `SetParagraphSpacing.{before_pt, after_pt}` (0..=1584 each, #815),
   `SetTabStops.stops[i].position_pt` (±1584) and `ModifyStyle`'s paragraph
-  patch; `do_set_page_margins` also refuses margins that leave under 0.1 in
-  of text area on THE SECTION'S page (`DocumentTree::section_geometry_at`).
+  patch; `DocumentTree::try_set_page_setup_at` (every page-setup command,
+  #874) also refuses a page that leaves under 0.1 in of text area on THE
+  SECTION'S page as it will lie: margins too wide, or a turn that makes them so.
   A NEW command field carrying such a measure must be added to
   `point_guard::first_refused`; `rpc_command` checks
   `check_point_fields_for_fuzzing` after every command that can set one.
@@ -409,6 +457,15 @@ paths:
   `<w:doNotUseHTMLParagraphAutoSpacing/>`; `<w:contextualSpacing>` is
   `contextual_spacing`, read-only like `widowControl` (the direct element
   rides the bag, a style emits it) — issue #818.
+- **The `<w:pPr>` children the model reads and never writes have ONE list
+  (issue #840): `ct_ppr::ppr_child_is_read_only`** (`outlineLvl`,
+  `suppressAutoHyphens`, `suppressLineNumbers`, `contextualSpacing`,
+  `widowControl`). Their bytes ride the paragraph's grab bag, their value
+  joins its direct properties, and the writer clears the field before it
+  spells the pPr. A read-only arm of `apply_ppr` missing from the list is
+  read from a STYLE and skipped in the paragraph: an own
+  `<w:widowControl w:val="0"/>` kept Word's default "on". Harness:
+  `tools/roundtrip` step 241.
 - **Indents cascade per attribute, zeros included (issue #819).**
   `engine::Indent` records its explicit zeros (`Indent::zero`; set through
   `set_start` / `set_end` / `set_first_line` / `set_hanging`), `Indent::over`
@@ -554,7 +611,8 @@ paths:
   `tools/corpus-native`'s `unstyled_runs` / `default_char_style_formats`
   columns; e2e `default-character-style.spec.ts`.
 
-- **Table styles are read, resolved and never written (issue #356).**
+- **Table styles are read, resolved and never materialised (issue #356);
+  the only ones written are Word's built-ins (#864, below).**
   `parts::styles` reads every `<w:style w:type="table">` into
   `engine::TableStyle` (`StyleDef::table`): its BASE `<w:pPr>` / `<w:rPr>`
   / `<w:tcPr>` (shading fill, `<w:tcBorders>`) as the whole-table part
@@ -564,21 +622,33 @@ paths:
   part never leaks into the base); the archive mirrors them into
   `DocumentTree::table_styles` (the last `w:default="1"` table style is
   `is_default`). `<w:tblLook>` (hex mask and attributes, an attribute
-  winning) and the table's own band sizes are typed READ-ONLY views
+  winning; none at all = Header Row + First Column, no
+  bands, `TableLook::WHEN_ABSENT`) and the table's own band sizes are typed views
   (`TableProperties::look` / `row_band_size` / `col_band_size`, read by
-  `ct_tbl::read_tbl_pr_view`) of bytes that stay in the table's grab bag;
+  `ct_tbl::read_tbl_pr_view`) of bytes that stay in the table's grab bag
+  until a style option is switched (`TableProperties::set_look`);
   `<w:cnfStyle>` is transported, never read (conditions come from the
   live position). The resolver (`engine::resolve_table_format`, see
   `render.md`) folds them at layout; nothing inherited is ever
   materialised, so a zero-edit save is byte-identical and an edited
   styled cell regenerates to source + insert (`writer_table_style_tests`).
+  **Built-in table styles (issue #864)** are ONE parametric table,
+  `engine/src/builtin_table_styles.rs` (pattern x accent, measured from
+  files Word for the web saved; theme links AND resolved hex on every
+  colour): `builtin_table_style` is what the editor formats with and
+  `builtin_table_style_xml` what `styles.xml` gets, and a test reads every
+  one back equal. The first use of one (`try_apply_table_style`) adds it,
+  with `TableNormal`, to `DocumentTree::table_styles`; the writer appends the
+  definitions the source part lacks (`writer_styles_patch`) and never
+  respells one the document already has. A table the editor inserts is
+  Word's: style `TableGrid`, `<w:tblLook>` 04A0, a `<w:tcW>` per cell, no
+  direct borders.
   Word for the web's "Table Grid" (base borders + base pPr, no part) is
   the most common case. Issue #725 — a cell the editor mints into an
   EXISTING table (a new row / column, the cells a split restores) is
   formatted like its neighbour (`cell_formatted_like`: borders, shading,
   vertical alignment, margins — never span / merge / width), so a styled
-  table's new cells carry no direct `<w:tcBorders>`; only a table the
-  editor inserts gives its cells `default_word_borders`. Fixtures `banded_table_style.docx`,
+  table's new cells carry no direct `<w:tcBorders>`. Fixtures `banded_table_style.docx`,
   `table_grid.docx` (built in code, `test_fixtures_table_style.rs`); e2e
   `table-style-conditional.spec.ts`.
 
@@ -802,6 +872,15 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   fill; clearing the shading clears it). Harness: `tools/roundtrip` step
   57 (`ppr_attributes.docx`); `tools/corpus-native`'s `ppr_check` (an
   indent change on the first pPr paragraph respells only `<w:ind>`).
+- **The recorded side of that comparison follows the styles (issue #841).**
+  `SourcePPr::direct` is what the source `<w:pPr>` says itself, and
+  `StyleCascade::recompute` cascades it again together with the paragraph
+  (ApplyStyle, ModifyStyle, the `w:next` split), so `SourcePPr::props` is
+  always "the source under today's styles": a style's new values are no
+  change of the paragraph and are never written into it. Change a
+  paragraph's cascaded `props` through `recompute` only. A snapshot from
+  before it holds `direct: None` and keeps the comparison it had. Harness:
+  `tools/roundtrip` step 240.
 - Positioned verbatim markers (`<w:proofErr/>`, non-TOC bookmarks,
   permission / move ranges, an empty `<w:fldSimple/>`, text-less runs with
   only unmodeled content, pretty-print whitespace) re-emit at their
@@ -857,7 +936,20 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   several rows may share one URL, and each link keeps its own); otherwise
   the writer re-resolves by target / mints a row. An internal `#name`
   target re-derives `w:anchor`. Typing at either end of a link stays
-  outside it.
+  outside it (deliberately not Word's rule at the END, issue #846).
+- **A link's relationship is a row of the part the link is IN (issues #285 /
+  #164 / #846).** `writer_links.rs` is the one walk for the body, headers /
+  footers, both note parts and text boxes: `regenerated_links` lists the
+  links a save writes from the model, `link_ids` gives each its row in
+  `word/_rels/<part>.xml.rels`. The reader resolves with the same part's
+  rels, text boxes included. Never look a story's link up in
+  `document.xml.rels`.
+- **The link look is a character style (issue #846).** `DocumentTree::
+  link_styles` is the document's own `Hyperlink` / `FollowedHyperlink`, or
+  Word's definition, which a save adds to `styles.xml` with the first link
+  that needs it (every other byte kept). Put it on or take it off only
+  through `LinkStyle` / `Paragraph::unlinked_style`: a span holds the
+  style's properties folded with the run's own.
 - **Content spans (issue #244).** A complex field with no result that
   the model does not represent (an empty `FORMTEXT`, a zero-result field
   of an unknown kind) is ONE marker with `MarkerRole::Content`: the whole `begin …
@@ -1298,8 +1390,9 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
 ## `settings.xml` toggles are patched only when they change (issue #354)
 
 `settings.xml` rides the passthrough; `parts::settings::parse_settings_xml`
-is its ONE parse. The writer owns three toggles (`writer_settings_patch.rs`:
-`evenAndOddHeaders`, `trackRevisions`, `mirrorMargins`) and compares each
+is its ONE parse. The writer owns four toggles (`writer_settings_patch.rs`:
+`evenAndOddHeaders`, `trackRevisions`, `mirrorMargins`,
+`displayBackgroundShape` (#860)) and compares each
 live value with what that parse reads from the SOURCE part — not
 `settings_dirty`: equal → bytes kept (any spelling); on → every
 occurrence removed and the bare element inserted at its CT_Settings rank
@@ -1310,11 +1403,13 @@ step): `trackRevisions` seeds it on open and `Engine::save_docx_bytes`
 stamps it back (`saved_track_revisions`: under `trackedChanges` protection
 the document's own value is kept). A new owned toggle is one `TOGGLES` row.
 Harness: `tools/roundtrip` step 65 (`track_revisions.docx`,
-`mirror_margins.docx`).
+`mirror_margins.docx`) and step 250 (mirrored margins switched in Page
+Setup, `Command::SetPageSetup`, #610).
 `<w:defaultTabStop>` (#639) is no toggle: it is read into
 `DocumentSettings::default_tab_stop` and passes through with the part
 (`default_tab_stop.docx`); only a part minted for a package that has none
-writes it. A `<w:tab w:val="bar">` is `TabKind::Bar`: read, written back,
+writes it. So does `<w:decimalSymbol>` (#881,
+`DocumentSettings::decimal_symbol`: one mark, else unset). A `<w:tab w:val="bar">` is `TabKind::Bar`: read, written back,
 never a stop.
 
 ## `styles.xml` is patched, not regenerated (issue #371)
@@ -1512,6 +1607,71 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   `<w:bCs/>` + `<w:rStyle>` run, a Word-shaped Arabic run), step 47
   (raw family per slot, both storage forms) and step 48 (each Font
   dialog section writes only its own slot).
+
+## Formulas (issue #858)
+
+- `<m:oMath>` / `<m:oMathPara>` (ECMA-376 Part 1 §22.1) in a paragraph is ONE
+  inline object, `InlineKind::Math`: `U+FFFC` in the text, a read-only tree for
+  layout and reading, and the element's own bytes in
+  `InlineObject::source_xml`. **A save writes the bytes, never the tree**, so
+  what the reader does not model cannot be lost. `parts::omml` is the one
+  reader (body, cells, stories, paste); an unknown element shows its text.
+- The bytes carry the namespace bindings they use (`self_bound`), so a formula
+  can move to another part or document.
+- An element with nothing to see in it (`<m:oMath/>`) stays markup, as does
+  one that stands between two paragraphs (#899).
+- **Bounds.** `engine::math` holds a formula to `MAX_MATH_DEPTH` objects inside
+  each other, `MAX_MATH_NODES` nodes and `MAX_MATH_TEXT` bytes; past them the
+  structure goes and the text stays. The nodes lie in one flat `Vec`, so
+  cloning, comparing and dropping never recurse; a restored snapshot's tree is
+  checked (`MathFormula::is_sound`).
+- A comment that starts or ends inside a formula is anchored in front of it or
+  behind it.
+- `MathFormula::linear_text` ([UnicodeMath](https://www.unicode.org/notes/tn28/))
+  is what the clipboard's plain text, the accessibility label and the PDF say.
+  HTML carries the bytes too (`engine::html_math`), read back by
+  `HtmlTarget::with_formula_reader`.
+- No command makes or changes a formula (#898).
+- Harness: `tools/roundtrip` step 155; fixture `test_fixtures::formulas` (its
+  document part is committed as text, `formulas_document.xml`, for the golden
+  and the e2e; `NGE_UPDATE_FIXTURES=1 cargo test -p format-docx formula`).
+
+## Hidden text and character spacing (issues #857 / #855)
+
+- `<w:vanish>` is `SpanStyle::vanish` (`None` unset, `Some(false)` an
+  explicit off, written as `w:val="0"`), folded like bold (the toggle XOR of
+  §17.7.3 is missing for all of them: #913); `<w:spacing>` (twips), `<w:w>`
+  (percent, read with or without `%`) and `<w:position>` (half-points) of a
+  run are `SpanStyle::advanced` (`engine::CharAdvanced`, clamped to Word's
+  ranges on read; an explicit `0` / `100` is kept, it overrides a style). A
+  mark's (`mark_style`) and a style's go the same way.
+- `<w:webHidden/>`, `<w:specVanish/>`, `<w:kern>` and `<w:em>` ride the
+  grab bag untouched. `<w:trPr><w:hidden/>` hides nothing (Word for the
+  web prints such a row, #915).
+- The saved file always holds the hidden text; only what leaves the
+  document another way (clipboard, HTML, PDF, plain text) omits it.
+- Harness: `tools/roundtrip` steps 145 / 146 (`char_effects.rs`).
+
+## Charts are read, never written (issue #859)
+
+- `parts::chart` reads `word/charts/*.xml` into `engine::chart::ChartSpec`, held
+  to `MAX_CHARTS` / `MAX_CHART_SERIES` / `MAX_CHART_POINTS` /
+  `MAX_CHART_TEXT_CHARS` whatever the part claims (`c:ptCount` is never an
+  allocation); a damaged part is a chart without data, never a refused
+  document. The object keeps its `source_xml`, the part passes through with the
+  package: a save is byte-identical, an edit elsewhere a pure insertion.
+  A resized or dragged chart is patched like a shape (`drawing_patch`: its
+  `InlineObject::drawing` is the shapes reader's "Chart" frame, never painted).
+- `stamp_part_charts` gives each chart object the name of its part through the
+  rels of the part it stands in (a header has its own); a relationship that
+  leads nowhere reads as `chart:<rId>`, a chart with nothing behind it.
+- `read_plots` is the one place that says which kinds are read and which are
+  only named (`unread_kind`); two groups that share no pair of axes, or a second
+  pair, are a "Combination chart" that is not drawn. Colours and fonts are
+  resolved here (theme, `lumMod` …), layout never sees the theme.
+- Harness: `tools/roundtrip` steps 205-208 (`charts.docx`, built in code by
+  `test_fixtures::charts_docx`); fuzz: `docx_gen::build_chart_docx`, a generator
+  of its own because the committed seeds pin `build_docx`'s bytes.
 
 ## Legacy `.doc` import (issue #567)
 

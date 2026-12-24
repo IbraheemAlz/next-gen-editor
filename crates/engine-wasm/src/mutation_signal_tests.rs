@@ -72,7 +72,7 @@ fn range(p: u32, a: u32, b: u32) -> BridgeLogicalRange {
     }
 }
 
-fn no_attrs() -> TextAttrsPatch {
+pub(crate) fn no_attrs() -> TextAttrsPatch {
     TextAttrsPatch {
         bold: None,
         italic: None,
@@ -87,6 +87,7 @@ fn no_attrs() -> TextAttrsPatch {
         caps: None,
         small_caps: None,
         font_slot: None,
+        effects: None,
     }
 }
 
@@ -144,12 +145,40 @@ fn case(label: &'static str, doc: fn() -> DocumentTree, setup: Vec<Command>, cmd
     }
 }
 
+fn find_query(text: &str) -> bridge::FindQuery {
+    bridge::FindQuery {
+        text: text.into(),
+        ..Default::default()
+    }
+}
+
 /// Commands that change the document — one per mutation class the old
 /// worker allowlist tracked, plus every class it missed (#194).
 fn mutating_cases() -> Vec<Case> {
     let t = WirePath::top(0);
     vec![
         case("text: insert", text_doc, vec![], insert("x")),
+        case(
+            "text: replace the found word",
+            text_doc,
+            vec![Command::GoToMatch {
+                query: find_query("world"),
+                to: bridge::MatchTarget::Next,
+            }],
+            Command::ReplaceMatch {
+                query: find_query("world"),
+                replacement: "x".into(),
+            },
+        ),
+        case(
+            "text: replace every found word",
+            text_doc,
+            vec![],
+            Command::ReplaceAllMatches {
+                query: find_query("world"),
+                replacement: "x".into(),
+            },
+        ),
         case(
             "text: delete range",
             text_doc,
@@ -601,11 +630,49 @@ fn query_cases() -> Vec<Case> {
             },
         ),
         case("images: rects", text_doc, vec![], Command::GetImageRects),
+        case("links: context", text_doc, vec![], Command::GetLinkContext),
+        case(
+            "links: under the pointer",
+            text_doc,
+            vec![],
+            Command::ResolveLinkAtPoint {
+                page: 0,
+                at: BridgePoint { x: 100.0, y: 100.0 },
+            },
+        ),
+        case(
+            "links: go to the top",
+            text_doc,
+            vec![],
+            Command::GoToPlace {
+                place: bridge::DocumentPlace::Bookmark {
+                    name: "_top".into(),
+                },
+            },
+        ),
+        case(
+            "links: none to remove",
+            text_doc,
+            vec![],
+            Command::RemoveLink,
+        ),
         case(
             "styles: gallery",
             text_doc,
             vec![],
             Command::GetStyleGallery,
+        ),
+        case(
+            "table: properties",
+            text_doc,
+            vec![],
+            Command::GetTableProperties,
+        ),
+        case(
+            "table: style gallery",
+            text_doc,
+            vec![],
+            Command::GetTableStyleGallery { accent: Some(1) },
         ),
         case(
             "formatting: copy",
@@ -619,6 +686,56 @@ fn query_cases() -> Vec<Case> {
             vec![],
             Command::ClearFormatting {
                 scope: bridge::ClearFormattingScope::All,
+            },
+        ),
+        case("outline", text_doc, vec![], Command::GetDocumentOutline),
+        /* Issue #845 — looking for text, and replacing none. */
+        case("find: seed", text_doc, vec![], Command::GetFindSeed),
+        case(
+            "find: list",
+            text_doc,
+            vec![],
+            Command::Find {
+                query: find_query("e"),
+                first_row: 0,
+                rows: 10,
+            },
+        ),
+        case(
+            "find: highlights",
+            text_doc,
+            vec![],
+            Command::GetFindHighlights {
+                query: find_query("e"),
+                first_page: 0,
+                last_page: 0,
+            },
+        ),
+        case(
+            "find: next",
+            text_doc,
+            vec![],
+            Command::GoToMatch {
+                query: find_query("e"),
+                to: bridge::MatchTarget::Next,
+            },
+        ),
+        case(
+            "replace: no match is selected",
+            text_doc,
+            vec![],
+            Command::ReplaceMatch {
+                query: find_query("e"),
+                replacement: "x".into(),
+            },
+        ),
+        case(
+            "replace all: nothing found",
+            text_doc,
+            vec![],
+            Command::ReplaceAllMatches {
+                query: find_query("no such text"),
+                replacement: "x".into(),
             },
         ),
         /* Issue #742 — selecting the review mode the engine is already in
@@ -1490,6 +1607,7 @@ fn floating_picture_doc() -> DocumentTree {
             },
             anchor: Some(Box::new(engine::FloatAnchor::default())),
             source_xml: None,
+            drawing: None,
         });
     }
     doc

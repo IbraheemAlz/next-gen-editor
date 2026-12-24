@@ -273,6 +273,7 @@ fn attrs() -> TextAttrsPatch {
         caps: None,
         small_caps: None,
         font_slot: None,
+        effects: None,
     }
 }
 

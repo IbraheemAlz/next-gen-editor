@@ -20,7 +20,7 @@
  *      `Command::SetPageMargins`; "Custom Margins" opens Page Setup on
  *      its margins.
  *   5. Page Setup… → `PageSetupDialog` (orientation, section direction,
- *      margins).
+ *      mirrored margins, margins) → `Command::SetPageSetup`.
  *
  * See `crates/bridge/src/command.rs` for the wire types and
  * `crates/engine/src/lib.rs::set_section_columns_at` /
@@ -92,12 +92,7 @@ export const LayoutControls: Component<LayoutControlsProps> = (props) => {
      * Columns and Margins menus gate themselves.) */
     const breaksGate = protectionGate(state, 'insertPageBreak', 'insertSectionBreak');
     const bordersGate = protectionGate(state, 'setParagraphBorders', 'clearParagraphBorders');
-    const pageSetupGate = protectionGate(
-        state,
-        'setPageMarginsAtCaret',
-        'setPageOrientationAtCaret',
-        'setSectionDirectionAtCaret',
-    );
+    const pageSetupGate = protectionGate(state, 'setPageSetupAtCaret');
 
     /* Issue #682 - the shared menu primitive owns the Breaks popup's
      * open state, focus, arrow-key model, Escape / Tab and dismissal. */

@@ -8,6 +8,9 @@
 //! save would have written. Now the command stores what it means in
 //! `direct_overrides` (the paragraph's own `<w:pBdr>`) and the shown
 //! borders are the cascade's answer, like every other paragraph command.
+//!
+//! Issue #864 — a table cell's borders (`SetCellBorders`) follow the same
+//! rule over what the table and its style draw ([`cell_borders_showing`]).
 
 use crate::{
     BorderSpelling, BorderStroke, BorderStyle, CellBorders, ParaProperties, Paragraph,
@@ -64,14 +67,67 @@ fn same_look(a: &Option<BorderStroke>, b: &Option<BorderStroke>) -> bool {
     key(a) == key(b)
 }
 
-/// The explicit "no border" a paragraph writes to remove an edge its style
-/// draws (`<w:bottom w:val="none" w:sz="0"/>`).
+/// The explicit "no border" a paragraph or a cell writes to remove an edge
+/// its style draws (`<w:bottom w:val="none" w:sz="0"/>`).
 fn removal() -> BorderStroke {
     BorderStroke {
         style: BorderStyle::None,
         size_eighth_pt: 0,
         ..BorderStroke::default()
     }
+}
+
+/// The direct edge that makes one edge look like `want`: `own` is what it
+/// says now, `shown` how it looks, `inherited` how it would look without a
+/// direct edge. `new_space`: the `w:space` of an edge drawn where none was.
+fn direct_edge(
+    want: &Option<BorderStroke>,
+    own: &Option<BorderStroke>,
+    shown: &Option<BorderStroke>,
+    inherited: &Option<BorderStroke>,
+    new_space: Option<u16>,
+) -> Option<BorderStroke> {
+    if same_look(want, shown) {
+        own.clone()
+    } else if same_look(want, inherited) {
+        None
+    } else if is_drawn(want) {
+        /* The command carries no `w:space`: a restyled edge keeps the one
+        it had. */
+        let space = if is_drawn(shown) {
+            shown.as_ref().and_then(|s| s.space_pt)
+        } else {
+            new_space
+        };
+        want.clone().map(|s| BorderStroke {
+            space_pt: s.space_pt.or(space),
+            ..s
+        })
+    } else {
+        Some(removal())
+    }
+}
+
+/// Issue #864 — the `<w:tcBorders>` with which a cell shows exactly the
+/// outer edges `want`: `own` is what it has, `shown` / `inherited` its edges
+/// with and without that ([`crate::table_style::resolve_cell_borders`]). An
+/// edge cleared where the table or its style draws one is an explicit
+/// removal, an edge left as it looks keeps what the cell had.
+pub(crate) fn cell_borders_showing(
+    want: &CellBorders,
+    own: Option<&CellBorders>,
+    shown: &CellBorders,
+    inherited: &CellBorders,
+) -> Option<CellBorders> {
+    let had = own.cloned().unwrap_or_default();
+    let mut next = had.clone();
+    for (get, set, _) in OUTER_EDGES {
+        *set(&mut next) = direct_edge(get(want), get(&had), get(shown), get(inherited), None);
+    }
+    if next == had {
+        return own.cloned();
+    }
+    (next != CellBorders::default()).then_some(next)
 }
 
 impl StyleCascade<'_> {
@@ -129,27 +185,13 @@ impl StyleCascade<'_> {
             ..CellBorders::default()
         };
         for (get, set, default_space) in OUTER_EDGES {
-            let w = get(&want);
-            *set(&mut next) = if same_look(w, get(&shown)) {
-                get(&own_edges).clone()
-            } else if same_look(w, get(&inherited)) {
-                None
-            } else if is_drawn(w) {
-                /* The command carries no `w:space`: a restyled edge keeps
-                the one it had, a new edge takes Word's default. */
-                let had = get(&shown);
-                let space = if is_drawn(had) {
-                    had.as_ref().and_then(|s| s.space_pt)
-                } else {
-                    Some(default_space)
-                };
-                w.clone().map(|s| BorderStroke {
-                    space_pt: s.space_pt.or(space),
-                    ..s
-                })
-            } else {
-                Some(removal())
-            };
+            *set(&mut next) = direct_edge(
+                get(&want),
+                get(&own_edges),
+                get(&shown),
+                get(&inherited),
+                Some(default_space),
+            );
         }
         /* A logical `<w:start>` / `<w:end>` spelling is kept on a side that
         still has an edge — while the direct level's own direction is the

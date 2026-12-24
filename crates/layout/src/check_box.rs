@@ -6,8 +6,12 @@
 //! box is no character at all; Word draws it. Both are drawn here, from one
 //! shape: the run keeps one glyph with no outline (id 0) that takes the box's
 //! room, and [`VisualRun::reads_as`] says what it stands for, so the painters,
-//! the PDF text layer and the caret need no rule of their own. A character a
-//! loaded face covers is shaped with that face like any other.
+//! the PDF text layer and the caret need no rule of their own.
+//!
+//! A box character is drawn whenever the face its RUN is set in does not have
+//! it ([`next_drawn`]). The symbols face a shell loads on demand (#763) has
+//! boxes too, in other sizes: a form must not change its look when some other
+//! character brings that face in, and no face is fetched for a check box.
 //!
 //! Measured on the page Word for the web prints (issue #275, 24 December
 //! 2026): the square's side is 0.8 of the size, its bottom edge 0.14 of the
@@ -50,10 +54,41 @@ pub fn form_box_char(checked: bool) -> char {
     if checked { '\u{2612}' } else { '\u{2610}' }
 }
 
-/// Whether `text` may hold a box character (a cheap test ahead of the
-/// character walk: all of them start with one of two bytes).
-pub(crate) fn may_hold_check_box(text: &str) -> bool {
-    text.bytes().any(|b| b == 0xE2 || b == 0xF0) && text.chars().any(|c| check_mark(c).is_some())
+/// Whether `ch` is drawn where the face of its run does not have it. A white
+/// square is an ordinary character first (and the stand-in for what no face
+/// draws): any loaded face that has it shows it.
+pub(crate) fn is_drawn(ch: char) -> bool {
+    ch != engine::run_content::UNKNOWN_SYMBOL && check_mark(ch).is_some()
+}
+
+/// The first box character of `text` that is drawn, and its byte: one
+/// `covered` (the run's own face) denies, and no emoji (U+FE0F behind it asks
+/// for the coloured picture).
+pub(crate) fn next_drawn(text: &str, covered: impl Fn(char) -> bool) -> Option<(usize, char)> {
+    /* A cheap test ahead of the walk: all of them start with one of two
+    bytes. */
+    if !text.bytes().any(|b| b == 0xE2 || b == 0xF0) {
+        return None;
+    }
+    text.char_indices().find(|&(i, c)| {
+        is_drawn(c) && !covered(c) && !text[i + c.len_utf8()..].starts_with('\u{FE0F}')
+    })
+}
+
+/// `text` without the boxes that are drawn: what is left may need a face that
+/// is not loaded yet (`note_unseen_text`).
+pub fn without_drawn_boxes(text: &str) -> std::borrow::Cow<'_, str> {
+    let mut rest = text;
+    let mut out = String::new();
+    while let Some((at, ch)) = next_drawn(rest, |_| false) {
+        out.push_str(&rest[..at]);
+        rest = &rest[at + ch.len_utf8()..];
+    }
+    if rest.len() == text.len() {
+        return text.into();
+    }
+    out.push_str(rest);
+    out.into()
 }
 
 /// One drawn box, in the painter's space (y down).
