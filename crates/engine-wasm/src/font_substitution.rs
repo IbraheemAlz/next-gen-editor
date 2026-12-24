@@ -65,22 +65,32 @@ pub(crate) fn document_font_substitutions(
             }
         }
     };
+    visit_document(doc, &mut visit);
+    found.into_values().collect()
+}
+
+/// Every paragraph of `doc` a page can show: the body (table cells included),
+/// the header / footer stories, the note stories. Text-box stories are not
+/// walked.
+pub(crate) fn visit_document(
+    doc: &DocumentTree,
+    visit: &mut impl FnMut(&engine::Paragraph, Option<&engine::TableCellLayer>),
+) {
     let styles = &doc.table_styles;
-    visit_blocks(doc.blocks.iter(), 0, styles, None, &mut visit);
+    visit_blocks(doc.blocks.iter(), 0, styles, None, visit);
     let mut stories: Vec<(&String, &Vec<engine::Block>)> =
         doc.headers.iter().chain(doc.footers.iter()).collect();
     stories.sort_by(|a, b| a.0.cmp(b.0));
     for (_, blocks) in stories {
-        visit_blocks(blocks.iter(), 0, styles, None, &mut visit);
+        visit_blocks(blocks.iter(), 0, styles, None, visit);
     }
     for story in doc
         .footnote_stories
         .values()
         .chain(doc.endnote_stories.values())
     {
-        visit_blocks(story.body.iter(), 0, styles, None, &mut visit);
+        visit_blocks(story.body.iter(), 0, styles, None, visit);
     }
-    found.into_values().collect()
 }
 
 /// The wire entry for a substitution `row` served by the loaded face `id`.

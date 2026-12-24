@@ -27,6 +27,12 @@
  *     and the dual-script Amiri (`amiri` < `liberation`) wins Latin text.
  *     Call it after `loadDefaults()` / `loadSubstitutes()` and again after
  *     every recovery (`Command::Recover` wipes the engine's font setup).
+ *   - on demand (issues #861 / #763): the engine names the characters of the
+ *     document no loaded face draws (`MISSING_GLYPHS`, painted as boxes
+ *     meanwhile). The registry fetches the manifest's `on_demand` faces that
+ *     have them (`onDemandFonts.ts`) and repaints once; never at boot.
+ *     `settled()` waits for those loads (a PDF export must not run ahead of
+ *     them). Characters no face has collect in `unavailable()`.
  *   - `reset()` clears the resident set — call it on crash recovery, since
  *     `Command::Recover` wipes the engine's font map and the boot `loadDefaults`
  *     must re-push.
@@ -48,6 +54,7 @@
  */
 import { createSignal, type Accessor } from 'solid-js';
 import { createStore } from 'solid-js/store';
+import { planOnDemand, type MissingGlyphs, type OnDemandFont } from './onDemandFonts';
 import type { Command, Event, FontPriority } from './types';
 
 /** One declared font in the manifest. */
@@ -77,6 +84,9 @@ export interface FontManifest {
     defaults_by_script?: Record<string, string | string[]>;
     /** Every declared font. */
     fonts: FontDescriptor[];
+    /** Issue #763 — faces fetched only for a document that needs them; not
+     *  offered in the font picker. */
+    on_demand?: OnDemandFont[];
 }
 
 /** Issue #472 — the `defaults_by_script` keys the engine's font stack
@@ -93,6 +103,8 @@ export type FontLoadState = 'idle' | 'loading' | 'loaded' | 'error';
 /** The minimal engine surface the registry needs: dispatch a `LOAD_FONT`. */
 export interface FontEngine {
     dispatch(cmd: Command, transfer?: Transferable[]): Promise<Event>;
+    /** Engine events; without it no face is loaded on demand. */
+    subscribe?(fn: (e: Event) => void): () => void;
 }
 
 export interface FontRegistryConfig {
@@ -134,6 +146,11 @@ export interface FontRegistry {
      *  engine. Never rejects: a face that fails is warned about and skipped
      *  (its family falls back to the per-script default). */
     loadSubstitutes: () => Promise<void>;
+    /** Issue #763 — resolves when no on-demand load is under way: `true`
+     *  when one that was brought a new face (and repainted). */
+    settled: () => Promise<boolean>;
+    /** Issue #861 — the open document's characters no font here has. */
+    unavailable: Accessor<string>;
     /** Forget every resident font — call on crash recovery (engine wiped them). */
     reset: () => void;
 }
@@ -215,7 +232,9 @@ export function createFontRegistry(
 
         const p = (async () => {
             const manifest = await loadManifest();
-            const desc = manifest.fonts.find((f) => f.id === id);
+            const desc = [...manifest.fonts, ...(manifest.on_demand ?? [])].find(
+                (f) => f.id === id,
+            );
             if (!desc) {
                 throw new Error(`[@nge/core] font '${id}' not in manifest`);
             }
@@ -243,6 +262,7 @@ export function createFontRegistry(
                 throw e;
             } finally {
                 inflight.delete(id);
+                publishUnavailable();
             }
         })();
         inflight.set(id, p);
@@ -291,8 +311,105 @@ export function createFontRegistry(
         return [];
     };
 
+    /* The open document's characters no font here has (issue #861), told only
+     * while no face is on its way: a document restored after a crash is read
+     * before the boot faces are back. */
+    const [unavailable, setUnavailable] = createSignal('');
+    /* What each report of the engine left without a font. */
+    let reports: { noFont: string }[] = [];
+    let latest: { noFont: string } | undefined;
+    const publishUnavailable = (): void => {
+        if (inflight.size > 0) return;
+        setUnavailable([...new Set(reports.map((r) => r.noFont).join(''))].join(''));
+    };
+
+    /* On demand (issue #763). `asked` outlives a failed load on purpose: one
+     * request per face and engine. `epoch` moves on `reset()`, so a load
+     * begun for a crashed engine does not repaint the next one. */
+    const asked = new Set<string>();
+    let epoch = 0;
+    let loads: Promise<boolean> | undefined;
+    const loadOnDemand = (id: string): Promise<boolean> =>
+        ensureFont(id).then(
+            () => true,
+            (e: unknown) => {
+                console.warn(`[@nge/core] on-demand font '${id}' not loaded:`, e);
+                return false;
+            },
+        );
+    const answerMissing = async (
+        missing: MissingGlyphs,
+        report: { noFont: string },
+    ): Promise<boolean> => {
+        const mine = epoch;
+        const faces = (await loadManifest()).on_demand ?? [];
+        let brought = false;
+        /* A face that cannot be fetched passes its characters on to the next;
+         * one that is loaded has the engine name what it did not draw. */
+        for (let closed: ReadonlySet<string> = asked; mine === epoch; ) {
+            const plan = planOnDemand(missing, faces, closed);
+            report.noFont = plan.unavailable;
+            publishUnavailable();
+            const load = plan.load.filter((id) => !asked.has(id));
+            for (const id of load) asked.add(id);
+            const loaded = await Promise.all(load.map(loadOnDemand));
+            brought ||= loaded.includes(true);
+            if (!loaded.includes(false)) break;
+            const arrived = load.filter((_, i) => loaded[i]);
+            closed = new Set([...asked].filter((id) => !arrived.includes(id)));
+        }
+        if (mine !== epoch || !brought) return false;
+        await engine.dispatch({
+            type: 'REQUEST_PAINT',
+            viewport: { x: 0, y: 0, w: 0, h: 0 },
+            dirty: undefined,
+        });
+        return true;
+    };
+    engine.subscribe?.((evt) => {
+        if (evt.type !== 'MISSING_GLYPHS') {
+            /* All a new document, or the same one with a new face, is missing
+             * was reported right before this reply; older reports are void. */
+            if (
+                evt.type === 'DOCUMENT_LOADED' ||
+                evt.type === 'DOCUMENT_CLOSED' ||
+                evt.type === 'FONT_LOADED'
+            ) {
+                reports = latest ? [latest] : [];
+                publishUnavailable();
+            }
+            latest = undefined;
+            return;
+        }
+        const report = { noFont: '' };
+        latest = report;
+        reports.push(report);
+        const before = loads ?? Promise.resolve(false);
+        const mine: Promise<boolean> = Promise.all([
+            before,
+            answerMissing(evt, report).catch((e: unknown) => {
+                console.warn('[@nge/core] on-demand fonts:', e);
+                return false;
+            }),
+        ]).then(([a, b]) => {
+            if (loads === mine) loads = undefined;
+            return a || b;
+        });
+        loads = mine;
+    });
+    const settled = async (): Promise<boolean> => {
+        let any = false;
+        while (loads) any = (await loads) || any;
+        return any;
+    };
+
     const reset = (): void => {
         inflight.clear();
+        asked.clear();
+        epoch += 1;
+        reports = [];
+        latest = undefined;
+        setUnavailable('');
         /* Drop every residency flag back to idle. The store has no `clear`,
          * so blank each known key. */
         for (const id of Object.keys(states)) {
@@ -313,6 +430,8 @@ export function createFontRegistry(
         loadDefaults,
         applyScriptDefaults,
         loadSubstitutes,
+        settled,
+        unavailable,
         reset,
     };
 }

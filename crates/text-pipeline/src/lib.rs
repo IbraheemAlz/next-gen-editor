@@ -7,8 +7,13 @@
 //! script detection + per-script font resolution, §13.A).
 //! Issue #329: `substitution` (metric-compatible font substitution table).
 //! Issue #730: `symbol_fonts` (Symbol / Wingdings code pages -> Unicode).
+//! Issue #861: `coverage` (which characters a missing glyph would lose),
+//! `emoji` (which clusters are colour emoji) + `color_glyph` (their pictures).
 
 pub mod bidi;
+pub mod color_glyph;
+pub mod coverage;
+pub mod emoji;
 pub mod fonts;
 pub mod hyphenate;
 pub mod justify;
@@ -24,6 +29,9 @@ pub mod symbol_fonts;
 pub mod test_fonts;
 
 pub use bidi::{BidiAnalysis, ParagraphBidi, VisualRun, analyze_bidi, first_strong_direction};
+pub use color_glyph::{ColorBitmap, ColorGlyph};
+pub use coverage::needs_glyph;
+pub use emoji::{emoji_presentation, may_hold_emoji};
 pub use fonts::{
     FamilyMatch, FamilyResolution, FontError, FontId, FontMetrics, FontStack, GlyphMetrics,
     LineMetrics, LoadedFont, MAX_OUTLINE_PX, MAX_RASTER_PX, OutlineCmd, RasterizedGlyph, Resolved,

@@ -195,6 +195,7 @@ use text_pipeline::{FontStack, LoadedFont};
 
 #[cfg(test)]
 mod cff_test_font;
+mod color_glyphs;
 mod font_descriptor;
 mod font_program;
 mod image;
@@ -494,6 +495,8 @@ impl FontObj {
 struct Res<'a> {
     fonts: &'a [(String, FontObj)],
     images: &'a HashMap<String, String>,
+    /// Issue #861 — the XObject of each colour glyph.
+    color: &'a HashMap<color_glyphs::ColorKey, String>,
     stack: &'a FontStack,
     /// Issue #360 — the semantic collector (outline destinations); `None`
     /// for the content-only test driver.
@@ -516,7 +519,7 @@ struct Res<'a> {
 struct TextNotes {
     /// Shown glyphs of runs whose font is not embedded, by font id.
     font_missing: BTreeMap<String, usize>,
-    /// Clusters holding a visible character that shaped to `.notdef`.
+    /// Clusters whose text is not drawn (`text_map::text_not_drawn`).
     missing_glyphs: usize,
     /// Glyphs dropped for a non-finite position or run size.
     non_finite: usize,
@@ -551,8 +554,10 @@ pub enum PdfWarning {
     /// Issue #681 — runs set in `font` showed nothing: the face is not in
     /// the embedded set. `glyphs` glyphs are missing from the PDF.
     FontMissing { font: String, glyphs: usize },
-    /// Issue #681 — `count` characters shaped to `.notdef` (no face covers
-    /// them). PDF/A forbids showing `.notdef`, so each leaves a gap.
+    /// Issues #681 / #861 — `count` characters (grapheme clusters) no
+    /// loaded face draws. Each shows the visible stand-in `\u{25A1}` — a gap
+    /// when no face has even that, since PDF/A forbids showing `.notdef` —
+    /// and still extracts as the character itself.
     MissingGlyphs { count: usize },
     /// Issue #681 — `count` glyphs had a non-finite position or size and
     /// were left out: a `NaN` operand would make the whole page's content
@@ -710,42 +715,13 @@ pub fn export_pdf_document(
     text with no error. */
     let mut used: Vec<String> = Vec::new();
     for page in pages {
-        let mut collect = |para: &ParagraphBox| {
-            if let Some(marker) = &para.marker
-                && !used.iter().any(|u| u == &marker.run.font)
+        color_glyphs::for_each_run(page, &mut |run| {
+            if let Some(font) = color_glyphs::text_font(run, fonts)
+                && !used.iter().any(|u| u == font)
             {
-                used.push(marker.run.font.clone());
+                used.push(font.to_string());
             }
-            for line in &para.lines {
-                for run in &line.runs {
-                    if !used.iter().any(|u| u == &run.font) {
-                        used.push(run.font.clone());
-                    }
-                }
-            }
-        };
-        for_each_paragraph(&page.blocks, &mut collect);
-        if let Some(hf) = &page.header {
-            for_each_paragraph(&hf.blocks, &mut collect);
-        }
-        if let Some(hf) = &page.footer {
-            for_each_paragraph(&hf.blocks, &mut collect);
-        }
-        page.footnotes.for_each_paragraph(&mut collect);
-        page.endnotes.for_each_paragraph(&mut collect);
-        /* Issue #83 — text-box stories embed their fonts too. */
-        for f in &page.floats {
-            if let Some(tb) = f.text_box.as_deref() {
-                /* Issue #165 — nested stories too. */
-                tb.for_each_story_blocks(&mut |blocks| for_each_paragraph(blocks, &mut collect));
-            }
-        }
-        /* Issue #328 — line numbers embed their face too. */
-        for n in &page.decor.line_numbers {
-            if !used.iter().any(|u| u == &n.run.font) {
-                used.push(n.run.font.clone());
-            }
-        }
+        });
     }
 
     let mut pdf = Pdf::new();
@@ -866,6 +842,33 @@ pub fn export_pdf_document(
         }
     }
     report.images_embedded = xobjs.len();
+    /* Issue #861 — then the pictures of the colour emoji the pages show. */
+    let page_colors: Vec<Vec<color_glyphs::ColorKey>> = pages
+        .iter()
+        .map(|page| color_glyphs::used(page, fonts))
+        .collect();
+    let mut color_names: HashMap<color_glyphs::ColorKey, String> = HashMap::new();
+    for key in page_colors.iter().flatten() {
+        let picture = fonts.face(&key.0).and_then(|f| f.color_glyph(key.1));
+        let (false, Some(glyph)) = (color_names.contains_key(key), picture) else {
+            continue;
+        };
+        let Ok(img) = image::prepare(glyph.png, "image/png", alpha_mode, !conformant) else {
+            continue;
+        };
+        let img = encode_image(img, glyph.png);
+        let resource = format!("Em{}", color_names.len());
+        color_names.insert(key.clone(), resource.clone());
+        let id = alloc();
+        let smask = img.alpha.as_ref().map(|_| alloc());
+        xobjs.push(ImageObj {
+            id,
+            smask,
+            resource,
+            source: glyph.png,
+            img,
+        });
+    }
 
     /* Build every page's content stream first — the digest in PDF/A `/ID`
     is keyed on the concatenated uncompressed content so split exports
@@ -892,6 +895,7 @@ pub fn export_pdf_document(
         let res = Res {
             fonts: &font_objs,
             images: &image_names,
+            color: &color_names,
             stack: fonts,
             sem: Some(&sem_ctx),
             to_unicode: &to_unicode,
@@ -1081,6 +1085,11 @@ pub fn export_pdf_document(
         let mut names: Vec<&String> = page_rels[page_idx]
             .iter()
             .filter_map(|rel| image_names.get(*rel))
+            .chain(
+                page_colors[page_idx]
+                    .iter()
+                    .filter_map(|key| color_names.get(key)),
+            )
             .collect();
         names.sort();
         names.dedup();
@@ -1404,6 +1413,7 @@ fn build_content_noted(
         &Res {
             fonts: font_objs,
             images: &HashMap::new(),
+            color: &HashMap::new(),
             stack: fonts,
             sem: None,
             to_unicode: &HashMap::new(),
@@ -2173,6 +2183,11 @@ fn emit_paragraph_text(
     }
     content.end_text();
 
+    /* Issue #861 — colour emoji: their pictures, over their text layer. */
+    decoration_pass(content, res, |c| {
+        color_glyphs::paint(c, page_h, para, [para_x, para_y], res);
+    });
+
     /* Issue #144 — tab leaders (`<w:tab w:leader>`, e.g. TOC dot
     leaders). `show_run` draws nothing for a leadered tab glyph (see
     above); its fill is painted here instead, outside any `BT`/`ET`
@@ -2314,6 +2329,11 @@ fn show_run(
     baseline: f32,
     res: &Res<'_>,
 ) -> f32 {
+    if let Some(advance) =
+        color_glyphs::show_text(content, page_h, run, src, [run_x, baseline], res)
+    {
+        return advance;
+    }
     let Some((_, fo)) = res.fonts.iter().find(|(id, _)| id == &run.font) else {
         /* Issue #681 — never silent: the report names the font. */
         let lost = run.glyphs.iter().filter(|g| text_map::shows(g)).count();
@@ -2359,11 +2379,12 @@ fn show_run(
         0.0
     };
     let decodes = res.to_unicode.get(&run.font);
+    let face = res.stack.face(&run.font);
+    let stand_in = face.and_then(|f| f.glyph_id(engine::run_content::UNKNOWN_SYMBOL));
     let mut pen = 0.0_f32;
     for cluster in text_map::run_clusters(run, src) {
         let actual = text_map::actual_text(run, &cluster, decodes);
         let mut span_open = false;
-        let mut notdef = false;
         for glyph in &run.glyphs[cluster.glyphs.clone()] {
             /* Issue #69 — a floating object's sentinel glyph reserves no
             width and shows nothing in the line (the object is positioned
@@ -2378,10 +2399,6 @@ fn show_run(
             which PDF/A-1 and -2 forbid in ANY text-showing operator:
             advance the pen, draw nothing (`render/scene.rs` parity). */
             if !text_map::shows(glyph) {
-                notdef |= glyph.id == 0
-                    && glyph.float.is_none()
-                    && glyph.inline_image_rel_id.is_none()
-                    && glyph.leader.is_none();
                 pen += glyph.x_advance;
                 continue;
             }
@@ -2418,12 +2435,9 @@ fn show_run(
         if span_open {
             content.end_marked_content();
         }
-        /* Issue #681 — a character no face covers leaves a gap; say so. */
-        if notdef
-            && cluster
-                .source_text()
-                .is_some_and(text_map::has_visible_char)
-        {
+        /* Issues #681 / #861 — a character no face draws is a box (or a
+        gap) on the page; say so. */
+        if text_map::text_not_drawn(run, &cluster, face, stand_in) {
             res.notes.borrow_mut().missing_glyphs += 1;
         }
     }
@@ -4781,6 +4795,25 @@ mod tests {
             )
             .expect("write font-size sidecar");
             eprintln!("wrote {}", dir.join("framed-pictures.pdf").display());
+            /* Issue #861 — colour emoji, as pictures. */
+            let (stack, page, texts) = text_map_tests::emoji_fixture();
+            let mut pdf = Vec::new();
+            export_pdf(
+                std::slice::from_ref(&page),
+                &stack,
+                &texts,
+                profile,
+                &mut pdf,
+            )
+            .expect("export the emoji page");
+            std::fs::write(dir.join("emoji.pdf"), &pdf).expect("write emoji.pdf");
+            let size = stack.face("liberation").expect("face").data().len();
+            std::fs::write(
+                dir.join("emoji.font-sizes.json"),
+                format!("{{ \"liberation\": {size} }}\n"),
+            )
+            .expect("write font-size sidecar");
+            eprintln!("wrote {}", dir.join("emoji.pdf").display());
         }
     }
 

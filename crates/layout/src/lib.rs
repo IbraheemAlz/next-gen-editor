@@ -13,6 +13,7 @@ pub mod decor;
 pub mod floats;
 #[cfg(test)]
 mod fragment_layout_tests;
+mod glyph_fallback;
 pub mod hyphen;
 #[cfg(test)]
 mod line_compose_tests;
@@ -20,6 +21,7 @@ mod line_fill;
 #[cfg(test)]
 mod line_width_tests;
 pub mod mark;
+mod missing_text;
 #[cfg(test)]
 mod nbsp_tests;
 pub mod page;
@@ -55,6 +57,7 @@ pub use column_flow::{ColumnReflow, refit_fragment};
 pub use engine::{ColumnBand, ColumnLayout};
 pub use floats::{resolve_page_floats, story_frame_page};
 pub use mark::{empty_line_extents, empty_mark_pitch, mark_line_ratio};
+pub use missing_text::{MissingText, note_unseen_text, take_missing_text};
 pub use page::{A4Page, Margins};
 pub use paginate::{
     FOOTNOTE_SEPARATOR_HEIGHT_PT, HeaderBands, HeaderRole, NoteBody,

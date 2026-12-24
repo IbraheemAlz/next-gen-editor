@@ -569,6 +569,21 @@ async function handleInit(msg: InitMsg): Promise<void> {
             } as Command);
             self.postMessage({ type: 'FONT_LOADED_RESULT', event: e });
         }
+    } else if (testCase === 'visible-text') {
+        /* Issues #861 / #763 — the on-demand faces, as the shell loads them. */
+        for (const [id, url] of [
+            ['liberation', LATIN_URL],
+            ['noto-naskh', ARABIC_URL],
+            ['noto-symbols2', `${import.meta.env.BASE_URL}fonts/NotoSansSymbols2-Regular.ttf`],
+            ['noto-emoji', `${import.meta.env.BASE_URL}fonts/NotoColorEmoji.ttf`],
+        ] as const) {
+            const e = await dispatch({
+                type: 'LOAD_FONT',
+                id,
+                bytes: await fetchBytes(url),
+            } as Command);
+            self.postMessage({ type: 'FONT_LOADED_RESULT', event: e });
+        }
     } else if (
         testCase === 'hello-arabic' ||
         testCase === 'editing-arabic' ||
@@ -622,6 +637,36 @@ async function handleInit(msg: InitMsg): Promise<void> {
                 align: 'JUSTIFY',
             } as Command);
             break;
+
+        /* Issue #861 — symbols, emoji (a skin tone, a ZWJ sequence, a flag, a
+           keycap; the text look with U+FE0E) and characters no face has, in
+           both directions and over a highlight. */
+        case 'visible-text': {
+            const plain = 'Done \u2714 \u27a2 next \u2717, hot \u2600 or \u231a\ufe0e. ';
+            const marked = 'Emoji \u{1f600} \u{1f44d}\u{1f3fd} \u2764\ufe0f';
+            await dispatch({
+                type: 'RENDER_PAGE',
+                text:
+                    `${plain}${marked} \u{1f469}\u200d\u{1f680} \u{1f1f8}\u{1f1e6} ` +
+                    '1\ufe0f\u20e3 \u231a! \u0645\u0631\u062d\u0628\u0627 \u{1f44b} \u0628\u0643 ' +
+                    '\u2714 No face: \u4e2d\u6587 \u0e01 end',
+                font_id: 'liberation',
+                base_direction: 'LTR',
+                px_size: 32,
+                line_height: 44,
+                align: 'START',
+            } as Command);
+            const at = (text: string) => ({
+                path: { steps: [{ kind: 'BLOCK', idx: 0 }] },
+                offset: new TextEncoder().encode(text).length,
+            });
+            paintEvt = await dispatch({
+                type: 'APPLY_FORMATTING',
+                range: { start: at(plain), end: at(plain + marked) },
+                attrs: { bg_color: { r: 180, g: 230, b: 255, a: 255 } },
+            } as Command);
+            break;
+        }
 
         case 'editing-arabic': {
             await dispatch({
@@ -1619,6 +1664,9 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
         const documentChanged = ran.document_mutation_seq() !== revisionBefore;
         const elapsed = performance.now() - t0;
         notePaintVersion(evt);
+        /* Issue #763 - ahead of the reply: whoever awaits the command (a PDF
+           export) can then wait for the faces it turned out to need. */
+        broadcastMissingGlyphs();
         self.postMessage({ id: msg.id, ok: true, evt, elapsed, documentChanged });
         /* Issue #388 - fold the command into the clean marker (off the
            critical path, queued ahead of this command's log row). */
@@ -1742,6 +1790,15 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
         if (startsNewDocument(msg.cmd) && evt.type !== 'ERROR' && evt.type !== 'SELECTION_CHANGED') {
             broadcastSelection();
         }
+        /* Issue #763 - a face that arrived while the document is open gives
+           text new advances, and the repaint that shows it moves no caret of
+           its own: the drawn caret and selection would stay where the boxes
+           ended. */
+        if (msg.cmd.type === 'LOAD_FONT') facesChanged = true;
+        if (facesChanged && evt.type === 'PAINTED') {
+            facesChanged = false;
+            broadcastSelection();
+        }
         /* Sprint 10 — drain queued aria-live announcements (queued by
            the engine's mutation handlers via `Engine::announce`). Each
            one rides the subscribe path (no `id`) so the
@@ -1856,6 +1913,21 @@ function broadcastCommentHighlights(): void {
         }
     } catch (e: unknown) {
         console.warn('[worker] comment_highlights broadcast failed', e);
+    }
+}
+
+/** Issue #763 - a `LOAD_FONT` whose repaint has not run yet. */
+let facesChanged = false;
+
+/** Issues #861 / #763 - name the characters no loaded face draws to the shell
+ *  (`Event::MissingGlyphs`, id-less); nothing is posted when there is none. */
+function broadcastMissingGlyphs(): void {
+    if (!engine) return;
+    try {
+        const evt = engine.drain_missing_glyphs() as Event | undefined;
+        if (evt) self.postMessage({ evt });
+    } catch (e: unknown) {
+        console.warn('[worker] drain_missing_glyphs failed', e);
     }
 }
 

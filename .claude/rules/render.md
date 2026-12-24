@@ -238,8 +238,9 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   (the script's explicit priority, then the id-sorted covering faces, then
   the fallback chain) is the only place that order lives: `resolve_detailed`
   takes the FAMILY of its first face whose family has a regular face (issue
-  #707, below), `resolve_covering(ch)` (the list-marker / `<w:sym>` glyph
-  fallback) the first one whose cmap has the glyph, walked for `script_of(ch)` — a bullet
+  #707, below), `resolve_cluster(text)` the same over the faces that map all
+  of the text (issue #790), `resolve_covering(ch)` (the list-marker glyph
+  fallback, the stand-in) the first one whose cmap has the glyph, walked for `script_of(ch)` — a bullet
   or a digit is `Script::Common`, so the **`common`** default
   (`defaults_by_script.common`, declared explicitly since #490, also in
   `harness_fonts::DEFAULTS_BY_SCRIPT` and in `corpus-native`'s
@@ -295,9 +296,72 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   `VisualRun::reads_as` (set by `shape_symbol` for a `<w:sym>` and for a
   symbol piece; `format-pdf` `text_map::run_clusters` makes it the cluster's
   exact text, issue #764). A mapped character no loaded face draws
-  paints the visible stand-in U+25A1 (`symbol_face`, and `shape_marker` for
-  markers), never nothing — the shipped faces draw • ▪ ● ■ □ but no Dingbats
-  (#763). A symbol face that IS loaded shapes the text as stored.
+  paints the visible stand-in U+25A1 (`symbol_face`, and `build_marker` for
+  markers), never nothing — the boot faces draw • ▪ ● ■ □, the Dingbats come
+  from the on-demand symbols face (#763). A symbol face that IS loaded shapes
+  the text as stored.
+- **No character is ever blank (issues #861 / #790).** A text piece whose
+  face answers with glyph 0 goes through `layout::glyph_fallback`
+  (`fill_gaps`, called at the end of `shape_stretch`, so `build_line` and
+  `measure_text` agree). Per GRAPHEME CLUSTER, never per character: another
+  loaded face that has ALL of it draws it
+  (`FontStack::resolve_cluster`: the one walk, then the family's closest
+  weight / slant; neighbours of one face shape as one buffer with the
+  stretch as pre / post context, so Arabic joins across the seams); else a
+  base some face has keeps its glyph and the rest is a box; else ONE visible
+  stand-in U+25A1 at its own advance. Symbols and note marks take the same
+  lookup (`symbol_face`). `text_pipeline::needs_glyph` is the ONE list of
+  characters that are not meant to be seen (controls, white space, the
+  inline-object characters, every default-ignorable: ZWJ, variation
+  selectors, bidi controls, soft hyphen) — they never get a box and never
+  decide a face. The text itself never changes: carets, Backspace,
+  clipboard, a11y, save read the document, PDF extraction writes the
+  cluster's `/ActualText`, and the export report counts the clusters not
+  drawn (`PdfWarning::MissingGlyphs`). A borrowed glyph or a box carries the
+  run's own face as `metrics_font`: it never makes a line taller. A piece
+  without glyph 0 never enters the module, so covered text is
+  glyph-identical.
+- **A big face loads when a character needs it (issue #763).** Never at boot
+  and never from a hand-kept list: `fonts.json` `on_demand` rows carry the
+  face's EXACT character map as `ranges` (`cargo test -p harness-fonts`
+  checks it, `NGE_UPDATE_FONT_RANGES=1` rewrites it). Every place that paints
+  the stand-in names the characters (`layout::missing_text`, a thread-local
+  set like the degradation notes); an opened document is read whole once
+  (`Engine::read_document_glyphs`), so far pages and a PDF export do not wait
+  for a scroll. The worker drains them BEFORE each reply
+  (`Event::MissingGlyphs`, each character once per document and set of
+  loaded faces: `LoadFont` starts over) and `createFontRegistry` fetches the
+  first face left to ask that declares each (`planOnDemand`), then sends one
+  `REQUEST_PAINT`; the worker re-broadcasts the selection after it. A face is
+  asked for once per engine (`reset()` on recovery), so nothing loops; one
+  that cannot be fetched passes its characters on to the next.
+  `registry.settled()` is what an export awaits. What no face has is
+  `registry.unavailable()`, told by the `missing-font` notice of
+  `RecoveryBanner`, which names the script (`missingFontNotice.ts`). The
+  report of a new document or face comes right before that reply and is
+  complete (the document is read again after every `LoadFont`), so the list
+  never keeps what a face settled, and it is published only while no face is
+  on its way. A new place that paints a stand-in must call `note_text`.
+  Declared after Liberation in `defaults_by_script.common`, the symbols faces
+  move nothing the boot faces draw
+  (`the_on_demand_faces_add_dingbats_and_move_nothing`).
+- **Colour emoji are pictures of a colour face (issue #861).** ONE rule says
+  which grapheme cluster is an emoji: `text_pipeline::emoji_presentation`
+  (UTS #51: default-emoji characters, U+FE0F, skin tones, ZWJ sequences, flags,
+  keycaps; U+FE0E asks for the text look). `glyph_fallback` sends such a cluster
+  whole to a loaded face with colour bitmaps (`LoadedFont::is_color`,
+  `FontStack::resolve_color_cluster`) even when the run's face has a plain glyph
+  for it; until one is loaded the cluster is named in `MissingText::emoji` and
+  follows the ordinary rules. For everything else a colour face comes LAST in
+  every walk and never answers to a family name: it maps digits and spaces (for
+  its keycaps) and draws nothing for them. The glyph takes no text colour, no
+  faux weight / slant and moves no line. Painters read the glyph's PNG and its
+  place from `LoadedFont::color_glyph`: Canvas2D composites it
+  (`render/src/color_canvas.rs`, `drawImage`: `put_image_data` would cut its
+  corners out of a highlight), Vello draws bitmap strikes itself, a PDF paints an
+  image XObject and keeps the text in an invisible layer beside it
+  (`format-pdf/src/color_glyphs.rs`; a colour face is never embedded). A new
+  painter branches on `is_color` before it asks for an outline or a mask.
 - **Line pitch has ONE model (issue #475).** Every document — read from
   a Word package or built in the editor (the seeded page, `.txt` /
   `.html` opens, the `RenderPage` harness) — lays out with Word's

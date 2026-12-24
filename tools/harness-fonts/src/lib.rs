@@ -28,11 +28,16 @@ pub const ARABIC_ID: &str = "amiri";
 /// [`harness_stack_with_substitutes`] share the one table. Issue #490:
 /// `common` is the script-neutral default (digits, punctuation, an empty
 /// paragraph, the list-marker glyph fallback), declared rather than left to
-/// the fallback root.
+/// the fallback root. Issue #763: after Liberation Sans it names the symbols
+/// faces the shell loads on demand (behind Carlito, whose circled digits must
+/// not change with them); a stack that does not hold them skips them.
 pub const DEFAULTS_BY_SCRIPT: &[(Script, &[&str])] = &[
     (Script::Latin, &[LATIN_ID]),
     (Script::Arabic, &[ARABIC_ID, "noto-naskh"]),
-    (Script::Common, &[LATIN_ID]),
+    (
+        Script::Common,
+        &[LATIN_ID, "carlito", "noto-symbols2", "noto-symbols"],
+    ),
 ];
 
 const LIBERATION_SANS: &[u8] = include_bytes!("../../../ts/fonts/LiberationSans-Regular.ttf");
@@ -202,9 +207,9 @@ mod tests {
             .find(|(s, _)| *s == Script::Common)
             .map(|(_, ids)| *ids)
             .expect("DEFAULTS_BY_SCRIPT declares a common default");
-        assert_eq!(common, &[LATIN_ID]);
+        assert_eq!(common[0], LATIN_ID);
         for stack in [harness_stack(), harness_stack_with_substitutes()] {
-            assert_eq!(stack.priority(Script::Common), [LATIN_ID.to_string()]);
+            assert_eq!(stack.priority(Script::Common)[0], LATIN_ID);
             for text in ["2026", ".,;", "1.", "\u{2022}"] {
                 let runs = text_pipeline::segment_by_script(text);
                 assert_eq!(runs.len(), 1, "{text:?} is one run");
@@ -299,6 +304,112 @@ mod tests {
             .chain(SUBSTITUTES.iter().map(|(id, _)| *id))
         {
             assert!(ids.contains(&id), "`{id}` is a fonts.json id");
+        }
+    }
+
+    /// `ts/public/` + a manifest URL.
+    fn shipped_file(url: &str) -> Vec<u8> {
+        let path = format!("{}/../../ts/public/{url}", env!("CARGO_MANIFEST_DIR"));
+        std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
+    }
+
+    /// The characters from U+00A1 up that `face` maps and that are meant to
+    /// be seen, as a CSS `unicode-range` list.
+    fn css_ranges(face: &LoadedFont) -> String {
+        let mut runs: Vec<(u32, u32)> = Vec::new();
+        for c in ('\u{a1}'..=char::MAX).filter(|&c| text_pipeline::needs_glyph(c)) {
+            if !face.covers(c) {
+                continue;
+            }
+            let c = c as u32;
+            match runs.last_mut() {
+                Some((_, end)) if *end + 1 == c => *end = c,
+                _ => runs.push((c, c)),
+            }
+        }
+        let spell = |&(a, b): &(u32, u32)| {
+            if a == b {
+                format!("U+{a:X}")
+            } else {
+                format!("U+{a:X}-{b:X}")
+            }
+        };
+        runs.iter().map(spell).collect::<Vec<_>>().join(",")
+    }
+
+    /// Issue #763 - the shell fetches an on-demand face because its declared
+    /// `ranges` hold a character: they are exactly the face's character map,
+    /// so a fetch always helps and no character the face has is missed.
+    /// `NGE_UPDATE_FONT_RANGES=1` rewrites them.
+    #[test]
+    fn on_demand_faces_declare_exactly_what_they_draw() {
+        let path = format!("{}/../../ts/public/fonts.json", env!("CARGO_MANIFEST_DIR"));
+        let mut text = std::fs::read_to_string(&path).expect("fonts.json");
+        let manifest: serde_json::Value = serde_json::from_str(&text).expect("fonts.json parses");
+        let boot: Vec<&str> = editor_faces().iter().map(|(id, _)| *id).collect();
+        let picker = manifest["fonts"].as_array().unwrap();
+        let mut stale = Vec::new();
+        for face in manifest["on_demand"].as_array().expect("on_demand") {
+            let id = face["id"].as_str().expect("id");
+            assert!(!boot.contains(&id), "`{id}` must not load at boot");
+            assert!(picker.iter().all(|f| f["id"] != id), "`{id}` in the picker");
+            let bytes = shipped_file(face["url"].as_str().expect("url"));
+            let loaded = LoadedFont::parse(id.to_string(), bytes).expect("parse");
+            let declared = face["ranges"].as_str().expect("ranges");
+            let actual = css_ranges(&loaded);
+            if declared != actual {
+                stale.push(id.to_string());
+                let row = text.find(&format!("\"id\": \"{id}\"")).expect("row");
+                let at = row + text[row..].find("\"ranges\": \"").expect("ranges") + 11;
+                text.replace_range(at..at + declared.len(), &actual);
+            }
+        }
+        if !stale.is_empty() && std::env::var_os("NGE_UPDATE_FONT_RANGES").is_some() {
+            std::fs::write(&path, text).expect("write fonts.json");
+            return;
+        }
+        assert!(stale.is_empty(), "stale `ranges` in fonts.json: {stale:?}");
+    }
+
+    /// Issue #763 - the characters Word's bullet gallery and people use come
+    /// from the symbols faces once they are loaded (not from the emoji face,
+    /// issue #861); what the boot faces draw does not change with them.
+    #[test]
+    fn the_on_demand_faces_add_dingbats_and_move_nothing() {
+        let boot = harness_stack_with_substitutes();
+        let mut faces: HashMap<String, Arc<LoadedFont>> = HashMap::new();
+        for (id, bytes) in editor_faces() {
+            let face = LoadedFont::parse(id.to_string(), bytes.to_vec()).expect("parse");
+            faces.insert(id.to_string(), Arc::new(face));
+        }
+        for (id, file) in [
+            ("noto-symbols2", "fonts/NotoSansSymbols2-Regular.ttf"),
+            ("noto-symbols", "fonts/NotoSansSymbols-Regular.ttf"),
+            ("noto-emoji", "fonts/NotoColorEmoji.ttf"),
+        ] {
+            let face = LoadedFont::parse(id.to_string(), shipped_file(file)).expect("parse");
+            faces.insert(id.to_string(), Arc::new(face));
+        }
+        let mut full = FontStack::from_faces(faces, LATIN_ID);
+        for (script, ids) in DEFAULTS_BY_SCRIPT {
+            full.set_priority(*script, ids);
+        }
+        let drawn_by = |stack: &FontStack, c: char| -> Option<String> {
+            stack.resolve_covering(c).map(|(id, _)| id.clone())
+        };
+        for c in "✔✓✗✘➢❖❑➔◻◆★☆☐☑☒☎✉❤♻⚙⚠".chars() {
+            assert_eq!(drawn_by(&boot, c), None, "{c} already drawn at boot");
+            let now = drawn_by(&full, c);
+            assert!(now.is_some_and(|id| id.contains("symbols")), "{c}");
+        }
+        for c in ('\u{21}'..'\u{3000}').filter(|&c| text_pipeline::needs_glyph(c)) {
+            /* Of the boot faces only an Arabic one happens to draw `␣`. */
+            if c == '\u{2423}' {
+                continue;
+            }
+            if let Some(id) = drawn_by(&boot, c) {
+                assert_eq!(drawn_by(&full, c), Some(id), "{c} changed its face");
+            }
         }
     }
 }

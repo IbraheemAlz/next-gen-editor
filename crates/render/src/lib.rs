@@ -7,6 +7,7 @@
 pub mod atlas;
 pub mod backend;
 pub mod canvas2d_backend;
+mod color_canvas;
 pub mod dirty;
 pub mod outline;
 pub mod scene;

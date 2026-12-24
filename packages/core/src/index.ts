@@ -94,6 +94,7 @@ export type { ChordKeyEvent, ShortcutChord } from './keyChord';
 export { pageWidthAt100Css } from './pageWidth';
 
 export { createFontRegistry, normalizeScriptDefaults, SCRIPT_KEYS } from './createFontRegistry';
+export type { OnDemandFont } from './onDemandFonts';
 export type {
     FontRegistry,
     FontDescriptor,
@@ -172,6 +173,9 @@ export {
     pasteNotices,
     pictureNotPastedCount,
 } from './pasteNotes';
+
+/* Issue #861 - text no font here has (`FontRegistry.unavailable()`), worded. */
+export { describeMissingText, missingFontNotice } from './missingFontNotice';
 
 /* Issue #500 - the engine's layout caches (`layoutCacheStats()`), worded. */
 export {

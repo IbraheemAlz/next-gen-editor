@@ -72,7 +72,7 @@ fn range(p: u32, a: u32, b: u32) -> BridgeLogicalRange {
     }
 }
 
-fn no_attrs() -> TextAttrsPatch {
+pub(crate) fn no_attrs() -> TextAttrsPatch {
     TextAttrsPatch {
         bold: None,
         italic: None,
