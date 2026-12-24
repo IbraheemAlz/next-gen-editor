@@ -214,7 +214,7 @@ pub(super) fn splice_children(
                 && find(rec, &g.key).map(|i| rec[i].xml.as_str()) != Some(g.xml.as_str())
         })
         .collect();
-    new.sort_by_key(|g| g.rank);
+    engine::sort::by_key(&mut new, |g| g.rank);
     let mut next_new = 0usize;
     let mut seen: Vec<&[u8]> = Vec::new();
     for c in src {
@@ -706,7 +706,7 @@ fn carried(elem: &[u8], k: &[u8], src: &Attrs, live: &Attrs) -> bool {
         b"w:pgSz" => {
             let paper = |list| {
                 let mut sides = [get(list, b"w:w"), get(list, b"w:h")];
-                sides.sort();
+                engine::sort::natural(&mut sides);
                 sides
             };
             k == b"w:code" && paper(src) == paper(live)

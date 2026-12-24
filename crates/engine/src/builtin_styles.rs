@@ -276,7 +276,7 @@ impl DocumentTree {
                 .filter(|s| s.name.eq_ignore_ascii_case(name))
                 .map(|s| &s.id)
                 .collect();
-            ids.sort();
+            crate::sort::natural(&mut ids);
             ids.first().map(|s| (*s).clone())
         };
         if let Some(found) = named(&def.name) {

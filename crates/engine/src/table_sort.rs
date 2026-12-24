@@ -434,7 +434,7 @@ impl DocumentTree {
                 (r, values)
             })
             .collect();
-        rows.sort_by(|(_, a), (_, b)| {
+        crate::sort::by(&mut rows, |(_, a), (_, b)| {
             keys.iter()
                 .zip(a.iter().zip(b))
                 .map(|(k, (a, b))| {

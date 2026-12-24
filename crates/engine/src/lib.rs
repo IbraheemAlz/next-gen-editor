@@ -528,6 +528,7 @@ pub use page_decor::{
 pub mod protection;
 pub mod run_content;
 pub mod snapshot;
+pub mod sort;
 /// Issues #1019 / #1026 — the colours behind text, and that of text without one.
 pub mod text_ground;
 /// Issue #467 — the input boundary's text normalisation (one table for
@@ -6139,7 +6140,7 @@ impl Paragraph {
         if edits.is_empty() {
             return objects.without_orphans(self.displayed_slice(lo, hi));
         }
-        edits.sort_by_key(|(at, _)| *at);
+        crate::sort::by_key(&mut edits, |(at, _)| *at);
         let mut out = String::with_capacity(hi.saturating_sub(lo));
         let mut cursor = lo;
         for (at, replacement) in edits {
@@ -10138,7 +10139,7 @@ impl DocumentTree {
                 span: None,
                 source: None,
             });
-            para.fields.sort_by_key(|f| f.start);
+            crate::sort::by_key(&mut para.fields, |f| f.start);
         });
         if ok.is_none() {
             return doc;
@@ -15149,7 +15150,7 @@ fn splice_inline_object(para: &mut Paragraph, offset: u32, kind: InlineKind) -> 
         source_xml: None,
         drawing: None,
     });
-    para.inline_objects.sort_by_key(|i| i.at);
+    crate::sort::by_key(&mut para.inline_objects, |i| i.at);
     para.dirty = true;
     edit
 }
@@ -15231,7 +15232,7 @@ fn walk_block_note_refs(
                 .iter()
                 .filter(|o| !gone.iter().any(|&(lo, hi)| (lo..hi).contains(&o.at)))
                 .collect();
-            objs.sort_by_key(|o| o.at);
+            crate::sort::by_key(&mut objs, |o| o.at);
             for obj in objs {
                 let (anchor, custom_mark) = match &obj.kind {
                     InlineKind::FootnoteRef {

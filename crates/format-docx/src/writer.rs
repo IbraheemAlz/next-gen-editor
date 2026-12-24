@@ -282,7 +282,7 @@ impl PrChildren {
     /// pre-sink emitters produced for a non-default struct whose set
     /// fields have no element of their own.
     fn finish(mut self, elem: &str, out: &mut String) {
-        self.items.sort_by_key(|(rank, _)| *rank);
+        engine::sort::by_key(&mut self.items, |(rank, _)| *rank);
         out.push('<');
         out.push_str(elem);
         out.push('>');
@@ -711,7 +711,7 @@ pub(crate) fn build_styles_xml(doc: &engine::DocumentTree) -> Vec<u8> {
     ));
     emit_doc_defaults(doc, &mut out);
     let mut ids: Vec<&String> = doc.styles.keys().collect();
-    ids.sort();
+    engine::sort::natural(&mut ids);
     for id in ids {
         emit_paragraph_style(id, &doc.styles[id], &mut out);
     }
@@ -783,7 +783,7 @@ fn emit_builtin_table_styles(
         .keys()
         .filter(|id| !in_source(id))
         .collect();
-    ids.sort();
+    engine::sort::natural(&mut ids);
     for id in ids {
         use engine::builtin_table_styles::{TABLE_NORMAL, builtin_table_style_xml};
         let Some(mut xml) = builtin_table_style_xml(id, doc.theme.as_deref()) else {
@@ -1059,7 +1059,7 @@ fn ppr_children(
             (2, "w:bottom", &b.bottom),
             (name_rank(right_name), right_name, &b.right),
         ];
-        edges.sort_by_key(|(rank, _, _)| *rank);
+        engine::sort::by_key(&mut edges, |(rank, _, _)| *rank);
         for (_, name, stroke) in edges {
             emit_border_edge(name, stroke, &mut s);
         }
@@ -1845,7 +1845,7 @@ fn with_mark_revisions(props: &ParaProperties, revs: &[Revision]) -> ParaPropert
         .iter()
         .filter(|r| r.kind != RevisionKind::FormatChange)
         .collect();
-    ordered.sort_by_key(|r| rank(r.kind));
+    engine::sort::by_key(&mut ordered, |r| rank(r.kind));
     let mut head = String::new();
     for rev in ordered {
         let mut one = String::new();
@@ -2114,7 +2114,7 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
     /* Issue #247 — two wrappers over the SAME range (`<w:moveTo><w:del>`
     in Tika-792) open in source order: the reader records a wrapper when
     it CLOSES, so the outer one sits later in `revisions`. */
-    sorted_revs.sort_by(|(ia, a), (ib, b)| {
+    engine::sort::by(&mut sorted_revs, |(ia, a), (ib, b)| {
         a.start
             .cmp(&b.start)
             .then(b.end.cmp(&a.end))
@@ -2130,7 +2130,9 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
     boundary and the hyperlink close emits *after* the revision close —
     the reverse of the field/revision relationship above. */
     let mut sorted_hyperlinks: Vec<&Hyperlink> = para.hyperlinks.iter().collect();
-    sorted_hyperlinks.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
+    engine::sort::by(&mut sorted_hyperlinks, |a, b| {
+        a.start.cmp(&b.start).then(b.end.cmp(&a.end))
+    });
 
     /* Fields sorted the same way. Nesting model: revisions wrap fields
     (i.e. `<w:ins><w:r><w:fldChar/></w:r></w:ins>`), so the field
@@ -2139,7 +2141,9 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
     are independent — interleaving by open / close order in the walk
     naturally produces well-formed XML. */
     let mut sorted_fields: Vec<&Field> = para.fields.iter().filter(|f| f.is_local()).collect();
-    sorted_fields.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
+    engine::sort::by(&mut sorted_fields, |a, b| {
+        a.start.cmp(&b.start).then(b.end.cmp(&a.end))
+    });
     /* Issue #81 — multi-paragraph field ends are POINT events, not a
     wrapper: a Head emits begin + instrText + separate at `start`, a
     Tail emits the end fldChar at `end`. They sit outside the hyperlink
@@ -2155,7 +2159,7 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
             None => None,
         })
         .collect();
-    span_events.sort_by_key(|(at, order, _)| (*at, *order));
+    engine::sort::by_key(&mut span_events, |(at, order, _)| (*at, *order));
     let mut span_cursor = 0usize;
 
     /* Inline object lookup by anchor byte. */
@@ -2776,7 +2780,7 @@ fn positioned_markers<'a>(para: &'a Paragraph, wrappers: &[(usize, usize)]) -> V
     let bidi = bidi_wrapper_markers(&para.text);
     if !bidi.is_empty() {
         kept.extend(bidi);
-        kept.sort_by_key(|mk| mk.at);
+        engine::sort::by_key(&mut kept, |mk| mk.at);
     }
     if kept.is_empty() {
         return Vec::new();
@@ -2845,7 +2849,7 @@ fn positioned_markers<'a>(para: &'a Paragraph, wrappers: &[(usize, usize)]) -> V
     };
     if !conflict(&pairs) {
         /* Natural source order: stack-balanced, and monotone in offset. */
-        placed.sort_by_key(|p| p.at);
+        engine::sort::by_key(&mut placed, |p| p.at);
         return placed.into_iter().map(OutMarker::from).collect();
     }
     /* Widen to a fixpoint (ranges only grow, bounded by [0, len]; the
@@ -2922,7 +2926,7 @@ fn positioned_markers<'a>(para: &'a Paragraph, wrappers: &[(usize, usize)]) -> V
             (key, PlacedMarker { at, ..p })
         })
         .collect();
-    keyed.sort_by_key(|(k, _)| *k);
+    engine::sort::by_key(&mut keyed, |(k, _)| *k);
     keyed.into_iter().map(|(_, p)| OutMarker::from(p)).collect()
 }
 
@@ -5687,7 +5691,7 @@ fn write_docx_raw(
                     .filter(|(rid, _)| referenced.contains(&rid.as_str()))
                     .filter(|(rid, _)| dirty.contains(*rid) || existing_rels.by_id(rid).is_none())
                     .collect();
-                to_write.sort_by_key(|(rid, _)| *rid);
+                engine::sort::by_key(&mut to_write, |(rid, _)| *rid);
                 for (rid, blocks) in to_write {
                     plan(rid, blocks, header, &mut planned)?;
                 }
@@ -5764,7 +5768,7 @@ fn write_docx_raw(
                         .map(|(_, name, bytes, ..)| (&*name, bytes)),
                 )
                 .collect();
-            hf.sort_by(|a, b| a.0.cmp(b.0));
+            engine::sort::by(&mut hf, |a, b| a.0.cmp(b.0));
             let mut parts: Vec<&mut Vec<u8>> = vec![&mut doc_xml];
             parts.extend(hf.into_iter().map(|(_, bytes)| bytes));
             parts.extend(footnotes_bytes.as_mut());

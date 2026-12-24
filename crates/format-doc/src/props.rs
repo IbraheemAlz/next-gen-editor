@@ -550,7 +550,7 @@ fn tab_stops(under: &[TabStop], changes: &[TabChange]) -> Vec<TabStop> {
             });
         }
     }
-    stops.sort_by(|a, b| a.position_pt.total_cmp(&b.position_pt));
+    engine::sort::by(&mut stops, |a, b| a.position_pt.total_cmp(&b.position_pt));
     stops.truncate(MAX_TAB_STOPS);
     stops
 }

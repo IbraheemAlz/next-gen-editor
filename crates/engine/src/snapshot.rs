@@ -93,7 +93,7 @@
 //! `HashMap` iteration order — the recovery e2e gate compares the pre-trap
 //! and post-recovery snapshots byte for byte.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::fmt;
 
 use serde::de::DeserializeOwned;
@@ -417,8 +417,9 @@ where
     V: Serialize,
     S: Serializer,
 {
-    let sorted: BTreeMap<&K, &V> = map.iter().collect();
-    sorted.serialize(serializer)
+    let mut sorted: Vec<(&K, &V)> = map.iter().collect();
+    crate::sort::by(&mut sorted, |a, b| a.0.cmp(b.0));
+    serializer.collect_map(sorted)
 }
 
 /// Issue #422 — the most bytes [`de_bounded_vector`] reserves up front
