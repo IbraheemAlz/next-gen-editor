@@ -1,7 +1,7 @@
 /* Issue #1324 — the screen reader's copy says which language its text is in, by
  * the letters: Arabic is not read by an English voice. */
 import { expect, test, type Page } from '@playwright/test';
-import { answered, boot } from './helpers/editor';
+import { answered, boot, ribbonTool } from './helpers/editor';
 import { documentXml, storedDocx } from './helpers/docx';
 import { openDocx, p, tbl } from './helpers/tables';
 
@@ -53,7 +53,7 @@ test('what the interface says in the text is in its own language', async ({ page
     await expect(page.locator('.a11y-mirror')).toContainText('نص عربي');
     await page.locator('textarea[data-nge-hidden-input]').focus();
     await page.keyboard.press('Control+End');
-    await page.keyboard.press('Control+Alt+KeyF');
+    await (await ribbonTool(page, 'References', 'Insert footnote')).click();
     const mark = page.locator('.a11y-mirror p[lang="ar"] [role="doc-noteref"]');
     await expect(mark).toHaveAccessibleName('Footnote 1');
     await expect(mark).toHaveAttribute('lang', 'en');

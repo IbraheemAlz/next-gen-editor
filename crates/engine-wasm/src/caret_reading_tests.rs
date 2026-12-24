@@ -75,7 +75,8 @@ fn reads(text: &str, pos: BridgeLogicalPos) -> Engine {
     let mut lines = text.split('\n');
     let mut doc = seeded_document(lines.next().unwrap_or(""));
     for line in lines {
-        doc.blocks.push_back(seeded_document(line).blocks[0].clone());
+        doc.blocks
+            .push_back(seeded_document(line).blocks[0].clone());
     }
     let mut e = engine_with(doc);
     listens(&mut e, pos);
@@ -149,7 +150,15 @@ fn left_and_right_say_the_letter_the_caret_stands_at() {
     assert_eq!(said(&mut e, key(D::Right)), "end of the document");
     assert_eq!(
         keys(&mut e, &[D::Left; 7]),
-        ["d", "end of paragraph", "period", "c", "space", "capital B", "a"]
+        [
+            "d",
+            "end of paragraph",
+            "period",
+            "c",
+            "space",
+            "capital B",
+            "a"
+        ]
     );
     assert_eq!(said(&mut e, key(D::Left)), "start of the document, a");
 }
@@ -173,10 +182,7 @@ fn a_letter_of_arabic_is_said_with_its_marks() {
         keys(&mut e, &[D::Left; 3]),
         ["ت, shadda", "ب", "end of paragraph"]
     );
-    assert_eq!(
-        keys(&mut e, &[D::Right; 3]),
-        ["ب", "ت, shadda", "ك, fatha"]
-    );
+    assert_eq!(keys(&mut e, &[D::Right; 3]), ["ب", "ت, shadda", "ك, fatha"]);
 }
 
 #[test]
@@ -201,10 +207,7 @@ fn up_and_down_say_the_line() {
     );
     assert_eq!(said(&mut e, key(D::LineEnd)), "end of line, first line");
     assert_eq!(said(&mut e, key(D::LineHome)), "start of line, first line");
-    assert_eq!(
-        said(&mut e, key(D::DocEnd)),
-        "end of the document, third"
-    );
+    assert_eq!(said(&mut e, key(D::DocEnd)), "end of the document, third");
     assert_eq!(
         said(&mut e, key(D::DocHome)),
         "start of the document, first line"
@@ -220,7 +223,10 @@ fn up_and_down_say_the_line() {
 fn shift_says_what_was_selected_and_what_was_given_back() {
     let mut e = reads("Hello brave world\nsecond", top(0, 0));
     assert_eq!(said(&mut e, select(D::Right)), "capital H, selected");
-    assert_eq!(said(&mut e, select(D::WordRight)), "ello , selected".replace(" ,", ","));
+    assert_eq!(
+        said(&mut e, select(D::WordRight)),
+        "ello , selected".replace(" ,", ",")
+    );
     assert_eq!(said(&mut e, select(D::Left)), "space, unselected");
     /* Over the anchor to the other side. */
     let mut e = reads("Hello brave world\nsecond", top(0, 6));
@@ -263,14 +269,23 @@ fn a_deletion_says_what_went() {
     told(&mut e);
     let struck = said(&mut e, delete(true, false));
     assert_eq!(struck, "w, marked as deleted");
-    assert_eq!(said(&mut e, key(D::LineHome)), "start of line, deleted, w, end of the change, orlnext");
+    assert_eq!(
+        said(&mut e, key(D::LineHome)),
+        "start of line, deleted, w, end of the change, orlnext"
+    );
 }
 
 #[test]
 fn a_heading_a_list_and_a_table_are_named_when_the_caret_comes_in() {
     let mut e = reads("one\nTitle\nfirst\nlast", top(1, 0));
     let id = Some("Heading2".to_string());
-    ok(&mut e, Command::ApplyStyle { range: None, style_id: id });
+    ok(
+        &mut e,
+        Command::ApplyStyle {
+            range: None,
+            style_id: id,
+        },
+    );
     ok(&mut e, over(top(2, 0), top(2, 0)));
     let kind = bridge::ListKind::Bullet;
     ok(&mut e, Command::ToggleList { range: None, kind });
@@ -314,11 +329,21 @@ fn links_changes_and_comments_are_named_where_they_begin_and_end() {
     ok(&mut e, over(top(2, 4), top(2, 7)));
     let (text, author) = ("why".into(), "me".into());
     let range = None;
-    ok(&mut e, Command::InsertComment { range, text, author });
+    ok(
+        &mut e,
+        Command::InsertComment {
+            range,
+            text,
+            author,
+        },
+    );
     listens(&mut e, top(0, 0));
     assert_eq!(keys(&mut e, &[D::Right, D::Right]), ["space", "link, l"]);
     assert_eq!(said(&mut e, key(D::WordRight)), "end of link, b");
-    assert_eq!(said(&mut e, key(D::LineHome)), "start of line, a, link, link, end of link, b");
+    assert_eq!(
+        said(&mut e, key(D::LineHome)),
+        "start of line, a, link, link, end of link, b"
+    );
     listens(&mut e, top(2, 0));
     assert_eq!(said(&mut e, key(D::WordRight)), "comment, two");
     assert_eq!(said(&mut e, key(D::WordRight)), "end of the comment, three");
@@ -347,7 +372,15 @@ fn a_picture_and_a_note_are_said_as_what_they_are() {
         height,
     };
     let (fit, more) = (bridge::ImageFit::Original, Vec::new());
-    ok(&mut e, Command::InsertImage { at: None, image, fit, more });
+    ok(
+        &mut e,
+        Command::InsertImage {
+            at: None,
+            image,
+            fit,
+            more,
+        },
+    );
     let alt = Command::SetImageAltText {
         path: top(0, 0).path,
         at: 1,
@@ -363,7 +396,10 @@ fn a_picture_and_a_note_are_said_as_what_they_are() {
     ok(&mut e, Command::ExitHeaderFooter);
     listens(&mut e, top(0, 0));
     let line = said(&mut e, key(D::LineEnd));
-    assert_eq!(line, "end of line, a, picture, A red fox, b, footnote reference");
+    assert_eq!(
+        line,
+        "end of line, a, picture, A red fox, b, footnote reference"
+    );
 }
 
 /// The words the engine has for a header or a note stand in front, in the
@@ -431,7 +467,8 @@ fn profile_a_key_in_a_long_document() {
     let mut doc = DocumentTree::from_text("Heading");
     for i in 0..6_000 {
         let text = format!("Paragraph {i}: {}", "the quick brown fox ".repeat(12));
-        doc.blocks.push_back(seeded_document(&text).blocks[0].clone());
+        doc.blocks
+            .push_back(seeded_document(&text).blocks[0].clone());
     }
     let mut e = engine_with(doc);
     let place = top(3_000, 40);

@@ -410,10 +410,7 @@ impl Engine {
             && same_rules(&last.doc, doc)
             && last.doc.body_section == doc.body_section
             && ends_open(&last.doc) == ends_open(doc)
-            && a11y_review::threads_go_on(
-                (&last.doc, &(first..old_end)),
-                (doc, &(first..new_end)),
-            )
+            && a11y_review::threads_go_on((&last.doc, &(first..old_end)), (doc, &(first..new_end)))
             && marks(&last.doc, first..old_end).eq(marks(doc, first..new_end));
         if !goes_on {
             let now = self.read_a11y_in_full();

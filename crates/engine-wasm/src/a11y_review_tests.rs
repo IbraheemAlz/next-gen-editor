@@ -7,7 +7,7 @@ use super::*;
 use bridge::{A11yChangeKind, PathStep};
 
 /// `nodes` as lines: `[+Sara #0|text]` is text Sara put in, under comment 0.
-fn lines(nodes: &[A11yNode]) -> Vec<String> {
+pub(super) fn lines(nodes: &[A11yNode]) -> Vec<String> {
     let mut out = Vec::new();
     for node in nodes {
         match node {
@@ -53,7 +53,7 @@ fn run(r: &A11yRun) -> String {
     }
 }
 
-fn ok(e: &mut Engine, cmd: Command) {
+pub(super) fn ok(e: &mut Engine, cmd: Command) {
     let label = format!("{cmd:?}");
     let evt = apply(e, cmd);
     assert!(!matches!(evt, Event::Error { .. }), "{label}: {evt:?}");
@@ -68,14 +68,14 @@ fn top(idx: u32, offset: u32) -> BridgeLogicalPos {
     }
 }
 
-fn select(a: BridgeLogicalPos, b: BridgeLogicalPos) -> Command {
+pub(super) fn select(a: BridgeLogicalPos, b: BridgeLogicalPos) -> Command {
     Command::SetSelection {
         caret: b.clone(),
         range: BridgeLogicalRange { start: a, end: b },
     }
 }
 
-fn typed(e: &mut Engine, text: &str) {
+pub(super) fn typed(e: &mut Engine, text: &str) {
     let text = text.into();
     ok(e, Command::InsertText { at: None, text });
 }
@@ -83,7 +83,14 @@ fn typed(e: &mut Engine, text: &str) {
 fn comment(e: &mut Engine, text: &str) {
     let (text, author) = (text.into(), "Sara".into());
     let range = None;
-    ok(e, Command::InsertComment { range, text, author });
+    ok(
+        e,
+        Command::InsertComment {
+            range,
+            text,
+            author,
+        },
+    );
 }
 
 const DELETE: Command = Command::DeleteAtCaret {
@@ -96,12 +103,12 @@ fn with_text(text: &str) -> Engine {
 }
 
 /// A mirror that is kept up to date by the patches alone.
-struct Mirror {
-    nodes: Vec<A11yNode>,
+pub(super) struct Mirror {
+    pub(super) nodes: Vec<A11yNode>,
 }
 
 impl Mirror {
-    fn of(e: &mut Engine) -> Self {
+    pub(super) fn of(e: &mut Engine) -> Self {
         let mut mirror = Mirror { nodes: Vec::new() };
         mirror.follow(e);
         mirror
@@ -109,15 +116,16 @@ impl Mirror {
 
     /// The patches of the last command; the copy is then what reading the
     /// whole document gives.
-    fn follow(&mut self, e: &mut Engine) -> Vec<A11yPatch> {
+    pub(super) fn follow(&mut self, e: &mut Engine) -> Vec<A11yPatch> {
         let patches = e.build_a11y_delta();
         apply_patches(&mut self.nodes, patches.clone());
-        assert_eq!(lines(&self.nodes), lines(&e.build_a11y_nodes()));
-        assert!(self.nodes == e.build_a11y_nodes(), "the whole nodes");
+        let whole = e.in_view(|e| e.build_a11y_nodes());
+        assert_eq!(lines(&self.nodes), lines(&whole));
+        assert!(self.nodes == whole, "the whole nodes");
         patches
     }
 
-    fn after(&mut self, e: &mut Engine, cmd: Command) -> Vec<A11yPatch> {
+    pub(super) fn after(&mut self, e: &mut Engine, cmd: Command) -> Vec<A11yPatch> {
         ok(e, cmd);
         self.follow(e)
     }
@@ -156,10 +164,7 @@ fn text_somebody_put_in_or_struck_says_so() {
     assert_eq!(lines(&shown.nodes), ["one new  three"]);
     let view = bridge::MarkupView::AllMarkup;
     shown.after(&mut e, Command::SetMarkupView { view });
-    assert_eq!(
-        lines(&shown.nodes),
-        ["one [+Omar|new ][-Omar|two] three"]
-    );
+    assert_eq!(lines(&shown.nodes), ["one [+Omar|new ][-Omar|two] three"]);
     shown.after(&mut e, Command::AcceptAllRevisions);
     assert_eq!(lines(&shown.nodes), ["one new  three"]);
 }
@@ -173,7 +178,7 @@ fn a_comment_stands_behind_its_paragraph_and_the_text_names_it() {
     assert_eq!(places(&m.follow(&mut e)), ["0", "+1"]);
     assert_eq!(
         lines(&m.nodes),
-        ["one [#0|two] three", "comment-0: Sara: why", "four", "five"]
+        ["one [#1|two] three", "comment-1: Sara: why", "four", "five"]
     );
     /* Typing sends its own paragraph, and reads no other block. */
     ok(&mut e, select(top(1, 4), top(1, 4)));
@@ -185,7 +190,7 @@ fn a_comment_stands_behind_its_paragraph_and_the_text_names_it() {
     assert_eq!(places(&m.follow(&mut e)), ["0"]);
     assert_eq!(e.a11y_cache.as_ref().unwrap().read, 1);
     /* What is said in the thread. */
-    let (parent_id, text, author) = (0, "because".into(), "Omar".into());
+    let (parent_id, text, author) = (1, "because".into(), "Omar".into());
     let answer = Command::ReplyToComment {
         parent_id,
         text,
@@ -193,20 +198,20 @@ fn a_comment_stands_behind_its_paragraph_and_the_text_names_it() {
     };
     assert_eq!(places(&m.after(&mut e, answer)), ["1"]);
     let edit = Command::EditComment {
-        id: 0,
+        id: 1,
         text: "why so".into(),
     };
     assert_eq!(places(&m.after(&mut e, edit)), ["1"]);
-    let (id, resolved) = (0, true);
+    let (id, resolved) = (1, true);
     m.after(&mut e, Command::ResolveComment { id, resolved });
     assert_eq!(
         lines(&m.nodes)[..2],
         [
-            "xone [#0|two] three",
-            "comment-0: Sara: why so / Omar: because (resolved)"
+            "xone [#1|two] three",
+            "comment-1: Sara: why so / Omar: because (resolved)"
         ]
     );
-    let gone = m.after(&mut e, Command::DeleteComment { id: 0 });
+    let gone = m.after(&mut e, Command::DeleteComment { id: 1 });
     assert_eq!(places(&gone), ["0", "-1"]);
     m.after(&mut e, Command::Undo);
     m.after(&mut e, Command::Redo);
@@ -226,10 +231,10 @@ fn a_comment_over_paragraphs_follows_every_edit() {
         lines(&m.nodes),
         [
             "one",
-            "t[#0|wo]",
-            "comment-0: Sara: these",
-            "[#0|three]",
-            "[#0|fo]ur",
+            "t[#1|wo]",
+            "comment-1: Sara: these",
+            "[#1|three]",
+            "[#1|fo]ur",
             "five",
             "six"
         ]
@@ -281,12 +286,20 @@ fn in_a_cell_the_thread_is_told_in_the_cell() {
     m.follow(&mut e);
     assert_eq!(
         lines(&m.nodes),
-        ["before", "", "", "[#0|tea]", "comment-0: Sara: or coffee", "", "after"]
+        [
+            "before",
+            "",
+            "",
+            "[#1|tea]",
+            "comment-1: Sara: or coffee",
+            "",
+            "after"
+        ]
     );
     /* Its own region alone. */
-    let (id, resolved) = (0, true);
+    let (id, resolved) = (1, true);
     let patches = m.after(&mut e, Command::ResolveComment { id, resolved });
-    assert_eq!(places(&patches), ["1/comment-0"]);
+    assert_eq!(places(&patches), ["1/comment-1"]);
 }
 
 /// The comments and changes a file brings into the stories outside the body.
@@ -306,14 +319,22 @@ fn headers_notes_and_text_boxes_tell_theirs() {
         ("the [#8|cell]", 8),
         ("the [#3|e]nd", 3),
     ] {
-        let of = |line: &String| line.starts_with(&format!("{}:", thread(id).split(':').next().unwrap()));
+        let of = |line: &String| {
+            line.starts_with(&format!("{}:", thread(id).split(':').next().unwrap()))
+        };
         assert_eq!(told.iter().filter(|l| of(l)).count(), 1, "{id}: {told:#?}");
-        assert!(told.iter().any(|l| l.contains(marked)), "{marked}: {told:#?}");
+        assert!(
+            told.iter().any(|l| l.contains(marked)),
+            "{marked}: {told:#?}"
+        );
     }
     /* Number 2 answers number 1. */
     let answered = format!("{} / Reviewer: comment 2", thread(1));
     assert!(told.contains(&answered), "{told:#?}");
-    assert!(!told.iter().any(|l| l.starts_with("comment-2")), "{told:#?}");
+    assert!(
+        !told.iter().any(|l| l.starts_with("comment-2")),
+        "{told:#?}"
+    );
     /* A tracked change in the header. */
     let mut m = Mirror::of(&mut e);
     let enter = Command::EnterHeaderFooter {

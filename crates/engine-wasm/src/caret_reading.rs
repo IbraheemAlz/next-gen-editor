@@ -176,7 +176,8 @@ impl Saying {
 
     /// "blank", when nothing but spaces has been said since `said`.
     fn or_blank(&mut self, said: usize) {
-        let nothing = |p: &SpokenPart| matches!(p, SpokenPart::Text { text } if text.trim().is_empty());
+        let nothing =
+            |p: &SpokenPart| matches!(p, SpokenPart::Text { text } if text.trim().is_empty());
         if self.parts[said..].iter().all(nothing) {
             self.parts.truncate(said);
             self.words("blank");
@@ -373,7 +374,7 @@ impl<'d> Page<'d> {
         }
         Marks {
             link: p
-                .links()
+                .followed_links()
                 .iter()
                 .find(|l| l.start <= at && at < l.end)
                 .map(|l| l.start),
@@ -454,9 +455,14 @@ impl<'d> Page<'d> {
         let hidden = self.walk.hidden.visible_at(self.doc, s.path, p);
         let hides = |at: u32| hidden.hidden().iter().any(|(a, b)| *a <= at && at < *b);
         let objects = a11y_inline_marks(p, A11yScope::BODY, "", self.doc.charts.as_deref());
-        let kind_at = |at: u32| p.inline_objects.iter().find(|o| o.at == at).map(|o| &o.kind);
+        let kind_at = |at: u32| {
+            p.inline_objects
+                .iter()
+                .find(|o| o.at == at)
+                .map(|o| &o.kind)
+        };
         let mut edges = vec![lo, hi];
-        edges.extend(p.links().iter().flat_map(|l| [l.start, l.end]));
+        edges.extend(p.followed_links().iter().flat_map(|l| [l.start, l.end]));
         edges.extend(p.revisions.iter().flat_map(|r| [r.start, r.end]));
         edges.extend(hidden.hidden().iter().flat_map(|(a, b)| [*a, *b]));
         let whole = |at: u32| {
@@ -467,7 +473,11 @@ impl<'d> Page<'d> {
         edges.extend(p.inline_objects.iter().flat_map(|o| whole(o.at)));
         if self.body {
             let here = |at: &engine::LogicalPos| (at.path == *s.path).then_some(at.offset);
-            let ends = self.doc.comment_ranges.iter().flat_map(|r| [&r.start, &r.end]);
+            let ends = self
+                .doc
+                .comment_ranges
+                .iter()
+                .flat_map(|r| [&r.start, &r.end]);
             edges.extend(ends.filter_map(here));
         }
         edges.retain(|at| (lo..=hi).contains(at));
@@ -512,7 +522,12 @@ impl<'d> Page<'d> {
     }
 
     /// Read what lies between two places; `false`: too much of it.
-    fn between(&self, from: &engine::LogicalPos, to: &engine::LogicalPos, out: &mut Saying) -> bool {
+    fn between(
+        &self,
+        from: &engine::LogicalPos,
+        to: &engine::LogicalPos,
+        out: &mut Saying,
+    ) -> bool {
         let block = |p: &engine::LogicalPos| match p.path.steps.first() {
             Some(engine::PathStep::Block(i)) => *i as usize,
             _ => 0,
@@ -525,7 +540,10 @@ impl<'d> Page<'d> {
             return false;
         }
         let said = out.parts.len();
-        let bare = Page { bare: true, ..*self };
+        let bare = Page {
+            bare: true,
+            ..*self
+        };
         for (i, t) in targets.iter().enumerate() {
             /* Two paragraphs are two words. */
             if i > 0 && out.open {
@@ -735,9 +753,8 @@ impl Engine {
         out: &mut Saying,
     ) -> bool {
         let path = &caret.path;
-        let edge = |at_end: bool| {
-            stored(&self.settled_pos(&story_edge_pos(page.doc, at_end))) == *caret
-        };
+        let edge =
+            |at_end: bool| stored(&self.settled_pos(&story_edge_pos(page.doc, at_end))) == *caret;
         let of_story = |end: bool| match (page.body, end) {
             (true, false) => "start of the document",
             (true, true) => "end of the document",
@@ -829,7 +846,11 @@ impl Engine {
             None => out.words("selected"),
         };
         let mut say = |from: &engine::LogicalPos, to: &engine::LogicalPos, how: &str| {
-            let (from, to) = if comes_before(to, from) { (to, from) } else { (from, to) };
+            let (from, to) = if comes_before(to, from) {
+                (to, from)
+            } else {
+                (from, to)
+            };
             let said = out.parts.len();
             if page.between(from, to, out) {
                 if out.parts.len() > said {
@@ -904,14 +925,16 @@ impl Engine {
         }
         let stays = |at: &engine::LogicalPos| len(text, &at.path) == len(doc, &at.path);
         let marked = self.tracking_changes && stays(&from) && stays(&to);
-        out.words(if marked { "marked as deleted" } else { "deleted" });
+        out.words(if marked {
+            "marked as deleted"
+        } else {
+            "deleted"
+        });
     }
 }
 
 fn cmp_places(a: &engine::LogicalPos, b: &engine::LogicalPos) -> std::cmp::Ordering {
-    a.path
-        .cmp_doc_order(&b.path)
-        .then(a.offset.cmp(&b.offset))
+    a.path.cmp_doc_order(&b.path).then(a.offset.cmp(&b.offset))
 }
 
 fn comes_before(a: &engine::LogicalPos, b: &engine::LogicalPos) -> bool {
