@@ -292,6 +292,37 @@ test('a style gets another base, name and follower, and goes again', async ({ pa
     await expect(page.getByRole('menuitem', { name: 'Delete Heading 1' })).toHaveCount(0);
 });
 
+/* Issue #1377 - nobody opens the menu, and typing asks for no list. */
+test('the box names a style as Undo and Redo leave it', async ({ page }) => {
+    await openThroughFileMenu(page, BOOK);
+    await expect(mirror(page)).toContainText('The first chapter');
+    await editStyle(page, 'Chapter', (dialog) =>
+        dialog.getByLabel('Display name', { exact: true }).fill('Part'),
+    );
+    const trigger = page.locator('.nge-styles__trigger');
+    await expect(trigger).toContainText('Part');
+    await page.keyboard.press('Control+z');
+    await expect(trigger).toContainText('Chapter');
+    await page.keyboard.press('Control+y');
+    await expect(trigger).toContainText('Part');
+
+    await page.evaluate(() => {
+        const asked: string[] = ((window as any).__asked = []);
+        const client = (window as any).__engineClient;
+        const { dispatch } = client;
+        client.dispatch = (cmd: { type: string }, ...rest: unknown[]) => {
+            asked.push(cmd.type);
+            return dispatch.call(client, cmd, ...rest);
+        };
+    });
+    await page.keyboard.type('New ');
+    await expect(mirror(page)).toContainText('New ');
+    await settle(page);
+    const asked: string[] = await page.evaluate(() => (window as any).__asked);
+    expect(asked).toContain('INSERT_TEXT');
+    expect(asked).not.toContain('GET_STYLE_GALLERY');
+});
+
 /* Issue #1349 - the style has it at once, as text from the ribbon does; the bar
  * under the ribbon names it. */
 test('a style takes a font whose file does not come', async ({ page }) => {
