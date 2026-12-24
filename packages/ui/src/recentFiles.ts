@@ -11,7 +11,7 @@ import { createSignal, type Accessor } from 'solid-js';
 import type { DiskFile } from './saveFlow';
 
 /** What this needs of the browser's `FileSystemFileHandle`. */
-export type RecentHandle = DiskFile & {
+export type RecentHandle = Omit<DiskFile, 'getFile'> & {
     getFile(): Promise<File>;
     isSameEntry?(other: RecentHandle): Promise<boolean>;
     queryPermission?(wanted: { mode: 'read' }): Promise<PermissionState>;

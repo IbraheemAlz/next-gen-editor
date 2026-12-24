@@ -91,9 +91,8 @@ fn state(
 
 fn stroke() -> bridge::BridgeBorderStroke {
     bridge::BridgeBorderStroke {
-        style: bridge::BridgeBorderStyle::Single,
         size_eighth_pt: 8,
-        color: None,
+        ..Default::default()
     }
 }
 
@@ -175,10 +174,10 @@ fn commands(block: u32) -> Vec<(&'static str, Command)> {
                 range: Some(range(block)),
                 borders: bridge::BridgeCellBorders {
                     top: Some(stroke()),
-                    left: None,
                     bottom: Some(stroke()),
-                    right: None,
+                    ..Default::default()
                 },
+                edges: None,
             },
         ),
         (

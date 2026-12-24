@@ -330,8 +330,8 @@ test('#682 / #685 Settings menu: haspopup, menu semantics, disabled items skippe
     await expect(menu).toBeVisible();
     await expect(menu).toHaveAttribute('role', 'menu');
 
-    /* What is chosen takes the focus: the language. With the Canvas2D renderer
-       the "Switch to Canvas2D" item is disabled and is never a stop. */
+    /* The language in force has the focus. With the Canvas2D renderer the
+       "Switch to Canvas2D" item is disabled and is never a stop. */
     const english = page.getByRole('menuitemradio', { name: 'English' });
     await expect(english, await focusedName(page)).toBeFocused();
     await page.keyboard.press('Home');

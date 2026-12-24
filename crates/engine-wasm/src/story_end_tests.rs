@@ -68,7 +68,8 @@ fn table(merged: bool) -> engine::Block {
                 cells: vec![cell("a1", None), r1],
                 ..Default::default()
             },
-        ],
+        ]
+        .into(),
         dirty: true,
         ..Default::default()
     })

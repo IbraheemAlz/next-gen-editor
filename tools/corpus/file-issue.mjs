@@ -30,12 +30,16 @@
  *      fix didn't stick (or the bucketing is over-eager) — never silently
  *      re-close it here.
  *
+ * Exit code: 1 without a summary, or with one of a run that read no document
+ * (issue #699): a harness that died must not read like a night without findings.
+ *
  * Usage:
  *   node file-issue.mjs --json /path/to/summary.json [--repo owner/name] [--dry-run]
  */
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { annotate } from '../lib/ci-report.mjs';
 
 const argv = process.argv.slice(2);
 const argValue = (flag, fallback) => {
@@ -156,8 +160,23 @@ function fileOrUpdate(bucket) {
     }
 }
 
+/** The summary of the run, or why there is none to go by. */
+function readSummary() {
+    try {
+        const summary = JSON.parse(readFileSync(SUMMARY_PATH, 'utf8'));
+        if (summary?.total_documents > 0) return { summary };
+        return { broken: 'the run read no document' };
+    } catch (e) {
+        return { broken: `no summary: ${e.message}` };
+    }
+}
+
 function main() {
-    const summary = JSON.parse(readFileSync(SUMMARY_PATH, 'utf8'));
+    const { summary, broken } = readSummary();
+    if (broken) {
+        annotate('error', 'Corpus harness broken', `${broken}. Nothing is known about this run.`);
+        process.exit(1);
+    }
     const buckets = (summary.failure_buckets || []).filter((b) => AUTO_FILE_OUTCOMES.has(b.outcome));
     console.log(`[file-issue] ${buckets.length} panic/crash signature(s) to triage (of ${summary.failure_buckets?.length ?? 0} total buckets)`);
     for (const bucket of buckets) {

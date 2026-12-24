@@ -56,7 +56,7 @@ paths:
 
 ## DOM / input
 - Single hidden `<textarea id="input">` overlays canvas at `opacity: 0.01` (NOT `0` — Safari skips events on opacity:0), `pointer-events: auto`.
-- `beforeinput` listener handles `insertText`. Other `inputType`s (delete, paragraph) wired in Phase 4.
+- `beforeinput`: `ts/src/input/input-types.ts` says what each `inputType` becomes.
 - **A Ctrl shortcut asks `shortcutChord(e)` (`@nge/core` `keyChord.ts`), never `e.ctrlKey` alone (issue #678).** Windows delivers AltGr as Ctrl+Alt, so AltGr+Z (`ż`) undid instead of typing. `'ctrl'` = Ctrl / Cmd without Alt, `'ctrl-alt'` = a real Ctrl+Alt chord (never the same command as `'ctrl'`), `'none'` = everything else, AltGr characters included. WHICH key it is answers `shortcutCode(e)` (issue #971), never `e.code` or `e.key` compared with a letter: the Latin letter the press types (German Ctrl+Z is `code: 'KeyY'`), else the physical key (an Arabic layout types no Latin letter). The document's Ctrl shortcuts are the table in `ts/src/input/edit-shortcuts.ts`. e2e: `altgr-typing.spec.ts`.
 - **F1 lists every key, from `packages/ui/src/keyList.ts` (issue #1187).** A new key needs its row there (one of `formatShortcuts.ts` its group and words: tsc asks for them), else a test fails: `ts/src/key-list.test.ts` compares the list with the handlers press by press, both ways, and `ts/e2e/key-list.spec.ts` presses every listed key and every F key in the page.
 - Test mode (`?test=<case>`): hide chrome (`status.style.display = 'none'`).

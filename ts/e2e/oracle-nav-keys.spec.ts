@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, settle } from './helpers/editor';
+import { toldSelection, watchSelection } from './helpers/selection';
 
 /* Epic #733 — the Word-for-the-web oracle rows where Word for the web AND
  * Google Docs agree and ours differed, through the REAL shell: keys go to
@@ -46,22 +47,10 @@ interface Sel {
 const dispatch = (page: Page, cmd: unknown): Promise<any> =>
     page.evaluate((c) => (window as any).__dispatch(c), cmd);
 
-/** Record every SELECTION_CHANGED the client fans out (setup). */
-async function recordSelection(page: Page): Promise<void> {
-    await page.evaluate(() => {
-        const w = window as any;
-        if (w.__oracleSelLog) return;
-        w.__oracleSelLog = true;
-        w.__engineClient.subscribe((e: any) => {
-            if (e.type === 'SELECTION_CHANGED') w.__oracleSel = e;
-        });
-    });
-}
-
 /** The engine's selection after every command already posted. */
 async function sel(page: Page): Promise<Sel> {
     await settle(page);
-    return page.evaluate(() => (window as any).__oracleSel as Sel);
+    return toldSelection<Sel>(page);
 }
 
 /** The block index + offset of the selection's caret end. */
@@ -76,7 +65,7 @@ async function openText(page: Page, text: string): Promise<void> {
         name: 'oracle.txt',
     });
     expect(evt.type).toBe('DOCUMENT_LOADED');
-    await recordSelection(page);
+    await watchSelection(page);
     await settle(page);
 }
 

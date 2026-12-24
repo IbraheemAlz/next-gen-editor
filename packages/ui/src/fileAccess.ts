@@ -41,7 +41,7 @@ export interface PickedFile {
     readonly onDisk?: DiskFile;
 }
 
-type FileHandle = DiskFile & { readonly kind?: string; getFile(): Promise<File> };
+type FileHandle = { readonly kind?: string; getFile(): Promise<File> } & DiskFile;
 
 interface BoxOptions {
     types: { description: string; accept: Record<string, readonly string[]> }[];
@@ -50,7 +50,11 @@ interface BoxOptions {
 export interface BoxHost {
     showOpenFilePicker?(options: BoxOptions & { multiple: false }): Promise<FileHandle[]>;
     showSaveFilePicker?(
-        options: BoxOptions & { suggestedName: string; excludeAcceptAllOption: true },
+        options: BoxOptions & {
+            suggestedName: string;
+            excludeAcceptAllOption: true;
+            startIn?: DiskFile;
+        },
     ): Promise<DiskFile>;
 }
 
@@ -59,7 +63,8 @@ export interface BoxHost {
  *  page may not show them. */
 export interface FileBoxes {
     askFile?: () => Promise<PickedFile>;
-    askPlace?: (suggestedName: string) => Promise<DiskFile>;
+    /** Opens in the folder of `beside`, else where the last box was. */
+    askPlace?: (suggestedName: string, beside?: DiskFile) => Promise<DiskFile>;
 }
 
 export function fileBoxes(host: BoxHost): FileBoxes {
@@ -75,11 +80,12 @@ export function fileBoxes(host: BoxHost): FileBoxes {
     }
     if (typeof host.showSaveFilePicker === 'function') {
         /* Without "All files" the browser adds the extension to a typed name. */
-        boxes.askPlace = (suggestedName) =>
+        boxes.askPlace = (suggestedName, beside) =>
             host.showSaveFilePicker!({
                 suggestedName,
                 types: [{ description: t('Word document'), accept: { [WORD_MIME]: ['.docx'] } }],
                 excludeAcceptAllOption: true,
+                ...(beside === undefined ? {} : { startIn: beside }),
             });
     }
     return boxes;

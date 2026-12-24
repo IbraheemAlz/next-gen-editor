@@ -4,6 +4,9 @@
 //! `LineBox` → `VisualRun` → `PositionedGlyph` — with parent-relative origins.
 //! `layout_paragraph` owns all geometry; the renderer is a pure tree walk.
 
+/* The model of a table asks for it, see `engine`. */
+#![recursion_limit = "256"]
+
 mod bar_tabs;
 pub mod border_paint;
 pub mod boxes;
@@ -50,6 +53,7 @@ mod picture_line_tests;
 mod probe;
 #[cfg(test)]
 mod probe_tests;
+mod row_cells;
 pub mod shape;
 pub mod shape_geometry;
 #[cfg(test)]
@@ -85,7 +89,7 @@ pub use cell_diagonal::CellDiagonal;
 pub use check_box::{CheckBoxShape, CheckMark, check_mark, without_drawn_boxes};
 pub use column_flow::{ColumnReflow, refit_fragment};
 pub use drawing::{
-    DrawingBox, DrawingImage, DrawingItem, DrawingText, FramedPicture, InlinePicture,
+    DrawingBox, DrawingImage, DrawingItem, DrawingText, FramedPicture, InlinePicture, LiveDrawing,
 };
 pub use engine::{ColumnBand, ColumnLayout};
 pub use floats::{resolve_page_floats, story_frame_page};
@@ -110,10 +114,12 @@ pub use paragraph::{
     wrap_band_cap,
 };
 pub use pattern::{MAX_PATTERN_TILES, PatternBudget, pattern_tile_bound};
-pub use table_bidi::mirror_bidi_visual;
+pub use row_cells::{Reach, RowCells, RowFacts};
+pub use table_bidi::{mirror_bidi_visual, mirror_rows};
 pub use table_border::{border_room, cell_inset, close_last_row, table_border_pieces};
 pub use table_merge::{align_cells, fit_merged_cells, recompute_vmerge_spans};
 pub use table_place::{place_table, resolve_table_placement};
+pub use table_split::restack_rows;
 pub use vector::{
     GradientStop, LineCap, LineJoin, PathItem, PathSeg, Transform, VectorPaint, VectorPath,
     VectorStroke,

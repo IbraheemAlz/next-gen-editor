@@ -17,22 +17,23 @@
 //! `Title` 28 pt, condensed by 0.5 pt; `Subtitle` 14 pt `#595959`; and, read
 //! off a file it saved (issue #1016, 2026-12-24), `No Spacing`, `List
 //! Paragraph`, `Quote` and `Intense Quote` (the desktop program's template
-//! gives the last one two rules and `No Spacing` single lines). The theme fonts and the
-//! theme-colour bindings of Word's definitions are not reproduced (an
-//! engine-authored document has no theme): the headings take the body
-//! font. A style the table already defines is never touched. Each comes
+//! gives the last one two rules and `No Spacing` single lines). Their colours
+//! are places of the theme, and headings and titles name its heading fonts
+//! (issue #795); a document without a theme gets Office's colours and keeps the
+//! body font ([`settle`]). A style the table already defines is never touched. Each comes
 //! with its linked character half (`Heading1Char`, issue #801,
 //! [`crate::char_styles`]).
 
 use crate::{
-    Alignment, DocumentTree, Indent, LineHeight, ParaProperties, Paragraph, ParagraphStyle,
-    SpanStyle, StyleCascade, TabKind, TabLeader, TabStop,
+    Alignment, DocumentTheme, DocumentTree, FontBinding, Indent, LineHeight, ParaProperties,
+    Paragraph, ParagraphStyle, RunFontBindings, SpanStyle, StyleCascade, TabKind, TabLeader,
+    TabStop, ThemeColorRef,
 };
 
 /// Word's built-in paragraph-style ids a style menu offers before a
 /// document defines them. [`builtin_paragraph_style`] also knows the ones
 /// only a command of their own brings in (`Caption`, `TableofFigures`,
-/// `Header`, `Footer`, `FootnoteText`, `EndnoteText`).
+/// `TOC1`–`TOC9`, `Header`, `Footer`, `FootnoteText`, `EndnoteText`).
 pub const BUILTIN_PARAGRAPH_STYLES: [&str; 16] = [
     "Normal",
     "NoSpacing",
@@ -56,20 +57,101 @@ pub const BUILTIN_PARAGRAPH_STYLES: [&str; 16] = [
 /// ([`DocumentTree::toggle_list_on_range_joining`]).
 pub const LIST_PARAGRAPH: &str = "ListParagraph";
 
-const ACCENT: [u8; 4] = [0x0F, 0x47, 0x61, 0xFF];
-const GREY_MID: [u8; 4] = [0x59, 0x59, 0x59, 0xFF];
-const GREY_DARK: [u8; 4] = [0x27, 0x27, 0x27, 0xFF];
-const GREY_QUOTE: [u8; 4] = [0x40, 0x40, 0x40, 0xFF];
-const TEXT_2: [u8; 4] = [0x0E, 0x28, 0x41, 0xFF];
+/// A colour of Word's definitions: a place of the theme (`w:themeColor`, with
+/// its tint or shade), and what it is in Office's own theme.
+#[derive(Clone, Copy)]
+pub(crate) struct Tone {
+    slot: &'static str,
+    tint: Option<&'static str>,
+    shade: Option<&'static str>,
+    office: [u8; 3],
+}
 
-fn run(size_pt: Option<f32>, color: Option<[u8; 4]>, italic: bool) -> SpanStyle {
+impl Tone {
+    const fn grey(tint: &'static str, level: u8) -> Self {
+        Self {
+            slot: "text1",
+            tint: Some(tint),
+            shade: None,
+            office: [level; 3],
+        }
+    }
+
+    /// `run` in this colour.
+    pub(crate) fn on(self, run: SpanStyle) -> SpanStyle {
+        let [r, g, b] = self.office;
+        SpanStyle {
+            color: Some([r, g, b, 0xFF]),
+            color_theme: Some(Box::new(ThemeColorRef {
+                color: self.slot.into(),
+                tint: self.tint.map(Into::into),
+                shade: self.shade.map(Into::into),
+            })),
+            ..run
+        }
+    }
+}
+
+pub(crate) const ACCENT: Tone = Tone {
+    slot: "accent1",
+    tint: None,
+    shade: Some("BF"),
+    office: [0x0F, 0x47, 0x61],
+};
+const GREY_MID: Tone = Tone::grey("A6", 0x59);
+const GREY_DARK: Tone = Tone::grey("D8", 0x27);
+pub(crate) const GREY_QUOTE: Tone = Tone::grey("BF", 0x40);
+pub(crate) const GREY_REFERENCE: Tone = Tone::grey("A5", 0x5A);
+const TEXT_2: Tone = Tone {
+    slot: "text2",
+    tint: None,
+    shade: None,
+    office: [0x0E, 0x28, 0x41],
+};
+
+/// `run` in the theme's heading fonts. Word gives the `latin` one to the title
+/// and the first two headings only (measured in Word for the web, 2026-12-24):
+/// from the third heading on, Latin text stays in the body font.
+fn in_heading_fonts(run: SpanStyle, latin: bool) -> SpanStyle {
+    let bound = |font: &str| Some(FontBinding::Theme(font.into()));
+    let latin = || latin.then(|| "majorHAnsi".to_owned());
     SpanStyle {
+        font_theme: latin(),
+        font_bindings: Some(Box::new(RunFontBindings {
+            ascii: latin().map(FontBinding::Theme),
+            h_ansi: latin().map(FontBinding::Theme),
+            east_asia: bound("majorEastAsia"),
+            cs: bound("majorBidi"),
+        })),
+        ..run
+    }
+}
+
+/// What the run formatting of one of Word's definitions says in a document
+/// with `theme` (issue #795): beside each reference the colour that theme
+/// gives, for a reader without theme support. A document without a theme has
+/// nothing to refer to: Office's colours, and no fonts. (A link's colour stays
+/// a reference, #846.)
+pub(crate) fn settle(run: &mut SpanStyle, theme: Option<&DocumentTheme>) {
+    run.color = run.resolve_color(theme);
+    if theme.is_none() {
+        run.font_bindings = None;
+        run.font_theme = None;
+        run.color_theme = run.color_theme.take().filter(|c| c.color == "hyperlink");
+    }
+}
+
+fn run(size_pt: Option<f32>, tone: Option<Tone>, italic: bool) -> SpanStyle {
+    let plain = SpanStyle {
         font_size: size_pt,
         font_size_cs: size_pt,
-        color,
         italic: italic.then_some(true),
         italic_cs: italic.then_some(true),
         ..Default::default()
+    };
+    match tone {
+        Some(tone) => tone.on(plain),
+        None => plain,
     }
 }
 
@@ -100,6 +182,12 @@ fn quoted(before_twips: i32, after_twips: Option<i32>, side_twips: i32) -> ParaP
     p
 }
 
+/// The level a contents style (`TOC1`–`TOC9`) is for.
+fn toc_level(id: &str) -> Option<u8> {
+    let level = id.strip_prefix("TOC")?.parse::<u8>().ok()?;
+    (1..=9).contains(&level).then_some(level)
+}
+
 /// Word's built-in definition of the paragraph style `id`, based on and
 /// followed by the default paragraph style `normal` (`None` for an id
 /// Word has no built-in for). `Normal` itself formats nothing (the
@@ -126,7 +214,7 @@ pub fn builtin_paragraph_style(id: &str, normal: &str) -> Option<ParagraphStyle>
                 outline_level: Some(level - 1),
                 ..spaced(before, after)
             },
-            run(size, Some(color), italic),
+            in_heading_fonts(run(size, Some(color), italic), level <= 2),
         )
     };
     let (name, para, run) = match id {
@@ -174,13 +262,14 @@ pub fn builtin_paragraph_style(id: &str, normal: &str) -> Option<ParagraphStyle>
                     spacing_twips: Some(-10),
                     ..Default::default()
                 },
-                ..run(Some(28.0), None, false)
+                ..in_heading_fonts(run(Some(28.0), None, false), true)
             },
         ),
         "Subtitle" => (
             "Subtitle".to_owned(),
-            spaced(0, 160),
-            run(Some(14.0), Some(GREY_MID), false),
+            /* No gaps of its own: the document's defaults decide. */
+            ParaProperties::default(),
+            in_heading_fonts(run(Some(14.0), Some(GREY_MID), false), false),
         ),
         /* Issue #866 — what Insert Caption and a table of figures use. */
         "Caption" => (
@@ -194,6 +283,13 @@ pub fn builtin_paragraph_style(id: &str, normal: &str) -> Option<ParagraphStyle>
         "TableofFigures" => (
             "table of figures".to_owned(),
             spaced(0, 0),
+            SpanStyle::default(),
+        ),
+        /* Issue #146 — the entries of a table of contents. How far a level
+        steps in, [`DocumentTree::with_style_for`] knows. */
+        _ if toc_level(id).is_some() => (
+            format!("toc {}", toc_level(id).unwrap_or(1)),
+            spaced(0, 100),
             SpanStyle::default(),
         ),
         /* Issue #1050 — what Insert Page Numbers uses: a tab stop in the
@@ -269,50 +365,54 @@ impl DocumentTree {
         (doc, paragraph)
     }
 
+    /// Word's definition of the paragraph style `id` as THIS document gets it
+    /// ([`builtin_paragraph_style`], [`settle`]).
+    pub(crate) fn builtin_style(&self, id: &str, normal: &str) -> Option<ParagraphStyle> {
+        let mut def = builtin_paragraph_style(id, normal)?;
+        settle(&mut def.run, self.theme.as_deref());
+        Some(def)
+    }
+
+    /// The style of this document that the id `id` (a built-in's: `Heading1`,
+    /// `Normal`) names: `id` itself, when the table defines it, else the
+    /// style carrying Word's built-in NAME for it — Word stores built-in
+    /// names in English whatever the UI language, under a localized id
+    /// (`heading 1` as `berschrift1`), and a document's default paragraph
+    /// style answers to `Normal` whatever it is called.
+    pub(crate) fn style_answering_to(&self, id: &str) -> Option<&str> {
+        if let Some((own, _)) = self.styles.get_key_value(id) {
+            return Some(own);
+        }
+        let name = builtin_paragraph_style(id, "Normal")?.name;
+        let named = self.styles.values();
+        let named = named.filter(|s| s.name.eq_ignore_ascii_case(&name));
+        if let Some(found) = named.map(|s| s.id.as_str()).min() {
+            return Some(found);
+        }
+        let default = StyleCascade::new(&self.styles).default_style();
+        default.filter(|_| id == "Normal").map(|s| s.id.as_str())
+    }
+
     /// Issue #785 — the paragraph style the built-in id `id` (what the
-    /// style menu and the heading shortcuts send: `Heading1`, `Normal`)
-    /// names in THIS document, with the tree that defines it:
-    ///
-    /// 1. `id` itself, when the table defines it;
-    /// 2. else the style carrying Word's built-in NAME for it — Word stores
-    ///    built-in names in English whatever the UI language, under a
-    ///    localized id (`heading 1` as `berschrift1`), and a document's
-    ///    default paragraph style answers to `Normal`;
-    /// 3. else Word's built-in definition, materialized (module docs),
-    ///    based on and followed by the document's default paragraph style
-    ///    (`Normal`, `a`, `Standard`, …) — or a built-in `Normal`, which
-    ///    becomes the default, when the table has none.
+    /// style menu and the heading shortcuts send) names in THIS document,
+    /// with the tree that defines it: [`Self::style_answering_to`] it, else
+    /// Word's built-in definition, materialized (module docs), based on and
+    /// followed by the document's default paragraph style (`Normal`, `a`,
+    /// `Standard`, …) — or a built-in `Normal`, which becomes the default,
+    /// when the table has none.
     ///
     /// An id Word has no built-in for comes back unchanged (and stays
     /// unknown to the table).
     pub fn with_style_for(&self, id: &str) -> (Self, String) {
-        if self.styles.contains_key(id) {
-            return (self.clone(), id.to_owned());
+        if let Some(own) = self.style_answering_to(id) {
+            return (self.clone(), own.to_owned());
         }
         let cascade = StyleCascade::new(&self.styles);
         let existing_default = cascade.default_style().map(|s| s.id.clone());
         let normal = existing_default.clone().unwrap_or_else(|| "Normal".into());
-        let Some(def) = builtin_paragraph_style(id, &normal) else {
+        let Some(mut def) = self.builtin_style(id, &normal) else {
             return (self.clone(), id.to_owned());
         };
-        let named = |name: &str| {
-            let mut ids: Vec<&String> = self
-                .styles
-                .values()
-                .filter(|s| s.name.eq_ignore_ascii_case(name))
-                .map(|s| &s.id)
-                .collect();
-            crate::sort::natural(&mut ids);
-            ids.first().map(|s| (*s).clone())
-        };
-        if let Some(found) = named(&def.name) {
-            return (self.clone(), found);
-        }
-        if id == "Normal"
-            && let Some(default) = existing_default
-        {
-            return (self.clone(), default);
-        }
         let mut out = self.clone();
         /* No default and no `Normal`: the built-in `Normal` (formatting
         nothing, so no paragraph moves) becomes the default. A `Normal` the
@@ -324,6 +424,13 @@ impl DocumentTree {
             out.styles.insert(normal.clone(), normal_def);
         }
         if id != normal {
+            /* A level of a table of contents steps in by the size of the
+            body text: 220 twips at 11 pt, 240 at 12. */
+            if let Some(level) = toc_level(id) {
+                let body = out.resolve_text_style(Some(&normal), None).font_size;
+                let step = body.unwrap_or(crate::word_defaults::NEW_SIZE_PT) * 20.0;
+                def.para.indent.start_twips = i32::from(level - 1) * step.round() as i32;
+            }
             out.styles.insert(id.into(), def);
             /* Issue #801 — Word defines a heading, the title, the subtitle
             and the quotes as LINKED styles: applied to a few words they act

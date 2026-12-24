@@ -478,7 +478,8 @@ fn a_story_counts_through_its_cells_and_a_text_box_on_its_own() {
             rows: vec![TableRow {
                 cells,
                 ..TableRow::default()
-            }],
+            }]
+            .into(),
             ..Table::default()
         })
     };

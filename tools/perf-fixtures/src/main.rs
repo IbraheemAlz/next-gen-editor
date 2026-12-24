@@ -164,7 +164,8 @@ fn tower_level(tag: usize, level: usize, inner: Option<Table>) -> Table {
                 cells: vec![prose(2), prose(3)],
                 ..Default::default()
             },
-        ],
+        ]
+        .into(),
         dirty: true,
         ..Default::default()
     }

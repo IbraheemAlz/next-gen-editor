@@ -8,13 +8,15 @@
  * geometry yet (fresh, empty document).
  *
  * **Layout sync (Sprint 15).** The ruler row spans the full shell
- * width, but the strip is absolutely pinned to the *measured* bounds
- * of the real `.editor-page` card (`measurePage()` + a ResizeObserver
- * / scroll listener). That inherits the viewport's centering,
- * scrollbar gutter, and live horizontal scroll, so the 0-mark always
- * sits over the paper's leading edge — like Word / Google Docs. Every
- * `getBoundingClientRect` runs after `onMount` behind a null guard, so
- * the component never measures an unmounted node.
+ * width, but the strip, as wide as the paper of the caret's section,
+ * is centred on the *measured* middle of the page cards
+ * (`measurePage()` + a ResizeObserver / scroll listener): the cards are
+ * centred on each other, so it stands over a page of any paper (issue
+ * #1140). That inherits the viewport's centering, scrollbar gutter, and
+ * live horizontal scroll, so the 0-mark always sits over the paper's
+ * leading edge — like Word / Google Docs. Every `getBoundingClientRect`
+ * runs after `onMount` behind a null guard, so the component never
+ * measures an unmounted node.
  *
  * **Indent read-back (Sprint 15).** The active paragraph's `<w:ind>`
  * rides on `SELECTION_CHANGED` as `state.paragraphIndent()`. The
@@ -59,6 +61,7 @@ import {
 } from '@nge/core';
 import { focusEditorInput } from './focus';
 import { interfaceLanguage, t } from './language';
+import { isEvenPage, textLeftOn } from './pageSide';
 import { protectionGate } from './protectionGate';
 import './Ruler.css';
 
@@ -191,14 +194,14 @@ export const Ruler: Component<RulerProps> = (props) => {
      * component never measures an unmounted node (failure #2). */
     let rulerEl: HTMLDivElement | undefined;
 
-    /* Sprint 15 (#13) — measured position of the real `.editor-page` card,
-     * expressed in CSS px RELATIVE TO the ruler root. The strip is pinned
-     * to this so the 0-mark sits exactly over the paper's left edge,
-     * inheriting the viewport's centering, scrollbar gutter, and live
-     * horizontal scroll for free (failure #1 — alignment). `null` until
-     * the first measurement lands; the strip then falls back to the
-     * left edge for the single boot frame. */
-    const [pageLeftPx, setPageLeftPx] = createSignal<number | null>(null);
+    /* Sprint 15 (#13) — measured middle of the page cards, expressed in
+     * CSS px RELATIVE TO the ruler root. The strip is centred on this so
+     * the 0-mark sits exactly over the paper's left edge, inheriting the
+     * viewport's centering, scrollbar gutter, and live horizontal scroll
+     * for free (failure #1 — alignment). `null` until the first
+     * measurement lands; the strip then falls back to the left edge for
+     * the single boot frame. */
+    const [pagesMiddlePx, setPagesMiddlePx] = createSignal<number | null>(null);
 
     /* Re-measure the paper relative to the ruler. Guarded end-to-end:
      * bails if either node is missing (pre-mount, crash remount) or the
@@ -212,7 +215,7 @@ export const Ruler: Component<RulerProps> = (props) => {
         const pageRect = page.getBoundingClientRect();
         if (pageRect.width <= 0) return;
         const rulerRect = rulerEl.getBoundingClientRect();
-        setPageLeftPx(pageRect.left - rulerRect.left);
+        setPagesMiddlePx(pageRect.left + pageRect.width / 2 - rulerRect.left);
     };
 
     /* Wire the measurement to every input that can move the paper:
@@ -239,11 +242,13 @@ export const Ruler: Component<RulerProps> = (props) => {
             const ro = new ResizeObserver(() => measurePage());
             if (rulerEl) ro.observe(rulerEl);
             if (viewport) ro.observe(viewport);
-            /* Issue #280 — the page card itself resizes with the zoom. */
+            /* Issue #280 — the page card itself resizes with the zoom.
+             * Issue #1140 — and a wider page moves the others. */
             const page0 = document.querySelector<HTMLElement>(
                 '.editor-page[data-page-index="0"]',
             );
             if (page0) ro.observe(page0);
+            if (page0?.parentElement) ro.observe(page0.parentElement);
             onCleanup(() => ro.disconnect());
         }
 
@@ -268,6 +273,16 @@ export const Ruler: Component<RulerProps> = (props) => {
     });
 
     const geom = () => state.sectionGeometry();
+    /* Issue #611 — the number of the document's first page. Only the caret's
+     * section is reported; a document opens with the caret in the first one. */
+    const firstNumber = createMemo<number>((known) => {
+        const g = geom();
+        return g?.section_index === 0 ? (g.page_number_start ?? 1) : known;
+    }, 1);
+    const onEvenSide = createMemo(
+        () =>
+            geom()?.mirror_margins === true && isEvenPage(state.caretPage() ?? 1, firstNumber()),
+    );
     const isRtl = () => state.paragraphDirection() === 'Rtl';
     /* Story editing v2 (#72) lifted the engine's story-mode gate for
      * `Command::SetParagraphIndent` / `Command::SetTabStops`. */
@@ -311,7 +326,8 @@ export const Ruler: Component<RulerProps> = (props) => {
      * asymmetric. */
     const physLeftMarginPt = () => {
         const g = geom();
-        return g?.text_left_pt ?? g?.margin_left_pt ?? A4_FALLBACK.margin_left_pt;
+        const left = g?.text_left_pt ?? g?.margin_left_pt ?? A4_FALLBACK.margin_left_pt;
+        return textLeftOn(onEvenSide(), totalWidthPt(), left, contentWidthPt());
     };
     const physRightMarginPt = () => totalWidthPt() - physLeftMarginPt() - contentWidthPt();
 
@@ -569,6 +585,11 @@ export const Ruler: Component<RulerProps> = (props) => {
     /* ---- ruler geometry / ticks ------------------------------------ */
 
     const totalPx = () => ptToPx(totalWidthPt());
+    /** The strip's left edge, over that of the caret's page. */
+    const stripLeftPx = () => {
+        const middle = pagesMiddlePx();
+        return middle === null ? 0 : middle - totalPx() / 2;
+    };
 
     const ticks = createMemo(() => {
         const tot = totalWidthPt();
@@ -645,10 +666,7 @@ export const Ruler: Component<RulerProps> = (props) => {
                 class="nge-ruler__strip"
                 style={{
                     width: `${totalPx()}px`,
-                    /* Pin the strip's left edge to the measured paper card
-                     * so the 0-mark sits over the page's left edge. Falls
-                     * back to 0 for the single pre-measurement boot frame. */
-                    left: `${pageLeftPx() ?? 0}px`,
+                    left: `${stripLeftPx()}px`,
                 }}
                 onPointerDown={onStripPointerDown}
                 onPointerUp={restoreFocus}

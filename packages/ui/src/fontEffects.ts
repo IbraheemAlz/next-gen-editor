@@ -16,13 +16,15 @@ export interface Offset {
     by: number;
 }
 
+/** `undefined` is a field the dialog leaves as it is ("Edit style"). */
 export interface EffectsDraft {
-    /** `mixed`: the selection holds hidden and visible text. */
+    /** `mixed`: the selection holds hidden and visible text, or the field is
+     *  left as it is. */
     hidden: boolean | 'mixed';
     /** Percent. */
-    scale: number;
-    spacing: Offset;
-    position: Offset;
+    scale: number | undefined;
+    spacing: Offset | undefined;
+    position: Offset | undefined;
 }
 
 /** What Word offers first when a distance is switched on (points). */
@@ -42,7 +44,8 @@ const offsetOf = (pt: number): Offset => ({
     by: Math.abs(round(pt)),
 });
 
-const signed = (o: Offset): number => {
+const signed = (o: Offset | undefined): number | undefined => {
+    if (!o) return undefined;
     if (o.way === 'normal' || o.by === 0) return 0;
     return o.way === 'more' ? o.by : -o.by;
 };
@@ -52,6 +55,14 @@ export const NO_EFFECTS: EffectsDraft = {
     scale: 100,
     spacing: { way: 'normal', by: 0 },
     position: { way: 'normal', by: 0 },
+};
+
+/** What "Edit style" opens with: every field is left as it is. */
+export const UNTOUCHED_EFFECTS: EffectsDraft = {
+    hidden: 'mixed',
+    scale: undefined,
+    spacing: undefined,
+    position: undefined,
 };
 
 /** What the dialog opens with. */
@@ -70,26 +81,27 @@ export function effectsSeed(
 
 /** `o` after the user picked `way`: a distance that was off starts at
  *  Word's first value. */
-export function withWay(o: Offset, way: Way, first: number): Offset {
+export function withWay(o: Offset | undefined, way: Way, first: number): Offset {
     if (way === 'normal') return { way, by: 0 };
-    return { way, by: o.by === 0 ? first : o.by };
+    return { way, by: o && o.by !== 0 ? o.by : first };
 }
 
 /** The changes between `seed` and `draft`; `undefined` when there are none. */
 export function effectsPatch(seed: EffectsDraft, draft: EffectsDraft): TextEffectsPatch | undefined {
     const patch: TextEffectsPatch = {};
     if (draft.hidden !== seed.hidden && draft.hidden !== 'mixed') patch.hidden = draft.hidden;
-    if (draft.scale !== seed.scale) patch.scale_pct = draft.scale;
-    if (signed(draft.spacing) !== signed(seed.spacing)) patch.spacing_pt = signed(draft.spacing);
-    if (signed(draft.position) !== signed(seed.position)) {
-        patch.position_pt = signed(draft.position);
-    }
+    const changed = (now: number | undefined, was: number | undefined): now is number =>
+        now !== undefined && now !== was;
+    if (changed(draft.scale, seed.scale)) patch.scale_pct = draft.scale;
+    const [spacing, position] = [signed(draft.spacing), signed(draft.position)];
+    if (changed(spacing, signed(seed.spacing))) patch.spacing_pt = spacing;
+    if (changed(position, signed(seed.position))) patch.position_pt = position;
     return Object.keys(patch).length === 0 ? undefined : patch;
 }
 
 /** Why `draft` cannot be applied, or `null`. */
 export function effectsProblem(draft: EffectsDraft): string | null {
-    const { scale, spacing, position } = draft;
+    const { scale = 100, spacing, position } = draft;
     if (!Number.isFinite(scale) || scale < MIN_SCALE_PCT || scale > MAX_SCALE_PCT) {
         return t('Scale must be between {min} and {max} %.', {
             min: MIN_SCALE_PCT,
@@ -100,7 +112,7 @@ export function effectsProblem(draft: EffectsDraft): string | null {
         ['Spacing must be between 0 and {max} pt.', spacing],
         ['Position must be between 0 and {max} pt.', position],
     ] as const) {
-        if (!Number.isFinite(o.by) || o.by < 0 || o.by > MAX_OFFSET_PT) {
+        if (o && (!Number.isFinite(o.by) || o.by < 0 || o.by > MAX_OFFSET_PT)) {
             return t(problem, { max: MAX_OFFSET_PT });
         }
     }

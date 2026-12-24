@@ -75,6 +75,8 @@ export { unsavedChangesOf } from './unsavedChanges';
 export type { UnsavedChanges } from './unsavedChanges';
 /* Issue #847 - the Format Painter's state. */
 export { createFormatPainter, formatPainterFor } from './formatPainter';
+/* Issue #938 - the theme colours of the document, for the palettes. */
+export { createThemeColors } from './themeColors';
 export type { FormatPainter, PainterMode } from './formatPainter';
 export { errorCommand } from './errorCommand';
 export type { ErrorEventLike } from './errorCommand';
@@ -162,6 +164,7 @@ export type {
     CheckpointStatus,
     FileSave,
     PreviousSessionInfo,
+    RendererChoice,
     SessionAside,
 } from './types';
 
@@ -170,7 +173,9 @@ export {
     recoveredWhole,
     recoveryDegraded,
     checkpointNotices,
+    openElsewhereNotice,
     previousSessionNotice,
+    rendererNotice,
 } from './recovery';
 
 /* Issue #342 — per-command metadata generated from `bridge::meta` (also
@@ -230,8 +235,9 @@ export {
     type PictureFiles,
 } from './pictureFiles';
 
-/* Issue #861 - text no font here has (`FontRegistry.unavailable()`), worded. */
-export { describeMissingText, missingFontNotice } from './missingFontNotice';
+/* Issue #861 - text no font here has (`FontRegistry.unavailable()`), and
+   #1135 - a font that did not come (`FontRegistry.awaited()`), worded. */
+export { awaitedFontNotice, describeMissingText, missingFontNotice } from './missingFontNotice';
 
 /* Issue #500 - the engine's layout caches (`layoutCacheStats()`), worded. */
 export {
@@ -293,6 +299,7 @@ export type {
     SelectionModifier,
     SelectionUnit,
     MoveDirection,
+    BorderEdges,
     BridgeBorderStyle,
     BridgeCellBorders,
     BridgeBorderStroke,
@@ -397,6 +404,8 @@ export type {
     TableStyleSection,
     TableStyleTile,
     TableWidth,
+    ThemeColor,
+    ThemeSwatch,
     CellVerticalAlignment,
     StylePreview,
     CaptionLabel,
