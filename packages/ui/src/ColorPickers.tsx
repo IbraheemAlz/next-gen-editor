@@ -126,9 +126,11 @@ const Palette: Component<
 > = (props) => {
     const shown = () => (props.automatic ? undefined : props.color?.toLowerCase());
     const [draft, setDraft] = createSignal(untrack(shown) ?? '');
+    const [problem, setProblem] = createSignal('');
     const pick = (text: string, theme?: ThemeColor) => {
         const color = typedColor(text);
         if (color) props.onPick(color, theme);
+        else setProblem(t('Enter a colour such as #1F4E79.'));
     };
     return (
         <div class="nge-popover nge-color__popover" aria-label={props.label} {...props.box}>
@@ -183,7 +185,10 @@ const Palette: Component<
                         spellcheck={false}
                         autocomplete="off"
                         value={draft()}
-                        onInput={(e) => setDraft(e.currentTarget.value)}
+                        onInput={(e) => {
+                            setDraft(e.currentTarget.value);
+                            setProblem('');
+                        }}
                         onKeyDown={(e) => {
                             if (e.key !== 'Enter') return;
                             e.preventDefault();
@@ -201,6 +206,11 @@ const Palette: Component<
                     </button>
                 </Show>
             </div>
+            <Show when={problem()}>
+                <p class="nge-form__message" role="alert">
+                    {problem()}
+                </p>
+            </Show>
         </div>
     );
 };

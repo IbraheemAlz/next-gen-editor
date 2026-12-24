@@ -45,6 +45,12 @@
  * (the worker marks a hash as stored only once a transaction holding it
  * COMMITTED, see `engine.worker.ts` `takeSnapshot`).
  *
+ * Issue #1150 — the pictures of a document and the larger parts of its source
+ * package are rows of `packages` too, each once and under its own content key
+ * (Chrome takes no value over 127 MiB, and every undo step used to hold every
+ * picture). Which ones each retained snapshot names stands in the `meta` row
+ * `parts`; what none of them names goes with the pruning, like a package.
+ *
  * Issue #446 — while the document has a password, the rows that hold any of
  * it (commands, snapshots, packages, its first words) are written so that only
  * this tab can read them (`sealed-rows.ts`). The first snapshot after a
@@ -115,8 +121,9 @@ interface PackageRow {
     hash: string;
     bytes: Uint8Array | Sealed;
 }
-/** Issue #212 — the detached package a snapshot is persisted with: its
- *  content key, plus the bytes when the store does not hold them yet.
+/** Issue #212 — the detached package a snapshot is persisted with (issue
+ *  #1150: or a picture, or a part of the package): its content key, plus the
+ *  bytes when the store does not hold them yet.
  *  Issue #314 — with `bytes` the package is written in the snapshot's
  *  own transaction unless the store already holds it; without, the
  *  store MUST already hold it (else `PackageMissingError`). */
@@ -153,6 +160,13 @@ interface PinnedRow {
     seq: number;
 }
 const PINNED_ID = 'pinned';
+/** Issue #1150 — `meta` row: the pictures and package parts each retained
+ *  snapshot names, by its seq. */
+interface PartsRow {
+    id: 'parts';
+    of: Record<number, string[]>;
+}
+const PARTS_ID = 'parts';
 /** Issue #390 - `meta` row: seqs of commands whose row failed to write. */
 interface JournalGapRow {
     id: 'journal-gap';
@@ -181,6 +195,8 @@ export interface PersistSnapshotOptions extends RowKeeping {
     pin?: boolean;
     /** Issue #446 — drop every row written before it, in its transaction. */
     alone?: boolean;
+    /** Issue #1150 — what the snapshot and its package name. */
+    parts?: readonly SnapshotPackage[];
 }
 /** Issue #212 — snapshots index over `packageHash` (package GC). */
 const PACKAGE_INDEX = 'packageHash';
@@ -203,6 +219,11 @@ export interface RecoveryCandidate extends RowKeeping {
      *  writer). */
     packageHash?: string;
     package?: Uint8Array;
+    /** Issue #1150 — the pictures and package parts it names, by the keys of
+     *  `RecoveryLog.parts`. */
+    parts?: string[];
+    /** One of them is not there any more. */
+    partsMissing?: true;
     /** Issue #268 — every logged command after `seq` is still in the log
      *  (always, except for a pinned base that pruning has passed, and for
      *  the snapshot-less base of a pruned log). A candidate without it is
@@ -220,6 +241,8 @@ export interface RecoveryCandidate extends RowKeeping {
 export interface RecoveryLog {
     /** Newest snapshot first; always ends with the snapshot-less base. */
     candidates: RecoveryCandidate[];
+    /** Issue #1150 — the bytes of all `parts` of the candidates. */
+    parts?: Map<string, Uint8Array>;
     /** Every retained command row, ascending. Candidate `c` replays the
      *  rows with `seq > c.seq`. */
     commands: LoggedCommand[];
@@ -346,6 +369,7 @@ export async function openEventLog(documentId: string, session: string = newId()
     tx.objectStore('meta').put({ id: 'document', documentId, openedAt: Date.now(), session });
     tx.objectStore('meta').put({ id: PRUNED_ID, through: 0 } satisfies PrunedRow);
     tx.objectStore('meta').delete(PINNED_ID);
+    tx.objectStore('meta').delete(PARTS_ID);
     tx.objectStore('meta').delete(JOURNAL_GAP_ID);
     tx.objectStore('meta').delete(FIRST_WORDS_ID);
     tx.objectStore('meta').delete(RESTORED_ID);
@@ -384,6 +408,19 @@ export function continueLog(session: string | undefined): void {
     writesFor = session;
 }
 
+/** Aborts `tx` when the log is another session's by now; `why` says so then. */
+function onlyForThisSession(tx: IDBTransaction): { why?: Error } {
+    const aborted: { why?: Error } = {};
+    const whose = tx.objectStore('meta').get('document');
+    whose.onsuccess = () => {
+        const { session } = (whose.result ?? {}) as { session?: string };
+        if (writesFor === undefined || session === writesFor) return;
+        aborted.why = new Error('the event log is another session’s by now');
+        tx.abort();
+    };
+    return aborted;
+}
+
 /* ===================================================================
    Issue #388 - the `clean` marker and the archived previous session.
 
@@ -418,6 +455,7 @@ const ARCHIVED_META_IDS = [
     'document',
     PRUNED_ID,
     PINNED_ID,
+    PARTS_ID,
     CLEAN_ID,
     JOURNAL_GAP_ID,
     FIRST_WORDS_ID,
@@ -931,6 +969,31 @@ export async function clearJournalGap(): Promise<void> {
  *  a newer one out. */
 let snapshotsReady: Promise<unknown> = Promise.resolve();
 
+function inOrder<T>(encrypt: () => Promise<T>): Promise<T> {
+    const ready = snapshotsReady.then(encrypt);
+    snapshotsReady = ready.catch(() => undefined);
+    return ready;
+}
+
+/** Issue #1150 — store a part ahead of the snapshot that will name it, so that
+ *  fifty photos do not go to the storage in one piece. In front of a snapshot
+ *  that is alone it is gone again. */
+export async function storePart(
+    { hash, bytes }: Required<SnapshotPackage>,
+    { sealed }: Pick<RowKeeping, 'sealed'> = {},
+): Promise<void> {
+    const kept = await inOrder(async () => (sealed ? seal(bytes) : bytes));
+    const db = await getDb();
+    const tx = db.transaction(['meta', 'packages'], 'readwrite');
+    const aborted = onlyForThisSession(tx);
+    tx.objectStore('packages').put({ hash, bytes: kept } satisfies PackageRow);
+    try {
+        await txDone(tx);
+    } catch (e: unknown) {
+        throw aborted.why ?? e;
+    }
+}
+
 /** Persist an engine snapshot, pruning all but the newest `SNAPSHOTS_KEPT`.
  *  Issue #212 — `pkg` names the detached source package the snapshot was
  *  taken without; its bytes (first snapshot of a document) go to the
@@ -947,11 +1010,18 @@ export async function persistSnapshot(
     opts?: PersistSnapshotOptions,
 ): Promise<void> {
     const kept = async (content: Uint8Array) => (opts?.sealed ? seal(content) : content);
-    const ready = snapshotsReady.then(() =>
-        Promise.all([kept(bytes), pkg?.bytes && kept(pkg.bytes)]),
+    const beside = [...(pkg ? [pkg] : []), ...(opts?.parts ?? [])];
+    const [shot, named] = await inOrder(() =>
+        Promise.all([
+            kept(bytes),
+            Promise.all(
+                beside.map(async ({ hash, bytes: shipped }) => ({
+                    hash,
+                    content: shipped && (await kept(shipped)),
+                })),
+            ),
+        ]),
     );
-    snapshotsReady = ready.catch(() => undefined);
-    const [shot, shipped] = await ready;
     const row: SnapshotRow = {
         seq,
         bytes: shot,
@@ -964,38 +1034,31 @@ export async function persistSnapshot(
     const store = tx.objectStore('snapshots');
     const packages = tx.objectStore('packages');
     const meta = tx.objectStore('meta');
-    const whose = meta.get('document');
+    const aborted = onlyForThisSession(tx);
     if (opts?.alone) {
         store.delete(IDBKeyRange.upperBound(seq));
         tx.objectStore('commands').delete(IDBKeyRange.upperBound(seq));
         packages.clear();
         meta.put({ id: PRUNED_ID, through: seq } satisfies PrunedRow);
     }
-    /* Issue #314 — the package the row names, resolved INSIDE this
-       transaction. Requests run in issue order, so this lookup (and the
+    /* Issue #314 — the package the row names, and its parts, resolved INSIDE
+       this transaction. Requests run in issue order, so this lookup (and the
        put its callback may issue) completes before the package GC below
        counts references — and the GC sees this row's reference, put
        synchronously right after. */
-    let abortReason: Error | undefined;
-    whose.onsuccess = () => {
-        const { session } = (whose.result ?? {}) as { session?: string };
-        if (writesFor === undefined || session === writesFor) return;
-        abortReason = new Error('the event log is another session’s by now');
-        tx.abort();
-    };
-    if (pkg) {
-        const held = packages.getKey(pkg.hash);
+    for (const { hash, content } of named) {
+        const held = packages.getKey(hash);
         held.onsuccess = () => {
             if (held.result !== undefined) return;
-            if (shipped) {
+            if (content) {
                 /* Not stored yet (first snapshot of the document, or an
                    earlier write of it failed): write it with this row.
                    Already stored → no multi-MB rewrite. */
-                packages.put({ hash: pkg.hash, bytes: shipped } satisfies PackageRow);
+                packages.put({ hash, bytes: content } satisfies PackageRow);
             } else {
                 /* The caller believed it stored — it is not. Land
                    nothing rather than a row naming a missing package. */
-                abortReason = new PackageMissingError(pkg.hash);
+                aborted.why = new PackageMissingError(hash);
                 tx.abort();
             }
         };
@@ -1004,6 +1067,7 @@ export async function persistSnapshot(
     if (opts?.pin) meta.put({ id: PINNED_ID, seq } satisfies PinnedRow);
     /* Requests complete in issue order, so this read sees the pin above. */
     const pinnedReq = meta.get(PINNED_ID);
+    const partsReq = meta.get(PARTS_ID);
     /* Prune the oldest. getAllKeys() yields keys in ascending `seq` order, so
        everything before the last SNAPSHOTS_KEPT is stale. The deletes are
        issued synchronously inside onsuccess to stay within this transaction.
@@ -1041,6 +1105,17 @@ export async function persistSnapshot(
                 meta.put({ id: PRUNED_ID, through } satisfies PrunedRow);
             };
         }
+        /* Issue #1150 — what each snapshot that stays names. */
+        const known = (partsReq.result as PartsRow | undefined)?.of ?? {};
+        const names = { ...known, [seq]: opts?.parts?.map((part) => part.hash) ?? [] };
+        const gone = new Set(pruned);
+        const of = Object.fromEntries(
+            (keysReq.result as number[])
+                .filter((key) => !gone.has(key) && names[key]?.length)
+                .map((key) => [key, names[key]!]),
+        );
+        meta.put({ id: PARTS_ID, of } satisfies PartsRow);
+        const partsInUse = new Set(Object.values(of).flat());
         /* Issue #212 — drop every package no retained snapshot names (a
            document opened earlier in the session). Requests run in
            order, so the counts see the deletes above. */
@@ -1048,6 +1123,7 @@ export async function persistSnapshot(
         const pkgKeys = packages.getAllKeys();
         pkgKeys.onsuccess = () => {
             for (const hash of pkgKeys.result) {
+                if (partsInUse.has(hash as string)) continue;
                 const refs = index.count(IDBKeyRange.only(hash));
                 refs.onsuccess = () => {
                     if (refs.result === 0) packages.delete(hash);
@@ -1058,7 +1134,7 @@ export async function persistSnapshot(
     try {
         await txDone(tx);
     } catch (e: unknown) {
-        throw abortReason ?? e;
+        throw aborted.why ?? e;
     }
 }
 
@@ -1112,6 +1188,7 @@ export async function loadRecoveryLog(): Promise<RecoveryLog> {
     const cmdReq = tx.objectStore('commands').getAll();
     const prunedReq = tx.objectStore('meta').get(PRUNED_ID);
     const pinnedReq = tx.objectStore('meta').get(PINNED_ID);
+    const partsReq = tx.objectStore('meta').get(PARTS_ID);
     const gapReq = tx.objectStore('meta').get(JOURNAL_GAP_ID);
     const documentReq = tx.objectStore('meta').get('document');
     const pkgReq = tx.objectStore('packages').getAll();
@@ -1128,6 +1205,12 @@ export async function loadRecoveryLog(): Promise<RecoveryLog> {
     );
     const prunedThrough = (prunedReq.result as PrunedRow | undefined)?.through ?? 0;
     const pinnedSeq = (pinnedReq.result as PinnedRow | undefined)?.seq;
+    const partsOf = (partsReq.result as PartsRow | undefined)?.of ?? {};
+    const parts = new Map<string, Uint8Array>();
+    for (const name of Object.values(partsOf).flat()) {
+        const bytes = packages.get(name);
+        if (bytes) parts.set(name, bytes);
+    }
 
     const opened = await Promise.all(commandRows.map(({ cmd }) => unsealCommand(cmd)));
     const commands: LoggedCommand[] = [];
@@ -1157,6 +1240,9 @@ export async function loadRecoveryLog(): Promise<RecoveryLog> {
                 const pkg = packages.get(row.packageHash);
                 if (pkg) candidate.package = pkg;
             }
+            const names = partsOf[row.seq];
+            if (names) candidate.parts = names;
+            if (names?.some((name) => !parts.has(name))) candidate.partsMissing = true;
             return candidate;
         }),
     );
@@ -1165,6 +1251,7 @@ export async function loadRecoveryLog(): Promise<RecoveryLog> {
             ...snapshots.filter((candidate) => candidate !== undefined),
             { seq: 0, snapshot: new Uint8Array(0), tailComplete: completeAfter === 0 },
         ],
+        ...(parts.size > 0 ? { parts } : {}),
         commands,
         lastSeq: Math.max(commandRows.at(-1)?.seq ?? 0, snapshotRows[0]?.seq ?? 0),
         logComplete: completeAfter === 0,

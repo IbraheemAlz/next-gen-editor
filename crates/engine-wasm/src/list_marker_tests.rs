@@ -161,10 +161,13 @@ fn a_number_looks_like_its_mark_and_its_level() {
     /* The words keep their own look, whatever the number's is. */
     let words = &at("green italic mark").lines[0].runs[0].attrs;
     assert_eq!((words.color, words.faux_italic), (BLACK, false));
-    /* The line is as high as the bigger of the two. */
-    let (tall, plain) = (at("plain mark"), at("a plain number"));
-    let ratio = tall.lines[0].height / plain.lines[0].height;
+    /* The line reaches as high as the bigger of the two, and as far down as
+    its text (`layout::line_pitch`). */
+    let (tall, plain) = (&at("plain mark").lines[0], &at("a plain number").lines[0]);
+    let ratio = tall.baseline / plain.baseline;
     assert!((ratio - 1.4).abs() < 0.02, "14 pt beside 10 pt: {ratio}");
+    let below = |line: &layout::LineBox| line.height - line.baseline;
+    assert!((below(tall) - below(plain)).abs() < 0.01);
     /* Without its number a paragraph is one that hangs: its first line
     starts out in the gutter. */
     let hidden = at("a hidden mark");

@@ -145,7 +145,11 @@ fn a_page_break_is_a_paragraph_between_the_halves() {
         let want = [head, PAGE, tail, "next"];
         assert_eq!(texts(&e), want, "at {offset}");
         assert_eq!(caret(&e), bpos_top(2, 0), "at {offset}");
-        assert!(paragraphs(&e).iter().all(|p| !p.props.page_break_before));
+        assert!(
+            paragraphs(&e)
+                .iter()
+                .all(|p| !p.props.page_break_before_on())
+        );
         let got = blocks(&e);
         let places: Vec<_> = got.iter().map(|b| (b.0, b.3)).collect();
         assert_eq!(places, [(0, 0), (0, 1), (1, 2), (1, 3)], "at {offset}");

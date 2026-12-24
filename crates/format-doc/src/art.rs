@@ -12,6 +12,9 @@ use engine::{
     WrapText,
 };
 
+use crate::budget::Budget;
+use crate::drawing::{is_filled, is_lined, seen};
+use crate::error::DocError;
 use crate::fib::{Fib, pair};
 use crate::le::{slice, u16_at, u32_at};
 use crate::officeart::{Blip, Node, Props, Record, flag, kind, points, records, shapes};
@@ -53,7 +56,8 @@ struct Spa {
 /// A shape beside the text.
 pub(crate) struct Floating<'l, 'a> {
     pub(crate) shape: &'l Node<'a>,
-    pub(crate) anchor: FloatAnchor,
+    /// `None`: it stands in the line.
+    pub(crate) anchor: Option<FloatAnchor>,
     /// Width and height in EMU.
     pub(crate) size: (i64, i64),
     pub(crate) picture: Option<Blip<'a>>,
@@ -62,6 +66,7 @@ pub(crate) struct Floating<'l, 'a> {
 }
 
 /// What a picture character in the line of the text stands for.
+#[derive(Clone)]
 pub(crate) enum Inline<'a> {
     Picture {
         blip: Blip<'a>,
@@ -88,6 +93,7 @@ mod prop {
     /// Bit 4: there is a fill.
     pub(super) const FILL: u16 = 0x01BF;
     pub(super) const LINE_COLOR: u16 = 0x01C0;
+    pub(super) const LINE_OPACITY: u16 = 0x01C1;
     pub(super) const LINE_WIDTH: u16 = 0x01CB;
     /// Bit 3: there is a line.
     pub(super) const LINE: u16 = 0x01FF;
@@ -121,8 +127,9 @@ impl<'a> Art<'a> {
         table: &'a [u8],
         data: &'a [u8],
         fib: &Fib,
+        budget: &mut Budget,
         report: &mut Report,
-    ) -> Art<'a> {
+    ) -> Result<Art<'a>, DocError> {
         let mut art = Art {
             data,
             word,
@@ -151,7 +158,7 @@ impl<'a> Art<'a> {
         let content = slice(table, fc, lcb).unwrap_or_default();
         let Some((group, mut rest)) = Record::first(content).filter(|(r, _)| r.kind == kind::DGG)
         else {
-            return art;
+            return Ok(art);
         };
         if let Some(store) = group.child(kind::STORE) {
             let entries = store.children();
@@ -165,23 +172,25 @@ impl<'a> Art<'a> {
                 1 => &mut art.headers,
                 _ => &mut art.main,
             };
-            for node in shapes(&drawing) {
+            for node in shapes(&drawing, budget)? {
                 let z = layer.shapes.len() as u32;
                 layer.shapes.entry(node.id).or_insert((z, node));
             }
             rest = next;
         }
-        art
+        Ok(art)
     }
 
-    /// The picture at `at` in the Data stream.
-    pub(crate) fn inline(&self, at: u32) -> Inline<'a> {
-        self.picf(at).unwrap_or(Inline::Unknown)
+    /// The picture at `at` in the Data stream. The whole of it is paid for:
+    /// ask once.
+    pub(crate) fn inline(&self, at: u32, budget: &mut Budget) -> Result<Inline<'a>, DocError> {
+        let from = |b: &'a [u8]| b.get(..u32_at(b, 0)? as usize);
+        let b = self.data.get(at as usize..).and_then(from);
+        budget.decode(b.unwrap_or_default())?;
+        Ok(b.and_then(|b| self.picf(b)).unwrap_or(Inline::Unknown))
     }
 
-    fn picf(&self, at: u32) -> Option<Inline<'a>> {
-        let b = self.data.get(at as usize..)?;
-        let b = b.get(..u32_at(b, 0)? as usize)?;
+    fn picf(&self, b: &'a [u8]) -> Option<Inline<'a>> {
         let word = |at: usize| u16_at(b, at);
         let mut rest = b.get(usize::from(word(4)?)..)?;
         match word(6)? {
@@ -208,26 +217,57 @@ impl<'a> Art<'a> {
         })
     }
 
-    /// The shape anchored at `cp`, in a story of `part`.
-    pub(crate) fn floating(&self, cp: u32, part: Part) -> Option<Floating<'_, 'a>> {
-        let layer = match part {
-            Part::Main => &self.main,
-            Part::Header => &self.headers,
-            _ => return None,
+    /// The shape anchored at `cp`, in a story of `part`. Many anchors can name
+    /// one shape, so what each takes over of it is paid for.
+    pub(crate) fn floating(
+        &self,
+        cp: u32,
+        part: Part,
+        budget: &mut Budget,
+    ) -> Result<Option<Floating<'_, 'a>>, DocError> {
+        let Some(layer) = self.layer(part) else {
+            return Ok(None);
         };
-        let spa = layer.anchors.get(&cp)?;
-        let (z, shape) = layer.shapes.get(&spa.shape)?;
-        let number = shape.props.get(prop::PICTURE);
-        let number = number.and_then(|n| usize::try_from(n).ok()?.checked_sub(1));
-        let place = spa.frame(framing(shape).rotation);
+        let found = layer.anchors.get(&cp);
+        let found = found.and_then(|spa| Some((spa, layer.shapes.get(&spa.shape)?)));
+        let Some((spa, (z, shape))) = found else {
+            return Ok(None);
+        };
+        let taken = [prop::NAME, prop::DESCRIPTION, prop::WRAP_POLYGON];
+        budget.copied(taken.iter().map(|&id| shape.props.data(id).len()).sum())?;
+        let place = own_box(spa.rect, framing(shape).rotation);
+        let in_line = shape.props.flag(prop::PSEUDO_INLINE, 0) == Some(true);
         let side = |from: i64, to: i64| ((to - from) * EMU_PER_TWIP).clamp(1, MAX_DRAWING_EMU);
-        Some(Floating {
+        Ok(Some(Floating {
             shape,
-            anchor: spa.anchor(place, &shape.props, *z),
+            anchor: (!in_line).then(|| spa.anchor(place, &shape.props, *z)),
             size: (side(place[0], place[2]), side(place[1], place[3])),
-            picture: number.and_then(|n| *self.store.get(n)?),
+            picture: match shape.is_group {
+                true => None,
+                false => self.stored(shape.props.get(prop::PICTURE)),
+            },
             text: layer.texts.get(&spa.shape).cloned(),
-        })
+        }))
+    }
+
+    /// The picture that a shape calls `number`.
+    pub(crate) fn stored(&self, number: Option<i32>) -> Option<Blip<'a>> {
+        let place = usize::try_from(number?).ok()?.checked_sub(1)?;
+        *self.store.get(place)?
+    }
+
+    /// The characters of the text of shape `id`, in the drawing of `part`.
+    pub(crate) fn text(&self, part: Part, id: u32) -> Option<Range<u32>> {
+        self.layer(part)?.texts.get(&id).cloned()
+    }
+
+    /// The drawing that belongs to `part`.
+    fn layer(&self, part: Part) -> Option<&Layer<'a>> {
+        match part {
+            Part::Main => Some(&self.main),
+            Part::Header => Some(&self.headers),
+            _ => None,
+        }
     }
 
     /// How many shapes have text.
@@ -272,20 +312,20 @@ impl Layer<'_> {
     }
 }
 
-impl Spa {
-    /// The shape's own box in twips. The one in the file is that of the
-    /// shape lying down when the shape is turned (nearer to) a quarter or
-    /// three.
-    fn frame(&self, rotation: i32) -> [i64; 4] {
-        let [left, top, right, bottom] = self.rect.map(i64::from);
-        if !matches!(rotation / 60_000, 45..135 | 225..315) {
-            return [left, top, right, bottom];
-        }
-        let (width, height) = (right - left, bottom - top);
-        let (left, top) = (left + (width - height) / 2, top + (height - width) / 2);
-        [left, top, left + height, top + width]
+/// The own box of a shape whose place is `rect`. The one in the file is that
+/// of the shape lying down when the shape is turned (nearer to) a quarter or
+/// three.
+pub(crate) fn own_box(rect: [i32; 4], rotation: i32) -> [i64; 4] {
+    let [left, top, right, bottom] = rect.map(i64::from);
+    if !matches!(rotation / 60_000, 45..135 | 225..315) {
+        return [left, top, right, bottom];
     }
+    let (width, height) = (right - left, bottom - top);
+    let (left, top) = (left + (width - height) / 2, top + (height - width) / 2);
+    [left, top, left + height, top + width]
+}
 
+impl Spa {
     fn anchor(&self, place: [i64; 4], props: &Props<'_>, z: u32) -> FloatAnchor {
         let bits = |at: u16, n: u16| self.flags >> at & ((1 << n) - 1);
         /* What the shape says itself wins over the anchor. */
@@ -415,18 +455,13 @@ pub(crate) fn framing(shape: &Node<'_>) -> ImageFraming {
 /// `shape` as a text box around `body`.
 pub(crate) fn text_box(shape: &Node<'_>, body: Vec<Block>) -> TextBoxStory {
     let props = &shape.props;
-    let color = |id: u16, usual: [u8; 4]| match props.get(id).map(i32::to_le_bytes) {
-        /* A number in the last byte means a color of the system's. */
-        Some([r, g, b, 0..=7]) => [r, g, b, 255],
-        _ => usual,
-    };
     let inset = |i: usize, usual: i64| {
         let own = props.get(prop::INSETS[i]).map(i64::from);
         own.unwrap_or(usual).clamp(0, MAX_DRAWING_EMU)
     };
     let opaque = props.get(prop::FILL_OPACITY) != Some(0);
-    let filled = opaque && props.flag(prop::FILL, 4) != Some(false);
-    let lined = props.flag(prop::LINE, 3) != Some(false);
+    let filled = opaque && props.flag(prop::FILL, 4).unwrap_or(is_filled(shape.form));
+    let lined = props.flag(prop::LINE, 3).unwrap_or(is_lined(shape.form));
     TextBoxStory {
         body,
         inset_left_emu: inset(0, 91_440),
@@ -438,9 +473,9 @@ pub(crate) fn text_box(shape: &Node<'_>, body: Vec<Block>) -> TextBoxStory {
             Some(2 | 5) => TextBoxVAlign::Bottom,
             _ => TextBoxVAlign::Top,
         },
-        fill: filled.then(|| color(prop::FILL_COLOR, [255; 4])),
+        fill: filled.then(|| seen(props, prop::FILL_COLOR, prop::FILL_OPACITY, [255; 4])),
         outline: lined.then(|| ShapeOutline {
-            color: color(prop::LINE_COLOR, [0, 0, 0, 255]),
+            color: seen(props, prop::LINE_COLOR, prop::LINE_OPACITY, [0, 0, 0, 255]),
             width_emu: i64::from(props.get(prop::LINE_WIDTH).unwrap_or(9525))
                 .clamp(0, MAX_DRAWING_EMU),
         }),

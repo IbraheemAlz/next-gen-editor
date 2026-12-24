@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { copied } from './helpers/clipboard';
-import { boot, burst, documentText, settle } from './helpers/editor';
+import { boot, burst, documentText, settle, styleTool } from './helpers/editor';
 import { documentXml, readZipEntry, storedDocx, stylesXml } from './helpers/docx';
 import { openFile, saveFile } from './helpers/files';
 
@@ -206,9 +206,9 @@ test('editing a character style restyles the text in it', async ({ page }) => {
     await expect(row(page, 'Code')).toHaveAttribute('aria-checked', 'true');
     /* The default style is not one to edit. */
     await expect(
-        page.getByRole('menuitem', { name: 'Edit style Default Paragraph Font' }),
+        page.getByRole('menuitem', { name: 'More for Default Paragraph Font' }),
     ).toHaveCount(0);
-    await page.getByRole('menuitem', { name: 'Edit style Code' }).click();
+    await (await styleTool(page, 'Code', 'Edit style…')).click();
     const dialog = page.getByRole('dialog', { name: /Edit style — Code/ });
     await expect(dialog.getByLabel('Bold')).toBeVisible();
     await expect(dialog.getByLabel('Alignment'), 'text has no alignment').toHaveCount(0);
@@ -250,9 +250,14 @@ test('clearing the formatting takes the style too; the Format Painter carries it
     await burst(page, ['-']);
     expect(await inCode()).toEqual(['ma', 'in']);
 
-    /* The toolbar's button at a caret: the whole paragraph. The style itself
-       stays in the document. */
-    await page.locator('button[aria-label="Clear all formatting"]').click();
+    /* The toolbar's button at a caret: the word it stands in (issue #905). The
+       style itself stays in the document. */
+    const clear = page.locator('button[aria-label="Clear all formatting"]');
+    await clear.click();
+    await settle(page);
+    expect(await inCode()).toEqual(['ma']);
+    await press(page, 'Control+a');
+    await clear.click();
     await settle(page);
     expect(await inCode()).toEqual([]);
     expect((await save(page)).styles).toContain('w:styleId="Code"');

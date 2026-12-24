@@ -62,6 +62,10 @@ impl<'r> Paginator<'r> {
             cur_cuts,
             cut_goes_on,
             keeps_cut_blocks,
+            /* A point is between two blocks: nothing waits. */
+            moved_on: _,
+            /* Text that is tried out makes no points. */
+            refused: _,
             front,
             page_break_before_gap,
             pages,
@@ -128,6 +132,8 @@ impl<'r> Paginator<'r> {
                 cur_cuts: cur_cuts.clone(),
                 cut_goes_on: *cut_goes_on,
                 keeps_cut_blocks: *keeps_cut_blocks,
+                moved_on: Default::default(),
+                refused: Default::default(),
                 front: front.clone(),
                 page_break_before_gap: *page_break_before_gap,
                 pages: Vec::new(),
@@ -220,7 +226,7 @@ impl FlowPoint {
             front,
             ..
         } = &mut *self.state;
-        let cut = cur_cuts.iter_mut().map(|cut| &mut cut.whole);
+        let cut = cur_cuts.iter_mut().filter_map(|cut| cut.whole.as_mut());
         for block in cur_blocks.iter_mut().chain(cut).chain(front) {
             renumber_paragraphs(block, by);
         }
@@ -272,6 +278,8 @@ impl FlowPoint {
             cur_cuts,
             cut_goes_on,
             keeps_cut_blocks,
+            moved_on: _,
+            refused: _,
             front,
             page_break_before_gap,
             pages: _,

@@ -9,8 +9,8 @@
  */
 import {
     createComputed,
-    createEffect,
     createSignal,
+    createUniqueId,
     For,
     Show,
     type Component,
@@ -23,7 +23,8 @@ import {
     type TablePropertiesReport,
 } from '@nge/core';
 import { Dialog } from './Dialog';
-import { refusalText } from './ErrorToast';
+import { createAnswer } from './dialogAnswer';
+import { Flag, NumberBox } from './FormFields';
 import { t } from './language';
 import {
     canRepeat,
@@ -55,7 +56,8 @@ const span = (one: string, more: string, from: number, to: number) =>
 export const TablePropertiesDialog: Component<TablePropertiesDialogProps> = (props) => {
     const cmd = createEditorCommands();
     const [form, setForm] = createSignal<TablePropertiesForm>();
-    const [error, setError] = createSignal<string>();
+    const formId = createUniqueId();
+    const answer = createAnswer(() => props.onClose());
     let opened: TablePropertiesForm | undefined;
 
     /* Not an effect: the boxes have to be there when the dialog looks for
@@ -64,51 +66,24 @@ export const TablePropertiesDialog: Component<TablePropertiesDialogProps> = (pro
         const t = props.table;
         opened = t && openForm(t);
         setForm(opened);
-        setError(undefined);
+        answer.say('');
     });
 
     const set = (change: Partial<TablePropertiesForm>) =>
         setForm((f) => (f ? { ...f, ...change } : f));
 
-    const apply = async () => {
-        const [t, f] = [props.table, form()];
-        if (!t || !f || !opened) return;
-        const answer = patchFrom(opened, f, t);
-        if ('error' in answer) {
-            setError(answer.error);
+    const apply = () => {
+        const [table, f] = [props.table, form()];
+        if (!table || !f || !opened) return;
+        const change = patchFrom(opened, f, table);
+        if ('error' in change) {
+            answer.say(change.error);
             return;
         }
-        if (answer.patch) {
-            const evt = await cmd.setTableProperties(t.table_path, answer.patch);
-            if (evt.type === 'ERROR') {
-                setError(refusalText(evt));
-                return;
-            }
-        }
-        props.onClose();
+        const { patch } = change;
+        void answer.send(() => patch && cmd.setTableProperties(table.table_path, patch));
     };
 
-    const NumberBox = (p: {
-        label: string;
-        value: string;
-        unit: string;
-        disabled?: boolean;
-        onInput: (v: string) => void;
-    }): JSX.Element => (
-        <span class="nge-form__inline">
-            <input
-                class="nge-form__input nge-tprops__number"
-                type="text"
-                inputmode="decimal"
-                aria-label={p.label}
-                title={p.unit === 'pt' ? t('Points, or a number with cm, mm or in') : undefined}
-                value={p.value}
-                disabled={p.disabled ?? false}
-                onInput={(e) => p.onInput(e.currentTarget.value)}
-            />
-            <span class="nge-form__hint">{t(p.unit)}</span>
-        </span>
-    );
     /** The four margins, named by the sides they are on on the page. */
     const MarginBoxes = (p: {
         label: string;
@@ -134,26 +109,6 @@ export const TablePropertiesDialog: Component<TablePropertiesDialogProps> = (pro
             </For>
         </div>
     );
-    /** A flag the selected rows may not share: a third, empty state. */
-    const Flag = (p: {
-        label: string;
-        value: Mixed<'yes' | 'no'>;
-        onChange: (v: 'yes' | 'no') => void;
-        /** Why the box cannot be used now. */
-        refused?: string | undefined;
-    }): JSX.Element => (
-        <label class="nge-form__inline" title={p.refused}>
-            <input
-                type="checkbox"
-                disabled={p.refused !== undefined}
-                ref={(el) => createEffect(() => (el.indeterminate = p.value === ''))}
-                checked={p.value === 'yes'}
-                onChange={(e) => p.onChange(e.currentTarget.checked ? 'yes' : 'no')}
-            />
-            {p.label}
-        </label>
-    );
-
     return (
         <Dialog
             open={props.table !== undefined}
@@ -167,8 +122,9 @@ export const TablePropertiesDialog: Component<TablePropertiesDialogProps> = (pro
                     </button>
                     <button
                         class="nge-btn nge-btn--primary"
-                        type="button"
-                        onClick={() => void apply()}
+                        type="submit"
+                        form={formId}
+                        disabled={answer.busy()}
                     >
                         {t('OK')}
                     </button>
@@ -178,10 +134,12 @@ export const TablePropertiesDialog: Component<TablePropertiesDialogProps> = (pro
             <Show when={props.table && form() ? { t: props.table, f: form()! } : undefined}>
                 {(open) => (
                     <form
+                        id={formId}
                         class="nge-form"
+                        noValidate
                         onSubmit={(e) => {
                             e.preventDefault();
-                            void apply();
+                            apply();
                         }}
                     >
                         <fieldset class="nge-tprops__section">
@@ -397,13 +355,11 @@ export const TablePropertiesDialog: Component<TablePropertiesDialogProps> = (pro
                                 }
                             />
                         </fieldset>
-                        <Show when={error()}>
+                        <Show when={answer.problem()}>
                             <div class="nge-tprops__error" role="alert">
-                                {error()}
+                                {answer.problem()}
                             </div>
                         </Show>
-                        {/* Enter in a box is OK. */}
-                        <button type="submit" hidden aria-hidden="true" tabIndex={-1} />
                     </form>
                 )}
             </Show>

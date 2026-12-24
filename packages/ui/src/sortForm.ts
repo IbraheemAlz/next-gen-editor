@@ -17,8 +17,8 @@ export type SortTarget =
     | { of: 'rows'; table: TablePropertiesReport }
     | { of: 'paragraphs'; fields: TextFieldsReport };
 
-/** What stands between the fields of a line, as the dialog's list has it. */
-export type SeparatorKind = 'TAB' | 'COMMA' | 'OTHER';
+/** What stands between the fields of a line, as a dialog's list has it. */
+export type SeparatorKind = TextSeparator['kind'];
 
 /** "Sort by" / "Then by": `by` is one of [`sortChoices`]. */
 export interface SortLine {
@@ -81,6 +81,7 @@ export function separatorOf(kind: SeparatorKind, other: string): TextSeparator |
 
 /** How many fields the paragraphs have with this separator. */
 export function fieldCount(fields: TextFieldsReport, kind: SeparatorKind): number {
+    if (kind === 'PARAGRAPH') return 1;
     if (kind === 'TAB') return fields.tabs;
     return kind === 'COMMA' ? fields.commas : (fields.other ?? 1);
 }

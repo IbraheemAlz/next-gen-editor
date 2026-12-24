@@ -210,9 +210,9 @@ fn the_letter_fills_its_lines_and_the_text_goes_around_it() {
 }
 
 /// A text of fewer lines than its letter: the letter is no smaller, hangs from
-/// the first line's capitals and pushes what follows below itself.
+/// the first line's capitals, and what follows runs beside it (issue #983).
 #[test]
-fn a_text_shorter_than_its_letter_makes_room_for_it() {
+fn what_follows_a_short_text_runs_beside_the_letter() {
     let size = |e: &Engine, letter: &LineBox| capital(e, letter);
     let mut long = engine(LATIN, |_| {});
     apply(&mut long, set(1, cap(DropCapKind::Dropped)));
@@ -249,15 +249,14 @@ fn a_text_shorter_than_its_letter_makes_room_for_it() {
         let capitals = body.origin.y + first.origin.y + first.baseline - capital(&e, first);
         assert!((top - capitals).abs() < 0.6, "{top} beside {capitals}");
         assert!(top > before.origin.y + before.size.height);
-        /* What follows begins where the letter's last line ends. */
-        let room = after.origin.y - body.origin.y;
-        let below = after.origin.y - baseline;
-        assert!(room > three_lines - 0.1, "{room}, not {three_lines}");
-        assert!(room < three_lines + first.height, "{room}");
-        assert!(
-            (below - (first.height - first.baseline)).abs() < 0.5,
-            "{below}"
-        );
+        /* It is as high as three lines, and what follows stands right below
+        the text, beside it. */
+        assert!((letter.height - three_lines).abs() < first.height);
+        let gap = after.origin.y - body.origin.y - body.size.height;
+        assert!(gap.abs() < 0.01, "{gap} below the text");
+        let ((left, right), (l, r)) = (ink(letter), ink(&after.lines[0]));
+        let gap = if rtl { left - r } else { l - right };
+        assert!(gap > 3.5, "{gap} from the letter");
 
         /* In the margin it is in nobody's way. */
         apply(&mut e, set(2, cap(DropCapKind::InMargin)));
@@ -303,8 +302,8 @@ fn an_alignment_does_not_move_the_letter_and_an_indent_does() {
 #[test]
 fn a_page_break_before_the_paragraph_comes_before_its_letter() {
     let breaks = |p: &mut engine::Paragraph, on: bool| {
-        p.props.page_break_before = on;
-        p.direct_overrides.page_break_before = on;
+        p.props.page_break_before = Some(on);
+        p.direct_overrides.page_break_before = Some(on);
     };
     let mut made = engine(LATIN, |p| breaks(p, true));
     assert_eq!(pages_of(&made).len(), 2);

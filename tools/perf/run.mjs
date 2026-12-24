@@ -34,6 +34,10 @@
  *   node run.mjs                    — report only, Tier-2 budgets
  *   node run.mjs --hardware tier-1  — Tier-1 (stricter) budgets
  *   node run.mjs --strict           — a budget breach exits non-zero
+ *   node run.mjs --book             - a book of 300 pages worked in, near its
+ *                                     beginning and near page 200 (`book.mjs`);
+ *                                     printed, never a gate, and nothing else
+ *                                     (`--lang ar`: the same book in Arabic)
  *
  * Issue #470 — needs the Vite dev server (the `window.__dispatch` hooks), and
  * finds it the way `ts/playwright.config.ts` does (`tools/lib/port.mjs`): the
@@ -259,6 +263,12 @@ const ORIGIN = devServer.origin;
 console.log(
     `[perf] origin=${devServer.describe()} hardware=${hardware} mode=${strict ? 'strict' : 'report'}`,
 );
+
+if (argv.includes('--book')) {
+    const { measureBook } = await import('./book.mjs');
+    await measureBook(ORIGIN, { lang: argValue('--lang', 'en') });
+    process.exit(0);
+}
 
 const browser = await chromium.launch({ headless: true, channel: 'chrome' });
 let coldStartMs = 0;

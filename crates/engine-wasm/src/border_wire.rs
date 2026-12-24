@@ -41,7 +41,20 @@ fn stroke_to_engine(s: BridgeBorderStroke) -> BorderStroke {
         size_eighth_pt: s.size_eighth_pt,
         color: s.color.map(|c| [c.r, c.g, c.b, c.a]),
         space_pt: s.space_pt,
+        shadow: s.shadow == Some(true),
         ..BorderStroke::default()
+    }
+}
+
+/// Issue #1170 — the edges of `b` that say whether they have a shadow.
+pub(crate) fn said_shadows(b: &BridgeCellBorders) -> BorderEdges {
+    let said = |s: &Option<BridgeBorderStroke>| s.as_ref().is_some_and(|s| s.shadow.is_some());
+    BorderEdges {
+        top: said(&b.top),
+        left: said(&b.left),
+        bottom: said(&b.bottom),
+        right: said(&b.right),
+        between: said(&b.between),
     }
 }
 
@@ -119,6 +132,7 @@ pub(crate) fn shared_lines_to_bridge(b: &CellBorders) -> BridgeCellBorders {
             size_eighth_pt: s.size_eighth_pt,
             color: s.color.map(crate::rgba_to_bridge_color),
             space_pt: None,
+            shadow: None,
         })
     };
     BridgeCellBorders {
@@ -141,7 +155,15 @@ pub(crate) fn painted_stroke(edge: &Option<BorderStroke>) -> Option<BridgeBorder
         size_eighth_pt: s.size_eighth_pt,
         color: s.color.map(crate::rgba_to_bridge_color),
         space_pt: None,
+        shadow: None,
     })
+}
+
+/// Issue #1170 — [`painted_stroke`] of a paragraph's or a page's box, which
+/// can have a shadow; nothing is said of a 3-D line.
+pub(crate) fn boxed_stroke(edge: &Option<BorderStroke>) -> Option<BridgeBorderStroke> {
+    let shadow = edge.as_ref().filter(|s| !s.frame).map(|s| s.shadow);
+    painted_stroke(edge).map(|s| BridgeBorderStroke { shadow, ..s })
 }
 
 /// The lines a cell has, the two across it included.
@@ -158,25 +180,29 @@ pub(crate) fn cell_borders_to_bridge(b: &CellBorders) -> BridgeCellBorders {
 }
 
 /// The edges of a paragraph that have a line, each with its distance from
-/// the text as it is laid out — but for the edges `apart`, where the selected
-/// paragraphs have several.
+/// the text as it is laid out and its shadow — but for the edges `apart`,
+/// where the selected paragraphs have several.
 pub(crate) fn paragraph_borders_to_bridge(
     b: &CellBorders,
-    apart: BorderEdges,
+    apart: BordersApart,
 ) -> BridgeCellBorders {
-    let edge = |e: &Option<BorderStroke>, apart: bool| {
+    let BordersApart {
+        spaces, effects, ..
+    } = apart;
+    let edge = |e: &Option<BorderStroke>, spaces: bool, effects: bool| {
         let space = e.as_ref()?.space_pt.unwrap_or(0).min(MAX_BORDER_SPACE_PT);
-        painted_stroke(e).map(|s| BridgeBorderStroke {
-            space_pt: (!apart).then_some(space),
+        boxed_stroke(e).map(|s| BridgeBorderStroke {
+            space_pt: (!spaces).then_some(space),
+            shadow: s.shadow.filter(|_| !effects),
             ..s
         })
     };
     BridgeCellBorders {
-        top: edge(&b.top, apart.top),
-        left: edge(&b.left, apart.left),
-        bottom: edge(&b.bottom, apart.bottom),
-        right: edge(&b.right, apart.right),
-        between: edge(&b.inside_h, apart.between),
+        top: edge(&b.top, spaces.top, effects.top),
+        left: edge(&b.left, spaces.left, effects.left),
+        bottom: edge(&b.bottom, spaces.bottom, effects.bottom),
+        right: edge(&b.right, spaces.right, effects.right),
+        between: edge(&b.inside_h, spaces.between, effects.between),
         ..BridgeCellBorders::default()
     }
 }

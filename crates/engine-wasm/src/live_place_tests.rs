@@ -7,7 +7,7 @@ use super::*;
 use bridge::{
     BridgeBorderStroke, BridgeBorderStyle, BridgeDropCap, BridgePageMargins, DropCapKind,
     FieldKind, ImageBlob, LineNumberingPatch, ListKind, ListNumbering, PageBorderPages,
-    PageBordersPatch, PageOrientation, TocSwitches,
+    PageBordersPatch, PageOrientation, PageSetupScope, TocSwitches,
 };
 
 fn ok(e: &mut Engine, cmd: Command) -> Event {

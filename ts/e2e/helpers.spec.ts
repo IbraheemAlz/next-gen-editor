@@ -1,4 +1,4 @@
-import { readFileSync, watch } from 'node:fs';
+import { readFileSync, watch, type FSWatcher } from 'node:fs';
 import { dirname, join, parse } from 'node:path';
 import { test, expect, type Page } from '@playwright/test';
 import { clipboardFlavours, clipboardText, copied, firePaste } from './helpers/clipboard';
@@ -207,7 +207,12 @@ test('a save does not wait for the disk', async ({ page }) => {
     expect(dirname(downloads)).toBe(desktop);
     await boot(page);
     const written = new Set<string>();
-    const watcher = watch(downloads, (_, name) => written.add(String(name)));
+    /* Linux gives one user 128 of these, and every Chrome takes some: beside
+       many other browsers one may have to wait for its turn. */
+    let watcher: FSWatcher | undefined;
+    await expect(() => {
+        watcher = watch(downloads, (_, name) => written.add(String(name)));
+    }).toPass({ timeout: 60_000 });
     const download = page.waitForEvent('download');
     expect((await saveFile(page)).subarray(0, 2).toString()).toBe('PK');
     const { dir, base } = parse(await (await download).path());
@@ -215,5 +220,5 @@ test('a save does not wait for the disk', async ({ page }) => {
     /* A save of another run beside this one can show up here as well. */
     const parts = () => [...written].filter((name) => !name.startsWith(base));
     await expect.poll(parts, 'where Chrome writes it first').not.toEqual([]);
-    watcher.close();
+    watcher?.close();
 });

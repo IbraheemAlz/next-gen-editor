@@ -229,10 +229,7 @@ pub fn apply_ppr(name: &[u8], e: &BytesStart, props: &mut ParaProperties) {
         keep_next` / `merged_with`). */
         b"w:keepNext" => props.keep_next = Some(toggle_on(e)),
         b"w:keepLines" => props.keep_lines = Some(toggle_on(e)),
-        b"w:pageBreakBefore" => {
-            props.page_break_before = toggle_on(e);
-            props.page_break_before_off = !props.page_break_before;
-        }
+        b"w:pageBreakBefore" => props.page_break_before = Some(toggle_on(e)),
         /* Issue #81 — read-only (see `ParaProperties::outline_level`):
         styles.xml feeds the TOC heading cascade; a direct one also
         rides the grab bag verbatim. */
@@ -403,11 +400,25 @@ mod tests {
         assert_eq!(p.shading, Some([0xA5, 0xD6, 0xA7, 255]));
     }
 
+    /// Issue #1146: Word's "No Color" says so, over a style that shades; a
+    /// `<w:shd>` that names no colour otherwise says nothing (#1026).
     #[test]
-    fn shd_fill_auto_says_no_colour() {
-        let p = parse_ppr(br#"<w:pPr><w:shd w:val="clear" w:fill="auto"/></w:pPr>"#);
-        assert_eq!(p.shading, Some(engine::text_ground::NO_COLOR));
-        assert_eq!(p.shade(None), None);
+    fn shd_can_say_no_color_or_nothing() {
+        let read = |shd: &str| parse_ppr(format!("<w:pPr>{shd}</w:pPr>").as_bytes());
+        for no_color in [
+            r#"<w:shd w:val="clear" w:color="auto" w:fill="auto"/>"#,
+            r#"<w:shd w:val="clear" w:fill="auto"/>"#,
+        ] {
+            let p = read(no_color);
+            assert_eq!(p.shading, Some(engine::text_ground::NO_COLOR), "{no_color}");
+            assert_eq!(p.shade(None), None, "{no_color}");
+        }
+        for silent in [
+            r#"<w:shd w:val="nil"/>"#,
+            r#"<w:shd w:val="nil" w:color="auto" w:fill="auto"/>"#,
+        ] {
+            assert_eq!(read(silent).shading, None, "{silent}");
+        }
     }
 
     #[test]
@@ -415,7 +426,7 @@ mod tests {
         let p = parse_ppr(br#"<w:pPr><w:keepNext/><w:keepLines/><w:pageBreakBefore/></w:pPr>"#);
         assert_eq!(p.keep_next, Some(true));
         assert_eq!(p.keep_lines, Some(true));
-        assert!(p.page_break_before);
+        assert_eq!(p.page_break_before, Some(true));
     }
 
     /// Issue #178 — `<w:keepNext>` / `<w:keepLines>` are tri-state: an

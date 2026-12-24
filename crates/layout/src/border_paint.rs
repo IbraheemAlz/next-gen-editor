@@ -51,6 +51,18 @@
 //! corners — and a dashed or wavy edge begins at the outer corner. An end
 //! that meets nothing is cut flush.
 //!
+//! # Shadow and 3-D
+//!
+//! Word's settings "Shadow" (`w:shadow`) and "3-D" (`w:frame`) show on two
+//! sides of a paragraph's or a page's box: below it and where its reading
+//! ends, so on the left of a right-to-left paragraph ([MS-DOC] `Brc`: they
+//! have "no visual effect" on top, "logical left" and between borders). The
+//! shadow is the border once more, right outside itself (ECMA-376 17.3.4), as
+//! one solid band as thick as the whole stroke; it begins as far behind the
+//! corner as it is thick and closes around the far one. A 3-D line has its
+//! lines in the other order there, like a picture frame. Neither takes room
+//! in the layout, and a table has neither (issue #1170).
+//!
 //! # Whole pixels
 //!
 //! On a screen every line, gap, dash and corner lies on whole device pixels
@@ -111,8 +123,8 @@ impl BorderSide {
 }
 
 /// A painter's units: layout units per point, the thinnest line (and gap)
-/// it draws, whether lines cover whole units only, and what the page it
-/// paints has left for patterns.
+/// it draws, whether lines (of borders, and of a text: #1213) cover whole
+/// units only, and what the page it paints has left for patterns.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BorderUnits<'a> {
     pub per_pt: f64,
@@ -190,12 +202,32 @@ const LAP: f64 = 1.0 / 1024.0;
 impl BorderUnits<'_> {
     /// How much a line or a gap of `points` covers.
     pub(crate) fn across(self, points: f64) -> f64 {
-        let v = points * self.per_pt;
-        if self.whole { v.round() } else { v }.max(self.min_line)
+        self.thick(points * self.per_pt)
+    }
+
+    /// How thick a line of `v` units is drawn.
+    pub fn thick(self, v: f64) -> f64 {
+        self.length(v).max(self.min_line)
+    }
+
+    /// `v`, or the nearest number of whole units, at least one.
+    pub fn length(self, v: f64) -> f64 {
+        if self.whole { v.round().max(1.0) } else { v }
+    }
+
+    /// Issue #1213: where letters on `baseline` stand: there, or on the whole
+    /// row the canvas cuts their place to. What belongs to them counts from
+    /// here, so it is as far from them in every line.
+    pub fn row(self, baseline: f64) -> f64 {
+        if self.whole {
+            baseline.floor()
+        } else {
+            baseline
+        }
     }
 
     /// Where something at `v` begins: there, or at the next whole unit.
-    pub(crate) fn at(self, v: f64) -> f64 {
+    pub fn at(self, v: f64) -> f64 {
         if self.whole {
             (v + 0.5 + TURN).floor()
         } else {
@@ -220,8 +252,42 @@ impl BorderUnits<'_> {
         ]
     }
 
+    /// From where to where a part of a line or of a background from `from` to
+    /// `to` goes. Two that touch still do.
+    pub fn span(self, from: f64, to: f64) -> (f64, f64) {
+        if self.whole {
+            (self.at(from), self.at(to + LAP))
+        } else {
+            (from, to)
+        }
+    }
+
+    /// What a line on `[x, y, width, height]` covers, as `[x0, y0, x1, y1]`.
+    /// Its shorter side is how thick it is: on whole units that does not
+    /// depend on the place.
+    pub fn line(self, [x, y, w, h]: [f64; 4]) -> [f64; 4] {
+        if !self.whole {
+            return [x, y, x + w, y + h];
+        }
+        let along = |from: f64, length: f64| {
+            let (from, to) = self.span(from, from + length);
+            (from, to.max(from + 1.0))
+        };
+        let across = |from: f64, width: f64| {
+            let thick = self.thick(width);
+            let from = self.start(from + width / 2.0, thick);
+            (from, from + thick)
+        };
+        let ((x0, x1), (y0, y1)) = if w < h {
+            (across(x, w), along(y, h))
+        } else {
+            (along(x, w), across(y, h))
+        };
+        [x0, y0, x1, y1]
+    }
+
     /// The same for lines that do not run along the units.
-    pub(crate) fn turned(self) -> Self {
+    pub fn turned(self) -> Self {
         BorderUnits {
             whole: false,
             ..self
@@ -436,6 +502,16 @@ impl Profile {
         Some(out)
     }
 
+    /// The same lines in the other order.
+    fn turned_over(mut self) -> Profile {
+        let lines = &mut self.lines[..self.count];
+        lines.reverse();
+        for line in lines {
+            line.from = self.total - line.from - line.width;
+        }
+        self
+    }
+
     /// How many lines run side by side.
     pub(crate) fn count(&self) -> usize {
         self.count
@@ -610,7 +686,33 @@ pub struct BorderEdge<'a> {
 
 /// Lower one edge of a box into pieces. A `none` stroke emits nothing.
 pub fn border_pieces(edge: BorderEdge<'_>, units: BorderUnits, emit: &mut dyn FnMut(BorderPiece)) {
-    let Some(p) = Profile::new(edge.stroke, units) else {
+    edge_pieces(edge, &[], units, emit);
+}
+
+/// Issue #1170 — [`border_pieces`] for a paragraph's or a page's box whose
+/// reading ends on the side `trail`: with its shadow and its 3-D look.
+pub(crate) fn box_edge_pieces(
+    edge: BorderEdge<'_>,
+    trail: BorderSide,
+    units: BorderUnits,
+    emit: &mut dyn FnMut(BorderPiece),
+) {
+    edge_pieces(edge, &[BorderSide::Bottom, trail], units, emit);
+}
+
+/// `far`: the sides that show a shadow and a 3-D line.
+fn edge_pieces(
+    edge: BorderEdge<'_>,
+    far: &[BorderSide],
+    units: BorderUnits,
+    emit: &mut dyn FnMut(BorderPiece),
+) {
+    let profile = |s: &BorderStroke, side: BorderSide| {
+        let p = Profile::new(s, units)?;
+        let turned = s.frame && far.contains(&side);
+        Some(if turned { p.turned_over() } else { p })
+    };
+    let Some(p) = profile(edge.stroke, edge.side) else {
         return;
     };
     let [x0, y0, x1, y1] = edge.line.map(f64::from);
@@ -620,8 +722,9 @@ pub fn border_pieces(edge: BorderEdge<'_>, units: BorderUnits, emit: &mut dyn Fn
     } else {
         (y0, y1, x0)
     };
-    let meets = edge.meets.map(|s| s.and_then(|s| Profile::new(s, units)));
-    let [before, after] = edge.side.neighbours();
+    let sides = edge.side.neighbours();
+    let [before, after] = sides;
+    let meets = [0, 1].map(|i| edge.meets[i].and_then(|s| profile(s, sides[i])));
     for i in 0..p.count() {
         /* Which line of the box this is, counted from the outside. */
         let k = if edge.side.first_is_outside() {
@@ -640,36 +743,88 @@ pub fn border_pieces(edge: BorderEdge<'_>, units: BorderUnits, emit: &mut dyn Fn
         let at = units.start(at, p.total);
         p.emit_line(i, horizontal, at, (a, b), units, emit);
     }
+    if !(edge.stroke.shadow && far.contains(&edge.side)) {
+        return;
+    }
+    /* Where the shadow ends: behind a corner of the box it does not go
+    around, past one it does; with the line where that meets nothing. */
+    let ends = [0, 1].map(|i| {
+        let corner = [lo, hi][i];
+        let Some(m) = &meets[i] else {
+            return units.at(corner);
+        };
+        let past = match edge.meets[i] {
+            _ if !far.contains(&sides[i]) => -p.total,
+            Some(s) if s.shadow => m.total,
+            _ => 0.0,
+        };
+        let start = units.start(corner, m.total);
+        if i == 0 {
+            start - past
+        } else {
+            start + m.total + past
+        }
+    });
+    let out = if edge.side.first_is_outside() {
+        -p.total
+    } else {
+        p.total
+    };
+    let band = Profile {
+        lines: [Line {
+            width: p.total,
+            ..Line::default()
+        }; 3],
+        count: 1,
+        ink: Ink::Solid,
+        ..p
+    };
+    let at = units.start(at, p.total) + out;
+    band.emit_line(0, horizontal, at, (ends[0], ends[1]), units, emit);
 }
 
-/// Lower the four `edges` of the box whose lines are centred on
+/// The four `edges` of the box whose lines are centred on
 /// `[x0, y0, x1, y1]`, closed at its corners.
-pub(crate) fn box_pieces(
+pub(crate) fn box_edges(
     [x0, y0, x1, y1]: [f32; 4],
     edges: &CellBorders,
-    units: BorderUnits,
-    emit: &mut dyn FnMut(BorderPiece),
-) {
+) -> impl Iterator<Item = BorderEdge<'_>> {
     let across = [edges.left.as_ref(), edges.right.as_ref()];
     let down = [edges.top.as_ref(), edges.bottom.as_ref()];
-    for (stroke, side, line, meets) in [
+    [
         (&edges.top, BorderSide::Top, [x0, y0, x1, y0], across),
         (&edges.left, BorderSide::Left, [x0, y0, x0, y1], down),
         (&edges.right, BorderSide::Right, [x1, y0, x1, y1], down),
         (&edges.bottom, BorderSide::Bottom, [x0, y1, x1, y1], across),
-    ] {
-        if let Some(stroke) = stroke {
-            let edge = BorderEdge {
-                stroke,
-                side,
-                line,
-                meets,
-            };
-            border_pieces(edge, units, emit);
-        }
+    ]
+    .into_iter()
+    .filter_map(|(stroke, side, line, meets)| {
+        stroke.as_ref().map(|stroke| BorderEdge {
+            stroke,
+            side,
+            line,
+            meets,
+        })
+    })
+}
+
+/// Lower [`box_edges`] into pieces.
+pub(crate) fn box_pieces(
+    lines: [f32; 4],
+    edges: &CellBorders,
+    units: BorderUnits,
+    emit: &mut dyn FnMut(BorderPiece),
+) {
+    for edge in box_edges(lines, edges) {
+        border_pieces(edge, units, emit);
     }
 }
 
 #[cfg(test)]
 #[path = "border_paint_tests.rs"]
 mod tests;
+
+/// Issue #1170 — the shadow and the 3-D look of a box.
+#[cfg(test)]
+#[path = "border_shadow_tests.rs"]
+mod shadow_tests;

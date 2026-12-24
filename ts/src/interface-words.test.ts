@@ -14,10 +14,10 @@ import { wordsOf } from './interface-words';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
-/** Sources nobody reads the words of: tools for developers, and what runs
- *  without a window. */
+/** Sources nobody reads the words of: tools for developers, what runs without a
+ *  window, and names of fonts. */
 const NO_INTERFACE =
-    /\.test\.|\.generated\.|^ts\/src\/harness\/|\/engine\.worker\.ts$|dev-hooks|interface-words|facadeMap|\/DevHud\.tsx$|\/arabic(?:Shell)?\.ts$/;
+    /\.test\.|\.generated\.|^ts\/src\/harness\/|\/engine\.worker\.ts$|dev-hooks|interface-words|facadeMap|systemFamilies|\/DevHud\.tsx$|\/arabic(?:Shell)?\.ts$/;
 
 /** What the client of the engine says is for the log, but for whole sentences:
  *  a failure the user is told of. */
@@ -63,11 +63,14 @@ const AS_THEY_ARE: Readonly<Record<string, readonly string[]>> = {
     ],
     /* What stands on the keys. */
     'packages/core/src/formatShortcuts.ts': ['Page Up', 'Page Down'],
+    /* A style of the engine's, drawn through `tEngine`. */
+    'packages/ui/src/styleMenuModel.ts': ['Default Paragraph Font'],
     /* Mistakes and faults for the console. */
     'packages/core/src/fetchFace.ts': ['the server stopped answering'],
     'packages/ui/src/documentRows.ts': ['The engine does not list'],
     /* How a colour is written, and the name of a font. */
     'packages/ui/src/CellPropertiesDialog.tsx': ['#RRGGBB'],
+    'packages/ui/src/PageColorMenu.tsx': ['#RRGGBB'],
     'ts/src/emojiFaces.ts': ['NGE Emoji'],
     /* The text of the test server's first page. */
     'ts/src/App.tsx': ['Hello world مرحبا بالعالم'],
@@ -149,6 +152,26 @@ describe('every word of the interface has its Arabic (issue #454)', () => {
             .map((found) => found[1]!);
         expect(announced.length).toBeGreaterThan(50);
         expect(announced.filter((text) => !(text in ENGINE_ARABIC || text in ARABIC))).toEqual([]);
+    });
+
+    it('knows the Arabic for why text is not sorted or made a table', () => {
+        const file = readFileSync(`${ROOT}crates/engine-wasm/src/text_table_commands.rs`, 'utf8');
+        const why = file.slice(file.indexOf('fn refused('), file.indexOf('impl Engine'));
+        const reasons = [...why.matchAll(/UnsupportedHere,\s*(?:format!\(\s*)?"([^"]+)"/g)].flatMap(
+            ([, text]) => [...new Set(['converted', 'sorted'].map((what) => text!.replace('{what}', what)))],
+        );
+        expect(reasons).toHaveLength(8);
+        expect(reasons.filter((text) => !(text in ENGINE_ARABIC))).toEqual([]);
+    });
+
+    it('knows the Arabic for what an old .doc could not give', () => {
+        const report = readFileSync(`${ROOT}crates/format-doc/src/report.rs`, 'utf8');
+        const [, lines] = /fn describe\([^{]*\{(.*?)\n {4}\}/s.exec(report)!;
+        const said = [...lines!.matchAll(/"([^"]+)"/g)].map((found) =>
+            found[1]!.replace(/\\\n\s*/g, ''),
+        );
+        expect(said.length).toBeGreaterThan(10);
+        expect(said.filter((text) => !(text in ENGINE_ARABIC))).toEqual([]);
     });
 
     it('lists no exception that is gone', () => {

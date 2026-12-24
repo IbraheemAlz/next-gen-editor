@@ -1,5 +1,6 @@
+import { setInterfaceLanguage, t } from '@nge/core';
 import { describe, expect, it } from 'vitest';
-import { measureLabel, measureText, readMeasure, typedPoints } from './measure';
+import { measureLabel, measureText, readMeasure, typedLength, typedPoints } from './measure';
 
 describe('measureText', () => {
     it('shows two decimals at most and no trailing zeros', () => {
@@ -39,6 +40,35 @@ describe('readMeasure', () => {
         /* Three equal columns of a 6.5 in text area: 156 pt = 2.1666... in. */
         expect(readMeasure('2.17', 'in', 36, 156)).toBe(156);
         expect(readMeasure('2.18', 'in', 36, 156)).toBeUndefined();
+    });
+});
+
+describe('typedLength', () => {
+    it('counts a bare number in the unit of the box and reads any unit behind one', () => {
+        expect(typedLength('0.5', 'in')).toBe(36);
+        expect(typedLength('0.5', 'pt')).toBe(0.5);
+        expect(typedLength('2.54 cm', 'pt')).toBeCloseTo(72, 6);
+        expect(typedLength('12PT', 'in')).toBe(12);
+        expect(typedLength('٢٫٥٤ سم', 'in')).toBeCloseTo(72, 6);
+        expect(typedLength('2 parsecs', 'in')).toBeNaN();
+    });
+
+    it('reads every unit the hint of a box names, in both languages', () => {
+        const names = { en: [' with ', /, | or /], ar: [' بعده ', ' أو '] } as const;
+        for (const hint of [
+            'Points, or a number with cm, mm or in',
+            'Inches, or a number with cm, mm or pt',
+        ]) {
+            for (const language of ['ar', 'en'] as const) {
+                setInterfaceLanguage(language);
+                const [before, between] = names[language];
+                const units = t(hint).split(before)[1]!.split(between);
+                expect(units).toHaveLength(3);
+                for (const unit of units) {
+                    expect(typedLength(`3 ${unit}`, 'in'), unit).toBeGreaterThan(0);
+                }
+            }
+        }
     });
 });
 

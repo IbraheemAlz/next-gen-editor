@@ -1,8 +1,9 @@
 /**
  * ParagraphBorderEditor — the edges of a paragraph (issues #657 / #824): the
  * pen (`LinePen`), a diagram whose edges take the pen's line at a click or
- * give it back, the line between two paragraphs among them, and the distance
- * of each line from the text.
+ * give it back, the line between two paragraphs among them, Word's settings
+ * "None", "Box" and "Shadow" (issue #1170), and the distance of each line from
+ * the text.
  *
  * Controlled: renders `props.value` and reports edits, with the edges they are
  * about, via `props.onChange`. The rules are `borderDraft.ts`; the look is the
@@ -11,6 +12,8 @@
 import { For, untrack, type Component } from 'solid-js';
 import type { BorderEdges, BridgeBorderStroke, BridgeCellBorders } from '@nge/core';
 import {
+    BORDER_SETTINGS,
+    borderSetting,
     clicked,
     EDGE_NAMES,
     lineLabel,
@@ -18,12 +21,15 @@ import {
     openingPen,
     PARAGRAPH_EDGES,
     paragraphLine,
+    shadowOn,
     SIDES,
     withEdges,
+    type BorderSetting,
     type Edge,
 } from './borderDraft';
 import { interfaceLanguage, t } from './language';
 import { LinePen, createLinePen } from './LinePen';
+import { measureLabel } from './measure';
 import { MeasureField } from './MeasureField';
 import './BorderEditor.css';
 import './ParagraphBorderEditor.css';
@@ -35,6 +41,8 @@ export interface ParagraphBorderEditorProps {
     mixed: BorderEdges;
     /** The borders after the edit, and the edges it set. */
     onChange: (next: BridgeCellBorders, edges: readonly Edge[]) => void;
+    /** What a box does not take was typed; it shows the old value again. */
+    onRefused: (why: string) => void;
 }
 
 const MARKS: Record<Edge, string> = { top: 'T', right: 'R', bottom: 'B', left: 'L', between: '–' };
@@ -61,8 +69,16 @@ export const ParagraphBorderEditor: Component<ParagraphBorderEditorProps> = (pro
         line: (edge: Edge) => BridgeBorderStroke | undefined,
     ): void => props.onChange(withEdges(props.value, edges, line), edges);
     const mixed = (edge: Edge): boolean => props.mixed[edge] === true;
-    const drawn = (edge: Edge): BridgeBorderStroke =>
-        paragraphLine(pen.line(), edge, props.value[edge], mixed(edge));
+    /** The pen's line on `edge`, with a shadow or without one, or
+     *  (`undefined`) as each paragraph has it. */
+    const drawn = (edge: Edge, shadow: boolean | undefined): BridgeBorderStroke => {
+        const line = paragraphLine(pen.line(), edge, props.value[edge], mixed(edge));
+        return shadow === undefined ? line : { ...line, shadow };
+    };
+    const choose = (setting: BorderSetting): void => {
+        if (setting === 'none') set(PARAGRAPH_EDGES, () => undefined);
+        else set(SIDES, (edge) => drawn(edge, setting === 'shadow'));
+    };
 
     const EdgeButton: Component<{ edge: Edge }> = (own) => {
         const now = () => props.value[own.edge];
@@ -83,7 +99,10 @@ export const ParagraphBorderEditor: Component<ParagraphBorderEditorProps> = (pro
                 aria-label={t(EDGE_NAMES[own.edge])}
                 title={title()}
                 onClick={() =>
-                    set([own.edge], (edge) => clicked(now(), drawn(edge), mixed(edge)))
+                    set([own.edge], (edge) => {
+                        const shadow = shadowOn(props.value, edge, mixed(edge));
+                        return clicked(now(), drawn(edge, shadow), mixed(edge));
+                    })
                 }
             >
                 {interfaceLanguage() === 'en' ? MARKS[own.edge] : t(WORDS[own.edge])}
@@ -116,6 +135,13 @@ export const ParagraphBorderEditor: Component<ParagraphBorderEditorProps> = (pro
                         const line = now();
                         if (line) set([own.edge], () => ({ ...line, space_pt: Math.round(pt) }));
                     }}
+                    onReject={() =>
+                        props.onRefused(
+                            t('Enter a distance up to {max}.', {
+                                max: measureLabel(MAX_SPACE_PT, 'pt'),
+                            }),
+                        )
+                    }
                 />
             </>
         );
@@ -123,24 +149,22 @@ export const ParagraphBorderEditor: Component<ParagraphBorderEditorProps> = (pro
 
     return (
         <div class="nge-borders">
-            <LinePen pen={pen} idPrefix="nge-para" />
+            <LinePen pen={pen} idPrefix="nge-para" onRefused={props.onRefused} />
 
             <div class="nge-borders__diagram" role="group" aria-label={t('Edges')}>
-                <div class="nge-borders__presets">
-                    <button
-                        class="nge-btn nge-btn--sm"
-                        type="button"
-                        onClick={() => set(SIDES, drawn)}
-                    >
-                        {t('All')}
-                    </button>
-                    <button
-                        class="nge-btn nge-btn--sm"
-                        type="button"
-                        onClick={() => set(PARAGRAPH_EDGES, () => undefined)}
-                    >
-                        {t('None')}
-                    </button>
+                <div class="nge-borders__presets" role="group" aria-label={t('Setting')}>
+                    <For each={BORDER_SETTINGS}>
+                        {([setting, label]) => (
+                            <button
+                                class="nge-btn nge-btn--sm"
+                                type="button"
+                                aria-pressed={borderSetting(props.value, props.mixed) === setting}
+                                onClick={() => choose(setting)}
+                            >
+                                {t(label)}
+                            </button>
+                        )}
+                    </For>
                 </div>
                 <div class="nge-borders__grid">
                     <For each={PARAGRAPH_EDGES}>{(edge) => <EdgeButton edge={edge} />}</For>

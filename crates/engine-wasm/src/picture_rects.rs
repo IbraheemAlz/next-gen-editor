@@ -9,7 +9,7 @@
 use crate::{
     BridgeBlockPath, BridgePathStep, Engine, EngineBlockPath, LayoutBlock, MAX_TABLE_LAYOUT_DEPTH,
     TableBox, collect_paragraph_image_rects, collect_text_box_image_rects, engine_to_bridge_path,
-    float_host_path, float_image_rect,
+    float_host_path, float_image_rect, text_over,
 };
 use layout::FloatBox;
 
@@ -112,7 +112,9 @@ pub(crate) fn collect_body(
             }
         }
     };
+    let behind = out.len();
     list(true, out);
+    text_over::stamp(&mut out[behind..], page, None, page_top);
     for (i, (block, path)) in page.blocks.iter().zip(paths).enumerate() {
         match block {
             LayoutBlock::Paragraph(p) => {
@@ -149,7 +151,7 @@ pub(crate) fn collect_table(
     if level.saturating_add(1) >= MAX_TABLE_LAYOUT_DEPTH {
         return;
     }
-    for row in &table.rows {
+    for row in table.own_rows() {
         for (c, cell) in row.cells.iter().enumerate() {
             if cell.v_merge == engine::VMergeRole::Continue {
                 continue;

@@ -709,6 +709,7 @@ fn query_cases() -> Vec<Case> {
                 seq: None,
                 detach_package: None,
                 known_package_hash: None,
+                detach_parts: None,
             },
         ),
         case("images: rects", text_doc, vec![], Command::GetImageRects),
@@ -751,6 +752,27 @@ fn query_cases() -> Vec<Case> {
             text_doc,
             vec![],
             Command::GetTableProperties,
+        ),
+        case(
+            "paragraph: properties",
+            text_doc,
+            vec![],
+            Command::GetParagraphProperties,
+        ),
+        case(
+            "paragraph: the dialog with nothing touched",
+            text_doc,
+            vec![],
+            Command::SetParagraphProperties {
+                range: None,
+                patch: bridge::ParagraphPropertiesPatch::default(),
+            },
+        ),
+        case(
+            "hyphenation: it is off already",
+            text_doc,
+            vec![],
+            Command::SetAutoHyphenation { on: false },
         ),
         case(
             "table: style gallery",

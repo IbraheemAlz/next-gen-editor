@@ -396,6 +396,11 @@ pub struct CellContent<'t> {
 /// [`Table::row_spans`]; the cells a merge covers are not written, as HTML
 /// wants). Issue #617 — each cell carries the borders and shading it PAINTS.
 /// `content` writes what is in a cell.
+///
+/// A table in a cell comes back here, up to [`crate::MAX_TABLE_NESTING`]
+/// times on the 1 MiB stack of the wasm worker: what the look of a table and
+/// of a cell needs stands in functions of its own, never inlined, so that a
+/// level costs only what is needed again behind its cells.
 pub fn push_table(
     t: &Table,
     how: TableHtml<'_>,
@@ -407,6 +412,52 @@ pub fn push_table(
         .map_or(t.props.bidi_visual, |d| d.table_is_bidi_visual(t));
     let painted = how.doc.map(|d| PaintedTable::new(t, d));
     let format = painted.as_ref().map(|p| &p.painted);
+    open_table(t, how, format, rtl, out);
+    let spans = t.row_spans();
+    let headers = header_rows(t, format, &spans);
+    if headers > 0 {
+        out.push_str("<thead>");
+    }
+    for (r, (row, row_spans)) in t.rows.iter().zip(&spans).enumerate() {
+        out.push_str("<tr");
+        push_row_attrs(&row.props, format.map(|f| f.row(r)), how.lists, out);
+        out.push('>');
+        push_skipped_columns(row.props.grid_before, out);
+        for (c, &rowspan) in row_spans.iter().enumerate().take(row.cells.len()) {
+            if rowspan == 0 {
+                continue;
+            }
+            let cell = open_cell(
+                t,
+                (r, c),
+                rowspan,
+                painted.as_deref(),
+                (rtl, how.lists),
+                out,
+            );
+            content(cell, out);
+            out.push_str("</td>");
+        }
+        push_skipped_columns(row.props.grid_after, out);
+        out.push_str("</tr>");
+        if r + 1 == headers {
+            out.push_str("</thead>");
+        }
+    }
+    out.push_str("</table>");
+}
+
+/// The start tag of `t` and its column grid. Like [`open_cell`] a function of
+/// its own: [`push_table`] is on the stack once for every table a table is in,
+/// and holds nothing it does not need behind a cell.
+#[inline(never)]
+fn open_table(
+    t: &Table,
+    how: TableHtml<'_>,
+    format: Option<&TableFormat>,
+    rtl: bool,
+    out: &mut String,
+) {
     out.push_str("<table");
     push_table_look(&t.props, format, (rtl, how.around), out);
     if how.lists {
@@ -430,59 +481,48 @@ pub fn push_table(
         }
         out.push_str("</colgroup>");
     }
-    let spans = t.row_spans();
-    let headers = header_rows(t, format, &spans);
-    if headers > 0 {
-        out.push_str("<thead>");
+}
+
+/// The start tag of the cell `(r, c)` of `t`, and what stands in it.
+#[inline(never)]
+fn open_cell<'t>(
+    t: &'t Table,
+    (r, c): (usize, usize),
+    rowspan: u32,
+    painted: Option<&PaintedTable>,
+    (rtl, lists): (bool, bool),
+    out: &mut String,
+) -> CellContent<'t> {
+    let cell = &t.rows[r].cells[c];
+    out.push_str("<td");
+    if cell.props.grid_span > 1 {
+        out.push_str(&format!(" colspan=\"{}\"", cell.props.grid_span));
     }
-    for (r, (row, row_spans)) in t.rows.iter().zip(&spans).enumerate() {
-        out.push_str("<tr");
-        push_row_attrs(&row.props, format.map(|f| f.row(r)), how.lists, out);
-        out.push('>');
-        push_skipped_columns(row.props.grid_before, out);
-        for (c, (cell, &rowspan)) in row.cells.iter().zip(row_spans).enumerate() {
-            if rowspan == 0 {
-                continue;
-            }
-            out.push_str("<td");
-            if cell.props.grid_span > 1 {
-                out.push_str(&format!(" colspan=\"{}\"", cell.props.grid_span));
-            }
-            if rowspan > 1 {
-                out.push_str(&format!(" rowspan=\"{rowspan}\""));
-            }
-            let (shown, list) = painted_cell(&cell.props, painted.as_ref(), (r, c));
-            let own = || {
-                let own = cell.props.cell_margins.unwrap_or_default();
-                own.over(t.props.cell_margins).resolved()
-            };
-            let room = format
-                .and_then(|f| f.cell(r, c))
-                .map_or_else(own, |f| f.margins);
-            let mut css = String::new();
-            push_cell_css(&shown, room, rtl, &mut css);
-            push_attr(out, "style", &css);
-            if how.lists {
-                list.write("data-nge-cell", out);
-            }
-            out.push('>');
-            let inside = CellContent {
-                blocks: &cell.blocks,
-                at: (r, c),
-                text: CellText::new(painted.as_ref().and_then(|p| p.painted.layer(r, c)), t),
-                rtl,
-                shading: shown.shading.filter(|&[_, _, _, alpha]| alpha != 0),
-            };
-            content(inside, out);
-            out.push_str("</td>");
-        }
-        push_skipped_columns(row.props.grid_after, out);
-        out.push_str("</tr>");
-        if r + 1 == headers {
-            out.push_str("</thead>");
-        }
+    if rowspan > 1 {
+        out.push_str(&format!(" rowspan=\"{rowspan}\""));
     }
-    out.push_str("</table>");
+    let (shown, list) = painted_cell(&cell.props, painted, (r, c));
+    let own = || {
+        let own = cell.props.cell_margins.unwrap_or_default();
+        own.over(t.props.cell_margins).resolved()
+    };
+    let room = painted
+        .and_then(|p| p.painted.cell(r, c))
+        .map_or_else(own, |f| f.margins);
+    let mut css = String::new();
+    push_cell_css(&shown, room, rtl, &mut css);
+    push_attr(out, "style", &css);
+    if lists {
+        list.write("data-nge-cell", out);
+    }
+    out.push('>');
+    CellContent {
+        blocks: &cell.blocks,
+        at: (r, c),
+        text: CellText::new(painted.and_then(|p| p.painted.layer(r, c)), t),
+        rtl,
+        shading: shown.shading.filter(|&[_, _, _, alpha]| alpha != 0),
+    }
 }
 
 /// `style-…`: what only its style gives a table, a row or a cell. A paste
@@ -634,6 +674,7 @@ fn push_table_list(p: &TableProperties, format: Option<&TableFormat>, rtl: bool,
 
 /// The attributes of a row's `<tr>` tag; `shown`: what the row has, its
 /// table's style included.
+#[inline(never)]
 fn push_row_attrs(p: &RowProperties, shown: Option<RowFormat>, lists: bool, out: &mut String) {
     let own = p.own_styled();
     let shown = shown.unwrap_or_else(|| own.resolved());
@@ -697,8 +738,9 @@ struct PaintedTable {
 }
 
 impl PaintedTable {
-    fn new(t: &Table, source: &DocumentTree) -> Self {
-        Self {
+    #[inline(never)]
+    fn new(t: &Table, source: &DocumentTree) -> Box<Self> {
+        Box::new(Self {
             painted: source.table_format(t),
             unstyled: t.props.table_style_id.is_none().then(|| {
                 let styles = TableStyles {
@@ -708,7 +750,7 @@ impl PaintedTable {
                 resolve_table_format(t, styles)
             }),
             theme: source.theme.clone(),
-        }
+        })
     }
 
     fn cell(&self, row: usize, cell: usize) -> Option<(&CellFormat, &CellFormat)> {

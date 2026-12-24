@@ -23,6 +23,7 @@ import {
     type DropCapDraft,
 } from './dropCapModel';
 import { refusalText } from './ErrorToast';
+import { FontOptions } from './FontOptions';
 import { t } from './language';
 import { readCount } from './lineNumbersModel';
 import { MEASURE_STEP, measureLabel, measureText, readMeasure } from './measure';
@@ -92,13 +93,14 @@ export const DropCapDialog: Component<DropCapDialogProps> = (props) => {
         input.value = distance();
     };
 
-    const shipped = (font: string) => registry.fonts().some((f) => f.id === font);
+    const offered = (font: string) => registry.offers(font);
     /* The select's value is written after its options (a file's own font is
        one of them only while it is chosen). */
     let fontEl: HTMLSelectElement | undefined;
     createEffect(() => {
         const font = draft().font;
         registry.fonts();
+        registry.groups();
         if (props.open && fontEl && fontEl.value !== font) fontEl.value = font;
     });
 
@@ -107,8 +109,8 @@ export const DropCapDialog: Component<DropCapDialogProps> = (props) => {
         setBusy(true);
         try {
             const d = draft();
-            if (d.kind !== 'None' && shipped(d.font)) await registry.ensureFont(d.font);
-            const evt = await cmd.setDropCap(dropCapOf(d));
+            if (d.kind !== 'None' && offered(d.font)) await registry.ensureFont(d.font);
+            const evt = await cmd.setDropCap(dropCapOf({ ...d, font: registry.nameOf(d.font) }));
             if (evt.type === 'ERROR') setMessage(refusalText(evt));
             else props.onClose();
         } catch (e) {
@@ -189,12 +191,10 @@ export const DropCapDialog: Component<DropCapDialogProps> = (props) => {
                         onChange={(e) => edit({ font: e.currentTarget.value })}
                     >
                         <option value="">{t('Font of the text')}</option>
-                        <Show when={draft().font !== '' && !shipped(draft().font)}>
+                        <Show when={draft().font !== '' && !offered(draft().font)}>
                             <option value={draft().font}>{draft().font}</option>
                         </Show>
-                        <For each={registry.fonts()}>
-                            {(f) => <option value={f.id}>{f.label}</option>}
-                        </For>
+                        <FontOptions />
                     </select>
                     <label class="nge-form__label" for={`${id}-lines`}>
                         {t('Lines to drop')}

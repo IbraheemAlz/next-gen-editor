@@ -615,19 +615,12 @@ impl Reader<'_> {
         let style = sp.child("style");
         let reference = |name: &str| style.and_then(|s| s.child(name));
         let own_story = self.text_box && sp.at(&["txbx", "txbxContent"]).is_some();
-        let fill = props
-            .and_then(|p| self.fill(p, group))
-            .or_else(|| reference("fillRef").map(|r| theme.style_fill(r, self.scope.media)))
-            .unwrap_or_default();
+        let (fill, line) = theme.paint(sp, self.scope.media, group);
         Shape {
             frame,
             geometry: props.map(geometry).unwrap_or_default(),
             fill,
-            line: theme.line(
-                props.and_then(|p| p.child("ln")),
-                reference("lnRef"),
-                self.scope.media,
-            ),
+            line,
             text: if own_story { None } else { self.text(sp) },
             text_color: reference("fontRef").and_then(|r| theme.color(r, None)),
             own_story,

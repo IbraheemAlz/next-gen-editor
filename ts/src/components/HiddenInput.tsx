@@ -9,6 +9,7 @@ import { createEffect, onCleanup, onMount } from 'solid-js';
 import {
     formatPainterFor,
     headingShortcut,
+    nextDocumentFor,
     onApple,
     onUiRequest,
     requestUi,
@@ -83,6 +84,12 @@ export function HiddenInput(props: {
        overtakes a paste that is still reading its data. */
     const order = createPostOrder();
     const post = (cmd: Command): Promise<Event> => order.run(() => props.client.dispatch(cmd));
+    /* Issue #259 — another document is on its way: what is typed from now on is
+       for that one, however long its file takes to read. */
+    const next = nextDocumentFor(props.client);
+    createEffect(() => {
+        if (next.coming()) onCleanup(order.patientPlace().leave);
+    });
     /* Issue #98 — nobody stops typing because the engine crashed: the keys wait
        for the next one, and its caret stands where the last one's stood. */
     createEffect(() => (props.engineReady ? order.release() : order.hold()));
@@ -140,6 +147,7 @@ export function HiddenInput(props: {
        view is the caret reveal's job (`CaretReveal`, issue #387), which
        knows when the user asked for it. */
     const focus = (): void => ref?.focus({ preventScroll: true });
+    const behindDialog = (): boolean => document.querySelector('[aria-modal="true"]') !== null;
 
     /* Focus stewardship (issues #35/#49). A canvas click blurs focus to
        <body> via the mousedown default, so the textarea re-grabs it on
@@ -175,6 +183,9 @@ export function HiddenInput(props: {
         if (began && ended) return;
         /* Only one end of the drag lies there: whoever has the focus decides. */
         if ((began || ended) && inSink(document.activeElement)) return;
+        /* A right click opens a menu while the button is still down (Linux,
+           macOS): the keys are the menu's now. */
+        if (e.button === 2 && document.activeElement?.closest('[role="menu"]')) return;
         focus();
     };
     /* On window re-focus the browser restores the pre-blur activeElement
@@ -182,15 +193,14 @@ export function HiddenInput(props: {
        focus, otherwise the restore is immediately undone. */
     const onWindowFocus = (): void => {
         const a = document.activeElement;
-        if (!a || a === document.body || a === ref) focus();
+        if ((!a || a === document.body || a === ref) && !behindDialog()) focus();
     };
     /* Issue #1155 — the button that had the focus went with its notice, its card
        or its row: a key that is nobody's belongs to the document. What moves the
        focus on from there stays the browser's. */
     const onStrayKey = (e: KeyboardEvent): void => {
         if (e.target !== document.body || MOVES_FOCUS.has(e.key)) return;
-        if (!props.takesStrayKeys()) return;
-        if (document.querySelector('[aria-modal="true"]') === null) focus();
+        if (props.takesStrayKeys() && !behindDialog()) focus();
     };
     onMount(() => {
         focus();
@@ -249,15 +259,13 @@ export function HiddenInput(props: {
     const onBeforeInput = (e: InputEvent): void => {
         if (e.isComposing) return; /* the composition handlers own this */
         e.preventDefault();
-        /* The mirror caret is only a readiness gate (no selection yet
-           ⇒ nothing to edit); every mapped command is caret-relative and
-           resolves against the engine's LIVE selection (#53/#64). */
-        if (props.store.caretLogical()) {
-            const { start, end } = props.store.selection().range;
-            const plan = planInput(e, JSON.stringify(start) !== JSON.stringify(end));
-            if (plan.kind === 'post') for (const cmd of plan.commands) void post(cmd);
-            else if (plan.kind === 'refuse') props.store.setUiError(plan.why);
-        }
+        /* Every mapped command is caret-relative and resolves against the
+           engine's LIVE selection (#53/#64). So none waits until this page has
+           heard of a caret: what is typed first counts too (#259). */
+        const { start, end } = props.store.selection().range;
+        const plan = planInput(e, JSON.stringify(start) !== JSON.stringify(end));
+        if (plan.kind === 'post') for (const cmd of plan.commands) void post(cmd);
+        else if (plan.kind === 'refuse') props.store.setUiError(plan.why);
         if (ref) ref.value = '';
     };
 
@@ -454,15 +462,12 @@ export function HiddenInput(props: {
             !e.altKey
         ) {
             e.preventDefault();
-            const caret = props.store.caretLogical();
-            if (caret) {
-                /* Issue #53 — engine-live caret, not the async mirror. */
-                void post({
-                    type: 'INSERT_TEXT',
-                    at: undefined,
-                    text: '\u2028',
-                });
-            }
+            /* Issue #53 — engine-live caret, not the async mirror. */
+            void post({
+                type: 'INSERT_TEXT',
+                at: undefined,
+                text: '\u2028',
+            });
             return;
         }
 

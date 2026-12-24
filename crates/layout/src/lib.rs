@@ -7,6 +7,9 @@
 /* The model of a table asks for it, see `engine`. */
 #![recursion_limit = "256"]
 
+pub mod band_drawings;
+#[cfg(test)]
+mod band_drawings_tests;
 mod bar_tabs;
 pub mod border_paint;
 pub mod boxes;
@@ -23,6 +26,7 @@ mod column_flow_tests;
 mod cuts_meet_tests;
 pub mod decor;
 pub mod drawing;
+pub mod dropped_letter;
 pub mod floats;
 pub mod format_marks;
 #[cfg(test)]
@@ -35,6 +39,7 @@ mod justify_space_tests;
 #[cfg(test)]
 mod line_compose_tests;
 mod line_fill;
+mod line_pitch;
 mod line_runs;
 #[cfg(test)]
 mod line_width_tests;
@@ -62,6 +67,9 @@ pub mod shade;
 pub mod shape;
 pub mod shape_geometry;
 #[cfg(test)]
+mod squeeze_tests;
+pub mod story_wrap;
+#[cfg(test)]
 mod tab_tests;
 pub mod table_bidi;
 pub mod table_border;
@@ -76,7 +84,10 @@ pub mod watchdog;
 pub mod wrap;
 #[cfg(test)]
 mod wrap_fixtures;
+/// Issue #139 — text in the openings of a wrap polygon.
+mod wrap_through;
 
+pub use band_drawings::BandDrawing;
 pub use border_paint::{
     BorderEdge, BorderPiece, BorderSide, BorderUnits, border_pieces, border_thickness,
 };
@@ -90,7 +101,7 @@ pub use boxes::{
     TableCellBox, TableRowBox, TextAttrs, TextBoxFrame, TextBoxGlyph, VisualRun, WrapSide,
     stacked_height,
 };
-pub use break_rules::{BreakRules, INERT_BREAK};
+pub use break_rules::{BreakRules, INERT_BREAK, NoteMark, line_opportunities};
 pub use cell_diagonal::CellDiagonal;
 pub use cell_turn::{CellTurn, fit_line};
 pub use check_box::{CheckBoxShape, CheckMark, check_mark, without_drawn_boxes};
@@ -105,7 +116,9 @@ pub use format_marks::{BreakKind, BreakNames, Mark, MarkSheet, ParagraphSource};
 pub use line_runs::LineRuns;
 pub use mark::{empty_line_extents, empty_mark_pitch, mark_line_ratio};
 pub use marker::ListMarker;
-pub use missing_text::{MissingStyle, MissingText, note_unseen_text, take_missing_text, text_face};
+pub use missing_text::{
+    MissingStyle, MissingText, note_unseen_text, put_missing_text, take_missing_text, text_face,
+};
 pub use note_separator::{NoteSeparator, NoteSeparators, note_rule_rise};
 pub use page::{A4Page, Margins};
 pub use paginate::{
@@ -118,15 +131,18 @@ pub use para_border::{
     paragraph_decor, text_inset,
 };
 pub use paragraph::{
-    FontLinePitch, InlineObjectInfo, ParagraphConfig, WrappedParagraph, layout_paragraph,
-    layout_paragraph_fragment, layout_paragraph_wrapped, layout_paragraph_wrapped_with_cap,
-    wrap_band_cap,
+    FontLinePitch, InlineObjectInfo, ParagraphConfig, SUPERSCRIPT_RAISE, SUPERSCRIPT_SCALE,
+    WrappedParagraph, layout_paragraph, layout_paragraph_fragment, layout_paragraph_wrapped,
+    layout_paragraph_wrapped_with_cap, wrap_band_cap,
 };
 pub use pattern::{MAX_PATTERN_TILES, PatternBudget, pattern_tile_bound};
 pub use row_cells::{Reach, RowCells, RowFacts};
 pub use shade::{ShadeFill, shade_fill};
+pub use story_wrap::{BandPlace, band_frame_page, cell_content_height, cell_frame_page};
 pub use table_bidi::{mirror_bidi_visual, mirror_rows};
-pub use table_border::{border_room, cell_inset, close_last_row, table_border_pieces};
+pub use table_border::{
+    border_room, cell_inset, close_last_row, seen_in_cell, table_border_pieces,
+};
 pub use table_merge::{align_cells, fit_merged_cells, recompute_vmerge_spans};
 pub use table_place::{place_row, place_table, resolve_table_placement};
 pub use table_split::restack_rows;

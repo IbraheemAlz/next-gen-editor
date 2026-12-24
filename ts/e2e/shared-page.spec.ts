@@ -92,13 +92,19 @@ test('both columns start below the title', async ({ page }) => {
     await settle(page);
     const left = await caret(page);
     expect(left.y).toBeGreaterThan(title.y + 10);
+    /* Up from there is the title, not a line printed over it. */
+    await page.keyboard.press('ArrowUp');
+    await settle(page);
+    expect((await caret(page)).y).toBeCloseTo(title.y, 0);
     /* A click into the second column, level with the first one's first line. */
     await clickAt(page, 4.5 * INCH + 1, left.y + 8);
     const right = await caret(page);
     expect(right.x).toBeCloseTo(4.5 * INCH, 0);
     expect(right.y).toBeCloseTo(left.y, 0);
-    /* Up from there is the title, not a line printed over it. */
+    /* Up from there follows the text to the foot of the first column (#1032). */
     await page.keyboard.press('ArrowUp');
     await settle(page);
-    expect((await caret(page)).y).toBeCloseTo(title.y, 0);
+    const foot = await caret(page);
+    expect(foot.x).toBeCloseTo(INCH, 0);
+    expect(foot.y).toBeGreaterThan(left.y + 100);
 });

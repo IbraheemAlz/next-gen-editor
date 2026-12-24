@@ -124,7 +124,8 @@ impl DocumentTree {
                 change_of.insert(*id, (change.ids[0], change_of.len()));
             }
         }
-        let mut said = SaidRows::new();
+        /* The rows that said their text, by their change. */
+        let mut said: SaidRows<'_> = HashSet::new();
         /* The numbers of the notes take a walk over the whole document. */
         let markers = LazyCell::new(notes);
         let mut out = Vec::with_capacity(entries.len());
@@ -160,16 +161,15 @@ impl DocumentTree {
     }
 }
 
-/// The rows that said their text: their change, their table, their number.
+/// Rows of a table: their change, the steps to the table, the row.
 type SaidRows<'a> = HashSet<(u32, &'a [PathStep], u32)>;
 
-/// Whether `e` lies in one of the rows `said` holds of its change: one look
-/// per table around it, however many rows there are.
+/// Whether `e` lies in one of the rows `said` holds of its change: one
+/// question for each table around it, however many rows there are.
 fn in_a_row(said: &SaidRows<'_>, change: u32, e: &RevisionEntry<'_>) -> bool {
     let steps = &e.at.path.steps;
-    steps.iter().enumerate().any(|(depth, step)| match step {
-        PathStep::Cell { row, .. } => said.contains(&(change, &steps[..depth], *row)),
-        PathStep::Block(_) => false,
+    steps.iter().enumerate().any(|(depth, step)| {
+        matches!(step, PathStep::Cell { row, .. } if said.contains(&(change, &steps[..depth], *row)))
     })
 }
 
@@ -439,7 +439,6 @@ fn paragraph_look(p: &Paragraph, was: &ParaPropsChange, out: &mut Vec<&'static s
         now.keep_next != before.keep_next
             || now.keep_lines != before.keep_lines
             || now.page_break_before != before.page_break_before
-            || now.page_break_before_off != before.page_break_before_off
             || now.widow_control != before.widow_control,
         "line-and-page-breaks",
     );

@@ -2,10 +2,14 @@
 //! column the selection touches goes, as one change
 //! ([`DocumentTree::delete_table_lines`]).
 
+use std::collections::HashSet;
+
 use crate::block_remap::CellMove;
+use crate::bookmarks::CellBookmarkEnd;
+use crate::range_delete::child;
 use crate::{
-    BlockPath, DocumentTree, LogicalPos, PathStep, ReviewStamp, Table, is_content_free_placeholder,
-    row_extents,
+    BlockPath, DocumentTree, LogicalPos, PathStep, ReviewStamp, Table, VMergeRole,
+    is_content_free_placeholder, row_extents,
 };
 
 /// A run of a table's rows, or of its grid columns; both ends included.
@@ -91,7 +95,100 @@ impl RowGone {
     }
 }
 
+/// The cells of `t` that go, for the bookmarks in them
+/// ([`DocumentTree::lift_cell_bookmarks`]): `goes` is asked with a cell's row,
+/// first grid column and width; the number is how many cells that stay stand
+/// in front of it.
+pub(crate) fn cells_that_go(
+    t: &Table,
+    goes: impl Fn(usize, usize, usize) -> bool,
+) -> Vec<Vec<Option<u32>>> {
+    let mut stay = 0;
+    let mut out = Vec::with_capacity(t.rows.len());
+    for (r, row) in t.rows.iter().enumerate() {
+        let cells = row_extents(row).map(|(_, start, span)| {
+            let goes = goes(r, start, span);
+            stay += u32::from(!goes);
+            goes.then_some(stay)
+        });
+        out.push(cells.collect());
+    }
+    out
+}
+
+/// [`cells_that_go`] with the rows `from ..= to`: but for a merged cell that
+/// runs on below them, which hands its text down.
+pub(crate) fn cells_of_rows(t: &Table, (from, to): (usize, usize)) -> Vec<Vec<Option<u32>>> {
+    let mut gone = cells_that_go(t, |r, _, _| (from..=to).contains(&r));
+    let owners = t.merge_owners();
+    /* The first cells of the merges that go on in the row below. */
+    let below = owners.get(to + 1).into_iter().flatten();
+    let run_on: HashSet<(u32, usize)> = below.copied().collect();
+    for (cells, owners) in gone.iter_mut().zip(&owners).take(to + 1).skip(from) {
+        for (cell, owner) in cells.iter_mut().zip(owners) {
+            if run_on.contains(owner) {
+                *cell = None;
+            }
+        }
+    }
+    gone
+}
+
 impl DocumentTree {
+    /// What `delete` makes of this tree when it takes the cells `gone`
+    /// ([`cells_that_go`]) out of the table at `table`: a bookmark that begins
+    /// or ends in one of them and marks something besides stays, as in Word.
+    pub(crate) fn around_cells_left(
+        &self,
+        table: &BlockPath,
+        gone: &[Vec<Option<u32>>],
+        delete: impl FnOnce(&Self) -> Self,
+    ) -> Self {
+        match self.lift_cell_bookmarks(table, gone) {
+            Some((free, ends)) => delete(&free).with_cell_bookmarks(table, ends),
+            None => delete(self),
+        }
+    }
+
+    /// The bookmarks whose `ends` were in cells that are gone from the table at
+    /// `table`, around what is left: one begins in the next cell, or behind the
+    /// table, and ends in the one before, or in front of the table.
+    pub(crate) fn with_cell_bookmarks(self, table: &BlockPath, ends: Vec<CellBookmarkEnd>) -> Self {
+        /* `None` for a cell another one is merged over: no place in it. */
+        let mut cells: Vec<Option<BlockPath>> = Vec::new();
+        let rows = self.table_at_path(table).into_iter().flat_map(|t| &t.rows);
+        for (row, r) in (0..).zip(rows) {
+            for (col, cell) in (0..).zip(&r.cells) {
+                let shown = cell.props.v_merge != VMergeRole::Continue;
+                cells.push(shown.then(|| table.clone().push(PathStep::Cell { row, col })));
+            }
+        }
+        self.set_down_cell_bookmarks(ends, |doc, end| {
+            let (before, behind) = cells.split_at((end.place as usize).min(cells.len()));
+            let next = || {
+                let first = |cell| Some(doc.cell_paragraph_bounds(cell)?.0);
+                let first = behind.iter().flatten().find_map(first)?;
+                Some(LogicalPos::new(first, 0))
+            };
+            let last = || {
+                let last = |cell| Some(doc.cell_paragraph_bounds(cell)?.1);
+                let last = before.iter().rev().flatten().find_map(last)?;
+                Some(doc.end_position_of(&last))
+            };
+            let (in_front, behind) = match table.steps.split_last()? {
+                (PathStep::Block(i), c) => (i.checked_sub(1).map(|i| child(c, i)), child(c, i + 1)),
+                _ => return None,
+            };
+            if end.is_start {
+                return next()
+                    .or_else(|| doc.first_position_in(&behind))
+                    .or_else(last);
+            }
+            let in_front = || doc.last_position_in(in_front.as_ref()?);
+            last().or_else(in_front).or_else(next)
+        })
+    }
+
     /// Delete `lines` of the table at `table`, and say where the caret goes
     /// (issue #1104, Word for the web and Google Docs, 2026-12-24): to the
     /// first cell of the column that took the place of deleted ones, else of

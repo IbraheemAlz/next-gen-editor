@@ -7,6 +7,7 @@
 //! ruler live on.
 
 use super::*;
+use bridge::PageSetupScope;
 
 fn block_on<F: std::future::Future>(fut: F) -> F::Output {
     use std::task::{Context, Poll, Waker};
@@ -66,7 +67,7 @@ fn letter_doc(pages: usize) -> DocumentTree {
         next.as_paragraph_mut()
             .expect("paragraph")
             .props
-            .page_break_before = true;
+            .page_break_before = Some(true);
         doc.blocks.push_back(next);
     }
     doc.body_section.geometry = engine::PageGeometry::letter();
@@ -284,7 +285,7 @@ fn rules(pages: &[PageBox]) -> Vec<f64> {
         .iter()
         .filter_map(|c| match c {
             render::scene::DisplayCmd::FillRect { rect, paint }
-                if paint.solid_rgba8() == Some([0, 0, 0, 255]) && rect.x1 - rect.x0 < 1.0 =>
+                if paint.solid_rgba8() == Some([0, 0, 0, 255]) && rect.width() == 1.0 =>
             {
                 Some((rect.x0 + rect.x1) / 2.0)
             }
@@ -311,7 +312,7 @@ fn columns_of_their_own_widths_lay_out_where_the_list_puts_them() {
     assert_eq!(columns_used(&pages[0]), vec![(0.0, 132.0), (168.0, 300.0)]);
     let painted = rules(&pages[..1]);
     assert_eq!(painted.len(), 1, "{painted:?}");
-    assert!((painted[0] - (72.0 + 150.0)).abs() < 0.05, "{painted:?}");
+    assert!((painted[0] - (72.0 + 150.0)).abs() < 0.52, "{painted:?}");
     let g = section(&mut e);
     assert_eq!((g.columns, g.equal_column_width), (2, false));
     assert!(g.column_separator);

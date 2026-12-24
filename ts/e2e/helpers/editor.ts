@@ -17,11 +17,15 @@ import type { Locator, Page } from '@playwright/test';
  * new race spec must be shown to FAIL against a deliberately re-introduced
  * deferral in the shell (see CLAUDE.md, e2e notes). */
 
+/** How long an engine may take to start, in ms: six times what an answer may
+ *  (`E2E_EXPECT_TIMEOUT`, `playwright.config.ts`). */
+export const ENGINE_START = 6 * (Number(process.env.E2E_EXPECT_TIMEOUT) || 5_000);
+
 /** Navigate to the interactive app and wait for the first idle paint. */
 export async function boot(page: Page): Promise<void> {
     await page.goto('/');
     await page.waitForFunction(() => (window as any).__paintIdle === true, undefined, {
-        timeout: 30_000,
+        timeout: ENGINE_START,
     });
 }
 
@@ -524,4 +528,14 @@ export async function burst(page: Page, steps: BurstStep[]): Promise<void> {
             }
         }
     }, steps);
+}
+
+/** What the row of the style `name` offers behind its "…" (issue #1299), the
+ *  style menu opened for it: `Edit style…`, `Update Heading 1 to match
+ *  selection`. */
+export async function styleTool(page: Page, name: string, tool: string): Promise<Locator> {
+    const trigger = page.locator('.nge-styles__trigger');
+    if ((await trigger.getAttribute('aria-expanded')) !== 'true') await trigger.click();
+    await page.getByRole('menuitem', { name: `More for ${name}`, exact: true }).click();
+    return page.getByRole('menuitem', { name: tool, exact: true });
 }

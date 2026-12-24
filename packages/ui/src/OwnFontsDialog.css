@@ -1,0 +1,42 @@
+.nge-own-fonts__message,
+.nge-own-fonts__problems {
+    margin: var(--nge-space-2) 0;
+    font: 400 var(--nge-font-size-sm)/1.5 var(--nge-font-ui);
+}
+
+.nge-own-fonts__message:empty {
+    margin: 0;
+}
+
+.nge-own-fonts__problems {
+    padding-inline-start: var(--nge-space-4);
+    color: var(--nge-color-danger);
+    overflow-wrap: anywhere;
+}
+
+.nge-own-fonts__list {
+    max-height: 40vh;
+    margin: var(--nge-space-3) 0 0;
+    padding: 0;
+    overflow-y: auto;
+    list-style: none;
+}
+
+.nge-own-fonts__row {
+    display: flex;
+    align-items: center;
+    gap: var(--nge-space-3);
+    padding-block: var(--nge-space-1);
+    border-block-start: 1px solid var(--nge-color-border);
+}
+
+.nge-own-fonts__name {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.nge-own-fonts__styles {
+    color: var(--nge-color-text-muted);
+    font-size: var(--nge-font-size-sm);
+}
