@@ -99,6 +99,21 @@
         "document_xml_drift_bytes": 0
       }
     },
+    "chart_data.docx": {
+      "generator": "handcrafted",
+      "phase_introduced": 12,
+      "asserts": {
+        "paragraph_count": 3,
+        "paragraph_texts": [
+          "Before the charts",
+          "￼",
+          "After the charts"
+        ]
+      },
+      "roundtrip": {
+        "document_xml_drift_bytes": 0
+      }
+    },
     "charts.docx": {
       "generator": "handcrafted",
       "phase_introduced": 12,
@@ -608,6 +623,24 @@
           "Indented",
           "Flush",
           "No first line"
+        ]
+      },
+      "roundtrip": {
+        "document_xml_drift_bytes": 0
+      }
+    },
+    "report_charts.docx": {
+      "generator": "handcrafted",
+      "phase_introduced": 12,
+      "asserts": {
+        "paragraph_count": 6,
+        "paragraph_texts": [
+          "Before the charts",
+          "￼￼",
+          "￼￼",
+          "￼￼",
+          "￼￼",
+          "After the charts"
         ]
       },
       "roundtrip": {
