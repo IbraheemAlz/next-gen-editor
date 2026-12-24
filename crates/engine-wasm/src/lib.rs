@@ -14459,9 +14459,8 @@ impl Engine {
             first block flows directly below the previous section.
             First-section is always non-continuous (there's no prior
             page to continue from). */
-            let is_continuous = sect_idx > 0
-                && matches!(section.section_type, engine::SectionType::Continuous)
-                && paginator.is_some();
+            let is_continuous =
+                section_start::shares_page(&sections, sect_idx) && paginator.is_some();
             if !is_continuous && let Some(p) = paginator.take() {
                 /* NextPage / EvenPage / OddPage section break — finish
                 the prior paginator (which flushes the in-progress
@@ -14579,10 +14578,9 @@ impl Engine {
                 /* Audit gap A.M12 — in-place section swap. Keep the
                 existing paginator's `cur_y` / `cur_blocks` so the new
                 section's content begins immediately below the prior
-                content on the same page. Headers / footers / title-pg
-                flag belong to the NEW section but only matter on the
-                page that flushes — the current page's header / footer
-                stays whatever the prior section had. */
+                content on the same page. Issue #1003 — that page keeps
+                its size, its top and bottom margins, its header and its
+                footer: the new section's count from the next page on. */
                 let pag = paginator
                     .as_mut()
                     .expect("continuous: paginator must exist");
@@ -14596,6 +14594,7 @@ impl Engine {
                 first block then lands cleanly below that edge. */
                 pag.balance_current_section_columns();
                 pag.set_section_cursor(geom);
+                pag.set_section_bands(headers, footers, section.title_pg);
                 /* Re-install the new section's column descriptor.
                 `set_columns` already resets `cur_column_index = 0`
                 which is the right answer for a continuous swap —
@@ -14742,9 +14741,7 @@ impl Engine {
                         its balance pass pending: the in-progress page is
                         provisional. */
                         let balance_pending = section.columns.is_multi()
-                            && sections.get(sect_idx + 1).is_some_and(|next| {
-                                matches!(next.section_type, engine::SectionType::Continuous)
-                            });
+                            && section_start::shares_page(&sections, sect_idx + 1);
                         /* Issue #181 — stopping while a footnote cut on
                         the in-progress page still waits for its
                         continuation: `finish` drains it onto notes-only
@@ -37058,6 +37055,10 @@ mod typed_direction_tests;
 /// from a `.docx`.
 #[cfg(test)]
 mod word_layout_tests;
+
+/// Issue #1003 — sections that share a page.
+#[cfg(test)]
+mod shared_page_tests;
 
 /// Issue #455 — decorations on paragraphs inside table cells.
 #[cfg(test)]

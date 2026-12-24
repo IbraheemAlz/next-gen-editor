@@ -423,6 +423,32 @@ impl ColumnLayout {
         &self.bands
     }
 
+    /// Issue #1003 — the same columns `dx` further right: those of a section
+    /// on a page whose side margins are another section's.
+    pub fn shifted(mut self, dx: f32) -> Self {
+        for band in &mut self.bands {
+            band.x += dx;
+        }
+        self
+    }
+
+    /// The text area the columns fill, from the leftmost edge to the
+    /// rightmost.
+    pub fn text_area(&self) -> ColumnBand {
+        let edges = |b: &ColumnBand| (b.x, b.right());
+        let (x, right) = self
+            .bands
+            .iter()
+            .map(edges)
+            .fold(edges(&self.bands[0]), |(x, right), (a, b)| {
+                (x.min(a), right.max(b))
+            });
+        ColumnBand {
+            x,
+            width: right - x,
+        }
+    }
+
     /// Issue #705 — every column's width and the space after it, in logical
     /// order (0 after the last one): what the Columns dialog lists. Resolved
     /// at scale 1 the measures are points.
