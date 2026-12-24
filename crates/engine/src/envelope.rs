@@ -434,11 +434,14 @@ pub(crate) fn seam(blocks: Blocks<'_>, a: usize, b: usize, cut: Cut) -> Option<S
 impl Paragraph {
     /// This paragraph once the empty `line` behind it is gone: its own
     /// formatting and mark, and at its end what was positioned in the line (a
-    /// bookmark, the end of a comment).
+    /// bookmark, the end of a comment or of a field).
     pub(crate) fn with_line_behind(&self, line: &Paragraph) -> Paragraph {
         let mut p = self.clone();
         p.bookmarks.extend(line.bookmarks.iter().cloned());
         let len = p.text.len() as u32;
+        let ends = line.fields.iter().cloned();
+        p.fields
+            .extend(ends.filter_map(|f| Some(f.place()? + len).map(|at| f.moved_to(at))));
         p.source_markup = SourceMarkup::concat(&self.source_markup, len, &line.source_markup, 0);
         p.source_xml = None;
         p.dirty = true;

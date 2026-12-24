@@ -10,10 +10,10 @@ use super::*;
 use bridge::HeaderFooterArea;
 use engine::{InlineKind, InlineObject};
 
-const OBJECT: &str = "\u{FFFC}";
+pub(super) const OBJECT: &str = "\u{FFFC}";
 
 /// "Before", "Head" with `object` in front of it, "After".
-fn page(object: &InlineObject) -> DocumentTree {
+pub(super) fn page(object: &InlineObject) -> DocumentTree {
     let text = ["Before".to_string(), "Head".into(), "After".into()];
     let doc = with_picture(
         &DocumentTree::from_paragraphs(text),
@@ -45,7 +45,7 @@ fn floating_one(e: &Engine) -> InlineObject {
         .clone()
 }
 
-fn floating_objects() -> Vec<(&'static str, InlineObject)> {
+pub(super) fn floating_objects() -> Vec<(&'static str, InlineObject)> {
     let mut picture = inline_picture();
     picture.anchor = Some(Box::default());
     let made = |cmd: Command| {
@@ -82,7 +82,7 @@ fn floating_objects() -> Vec<(&'static str, InlineObject)> {
 }
 
 /// `doc` as the body and as an open header.
-fn places(doc: &DocumentTree) -> Vec<(&'static str, Engine)> {
+pub(super) fn places(doc: &DocumentTree) -> Vec<(&'static str, Engine)> {
     let body = tests::test_engine_with_doc(doc.clone());
     let mut header = tests::test_engine_with_doc(DocumentTree::from_text("body"));
     let enter = Command::EnterHeaderFooter {
@@ -104,7 +104,7 @@ fn each(check: impl Fn(&str, Engine)) {
     }
 }
 
-fn put(e: &mut Engine, block: u32, offset: u32) {
+pub(super) fn put(e: &mut Engine, block: u32, offset: u32) {
     let at = bpos_top(block, offset);
     let range = BridgeLogicalRange {
         start: at.clone(),
@@ -113,16 +113,16 @@ fn put(e: &mut Engine, block: u32, offset: u32) {
     apply(e, Command::SetSelection { range, caret: at });
 }
 
-fn go(e: &mut Engine, direction: MoveDirection, extend: bool) {
+pub(super) fn go(e: &mut Engine, direction: MoveDirection, extend: bool) {
     apply(e, Command::MoveCaret { direction, extend });
 }
 
-fn press(e: &mut Engine, forward: bool, by_word: bool) {
+pub(super) fn press(e: &mut Engine, forward: bool, by_word: bool) {
     apply(e, Command::DeleteAtCaret { forward, by_word });
 }
 
 /// The paragraphs of the story being edited, an object as `*`.
-fn text(e: &Engine) -> Vec<String> {
+pub(super) fn text(e: &Engine) -> Vec<String> {
     e.with_selection_doc(|d| {
         d.blocks
             .iter()
@@ -143,13 +143,13 @@ fn selected(e: &Engine) -> (u32, u32) {
     (s.anchor.offset, s.caret.offset)
 }
 
-fn content(e: &Engine) -> Vec<u8> {
+pub(super) fn content(e: &Engine) -> Vec<u8> {
     engine::snapshot::encode(e.undo.current()).expect("plain data encodes")
 }
 
 /// Do `keys`, look at the text, and take it back with one Undo.
 #[track_caller]
-fn one_step(e: &mut Engine, what: &str, want: &[&str], keys: impl FnOnce(&mut Engine)) {
+pub(super) fn one_step(e: &mut Engine, what: &str, want: &[&str], keys: impl FnOnce(&mut Engine)) {
     let doc = content(e);
     keys(e);
     assert_eq!(text(e), want, "{what}");

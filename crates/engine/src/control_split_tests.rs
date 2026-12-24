@@ -109,7 +109,12 @@ fn xml(d: &DocumentTree, c: &PlacedControl) -> String {
         None
     });
     let mut found = Vec::new();
-    cc::walk(d.blocks.iter(), &mut Vec::new(), &mut found);
+    cc::walk(
+        d.blocks.iter(),
+        cc::Reach::default(),
+        &mut Vec::new(),
+        &mut found,
+    );
     for f in found {
         if f.site == c.site {
             out = String::from_utf8_lossy(f.xml).into_owned();

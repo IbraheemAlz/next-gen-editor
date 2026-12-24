@@ -350,6 +350,7 @@ fn on_paragraphs(at: Place) -> Vec<Value> {
         json!({"type": "APPLY_STYLE", "range": null, "style_id": "Heading1"}),
         json!({"type": "TOGGLE_LIST", "kind": "Bullet"}),
         json!({"type": "TOGGLE_LIST", "kind": "Off"}),
+        json!({"type": "SET_LIST_FORMAT", "format": {"type": "BULLET", "text": "*"}}),
         json!({"type": "CHANGE_LIST_LEVEL", "delta": 1}),
         json!({"type": "SHIFT_LIST_INDENT", "delta": 1}),
         json!({"type": "SHIFT_LIST_INDENT", "at": at.pos(at.from), "delta": 1}),

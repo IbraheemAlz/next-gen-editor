@@ -174,7 +174,8 @@ impl DocumentTree {
     fn ids_of_all_controls(&self) -> HashSet<i64> {
         let mut found = Vec::new();
         for (_, blocks) in self.stories() {
-            cc::walk(blocks.into_iter(), &mut Vec::new(), &mut found);
+            let all = cc::Reach::default();
+            cc::walk(blocks.into_iter(), all, &mut Vec::new(), &mut found);
         }
         let controls = found.iter().filter_map(|f| ContentControl::parse(f.xml));
         controls.filter_map(|control| control.id).collect()

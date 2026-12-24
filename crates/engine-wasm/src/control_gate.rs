@@ -30,6 +30,7 @@ fn own_range(cmd: &Command) -> Option<&BridgeLogicalRange> {
         | C::SetTabStops { range, .. }
         | C::SuppressLineNumbers { range, .. }
         | C::ToggleList { range, .. }
+        | C::SetListFormat { range, .. }
         | C::ChangeListLevel { range, .. } => range.as_ref(),
         _ => None,
     }
@@ -301,8 +302,8 @@ impl Engine {
             Command::ChangeCase { .. } => self.case_targets(&doc)?,
             Command::PasteFormatting => self.painted_targets(&doc, self.copied_format.as_ref()?)?,
             Command::ClearFormatting {
-                scope: ClearFormattingScope::All,
-            } => self.cleared_targets(&doc)?,
+                scope: scope @ ClearFormattingScope::All,
+            } => self.cleared_targets(&doc, *scope)?,
             Command::ShiftListIndent { at, .. } | Command::SetListNumbering { at, .. } => {
                 of_paragraph(at, &named(at)?)
             }
@@ -342,6 +343,7 @@ impl Engine {
     fn table_refusal(&self, cmd: &Command) -> Option<ControlRefusal> {
         if let Command::DeleteTableSelection { axis } = cmd {
             let (table, lines, _) = self.selected_lines(*axis)?;
+            let table = bridge_to_engine_path(table);
             let gone = match lines {
                 TableLines::Rows(a, b) => TableTouch::RowsGone(a, b),
                 TableLines::Columns(a, b) => TableTouch::ColumnsGone(a, b),

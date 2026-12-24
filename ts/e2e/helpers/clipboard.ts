@@ -9,6 +9,9 @@ import { replyTo, type Reply } from './replies';
 
 type Flavours = Record<string, string | number>;
 
+/** What the shell sends for a paste. */
+const PASTES = ['PASTE_HTML', 'PASTE_PLAIN', 'INSERT_IMAGE'];
+
 /**
  * What is on the system clipboard: texts as they are, a picture as its size in
  * bytes. Poll it: a copy reaches the clipboard in its own time.
@@ -61,7 +64,7 @@ export async function copied(page: Page, act: () => Promise<unknown>): Promise<F
                 now = await clipboardFlavours(page);
                 return Object.keys(now).length > 0 && now['text/plain'] !== mark;
             },
-            { message: 'the copy reaches the clipboard', timeout: 30_000 },
+            { message: 'the copy reaches the clipboard', timeout: 10_000 },
         )
         .toBe(true);
     return now;
@@ -75,7 +78,7 @@ export async function copied(page: Page, act: () => Promise<unknown>): Promise<F
  */
 export async function firePaste(page: Page, flavours?: Record<string, string>): Promise<Reply> {
     await page.locator('textarea[data-nge-hidden-input]').focus();
-    return replyTo(page, ['PASTE_HTML', 'PASTE_PLAIN', 'INSERT_IMAGE'], () =>
+    return replyTo(page, PASTES, () =>
         page.evaluate((flavours) => {
             const clipboardData = flavours ? new DataTransfer() : null;
             for (const [type, value] of Object.entries(flavours ?? {})) {
@@ -96,11 +99,6 @@ export async function editorPage(context: BrowserContext, text = ''): Promise<Pa
     await context.grantPermissions(['clipboard-read', 'clipboard-write']);
     const page = await context.newPage();
     await boot(page);
-    await page.evaluate(() => {
-        (window as any).__engineClient.subscribe((e: any) => {
-            if (e.type === 'SELECTION_CHANGED') (window as any).__revision = e.document_revision;
-        });
-    });
     await page.keyboard.press('Control+a');
     await page.keyboard.press('Delete');
     if (text !== '') await page.keyboard.type(text);
@@ -145,15 +143,13 @@ export async function copyKeys(
     return clip;
 }
 
-/** Ctrl+V with the keyboard; back when the engine has answered it. */
+/** Ctrl+V with the keyboard; back when the engine has answered what it pastes.
+ *  A paste it refuses fails here, with what it said. */
 export async function pasteKeys(page: Page): Promise<void> {
     await page.bringToFront();
-    /* Moves with every change of the document. */
-    const revision = (): Promise<number> => page.evaluate(() => (window as any).__revision);
     await settle(page);
-    const before = await revision();
-    await page.keyboard.press('Control+v');
-    await expect.poll(revision, { timeout: 30_000 }).not.toBe(before);
+    const reply = await replyTo(page, PASTES, () => page.keyboard.press('Control+v'));
+    expect(reply.type, `the paste: ${reply.message}`).not.toBe('ERROR');
     await settle(page);
 }
 

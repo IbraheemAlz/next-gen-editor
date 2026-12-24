@@ -21,7 +21,7 @@ use crate::control_split::ControlCut;
 use crate::nesting::for_each_paragraph_nested;
 use crate::{
     Block, BlockPath, DocumentTree, Field, FieldSpan, InlineKind, MAX_TABLE_NESTING, NoteStory,
-    Paragraph, SourceMarker, StoryRef, mutate_paragraph_in_top, mutate_paragraph_in_vec,
+    Paragraph, SourceMarker, StoryRef, Vector, mutate_paragraph_in_top, mutate_paragraph_in_vec,
 };
 
 /// What a piece of a field is to it.
@@ -35,7 +35,7 @@ enum Part {
 
 /// Where a paragraph holds a piece: among its fields, or its markers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Place {
+pub(crate) enum Place {
     Field(usize),
     Marker(usize),
 }
@@ -232,7 +232,7 @@ fn reaches_a_field(before: &DocumentTree, now: &DocumentTree) -> bool {
 }
 
 /// A piece that goes: its story, its paragraph and its place there.
-type Gone = (usize, BlockPath, Place);
+pub(crate) type Gone = (usize, BlockPath, Place);
 
 /// `p` without the pieces `gone`.
 fn without(p: &mut Paragraph, gone: &[Gone]) {
@@ -258,6 +258,41 @@ pub(crate) fn drop_halves(blocks: &mut Vec<Block>) {
     let half = found.filter(|piece| piece.left == Left::Half);
     let half: Vec<Gone> = half.map(|f| (f.story, f.path, f.piece.place)).collect();
     take_out(blocks, &half);
+}
+
+/// [`take_out`] of a body, in place: every other block stays the one it was.
+pub(crate) fn take_out_of_body(blocks: &mut Vector<Block>, gone: &[Gone]) {
+    for here in gone.chunk_by(|a, b| a.1 == b.1) {
+        mutate_paragraph_in_top(blocks, &here[0].1, |p| without(p, here));
+    }
+}
+
+/// The pieces of `p`, the paragraph at `path`, inside a gap a decided change
+/// leaves over several paragraphs. `cuts` are the stretches of its text that
+/// go, `marks` whether the marks in front of the paragraph and behind its text
+/// do. As in a plain deletion, a piece right at the edge stays
+/// ([`beside_gap`]), and so does one in a gap within the paragraph
+/// ([`Paragraph::delete_text`]).
+pub(crate) fn pieces_inside(
+    path: &BlockPath,
+    p: &Paragraph,
+    cuts: &[(u32, u32)],
+    marks: (bool, bool),
+) -> Vec<Gone> {
+    let goes = |at: u32| {
+        let gap = cuts.iter().find(|(from, to)| (*from..=*to).contains(&at));
+        let (from, to) = *gap.unwrap_or(&(at, at));
+        let front = from == 0 && marks.0;
+        let back = to as usize == p.text.len() && marks.1;
+        match (front, back) {
+            (true, true) => true,
+            (true, false) => at < to,
+            (false, true) => from < at,
+            (false, false) => false,
+        }
+    };
+    let inside = pieces(p).into_iter().filter(|piece| goes(piece.at));
+    inside.map(|piece| (0, path.clone(), piece.place)).collect()
 }
 
 /// What is left beside a gap from a byte of one paragraph to a byte of a later
@@ -336,10 +371,7 @@ impl DocumentTree {
         for gone in gone.chunk_by(|a, b| a.0 == b.0).rev() {
             let at = &stories[gone[0].0];
             if at.is_body() {
-                /* In place: every other block stays the one it was. */
-                for here in gone.chunk_by(|a, b| a.1 == b.1) {
-                    mutate_paragraph_in_top(&mut doc.blocks, &here[0].1, |p| without(p, here));
-                }
+                take_out_of_body(&mut doc.blocks, gone);
             } else if let Some(mut blocks) = doc.story_blocks(at) {
                 take_out(&mut blocks, gone);
                 doc = doc.with_story_blocks(at, blocks).unwrap_or(doc);

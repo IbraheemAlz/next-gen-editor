@@ -2478,7 +2478,7 @@ pub(crate) fn parse_document_xml_with_events(
                                 let keep_source = bound_by_root(&frag, &ns);
                                 if !rel_id.is_empty() || keep_source {
                                     run_text.push('\u{FFFC}');
-                                    para_inline_objects.push(engine::InlineObject {
+                                    let mut object = engine::InlineObject {
                                         at,
                                         kind: engine::InlineKind::Image {
                                             rel_id,
@@ -2488,9 +2488,15 @@ pub(crate) fn parse_document_xml_with_events(
                                             framing: scan.framing,
                                         },
                                         anchor: scan.anchor,
-                                        source_xml: keep_source.then_some(frag),
+                                        source_xml: Some(frag),
                                         drawing: None,
-                                    });
+                                    };
+                                    /* Issue #894 — the link it has itself. */
+                                    para_hyperlinks.extend(object.own_link());
+                                    if !keep_source {
+                                        object.source_xml = None;
+                                    }
+                                    para_inline_objects.push(object);
                                 }
                             }
                         }
@@ -4067,6 +4073,7 @@ pub(crate) fn parse_document_xml_with_events(
                                     end,
                                     target,
                                     attrs,
+                                    ..Default::default()
                                 });
                             }
                         }

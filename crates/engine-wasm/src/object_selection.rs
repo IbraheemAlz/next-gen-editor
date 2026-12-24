@@ -35,9 +35,12 @@ fn covers_object(doc: &DocumentTree, sel: &SelectionState) -> bool {
     is_one_object(doc, &sel.anchor, &sel.caret)
 }
 
-/// `sel`, or behind the object it is.
+/// `sel`, or behind the object it is, or the formula it is in.
 pub(super) fn behind(sel: SelectionState) -> SelectionState {
-    if !matches!(sel.kind, SelectionKind::Object { .. }) {
+    if !matches!(
+        sel.kind,
+        SelectionKind::Object { .. } | SelectionKind::Equation { .. }
+    ) {
         return sel;
     }
     let (_, behind) = ordered(sel.anchor, sel.caret);

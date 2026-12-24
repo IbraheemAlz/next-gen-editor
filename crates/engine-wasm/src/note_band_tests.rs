@@ -16,6 +16,7 @@
 //! Issue #141 — and a floating object near the page bottom is lifted
 //! clear of the page's footnote band.
 
+use super::note_container_tests::raised_at;
 use super::*;
 
 const SENTINEL: char = '\u{FFFC}';
@@ -35,6 +36,7 @@ fn note_ref_para(head: &str, kind: engine::NoteKind, id: u32, tail: &str) -> eng
     };
     engine::Block::Paragraph(engine::Paragraph {
         text: format!("{head}{SENTINEL}{tail}"),
+        spans: vec![raised_at(head.len() as u32)],
         inline_objects: vec![engine::InlineObject {
             at: head.len() as u32,
             kind: reference,
@@ -54,6 +56,7 @@ fn note_story(kind: engine::NoteKind, id: u32, text: &str) -> engine::NoteStory 
         note_type: engine::NoteType::Normal,
         body: vec![engine::Block::Paragraph(engine::Paragraph {
             text: format!("{SENTINEL} {text}"),
+            spans: vec![raised_at(0)],
             inline_objects: vec![engine::InlineObject {
                 at: 0,
                 kind: engine::InlineKind::NoteSelfRef { kind },

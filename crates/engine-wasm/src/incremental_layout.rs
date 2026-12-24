@@ -51,6 +51,9 @@ struct Inputs {
     markers: HashMap<engine::NoteAnchor, String>,
     /// The notes in the order of their references.
     notes: Vec<engine::NoteAnchor>,
+    /// Those that stand with the first of several references: the paginator
+    /// asks this of the whole document (issue #319).
+    notes_once: Arc<HashSet<engine::NoteAnchor>>,
     cfg: RenderConfig,
     scale: u32,
     fonts: u64,
@@ -318,18 +321,6 @@ fn shift_path(path: &mut EngineBlockPath, by: i64) {
     }
 }
 
-/// How many blocks two bodies share at their front and at their back, each
-/// counted on its own: in two equal bodies all of them, twice.
-pub(super) fn common_ends(
-    a: &engine::Vector<engine::Block>,
-    b: &engine::Vector<engine::Block>,
-) -> (usize, usize) {
-    let same = |(x, y): &(&Arc<engine::Block>, &Arc<engine::Block>)| Arc::ptr_eq(x, y);
-    let front = a.iter_shared().zip(b.iter_shared()).take_while(same);
-    let back = a.iter_shared().rev().zip(b.iter_shared().rev());
-    (front.count(), back.take_while(same).count())
-}
-
 /// Whether two documents lay the same blocks out alike: everything the layout
 /// reads beside the blocks and the sections. Exhaustive, so a new field of the
 /// tree is classified here.
@@ -389,11 +380,23 @@ pub(super) fn same_rules(a: &DocumentTree, b: &DocumentTree) -> bool {
         && same_part(charts, &b.charts)
         && *footnote_props == b.footnote_props
         && *endnote_props == b.endnote_props
-        && *settings == b.settings
+        && same_settings(settings, &b.settings)
         && *style_defaults == b.style_defaults
         && *style_run_defaults == b.style_run_defaults
         && *line_number_style == b.line_number_style
         && *default_char_style == b.default_char_style
+}
+
+/// Whether two documents' settings lay a page out alike: all but the data
+/// behind the content controls, which changes with every letter typed into a
+/// bound one (issue #1190).
+fn same_settings(a: &engine::DocumentSettings, b: &engine::DocumentSettings) -> bool {
+    if a.bound.same(&b.bound) {
+        return a == b;
+    }
+    let mut b = b.clone();
+    b.bound = a.bound.clone();
+    *a == b
 }
 
 /// Whether two sections, wherever they stand, lay a page out alike.
@@ -415,6 +418,7 @@ impl Inputs {
             bands: _,
             markers,
             notes: _,
+            notes_once,
             cfg,
             scale,
             fonts,
@@ -432,6 +436,7 @@ impl Inputs {
             && *story_band == other.story_band
             && *active_empty_part == other.active_empty_part
             && *markers == other.markers
+            && *notes_once == other.notes_once
             && same_rules(doc, &other.doc)
     }
 
@@ -454,7 +459,7 @@ impl Inputs {
     fn change_from(&self, old: &Self) -> Change {
         let (a, b) = (&old.doc.blocks, &self.doc.blocks);
         let (len_a, len_b) = (a.len(), b.len());
-        let (mut first, back) = common_ends(a, b);
+        let (mut first, back) = a.common_ends(b);
         for composed in [old.composed, self.composed].into_iter().flatten() {
             first = first.min(composed as usize);
         }
@@ -1230,8 +1235,7 @@ impl Engine {
         let live = self.live_fields.borrow().over(live, composed);
         let doc = live.laid.clone();
         let sections = doc.effective_sections();
-        if sections.iter().any(|s| s.line_numbering.is_some())
-            || !doc.each_page_note_numbering().is_empty()
+        if sections.iter().any(|s| s.line_numbering.is_some()) || NumberedByPage::of(&doc).is_some()
         {
             return None;
         }
@@ -1251,6 +1255,7 @@ impl Engine {
                 let references = doc.note_references_under(doc.hidden_text());
                 references.iter().map(|r| r.anchor).collect()
             },
+            notes_once: Arc::new(doc.notes_asked_for_again(doc.hidden_text())),
             scale: scale.to_bits(),
             fonts: self.font_stack(&cfg.font_id).fingerprint(),
             fields: self.field_env(),

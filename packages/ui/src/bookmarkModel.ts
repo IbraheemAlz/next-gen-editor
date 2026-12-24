@@ -4,6 +4,7 @@
  * what is wrong with a name.
  */
 import type { OutlineBookmark } from '@nge/core';
+import { t } from './language';
 
 export type BookmarkSort = 'name' | 'location';
 
@@ -35,27 +36,27 @@ const MAX_NAME_CHARACTERS = 40;
  *  the dialog instead of a toast. */
 export function nameProblem(name: string): string | undefined {
     const characters = [...name];
-    if (characters.length === 0) return 'Enter a name.';
-    if (!/^\p{Alphabetic}/u.test(name)) return 'A name starts with a letter.';
-    if (/\s/u.test(name)) return 'A name has no spaces: use an underscore.';
+    if (characters.length === 0) return t('Enter a name.');
+    if (!/^\p{Alphabetic}/u.test(name)) return t('A name starts with a letter.');
+    if (/\s/u.test(name)) return t('A name has no spaces: use an underscore.');
     if (!/^[\p{Alphabetic}\p{N}_]+$/u.test(name)) {
-        return 'A name holds only letters, digits and underscores.';
+        return t('A name holds only letters, digits and underscores.');
     }
     if (characters.length > MAX_NAME_CHARACTERS) {
-        return `A name has at most ${MAX_NAME_CHARACTERS} characters.`;
+        return t('A name has at most {n} characters.', { n: MAX_NAME_CHARACTERS });
     }
     return undefined;
 }
 
-const AREA_TEXT: Record<NonNullable<OutlineBookmark['area']>, string> = {
-    Header: 'header',
-    Footer: 'footer',
-    Footnote: 'footnote',
-    Endnote: 'endnote',
-    TextBox: 'text box',
+const IN_AREA: Record<NonNullable<OutlineBookmark['area']>, string> = {
+    Header: '{name} (header)',
+    Footer: '{name} (footer)',
+    Footnote: '{name} (footnote)',
+    Endnote: '{name} (endnote)',
+    TextBox: '{name} (text box)',
 };
 
 /** The row's text: the name, and where it is when not in the body. */
 export function bookmarkLabel(b: OutlineBookmark): string {
-    return b.area === undefined ? b.name : `${b.name} (${AREA_TEXT[b.area]})`;
+    return b.area === undefined ? b.name : t(IN_AREA[b.area], { name: b.name });
 }

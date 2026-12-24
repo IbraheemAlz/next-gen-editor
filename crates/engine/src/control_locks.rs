@@ -19,8 +19,8 @@
 //! its content is locked: that is what `sdtLocked` is for.
 
 use crate::content_control::{
-    ContentControl, ControlKind, ControlRefusal, ControlSite, Found, PlacedControl, at_or_before,
-    find, first_pos, last_pos, walk, walk_table,
+    ContentControl, ControlKind, ControlRefusal, ControlSite, Found, PlacedControl, Reach,
+    at_or_before, find, first_pos, last_pos, walk, walk_table,
 };
 use crate::{
     BlockPath, DocumentTree, GridRect, LogicalPos, PathStep, RangeTarget, Table, TableRow,
@@ -316,7 +316,7 @@ impl Table {
             last: start,
         };
         let mut found = Vec::new();
-        walk_table(self, &mut Vec::new(), &mut found);
+        walk_table(self, Reach::default(), &mut Vec::new(), &mut found);
         let mut out = HashSet::new();
         for f in found.iter().filter(|f| may_lock(f.xml)) {
             if !ContentControl::parse(f.xml).is_some_and(|c| c.content_locked) {
@@ -344,7 +344,12 @@ impl DocumentTree {
     /// control it stands in.
     pub fn content_is_locked(&self, c: &PlacedControl) -> bool {
         let mut found = Vec::new();
-        walk(self.blocks.iter(), &mut Vec::new(), &mut found);
+        walk(
+            self.blocks.iter(),
+            Reach::default(),
+            &mut Vec::new(),
+            &mut found,
+        );
         let Some(own) = found.iter().position(|f| f.site == c.site) else {
             return c.control.content_locked;
         };
@@ -392,7 +397,12 @@ impl DocumentTree {
     /// several, the innermost control says why.
     pub fn lock_refusal(&self, change: Touch<'_>) -> Option<ControlRefusal> {
         let mut found = Vec::new();
-        walk(self.blocks.iter(), &mut Vec::new(), &mut found);
+        walk(
+            self.blocks.iter(),
+            Reach::default(),
+            &mut Vec::new(),
+            &mut found,
+        );
         if !found.iter().any(|f| may_lock(f.xml)) {
             return None;
         }

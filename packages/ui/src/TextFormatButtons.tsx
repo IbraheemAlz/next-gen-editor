@@ -20,6 +20,7 @@ import {
 import { createMenu } from './createMenu';
 import { FormatToggle } from './FormatToggle';
 import { Chevron, Icon } from './icons';
+import { t } from './language';
 import { protectionGate } from './protectionGate';
 import './TextFormatButtons.css';
 
@@ -27,7 +28,7 @@ export const BoldItalicButtons: Component = () => (
     <>
         <FormatToggle
             attr="Bold"
-            label="Bold"
+            label={t('Bold')}
             icon="bold"
             shortcut="bold"
             class="nge-tfmt__btn nge-tfmt__btn--bold"
@@ -36,7 +37,7 @@ export const BoldItalicButtons: Component = () => (
         />
         <FormatToggle
             attr="Italic"
-            label="Italic"
+            label={t('Italic')}
             icon="italic"
             shortcut="italic"
             class="nge-tfmt__btn nge-tfmt__btn--italic"
@@ -49,7 +50,7 @@ export const BoldItalicButtons: Component = () => (
 export const StrikeButton: Component = () => (
     <FormatToggle
         attr="Strike"
-        label="Strikethrough"
+        label={t('Strikethrough')}
         icon="strike"
         shortcut="strike"
         on={(a) => a.strike}
@@ -68,8 +69,8 @@ export const FontStepButtons: Component = () => {
             <button
                 class="nge-btn nge-btn--icon"
                 type="button"
-                aria-label="Grow font"
-                title={gate.title(withShortcut('Increase font size', 'font-larger'))}
+                aria-label={t('Grow font')}
+                title={gate.title(withShortcut(t('Increase font size'), 'font-larger'))}
                 disabled={disabled()}
                 data-nge-again
                 onClick={() => void cmd.formatSelection('FontLarger')}
@@ -79,8 +80,8 @@ export const FontStepButtons: Component = () => {
             <button
                 class="nge-btn nge-btn--icon"
                 type="button"
-                aria-label="Shrink font"
-                title={gate.title(withShortcut('Decrease font size', 'font-smaller'))}
+                aria-label={t('Shrink font')}
+                title={gate.title(withShortcut(t('Decrease font size'), 'font-smaller'))}
                 disabled={disabled()}
                 data-nge-again
                 onClick={() => void cmd.formatSelection('FontSmaller')}
@@ -111,8 +112,8 @@ export const ChangeCaseMenu: Component = () => {
             <button
                 class="nge-btn"
                 type="button"
-                aria-label="Change case"
-                title={gate.title(withShortcut('Change case', 'change-case'))}
+                aria-label={t('Change case')}
+                title={gate.title(withShortcut(t('Change case'), 'change-case'))}
                 disabled={state.selection() === undefined || gate.locked()}
                 {...menu.trigger}
             >
@@ -133,7 +134,7 @@ export const ChangeCaseMenu: Component = () => {
                                         void cmd.changeCase(to);
                                     }}
                                 >
-                                    {label}
+                                    {t(label)}
                                 </button>
                             </li>
                         )}
@@ -152,11 +153,16 @@ export const ClearFormattingButton: Component = () => {
         <button
             class="nge-btn nge-btn--icon"
             type="button"
-            aria-label="Clear all formatting"
+            aria-label={t('Clear all formatting')}
             disabled={state.selection() === undefined || gate.locked()}
             title={gate.title(
-                `Clear all formatting (${formatShortcutLabel('clear-character')}: characters only, ` +
-                    `${formatShortcutLabel('clear-paragraph')}: paragraph only)`,
+                t(
+                    'Clear all formatting ({characters}: characters only, {paragraph}: paragraph only)',
+                    {
+                        characters: formatShortcutLabel('clear-character') ?? '',
+                        paragraph: formatShortcutLabel('clear-paragraph') ?? '',
+                    },
+                ),
             )}
             onClick={() => void cmd.clearFormatting('All')}
         >
@@ -174,15 +180,20 @@ export const FormatPainterButton: Component = () => {
     const on = () => painter.mode() !== 'off';
     const title = () =>
         on()
-            ? 'Format Painter is on: select text to paint it, Escape to stop'
-            : 'Format Painter: copy the formatting here and paint it on the next selection; ' +
-              `double-click to paint several (${formatShortcutLabel('copy-formatting')} copies, ` +
-              `${formatShortcutLabel('paste-formatting')} pastes)`;
+            ? t('Format Painter is on: select text to paint it, Escape to stop')
+            : t(
+                  'Format Painter: copy the formatting here and paint it on the next selection; ' +
+                      'double-click to paint several ({copy} copies, {paste} pastes)',
+                  {
+                      copy: formatShortcutLabel('copy-formatting') ?? '',
+                      paste: formatShortcutLabel('paste-formatting') ?? '',
+                  },
+              );
     return (
         <button
             class="nge-btn nge-btn--icon nge-tfmt__painter"
             type="button"
-            aria-label="Format Painter"
+            aria-label={t('Format Painter')}
             aria-pressed={on()}
             data-active={on()}
             data-locked={painter.mode() === 'locked'}

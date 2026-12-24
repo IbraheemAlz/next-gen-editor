@@ -6,7 +6,7 @@
  * `VITE_NGE_DEV_HOOKS=1` builds (`dev-hooks.ts`); live validation against
  * a built bundle needs that flag too. Document state lives in the engine (§9) —
  * App holds only UI signals. */
-import { batch, createEffect, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
+import { batch, createEffect, createSignal, For, onCleanup, onMount, Show, untrack } from 'solid-js';
 import { EditorCanvas } from './components/EditorCanvas';
 import { ExtraPageCanvas } from './components/ExtraPageCanvas';
 import { CaretOverlay } from './components/CaretOverlay';
@@ -17,12 +17,14 @@ import { HiddenInput } from './components/HiddenInput';
 import { CaretReveal } from './components/CaretReveal';
 import { ZoomAnchor } from './components/ZoomAnchor';
 import {
+    breakNames,
     ChangeBars,
     CommentHighlights,
     ContentControls,
     EquationFrame,
     FindHighlights,
     focusEditorInput,
+    formattingMarksShown,
 } from '@nge/ui';
 import { SdkShelf } from './sdk-bridge';
 import { AccessibilityTree } from './components/AccessibilityTree';
@@ -51,6 +53,7 @@ import {
     createFontRegistry,
     createTelemetryConfig,
     formatPainterFor,
+    t,
     type FontRegistry,
 } from '@nge/core';
 import type { Command, Event } from './engine/types';
@@ -145,6 +148,14 @@ async function setupEngine(client: EngineClient, fonts: FontRegistry): Promise<s
        `liberation`) won Latin text. Recovery wipes the engine's font setup
        along with its font map, so this runs on every (re)boot. */
     await fonts.applyScriptDefaults();
+    /* Issue #1261 — the browser keeps the switch, no engine does. */
+    if (formattingMarksShown()) {
+        await client.dispatch({
+            type: 'SET_FORMATTING_MARKS',
+            enabled: true,
+            names: breakNames(),
+        });
+    }
     if (client.lastRecovery?.layoutRestored) {
         const repaint = await client.dispatch({
             type: 'SET_DEVICE_SCALE',
@@ -230,7 +241,7 @@ function UiErrorBanner(props: { store: EngineStore }) {
     return (
         <Show when={props.store.uiError()}>
             <div class="ui-error-banner" role="alert" dir="auto">
-                {props.store.uiError()}
+                {t(props.store.uiError() ?? '')}
             </div>
         </Show>
     );
@@ -283,8 +294,15 @@ export function App() {
 
     /* Issue #98 — a crash closes the box of an answer to a comment. The rest of
        the answer is not for the document: it went over the text the comment is
-       about, which is still selected. */
+       about, which is still selected. So a key that is nobody's (#1155) waits
+       until something has the focus again. */
     let answering = false;
+    /* Somebody's effect may be what moves the focus: `booting` is not its. */
+    const onFocusIn = (): void => {
+        if (!untrack(booting)) answering = false;
+    };
+    document.addEventListener('focusin', onFocusIn);
+    onCleanup(() => document.removeEventListener('focusin', onFocusIn));
 
     /* EngineClient.onTrap calls this after rejecting in-flight requests.
        Bumping the generation remounts EditorCanvas → fresh canvas → recover(). */
@@ -454,8 +472,8 @@ export function App() {
         /* The hidden input could not take the focus while the shell was
            inert behind the loading screen. */
         const nowhere = !document.activeElement || document.activeElement === document.body;
+        answering &&= nowhere;
         if (nowhere && !answering) focusEditorInput();
-        answering = false;
         /* Issue #54 — the boot paint presents while the opaque
            `.boot-overlay` still covers the canvas, and WebGPU may
            legitimately drop an occluded frame (wgpu documents
@@ -611,6 +629,7 @@ export function App() {
                                 client={client}
                                 store={store}
                                 engineReady={!booting()}
+                                takesStrayKeys={() => !answering}
                             />
                         </div>
                         {/* Extra pages live under a `booting` boundary: a
@@ -644,14 +663,16 @@ export function App() {
             <Show when={booting() && !failure()}>
                 <div class="boot-overlay" role="status" dir="auto">
                     <p>
-                        {restarting()
-                            ? 'Restoring your document… You can go on typing.'
-                            : 'Loading editor…'}
+                        {t(
+                            restarting()
+                                ? 'Restoring your document… You can go on typing.'
+                                : 'Loading editor…',
+                        )}
                     </p>
                     <Show when={slow()}>
-                        <p>This is taking longer than usual. Check your internet connection.</p>
+                        <p>{t('This is taking longer than usual. Check your internet connection.')}</p>
                         <button type="button" onClick={startAgain}>
-                            Try again
+                            {t('Try again')}
                         </button>
                     </Show>
                 </div>
@@ -659,18 +680,20 @@ export function App() {
             <Show when={failure()}>
                 {(failed) => (
                     <div class="boot-overlay boot-overlay--failed" role="alert" dir="auto">
-                        <p>The editor could not be loaded. Check your internet connection and try again.</p>
+                        <p>{t('The editor could not be loaded. Check your internet connection and try again.')}</p>
                         <p>
-                            {client.holdsDocument
-                                ? 'Your document is kept.'
-                                : 'Text you had not saved is kept and will be offered to you.'}
+                            {t(
+                                client.holdsDocument
+                                    ? 'Your document is kept.'
+                                    : 'Text you had not saved is kept and will be offered to you.',
+                            )}
                         </p>
                         <button
                             type="button"
                             ref={(el) => queueMicrotask(() => el.focus())}
                             onClick={() => failed().again()}
                         >
-                            Try again
+                            {t('Try again')}
                         </button>
                     </div>
                 )}

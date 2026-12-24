@@ -216,6 +216,11 @@ impl<'a> ObjectCopier<'a> {
 
 impl ObjectWriter for ObjectCopier<'_> {
     fn object(&self, object: &InlineObject) -> Option<Vec<u8>> {
+        /* Issue #225 — an address of a file stays here, and a picture that is
+        only linked is nothing else. */
+        if object.external_picture().is_some() {
+            return None;
+        }
         let (runs, links) = writer::object_runs(self.doc, &self.with_named_pictures(object))?;
         let runs = self.with_shape_types(runs);
         let (main, place) = self.leaving(Markup::Object, &runs, links)?;

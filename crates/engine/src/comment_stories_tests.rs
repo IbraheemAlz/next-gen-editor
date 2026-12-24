@@ -14,7 +14,7 @@ fn marked(text: &str, marks: &[(CommentAnchorKind, u32, u32)]) -> Block {
         let anchor = CommentAnchor { kind, id };
         SourceMarker {
             comment: Some(anchor),
-            ..SourceMarker::verbatim(at, anchor.element().into_bytes())
+            ..SourceMarker::verbatim(at, anchor.element(Some("CommentReference")).into_bytes())
         }
     };
     Block::Paragraph(Paragraph {
@@ -131,7 +131,7 @@ fn a_reply_there_gets_marks_of_its_own_behind_those_of_its_comment() {
         .iter()
         .map(|m| String::from_utf8(m.xml.clone()).unwrap())
         .collect();
-    let of = |kind, id| CommentAnchor { kind, id }.element();
+    let of = |kind, id| CommentAnchor { kind, id }.element(Some("CommentReference"));
     let want = [
         of(RangeStart, 4),
         of(RangeStart, id),
