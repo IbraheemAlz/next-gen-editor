@@ -607,6 +607,8 @@ impl DocumentTree {
     /// Issues #864 / #46 — Word's AutoFit behaviours, as Word spells them:
     /// Contents clears every preferred width, Window makes the table 100 %
     /// of the text area, Fixed freezes the columns (`<w:tblLayout>`).
+    /// `measured`: the laid-out column widths in twips — for Contents those
+    /// the table has AFTER the change, since they are what its grid says.
     pub fn try_autofit_table(
         &self,
         table_path: &BlockPath,
@@ -627,6 +629,9 @@ impl DocumentTree {
                     for cell in t.rows.iter_mut().flat_map(|r| r.cells.iter_mut()) {
                         set(&mut cell.props.width, Some(CellWidth::Auto), &mut changed);
                     }
+                    let was = t.grid.clone();
+                    t.adopt_measured(measured, room, &mut changed);
+                    changed |= t.grid != was;
                 }
                 AutoFit::Window => {
                     set(

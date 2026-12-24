@@ -543,6 +543,9 @@ fn touches_point_fields(cmd: &bridge::Command) -> bool {
             | C::SetLineSpacing { .. }
             | C::SetTabStops { .. }
             | C::SetCellBorders { .. }
+            | C::SetTableProperties { .. }
+            | C::DistributeTable { .. }
+            | C::AutoFitTable { .. }
             | C::SetParagraphBorders { .. }
             | C::ModifyStyle { .. }
             | C::InsertSectionBreak { .. }
@@ -612,6 +615,10 @@ fn keeps_tables_square(cmd: &bridge::Command) -> bool {
             | C::SetCellShading { .. }
             | C::SetCellBorders { .. }
             | C::SetTableProperties { .. }
+            | C::ApplyTableStyle { .. }
+            | C::DistributeTable { .. }
+            | C::AutoFitTable { .. }
+            | C::SortTable { .. }
     )
 }
 

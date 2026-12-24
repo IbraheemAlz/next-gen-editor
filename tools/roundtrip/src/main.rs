@@ -53,6 +53,7 @@ mod styles_patch;
 mod table_markup;
 mod table_merge;
 mod table_toggles;
+mod table_tools;
 mod theme;
 mod tracked_coverage;
 mod tracked_format;
@@ -452,6 +453,8 @@ fn run_default() -> Result<()> {
     tracked_stories::run_tracked_stories_roundtrip()?;
     tracked_stories::run_tracked_rectangle_roundtrip()?;
     tracked_stories::run_tracked_picture_roundtrip()?;
+    /* Issue #864 — the table tools (step 185). */
+    table_tools::run_table_tools_roundtrip()?;
 
     println!("\nPASS");
     Ok(())

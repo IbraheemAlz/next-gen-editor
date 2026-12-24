@@ -636,10 +636,18 @@ impl Engine {
             return *e;
         }
         let epath = bridge_to_engine_path(path);
-        let measured = if measured.is_empty() {
-            self.shown_columns(&epath)
-        } else {
+        let measured = if !measured.is_empty() {
             measured
+        } else if mode == bridge::TableAutoFit::Contents
+            && let Some(fitted) =
+                self.selection_doc()
+                    .try_autofit_table(&epath, engine::AutoFit::Contents, &[])
+        {
+            self.measure_table(&fitted, &epath)
+                .map(|(_, columns)| columns)
+                .unwrap_or_default()
+        } else {
+            self.shown_columns(&epath)
         };
         let (mode, done) = match mode {
             bridge::TableAutoFit::Contents => {

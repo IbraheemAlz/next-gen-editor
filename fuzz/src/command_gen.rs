@@ -1376,6 +1376,7 @@ fn gen_targeted_command(u: &mut Unstructured) -> Option<Command> {
                 } else {
                     None
                 },
+                ..Default::default()
             },
         },
         25 => Command::MoveImage {
@@ -1463,6 +1464,141 @@ fn gen_measure_command(u: &mut Unstructured) -> Option<Command> {
                 },
             }
         }
+    })
+}
+
+/// Issue #864 - the table tools (style and options, sizes, distribute,
+/// AutoFit, sort) over small, usually existing grids: built-in, undefined
+/// and no styles, measures at Word's bounds and past them, journalled
+/// `measured` lists of the wrong length and with hostile entries.
+fn gen_table_command(u: &mut Unstructured) -> Option<Command> {
+    use bridge::{
+        Alignment, CellVerticalAlignment, TableAlignment, TableAutoFit, TableAxis, TableCellsPatch,
+        TableColumnsPatch, TableRowHeight, TableRowsPatch, TableSortKey, TableSortKind,
+        TableStyleOptions, TableWidth,
+    };
+    let table_path = BlockPath::top(small(u, 3));
+    let (from, to) = (small(u, 4), small(u, 4));
+    let some = |u: &mut Unstructured| u.ratio(1, 2).unwrap_or(false);
+    let measured = |u: &mut Unstructured| -> Vec<i32> {
+        let n = if some(u) { 0 } else { small(u, 5) };
+        (0..n)
+            .map(|_| {
+                *u.choose(&[0, 1, 400, 2_406, 31_680, -5, i32::MAX, i32::MIN])
+                    .unwrap_or(&0)
+            })
+            .collect()
+    };
+    let width = |u: &mut Unstructured| match small(u, 2) {
+        0 => TableWidth::Auto,
+        1 => TableWidth::Points {
+            points: unsigned_points_or_hostile(u, 500),
+        },
+        _ => TableWidth::Percent {
+            percent: unsigned_points_or_hostile(u, 100),
+        },
+    };
+    Some(match small(u, 6) {
+        0 => Command::ApplyTableStyle {
+            table_path,
+            style_id: some(u).then(|| {
+                let ids = [
+                    "TableGrid",
+                    "GridTable4-Accent1",
+                    "ListTable7Colorful",
+                    "PlainTable3",
+                    "TableNormal",
+                    "NoSuchStyle",
+                ];
+                (*u.choose(&ids).unwrap_or(&"TableGrid")).to_string()
+            }),
+        },
+        1 => Command::GetTableStyleGallery {
+            accent: some(u).then(|| small(u, 9) as u8),
+        },
+        2 => Command::DistributeTable {
+            table_path,
+            axis: *u.choose(&[TableAxis::Rows, TableAxis::Columns]).ok()?,
+            from,
+            to,
+            measured: measured(u),
+        },
+        3 => Command::AutoFitTable {
+            table_path,
+            mode: *u
+                .choose(&[
+                    TableAutoFit::Contents,
+                    TableAutoFit::Window,
+                    TableAutoFit::Fixed,
+                ])
+                .ok()?,
+            measured: measured(u),
+        },
+        4 => {
+            let mut keys = Vec::new();
+            for _ in 0..small(u, 4) {
+                keys.push(TableSortKey {
+                    column: small(u, 4),
+                    kind: *u
+                        .choose(&[
+                            TableSortKind::Text,
+                            TableSortKind::Number,
+                            TableSortKind::Date,
+                        ])
+                        .ok()?,
+                    descending: some(u),
+                });
+            }
+            Command::SortTable {
+                table_path,
+                from,
+                to,
+                keys,
+                header: some(u),
+            }
+        }
+        5 => Command::GetTableProperties,
+        _ => Command::SetTableProperties {
+            table_path,
+            patch: TablePropertiesPatch {
+                bidi_visual: None,
+                alignment: some(u).then_some(TableAlignment::Center),
+                style_options: some(u).then(|| TableStyleOptions {
+                    header_row: some(u),
+                    total_row: some(u),
+                    ..Default::default()
+                }),
+                indent_pt: some(u).then(|| points_or_hostile(u, 200)),
+                width: some(u).then(|| width(u)),
+                rows: some(u).then(|| TableRowsPatch {
+                    from,
+                    to,
+                    header: some(u).then(|| some(u)),
+                    allow_break: some(u).then(|| some(u)),
+                    height: some(u).then(|| {
+                        let points = unsigned_points_or_hostile(u, 200);
+                        match small(u, 2) {
+                            0 => TableRowHeight::Auto,
+                            1 => TableRowHeight::AtLeast { points },
+                            _ => TableRowHeight::Exactly { points },
+                        }
+                    }),
+                }),
+                columns: some(u).then(|| TableColumnsPatch {
+                    from,
+                    to,
+                    width: Some(width(u)),
+                }),
+                cells: some(u).then(|| TableCellsPatch {
+                    from_row: from,
+                    from_col: to,
+                    to_row: small(u, 4),
+                    to_col: small(u, 4),
+                    vertical: some(u).then_some(CellVerticalAlignment::Bottom),
+                    horizontal: some(u).then_some(Alignment::Center),
+                }),
+            },
+        },
     })
 }
 
@@ -1691,6 +1827,7 @@ pub fn gen_command_sequence(u: &mut Unstructured, max_len: usize) -> Vec<Command
             58..=61 => gen_note_command(u),
             62..=66 => gen_image_command(u),
             67..=71 => gen_measure_command(u),
+            72..=76 => gen_table_command(u),
             // Blind, full-schema coverage — `Arbitrary::arbitrary` only
             // consumes what it needs from `u`, so the byte stream still has
             // entropy left for further loop iterations afterward.
@@ -1920,7 +2057,7 @@ classify_variants! {
     SplitCell { .. } => false,
     SetCellShading { .. } => true, // gen_targeted_command
     SetCellBorders { .. } => true, // gen_targeted_command + gen_measure_command (#503 residue)
-    SetTableProperties { .. } => true, // gen_targeted_command (#177)
+    SetTableProperties { .. } => true, // gen_targeted_command (#177), gen_table_command
     SetColumns { .. } => true,                 // gen_targeted_command
     InsertPageBreak { .. } => false,
     InsertSectionBreak { .. } => true, // gen_targeted_command
@@ -1970,6 +2107,12 @@ classify_variants! {
     TabKey { .. } => false,
     GetStyleGallery => false,
     InsertTableAtCaret { .. } => false,
+    GetTableProperties => true, // gen_table_command (#864)
+    ApplyTableStyle { .. } => true, // gen_table_command (#864)
+    GetTableStyleGallery { .. } => true, // gen_table_command (#864)
+    DistributeTable { .. } => true, // gen_table_command (#864)
+    AutoFitTable { .. } => true, // gen_table_command (#864)
+    SortTable { .. } => true, // gen_table_command (#864)
 }
 
 thread_local! {
@@ -2770,7 +2913,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 115;
+        const EXPECTED_VARIANT_COUNT: usize = 121;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,
