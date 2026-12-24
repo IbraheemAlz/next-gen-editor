@@ -37,12 +37,13 @@ use crate::schema::source_markup::{
 };
 use crate::schema::wp_anchor::{emit_anchor_open, emit_effect_extent};
 use engine::char_styles::{CharacterStyle, DEFAULT_CHARACTER_STYLE, builtin_character_style};
+use engine::tab_stops;
 use engine::text_ground::highlight_name;
 use engine::{
     Alignment, Block, BorderStroke, CellBorders, CellWidth, DocumentTree, Field, FontFamily,
     Hyperlink, InlineKind, InlineObject, LineHeight, ParaProperties, Paragraph, PathStep, Revision,
-    RevisionKind, RowHeight, SourceMarkup, SourcePPr, SourceRun, SpanStyle, Table, TableCell,
-    TableRow, TextDirection, UnderlineStyle, VMergeRole,
+    RevisionKind, RowHeight, SourceMarkup, SourcePPr, SourceRun, SpanStyle, TabStop, Table,
+    TableCell, TableRow, TextDirection, UnderlineStyle, VMergeRole,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
@@ -1660,11 +1661,22 @@ fn without_inherited(para: &Paragraph, props: &ParaProperties) -> Option<ParaPro
         omit!(keep_next; direct.keep_next.is_none());
         omit!(keep_lines; direct.keep_lines.is_none());
         omit!(page_break_before; !direct.page_break_before);
-        omit!(tab_stops; direct.tab_stops.is_empty());
+        p.tab_stops = own_tab_stops(&p.tab_stops, &direct.tab_stops, &inherited.tab_stops);
         omit!(shading, shading_pattern; direct.shading.is_none() && direct.shading_pattern.is_none());
         omit!(borders, border_spelling; direct.borders.is_none());
         (p != *props).then_some(p)
     })
+}
+
+/// Issue #1073 — the tab stops a paragraph that shows `shown` has to spell
+/// where its styles give `inherited`: its `direct` ones, as long as the two
+/// make up what it shows (a tree built by hand has none on record).
+fn own_tab_stops(shown: &[TabStop], direct: &[TabStop], inherited: &[TabStop]) -> Vec<TabStop> {
+    if tab_stops::over(inherited.to_vec(), direct.to_vec()) == shown {
+        direct.to_vec()
+    } else {
+        tab_stops::own_for(shown, inherited, direct)
+    }
 }
 
 /// `<w:ind>` for `ind`, `None` when it says nothing. Issue #819 — a part
@@ -1728,13 +1740,31 @@ fn splice_source_ppr(sp: &SourcePPr, para: &Paragraph, live: &ParaProperties) ->
     if !source_bytes_trusted() {
         return None;
     }
+    let mut rec = sp.props.clone();
+    let mut live = Cow::Borrowed(live);
+    /* Issue #1073 — both sides with the stops the paragraph spells itself:
+    a `<w:tabs>` that changes never takes the style's along. */
+    WRITE_INHERITED_PROPS.with(|c| {
+        let table = c.borrow();
+        let Some(inherited) = table.as_ref().map(|t| t.of(para.style_id.as_deref())) else {
+            return;
+        };
+        let own = |shown: &[TabStop], direct: Option<&ParaProperties>| {
+            let direct = direct.map_or(&[][..], |d| &d.tab_stops);
+            own_tab_stops(shown, direct, &inherited.tab_stops)
+        };
+        rec.tab_stops = own(&rec.tab_stops, sp.direct.as_deref());
+        let stops = own(&live.tab_stops, Some(&para.direct_overrides));
+        if stops != live.tab_stops {
+            live.to_mut().tab_stops = stops;
+        }
+    });
     let live_children = ppr_children(
-        live,
+        &live,
         para.style_id.as_deref(),
         para.direct_list_binding(),
         para.section_end.as_deref(),
     );
-    let mut rec = sp.props.clone();
     rec.outline_level = None;
     rec.widow_control = None;
     rec.contextual_spacing = None;

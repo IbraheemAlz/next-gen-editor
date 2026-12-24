@@ -1277,12 +1277,12 @@ pub enum Command {
     DeleteComment {
         id: u32,
     },
-    /// Sprint 11 (#13) — replace `<w:pPr><w:tabs>` on every paragraph
-    /// the range spans. Empty `stops` clears the paragraph's custom
-    /// tab grid (falls back to the default 0.5-inch grid). The Ruler
-    /// dispatches this ONCE on `pointerup` after a drag — never
-    /// continuously on `pointermove` — so one user action produces
-    /// exactly one undo entry.
+    /// Sprint 11 (#13) — the tab stops every paragraph the range spans is
+    /// to show, its style's among them (issue #1073): the engine stores
+    /// what the paragraph has to say itself. Empty `stops`: none (the
+    /// default 0.5-inch grid). The Ruler dispatches this ONCE on
+    /// `pointerup` after a drag — never continuously on `pointermove` —
+    /// so one user action produces exactly one undo entry.
     SetTabStops {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]

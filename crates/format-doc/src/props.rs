@@ -26,6 +26,7 @@
 //! the chain, exactly like a `.docx` style's `<w:pPr>` / `<w:rPr>`.
 
 use engine::numbering::NumberingDefinitions;
+use engine::tab_stops;
 use engine::{
     Alignment, BorderStroke, CellBorders, GrabBag, LineHeight, MAX_POINT_FIELD_TWIPS,
     MAX_TAB_STOPS, NumPr, ParaProperties, SpanStyle, TabKind, TabLeader, TabStop, TextDirection,
@@ -485,7 +486,7 @@ fn tab_changes(b: &[u8], reaches: bool, out: &mut Vec<TabChange>) -> Option<()> 
     };
     for i in 0..n {
         out.push(TabChange::Clear {
-            at: twips(gone, i)?,
+            at: twips(gone, i)?.clamp(-MAX_POINT_FIELD_TWIPS, MAX_POINT_FIELD_TWIPS),
             reach: twips(reach, i).unwrap_or(0).max(TAB_REACH),
         });
     }
@@ -520,19 +521,26 @@ fn tab_changes(b: &[u8], reaches: bool, out: &mut Vec<TabChange>) -> Option<()> 
     Some(())
 }
 
-/// The tab stops of a level that changes those `under` it. As in a `.docx`,
-/// a level that names any names all: its own, the inherited ones it leaves,
-/// and each one it takes away as a cleared one.
-fn tab_stops(under: &[TabStop], changes: &[TabChange]) -> Vec<TabStop> {
-    if changes.is_empty() {
-        return Vec::new();
-    }
+/// What a level that makes `changes` to the tab stops `under` it says itself,
+/// as a `.docx` does (`engine::tab_stops`): its own stops, and a cleared one
+/// for each it takes away. One it does not find here is its list level's.
+fn level_stops(under: &[TabStop], changes: &[TabChange]) -> Vec<TabStop> {
     let twips = |s: &TabStop| (s.position_pt * 20.0).round() as i32;
-    let set = |s: &&TabStop| s.kind != TabKind::Clear;
-    let mut stops: Vec<TabStop> = under.iter().filter(set).copied().collect();
+    let mut stops: Vec<TabStop> = tab_stops::shown(under).copied().collect();
+    let mut elsewhere: Vec<TabStop> = Vec::new();
     for change in changes {
         match *change {
-            TabChange::Clear { at, reach } => stops.retain(|s| (twips(s) - at).abs() > reach),
+            TabChange::Clear { at, reach } => {
+                let before = stops.len();
+                stops.retain(|s| (twips(s) - at).abs() > reach);
+                if stops.len() == before && elsewhere.len() < MAX_TAB_STOPS {
+                    elsewhere.push(TabStop {
+                        position_pt: at as f32 / 20.0,
+                        kind: TabKind::Clear,
+                        leader: TabLeader::None,
+                    });
+                }
+            }
             TabChange::Set(stop) => {
                 stops.retain(|s| twips(s) != twips(&stop));
                 if stops.len() < MAX_TAB_STOPS {
@@ -541,24 +549,16 @@ fn tab_stops(under: &[TabStop], changes: &[TabChange]) -> Vec<TabStop> {
             }
         }
     }
-    for s in under.iter().filter(set) {
-        if !stops.iter().any(|t| twips(t) == twips(s)) {
-            stops.push(TabStop {
-                kind: TabKind::Clear,
-                leader: TabLeader::None,
-                ..*s
-            });
-        }
-    }
-    stops.sort_by(|a, b| a.position_pt.total_cmp(&b.position_pt));
-    stops.truncate(MAX_TAB_STOPS);
-    stops
+    elsewhere.retain(|c| !stops.iter().any(|s| twips(s) == twips(c)));
+    stops.extend(elsewhere);
+    tab_stops::own_for(&stops, under, &[])
 }
 
 impl ParaProps {
     /// The tab stops this level sets by itself.
     pub(crate) fn own_tab_stops(&self) -> Vec<TabStop> {
-        tab_stops(&[], &self.tabs)
+        let own = level_stops(&[], &self.tabs);
+        tab_stops::shown(&own).copied().collect()
     }
 
     /// Nothing but the paragraph style `istd`.
@@ -692,7 +692,7 @@ impl ParaProps {
         let direction = self.props.direction.or(under.direction);
         let rtl = direction == Some(TextDirection::Rtl);
         self.props.list_item = self.list(lists);
-        self.props.tab_stops = tab_stops(&under.tab_stops, &self.tabs);
+        self.props.tab_stops = level_stops(&under.tab_stops, &self.tabs);
         if self.edges.iter().any(Option::is_some) {
             /* The leading edge is the right one of a right-to-left
             paragraph. */

@@ -400,6 +400,8 @@ pub use table_style::{
     TableStyle, TableStylePart, applied_table_style, fold_table_style, resolve_cell_borders,
     resolve_cell_layer, resolve_cell_shading, resolve_table_format, resolve_table_layers,
 };
+/// Issue #1073 — how the tab stops of the styles and the paragraph add up.
+pub mod tab_stops;
 mod text_remap;
 mod tracked;
 mod tracked_format;
@@ -4845,9 +4847,7 @@ impl TabLeader {
 /// stop's existing leader" — the Ruler (and any other caller) that
 /// does not itself track leaders must not silently clear one every
 /// time it writes a position; `Some(TabLeader::None)` is the explicit
-/// clear. Resolution is positional: patch entry `i` inherits from the
-/// paragraph's *current* `tab_stops[i]` when present, else `TabLeader::
-/// None` (a brand-new stop has nothing to inherit).
+/// clear. Which stop is "this" one: `tab_stops::with_leaders`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TabStopPatch {
     pub position_pt: f32,
@@ -4925,7 +4925,9 @@ pub struct ParaProperties {
     /// Audit gap A.M3 — `<w:pPr><w:tabs>` custom tab stops in
     /// document order. Empty list ⇒ fall back to the 0.5-inch default
     /// grid the line builder uses. Position is layout pt at scale=1
-    /// (1 twip = 1/20 pt; reader converts at parse time).
+    /// (1 twip = 1/20 pt; reader converts at parse time). On a level what
+    /// it says itself, on a resolved `props` the sum of them, `Clear`
+    /// entries included either way ([`tab_stops`], issue #1073).
     pub tab_stops: Vec<TabStop>,
     /// Audit gap A.M17 — `<w:pPr><w:numPr>` numbering binding. On a style
     /// definition / the docDefaults: the binding that level spells. On a
@@ -5159,15 +5161,9 @@ impl ParaProperties {
             the logical spelling travels with the edge it describes. */
             border_spelling,
             borders: merged_borders(self.borders, patch.borders),
-            /* Audit gap A.M3 — `<w:tabs>` overlay: patch's stops
-            REPLACE the parent's (Word's documented behaviour — child
-            `<w:tabs>` is not additive, it shadows the cascade).
-            Empty patch inherits. */
-            tab_stops: if patch.tab_stops.is_empty() {
-                self.tab_stops
-            } else {
-                patch.tab_stops
-            },
+            /* Issue #1073 — `<w:tabs>` ADDS, position by position; a `clear`
+            entry takes the stop below it away. */
+            tab_stops: tab_stops::over(self.tab_stops, patch.tab_stops),
             /* Audit gap A.M17 / issue #651 — the two halves of
             `<w:numPr>` cascade apart: a level alone (`<w:ilvl>`) moves
             within the inherited list. */
@@ -11123,34 +11119,22 @@ impl DocumentTree {
         Some(next.with_styles_applied())
     }
 
-    /// Every paragraph of the body, the headers and the footers resolved
-    /// again against the style table and the document defaults (the run half
-    /// folds at span-materialize time, so it re-cascades for free).
-    /// Recomputing unstyled paragraphs too is a harmless idempotent fold —
-    /// cheaper than chain-membership bookkeeping and immune to basedOn
-    /// re-parenting edge cases.
+    /// Every paragraph of every story (issue #1073: the notes and the text
+    /// boxes too) resolved again against the style table and the document
+    /// defaults (the run half folds at span-materialize time, so it
+    /// re-cascades for free). Recomputing unstyled paragraphs too is a
+    /// harmless idempotent fold — cheaper than chain-membership bookkeeping
+    /// and immune to basedOn re-parenting edge cases. A block nothing changed
+    /// in stays the one it was, shared with the other states of the document.
     pub(crate) fn with_styles_applied(mut self) -> Self {
-        fn recompute_block(b: &mut Block, cascade: &StyleCascade<'_>, defaults: &ParaProperties) {
-            match b {
-                Block::Paragraph(p) => cascade.recompute(p, defaults),
-                Block::Table(t) => {
-                    for row in &mut t.rows {
-                        for cell in &mut row.cells {
-                            for cb in &mut cell.blocks {
-                                recompute_block(cb, cascade, defaults);
-                            }
-                        }
-                    }
-                }
-            }
-        }
         /* Issue #556 — the default paragraph style looked up once for
         the whole sweep (unstyled paragraphs re-cascade through it). */
         let cascade = StyleCascade::new(&self.styles);
         for i in 0..self.blocks.len() {
             let mut b = self.blocks[i].clone();
-            recompute_block(&mut b, &cascade, &self.style_defaults);
-            self.blocks.set(i, b);
+            if cascade.recompute_block(&mut b, &self.style_defaults) {
+                self.blocks.set(i, b);
+            }
         }
         /* Design review B5 — header/footer paragraphs carry the SAME
         baked cascade; skipping them left band paragraphs styled with
@@ -11160,66 +11144,19 @@ impl DocumentTree {
         `pStyle` stays; the writer re-resolves at emission). */
         for part in self.headers.values_mut().chain(self.footers.values_mut()) {
             for b in part.iter_mut() {
-                recompute_block(b, &cascade, &self.style_defaults);
+                cascade.recompute_block(b, &self.style_defaults);
+            }
+        }
+        for notes in [&mut self.footnote_stories, &mut self.endnote_stories] {
+            if !notes.is_empty() {
+                for b in notes.values_mut().flat_map(|note| &mut note.body) {
+                    cascade.recompute_block(b, &self.style_defaults);
+                }
             }
         }
         /* Issue #630 — a re-cascade can bind / unbind lists (a style's
         `<w:numPr>`): re-stamp the markers. */
         self.with_list_markers_refreshed()
-    }
-
-    /// Sprint 11 (#13) — replace `<w:pPr><w:tabs>` on every paragraph
-    /// the range spans with `stops`. Empty `stops` clears the
-    /// paragraph's custom tab grid (it falls back to the default
-    /// 0.5-inch grid the line builder ships). One commit per call,
-    /// so the Ruler's drag-end dispatch produces exactly one undo
-    /// entry per tab-stop edit (matches Word's "release commits"
-    /// behaviour).
-    ///
-    /// Issue #145 — each `stops[i]` is a [`TabStopPatch`]: a `None`
-    /// leader inherits the paragraph's *own current* `tab_stops[i]`
-    /// leader (resolved per paragraph, since a multi-paragraph range
-    /// can carry different existing leaders); an explicit `Some` sets
-    /// or clears it. Without this, replacing the whole `<w:tabs>` list
-    /// on every write silently dropped a TOC entry's dot leader the
-    /// first time its stop was dragged.
-    pub fn set_tab_stops(
-        &self,
-        start: LogicalPos,
-        end: LogicalPos,
-        stops: Vec<TabStopPatch>,
-    ) -> Self {
-        self.try_set_tab_stops(start, end, stops)
-            .unwrap_or_else(|| self.clone())
-    }
-
-    /// Issue #783 — [`Self::set_tab_stops`], `None` when every paragraph
-    /// of the range already has exactly these direct stops.
-    pub fn try_set_tab_stops(
-        &self,
-        start: LogicalPos,
-        end: LogicalPos,
-        stops: Vec<TabStopPatch>,
-    ) -> Option<Self> {
-        self.try_format_range_paragraphs(start, end, |para| {
-            let resolved: Vec<TabStop> = stops
-                .iter()
-                .enumerate()
-                .map(|(i, patch)| TabStop {
-                    position_pt: patch.position_pt,
-                    kind: patch.kind,
-                    leader: patch.leader.unwrap_or_else(|| {
-                        para.props
-                            .tab_stops
-                            .get(i)
-                            .map_or(TabLeader::None, |s| s.leader)
-                    }),
-                })
-                .collect();
-            para.props.tab_stops = resolved.clone();
-            /* Sprint 12 (#11) — shadow into direct_overrides. */
-            para.direct_overrides.tab_stops = resolved;
-        })
     }
 
     /// Sprint 6 (UI Edition) — set `<w:pPr><w:spacing w:line>` as an
@@ -14866,6 +14803,37 @@ impl<'a> StyleCascade<'a> {
         {
             source.props = self.resolve(style_defaults, para.style_id.as_deref(), own);
         }
+    }
+
+    /// [`Self::recompute`] over a block: a table's cells at any depth, and the
+    /// text boxes a paragraph anchors. Whether anything changed.
+    fn recompute_block(&self, block: &mut Block, style_defaults: &ParaProperties) -> bool {
+        let mut changed = false;
+        match block {
+            Block::Paragraph(p) => {
+                let recorded = |p: &Paragraph| {
+                    let source = p.source_markup.as_deref().and_then(|m| m.ppr.as_ref());
+                    source.map(|source| source.props.clone())
+                };
+                let before = (p.props.clone(), p.list_item, recorded(p));
+                self.recompute(p, style_defaults);
+                changed = before != (p.props.clone(), p.list_item, recorded(p));
+                let objects = p.inline_objects.iter_mut();
+                for story in objects.flat_map(InlineObject::stories_mut) {
+                    for b in &mut story.body {
+                        changed |= self.recompute_block(b, style_defaults);
+                    }
+                }
+            }
+            Block::Table(t) => {
+                for cell in t.rows.iter_mut().flat_map(|row| &mut row.cells) {
+                    for b in &mut cell.blocks {
+                        changed |= self.recompute_block(b, style_defaults);
+                    }
+                }
+            }
+        }
+        changed
     }
 
     /// Issue #630 — put `para` in the list `want` (`None`: in no list)

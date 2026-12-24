@@ -21,6 +21,7 @@ use crate::schema::breaks::BreakKind;
 use crate::schema::ct_pbdr::{PbdrLogical, apply_pbdr_edge};
 use crate::schema::ct_ppr::{apply_ppr, ppr_child_is_modeled, ppr_child_is_read_only};
 use crate::schema::ct_rpr::{apply_rpr, attr_val, mark_rpr_style, rpr_child_is_modeled};
+use crate::schema::ct_tabs::TabsReader;
 use crate::schema::drawing::scan_drawing;
 use crate::schema::grab_bag::{
     NamespaceScope, bound_by_root, capture_subtree, slice_element, slice_fragment, stash,
@@ -1109,33 +1110,6 @@ pub(crate) fn parse_header_footer_role(v: Option<&str>) -> HeaderFooterRole {
     }
 }
 
-/// Audit gap A.M3 — parse one `<w:tab w:val w:pos/>` child.
-/// `w:val` defaults to `left`; `w:pos` is `ST_SignedTwipsMeasure`.
-/// Returns `None` for malformed entries (missing or unusable pos) so they
-/// don't pollute the stop list with NaNs. Issue #407 — through the
-/// measure reader: unit suffixes honoured, NaN / infinite rejected and
-/// reported, clamped to ±22 in.
-pub(crate) fn parse_tab_stop(e: &quick_xml::events::BytesStart) -> Option<engine::TabStop> {
-    use crate::schema::ct_rpr::attr_val;
-    let position_pt = attr_measure_pt(e, b"w:pos", SIGNED_TWIPS)?;
-    let kind = match attr_val(e, b"w:val").as_deref().map(str::trim) {
-        Some("center") => engine::TabKind::Center,
-        Some("right") | Some("end") => engine::TabKind::Right,
-        Some("decimal") => engine::TabKind::Decimal,
-        Some("clear") => engine::TabKind::Clear,
-        Some("bar") => engine::TabKind::Bar,
-        _ => engine::TabKind::Left,
-    };
-    Some(engine::TabStop {
-        position_pt,
-        kind,
-        /* Issue #81 — `w:leader` (TOC dot leaders). */
-        leader: attr_val(e, b"w:leader")
-            .map(|v| engine::TabLeader::from_ooxml(&v))
-            .unwrap_or_default(),
-    })
-}
-
 /// Issue #460 — an `ST_OnOff` attribute value (`true` / `on` / `1` are on;
 /// anything else is off).
 fn on_off_value(v: &str) -> bool {
@@ -1842,7 +1816,7 @@ pub(crate) fn parse_document_xml_with_events(
     let mut in_tabs = false;
     /* Issue #503 (residue) - stops past Word's 64 per paragraph, dropped
     (the first 64 are kept) and reported when `<w:tabs>` closes. */
-    let mut tab_stops_dropped: u32 = 0;
+    let mut tab_list = TabsReader::default();
     /* Issue #352 — `<w:pBdr>` `<w:start>` / `<w:end>` edges, held until
     the paragraph's direction is final (after the style cascade). */
     let mut pbdr_logical = PbdrLogical::default();
@@ -3424,13 +3398,7 @@ pub(crate) fn parse_document_xml_with_events(
                     n if in_ppr && in_pbdr => apply_pbdr_edge(n, &e, &mut direct_ppr),
                     /* Audit gap A.M3 — `<w:tabs>` per-stop children. */
                     n if in_ppr && in_tabs && n == b"w:tab" => {
-                        if let Some(stop) = parse_tab_stop(&e) {
-                            if direct_ppr.tab_stops.len() < engine::MAX_TAB_STOPS {
-                                direct_ppr.tab_stops.push(stop);
-                            } else {
-                                tab_stops_dropped = tab_stops_dropped.saturating_add(1);
-                            }
-                        }
+                        tab_list.tab(&e, &mut direct_ppr.tab_stops);
                     }
                     n if in_ppr
                         && !in_rpr
@@ -3689,17 +3657,7 @@ pub(crate) fn parse_document_xml_with_events(
                     b"w:pBdr" => in_pbdr = false,
                     b"w:tabs" => {
                         in_tabs = false;
-                        if tab_stops_dropped > 0 {
-                            warn(DocxWarning::MeasureClamped {
-                                attr: "w:tabs".to_string(),
-                                value: format!(
-                                    "{} tab stops",
-                                    engine::MAX_TAB_STOPS as u64 + u64::from(tab_stops_dropped)
-                                ),
-                                twips: engine::MAX_TAB_STOPS as i64,
-                            });
-                            tab_stops_dropped = 0;
-                        }
+                        tab_list.end();
                     }
                     /* Issue #120 — a block-level container closes: its
                     envelope lands on its first / last inner block (or, with

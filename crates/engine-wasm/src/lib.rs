@@ -18718,10 +18718,11 @@ impl Engine {
         })
     }
 
-    /// Sprint 11 (#13) — extract the paragraph-under-caret's
-    /// `<w:tabs>` stops as a wire-shaped `Vec<BridgeTabStop>`. Empty
-    /// when the caret is not inside a paragraph or when the paragraph
-    /// has no custom tabs (Ruler renders the default grid).
+    /// Sprint 11 (#13) — the tab stops the paragraph under the caret shows,
+    /// its styles' among them (issue #1073), as a wire-shaped
+    /// `Vec<BridgeTabStop>`. Empty when the caret is not inside a paragraph
+    /// or when the paragraph has no custom tabs (Ruler renders the default
+    /// grid).
     ///
     /// Issue #145 — `leader` always rides back as a concrete `Some` (the
     /// read-back is not a patch): the Ruler needs the real leader to
@@ -18733,9 +18734,7 @@ impl Engine {
             let Some(para) = d.paragraph_at_path(&engine_path) else {
                 return Vec::new();
             };
-            para.props
-                .tab_stops
-                .iter()
+            engine::tab_stops::shown(&para.props.tab_stops)
                 .map(|s| bridge::BridgeTabStop {
                     position_pt: s.position_pt,
                     kind: match s.kind {
@@ -23520,16 +23519,16 @@ impl Engine {
     }
 
     /// Sprint 11 (#13) — `Command::SetTabStops`. The Ruler dispatches
-    /// once on drag-release; the entire stops vector replaces the
-    /// paragraph's `<w:pPr><w:tabs>` so one drag = one undo entry.
+    /// once on drag-release with every stop the paragraph is to show, so
+    /// one drag = one undo entry; what of them the paragraph has to say
+    /// itself is `DocumentTree::try_set_tab_stops`'s.
     ///
     /// Issue #145 — `s.leader: None` (the wire default for a caller
     /// that only edits position) is forwarded as `None` into
-    /// [`engine::TabStopPatch`], which `Engine::set_tab_stops` then
-    /// resolves per paragraph against that paragraph's *own current*
-    /// leader — never hard-defaulted to `TabLeader::None` here, which
-    /// is what used to erase a TOC entry's dot leader on the first
-    /// drag.
+    /// [`engine::TabStopPatch`], which the engine resolves per paragraph
+    /// against that paragraph's *own current* leader — never
+    /// hard-defaulted to `TabLeader::None` here, which is what used to
+    /// erase a TOC entry's dot leader on the first drag.
     fn do_set_tab_stops(
         &mut self,
         range: BridgeLogicalRange,
@@ -38826,6 +38825,11 @@ mod tab_layout_tests;
 is cut behind it, against Word's print rendering. */
 #[cfg(test)]
 mod tab_detail_tests;
+
+/* Issue #1073 - the tab stops of the styles: where text stands, the ruler's
+read-back and its edits. */
+#[cfg(test)]
+mod style_tabs_tests;
 
 /* Issues #840 / #872 - a paragraph's own widow control and a section's exact
 top / bottom margins, from the file to the page. */

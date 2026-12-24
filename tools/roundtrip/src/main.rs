@@ -70,6 +70,7 @@ mod section_changes;
 mod sections_and_notes;
 mod settings_toggles;
 mod shapes;
+mod style_tabs;
 mod styles_patch;
 mod table_look;
 mod table_markup;
@@ -580,6 +581,8 @@ fn run_default() -> Result<()> {
 
     /* Step 317 — issues #1050 / #1051: page numbers. */
     page_numbers::run_page_numbers_roundtrip()?;
+    /* Step 323 — issue #1073: tab stops in the styles. */
+    style_tabs::run_style_tabs_roundtrip()?;
     /* Step 220 — issue #862: content controls and their values. */
     content_controls::run_content_controls_roundtrip()?;
 

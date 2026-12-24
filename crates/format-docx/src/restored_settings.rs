@@ -64,6 +64,13 @@ pub fn complete_restored_settings(history: &mut [DocumentTree], format: u8) {
     let knows_color = format >= RECORDS_PAGE_COLOR;
     for doc in history {
         complete_table_styles(doc, &styles);
+        doc.complete_style_tab_stops(|id| match id {
+            None => styles.defaults.para.tab_stops.clone(),
+            Some(id) => {
+                let file = styles.by_id.get(id);
+                file.map_or_else(Vec::new, |def| def.para.tab_stops.clone())
+            }
+        });
         if let Some(part) = &part {
             fill_absent(&mut doc.settings, part);
             doc.settings.display_background |= !knows_color && part.display_background;
