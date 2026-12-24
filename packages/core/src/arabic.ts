@@ -1905,6 +1905,9 @@ export const ARABIC: Words = {
     'The whole picture again, upright and in its own size':
         'الصورة كاملة من جديد، مستقيمة وبحجمها الأصلي',
     'Reset Picture': 'إعادة تعيين الصورة',
+    'Change Picture': 'تغيير الصورة',
+    'Change picture…': 'تغيير الصورة…',
+    'Put another picture file in its place': 'وضع ملف صورة آخر في مكانها',
     'What somebody who cannot see it is told about it': 'الوصف الذي يُقدَّم لمن لا يستطيع رؤيتها',
 
     /* The groups of symbols.json and emoji.json */
@@ -2962,6 +2965,7 @@ export const ENGINE_ARABIC: Words = {
     'No markup shown': 'لا تظهر الآن أي علامات',
     'Original shown': 'يظهر الآن الأصل',
     'Picture inserted': 'تم إدراج الصورة',
+    'Picture changed': 'تم تغيير الصورة',
     '{n} pictures inserted': {
         two: 'تم إدراج صورتين',
         few: 'تم إدراج {n} صور',

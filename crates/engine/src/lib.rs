@@ -161,11 +161,13 @@ mod image_orientation;
 pub use image_orientation::{browser_style, stored_pixels, upright_framing};
 /// Issue #853 — crop, turn, mirror, size and place of a picture, in one edit.
 mod picture_edit;
+mod picture_replace;
 /* Issue #896 — alternative text, the decorative mark: what an object's own
 markup says about it. */
 mod object_props;
 pub use object_props::{AltText, with_link_row};
 pub use picture_edit::{PictureFrameChange, PictureWrap};
+pub use picture_replace::NewPicture;
 /// Issue #825 — how a counter is spelled (letters, Roman numerals, words), once.
 mod counter_format;
 /// Issue #1305 — a new object that floats: its place, its number, its mark.

@@ -24,6 +24,7 @@ import {
 } from '@nge/core';
 import { AltTextDialog } from './AltTextDialog';
 import { changeHere, type ChangeHere } from './changeHere';
+import { createPictureChange } from './ChangePicture';
 import { createMenu } from './createMenu';
 import { focusEditorInput } from './focus';
 import { Icon } from './icons';
@@ -71,6 +72,7 @@ export const PageMenu: Component<PageMenuProps> = (props) => {
     const state = createEditorState();
     const pictures = pictureToolsFor(engine);
     const table = createTableMenu();
+    const changePicture = createPictureChange();
     const [here, setHere] = createSignal<Here>();
     /** What can be done to the numbers of the list; not known: anything. */
     const [numbers, setNumbers] = createSignal<NumberingHere>();
@@ -125,6 +127,7 @@ export const PageMenu: Component<PageMenuProps> = (props) => {
         const field = state.fieldAtCaret()?.keyword;
         return {
             object: object && (object.line ? 'line' : object.hasFile ? 'picture' : 'drawing'),
+            replace: object?.canReplace,
             /* The entries of a table of contents are made anew at each update. */
             link:
                 link &&
@@ -309,6 +312,7 @@ export const PageMenu: Component<PageMenuProps> = (props) => {
     const cannotWrap = reason(protectionGate(state, 'setImageWrap'));
     const cannotDescribe = reason(protectionGate(state, 'setImageAltText'));
     const cannotFrame = reason(protectionGate(state, 'setImageFraming'));
+    const cannotReplace = reason(protectionGate(state, 'replacePicture'));
     const cannotDecide = reason(protectionGate(state, 'resolveSelectedChanges'));
     const cannotNumber = reason(protectionGate(state, 'setListNumbering'));
     const cannotUpdate = reason(protectionGate(state, 'updateFields'));
@@ -401,6 +405,13 @@ export const PageMenu: Component<PageMenuProps> = (props) => {
         'copy-address': () => ({
             label: 'Copy link address',
             run: () => navigator.clipboard.writeText(link()!.address),
+        }),
+        'change-picture': () => ({
+            label: 'Change picture…',
+            icon: 'picture-change',
+            hint: 'Put another picture file in its place',
+            why: cannotReplace,
+            run: changePicture,
         }),
         'alt-text': () => ({
             label: 'Alt text…',

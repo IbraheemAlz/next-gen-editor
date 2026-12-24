@@ -372,6 +372,11 @@ pub struct ImageRect {
     /// Issue #947 — a chart: `Command::GetChart` tells its numbers.
     #[serde(default)]
     pub chart: bool,
+    /// Issue #1237 — another file can take its place
+    /// (`Command::ReplacePicture`): a picture, or the frame of a linked one.
+    #[serde(default)]
+    #[tsify(optional)]
+    pub can_replace: bool,
 }
 
 /// Issue #853 — how a picture sits in its frame (`<a:srcRect>`, `<a:xfrm rot

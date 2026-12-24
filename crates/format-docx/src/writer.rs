@@ -5,7 +5,7 @@
 
 use crate::error::DocxError;
 use crate::error::WriteNote;
-use crate::gone_parts::{GoneParts, Rewritten};
+use crate::gone_parts::{Before, GoneParts, Rewritten};
 #[cfg(test)]
 use crate::opc::archive::RELS_XML;
 use crate::opc::archive::{DOC_XML, DocxArchive, root_attributes};
@@ -3389,6 +3389,9 @@ fn emit_inline_object(
         let changed = own_link.and_then(|(row, address)| engine::with_link_row(&xml, row, address));
         changed.unwrap_or_else(|| xml.into_owned())
     };
+    /* Issue #1237 — another file took the place of the one the bytes name. */
+    let swapped = crate::schema::picture_swap::naming_its_file(obj);
+    let obj = swapped.as_ref().unwrap_or(obj);
     match &obj.kind {
         /* Issue #83 — a text box re-emits its container: verbatim when
         clean, story-regenerated when dirty, synthesized when engine-
@@ -5972,7 +5975,7 @@ fn write_docx_raw(
             let mut entries = archive.other_entries.iter();
             entries.find(|(n, _)| n == part).map(|(_, b)| b.as_slice())
         };
-        let rewritten: Vec<Rewritten<'_>> = [
+        let mut rewritten: Vec<Rewritten<'_>> = [
             (&names.footnotes, &footnotes_bytes),
             (&names.endnotes, &endnotes_bytes),
         ]
@@ -5980,11 +5983,42 @@ fn write_docx_raw(
         .filter_map(|(part, written)| {
             Some(Rewritten {
                 part,
-                source: source_of(part)?,
+                before: Before::In(source_of(part)?),
                 written: written.as_deref()?,
             })
         })
         .collect();
+        /* Issue #1237 — and so does the file another picture took the place
+        of. */
+        let replaced = crate::media_plan::replaced_files(doc);
+        let replaced: Vec<_> = replaced
+            .iter()
+            .filter_map(|(part, files)| {
+                use crate::media_plan::StoryPart;
+                Some(match part {
+                    StoryPart::Body => (names.main.clone(), files),
+                    StoryPart::Header(rid) | StoryPart::Footer(rid) => {
+                        let target = &existing_rels.by_id(rid)?.target;
+                        let (parts, main) = (&archive.other_entries, names.main.as_str());
+                        let part = crate::opc::archive::resolve_in_package(parts, main, target);
+                        (part, files)
+                    }
+                    /* All that their parts name no more goes already. */
+                    StoryPart::Footnotes | StoryPart::Endnotes => return None,
+                })
+            })
+            .collect();
+        rewritten.extend(replaced.iter().filter_map(|(part, files)| {
+            let written = match *part == names.main {
+                true => &doc_xml,
+                false => hf_replacements.get(part)?,
+            };
+            Some(Rewritten {
+                part,
+                before: Before::Only(files),
+                written,
+            })
+        }));
         let gone = GoneParts::plan(
             &archive.other_entries,
             names,
@@ -6028,9 +6062,10 @@ fn write_docx_raw(
                     named: true,
                 }),
         );
+        let main_rels_left = part_rels.replaced.remove(names.main_rels.as_str());
         let main_rels = add_relationships(
             &names.main_rels,
-            rels_entry.unwrap_or(EMPTY_RELS_XML.as_bytes()),
+            (main_rels_left.as_deref().or(rels_entry)).unwrap_or(EMPTY_RELS_XML.as_bytes()),
             &main_rows,
         )?;
         let mut type_rows: Vec<NewType<'_>> = Vec::new();

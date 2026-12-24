@@ -31,6 +31,13 @@ describe('pageMenu', () => {
             'wrap alt-text size crop',
         ]);
         expect(rows({ object: 'drawing' })[2]).toBe('wrap alt-text size');
+        /* A picture, and the frame of one that is only linked (#1237). */
+        expect(rows({ object: 'picture', replace: true })[2]).toBe(
+            'change-picture wrap alt-text size crop',
+        );
+        expect(rows({ object: 'drawing', replace: true })[2]).toBe(
+            'change-picture wrap alt-text size',
+        );
         expect(rows({ object: 'line' })).toEqual([CLIPBOARD, 'comment', 'size']);
         expect(rows({ story: 'TextBox' })[2]).toBe('wrap alt-text size');
         expect(rows({ story: 'TextBox', object: 'picture' }).slice(2)).toEqual([

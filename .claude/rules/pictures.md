@@ -41,6 +41,11 @@ paths:
   journal carries them (`place`). Not in a note (as in Word): `ImageRect.can_float`.
 - **The tools stand on the ribbon's Picture / Shape tab** (`PictureTabTools.tsx`, no props: `pictureToolsFor`), and
   ONE button stands at the object, "Layout options". Whatever is pressed but `[data-nge-crop]` ends a crop first.
+- **Another file in the place of a picture is `ReplacePicture`** (#1237, `engine/src/picture_replace.rs`): what somebody did
+  with the picture stays (place, wrap, turn, link, title, border, width), what belongs to the old file goes (proportions,
+  crop, description, the file itself). `InlineObject::can_change_picture` / `ImageRect.can_replace` say whose place can be
+  taken: a picture's, and the frame's of a linked one. The object keeps its bytes, which name the old file until the
+  writer puts the new one there (`schema/picture_swap.rs`): what else those bytes say of a file belongs into its list.
 - **Putting pictures in is typing** (`picture_insert.rs`): `InsertImage` without `at` goes where the ENGINE's caret
   is, in place of a selection, in any story, recorded in review mode; `more` = further ones, one step for all.
   Too many or too heavy: refused as a whole (`MAX_PICTURES`, `MAX_DOCUMENT_PICTURES`).

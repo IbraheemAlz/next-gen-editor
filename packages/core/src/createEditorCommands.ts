@@ -496,6 +496,12 @@ export interface EditorCommands {
      *  screen reader then passes it over. One undo step, none when it says
      *  so already. */
     setImageAltText(picture: PictureAddress, text: string, decorative?: boolean): Promise<Event>;
+    /** Issue #1237 — another file in the place of a picture, or of the frame
+     *  of one that is only linked (`REPLACE_PICTURE`; `ImageRect.can_replace`
+     *  says whose place can be taken). Place, wrap, turn, link, title, border
+     *  and width stay, the height follows the new file; its crop and its
+     *  description go. One undo step. The bytes of `image` are handed over. */
+    replacePicture(picture: PictureAddress, image: ImageBlob): Promise<Event>;
     /** Issue #1304 — paint a shape or a text box (`SET_SHAPE_LOOK`): its area,
      *  its outline, the space around its text, and (#1254) whether it is as
      *  high as its text. What `look` leaves out stays as the file has it;
@@ -1424,6 +1430,17 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                 decorative,
                 story: picture.story ?? [],
             }),
+        replacePicture: (picture, image) =>
+            dispatch(
+                {
+                    type: 'REPLACE_PICTURE',
+                    path: picture.path,
+                    at: picture.at,
+                    image,
+                    story: picture.story ?? [],
+                },
+                [image.bytes.buffer as ArrayBuffer],
+            ),
         setShapeLook: (shape, look) =>
             dispatch({
                 type: 'SET_SHAPE_LOOK',

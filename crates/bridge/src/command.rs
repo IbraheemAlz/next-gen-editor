@@ -2367,6 +2367,18 @@ pub enum Command {
         #[tsify(optional)]
         passed: bool,
     },
+    /// Issue #1237 — Change Picture: `image` takes the place of the picture at
+    /// `(path, at)` of `story`, or of the frame of one that is only linked.
+    /// Its place in the text, wrap, turn, link, title, border and width stay,
+    /// the height follows the new file's proportions; its crop and its
+    /// description go. One undo step.
+    ReplacePicture {
+        path: BlockPath,
+        at: u32,
+        image: ImageBlob,
+        #[serde(default)]
+        story: Vec<TextBoxHop>,
+    },
 }
 
 /// Issue #1339 — how the footnotes or the endnotes are numbered: what

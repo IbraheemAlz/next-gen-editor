@@ -829,6 +829,7 @@ fn touches_images(cmd: &bridge::Command) -> bool {
             | C::SetImageWrap { .. }
             | C::SetImageFraming { .. }
             | C::SetImageAltText { .. }
+            | C::ReplacePicture { .. }
             | C::SetShapeLook { .. }
             | C::InsertShape { .. }
             | C::SetChart { .. }

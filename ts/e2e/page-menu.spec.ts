@@ -243,6 +243,7 @@ test('on a picture: it is selected, and the rows are the picture\'s', async ({ p
             'Link…',
             'New Comment',
             '-',
+            'Change picture…',
             'Wrap Text',
             'Alt text…',
             'Size and Position…',

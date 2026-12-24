@@ -237,6 +237,7 @@ mod page_number_commands;
 /// Issue #998 — page setup by command, and the sections it is for.
 mod page_setup_commands;
 mod picture_look;
+mod picture_replace;
 mod played_metafile;
 /// Issue #503 - the command-boundary range guard for the page / paragraph
 /// point fields (margins, indents, column gutter, tab stops, line-spacing
@@ -9024,6 +9025,7 @@ fn collect_paragraph_image_rects(
                         look: None,
                         text_over: Vec::new(),
                         chart: false,
+                        can_replace: false,
                     });
                 }
                 pen += g.x_advance;
@@ -9076,6 +9078,7 @@ fn float_image_rect(
         look: None,
         text_over: Vec::new(),
         chart: false,
+        can_replace: false,
     }
 }
 
@@ -12916,6 +12919,12 @@ impl Engine {
             Command::SetPageColor { color, theme } => self.do_set_page_color(color, theme),
             Command::SetWatermark { watermark } => self.do_set_watermark(watermark),
             Command::SetCaretReading { on, passed } => self.do_set_caret_reading(on, passed),
+            Command::ReplacePicture {
+                path,
+                at,
+                image,
+                story,
+            } => self.do_replace_picture(path, at, image, &story),
             Command::SetPictureWatermark {
                 image,
                 scale,
@@ -18030,6 +18039,7 @@ impl Engine {
                 /* Issue #82 — the wrap picker's checked state. */
                 im.wrap = io.anchor.as_deref().map(image_wrap_mode);
                 im.chart = io.kind.chart_part().is_some();
+                im.can_replace = io.can_change_picture();
                 (im.aligned_h, im.aligned_v) = io
                     .anchor
                     .as_deref()
@@ -39690,6 +39700,9 @@ mod header_switch_undo_tests;
 mod picture_address_tests;
 #[cfg(test)]
 mod picture_insert_tests;
+/* Issue #1237 - another file in the place of a picture. */
+#[cfg(test)]
+mod picture_replace_tests;
 
 /* Issue #1097 - a photo stands the way it was held. */
 #[cfg(test)]

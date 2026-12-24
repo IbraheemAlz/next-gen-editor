@@ -929,6 +929,8 @@ command_meta! {
     // Issue #1322 - a choice of this browser: the shell sends it again to
     // every new engine, so the journal does not keep it.
     SetCaretReading { .. } => M::VIEW.stored().unlogged() ; (),
+    // Issue #1237 - like the other picture tools: nothing is recorded.
+    ReplacePicture { .. } => M::FORMAT.reach(R::Object) ; (image: T::Nested),
 }
 
 impl CommandKind {
@@ -1255,7 +1257,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 203;
+    const EXPECTED_VARIANT_COUNT: usize = 204;
 
     #[test]
     fn command_meta_is_exhaustive() {

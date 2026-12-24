@@ -1,7 +1,8 @@
 //! Issue #1117 — what leaves the package with a deleted note. Its text goes
 //! when the notes part is written anew; its picture, its chart with the
 //! workbook behind it and the addresses of its links are rows of that part's
-//! relationships and parts of their own.
+//! relationships and parts of their own. So is the file of a picture that
+//! another one took the place of (issue #1237).
 //!
 //! A row goes when the part named it and names it no more. A part goes when
 //! only such rows led to it, and with it its own relationships and its
@@ -18,11 +19,19 @@ use quick_xml::reader::Reader;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-/// A notes part of the package that this save writes anew.
+/// A part of the package that this save writes anew.
 pub(crate) struct Rewritten<'a> {
     pub part: &'a str,
-    pub source: &'a [u8],
+    pub before: Before<'a>,
     pub written: &'a [u8],
+}
+
+/// The relationships such a part named and may name no more.
+pub(crate) enum Before<'a> {
+    /// All that its source names.
+    In(&'a [u8]),
+    /// These alone.
+    Only(&'a HashSet<String>),
 }
 
 #[derive(Default)]
@@ -52,8 +61,11 @@ impl GoneParts {
             if ids.is_empty() {
                 continue;
             }
-            let named = [change.source, change.written].map(|xml| named_in(xml, &ids));
-            let [Some(before), Some(now)] = named else {
+            let before = match change.before {
+                Before::In(source) => named_in(source, &ids),
+                Before::Only(these) => Some(ids.intersection(these).cloned().collect()),
+            };
+            let (Some(before), Some(now)) = (before, named_in(change.written, &ids)) else {
                 continue;
             };
             let gone: HashSet<String> = before.difference(&now).cloned().collect();

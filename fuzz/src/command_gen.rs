@@ -2188,7 +2188,7 @@ fn gen_list_command(u: &mut Unstructured) -> Option<Command> {
 /// path + byte offset — curated so it actually hits an image often,
 /// with every wrap mode, instead of only the blind half's reject path.
 fn gen_image_command(u: &mut Unstructured) -> Option<Command> {
-    Some(match small(u, 9) {
+    Some(match small(u, 10) {
         0 => Command::InsertImage {
             at: Some(pos(u)),
             image: ImageBlob {
@@ -2272,6 +2272,23 @@ fn gen_image_command(u: &mut Unstructured) -> Option<Command> {
             },
             text: text(u),
             decorative: u.ratio(1, 2).unwrap_or(false),
+            story: story_chain(u),
+        },
+        /* Issue #1237 - another file in the place of a picture, of a size
+        that may be hostile. */
+        10 => Command::ReplacePicture {
+            path: BlockPath::top(small(u, 3)),
+            at: if u.ratio(1, 2).unwrap_or(true) {
+                0
+            } else {
+                small(u, 40)
+            },
+            image: ImageBlob {
+                bytes: vec![0x89, b'P', b'N', b'G'],
+                mime: "image/png".to_string(),
+                width: small(u, 2000),
+                height: u32::arbitrary(u).ok()?,
+            },
             story: story_chain(u),
         },
         /* Issue #1304 - a shape made here or read from a file, painted again
@@ -2929,6 +2946,7 @@ classify_variants! {
     SetChart { .. } => true, // gen_image_command (#947)
     SetNoteNumbering { .. } => true, // gen_note_command (#1339)
     SetCaretReading { .. } => false, // #1322 - the blind draw reaches it
+    ReplacePicture { .. } => true, // gen_image_command (#1237)
 }
 
 thread_local! {
@@ -3731,7 +3749,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 203;
+        const EXPECTED_VARIANT_COUNT: usize = 204;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,
