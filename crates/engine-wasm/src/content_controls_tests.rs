@@ -162,7 +162,9 @@ fn sdt(xml: &str, id: u32) -> &str {
     let at = xml
         .find(&format!("<w:id w:val=\"{id}\"/>"))
         .expect("the control");
-    let from = xml[..at].rfind("<w:sdt>").expect("its start");
+    /* One that was pasted binds the prefixes it needs itself. */
+    let from = xml[..at].rfind("<w:sdt>").max(xml[..at].rfind("<w:sdt "));
+    let from = from.expect("its start");
     let to = at + xml[at..].find("</w:sdt>").expect("its end");
     &xml[from..to]
 }

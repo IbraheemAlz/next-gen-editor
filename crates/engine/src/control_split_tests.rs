@@ -195,7 +195,7 @@ fn a_control_with_text_beside_it_becomes_two() {
          <w15:dataBinding w:xpath=\"/a\"/>",
     );
     let before = doc([
-        para("ab[cdef]gh", &[bound.clone()]),
+        para("ab[cdef]gh", std::slice::from_ref(&bound)),
         para("[x]", &[rich(6)]),
     ]);
     let after = before.split_paragraph(at(0, 4));
@@ -439,7 +439,10 @@ fn other_controls_that_meet_stay_two() {
     let two = doc([para("a[b]", &[rich(5)]), para("[c]d", &[rich(6)])]);
     assert_eq!(shown(&joined(&two, 0)), ["a[b][c]d"]);
     let same = head("<w:id w:val=\"5\"/>");
-    let two = doc([para("a[b]", &[same.clone()]), para("[c]d", &[same])]);
+    let two = doc([
+        para("a[b]", std::slice::from_ref(&same)),
+        para("[c]d", &[same]),
+    ]);
     assert_eq!(shown(&joined(&two, 0)), ["a[b][c]d"]);
 
     /* The outer control of the first line is another one than the second's. */
@@ -455,7 +458,7 @@ fn other_controls_that_meet_stay_two() {
     assert_eq!(shown(&joined(&doc(lines), 0)), ["[a[b]][[c]d]"]);
     let lines = [
         para("[a[b]]", &[rich(8), rich(5)]),
-        para("[c]d", &[half.clone()]),
+        para("[c]d", std::slice::from_ref(&half)),
     ];
     assert_eq!(shown(&joined(&doc(lines), 0)), ["[a[b]][c]d"]);
     /* An empty control between them is in the one they become. */
