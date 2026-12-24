@@ -277,6 +277,24 @@ fn kerning_is_a_property_of_the_run() {
     assert!(near(words.iter().sum(), line), "{words:?}, {line}");
 }
 
+/// Issue #1449 — the full stop behind the bracket stands on its left in Arabic
+/// text, whether or not the document asks for kerning.
+#[test]
+fn signs_are_read_from_right_to_left_without_kerning() {
+    let text = "(\u{0628} Word).";
+    let signs = |kerning| -> Vec<char> {
+        let l = line(text, asks(kerning, false));
+        let run = &l.runs[0];
+        let at = |cluster: u32| (run.source_range.start + cluster) as usize;
+        let glyphs = run.glyphs.iter();
+        glyphs
+            .filter_map(|g| text[at(g.cluster)..].chars().next())
+            .collect()
+    };
+    assert_eq!(signs(true), ['.', ')']);
+    assert_eq!(signs(false), ['.', ')']);
+}
+
 /// A complex script keeps what it is read by: its joined forms, lam-alef and
 /// the ligatures its faces hold in `liga`.
 #[test]

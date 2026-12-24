@@ -88,7 +88,10 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   measured in Word's PDF).** `engine::Typography`: `<w:kern>` (from which size
   on), `<w14:ligatures>`; `SpanFx::{unkerned, unjoined}` hand it to the shaper,
   for scripts outside the complex ones only (Arabic always joins and keeps lam
-  with alef). A FILE that says nothing means neither
+  with alef). Signs behind a Latin word in Arabic text are such text, read from
+  right to left: there kerning is switched off letter by letter
+  (`shape::PAST_EVERY_TEXT`, #1449), or rustybuzz 0.20.1 answers in the wrong
+  order. A FILE that says nothing means neither
   (`Typography::OF_SILENCE`, laid under its styles by
   `word_defaults::complete_run_defaults`); text no file speaks for has both.
   The number of a note follows its text (`shape_mark`), the numbers of lines in
