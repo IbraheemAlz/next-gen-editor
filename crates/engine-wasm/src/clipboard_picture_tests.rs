@@ -227,3 +227,56 @@ fn a_table_pasted_twice_has_no_paragraph_twice() {
     ids.dedup();
     assert_eq!(ids.len(), all, "{ids:?}");
 }
+
+/// Issue #1397 - pasted markup names its file itself, and a save took that file
+/// along when another one had taken its place: whoever got the document had the
+/// old picture too. Pasted into another document, and within one.
+#[test]
+fn a_replaced_picture_leaves_its_file_behind() {
+    let new = format_pdf::test_images::png_rgba(10, 20, &[120; 800]);
+    let replaced = |mut e: Engine| {
+        let (block, at) = {
+            let blocks = e.undo.current().blocks.iter().enumerate();
+            let mut found = blocks.filter_map(|(n, block)| match block {
+                engine::Block::Paragraph(p) => Some((n as u32, p.inline_objects.first()?.at)),
+                _ => None,
+            });
+            found.next().expect("a picture")
+        };
+        let image = BridgeImageBlob {
+            bytes: new.clone(),
+            mime: "image/png".into(),
+            width: 10,
+            height: 20,
+        };
+        ok(
+            &mut e,
+            Command::ReplacePicture {
+                path: bpos_top(block, at).path,
+                at,
+                image,
+                story: Default::default(),
+            },
+        );
+        saved(&mut e)
+    };
+    let stored = |docx: &[u8]| -> Vec<Vec<u8>> {
+        let parts = content(docx).into_iter();
+        let pictures = parts.filter(|(name, _)| name.starts_with("word/media/"));
+        pictures.map(|(_, bytes)| bytes).collect()
+    };
+
+    let mut a = open(&fx::bordered_picture_docx());
+    select(&mut a, (0, 0), (0, 3));
+    let (_, _, own) = copied(&mut a);
+    let mut b = saying("There");
+    assert_eq!(paste(&mut b, &own), []);
+    assert!(stored(&replaced(b)) == [new.clone()], "another document");
+
+    /* Over itself, as a cut and a paste would have it. */
+    assert_eq!(paste(&mut a, &own), []);
+    let bytes = replaced(a);
+    assert!(stored(&bytes) == [new.clone()], "the same document");
+    let xml = document_xml(&bytes);
+    assert!(xml.contains("C00000"), "its border stays: {xml}");
+}

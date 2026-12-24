@@ -30,7 +30,7 @@ pub(crate) struct Rewritten<'a> {
 pub(crate) enum Before<'a> {
     /// All that its source names.
     In(&'a [u8]),
-    /// These alone.
+    /// These alone; a part may be named itself (`/word/media/image1.png`).
     Only(&'a HashSet<String>),
 }
 
@@ -56,14 +56,22 @@ impl GoneParts {
         let package = Package::of_entries(entries);
         let mut cut: BTreeMap<&str, HashSet<String>> = BTreeMap::new();
         for change in rewritten {
-            let rows = package.rows_of(change.part).into_iter();
-            let ids: HashSet<String> = rows.map(|(row, _)| row.id).collect();
+            let rows = package.rows_of(change.part);
+            let ids: HashSet<String> = rows.iter().map(|(row, _)| row.id.clone()).collect();
             if ids.is_empty() {
                 continue;
             }
             let before = match change.before {
                 Before::In(source) => named_in(source, &ids),
-                Before::Only(these) => Some(ids.intersection(these).cloned().collect()),
+                /* Issue #1397 - markup that was cut and pasted names the part
+                and not the row that leads to it. */
+                Before::Only(these) => {
+                    let part = |e: &String| these.contains(&format!("/{e}"));
+                    let named = rows.iter().filter(|(row, entry)| {
+                        these.contains(&row.id) || entry.as_ref().is_some_and(part)
+                    });
+                    Some(named.map(|(row, _)| row.id.clone()).collect())
+                }
             };
             let (Some(before), Some(now)) = (before, named_in(change.written, &ids)) else {
                 continue;

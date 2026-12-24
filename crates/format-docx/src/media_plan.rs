@@ -320,7 +320,7 @@ fn collect<'a>(blocks: impl Iterator<Item = &'a Block>, out: &mut BTreeSet<Refer
                     if let Some(drawing) = minted_drawing(io) {
                         out.extend(drawing.media_keys().map(|key| Reference::Key(key.into())));
                     }
-                    named(io.source_xml.as_deref().unwrap_or_default(), out);
+                    named(&crate::schema::picture_swap::markup_to_write(io), out);
                 }
             }
             Block::Table(t) => {

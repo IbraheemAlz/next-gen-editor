@@ -4,6 +4,7 @@
 //! markup knew of the old file goes with it: its address when it was linked,
 //! the picture behind it in another format, its crop in VML.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 use engine::{InlineKind, InlineObject};
@@ -47,6 +48,13 @@ impl<'a> Named<'a> {
     fn id(&self) -> Option<&'a str> {
         let name = if self.vml { "r:id" } else { "r:embed" };
         attr(&self.element()[..self.tag], name)
+    }
+
+    /// Whether that is the file `id`: by its relationship or, in markup that
+    /// was pasted, by the key of the file itself (`/nge_img_2`).
+    fn is(&self, id: &str) -> bool {
+        let own = self.id();
+        own.is_some_and(|own| own == id || own.strip_prefix('/') == Some(id))
     }
 
     /// The element with the file `id`.
@@ -150,8 +158,24 @@ pub(crate) fn naming_its_file(obj: &InlineObject) -> Option<InlineObject> {
     })
 }
 
+/// Issue #1397 - the markup of `obj` as a save will write it, as far as files
+/// go. Markup that was pasted names its files itself, also the one that
+/// another took the place of: who asks which files a save needs asks here.
+pub(crate) fn markup_to_write(obj: &InlineObject) -> Cow<'_, [u8]> {
+    let named = new_file(obj).and_then(|(id, xml)| Some((id, Named::of(xml)?)));
+    let written = match named {
+        Some((id, named)) if !named.is(id) => naming_its_file(obj),
+        _ => None,
+    };
+    match written.and_then(|obj| obj.source_xml) {
+        Some(xml) => Cow::Owned(xml),
+        None => Cow::Borrowed(obj.source_xml.as_deref().unwrap_or_default()),
+    }
+}
+
 /// The relationships by which the markup of `obj` names files it shows no
-/// more: of a picture that another one took the place of.
+/// more, or the files themselves (`/word/media/image1.png`, in markup that was
+/// pasted): of a picture that another one took the place of.
 pub(crate) fn old_files(obj: &InlineObject, out: &mut HashSet<String>) {
     let Some((id, xml)) = new_file(obj) else {
         return;
@@ -246,6 +270,22 @@ mod tests {
                    o:title=\"a > b\"/><w10:wrap/></v:shape></w:pict>";
         assert_eq!(swapped(was).as_deref(), Some(now));
         assert_eq!(old(was), ["rId8"]);
+    }
+
+    /// Issue #1397 - pasted markup names its file itself. The one that was
+    /// replaced is asked for no more, with all that was made of it; a picture
+    /// nobody replaced keeps what it says.
+    #[test]
+    fn a_save_is_not_asked_for_the_file_that_was_replaced() {
+        let asked = |xml: &str| {
+            let xml = markup_to_write(&picture(xml)).into_owned();
+            String::from_utf8(xml).unwrap()
+        };
+        let pasted = |key: &str| drawing(&format!("<a:blip r:embed=\"/{key}\">{EXT}</a:blip>"));
+        let now = drawing("<a:blip r:embed=\"rId20\"></a:blip>");
+        assert_eq!(asked(&pasted("nge_img_2")), now);
+        assert_eq!(asked(&pasted("rId20")), pasted("rId20"), "its own file");
+        assert_eq!(old(&pasted("word/media/a.png"))[0], "/word/media/a.png");
     }
 
     /// A picture made here has no markup but what it says of itself.
