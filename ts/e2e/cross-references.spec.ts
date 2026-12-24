@@ -130,3 +130,22 @@ test('a type the document has none of says so', async ({ page }) => {
     await expect(dialog(page)).toBeHidden();
     expect(await documentText(page)).toBe('text');
 });
+
+test('a reference put behind a hidden word shows', async ({ page }) => {
+    await boot(page);
+    await openText(page, 'see secret\nFirst heading');
+    await dispatch(page, {
+        type: 'APPLY_STYLE',
+        range: { start: pos(1, 0), end: pos(1, 0) },
+        style_id: 'Heading1',
+    });
+    await dispatch(page, {
+        type: 'APPLY_FORMATTING',
+        range: { start: pos(0, 4), end: pos(0, 10) },
+        attrs: { effects: { hidden: true } },
+    });
+    await caret(page, 0, 10);
+    await expect(page.locator('.a11y-mirror p').first()).toHaveText('see ');
+    await refer(page, 'Heading', 'Heading text', 'First heading');
+    await expect(page.locator('.a11y-mirror p').first()).toHaveText('see First heading');
+});
