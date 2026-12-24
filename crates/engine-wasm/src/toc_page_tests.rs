@@ -160,3 +160,31 @@ fn a_heading_in_a_table_cell_and_behind_the_break_of_a_table() {
         ]
     );
 }
+
+/// Issue #1111 — a page turned after the contents were inserted: the next
+/// update takes the numbers to the edge of the text, in one step.
+#[test]
+fn an_update_takes_the_numbers_to_the_edge_of_a_turned_page() {
+    let body = [heading("One"), heading("Two")].concat();
+    let mut e = open(&body, &sect("", LETTER, INCH, ""));
+    let stops = |e: &Engine| {
+        let doc = e.undo.current();
+        let r = &doc.toc_regions()[0];
+        let stop = |b| doc.nth_paragraph(b).expect("an entry").props.tab_stops[0].position_pt;
+        (r.first..=r.first + 1).map(stop).collect::<Vec<_>>()
+    };
+    assert_eq!(stops(&e), [468.0; 2]);
+    for (orientation, edge) in [
+        (BridgePageOrientation::Landscape, 648.0),
+        (BridgePageOrientation::Portrait, 468.0),
+    ] {
+        let at = None;
+        apply(&mut e, Command::SetPageOrientation { at, orientation });
+        let steps = e.undo.depth();
+        for _ in 0..2 {
+            apply(&mut e, Command::UpdateFields);
+            assert_eq!(stops(&e), [edge; 2]);
+            assert_eq!(e.undo.depth(), steps + 1);
+        }
+    }
+}

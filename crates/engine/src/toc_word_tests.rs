@@ -482,3 +482,31 @@ fn a_tracked_change_beside_the_closing_mark_leaves_it() {
     assert!(changed);
     assert_eq!(entries(&again)[0].0, "Below it\t1");
 }
+
+/// Issue #1111 — the numbers follow the edge of the text, and Word's own
+/// place for them, half a point in front of it, is no reason to write.
+#[test]
+fn the_page_numbers_stand_at_the_edge_the_text_has_now() {
+    let doc = doc_of(vec![styled("One", "Heading1"), styled("Two", "Heading2")]);
+    let doc = with_toc(&doc, ALL);
+    let pages = |at: TocPlace| Some((at.paragraph + 1).to_string());
+    let stops = |doc: &DocumentTree| {
+        let entry = |b| doc.paragraph_at_path(&BlockPath::top(b)).expect("an entry");
+        [0, 1].map(|b| entry(b).props.tab_stops[0].position_pt)
+    };
+    let edge = doc.section_for_block(0).column_width_pt();
+    assert_eq!(stops(&doc), [edge; 2]);
+
+    let moved = |by: f32| {
+        let paths = [0, 1].map(BlockPath::top);
+        let moved = doc.with_paragraphs(&paths, |_, p| {
+            p.direct_overrides.tab_stops[0].position_pt += by;
+            p.props.tab_stops[0].position_pt += by;
+        });
+        moved.expect("two entries")
+    };
+    assert!(!moved(-0.5).regenerate_tocs(&pages).1, "as Word writes it");
+    let (updated, changed) = moved(-180.0).regenerate_tocs(&pages);
+    assert!(changed);
+    assert_eq!(stops(&updated), [edge; 2]);
+}

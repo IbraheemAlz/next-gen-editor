@@ -1292,7 +1292,8 @@ fn collect_bookmark_names<'a>(
 
 /// Structural equality of an existing TOC result with a regenerated one:
 /// the same paragraphs with the same text, style, field codes and link
-/// targets. Equal results are left untouched (byte-stable save).
+/// targets, their page numbers at the same edge. Equal results are left
+/// untouched (byte-stable save).
 fn same_result(old: &[&Paragraph], fresh: &[Paragraph]) -> bool {
     if old.len() != fresh.len() {
         return false;
@@ -1316,10 +1317,25 @@ fn same_result(old: &[&Paragraph], fresh: &[Paragraph]) -> bool {
         v.sort_by(|a, b| (a.2, a.3, &a.1).cmp(&(b.2, b.3, &b.1)));
         v
     }
+    /* Issue #1111 — where an entry has the stop for its number itself, it is
+    the edge of the column the table stood in. Word puts it half a point in
+    front of that edge (9350 twips of 9360), so a point is no difference. */
+    let same_edge = |a: &Paragraph, b: &Paragraph| {
+        let stop = |p: &Paragraph| {
+            let mut own = p.direct_overrides.tab_stops.iter().rev();
+            own.find(|t| t.kind == TabKind::Right)
+                .map(|t| t.position_pt)
+        };
+        match (stop(a), stop(b)) {
+            (Some(was), Some(is)) => (was - is).abs() < 1.0,
+            _ => true,
+        }
+    };
     old.iter().zip(fresh).all(|(a, b)| {
         let rtl = |p: &Paragraph| p.props.direction == Some(TextDirection::Rtl);
         a.text == b.text
             && a.style_id == b.style_id
+            && same_edge(a, b)
             && (rtl(a) || !rtl(b))
             && canon(a) == canon(b)
             && a.hyperlinks
