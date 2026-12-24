@@ -36,7 +36,7 @@ pub(super) struct ShownNumbers {
 pub(super) struct NumberedByPage<'d> {
     doc: &'d DocumentTree,
     /// The footnotes that count anew on each page: from where, and how.
-    each_page: HashMap<engine::NoteAnchor, (u32, engine::PageNumFormat)>,
+    each_page: HashMap<engine::NoteAnchor, Arc<engine::ResolvedNoteProps>>,
     /// A header or a footer refers to a note.
     bands: bool,
 }
@@ -85,10 +85,10 @@ impl<'d> NumberedByPage<'d> {
     /// The numbers `pages` call for.
     fn called_for_by(&self, pages: &[PageBox]) -> NoteNumbers {
         let mut numbers = self.counted(&self.order_on(pages));
-        let first = |note| self.each_page.get(&note).map(|rule| rule.0);
+        let first = |note| self.each_page.get(&note).map(|rule| rule.num_start);
         for (note, n) in layout::page_note_ordinals(pages, first) {
-            if let Some((_, format)) = self.each_page.get(&note) {
-                let marker = format.render(n, self.doc.text_language());
+            if let Some(rule) = self.each_page.get(&note) {
+                let marker = rule.mark(n, self.doc.text_language());
                 numbers.markers.insert(note, marker);
             }
         }

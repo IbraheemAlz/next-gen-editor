@@ -34,14 +34,18 @@ export interface UnsavedChangesDialogProps {
 
 export const UnsavedChangesDialog: Component<UnsavedChangesDialogProps> = (props) => {
     let saveButton: HTMLButtonElement | undefined;
-    /* Greyed out during the save, it lost the focus. A question the save asked
-       may have it by now. */
+    /* Greyed out during the save, it lost the focus, or did not get it: a box
+       that comes back meanwhile puts it on its ×. A question the save asked may
+       have it by now. */
     createEffect(
         on(
             () => props.saving,
             (saving, was) => {
-                const inBox = document.activeElement?.closest('[role="dialog"]');
-                if (was && !saving && !inBox && props.reason !== undefined) saveButton?.focus();
+                const box = document.activeElement?.closest('[role="dialog"]');
+                const elsewhere = box?.contains(saveButton ?? null) === false;
+                if (was && !saving && !elsewhere && props.reason !== undefined) {
+                    saveButton?.focus();
+                }
             },
         ),
     );

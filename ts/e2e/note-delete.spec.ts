@@ -144,4 +144,28 @@ for (const [kind, number] of [
         await page.keyboard.type('new');
         await expect(note).toHaveText(`${number}new`);
     });
+
+    test(`a ${kind} written anew after Ctrl+A keeps its number`, async ({ page }) => {
+        await boot(page);
+        await newDocument(page);
+        await page.keyboard.type('text');
+        await (await ribbonTool(page, 'References', `Insert ${kind}`)).click();
+        await expect(page.getByRole('button', { name: `Close ${kind} editing` })).toBeVisible();
+        await page.keyboard.type('ab');
+        const note = notes(page).locator('p').first();
+        await expect(note).toHaveText(`${number} ab`);
+        await page.keyboard.press('Control+a');
+        await page.keyboard.type('new');
+        await expect(note).toHaveText(`${number} new`);
+        /* As large as the text was, and not raised like the number. */
+        const part = (await saved(page))[`word/${kind}s.xml`]!;
+        const run = /<w:r>(?:(?!<w:r>).)*new<\/w:t><\/w:r>/s.exec(part)?.[0];
+        expect(run).toBeDefined();
+        expect(run).not.toMatch(/vertAlign|rStyle/);
+        await page.keyboard.press('Control+a');
+        await page.keyboard.press('Delete');
+        await expect(note).toHaveText(`${number}`);
+        await page.keyboard.press('Control+z');
+        await expect(note).toHaveText(`${number} new`);
+    });
 }

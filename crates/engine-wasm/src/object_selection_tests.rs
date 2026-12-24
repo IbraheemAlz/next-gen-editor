@@ -310,7 +310,7 @@ fn what_is_put_in_goes_behind_the_selected_picture() {
         }
     }
     /* What goes into a cell or a story at all. */
-    let everywhere = [0, 1, 2, 5, 10, 12, 13, 15, 16].map(|i| inserts()[i].kind().name());
+    let everywhere = [0, 1, 2, 5, 10, 12, 13, 15, 17].map(|i| inserts()[i].kind().name());
     for (name, insert) in refused {
         assert!(name != "body" && !everywhere.contains(&insert), "{insert}");
     }
@@ -716,6 +716,7 @@ fn the_picture_stays_selected() {
                 above: false,
                 without_label: false,
                 picture: None,
+                chapter: None,
             },
         ]
     });

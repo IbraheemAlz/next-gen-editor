@@ -25,7 +25,7 @@ paths:
 
 - **One writer, one reader, one module per matter** (`engine/src/html*.rs`): `html_css` (the ONE answer to what
   CSS an element gets), `html_text` (white space, `<br>`), `html_run`, `html_para`, `html_list`, `html_table` +
-  `html_grid`, `html_field`, `html_object`, `html_note`, `html_hidden`. Whoever adds a property adds it to both directions.
+  `html_grid`, `html_field`, `html_bookmark`, `html_object`, `html_note`, `html_hidden`. Whoever adds a property adds it to both directions.
 - **HTML that comes in is untrusted.** Every reader has its bounds beside it (sheet, nesting, spans, a field's code
   2048 bytes, objects 500 and 64 MiB of them unpacked) and looks at a byte a fixed number of times. Addresses go
   through `safe_link_target`, a field code through the allow-list `html_field::PASTED`: nothing that reads a file,
@@ -133,7 +133,7 @@ paths:
 - **A picture's place and border have one writer for a copy and a file, `engine::html::picture_place`.** Only a paste of
   ours gets the rest: `data-nge-object` on the `<img>` (#1089) is the picture's markup without the picture. A note with
   its fingerprint stands in for it (`shown_picture`), and `ObjectReader::picture` dresses the bytes the `<img>` brought
-  if they are the ones. A picture's link is not in the model (#894).
+  if they are the ones. A link of its own (#894) is not in that markup: it is the `<a>` around the `<img>`.
 
 ## Rules that stood in CLAUDE.md until 2026-12-24
 

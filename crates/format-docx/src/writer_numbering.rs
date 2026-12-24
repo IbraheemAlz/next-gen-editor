@@ -394,23 +394,27 @@ fn level_children(l: &LvlDef) -> Vec<Gen> {
     out
 }
 
-/// `<w:numFmt>`. Issue #889: Word writes a pattern of its own (`w:format`)
-/// beside the format to fall back to; the bindings are inline, because the
-/// part's root need not have them.
+/// `<w:numFmt>`.
 fn format_child(format: &engine::numbering::NumFmt) -> Gen {
     use engine::numbering::NumFmt;
     let NumFmt::Custom(pattern) = format else {
         return child_of("w:numFmt".into(), val("w:numFmt", format.token()));
     };
+    child_of(CUSTOM_FORMAT.into(), pattern_format_xml(pattern, "decimal"))
+}
+
+/// The `<w:numFmt>` of a level, or of the notes, with a pattern of its own
+/// (issues #889 / #1339): Word writes it beside the format to fall back to. The
+/// bindings are inline, because the part's root need not have them.
+pub(crate) fn pattern_format_xml(pattern: &str, fallback: &str) -> String {
     let mut escaped = String::new();
     push_escaped_attr(pattern, &mut escaped);
-    let xml = format!(
+    format!(
         "<mc:AlternateContent xmlns:mc=\"{NS_MC}\">\
          <mc:Choice Requires=\"w14\" xmlns:w14=\"{W14}\">\
          <w:numFmt w:val=\"custom\" w:format=\"{escaped}\"/></mc:Choice>\
-         <mc:Fallback><w:numFmt w:val=\"decimal\"/></mc:Fallback></mc:AlternateContent>"
-    );
-    child_of(CUSTOM_FORMAT.into(), xml)
+         <mc:Fallback><w:numFmt w:val=\"{fallback}\"/></mc:Fallback></mc:AlternateContent>"
+    )
 }
 
 const W14: &str = "http://schemas.microsoft.com/office/word/2010/wordml";

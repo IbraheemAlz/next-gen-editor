@@ -224,6 +224,7 @@ impl Form {
             open: open.into_bytes(),
             close: b"<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>".to_vec(),
             locked,
+            by_hand: false,
         }
     }
 

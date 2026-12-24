@@ -633,7 +633,8 @@ paths:
   (`aa`, `bb`), Roman 0 is empty and 4000 is `MMMM`, as Word draws them;
   every `ST_NumberFormat` has its table or its words (#889,
   `lists-and-dates.md`). `PageNumFormat` holds every token, so a
-  regenerated `<w:pgNumType>` / note `<w:numFmt>` keeps its own. Never a
+  regenerated `<w:pgNumType>` / note `<w:numFmt>` keeps its own; a pattern
+  (`custom`) is `NoteProps::num_pattern` beside it (#1339). Never a
   second letter / Roman function.
 - **The default paragraph style (issue #556).** `<w:style w:type=
   "paragraph" w:default="1">` (`Normal`, `a`, `Standard`, … — the LAST
@@ -1705,6 +1706,8 @@ toggle is on; a tree without a package (a `.doc`) also says its protection there
 step): `trackRevisions` seeds it on open and `Engine::save_docx_bytes`
 stamps it back (`saved_track_revisions`: under `trackedChanges` protection
 the document's own value is kept). A new owned toggle is one `TOGGLES` row.
+The `<w:footnotePr>` / `<w:endnotePr>` of the whole document go the same way,
+child by child (#1339): the ids of the separators in them stay.
 `<w:documentProtection>` (#447 / #1343) is compared and patched the same way,
 in Word's spelling (`w:cryptAlgorithmSid`, `w:hash`; a Strict part has only the
 newer one).
@@ -2046,7 +2049,11 @@ Moved to `.claude/rules/doc-import.md`.
   named after the label with `_` for the spaces (`sequence_name`). One counter
   numbers them, `renumber_sequences` (`\c` `\n` `\r` `\s`, stories in order; a
   number format it does not know keeps its text): `InsertCaption` and F9 ask it,
-  a save does not.
+  a save does not. "Figure 2-1" (`CaptionChapter`, #1035) has the chapter in
+  front, `STYLEREF 1 \s` and a separator, and counts with `\s 1`: such a `SEQ`
+  starts over behind a heading of that level or a higher one, whichever figure
+  came last. Without such a heading it is refused; one without a number reads
+  `0`, as in Word. F9 brings the `STYLEREF`s up to date before what repeats them.
 - **An entry of a table of contents looks as its style says** (#146): `toc N`,
   found by its name under any id, else minted as Word defines it. The entry
   itself carries only the tab stops the style lacks; the page number's stands at
@@ -2089,14 +2096,19 @@ Moved to `.claude/rules/doc-import.md`.
   the field. ONE rule says what a reference shows, at the insertion and at F9:
   `reference_value`. What it cannot tell keeps the cached text (text over
   several paragraphs, `\d`, `\* Upper`, `PAGEREF \p`, no layout yet); a
-  target that is gone shows Word's error text. A paragraph number in context
+  target that is gone shows Word's error text. A `STYLEREF` in the text is
+  one of them (`Places::styled`, #1317). A paragraph number in context
   joins the levels above it unless its `lvlText` spells them (`%1.%2`).
-- F9 order, `Engine::updated_references_and_tocs`: `SEQ`, `REF` / `NOTEREF`,
-  the tables, then `PAGEREF`. A save updates none of them. In review mode the
-  page numbers come from a twin of the document that is updated without records,
-  and only results that changed are recorded (`review.md`).
-- Not built: chapter numbers, captions in stories, bookmarks on the clipboard
-  (#1035); citations (#1034).
+- F9 order, `Engine::updated_references_and_tocs`: `SEQ`, `STYLEREF`, `REF` /
+  `NOTEREF`, the tables, then `PAGEREF`. A save updates none of them. In review
+  mode the page numbers come from a twin of the document that is updated
+  without records, and only results that changed are recorded (`review.md`).
+- **A bookmark goes along with text that is cut** (#1035): `Covered` in
+  `bookmarks.rs` says which ones a range covers whole, `html_bookmark.rs` writes
+  their ends, `settle_pasted_bookmarks` gives one its name only while it is free
+  in the document. So a copy leaves it with the original, and in review mode it
+  stays with the struck text.
+- Not built: captions in stories (#1035); citations (#1034).
 - Both tables inserted in review mode are recorded, and an update keeps the
   record (`toc_recorded`, `inserted_by`).
 - `caption` and `table of figures` are Word's built-in definitions

@@ -1,0 +1,217 @@
+/**
+ * NoteOptionsDialog — how the footnotes or the endnotes are numbered (issue
+ * #1339), after Word's "Footnote and Endnote": the format, the first number,
+ * where the count begins anew. A draft until OK, which gives the sections of
+ * the selection, or the whole document, what it shows in ONE
+ * `Command::SetNoteNumbering`.
+ */
+import { createEffect, createSignal, createUniqueId, For, on, Show, type Component } from 'solid-js';
+import {
+    createEditorCommands,
+    createEditorState,
+    type BridgeSectionGeometry,
+    type PageSetupScope,
+} from '@nge/core';
+import { Dialog } from './Dialog';
+import { refusalText } from './ErrorToast';
+import { focusEditorInput } from './focus';
+import { t } from './language';
+import {
+    NOTE_SORTS,
+    noteFormats,
+    noteNumbering,
+    noteOptionsDraft,
+    noteRestarts,
+    START_AT,
+    withRestart,
+    type NoteOptionsDraft,
+} from './noteOptionsModel';
+import './OptionsForm.css';
+
+export interface NoteOptionsDialogProps {
+    open: boolean;
+    onClose: () => void;
+}
+
+export const NoteOptionsDialog: Component<NoteOptionsDialogProps> = (props) => {
+    const cmd = createEditorCommands();
+    const state = createEditorState();
+    const id = createUniqueId();
+    /* The section as the dialog opens; later selection events must not take
+       the user's draft away. */
+    const [section, setSection] = createSignal<BridgeSectionGeometry>();
+    const [draft, setDraft] = createSignal<NoteOptionsDraft>(
+        noteOptionsDraft(undefined, 'Footnotes'),
+    );
+    const [applyTo, setApplyTo] = createSignal<PageSetupScope>('Selection');
+    const [message, setMessage] = createSignal('');
+
+    createEffect(
+        on(
+            () => props.open,
+            (open) => {
+                if (!open) return;
+                const g = state.sectionGeometry();
+                const inEndnote = state.editingStory()?.area === 'Endnote';
+                setSection(g);
+                setDraft(noteOptionsDraft(g, inEndnote ? 'Endnotes' : 'Footnotes'));
+                setApplyTo('Selection');
+                setMessage('');
+            },
+        ),
+    );
+
+    const sections = () => section()?.section_count ?? 1;
+    const selected = () => section()?.selected_sections ?? 1;
+    const show = (next: NoteOptionsDraft) => {
+        setDraft(next);
+        setMessage('');
+    };
+    const close = () => {
+        props.onClose();
+        focusEditorInput();
+    };
+    const apply = async () => {
+        const wanted = noteNumbering(draft(), section());
+        if ('refusal' in wanted) {
+            setMessage(wanted.refusal);
+            return;
+        }
+        const whole = sections() === 1 || applyTo() === 'WholeDocument';
+        const evt = await cmd.setNoteNumbering(draft().notes, wanted.numbering, whole);
+        if (evt.type === 'ERROR') setMessage(refusalText(evt));
+        else close();
+    };
+
+    return (
+        <Dialog
+            open={props.open}
+            title={t('Footnote and Endnote Options')}
+            onClose={close}
+            size="sm"
+            footer={
+                <>
+                    <button class="nge-btn" type="button" onClick={close}>
+                        {t('Cancel')}
+                    </button>
+                    <button
+                        class="nge-btn nge-btn--primary"
+                        type="submit"
+                        form={`${id}-form`}
+                        data-nge-command="SET_NOTE_NUMBERING"
+                    >
+                        {t('OK')}
+                    </button>
+                </>
+            }
+        >
+            <form
+                id={`${id}-form`}
+                class="nge-form"
+                noValidate
+                onSubmit={(e) => {
+                    e.preventDefault();
+                    void apply();
+                }}
+            >
+                <div class="nge-options__grid nge-options__grid--names">
+                    <div class="nge-options__group" role="radiogroup" aria-label={t('Notes')}>
+                        <For each={NOTE_SORTS}>
+                            {(notes) => (
+                                <label class="nge-options__check">
+                                    <input
+                                        type="radio"
+                                        name={`${id}-notes`}
+                                        checked={draft().notes === notes}
+                                        onChange={() => show(noteOptionsDraft(section(), notes))}
+                                    />
+                                    <span>{t(notes)}</span>
+                                </label>
+                            )}
+                        </For>
+                    </div>
+                    <label class="nge-form__label" for={`${id}-format`}>
+                        {t('Number format')}
+                    </label>
+                    <select
+                        id={`${id}-format`}
+                        class="nge-form__input"
+                        onChange={(e) => show({ ...draft(), format: e.currentTarget.value })}
+                    >
+                        <For
+                            each={noteFormats(
+                                section(),
+                                draft().notes,
+                                state.paragraphDirection() === 'Rtl',
+                            )}
+                        >
+                            {(f) => (
+                                <option value={f.id} selected={draft().format === f.id}>
+                                    {t(f.label)}
+                                </option>
+                            )}
+                        </For>
+                    </select>
+                    <label class="nge-form__label" for={`${id}-start`}>
+                        {t('Start at')}
+                    </label>
+                    <input
+                        id={`${id}-start`}
+                        class="nge-form__input"
+                        type="number"
+                        min={START_AT.min}
+                        max={START_AT.max}
+                        step={1}
+                        disabled={draft().restart !== 'Continuous'}
+                        value={draft().start}
+                        onInput={(e) => show({ ...draft(), start: e.currentTarget.value })}
+                    />
+                    <div
+                        class="nge-options__group"
+                        role="radiogroup"
+                        aria-labelledby={`${id}-restart`}
+                    >
+                        <div class="nge-form__sublabel" id={`${id}-restart`}>
+                            {t('Numbering')}
+                        </div>
+                        <For each={noteRestarts(draft().notes)}>
+                            {(r) => (
+                                <label class="nge-options__check">
+                                    <input
+                                        type="radio"
+                                        name={`${id}-restart`}
+                                        checked={draft().restart === r.id}
+                                        onChange={() => show(withRestart(draft(), r.id, section()))}
+                                    />
+                                    <span>{t(r.option)}</span>
+                                </label>
+                            )}
+                        </For>
+                    </div>
+                    <Show when={sections() > 1}>
+                        <label class="nge-form__label" for={`${id}-apply-to`}>
+                            {t('Apply to')}
+                        </label>
+                        <select
+                            id={`${id}-apply-to`}
+                            class="nge-form__input"
+                            value={applyTo()}
+                            onChange={(e) => {
+                                setApplyTo(e.currentTarget.value as PageSetupScope);
+                                setMessage('');
+                            }}
+                        >
+                            <option value="Selection">
+                                {t(selected() > 1 ? 'Selected sections' : 'This section')}
+                            </option>
+                            <option value="WholeDocument">{t('Whole document')}</option>
+                        </select>
+                    </Show>
+                </div>
+                <p class="nge-form__message" role="alert">
+                    <bdi>{message()}</bdi>
+                </p>
+            </form>
+        </Dialog>
+    );
+};

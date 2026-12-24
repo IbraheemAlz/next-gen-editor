@@ -217,7 +217,9 @@ export async function place(
 /* ---- what a person sees -------------------------------------------------- */
 
 /** Lets the worker hand out a page's picture: headless Chrome shows the
- *  canvases of the whole editor blank. Call it before {@link boot}. */
+ *  canvases of the whole editor blank. Call it before {@link boot}. Text lies
+ *  on the canvas half transparent, on white paper it is what one sees: a
+ *  picture without the paper looked bold here and thin there (#1314). */
 export async function withPictures(page: Page): Promise<void> {
     await page.route(/engine\.worker/, async (route) => {
         const script = await route.fetch();
@@ -230,7 +232,14 @@ export async function withPictures(page: Page): Promise<void> {
                 if (m?.type !== '__PICTURE') return;
                 e.stopImmediatePropagation();
                 const c = pages.get(m.idx);
-                void (c ? c.convertToBlob() : Promise.resolve(null)).then((blob) =>
+                const seen = c && new OffscreenCanvas(c.width, c.height);
+                if (c) {
+                    const pen = seen.getContext('2d');
+                    pen.fillStyle = '#fff';
+                    pen.fillRect(0, 0, c.width, c.height);
+                    pen.drawImage(c, 0, 0);
+                }
+                void (c ? seen.convertToBlob() : Promise.resolve(null)).then((blob) =>
                     self.postMessage({ __picture: m.n, blob }));
             });
         }\n`;
@@ -286,8 +295,6 @@ export async function ink(page: Page, box: Box): Promise<Array<Box & { black: nu
                 await (await fetch(`data:image/png;base64,${png}`)).blob(),
             );
             const pen = new OffscreenCanvas(image.width, image.height).getContext('2d')!;
-            pen.fillStyle = '#fff';
-            pen.fillRect(0, 0, image.width, image.height);
             pen.drawImage(image, 0, 0);
             const [x, y] = [Math.floor(box.left), Math.floor(box.top)];
             const [w, h] = [Math.ceil(box.right) - x, Math.ceil(box.bottom) - y];

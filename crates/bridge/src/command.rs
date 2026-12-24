@@ -1676,6 +1676,10 @@ pub enum Command {
         /// Beside the picture at this place instead of what is selected.
         #[serde(default)]
         picture: Option<LogicalPos>,
+        /// Issue #1035 — count in chapters that begin with a heading of this
+        /// level, 1 to 9: the reply says the chapter's number too.
+        #[serde(default)]
+        chapter: Option<u8>,
     },
     /// Issue #866 — Word's Insert Caption: a paragraph in the `Caption`
     /// style with the label, its next number (a `SEQ` field) and `text`,
@@ -1692,6 +1696,9 @@ pub enum Command {
         without_label: bool,
         #[serde(default)]
         picture: Option<LogicalPos>,
+        /// Issue #1035 — count in its chapter: "2-1".
+        #[serde(default)]
+        chapter: Option<CaptionChapter>,
     },
     /// Issue #866 — a table of figures at the caret: a `TOC` field that
     /// lists the captions of one label with their pages (Word's
@@ -2334,6 +2341,35 @@ pub enum Command {
         #[serde(default)]
         story: Vec<TextBoxHop>,
     },
+    /// Issue #1339 — number the footnotes, or the endnotes, of the sections
+    /// the live selection touches (the one an open note belongs to), or of the
+    /// whole document. One undo step, none when they are numbered so already.
+    /// Answers `SelectionChanged`. Refused with `InvalidArgument`: an unknown
+    /// number format, endnotes counted by the page; with `OutOfRange`: a first
+    /// number that is none of 1 to 16383.
+    SetNoteNumbering {
+        endnotes: bool,
+        numbering: NoteNumbering,
+        whole_document: bool,
+    },
+}
+
+/// Issue #1339 — how the footnotes or the endnotes are numbered: what
+/// [`Command::SetNoteNumbering`] gives them, and what
+/// [`crate::BridgeSectionGeometry`] says those of a section have.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub struct NoteNumbering {
+    /// A `w:numFmt` value (`decimal`, `arabicAlpha`), or `custom` for the one
+    /// `pattern` says.
+    pub format: String,
+    /// A `w:format` pattern, its first numbers: `١, ٢, ٣, ...`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub pattern: Option<String>,
+    /// The first number, also of a count that begins anew.
+    pub start_at: u32,
+    pub restart: LineNumberRestart,
 }
 
 /// Issue #1050 — where in a header or footer the page number stands.
@@ -2367,6 +2403,33 @@ pub enum ReferenceContent {
     NoteNumber,
     /// A note's number, set like a note mark.
     NoteMark,
+}
+
+/// Issue #1035 — the number of the chapter in front of a caption's own.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub struct CaptionChapter {
+    /// The heading a chapter begins with: 1 is Heading 1, 9 the last.
+    pub level: u8,
+    pub separator: ChapterSeparator,
+}
+
+/// Issue #1035 — what stands between a chapter's number and the one counted
+/// in it (Word's five).
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum ChapterSeparator {
+    /// 2-1
+    #[default]
+    Hyphen,
+    /// 2.1
+    Period,
+    /// 2:1
+    Colon,
+    /// 2—1
+    EmDash,
+    /// 2–1
+    EnDash,
 }
 
 /// Issue #866 — how a caption writes its number: the `\*` switch of its
@@ -2806,7 +2869,8 @@ pub enum PageVerticalAlignment {
     Bottom,
 }
 
-/// Issue #865 — `<w:lnNumType w:restart>`.
+/// Issue #865 — `<w:lnNumType w:restart>`; issue #1339 — `<w:numRestart>` of the
+/// notes.
 #[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub enum LineNumberRestart {
@@ -2983,7 +3047,9 @@ pub enum HeaderFooterArea {
 /// shell-injected clock (`h:mm am/pm`), `FileName` the document name
 /// the shell opened / will save (`OpenDocument.name`), `Author` the
 /// `docProps/core.xml` creator. Issue #827 — `LongDate` today's date with the
-/// month's name, `HijriDate` the same in the Umm al-Qura calendar.
+/// month's name, `HijriDate` the same in the Umm al-Qura calendar. Issue #1317
+/// — `ChapterTitle` the text of the Heading 1 the place is under, in a header
+/// or a footer the one of each page.
 #[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub enum FieldKind {
@@ -2996,6 +3062,7 @@ pub enum FieldKind {
     Author,
     LongDate,
     HijriDate,
+    ChapterTitle,
 }
 
 /// Issue #81 — the `TOC` field switches [`Command::InsertToc`] authors.

@@ -67,6 +67,20 @@ const IN_THE_PAGE = new Set([
 ]);
 const PAGE_GROUPS = new Set(['Move the caret', 'Lists and tables', 'A selected picture or shape']);
 
+/* Issue #1267: Ctrl and a Shift key alone, `direction-keys.spec.ts`. */
+it('names the keys for the direction to those who write from right to left, not on a Mac', () => {
+    const directions = (apple: boolean, fromTheRight: boolean): string[] =>
+        keyGroups(apple, fromTheRight)
+            .flatMap((group) => group.rows)
+            .filter((row) => /^(Right|Left) to /.test(row.label))
+            .flatMap((row) => row.keys.map((keys) => `${row.label}: ${chordLabel(keys, apple)}`));
+    expect(directions(false, true)).toEqual([
+        'Right to left: Ctrl+Right Shift',
+        'Left to right: Ctrl+Left Shift',
+    ]);
+    expect([...directions(false, false), ...directions(true, true)]).toEqual([]);
+});
+
 for (const apple of [false, true]) {
     describe(`the list and the handlers, ${apple ? 'on a Mac' : 'elsewhere'}`, () => {
         const answered = new Map<string, string>();

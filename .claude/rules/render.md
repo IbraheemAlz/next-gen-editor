@@ -234,8 +234,9 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   2026-12-23: Google Docs' behaviour for Arabic typists — Word for the
   web leaves such a paragraph LTR — stored as `<w:bidi/>` so Word shows
   the same paragraph).** Text that
-  lands in a paragraph holding no text (only whitespace / inline objects —
-  a note body's self-mark) with no direction of its own makes it
+  lands in a paragraph holding no letter (white space, signs, digits and
+  inline objects decide nothing: `(ملاحظة)`, `1. بند`, #1245) with no
+  direction of its own makes it
   EXPLICITLY RTL (a direct override, the toolbar's `set_direction`, same
   undo step) when the text's first strong character is RTL — ONE rule,
   `typed_text_direction`, at every door: `InsertText` (body, stories, the
@@ -244,7 +245,7 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   (`multiline_typed_direction`), `PasteHtml`'s landing paragraph, the
   `RenderPage` seed (`seeded_document`). The
   saved `.docx` carries `<w:bidi/>`, so it reopens — in Word too —
-  identically. A paragraph that holds text or has a direction (read from
+  identically. A paragraph that holds a letter or has a direction (read from
   a file, set on the toolbar, copied by Enter) is never flipped; Latin
   text decides nothing. `.txt` / `.html` opens stamp every paragraph
   (`stamp_auto_directions`, #339); a `.doc` never (its paragraphs say
@@ -354,9 +355,7 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   next one with its text (#1192, measured). A command makes the letter as large as reaches from the first line's
   capitals to the last baseline (`Engine::drop_cap_size`): the column's real
   lines, without the paragraph mark, which is in the taller Arabic face in a
-  right-to-left paragraph. A letter without room for ALL the lines it stands
-  beside begins the next page or column, and its paragraph with it (#1192,
-  measured; `place_step` asks the letter's line, its box has no height).
+  right-to-left paragraph.
 
 ## Font substitution and line pitch (issue #329)
 

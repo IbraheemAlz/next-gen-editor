@@ -1660,16 +1660,11 @@ impl<'r> Paginator<'r> {
         };
         match block {
             LayoutBlock::Paragraph(p) => {
-                /* Issue #1192 — the letter of a drop cap takes no height of
-                the flow, and yet stands beside its lines: without room for
-                all of them it goes to the next page, and its paragraph with
-                it (`keep_next`), as in Word. */
-                let hangs = p.lines.last().filter(|_| p.size.height == 0.0);
-                let reach = hangs.map_or(block_height, |l| l.origin.y + l.needs());
                 /* The nominal note-free fast path is byte-identical to
                 the pre-#80 "fits whole" step; the fitter takes over as
                 soon as a line carries a reference. */
-                if !has_forced_break && reach <= remaining && !paragraph_has_note_anchors(&p) {
+                if !has_forced_break && block_height <= remaining && !paragraph_has_note_anchors(&p)
+                {
                     self.place_atomic(LayoutBlock::Paragraph(p), after);
                     return None;
                 }
@@ -3413,19 +3408,26 @@ impl<'r> Paginator<'r> {
 /// has flushed. One paginator knows the pages of its own sections; a caller
 /// that puts a document together from several (issue #876) stamps the whole
 /// again, blank sheets included. `language` is the text's (`\* Ordinal`).
+/// Issue #1317 — with it what [`crate::PageDecor::texts`] says, which is not
+/// known any earlier; the chapter of a page in its header and footer alone.
 pub fn stamp_page_count(pages: &mut [PageBox], total: u32, language: engine::DateLanguage) {
     let env = engine::FieldEnv::default()
         .with_language(language)
         .with_page(None, Some(total));
-    let mut stamp = |para: &mut ParagraphBox| {
+    let stamp = |env: &engine::FieldEnv, para: &mut ParagraphBox| {
         for f in para.fields.iter_mut() {
             /* No other field has a value from the count alone. */
-            if let Some(count) = f.value(&env) {
+            if let Some(count) = f.value(env) {
                 f.evaluated_text = Some(count);
             }
         }
     };
     for page in pages {
+        let texts = &page.decor.texts;
+        let of_bands = env.with_texts(texts.clone());
+        let of_text = env.with_texts(texts.of_the_text());
+        let mut in_band = |para: &mut ParagraphBox| stamp(&of_bands, para);
+        let mut stamp = |para: &mut ParagraphBox| stamp(&of_text, para);
         for block in page.blocks.iter_mut() {
             Paginator::for_each_field_paragraph(block, &mut stamp);
         }
@@ -3433,7 +3435,7 @@ pub fn stamp_page_count(pages: &mut [PageBox], total: u32, language: engine::Dat
             .into_iter()
             .flatten()
         {
-            hf.for_each_paragraph_mut(&mut stamp);
+            hf.for_each_paragraph_mut(&mut in_band);
         }
         page.footnotes.for_each_paragraph_mut(&mut stamp);
         page.endnotes.for_each_paragraph_mut(&mut stamp);

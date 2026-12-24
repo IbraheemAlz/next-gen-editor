@@ -27,6 +27,7 @@ import { FontOptions } from './FontOptions';
 import { t } from './language';
 import { readCount } from './lineNumbersModel';
 import { MEASURE_STEP, measureLabel, measureText, readMeasure } from './measure';
+import { showNumber } from './numberKeys';
 import './OptionsForm.css';
 
 export interface DropCapDialogProps {
@@ -90,7 +91,7 @@ export const DropCapDialog: Component<DropCapDialogProps> = (props) => {
         } else {
             edit({ distancePt: pt });
         }
-        input.value = distance();
+        showNumber(input, distance());
     };
 
     const offered = (font: string) => registry.offers(font);
@@ -216,6 +217,7 @@ export const DropCapDialog: Component<DropCapDialogProps> = (props) => {
                         id={`${id}-distance`}
                         class="nge-form__input"
                         type="number"
+                        data-nge-typed=""
                         min={0}
                         max={measureText(MAX_DISTANCE_PT, 'in')}
                         step={MEASURE_STEP.in}

@@ -51,6 +51,11 @@ async function type(page: Page, text: string): Promise<void> {
 
 const save = (page: Page) => page.keyboard.press('ControlOrMeta+s');
 
+/** The file is there. The build under test takes a second of processor for the
+ *  hash of a password, forty times what a release takes. */
+const expectSaved = (page: Page, name: string) =>
+    expect(says(page)).toHaveText(`Saved “${name}”.`, { timeout: 30_000 });
+
 /** An encrypted Word file: a compound file, and nothing of `text` in it. */
 async function expectEncrypted(page: Page, name: string, text: string): Promise<void> {
     const file = await onDisk(page, name);
@@ -67,7 +72,7 @@ test('a file opened with a password is saved into itself, with that password', a
     expect(await documentText(page)).toBe(TEXT);
     await type(page, 'One. ');
     await save(page);
-    await expect(says(page)).toHaveText('Saved “Secret.docx”.');
+    await expectSaved(page, 'Secret.docx');
     expect(await asked(page)).toEqual(['open', 'change Secret.docx?']);
     expect(await written(page)).toEqual(['Secret.docx']);
     await expectEncrypted(page, 'Secret.docx', 'One. ');
@@ -112,7 +117,7 @@ test('an old .doc with a password opens with it, and the .docx it becomes has it
 
     await type(page, 'New. ');
     await save(page);
-    await expect(says(page)).toHaveText('Saved “Old.docx”.');
+    await expectSaved(page, 'Old.docx');
     await expectEncrypted(page, 'Old.docx', 'Figures');
     expect(await onDisk(page, 'Old.doc')).toEqual(Buffer.from(file));
     await fileMenu(page, /^New/);
@@ -130,7 +135,7 @@ test('the next document has no password', async ({ page }) => {
     await type(page, 'For everybody');
     await answerBoxes(page, 'Open.docx');
     await save(page);
-    await expect(says(page)).toHaveText('Saved “Open.docx”.');
+    await expectSaved(page, 'Open.docx');
     expect((await onDisk(page, 'Open.docx')).subarray(0, 2).toString()).toBe('PK');
 });
 
@@ -167,7 +172,7 @@ test('Encrypt with password: a new one, asked twice, and off again', async ({ pa
     await expect(page.getByRole('dialog', { name: 'Save your changes?' })).toBeVisible();
     await page.keyboard.press('Escape');
     await save(page);
-    await expect(says(page)).toHaveText('Saved “Report.docx”.');
+    await expectSaved(page, 'Report.docx');
     await expectEncrypted(page, 'Report.docx', 'The report');
 
     await fileMenu(page, /^New/);
@@ -284,7 +289,7 @@ test('a crash before the first snapshot: the document is back, and still has its
     expect(await crash(page)).toMatchObject({ restored: false, tailDropped: false });
     expect(await documentText(page)).toBe(`Before the crash. ${TEXT}`);
     await save(page);
-    await expect(says(page)).toHaveText('Saved “Secret.docx”.');
+    await expectSaved(page, 'Secret.docx');
     await expectEncrypted(page, 'Secret.docx', 'Before the crash');
     await fileMenu(page, /^New/);
     await expect.poll(() => documentText(page)).toBe('');

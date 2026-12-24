@@ -428,15 +428,26 @@ fn arabic_typed_into_an_empty_header_paragraph_is_rtl() {
     assert_eq!(own, Some(engine::TextDirection::Rtl));
 }
 
-/// The rule's emptiness test: whitespace and inline objects (a note
-/// body's self-mark, a picture) are no text.
+/// The rule's emptiness test: what is read in no direction of its own is no
+/// text (issue #1245), and so are inline objects (a note body's self-mark, a
+/// picture).
 #[test]
-fn only_whitespace_and_objects_count_as_no_text() {
-    assert!(holds_no_text(""));
-    assert!(holds_no_text("\u{FFFC} "));
-    assert!(holds_no_text(" \t"));
-    assert!(!holds_no_text("1"));
-    assert!(!holds_no_text("a"));
+fn only_a_letter_counts_as_text() {
+    for none in [
+        "",
+        "\u{FFFC} ",
+        " \t",
+        "1",
+        "٢٥ ",
+        "24/12/2026",
+        "(«\"-",
+        "50%",
+    ] {
+        assert!(holds_no_text(none), "{none:?}");
+    }
+    for some in ["a", "1a", "(م", "é", "שלום"] {
+        assert!(!holds_no_text(some), "{some:?}");
+    }
     assert_eq!(
         typed_text_direction(true, None, "  مرحبا"),
         Some(engine::TextDirection::Rtl)
@@ -447,4 +458,97 @@ fn only_whitespace_and_objects_count_as_no_text() {
         typed_text_direction(true, Some(engine::TextDirection::Ltr), "مرحبا"),
         None
     );
+}
+
+/// Issue #1245 — a bracket, a quotation mark, a number or a list's sign in
+/// front of the first letter decides nothing: the letter does, and what stood
+/// there goes to the right with it.
+#[test]
+fn a_line_that_begins_with_a_sign_or_a_number_follows_its_first_letter() {
+    let paragraph = |e: &Engine| e.undo.current().nth_paragraph(0).unwrap().clone();
+    for text in [
+        "(ملاحظة) نص",
+        "«اقتباس» نص",
+        "\"قول\" هنا",
+        "1. بند",
+        "- نقطة",
+        "24/12/2026 تاريخ",
+        "٢٥ ريالا",
+        "50% من الناس",
+    ] {
+        let mut whole = new_document();
+        type_text(&mut whole, text);
+        let mut letters = new_document();
+        let depth = letters.undo.depth();
+        for c in text.chars() {
+            type_text(&mut letters, &c.to_string());
+        }
+        for e in [&whole, &letters] {
+            assert_eq!(
+                own_direction(e, &top(0)),
+                Some(engine::TextDirection::Rtl),
+                "{text}"
+            );
+            assert_eq!(layout_dirs(e), [ShapingDirection::Rtl], "{text}");
+            assert_eq!(a11y_dirs(e), [Direction::Rtl], "{text}");
+        }
+        /* The same runs too, so the same order on the line. */
+        let (a, b) = (paragraph(&whole), paragraph(&letters));
+        assert_eq!((&a.text, &a.spans), (&b.text, &b.spans), "{text}");
+        assert_eq!(letters.undo.depth(), depth + 1, "one burst of typing");
+        ok(&mut letters, Command::Undo);
+        assert_eq!(own_direction(&letters, &top(0)), None, "{text}");
+    }
+    for text in ["(note) نص", "1. item نص", "24/12/2026", "٢٥"] {
+        let mut e = new_document();
+        for c in text.chars() {
+            type_text(&mut e, &c.to_string());
+        }
+        assert_eq!(own_direction(&e, &top(0)), None, "{text}");
+    }
+}
+
+/// The same at the other doors: what is composed or pasted behind a number, a
+/// line that begins with one, a sign in review mode; a direction somebody chose
+/// stays.
+#[test]
+fn a_number_decides_nothing_at_any_door() {
+    let rtl = Some(engine::TextDirection::Rtl);
+    let compose = Command::UpdateComposition {
+        text: "بند".into(),
+        target_range: None,
+    };
+    let mut e = new_document();
+    type_text(&mut e, "1. ");
+    ok(&mut e, Command::BeginComposition { at: None });
+    ok(&mut e, compose);
+    assert_eq!(layout_dirs(&e), [ShapingDirection::Rtl], "the preview");
+    ok(&mut e, Command::EndComposition { commit: true });
+    assert_eq!(own_direction(&e, &top(0)), rtl);
+
+    let mut e = new_document();
+    type_text(&mut e, "1");
+    let text = ". بند\n2. item\n(3".into();
+    ok(&mut e, Command::PastePlain { text });
+    let own: Vec<_> = (0..3).map(|i| own_direction(&e, &top(i))).collect();
+    assert_eq!(own, [rtl, rtl, rtl], "as typed with Enter between");
+
+    let mut e = new_document();
+    ok(&mut e, Command::ToggleTrackChanges { enabled: true });
+    type_text(&mut e, "(");
+    type_text(&mut e, "م");
+    assert_eq!(own_direction(&e, &top(0)), rtl);
+
+    let mut e = new_document();
+    let direction = Direction::Ltr;
+    ok(
+        &mut e,
+        Command::SetParagraphDirection {
+            range: None,
+            direction,
+        },
+    );
+    type_text(&mut e, "1. ");
+    type_text(&mut e, "بند");
+    assert_eq!(own_direction(&e, &top(0)), Some(engine::TextDirection::Ltr));
 }

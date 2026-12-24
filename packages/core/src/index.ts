@@ -68,6 +68,9 @@ export type {
     FormatShortcutId,
     KeyChord,
 } from './formatShortcuts';
+/* Issue #1267 - Ctrl and a Shift key turn the paragraph. */
+export { DIRECTION_KEYS, DirectionKeys, withDirectionKey, writesFromTheRight } from './directionKeys';
+export type { DirectionKeyEvent } from './directionKeys';
 export { onUiRequest, requestUi } from './uiRequests';
 export type { UiRequest } from './uiRequests';
 /* Issue #1186 - whether something is in no file yet, as a signal. */
@@ -427,6 +430,7 @@ export type {
     BorderColor,
     LineNumberingPatch,
     LineNumberRestart,
+    NoteNumbering,
     BridgeDropCap,
     DropCapKind,
     DropCapMeasure,
@@ -468,6 +472,7 @@ export type {
     ThemeSwatch,
     CellVerticalAlignment,
     StylePreview,
+    CaptionChapter,
     CaptionLabel,
     CaptionNumber,
     ReferenceContent,
