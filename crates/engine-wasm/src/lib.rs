@@ -23286,6 +23286,9 @@ impl Engine {
         still free in `base`. The numbering is the current tree's plus
         the lists the fragment needed (a deletion changes no definition). */
         let notes = cell_paste::adopt_fragment(&mut base, adopted);
+        /* Issue #1244 — items pasted into a list are items of that list. */
+        let landing_at = to_engine_pos(start.clone()).path;
+        base.join_list_at(&landing_at, &mut blocks_in, &into.numbering);
         /* Issue #731 — the first pasted paragraph's text lands in the
         paragraph at the caret: the typing rule decides that paragraph's
         direction (the pasted paragraphs after it keep their own). */
@@ -37023,6 +37026,9 @@ mod paste_in_story_tests;
 /// Issue #1120 — a paste goes into the content control (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod paste_into_control_tests;
+/// Issue #1244 — items pasted into another list (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod paste_into_list_tests;
 /// Issues #1094 / #309 / #1124 — every line of pasted plain text looks like
 /// text typed there (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]

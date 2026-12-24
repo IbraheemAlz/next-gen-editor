@@ -173,6 +173,8 @@ pub use columns::{
 mod paragraph_run;
 /// Issues #1094 / #309 — plain text of several lines, pasted.
 mod paste_lines;
+/// Issue #1244 — items pasted into another list of the document.
+mod paste_list;
 /// Issues #1114 / #373 — where pasted text meets the paragraph it goes into.
 mod paste_seam;
 use paste_seam::Pasted;
