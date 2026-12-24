@@ -40,6 +40,7 @@ mod malformed;
 mod note_containers;
 mod package_families;
 mod package_rows;
+mod page_decor;
 mod page_setup;
 mod paragraph_format;
 mod picture_framing;
@@ -470,6 +471,9 @@ fn run_default() -> Result<()> {
     page_setup::run_gutter_roundtrip()?;
     page_setup::run_section_columns_roundtrip()?;
     page_setup::run_column_bound_roundtrip()?;
+    page_decor::run_page_borders_roundtrip()?;
+    page_decor::run_line_numbers_roundtrip()?;
+    page_decor::run_suppressed_lines_roundtrip()?;
 
     println!("\nPASS");
     Ok(())

@@ -28,6 +28,7 @@ const OPENED_BY: Record<string, string> = {
     'CellPropertiesDialog.tsx': 'TableContextMenu.tsx',
     'ColumnsDialog.tsx': 'ColumnsMenu.tsx',
     'FontDialog.tsx': 'FontPickers.tsx',
+    'LineNumbersDialog.tsx': 'LineNumbersMenu.tsx',
     'PageSetupDialog.tsx': 'LayoutControls.tsx',
     'ParagraphBordersDialog.tsx': 'LayoutControls.tsx',
     'StyleEditDialog.tsx': 'StylesDropdown.tsx',

@@ -165,6 +165,8 @@ mod list_edit_tests;
 mod minted_paragraph_tests;
 mod nesting;
 #[cfg(test)]
+mod page_decor_command_tests;
+#[cfg(test)]
 mod page_setup_tests;
 #[cfg(test)]
 mod para_border_cascade_tests;
@@ -270,8 +272,8 @@ pub mod numbering;
 pub mod package;
 pub mod page_decor;
 pub use page_decor::{
-    DropCap, DropCapKind, LineNumberRestart, LineNumbering, PageBorderDisplay, PageBorderOffset,
-    PageBorders,
+    BorderSides, DropCap, DropCapKind, LineNumberRestart, LineNumbering, LineNumberingPatch,
+    PageBorderDisplay, PageBorderOffset, PageBorderScope, PageBorders, PageBordersPatch,
 };
 /// Issue #345 — `w:documentProtection` model + form-region predicates.
 pub mod protection;
@@ -1211,6 +1213,15 @@ impl Section {
     pub fn column_x_offset_pt(&self, idx: u8) -> f32 {
         self.column_layout_pt().column(usize::from(idx)).x
     }
+}
+
+/// Issue #865 — the section [`DocumentTree::try_update_sections`] is at.
+#[derive(Debug, Clone, Copy)]
+struct SectionAt {
+    /// 0-based, in document order.
+    index: usize,
+    /// It is the one the command's position is in.
+    covers_pos: bool,
 }
 
 /// Phase 3 (#40) — the range-free payload of one `<w:sectPr>`: everything
@@ -9284,6 +9295,53 @@ impl DocumentTree {
             None => next.body_section = props,
         }
         Some(next)
+    }
+
+    /// Every section's properties, in document order.
+    pub(crate) fn section_props(&self) -> impl Iterator<Item = &SectionProps> {
+        self.blocks
+            .iter()
+            .filter_map(|b| b.as_paragraph()?.section_end.as_deref())
+            .chain(std::iter::once(&self.body_section))
+    }
+
+    /// Issue #865 — [`Self::try_update_section_props_at`] over every section
+    /// of the document, in order: `f` runs on each one's properties and only
+    /// the sections it changed are written (the others keep their source
+    /// bytes). `None` when it changed none.
+    fn try_update_sections(
+        &self,
+        pos: &LogicalPos,
+        mut f: impl FnMut(SectionAt, &mut SectionProps),
+    ) -> Option<Self> {
+        let covering = self.covering_section_marker(pos);
+        let mut next: Option<Self> = None;
+        let mut index = 0;
+        for (i, block) in self.blocks.iter().enumerate() {
+            let Block::Paragraph(p) = block else {
+                continue;
+            };
+            let Some(current) = p.section_end.as_deref() else {
+                continue;
+            };
+            let mut props = current.clone();
+            let covers_pos = covering == Some(i as u32);
+            f(SectionAt { index, covers_pos }, &mut props);
+            index += 1;
+            if props != *current {
+                let next = next.get_or_insert_with(|| self.clone());
+                mutate_paragraph_in_top(&mut next.blocks, &BlockPath::top(i as u32), |para| {
+                    para.section_end = Some(Box::new(props));
+                });
+            }
+        }
+        let mut props = self.body_section.clone();
+        let covers_pos = covering.is_none();
+        f(SectionAt { index, covers_pos }, &mut props);
+        if props != self.body_section {
+            next.get_or_insert_with(|| self.clone()).body_section = props;
+        }
+        next
     }
 
     /// Issue #43 — author a dynamic field at `at`: splice `cached`

@@ -60,6 +60,10 @@ export { ColumnsMenu } from './ColumnsMenu';
 export type { ColumnsMenuProps } from './ColumnsMenu';
 export { ColumnsDialog } from './ColumnsDialog';
 export type { ColumnsDialogProps } from './ColumnsDialog';
+export { LineNumbersMenu } from './LineNumbersMenu';
+export { LineNumbersDialog } from './LineNumbersDialog';
+export type { LineNumbersDialogProps } from './LineNumbersDialog';
+export { PageBordersMenu } from './PageBordersMenu';
 export { MarginsMenu } from './MarginsMenu';
 export type { MarginsMenuProps } from './MarginsMenu';
 

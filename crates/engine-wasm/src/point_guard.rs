@@ -21,6 +21,7 @@
 //! | `SetLineSpacing` | `multiplier` | `<= 0` (clear) or `0.06 ..= 132` |
 //! | `SetTabStops` | `stops[i].position_pt` | `-1584 ..= 1584` |
 //! | `SetTabStops` | `stops` (the list length) | at most 64 (issue #503 residue) |
+//! | `SetLineNumbering` | `numbering.{count_by, start_at, distance_pt}` | `1 ..= 100`, `1 ..= 32767`, `0 ..= 1584` (issue #865) |
 //! | `ModifyStyle` | `properties.para_props.{indent_start_pt, indent_end_pt, first_line_pt, line_spacing_multiplier}` | as the direct commands |
 //!
 //! (1584 pt = 22 in, Word's largest margin / indent / spacing / tab
@@ -63,7 +64,7 @@ fn gutter(field: &str, value: f32) -> Option<Refused> {
     (!column_gutter_in_bound(value)).then(|| Refused {
         field: field.to_string(),
         value,
-        range: format!("0..={MAX_POINT_FIELD_PT}, Word's column spacing limits"),
+        range: format!("0..={MAX_POINT_FIELD_PT}, Word's spacing limits"),
     })
 }
 
@@ -139,6 +140,23 @@ fn multiple(field: &str, value: f32) -> Option<Refused> {
     })
 }
 
+/// Issue #865 — Word's limits for the "Line Numbers" dialog.
+fn line_numbering(n: &bridge::LineNumberingPatch) -> Option<Refused> {
+    let count = |field: &str, value: Option<u32>, max: u32| {
+        value.filter(|v| !(1..=max).contains(v)).map(|v| Refused {
+            field: format!("numbering.{field}"),
+            value: v as f32,
+            range: format!("1..={max}, Word's line numbering limits"),
+        })
+    };
+    count("count_by", n.count_by, engine::LineNumbering::MAX_COUNT_BY)
+        .or_else(|| count("start_at", n.start_at, engine::LineNumbering::MAX_START_AT))
+        .or_else(|| {
+            n.distance_pt
+                .and_then(|d| gutter("numbering.distance_pt", d))
+        })
+}
+
 fn para_patch(patch: &BridgeParaPropertiesPatch) -> Option<Refused> {
     let base = "properties.para_props";
     patch
@@ -200,6 +218,7 @@ fn first_refused(cmd: &Command) -> Option<Refused> {
         Command::ModifyStyle { properties, .. } => {
             properties.para_props.as_ref().and_then(para_patch)
         }
+        Command::SetLineNumbering { numbering, .. } => numbering.as_ref().and_then(line_numbering),
         _ => None,
     }
 }

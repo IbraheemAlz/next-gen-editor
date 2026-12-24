@@ -199,6 +199,16 @@ fn poisoned(bad: f32) -> Vec<(Command, &'static str)> {
             "ModifyStyle: properties.para_props.indent_start_pt is ",
         ),
         (
+            Command::SetLineNumbering {
+                at: bpos_top(0, 0),
+                numbering: Some(bridge::LineNumberingPatch {
+                    distance_pt: Some(bad),
+                    ..Default::default()
+                }),
+            },
+            "SetLineNumbering: numbering.distance_pt is ",
+        ),
+        (
             Command::HitTest {
                 at: WirePoint { x: bad, y: 0.0 },
             },

@@ -908,6 +908,38 @@ pub enum Command {
         at: LogicalPos,
         direction: Direction,
     },
+    /// Issue #865 — Word's Layout > Page Borders (`<w:sectPr>
+    /// <w:pgBorders>`): change the page borders of the section containing
+    /// `at` and give the result to the pages `pages` names. Where the lines
+    /// stand stays each section's own (`w:offsetFrom`, `w:space`); a
+    /// section without borders gets Word's 24 pt from the page's edge.
+    /// Pages that have these borders already push no undo step. Refused
+    /// (`ErrorKind::CannotTrackChange`) with review mode on: the engine
+    /// writes no `<w:sectPrChange>` yet.
+    SetPageBorders {
+        at: LogicalPos,
+        borders: PageBordersPatch,
+        #[serde(default)]
+        pages: PageBorderPages,
+    },
+    /// Issue #865 — Word's Layout > Line Numbers (`<w:sectPr>
+    /// <w:lnNumType>`): number the lines of the section containing `at`, or
+    /// stop (absent `numbering`). Refused with review mode on like
+    /// [`Command::SetPageBorders`].
+    SetLineNumbering {
+        at: LogicalPos,
+        #[serde(default)]
+        #[tsify(optional)]
+        numbering: Option<LineNumberingPatch>,
+    },
+    /// Issue #865 — Word's "Suppress for Current Paragraph"
+    /// (`<w:suppressLineNumbers>`): keep every paragraph the range reaches
+    /// out of the line numbering, or count its lines again. Direct
+    /// paragraph formatting, recorded in review mode like any other.
+    SuppressLineNumbers {
+        range: LogicalRange,
+        suppress: bool,
+    },
     /// Sprint 5 (UI Edition) — toggle list membership on every
     /// paragraph the range spans. `Off` clears `list_item`;
     /// `Bullet` / `Number` make every paragraph a level-0 item of a list
@@ -1263,6 +1295,94 @@ pub struct BridgeBorderStroke {
     pub style: BridgeBorderStyle,
     pub size_eighth_pt: u16,
     pub color: Option<Color>,
+}
+
+/// Issue #865 — what [`Command::SetPageBorders`] changes; an absent field
+/// leaves the value as it is.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(default)]
+pub struct PageBordersPatch {
+    /// The sides that have a line afterwards; none of them = no page
+    /// border. Absent: the sides that have one now, or all four of a page
+    /// without a border (so a width alone draws the box).
+    #[tsify(optional)]
+    pub sides: Option<PageBorderSides>,
+    /// `None` (the style) = no page border.
+    #[tsify(optional)]
+    pub style: Option<BridgeBorderStyle>,
+    /// `w:sz`, `2 ..= 48` eighths of a point.
+    #[tsify(optional)]
+    pub size_eighth_pt: Option<u16>,
+    #[tsify(optional)]
+    pub color: Option<BorderColor>,
+}
+
+/// Issue #865 — the sides of a page. Physical: Word's page borders do not
+/// follow the text direction.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub struct PageBorderSides {
+    pub top: bool,
+    pub left: bool,
+    pub bottom: bool,
+    pub right: bool,
+}
+
+/// Issue #865 — a line's colour.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum BorderColor {
+    /// Word's "Automatic" (`w:color="auto"`).
+    Automatic,
+    Rgb(Color),
+}
+
+/// Issue #865 — Word's "Apply to" for [`Command::SetPageBorders`], and what
+/// `BridgeSectionGeometry::page_border_pages` reads back.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum PageBorderPages {
+    #[default]
+    WholeDocument,
+    /// Only the document's first page.
+    FirstPage,
+    /// Every page but the document's first.
+    AllExceptFirstPage,
+    /// The section containing the position, on the pages it shows its
+    /// borders on already (`w:display` stays). Read back: the sections'
+    /// borders differ, none of the others describes the document.
+    ThisSection,
+}
+
+/// Issue #865 — what [`Command::SetLineNumbering`] sets; an absent field
+/// keeps the section's value (a section without numbers: every line, from
+/// 1, at the automatic distance, restarting on each page).
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(default)]
+pub struct LineNumberingPatch {
+    #[tsify(optional)]
+    pub restart: Option<LineNumberRestart>,
+    /// "Count by", `1 ..= 100`: only multiples of it are shown.
+    #[tsify(optional)]
+    pub count_by: Option<u32>,
+    /// "Start at", `1 ..= 32767`: the first number of a count.
+    #[tsify(optional)]
+    pub start_at: Option<u32>,
+    /// "From text", points, `0 ..= 1584`; `0` = Word's "Auto".
+    #[tsify(optional)]
+    pub distance_pt: Option<f32>,
+}
+
+/// Issue #865 — `<w:lnNumType w:restart>`.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum LineNumberRestart {
+    #[default]
+    EachPage,
+    EachSection,
+    Continuous,
 }
 
 /// Sprint 5 (UI Edition) — list kind for [`Command::ToggleList`].

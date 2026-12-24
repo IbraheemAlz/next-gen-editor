@@ -378,6 +378,19 @@ fn position_commands(from: BridgeLogicalPos, to: BridgeLogicalPos) -> Vec<Vec<Co
             at: at(),
             orientation: PageOrientation::Landscape,
         }),
+        one(Command::SetPageBorders {
+            at: at(),
+            borders: bridge::PageBordersPatch::default(),
+            pages: bridge::PageBorderPages::WholeDocument,
+        }),
+        one(Command::SetLineNumbering {
+            at: at(),
+            numbering: Some(bridge::LineNumberingPatch::default()),
+        }),
+        one(Command::SuppressLineNumbers {
+            range: range(),
+            suppress: true,
+        }),
         one(Command::ToggleList {
             range: range(),
             kind: ListKind::Bullet,

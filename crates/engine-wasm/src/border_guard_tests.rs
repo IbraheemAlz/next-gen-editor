@@ -232,6 +232,37 @@ fn set_paragraph_borders_refuses_and_accepts_the_same_range() {
 }
 
 /// The first bad edge is the one named when several are.
+/// Issue #865 — the page's lines are held to the same widths; without a
+/// style in the patch the line is a drawn one.
+#[test]
+fn set_page_borders_refuses_and_accepts_the_same_range() {
+    let width = |size, style| Command::SetPageBorders {
+        at: bpos_top(0, 0),
+        borders: bridge::PageBordersPatch {
+            size_eighth_pt: Some(size),
+            style,
+            ..Default::default()
+        },
+        pages: bridge::PageBorderPages::WholeDocument,
+    };
+    for style in [None, Some(BridgeBorderStyle::Double)] {
+        for bad in DRAWN_BAD {
+            let mut e = engine_over("hello");
+            let before = e.state_fingerprint_for_fuzzing();
+            let evt = e.apply_sync(width(bad, style));
+            assert_refused(&e, &evt, before, "SetPageBorders", "borders.size_eighth_pt");
+        }
+        for ok in DRAWN_OK {
+            let mut e = engine_over("hello");
+            let evt = e.apply_sync(width(ok, style));
+            assert_accepted(&e, &evt, &format!("{ok}"));
+        }
+    }
+    let mut e = engine_over("hello");
+    let evt = e.apply_sync(width(0, Some(BridgeBorderStyle::None)));
+    assert_accepted(&e, &evt, "no line of no width");
+}
+
 #[test]
 fn the_first_bad_edge_is_named() {
     let mut e = engine_over("hello");

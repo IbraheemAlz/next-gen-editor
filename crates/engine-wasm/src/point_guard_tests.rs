@@ -320,6 +320,56 @@ fn margins_the_gutter_leaves_no_room_for_are_refused() {
 
 // ---- SetParagraphIndent ---------------------------------------------------
 
+/// Issue #865 — Word's limits for the "Line Numbers" dialog.
+#[test]
+fn set_line_numbering_refuses_what_the_dialog_cannot_hold() {
+    let with = |patch| Command::SetLineNumbering {
+        at: bpos_top(0, 0),
+        numbering: Some(patch),
+    };
+    let by = |n| bridge::LineNumberingPatch {
+        count_by: Some(n),
+        ..Default::default()
+    };
+    let start = |n| bridge::LineNumberingPatch {
+        start_at: Some(n),
+        ..Default::default()
+    };
+    let distance = |d| bridge::LineNumberingPatch {
+        distance_pt: Some(d),
+        ..Default::default()
+    };
+    let mut bad: Vec<(bridge::LineNumberingPatch, &str)> = Vec::new();
+    for n in [0, 101, u32::MAX] {
+        bad.push((by(n), "numbering.count_by"));
+    }
+    for n in [0, 32_768, u32::MAX] {
+        bad.push((start(n), "numbering.start_at"));
+    }
+    for d in UNSIGNED_BAD {
+        bad.push((distance(d), "numbering.distance_pt"));
+    }
+    for (patch, field) in bad {
+        let mut e = engine_over("hello");
+        let before = e.state_fingerprint_for_fuzzing();
+        let evt = e.apply_sync(with(patch));
+        assert_refused(&e, &evt, before, "SetLineNumbering", field);
+    }
+    for ok in [
+        by(1),
+        by(100),
+        start(1),
+        start(32_767),
+        distance(0.0),
+        distance(1584.0),
+    ] {
+        let mut e = engine_over("hello");
+        let evt = e.apply_sync(with(ok));
+        assert_accepted(&e, &evt, &format!("{ok:?}"));
+        assert!(e.undo.current().body_section.line_numbering.is_some());
+    }
+}
+
 fn indent(start: f32, end: f32, first_line: f32) -> Command {
     Command::SetParagraphIndent {
         range: whole(),

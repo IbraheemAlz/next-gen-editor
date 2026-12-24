@@ -1,0 +1,32 @@
+.nge-line-numbers__check {
+    display: flex;
+    align-items: center;
+    gap: var(--nge-space-2);
+    width: fit-content;
+    cursor: pointer;
+}
+
+.nge-line-numbers__options {
+    display: grid;
+    grid-template-columns: 1fr 96px;
+    align-items: center;
+    gap: var(--nge-space-2) var(--nge-space-3);
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: none;
+}
+
+.nge-line-numbers__options[disabled] {
+    opacity: 0.5;
+}
+
+.nge-line-numbers__options[disabled] :is(label, input) {
+    cursor: not-allowed;
+}
+
+.nge-line-numbers__restart {
+    display: grid;
+    grid-column: 1 / -1;
+    gap: var(--nge-space-2);
+}

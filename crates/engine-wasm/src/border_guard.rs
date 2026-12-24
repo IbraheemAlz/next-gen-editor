@@ -10,6 +10,7 @@
 //! | command | field | accepted |
 //! | --- | --- | --- |
 //! | `SetCellBorders` / `SetParagraphBorders` | `borders.{top,left,bottom,right}.size_eighth_pt` | `2 ..= 48` for a drawn line, `0 ..= 48` for style `None` |
+//! | `SetPageBorders` (issue #865) | `borders.size_eighth_pt` | the same, by `borders.style` |
 //!
 //! A value outside is refused with `Event::Error { kind: OutOfRange }`
 //! naming the command, the field and the value; nothing is applied (the
@@ -37,10 +38,14 @@ fn engine_style(style: &BridgeBorderStyle) -> BorderStyle {
 
 fn stroke(field: &str, s: &Option<BridgeBorderStroke>) -> Option<Refused> {
     let s = s.as_ref()?;
-    let style = engine_style(&s.style);
-    (!border_size_in_bound(&style, s.size_eighth_pt)).then(|| Refused {
+    width(field, &s.style, s.size_eighth_pt)
+}
+
+fn width(field: &str, style: &BridgeBorderStyle, value: u16) -> Option<Refused> {
+    let style = engine_style(style);
+    (!border_size_in_bound(&style, value)).then(|| Refused {
         field: format!("{field}.size_eighth_pt"),
-        value: s.size_eighth_pt,
+        value,
         range: border_size_range(&style),
     })
 }
@@ -56,6 +61,10 @@ fn first_refused(cmd: &Command) -> Option<Refused> {
     match cmd {
         Command::SetCellBorders { borders: b, .. }
         | Command::SetParagraphBorders { borders: b, .. } => borders("borders", b),
+        Command::SetPageBorders { borders: b, .. } => b.size_eighth_pt.and_then(|size| {
+            let drawn = BridgeBorderStyle::Single;
+            width("borders", b.style.as_ref().unwrap_or(&drawn), size)
+        }),
         _ => None,
     }
 }

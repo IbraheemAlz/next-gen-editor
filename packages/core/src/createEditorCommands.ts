@@ -60,6 +60,9 @@ import type {
     ListNumbering,
     BridgeStyleProperties,
     BridgeColumn,
+    PageBordersPatch,
+    PageBorderPages,
+    LineNumberingPatch,
 } from './types';
 import type { LiveCommand } from './facadeMap';
 
@@ -601,6 +604,27 @@ export interface EditorCommands {
      *  paragraph changes direction (that is `setParagraphDirection`). */
     setSectionDirection(at: LogicalPos, direction: Direction): Promise<Event>;
     setSectionDirectionAtCaret(direction: Direction): Promise<Event>;
+    /** Issue #865 — Word's Layout > Page Borders: change the lines around
+     *  the page (`borders`; a field left out keeps what is there, and a
+     *  line choice on a page without a border draws the box) and give them
+     *  to `pages` (default: the whole document). All sides off = no border.
+     *  Refused (`CannotTrackChange`) while Track Changes is on. */
+    setPageBorders(
+        borders: PageBordersPatch,
+        pages?: PageBorderPages,
+        at?: LogicalPos,
+    ): Promise<Event>;
+    /** Issue #865 — Word's Layout > Line Numbers for the section at `at`
+     *  (default: the caret's): `undefined` stops numbering, a field left
+     *  out keeps the section's value. Refused (`CannotTrackChange`) while
+     *  Track Changes is on. */
+    setLineNumbering(
+        numbering: LineNumberingPatch | undefined,
+        at?: LogicalPos,
+    ): Promise<Event>;
+    /** Issue #865 — Word's "Suppress for Current Paragraph": keep the
+     *  selected paragraphs out of the line numbering, or count them again. */
+    suppressLineNumbers(suppress: boolean, range?: LogicalRange): Promise<Event>;
 
     /* I/O */
     /** Open a document byte buffer (passed zero-copy as a Transferable).
@@ -1100,6 +1124,25 @@ function build(
                 type: 'SET_SECTION_DIRECTION',
                 at: currentCaret(),
                 direction,
+            }),
+        setPageBorders: (borders, pages = 'WholeDocument', at) =>
+            dispatch({
+                type: 'SET_PAGE_BORDERS',
+                at: at ?? currentCaret(),
+                borders,
+                pages,
+            }),
+        setLineNumbering: (numbering, at) =>
+            dispatch({
+                type: 'SET_LINE_NUMBERING',
+                at: at ?? currentCaret(),
+                ...(numbering === undefined ? {} : { numbering }),
+            }),
+        suppressLineNumbers: (suppress, range) =>
+            dispatch({
+                type: 'SUPPRESS_LINE_NUMBERS',
+                range: currentRange(range),
+                suppress,
             }),
 
         clearParagraphBorders: (range) =>

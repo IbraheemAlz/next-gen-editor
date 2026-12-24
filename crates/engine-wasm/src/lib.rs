@@ -84,6 +84,8 @@ mod emu_guard;
 /// Issue #501 — the command-boundary font-size range guard (a run / mark /
 /// style size stays inside Word's 1..=1638 pt).
 mod font_size_guard;
+/// Issue #865 — page borders and line numbers by command.
+mod page_decor_commands;
 /// Issue #503 - the command-boundary range guard for the page / paragraph
 /// point fields (margins, indents, column gutter, tab stops, line-spacing
 /// multiples stay inside Word's limits).
@@ -11504,6 +11506,16 @@ impl Engine {
             Command::SetSectionDirection { at, direction } => {
                 self.do_set_section_direction(at, direction)
             }
+            // Issue #865 — Layout > Page Borders and Line Numbers.
+            Command::SetPageBorders { at, borders, pages } => {
+                self.do_set_page_borders(at, borders, pages)
+            }
+            Command::SetLineNumbering { at, numbering } => {
+                self.do_set_line_numbering(at, numbering)
+            }
+            Command::SuppressLineNumbers { range, suppress } => {
+                self.do_suppress_line_numbers(range, suppress)
+            }
 
             // Sprint 5 (UI Edition) — list toggle. Off path mutates
             // the model; Bullet / Number return Error until the
@@ -17369,6 +17381,7 @@ impl Engine {
             reveal_caret: false,
             /* Issue #616 — set by the paste that left pictures behind. */
             pictures_not_pasted: Vec::new(),
+            line_numbers_suppressed: self.line_numbers_suppressed_at(&sel.caret.path),
         }
     }
 
@@ -17524,17 +17537,19 @@ impl Engine {
                 BridgePathStep::Cell { .. } => return None,
             },
         };
-        let (section, section_index, section_count) = self.with_cached_sections(|sections| {
-            let idx = sections
-                .iter()
-                .position(|s| s.start_block <= top_idx && top_idx < s.end_block)
-                .unwrap_or(sections.len().saturating_sub(1));
-            (
-                sections.get(idx).cloned().unwrap_or_default(),
-                idx as u32,
-                sections.len() as u32,
-            )
-        });
+        let (section, section_index, section_count, (page_borders, page_border_pages)) = self
+            .with_cached_sections(|sections| {
+                let idx = sections
+                    .iter()
+                    .position(|s| s.start_block <= top_idx && top_idx < s.end_block)
+                    .unwrap_or(sections.len().saturating_sub(1));
+                (
+                    sections.get(idx).cloned().unwrap_or_default(),
+                    idx as u32,
+                    sections.len() as u32,
+                    page_decor_commands::page_borders_of(sections, idx),
+                )
+            });
         let geo = section.geometry;
         /* Issue #610 — the margins are the document's; the text area is
         what the gutter leaves of them. */
@@ -17579,6 +17594,11 @@ impl Engine {
             /* Issue #74 — checkbox state for the story-mode toolbar. */
             title_pg: section.title_pg,
             even_odd_headers: self.undo.current().settings.even_and_odd_headers,
+            page_borders,
+            page_border_pages,
+            line_numbering: section
+                .line_numbering
+                .map(page_decor_commands::line_numbering_to_bridge),
         })
     }
 
@@ -35885,6 +35905,9 @@ mod pdf_validate_fixtures_tests;
 /// Issue #328 — page borders, line numbers and drop caps, end to end.
 #[cfg(test)]
 mod border_scale_tests;
+/// Issue #865 — page borders and line numbers by command.
+#[cfg(test)]
+mod page_decor_command_tests;
 #[cfg(test)]
 mod page_decor_tests;
 #[cfg(test)]

@@ -41,6 +41,7 @@ type ErrorCode =
 export const ERROR_KIND_SAMPLING: Record<ErrorKind, 'sampled' | 'not-sampled'> = {
     PackageTooLarge: 'sampled',
     TrackedDeletionRefused: 'sampled',
+    CannotTrackChange: 'sampled',
     EncryptedDocument: 'sampled',
     Protected: 'sampled',
     WrongPassword: 'sampled',

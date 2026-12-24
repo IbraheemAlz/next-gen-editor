@@ -14,7 +14,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{BorderStroke, GrabBag};
+use crate::border_line::BorderLine;
+use crate::{BorderStroke, BorderStyle, GrabBag};
 
 /// `<w:pgBorders w:offsetFrom>` — what the `w:space` of each edge is
 /// measured from.
@@ -76,6 +77,336 @@ impl PageBorders {
     }
 }
 
+/// Issue #865 — which of the four sides a page border has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BorderSides {
+    pub top: bool,
+    pub left: bool,
+    pub bottom: bool,
+    pub right: bool,
+}
+
+impl BorderSides {
+    pub const ALL: BorderSides = BorderSides {
+        top: true,
+        left: true,
+        bottom: true,
+        right: true,
+    };
+
+    fn any(self) -> bool {
+        self.top || self.left || self.bottom || self.right
+    }
+}
+
+/// Issue #865 — Word's "Apply to": the pages a page-border command is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PageBorderScope {
+    /// Every page of the document.
+    #[default]
+    Document,
+    /// Only the document's first page: its first section shows the borders
+    /// on its first page, the sections after it have none.
+    FirstPage,
+    /// Every page but the document's first.
+    AllButFirstPage,
+    /// The section the caret is in, on the pages it shows them on already
+    /// (desktop Word's "This section").
+    Section,
+}
+
+/// Issue #865 — what one page-border command changes; `None` leaves a value
+/// as it is.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PageBordersPatch {
+    /// The sides that carry a line afterwards (none = no page border).
+    /// `None`: the ones that do now, or all four of a page without a border,
+    /// so choosing only a width or a colour draws the box.
+    pub sides: Option<BorderSides>,
+    pub style: Option<BorderStyle>,
+    pub size_eighth_pt: Option<u16>,
+    /// `Some(None)` = automatic.
+    pub color: Option<Option<[u8; 4]>>,
+}
+
+/// The width of a new page border: 1 pt, as Word for the web draws it.
+const NEW_BORDER_EIGHTH_PT: u16 = 8;
+
+/// Word's distance of a page border measured from the page's edge.
+const FROM_PAGE_PT: u16 = 24;
+
+fn drawn(edge: &Option<BorderStroke>) -> Option<&BorderStroke> {
+    edge.as_ref().filter(|s| s.style != BorderStyle::None)
+}
+
+impl PageBorders {
+    /// The sides in `<w:pgBorders>` order.
+    fn edges(&self) -> [&Option<BorderStroke>; 4] {
+        [&self.top, &self.left, &self.bottom, &self.right]
+    }
+
+    /// The sides that paint a line.
+    pub fn sides(&self) -> BorderSides {
+        let [top, left, bottom, right] = self.edges().map(|e| drawn(e).is_some());
+        BorderSides {
+            top,
+            left,
+            bottom,
+            right,
+        }
+    }
+
+    /// Same lines on the same sides, wherever they stand and whatever pages
+    /// show them.
+    pub fn same_lines(&self, other: &PageBorders) -> bool {
+        self.edges().iter().zip(other.edges()).all(|(a, b)| {
+            let line =
+                |e| drawn(e).map(|s| (&s.style, s.size_eighth_pt, s.color, s.shadow, s.frame));
+            line(a) == line(b)
+        })
+    }
+
+    /// Issue #865 — the "Apply to" choice that describes a document whose
+    /// `sections`, in document order, have these page borders:
+    /// [`PageBorderScope::Section`] when they disagree.
+    pub fn scope_of<'a>(
+        sections: impl IntoIterator<Item = Option<&'a PageBorders>>,
+    ) -> PageBorderScope {
+        use PageBorderDisplay as Display;
+        let mut sections = sections.into_iter().map(|b| b.filter(|b| b.is_visible()));
+        let first = sections.next().flatten();
+        /* Do the sections after the first all have none, or all have the
+        first one's lines on every page? */
+        let (mut none, mut same) = (true, true);
+        for b in sections {
+            none &= b.is_none();
+            same &= b
+                .zip(first)
+                .is_some_and(|(b, first)| b.display == Display::AllPages && b.same_lines(first));
+        }
+        match first.map(|b| b.display) {
+            None if none => PageBorderScope::Document,
+            Some(Display::AllPages) if same => PageBorderScope::Document,
+            Some(Display::FirstPage) if none => PageBorderScope::FirstPage,
+            Some(Display::NotFirstPage) if same => PageBorderScope::AllButFirstPage,
+            _ => PageBorderScope::Section,
+        }
+    }
+
+    /// Issue #865 — the borders the menu shows and a change starts from: the
+    /// caret section's `own`, or, while one "Apply to" choice describes the
+    /// whole document, the ones another of its `sections` shows (the caret
+    /// may be past the only page that has them).
+    pub fn in_scope<'a>(
+        own: Option<&'a PageBorders>,
+        sections: impl IntoIterator<Item = Option<&'a PageBorders>>,
+        scope: PageBorderScope,
+    ) -> Option<&'a PageBorders> {
+        let visible = |b: Option<&'a PageBorders>| b.filter(|b| b.is_visible());
+        visible(own).or_else(|| match scope {
+            PageBorderScope::Section => None,
+            _ => sections.into_iter().find_map(visible),
+        })
+    }
+
+    /// The lines `patch` makes of a section's borders (`None` = it has
+    /// none), before their distances ([`Self::at_distances_of`]); `None` =
+    /// no side is left with a line.
+    fn patched(current: Option<&PageBorders>, patch: &PageBordersPatch) -> Option<PageBorders> {
+        let mut next = current
+            .filter(|b| b.is_visible())
+            .cloned()
+            .unwrap_or_default();
+        let now = next.sides();
+        let sides = patch
+            .sides
+            .unwrap_or(if now.any() { now } else { BorderSides::ALL });
+        if !sides.any() {
+            return None;
+        }
+        /* A side that gains a line takes the one its neighbours have. */
+        let pen = next
+            .edges()
+            .into_iter()
+            .find_map(drawn)
+            .cloned()
+            .unwrap_or(BorderStroke {
+                size_eighth_pt: NEW_BORDER_EIGHTH_PT,
+                ..Default::default()
+            });
+        let line = |edge: &mut Option<BorderStroke>, on: bool| {
+            if !on {
+                /* An explicit `none` edge of the file says the same. */
+                if drawn(edge).is_some() {
+                    *edge = None;
+                }
+                return;
+            }
+            let mut stroke = drawn(edge).unwrap_or(&pen).clone();
+            if let Some(style) = &patch.style {
+                stroke.style = style.clone();
+            }
+            if let Some(size) = patch.size_eighth_pt {
+                stroke.size_eighth_pt = size;
+            }
+            if let Some(color) = patch.color {
+                stroke.color = color;
+            }
+            *edge = Some(stroke);
+        };
+        line(&mut next.top, sides.top);
+        line(&mut next.left, sides.left);
+        line(&mut next.bottom, sides.bottom);
+        line(&mut next.right, sides.right);
+        let art = |s: &BorderStroke| s.style.line() == BorderLine::Art;
+        let has_art = next.edges().into_iter().flatten().any(art);
+        Some(PageBorders { has_art, ..next })
+    }
+
+    /// These lines where `own` stands: what each side is measured from, its
+    /// distance and whether the text covers it are the section's own. A side
+    /// it does not have takes the distance of the side across from it, else
+    /// of any other; a section without borders gets Word's (24 pt from the
+    /// page's edge).
+    fn at_distances_of(mut self, own: Option<&PageBorders>) -> PageBorders {
+        let own = own.filter(|b| b.is_visible());
+        self.offset_from = own.map_or(PageBorderOffset::Page, |o| o.offset_from);
+        self.z_back = own.is_some_and(|o| o.z_back);
+        let spaces = own.map(|o| o.edges().map(|e| drawn(e).map(|s| s.space_pt)));
+        let distance = |side: usize| match spaces {
+            Some(spaces) => {
+                let across = (side + 2) % 4;
+                spaces[side]
+                    .or(spaces[across])
+                    .or_else(|| spaces.into_iter().flatten().next())
+                    .unwrap_or(None)
+            }
+            None => Some(FROM_PAGE_PT),
+        };
+        for (side, edge) in [
+            &mut self.top,
+            &mut self.left,
+            &mut self.bottom,
+            &mut self.right,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if let Some(stroke) = edge.as_mut().filter(|s| s.style != BorderStyle::None) {
+                stroke.space_pt = distance(side);
+            }
+        }
+        self
+    }
+}
+
+impl crate::DocumentTree {
+    /// Issue #865 — Word's Page Borders: `patch` the borders at `pos`
+    /// ([`PageBorders::in_scope`]) and give the result to the pages `scope`
+    /// names. The distances stay each section's own
+    /// ([`PageBorders::at_distances_of`]).
+    /// `None` when every page has them already.
+    pub fn try_set_page_borders_at(
+        &self,
+        pos: &crate::LogicalPos,
+        patch: &PageBordersPatch,
+        scope: PageBorderScope,
+    ) -> Option<Self> {
+        use PageBorderDisplay as Display;
+        let here = PageBorders::in_scope(
+            self.section_props_at(pos).1.page_borders.as_ref(),
+            self.section_props().map(|s| s.page_borders.as_ref()),
+            scope,
+        );
+        let lines = PageBorders::patched(here, patch);
+        self.try_update_sections(pos, |section, props| {
+            let display = match scope {
+                PageBorderScope::Document => Display::AllPages,
+                PageBorderScope::FirstPage if section.index > 0 => {
+                    return clear_page_borders(&mut props.page_borders);
+                }
+                PageBorderScope::FirstPage => Display::FirstPage,
+                PageBorderScope::AllButFirstPage if section.index == 0 => Display::NotFirstPage,
+                PageBorderScope::AllButFirstPage => Display::AllPages,
+                PageBorderScope::Section if !section.covers_pos => return,
+                PageBorderScope::Section => props
+                    .page_borders
+                    .as_ref()
+                    .map_or(Display::AllPages, |b| b.display),
+            };
+            let Some(lines) = &lines else {
+                return clear_page_borders(&mut props.page_borders);
+            };
+            let own = props.page_borders.as_ref().filter(|b| b.is_visible());
+            props.page_borders = Some(PageBorders {
+                display,
+                ..lines.clone().at_distances_of(own.or(here))
+            });
+        })
+    }
+
+    /// Issue #865 — number the lines of the section covering `pos`
+    /// (`<w:lnNumType>`), or stop (`None`). `None` when it already is like
+    /// that.
+    pub fn try_set_line_numbering_at(
+        &self,
+        pos: &crate::LogicalPos,
+        patch: Option<LineNumberingPatch>,
+    ) -> Option<Self> {
+        self.try_update_section_props_at(pos, |props| {
+            props.line_numbering = patch.map(|p| p.applied_to(props.line_numbering));
+        })
+    }
+
+    /// Issue #865 — keep every paragraph the range reaches out of the line
+    /// numbering, or count them again: the paragraph's own
+    /// `<w:suppressLineNumbers>`, written only where it says something its
+    /// style does not. `None` when they all are like that.
+    pub fn try_suppress_line_numbers(
+        &self,
+        start: crate::LogicalPos,
+        end: crate::LogicalPos,
+        suppress: bool,
+    ) -> Option<Self> {
+        self.try_format_range_paragraphs(start, end, |para| {
+            if paragraph_suppresses_line_numbers(&para.props) == suppress {
+                return;
+            }
+            let by_style = para.props.suppress_line_numbers == Some(true);
+            let element: Option<&[u8]> = match (by_style == suppress, suppress) {
+                (true, _) => None,
+                (false, true) => Some(b"<w:suppressLineNumbers/>"),
+                (false, false) => Some(b"<w:suppressLineNumbers w:val=\"0\"/>"),
+            };
+            for props in [&mut para.props, &mut para.direct_overrides] {
+                replace_in_bag(&mut props.grab_bag, "w:suppressLineNumbers", element);
+            }
+        })
+    }
+}
+
+/// `element` as the bag's only `qname` child (`None` = the bag has none).
+pub(crate) fn replace_in_bag(bag: &mut Option<Box<GrabBag>>, qname: &str, element: Option<&[u8]>) {
+    if let Some(b) = bag.as_deref_mut() {
+        b.fragments
+            .retain(|f| !std::str::from_utf8(f).is_ok_and(|s| is_element(s.trim_start(), qname)));
+    }
+    if let Some(element) = element {
+        GrabBag::push_into(bag, element.to_vec());
+    }
+    if bag.as_deref().is_some_and(GrabBag::is_empty) {
+        *bag = None;
+    }
+}
+
+/// No page border. A `<w:pgBorders>` that paints nothing already says so and
+/// keeps its bytes.
+fn clear_page_borders(borders: &mut Option<PageBorders>) {
+    if borders.as_ref().is_some_and(PageBorders::is_visible) {
+        *borders = None;
+    }
+}
+
 /// `<w:lnNumType w:restart>`.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LineNumberRestart {
@@ -106,7 +437,41 @@ pub struct LineNumbering {
     pub restart: LineNumberRestart,
 }
 
+/// Issue #865 — what one line-numbering command sets; `None` keeps what the
+/// section has (a section without numbers: every line, from 1, at the
+/// automatic distance, restarting on every page).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct LineNumberingPatch {
+    pub restart: Option<LineNumberRestart>,
+    pub count_by: Option<u32>,
+    /// The first number shown (Word's "Start at").
+    pub start_at: Option<u32>,
+    /// Points between the numbers and the text; `0` = automatic.
+    pub distance_pt: Option<f32>,
+}
+
+impl LineNumberingPatch {
+    fn applied_to(self, current: Option<LineNumbering>) -> LineNumbering {
+        let now = current.unwrap_or(LineNumbering {
+            count_by: 1,
+            ..Default::default()
+        });
+        LineNumbering {
+            count_by: self.count_by.unwrap_or(now.count_by),
+            start: self.start_at.map_or(now.start, |n| n.saturating_sub(1)),
+            distance_pt: self
+                .distance_pt
+                .map_or(now.distance_pt, |d| (d > 0.0).then_some(d)),
+            restart: self.restart.unwrap_or(now.restart),
+        }
+    }
+}
+
 impl LineNumbering {
+    /// The largest `w:countBy` / first number Word's dialog takes.
+    pub const MAX_COUNT_BY: u32 = 100;
+    pub const MAX_START_AT: u32 = 32_767;
+
     /// The automatic `w:distance` Word uses when the attribute is absent
     /// (0.25 in).
     pub const AUTO_DISTANCE_PT: f32 = 18.0;

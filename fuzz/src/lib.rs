@@ -608,6 +608,8 @@ fn touches_point_fields(cmd: &bridge::Command) -> bool {
             | C::SetPageOrientation { .. }
             | C::SetColumns { .. }
             | C::SetSectionDirection { .. }
+            | C::SetPageBorders { .. }
+            | C::SetLineNumbering { .. }
             | C::SetParagraphIndent { .. }
             | C::SetLineSpacing { .. }
             | C::SetTabStops { .. }
