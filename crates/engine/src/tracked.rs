@@ -321,7 +321,7 @@ impl DocumentTree {
         /* Issue #1110 — struck text is no text: what Enter makes of the
         paragraph without it. */
         let halves = self.halves_when_accepted(&at);
-        let mut out = self.split_paragraph_at(at, true);
+        let mut out = self.split_paragraph(at);
         if let Some(path) = target {
             /* Issue #677 — the original mark's paragraph (the right half)
             records the next-style switch, if any. Of an empty paragraph, and of

@@ -3795,7 +3795,8 @@ impl SpanStyle {
     /// next to it: everything except revision records. A grab-bag
     /// `<w:rPrChange>` (a tracked formatting change) belongs to the text
     /// it was recorded on; copying it onto new text would forge a
-    /// revision and duplicate its `w:id`.
+    /// revision and duplicate its `w:id`. Of a paragraph mark's (issue #372)
+    /// also not what makes that one mark a style separator.
     pub fn for_typing(&self) -> SpanStyle {
         let Some(bag) = self.grab_bag.as_deref() else {
             return self.clone();
@@ -3803,7 +3804,7 @@ impl SpanStyle {
         let kept: Vec<Vec<u8>> = bag
             .fragments
             .iter()
-            .filter(|f| !f.starts_with(b"<w:rPrChange"))
+            .filter(|f| !f.starts_with(b"<w:rPrChange") && !f.starts_with(b"<w:specVanish"))
             .cloned()
             .collect();
         if kept.len() == bag.fragments.len() {
@@ -6115,14 +6116,13 @@ pub struct Paragraph {
     pub mark_revisions: Vec<Revision>,
     /// Issue #293 — the paragraph MARK's own run properties
     /// (`<w:pPr><w:rPr>`): the formatting of the pilcrow, which Word
-    /// gives to text typed into the paragraph while it is EMPTY. Modeled
-    /// fields only (no grab bag): the mark's unmodeled children ride the
-    /// pPr grab bag inside the source `<w:rPr>` fragment, and the writer
-    /// re-emits that fragment verbatim while it still spells this style,
-    /// else regenerates it from this style (keeping the unmodeled
-    /// children). `None` = not modeled — no mark rPr was read, the
-    /// paragraph is engine-synthesized, or the tree predates #293 — and
-    /// the bag is the truth.
+    /// gives to text typed into the paragraph while it is EMPTY. As whole as
+    /// a run's (issue #372): what has no field of its own is in the grab bag.
+    /// The source `<w:rPr>` rides the pPr grab bag too, and the writer
+    /// re-emits it verbatim while it still spells this style, else
+    /// regenerates it from this style. `None` = not modeled — no mark rPr was
+    /// read, the paragraph is engine-synthesized, or the tree predates
+    /// #293 — and the bag is the truth.
     ///
     /// Travel rules: `split_at` gives an EMPTY half the insertion
     /// formatting at the split point (Enter at the end of a bold run →
@@ -6307,29 +6307,16 @@ impl Paragraph {
 
     /// The formatting the mark of this empty paragraph takes from the first
     /// text put into it ([`DocumentTree::mark_follows_text`]): that text's
-    /// (`typed`), modeled fields only, but for being hidden.
+    /// (`typed`), but for being hidden.
     pub fn mark_of_first_text(&self, typed: SpanStyle) -> SpanStyle {
         let vanish = match typed.vanish {
             Some(true) => self.mark_style.as_deref().and_then(|m| m.vanish),
             shown => shown,
         };
         SpanStyle {
-            grab_bag: None,
             vanish,
-            ..typed
+            ..typed.for_typing()
         }
-    }
-
-    /// Issue #293 — the mark a NEW paragraph mark gets where typing
-    /// produces `typed`: that formatting, modeled fields only — a run's
-    /// grab bag never moves onto a mark. Equal formatting keeps the current
-    /// mark as is (`None` stays `None` for unformatted text), so an
-    /// unformatted split adds no `<w:rPr>`.
-    fn insertion_mark(&self, typed: SpanStyle) -> Option<Box<SpanStyle>> {
-        self.mark_from(SpanStyle {
-            grab_bag: None,
-            ..typed
-        })
     }
 
     /// Issue #777 — the mark of the NEW paragraph Enter at the end of this
@@ -6338,11 +6325,17 @@ impl Paragraph {
     /// the last character into the new paragraph, but resets `vertAlign`
     /// (`small mc` + superscript `2z`, Enter, `q` → `q` is plain).
     fn enter_mark(&self, typed: SpanStyle) -> Option<Box<SpanStyle>> {
-        self.mark_from(SpanStyle {
-            grab_bag: None,
+        self.insertion_mark(SpanStyle {
             vert_align: None,
             ..typed
         })
+    }
+
+    /// Issue #293 — the mark a NEW paragraph mark gets where typing
+    /// produces `typed`: that formatting, all of it (issue #372: its language
+    /// and kerning too). A change recorded on the text is none of the mark's.
+    fn insertion_mark(&self, typed: SpanStyle) -> Option<Box<SpanStyle>> {
+        self.mark_from(typed.for_typing())
     }
 
     /// `style` as a mark: the current mark as is when equal (`None` stays
@@ -10527,7 +10520,7 @@ impl DocumentTree {
     /// its mark as well (sticky formatting armed in an empty paragraph IS
     /// the mark's formatting). The interactive typing paths call this after
     /// overlaying pending formatting onto text typed into a paragraph that
-    /// was empty: the mark takes the typed text's modeled style, so the
+    /// was empty: the mark takes the typed text's look, so the
     /// paragraph saves with a mark that agrees with its text. A no-op when
     /// they already agree (plain typing inherits the mark). Of a link
     /// inserted there the mark takes the formatting without the link's look
@@ -12938,12 +12931,6 @@ impl DocumentTree {
 
     /// Split the paragraph at `at`, the break falling between the two halves.
     pub fn split_paragraph(&self, at: LogicalPos) -> Self {
-        self.split_paragraph_at(at, false)
-    }
-
-    /// [`Self::split_paragraph`]. `recorded`: the caller records it, so
-    /// nothing goes that no record could bring back.
-    pub(crate) fn split_paragraph_at(&self, at: LogicalPos, recorded: bool) -> Self {
         let count = self.paragraph_count();
         let mut blocks = self.blocks.clone();
         /* Design review B6 — see `insert_text`: a table-only tree has
@@ -12997,7 +12984,12 @@ impl DocumentTree {
         let layer = self.table_layer_at(&at.path);
         let hidden = self.hidden_text();
         let hidden = hidden.in_table_cell(layer.as_ref());
-        let ((left, right), offset) = self.enter_halves(p, at.offset, &hidden, recorded);
+        let ((mut left, right), offset) = self.enter_halves(p, at.offset, &hidden);
+        /* Issue #372 — the new mark looks like the one it was made from:
+        what is pending about that look is pending on both. */
+        if offset > 0 || p.text.is_empty() {
+            left.mark_revisions.extend(p.pending_mark_look());
+        }
         let at = LogicalPos { offset, ..at };
         replace_block_in_top(&mut blocks, &at.path, Block::Paragraph(left));
         insert_block_after_path_in_top(&mut blocks, &at.path, Block::Paragraph(right));

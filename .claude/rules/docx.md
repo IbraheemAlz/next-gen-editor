@@ -802,9 +802,12 @@ The `tools/roundtrip/` harness asserts:
 - The paragraph-mark `<w:pPr>/<w:rPr>` rides the pPr bag whole. Issue
   #369 — Word applies it to the mark (the pilcrow) ONLY: it is never
   folded into the paragraph's runs (a bold mark over plain runs reads
-  plain runs). Issue #293 — its modeled children are `Paragraph::mark_style`
+  plain runs). Issue #293 — it is `Paragraph::mark_style`
   (`schema::ct_rpr::mark_rpr_style`; `None` = not modeled, the bag is the
-  truth): typing into an empty paragraph inherits it, `split_at` gives an
+  truth), since issue #372 as whole as a run's look: what has no field
+  (language, kerning, `noProof`) is in ITS grab bag, and the fragment in the
+  pPr bag only says how the file spells it, never what the mark looks like.
+  Typing into an empty paragraph inherits it, `split_at` gives an
   EMPTY half the insertion formatting at the split point (Enter at the end
   of a bold / italic run types bold / italic in the new paragraph — Word
   for the web, checked live), `concat` keeps the surviving paragraph's.
@@ -817,7 +820,7 @@ The `tools/roundtrip/` harness asserts:
   #294, measured in Word and Google Docs) keeps the heading's own direction and
   own list binding and nothing else, and nothing armed goes along; every split
   (Enter, page and section break, Insert Table) comes through
-  `split_paragraph_at`. `ApplyStyle`
+  `split_paragraph`. `ApplyStyle`
   resets the text to the style (issue #747, `Paragraph::reset_direct_formatting_for_style`:
   a direct property more than half the characters carry, the mark counted
   as one, goes from every run and the mark; highlight, language, the grab
@@ -827,10 +830,9 @@ The `tools/roundtrip/` harness asserts:
   `styles_dirty`), bound to the document's theme where it has one (#795: a new
   definition is a `Tone` or `in_heading_fonts`, never an RGB). The writer re-emits the bag fragment while
   `mark_rpr_style(fragment) == mark_style` (also a condition of the
-  verified pPr passthrough), else regenerates it from `mark_style` keeping
-  the fragment's unmodeled children (`unmodeled_rpr_children`) and the
-  source spelling of unchanged ones; the #262 mark revision is re-injected
-  after. Harness: `tools/roundtrip` step 40 (`paragraph_format.rs` — with
+  verified pPr passthrough), else regenerates it from `mark_style` in the
+  source spelling of what did not change; the #262 mark revision is
+  re-injected after. Harness: `tools/roundtrip` step 40 (`paragraph_format.rs` — with
   the #292 merge and the #297 style names).
 - **When you model a new child:** add it to the `*_child_is_modeled`
   predicate *and* emit it through the `PrChildren` sink in `writer.rs`
@@ -1391,17 +1393,16 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   `Paragraph::mark_revisions` (appended; `prev_attrs` = the old
   `mark_style`, `None` when it had none), dropped when a later change
   makes the mark LOOK as recorded (`tracked_format::Look`, the ONE text
-  fold; never for a record carrying unmodeled children). The reader lifts
+  fold). The reader lifts
   a mark `<w:rPrChange>` out of the mark rPr fragment like its `<w:ins/>`
-  (`split_mark_revisions` → `format_change::mark_format_change`: modeled
-  `prev_attrs`, unmodeled recorded children in its bag); the writer
-  re-injects it as the mark `<w:rPr>`'s LAST child
-  (`with_mark_revisions` → `rpr_change_xml`; an engine-made record also
-  spells the mark's current unmodeled children — the editor never
-  changes them). The resolver's mark walk accepts (record dropped) or
-  rejects (`mark_style` = the record's modeled fields) it; it travels with
-  the mark (split → right half). A mark format change tints no pilcrow.
-  Harness: `tools/roundtrip` step 68e.
+  (`split_mark_revisions` → `format_change::mark_format_change`); the
+  writer re-injects it as the mark `<w:rPr>`'s LAST child
+  (`with_mark_revisions` → `rpr_change_xml`). A record holds the whole look,
+  the engine's own too. The resolver's mark walk accepts (record dropped) or
+  rejects (`mark_style` = the record's look) it; a mark Enter makes of a mark
+  whose look is pending has a record of its own of the same change
+  (`pending_mark_look`), so a rejection finds it on both. A mark format change
+  tints no pilcrow. Harness: `tools/roundtrip` step 68e.
 - **Paragraph-property changes (issue #382).** `<w:pPrChange>` is
   `ParaProperties::change` (`engine::ParaPropsChange`, `para_change.rs`;
   an attachment like the bag — the direct level's, carried into `props`

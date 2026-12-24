@@ -37,7 +37,6 @@ use quick_xml::reader::Reader;
 use crate::parts::table::{ParsedTable, parse_table_bytes};
 use crate::schema::ct_rpr::{
     apply_rpr, attr_val, mark_rpr_style, rpr_child_is_modeled, rpr_child_is_read,
-    unmodeled_rpr_children,
 };
 use crate::schema::grab_bag::{NamespaceScope, slice_fragment, stash};
 use crate::style_resolver::StyleResolver;
@@ -334,20 +333,11 @@ fn recorded_element(frag: &[u8], qname: &[u8]) -> Option<Vec<u8>> {
 /// Issue #372 — a paragraph MARK's `<w:rPrChange>` (start tag `e`, whole
 /// element `frag`) as the mark's `FormatChange` revision: `w:author` /
 /// `w:date` / `w:id`, and in `prev_attrs` the recorded `<w:rPr>` read like
-/// a live mark rPr ([`mark_rpr_style`], the modeled children — what
-/// `Paragraph::mark_style` takes back on reject), its unmodeled children
-/// (`<w:rtl>`, `<w:lang>`, …) verbatim in the grab bag so a
-/// regenerated record still spells them. No recorded `<w:rPr>`: an empty
-/// record.
+/// a live mark rPr ([`mark_rpr_style`]): what `Paragraph::mark_style` takes
+/// back on reject. No recorded `<w:rPr>`: an empty record.
 pub(crate) fn mark_format_change(e: &BytesStart<'_>, frag: &[u8]) -> engine::Revision {
     let prev = recorded_element(frag, b"w:rPr")
-        .map(|rpr| {
-            let kept = unmodeled_rpr_children(&rpr);
-            SpanStyle {
-                grab_bag: (!kept.is_empty()).then(|| Box::new(engine::GrabBag { fragments: kept })),
-                ..mark_rpr_style(&rpr)
-            }
-        })
+        .map(|rpr| mark_rpr_style(&rpr))
         .unwrap_or_default();
     record_of(e, Some(prev))
 }

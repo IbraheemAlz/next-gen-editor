@@ -161,10 +161,15 @@ fn a_mid_paragraph_split_keeps_the_mark_on_both_halves() {
     assert_eq!(mark(d.nth_paragraph(1).unwrap()), Some(italic()));
 }
 
-/// The mark never carries a run's grab bag (a `<w:lang>` on the run stays
-/// on the run); `for_typing` keeps a mark's `<w:rPrChange>` off typed text.
+/// Issue #372 — a new mark takes the whole look of the text in front of it
+/// (its `<w:lang>`), but no record of a change of that text.
 #[test]
-fn a_new_mark_takes_the_modeled_insertion_formatting_only() {
+fn a_new_mark_takes_the_whole_insertion_formatting() {
+    let bag = |fragments: &[&[u8]]| {
+        let fragments = fragments.iter().map(|f| f.to_vec()).collect();
+        Some(Box::new(GrabBag { fragments }))
+    };
+    let lang: &[u8] = br#"<w:lang w:val="en-GB"/>"#;
     let mut d = DocumentTree::from_text("word");
     let mut blocks = d.blocks.clone();
     if let Block::Paragraph(p) = &mut blocks[0] {
@@ -172,17 +177,20 @@ fn a_new_mark_takes_the_modeled_insertion_formatting_only() {
             start: 0,
             end: 4,
             style: SpanStyle {
-                bold: Some(true),
-                grab_bag: Some(Box::new(GrabBag {
-                    fragments: vec![br#"<w:lang w:val="en-GB"/>"#.to_vec()],
-                })),
-                ..Default::default()
+                grab_bag: bag(&[lang, b"<w:rPrChange w:id=\"1\"><w:rPr/></w:rPrChange>"]),
+                ..bold()
             },
         }];
     }
     d.blocks = blocks;
     let d = d.split_paragraph(pos(0, 4));
-    assert_eq!(mark(d.nth_paragraph(1).unwrap()), Some(bold()));
+    let whole = SpanStyle {
+        grab_bag: bag(&[lang]),
+        ..bold()
+    };
+    assert_eq!(mark(d.nth_paragraph(1).unwrap()), Some(whole.clone()));
+    let typed = d.insert_text(pos(1, 0), "next");
+    assert_eq!(typed.nth_paragraph(1).unwrap().style_at(0), whole);
 }
 
 /// Typing into an empty paragraph read with a mark (no split involved)

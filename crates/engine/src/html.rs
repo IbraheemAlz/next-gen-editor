@@ -495,7 +495,11 @@ fn emit_paragraph_content(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
 
 fn emit_own_content(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
     push_inline(p, w.source, w, out);
-    let own = p.mark_style.as_deref().cloned().unwrap_or_default();
+    /* HTML has no words for what has no field of its own. */
+    let own = SpanStyle {
+        grab_bag: None,
+        ..p.mark_look()
+    };
     let blank = p.text.is_empty();
     if blank || own != implied_mark(p) {
         let look = w.source.map_or(Cow::Borrowed(&own), |doc| {

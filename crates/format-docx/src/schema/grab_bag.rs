@@ -171,6 +171,22 @@ impl NamespaceScope {
     pub fn declarations(&self) -> impl Iterator<Item = (&str, &str)> {
         self.decls.iter().map(|(p, u)| (p.as_str(), u.as_str()))
     }
+
+    /// `child`, an element of the one this scope is of, as it stands on its
+    /// own: with the namespaces declared there that it uses (issue #372).
+    pub fn bound(&self, child: &[u8]) -> Vec<u8> {
+        let mut out = child.to_vec();
+        if self.decls.is_empty() {
+            return out;
+        }
+        let missing = unbound_prefixes(child).into_iter();
+        let declared: String = missing
+            .filter_map(|p| Some(format!(" xmlns:{p}=\"{}\"", self.uri(&p)?)))
+            .collect();
+        let behind_name = 1 + fragment_qname(child).len();
+        out.splice(behind_name..behind_name, declared.into_bytes());
+        out
+    }
 }
 
 /// `xml[start..end]` when the range is sane, else `None`. `start` is the

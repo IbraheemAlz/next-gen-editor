@@ -136,8 +136,8 @@ impl Seam<'_> {
             return self.settled(piece.with_look_of(self.target));
         }
         let mut out = piece.with_look_of(pasted);
-        /* The mark is the target's: what the file says of it beyond its
-        look stays, and its look is stated, or the file's would count. */
+        /* The mark is the target's: how the file spells it stays, for a
+        rejection, and its look is stated, or the file's would count. */
         let of_mark = of_mark(self.target).filter(|f| of_mark(pasted) != Some(*f));
         if let Some(of_mark) = of_mark {
             for props in [&mut out.props, &mut out.direct_overrides] {

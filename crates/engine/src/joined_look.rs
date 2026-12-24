@@ -19,7 +19,6 @@
 use crate::control_split::{self, ControlCut};
 use crate::hidden_text::HiddenText;
 use crate::revisions::{holds_only_new_text, resolve_text_revisions};
-use crate::section_change::all_inserted;
 use crate::tracked_format::{Look, Looks};
 use crate::{
     BlockPath, DocumentTree, LogicalPos, Paragraph, ParagraphRun, PathStep, ReviewStamp, Revision,
@@ -364,7 +363,7 @@ impl DocumentTree {
         let layer = self.table_layer_at(&at.path);
         let hidden = self.hidden_text();
         let hidden = hidden.in_table_cell(layer.as_ref());
-        Some(self.enter_halves(&p, offset, &hidden, false).0)
+        Some(self.enter_halves(&p, offset, &hidden).0)
     }
 
     /// What Enter at byte `offset` makes of `p`, and where it cuts. Issue
@@ -375,14 +374,12 @@ impl DocumentTree {
     /// the old one (issue #294, `next_style`); a split anywhere else keeps the
     /// style on both halves (`split_at`). Issue #273 — the content controls of
     /// the line it goes through are in both or stand around both
-    /// (`control_split`). `recorded`: the caller records it, so nothing goes
-    /// that no record could bring back.
+    /// (`control_split`).
     pub(crate) fn enter_halves(
         &self,
         p: &Paragraph,
         offset: u32,
         hidden: &HiddenText<'_>,
-        recorded: bool,
     ) -> ((Paragraph, Paragraph), u32) {
         let typed = hidden.typing_style(p, offset, &self.char_styles);
         let seen = hidden.visible(p);
@@ -399,11 +396,7 @@ impl DocumentTree {
             lifted.stand_around(&mut left, &mut right);
         }
         if let Some(next) = next {
-            /* Of an empty paragraph, and of one that is all new, a rejection
-            leaves this mark alone. */
-            let unmodeled = !(recorded && all_inserted(p));
-            let cascade = self.style_cascade();
-            right.begin_in_style(next, &cascade, &self.style_defaults, unmodeled);
+            right.begin_in_style(next, &self.style_cascade(), &self.style_defaults);
         }
         ((left, right), offset)
     }
