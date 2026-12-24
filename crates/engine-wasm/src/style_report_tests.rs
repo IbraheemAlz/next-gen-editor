@@ -110,6 +110,12 @@ fn a_character_style_says_what_it_leaves_to_the_paragraph() {
         spacing: true,
         scale: true,
         position: true,
+        underline: true,
+        strike: true,
+        caps: true,
+        small_caps: true,
+        script: true,
+        behind: true,
     };
     assert_eq!(loud.silent, Some(silent));
 
@@ -223,5 +229,87 @@ fn both_sets_and_the_paragraph_change_in_one_step() {
 
     apply(&mut e, Command::Undo);
     assert!(!e.undo.can_undo());
+    assert_eq!(definitions(&mut e), before);
+}
+
+/// Issue #1375 — the line under and through the text, capitals, superscript
+/// and what lies behind it: shown with what the style beneath gives, changed in
+/// one step, taken back.
+#[test]
+fn lines_capitals_height_and_the_colour_behind_are_told_and_changed() {
+    let paragraph = "<w:p><w:pPr><w:pStyle w:val=\"Own\"/></w:pPr><w:r><w:t>own</w:t></w:r></w:p>";
+    let styles = "<w:style w:type=\"paragraph\" w:customStyle=\"1\" w:styleId=\"Base\">\
+         <w:name w:val=\"Base\"/><w:rPr><w:caps/><w:strike/><w:highlight w:val=\"yellow\"/>\
+         <w:u w:val=\"double\"/></w:rPr></w:style>\
+         <w:style w:type=\"paragraph\" w:customStyle=\"1\" w:styleId=\"Own\">\
+         <w:name w:val=\"Own\"/><w:basedOn w:val=\"Base\"/><w:rPr>\
+         <w:vertAlign w:val=\"subscript\"/></w:rPr></w:style>\
+         <w:style w:type=\"character\" w:customStyle=\"1\" w:styleId=\"Loud\">\
+         <w:name w:val=\"Loud\"/><w:rPr><w:smallCaps/><w:shd w:val=\"clear\" w:fill=\"D9E2F3\"/>\
+         </w:rPr></w:style>";
+    let source = format_docx::test_fixtures::package_with_styles(paragraph, "", styles);
+    let mut e = open(&source);
+    let own = report(&mut e, "Own").attrs;
+    assert!(matches!(own.underline, UnderlineStyle::Double), "{own:?}");
+    assert!(own.strike && own.caps && !own.small_caps, "{own:?}");
+    assert!(matches!(own.script, VerticalScript::Subscript), "{own:?}");
+    let yellow = Color {
+        r: 255,
+        g: 255,
+        b: 0,
+        a: 255,
+    };
+    assert_eq!(own.bg_color, Some(yellow));
+
+    let loud = report(&mut e, "Loud");
+    let silent = loud.silent.expect("a character style");
+    assert!(loud.attrs.small_caps && !silent.small_caps);
+    let grey = Color {
+        r: 0xD9,
+        g: 0xE2,
+        b: 0xF3,
+        a: 255,
+    };
+    assert_eq!((loud.attrs.bg_color, silent.behind), (Some(grey), false));
+    assert!(silent.underline && silent.strike && silent.caps && silent.script);
+
+    let before = definitions(&mut e);
+    let none = Color {
+        r: 0,
+        g: 0,
+        b: 0,
+        a: 0,
+    };
+    let run_props = BridgeSpanStylePatch {
+        underline: Some(UnderlineStyle::None),
+        strike: Some(false),
+        caps: Some(false),
+        small_caps: Some(true),
+        script: Some(VerticalScript::Superscript),
+        bg_color: Some(none),
+        ..Default::default()
+    };
+    let properties = BridgeStyleProperties {
+        run_props: Some(run_props),
+        ..Default::default()
+    };
+    change(&mut e, "Own", properties);
+    let own = report(&mut e, "Own").attrs;
+    assert!(matches!(own.underline, UnderlineStyle::None), "{own:?}");
+    assert!(!own.strike && !own.caps && own.small_caps, "{own:?}");
+    assert!(matches!(own.script, VerticalScript::Superscript), "{own:?}");
+    assert_eq!(own.bg_color, None);
+    let xml = definitions(&mut e);
+    let said = xml.split("w:styleId=\"Own\"").nth(1).expect("the style");
+    let said = said.split("</w:style>").next().expect("its end");
+    for part in ["<w:smallCaps/>", "<w:vertAlign w:val=\"superscript\"/>"] {
+        assert!(said.contains(part), "{part} in {said}");
+    }
+    let mut again = open(&save(&mut e));
+    let read = report(&mut again, "Own").attrs;
+    assert_eq!(format!("{read:?}"), format!("{own:?}"));
+
+    apply(&mut e, Command::Undo);
+    assert!(!e.undo.can_undo(), "one step");
     assert_eq!(definitions(&mut e), before);
 }

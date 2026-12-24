@@ -1,7 +1,11 @@
 /*
- * StyleEditDialog — sibling stylesheet (issue #21 §5): the row of colours. The
+ * StyleEditDialog — sibling stylesheet (issue #21 §5): the rows of colours. The
  * rest is the Font dialog's and the Paragraph dialog's.
  */
+
+.nge-style-edit__letters {
+    margin-block-end: var(--nge-space-3);
+}
 
 .nge-style-edit__swatches {
     display: flex;

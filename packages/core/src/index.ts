@@ -480,6 +480,7 @@ export type {
     CellVerticalAlignment,
     StylePreview,
     StyleReport,
+    StyleSilence,
     CaptionChapter,
     CaptionLabel,
     CaptionNumber,

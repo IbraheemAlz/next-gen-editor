@@ -555,6 +555,13 @@ export interface EditorState {
      * like `zoom`.
      */
     documentRevision: Accessor<number>;
+    /**
+     * Issue #1377 — moves whenever the styles of the document may have
+     * changed: an edit of one, its undo and redo, a document or an engine that
+     * is new. What lists them asks again then; typing leaves it alone. Shared
+     * like `zoom`.
+     */
+    stylesRevision: Accessor<number>;
     /** Somebody has waited more than a second for the engine's answer. Shared
      *  like `zoom`. */
     working: Accessor<boolean>;
@@ -642,6 +649,7 @@ interface ViewState {
     styleGallery: Accessor<StyleGalleryEntry[] | undefined>;
     characterStyleGallery: Accessor<StyleGalleryEntry[] | undefined>;
     documentRevision: Accessor<number>;
+    stylesRevision: Accessor<number>;
     working: Accessor<boolean>;
     tableProperties: Accessor<TablePropertiesReport | undefined>;
     tableStyleGallery: Accessor<TableStyleGallery | undefined>;
@@ -809,6 +817,8 @@ function viewStateFor(engine: EngineHandle): ViewState {
            never shown. */
         const [documentRevision, setDocumentRevision] = createSignal(0);
         let engineRevision: number | undefined;
+        const [stylesRevision, setStylesRevision] = createSignal(0);
+        let engineStyles: number | undefined;
         const [working, setWorking] = createSignal(false);
         const waiting = new Waiting<Command>(setWorking);
         engine.observeCommands?.(waiting);
@@ -827,12 +837,15 @@ function viewStateFor(engine: EngineHandle): ViewState {
                 const revision = evt.page_revision ?? evt.document_revision;
                 if (revision !== engineRevision) setDocumentRevision((n) => n + 1);
                 engineRevision = revision;
+                if (evt.styles_revision !== engineStyles) setStylesRevision((n) => n + 1);
+                engineStyles = evt.styles_revision;
             } else if (
                 evt.type === 'DOCUMENT_LOADED' ||
                 evt.type === 'DOCUMENT_CLOSED' ||
                 evt.type === 'RECOVERED'
             ) {
                 setDocumentRevision((n) => n + 1);
+                engineStyles = undefined;
             }
             if (evt.type === 'PAINTED' && evt.page_tops.length > 0) {
                 setPageGeometry({
@@ -989,6 +1002,7 @@ function viewStateFor(engine: EngineHandle): ViewState {
             styleGallery,
             characterStyleGallery,
             documentRevision,
+            stylesRevision,
             working,
             tableProperties,
             tableStyleGallery,
@@ -1287,6 +1301,7 @@ export function createEditorState(): EditorState {
         styleGallery: view.styleGallery,
         characterStyleGallery: view.characterStyleGallery,
         documentRevision: view.documentRevision,
+        stylesRevision: view.stylesRevision,
         working: view.working,
         tableProperties: view.tableProperties,
         tableStyleGallery: view.tableStyleGallery,

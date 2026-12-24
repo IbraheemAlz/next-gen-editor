@@ -53,6 +53,12 @@ impl Engine {
                 spacing: says.advanced.spacing_twips.is_none(),
                 scale: says.advanced.scale_pct.is_none(),
                 position: says.advanced.position_half_pt.is_none(),
+                underline: says.underline.is_none(),
+                strike: says.strike.is_none(),
+                caps: says.caps.is_none(),
+                small_caps: says.small_caps.is_none(),
+                script: says.vert_align.is_none(),
+                behind: says.highlight.is_none() && says.bg_color.is_none(),
             }
         });
         let named = |id: &str| {
@@ -98,6 +104,7 @@ impl Engine {
             font_family: family,
             caps: patch.caps,
             small_caps: patch.small_caps,
+            vert_align: patch.script.map(vert_align_of),
             ..SpanStyle::default()
         };
         let run = text_effects::with_patch(run, patch.effects)

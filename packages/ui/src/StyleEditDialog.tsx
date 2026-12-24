@@ -7,8 +7,9 @@
  * the style. What the boxes mean is the pure `styleForm.ts`. A style can be
  * based on any but itself and those based on it (issue #1300).
  *
- * It is the Font dialog for both sets of a run (issue #430), a row of colours,
- * and for a paragraph style the Paragraph dialog.
+ * It is the Font dialog for both sets of a run (issue #430), the colours, lines
+ * and capitals the ribbon has (issue #1375), and for a paragraph style the
+ * Paragraph dialog.
  */
 import { createSignal, createUniqueId, For, Show, type Component } from 'solid-js';
 import {
@@ -18,7 +19,9 @@ import {
     useFontRegistry,
     type StyleGalleryEntry,
     type StyleReport,
+    type UnderlineStyle,
 } from '@nge/core';
+import { HIGHLIGHT_SWATCHES } from './ColorPickers';
 import { Dialog } from './Dialog';
 import { createAnswer } from './dialogAnswer';
 import { SLOTS, SlotSection } from './FontDialog';
@@ -32,12 +35,17 @@ import {
     AUTOMATIC,
     basesOf,
     fontsPicked,
+    isTicked,
+    LETTER_BOXES,
+    NO_COLOR,
     openStyle,
     styleChange,
+    tick,
     withNow,
     type StyleForm,
 } from './styleForm';
 import { TriCheckbox } from './TriCheckbox';
+import { UNDERLINE_STYLES } from './UnderlineStyleDropdown';
 import './StyleEditDialog.css';
 
 /** Small fixed swatch row — the discrete-palette discipline from
@@ -76,12 +84,6 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
     const changeEffects = (patch: Partial<EffectsDraft>): void =>
         change({ effects: { ...form().effects, ...patch } });
 
-    /** Its own colour first where the row has none like it. */
-    const swatches = (): readonly string[] => {
-        const own = opened.color;
-        const known = own === undefined || own === AUTOMATIC || TEXT_SWATCHES.includes(own);
-        return known ? TEXT_SWATCHES : [own, ...TEXT_SWATCHES];
-    };
     const ofCharacters = (): boolean => props.style.paragraph === undefined;
     const styles = (): readonly StyleGalleryEntry[] =>
         (ofCharacters() ? state.characterStyleGallery() : state.styleGallery()) ?? [];
@@ -240,46 +242,74 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                     </For>
                 </div>
 
+                <Swatches
+                    id={`${ID}-color`}
+                    label={t('Text colour')}
+                    none={{ value: AUTOMATIC, label: t('Automatic') }}
+                    colors={TEXT_SWATCHES}
+                    opened={opened.color}
+                    value={form().color}
+                    onPick={(color) => change({ color })}
+                />
+                <Swatches
+                    id={`${ID}-behind`}
+                    label={t('Highlight colour')}
+                    none={{ value: NO_COLOR, label: t('No colour') }}
+                    colors={HIGHLIGHT_SWATCHES}
+                    opened={opened.behind}
+                    value={form().behind}
+                    onPick={(behind) => change({ behind })}
+                />
                 <div class="nge-form__row">
-                    <span class="nge-form__label" id={`${ID}-color-label`}>
-                        {t('Text colour')}
-                    </span>
-                    <div
-                        class="nge-style-edit__swatches"
-                        role="group"
-                        aria-labelledby={`${ID}-color-label`}
+                    <label class="nge-form__label" for={`${ID}-underline`}>
+                        {t('Underline')}
+                    </label>
+                    <select
+                        id={`${ID}-underline`}
+                        class="nge-form__select"
+                        data-nge-command="MODIFY_STYLE"
+                        onChange={(e) => {
+                            const line = e.currentTarget.value as UnderlineStyle | '';
+                            change({ underline: line === '' ? undefined : line });
+                        }}
                     >
-                        <button
-                            class="nge-btn nge-btn--sm"
-                            type="button"
-                            aria-pressed={form().color === AUTOMATIC}
-                            data-active={form().color === AUTOMATIC}
-                            data-nge-command="MODIFY_STYLE"
-                            onClick={() => change({ color: AUTOMATIC })}
-                        >
-                            {t('Automatic')}
-                        </button>
-                        <For each={swatches()}>
-                            {(sw) => (
-                                <button
-                                    class="nge-style-edit__swatch"
-                                    type="button"
-                                    aria-label={sw}
-                                    aria-pressed={form().color === sw}
-                                    title={sw}
-                                    style={{ background: sw }}
-                                    data-active={form().color === sw}
-                                    onClick={() => change({ color: sw })}
-                                />
+                        <Show when={opened.underline === undefined}>
+                            <option value="" selected={form().underline === undefined}>
+                                {t('As in the paragraph')}
+                            </option>
+                        </Show>
+                        <option value="None" selected={form().underline === 'None'}>
+                            {t('None')}
+                        </option>
+                        <For each={UNDERLINE_STYLES}>
+                            {({ value, label }) => (
+                                <option value={value} selected={form().underline === value}>
+                                    {t(label)}
+                                </option>
                             )}
                         </For>
-                    </div>
+                    </select>
                 </div>
 
                 <fieldset class="nge-font-dialog__slot">
                     <legend class="nge-font-dialog__legend">
                         {t('Effects and character spacing')}
                     </legend>
+                    <div class="nge-font-dialog__styles nge-style-edit__letters">
+                        <For each={LETTER_BOXES}>
+                            {({ box, label }) => (
+                                <label class="nge-font-dialog__check">
+                                    <TriCheckbox
+                                        value={isTicked(form(), box)}
+                                        data-nge-command="MODIFY_STYLE"
+                                        data-nge-field={box}
+                                        onValue={(on) => change(tick(form(), box, on))}
+                                    />
+                                    <span class="nge-font-dialog__check-label">{t(label)}</span>
+                                </label>
+                            )}
+                        </For>
+                    </div>
                     <label class="nge-font-dialog__check">
                         <TriCheckbox
                             value={
@@ -321,5 +351,60 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                 </p>
             </form>
         </Dialog>
+    );
+};
+
+/** One of `colors`, the style's own first where they have none like it, or none
+ *  of them: a button with words in front of the row. */
+const Swatches: Component<{
+    id: string;
+    label: string;
+    none: { value: string; label: string };
+    colors: readonly string[];
+    opened: string | undefined;
+    value: string | undefined;
+    onPick: (value: string) => void;
+}> = (props) => {
+    const colors = (): readonly string[] => {
+        const own = props.opened;
+        const known = own === undefined || own === props.none.value || props.colors.includes(own);
+        return known ? props.colors : [own, ...props.colors];
+    };
+    return (
+        <div class="nge-form__row">
+            <span class="nge-form__label" id={`${props.id}-label`}>
+                {props.label}
+            </span>
+            <div
+                class="nge-style-edit__swatches"
+                role="group"
+                aria-labelledby={`${props.id}-label`}
+            >
+                <button
+                    class="nge-btn nge-btn--sm"
+                    type="button"
+                    aria-pressed={props.value === props.none.value}
+                    data-active={props.value === props.none.value}
+                    data-nge-command="MODIFY_STYLE"
+                    onClick={() => props.onPick(props.none.value)}
+                >
+                    {props.none.label}
+                </button>
+                <For each={colors()}>
+                    {(color) => (
+                        <button
+                            class="nge-style-edit__swatch"
+                            type="button"
+                            aria-label={color}
+                            aria-pressed={props.value === color}
+                            title={color}
+                            style={{ background: color }}
+                            data-active={props.value === color}
+                            onClick={() => props.onPick(color)}
+                        />
+                    )}
+                </For>
+            </div>
+        </div>
     );
 };

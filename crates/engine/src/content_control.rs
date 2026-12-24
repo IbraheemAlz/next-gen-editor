@@ -277,6 +277,11 @@ impl<'a> Head<'a> {
         attr_range(self.xml, &self.nodes[i].tag, name).map(|r| decode(&self.xml[r]))
     }
 
+    /// Where the value of element `i` stands.
+    pub(crate) fn val_range(&self, i: usize) -> Option<Range<usize>> {
+        attr_range(self.xml, &self.nodes[i].tag, b"val")
+    }
+
     pub(crate) fn val(&self, i: usize) -> Option<String> {
         self.attr(i, b"val")
     }

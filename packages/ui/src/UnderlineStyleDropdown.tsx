@@ -21,7 +21,7 @@ import { t } from './language';
 import { protectionGate } from './protectionGate';
 import './UnderlineStyleDropdown.css';
 
-const STYLES = [
+export const UNDERLINE_STYLES = [
     { value: 'Single', label: 'Single', line: 'solid' },
     { value: 'Double', label: 'Double', line: 'double' },
     { value: 'Dotted', label: 'Dotted', line: 'dotted' },
@@ -99,7 +99,7 @@ export const UnderlineStyleDropdown: Component<UnderlineStyleDropdownProps> = (p
             </button>
             <Show when={menu.open()}>
                 <ul class="nge-menu nge-underline__menu" {...menu.list}>
-                    <For each={STYLES}>
+                    <For each={UNDERLINE_STYLES}>
                         {(s) => (
                             <li role="none">
                                 <button

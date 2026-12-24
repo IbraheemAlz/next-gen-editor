@@ -26,7 +26,7 @@ import { AUTOMATIC_COLOR, fromHex, toHex } from './pagePalette';
 import { protectionGate, type ProtectionGate } from './protectionGate';
 import './ColorPickers.css';
 
-const HIGHLIGHT_SWATCHES: readonly string[] = [
+export const HIGHLIGHT_SWATCHES: readonly string[] = [
     '#ffff00', '#00ff00', '#00ffff', '#ff00ff', '#0000ff', '#ff0000', '#000080', '#008000',
     '#800080', '#800000', '#808000', '#008080', '#c0c0c0', '#808080', '#ffffff', '#000000',
 ];
