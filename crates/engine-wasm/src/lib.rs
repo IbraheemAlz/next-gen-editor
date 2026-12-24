@@ -39173,6 +39173,22 @@ mod review_random_tests;
 #[cfg(test)]
 mod varied_documents;
 
+/// Issues #151 / #272 / #450 / #458 / #466 — markup beside an edit.
+#[cfg(test)]
+mod kept_markup_tests;
+/// Issues #217 / #431 — what an edited paragraph says of its own in the file.
+#[cfg(test)]
+mod own_formatting_tests;
+/// Issue #136 — the root of an edited header or footer.
+#[cfg(test)]
+mod part_root_tests;
+/// Issue #105 — what "Modify style" leaves alone in `styles.xml`.
+#[cfg(test)]
+mod style_definition_tests;
+/// Issues #289 / #290 — markup around, in and between the parts of a table.
+#[cfg(test)]
+mod table_markup_tests;
+
 #[cfg(test)]
 mod geometry_window_tests;
 

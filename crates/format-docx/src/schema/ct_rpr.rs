@@ -232,11 +232,12 @@ fn text_color(v: &str) -> Option<[u8; 4]> {
     parse_hex_color(v).or(auto.then_some(AUTOMATIC))
 }
 
-/// The run shading a `<w:shd>` says (issue #1026): its fill, and "none" for
-/// Word's own way to say so, `clear` with both colours `auto`. Any other
-/// pattern without a fill says nothing: a style's shading shows through
-/// `w:val="nil"` (measured in Word for the web, 2026-12-24).
-fn run_shading(e: &BytesStart<'_>) -> Option<[u8; 4]> {
+/// The shading a run's or a paragraph's `<w:shd>` says (issue #1026): its
+/// fill, and "none" for Word's own way to say so, `clear` with both colours
+/// `auto`. Any other pattern without a fill says nothing: a style's shading
+/// shows through `w:val="nil"` (measured on runs in Word for the web,
+/// 2026-12-24).
+pub(crate) fn shading_fill(e: &BytesStart<'_>) -> Option<[u8; 4]> {
     let says = |name: &[u8], word: &str| {
         attr_val(e, name).is_some_and(|v| v.trim().eq_ignore_ascii_case(word))
     };
@@ -409,7 +410,7 @@ pub fn apply_rpr(name: &[u8], e: &BytesStart, style: &mut SpanStyle) {
         b"w:highlight" => {
             style.highlight = attr_val(e, b"w:val").and_then(|v| highlight_color(&v));
         }
-        b"w:shd" => style.bg_color = run_shading(e),
+        b"w:shd" => style.bg_color = shading_fill(e),
         b"w:rFonts" => {
             /* Audit gap A.M2 — accept ANY font name, not just the
             three the engine has loaded. Resolved names hit

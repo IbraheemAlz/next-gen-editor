@@ -136,7 +136,7 @@ test.fixme('an empty line is not bold after Reject All (#1158)', async ({ page }
     expect(await said(page)).toEqual(before);
 });
 
-test.fixme('a changed indent and line spacing, saved and rejected, leave nothing of the style on the lines (#1204)', async ({
+test('a changed indent and line spacing, saved and rejected, leave nothing of the style on the lines (#1204)', async ({
     page,
 }) => {
     await boot(page);

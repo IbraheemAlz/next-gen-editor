@@ -1121,7 +1121,7 @@ mod tests {
         let attr = |n: &str, v: &str| SourceAttr {
             name: n.into(),
             value: v.into(),
-            ws: None,
+            ..Default::default()
         };
         let mut doc = DocumentTree::from_text("Hello wrold");
         let plain = encode(&doc).unwrap();
@@ -1188,6 +1188,13 @@ mod tests {
                     ..SourceMarker::default()
                 },
                 SourceMarker {
+                    /* Issue #450 — a second `<w:t>` of the run. */
+                    at: 5,
+                    xml: b"<w:t xml:space=\"preserve\">".to_vec(),
+                    role: crate::MarkerRole::Inside,
+                    ..SourceMarker::default()
+                },
+                SourceMarker {
                     /* Issue #243 — a comment anchor keeps its identity. */
                     at: 5,
                     xml: br#"<w:commentRangeEnd w:id="3"/>"#.to_vec(),
@@ -1208,6 +1215,7 @@ mod tests {
                     ..SourceMarker::default()
                 },
             ],
+            ..Default::default()
         };
         let Some(crate::Block::Paragraph(p)) = doc.blocks.get(0).cloned() else {
             panic!("paragraph");

@@ -22,6 +22,7 @@ use crate::parts::omml;
 use crate::schema::NsFamily;
 use crate::schema::block_envelope::EnvelopeStack;
 use crate::schema::breaks::BreakKind;
+use crate::schema::change_tag;
 use crate::schema::comment_anchors;
 use crate::schema::ct_ppr::ppr_child_rank;
 use crate::schema::ct_rpr::{mark_rpr_style, rpr_child_rank, unmodeled_rpr_children};
@@ -59,9 +60,17 @@ pub mod regen_check;
 #[path = "writer_ppr_splice.rs"]
 mod ppr_splice;
 
+/// Issues #112 / #136 — the start tag of a regenerated part's root.
+#[path = "writer_roots.rs"]
+mod roots;
+
 /// Issue #371 — `styles.xml` patched, not regenerated.
 #[path = "writer_styles_patch.rs"]
 mod styles_patch;
+
+/// Issue #306 — the start tags of tracked changes, as the file spelled them.
+#[path = "writer_change_tags.rs"]
+mod change_tags;
 
 /// Issue #381 — engine-made tracked formatting changes as `<w:rPrChange>`.
 #[path = "writer_format_change.rs"]
@@ -85,12 +94,18 @@ mod drawing;
 /// Issues #60 / #242 / #285 — the relationships of the links a save writes.
 #[path = "writer_links.rs"]
 mod links;
+pub(crate) use links::lost_row_in;
+/// Issues #272 / #458 — which of two wrappers that share an end is outside.
+#[path = "writer_wrapper_sides.rs"]
+mod wrapper_sides;
 
 /// Issues #1180 / #1181 / #386 — the comments parts.
 #[path = "writer_comments.rs"]
 mod comments;
 
+use change_tags::ChangeTags;
 use links::{LinkIds, any_paragraph, has_external_link, open_hyperlink};
+use roots::RootAttrs;
 
 /// Standard OOXML document namespace boilerplate (matches what Word emits).
 const DOC_XML_HEADER: &str = concat!(
@@ -578,25 +593,65 @@ fn open_source_run(style: &SpanStyle, src: Option<RunSource<'_>>, out: &mut Stri
     }
 }
 
+/// How the source spells the text element a piece of text lies in: what its
+/// start tag says behind the name, and whether the run it is in has text
+/// with white space at an end without saying `xml:space`.
+struct TextSpelling<'a> {
+    attrs: Cow<'a, str>,
+    bare_edge_ws: bool,
+}
+
+impl<'a> TextSpelling<'a> {
+    /// `own`: the attributes of the element when it is not the run's first
+    /// (issue #450); `None`: the source run has no text element.
+    fn of(run: &SourceRun, own: Option<&'a str>) -> Option<Self> {
+        let attrs = match (own, run.t_attrs.as_deref()) {
+            (Some(own), _) => Cow::Borrowed(own),
+            (None, Some(first)) => {
+                let mut xml = String::new();
+                attrs_xml(first, &mut xml);
+                Cow::Owned(xml)
+            }
+            (None, None) => return None,
+        };
+        Some(Self {
+            attrs,
+            bare_edge_ws: run.bare_edge_ws,
+        })
+    }
+
+    /// The attributes in the start tag `tag` of a text element, when it is
+    /// one.
+    fn attrs_of(tag: &'a [u8]) -> Option<&'a str> {
+        let tag = std::str::from_utf8(tag).ok()?;
+        let rest = tag
+            .strip_prefix("<w:t")
+            .or_else(|| tag.strip_prefix("<w:delText"))?;
+        let attrs = rest.strip_suffix('>')?;
+        (attrs.is_empty() || attrs.starts_with(|c: char| c.is_ascii_whitespace())).then_some(attrs)
+    }
+}
+
 /// One `<w:t>` (`<w:delText>` inside a deletion) element. Inside a source
 /// run it keeps the source `<w:t>`'s attributes; a source `<w:t>` that had
 /// no `xml:space` gains `preserve` only when the text now has edge
 /// whitespace (the invariant the unconditional `preserve` protects).
 /// Engine-authored runs keep the unconditional `xml:space="preserve"`.
-fn push_text_element(text: &str, delete_kind: bool, src: Option<&SourceRun>, out: &mut String) {
+fn push_text_element(
+    text: &str,
+    delete_kind: bool,
+    src: Option<TextSpelling<'_>>,
+    out: &mut String,
+) {
     let tag = if delete_kind { "w:delText" } else { "w:t" };
     out.push('<');
     out.push_str(tag);
-    match src.and_then(|r| r.t_attrs.as_deref()) {
-        Some(attrs) => {
-            let bare_source = src.is_some_and(|r| r.bare_edge_ws);
-            if text_needs_preserve(text)
-                && !bare_source
-                && !attrs.iter().any(|a| a.name == "xml:space")
-            {
+    match src {
+        Some(src) => {
+            if text_needs_preserve(text) && !src.bare_edge_ws && !src.attrs.contains("xml:space") {
                 out.push_str(" xml:space=\"preserve\"");
             }
-            attrs_xml(attrs, out);
+            out.push_str(&src.attrs);
         }
         None => out.push_str(" xml:space=\"preserve\""),
     }
@@ -642,47 +697,9 @@ pub(crate) fn push_escaped_attr(text: &str, out: &mut String) {
     }
 }
 
-/// Emit the opening tag of a `<w:ins>` / `<w:del>` wrapper. Word requires
-/// `w:id` on every wrapper and the value must be unique within the
-/// document: issue #295 — the id is a [`revision_ids::token`] (the model's
-/// id, or a fresh one when the engine model carries none — an
-/// engine-made revision), resolved package-wide when the save finishes.
-fn emit_revision_open(rev: &Revision, out: &mut String) {
-    let tag = revision_tag(rev.kind);
-    let id = revision_ids::token(rev.id);
-    out.push_str(&format!("<{tag} w:id=\"{id}\""));
-    if !rev.author.is_empty() {
-        out.push_str(" w:author=\"");
-        push_escaped_attr(&rev.author, out);
-        out.push('"');
-    }
-    if !rev.date.is_empty() {
-        out.push_str(" w:date=\"");
-        push_escaped_attr(&rev.date, out);
-        out.push('"');
-    }
-    out.push('>');
-}
-
 fn emit_revision_close(kind: RevisionKind, out: &mut String) {
-    let tag = revision_tag(kind);
+    let tag = change_tag::element(kind);
     out.push_str(&format!("</{tag}>"));
-}
-
-/// The wrapper element of a run-wrapping revision kind.
-fn revision_tag(kind: RevisionKind) -> &'static str {
-    match kind {
-        RevisionKind::Insert => "w:ins",
-        RevisionKind::Delete => "w:del",
-        /* Issue #247 — tracked moves. `<w:moveFrom>` content keeps
-        `<w:t>` (only `<w:del>` switches to `<w:delText>`). */
-        RevisionKind::MoveFrom => "w:moveFrom",
-        RevisionKind::MoveTo => "w:moveTo",
-        /* FormatChange should never reach the text-wrap path — callers
-        filter it. Defensive default to ins so a stray entry never
-        produces malformed XML. */
-        RevisionKind::FormatChange => "w:ins",
-    }
 }
 
 /// `<w:jc w:val="…"/>` token for an `Alignment`, in Word's own spelling
@@ -966,6 +983,27 @@ fn emit_ppr(
     source: Option<&[u8]>,
     out: &mut String,
 ) {
+    emit_ppr_in(
+        is_rtl(props),
+        props,
+        style_id,
+        list_item,
+        section_end,
+        source,
+        out,
+    );
+}
+
+/// [`emit_ppr`] of a paragraph that is right-to-left (`rtl`), whoever says so.
+fn emit_ppr_in(
+    rtl: bool,
+    props: &ParaProperties,
+    style_id: Option<&str>,
+    list_item: Option<engine::NumPr>,
+    section_end: Option<&engine::SectionProps>,
+    source: Option<&[u8]>,
+    out: &mut String,
+) {
     if *props == ParaProperties::default()
         && style_id.is_none()
         && list_item.is_none()
@@ -973,9 +1011,13 @@ fn emit_ppr(
     {
         return;
     }
-    let mut ch = ppr_children(props, style_id, list_item, section_end);
+    let mut ch = ppr_children_in(rtl, props, style_id, list_item, section_end);
     ch.adopt(source, crate::schema::ct_ppr::fold_ppr_child);
     ch.finish("w:pPr", out);
+}
+
+fn is_rtl(props: &ParaProperties) -> bool {
+    props.direction == Some(TextDirection::Rtl)
 }
 
 /// The children [`emit_ppr`] writes for this model state, each at its
@@ -983,6 +1025,19 @@ fn emit_ppr(
 /// #419 — also what [`ppr_splice`] compares, for the recorded and the
 /// live state, child by child.
 fn ppr_children(
+    props: &ParaProperties,
+    style_id: Option<&str>,
+    list_item: Option<engine::NumPr>,
+    section_end: Option<&engine::SectionProps>,
+) -> PrChildren {
+    ppr_children_in(is_rtl(props), props, style_id, list_item, section_end)
+}
+
+/// [`ppr_children`] for a paragraph that is right-to-left (`rtl`) without
+/// saying so itself: which side its `<w:start>` edge stands on follows the
+/// direction it has, not the `<w:bidi>` it writes (issue #431).
+fn ppr_children_in(
+    rtl: bool,
     props: &ParaProperties,
     style_id: Option<&str>,
     list_item: Option<engine::NumPr>,
@@ -1037,7 +1092,6 @@ fn ppr_children(
         /* Issue #352 — an edge the source spelled `<w:start>` / `<w:end>`
         keeps that spelling: the leading edge (left in LTR, right in RTL)
         is `start`, the trailing one `end`. */
-        let rtl = props.direction == Some(engine::TextDirection::Rtl);
         let sp = props.border_spelling;
         let (left_name, right_name) = match (rtl, sp.start, sp.end) {
             (false, start, end) => (
@@ -1076,11 +1130,10 @@ fn ppr_children(
     OOXML slot. Issue #419 — a modeled pattern (`w:val` + `w:color`)
     is written instead of `clear` / `auto`. */
     if props.shading.is_some() || props.shading_pattern.is_some() {
-        let hex = |c: Option<[u8; 4]>| {
-            c.map_or_else(
-                || "auto".to_string(),
-                |[r, g, b, _]| format!("{r:02X}{g:02X}{b:02X}"),
-            )
+        let hex = |c: Option<[u8; 4]>| match c {
+            /* No colour, or the one that says "none". */
+            None | Some([_, _, _, 0]) => "auto".to_string(),
+            Some([r, g, b, _]) => format!("{r:02X}{g:02X}{b:02X}"),
         };
         let (val, color) = props
             .shading_pattern
@@ -1297,57 +1350,13 @@ fn serialize_paragraph_body(para: &Paragraph, out: &mut String, hyperlink_rel_ma
     out.push('>');
     let body_from = out.len();
     let source_ppr = markup.and_then(|m| m.ppr.as_ref());
-    let inherited_bidi = direction_is_inherited(para);
-    let mut own = para.props.clone();
-    keep_own_values(&mut own, &para.direct_overrides);
-    if inherited_bidi {
-        own.direction = None;
-    }
-    let props = std::borrow::Cow::Owned::<ParaProperties>(own);
-    /* Issue #293 — the mark's rPr spells the modeled mark style. */
-    let props = match with_mark_style(&props, para.mark_style.as_deref()) {
-        Some(p) => std::borrow::Cow::Owned(p),
-        None => props,
-    };
-    /* Issues #262 / #303 — the paragraph-mark revisions re-enter the
-    mark's rPr, all of them, in order. */
-    let props = if para.mark_revisions.is_empty() {
-        props
-    } else {
-        std::borrow::Cow::Owned(with_mark_revisions(&props, &para.mark_revisions))
-    };
-    /* Issue #662 — an engine-made paragraph-property change is the
-    `<w:pPrChange>` (its last child). */
-    let props = match format_change::with_props_change(&props, para) {
-        Some(p) => std::borrow::Cow::Owned(p),
-        None => props,
-    };
-    /* Issue #419 — not current as a whole: the source element with only
-    the changed children replaced. */
-    let spliced = source_ppr
-        .filter(|sp| !source_ppr_is_current(sp, para))
-        .and_then(|sp| splice_source_ppr(sp, para, &props));
     match source_ppr {
         /* Verified passthrough: the model still holds exactly what these
         bytes produced, so they are the most faithful serialization (and
         the source never baked docDefaults / style spacing into a direct
         `<w:spacing>`). */
         Some(sp) if source_ppr_is_current(sp, para) => push_utf8(&sp.xml, out),
-        Some(_) if spliced.is_some() => out.push_str(spliced.as_deref().unwrap_or_default()),
-        /* Issues #556 / #560 — regenerated with nothing to splice into:
-        what the paragraph only inherits from its style cascade
-        (docDefaults, its style's chain, `Normal` for no style) stays on
-        `styles.xml`. */
-        sp => emit_ppr(
-            without_inherited(para, &props).as_ref().unwrap_or(&props),
-            para.style_id.as_deref(),
-            /* Issue #630 — the paragraph's OWN `<w:numPr>`: a list only
-            its style binds stays on `styles.xml`. */
-            para.direct_list_binding(),
-            para.section_end.as_deref(),
-            sp.map(|sp| sp.xml.as_slice()),
-            out,
-        ),
+        _ => emit_edited_ppr(para, source_ppr, out),
     }
     /* Issue #81 — paragraph-scoped `_Toc*` bookmarks wrap the content
     (issue #384: unless a verified source marker carries that end). */
@@ -1445,8 +1454,7 @@ fn toc_bookmark_carried(para: &Paragraph, name: &str, end: bool) -> bool {
 /// duration of one [`write_docx`] whose output carries the style table
 /// (`serialize_paragraph` has no document in hand — the
 /// [`WRITE_DEFAULT_GEOMETRY`] pattern). What a paragraph only inherits
-/// stays on `styles.xml` ([`direction_is_inherited`],
-/// [`without_inherited`]).
+/// stays on `styles.xml` ([`own_props`]).
 struct InheritedProps {
     /// A paragraph naming no (defined) style: the docDefaults folded with
     /// the default paragraph style (#556).
@@ -1532,67 +1540,48 @@ fn source_bytes_trusted() -> bool {
     WRITE_AGAINST_SOURCE.with(|c| c.get())
 }
 
-/// Issue #202 — `true` when a regenerated paragraph's `<w:bidi>` would
-/// only restate what its style cascade already gives it: no direct
-/// direction was set (`direct_overrides`) and the resolved one equals
-/// the cascade's. Such a paragraph must not gain a direct `<w:bidi/>` —
-/// the reread resolves the same direction from `styles.xml`, and a later
-/// style edit keeps driving it. Lossless by construction: omitted only
-/// when the value is exactly the inherited one.
-fn direction_is_inherited(para: &Paragraph) -> bool {
-    if para.props.direction.is_none() || para.direct_overrides.direction.is_some() {
-        return false;
-    }
-    WRITE_INHERITED_PROPS.with(|c| {
-        c.borrow()
-            .as_ref()
-            .is_some_and(|t| t.of(para.style_id.as_deref()).direction == para.props.direction)
-    })
-}
-
-/// Issues #556 / #560 — `props` (a paragraph's resolved properties, about
-/// to be written as a regenerated `<w:pPr>` with no source element to
-/// splice into: a paragraph the engine minted, pasted or rebuilt) without
-/// what it only INHERITS from its style cascade — the #431 "inherited, so
-/// omit" rule for every link of it: `<w:docDefaults>`, the applied
-/// paragraph style's chain (the default one, `Normal`, for a paragraph
-/// naming no style or an undefined one). The engine formats a new
-/// paragraph through the cascade (`StyleCascade::new_paragraph`), so its
-/// `props` hold those values; writing them as direct formatting would pin
-/// them against a later style edit (in Word or here) and grow every new
-/// paragraph's `<w:pPr>` — the regenerated element instead spells only
-/// what the paragraph sets itself, as Word does. Lossless by
-/// construction: a field is left out only when the live value is exactly
-/// the cascade's and the paragraph did not set it directly
-/// (`direct_overrides`) — the re-read resolves the same value from
-/// `styles.xml`. Borders and shading go as a whole (a paragraph mixing
-/// direct edges with the style's keeps them all); the direction rides
-/// [`direction_is_inherited`]; the read-only fields are cleared by the
-/// caller. The list binding needs no step here: `emit_ppr` is given the
-/// paragraph's OWN `<w:numPr>` (`Paragraph::direct_list_binding`, issue
-/// #630), so a list only its style binds stays on `styles.xml`. A splice
-/// needs it on both of its sides ([`splice_source_ppr`]). `None` when
-/// nothing changes — inside [`write_docx`] only, whose output carries the
-/// style table.
-fn without_inherited(para: &Paragraph, props: &ParaProperties) -> Option<ParaProperties> {
+/// Issues #217 / #431 / #556 / #560 / #202 — what a paragraph of `style_id`
+/// says itself of the properties it shows: `props` (resolved) without what
+/// it only INHERITS from its style cascade (`<w:docDefaults>`, the applied
+/// paragraph style's chain; the default one, `Normal`, for a paragraph naming
+/// no style or an undefined one). Writing an inherited value as direct
+/// formatting would pin it against a later style edit, in Word or here.
+///
+/// A value stays out only when it is exactly the inherited one and the
+/// paragraph does not say it (`direct`, its `direct_overrides`), so the
+/// re-read resolves the same values from `styles.xml`. The gaps, the indents,
+/// the tab stops and the borders cascade one by one and are left out one by
+/// one.
+///
+/// The list binding needs no step here: the callers write the paragraph's OWN
+/// `<w:numPr>` (`Paragraph::direct_list_binding`, issue #630). Outside a save
+/// that carries the style table everything stays, but for the read-only
+/// fields, whose elements ride the grab bag.
+fn own_props(
+    props: &ParaProperties,
+    direct: Option<&ParaProperties>,
+    style_id: Option<&str>,
+) -> ParaProperties {
+    let rtl = is_rtl(props);
+    let mut p = props.clone();
+    keep_own_values(&mut p, direct.unwrap_or(&ParaProperties::default()));
     WRITE_INHERITED_PROPS.with(|c| {
         let table = c.borrow();
-        let inherited = table.as_ref()?.of(para.style_id.as_deref());
-        let own = own_props(props, &para.direct_overrides, inherited);
-        (own != *props).then_some(own)
-    })
+        if let (Some(table), Some(direct)) = (table.as_ref(), direct) {
+            leave_inherited(&mut p, direct, table.of(style_id), rtl);
+        }
+    });
+    p
 }
 
-/// `shown` without the values that are the styles' (`inherited`) and that the
-/// paragraph does not say itself (`direct`).
-fn own_props(
-    shown: &ParaProperties,
+/// Clear (to "not written") every value of `p` (right-to-left when `rtl`) that
+/// is exactly the `inherited` one and that `direct` does not name.
+fn leave_inherited(
+    p: &mut ParaProperties,
     direct: &ParaProperties,
     inherited: &ParaProperties,
-) -> ParaProperties {
-    let mut p = shown.clone();
-    /* Clear `$field` (to "not written") when `p` holds exactly the
-    cascade's value and nothing direct set it. */
+    rtl: bool,
+) {
     macro_rules! omit {
         ($($field:ident),+ ; $direct_unset:expr) => {
             if ($(&p.$field,)+) == ($(&inherited.$field,)+) && $direct_unset {
@@ -1600,26 +1589,26 @@ fn own_props(
             }
         };
     }
-    /* Exhaustive: a new `ParaProperties` field does not compile here
-    until it is classified. */
+    /* Exhaustive: a new `ParaProperties` field does not compile here until it
+    is classified. */
     let ParaProperties {
-        alignment: _,
-        indent: _,
+        alignment,
+        indent,
         spacing: _,
         spacing_zero: _,
-        auto_spacing: _,
-        line_height: _,
-        keep_next: _,
-        keep_lines: _,
-        page_break_before: _,
-        tab_stops: _,
-        shading: _,
-        shading_pattern: _,
+        auto_spacing,
+        line_height,
+        keep_next,
+        keep_lines,
+        page_break_before,
+        shading,
+        shading_pattern,
+        direction,
+        tab_stops,
+        // `leave_inherited_borders`.
         borders: _,
         border_spelling: _,
-        // `direction_is_inherited` (issue #202).
-        direction: _,
-        // `emit_ppr` writes `Paragraph::direct_list_binding` (#630).
+        // `Paragraph::direct_list_binding` is written (#630).
         list_item: _,
         // Direct only: style definitions carry no bag (issue #84).
         grab_bag: _,
@@ -1632,14 +1621,12 @@ fn own_props(
         contextual_spacing: _,
         suppress_auto_hyphens: _,
         suppress_line_numbers: _,
-    } = shown;
-    omit!(alignment; direct.alignment.is_none());
+    } = direct;
+    omit!(alignment; alignment.is_none());
     /* Issue #819 — each part of the indent on its own. */
-    p.indent = p
-        .indent
-        .without_inherited(&inherited.indent, &direct.indent);
-    /* Issue #623 — `<w:spacing>` cascades per attribute, so each gap
-    is left out on its own. */
+    p.indent = p.indent.without_inherited(&inherited.indent, indent);
+    /* Issue #623 — `<w:spacing>` cascades per attribute, so each gap is left
+    out on its own. */
     if !direct.names_space_before() && p.spacing.before_twips == inherited.spacing.before_twips {
         p.spacing.before_twips = 0;
         p.spacing_zero.before = false;
@@ -1649,22 +1636,60 @@ fn own_props(
         p.spacing_zero.after = false;
     }
     /* Issue #818 — the automatic gaps likewise, each on its own. */
-    if direct.auto_spacing.before.is_none()
-        && p.auto_spacing.before == inherited.auto_spacing.before
-    {
+    if auto_spacing.before.is_none() && p.auto_spacing.before == inherited.auto_spacing.before {
         p.auto_spacing.before = None;
     }
-    if direct.auto_spacing.after.is_none() && p.auto_spacing.after == inherited.auto_spacing.after {
+    if auto_spacing.after.is_none() && p.auto_spacing.after == inherited.auto_spacing.after {
         p.auto_spacing.after = None;
     }
-    omit!(line_height; direct.line_height.is_none());
-    omit!(keep_next; direct.keep_next.is_none());
-    omit!(keep_lines; direct.keep_lines.is_none());
-    omit!(page_break_before; direct.page_break_before.is_none());
-    p.tab_stops = own_tab_stops(&p.tab_stops, &direct.tab_stops, &inherited.tab_stops);
-    omit!(shading, shading_pattern; direct.shading.is_none() && direct.shading_pattern.is_none());
-    omit!(borders, border_spelling; direct.borders.is_none());
-    p
+    omit!(line_height; line_height.is_none());
+    omit!(keep_next; keep_next.is_none());
+    omit!(keep_lines; keep_lines.is_none());
+    omit!(page_break_before; page_break_before.is_none());
+    omit!(shading, shading_pattern; shading.is_none() && shading_pattern.is_none());
+    omit!(direction; direction.is_none());
+    p.tab_stops = own_tab_stops(&p.tab_stops, tab_stops, &inherited.tab_stops);
+    p.leave_inherited_borders(direct, inherited, rtl);
+}
+
+/// The `<w:pPr>` of a paragraph that is not as it was read: what it says
+/// itself ([`own_props`]), in its source element with only the changed
+/// children replaced (issue #419), or, with no source to splice into, alone.
+fn emit_edited_ppr(para: &Paragraph, source: Option<&SourcePPr>, out: &mut String) {
+    /* A snapshot from before issue #841 does not know what its source said:
+    both sides of the splice stay resolved. */
+    let direct =
+        Some(&para.direct_overrides).filter(|_| source.is_none_or(|sp| sp.direct.is_some()));
+    let mut props = own_props(&para.props, direct, para.style_id.as_deref());
+    /* Issue #293 — the mark's rPr spells the modeled mark style. */
+    if let Some(p) = with_mark_style(&props, para.mark_style.as_deref()) {
+        props = p;
+    }
+    /* Issues #262 / #303 — the paragraph-mark revisions re-enter the
+    mark's rPr, all of them, in order. */
+    let tags = ChangeTags::of(para);
+    if !para.mark_revisions.is_empty() {
+        props = with_mark_revisions(&props, &para.mark_revisions, &tags);
+    }
+    /* Issue #662 — an engine-made paragraph-property change is the
+    `<w:pPrChange>` (its last child). */
+    if let Some(p) = format_change::with_props_change(&props, para) {
+        props = p;
+    }
+    match source.and_then(|sp| splice_source_ppr(sp, para, &props, &tags)) {
+        Some(xml) => out.push_str(&xml),
+        None => emit_ppr_in(
+            is_rtl(&para.props),
+            &props,
+            para.style_id.as_deref(),
+            /* Issue #630 — the paragraph's OWN `<w:numPr>`: a list only
+            its style binds stays on `styles.xml`. */
+            para.direct_list_binding(),
+            para.section_end.as_deref(),
+            source.map(|sp| sp.xml.as_slice()),
+            out,
+        ),
+    }
 }
 
 /// Issue #1073 — the tab stops a paragraph that shows `shown` has to spell
@@ -1728,9 +1753,9 @@ fn source_ppr_is_current(sp: &SourcePPr, para: &Paragraph) -> bool {
         (a split's left half inherits it): never replayed whole. */
         && !sp.xml.windows(9).any(|w| w == b"<w:sectPr")
         && sp.props == para.props
-        /* Issue #1214 — a value given back to a style that says the same
-        shows nothing, and leaves the bytes all the same. */
-        && (sp.direct.as_deref()).is_none_or(|said| *said == para.direct_overrides)
+        /* Issue #217 — a value the paragraph now says itself is written,
+        also one that its style gives. */
+        && sp.direct.as_deref().is_none_or(|d| *d == para.direct_overrides)
         && sp.style_id == para.style_id
         /* Issue #630 — the bytes spell the paragraph's own binding. */
         && sp.list_item == para.direct_list_binding()
@@ -1742,57 +1767,39 @@ fn source_ppr_is_current(sp: &SourcePPr, para: &Paragraph) -> bool {
 }
 
 /// Issue #419 — `sp` (the paragraph's recorded `<w:pPr>`) with only the
-/// children whose meaning changed re-emitted from `live` (the props
-/// [`serialize_paragraph_body`] writes: mark style and revisions folded
-/// in, read-only fields cleared): see [`ppr_splice`]. The recorded side
-/// goes through the same transformations, so an unchanged child compares
-/// equal. Only inside [`write_docx`] ([`source_bytes_trusted`]); `None`
+/// children whose meaning changed re-emitted from `live` (what
+/// [`emit_edited_ppr`] writes: the paragraph's own properties, mark style and
+/// revisions folded in): see [`ppr_splice`]. The recorded side goes through
+/// the same transformations, so an unchanged child compares equal. Only inside [`write_docx`] ([`source_bytes_trusted`]); `None`
 /// when the source bytes cannot be split.
-fn splice_source_ppr(sp: &SourcePPr, para: &Paragraph, live: &ParaProperties) -> Option<String> {
+fn splice_source_ppr(
+    sp: &SourcePPr,
+    para: &Paragraph,
+    live: &ParaProperties,
+    tags: &ChangeTags,
+) -> Option<String> {
     if !source_bytes_trusted() {
         return None;
     }
-    let mut rec = sp.props.clone();
-    let mut live = Cow::Borrowed(live);
-    /* Both sides with what the paragraph says itself; the recorded one is
-    cascaded through the styles of now (issue #841). A child that changes
-    never takes the style's part along (#1073), and a value the paragraph
-    gave up leaves the source too: written as the style's it would hold off
-    the next change of the style (#1214). `direct` is missing in an old
-    snapshot only. */
-    let said = sp.direct.as_deref().unwrap_or(&para.direct_overrides);
-    WRITE_INHERITED_PROPS.with(|c| {
-        let table = c.borrow();
-        let Some(inherited) = table.as_ref().map(|t| t.of(para.style_id.as_deref())) else {
-            return;
-        };
-        rec = own_props(&rec, said, inherited);
-        live = Cow::Owned(own_props(&live, &para.direct_overrides, inherited));
-    });
-    let live_children = ppr_children(
-        &live,
+    /* Both sides stand on the paragraph's style of today (issue #841). */
+    let mut rec = own_props(&sp.props, sp.direct.as_deref(), para.style_id.as_deref());
+    if !sp.mark_revisions.is_empty() {
+        rec = with_mark_revisions(&rec, &sp.mark_revisions, tags);
+    }
+    let live_children = ppr_children_in(
+        is_rtl(&para.props),
+        live,
         para.style_id.as_deref(),
         para.direct_list_binding(),
         para.section_end.as_deref(),
     );
-    keep_own_values(
-        &mut rec,
-        sp.direct.as_deref().unwrap_or(&Default::default()),
+    let rec_children = ppr_children_in(
+        is_rtl(&sp.props),
+        &rec,
+        sp.style_id.as_deref(),
+        sp.list_item,
+        None,
     );
-    /* The live direction was dropped as inherited from the style
-    (issue #202): the same value recorded is inherited too, unless the
-    source says it itself. */
-    if live.direction.is_none()
-        && para.props.direction.is_some()
-        && sp.props.direction == para.props.direction
-        && said.direction.is_none()
-    {
-        rec.direction = None;
-    }
-    if !sp.mark_revisions.is_empty() {
-        rec = with_mark_revisions(&rec, &sp.mark_revisions);
-    }
-    let rec_children = ppr_children(&rec, sp.style_id.as_deref(), sp.list_item, None);
     ppr_splice::splice_ppr(&sp.xml, &rec_children.items, &live_children.items)
 }
 
@@ -1874,7 +1881,11 @@ fn with_mark_style(props: &ParaProperties, mark: Option<&SpanStyle>) -> Option<P
 /// or recorded as the mark `<w:rPrChange>`) goes LAST: CT_ParaRPr closes
 /// with it. A fragment that still spells one (a snapshot from before the
 /// reader lifted it) keeps its own.
-fn with_mark_revisions(props: &ParaProperties, revs: &[Revision]) -> ParaProperties {
+fn with_mark_revisions(
+    props: &ParaProperties,
+    revs: &[Revision],
+    tags: &ChangeTags,
+) -> ParaProperties {
     let rank = |k: RevisionKind| match k {
         RevisionKind::Insert | RevisionKind::FormatChange => 0,
         RevisionKind::Delete => 1,
@@ -1888,14 +1899,8 @@ fn with_mark_revisions(props: &ParaProperties, revs: &[Revision]) -> ParaPropert
     engine::sort::by_key(&mut ordered, |r| rank(r.kind));
     let mut head = String::new();
     for rev in ordered {
-        let mut one = String::new();
-        /* Issue #295 — a mark revision without a source id gets a fresh,
-        package-unique id (it used to be written as `w:id="0"`). */
-        emit_revision_open(rev, &mut one);
-        /* `<w:ins …>` → `<w:ins …/>`: the mark element is empty. */
-        one.pop();
-        one.push_str("/>");
-        head.push_str(&one);
+        head.push_str(&tags.start(rev));
+        head.push_str("/>");
     }
     let mut p = props.clone();
     let bag = p.grab_bag.get_or_insert_with(Default::default);
@@ -1924,7 +1929,7 @@ fn with_mark_revisions(props: &ParaProperties, revs: &[Revision]) -> ParaPropert
                     prev.grab_bag = Some(Box::new(engine::GrabBag { fragments: kept }));
                 }
             }
-            format_change::rpr_change_xml(&rev)
+            format_change::rpr_change_xml(&rev, &tags.start(&rev))
         }
         _ => String::new(),
     };
@@ -2011,6 +2016,7 @@ fn bookmark_id(name: &str) -> u32 {
 /// stack-LIFO order.
 fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_rel_map: &LinkIds) {
     let len = para.text.len();
+    let tags = ChangeTags::of(para);
 
     /* Cut-point set: paragraph bounds, every span edge, every inline
     object anchor + its 3-byte trailing edge, every revision boundary.
@@ -2100,24 +2106,50 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
     the file, never the bare character, which Word would draw as a
     "missing-glyph" box. Issue #871 — a break the source spelled with more
     than its kind (`w:clear`) keeps its own element. */
-    let source_breaks: std::collections::HashMap<usize, &[u8]> = markup
+    let source_elements: std::collections::HashMap<usize, &[u8]> = markup
         .map_or(&[][..], |m| m.markers.as_slice())
         .iter()
         .filter(|mk| mk.role == engine::MarkerRole::Break)
         .map(|mk| (mk.at as usize, mk.xml.as_slice()))
         .collect();
     let break_element = |at: usize, kind: BreakKind| -> &str {
-        source_breaks
+        source_elements
             .get(&at)
             .filter(|xml| kind.is_spelled_by(xml))
             .and_then(|xml| std::str::from_utf8(xml).ok())
             .unwrap_or(kind.element())
     };
-    /* Issue #335 — the soft / non-breaking hyphen characters ride the same
+    /* Issue #335 — a tab and the soft / non-breaking hyphens ride the same
     mechanic: each is its own leaf (`<w:softHyphen/>` /
     `<w:noBreakHyphen/>`), never the raw character inside a `<w:t>` —
     except inside a source run that spelled them literally
-    ([`SourceRun::literal_hyphens`]), which keeps its spelling. */
+    ([`SourceRun::literal_hyphens`]), which keeps its spelling, element by
+    element where it has both (issue #458). */
+    let own_element = |at: usize, leaf: &str| -> Option<&str> {
+        let name = leaf.strip_suffix("/>")?;
+        let xml = std::str::from_utf8(source_elements.get(&at)?).ok()?;
+        let rest = xml.strip_prefix(name)?;
+        (rest.ends_with("/>") && !rest.contains('<')).then_some(xml)
+    };
+    /* Issue #450 — what the source runs hold behind their text: where a
+    further `<w:t>` of a run begins, with its attributes, and the children
+    the model does not read. */
+    let mut text_starts: BTreeMap<usize, &str> = BTreeMap::new();
+    let mut run_content: BTreeMap<usize, Vec<&[u8]>> = BTreeMap::new();
+    for mk in markup.map_or(&[][..], |m| m.markers.as_slice()) {
+        let at = mk.at as usize;
+        if mk.role != engine::MarkerRole::Inside || !para.text.is_char_boundary(at) {
+            continue;
+        }
+        cuts.insert(at);
+        match TextSpelling::attrs_of(&mk.xml).filter(|_| mk.starts_text()) {
+            Some(attrs) => {
+                text_starts.insert(at, attrs);
+            }
+            None if links::lost_row_in(&mk.xml) => {}
+            None => run_content.entry(at).or_default().push(&mk.xml),
+        }
+    }
     let mut leaf_at: std::collections::HashMap<usize, &str> = std::collections::HashMap::new();
     let mut bidi_ctrl_at: std::collections::HashSet<usize> = std::collections::HashSet::new();
     for (idx, ch) in para.text.char_indices() {
@@ -2126,10 +2158,13 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
             cuts.insert(idx);
             cuts.insert(idx + ch.len_utf8());
         }
-        if let Some(leaf) = run_leaf_element(ch)
-            && !(engine::run_content::is_hyphen_character(ch)
-                && run_source(idx).is_some_and(|s| s.run.literal_hyphens))
-        {
+        let literal = || {
+            engine::run_content::is_hyphen_character(ch)
+                && run_source(idx).is_some_and(|s| s.run.literal_hyphens)
+        };
+        let leaf = run_leaf_element(ch)
+            .and_then(|leaf| own_element(idx, leaf).or_else(|| (!literal()).then_some(leaf)));
+        if let Some(leaf) = leaf {
             leaf_at.insert(idx, leaf);
             cuts.insert(idx);
             cuts.insert(idx + ch.len_utf8());
@@ -2222,6 +2257,7 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
         format_change::with_format_change(style, para, off)
     };
 
+    let mut sides = wrapper_sides::Sides::default();
     let mut rev_stack: Vec<&Revision> = Vec::new();
     let mut field_stack: Vec<&Field> = Vec::new();
     /* Issue #246 — per open field, the source closing bytes chosen when
@@ -2264,7 +2300,8 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
         fldChar run emits before the surrounding `</w:ins>` close. */
         while let Some(top) = field_stack.last() {
             if (top.end as usize) <= lo {
-                close_field(field_close.pop().flatten(), bounds.close());
+                let piece = bounds.close(top.start, top.end);
+                close_field(field_close.pop().flatten(), piece);
                 field_stack.pop();
             } else {
                 break;
@@ -2274,7 +2311,7 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
         emits inner closes first, preserving well-formed nesting. */
         while let Some(top) = rev_stack.last() {
             if (top.end as usize) <= lo {
-                emit_revision_close(top.kind, bounds.close());
+                emit_revision_close(top.kind, bounds.close(top.start, top.end));
                 rev_stack.pop();
             } else {
                 break;
@@ -2285,7 +2322,7 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
         close above. */
         while let Some(top) = hyperlink_stack.last() {
             if (top.end as usize) <= lo {
-                bounds.close().push_str("</w:hyperlink>");
+                bounds.close(top.start, top.end).push_str("</w:hyperlink>");
                 hyperlink_stack.pop();
             } else {
                 break;
@@ -2317,7 +2354,7 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
             {
                 let mut piece = String::new();
                 if open_hyperlink(h, hyperlink_rel_map, &mut piece) {
-                    bounds.opens.push(piece);
+                    bounds.open(h.start, h.end).push_str(&piece);
                     hyperlink_stack.push(h);
                 }
             }
@@ -2333,7 +2370,9 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
                     .iter()
                     .any(|x| std::ptr::eq(*x as *const _, *r as *const _))
             {
-                emit_revision_open(r, bounds.open());
+                let tag = bounds.open(r.start, r.end);
+                tag.push_str(&tags.start(r));
+                tag.push('>');
                 rev_stack.push(r);
             }
         }
@@ -2349,7 +2388,8 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
                     .iter()
                     .any(|x| std::ptr::eq(*x as *const _, *f as *const _))
             {
-                field_close.push(open_field(f, para, in_del, bounds.open()));
+                let piece = bounds.open(f.start, f.end);
+                field_close.push(open_field(f, para, in_del, piece));
                 field_stack.push(f);
             }
         }
@@ -2371,6 +2411,7 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
             &bounds,
             &synth[synth_from..synth_cursor],
             &markers[marker_from..marker_cursor],
+            &mut sides,
             &push_synth,
             &push_marker,
             out,
@@ -2402,13 +2443,11 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
             let style = style_at(lo);
             let key = (src.run as *const SourceRun, style, in_del);
             let continues = window.is_empty() && open_run.as_ref() == Some(&key);
+            /* Issue #384 — the source whitespace between the run's content
+            children. */
+            let inner_pad = src.run.pad.as_ref().map_or(&[][..], |p| &p.inner);
             if continues {
-                /* Issue #384 — the source whitespace between the run's
-                content children. */
-                push_utf8(
-                    src.run.pad.as_ref().map_or(&[], |p| p.inner.as_slice()),
-                    sink,
-                );
+                push_utf8(inner_pad, sink);
             } else {
                 close_open_run(&mut open_run, open_run_pad, sink);
                 sink.push_str(&window);
@@ -2421,7 +2460,16 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
             } else if let Some(leaf) = &object_leaf {
                 sink.push_str(leaf);
             } else {
-                push_text_element(&para.text[lo..hi], in_del, Some(src.run), sink);
+                let begun = text_starts.range(..=lo).next_back();
+                let own = begun
+                    .filter(|(at, _)| **at > src.run.start as usize)
+                    .map(|(_, attrs)| *attrs);
+                let spelling = TextSpelling::of(src.run, own);
+                push_text_element(&para.text[lo..hi], in_del, spelling, sink);
+            }
+            for xml in run_content.get(&hi).into_iter().flatten() {
+                push_utf8(inner_pad, sink);
+                push_utf8(xml, sink);
             }
             continue;
         } else if let Some(leaf) = leaf_at.get(&lo) {
@@ -2445,14 +2493,15 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
     revision closes (field wrappers nest inside revision wrappers), and
     hyperlinks — the outermost wrapper — drain last. */
     let mut bounds = Boundaries::default();
-    while field_stack.pop().is_some() {
-        close_field(field_close.pop().flatten(), bounds.close());
+    while let Some(top) = field_stack.pop() {
+        let piece = bounds.close(top.start, top.end);
+        close_field(field_close.pop().flatten(), piece);
     }
     while let Some(top) = rev_stack.pop() {
-        emit_revision_close(top.kind, bounds.close());
+        emit_revision_close(top.kind, bounds.close(top.start, top.end));
     }
-    while hyperlink_stack.pop().is_some() {
-        bounds.close().push_str("</w:hyperlink>");
+    while let Some(top) = hyperlink_stack.pop() {
+        bounds.close(top.start, top.end).push_str("</w:hyperlink>");
     }
     bounds.span_events(&span_events[span_cursor.min(span_events.len())..]);
     /* Markers at the paragraph end (a trailing `_GoBack` bookmark, the
@@ -2462,6 +2511,7 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
         &bounds,
         &synth[synth_cursor.min(synth.len())..],
         &markers[marker_cursor.min(markers.len())..],
+        &mut sides,
         &push_synth,
         &push_marker,
         out,
@@ -2475,21 +2525,36 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
 /// starts — outermost first), each one piece.
 #[derive(Default)]
 struct Boundaries {
-    closes: Vec<String>,
-    opens: Vec<String>,
+    closes: Vec<Piece>,
+    opens: Vec<Piece>,
+}
+
+/// One end or start of a wrapper the writer makes.
+#[derive(Default)]
+struct Piece {
+    xml: String,
+    /// The text the wrapper covers; `None` for one end of a field over
+    /// several paragraphs.
+    covers: Option<(usize, usize)>,
 }
 
 impl Boundaries {
-    /// A fresh end piece to write into.
-    fn close(&mut self) -> &mut String {
-        self.closes.push(String::new());
-        self.closes.last_mut().expect("just pushed")
+    /// A fresh end piece of the wrapper around `[start, end)` to write into.
+    fn close(&mut self, start: u32, end: u32) -> &mut String {
+        Self::piece(&mut self.closes, start, end)
     }
 
-    /// A fresh start piece to write into.
-    fn open(&mut self) -> &mut String {
-        self.opens.push(String::new());
-        self.opens.last_mut().expect("just pushed")
+    /// A fresh start piece of the wrapper around `[start, end)`.
+    fn open(&mut self, start: u32, end: u32) -> &mut String {
+        Self::piece(&mut self.opens, start, end)
+    }
+
+    fn piece(of: &mut Vec<Piece>, start: u32, end: u32) -> &mut String {
+        of.push(Piece {
+            covers: Some((start as usize, end as usize)),
+            ..Piece::default()
+        });
+        &mut of.last_mut().expect("just pushed").xml
     }
 
     /// Issue #81 — the multi-paragraph field events due here: tails are
@@ -2499,17 +2564,19 @@ impl Boundaries {
     fn span_events(&mut self, due: &[(usize, u8, &Field)]) {
         let is_head = |f: &Field| f.span == Some(engine::FieldSpan::Head);
         if !due.is_empty() && due.iter().all(|(_, _, f)| is_head(f)) {
-            let mut heads: Vec<String> = Vec::with_capacity(due.len() + self.opens.len());
+            let mut heads: Vec<Piece> = Vec::with_capacity(due.len() + self.opens.len());
             for (_, _, f) in due {
-                let mut piece = String::new();
-                emit_span_event(f, &mut piece);
+                let mut piece = Piece::default();
+                emit_span_event(f, &mut piece.xml);
                 heads.push(piece);
             }
             heads.append(&mut self.opens);
             self.opens = heads;
         } else {
             for (_, _, f) in due {
-                emit_span_event(f, self.close());
+                let mut piece = Piece::default();
+                emit_span_event(f, &mut piece.xml);
+                self.closes.push(piece);
             }
         }
     }
@@ -2520,37 +2587,34 @@ impl Boundaries {
 /// marker after `opens_before` starts when that is non-zero, else before
 /// the last `closes_after` ends (each clamped to what is there); the
 /// synthesized endpoints, and every marker at the default slot, between
-/// the ends and the starts — always a legal run-level position.
+/// the ends and the starts — always a legal run-level position. The ends of
+/// a source wrapper keep to their side of every boundary
+/// ([`wrapper_sides`]).
 fn emit_boundaries(
     bounds: &Boundaries,
     synth: &[comment_anchors::TreeAnchor],
     markers: &[OutMarker<'_>],
+    sides: &mut wrapper_sides::Sides,
     push_synth: &impl Fn(&comment_anchors::TreeAnchor, &mut String),
     push_marker: &impl Fn(&OutMarker<'_>, &mut String),
     out: &mut String,
 ) {
     let n_c = bounds.closes.len();
     let total = n_c + bounds.opens.len();
-    let slot = |m: &OutMarker<'_>| {
-        if m.opens_before > 0 {
-            n_c + (m.opens_before as usize).min(bounds.opens.len())
-        } else {
-            n_c - (m.closes_after as usize).min(n_c)
-        }
-    };
+    let places = wrapper_sides::places(bounds, markers, sides);
     for i in 0..=total {
         if i == n_c {
             for a in synth {
                 push_synth(a, out);
             }
         }
-        for m in markers.iter().filter(|m| slot(m) == i) {
+        for (m, _) in markers.iter().zip(&places).filter(|(_, at)| **at == i) {
             push_marker(m, out);
         }
         if i < n_c {
-            out.push_str(&bounds.closes[i]);
+            out.push_str(&bounds.closes[i].xml);
         } else if i < total {
-            out.push_str(&bounds.opens[i - n_c]);
+            out.push_str(&bounds.opens[i - n_c].xml);
         }
     }
 }
@@ -2561,7 +2625,13 @@ fn emit_boundaries(
 /// writes one that covers a link and the text around it as one wrapper per
 /// side; uncut, a change that ended or began inside a link closed its wrapper
 /// on the wrong side of `</w:hyperlink>` and the part was not well-formed.
+/// One that ends or begins inside a wrapper of the source, a content control
+/// say, is cut where it leaves that (issue #272): the control stays around
+/// its own text.
 fn wrapping_revisions(para: &Paragraph) -> Vec<Revision> {
+    if !para.revisions.iter().any(|r| r.kind.wraps_text()) {
+        return Vec::new();
+    }
     let mut edges: Vec<u32> = para
         .hyperlinks
         .iter()
@@ -2570,10 +2640,17 @@ fn wrapping_revisions(para: &Paragraph) -> Vec<Revision> {
         .collect();
     edges.sort_unstable();
     edges.dedup();
+    let crossed = wrapper_sides::Crossed::of(para);
     let mut out = Vec::new();
     for r in para.revisions.iter().filter(|r| r.kind.wraps_text()) {
         let mut start = r.start;
-        for &edge in edges.iter().filter(|e| r.start < **e && **e < r.end) {
+        let from = edges.partition_point(|&e| e <= r.start);
+        let to = edges.partition_point(|&e| e < r.end).max(from);
+        let mut cuts = edges[from..to].to_vec();
+        crossed.by(r.start, r.end, &mut cuts);
+        cuts.sort_unstable();
+        cuts.dedup();
+        for edge in cuts {
             out.push(Revision {
                 start,
                 end: edge,
@@ -2618,7 +2695,7 @@ struct PlacedMarker<'a> {
     kind: PlacedKind,
     /// Issue #243 — set on a comment-anchor marker.
     comment: Option<engine::CommentAnchor>,
-    /// Issue #384 — `(closes_after, opens_before)` of a plain marker.
+    /// Issue #384 — `(closes_after, opens_before)`.
     slot: (u8, u8),
 }
 
@@ -2633,16 +2710,56 @@ struct OutMarker<'a> {
     /// `at` ([`engine::SourceMarker::closes_after`] / `opens_before`).
     closes_after: u8,
     opens_before: u8,
+    /// Set on the two ends of a source wrapper.
+    pair: Option<PairEnd>,
 }
 
-impl<'a> From<PlacedMarker<'a>> for OutMarker<'a> {
-    fn from(p: PlacedMarker<'a>) -> Self {
+/// A source wrapper around `[start, end)` whose two ends were paired.
+#[derive(Clone, Copy)]
+struct Pair {
+    /// The id its marks have in the source markup.
+    id: u32,
+    start: usize,
+    end: usize,
+    /// Issue #450 — a phonetic guide, in which no link may stand.
+    guide: bool,
+}
+
+/// One end of source wrapper number `pair`.
+#[derive(Clone, Copy)]
+struct PairEnd {
+    pair: usize,
+    start: usize,
+    end: usize,
+    guide: bool,
+    opens: bool,
+}
+
+impl<'a> OutMarker<'a> {
+    fn new(p: PlacedMarker<'a>, pairs: &[Pair]) -> Self {
+        let end_of = |pair: usize, opens| {
+            let Pair {
+                start, end, guide, ..
+            } = pairs[pair];
+            Some(PairEnd {
+                pair,
+                start,
+                end,
+                guide,
+                opens,
+            })
+        };
         OutMarker {
             at: p.at,
             xml: p.xml,
             comment: p.comment,
             closes_after: p.slot.0,
             opens_before: p.slot.1,
+            pair: match p.kind {
+                PlacedKind::Plain => None,
+                PlacedKind::Open(i) => end_of(i, true),
+                PlacedKind::Close(i) => end_of(i, false),
+            },
         }
     }
 }
@@ -2664,29 +2781,27 @@ struct MarkIn<'a> {
     xml: &'a [u8],
     role: MarkInRole<'a>,
     comment: Option<engine::CommentAnchor>,
+    /// Issue #384 — `(closes_after, opens_before)` among the wrapper
+    /// boundaries at the marker's offset (`(0, 0)` when stale).
+    slot: (u8, u8),
 }
 
 enum MarkInRole<'a> {
-    /// Issue #384 — `slot` = `(closes_after, opens_before)` among the
-    /// wrapper boundaries at the marker's offset (`(0, 0)` when stale).
-    Plain {
-        slot: (u8, u8),
-    },
-    Open {
-        id: u32,
-        close_xml: &'a [u8],
-    },
-    Close {
-        id: u32,
-    },
+    Plain,
+    Open { id: u32, close_xml: &'a [u8] },
+    Close { id: u32 },
 }
 
 /// Issue #357 — the wrapper markers the bidi controls of `text` stand for
 /// (`engine::run_content`): each LRE / RLE / LRO / RLO opens a
-/// `<w:dir>` / `<w:bdo>` at its offset, each U+202C closes the innermost
-/// open one. Ids count down from `u32::MAX` (source content-control ids
-/// are byte offsets of a part, far below). An unmatched pop is dropped and
-/// an unclosed opener closes at the paragraph end (the pairing does it).
+/// `<w:dir>` / `<w:bdo>`, each U+202C closes the innermost open one. A
+/// wrapper stands between its two characters, so the text itself says what
+/// is around what: a hyperlink, a field or a tracked change that covers the
+/// opening character is around the wrapper, one that begins behind it is
+/// inside (issue #458). Ids count down from `u32::MAX` (source
+/// content-control ids are byte offsets of a part, far below). An unmatched
+/// pop is dropped and an unclosed opener closes at the paragraph end (the
+/// pairing does it).
 fn bidi_wrapper_markers(text: &str) -> Vec<MarkIn<'static>> {
     use engine::run_content::{BidiWrapper, POP_DIRECTIONAL};
     let mut out = Vec::new();
@@ -2701,13 +2816,14 @@ fn bidi_wrapper_markers(text: &str) -> Vec<MarkIn<'static>> {
                 BidiWrapper::Bdo { rtl: false } => (b"<w:bdo w:val=\"ltr\">", b"</w:bdo>"),
             };
             out.push(MarkIn {
-                at,
+                at: at + ch.len_utf8(),
                 xml,
                 role: MarkInRole::Open {
                     id: next_id,
                     close_xml,
                 },
                 comment: None,
+                slot: (0, 0),
             });
             open.push(next_id);
             next_id -= 1;
@@ -2726,6 +2842,7 @@ fn bidi_wrapper_markers(text: &str) -> Vec<MarkIn<'static>> {
                 xml: close_xml,
                 role: MarkInRole::Close { id },
                 comment: None,
+                slot: (0, 0),
             });
         }
     }
@@ -2733,11 +2850,10 @@ fn bidi_wrapper_markers(text: &str) -> Vec<MarkIn<'static>> {
 }
 
 /// `true` when the wrapper range `w` and the content control `[s, e)`
-/// nest as the writer emits them at shared offsets (markers between the
-/// closes and the opens of the regenerated wrappers): disjoint, the
-/// wrapper inside the control, or the wrapper strictly around it.
+/// nest: disjoint, or one inside the other. Where they share an end,
+/// [`wrapper_sides`] puts the one inside the other.
 fn nests_with(s: usize, e: usize, (ws, we): (usize, usize)) -> bool {
-    we <= s || ws >= e || (s <= ws && we <= e) || (ws < s && we > e)
+    we <= s || ws >= e || (s <= ws && we <= e) || (ws <= s && we >= e)
 }
 
 /// Issues #199 / #244 / #245 — the paragraph's source markers to re-emit,
@@ -2758,7 +2874,8 @@ fn nests_with(s: usize, e: usize, (ws, we): (usize, usize)) -> bool {
 ///   nests with every wrapper and with each other, and then emitted in a
 ///   constructed order (closes innermost first, plain markers, opens
 ///   outermost first) — the control keeps its content, at a slightly wider
-///   range, noted as [`WriteNote::InlineWrapperWidened`].
+///   range, noted as [`WriteNote::InlineWrapperWidened`]. On which side of
+///   the boundaries at its own ends it stands is [`wrapper_sides`]'.
 fn positioned_markers<'a>(para: &'a Paragraph, wrappers: &[(usize, usize)]) -> Vec<OutMarker<'a>> {
     let len = para.text.len();
     let floor = |at: u32| {
@@ -2769,15 +2886,18 @@ fn positioned_markers<'a>(para: &'a Paragraph, wrappers: &[(usize, usize)]) -> V
         at
     };
     let mut kept: Vec<MarkIn<'a>> = Vec::new();
+    let cut_guides = wrapper_sides::guides_cut_by_links(para);
     if let Some(m) = para.source_markup.as_deref() {
         let valid = m.offsets_valid(len);
         kept.extend(
             m.markers
                 .iter()
                 .filter(|mk| valid || mk.role.must_survive())
-                /* Issue #871 — a break's element is written with its
-                character. */
-                .filter(|mk| mk.role != engine::MarkerRole::Break)
+                /* Issues #871 / #450 — a break's element is written with
+                its character, what stands in a run with the run. */
+                .filter(|mk| mk.role.stands_between_runs())
+                .filter(|mk| !links::lost_row_in(&mk.xml))
+                .filter(|mk| !wrapper_sides::is_end_of(mk, &cut_guides))
                 /* Issue #243 — a comment anchor only while the tree agrees. */
                 .filter(|mk| comment_anchors::keep_marker(para, mk))
                 /* Issue #384 — a `_Toc*` bookmark end only while the
@@ -2795,17 +2915,16 @@ fn positioned_markers<'a>(para: &'a Paragraph, wrappers: &[(usize, usize)]) -> V
                             MarkInRole::Open { id: *id, close_xml }
                         }
                         engine::MarkerRole::Close { id } => MarkInRole::Close { id: *id },
-                        /* Issue #384 — a stale marker's slot no longer
-                        means anything: between the ends and the starts. */
-                        _ => MarkInRole::Plain {
-                            slot: if valid {
-                                (mk.closes_after, mk.opens_before)
-                            } else {
-                                (0, 0)
-                            },
-                        },
+                        _ => MarkInRole::Plain,
                     },
                     comment: mk.comment,
+                    /* Issue #384 — a stale marker's slot no longer means
+                    anything: between the ends and the starts. */
+                    slot: if valid {
+                        (mk.closes_after, mk.opens_before)
+                    } else {
+                        (0, 0)
+                    },
                 }),
         );
         if !valid && !kept.is_empty() {
@@ -2815,11 +2934,15 @@ fn positioned_markers<'a>(para: &'a Paragraph, wrappers: &[(usize, usize)]) -> V
         }
     }
     /* Issue #357 — the `<w:dir>` / `<w:bdo>` wrappers the paragraph's
-    bidi controls stand for, merged in offset order (stable: at one
-    offset the source markers go first). */
+    bidi controls stand for, merged in offset order: what the source had at
+    an offset stood behind the start and in front of the end there. */
     let bidi = bidi_wrapper_markers(&para.text);
     if !bidi.is_empty() {
-        kept.extend(bidi);
+        let (starts, ends): (Vec<_>, Vec<_>) = bidi
+            .into_iter()
+            .partition(|mk| matches!(mk.role, MarkInRole::Open { .. }));
+        kept.splice(0..0, starts);
+        kept.extend(ends);
         engine::sort::by_key(&mut kept, |mk| mk.at);
     }
     if kept.is_empty() {
@@ -2829,20 +2952,24 @@ fn positioned_markers<'a>(para: &'a Paragraph, wrappers: &[(usize, usize)]) -> V
     let mut placed: Vec<PlacedMarker<'a>> = Vec::with_capacity(kept.len());
     /* (opener id, close_xml, pair index) */
     let mut stack: Vec<(u32, &'a [u8], usize)> = Vec::new();
-    /* Per pair: (id, [start, end)). */
-    let mut pairs: Vec<(u32, usize, usize)> = Vec::new();
+    let mut pairs: Vec<Pair> = Vec::new();
     for mk in kept {
-        let at = mk.at;
+        let (at, slot) = (mk.at, mk.slot);
         match mk.role {
             MarkInRole::Open { id, close_xml } => {
                 stack.push((id, close_xml, pairs.len()));
-                pairs.push((id, at, len));
+                pairs.push(Pair {
+                    id,
+                    start: at,
+                    end: len,
+                    guide: engine::content_control::is_phonetic_guide(mk.xml),
+                });
                 placed.push(PlacedMarker {
                     at,
                     xml: mk.xml,
                     kind: PlacedKind::Open(pairs.len() - 1),
                     comment: None,
-                    slot: (0, 0),
+                    slot,
                 });
             }
             MarkInRole::Close { id } => {
@@ -2850,21 +2977,21 @@ fn positioned_markers<'a>(para: &'a Paragraph, wrappers: &[(usize, usize)]) -> V
                     continue;
                 }
                 while let Some((sid, close_xml, pi)) = stack.pop() {
-                    pairs[pi].2 = at;
+                    pairs[pi].end = at;
                     let own = sid == id;
                     placed.push(PlacedMarker {
                         at,
                         xml: if own { mk.xml } else { close_xml },
                         kind: PlacedKind::Close(pi),
                         comment: None,
-                        slot: (0, 0),
+                        slot,
                     });
                     if own {
                         break;
                     }
                 }
             }
-            MarkInRole::Plain { slot } => placed.push(PlacedMarker {
+            MarkInRole::Plain => placed.push(PlacedMarker {
                 at,
                 xml: mk.xml,
                 kind: PlacedKind::Plain,
@@ -2882,15 +3009,18 @@ fn positioned_markers<'a>(para: &'a Paragraph, wrappers: &[(usize, usize)]) -> V
             slot: (0, 0),
         });
     }
-    let conflict = |pairs: &[(u32, usize, usize)]| {
+    let conflict = |pairs: &[Pair]| {
         pairs
             .iter()
-            .any(|&(_, s, e)| s < e && wrappers.iter().any(|&w| !nests_with(s, e, w)))
+            .any(|p| p.start < p.end && wrappers.iter().any(|&w| !nests_with(p.start, p.end, w)))
     };
     if !conflict(&pairs) {
         /* Natural source order: stack-balanced, and monotone in offset. */
         engine::sort::by_key(&mut placed, |p| p.at);
-        return placed.into_iter().map(OutMarker::from).collect();
+        return placed
+            .into_iter()
+            .map(|p| OutMarker::new(p, &pairs))
+            .collect();
     }
     /* Widen to a fixpoint (ranges only grow, bounded by [0, len]; the
     round cap is a backstop — at worst every pair spans the paragraph,
@@ -2900,7 +3030,7 @@ fn positioned_markers<'a>(para: &'a Paragraph, wrappers: &[(usize, usize)]) -> V
     for _ in 0..64 {
         let mut changed = false;
         for i in 0..pairs.len() {
-            let (_, mut s, mut e) = pairs[i];
+            let (mut s, mut e) = (pairs[i].start, pairs[i].end);
             if s >= e {
                 continue;
             }
@@ -2910,7 +3040,8 @@ fn positioned_markers<'a>(para: &'a Paragraph, wrappers: &[(usize, usize)]) -> V
                     e = e.max(we);
                 }
             }
-            for (j, &(_, qs, qe)) in pairs.iter().enumerate() {
+            for (j, q) in pairs.iter().enumerate() {
+                let (qs, qe) = (q.start, q.end);
                 let partial = j != i
                     && qs < qe
                     && ((s < qs && qs < e && e < qe) || (qs < s && s < qe && qe < e));
@@ -2919,9 +3050,9 @@ fn positioned_markers<'a>(para: &'a Paragraph, wrappers: &[(usize, usize)]) -> V
                     e = e.max(qe);
                 }
             }
-            if (s, e) != (pairs[i].1, pairs[i].2) {
-                pairs[i].1 = s;
-                pairs[i].2 = e;
+            if (s, e) != (pairs[i].start, pairs[i].end) {
+                pairs[i].start = s;
+                pairs[i].end = e;
                 changed = true;
             }
         }
@@ -2931,14 +3062,14 @@ fn positioned_markers<'a>(para: &'a Paragraph, wrappers: &[(usize, usize)]) -> V
         }
     }
     if !settled {
-        for p in pairs.iter_mut().filter(|p| p.1 < p.2) {
-            p.1 = 0;
-            p.2 = len;
+        for p in pairs.iter_mut().filter(|p| p.start < p.end) {
+            p.start = 0;
+            p.end = len;
         }
     }
     for (p, o) in pairs.iter().zip(&original) {
-        if (p.1, p.2) != (o.1, o.2) {
-            note(WriteNote::InlineWrapperWidened { id: p.0 });
+        if (p.start, p.end) != (o.start, o.end) {
+            note(WriteNote::InlineWrapperWidened { id: p.id });
         }
     }
     /* Constructed order. Key: (offset, class, tie-break). An empty pair
@@ -2955,19 +3086,22 @@ fn positioned_markers<'a>(para: &'a Paragraph, wrappers: &[(usize, usize)]) -> V
         .map(|(seq, p)| {
             let key = match p.kind {
                 PlacedKind::Plain => (p.at, 1, seq as i64, 0),
-                PlacedKind::Open(i) | PlacedKind::Close(i) if pairs[i].1 >= pairs[i].2 => {
+                PlacedKind::Open(i) | PlacedKind::Close(i) if pairs[i].start >= pairs[i].end => {
                     let second = matches!(p.kind, PlacedKind::Close(_)) as i64;
-                    (pairs[i].1, 1, open_seq[i], second)
+                    (pairs[i].start, 1, open_seq[i], second)
                 }
-                PlacedKind::Close(i) => (pairs[i].2, 0, -(pairs[i].1 as i64), -(i as i64)),
-                PlacedKind::Open(i) => (pairs[i].1, 2, -(pairs[i].2 as i64), i as i64),
+                PlacedKind::Close(i) => (pairs[i].end, 0, -(pairs[i].start as i64), -(i as i64)),
+                PlacedKind::Open(i) => (pairs[i].start, 2, -(pairs[i].end as i64), i as i64),
             };
             let at = key.0;
             (key, PlacedMarker { at, ..p })
         })
         .collect();
     engine::sort::by_key(&mut keyed, |(k, _)| *k);
-    keyed.into_iter().map(|(_, p)| OutMarker::from(p)).collect()
+    keyed
+        .into_iter()
+        .map(|(_, p)| OutMarker::new(p, &pairs))
+        .collect()
 }
 
 thread_local! {
@@ -3622,7 +3756,7 @@ fn emit_pic_graphic(
 /// unmodified.
 fn emit_paragraph(para: &Paragraph, out: &mut String, hyperlink_rel_map: &LinkIds) {
     if !para.dirty
-        && (source_bytes_trusted() || !links::has_external_link(para))
+        && (source_bytes_trusted() || !links::names_a_row(para))
         && let Some(raw) = &para.source_xml
     {
         /* Source bytes are valid UTF-8 — they came out of a well-formed
@@ -4283,8 +4417,14 @@ fn emit_tr_pr(props: &engine::RowProperties, source: Option<&[u8]>, out: &mut St
         ch.push(rank(tag), empty_track_change(rev, tag));
     }
     ch.push_bag(&props.grab_bag, tr_pr_child_rank);
+    /* Issue #306 — read with the id it is about to get, or no change of the
+    row is ever the one its source spells. */
     ch.adopt(source, |xml| {
-        crate::parts::table::fold_property_child(b"w:trPr", xml)
+        let xml = String::from_utf8_lossy(xml);
+        crate::parts::table::fold_property_child(
+            b"w:trPr",
+            revision_ids::detokenize(&xml).as_bytes(),
+        )
     });
     ch.finish("w:trPr", out);
 }
@@ -4562,9 +4702,12 @@ fn build_document_xml_with_root(
     emit_trailing_sect_pr(doc, captured, &mut body);
     if captured {
         push_utf8(&envelope.prolog, &mut out);
-        out.push_str(&patch_root_bindings(
+        let known = known_roots(doc);
+        out.push_str(&roots::complete(
             &envelope.root_tag,
-            &bindings_used_by(&body, needs_wps),
+            &body,
+            needs_wps,
+            &known,
         ));
         push_utf8(
             &crate::page_background::patched(
@@ -4607,6 +4750,14 @@ fn build_document_xml_with_root(
         out.push_str("</w:body></w:document>");
     }
     out
+}
+
+/// The roots the text of `doc` was read under, the document's first.
+fn known_roots(doc: &DocumentTree) -> Vec<&RootAttrs> {
+    let parts = doc.part_root_attrs.values().map(Vec::as_slice);
+    std::iter::once(&doc.document_root_attrs[..])
+        .chain(parts)
+        .collect()
 }
 
 /// The trailing body-level `<w:sectPr>` (see the comment inside).
@@ -4908,87 +5059,6 @@ fn fam(s: &str) -> Cow<'_, str> {
 /// A minted part's root start tag in the current write's family.
 fn mint_root(part: Vec<u8>) -> Vec<u8> {
     crate::schema::family::root_tag_to_family(part, WRITE_FAMILY.with(|f| f.get()))
-}
-
-/// Issue #112 — the namespace bindings the rendered `body` needs from the
-/// root, among those a regenerated element can introduce (`w` always; `r`
-/// for hyperlinks / references; the DrawingML set for pictures; `wps` for
-/// an engine-authored text box), with the URIs the synthesized headers
-/// bind. A prefix counts only when the body uses it WITHOUT declaring it
-/// on an ancestor of its own (`grab_bag::unbound_prefixes`) — Word declares
-/// `a` / `pic` on `<a:graphic>` / `<pic:pic>` inline, and a root that never
-/// bound them must stay byte-identical.
-fn bindings_used_by(body: &str, needs_wps: bool) -> Vec<(&'static str, &'static str)> {
-    let unbound = crate::schema::grab_bag::unbound_prefixes(body.as_bytes());
-    const CANDIDATES: [(&str, &str); 8] = [
-        ("w", crate::schema::NS_W),
-        (
-            "r",
-            "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
-        ),
-        (
-            "wp",
-            "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing",
-        ),
-        ("a", "http://schemas.openxmlformats.org/drawingml/2006/main"),
-        (
-            "pic",
-            "http://schemas.openxmlformats.org/drawingml/2006/picture",
-        ),
-        (
-            "wp14",
-            "http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing",
-        ),
-        ("wps", crate::parts::textbox::NS_WPS),
-        ("m", omml::NS_MATH),
-    ];
-    let family = WRITE_FAMILY.with(|f| f.get());
-    CANDIDATES
-        .into_iter()
-        .filter(|(prefix, _)| {
-            *prefix == "w" || (*prefix == "wps" && needs_wps) || unbound.contains(*prefix)
-        })
-        .map(|(prefix, uri)| (prefix, crate::schema::family::uri_in(uri, family)))
-        .collect()
-}
-
-/// `true` when `tag` (a start tag) carries an `xmlns:{prefix}=` attribute,
-/// whatever whitespace precedes it (Word writes spaces; other producers
-/// break attributes across lines).
-fn declares_prefix(tag: &str, prefix: &str) -> bool {
-    let probe = format!("xmlns:{prefix}=");
-    let mut from = 0;
-    while let Some(at) = tag[from..].find(&probe) {
-        let idx = from + at;
-        if idx > 0 && tag.as_bytes()[idx - 1].is_ascii_whitespace() {
-            return true;
-        }
-        from = idx + probe.len();
-    }
-    false
-}
-
-/// Issue #112 — the source root start tag with every `required` binding
-/// it lacks appended before its closing `>`. A Word-authored root already
-/// declares them all, so the common case is the tag verbatim.
-fn patch_root_bindings(root_tag: &[u8], required: &[(&str, &str)]) -> String {
-    let tag = String::from_utf8_lossy(root_tag).into_owned();
-    let mut extra = String::new();
-    for (prefix, uri) in required {
-        if !declares_prefix(&tag, prefix) {
-            extra.push_str(&format!(" xmlns:{prefix}=\"{uri}\""));
-        }
-    }
-    if extra.is_empty() {
-        return tag;
-    }
-    match tag.strip_suffix("/>") {
-        Some(head) => format!("{head}{extra}/>"),
-        None => match tag.strip_suffix('>') {
-            Some(head) => format!("{head}{extra}>"),
-            None => tag,
-        },
-    }
 }
 
 /// Audit gap A.M11 — emit `<w:pgNumType w:start w:fmt/>`. Skips entirely
@@ -5545,44 +5615,46 @@ fn write_docx_raw(
              -> Result<(), DocxError> {
                 /* Resolve the part's archive name first — its rels
                 file name derives from it. */
-                let (part_name, exists) = match existing_rels.items.iter().find(|r| &r.id == rid) {
-                    Some(rel) => {
-                        /* Rels targets are relative to the main part
-                        (issue #353: `word/` for the usual layout). */
-                        let target = crate::opc::archive::resolve_in_package(
-                            &archive.other_entries,
-                            names.main.as_str(),
-                            &rel.target,
-                        );
-                        (target, true)
-                    }
-                    None => {
-                        let prefix = if header { "header" } else { "footer" };
-                        /* "Link to Previous" off: the part is a copy, its
-                        markup names rows of the original's rels. It stands
-                        beside the original, so that their targets hold. */
-                        let original = doc
-                            .copied_from(rid)
-                            .find_map(|from| existing_rels.by_id(from))
-                            .map(|rel| {
-                                crate::opc::archive::resolve_in_package(
-                                    &archive.other_entries,
-                                    names.main.as_str(),
-                                    &rel.target,
-                                )
-                            });
-                        let dir = match &original {
-                            Some(part) => &part[..part.rfind('/').map_or(0, |i| i + 1)],
-                            None => main_dir_prefix.as_str(),
-                        };
-                        let name = next_hf_part_name(prefix, &archive.other_entries, planned, dir);
-                        if let Some(original) = &original {
-                            part_rels.copy(original, &name, &archive.other_entries);
+                let (part_name, exists, source) =
+                    match existing_rels.items.iter().find(|r| &r.id == rid) {
+                        Some(rel) => {
+                            /* Rels targets are relative to the main part
+                            (issue #353: `word/` for the usual layout). */
+                            let target = crate::opc::archive::resolve_in_package(
+                                &archive.other_entries,
+                                names.main.as_str(),
+                                &rel.target,
+                            );
+                            (target.clone(), true, Some(target))
                         }
-                        planned.push(name.clone());
-                        (name, false)
-                    }
-                };
+                        None => {
+                            let prefix = if header { "header" } else { "footer" };
+                            /* "Link to Previous" off: the part is a copy, its
+                            markup names rows of the original's rels. It stands
+                            beside the original, so that their targets hold. */
+                            let original = doc
+                                .copied_from(rid)
+                                .find_map(|from| existing_rels.by_id(from))
+                                .map(|rel| {
+                                    crate::opc::archive::resolve_in_package(
+                                        &archive.other_entries,
+                                        names.main.as_str(),
+                                        &rel.target,
+                                    )
+                                });
+                            let dir = match &original {
+                                Some(part) => &part[..part.rfind('/').map_or(0, |i| i + 1)],
+                                None => main_dir_prefix.as_str(),
+                            };
+                            let name =
+                                next_hf_part_name(prefix, &archive.other_entries, planned, dir);
+                            if let Some(original) = &original {
+                                part_rels.copy(original, &name, &archive.other_entries);
+                            }
+                            planned.push(name.clone());
+                            (name, false, original)
+                        }
+                    };
                 /* Issue #72 — a link of a regenerated paragraph is a row
                 of the PART's rels. */
                 let ids = part_rels.link_ids(
@@ -5590,7 +5662,22 @@ fn write_docx_raw(
                     &links::regenerated_links(blocks, None),
                     &archive.other_entries,
                 )?;
-                let bytes = build_hf_xml(blocks, header, &ids, &archive.document_root_attrs);
+                /* Issue #136 — the part it replaces or is a copy of; without
+                its package, what the tree remembers of that part's root. */
+                let mut entries = archive.other_entries.iter();
+                let source = source.and_then(|name| entries.find(|(n, _)| *n == name));
+                let recorded = std::iter::once(rid.as_str())
+                    .chain(doc.copied_from(rid))
+                    .find_map(|rid| doc.part_root_attrs.get(rid));
+                let known = known_roots(doc);
+                let bytes = build_hf_xml(
+                    blocks,
+                    header,
+                    &ids,
+                    source.map(|(_, bytes)| bytes.as_slice()),
+                    recorded.map_or(&[], Vec::as_slice),
+                    &known,
+                );
                 if exists {
                     hf_replacements.insert(part_name, bytes);
                 } else {
@@ -6056,16 +6143,48 @@ fn push_wps_binding<'a>(blocks: impl IntoIterator<Item = &'a Block>, root: &mut 
 }
 
 /// Phase 3 (#39) — serialize one header/footer story into a complete
-/// `word/headerN.xml` / `word/footerN.xml` part. The root element picks
-/// its OWN xmlns variant by scanning the part's paragraphs — a header
-/// can carry a logo image or a hyperlink the body doesn't have, so the
-/// body's root-variant choice must never be reused here.
+/// `word/headerN.xml` / `word/footerN.xml` part.
+///
+/// Issue #136 — `source`, the part it replaces or is a copy of, keeps
+/// everything around its blocks: its root can bind what the document's does
+/// not, and its paragraphs use it. A part without one gets a root that picks
+/// its OWN xmlns variant by scanning the part's paragraphs — a header can carry
+/// a logo image or a hyperlink the body doesn't have — and declares what
+/// `recorded` (the root its text was read under, if known) and the document's
+/// root, the first of `known`, declare.
 fn build_hf_xml(
     blocks: &[Block],
     header: bool,
     hyperlink_rel_map: &LinkIds,
-    root_attrs: &[(String, String)],
+    source: Option<&[u8]>,
+    recorded: &RootAttrs,
+    known: &[&RootAttrs],
 ) -> Vec<u8> {
+    /* Issue #72 — parts are block lists now; `emit_block` gives table
+    support AND the clean-paragraph `source_xml` passthrough, so
+    unedited paragraphs inside an edited story keep their original
+    markup (rsids, proofErr) instead of force-regenerating.
+    `hyperlink_rel_map` is the PART-LOCAL target→r:id table (the
+    caller minted/spliced `word/_rels/<part>.xml.rels`) — hyperlinks
+    in regenerated paragraphs keep working instead of degrading to
+    plain text. */
+    let mut body = String::with_capacity(512);
+    emit_blocks(blocks, &mut body, hyperlink_rel_map);
+    let needs_wps = crate::parts::textbox::blocks_need_wps(blocks);
+    let around = source.and_then(|xml| {
+        let layout = [b"w:hdr", b"w:ftr"].map(|root| part_edit::scan(xml, root));
+        layout.into_iter().flatten().next()?.envelope(xml)
+    });
+    if let Some(around) = around {
+        let root = roots::complete(&around.root_tag, &body, needs_wps, known);
+        return [
+            around.prolog,
+            root.as_bytes(),
+            body.as_bytes(),
+            &around.tail,
+        ]
+        .concat();
+    }
     /* Issue #83 — a text box is DrawingML too, and one without source bytes
     needs `wps` (as in the main part). */
     let has_image = any_paragraph(blocks, &paragraph_has_image)
@@ -6097,18 +6216,15 @@ fn build_hf_xml(
     /* Issue #84 — Word binds the same prefix set on every part root; a
     header story's passthrough paragraphs and grab-bag fragments need
     the document root's foreign bindings (`w14`, `mc`, …) here too. */
-    let extra = extra_root_attrs(&out, root_attrs);
-    out.push_str(&extra);
+    for root in std::iter::once(recorded).chain(known.first().copied()) {
+        let extra = extra_root_attrs(&out, root);
+        out.push_str(&extra);
+    }
     out.push('>');
-    /* Issue #72 — parts are block lists now; `emit_block` gives table
-    support AND the clean-paragraph `source_xml` passthrough, so
-    unedited paragraphs inside an edited story keep their original
-    markup (rsids, proofErr) instead of force-regenerating.
-    `hyperlink_rel_map` is the PART-LOCAL target→r:id table (the
-    caller minted/spliced `word/_rels/<part>.xml.rels`) — hyperlinks
-    in regenerated paragraphs keep working instead of degrading to
-    plain text. */
-    emit_blocks(blocks, &mut out, hyperlink_rel_map);
+    let start = out.rfind("<w:").unwrap_or(0);
+    let root = roots::complete(&out.as_bytes()[start..], &body, needs_wps, known);
+    out.replace_range(start.., &root);
+    out.push_str(&body);
     out.push_str("</");
     out.push_str(tag);
     out.push('>');
@@ -8733,7 +8849,7 @@ mod tests {
             direction: Some(TextDirection::Rtl),
             keep_next: Some(true),
             keep_lines: Some(false),
-            page_break_before: None,
+            page_break_before: Some(false),
             borders: None,
             border_spelling: Default::default(),
             tab_stops: Vec::new(),
@@ -11335,14 +11451,6 @@ mod tests {
         assert!(
             out.contains(" xmlns:wp=\"") && out.contains(" xmlns:pic=\""),
             "{out}"
-        );
-        assert_eq!(
-            patch_root_bindings(b"<w:document xmlns:w=\"x\">", &[("w", "x")]),
-            "<w:document xmlns:w=\"x\">"
-        );
-        assert_eq!(
-            patch_root_bindings(b"<w:document xmlns:w=\"x\"/>", &[("r", "y")]),
-            "<w:document xmlns:w=\"x\" xmlns:r=\"y\"/>"
         );
     }
 

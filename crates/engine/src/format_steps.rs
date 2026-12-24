@@ -139,13 +139,11 @@ impl DocumentTree {
         let (start, end) = order_positions(start, end);
         let paths = self.range_paragraph_paths(&start, &end);
         let cascade = self.style_cascade();
-        let mut blocks = self.blocks.clone();
-        mutate_format_in_top(&mut blocks, &paths, |k, para| {
+        self.try_format_paragraphs(&paths, |k, para| {
             let shown = self.shown_paragraph(cascade, &paths[k], para);
             let (props, rtl) = (shown.props.into_owned(), shown.rtl);
             f(para, &props, rtl);
         })
-        .then(|| self.with_blocks(blocks))
     }
 
     /// Issue #848 — align every paragraph of the range to `to`.
@@ -229,17 +227,19 @@ impl DocumentTree {
                     }
                     let to = indent_stop(&shown.indent, more);
                     if to != shown.indent.start_twips {
-                        let mut indent = shown.indent;
-                        indent.set_start(to);
-                        /* Issue #819 — a zero is spelled out where it holds
-                        an inherited indent off, and only there. */
                         let style = cascade
                             .para(&self.style_defaults, para.style_id.as_deref())
                             .indent;
-                        let indent = indent
-                            .zeros_over(&para.indent_beneath(style), &para.direct_overrides.indent);
-                        para.props.indent = indent;
-                        para.direct_overrides.indent = indent;
+                        /* The step is the paragraph's own, the other parts
+                        stay whose they are (issue #217). */
+                        let was = para.direct_overrides.indent;
+                        let mut own = was;
+                        own.set_start(to);
+                        /* Issue #819 — a new zero is spelled out where it
+                        holds an inherited indent off, and only there. */
+                        let own = own.zeros_over(&para.indent_beneath(style), &was);
+                        para.props.indent = own.over(style);
+                        para.direct_overrides.indent = own;
                     }
                 });
         indented.or(listed)

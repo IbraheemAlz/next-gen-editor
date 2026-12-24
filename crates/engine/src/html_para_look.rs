@@ -25,6 +25,7 @@ use crate::html_grid::{declared_borders, four, parse_border};
 use crate::html_run::Css;
 use crate::html_table::{align_token, border_css, entries, push_lines_css, read_align};
 use crate::html_tags::attr;
+use crate::text_ground::NO_COLOR;
 use crate::{
     BorderStroke, BorderStyle, CellBorders, Indent, LineHeight, ParaProperties, Paragraph, TabKind,
     TabLeader, TabStop,
@@ -128,7 +129,7 @@ pub(crate) fn push_look(p: &Paragraph, shown: &ParaProperties, at: Standing, out
             css.push("mso-border-between", &border_css(between, true));
         }
     }
-    if let Some(shade) = shown.shading {
+    if let Some(shade) = shown.fill() {
         css.push("background-color", &color_to_hex(shade));
     }
     for (on, name, value) in [
@@ -235,8 +236,10 @@ fn own_list(direct: &ParaProperties, rtl: bool) -> String {
         };
         list.push("line", &format!("{rule} {twips}"));
     }
-    if let Some(shade) = direct.shading {
-        list.push("shading", &color_to_hex(shade));
+    if direct.shading.is_some() {
+        /* "None" too, over the colour of the style. */
+        let fill = direct.fill().map(color_to_hex);
+        list.push("shading", fill.as_deref().unwrap_or("none"));
     }
     let edges = direct.clone().oriented_borders(rtl).borders;
     for (name, edge) in EDGES.iter().zip(edges.iter().flat_map(edges_of)) {
@@ -361,7 +364,12 @@ fn own_properties(list: &str) -> ParaProperties {
                     _ => None,
                 });
             }
-            ("shading", _) => p.shading = css_color_value(v).flatten(),
+            ("shading", _) => {
+                p.shading = match v {
+                    "none" => Some(NO_COLOR),
+                    _ => css_color_value(v).flatten(),
+                }
+            }
             ("tabs", _) => {
                 let tabs = v.split(',').take(MAX_TABS).filter_map(|tab| {
                     let mut words = tab.split_ascii_whitespace();
