@@ -76,6 +76,8 @@ mod forms;
 mod frame_tests;
 mod frames;
 mod le;
+#[cfg(test)]
+mod letter_tests;
 mod lists;
 #[cfg(test)]
 mod locked_field_tests;
@@ -100,6 +102,8 @@ mod story_tests;
 mod stsh;
 mod styles;
 mod table;
+#[cfg(test)]
+mod table_look_tests;
 mod tap;
 #[doc(hidden)]
 pub mod test_builder;
@@ -259,7 +263,7 @@ fn read_streams(fib: &fib::Fib, streams: &Streams) -> Result<DocImport, DocError
     );
     let (lists, lists_damaged) = lists::read(table, fib, &fonts);
     report.add(LegacyContent::Lists, u32::from(lists_damaged));
-    let styles = styles::StyleSheet::new(stsh.as_ref(), fonts, &lists);
+    let styles = styles::StyleSheet::new(stsh.as_ref(), fonts, &lists, &mut budget)?;
     let anchors = Anchors::read(table, fib, &mut report);
     let art = art::Art::read(word, table, data, fib, &mut budget, &mut report)?;
     let dop = {

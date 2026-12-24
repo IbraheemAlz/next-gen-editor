@@ -39,9 +39,9 @@ paths:
   one. `DocImport::had_password` makes the `.docx` keep it. Checked against
   files Word wrote (both RC4 kinds); for XOR there is none, its numbers come
   from the specification and LibreOffice opens what the test writer makes.
-- **Honest UX.** What the importer leaves out (drawn shapes and groups with
-  the text boxes in them, linked pictures, tables nested deeper than the
-  model nests, the former formatting of a changed table) and every structure too damaged to read whole is COUNTED
+- **Honest UX.** What the importer leaves out (linked pictures, tables nested
+  deeper than the model nests, the former formatting of a changed table, the
+  password of a protection) and every structure too damaged to read whole is COUNTED
   during the walk (`report.rs`) and rides `DocumentLoaded.warnings` as
   `ReadWarningKind::LegacyContentNotImported` (one entry per class); a newly
   modelled class drops its counter, a newly skipped one adds one — never
@@ -130,10 +130,28 @@ paths:
   reads records, properties and pictures and knows nothing of Word; `art.rs`
   adds the PICF of a picture in the line and the `Spa` of a shape beside the
   text. The rectangle of a `Spa` is what the TURNED shape covers once it is
-  turned nearer to a quarter (`Spa::frame`); what the shape says about its
+  turned nearer to a quarter (`art::own_box`); what the shape says about its
   place wins over the anchor. A shape's name and
-  alternative text go into `doc_pr_xml`, escaped. Other shapes and groups are
-  counted: they need `engine::Drawing`s and a writer for them (#581).
+  alternative text go into `doc_pr_xml`, escaped.
+- **Every other shape is an `engine::Drawing` (`drawing.rs`).** What follows
+  from its numbers (a preset's name and adjust values, a gradient, a dash, an
+  outline computed from formulas) is asked of `format_docx::shapes`, never
+  worked out here. As with a `.docx`: ONE text in a shape or a group = a text box
+  to type into, several = one object (#940). Text that runs up or down is
+  painted; WordArt fills its shape when it stands alone and is plain text in a
+  group (#944). Each text is shown once, by the first shape that has it.
+- **Frames (`frames.rs`)** are the `<w:framePr>` of a `.docx` in the grab bag, a
+  drop cap's too. The model's styles know no frame: a paragraph says its style's
+  as its own.
+- **Form fields (`forms.rs`)** are read from the Data stream into the
+  `<w:ffData>` of a `.docx`, and only `engine::form_field` reads that. The runs
+  of a box or a list are the object's bytes, their `<w:rPr>` written by
+  `format_docx::run_properties_xml`. One whose data is damaged is counted.
+- **Protection (`dop.rs`)** becomes `DocumentSettings::protection`; like a
+  `.docx`'s it cannot be lifted here. The old 32-bit password has no place in a
+  `.docx`: the copy is protected without one, and opening says so.
+- **A property of letters without a field in the model** (an effect, a double
+  strike: `props::EFFECTS`) goes into the run's grab bag as a `.docx` has it.
 - **Nothing trusts a number of the file.** `le.rs`, `plc.rs` and
   `officeart::records` answer `None` past the end, an allocation follows bytes
   that are there, and what one import may cost in characters, paragraphs,

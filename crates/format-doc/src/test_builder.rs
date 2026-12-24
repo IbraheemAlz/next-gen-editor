@@ -500,6 +500,10 @@ pub mod sprm {
         v.extend_from_slice(operand);
         v
     }
+    /// The character property `op`, on, off or as the style says.
+    pub fn toggle(op: u16, value: u8) -> Vec<u8> {
+        prl(op, &[value])
+    }
     pub fn bold(on: bool) -> Vec<u8> {
         prl(0x0835, &[u8::from(on)])
     }
@@ -684,6 +688,21 @@ pub mod sprm {
         prl(0xD62B, &[2, itc, flag])
     }
     /// `sprmTJc` (logical): 0 leading edge, 1 centered, 2 trailing edge.
+    /// `sprmTCellSpacingDefault` of a row.
+    pub fn cell_spacing(tw: u16) -> Vec<u8> {
+        let [low, high] = tw.to_le_bytes();
+        prl(0xD633, &[6, 0, 1, 0x0F, 3, low, high])
+    }
+    /// `sprmTTextFlow` of cells `first .. lim`.
+    pub fn text_flow(first: u8, lim: u8, flow: u16) -> Vec<u8> {
+        let [low, high] = flow.to_le_bytes();
+        prl(0x7629, &[first, lim, low, high])
+    }
+    /// `sprmTFitText` and `sprmTFCellNoWrap` of cell `itc`.
+    pub fn fit_in_one_line(itc: u8) -> Vec<u8> {
+        let no_wrap = prl(0xD639, &[3, itc, itc + 1, 1]);
+        [prl(0xF636, &[itc, itc + 1, 1]), no_wrap].concat()
+    }
     pub fn table_jc(jc: u16) -> Vec<u8> {
         prl(0x548A, &jc.to_le_bytes())
     }

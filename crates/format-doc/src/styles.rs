@@ -40,6 +40,8 @@ use engine::{
     StyleCascade, StyleGallery,
 };
 
+use crate::budget::Budget;
+use crate::error::DocError;
 use crate::ffn::FontTable;
 use crate::frames::Frame;
 use crate::props::{CharProps, ParaProps};
@@ -171,17 +173,19 @@ fn own_run(grpprl: &[u8], under: &SpanStyle, fonts: &FontTable) -> SpanStyle {
 
 impl StyleSheet {
     /// Resolve `stsh` (absent when the file has no style sheet: then no
-    /// styles and the engine's own defaults) with `fonts` and `lists`.
+    /// styles and the engine's own defaults) with `fonts` and `lists`. A
+    /// style that many are based on is read, and paid for, once for each.
     pub(crate) fn new(
         stsh: Option<&Stsh>,
         fonts: FontTable,
         lists: &NumberingDefinitions,
-    ) -> StyleSheet {
+        budget: &mut Budget,
+    ) -> Result<StyleSheet, DocError> {
         let Some(stsh) = stsh else {
-            return StyleSheet {
+            return Ok(StyleSheet {
                 fonts,
                 ..StyleSheet::default()
-            };
+            });
         };
         let run_defaults = SpanStyle {
             font_size: Some(DEFAULT_SIZE_PT),
@@ -269,6 +273,8 @@ impl StyleSheet {
                     let mut own = (ParaProperties::default(), SpanStyle::default());
                     let mut frame = Frame::default();
                     for s in chain(istd, Stk::Paragraph).iter().rev() {
+                        budget.decode(&s.papx)?;
+                        budget.decode(&s.chpx)?;
                         let pp = own_para(&s.papx, &under_para, lists);
                         let run = own_run(&s.chpx, &under_run, &fonts);
                         under_para = ParaProperties::cascade([&under_para, &pp.props]);
@@ -299,6 +305,7 @@ impl StyleSheet {
                     let mut under = SpanStyle::default();
                     let mut run = SpanStyle::default();
                     for s in chain(istd, Stk::Character).iter().rev() {
+                        budget.decode(&s.chpx)?;
                         run = own_run(&s.chpx, &under, &fonts);
                         under = under.merged_with(run.clone());
                     }
@@ -322,7 +329,7 @@ impl StyleSheet {
                 _ => {}
             }
         }
-        StyleSheet {
+        Ok(StyleSheet {
             paragraph_styles,
             character_styles,
             para_defaults,
@@ -330,7 +337,7 @@ impl StyleSheet {
             fonts,
             slots,
             default_istd,
-        }
+        })
     }
 
     /// The engine's cascade over the imported styles (build one per walk).
