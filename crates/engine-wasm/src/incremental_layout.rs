@@ -58,7 +58,6 @@ struct Inputs {
     scale: u32,
     fonts: u64,
     fields: engine::FieldEnv,
-    story_band: Option<(u32, bool)>,
     active_empty_part: Option<(String, bool)>,
     /// The body block that shows a live composition.
     composed: Option<u32>,
@@ -423,7 +422,6 @@ impl Inputs {
             scale,
             fonts,
             fields,
-            story_band,
             active_empty_part,
             composed: _,
             /* A field in a block or in one of the parts compared below. */
@@ -433,7 +431,6 @@ impl Inputs {
             && *fonts == other.fonts
             && *cfg == other.cfg
             && *fields == other.fields
-            && *story_band == other.story_band
             && *active_empty_part == other.active_empty_part
             && *markers == other.markers
             && *notes_once == other.notes_once
@@ -1259,7 +1256,6 @@ impl Engine {
             scale: scale.to_bits(),
             fonts: self.font_stack(&cfg.font_id).fingerprint(),
             fields: self.field_env(),
-            story_band: self.story_band_skip(),
             active_empty_part: self.active_empty_part(),
             doc,
             live,

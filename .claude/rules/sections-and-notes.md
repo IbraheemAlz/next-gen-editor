@@ -19,6 +19,11 @@ paths:
 - **Which sections a page-setup command is for has ONE reading, `engine::SectionScope`** (#998): the position
   named, every section the live selection touches, or all. A new one goes through `Engine::section_scope`.
   Turning the page turns its margins, top to side (#974); "exactly" stays with top and bottom.
+- **Page setup works in an open header or footer (#1113, measured):** for the section of its page, and the header
+  stays open. Such a command is `StoryPolicy::BodyAndBands` and ends in `Engine::commit_page_setup`, which finds the
+  page the header stands on now. A position sent with it would be one in the header and is not read.
+- **A document's first header belongs to the section where the chain begins (#1220), `engine::band_home`:** sections
+  are linked before there is any header, so what is typed on a later page stands on all of them.
 - **Sections that share a page (#1003).** The page keeps the size, bands, vertical margins and number of the
   section at its top. The next one stands `section_shift()` further in, in its own columns; its geometry
   waits (`next_geometry`) for the next page. A continuous section on other paper starts a page.

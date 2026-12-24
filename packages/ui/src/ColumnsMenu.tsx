@@ -37,13 +37,9 @@ export const ColumnsMenu: Component<ColumnsMenuProps> = (props) => {
     const [dialogOpen, setDialogOpen] = createSignal(false);
     const gate = protectionGate(state, 'setColumnsAtCaret');
 
-    /* A section command needs a caret, and is refused while a header, a
-       note or a text box is edited. */
     const columns = createMemo(() => {
-        const geometry = state.sectionGeometry();
-        return state.editingStory() === undefined && geometry
-            ? sectionColumns(geometry)
-            : undefined;
+        const geometry = gate.closed() ? undefined : state.sectionGeometry();
+        return geometry && sectionColumns(geometry);
     });
     const rtl = () => state.sectionGeometry()?.direction === 'Rtl';
     const current = createMemo(() => {
