@@ -158,8 +158,8 @@ impl<'a> MarkSheet<'a> {
                 baseline: y + line.origin.y + line.baseline,
                 rtl,
             };
-            let page = row.signs_in(line, source, &mut signs);
             let ended = line_end(line);
+            let page = row.signs_in(line, ended, source, &mut signs);
             let px = line.runs.last().map_or(source.mark_px, |r| r.attrs.px_size);
             let color = line
                 .runs
@@ -369,11 +369,22 @@ impl Row {
         }
     }
 
-    /// The signs in the text of `line`; whether a page break ends it.
-    fn signs_in(&mut self, line: &LineBox, source: &ParagraphSource, signs: &mut Signs) -> bool {
+    /// The signs in the text of `line`, which ends at the byte `ended`;
+    /// whether a page break ends it.
+    fn signs_in(
+        &mut self,
+        line: &LineBox,
+        ended: u32,
+        source: &ParagraphSource,
+        signs: &mut Signs,
+    ) -> bool {
         let mut page_break = false;
         let mut pen = self.text.start;
         for run in &line.runs {
+            /* The hyphen a line ends with has become one: it is seen. */
+            let divides = line.hyphen == LineHyphen::Soft && run.source_range.end == ended;
+            let hyphen = run.glyphs.iter().filter(|_| divides);
+            let hyphen = hyphen.map(|g| g.cluster).max();
             let px = run.attrs.px_size;
             let baseline = self.baseline - run.attrs.baseline_shift_px;
             let path = signs.on(run.attrs.color);
@@ -415,8 +426,7 @@ impl Row {
                     '\u{a0}' | '\u{2007}' | '\u{202f}' => {
                         ring(path, middle, baseline - 0.5 * px, (0.13 * px).max(1.5), px);
                     }
-                    /* The hyphen it has become stands there itself. */
-                    '\u{ad}' if line.hyphen == LineHyphen::Soft && ends_line(run, i, line) => {}
+                    '\u{ad}' if hyphen == Some(glyph.cluster) => {}
                     '\u{ad}' => optional_hyphen(path, middle, baseline, px),
                     INERT_BREAK => broken_bar(path, middle, baseline, px),
                     _ => dot(path, middle, baseline - 0.26 * px, px),
@@ -444,13 +454,6 @@ impl Row {
         bar(path, [stem, top, stem + t, y]);
         arrow(path, tail, tip, y, t, px);
     }
-}
-
-/// Whether the character of glyph `i` is the last one of its line.
-fn ends_line(run: &VisualRun, i: usize, line: &LineBox) -> bool {
-    let next = run.glyphs.iter().map(|g| g.cluster);
-    let at = run.glyphs[i].cluster;
-    run.source_range.end == line_end(line) && next.max() == Some(at)
 }
 
 /// The thickness of the lines of a sign.
