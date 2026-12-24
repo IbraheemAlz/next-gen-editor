@@ -15,7 +15,7 @@ fn block_on<F: std::future::Future>(fut: F) -> F::Output {
     }
 }
 
-fn apply(e: &mut Engine, cmd: Command) -> Event {
+pub(super) fn apply(e: &mut Engine, cmd: Command) -> Event {
     let evt = block_on(e.apply(cmd));
     assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
     evt
@@ -33,7 +33,7 @@ fn at_scale_1(doc: DocumentTree) -> Engine {
 
 /// A document of `sections` (`<w:sectPr>` and the lines above it), opened at
 /// one layout unit per point.
-fn open(sections: &[(String, &[&str])]) -> Engine {
+pub(super) fn open(sections: &[(String, &[&str])]) -> Engine {
     let (last, front) = sections.split_last().expect("a section");
     let line = |text: &str, sect: &str| {
         format!("<w:p><w:pPr>{sect}</w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>")
@@ -64,7 +64,7 @@ fn open(sections: &[(String, &[&str])]) -> Engine {
 }
 
 /// Margins `[left, right, top]` in twips, the rest an inch.
-fn sect(front: &str, size: (u32, u32), margins: [u32; 3], back: &str) -> String {
+pub(super) fn sect(front: &str, size: (u32, u32), margins: [u32; 3], back: &str) -> String {
     let (w, h) = size;
     let [left, right, top] = margins;
     format!(
@@ -74,18 +74,18 @@ fn sect(front: &str, size: (u32, u32), margins: [u32; 3], back: &str) -> String 
     )
 }
 
-const LETTER: (u32, u32) = (12240, 15840);
-const INCH: [u32; 3] = [1440, 1440, 1440];
-const CONTINUOUS: &str = "<w:type w:val=\"continuous\"/>";
+pub(super) const LETTER: (u32, u32) = (12240, 15840);
+pub(super) const INCH: [u32; 3] = [1440, 1440, 1440];
+pub(super) const CONTINUOUS: &str = "<w:type w:val=\"continuous\"/>";
 
-fn build(e: &Engine) -> Vec<PageBox> {
+pub(super) fn build(e: &Engine) -> Vec<PageBox> {
     let (pages, _, _, info) = e.build_pages(1.0, false, None).expect("layout");
     assert!(info.degradations.is_empty(), "{:?}", info.degradations);
     pages
 }
 
 /// `(left edge from the page's, top in the text area)` of every block.
-fn places(page: &PageBox) -> Vec<(f32, f32)> {
+pub(super) fn places(page: &PageBox) -> Vec<(f32, f32)> {
     let place = |b: &LayoutBlock| (page.margins.left + b.origin().x, b.origin().y);
     page.blocks.iter().map(place).collect()
 }
@@ -162,7 +162,7 @@ fn both_columns_start_below_the_title() {
     assert_eq!(places(&pages[1])[0], (72.0, 0.0));
 }
 
-fn caret_at(e: &mut Engine, x: f32, y: f32) -> (BridgeLogicalPos, bridge::Rect) {
+pub(super) fn caret_at(e: &mut Engine, x: f32, y: f32) -> (BridgeLogicalPos, bridge::Rect) {
     let at = bridge::Point { x, y };
     match apply(e, Command::PlaceCaretAtPoint { page: 0, at }) {
         Event::SelectionChanged { range, caret, .. } => (range.end, caret),

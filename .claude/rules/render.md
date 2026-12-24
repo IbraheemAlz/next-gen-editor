@@ -568,17 +568,8 @@ hard failure so CI catches a new loop instead of a silent recovery.
   paragraph continues on the next column / page (strictly shorter, so the
   loop terminates). Pinning the whole remainder stacked every following
   line past the bottom margin, never painted.
-- **The column balance stays on the page and keeps the spacing (issue
-  #669).** `balance_current_section_columns` re-stacks a continuous
-  section's blocks with the gaps the flow placed them with (`stored_gaps`:
-  `ParaFlow` before / after; only the first column keeps the `before` of the
-  section's first block) and bounds every column by the page's room (body
-  bottom above the footnote band and the footer): `plan_balance` searches the
-  least column height that takes every block; when none fits (a block taller
-  than the room) the flow's placement stands with a
-  `ColumnBalanceFallback` note. Uniform and uneven columns share the plan;
-  `refit_for_column` is THE re-layout of a block for a column (the flow's
-  `fit_block_to_column` goes through it too).
+- **Balanced columns are the flow in shorter columns (issues #669 / #1056):**
+  `layout/src/column_balance.rs`, see `sections-and-notes.md`.
 - **A cap inside a layout FUNCTION reports through its return value
   (issue #347).** `layout::layout_paragraph_wrapped`'s defensive band cap
   (past it the remainder is composed ignoring the float cutouts) used to
@@ -938,8 +929,7 @@ hard failure so CI catches a new loop instead of a silent recovery.
   them: `layout::StackCursor` (cells, notes and their page cuts, text
   boxes, bands) through `layout::join_stacked`; the paginator at its
   cursor (`join_border_box`, taken back by `undo_join` when the block moves
-  on; `place_atomic` is its only placement step); the column balance in
-  `plan_balance`, which measures CLOSED boxes and joins the pairs it stacks.
+  on; `place_atomic` is its only placement step), balanced columns with it.
   A viewport band that stops inside a group is provisional
   (`open_from_page`), never deferred.
 - **A break leaves the box OPEN on both sides (#823, measured).** No bottom
@@ -947,8 +937,8 @@ hard failure so CI catches a new loop instead of a silent recovery.
   for either; the side lines run to the end of the text; a group's
   `w:between` rule opens the next part. Whoever cuts says so in
   `ParagraphBorders::cut`: `split_paragraph_owned` (halves of one
-  paragraph), `para_border::cut_apart` (two members: cells, notes, balanced
-  columns), the paginator at the first block of a column or page
+  paragraph), `para_border::cut_apart` (two members: cells, notes), the
+  paginator at the first block of a column or page
   (`opens_column`). Only a paragraph's LAST line needs `closing_room()`.
 - **Shading without borders runs from indent to indent (#822, measured):**
   1.5 pt outside the text area (`layout::text_inset`, the borders' rule: a

@@ -38,6 +38,9 @@ use engine::{ColumnLayout, ColumnSpec};
 use engine::{NoteAnchor, NotePosition};
 use std::collections::{HashMap, VecDeque};
 
+#[path = "column_balance.rs"]
+mod column_balance;
+
 /// Per-role header / footer bands the paginator picks from for each
 /// page (Phase 2 audit — C.1 / C.2 / C.3). `default` covers pages
 /// where no more-specific variant applies. `first` is used for the
@@ -259,22 +262,20 @@ struct Repush {
 /// order, so a column the flow filled exactly may read an ulp deeper.
 const BALANCE_ROOM_EPSILON: f32 = 0.01;
 
-/// Issue #669 — one arrangement of a balanced section's blocks.
-struct BalancePlan {
-    /// Per block: the logical column, the top (section-relative) and how
-    /// it continues the border box of the block above it there (#648; one
-    /// that opens a column continues none).
-    slots: Vec<(usize, f32, BorderJoin)>,
-    /// Something did not fit into the last column.
-    overflow: bool,
-    /// The smallest column height at which some column would take one
-    /// more block than in this arrangement (`INFINITY`: none would).
-    next_height: f32,
-    /// Deepest block bottom, section-relative.
-    max_bottom: f32,
-    /// Deepest column cursor (bottom + the last block's space after).
-    max_tail: f32,
+/// Issue #1056 — a block the flow cut between columns of the page being
+/// filled.
+struct CutBlock {
+    /// Its pieces are `cur_blocks[first..end]`.
+    first: usize,
+    end: usize,
+    /// The block as it came to the page.
+    whole: LayoutBlock,
 }
+
+/// Issue #1056 — a block of more pages than this is not copied before a cut:
+/// it does not end on the page, and a copy on every one of its pages would
+/// cost the square of them (issue #666).
+const CUT_BLOCK_PAGES: f32 = 4.0;
 
 /// Issue #87 — stage (c) of the watchdog ladder: the hard cap on pages
 /// one paginator emits. Past it the remaining flow is appended to the
@@ -401,6 +402,15 @@ pub struct Paginator<'r> {
     /// Issue #871 — a column break put text of the active section into the
     /// column it stands in, on the page being filled.
     column_broken: bool,
+    /// Issue #1056 — the blocks cut between columns of the page being filled,
+    /// in order, and whether the last one still goes on. Not kept for text
+    /// that is only tried out ([`Self::fill_columns`]).
+    cur_cuts: Vec<CutBlock>,
+    cut_goes_on: bool,
+    keeps_cut_blocks: bool,
+    /// Issue #1056 — for a flow that opens behind a break in a longer one:
+    /// the block in front of it.
+    front: Option<LayoutBlock>,
     /// See [`Self::with_page_break_before_gap`].
     page_break_before_gap: bool,
     /// Finished pages.
@@ -521,6 +531,10 @@ impl<'r> Paginator<'r> {
             gap_rule: GapRule::default(),
             cur_follows_break: false,
             column_broken: false,
+            cur_cuts: Vec::new(),
+            cut_goes_on: false,
+            keeps_cut_blocks: true,
+            front: None,
             page_break_before_gap: true,
             pages: Vec::new(),
             note_bodies: HashMap::new(),
@@ -872,243 +886,16 @@ impl<'r> Paginator<'r> {
         &self.columns
     }
 
-    /// L2.3 (#8) — column balance pass for the just-finished section.
-    /// Called by the continuous-section-break handoff in engine-wasm
-    /// BEFORE [`Self::set_section_cursor`] / [`Self::set_columns`]
-    /// swap the column descriptor.
-    ///
-    /// Walks the blocks in `cur_blocks[cur_section_start_idx..]`
-    /// (i.e. every block pushed since the prior section started on
-    /// this page) and redistributes them across the section's
-    /// columns: the least column height at which they all fit, the first
-    /// columns filled first ([`Self::plan_balance`]). Each block's
-    /// `origin.x` is rewritten to the column's x offset; `origin.y` to the
-    /// block's running position within the column, anchored at the
-    /// section's top-of-page y baseline.
-    ///
-    /// `cur_y` is updated to the bottom edge of the deepest column (plus
-    /// its last block's space after) so the next section's first block
-    /// lands strictly below every column's tail with no overlap.
-    ///
-    /// Single-column sections (or sections with no pushed blocks)
-    /// short-circuit; the existing snake-flow output is preserved
-    /// byte-identical and the regression goldens stay at 0.000 %.
-    ///
-    /// Issue #669 — the pass keeps what the flow guaranteed:
-    ///
-    /// * **Spacing.** Blocks are re-stacked with the gaps the flow places
-    ///   them with ([`GapRule::between`] the `space_after` of a block and
-    ///   the `space_before` of the next, [`ParaFlow`]); a block opening a
-    ///   column takes no space before, as in the flow. The target counts
-    ///   the gaps too.
-    /// * **The page.** No column may run past the room the page has (the
-    ///   body bottom above the footnote band and the footer). The search
-    ///   goes up from an even share, each step the least height at which
-    ///   some column takes one more block; when no height within the
-    ///   room works (a block taller than the room — the flow already
-    ///   clipped it), the flow's own placement stands and a
-    ///   `ColumnBalanceFallback` note says so.
-    ///
-    /// Columns of different widths (issue #460) balance by AREA, each
-    /// block re-laid at the width of the column it lands in.
-    ///
-    /// Bounded: the greedy is one pass over the blocks; the search raises
-    /// the height strictly each step and the arrangement it yields moves
-    /// at least one block into an earlier column, so it stops within
-    /// `blocks × columns` steps (a cap backs the argument up).
-    pub fn balance_current_section_columns(&mut self) {
-        let end = self.cur_blocks.len();
-        /* Single-column sections need no balancing — stamp the
-        boundary so any subsequent push lands in the "new" section
-        and short-circuit. */
-        if !self.columns.is_multi() {
-            self.end_section_here();
-            return;
-        }
-        let start = self.cur_section_start_idx;
-        if start >= end {
-            return;
-        }
-        /* Issue #871 — no text crosses a column break. */
-        if std::mem::take(&mut self.column_broken) {
-            self.keep_flow_columns();
-            return;
-        }
-        let n = self.columns.count();
-        let uniform = self.columns.is_uniform();
-        let mut blocks: Vec<LayoutBlock> = self.cur_blocks.split_off(start);
-        /* The section's columns open below any prior same-page section (e.g.
-        a 1-col title above the 2-col body). Issue #648 — when its first
-        block continued the border box of the section above it, that box
-        closes and the section starts below it. Issue #1003 — the space
-        before its first paragraph is the first column's alone (`lead`): a
-        paragraph that opens another column goes without its own. */
-        let first_join = para_border::join_of(&blocks[0]);
-        let first_top = blocks[0].origin().y
-            + self
-                .cur_blocks
-                .last()
-                .filter(|_| first_join != BorderJoin::None)
-                .map_or(0.0, para_border::closing_delta);
-        let section_top_y = self.column_top().min(first_top);
-        let lead = first_top - section_top_y;
-        let gaps: Vec<(f32, f32)> = blocks.iter().map(stored_gaps).collect();
-        /* The gap ABOVE each block when it does not open a column. */
-        let rule = self.gap_rule;
-        let gap_above = |j: usize| -> f32 {
-            if j == 0 {
-                lead
-            } else {
-                rule.between(gaps[j - 1].1, gaps[j].0)
-            }
-        };
-
-        /* The target column height: the section's stacked height over
-        the columns (uniform), or its text AREA over the columns' total
-        width (issue #460 — a narrow column holds less of it). */
-        let target_h = if uniform {
-            let total_h: f32 = blocks
-                .iter()
-                .enumerate()
-                .map(|(j, b)| b.size().height + gap_above(j))
-                .sum();
-            if total_h <= 0.0 {
-                self.cur_blocks.extend(blocks);
-                self.end_section_here();
-                return;
-            }
-            total_h / n as f32
-        } else {
-            let area: f32 = blocks
-                .iter()
-                .enumerate()
-                .map(|(j, b)| {
-                    let laid = match b {
-                        LayoutBlock::Paragraph(p) => p.size.width,
-                        LayoutBlock::Table(_) => {
-                            let col = self
-                                .columns
-                                .index_of_origin(b.origin().x - b.placement_dx());
-                            self.columns.column(col).width
-                        }
-                    };
-                    (b.size().height + gap_above(j)) * laid
-                })
-                .sum();
-            let total_width: f32 = self.columns.bands().iter().map(|b| b.width).sum();
-            if area <= 0.0 || total_width <= 0.0 {
-                self.cur_blocks.extend(blocks);
-                self.end_section_here();
-                return;
-            }
-            area / total_width
-        };
-
-        /* Issue #648 — the arrangement is measured from closed boxes, each
-        pair joined where it is stacked; the joins the flow made are kept
-        in case its placement stands. */
-        let flow_boxes: Vec<para_border::BoxState> =
-            blocks.iter().map(para_border::state_of).collect();
-        blocks.iter_mut().for_each(para_border::detach);
-        /* Issue #823 — a section that opened its page inside a box stays
-        open above. */
-        if let LayoutBlock::Paragraph(p) = &mut blocks[0] {
-            p.set_cut(0, flow_boxes[0].1[0]);
-        }
-
-        /* Issue #669 — the room the page has below the section's top. */
-        let body_bottom = self.geometry.content_height()
-            - self.cur_footnote_height
-            - self.footer_intrusion(self.page_role());
-        let room = body_bottom - section_top_y + BALANCE_ROOM_EPSILON;
-        /* Issue #460 — per block and column, the block re-laid at that
-        column's width (`Some(None)`: it stands as it is). */
-        let mut refits: Vec<Vec<Option<Option<LayoutBlock>>>> = if uniform {
-            Vec::new()
-        } else {
-            vec![vec![None; n]; blocks.len()]
-        };
-
-        /* The least height, from an even share of the text upward, at which
-        every column holds its part and stays on the page. */
-        let mut plan = None;
-        let mut h = target_h;
-        for _ in 0..=blocks.len() * n {
-            let p = self.plan_balance(&blocks, &gaps, lead, &mut refits, h);
-            if !p.overflow {
-                plan = Some(p).filter(|p| at_most(p.max_bottom, room));
-                break;
-            }
-            if !(p.next_height > h && at_most(p.next_height, room)) {
-                break;
-            }
-            h = p.next_height;
-        }
-        let Some(plan) = plan else {
-            /* No arrangement fits: the flow's placement (which did) stands. */
-            let page = self.cur_page_index();
-            self.watchdog
-                .note(DegradeReason::ColumnBalanceFallback, page);
-            para_border::restore(&mut blocks, &flow_boxes);
-            self.cur_blocks.extend(blocks);
-            self.keep_flow_columns();
-            return;
-        };
-
-        if first_join != BorderJoin::None
-            && let Some(prev) = self.cur_blocks.last_mut()
-        {
-            para_border::close_below(prev);
-        }
-        for (j, block) in blocks.into_iter().enumerate() {
-            let (col, top, join) = plan.slots[j];
-            let mut block = refits
-                .get_mut(j)
-                .and_then(|row| row[col].take())
-                .flatten()
-                .unwrap_or(block);
-            /* Issue #173 — a table keeps its jc / tblInd offset in
-            whichever column it lands. */
-            let dx = block.placement_dx();
-            block.set_origin(Point {
-                x: self.columns.column(col).x + dx,
-                y: section_top_y + top,
-            });
-            para_border::join_above(&mut block, join);
-            if let Some(prev) = self.cur_blocks.last_mut() {
-                para_border::join_below(prev, join);
-                /* Issue #823 — a group goes on over the column break. */
-                if j > 0 && col != plan.slots[j - 1].0 {
-                    para_border::cut_apart(Some(prev), &mut block);
-                }
-            }
-            self.cur_blocks.push(block);
-        }
-        /* Cursor handoff: next section begins below the LONGEST
-        column's bottom edge (and its space after) so no block overlaps
-        the new flow. Issue #826 — what of the cursor is that space: the
-        next block lands `max` over the columns of (bottom + the gap to
-        it). */
-        self.cur_y = section_top_y + plan.max_tail;
-        self.cur_below = plan.max_tail - plan.max_bottom;
-        /* Section boundary stamp — subsequent push_blocks belong to
-        the NEW section. `set_section_cursor` + `set_columns` run
-        after this call. */
-        self.end_section_here();
-    }
-
-    /// The active section's blocks on this page stay where the flow placed
-    /// them; the next section opens below the deepest column.
+    /// The active section's blocks on this page stay where they are; the next
+    /// section opens below the deepest column.
     fn keep_flow_columns(&mut self) {
         let blocks = &self.cur_blocks[self.cur_section_start_idx..];
-        let bottom = |b: &LayoutBlock| b.origin().y + b.size().height;
-        let lowest = blocks.iter().map(bottom).fold(0.0_f32, f32::max);
         let deepest = blocks
             .iter()
-            .map(|b| bottom(b) + stored_gaps(b).1)
+            .map(|b| b.origin().y + b.size().height + stored_gaps(b).1)
             .fold(self.cur_y, f32::max);
         self.cur_y = deepest;
-        self.cur_below = deepest - lowest;
+        self.cur_below = deepest - column_balance::deepest_bottom(blocks);
         self.end_section_here();
     }
 
@@ -1117,99 +904,6 @@ impl<'r> Paginator<'r> {
     fn end_section_here(&mut self) {
         self.cur_section_start_idx = self.cur_blocks.len();
         self.cur_section_top = (!self.page_is_empty()).then_some(self.cur_y);
-    }
-
-    /// Issue #669 — one greedy arrangement of a section's `blocks` over
-    /// the columns at column height `limit_h`: blocks go in order, each
-    /// below the last one in its column (with the gap between them), and
-    /// a block that would end below `limit_h` opens the next column; one that
-    /// does not fit there in the last column marks the arrangement
-    /// `overflow`. A block opening a column is never moved on
-    /// (so a block taller than `limit_h` stands alone). Issue #648 — the
-    /// `blocks` come with closed border boxes; one stacked under the
-    /// block whose box it continues is measured with the joined room. The
-    /// first one stands `lead` below the top of the first column.
-    fn plan_balance(
-        &self,
-        blocks: &[LayoutBlock],
-        gaps: &[(f32, f32)],
-        lead: f32,
-        refits: &mut [Vec<Option<Option<LayoutBlock>>>],
-        limit_h: f32,
-    ) -> BalancePlan {
-        let n = self.columns.count();
-        /* Block `j`'s height in column `col`, and — when it goes under
-        block `j - 1` there — its join and what the join saves: of the room
-        below the upper block, of its own height. */
-        let mut measure = |j: usize, col: usize, stacked: bool| {
-            if let Some(row) = refits.get_mut(j) {
-                row[col].get_or_insert_with(|| self.refit_for_column(&blocks[j], col));
-            }
-            let laid = |j: usize| {
-                refits
-                    .get(j)
-                    .and_then(|row| row[col].as_ref()?.as_ref())
-                    .unwrap_or(&blocks[j])
-            };
-            let h = laid(j).size().height;
-            let join = if j > 0 {
-                para_border::border_join(laid(j - 1), laid(j))
-            } else {
-                BorderJoin::None
-            };
-            /* Issue #823 — a member that opens a column has no top border
-            either: the box goes on over the break. */
-            let h = h - para_border::joined_saving(laid(j), join);
-            if !stacked {
-                return (h, BorderJoin::None, 0.0);
-            }
-            let above = para_border::reclaimed_room(laid(j.max(1) - 1), join);
-            (h, join, above)
-        };
-        let mut plan = BalancePlan {
-            slots: Vec::with_capacity(blocks.len()),
-            overflow: false,
-            next_height: f32::INFINITY,
-            max_bottom: 0.0,
-            max_tail: 0.0,
-        };
-        let mut bottoms = vec![0.0_f32; n];
-        let mut tails = vec![0.0_f32; n];
-        let mut col = 0usize;
-        let mut y_in_col = 0.0_f32;
-        let mut prev_after = 0.0_f32;
-        for (j, &(before, after)) in gaps.iter().enumerate() {
-            let (mut h, mut join, reclaimed) = measure(j, col, y_in_col > 0.0);
-            let mut top = if y_in_col > 0.0 {
-                y_in_col + self.gap_rule.between(prev_after, before) - reclaimed
-            } else if j == 0 {
-                lead
-            } else {
-                0.0
-            };
-            if y_in_col > 0.0 && top + h > limit_h {
-                plan.next_height = plan.next_height.min(top + h);
-                if col + 1 < n {
-                    /* Issue #823 — the box that goes on in the next column
-                    has no bottom line in this one. */
-                    bottoms[col] -= reclaimed;
-                    tails[col] -= reclaimed;
-                    col += 1;
-                    top = 0.0;
-                    (h, join, _) = measure(j, col, false);
-                } else {
-                    plan.overflow = true;
-                }
-            }
-            plan.slots.push((col, top, join));
-            y_in_col = top + h;
-            prev_after = after;
-            bottoms[col] = y_in_col;
-            tails[col] = y_in_col + after;
-        }
-        plan.max_bottom = bottoms.iter().copied().fold(0.0_f32, f32::max);
-        plan.max_tail = tails.iter().copied().fold(0.0_f32, f32::max);
-        plan
     }
 
     /// Issue #460 — the flushed page's [`ColumnRegion`]s: every recorded
@@ -1721,6 +1415,32 @@ impl<'r> Paginator<'r> {
         {
             next = self.place_step(block, before, after, count, observe);
             count = observe;
+        }
+        if std::mem::take(&mut self.cut_goes_on)
+            && let Some(cut) = self.cur_cuts.last_mut()
+        {
+            cut.end = self.cur_blocks.len();
+        }
+    }
+
+    /// Issue #1056 — a block `height` high is about to be cut at the cursor:
+    /// when it goes on in another column of this page, keep it whole for
+    /// whoever fills these columns again.
+    fn keep_cut_block(&mut self, height: f32, block: impl FnOnce() -> LayoutBlock) {
+        let columns = self.columns.count();
+        let page = self.geometry.content_height() * columns as f32;
+        if self.keeps_cut_blocks
+            && !self.cut_goes_on
+            && usize::from(self.cur_column_index) + 1 < columns
+            && height <= page * CUT_BLOCK_PAGES
+        {
+            let first = self.cur_blocks.len();
+            self.cur_cuts.push(CutBlock {
+                first,
+                end: first + 1,
+                whole: block(),
+            });
+            self.cut_goes_on = true;
         }
     }
 
@@ -2496,6 +2216,7 @@ impl<'r> Paginator<'r> {
         self.cur_blocks
             .last()
             .or_else(|| self.pages.last()?.blocks.last())
+            .or(self.front.as_ref())
     }
 
     /// Issue #648 — the block right above the cursor in the current
@@ -2567,6 +2288,7 @@ impl<'r> Paginator<'r> {
             return Vec::new();
         }
         let chain: Vec<LayoutBlock> = self.cur_blocks.drain(start..).collect();
+        self.cur_cuts.retain(|cut| cut.end <= start);
         /* Issue #648 — the box the chain continued ends above it now. */
         if let Some(anchor) = self.cur_blocks.last_mut() {
             para_border::close_below(anchor);
@@ -2857,6 +2579,9 @@ impl<'r> Paginator<'r> {
                 .and_then(|k| line_ends.get(k))
                 .copied()
                 .unwrap_or(0);
+            if (1..para.lines.len()).contains(&lines) {
+                self.keep_cut_block(para.size.height, || LayoutBlock::Paragraph(para.clone()));
+            }
             split_paragraph_owned(para, lines)
         };
         if head.is_some() {
@@ -2880,6 +2605,9 @@ impl<'r> Paginator<'r> {
                 let page = self.cur_page_index();
                 self.watchdog.note(DegradeReason::OversizeLine, page);
                 let first = line_ends.first().copied().unwrap_or(tail.lines.len());
+                if first < tail.lines.len() {
+                    self.keep_cut_block(tail.size.height, || LayoutBlock::Paragraph(tail.clone()));
+                }
                 match split_paragraph_owned(tail, first) {
                     (Some(item), None) | (None, Some(item)) => {
                         self.place_atomic(LayoutBlock::Paragraph(item), after);
@@ -3326,6 +3054,10 @@ impl<'r> Paginator<'r> {
         cut_in_group: bool,
         after: f32,
     ) -> Option<Repush> {
+        let goes_on = cut < table.rows.len() || matches!(row_split, Some((_, Some(_))));
+        if goes_on {
+            self.keep_cut_block(table.size.height, || LayoutBlock::Table(table.clone()));
+        }
         let TableBox {
             size,
             columns,
@@ -3503,6 +3235,8 @@ impl<'r> Paginator<'r> {
         self.cur_section_start_idx = 0;
         self.cur_section_top = None;
         self.column_broken = false;
+        self.cur_cuts.clear();
+        self.cut_goes_on = false;
         /* Pick the role *before* pushing the page — `page_role` reads
         `pages.len()` to derive the 1-based page number, and the
         increment happens at `push`. Clone the resolved band slot;
@@ -4448,6 +4182,10 @@ fn split_page_breaks(orig: &[usize], split_idx: usize) -> (Vec<usize>, Vec<usize
 #[cfg(test)]
 #[path = "paginate_audit_tests.rs"]
 mod audit_tests;
+
+#[cfg(test)]
+#[path = "column_balance_tests.rs"]
+mod column_balance_tests;
 
 #[cfg(test)]
 #[path = "gap_rule_tests.rs"]

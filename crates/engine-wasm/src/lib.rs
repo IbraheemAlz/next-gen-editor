@@ -54,6 +54,7 @@ use web_sys::OffscreenCanvasRenderingContext2d;
 /// its deltas.
 mod a11y_delta;
 /// Issue #866 — bookmarks: adding and deleting.
+mod block_paths;
 mod bookmarks;
 mod break_commands;
 mod captions;
@@ -5168,7 +5169,6 @@ struct DropCapCarry {
     /// alignment has nothing to move.
     indent: f32,
     frame: ParagraphBox,
-    path: EngineBlockPath,
 }
 
 impl DropCapCarry {
@@ -5826,56 +5826,6 @@ fn scaled_paginator_geometry(section: &engine::Section, scale: f32) -> Paginator
         header_offset: geom.header_offset * scale,
         footer_offset: geom.footer_offset * scale,
         exact: section.exact_margins(),
-    }
-}
-
-/// Phase 6 — sync `page_paths` with the paginator's pages after one
-/// `push_block`, so `page_paths[i][j]` is the engine path of
-/// `pages[i].blocks[j]` (`page_paths.last()` is the in-progress page).
-///
-/// Issue #95 — rebuilt EXACTLY from the paginator's block lists rather
-/// than predicted from the page-count delta. A push can place fragments
-/// of the pushed block on the in-progress page and on every page it
-/// emits, but it can also MOVE earlier blocks: a keep-with-next chain
-/// travels to the next page with its follower (issue #87), so the old
-/// in-progress page loses its tail blocks and the next page opens with
-/// them. The in-progress page's surviving blocks are a prefix of what
-/// it held (a chain is drained from the end); every block the push
-/// placed is either a fragment of the pushed block or a relocated chain
-/// paragraph, recognised by its `source_paragraph_id` in `para_paths`
-/// (every body paragraph is registered there before it is pushed).
-fn attach_block_paths(
-    paginator: &Paginator,
-    prev_emitted: usize,
-    page_paths: &mut Vec<Vec<EngineBlockPath>>,
-    path: &EngineBlockPath,
-    para_paths: &std::collections::HashMap<u32, EngineBlockPath>,
-) {
-    let emitted = paginator.emitted_pages();
-    let blocks_of = |pi: usize| -> &[LayoutBlock] {
-        emitted
-            .get(pi)
-            .map_or(paginator.current_blocks(), |p| p.blocks.as_slice())
-    };
-    let path_of = |b: &LayoutBlock| -> EngineBlockPath {
-        match b {
-            LayoutBlock::Paragraph(p) => para_paths
-                .get(&p.source_paragraph_id)
-                .cloned()
-                .unwrap_or_else(|| path.clone()),
-            LayoutBlock::Table(_) => path.clone(),
-        }
-    };
-    /* Pages flushed outside a block push (trailing endnotes) carry no
-    body paths; pad so index `prev_emitted` is the old in-progress page. */
-    page_paths.resize_with(prev_emitted + 1, Vec::new);
-    let old_blocks = blocks_of(prev_emitted);
-    let old = &mut page_paths[prev_emitted];
-    old.truncate(old_blocks.len());
-    let kept = old.len();
-    old.extend(old_blocks[kept..].iter().map(path_of));
-    for pi in prev_emitted + 1..=emitted.len() {
-        page_paths.push(blocks_of(pi).iter().map(path_of).collect());
     }
 }
 
@@ -14359,16 +14309,9 @@ impl Engine {
             blocks: std::cell::RefCell::new(HashMap::new()),
         };
         let mut paginator: Option<Paginator> = None;
-        let mut page_paths: Vec<Vec<EngineBlockPath>> = Vec::new();
-        /* Issue #95 — `source_paragraph_id` → engine path of every body
-        paragraph pushed so far (see `attach_block_paths`). */
-        let mut para_paths: std::collections::HashMap<u32, EngineBlockPath> =
-            std::collections::HashMap::new();
-        /* Track the page index at the start of the current paginator's
-        accumulated `cur_blocks` so we know where to attach paths emitted
-        by `push_block` (paginator may emit prior pages first). */
+        /* Issue #95 — whose paragraphs the ids are. */
+        let mut block_paths = block_paths::BlockPaths::default();
         let mut emitted_pages: Vec<PageBox> = Vec::new();
-        let mut emitted_paths: Vec<Vec<EngineBlockPath>> = Vec::new();
         /* Issue #927 — what the last of them counts as
         (`Paginator::finish_counted`). */
         let mut number_in_front = 0_u32;
@@ -14468,11 +14411,7 @@ impl Engine {
                 let (mut pages, notes, number) = p.finish_counted();
                 number_in_front = number;
                 degradations.extend(notes.into_iter().map(bridge_degradation));
-                let consume = pages.len();
                 emitted_pages.append(&mut pages);
-                let mut paths_taken: Vec<Vec<EngineBlockPath>> = std::mem::take(&mut page_paths);
-                paths_taken.resize_with(consume, Vec::new);
-                emitted_paths.append(&mut paths_taken);
             }
             /* Issues #74 / #876 — an even / odd page section on the wrong
             side, or (in a two-sided document) a restarted number of the
@@ -14505,6 +14444,7 @@ impl Engine {
                 let nominal = sections.get(sect_idx - 1).map_or(geom.margins, |s| {
                     scaled_paginator_geometry(s, scale).margins
                 });
+                blank_sheets.push(emitted_pages.len());
                 emitted_pages.push(PageBox {
                     size: filler_geom.0,
                     margins: nominal.for_page(incoming, doc.settings.mirror_margins),
@@ -14521,8 +14461,6 @@ impl Engine {
                     floats: Vec::new(),
                     decor: Default::default(),
                 });
-                blank_sheets.push(emitted_paths.len());
-                emitted_paths.push(Vec::new());
             }
             /* Phase 6b — resolve header / footer text the parser stashed
             on `doc.headers` / `doc.footers` (keyed by `r:id`) into laid-
@@ -14584,14 +14522,9 @@ impl Engine {
                 let pag = paginator
                     .as_mut()
                     .expect("continuous: paginator must exist");
-                /* L2.3 (#8) — column balance pass. Runs BEFORE
-                `set_section_cursor` / `set_columns` so the prior
-                multi-column section's column descriptor is still
-                installed on the paginator. The pass redistributes
-                the prior section's `cur_blocks` so all columns end
-                near the average height and updates `cur_y` to the
-                deepest column's bottom edge — the new section's
-                first block then lands cleanly below that edge. */
+                /* L2.3 (#8) — the section in front ends on this page: its
+                columns become even, before the new section's take over,
+                which starts below the deepest of them. */
                 pag.balance_current_section_columns();
                 pag.set_section_cursor(geom);
                 pag.set_section_bands(headers, footers, section.title_pg);
@@ -14689,8 +14622,6 @@ impl Engine {
                         .position,
                 );
                 paginator = Some(pag);
-                page_paths.clear();
-                page_paths.push(Vec::new());
             }
 
             /* Issue #857 — the section's hidden paragraphs take no part in
@@ -14793,18 +14724,11 @@ impl Engine {
                             sctx,
                             &mut cache,
                         );
+                        block_paths.begin(next_para_id, block_idx);
                         assign_source_ids_table(&mut tb, &mut next_para_id);
                         placed = Some(block_idx);
-                        let prev_pages_in_pag = pag.page_count_emitted();
                         pag.push_block(LayoutBlock::Table(tb), 0.0, 0.0);
                         after_keep_next = false;
-                        attach_block_paths(
-                            pag,
-                            prev_pages_in_pag,
-                            &mut page_paths,
-                            &para_path,
-                            &para_paths,
-                        );
                         processed_blocks += 1;
                     }
                     engine::Block::Paragraph(para) => {
@@ -14965,23 +14889,14 @@ impl Engine {
                             before the paragraph is one before its cap. */
                             c.frame.flow.page_break_before |= para.props.page_break_before;
                             paragraph_decor::stamp_paragraph_decor(&mut probe, para, scale);
-                            let prev_pages_in_pag = pag.page_count_emitted();
-                            let cap_path = c.path.clone();
                             cap_bottom = c.bottom_in_text(&probe, &font_stack);
                             let mut frame = c.into_frame(&probe, &font_stack);
                             frame.flow.auto_before = paragraph_gap::automatic_before(para, sctx);
                             pag.push_block(LayoutBlock::Paragraph(frame), before_px, 0.0);
-                            attach_block_paths(
-                                pag,
-                                prev_pages_in_pag,
-                                &mut page_paths,
-                                &cap_path,
-                                &para_paths,
-                            );
                             before_px = 0.0;
                         }
                         para_box.source_paragraph_id = next_para_id;
-                        para_paths.insert(next_para_id, para_path.clone());
+                        block_paths.begin(next_para_id, block_idx);
                         next_para_id += 1;
                         /* Phase 2 audit (gap D.1) — propagate complex-field
                         overlays so the paginator can re-evaluate PAGE /
@@ -15041,7 +14956,6 @@ impl Engine {
                                     start + first - hang
                                 },
                                 frame: para_box,
-                                path: para_path.clone(),
                             });
                             /* The cull never stops between the frame and
                             its anchor (it would drop the cap). */
@@ -15059,17 +14973,9 @@ impl Engine {
                         /* Issue #865 — a letter taller than its text: what
                         follows begins below it. */
                         let room = cap_bottom.map_or(0.0, |b| b - para_box.size.height);
-                        let prev_pages_in_pag = pag.page_count_emitted();
                         let gaps = (before_px, after_px.max(room));
                         let laid = preview_text.as_deref();
                         column_breaks::push(pag, para, laid, para_box, gaps, sctx);
-                        attach_block_paths(
-                            pag,
-                            prev_pages_in_pag,
-                            &mut page_paths,
-                            &para_path,
-                            &para_paths,
-                        );
                         processed_blocks += 1;
                     }
                 }
@@ -15135,12 +15041,9 @@ impl Engine {
         if let Some(p) = paginator.take() {
             let (mut pages, notes) = p.finish_with_notes();
             degradations.extend(notes.into_iter().map(bridge_degradation));
-            let consume = pages.len();
             emitted_pages.append(&mut pages);
-            let mut paths_taken: Vec<Vec<EngineBlockPath>> = std::mem::take(&mut page_paths);
-            paths_taken.resize_with(consume, Vec::new);
-            emitted_paths.append(&mut paths_taken);
         }
+        let mut emitted_paths = block_paths.of_pages(&emitted_pages);
 
         /* Issue #876 — each section's paginator counted its own pages;
         NUMPAGES is the document's, the blank sheets included. */
@@ -29187,12 +29090,9 @@ mod tests {
         assert!(matches!(direct, Event::Error { .. }));
     }
 
-    /// Issue #180(b) — `attach_block_paths` rebuilds `page_paths` from the
-    /// paginator's emitted pages (issue #95) and PADS any page a trailing
-    /// document-end endnote flushes on its own with an empty `Vec` (the
-    /// endnote band lives in `PageBox::endnotes`, outside `page.blocks`,
-    /// so a body-less page legitimately has zero paths) — nothing
-    /// exercised that directly. A single oversized endnote forces several
+    /// Issue #180(b) — the paths are read off the finished pages (issue #95),
+    /// and a page a trailing document-end endnote flushes on its own has none
+    /// (the endnote band lives in `PageBox::endnotes`, outside `page.blocks`). A single oversized endnote forces several
     /// endnote-only pages past the body; every page must still carry a
     /// path-per-block (`page_paths.len() == pages.len()` in lockstep,
     /// none missing, none extra) and a hit-test on the LAST page must
@@ -29244,8 +29144,7 @@ mod tests {
         assert_eq!(
             page_paths.len(),
             pages.len(),
-            "every page must have a path-list entry — none missing from the \
-             trailing-endnote pad"
+            "every page has a path-list entry"
         );
         for (pi, page) in pages.iter().enumerate() {
             assert_eq!(
@@ -37059,6 +36958,10 @@ mod word_layout_tests;
 /// Issue #1003 — sections that share a page.
 #[cfg(test)]
 mod shared_page_tests;
+
+/// Issue #1056 — the columns of a section that ends on its page.
+#[cfg(test)]
+mod balanced_columns_tests;
 
 /// Issue #455 — decorations on paragraphs inside table cells.
 #[cfg(test)]
