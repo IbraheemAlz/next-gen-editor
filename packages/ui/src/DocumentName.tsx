@@ -22,8 +22,8 @@ import { t } from './language';
 import { middleCut } from './middleCut';
 import './DocumentName.css';
 
-/** Less than this shows no name, CSS px. */
-const LEAST = 88;
+/** Less than this for the name itself shows none, CSS px. */
+const LEAST = 56;
 
 /** Around the name and before the word, CSS px (`DocumentName.css`). */
 const SPACE = 32;
@@ -50,13 +50,12 @@ export const DocumentName: Component = () => {
         const text = name();
         const width = room();
         const rest = word();
-        if (width < LEAST) return undefined;
         const widthOf = (of: string): number => {
             sample.textContent = of;
             return sample.getBoundingClientRect().width;
         };
-        const forState = rest === undefined ? 0 : widthOf(rest);
-        const cut = middleCut(text, (part) => widthOf(part) <= width - forState - SPACE);
+        const left = width - SPACE - (rest === undefined ? 0 : widthOf(rest));
+        const cut = left < LEAST ? undefined : middleCut(text, (part) => widthOf(part) <= left);
         sample.textContent = '';
         return cut;
     });
