@@ -788,25 +788,28 @@ pub struct ClipboardHtml {
 /// bulleted (`<ul>`) or numbered (`<ol>`) and which paragraphs are
 /// headings (`<h1>`…`<h6>`).
 pub fn to_clipboard_html(blocks: &[Block], source: &crate::DocumentTree) -> ClipboardHtml {
-    clipboard_html(blocks, source, None)
+    clipboard_html(blocks, source, None, &|| source.note_markers())
 }
 
 /// Issue #968 — [`to_clipboard_html`] with `objects` to write what HTML has no
-/// element for.
+/// element for, and `notes`: what the references show on the page (#238).
 pub fn to_clipboard_html_with(
     blocks: &[Block],
     source: &crate::DocumentTree,
     objects: &dyn ObjectWriter,
+    notes: crate::NoteLabels,
 ) -> ClipboardHtml {
-    clipboard_html(blocks, source, Some(objects))
+    clipboard_html(blocks, source, Some(objects), notes)
 }
 
 fn clipboard_html(
     blocks: &[Block],
     source: &crate::DocumentTree,
     objects: Option<&dyn ObjectWriter>,
+    labels: crate::NoteLabels,
 ) -> ClipboardHtml {
     let mut w = Writer {
+        labels: Some(labels),
         source: Some(source),
         objects: Objects::new(objects),
         embed: true,
@@ -862,7 +865,8 @@ struct Writer<'a> {
     /// The lists whose `data-nge-list-id` is written: their first element
     /// carries it.
     named: Vec<u32>,
-    /// What the document shows for its notes, once one is copied.
+    /// What the document shows for its notes, asked once one is copied.
+    labels: Option<crate::NoteLabels<'a>>,
     notes: OnceCell<HashMap<crate::NoteAnchor, String>>,
     /// The markup around the next element runs from the right.
     rtl: bool,
@@ -888,6 +892,7 @@ impl Writer<'_> {
     fn pointers_only() -> Self {
         Writer {
             source: None,
+            labels: None,
             objects: Objects::new(None),
             embed: false,
             budget: 0,
@@ -906,8 +911,8 @@ impl Writer<'_> {
             InlineKind::EndnoteRef { .. } => crate::NoteKind::Endnote,
             _ => crate::NoteKind::Footnote,
         };
-        let shown = self.source.and_then(|doc| {
-            let markers = self.notes.get_or_init(|| doc.note_markers());
+        let shown = self.labels.and_then(|labels| {
+            let markers = self.notes.get_or_init(labels);
             markers.get(&crate::NoteAnchor { kind: note, id }).cloned()
         });
         shown.unwrap_or_else(|| id.to_string())

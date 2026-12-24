@@ -22892,7 +22892,10 @@ impl Engine {
         picture has no plain-text form: `plain` leaves its U+FFFC sentinel
         out (it travels in `html`). */
         let targets = self.format_targets_in(&doc, &start, &end);
-        let plain = doc.targets_plain_text(&targets);
+        let source = self.undo.current();
+        /* Issue #238 — a reference copies as the number the page shows. */
+        let notes = || self.painted_note_markers(source);
+        let plain = doc.targets_plain_text_with(&targets, &notes);
         /* Issue #617 — both rich flavours are written from ONE slice, over
         the very targets the plain text reads: the covered paragraphs, a
         table by the rows (or the rectangle) the selection covers, nested
@@ -22906,17 +22909,16 @@ impl Engine {
         paragraphs are headings (numbering and styles are document-level
         too). */
         let block_slice = doc.slice_targets(&targets);
-        let source = self.undo.current();
         /* Issue #968 — a shape, a chart, a text box, a form field as the
         `.docx` markup of the story they stand in. */
         let from = self.active_story.package_part();
         let objects = format_docx::ObjectCopier::new(source, &from);
         let engine::html::ClipboardHtml { html, media } =
-            engine::html::to_clipboard_html_with(&block_slice, source, &objects);
+            engine::html::to_clipboard_html_with(&block_slice, source, &objects, &notes);
         /* Issue #914 — what the copy leaves out, for the paste of a cut. */
         let own_html = doc.slice_with_hidden(&targets, &block_slice).map(|whole| {
             let objects = objects.with_hidden_text();
-            engine::html::to_clipboard_html_with(&whole, source, &objects).html
+            engine::html::to_clipboard_html_with(&whole, source, &objects, &notes).html
         });
         let media = media
             .into_iter()
@@ -29064,7 +29066,7 @@ mod tests {
 
     /// Two pages (a FORM FEED ends page 1), two footnotes per page, the
     /// document-level footnote props restarting `eachPage`.
-    fn each_page_restart_doc(restart: engine::NoteNumRestart) -> Engine {
+    pub(super) fn each_page_restart_doc(restart: engine::NoteNumRestart) -> Engine {
         let mut d = DocumentTree::from_text("Page one body text.\u{000C}");
         d.blocks.push_back(para_of(
             "Page two body text.",
@@ -37179,6 +37181,10 @@ mod note_container_tests;
 /// Issue #131 — notes referred to from table cells.
 #[cfg(test)]
 mod cell_note_tests;
+
+/// Issue #238 — a copy and an export number the notes as the page does.
+#[cfg(test)]
+mod note_label_tests;
 
 /// Issue #133 — between a reference and its note.
 #[cfg(test)]

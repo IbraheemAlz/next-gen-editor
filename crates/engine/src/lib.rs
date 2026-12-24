@@ -1981,6 +1981,11 @@ pub struct NoteAnchor {
     pub id: u32,
 }
 
+/// What the references to the notes show: the numbers of document order
+/// ([`DocumentTree::note_markers`]) or the ones on the pages (issue #238). A
+/// walk over the document, so asked only once a reference is written.
+pub type NoteLabels<'a> = &'a dyn Fn() -> std::collections::HashMap<NoteAnchor, String>;
+
 /// Issue #278 — the story container a note reference sits in. The
 /// numbering walk visits every container that paints; consumers that
 /// care (the a11y mirror, tests) key on it.
@@ -13050,7 +13055,7 @@ impl DocumentTree {
         {
             return String::new();
         }
-        self.targets_text(&self.range_targets(&start, &end), true)
+        self.targets_text(&self.range_targets(&start, &end), None)
     }
 
     /* ============================================================
