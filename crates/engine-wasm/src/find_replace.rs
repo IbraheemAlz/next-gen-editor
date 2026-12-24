@@ -437,6 +437,7 @@ impl Engine {
                 .find(shows)
                 .or_else(|| (0..here).rev().find(shows))
         })?;
+        let page = page.or_else(|| self.page_of_empty_band(header, rid));
         Ok(page.map(|page| {
             let page = page as u32;
             StoryEntry::Band {
@@ -447,6 +448,22 @@ impl Engine {
                 role: self.page_hf_role(page),
             }
         }))
+    }
+
+    /// The first page whose header (or footer) is the part `rid`, for a part
+    /// with nothing in it: it paints no band to find it by. A bookmark can be
+    /// there (issue #866), a match never is.
+    fn page_of_empty_band(&self, header: bool, rid: &str) -> Option<usize> {
+        let pages = {
+            let snap = self.layout_snapshot.borrow();
+            snap.as_ref().map_or(0, |s| s.pages.len())
+        };
+        (0..pages).find(|page| {
+            let page = *page as u32;
+            let section = self.section_index_of_block(self.page_section_block(page));
+            self.resolved_hf_rid(section, header, self.page_hf_role(page))
+                .is_some_and(|(shown, _)| shown == rid)
+        })
     }
 
     /// The page the user is working on: the active story's, else the first

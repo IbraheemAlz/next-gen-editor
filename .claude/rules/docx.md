@@ -1734,8 +1734,14 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   `all_bookmarks`, `bookmark(name)`): the model's own bookmarks and the source
   markers of the ones only transported (`<w:bookmarkStart>` / `End`, across
   paragraphs and at block level) paired by id, the first of a name wins, names
-  compare case-insensitively. Never scan `SourceMarker`s for a bookmark beside
-  it. `check_bookmark_name` is Word's rule for a name. Text typed at the start
+  compare case-insensitively (of two that differ only in case, the exact one). A
+  start nothing closes is no bookmark. Links, the PDF and references read it too
+  (`anchor_place`, `Paragraph::bookmarks_at`); never scan `SourceMarker`s for a
+  bookmark beside it. The ONE list on the wire is
+  `Event::DocumentOutline.bookmarks` (every story, `hidden` / `area`; the link
+  dialog keeps the body's visible ones), the ONE way there `GoToPlace` (enters
+  the story through find's `story_entry`; `select` covers the bookmark, a
+  followed link does not). `check_bookmark_name` is Word's rule for a name. Text typed at the start
   of a bookmark or inside it joins it, at its end it stays outside; a bookmark
   goes when all its text does. Adding or deleting one is never a tracked change.
 - **A caption is text and a `SEQ` field** (`engine/src/captions.rs`): `Figure `

@@ -115,7 +115,13 @@ fn a_bookmark_is_found_wherever_the_file_keeps_it() {
     ];
     p.source_markup = Some(Box::new(SourceMarkup {
         text_len: 9,
-        markers: vec![marker(5, "Mid&amp;Way"), marker(2, "_Toc2")],
+        markers: vec![
+            marker(5, "Mid&amp;Way"),
+            SourceMarker {
+                toc_bookmark: Some("_Toc2".into()),
+                ..marker(2, "_Toc2")
+            },
+        ],
         ..Default::default()
     }));
     p.body_xml = Some(Box::new(BodyPassthrough {
