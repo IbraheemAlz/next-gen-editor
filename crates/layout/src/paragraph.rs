@@ -2842,12 +2842,12 @@ pub(crate) fn transform_for_shape(
 }
 
 /// The style span covering byte `offset`. `cfg.spans` covers the whole
-/// paragraph with no gaps, so a miss only happens past the text end.
+/// paragraph with no gaps, in order, so a miss only happens past the text end.
+/// Every piece of every width probe asks: a search, not a walk (issue #1124).
 fn style_at(spans: &[StyleSpan], offset: u32) -> Option<StyleSpan> {
-    spans
-        .iter()
-        .find(|s| offset >= s.start && offset < s.end)
-        .cloned()
+    let next = spans.partition_point(|s| s.start <= offset);
+    let span = spans[..next].iter().rfind(|s| s.start < s.end)?;
+    (offset < span.end).then(|| span.clone())
 }
 
 /// Total advance of `text` shaped with per-script fonts and per-span sizes —
