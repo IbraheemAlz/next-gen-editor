@@ -73,6 +73,8 @@ paths:
   toolbar; scale, spacing and position too, #1344), `slot_formats[*].mixed` each script's set over ALL runs, shown or not: a
   write to a slot reaches them all, so the Font dialog leaves such a value empty and sends it only when the user says one,
   the first letter's own too (`fontSlots.ts`, `fontEffects.ts`).
+- **One OK is one step to undo (#1345).** Values for both script sets go in ONE `ApplyFormattingPatches`: a list of patches,
+  each laid over the ones before it, refused as a whole, one record in review mode.
 - **One palette, and the engine knows its colours (#938).** `GetThemeColors` gives the ten columns and six rows of the
   DOCUMENT's theme (`engine/src/theme_palette.rs`: the shades are Word's tint / shade steps, picked by the colour's
   lightness; Office's theme for a document without one). `@nge/ui` `ColorPalette` is the one component that shows them

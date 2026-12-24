@@ -132,6 +132,24 @@ test('words with a scale, a spacing and a position of their own are made normal 
     expect(await documentPart(page)).toBe(opened);
 });
 
+/* Issue #1345 */
+test('a size for Latin text and one for complex scripts are one step to undo', async ({ page }) => {
+    test.setTimeout(60_000);
+    await open(page);
+    const opened = await documentPart(page);
+    await press(page, 'Control+a');
+    await fontDialog(page);
+    await field(page, 'Latin', 'size').fill('20');
+    await field(page, 'ComplexScript', 'size').fill('22');
+    await applyDialog(page);
+    const xml = await documentPart(page);
+    expect(formatOf(xml, 'small ')).toBe('<w:sz w:val="40"/><w:szCs w:val="44"/>');
+    expect(formatOf(xml, 'large')).toBe('<w:b/><w:sz w:val="40"/><w:szCs w:val="44"/>');
+
+    await press(page, 'Control+z');
+    expect(await documentPart(page)).toBe(opened);
+});
+
 test('a style gets another size for the complex scripts alone', async ({ page }) => {
     test.setTimeout(60_000);
     await open(page);

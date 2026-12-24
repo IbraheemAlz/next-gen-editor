@@ -19,23 +19,21 @@
  * selected text does not agree on is an empty box or an undecided check
  * mark (`fontSlots.ts`).
  *
- * Apply: per slot, only the fields the user changed go out, as ONE
- * `APPLY_FORMATTING` with that slot (`cmd.setSlotFormat`), or one for
- * both when both are given the same — at most two undo steps, and a mixed
- * selection keeps every attribute nobody touched. A changed family is loaded just in time first
+ * Apply: only the fields the user changed go out, those of both sections and
+ * the effects as ONE `APPLY_FORMATTING_PATCHES` (`cmd.setSlotFormats`): one
+ * undo step (issue #1345), and a mixed selection keeps every attribute nobody
+ * touched. A changed family is loaded just in time first
  * (`registry.ensureFont`). The range is the engine's live selection; a
  * collapsed caret arms the formatting for the next keystroke. An
  * `Event::Error` reply is shown inline and the dialog stays open.
  *
  * Issues #857 / #855 — below them, for text of every script: the Hidden
  * box and Word's "Advanced" values the engine lays out (scale, spacing,
- * position; `FontEffectsSection`). Their changes ride on the Latin
- * section's command, so the dialog stays at two undo steps at most.
- * Issue #1344 - over text that does not agree on one of them its box is
- * empty too.
+ * position; `FontEffectsSection`). Issue #1344 - over text that does not
+ * agree on one of them its box is empty too.
  *
  * Modal via the shared `<Dialog>` primitive (solid-js/web `<Portal>`).
- * Every control carries `data-nge-command="APPLY_FORMATTING"` (the
+ * Every control carries `data-nge-command="APPLY_FORMATTING_PATCHES"` (the
  * issue #342 parity matrix) and `data-nge-font-slot` for tests.
  */
 import {
@@ -53,7 +51,6 @@ import {
     createEditorState,
     useFontRegistry,
     type FontSlot,
-    type SlotFormatPatch,
 } from '@nge/core';
 import { Dialog } from './Dialog';
 import { refusalText } from './ErrorToast';
@@ -64,7 +61,7 @@ import {
     MIN_PT,
     roundPt,
     sizeProblem,
-    slotCommands,
+    slotFormats,
     slotPatch,
     slotSeed,
     type SlotDraft,
@@ -177,11 +174,13 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
 
     const inRegistry = (id: string | undefined) => id !== undefined && registry.offers(id);
 
-    const patchFor = (key: SlotKey): SlotFormatPatch => {
-        const patch = slotPatch(seeds()[key], drafts[key]);
-        const changed = key === 'latin' && effectsPatch(effectsWere(), effects());
-        if (changed) patch.effects = changed;
-        return patch;
+    const changes = () => {
+        const of = (key: SlotKey) => slotPatch(seeds()[key], drafts[key]);
+        return slotFormats(
+            of('latin'),
+            of('complex_script'),
+            effectsPatch(effectsWere(), effects()),
+        );
     };
 
     const apply = async () => {
@@ -200,15 +199,14 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
         setBusy(true);
         setError(null);
         try {
-            for (const [slot, patch] of slotCommands(patchFor('latin'), patchFor('complex_script'))) {
-                if (Object.keys(patch).length === 0) continue;
-                if (patch.fontFamily !== undefined) {
-                    await registry.ensureFont(patch.fontFamily);
-                    patch.fontFamily = registry.nameOf(patch.fontFamily);
-                }
-                const evt = await cmd.setSlotFormat(slot, patch);
-                if (evt.type === 'ERROR') throw new Error(refusalText(evt));
+            const formats = changes();
+            for (const [, format] of formats) {
+                if (format.fontFamily === undefined) continue;
+                await registry.ensureFont(format.fontFamily);
+                format.fontFamily = registry.nameOf(format.fontFamily);
             }
+            const evt = formats.length > 0 && (await cmd.setSlotFormats(formats));
+            if (evt && evt.type === 'ERROR') throw new Error(refusalText(evt));
             props.onClose();
         } catch (e) {
             setError(e instanceof Error ? e.message : String(e));
@@ -236,7 +234,7 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
                         type="submit"
                         form={form}
                         disabled={busy()}
-                        data-nge-command="APPLY_FORMATTING"
+                        data-nge-command="APPLY_FORMATTING_PATCHES"
                     >
                         {t('Apply')}
                     </button>
@@ -334,7 +332,7 @@ const SlotSection: Component<{
                         ref={familyEl}
                         id={`${props.id}-family`}
                         class="nge-form__select"
-                        data-nge-command="APPLY_FORMATTING"
+                        data-nge-command="APPLY_FORMATTING_PATCHES"
                         data-nge-font-slot={props.slot}
                         data-nge-field="family"
                         onChange={(e) => props.onFamily(e.currentTarget.value)}
@@ -367,7 +365,7 @@ const SlotSection: Component<{
                     max={MAX_PT}
                     step="0.5"
                     value={props.draft.size}
-                    data-nge-command="APPLY_FORMATTING"
+                    data-nge-command="APPLY_FORMATTING_PATCHES"
                     data-nge-font-slot={props.slot}
                     data-nge-field="size"
                     onNumber={(pt) => props.onSize(roundPt(pt))}
@@ -377,7 +375,7 @@ const SlotSection: Component<{
                 <label class="nge-font-dialog__check">
                     <TriCheckbox
                         value={props.draft.bold}
-                        data-nge-command="APPLY_FORMATTING"
+                        data-nge-command="APPLY_FORMATTING_PATCHES"
                         data-nge-font-slot={props.slot}
                         data-nge-field="bold"
                         onValue={props.onBold}
@@ -389,7 +387,7 @@ const SlotSection: Component<{
                 <label class="nge-font-dialog__check">
                     <TriCheckbox
                         value={props.draft.italic}
-                        data-nge-command="APPLY_FORMATTING"
+                        data-nge-command="APPLY_FORMATTING_PATCHES"
                         data-nge-font-slot={props.slot}
                         data-nge-field="italic"
                         onValue={props.onItalic}

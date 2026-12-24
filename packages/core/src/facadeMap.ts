@@ -256,6 +256,8 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     PROTECT_DOCUMENT: 'protectDocument',
     /* ---- Screen reader support (#1322) ---------------------------------- */
     SET_CARET_READING: 'setCaretReading',
+    /* ---- The Font dialog (#1345) ---------------------------------------- */
+    APPLY_FORMATTING_PATCHES: 'setSlotFormats',
 };
 
 /** What a facade member dispatches: live command types, `'host'` (a host
@@ -296,6 +298,7 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         setFontFamily: ['APPLY_FORMATTING'],
         setFontSize: ['APPLY_FORMATTING'],
         setSlotFormat: ['APPLY_FORMATTING'],
+        setSlotFormats: ['APPLY_FORMATTING_PATCHES'],
         setColor: ['APPLY_FORMATTING'],
         setTextThemeColor: ['SET_TEXT_THEME_COLOR'],
         setHighlight: ['APPLY_FORMATTING'],
