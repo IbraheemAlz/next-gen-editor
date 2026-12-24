@@ -64,7 +64,7 @@ fn selected(e: &mut Engine) -> String {
     let evt = apply(
         e,
         Command::GetSelectionAsClipboard {
-            include_docx: false,
+            include_docx: Some(false),
         },
     );
     let Event::ClipboardPayload { plain, .. } = evt else {
@@ -137,7 +137,7 @@ fn a_word_goes_into_another_paragraph_with_its_look() {
     let bold = |e: &Engine, at: u32| {
         let doc = e.undo.current();
         let p = doc.nth_paragraph(1).expect("the line");
-        let run = p.style_runs.iter().find(|r| r.start <= at && at < r.end);
+        let run = p.spans.iter().find(|r| r.start <= at && at < r.end);
         run.is_some_and(|r| r.style.bold == Some(true))
     };
     assert_eq!(
@@ -271,10 +271,7 @@ fn a_header_keeps_it_in_the_header() {
         Command::EnterHeaderFooter {
             page: 0,
             area: HeaderFooterArea::Header,
-            slot: Some(bridge::HeaderFooterSlot {
-                section_block: None,
-                role: bridge::BridgeHfRole::Default,
-            }),
+            slot: None,
         },
     );
     run(
@@ -344,7 +341,7 @@ fn a_protected_document_refuses() {
     let mut e = open(&fixtures::settings_docx(&p("Free words"), A4, guard, ""));
     select(&mut e, bpos_top(0, 0), bpos_top(0, 5));
     let evt = apply(&mut e, drop_at(bpos_top(0, 10), false));
-    let kind = Some(ErrorKind::DocumentProtected);
+    let kind = Some(ErrorKind::Protected);
     assert!(
         matches!(&evt, Event::Error { kind: k, .. } if *k == kind),
         "{evt:?}"
@@ -393,7 +390,7 @@ fn select_quietly(e: &mut Engine, start: BridgeLogicalPos, caret: BridgeLogicalP
 #[test]
 fn what_was_moved_in_review_mode_is_moved_on() {
     let mut e = open(&with_a_table());
-    track(&mut e);
+    track(&mut e, true);
     select(&mut e, bpos_top(0, 0), bpos_top(0, 7));
     run(&mut e, drop_at(bpos_top(2, 0), false));
     assert_eq!(selected(&mut e), "Before ");
