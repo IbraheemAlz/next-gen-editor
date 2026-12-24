@@ -23,6 +23,7 @@ import {
     type Component,
 } from 'solid-js';
 import { createEditorCommands, createEditorState, useEngine } from '@nge/core';
+import { toastMessageFor } from './ErrorToast';
 import { focusEditorInput } from './focus';
 import { protectionGate } from './protectionGate';
 import './ReviewControls.css';
@@ -133,9 +134,8 @@ export const ReviewControls: Component<ReviewControlsProps> = (props) => {
         const unsub = engine.subscribe((evt) => {
             if (
                 evt.type === 'ERROR' &&
-                /* Issue #345 — protection refusals are toasted by the
-                   ErrorToast. */
-                evt.kind !== 'Protected' &&
+                /* What the ErrorToast says is not said again here. */
+                toastMessageFor(evt) === undefined &&
                 (evt.message.includes('ToggleTrackChanges') ||
                     evt.message.includes('AcceptRevision') ||
                     evt.message.includes('RejectRevision') ||

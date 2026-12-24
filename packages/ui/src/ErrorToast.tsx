@@ -27,7 +27,7 @@
  *   page box, a PDF export - `errorOwners.ts`) is not toasted either.
  */
 import { createEffect, createSignal, onCleanup, Show, type Component } from 'solid-js';
-import { createEditorState, type EditorError, type ErrorKind } from '@nge/core';
+import { createEditorState, type ErrorEventLike, type ErrorKind } from '@nge/core';
 import { isShownByItsControl } from './errorOwners';
 import './ErrorToast.css';
 
@@ -127,7 +127,7 @@ export interface ErrorToastProps {
  *  mode-specific explanation ("This document is protected (filling in
  *  forms): only form fields …"), its `<Command>: ` prefix dropped. */
 export function toastMessageFor(
-    error: EditorError | undefined,
+    error: (ErrorEventLike & { kind?: ErrorKind | undefined }) | undefined,
     copy: Partial<Record<ErrorKind, string>> = ERROR_TOAST_COPY,
 ): string | undefined {
     if (!error || error.kind === undefined || isShownByItsControl(error)) return undefined;

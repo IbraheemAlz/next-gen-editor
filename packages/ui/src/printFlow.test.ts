@@ -18,14 +18,15 @@ interface Rig {
     surface: { [K in keyof PrintSurface]: ReturnType<typeof vi.fn> };
     exportPdf: ReturnType<typeof vi.fn>;
     /** Let the export answer. */
-    answer(reply: Event): void;
+    answer(reply: Event | undefined): void;
     fail(error: Error): void;
 }
 
 function rig(over: Partial<Record<keyof PrintSurface, unknown>> = {}): Rig {
-    const waiting: { resolve(e: Event): void; reject(e: Error): void }[] = [];
+    const waiting: { resolve(e: Event | undefined): void; reject(e: Error): void }[] = [];
     const exportPdf = vi.fn(
-        () => new Promise<Event>((resolve, reject) => waiting.push({ resolve, reject })),
+        () =>
+            new Promise<Event | undefined>((resolve, reject) => waiting.push({ resolve, reject })),
     );
     const surface = {
         showsPdf: vi.fn(() => true),
@@ -127,6 +128,17 @@ describe('createPrintFlow', () => {
         const again = r.flow.request();
         r.answer(PDF_REPLY);
         await again;
+        expect(r.flow.state().phase).toBe('idle');
+    });
+
+    it('is over without a word when the user cancels the export (#1025)', async () => {
+        const r = rig();
+        const done = r.flow.request();
+        r.answer(undefined);
+        await done;
+        expect(r.seen).toEqual(['preparing', 'idle']);
+        expect(r.surface.printInFrame).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(SLOW_PRINT_MS * 2);
         expect(r.flow.state().phase).toBe('idle');
     });
 
