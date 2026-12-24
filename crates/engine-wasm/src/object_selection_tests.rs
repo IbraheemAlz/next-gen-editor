@@ -11,15 +11,15 @@ use bridge::{
     ImageFit, ListKind, ReferenceContent, TocSwitches,
 };
 
-const LEN: u32 = OBJECT_LEN as u32;
+pub(super) const LEN: u32 = OBJECT_LEN as u32;
 
-fn ok(e: &mut Engine, cmd: Command) -> Event {
+pub(super) fn ok(e: &mut Engine, cmd: Command) -> Event {
     let evt = apply(e, cmd);
     assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
     evt
 }
 
-fn png() -> engine::ImageBlob {
+pub(super) fn png() -> engine::ImageBlob {
     engine::ImageBlob {
         content_type: "image/png".into(),
         data: format_pdf::test_images::png_rgba(2, 2, &[200; 16]).into(),
@@ -34,7 +34,7 @@ fn p(text: &str) -> engine::Block {
 }
 
 /// Offset of the picture in its paragraph, `ab<picture>cd`.
-const AT: u32 = 2;
+pub(super) const AT: u32 = 2;
 
 /// `part` with a picture in the `ab|cd` of its block `block`, its bytes among
 /// the pictures of `doc`.
@@ -49,7 +49,7 @@ fn part(doc: &mut DocumentTree, blocks: Vec<engine::Block>, block: u32) -> Vec<e
 
 /// The same line with a picture in the body, a table cell, the header and a
 /// text box; the first line is the bookmark `first`.
-fn document() -> DocumentTree {
+pub(super) fn document() -> DocumentTree {
     let body = ["first line", "abcd", "box", "last line"];
     let mut doc = DocumentTree::from_paragraphs(body.map(str::to_owned));
     doc = doc.insert_table(EngineBlockPath::top(3), 2, 2);
@@ -83,13 +83,13 @@ fn cell_path() -> EngineBlockPath {
 }
 
 /// A picture, and the story it is in.
-struct Place {
-    path: BridgeBlockPath,
+pub(super) struct Place {
+    pub(super) path: BridgeBlockPath,
     story: Option<(Area, String)>,
 }
 
 impl Place {
-    fn select(&self) -> Command {
+    pub(super) fn select(&self) -> Command {
         Command::SelectObject {
             path: self.path.clone(),
             at: AT,
@@ -113,7 +113,7 @@ impl Place {
     }
 
     /// The selection as text: the caret when both are the same.
-    fn text(&self, start: u32, end: u32) -> Command {
+    pub(super) fn text(&self, start: u32, end: u32) -> Command {
         Command::SetSelection {
             range: self.range(start, end),
             caret: self.pos(end),
@@ -121,7 +121,7 @@ impl Place {
     }
 }
 
-const PLACES: [&str; 4] = ["body", "cell", "header", "text box"];
+pub(super) const PLACES: [&str; 4] = ["body", "cell", "header", "text box"];
 
 /// The commands that go into the story of `name`, and the picture there.
 fn place(e: &mut Engine, name: &'static str) -> (Vec<Command>, Place) {
@@ -152,15 +152,21 @@ fn place(e: &mut Engine, name: &'static str) -> (Vec<Command>, Place) {
     (log, Place { path, story })
 }
 
-fn kind(e: &Engine) -> SelectionKind {
+pub(super) fn kind(e: &Engine) -> SelectionKind {
     e.selection.as_ref().expect("a selection").kind.clone()
 }
 
-const CLICKED: SelectionKind = SelectionKind::Object { inserted: false };
-const PUT_IN: SelectionKind = SelectionKind::Object { inserted: true };
+pub(super) const CLICKED: SelectionKind = SelectionKind::Object {
+    inserted: false,
+    marked: false,
+};
+pub(super) const PUT_IN: SelectionKind = SelectionKind::Object {
+    inserted: true,
+    marked: false,
+};
 
 /// The offsets of a selection inside one paragraph.
-fn ends(e: &Engine) -> (u32, u32) {
+pub(super) fn ends(e: &Engine) -> (u32, u32) {
     let sel = e.selection.as_ref().expect("a selection");
     assert_eq!(sel.anchor.path, sel.caret.path);
     (sel.anchor.offset, sel.caret.offset)
@@ -187,7 +193,10 @@ fn state(e: &Engine) -> State {
 
 /// `steps` in the story of `name`, live, and from the event log alone: the
 /// same document and selection. The reply to the last one, too.
-fn session(name: &'static str, steps: impl Fn(&Place) -> Vec<Command>) -> (Engine, Event) {
+pub(super) fn session(
+    name: &'static str,
+    steps: impl Fn(&Place) -> Vec<Command>,
+) -> (Engine, Event) {
     let mut live = engine_with(document());
     let snapshot = live.snapshot_bytes().expect("a snapshot");
     let (mut log_tail, at) = place(&mut live, name);
@@ -232,6 +241,7 @@ fn inserts() -> Vec<Command> {
             },
             fit: ImageFit::Original,
             more: Vec::new(),
+            pasted: false,
         },
         Command::InsertPageBreak { at: None },
         Command::InsertSectionBreak {
@@ -476,7 +486,7 @@ fn paste(text: &str) -> [Command; 2] {
     ]
 }
 
-fn line(e: &Engine, path: &BridgeBlockPath) -> String {
+pub(super) fn line(e: &Engine, path: &BridgeBlockPath) -> String {
     let path = bridge_to_engine_path(path.clone());
     let text = |d: &DocumentTree| d.paragraph_at_path(&path).expect("a line").text.clone();
     e.with_selection_doc(text)
@@ -561,6 +571,7 @@ fn a_picture_just_put_in_is_selected() {
                 image,
                 fit: ImageFit::Original,
                 more: Vec::new(),
+                pasted: false,
             },
         ]
     });
@@ -656,30 +667,15 @@ fn no_picture_there_is_refused_and_changes_nothing() {
     }
 }
 
-/// The same characters selected as text (Shift+Right, Select All) are text:
-/// typing replaces them.
+/// The whole of a document that is one picture is text, mark and all: typing
+/// replaces it.
 #[test]
-fn a_text_selection_over_a_picture_is_text() {
-    let typed = || inserts()[0].clone();
-    for name in PLACES {
-        let (e, _) = session(name, |at| {
-            vec![
-                at.text(AT, AT),
-                Command::MoveCaret {
-                    direction: MoveDirection::Right,
-                    extend: true,
-                },
-                typed(),
-            ]
-        });
-        let path = e.selection.clone().expect("a caret").caret.path;
-        assert_eq!(line(&e, &path), "abtypedcd", "{name}");
-    }
+fn select_all_over_a_picture_is_text() {
     let mut only = engine_with(DocumentTree::from_text(""));
     ok(&mut only, inserts()[2].clone());
     ok(&mut only, Command::SelectAll);
     assert_eq!(kind(&only), SelectionKind::Linear);
-    ok(&mut only, typed());
+    ok(&mut only, inserts()[0].clone());
     assert_eq!(line(&only, &BridgeBlockPath::top(0)), "typed");
 }
 

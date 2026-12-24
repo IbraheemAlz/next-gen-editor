@@ -8,6 +8,7 @@
 import { createEffect, onCleanup, onMount } from 'solid-js';
 import {
     DirectionKeys,
+    forMenu,
     formatPainterFor,
     headingShortcut,
     nextDocumentFor,
@@ -25,25 +26,16 @@ import type { EngineClient } from '../engine/engine-client';
 import type { Command, Event, MoveDirection } from '../engine/types';
 import type { EngineStore } from '../state/engine-store';
 import {
-    activeStoryForKeys,
     editingStoryForPointer,
     equationForKeys,
     fieldCodeViewForKeys,
-    sameImageAddr,
-    selectImage,
     selectedImageForKeys,
-    type SelectedImageForKeys,
 } from '../state/engine-store';
 import { followLinkAtCaret } from '../input/link-follow';
 import { editShortcut } from '../input/edit-shortcuts';
 import { planInput } from '../input/input-types';
 import { createPostOrder, type PastePlace } from '../input/post-order';
-import {
-    pictureSelection,
-    planImageKey,
-    runImageKey,
-    type PictureView,
-} from '../input/image-keys';
+import { planImageKey, runImageKey, type PictureView } from '../input/image-keys';
 import {
     ClipboardReadError,
     PasteTooLargeError,
@@ -97,7 +89,11 @@ export function HiddenInput(props: {
        for the next one, and its caret stands where the last one's stood. */
     createEffect(() => (props.engineReady ? order.release() : order.hold()));
     props.client.typedAhead = () => order.ahead;
-    onCleanup(() => (props.client.typedAhead = () => []));
+    props.client.typedForNext = () => order.forNext;
+    onCleanup(() => {
+        props.client.typedAhead = () => [];
+        props.client.typedForNext = () => 0;
+    });
 
     const linkDialog = linkDialogFor(props.client as unknown as EngineHandle);
     /* Issue #789 — Tab / Shift+Tab and PageUp / PageDown with a picture
@@ -189,7 +185,7 @@ export function HiddenInput(props: {
         if ((began || ended) && inSink(document.activeElement)) return;
         /* A right click opens a menu while the button is still down (Linux,
            macOS): the keys are the menu's now. */
-        if (e.button === 2 && document.activeElement?.closest('[role="menu"]')) return;
+        if (forMenu(e) && document.activeElement?.closest('[role="menu"]')) return;
         focus();
     };
     /* On window re-focus the browser restores the pre-blur activeElement
@@ -318,37 +314,25 @@ export function HiddenInput(props: {
             return;
         }
 
-        /* Issues #554 / #789 / #1024 — with a picture selected, the keys that
-           move mean something of their own (`input/image-keys.ts`). Every
-           other key goes its ordinary way, and the engine applies it to the
-           picture. The commands are posted synchronously, ahead of whatever
-           the key causes further down, so the engine takes them in key order.
-           The story is the one the next command runs in: a click that is
-           still entering the picture's story counts as entered. */
+        /* Issues #554 / #789 / #1024 — with a picture selected, a few keys do
+           something on the page (`input/image-keys.ts`). Every other key goes
+           its ordinary way, and the engine applies it to the picture. */
         const picture = selectedImageForKeys();
-        if (picture) {
-            const outcome = runImageKey(
-                planImageKey(e, picture),
-                picture,
-                { dispatch: post },
-                activeStoryForKeys(),
-                (what, err) => console.error(`${what} failed`, err),
-                pictureView,
-            );
-            if (outcome === 'consumed') {
-                e.preventDefault();
-                return;
-            }
+        if (picture && runImageKey(planImageKey(e, picture), pictureView) === 'consumed') {
+            e.preventDefault();
+            return;
         }
 
-        /* Escape goes one step out of what the caret is in: an equation (issue
-           #898), the text of a text box and then the box (#167), a note, back to
-           its reference (#133), a header or footer (#39). The engine says which:
+        /* Escape goes one step out of what the caret is in: a selected picture,
+           an equation (issue #898), the text of a text box and then the box
+           (#167), a note, back to its reference (#133), a header or footer
+           (#39). The engine says which:
            the page may not have heard yet that the note is there. Lives HERE,
            not on a second window-level listener: Dialog.tsx's own Escape handler
            doesn't stopPropagation, so a global one would leave the header, too,
            when a dialog closes. */
-        if (e.key === 'Escape' && (equationForKeys() !== false || editingStoryForPointer())) {
+        const inside = picture || equationForKeys() !== false || editingStoryForPointer();
+        if (e.key === 'Escape' && inside) {
             e.preventDefault();
             void post({ type: 'STEP_OUT' });
             return;
@@ -630,19 +614,10 @@ export function HiddenInput(props: {
         }
         order.run(() => cut(props.client)).catch(reportCutFailure);
     };
-    /* Issue #789 — what is pasted REPLACES a picture the user has selected, as
-       one undo step (Word for the web); one that was only just put in stays,
-       and the paste goes behind it. The engine does that for text. A pasted
-       picture file is an `INSERT_IMAGE`, which goes behind any selected
-       picture: for a replacement the picture's place is selected as text in
-       the task of the insert, so nothing can come between the two. */
     const pasteAt = async (
         place: PastePlace,
         opts: Pick<PasteOptions, 'data' | 'forcePlain'>,
     ): Promise<void> => {
-        const picture = selectedImageForKeys();
-        const own = picture !== undefined && !props.store.selectedImage()?.inserted;
-        let replaced: SelectedImageForKeys | undefined;
         const client: PasteClient = {
             dispatch: (cmd, transfer) => {
                 const reply = place.run(() => props.client.dispatch(cmd, transfer), cmd);
@@ -652,26 +627,14 @@ export function HiddenInput(props: {
             reportPasteNotes: (notes) => props.client.reportPasteNotes(notes),
             rtfPictures: (rtf, html) => props.client.rtfPictures(rtf, html),
         };
-        const reply = await paste(client, {
+        await paste(client, {
             ...opts,
             onComing: place.coming,
             onUnformatted: () =>
                 props.store.setUiError(
                     t('Only the text was pasted — the copy is too large to keep its formatting.'),
                 ),
-            beforePicture: () =>
-                void place.run(async () => {
-                    /* The user may have left the picture while its file was read. */
-                    const now = selectedImageForKeys();
-                    if (!own || !now || !sameImageAddr(now, picture)) return;
-                    replaced = picture;
-                    await props.client.dispatch(pictureSelection(picture));
-                }),
         });
-        /* Refused (a protected document), and nothing was done since. */
-        if (replaced && reply?.type === 'ERROR' && props.client.writesInFlight === 0) {
-            void selectImage(props.client, replaced);
-        }
     };
     /* Issue #675 — a paste has its place among the commands from the moment it
        is asked for. The text of a `paste` event is posted in the event's own

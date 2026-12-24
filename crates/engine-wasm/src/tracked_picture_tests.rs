@@ -35,6 +35,7 @@ fn insert_picture(e: &mut Engine, offset: u32) {
             },
             fit: bridge::ImageFit::FitWidth,
             more: Vec::new(),
+            pasted: false,
         },
     );
 }

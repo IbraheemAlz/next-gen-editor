@@ -154,7 +154,7 @@ impl Paginator<'_> {
     /// Whether a page has room for the heading rows of a table, `rows`, and
     /// something behind them.
     fn holds(&self, fit: &TableFit<'_>, rows: Range<usize>) -> bool {
-        fit.height_of(0..fit.headers) + fit.height_of(rows) < self.geometry.content_height()
+        fit.height_of(0..fit.headers) + fit.height_of(rows) < self.next_column_height()
     }
 
     /// The part of unit `k`, the first that does not land whole, which stays

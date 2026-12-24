@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, documentText, ribbonTool, settle } from './helpers/editor';
+import { mirrorRows } from './helpers/cells';
 
 /* Issue #866 — References > Table of figures: the captions of a label with
  * their pages, brought up to date by F9. `__dispatch` only sets the document
@@ -80,7 +81,7 @@ test('a table of figures lists the captions with their pages, and F9 updates it'
     expect((await documentText(page)).split('\n').slice(0, 3)).toEqual(lines.slice(0, 3));
 });
 
-test('without captions the dialog says so, and a table cell takes none', async ({ page }) => {
+test('without captions the dialog says so', async ({ page }) => {
     await boot(page);
     await openText(page, 'text');
     await caret(page, 0, 4);
@@ -90,10 +91,28 @@ test('without captions the dialog says so, and a table cell takes none', async (
     await expect(figures.getByRole('button', { name: 'Insert' })).toBeDisabled();
     await page.keyboard.press('Escape');
     await expect(figures).toBeHidden();
+});
 
-    await dispatch(page, { type: 'INSERT_TABLE_AT_CARET', rows: 1, cols: 1 });
+/* Issue #1147 — where the caret is, as in Word. */
+test('a table cell takes one, and F9 keeps it up to date', async ({ page }) => {
+    await boot(page);
+    await openText(page, 'first\nsecond');
+    await caption(page, 1, 'One');
+    await caret(page, 0, 5);
+    await dispatch(page, { type: 'INSERT_TABLE_AT_CARET', rows: 1, cols: 2 });
     await settle(page);
-    const item = await ribbonTool(page, 'References', 'Table of Figures');
-    await expect(item).toBeDisabled();
-    await expect(item).toHaveAttribute('title', /outside other tables/);
+    await openDialog(page, 'Table of Figures', 'Table of figures');
+    const figures = dialog(page, 'Table of figures');
+    await figures.getByRole('button', { name: 'Insert' }).click();
+    await expect(figures).toBeHidden();
+    await settle(page);
+    /* Behind the empty paragraph the caret was in, as in the body. */
+    expect((await mirrorRows(page))[0]).toEqual(['|Figure 1 One\t1', '']);
+
+    await caption(page, 0, 'Zero');
+    await page.locator('textarea').first().focus();
+    await page.keyboard.press('F9');
+    await settle(page);
+    const both = '|Figure 1 Zero\t1|Figure 2 One\t1';
+    expect((await mirrorRows(page))[0]).toEqual([both, '']);
 });

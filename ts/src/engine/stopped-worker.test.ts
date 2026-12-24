@@ -3,6 +3,7 @@
  * and the log may be another one's by now: an unsaved document that is brought
  * back, or the one after a reload. */
 import 'fake-indexeddb/auto';
+import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Command } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
 
@@ -49,6 +50,83 @@ describe('a snapshot of a session whose log is another one’s by now', () => {
         /* The base without a snapshot is empty. */
         const { candidates } = await next.loadRecoveryLog();
         expect(candidates.map((c) => [...(c.snapshot ?? [])])).toEqual([[9], []]);
+    });
+});
+
+describe('what a stopped worker still writes into the log of the next session (issue #1387)', () => {
+    const texts = ({ commands }: Awaited<ReturnType<Log['loadRecoveryLog']>>) =>
+        commands.map((c) => (c.cmd as { text?: string }).text);
+
+    beforeEach(() => vi.stubGlobal('indexedDB', new IDBFactory()));
+
+    async function reloaded(): Promise<{ stopped: Log; next: Log }> {
+        const stopped = await another();
+        const rows = await import('./sealed-rows');
+        rows.setRowKey(await rows.tabRowKey());
+        await stopped.startLog('doc', { session: 'first', unread: false });
+        await stopped.appendCommand(1, insertText('old'));
+        const next = await another();
+        await next.startLog('doc', { session: 'next', unread: false });
+        return { stopped, next };
+    }
+
+    it('is no change of its document, not in the archive either', async () => {
+        const { stopped, next } = await reloaded();
+        await next.appendCommand(1, insertText('new'));
+        await stopped.appendCommand(2, insertText('late'));
+
+        const log = await next.loadRecoveryLog();
+        expect(texts(log)).toEqual(['new']);
+        expect(log.commands[0], 'a mark of the row, not of the command').toEqual({
+            seq: 1,
+            cmd: insertText('new'),
+        });
+        expect(log.lastSeq, 'its number is free').toBe(1);
+
+        const id = await next.archiveLog();
+        expect((await next.listArchive())[0]).toMatchObject({ id, commandCount: 1 });
+        await next.restoreArchive(id);
+        expect(texts(await next.loadRecoveryLog())).toEqual(['new']);
+
+        /* The session that is brought back goes on under its name. */
+        const recovered = await another();
+        recovered.continueLog('next');
+        await recovered.appendCommand(2, insertText('er'));
+        expect(texts(await recovered.loadRecoveryLog())).toEqual(['new', 'er']);
+    });
+
+    it('does not hide its document from the other tabs', async () => {
+        const { stopped, next } = await reloaded();
+        await next.appendCommand(1, insertText('new'));
+        /* The document before had a password: only this tab can read the row. */
+        await stopped.appendCommand(2, insertText('late'), { sealed: true });
+        const elsewhere = await another();
+        expect(await elsewhere.isLogReadable()).toBe(true);
+    });
+
+    it('marks nothing: not the edits, the first words, the name, nor a gap', async () => {
+        const { stopped, next } = await reloaded();
+        await next.writeCleanMarker(false);
+        await next.writeFirstWords('new');
+        await next.writeDocumentName('New.docx');
+        await next.writeJournalGap([3]);
+        for (const late of [
+            () => stopped.writeCleanMarker(true),
+            () => stopped.writeFirstWords('old'),
+            () => stopped.writeDocumentName(undefined),
+            () => stopped.writeJournalGap([7, 8]),
+            () => stopped.clearJournalGap(),
+        ]) {
+            await expect(late()).rejects.toThrow('another session');
+        }
+        await next.appendCommand(1, insertText('new'));
+        expect(await next.loadCleanMarker()).toBe(false);
+        expect(await next.loadRecoveryLog()).toMatchObject({
+            documentName: 'New.docx',
+            journalGapSeqs: [3],
+        });
+        await next.archiveLog();
+        expect((await next.listArchive())[0]).toMatchObject({ firstWords: 'new' });
     });
 });
 

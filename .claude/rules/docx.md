@@ -127,8 +127,10 @@ paths:
   markup. The main part is tried as it is, mended, then as its words alone.
   What a lost part leaves behind is made good, or Word refuses the saved file: a
   grey picture, an empty header or note, no relationship that leads nowhere. A
-  picture, shape, chart or formula the text breaks off in goes as a whole
-  (`mend.rs`, #1422) and is reported as a missing picture.
+  picture, shape, chart or formula that lost a part (the text breaks off in it,
+  a tag or an attribute cannot be read, its start is gone) goes as a whole
+  (`mend.rs`, #1422) and is reported as a missing picture; the text of its
+  boxes stays, behind the paragraph.
   The limits hold as in any open. Each kind of loss is ONE warning
   (`DocxWarning::Damaged`, `DamagedPart`) that names the parts; a file without
   any text left is refused. The shell opens the result under a new name
@@ -837,8 +839,11 @@ The `tools/roundtrip/` harness asserts:
   at its rank — never both bag it and emit it (duplicate child).
 - Bags never cascade (`merged_with` keeps the patch's bag, else the
   receiver's); style definitions carry none, but for those of a `.doc`, which
-  has no `styles.xml` to leave them in (#1365). Adjacent spans coalesce only
-  when the whole `SpanStyle` — bag included — is equal.
+  has no `styles.xml` to leave them in (#1365). So what is only read of a run
+  (its kerning, its languages, #1375) has one copy in a style, the typed one, and
+  `writer::definition_run` spells it; never put bytes into a definition, or the
+  two halves of a linked style part. Adjacent spans coalesce only when the whole
+  `SpanStyle` — bag included — is equal.
 - **A part written again keeps what is around its blocks (issues #112 /
   #136):** prolog, start tag, end tag, tail (`DocumentEnvelope`; of a header or
   footer `PartLayout::envelope`). `writer_roots.rs` `complete` is the ONE place
@@ -1280,7 +1285,10 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
 - **Tracked moves (issue #247).** `<w:moveFrom>` / `<w:moveTo>` are
   run-wrapping revisions (`RevisionKind::MoveFrom` / `MoveTo`, text
   semantics of a deletion / insertion; `Revision::move_name` = the
-  enclosing range's `w:name`) regenerated like `<w:ins>` / `<w:del>`
+  enclosing range's `w:name`, which joins the two halves to one change;
+  a table and each paragraph of its cells are read on their own, so the
+  walks hand each other the open ranges, `MoveRanges`, #1312)
+  regenerated like `<w:ins>` / `<w:del>`
   (moveFrom content keeps `<w:t>`); two wrappers over the same range
   nest in source order. The `move*RangeStart/End` markers stay
   positioned verbatim markers. Untracked `insert_text` carries every
@@ -2094,7 +2102,24 @@ Moved to `.claude/rules/doc-import.md`.
 - **What is listed is one walk over body and cells, `toc_headings`, for every
   switch** (#147 / #148): `\o` = the built-in heading styles and nothing else,
   `\u` = outline levels, `\t`, `\b`, and `\f` / `\l` = `TC` fields, which show
-  nothing and stay source markup (`tc_fields.rs`). Not built: #1147.
+  nothing and stay source markup (`tc_fields.rs`).
+- **A table of contents stands in any list of blocks, and lists the document**
+  (#1147): `TocRegion::home` leads to its table cell (none = the body's own
+  blocks), `path(b)` to one of its paragraphs; one in a text box, a header or a
+  note is a region of that story's tree (`stories_with_tocs`). ONE driver
+  updates them all, `with_updated_tocs`, the last one first so that no path
+  ahead of it moves, plain and under review. A cell merged over is not walked.
+  The reader reads the paragraphs of a cell one by one, so a list that ends in
+  a later one (`tocs_in_markup`) is read once more with them, and what it warns
+  of is what that last reading found (`CellWarnings`); any other field over the
+  paragraphs of a cell stays runs of markup. The page number stands at the edge
+  of the section's column also in a cell, as in Word for the web.
+- **`\s Name` puts the number of the `SEQ Name` in front of the page, with the
+  sign of `\d`** (a hyphen without it), as the counting machinery gives it: a
+  hidden `SEQ \h` counts. A heading has its own, a `TC` field the one in front
+  of it, an entry behind none the page alone. Not measured in Word.
+- An entry is plain text, also of a heading with a word formatted by hand
+  (Word for the web, measured).
 - **The page of an entry is asked for by its `TocPlace`** (paragraph outside
   every TOC + byte): an update moves blocks, never places. `PageLabels` answers
   for the part of the paragraph that byte is in; a `PAGEREF` asks the same.
@@ -2159,6 +2184,13 @@ Moved to `.claude/rules/doc-import.md`.
   without the part gets none. `Engine::saving` (`engine-wasm/src/file_says.rs`) decides that a
   save has something new; without a change since the last one, or with a clock
   that does not say its `utc_offset`, nothing is written.
+- Made here is what `note_made` says, never "has no package": an old `.doc`, a
+  text and HTML have none either, and somebody else made them at another time.
+  About that the new file is silent, and AUTHOR keeps the name it shows.
+- CREATEDATE, SAVEDATE and PRINTDATE show it on the page (#1068). A save paints
+  nothing itself, its clock is not the page's: SAVEDATE is painted when the
+  shell puts the page's clock back (`Engine::saving`), and only where a field
+  shows a time of the file does a new one lay anything out.
 - The name is the one given for comments and changes, never "You": nobody named
   is written as nobody, also over the name of whoever saved it before.
 

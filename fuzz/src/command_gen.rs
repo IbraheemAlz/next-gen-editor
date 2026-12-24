@@ -868,6 +868,7 @@ impl Scenario {
                         },
                         fit: ImageFit::Original,
                         more: Vec::new(),
+                        pasted: false,
                     },
                     Command::SelectAll,
                     underline(UnderlineStyle::Wavy),
@@ -2306,6 +2307,7 @@ fn gen_image_command(u: &mut Unstructured) -> Option<Command> {
                 .choose(&[ImageFit::Original, ImageFit::FitWidth, ImageFit::FitPage])
                 .ok()?,
             more: Vec::new(),
+            pasted: false,
         },
         /* Issue #459 - `ResizeImage` with hostile integer extents: the
         `i64` extremes, zero, and the 22 in bound +-1 (the guard refuses the

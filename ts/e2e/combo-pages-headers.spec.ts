@@ -65,26 +65,31 @@ test('page setup is open in a header, and a closed button says what to close fir
     await enter(page, 0);
     await expect(band(page)).toHaveCount(1);
     await says(SETUP, OPEN);
-    /* A header has no breaks but the one that goes below a picture. */
-    const breaksSay = async (words: string) => {
+    /* In a header a page and a column break end a line (#1302), in a note they
+     * are closed; a section begins in the body alone. */
+    const breaksSay = async (pageOrColumn: string | RegExp, section: string) => {
         await (await ribbonTool(page, 'Layout', 'Insert break')).click();
         const row = (name: string) => page.getByRole('menuitem', { name });
-        for (const name of ['Page Break', 'Column Break', 'Section Break (Next Page)']) {
+        for (const [name, words] of [
+            ['Page Break', pageOrColumn],
+            ['Column Break', pageOrColumn],
+            ['Section Break (Next Page)', section],
+        ] as const) {
             await expect(row(name), name).toHaveAttribute('title', words);
-            await expect(row(name), name).toBeDisabled();
+            await expect(row(name), name).toBeEnabled({ enabled: words === OPEN });
         }
         await expect(row('Text Wrapping Break')).toBeEnabled();
         await page.keyboard.press('Escape');
         await expect(row('Text Wrapping Break')).toHaveCount(0);
     };
-    await breaksSay('Close the header or footer first');
+    await breaksSay(OPEN, 'Close the header or footer first');
     /* One for the box a group's "…" opened, one for the header. */
     await keys(page, 'Escape', 'Escape');
     await expect(band(page)).toHaveCount(0);
     await says([...SETUP, 'Insert break'], OPEN);
     await (await ribbonTool(page, 'References', 'Insert footnote')).click();
     await says(SETUP, 'Close the note first');
-    await breaksSay('Close the note first');
+    await breaksSay('Close the note first', 'Close the note first');
 });
 
 test('an open footer shows every page its own number, a PDF made meanwhile too (#1106)', async ({

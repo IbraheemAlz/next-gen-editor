@@ -512,6 +512,7 @@ fn mutating_cases() -> Vec<Case> {
                 image: image(),
                 fit: ImageFit::Original,
                 more: Vec::new(),
+                pasted: false,
             },
         ),
         case(

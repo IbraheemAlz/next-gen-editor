@@ -231,20 +231,60 @@ fn a_table_pasted_twice_has_no_paragraph_twice() {
     assert_eq!(ids.len(), all, "{ids:?}");
 }
 
+/// A document with a shape, and nothing but the flag as the text of the shape.
+fn picture_in_a_shape() -> Vec<u8> {
+    const OF: &str = "http://schemas.openxmlformats.org";
+    const WPS: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
+    let flag = fx::external_picture_run("r:embed=\"rId7\"", [914_400, 457_200], "", false);
+    let xml = format!(
+        "<w:document xmlns:w=\"{OF}/wordprocessingml/2006/main\" \
+         xmlns:r=\"{OF}/officeDocument/2006/relationships\" \
+         xmlns:wp=\"{OF}/drawingml/2006/wordprocessingDrawing\" \
+         xmlns:a=\"{OF}/drawingml/2006/main\" xmlns:pic=\"{OF}/drawingml/2006/picture\" \
+         xmlns:wps=\"{WPS}\"><w:body><w:p><w:r><w:drawing><wp:inline>\
+         <wp:extent cx=\"1828800\" cy=\"914400\"/><wp:docPr id=\"9\" name=\"Shape 9\"/>\
+         <a:graphic><a:graphicData uri=\"{WPS}\"><wps:wsp><wps:cNvSpPr/><wps:spPr><a:xfrm>\
+         <a:off x=\"0\" y=\"0\"/><a:ext cx=\"1828800\" cy=\"914400\"/></a:xfrm>\
+         <a:prstGeom prst=\"rect\"/></wps:spPr><wps:txbx><w:txbxContent><w:p>{flag}</w:p>\
+         </w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic>\
+         </wp:inline></w:drawing></w:r></w:p></w:body></w:document>"
+    );
+    let png = fx::flag_png();
+    let image = format!("{OF}/officeDocument/2006/relationships/image");
+    fx::docx_of(
+        &xml,
+        &[("word/media/image1.png", png.as_slice())],
+        &[("rId7", image.as_str(), "media/image1.png")],
+    )
+}
+
 /// Issue #1397 - pasted markup names its file itself, and a save took that file
 /// along when another one had taken its place: whoever got the document had the
-/// old picture too. Pasted into another document, and within one.
+/// old picture too. Pasted into another document, and within one; alone, and in
+/// a text box, which keeps the markup it was pasted with.
 #[test]
 fn a_replaced_picture_leaves_its_file_behind() {
     let new = format_pdf::test_images::png_rgba(10, 20, &[120; 800]);
     let replaced = |mut e: Engine| {
-        let (block, at) = {
+        let (block, at, boxed) = {
             let blocks = e.undo.current().blocks.iter().enumerate();
             let mut found = blocks.filter_map(|(n, block)| match block {
-                engine::Block::Paragraph(p) => Some((n as u32, p.inline_objects.first()?.at)),
+                engine::Block::Paragraph(p) => {
+                    let object = p.inline_objects.first()?;
+                    let boxed = matches!(object.kind, InlineKind::TextBox { .. });
+                    Some((n as u32, object.at, boxed))
+                }
                 _ => None,
             });
             found.next().expect("a picture")
+        };
+        let path = bpos_top(block, at).path;
+        let (path, at, story) = match boxed {
+            true => {
+                let hop = bridge::TextBoxHop { path, at };
+                (bpos_top(0, 0).path, 0, vec![hop])
+            }
+            false => (path, at, Vec::new()),
         };
         let image = BridgeImageBlob {
             bytes: new.clone(),
@@ -255,10 +295,10 @@ fn a_replaced_picture_leaves_its_file_behind() {
         ok(
             &mut e,
             Command::ReplacePicture {
-                path: bpos_top(block, at).path,
+                path,
                 at,
                 image,
-                story: Default::default(),
+                story,
             },
         );
         saved(&mut e)
@@ -282,4 +322,18 @@ fn a_replaced_picture_leaves_its_file_behind() {
     assert!(stored(&bytes) == [new.clone()], "the same document");
     let xml = document_xml(&bytes);
     assert!(xml.contains("C00000"), "its border stays: {xml}");
+
+    let mut a = open(&picture_in_a_shape());
+    select(&mut a, (0, 0), (0, 3));
+    let (_, _, own) = copied(&mut a);
+    let mut b = saying("There");
+    assert_eq!(paste(&mut b, &own), []);
+    assert!(
+        stored(&saved(&mut b)) == [fx::flag_png()],
+        "as it was pasted"
+    );
+    assert_eq!(paste(&mut a, &own), []);
+    for e in [a, b] {
+        assert!(stored(&replaced(e)) == [new.clone()], "in a text box");
+    }
 }

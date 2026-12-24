@@ -49,20 +49,22 @@ fn program(pdf: &[u8]) -> Vec<u8> {
 }
 
 /// The box around what a glyph draws under a text matrix.
-struct Ink {
+pub(super) struct Ink {
     matrix: [f32; 6],
     size: f32,
     edges: Option<[f32; 4]>,
+    /// Around the contour being drawn. One that is a point draws nothing.
+    contour: Option<[f32; 4]>,
 }
 
 impl Ink {
-    fn of(face: &Face<'_>, glyph: u16, px: f32, matrix: [f32; 6]) -> Option<[f32; 4]> {
+    pub(super) fn of(face: &Face<'_>, glyph: u16, px: f32, matrix: [f32; 6]) -> Option<[f32; 4]> {
         let size = px / f32::from(face.units_per_em());
-        let edges = None;
         let mut ink = Self {
             matrix,
             size,
-            edges,
+            edges: None,
+            contour: None,
         };
         face.outline_glyph(GlyphId(glyph), &mut ink)?;
         ink.edges
@@ -72,8 +74,8 @@ impl Ink {
         let [a, b, c, d, e, f] = self.matrix;
         let (x, y) = (x * self.size, y * self.size);
         let (x, y) = (a * x + c * y + e, b * x + d * y + f);
-        let [x0, y0, x1, y1] = self.edges.unwrap_or([x, y, x, y]);
-        self.edges = Some([x0.min(x), y0.min(y), x1.max(x), y1.max(y)]);
+        let [x0, y0, x1, y1] = self.contour.unwrap_or([x, y, x, y]);
+        self.contour = Some([x0.min(x), y0.min(y), x1.max(x), y1.max(y)]);
     }
 }
 
@@ -93,7 +95,15 @@ impl OutlineBuilder for Ink {
         self.add(x2, y2);
         self.add(x, y);
     }
-    fn close(&mut self) {}
+    fn close(&mut self) {
+        let Some([x0, y0, x1, y1]) = self.contour.take() else {
+            return;
+        };
+        if x0 < x1 || y0 < y1 {
+            let [a, b, c, d] = self.edges.unwrap_or([x0, y0, x1, y1]);
+            self.edges = Some([a.min(x0), b.min(y0), c.max(x1), d.max(y1)]);
+        }
+    }
 }
 
 #[test]

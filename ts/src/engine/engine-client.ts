@@ -33,6 +33,7 @@ import { clockFor } from './render-clock';
 import {
     PRIMARY_DB,
     appendCommand,
+    continueLog,
     archiveLog,
     clearRendererStreak,
     deleteGivenUp,
@@ -131,6 +132,8 @@ type WorkerReply = LogNote & {
     tailDropped?: boolean;
     /** Issue #315 — RECOVER reply: see `RecoveryInfo.baseSnapshotAt`. */
     baseTakenAt?: number;
+    /** Issue #1427 — RECOVER reply: the row its base stands at. */
+    baseSeq?: number;
     /** Issue #390 — RECOVER reply: see `RecoveryInfo.journalGap`. */
     journalGap?: number;
     /** Issue #503 — RECOVER reply: see `RecoveryInfo.boundsRepaired`. */
@@ -520,6 +523,8 @@ export class EngineClient {
     /** Issue #837 - the requests of `OUT_OF_TURN` that wait for their answer. */
     private outOfTurn = new Set<number>();
     private pendingWrites = 0;
+    /** Issue #1436 - see `editsInFlight`. */
+    private pendingEdits = 0;
     /** Issue #260 — request ids of in-flight write commands (`isWrite`). */
     private writeIds = new Set<number>();
     /** Issue #260 — bumped as each write's reply arrives (before the reply
@@ -538,7 +543,8 @@ export class EngineClient {
      *  the message that starts the engine (`undefined`: not preparing). */
     private heldCommands: Array<() => void> | undefined;
     private documentId: string;
-    private onCrash: (cause: RecoveryCause) => void;
+    /** See the constructor; `EditorSurface` sets its own (issue #1272). */
+    onCrash: (cause: RecoveryCause) => void;
     private recovering = false;
     private workerIsolated = false;
     private activeRenderer = 'canvas2d';
@@ -553,6 +559,8 @@ export class EngineClient {
     /** Issue #315 — listeners for completed recoveries (the recovery
      *  banner, the Dev HUD, the telemetry `CRASH` sample). */
     private recoveryListeners = new Set<(info: RecoveryInfo) => void>();
+    /** Issue #1386 - the same, for what is lost only afterwards. */
+    private moreLostListeners = new Set<(info: RecoveryInfo) => void>();
     /** Issue #240 — whether the current worker probed for the GPU renderer
      *  (it does only where somebody chose it, #233). Re-set by every
      *  recovery (#270). */
@@ -582,11 +590,15 @@ export class EngineClient {
      *  crash. In this page's memory only. */
     private passwords = new KnownPasswords();
     private passwordState: FilePasswordState = 'None';
+    /** Issue #1370 - the log that is coming back is encrypted, and no engine has
+     *  said yet whether its document still has a password. */
+    private secretComing = false;
     /** Issue #388 - a reload that carries the document was prepared: the
      *  document is not at risk, so the unload guard stays quiet. */
     private carryOverPrepared = false;
-    /** Issue #1370 - and the worker did not come to an end for it. */
-    private carriedFromHang = false;
+    /** Issue #1370 - and the worker did not come to an end for it: the command it
+     *  hangs in. */
+    private hangsIn: SentCommand | undefined;
     /** Issue #388 - the previous session waiting for a decision. */
     private previous: PreviousSession[] = [];
     /** Issue #443 - this tab, and what looks for closed ones while it runs. */
@@ -624,6 +636,8 @@ export class EngineClient {
     private unstarted: string | undefined;
     /** Issue #1135 - see `restartable`. */
     private logIsOurs = false;
+    /** Issue #1272 - `init()` failed: the next one gets a worker of its own. */
+    private startFailed = false;
     /** Issue #1135 - `recover()` calls: the newest one has the live canvas. */
     private recoveryTurn = 0;
     /** Issue #240 — the persisted streak currently marks a live Vello
@@ -688,17 +702,17 @@ export class EngineClient {
     }
 
     /** Issue #1370 - the page may be about to go: the next one gets what no log
-     *  has. Whether there is any of it. */
-    private leaveTail(): boolean {
+     *  has. Whether there is any of it. `ahead`: the keys no engine was given. */
+    private leaveTail(ahead = this.typedAhead()): boolean {
         /* Whose log it is, is not settled yet: a note there is another page's. */
         if (this.logSession === undefined) return false;
-        const ahead = this.typedAhead();
         const unknown = ahead.indexOf(undefined);
         const typed = (unknown < 0 ? ahead : ahead.slice(0, unknown)) as Command[];
-        const left = this.tail.leave([
-            ...this.inflightCommands.values(),
-            ...typed.map((cmd) => ({ cmd })),
-        ]);
+        const left = this.tail.leave(
+            this.inflightCommands.values(),
+            typed.map((cmd) => ({ cmd })),
+            this.engineUp,
+        );
         left.lost += ahead.length - typed.length;
         /* What is typed behind an open is not about the document in this log. */
         const opens = left.unrun.findIndex(({ cmd }) => commandMeta(cmd.type).new_document);
@@ -707,14 +721,15 @@ export class EngineClient {
             !this.mark.clean ||
             mine.some(changesDocument) ||
             (unknown >= 0 && this.recoveryPending !== undefined);
-        if (this.carriedFromHang) left.firstIsFatal = true;
+        /* Unless it was only slow, and has answered by now. */
+        const [first] = this.inflightCommands.values();
+        if (first !== undefined && first === this.hangsIn) left.firstIsFatal = true;
         if (!unsaved || !hasChanges(left)) {
             this.staysOpen();
             return false;
         }
         /* As secret as the document was then, or is by now. */
-        const sealed =
-            sealedFor(this.passwordState).sealed ?? left.rows.some((row) => row.sealed === true);
+        const sealed = this.isSecret || left.rows.some((row) => row.sealed === true);
         leavePageNote(this.logDb, this.logSession, left, sealed);
         this.getReadyToSeal();
         return true;
@@ -724,10 +739,14 @@ export class EngineClient {
         if (this.logSession !== undefined) dropPageNote(this.logDb, this.logSession);
     }
 
+    private get isSecret(): boolean {
+        return this.secretComing || sealedFor(this.passwordState).sealed === true;
+    }
+
     /** Issue #1370 - a note about a document with a password is encrypted, and a
      *  page that goes cannot wait for that. */
     private getReadyToSeal(): void {
-        if (!sealedFor(this.passwordState).sealed) return;
+        if (!this.isSecret) return;
         void readyToSealNow().catch((e: unknown) =>
             console.warn('[recovery] what is typed last could not be kept', e),
         );
@@ -810,11 +829,20 @@ export class EngineClient {
      *  event log this tab owns and what the previous session left in it,
      *  while the worker is already listening: a command dispatched in that
      *  time waits for the engine instead of being answered "engine not
-     *  initialized" (a host that opens a file right after mounting). */
+     *  initialized" (a host that opens a file right after mounting).
+     *  Issue #1272 — after one that failed it can be called again. */
     async init(canvas: OffscreenCanvas): Promise<void> {
+        if (this.startFailed) {
+            this.worker.terminate();
+            this.spawn();
+        }
+        this.startFailed = false;
         this.heldCommands = [];
         try {
             await this.start(canvas);
+        } catch (e: unknown) {
+            this.startFailed = true;
+            throw e;
         } finally {
             this.releaseHeldCommands();
         }
@@ -843,15 +871,21 @@ export class EngineClient {
         setRowKey(this.rowKey);
         /* Issue #426 - which event-log database is this tab's? Taken
            before anything reads or clears a log. Storage trouble falls
-           back to the primary (the pre-#426 behaviour). */
-        const session = await claimTabSession().catch((e: unknown) => {
-            console.warn('[event-log] tab session not claimed; using the shared log', e);
-            return undefined;
-        });
+           back to the primary (the pre-#426 behaviour). A start before this
+           one has claimed it: a second claim would take this tab for another. */
+        const claimed = this.tab;
+        const session =
+            claimed ??
+            (await claimTabSession().catch((e: unknown) => {
+                console.warn('[event-log] tab session not claimed; using the shared log', e);
+                return undefined;
+            }));
         this.logDb = session?.db ?? PRIMARY_DB;
         setActiveLogDb(this.logDb);
         this.tab = session;
-        if (session) this.sweeper = keepSweeping(session, () => this.publishArchive());
+        if (session && !claimed) {
+            this.sweeper = keepSweeping(session, () => this.publishArchive());
+        }
         /* Issue #240 — honour a crash loop that spanned reloads / tab
            deaths: resume its count, and once it reached the limit boot on
            Canvas2D without probing the GPU. An unreadable log is no
@@ -1063,10 +1097,15 @@ export class EngineClient {
      *  leaves them to the next one (#1273). */
     typedAhead: () => ReadonlyArray<Command | undefined> = () => [];
 
-    /** Issue #388 - whether closing the page now would lose edits: the
-     *  document differs from the last save and no carry-over is prepared. */
+    /** Issue #1436 - how many of them are for another document that is on its
+     *  way: they go with the page, but change nothing in this one. */
+    typedForNext: () => number = () => 0;
+
+    /** Issue #388 - whether closing the document now would lose edits: it
+     *  differs from the last save and no carry-over is prepared. */
     get hasUnsavedChanges(): boolean {
-        return this.typedAhead().length > 0 || (!this.mark.clean && !this.carryOverPrepared);
+        const typed = this.typedAhead().length > this.typedForNext();
+        return typed || (!this.mark.clean && !this.carryOverPrepared);
     }
 
     /** Issue #1370 - whether the engine still has changes to make: the mark is
@@ -1117,8 +1156,10 @@ export class EngineClient {
         const done = this.recoveryPending!.promise;
         /* What it still writes must not get into the session brought back. */
         if (!retired.ok) await new Promise((stopped) => setTimeout(stopped, STOPPED_MS));
-        /* Issue #98 - this session is set aside from what is stored of it. */
+        /* Issue #98 - this session is set aside from what is stored of it, and from what
+           an engine that hangs never came to (#1370). */
         const stored = await this.storeTail();
+        this.leaveTail([]);
         let setAside: string | undefined;
         const unsaved = (!stored && !this.mark.clean) || (await this.activeLogUnsaved());
         /* Issue #1022 - this document gives way to another one, too. */
@@ -1130,6 +1171,7 @@ export class EngineClient {
             } catch (e: unknown) {
                 console.error('[recovery] the current session could not be set aside', e);
                 if (unsaved) {
+                    this.staysOpen(); // This page goes on with its own tail.
                     this.handOver('engine-reload');
                     await done;
                     throw new Error(NOT_SET_ASIDE);
@@ -1164,9 +1206,11 @@ export class EngineClient {
         if (held.length === 0) return spelled;
         const write = async (): Promise<boolean> => {
             /* The rows of another session count from 1 as well (#1128). */
-            if (!this.isOurs(await loadLogSession())) return false;
+            const session = await loadLogSession();
+            if (!this.isOurs(session)) return false;
+            continueLog(session);
             /* Issue #446 - as the worker writes them. */
-            const now = sealedFor(this.passwordState);
+            const now = this.isSecret ? { sealed: true as const } : {};
             for (const { seq, cmd, ...keeping } of held) {
                 await appendCommand(seq, cmd, { ...keeping, ...now });
             }
@@ -1519,7 +1563,7 @@ export class EngineClient {
     async prepareCarryOver(): Promise<void> {
         let restart: (() => void) | undefined;
         let whole = true;
-        let hangs = false;
+        let hangsIn: SentCommand | undefined;
         if (!this.recoveryPending && !this.recovering && !this.retiring) {
             this.retiring = true;
             const generation = this.generations;
@@ -1532,7 +1576,7 @@ export class EngineClient {
             /* A worker that says so goes on: there is none to start again. */
             if (retired.unlogged) whole = false;
             else {
-                hangs = !retired.ok;
+                if (!retired.ok && this.firstWaiting) [hangsIn] = this.inflightCommands.values();
                 restart = () => {
                     if (this.recovering || this.generations !== generation) return;
                     this.respawnAfterRetire('engine-reload', retired.ok);
@@ -1544,7 +1588,7 @@ export class EngineClient {
         if (whole) whole = await this.storeTail();
         writeCarryOver(this.documentId, this.logSession);
         this.carryOverPrepared = whole;
-        this.carriedFromHang = hangs;
+        this.hangsIn = hangsIn;
         this.watchCarryOver(restart);
     }
 
@@ -1576,7 +1620,8 @@ export class EngineClient {
         };
         const abandon = (): void => {
             stop();
-            this.carryOverPrepared = this.carriedFromHang = false;
+            this.carryOverPrepared = false;
+            this.hangsIn = undefined;
             try {
                 g.sessionStorage?.removeItem(CARRY_OVER_KEY);
             } catch {
@@ -1760,6 +1805,48 @@ export class EngineClient {
         };
     }
 
+    /** Issue #1386 - the report again, where more is lost than it said. */
+    onMoreLost(fn: (info: RecoveryInfo) => void): () => void {
+        this.moreLostListeners.add(fn);
+        return () => {
+            this.moreLostListeners.delete(fn);
+        };
+    }
+
+    /** Issue #1386 - whether something is still to be done in the pages that came back
+     *  ({@link LogTail}, `later`). Whoever brings the fonts says when they are there
+     *  (`pagesStand`), before anything else is typed. */
+    get waitsForPages(): boolean {
+        return this.tail.waits;
+    }
+
+    /** Issue #1386 - the pages are those somebody clicked on, now painted at `scale`:
+     *  what the last engine never came to is posted. `undefined`: they are not, and
+     *  nobody can say where it belongs. */
+    pagesStand(scale: number | undefined): void {
+        const report = this.lastRecoveryInfo;
+        if (!report || !this.tail.waits) return;
+        if (scale !== undefined) {
+            const cmds = this.tail.give();
+            const then = report.deviceScale ?? scale;
+            /* A click counts in the pixels of the screen it was made on. */
+            const elsewhere =
+                Math.abs(then - scale) > 0.001 ||
+                cmds.some(({ type }) => type === 'SET_DEVICE_SCALE' || type === 'SET_LAYOUT_CONFIG');
+            const at = (scale: number): Command[] =>
+                elsewhere ? [{ type: 'SET_DEVICE_SCALE', scale }] : [];
+            for (const cmd of [...at(then), ...cmds, ...at(scale)]) {
+                this.dispatch(cmd).catch(() => undefined);
+            }
+            return;
+        }
+        const lost = this.tail.giveUp();
+        if (lost === 0) return;
+        const info = { ...report, lostCommands: report.lostCommands + lost };
+        this.lastRecoveryInfo = info;
+        for (const fn of this.moreLostListeners) fn(info);
+    }
+
     /**
      * Recover after a trap: load the persisted snapshots + command log,
      * spawn a fresh worker, and replay via `Command::Recover` (newest
@@ -1799,6 +1886,8 @@ export class EngineClient {
         const stored = found && this.isOurs(found.session) ? found : undefined;
         if (stored) this.logSession = stored.session;
         const recoveryLog = stored ?? emptyRecoveryLog();
+        this.secretComing = recoveryLog.secret === true;
+        this.getReadyToSeal();
         if (FROM_ANOTHER_PAGE.has(cause)) this.documentName = recoveryLog.documentName;
         /* Issue #1370 - and what the page that wrote the log had besides: once, or
            it would take the place of what this page has by now. */
@@ -1855,6 +1944,7 @@ export class EngineClient {
                 journalGapSeqs: recoveryLog.journalGapSeqs,
                 passwords: this.passwords.all(),
                 unstored: tail.unstored,
+                ...(tail.recoveredFrom === undefined ? {} : { recoveredFrom: tail.recoveredFrom }),
                 ...(tail.unsaved || !this.mark.clean ? { unsaved: true } : {}),
                 ...(this.mockBackend ? { mockBackend: this.mockBackend } : {}),
                 ...(this.probesGpu ? { probeGpu: true } : {}),
@@ -1881,7 +1971,8 @@ export class EngineClient {
         /* Issue #98 - no engine writes them now, and the user may load the page anew. */
         if (!r.ok && !this.engineUp) void this.storeTail();
         if (!r.ok) throw new Error(r.error);
-        this.tail.handedOver(tail);
+        this.tail.handedOver(tail, r.baseSeq);
+        this.secretComing = false;
         if (tail.unsaved) this.mark = { clean: false };
         this.activeRenderer = r.renderer ?? 'canvas2d';
         if (r.crossOriginIsolated !== undefined) this.workerIsolated = r.crossOriginIsolated;
@@ -1891,6 +1982,13 @@ export class EngineClient {
         const deviceScale = recovered?.device_scale;
         /* Issue #906 — a new engine: only what the log brought back. */
         this.documentHeld = recovered?.document_restored === true;
+        const logTruncated = r.restored !== true && r.logComplete === false;
+        /* Issue #1386 - whether these are the pages somebody clicked on. */
+        const asItWas =
+            this.documentHeld &&
+            deviceScale !== undefined &&
+            this.opening === undefined &&
+            !(logTruncated || r.tailDropped || r.packageLost || r.journalGap);
         this.lastRecoveryInfo = {
             restored: r.restored === true,
             appliedCommands: r.appliedCommands ?? 0,
@@ -1900,7 +1998,7 @@ export class EngineClient {
             layoutRestored: deviceScale !== undefined,
             rendererDowngrade: recovered?.renderer_downgrade,
             snapshotFallbacks: r.snapshotFallbacks ?? 0,
-            logTruncated: r.restored !== true && r.logComplete === false,
+            logTruncated,
             packageFallbacks: r.packageFallbacks ?? 0,
             packageLost: r.packageLost === true,
             pinnedBase: r.pinnedBase === true,
@@ -1915,7 +2013,7 @@ export class EngineClient {
             layoutDependentCommands: r.layoutDependentCommands ?? 0,
             skippedCommands: r.skippedCommands ?? 0,
             rescuedCommands: tail.unstored.length,
-            lostCommands: tail.lost,
+            lostCommands: tail.lost + (asItWas ? 0 : this.tail.giveUp()),
             cause,
             documentName: this.documentName,
         };
@@ -2093,9 +2191,13 @@ export class EngineClient {
         }
         /* Issue #650 - counted when POSTED (the worker runs commands in
            order), before the first await below. */
-        if (meta.moves_selection || meta.mutates_doc) this.stateWritesSent += 1;
+        const edits = meta.moves_selection || meta.mutates_doc ? 1 : 0;
+        this.stateWritesSent += edits;
+        this.pendingEdits += edits;
         if (meta.mutates_doc) this.documentWritesSent += 1;
         if (write) this.pendingWrites += 1;
+        /* Issue #1386 - what waits is for the document that goes. */
+        if (meta.new_document) this.pagesStand(undefined);
         const settleOpen = meta.new_document ? this.trackOpen() : undefined;
         let r: WorkerReply;
         try {
@@ -2119,6 +2221,7 @@ export class EngineClient {
             }
         } finally {
             if (write) this.pendingWrites -= 1;
+            this.pendingEdits -= edits;
             settleOpen?.();
         }
         if (!r.ok) throw new Error(r.error);
@@ -2208,6 +2311,12 @@ export class EngineClient {
      *  the synchronous clipboard cache must not be trusted. */
     get writesInFlight(): number {
         return this.pendingWrites;
+    }
+
+    /** Issue #1436 - those of them that are no scroll, zoom or font: they may
+     *  move the selection or change the document. */
+    get editsInFlight(): number {
+        return this.pendingEdits;
     }
 
     /** Issue #260 — a counter that moves whenever a write command (any

@@ -90,21 +90,22 @@ describe('the tail of a page that goes', () => {
         expect(tail.leave([]).rows.map((r) => r.seq)).toEqual([1, 2]);
     });
 
-    it('counts what is typed behind a click: nobody knows where it belongs', () => {
+    it('brings what is typed behind a click for the pages of the next one (#1386)', () => {
         const left = page('a').leave([sent('b'), click, sent('c'), sent('d')]);
+        expect(missingIn(left)).toBe(0);
         const { text, handover } = next(left, log(type('a')));
         expect(text).toBe('ab');
-        expect(handover.lost).toBe(2);
+        expect(handover).toMatchObject({ lost: 0, later: [click, sent('c'), sent('d')] });
         /* Unless the old engine came to the click after all. */
         const went = { type: 'RESTORE_SELECTION', state: 'x' } as unknown as Command;
-        const later = next(left, log(type('a'), type('b'), went));
-        expect(later.text).toBe('ab<RESTORE_SELECTION>cd');
-        expect(later.handover.lost).toBe(0);
+        const ran = next(left, log(type('a'), type('b'), went));
+        expect(ran.text).toBe('ab<RESTORE_SELECTION>cd');
+        expect(ran.handover).toMatchObject({ lost: 0, later: [] });
     });
 
     it('gives a command that hangs the engine up after the second try', () => {
         let left = page('a').leave([sent('b')]);
-        for (const tries of [1, 2]) {
+        for (const tries of [1, 0]) {
             const { tail, text } = next(left, log(type('a')));
             expect(text).toBe('ab');
             left = tail.leave([]);
@@ -136,6 +137,16 @@ describe('the tail of a page that goes', () => {
         const left = page('a').leave([sent('b'), open, sent('secret')]);
         expect(JSON.stringify(left)).not.toMatch(/geheim|secret/);
         expect(next(left, log(type('a')))).toMatchObject({ text: 'ab', handover: { lost: 2 } });
+    });
+
+    it('counts what is typed behind an open that the old engine still came to', () => {
+        const date = { year: 2026, month: 12, day: 25, hour: 0, minute: 0, second: 0 };
+        const clock = { type: 'SET_RENDER_DATE' as const, ...date, utc_offset: 180 };
+        const open = { type: 'OPEN_DOCUMENT', bytes: new Uint8Array(9) } as unknown as Command;
+        const left = page('a').leave([{ cmd: open, clock, moved: true }, sent('b'), sent('c')]);
+        /* An open has two rows, its clock and itself: "c" is not among these. */
+        const { handover } = next(left, log(type('a'), clock, open, type('b')));
+        expect(handover).toMatchObject({ resumed: [], lost: 1 });
     });
 
     it('a row nobody can spell is no gap when a snapshot has it', () => {
@@ -172,6 +183,13 @@ describe('the note', () => {
 
     it('leaves out a picture that is too large, and says that it is gone', async () => {
         const left = await written(page().leave([sent('a'), picture(300_000), sent('b')]));
+        expect(missingIn(left)).toBe(1);
+        expect(next(left, log())).toMatchObject({ text: 'ab', handover: { lost: 1 } });
+    });
+
+    it('leaves out a pasted page that is too large, and goes on behind it', async () => {
+        const paste = as({ type: 'PASTE_HTML', html: `<p>${'word '.repeat(60_000)}</p>` });
+        const left = await written(page().leave([sent('a'), paste, sent('b')]));
         expect(missingIn(left)).toBe(1);
         expect(next(left, log())).toMatchObject({ text: 'ab', handover: { lost: 1 } });
     });

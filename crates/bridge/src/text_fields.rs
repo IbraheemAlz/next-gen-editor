@@ -338,8 +338,10 @@ impl TextSlots for BridgeSpanStylePatch {
             font_slot: _,
             effects: _,
             script: _,
+            language,
         } = self;
-        font_family.visit_text("properties.run_props.font_family", TextClass::Line, f)
+        font_family.visit_text("properties.run_props.font_family", TextClass::Line, f)?;
+        language.visit_text("properties.run_props.language", TextClass::Line, f)
     }
 }
 
@@ -360,6 +362,8 @@ impl TextSlots for BridgeStyleProperties {
             display_name,
             complex_script,
             paragraph: _,
+            tab_stops: _,
+            borders: _,
             next,
         } = self;
         for run in [run_props, complex_script].into_iter().flatten() {

@@ -252,9 +252,9 @@ pub enum Event {
         /// replayed result may differ from the live session's (the caret
         /// where they left it, page numbers), so the shell reports a
         /// degraded recovery. `0` on an ordinary recovery: the journal
-        /// records layout-dependent selection moves resolved. Issue #1427 —
-        /// an Undo that took back a step the base snapshot no longer holds
-        /// counts here too: the replay has nothing to take back.
+        /// records layout-dependent selection moves resolved. Issues #1427 /
+        /// #1428 — an Undo or a Redo to a document the base snapshot does not
+        /// hold counts here too, unless the session came back by itself.
         #[serde(default)]
         layout_dependent_commands: u32,
         /// Issue #712 — replayed commands that answered an error and
@@ -1124,7 +1124,8 @@ pub enum Event {
     /// Issue #47 — the bars beside changed lines, in the views that have
     /// them. Broadcast like [`Event::CommentHighlights`]: unsolicited, after
     /// every command that changed the document, its view or its painted
-    /// geometry, and one empty list when the last bar goes.
+    /// geometry, and one empty list when the last bar goes. Issue #1389 — of
+    /// the pages that have a canvas, and again when one more gets its canvas.
     ChangeBars {
         bars: Vec<ChangeBar>,
     },
@@ -1462,10 +1463,21 @@ pub struct StyleReport {
     pub font_latin: String,
     pub font_cs: String,
     pub font_source: BridgeFontSources,
+    /// Issue #1375 — the language of its complex-script text; that of its Latin
+    /// text is in `attrs`.
+    pub language_cs: String,
     /// Its paragraphs; absent for a character style.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub paragraph: Option<crate::ParagraphValues>,
+    /// Issue #1375 — the tab stops its paragraphs show; a character style has
+    /// none.
+    pub tab_stops: Vec<BridgeTabStop>,
+    /// Issue #1375 — the lines around its paragraphs, by the side of the page;
+    /// absent: there are none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub borders: Option<BridgeCellBorders>,
     /// Issue #1300 — the style it is based on; absent: on none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
@@ -1511,6 +1523,9 @@ pub struct StyleSilence {
     pub small_caps: bool,
     pub script: bool,
     pub behind: bool,
+    /// The language of its Latin and of its complex-script text.
+    pub language: bool,
+    pub language_cs: bool,
 }
 
 /// Issue #658 — what a style menu row previews: the style's text
@@ -2174,7 +2189,18 @@ pub enum SpokenPart {
     /// of the interface.
     Words { text: String },
     /// Text of the document, said as it stands and in its own language.
-    Text { text: String },
+    Text {
+        text: String,
+        /// Issue #1362 — as [`A11yRun::languages`].
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[tsify(optional)]
+        languages: Vec<String>,
+        /// Issue #1362 — the text of the part in front goes on, in another
+        /// language: nothing is said between the two.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[tsify(optional)]
+        goes_on: bool,
+    },
 }
 
 /// Sprint 10 — lightweight wire shape for the page geometry of the
@@ -3178,6 +3204,12 @@ pub struct A11yRun {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[tsify(optional)]
     pub comments: Vec<String>,
+    /// Issue #1362 — the languages of the text its letters do not tell
+    /// (`fr-FR` of Latin ones, `fa-IR` of Arabic ones), as language tags, one
+    /// for a kind of letters at most. Of an object: of its name. Additive.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[tsify(optional)]
+    pub languages: Vec<String>,
 }
 
 /// Issue #892 — where a link in the accessibility mirror leads. Only what the
@@ -3833,6 +3865,7 @@ mod a11y_note_wire_tests {
             link: None,
             change: None,
             comments: Vec::new(),
+            languages: Vec::new(),
         }
     }
 

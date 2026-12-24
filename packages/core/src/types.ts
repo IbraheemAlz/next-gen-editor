@@ -46,6 +46,7 @@ export type {
     CellTextDirection,
     CellMarginSides,
     LineDistance,
+    ParagraphBordersPatch,
     ParagraphPropertiesPatch,
     ParagraphSetting,
     ParagraphSortKey,
@@ -259,8 +260,17 @@ export interface CommandObserver {
 export interface EngineClientLike {
     dispatch(cmd: Command, transfer?: Transferable[]): Promise<Event>;
     subscribe(fn: (e: Event) => void): () => void;
+    /** Begins a session. After a start that failed it can be called again, with
+     *  another canvas (issue #1272). */
     init(canvas: OffscreenCanvas): Promise<void>;
+    /** Brings the document of this session back, after a crash. */
     recover(canvas: OffscreenCanvas): Promise<void>;
+    /**
+     * Issue #1272 - optional: the engine is gone, by a crash (`trap`) or to be
+     * started anew, and waits for `recover()` on a fresh canvas. Whoever owns
+     * the canvas sets this: `EditorSurface`, or a host with one of its own.
+     */
+    onCrash?: (cause: NonNullable<RecoveryReport['cause']>) => void;
     readonly crossOriginIsolated: boolean;
     readonly renderer: string;
     /**
@@ -323,7 +333,10 @@ export interface EngineClientLike {
      * dropping it and reports it here until the user decides:
      * `recoverPreviousSession` swaps it in (the engine restarts from it),
      * `discardPreviousSession` throws it away. `hasUnsavedChanges` is the
-     * synchronous answer a `beforeunload` guard needs.
+     * synchronous answer a `beforeunload` guard needs. Another document that
+     * takes this one's place needs it, too (`@nge/ui` `mustAskBeforeLeaving`):
+     * what somebody types for that one while its file is read is no change of
+     * this one (issue #1436).
      */
     readonly previousSession?: PreviousSessionInfo | undefined;
     onPreviousSession?(fn: (p: PreviousSessionInfo | undefined) => void): () => void;
@@ -345,9 +358,12 @@ export interface EngineClientLike {
      * Issue #399 - how many commands that may move the selection or change
      * the document are posted and not answered yet. `hasUnsavedChanges` is
      * folded from the REPLIES, so its "no" is final only while this is 0
-     * (`@nge/ui` `mustAskBeforeLeaving`).
+     * (`@nge/ui` `mustAskBeforeLeaving`). A client may count more: whatever it
+     * sends for a scroll or a font. `editsInFlight` then says how many of them
+     * are none of that (issue #1436).
      */
     readonly writesInFlight?: number;
+    readonly editsInFlight?: number;
     /**
      * Optional: tells of every command when it goes to the engine and when it
      * is answered, in the task of either. After a restart (`RECOVERED`) what
@@ -400,6 +416,9 @@ export interface EngineClientLike {
      */
     readonly lastRecovery?: RecoveryReport | undefined;
     onRecovery?(fn: (report: RecoveryReport) => void): () => void;
+    /** Issue #1386 - optional: the last report again, with the `lostCommands` that
+     *  turned out to be lost only after it. */
+    onMoreLost?(fn: (report: RecoveryReport) => void): () => void;
     /**
      * Issue #486 - optional: `performance.now()` at which the most recent
      * selection-moving command (`CommandMeta.moves_selection`) was handed
