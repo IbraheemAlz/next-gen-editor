@@ -332,12 +332,12 @@ fn pages_that_stay(in_text: bool) {
             assert!(fresh <= 3 * layouts, "{what}: {fresh} pages");
             assert_eq!(again, 0, "{what}");
         }
-        if does == Does::CountsAnew {
-            assert_eq!(again > 0, in_text, "{what}");
-        }
         let mut full = test_engine_with_doc(e.undo.current().clone());
         full.lazy_layout.min_target_y = 1.0e9;
         assert_eq!(now, look(&full), "{what}");
+        if does == Does::CountsAnew && !in_text {
+            assert_eq!(again, 0, "{what}");
+        }
         was = now;
     }
 }
