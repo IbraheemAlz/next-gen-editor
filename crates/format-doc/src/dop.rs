@@ -62,10 +62,11 @@ fn protection(dop: &[u8]) -> Option<DocumentProtection> {
     })
 }
 
-/// `true` when a password takes the document's protection away. All the file
-/// has of it is a number of 32 bits, which is not carried over (issue #1328).
-pub(crate) fn protected_by_password(dop: &[u8]) -> bool {
-    protection(dop).is_some() && u32_at(dop, OFF_PROTECTION_KEY).is_some_and(|key| key != 0)
+/// What the file has of the password that ends the document's protection: 32
+/// bits made of it (`lKeyProtDoc`). `None` for a document without one.
+pub(crate) fn protection_key(dop: &[u8]) -> Option<u32> {
+    protection(dop)?;
+    u32_at(dop, OFF_PROTECTION_KEY).filter(|&key| key != 0)
 }
 
 /// The document's settings; `dop` is empty in a file that has none.

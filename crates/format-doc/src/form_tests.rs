@@ -4,6 +4,7 @@
 
 use engine::form_field::{self, FormField};
 use engine::{Block, DocumentTree, InlineKind, MarkerRole, Paragraph, ProtectionEdit};
+use format_docx::opens_protection;
 
 use crate::describe::assert_survives_a_save;
 use crate::test_builder::forms::{First, data, field, plain, special};
@@ -303,13 +304,28 @@ fn a_protected_document_stays_protected() {
         (Some(ProtectionEdit::ReadOnly), vec![])
     );
     assert_eq!(asked(comments, 0x40, 0), (None, vec![]));
-    /* The password does not come along, and that is said. */
-    let lost = vec![(LegacyContent::Protection, 1)];
-    assert_eq!(
-        asked(forms, 0, 0x1234_5678),
-        (Some(ProtectionEdit::Forms), lost)
-    );
     assert_eq!(asked(0, 0, 0x1234_5678), (None, vec![]));
+}
+
+/// Issue #1328 — the password that ends the protection in Word ends it here and
+/// in the `.docx` a save writes. The file has 32 bits of it, here those Word
+/// wrote for "test".
+#[test]
+fn the_password_of_a_protection_comes_along() {
+    let mut spec = DocSpec::new(vec![Para::plain("Text")]);
+    spec.dop = vec![0u8; 84];
+    spec.dop[7] = 0x02;
+    let ended_by = |spec: &DocSpec| {
+        let (d, lost) = import(spec);
+        assert_eq!(lost, []);
+        assert_eq!(d.protection_mode(), Some(ProtectionEdit::Forms));
+        d.settings.protection.expect("protected")
+    };
+    assert!(!ended_by(&spec).has_password());
+    spec.dop[78..82].copy_from_slice(&[0xEB, 0xCB, 0xC6, 0x1F]);
+    let protection = ended_by(&spec);
+    assert!(protection.has_password());
+    assert_eq!(opens_protection(&protection, "test"), Ok(true));
 }
 
 /// A section of a protected form that is free stays free.

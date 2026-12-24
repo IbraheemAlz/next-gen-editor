@@ -195,6 +195,19 @@ pub fn read_tbl_pr_view(name: &[u8], e: &BytesStart, props: &mut engine::TablePr
     }
 }
 
+/// Issue #624 — give `props` the `children` of a `<w:tblPr>` which the model
+/// keeps as they are, with what it reads of them.
+pub fn keep_tbl_pr_children(props: &mut engine::TableProperties, children: Vec<String>) {
+    for xml in children {
+        if let Ok(quick_xml::events::Event::Empty(e)) =
+            quick_xml::Reader::from_str(&xml).read_event()
+        {
+            read_tbl_pr_view(e.name().as_ref(), &e, props);
+        }
+        engine::GrabBag::push_into(&mut props.grab_bag, xml.into_bytes());
+    }
+}
+
 /// Issue #185 — `<w:tblpPr>` (§17.4.57). `w:tblpYSpec="inline"` is a table in
 /// the flow: `None`. An alignment down the page counts from the page or its
 /// margin alone, from the text only the distance does.

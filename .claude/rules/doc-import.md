@@ -42,8 +42,8 @@ paths:
   files Word wrote (both RC4 kinds); for XOR there is none, its numbers come
   from the specification and LibreOffice opens what the test writer makes.
 - **Honest UX.** What the importer leaves out (linked pictures, tables nested
-  deeper than the model nests, the former formatting of a changed table, the
-  password of a protection) and every structure too damaged to read whole is COUNTED
+  deeper than the model nests, the former formatting of a changed table) and
+  every structure too damaged to read whole is COUNTED
   during the walk (`report.rs`) and rides `DocumentLoaded.warnings` as
   `ReadWarningKind::LegacyContentNotImported` (one entry per class); a newly
   modelled class drops its counter, a newly skipped one adds one — never
@@ -59,7 +59,10 @@ paths:
   explicit stack (no recursion), depth bounded by `format_docx`'s
   `MAX_TABLE_NESTING_DEPTH` (deeper paragraphs stay plain paragraphs of the
   deepest cell, counted as `LegacyContent::Tables`). Rows of different
-  direction / table style are different tables. The grid is the UNION of
+  direction, table style or place are different tables. A place beside the text
+  (`table_place.rs`, #624) is the `<w:tblpPr>` a `.docx` has for it, kept and
+  read by that reader (`ct_tbl::keep_tbl_pr_children`); 0 down the page is no
+  place, 1 is where the page or the paragraph begins. The grid is the UNION of
   every row's `rgdxaCenter` edges (cells span the columns between their
   edges — Word 2000+ horizontal merges; the Word 97 `horzMerge` flags /
   `sprmTMerge` fold merged cells into their first one; vertical merges from
@@ -153,11 +156,14 @@ paths:
   `<w:ffData>` of a `.docx`, and only `engine::form_field` reads that. The runs
   of a box or a list are the object's bytes, their `<w:rPr>` written by
   `format_docx::run_properties_xml`. One whose data is damaged is counted.
-- **Protection (`dop.rs`)** becomes `DocumentSettings::protection`, without its
-  password: opening says so, and one click ends it (`StopProtection`, #447). It
-  need not be lost (#1328): what Word hashes for a `.docx` is an old 32-bit hash
-  of the password (`format-docx/src/opc/protection_password.rs`), the kind of
-  number a `.doc` has. Check that against a file Word wrote before it is built.
+- **Protection (`dop.rs`)** becomes `DocumentSettings::protection`, and its
+  password goes on ending it (#1328), though nobody here knows it: the file has
+  32 bits of it (`lKeyProtDoc`), and that number is what Word hashes for a
+  `.docx` (`format_docx::with_old_password`). The bytes of "test" in the tests
+  are those a letter to Bugtraq (July 14, 2005) gives for a file of Word 2003;
+  no file Word wrote was opened here. The salt is new at every opening, so two
+  imports of one file differ there, and the hash takes 100 000 rounds: the fuzz
+  generator gives a password to few files.
 - **A property of letters without a field in the model** (an effect, a double
   strike: `props::EFFECTS`) goes into the run's grab bag as a `.docx` has it.
   So do the size from which on pairs are kerned (laid out too, #912) and the

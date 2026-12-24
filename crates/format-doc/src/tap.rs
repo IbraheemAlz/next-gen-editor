@@ -14,8 +14,7 @@
 //! the row as a whole; the table assembly ([`crate::table`]) takes the
 //! table-wide ones from the first row of a table.
 //!
-//! Not modelled (issue #624): absolute table positioning (sprmTPc /
-//! sprmTDxaAbs / …), the table style (`sprmTIstd` only
+//! Not modelled (issue #624): the table style (`sprmTIstd` only
 //! separates tables, 2.4.3), the `sprmTInsert` / `sprmTDelete` /
 //! `sprmTDxaCol` cell operations Word writes only inside `sprmPTableProps`
 //! (which is not processed: Word also writes `sprmTDefTable` for every
@@ -30,6 +29,7 @@ use engine::{
 use crate::borders::{brc, brc80, shd, shd80};
 use crate::le::u16_at;
 use crate::sprm::Prl;
+use crate::table_place::Place;
 
 // Table sprms (2.6.3), by the name the specification gives them.
 const T_JC90: u16 = 0x5400;
@@ -63,6 +63,7 @@ const T_CELL_PADDING_DEFAULT: u16 = 0xD634;
 const T_CELL_WIDTH: u16 = 0xD635;
 const T_FIT_TEXT: u16 = 0xF636;
 const T_F_CELL_NO_WRAP: u16 = 0xD639;
+const T_CELL_F_HIDE_MARK: u16 = 0xD642;
 const T_ISTD: u16 = 0x563A;
 const T_F_BIDI90: u16 = 0x5664;
 const T_F_CANT_SPLIT: u16 = 0x3466;
@@ -109,6 +110,8 @@ pub(crate) struct CellDef {
     pub(crate) shading: Option<Option<[u8; 4]>>,
     /// `sprmTCellPadding`: per-cell margins.
     pub(crate) margins: Option<CellMargins>,
+    /// `sprmTCellFHideMark`: its empty paragraph makes no row high.
+    pub(crate) hide_mark: bool,
 }
 
 impl CellDef {
@@ -170,6 +173,8 @@ pub(crate) struct Tap {
     /// `sprmTIstd`: the table style (only compared: two rows with
     /// different styles belong to different tables, 2.4.3).
     pub(crate) istd: Option<u16>,
+    /// Where the table stands beside the text.
+    pub(crate) place: Place,
     /// `sprmTPropRMark`: the formatting is a tracked change.
     pub(crate) changed: bool,
 }
@@ -222,6 +227,7 @@ impl Tap {
     pub(crate) fn apply(&mut self, p: &Prl) {
         let op = p.operand;
         match p.op {
+            _ if self.place.apply(p) => {}
             T_DEF_TABLE => self.def_table(op),
             T_JC90 => self.jc = u16_at(op, 0).map(|v| (v, true)),
             T_JC => self.jc = u16_at(op, 0).map(|v| (v, false)),
@@ -385,6 +391,14 @@ impl Tap {
                     }
                 }
             }
+            /* CellHideMarkOperand: its size, an ItcFirstLim, a Bool8. */
+            T_CELL_F_HIDE_MARK => {
+                if let [_, first, lim, on, ..] = *op {
+                    for cell in self.range(first, lim) {
+                        cell.hide_mark = on != 0;
+                    }
+                }
+            }
             /* An ItcFirstLim: sprmTMerge makes the range one merged set
             (its first cell owns the region), sprmTSplit undoes it. */
             T_MERGE | T_SPLIT => {
@@ -536,6 +550,7 @@ fn tc80(tc: &[u8]) -> CellDef {
         borders: [border(0), border(1), border(2), border(3), None, None],
         shading: None,
         margins: None,
+        hide_mark: false,
     }
 }
 

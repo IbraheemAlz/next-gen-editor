@@ -106,6 +106,7 @@ mod styles;
 mod table;
 #[cfg(test)]
 mod table_look_tests;
+mod table_place;
 mod tap;
 #[doc(hidden)]
 pub mod test_builder;
@@ -272,10 +273,16 @@ fn read_streams(fib: &fib::Fib, streams: &Streams) -> Result<DocImport, DocError
         let (fc, lcb) = fib.pair(pair::DOP);
         le::slice(table, fc, lcb).unwrap_or_default()
     };
-    report.add(
-        LegacyContent::Protection,
-        u32::from(dop::protected_by_password(dop)),
-    );
+    let mut settings = dop::settings(dop);
+    /* Issue #1328 — a password nobody knows here goes on ending the
+    protection: Word hashes the same number for a `.docx`. */
+    if let Some(key) = dop::protection_key(dop)
+        && let Some(open) = settings.protection.take()
+    {
+        let sealed = format_docx::with_old_password(open.clone(), key);
+        report.add(LegacyContent::Protection, u32::from(sealed.is_err()));
+        settings.protection = Some(sealed.unwrap_or(open));
+    }
 
     let source = Source {
         word,
@@ -327,7 +334,7 @@ fn read_streams(fib: &fib::Fib, streams: &Streams) -> Result<DocImport, DocError
     let mut document = DocumentTree::from_blocks(blocks);
     document.body_section = body_section;
     document.comment_ranges = comment_ranges.into();
-    document.settings = dop::settings(dop);
+    document.settings = settings;
     (document.footnote_props, document.endnote_props) = dop::notes(dop, fib.version);
     bands.install(&mut document);
     stories::notes_and_comments(&mut walk, &mut document)?;
