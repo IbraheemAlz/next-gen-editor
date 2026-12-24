@@ -805,7 +805,9 @@ the writer replays:
   not name (width, colour, `w:space`, `w:offsetFrom`) stays the file's. A drop
   cap is Word's two paragraphs, the letter in a `<w:framePr w:dropCap>` of its
   own in front of its text: `engine::drop_cap`. `DropCapSite` alone answers
-  whether a paragraph has one, can have one, and where a position goes;
+  whether a paragraph has one, can have one, and where a position goes; the
+  letter is the first one a reader sees (hidden text in front of it goes along,
+  #857), its size and its `w:position` are modelled run formatting (#855).
   `without_drop_cap` is the exact way back (one source run again,
   `SourceMarkup::join_run_at`), also for a Backspace that would join the two.
   Harness: `tools/roundtrip` steps 230 to 233.
