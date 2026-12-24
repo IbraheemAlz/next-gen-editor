@@ -14508,7 +14508,8 @@ impl Engine {
             && cfg.px_size > 0.0
             && !engine::font_size_in_bound(cfg.px_size)
         {
-            cfg.px_size = engine::clamp_font_size_pt(cfg.px_size);
+            let (least, most) = (engine::MIN_FONT_SIZE_PT, engine::MAX_FONT_SIZE_PT);
+            cfg.px_size = cfg.px_size.clamp(least, most);
             bounds_repaired = bounds_repaired.saturating_add(1);
         }
         if let Some(pkg) = &package {

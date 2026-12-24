@@ -18,7 +18,7 @@
 //! - the `.docx` writer clamps what it spells, so a size that bypassed a
 //!   door cannot become an out-of-schema `w:val`.
 //!
-//! One pair of numbers, so "too large" means the same thing everywhere.
+//! One set of numbers, so "too large" means the same thing everywhere.
 
 /// Word's largest font size, in points (`w:val="3276"` half-points).
 pub const MAX_FONT_SIZE_PT: f32 = 1638.0;

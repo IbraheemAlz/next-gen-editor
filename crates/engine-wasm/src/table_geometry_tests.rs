@@ -301,7 +301,9 @@ fn a_large_word_is_measured_as_it_is_set() {
 #[test]
 fn a_column_keeps_no_room_for_words_its_table_style_hides() {
     type Cell = (usize, usize);
-    let cases: [(&str, &str, fn(Cell) -> bool); 3] = [
+    /* The part that hides, its bit of `w:tblLook`, the cells it is about. */
+    type Case = (&'static str, &'static str, fn(Cell) -> bool);
+    let cases: [Case; 3] = [
         ("firstRow", "0020", |(row, _)| row == 0),
         ("lastRow", "0040", |(row, _)| row == 2),
         ("firstCol", "0080", |(_, col)| col == 0),

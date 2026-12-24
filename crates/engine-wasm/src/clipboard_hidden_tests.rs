@@ -206,3 +206,26 @@ fn spacing_scale_and_position_cross() {
         assert_eq!(p.spans[0].style.advanced.scale_pct, None, "{odd}");
     }
 }
+
+/// Issue #1039 — text a file holds at half a point, which no tool sets, keeps
+/// its size on the way through the clipboard.
+#[test]
+fn half_a_point_crosses() {
+    let mut p = paragraph("tiny", 0, 0);
+    p.spans.push(StyleRun {
+        start: 0,
+        end: 4,
+        style: SpanStyle {
+            font_size: Some(0.5),
+            ..SpanStyle::default()
+        },
+    });
+    let mut e = engine(vec![p]);
+    select(&mut e, (0, 0), (0, 4));
+    let html = copied(&mut e).1;
+    let mut e = engine(vec![paragraph("", 0, 0)]);
+    ok(&mut e, Command::PasteHtml { html: html.clone() });
+    let doc = e.undo.current();
+    let p = doc.blocks[0].as_paragraph().expect("a paragraph");
+    assert_eq!(p.style_at(0).font_size, Some(0.5), "{html}");
+}
