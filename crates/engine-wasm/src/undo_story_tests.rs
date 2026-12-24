@@ -8,20 +8,20 @@ use super::text_box_history_tests::point_in_box;
 use super::*;
 use bridge::{FindQuery, HeaderFooterArea as Area};
 
-fn ok(e: &mut Engine, cmd: Command) -> Event {
+pub(super) fn ok(e: &mut Engine, cmd: Command) -> Event {
     let evt = apply(e, cmd);
     assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
     evt
 }
 
-fn p(text: &str) -> engine::Block {
+pub(super) fn p(text: &str) -> engine::Block {
     engine::Block::Paragraph(engine::Paragraph {
         text: text.into(),
         ..Default::default()
     })
 }
 
-fn put_caret(block: u32, offset: u32) -> Command {
+pub(super) fn put_caret(block: u32, offset: u32) -> Command {
     let caret = bpos_top(block, offset);
     let range = BridgeLogicalRange {
         start: caret.clone(),
@@ -40,7 +40,7 @@ fn replace_all(from: &str, to: &str) -> Command {
     }
 }
 
-fn type_text(text: &str) -> Command {
+pub(super) fn type_text(text: &str) -> Command {
     Command::InsertText {
         at: None,
         text: text.into(),
@@ -64,7 +64,7 @@ fn header_document() -> DocumentTree {
 
 /// Where the caret is: the anchor of the open text box (`None` outside
 /// one), whether any story is open, and the caret itself.
-fn place(e: &Engine) -> (Option<u32>, bool, (u32, u32)) {
+pub(super) fn place(e: &Engine) -> (Option<u32>, bool, (u32, u32)) {
     let sel = e.selection.as_ref().expect("a selection");
     let at_box = match &e.active_story {
         StoryTarget::TextBox { at, .. } => Some(*at),
@@ -76,7 +76,7 @@ fn place(e: &Engine) -> (Option<u32>, bool, (u32, u32)) {
     (at_box, e.story_active(), (idx, sel.caret.offset))
 }
 
-fn body_text(e: &Engine, block: u32) -> String {
+pub(super) fn body_text(e: &Engine, block: u32) -> String {
     let p = e.undo.current().nth_paragraph(block).expect("a paragraph");
     p.text.replace(engine::text_input::OBJECT_SENTINEL, "#")
 }
@@ -92,7 +92,7 @@ fn box_text(e: &Engine) -> String {
 /// Run `cmds` on `doc` and collect the journal; what they leave is what a
 /// recovery from that journal, over the snapshot taken after `base` of them,
 /// leaves too.
-fn session(doc: DocumentTree, cmds: Vec<Command>) -> Engine {
+pub(super) fn session(doc: DocumentTree, cmds: Vec<Command>) -> Engine {
     let mut live = engine_with(doc);
     let mut snapshots = vec![live.snapshot_bytes().expect("snapshot")];
     let mut journal = Vec::new();

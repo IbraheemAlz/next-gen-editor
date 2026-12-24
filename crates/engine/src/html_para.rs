@@ -521,9 +521,8 @@ impl Para {
             changed: Vec::new(),
             mark_style: None,
         };
-        for (at, end) in self.marks {
-            p.push_bookmark_end(p.snap_offset(at as u32), end);
-        }
+        let marks = self.marks.into_iter();
+        p.put_bookmark_ends(marks.map(|(at, end)| (at as u32, end)).collect());
         let mut mark = match self.mark.or(self.blank.filter(|_| p.text.is_empty())) {
             Some(look) => look.style(target),
             None => implied_mark(&p),

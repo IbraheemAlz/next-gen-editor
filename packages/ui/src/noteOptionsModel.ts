@@ -65,6 +65,10 @@ export function noteOptionsDraft(g: Numberings | undefined, notes: NoteSort): No
     };
 }
 
+/** Do the two number the notes alike? */
+export const sameNumbering = (a: NoteOptionsDraft, b: NoteOptionsDraft): boolean =>
+    a.format === b.format && a.start === b.start && a.restart === b.restart;
+
 /** The first number belongs to a count that goes on ([MS-DOC] 2.6.4): one that
  *  begins anew begins with 1, or with what the section says there already. */
 export function withRestart(

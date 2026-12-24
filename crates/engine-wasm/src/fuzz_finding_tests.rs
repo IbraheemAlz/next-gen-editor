@@ -142,7 +142,11 @@ fn typing_after_a_mid_span_endnote_reference_keeps_spans_on_char_boundaries() {
         );
     }
     let len = typed.len() as u32;
-    assert_eq!(p.style_at(after).italic, None, "the typed text is plain");
+    assert_eq!(
+        p.style_at(after).italic,
+        Some(true),
+        "the typed text goes on like the text in front of the number (#1238)"
+    );
     assert_eq!(
         p.style_at(after + len).italic,
         Some(true),

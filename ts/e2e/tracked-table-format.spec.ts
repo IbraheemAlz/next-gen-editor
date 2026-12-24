@@ -126,7 +126,7 @@ test('columns, merged and split cells are closed while Track changes is on', asy
     }
     await expect(button('Insert row above')).toBeEnabled();
     await openTableMenu(page);
-    const menu = page.getByRole('menu', { name: 'Table actions' });
+    const menu = page.getByRole('menu', { name: 'Page menu' });
     for (const name of [...shapes, 'Delete column']) {
         const item = menu.getByRole('menuitem', { name, exact: true });
         await expect(item).toBeDisabled();

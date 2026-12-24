@@ -397,7 +397,7 @@ fn caret_and_selection_rects_of_a_nested_position_sit_on_its_line() {
 
 /// `depth`-level single-cell tower (`table_nested_200_deep.docx`'s
 /// shape): every level's cell holds `level i` and the next level.
-fn tower_doc(depth: usize) -> DocumentTree {
+pub(super) fn tower_doc(depth: usize) -> DocumentTree {
     let mut inner: Option<engine::Table> = None;
     for i in (0..depth).rev() {
         let mut blocks = vec![engine::Block::Paragraph(para(&format!("level {i}")))];

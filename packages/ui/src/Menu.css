@@ -184,6 +184,11 @@
     font: 500 var(--nge-font-size-xs)/1.3 var(--nge-font-ui);
 }
 
+/* A key stands on one line. */
+kbd.nge-menu__aside {
+    white-space: nowrap;
+}
+
 .nge-menu__separator {
     height: 1px;
     margin: var(--nge-space-1) 0;
