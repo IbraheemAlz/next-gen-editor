@@ -100,7 +100,9 @@ pub use bookmarks::{
 };
 /// Issue #866 — captions and the `SEQ` fields that number them.
 mod captions;
-pub use captions::{Caption, CaptionLabel, NumberLook};
+/// Issue #1249 — where places stand after an edit that moved blocks or cells.
+mod carried_places;
+pub use captions::{Caption, CaptionChapter, CaptionLabel, ChapterSeparator, NumberLook};
 /// Issue #1077 — the "Text Wrapping" break.
 mod clearing_break;
 pub use clearing_break::BreakClear;
@@ -673,6 +675,7 @@ pub use formula_doc::FORMULA_LEN;
 pub mod horizontal_line;
 pub mod html;
 /// Issue #836 — what a table's style makes of the text in its cells, in HTML.
+mod html_bookmark;
 mod html_cell_text;
 /// Issue #801 — a run's character style across the HTML clipboard.
 mod html_char_style;
@@ -764,6 +767,8 @@ pub mod run_content;
 pub mod snapshot;
 pub mod snapshot_parts;
 pub mod sort;
+/// Issue #1317 — `STYLEREF`: the chapter a page is in.
+pub mod style_ref;
 /// Issue #398 — the encoding of a text file.
 pub mod text_encoding;
 #[cfg(test)]
@@ -791,7 +796,7 @@ pub mod word_defaults;
 pub mod words;
 pub use fields::{
     FieldCodeRefusal, FieldEnv, FieldInstruction, FieldSite, FieldStory, FieldSwitch, PageContext,
-    TocCaptions, TocMarked, TocSwitches, TypedField, render_date_time_picture,
+    PageTexts, TocCaptions, TocMarked, TocSwitches, TypedField, render_date_time_picture,
 };
 pub use package::{MediaRef, PackageEntry, SourcePackage};
 pub use page_labels::PageLabels;
@@ -2376,6 +2381,14 @@ impl BlockPath {
         let mut steps = self.steps.clone();
         steps.pop();
         Self { steps }
+    }
+
+    /// The top-level block the path is in; `u32::MAX` for no path at all.
+    pub fn top_block_index(&self) -> u32 {
+        match self.steps.first() {
+            Some(PathStep::Block(n)) => *n,
+            _ => u32::MAX,
+        }
     }
 
     /// The path's final `Block`-step index, when one terminates the
@@ -7169,7 +7182,9 @@ impl Paragraph {
     /// This is the field-resolution splice primitive: the per-page
     /// reshape and the body substitution pass both run it on CLONES
     /// destined for layout — it deliberately does NOT set `dirty` or
-    /// clear `source_xml` (the model text is not being edited).
+    /// clear `source_xml` (the model text is not being edited). The source
+    /// markup goes along ([`SourceMarkup::note_replace`]): what is laid out
+    /// is read like any other text.
     pub fn with_spliced_range(&self, start: u32, end: u32, replacement: &str) -> Paragraph {
         let start = self.snap_offset(start);
         let end = self.snap_offset(end).max(start);
@@ -7197,6 +7212,13 @@ impl Paragraph {
         };
         let mut out = self.clone();
         out.text = text;
+        SourceMarkup::note_replace(
+            &mut out.source_markup,
+            self.text.len() as u32,
+            start,
+            end,
+            rep_len,
+        );
         out.spans = self
             .spans
             .iter()
@@ -12991,7 +13013,7 @@ impl DocumentTree {
         let blocks_in = roomy.as_deref().unwrap_or(blocks_in);
         let fitted = crate::nesting::fit_fragment_at(blocks_in, &target);
         let new_text = |b: &Block| match b {
-            Block::Paragraph(p) => Block::Paragraph(strip_section_marker(p.clone())),
+            Block::Paragraph(p) => Block::Paragraph(p.clone().pasted()),
             table => table.clone(),
         };
         let pasted = fitted.iter().map(new_text).collect();

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CaptionNumber } from '@nge/core';
-import { numbered, offeredLabels, sameLabel, suggested } from './captionModel';
+import { chapterPart, numbered, offeredLabels, sameLabel, suggested } from './captionModel';
 
 const used = [
     {
@@ -49,5 +49,21 @@ describe('captionModel (#866)', () => {
         expect(shown('My_Map', 'LowerLetter')).toBe('My_Map a');
         expect(shown('Table', 'LowerLetter')).toBe('Table a');
         expect(shown('Figure', 'LowerRoman', false, true)).toBe('iii');
+    });
+
+    it('puts the number of the chapter in front (#1035)', () => {
+        const chapter = { above: '1', below: '2' };
+        const shown = (above: boolean, withoutLabel: boolean) =>
+            numbered(used, {
+                label: 'Figure',
+                number: 'Arabic',
+                above,
+                withoutLabel,
+                chapter: chapterPart(chapter, above, above ? 'Hyphen' : 'Period'),
+            });
+        expect(shown(true, false)).toBe('Figure 1-2');
+        expect(shown(false, false)).toBe('Figure 2.3');
+        expect(shown(false, true)).toBe('2.3');
+        expect(chapterPart(chapter, true, 'EnDash')).toBe('1\u2013');
     });
 });

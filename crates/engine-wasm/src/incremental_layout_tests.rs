@@ -341,6 +341,17 @@ fn something(rng: &mut Rng, doc: &DocumentTree) -> Vec<Command> {
     }
 }
 
+/// How many objects find no rest on the pages of `e` and are held
+/// (`layout::WrapConvergence`).
+fn held(e: &Engine) -> usize {
+    let snapshot = e.layout_snapshot.borrow();
+    let notes = &snapshot.as_ref().expect("a layout").info.degradations;
+    let oscillates = LayoutDegradeReason::WrapOscillation;
+    notes.iter().filter(|n| n.reason == oscillates).count()
+}
+
+/// Random commands on the document of `seed`. Not on one whose objects find no
+/// rest: nothing is made from such a layout, both engines do the same (#1341).
 fn run(seed: u64, blocks: usize, steps: usize, with: With, depth: f32) {
     /* Issue #1071 — of small tables too, only the changed rows. */
     kept_table::SHORTEST.with(|n| n.set(2));
@@ -348,6 +359,9 @@ fn run(seed: u64, blocks: usize, steps: usize, with: With, depth: f32) {
     let doc = varied_document(&mut rng, blocks, with);
     let mut twins = Twins::new(doc, depth);
     twins.compare(&format!("seed {seed}: opened"));
+    if held(&twins.quick) > 0 {
+        return;
+    }
     for step in 0..steps {
         let doc = twins.quick.undo.current().clone();
         let more_shown = depth < 1.0e6 && rng.chance(15);
@@ -365,14 +379,24 @@ fn run(seed: u64, blocks: usize, steps: usize, with: With, depth: f32) {
     }
 }
 
-/// The seeds of a test; `SEEDS=200` tries that many from there, `SEED=7` one.
-fn more(seeds: &[u64]) -> Vec<u64> {
+/// Whether enough layouts of this thread were made from the last one.
+fn enough() -> bool {
+    tally().kept > 2 && tally().joined > 2
+}
+
+/// The seeds of a test, then the ones behind them until they are [`enough`]:
+/// what a seed stands for changes with every new thing in `varied_document`.
+/// `SEEDS=200` tries that many from there, `SEED=7` one.
+fn more(seeds: &[u64]) -> impl Iterator<Item = u64> {
     let number = |name| std::env::var(name).ok().and_then(|n| n.parse::<u64>().ok());
-    match (number("SEED"), number("SEEDS")) {
-        (Some(one), _) => vec![one],
-        (None, Some(many)) => (seeds[0]..seeds[0] + many).collect(),
-        (None, None) => seeds.to_vec(),
-    }
+    let (seeds, spare) = match (number("SEED"), number("SEEDS")) {
+        (Some(one), _) => (vec![one], 0),
+        (None, Some(many)) => ((seeds[0]..seeds[0] + many).collect(), 0),
+        (None, None) => (seeds.to_vec(), 8),
+    };
+    let next = seeds[seeds.len() - 1] + 1;
+    let behind = (next..next + spare).take_while(|_| !enough());
+    seeds.into_iter().chain(behind)
 }
 
 /// Every layout of this thread held what it was made from.
@@ -380,13 +404,11 @@ fn nothing_was_lost() {
     let tally = tally();
     println!("{tally:?}");
     assert_eq!(tally.lost, 0, "a rule is missing");
-    assert!(tally.kept > 2 && tally.joined > 2, "{tally:?}");
+    assert!(enough(), "{tally:?}");
 }
 
 #[test]
 fn a_layout_made_from_the_last_one_is_the_one_made_in_full() {
-    /* A document whose objects come to rest: from a layout that had to hold
-    one nothing is made, and nothing is compared (#1341). */
     for seed in more(&[10]) {
         run(seed, 30, 16, With::EVERYTHING, 1.0e9);
     }
@@ -811,12 +833,6 @@ fn a_layout_with_a_held_float_is_made_in_full() {
     );
     doc.style_run_defaults.font_size = Some(12.0);
     let mut twins = Twins::new(doc, 1.0e9);
-    let held = |e: &Engine| {
-        let snapshot = e.layout_snapshot.borrow();
-        let notes = &snapshot.as_ref().expect("a layout").info.degradations;
-        let oscillates = LayoutDegradeReason::WrapOscillation;
-        notes.iter().filter(|n| n.reason == oscillates).count()
-    };
     twins.compare("opened");
     let at = crate::bpos_top(0, 0);
     twins.apply(&select(at.clone(), at), "the caret");

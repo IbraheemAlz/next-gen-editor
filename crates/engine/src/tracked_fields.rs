@@ -67,15 +67,12 @@ impl<'a> NewResult<'a> {
                 false => vec![r],
             })
             .collect();
-        let old_len = p.text.len() as u32;
         *p = p.with_spliced_range(s, e, value);
-        let edit = TextEdit {
+        vec![TextEdit {
             at: s,
             removed: e - s,
             inserted: value.len() as u32,
-        };
-        SourceMarkup::note_replace(&mut p.source_markup, old_len, s, e, edit.inserted);
-        vec![edit]
+        }]
     }
 }
 

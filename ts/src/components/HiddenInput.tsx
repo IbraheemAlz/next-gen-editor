@@ -7,6 +7,7 @@
  * commands; the textarea itself never accumulates text. */
 import { createEffect, onCleanup, onMount } from 'solid-js';
 import {
+    DirectionKeys,
     formatPainterFor,
     headingShortcut,
     nextDocumentFor,
@@ -15,6 +16,7 @@ import {
     requestUi,
     shortcutChord,
     t,
+    writesFromTheRight,
     type EngineHandle,
 } from '@nge/core';
 import { linkDialogFor, pictureToolsFor } from '@nge/ui';
@@ -171,6 +173,7 @@ export function HiddenInput(props: {
        page or outside the window. The box still has the keys then. */
     const fromSink = new Set<number>();
     const onPointerDown = (e: PointerEvent): void => {
+        loseDirectionKeys();
         if (inSink(e.target)) fromSink.add(e.pointerId);
         else fromSink.delete(e.pointerId);
     };
@@ -269,8 +272,23 @@ export function HiddenInput(props: {
         if (ref) ref.value = '';
     };
 
+    /* Issue #1267 — Ctrl and a Shift key alone. */
+    const directionKeys = new DirectionKeys();
+    const loseDirectionKeys = (): void => directionKeys.forget();
+    const onKeyUp = (e: KeyboardEvent): void => {
+        const direction = directionKeys.up(e);
+        if (!direction || onApple()) return;
+        const bothWays =
+            writesFromTheRight() ||
+            document.querySelector('.a11y-mirror [dir="rtl"]') !== null;
+        if (bothWays) {
+            void post({ type: 'SET_PARAGRAPH_DIRECTION', direction });
+        }
+    };
+
     const onKeyDown = (e: KeyboardEvent): void => {
-        if (e.isComposing) return;
+        if (e.isComposing) return loseDirectionKeys();
+        directionKeys.down(e);
 
         /* Issue #847 — Escape puts an armed Format Painter down, before it
            means anything else (leave the picture, leave the header). */
@@ -733,6 +751,8 @@ export function HiddenInput(props: {
             onCompositionEnd={onCompositionEnd}
             onBeforeInput={onBeforeInput}
             onKeyDown={onKeyDown}
+            onKeyUp={onKeyUp}
+            onBlur={loseDirectionKeys}
             onCopy={copyHere}
             onCut={cutHere}
             onPaste={onPaste}
