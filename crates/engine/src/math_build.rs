@@ -377,6 +377,11 @@ fn is_sign(item: &Item) -> bool {
     )
 }
 
+/// What stands in a number in front of a digit: `3.1`, `1,000`.
+fn is_point(item: &Item) -> bool {
+    matches!(item, Item::Char('.' | ',' | '٫' | '٬', look) if !look.run.literal)
+}
+
 impl Part {
     fn plain(row: Row) -> Self {
         Self { row, group: false }
@@ -670,7 +675,7 @@ impl Parser {
     fn number(&mut self) -> Row {
         let mut row = vec![self.take()];
         loop {
-            let point = matches!(self.input.get(self.at), Some(Item::Char('.' | ',' | '٫' | '٬', l)) if !l.run.literal);
+            let point = self.input.get(self.at).is_some_and(is_point);
             if self.peek() == Some(Class::Digit)
                 || point && self.class_at(self.at + 1) == Some(Class::Digit)
             {
@@ -899,8 +904,8 @@ impl Parser {
     }
 
     /// Where the operand of a script ends that begins at `at`, in front of
-    /// `end`: letters and digits, a bracket or an object, with or without a
-    /// sign. `None` for anything else.
+    /// `end`: letters and numbers, a bracket or an object, with or without a
+    /// sign, as [`Self::simple`] reads them. `None` for anything else.
     fn behind_operand(&self, at: usize, end: usize) -> Option<usize> {
         let class_at = |i: usize| (i < end).then(|| class(&self.input[i]));
         let signed = at < end && is_sign(&self.input[at]);
@@ -908,18 +913,20 @@ impl Parser {
         match class_at(to) {
             None | Some(Class::Script { .. }) => signed.then_some(to),
             Some(Class::Object | Class::Hole) => Some(to + 1),
-            Some(Class::Open) => {
+            Some(Class::Open | Class::Bar) => {
                 let close = self.partners[to].filter(|&c| c > to + 1 && c < end);
                 close.map(|c| c + 1)
             }
             Some(Class::Letter | Class::Digit) => {
-                /* A mark stands on a letter. */
+                /* A mark stands on a letter, a point between two digits. */
                 let mut on_letter = false;
                 while let Some(class) = class_at(to) {
+                    let point = !on_letter && is_point(&self.input[to]);
                     match class {
                         Class::Letter => on_letter = true,
                         Class::Digit => on_letter = false,
                         Class::Mark if on_letter => {}
+                        _ if point && class_at(to + 1) == Some(Class::Digit) => {}
                         _ => break,
                     }
                     to += 1;

@@ -14,10 +14,12 @@
  * guarded - the client reports no unsaved changes while one is prepared.
  *
  * Issue #1370 - a change the engine has not come to counts as well: nobody can
- * wait for its answer here. */
+ * wait for its answer here. So does what was typed for a document whose file is
+ * still being read. */
 export interface UnloadGuardClient {
     readonly hasUnsavedChanges: boolean;
     readonly changesUnderWay?: boolean;
+    typedForNext?(): number;
 }
 
 export interface UnloadGuardOptions {
@@ -33,7 +35,8 @@ export function attachUnloadGuard(
     const enabled = options.enabled ?? import.meta.env.VITE_NGE_UNLOAD_GUARD !== '0';
     if (!enabled) return () => undefined;
     const onBeforeUnload = (e: BeforeUnloadEvent): void => {
-        if (!client.hasUnsavedChanges && !client.changesUnderWay) return;
+        const typed = (client.typedForNext?.() ?? 0) > 0;
+        if (!client.hasUnsavedChanges && !client.changesUnderWay && !typed) return;
         /* The legacy `returnValue` assignment is what makes Chrome prompt;
            the text itself is never shown. */
         e.preventDefault();

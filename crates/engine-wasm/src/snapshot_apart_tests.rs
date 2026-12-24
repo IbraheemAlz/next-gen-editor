@@ -28,6 +28,7 @@ fn put_in(e: &mut Engine, tint: u8, size: usize) {
         image,
         fit: ImageFit::FitWidth,
         more: Vec::new(),
+        pasted: false,
     };
     must(e, cmd);
 }

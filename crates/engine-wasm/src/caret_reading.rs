@@ -155,29 +155,40 @@ impl Saying {
         self.parts.push(SpokenPart::Words { text: text.into() });
     }
 
-    /// Text of the document; what follows on text goes on with it.
-    fn text(&mut self, more: &str) {
+    /// Text of the document, in `languages` ([`text_language::beyond_letters`]);
+    /// what follows on text goes on with it, in another voice where it has to.
+    fn text(&mut self, more: &str, languages: Vec<String>) {
         let shown = more.chars().filter_map(|c| match c {
             '\t' | '\n' | '\r' | '\u{2028}' => Some(' '),
             '\u{202A}'..='\u{202E}' | '\u{AD}' => None,
             c => Some(c),
         });
+        let shown: String = shown.collect();
+        if shown.is_empty() {
+            return;
+        }
         if self.open
-            && let Some(SpokenPart::Text { text }) = self.parts.last_mut()
+            && let Some(SpokenPart::Text {
+                text,
+                languages: before,
+                ..
+            }) = self.parts.last_mut()
+            && text_language::same_voice(before, &languages, &shown)
         {
-            return text.extend(shown);
+            return text.push_str(&shown);
         }
-        let text: String = shown.collect();
-        if !text.is_empty() {
-            self.piece(&text);
-            self.open = true;
-        }
+        self.parts.push(SpokenPart::Text {
+            text: shown,
+            languages,
+            goes_on: self.open,
+        });
+        self.open = true;
     }
 
     /// "blank", when nothing but spaces has been said since `said`.
     fn or_blank(&mut self, said: usize) {
         let nothing =
-            |p: &SpokenPart| matches!(p, SpokenPart::Text { text } if text.trim().is_empty());
+            |p: &SpokenPart| matches!(p, SpokenPart::Text { text, .. } if text.trim().is_empty());
         if self.parts[said..].iter().all(nothing) {
             self.parts.truncate(said);
             self.words("blank");
@@ -185,26 +196,30 @@ impl Saying {
     }
 
     /// Text of the document that stands for itself.
-    fn piece(&mut self, text: &str) {
+    fn piece(&mut self, text: &str, languages: Vec<String>) {
         self.open = false;
-        self.parts.push(SpokenPart::Text { text: text.into() });
+        self.parts.push(SpokenPart::Text {
+            text: text.into(),
+            languages,
+            goes_on: false,
+        });
     }
 
     /// One letter: by its name where a voice would say nothing, or not what
     /// it is.
-    fn letter(&mut self, cluster: &str) {
+    fn letter(&mut self, cluster: &str, languages: Vec<String>) {
         let mut chars = cluster.chars();
         let (first, more) = (chars.next(), chars.next());
         match (first, more) {
             (Some(c), None) => match name_of(c) {
                 Some(name) => self.words(name),
                 None if c.is_uppercase() => self.words(format!("capital {c}")),
-                None => self.piece(cluster),
+                None => self.piece(cluster, languages),
             },
             _ => {
                 let bare: String = cluster.chars().filter(|c| haraka(*c).is_none()).collect();
                 if !bare.is_empty() {
-                    self.piece(&bare);
+                    self.piece(&bare, languages);
                 }
                 cluster
                     .chars()
@@ -217,13 +232,24 @@ impl Saying {
 
 /// The message as one English sentence.
 fn plain(parts: &[SpokenPart]) -> String {
-    let texts: Vec<&str> = parts
-        .iter()
-        .map(|p| match p {
-            SpokenPart::Words { text } | SpokenPart::Text { text } => text.trim(),
-        })
-        .collect();
-    texts.join(", ")
+    let mut all = String::new();
+    for part in parts {
+        let (text, goes_on) = match part {
+            SpokenPart::Words { text } => (text, false),
+            SpokenPart::Text { text, goes_on, .. } => (text, *goes_on),
+        };
+        if goes_on {
+            all.push_str(text);
+            continue;
+        }
+        if !all.is_empty() {
+            all.truncate(all.trim_end().len());
+            all.push_str(", ");
+        }
+        all.push_str(text.trim_start());
+    }
+    all.truncate(all.trim_end().len());
+    all
 }
 
 /// An Arabic vowel or reading sign that stands on its letter.
@@ -368,6 +394,23 @@ impl<'d> Page<'d> {
             .collect()
     }
 
+    /// Issue #1362 — the languages of `text`, which stands at `at`, that its
+    /// letters do not tell.
+    fn languages(
+        &self,
+        path: &EngineBlockPath,
+        p: &engine::Paragraph,
+        at: u32,
+        text: &str,
+    ) -> Vec<String> {
+        let own = p.spans.iter().find(|r| r.start <= at && at < r.end);
+        let own = own.map(|r| &r.style);
+        let look = self
+            .doc
+            .resolve_text_style_at(path, p.style_id.as_deref(), own);
+        text_language::beyond_letters(&look, self.doc.theme.as_deref(), text)
+    }
+
     fn marks_at(&self, path: &EngineBlockPath, p: &engine::Paragraph, at: u32) -> Marks {
         if self.bare {
             return Marks::default();
@@ -436,7 +479,7 @@ impl<'d> Page<'d> {
             out.words(format!("heading {level}"));
         }
         match &now.marker {
-            Some(marker) if moved || was.marker != now.marker => out.piece(marker),
+            Some(marker) if moved || was.marker != now.marker => out.piece(marker, Vec::new()),
             None if same_story && was.marker.is_some() => out.words("out of the list"),
             _ => {}
         }
@@ -471,6 +514,12 @@ impl<'d> Page<'d> {
         };
         edges.extend(objects.iter().flat_map(|m| whole(m.at)));
         edges.extend(p.inline_objects.iter().flat_map(|o| whole(o.at)));
+        edges.extend(
+            p.spans
+                .iter()
+                .filter(|r| names_language(r))
+                .flat_map(|r| [r.start, r.end]),
+        );
         if self.body {
             let here = |at: &engine::LogicalPos| (at.path == *s.path).then_some(at.offset);
             let ends = self
@@ -497,6 +546,7 @@ impl<'d> Page<'d> {
             marks.on_the_way_to(&now, out);
             *marks = now;
             let object = objects.iter().find(|m| m.at == a);
+            let languages = |text: &str| self.languages(s.path, p, a, text);
             if let Some(kind) = kind_at(a)
                 && let Some(anchor) = kind.note_reference()
             {
@@ -506,18 +556,19 @@ impl<'d> Page<'d> {
                 });
             } else if let Some(m) = object {
                 match &m.object {
-                    Some(object) => say_object(object, out),
-                    None if single => out.letter(&m.text),
-                    None => out.text(&m.text),
+                    Some(object) => say_object(object, languages, out),
+                    None if single => out.letter(&m.text, languages(&m.text)),
+                    None => out.text(&m.text, languages(&m.text)),
                 }
             } else {
                 let shown = self.walk.hidden.reading_at(self.doc, s.path, |here| {
                     here.displayed(p, a as usize, b as usize)
                         .replace(engine::text_input::OBJECT_SENTINEL, "")
                 });
+                let languages = languages(&shown);
                 match single {
-                    true => out.letter(&shown),
-                    false => out.text(&shown),
+                    true => out.letter(&shown, languages),
+                    false => out.text(&shown, languages),
                 }
             }
         }
@@ -549,7 +600,7 @@ impl<'d> Page<'d> {
         for (i, t) in targets.iter().enumerate() {
             /* Two paragraphs are two words. */
             if i > 0 && out.open {
-                out.text(" ");
+                out.text(" ", Vec::new());
             }
             let s = Stretch {
                 path: &t.path,
@@ -590,8 +641,17 @@ impl<'d> Page<'d> {
     }
 }
 
+/// Whether a run may be in another language than the text around it.
+fn names_language(run: &engine::StyleRun) -> bool {
+    run.style.lang.is_some() || run.style.char_style.is_some()
+}
+
 /// An object in the text: what it is and what it shows.
-fn say_object(object: &bridge::A11yObjectRef, out: &mut Saying) {
+fn say_object(
+    object: &bridge::A11yObjectRef,
+    languages: impl Fn(&str) -> Vec<String>,
+    out: &mut Saying,
+) {
     use bridge::A11yObjectKind as K;
     out.words(match object.kind {
         K::Image => "picture",
@@ -602,7 +662,7 @@ fn say_object(object: &bridge::A11yObjectRef, out: &mut Saying) {
         K::ColumnBreak => "column break",
     });
     if let Some(alt) = object.alt.as_deref().filter(|a| !a.trim().is_empty()) {
-        out.piece(alt);
+        out.piece(alt, languages(alt));
     }
 }
 
@@ -865,7 +925,7 @@ impl Engine {
         let (anchor, now) = (stored(&sel.anchor), stored(&sel.caret));
         let grown_from = before
             .filter(|b| b.anchor == sel.anchor && b.caret != sel.caret)
-            .filter(|b| matches!(b.kind, SelectionKind::Linear))
+            .filter(|b| matches!(b.kind, SelectionKind::Linear | SelectionKind::Object { .. }))
             .map(|b| stored(&b.caret));
         let Some(was) = grown_from else {
             return say(&anchor, &now, "selected");

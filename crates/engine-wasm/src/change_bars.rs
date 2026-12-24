@@ -80,8 +80,18 @@ impl Engine {
         }
     }
 
-    /// The bars of the painted pages; `None` when there are none.
+    /// The bars of the pages that have a canvas; `None` when the view has
+    /// none. Without any canvas (a test) every page counts.
     pub(crate) fn change_bars_event(&mut self) -> Option<Event> {
+        let canvases = self.page_ctxs.iter().map(Option::is_some);
+        let canvases: Vec<bool> = canvases.collect();
+        let any = canvases.contains(&true);
+        self.change_bars_on(|page| !any || canvases.get(page) == Some(&true))
+    }
+
+    /// The same for the pages `seen`: a page is read line by line for it, its
+    /// header too, which nobody else may have asked for yet (issue #1389).
+    pub(crate) fn change_bars_on(&mut self, seen: impl Fn(usize) -> bool) -> Option<Event> {
         if !self.review.view.shows_bars() || !self.has_changes() {
             return None;
         }
@@ -92,8 +102,9 @@ impl Engine {
             let mut bars = Vec::new();
             let mut top = 0.0;
             for (page, i) in snapshot.as_ref()?.pages.iter().zip(0..) {
-                let on_page = page.decor.change_bars.bars.iter();
-                bars.extend(on_page.map(|&(x, y, width, height)| bridge::ChangeBar {
+                let marks = seen(i as usize).then(|| page.change_bars());
+                let on_page = marks.into_iter().flat_map(|marks| marks.bars);
+                bars.extend(on_page.map(|(x, y, width, height)| bridge::ChangeBar {
                     rect: BridgeRect {
                         x,
                         y: top + y,

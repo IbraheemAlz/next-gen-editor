@@ -193,7 +193,8 @@ impl Engine {
 
     /// The documents a snapshot holds.
     fn snapshot_window(&self) -> Vec<DocumentTree> {
-        self.undo.history_window(self.snapshot_undo_entries()).0
+        let (behind, ahead) = self.snapshot_undo_window();
+        self.undo.history_window(behind, ahead).0
     }
 }
 

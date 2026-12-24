@@ -141,7 +141,9 @@ export function createFocusTrap(options: FocusTrapOptions): void {
             const modal = document.activeElement?.closest('[aria-modal="true"]');
             if (modal && modal !== root) return;
             const holder = prev !== null && getsKeysBack(prev) ? prev : null;
-            holder?.focus();
+            /* The document's stands at the caret, which one may have scrolled
+               away from (issue #510). */
+            holder?.focus({ preventScroll: true });
             if (holder === null || document.activeElement !== holder) focusEditorInput();
         });
     });

@@ -190,6 +190,13 @@ fn attribute(
     (to <= body.len()).then_some((from..to, value))
 }
 
+/// Issue #1393 — data are not measured when a file is opened: whoever reads
+/// them stops at `tag`, `depth` elements deep, where it is past the limits of a
+/// part.
+fn is_past_limits(depth: usize, tag: &BytesStart<'_>) -> bool {
+    depth == PackageLimits::DEFAULT.max_xml_depth || has_too_many_attributes(tag)
+}
+
 /// Follow `place` in `body`, a part without its byte-order mark. The second
 /// answer is where the element says that it is nil, with the space in front.
 fn follow(body: &[u8], place: &BoundPlace) -> Option<(Found, Option<Range<usize>>)> {
@@ -222,8 +229,7 @@ fn follow(body: &[u8], place: &BoundPlace) -> Option<(Found, Option<Range<usize>
             Event::DocType(_) => return unusable(),
             Event::Start(_) | Event::Empty(_) if target.is_some() => return unusable(),
             Event::Start(ref tag) | Event::Empty(ref tag) => {
-                /* Issue #1393 — data are not measured when a file is opened. */
-                if depth == PackageLimits::DEFAULT.max_xml_depth || has_too_many_attributes(tag) {
+                if is_past_limits(depth, tag) {
                     return unusable();
                 }
                 let empty = matches!(event, Event::Empty(_));
@@ -473,6 +479,9 @@ impl<'w> Survey<'w> {
                 }
                 Event::DocType(_) => return None,
                 Event::Start(ref tag) | Event::Empty(ref tag) => {
+                    if is_past_limits(depth, tag) {
+                        return None;
+                    }
                     for i in target.take().map(|(places, _)| places).unwrap_or_default() {
                         self.answer(i, Stored::Unusable);
                     }

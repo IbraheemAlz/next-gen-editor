@@ -239,10 +239,21 @@ impl Bench {
         cache: &std::cell::RefCell<LayoutCache>,
         table: &engine::Table,
     ) -> (TableBox, usize) {
+        self.lay_out_in(450.0, kept, cache, table)
+    }
+
+    /// The same in a column `width` wide.
+    fn lay_out_in(
+        &self,
+        width: f32,
+        kept: &mut KeptTables,
+        cache: &std::cell::RefCell<LayoutCache>,
+        table: &engine::Table,
+    ) -> (TableBox, usize) {
         let mut cache = cache.borrow_mut();
         let mut tl = TableLayout::new(&self.fonts, &self.cfg, 1.0, empty_sctx(), &mut cache);
         ROWS_LAID_OUT.with(|n| n.set(0));
-        let laid = kept.lay_out(&mut tl, table, 450.0, &mut 7);
+        let laid = kept.lay_out(&mut tl, table, width, &mut 7);
         (laid, ROWS_LAID_OUT.with(std::cell::Cell::get))
     }
 }
@@ -322,27 +333,38 @@ fn a_letter_lays_its_own_row_out() {
     }
 }
 
+/// A table of 40 rows, none of which another one has.
+fn version(n: usize) -> engine::Table {
+    let row = |r: usize| engine::TableRow {
+        cells: vec![engine::TableCell {
+            blocks: vec![engine::Block::Paragraph(engine::Paragraph {
+                text: format!("version {n:02} row {r:02}"),
+                ..Default::default()
+            })],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    engine::Table {
+        rows: (0..40).map(row).collect(),
+        ..Default::default()
+    }
+}
+
+/// A document of these tables: with their very rows.
+fn document_of(tables: &[engine::Table]) -> DocumentTree {
+    let mut doc = DocumentTree::from_text("");
+    let blocks: Vec<_> = tables.iter().cloned().map(engine::Block::Table).collect();
+    doc.blocks = blocks.into();
+    doc
+}
+
 /// Issue #1411 — a command that changes every row leaves a whole version
 /// behind. The old ones go once all weigh too much; the one on the pages
 /// stays, whatever it weighs.
 #[test]
 fn the_versions_of_a_long_table_weigh_no_more_than_they_may() {
     let bench = Bench::new();
-    let version = |n: usize| engine::Table {
-        rows: (0..40)
-            .map(|r| engine::TableRow {
-                cells: vec![engine::TableCell {
-                    blocks: vec![engine::Block::Paragraph(engine::Paragraph {
-                        text: format!("version {n:02} row {r:02}"),
-                        ..Default::default()
-                    })],
-                    ..Default::default()
-                }],
-                ..Default::default()
-            })
-            .collect(),
-        ..Default::default()
-    };
     let cache = new_layout_cache();
     let mut alone = KeptTables::default();
     let (laid, _) = bench.lay_out(&mut alone, &cache, &version(0));
@@ -353,8 +375,9 @@ fn the_versions_of_a_long_table_weigh_no_more_than_they_may() {
     let most = 3 * one + one / 2;
     let mut kept = KeptTables::weighing(most);
     for n in 0..16 {
-        kept = kept.next_layout();
-        bench.lay_out(&mut kept, &cache, &version(n));
+        let table = [version(n)];
+        kept = kept.next_layout(&document_of(&table));
+        bench.lay_out(&mut kept, &cache, &table[0]);
         let bytes = kept.bytes();
         assert!(
             (one..=most).contains(&bytes),
@@ -369,13 +392,55 @@ fn the_versions_of_a_long_table_weigh_no_more_than_they_may() {
     let mut table = version(0);
     bench.lay_out(&mut kept, &cache, &table);
     for letters in 1..4 {
-        kept = kept.next_layout();
         if let engine::Block::Paragraph(p) = &mut table.rows[20].cells[0].blocks[0] {
             p.text.push('x');
         }
+        kept = kept.next_layout(&document_of(std::slice::from_ref(&table)));
         let (laid, rows) = bench.lay_out(&mut kept, &cache, &table);
         assert_eq!(rows, 2, "{letters} letters");
         let all: usize = laid.rows.iter().map(table_cache::row_box_bytes).sum();
         assert_eq!(kept.bytes(), all, "{letters} letters");
+    }
+}
+
+/// Issues #1071 / #1411 — nothing of a document's own tables goes, however many
+/// or heavy they are: a line more in front of them moves all of them, and none
+/// is laid out as a whole for it. What a command left behind goes.
+#[test]
+fn all_long_tables_of_one_document_are_taken_over() {
+    let bench = Bench::new();
+    for (most, count) in [(1, 4), (usize::MAX, 20)] {
+        let cache = new_layout_cache();
+        let mut kept = KeptTables::weighing(most);
+        let mut tables: Vec<engine::Table> = (0..count).map(version).collect();
+        for layout in 0..3 {
+            kept = kept.next_layout(&document_of(&tables));
+            for (i, table) in tables.iter().enumerate() {
+                let (_, rows) = bench.lay_out(&mut kept, &cache, table);
+                let whole = rows >= table.rows.len();
+                assert_eq!(
+                    whole,
+                    layout == 0,
+                    "layout {layout}, {i} of {count}: {rows}"
+                );
+            }
+        }
+
+        /* Every row of one is another one; then all stand in a column of
+        another width. */
+        tables[1] = version(99);
+        for width in [450.0, 300.0] {
+            kept = kept.next_layout(&document_of(&tables));
+            let mut all = 0;
+            for table in &tables {
+                let (laid, _) = bench.lay_out_in(width, &mut kept, &cache, table);
+                all += laid
+                    .rows
+                    .iter()
+                    .map(table_cache::row_box_bytes)
+                    .sum::<usize>();
+            }
+            assert_eq!(kept.bytes(), all, "{count} tables, {width} wide");
+        }
     }
 }

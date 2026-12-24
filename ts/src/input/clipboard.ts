@@ -39,7 +39,7 @@
 import type { EngineClient, SentWrites } from '../engine/engine-client';
 import { nameCopy } from '../engine/large-copy';
 import {
-    insertPictures,
+    pastePictures,
     MAX_PICTURE_BYTES,
     readPicture,
     readPictures,
@@ -351,9 +351,6 @@ export interface PasteOptions {
     /** Issue #653 — called when only the text goes in, because its HTML is too
      *  much for one paste. */
     onUnformatted?: () => void;
-    /** Issue #789 — called right before a picture file is inserted, in the
-     *  same task: `INSERT_IMAGE` replaces selected text, not a picture. */
-    beforePicture?: () => void;
     /** Issue #675 — called once nobody has to be asked (any more) and the data
      *  is only being read: what is typed meanwhile can wait for it. */
     onComing?: () => void;
@@ -432,18 +429,13 @@ async function readAsyncText(): Promise<string> {
  *  insert-image path (`INSERT_IMAGE`, as large as the toolbar puts one in:
  *  `PICTURE_FIT`). One that does not decode is reported, never inserted as a
  *  placeholder. */
-async function pastePicture(
-    client: PasteClient,
-    blob: Blob,
-    opts: PasteOptions,
-): Promise<Event | undefined> {
+async function pastePicture(client: PasteClient, blob: Blob): Promise<Event | undefined> {
     const picture = await readPicture(blob);
-    const insert = typeof picture === 'object' ? insertPictures([picture]) : undefined;
+    const insert = typeof picture === 'object' ? pastePictures([picture]) : undefined;
     if (!insert) {
         client.reportPasteNotes?.([{ reason: 'UNSUPPORTED_FORMAT', count: 1 }]);
         return undefined;
     }
-    opts.beforePicture?.();
     return client.dispatch(insert.command, insert.transfer);
 }
 
@@ -452,13 +444,11 @@ async function pastePicture(
 async function pastePictureFiles(
     client: PasteClient,
     files: readonly File[],
-    opts: PasteOptions,
 ): Promise<Event | undefined> {
     const { pictures, leftOut } = await readPictures(files);
     client.reportPasteNotes?.(leftOut);
-    const insert = insertPictures(pictures);
+    const insert = pastePictures(pictures);
     if (!insert) return undefined;
-    opts.beforePicture?.();
     return client.dispatch(insert.command, insert.transfer);
 }
 
@@ -503,13 +493,12 @@ export async function paste(
             throw new PasteTooLargeError();
         case 'image': {
             const blob = flavours.files[plan.index];
-            return blob ? pastePicture(client, blob, opts) : undefined;
+            return blob ? pastePicture(client, blob) : undefined;
         }
         case 'image-files':
             return pastePictureFiles(
                 client,
                 flavours.files.filter((file) => file instanceof File),
-                opts,
             );
         case 'refuse-image': {
             /* Issue #616 — said, never silently nothing. What is too large is

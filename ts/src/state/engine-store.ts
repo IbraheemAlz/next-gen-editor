@@ -27,7 +27,7 @@ import type {
     TextAttrs,
 } from '../engine/types';
 import { topPos } from '../engine/types';
-import { bandOf, tEngine, tn, type Band } from '@nge/core';
+import { bandOf, tEngine, tn, type Band, type ControlState } from '@nge/core';
 import { commandMeta } from '@nge/core/command-meta';
 import { framingOf, type Framing } from '@nge/ui/picture-model';
 import {
@@ -37,7 +37,7 @@ import {
     storyOfImage,
     type ActiveStory,
 } from '../input/image-keys';
-import { spokenRuns } from '../a11y/spoken';
+import { spokenPieces } from '../a11y/spoken';
 import { ObjectSelection, type SelectedObject } from './object-selection';
 import { oneBehind } from './one-behind';
 import { boxPart, onFrame } from '../input/picture-frame';
@@ -253,14 +253,20 @@ export function headerFooterZoneAt(pageIdx: number, at: Point): Band | null {
  * the active selection (preserve it for the context menu) or outside
  * (move the caret, Word semantics) without threading the store through
  * `attachPointer`. Rects are CSS px, document-absolute. */
-let latestSelectionView: { rects: Rect[]; kind: SelectionKind } = {
+interface PointerSelection {
+    rects: Rect[];
+    kind: SelectionKind;
+    /** Issue #1239 — the content control it is in. */
+    control?: ControlState | undefined;
+}
+let latestSelectionView: PointerSelection = {
     rects: [],
     kind: { kind: 'LINEAR' },
 };
 
 /** Latest selection rects + kind from `SELECTION_CHANGED`, for the
  *  non-reactive pointer path. */
-export function selectionViewForPointer(): { rects: Rect[]; kind: SelectionKind } {
+export function selectionViewForPointer(): PointerSelection {
     return latestSelectionView;
 }
 
@@ -327,9 +333,6 @@ export interface ImageRectCss {
     /** Issue #162 — `ImageRect.band`: the header or footer it stands in, itself
      *  or in a text box there. */
     band: HeaderFooterArea | undefined;
-    /** Issue #554 — the picture's paragraph runs right-to-left, so its
-     *  visual left edge is the byte offset AFTER the sentinel. */
-    rtl: boolean;
     /** Issue #896 — Word's horizontal line: a size and nothing else. */
     line: boolean;
     /** Issue #167 — a text box: its border takes hold of it, a press inside
@@ -353,11 +356,8 @@ export interface ImageAddr {
     storyArea?: HeaderFooterArea | undefined;
     storyRid?: string | undefined;
     /** Issue #506 — set while the picture is selected but no
-     *  `GET_IMAGE_RECTS` reply has listed it yet (one just put in): what the
-     *  key path needs meanwhile. */
-    unlisted?: { rtl: boolean };
-    /** Issue #789 — `SelectedObject.inserted`. */
-    inserted?: true;
+     *  `GET_IMAGE_RECTS` reply has listed it yet (one just put in). */
+    unlisted?: true;
 }
 const [imageRectsSig, setImageRectsSig] = createSignal<ImageRectCss[]>([]);
 const [selectedImageSig, setSelectedImageSig] = createSignal<ImageAddr | null>(null, {
@@ -366,8 +366,7 @@ const [selectedImageSig, setSelectedImageSig] = createSignal<ImageAddr | null>(n
         (a !== null &&
             b !== null &&
             sameImageAddr(a, b) &&
-            a.inserted === b.inserted &&
-            a.unlisted?.rtl === b.unlisted?.rtl),
+            a.unlisted === b.unlisted),
 });
 /* Issue #506 — the caret overlay stays hidden while this is set: a command
  * has left the object selection, and until it is answered the last caret is
@@ -437,7 +436,7 @@ export function imageAtPoint(
  *  engine there. Resolves when the engine has answered. */
 export async function selectImage(
     client: Pick<EngineClient, 'dispatch'>,
-    im: Omit<SelectedImageForKeys, 'rtl' | 'floating'>,
+    im: Omit<SelectedImageForKeys, 'floating'>,
 ): Promise<void> {
     const story = storyOfImage(im);
     const { path, at } = im;
@@ -455,14 +454,13 @@ export async function selectImage(
  *  pictures; `null` when the list, being `listed`, does not have it. A picture
  *  in a text box needs the list, which names the boxes around it. */
 function imageAddr(object: SelectedObject, listed: boolean): ImageAddr | null {
-    const { path, at, story, rtl } = object;
-    const inserted = object.inserted && { inserted: true as const };
+    const { path, at, story } = object;
     const im = imageRectsSig().find(
         (r) => r.at === at && samePath(r.path, path) && storyMatches(r, story),
     );
     if (im) {
         const { storyArea, storyRid } = im;
-        return { path, at, story: im.story, storyArea, storyRid, ...inserted };
+        return { path, at, story: im.story, storyArea, storyRid };
     }
     if (listed || story?.area === 'TextBox') return null;
     return {
@@ -471,8 +469,7 @@ function imageAddr(object: SelectedObject, listed: boolean): ImageAddr | null {
         story: [],
         storyArea: story?.area as HeaderFooterArea | undefined,
         storyRid: story?.rid,
-        unlisted: { rtl },
-        ...inserted,
+        unlisted: true,
     };
 }
 
@@ -480,7 +477,7 @@ function imageAddr(object: SelectedObject, listed: boolean): ImageAddr | null {
  *  `KeyedImage`). */
 export type SelectedImageForKeys = Pick<
     ImageRectCss,
-    'path' | 'at' | 'story' | 'storyRid' | 'storyArea' | 'band' | 'rtl' | 'floating'
+    'path' | 'at' | 'story' | 'storyRid' | 'storyArea' | 'band' | 'floating'
 >;
 
 /** Issue #863 — the selected picture or shape as the page shows it, for the
@@ -507,7 +504,6 @@ export function selectedImageForKeys(): SelectedImageForKeys | undefined {
             storyRid: sel.storyRid ?? '',
             storyArea: sel.storyArea,
             band: undefined,
-            rtl: sel.unlisted.rtl,
             floating: false,
         };
     }
@@ -660,7 +656,7 @@ export function createEngineStore(client: EngineClient) {
     const [assertiveAnnouncement, setAssertiveAnnouncement] = createSignal('');
     /* Issue #1322 — what the caret meets. New runs for every message, so new
        elements: one that says the same as the one before is read again. */
-    const [spoken, setSpoken] = createSignal<ReturnType<typeof spokenRuns>[]>([]);
+    const [spoken, setSpoken] = createSignal<ReturnType<typeof spokenPieces>>([]);
     /* Issue #48 — UI-side (non-engine) failure channel. Browser-API
        failures (e.g. a clipboard write blocked by lost focus or
        permissions) never produce an `Event::Error` — the engine was
@@ -762,7 +758,6 @@ export function createEngineStore(client: EngineClient) {
                 storyRid: im.story_rid ?? '',
                 storyArea: im.story_area,
                 band: im.band,
-                rtl: im.rtl ?? false,
                 line: im.line ?? false,
                 textBox: im.text_box ?? false,
                 look: im.look,
@@ -829,7 +824,11 @@ export function createEngineStore(client: EngineClient) {
             if (ev.zoom !== undefined) setEngineZoomSig(ev.zoom);
             const dpr = deviceRatio();
             const cssRects = ev.rects.map((r) => toCssRect(r, dpr));
-            latestSelectionView = { rects: cssRects, kind: ev.selection_kind };
+            latestSelectionView = {
+                rects: cssRects,
+                kind: ev.selection_kind,
+                control: ev.control,
+            };
             const caretRect = toCssRect(ev.caret, dpr);
             selectionCaret = caretRect;
             setCaret(caretRect);
@@ -891,7 +890,7 @@ export function createEngineStore(client: EngineClient) {
                     }),
                 );
             if (ev.replaces) {
-                latestSelectionView = { rects: [], kind: latestSelectionView.kind };
+                latestSelectionView = { ...latestSelectionView, rects: [] };
                 setSelection({ range: selection().range, rects: [] });
             }
         } else if (ev.type === 'ZOOM_PENDING') {
@@ -976,7 +975,7 @@ export function createEngineStore(client: EngineClient) {
                message still narrates (the screen reader otherwise
                skips identical successive content). */
             if (ev.spoken?.length) {
-                setSpoken(ev.spoken.map(spokenRuns));
+                setSpoken(spokenPieces(ev.spoken));
             } else if (ev.priority === 'Assertive') {
                 setAssertiveAnnouncement('');
                 queueMicrotask(() => setAssertiveAnnouncement(tEngine(ev.message)));

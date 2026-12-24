@@ -447,12 +447,16 @@ impl Bench {
     }
 }
 
+/// A column is broken in the text of the body and of a header (issue #1302).
+fn takes(home: Home, insert: &Command) -> bool {
+    insert.kind() != K::InsertColumnBreak || matches!(home, Home::Body | Home::Header)
+}
+
 fn assert_put(home: Home, cases: &[Case]) {
     for tracked in [false, true] {
         let mut bench = Bench::new(home, tracked);
         for (insert, sign) in replacing() {
-            /* A column is broken in the text of the body alone. */
-            if insert.kind() == K::InsertColumnBreak && home != Home::Body {
+            if !takes(home, &insert) {
                 continue;
             }
             for case in cases {
@@ -613,7 +617,7 @@ fn nothing_goes_over_a_locked_control() {
         enter(&mut e, home);
         let before = saved_story(&mut e, home);
         for (insert, _) in replacing() {
-            if insert.kind() == K::InsertColumnBreak && home != Home::Body {
+            if !takes(home, &insert) {
                 continue;
             }
             select(&mut e, home, LOCKED, (2, 7));

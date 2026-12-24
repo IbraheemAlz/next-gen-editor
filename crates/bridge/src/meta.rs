@@ -79,7 +79,7 @@ pub enum StoryPolicy {
     BodyOnly,
     /// Issue #1113 — page setup: handled in the body and in a header or
     /// footer, whose page says which section it is for; rejected in a note
-    /// or a text box.
+    /// or a text box. Issue #1302 — a page and a column break too.
     BodyAndBands,
     /// Tears the story's ground away (a document load / close): the
     /// engine exits to the body first, then handles the command.
@@ -257,6 +257,11 @@ pub enum JournalForm {
     /// as well, the name then guessed from the id: never a reason to stop a
     /// replay.
     Named,
+    /// Issue #1428 — an Undo or a Redo: journalled as sent when there was a
+    /// step to take, else as the selection it left (`Engine::journal_entry`).
+    /// A recovery snapshot holds a part of the history, so a replay cannot see
+    /// which of them did nothing.
+    Step,
 }
 
 /// One `Command` variant's dispatch metadata.
@@ -503,6 +508,15 @@ impl CommandMeta {
         }
     }
 
+    /// Issue #1428 — a step in the history: the journal records it when there
+    /// was one to take.
+    const fn journal_step(self) -> Self {
+        CommandMeta {
+            journal: JournalForm::Step,
+            ..self
+        }
+    }
+
     /// Issue #485 - attach the entry's text-field declaration (what
     /// `command_meta!` expands `; (field: class, ...)` into).
     const fn with_text(self, text: &'static [TextField]) -> Self {
@@ -604,8 +618,8 @@ command_meta! {
     RenderPage { .. } => M::EDIT.new_document().body_only() ; (text: T::Body, font_id: T::Exempt("font registry key, never stored"), base_direction: T::Exempt("enum spelling, parsed and never stored"), align: T::Exempt("enum spelling, parsed and never stored")),
     InsertText { .. } => M::EDIT.protection(P::Text).inserts().reach(R::Text) ; (text: T::Body),
     // Issue #345 — history replays states the protection admitted.
-    Undo => M::EDIT.protection(P::Exempt) ; (),
-    Redo => M::EDIT.protection(P::Exempt) ; (),
+    Undo => M::EDIT.protection(P::Exempt).journal_step() ; (),
+    Redo => M::EDIT.protection(P::Exempt).journal_step() ; (),
     LoadDocx { .. } => M::EDIT.new_document().exits_story().reads_clock() ; (),
     SaveDocx => M::QUERY.reads_clock().stored() ; (),
     // ---- Phase 2 §4 ----------------------------------------------------------
@@ -702,7 +716,7 @@ command_meta! {
     SetCellBorders { .. } => M::FORMAT.protection(P::Recorded).reach(R::Table) ; (),
     SetTableProperties { .. } => M::FORMAT.protection(P::Recorded).reach(R::Table) ; (),
     SetColumns { .. } => M::FORMAT.body_and_bands().protection(P::Recorded) ; (),
-    InsertPageBreak { .. } => M::EDIT.body_only().inserts().protection(P::Recorded).reach(R::Insertion) ; (),
+    InsertPageBreak { .. } => M::EDIT.body_and_bands().inserts().protection(P::Recorded).reach(R::Insertion) ; (),
     InsertSectionBreak { .. } => M::EDIT.body_only().inserts().protection(P::Recorded).reach(R::Insertion) ; (),
     // Issue #505 — reveals: the toolbar's Header / Footer buttons enter
     // a band that may be off screen (a footer below the viewport), and
@@ -855,8 +869,8 @@ command_meta! {
     InsertPageNumbers { .. } => M::FORMAT.journal_resolved().protection(P::Recorded) ; (),
     RemovePageNumbers => M::FORMAT.protection(P::Recorded) ; (),
     SetPageNumbering { .. } => M::FORMAT.protection(P::Recorded) ; (format: T::Exempt("a w:fmt value, looked up in the table of formats")),
-    // Issue #871 - the body only, like the page break.
-    InsertColumnBreak => M::EDIT.body_only().inserts().protection(P::Recorded).reach(R::Insertion) ; (),
+    // Issue #871 - where the page break goes.
+    InsertColumnBreak => M::EDIT.body_and_bands().inserts().protection(P::Recorded).reach(R::Insertion) ; (),
     // Issue #47 - a view: no undo step, nothing a save writes. The page
     // changes under the reader, who looks at the page, not at the caret.
     SetMarkupView { .. } => M::SELECT.stored().no_reveal() ; (),
@@ -1019,6 +1033,7 @@ fn ts_journal(form: JournalForm) -> &'static str {
         JournalForm::AsSent => "as_sent",
         JournalForm::Resolved => "resolved",
         JournalForm::Named => "named",
+        JournalForm::Step => "step",
     }
 }
 
@@ -1085,8 +1100,9 @@ pub fn render_ts_module() -> String {
          \x20*  issue #708): the command as sent, or the engine's resolved effect\n\
          \x20*  (`Engine.journal_entry`) for a command resolved against the layout, or\n\
          \x20*  the command with the font it picks by name (issue #430, also from\n\
-         \x20*  there; as sent it replays too). */\n\
-         export type JournalForm = 'as_sent' | 'resolved' | 'named';\n\
+         \x20*  there; as sent it replays too), or an Undo / Redo, which is the\n\
+         \x20*  selection it left when it had no step to take (issue #1428). */\n\
+         export type JournalForm = 'as_sent' | 'resolved' | 'named' | 'step';\n\
          \n\
          /** What an enforced document protection lets through\n\
          \x20*  (`bridge::ProtectionClass`, issue #345). */\n\
@@ -1653,6 +1669,11 @@ mod tests {
                 K::ApplyFormattingPatches
             ]
         );
+        /* Issue #1428 — these are steps only when they took one. */
+        for k in CommandKind::ALL {
+            let steps = matches!(k, K::Undo | K::Redo);
+            assert_eq!(k.meta().journal == JournalForm::Step, steps, "{k:?}");
+        }
         let restore = K::RestoreSelection.meta();
         assert_eq!(restore.journal, JournalForm::AsSent);
         assert!(restore.logged && restore.moves_selection && !restore.mutates_doc);
