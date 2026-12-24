@@ -71,13 +71,16 @@ impl Fields {
     }
 }
 
+/// The footnotes and endnotes a count was made over, with that count.
+type CountedNotes = ([Shared<Parts<i32, NoteStory>>; 2], Fields);
+
 /// The page fields of the text and its notes, counted from one layout to the
 /// next: every key asks for them, and only what it made new is read.
 struct TextFields {
     /// `NUMPAGES`, `PAGE`, `SECTION` with `SECTIONPAGES`, `SECTIONPAGES`.
     body: [BlockTally; 4],
     /// Those in these footnotes and endnotes.
-    notes: Option<([Shared<Parts<i32, NoteStory>>; 2], Fields)>,
+    notes: Option<CountedNotes>,
 }
 
 impl Default for TextFields {
