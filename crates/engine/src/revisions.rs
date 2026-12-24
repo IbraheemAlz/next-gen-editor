@@ -172,7 +172,11 @@ impl DocumentTree {
             out.drop_notes_gone_since(self);
         }
         out.decided_revision_ids = self.ids_out_of_use(pick);
-        (out.with_whole_fields(self), map)
+        let out = out.with_whole_fields(self);
+        match accept {
+            true => (out, map),
+            false => (out.without_unnamed_toc_marks(), map),
+        }
     }
 
     /// Issue #830 — a rejected note is gone whole: the story of every note
@@ -255,7 +259,12 @@ impl DocumentTree {
                 paths.push(path);
             }
         });
-        take_out_of_body(&mut out.blocks, &ends);
+        if !ends.is_empty() {
+            take_out_of_body(&mut out.blocks, &ends);
+            /* The other end goes before the marks are decided: its paragraph
+            vanishes as if the field had not been there. */
+            out = out.with_whole_fields(self);
+        }
         for path in paths {
             let mut edits = Vec::new();
             let _ = mutate_paragraph_in_top(&mut out.blocks, &path, |para| {

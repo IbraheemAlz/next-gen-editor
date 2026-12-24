@@ -13,7 +13,9 @@
 
 use std::collections::HashSet;
 
-use crate::toc::{TocPlace, TocRegion, inserted_by};
+use crate::fields::for_each_paragraph_deep;
+use crate::nesting::for_each_paragraph_nested;
+use crate::toc::{TocPlace, TocRegion, inserted_by, is_toc_bookmark};
 use crate::tracked::{mark_change, stamp_inserted, tracked_delete_span};
 use crate::{
     Block, BlockPath, DocumentTree, Field, FieldSpan, Paragraph, PathStep, ReviewStamp, Revision,
@@ -33,6 +35,45 @@ impl TocRegion {
 }
 
 impl DocumentTree {
+    /// This tree after a rejection: a mark that was made for a list of
+    /// contents ([`crate::Bookmark::id`]: no file has it yet) goes with the
+    /// last thing that names it, so its heading is as it was.
+    pub(crate) fn without_unnamed_toc_marks(self) -> Self {
+        let mut marks: Vec<(BlockPath, String)> = Vec::new();
+        for_each_paragraph_deep(&self.blocks, &mut |path, p| {
+            let made = |b: &&crate::Bookmark| b.id.is_none() && is_toc_bookmark(&b.name);
+            for b in p.bookmarks.iter().filter(made) {
+                marks.push((path.clone(), b.name.clone()));
+            }
+        });
+        if marks.is_empty() {
+            return self;
+        }
+        let mut named: HashSet<String> = HashSet::new();
+        for (_, blocks) in self.stories() {
+            for_each_paragraph_nested(blocks, &mut |_, p| {
+                let places = p
+                    .hyperlinks
+                    .iter()
+                    .filter_map(|h| h.target.strip_prefix('#'));
+                named.extend(places.map(str::to_owned));
+                let words = p
+                    .fields
+                    .iter()
+                    .flat_map(|f| f.instruction.split_whitespace());
+                named.extend(words.map(|w| w.trim_matches('"').to_owned()));
+            });
+        }
+        marks.retain(|(_, name)| !named.contains(name));
+        let paths: Vec<BlockPath> = marks.iter().map(|(path, _)| path.clone()).collect();
+        let gone = |path: &BlockPath, name: &str| marks.iter().any(|(p, n)| p == path && n == name);
+        self.with_paragraphs(&paths, |path, p| {
+            p.bookmarks
+                .retain(|b| b.id.is_some() || !gone(path, &b.name));
+        })
+        .unwrap_or(self)
+    }
+
     /// [`Self::regenerate_tocs`], recorded by `review`.
     pub fn with_tocs_recorded(
         &self,

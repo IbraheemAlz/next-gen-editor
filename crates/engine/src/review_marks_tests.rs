@@ -224,3 +224,38 @@ fn a_line_that_goes_whole_or_was_parted_records_nothing() {
     assert_eq!(page(&out), page(&whole));
     assert!(!out.has_revisions());
 }
+
+/// A mark that was made for a list of contents goes when a rejection leaves
+/// nothing that names it. One a link still names stays, and so does one the
+/// file came with.
+#[test]
+fn a_rejection_takes_along_the_marks_that_only_the_list_named() {
+    let marked = |doc: &DocumentTree, block: u32, name: &str, id| {
+        with(doc, block, |p| {
+            let name = name.to_owned();
+            p.bookmarks.push(Bookmark { name, id });
+        })
+    };
+    let before = doc(&["First", "Second", "Third", "see", "new"]);
+    let before = marked(&before, 0, "_Toc1", None);
+    let before = marked(&before, 1, "_Toc2", None);
+    let before = marked(&before, 2, "_Toc3", Some(7));
+    let before = with(&before, 3, |p| {
+        p.hyperlinks.push(Hyperlink {
+            start: 0,
+            end: 3,
+            target: "#_Toc2".to_owned(),
+            ..Hyperlink::default()
+        });
+    });
+    let before = with(&before, 4, |p| {
+        p.revisions
+            .push(change(RevisionKind::Insert, ME.author, (0, 3)));
+    });
+    let left = |accept: bool| {
+        let doc = before.resolve_revisions(accept, &RevisionPick::All);
+        [0, 1, 2].map(|b| para(&doc, b).bookmarks.len())
+    };
+    assert_eq!(left(false), [0, 1, 1]);
+    assert_eq!(left(true), [1, 1, 1], "as without review mode");
+}
