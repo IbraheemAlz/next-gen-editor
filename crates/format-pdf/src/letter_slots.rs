@@ -25,8 +25,9 @@
 use crate::font_program::{Outlines, sfnt_range};
 use crate::text_map::{Cluster, Piece, UnicodeMap, is_vowel_sign, logical, shows};
 use layout::{PositionedGlyph, VisualRun};
+use rustybuzz::ttf_parser::GlyphId;
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use text_pipeline::{FontStack, LoadedFont, ShapingDirection, first_strong_direction};
 
 /// The glyphs of one face that are cut up into their letters, by glyph id.
@@ -102,8 +103,12 @@ fn slots_of(face: &LoadedFont, map: &UnicodeMap, gid: u16, text: &[char]) -> Opt
 }
 
 /// The advance the file says for `gid`, where it has a place of its own there
-/// (the last glyphs of a face may share one).
+/// (the last glyphs of a face may share one). In the file made of a variable
+/// font each has.
 fn advance(face: &LoadedFont, gid: u16) -> Option<u16> {
+    if !face.stands_in_its_file() {
+        return face.face_rustybuzz().glyph_hor_advance(GlyphId(gid));
+    }
     let at = advance_at(face.data(), gid)?;
     let units = face.data().get(at..at + 2)?;
     Some(u16::from_be_bytes([units[0], units[1]]))
@@ -119,15 +124,23 @@ fn advance_at(data: &[u8], gid: u16) -> Option<usize> {
 }
 
 /// `face`'s file as it is embedded: every glyph that is cut up is as wide as
-/// one share.
-pub(crate) fn embedded_data<'a>(face: &'a LoadedFont, slots: Option<&FaceSlots>) -> Cow<'a, [u8]> {
-    let mut data = Cow::Borrowed(face.data());
+/// one share. For a style of a variable font it is a file of that style with the
+/// outlines of the glyphs `shown` (issue #1329); `None` where none can be made.
+pub(crate) fn embedded_data<'a>(
+    face: &'a LoadedFont,
+    slots: Option<&FaceSlots>,
+    shown: Option<&BTreeSet<u16>>,
+) -> Option<Cow<'a, [u8]>> {
+    let mut data = match face.stands_in_its_file() {
+        true => Cow::Borrowed(face.data()),
+        false => Cow::Owned(face.still_file(shown)?),
+    };
     for (&gid, s) in slots.into_iter().flatten() {
-        if let Some(at) = advance_at(face.data(), gid) {
+        if let Some(at) = advance_at(&data, gid) {
             data.to_mut()[at..at + 2].copy_from_slice(&s.share.to_be_bytes());
         }
     }
-    data
+    Some(data)
 }
 
 /// The advances of `face` in 1000 units to the em, as [`embedded_data`] has them.

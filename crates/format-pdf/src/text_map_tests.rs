@@ -62,10 +62,12 @@ fn span(text: &str, family: &str) -> StyleSpan {
     }
 }
 
-/// One paragraph to lay out: text, face id, direction, alignment, width.
+/// One paragraph to lay out: text, face id, bold and italic, direction,
+/// alignment, width.
 pub(super) struct Para<'a> {
     pub(super) text: &'a str,
     pub(super) face: &'a str,
+    pub(super) style: (bool, bool),
     pub(super) rtl: bool,
     pub(super) justify: bool,
     pub(super) width: f32,
@@ -76,6 +78,7 @@ impl<'a> Para<'a> {
         Self {
             text,
             face: "liberation",
+            style: (false, false),
             rtl: false,
             justify: false,
             width: 451.0,
@@ -86,6 +89,7 @@ impl<'a> Para<'a> {
         Self {
             text,
             face: "amiri",
+            style: (false, false),
             rtl: true,
             justify: false,
             width: 451.0,
@@ -98,10 +102,12 @@ pub(super) fn page(stack: &FontStack, paras: &[Para<'_>]) -> PageBox {
     let mut blocks = Vec::new();
     let mut y = 0.0_f32;
     for (i, p) in paras.iter().enumerate() {
+        let mut span = span(p.text, p.face);
+        (span.bold, span.italic) = p.style;
         let mut para = layout_paragraph(ParagraphConfig {
             text: p.text,
             fonts: stack,
-            spans: &[span(p.text, p.face)],
+            spans: &[span],
             base_direction: if p.rtl {
                 ShapingDirection::Rtl
             } else {

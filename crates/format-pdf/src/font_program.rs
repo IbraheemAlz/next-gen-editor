@@ -5,8 +5,9 @@
 //! the subsetter behind Typst / krilla), built with `default-features =
 //! false`: its only dependency is then `rustc-hash`. The `variable-fonts`
 //! feature (skrifa + write-fonts + kurbo, CFF2 → TrueType instancing) stays
-//! off — variable-font instancing is out of scope, and a face the subsetter
-//! cannot handle simply falls back to full embedding. Measured wasm cost
+//! off: a style of a variable font comes here as a file without axes
+//! (`LoadedFont::still_file`, issue #1329), and a face the subsetter cannot
+//! handle simply falls back to full embedding. Measured wasm cost
 //! (`wasm-pack build --release`): +67,058 B raw (9,369,160 → 9,436,218 B,
 //! still ~6.0 MiB under the 15 MiB gate) / +25,604 B `gzip -9`.
 //!
@@ -39,6 +40,7 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 use subsetter::GlyphRemapper;
+use text_pipeline::LoadedFont;
 
 /// Outline flavour of an sfnt font program — decides the PDF font type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,12 +66,12 @@ impl Outlines {
 }
 
 /// Issue #632 — whether a PDF can hold the font: it needs `glyf` or `CFF `
-/// outlines. A `CFF2` font has neither; labelled TrueType it made the file
-/// unreadable.
-pub fn can_embed(face_data: &[u8]) -> bool {
-    [*b"glyf", *b"CFF "]
-        .into_iter()
-        .any(|tag| sfnt_table(face_data, tag).is_some())
+/// outlines. A `CFF2` font has neither, and labelled TrueType it made the file
+/// unreadable: a TrueType file is made of it (issue #1329), so its letters must
+/// be there to draw.
+pub fn can_embed(face: &LoadedFont) -> bool {
+    let holds = |tag| sfnt_table(face.data(), tag).is_some();
+    holds(*b"glyf") || holds(*b"CFF ") || !face.stands_in_its_file() && face.draws_letters()
 }
 
 #[cfg(test)]

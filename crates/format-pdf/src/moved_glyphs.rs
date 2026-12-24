@@ -237,6 +237,12 @@ impl MovedGlyphs {
         self.in_order.clear();
     }
 
+    /// The glyphs of the face that the moved ones draw.
+    pub(crate) fn parts(&self) -> impl Iterator<Item = u16> {
+        let parts = self.in_order.iter().flat_map(|moved| &moved.parts);
+        parts.map(|&(glyph, _)| glyph)
+    }
+
     /// Whether PDFium takes `glyph` for a line of its own ([`reach`]) where it
     /// stands: Amiri draws the first letter of محمد high above the line.
     fn hangs(&mut self, glyph: u16, face: &LoadedFont, px_size: f32) -> bool {

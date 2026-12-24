@@ -3,6 +3,7 @@
 use crate::color_glyph::pictures_fit;
 use crate::composite::letters_end;
 use crate::coverage::needs_glyph;
+use crate::instance::{Place, moved_metric, varies};
 use crate::named_face::{Letters, serves_its_name};
 use crate::owned_face::OwnedFace;
 use crate::script::{Script, script_of};
@@ -11,7 +12,8 @@ use crate::substitution::{
     ScriptClass, Substitution, family_key, published_family, published_line_metrics,
     substitution_for,
 };
-use rustybuzz::ttf_parser::Tag;
+use rustybuzz::Variation;
+use rustybuzz::ttf_parser::{GlyphId, Tag, name_id};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -157,18 +159,23 @@ impl LineMetrics {
 /// source is degenerate (the rest of the em is the descent).
 const DEGENERATE_ASCENT_PERMILLE: i32 = 800;
 
-/// Issue #329 — [`LineMetrics`] for `face` (Word's rule; see there).
-fn word_line_metrics(face: &rustybuzz::Face<'_>) -> LineMetrics {
+/// Issue #329 — [`LineMetrics`] for `face` (Word's rule; see there), at its
+/// place on the axes of a variable font (issue #1329).
+pub(crate) fn word_line_metrics(face: &rustybuzz::Face<'_>) -> LineMetrics {
     let tables = face.tables();
     let hhea = tables.hhea;
     let upem = tables.head.units_per_em;
+    let moved = |tag: &[u8; 4], value: i16| i32::from(value) + moved_metric(face, tag);
+    let hhea_ascent = moved(b"hasc", hhea.ascender);
+    let hhea_descent = -moved(b"hdsc", hhea.descender);
+    let hhea_gap = moved(b"hlgp", hhea.line_gap);
     /* Issue #709 — clamped: a face with `hhea.ascender <= 0` or a positive
     `hhea.descender` must not hand out a negative extent. */
     let hhea_metrics = non_degenerate(LineMetrics {
         units_per_em: upem,
-        ascent: i32::from(hhea.ascender).max(0),
-        descent: (-i32::from(hhea.descender)).max(0),
-        line_gap: i32::from(hhea.line_gap).max(0),
+        ascent: hhea_ascent.max(0),
+        descent: hhea_descent.max(0),
+        line_gap: hhea_gap.max(0),
     });
     let Some(os2) = tables.os2 else {
         return hhea_metrics;
@@ -176,9 +183,9 @@ fn word_line_metrics(face: &rustybuzz::Face<'_>) -> LineMetrics {
     if os2.use_typographic_metrics() {
         let typo = LineMetrics {
             units_per_em: upem,
-            ascent: i32::from(os2.typographic_ascender()).max(0),
-            descent: (-i32::from(os2.typographic_descender())).max(0),
-            line_gap: i32::from(os2.typographic_line_gap()).max(0),
+            ascent: moved(b"hasc", os2.typographic_ascender()).max(0),
+            descent: (-moved(b"hdsc", os2.typographic_descender())).max(0),
+            line_gap: moved(b"hlgp", os2.typographic_line_gap()).max(0),
         };
         /* Issue #709 — a typographic extent that is not positive is no
         line at all: the win rule below answers instead. */
@@ -196,15 +203,16 @@ fn word_line_metrics(face: &rustybuzz::Face<'_>) -> LineMetrics {
             let u16_at = |at: usize| Some(u16::from_be_bytes([*d.get(at)?, *d.get(at + 1)?]));
             Some((u16_at(74)?, u16_at(76)?))
         });
-    let Some((win_ascent, win_descent)) = raw.map(|(a, d)| (i32::from(a), i32::from(d))) else {
+    let Some((win_ascent, win_descent)) = raw else {
         return hhea_metrics;
     };
+    let win_ascent = (i32::from(win_ascent) + moved_metric(face, b"hcla")).max(0);
+    let win_descent = (i32::from(win_descent) + moved_metric(face, b"hcld")).max(0);
     if win_ascent + win_descent <= 0 {
         return hhea_metrics;
     }
-    let hhea_extent = i32::from(hhea.ascender) - i32::from(hhea.descender);
-    let external_leading =
-        (i32::from(hhea.line_gap) - ((win_ascent + win_descent) - hhea_extent)).max(0);
+    let hhea_extent = hhea_ascent + hhea_descent;
+    let external_leading = (hhea_gap - ((win_ascent + win_descent) - hhea_extent)).max(0);
     LineMetrics {
         units_per_em: upem,
         ascent: win_ascent,
@@ -251,7 +259,7 @@ pub struct RasterizedGlyph {
 /// re-parsing it per `shape_text` call dominated multi-page layout
 /// (Backlog #13). `swash::FontRef` stays rebuilt per access (genuinely cheap).
 pub struct LoadedFont {
-    id: String,
+    pub(crate) id: String,
     /// See [`Self::serial`].
     serial: u64,
     /// The font file and the parsed + table-indexed rustybuzz face — built
@@ -280,8 +288,22 @@ pub struct LoadedFont {
     color: bool,
     /// Issue #858 — a face for formulas ([`Self::has_math_table`]).
     math: bool,
+    /// Issue #1329 — where on the axes of a variable font it stands, and
+    /// whether they are used at all ([`crate::instance`]).
+    pub(crate) place: Place,
+    pub(crate) varies: bool,
     /// Issue #1287 — made for the texts shaped so far.
     plans: ShapePlans,
+}
+
+/// See [`LoadedFont::serial`].
+fn next_serial() -> u64 {
+    static LOADED: AtomicU64 = AtomicU64::new(0);
+    LOADED.fetch_add(1, Ordering::Relaxed)
+}
+
+fn is_slanted(style: swash::Style) -> bool {
+    !matches!(style, swash::Style::Normal)
 }
 
 /// Issue #329 — identifies the face (id, units per em, family names);
@@ -298,7 +320,6 @@ impl std::fmt::Debug for LoadedFont {
 
 impl LoadedFont {
     pub fn parse(id: String, data: Vec<u8>) -> Result<Self, FontError> {
-        static LOADED: AtomicU64 = AtomicU64::new(0);
         if FontRef::from_index(&data, 0).is_none() {
             return Err(FontError::Parse);
         }
@@ -321,43 +342,95 @@ impl LoadedFont {
             return Err(FontError::Parse);
         }
         let family_names = name_table_families(rb_face);
-        let family_name = listed_family(rb_face).or_else(|| family_names.first().cloned());
+        let family_name = listed_family(rb_face, name_id::FAMILY);
+        let family_name = family_name.or_else(|| family_names.first().cloned());
         let line_metrics = word_line_metrics(rb_face);
         let attributes = face.attributes();
         let math = rb_face.tables().math;
         let math = math.is_some_and(|table| table.constants.is_some());
         let named_only = serves_its_name(&id);
+        let varies = varies(rb_face);
         let mut font = Self {
             id,
-            serial: LOADED.fetch_add(1, Ordering::Relaxed),
+            serial: next_serial(),
             letters: None,
             units_per_em: upem,
             family_names,
             family_name,
             line_metrics,
             weight: attributes.weight().0,
-            italic: !matches!(attributes.style(), swash::Style::Normal),
+            italic: is_slanted(attributes.style()),
             color,
             math,
+            place: Place::default(),
+            varies,
             file,
             plans: ShapePlans::default(),
         };
         font.letters = named_only.then(|| Letters::of(&font));
-        Ok(font)
+        let plain = font.styled(font.is_bold(), font.is_italic());
+        Ok(match plain.filter(|plain| !plain.coords().is_empty()) {
+            None => font,
+            Some(mut plain) => {
+                /* Windows lists a file that opens in its thinnest as "Family
+                Thin". Its plain face is that of the family. */
+                let family = listed_family(plain.file.face(), name_id::TYPOGRAPHIC_FAMILY);
+                plain.family_name = family.or(plain.family_name);
+                plain
+            }
+        })
+    }
+
+    /// Issue #1329 — the same font at `place` on its axes.
+    pub(crate) fn at(&self, place: &[Variation], weight: u16, italic: bool, slant: f32) -> Self {
+        let file = self.file.at(place);
+        let on_axes = file.face().variation_coordinates();
+        let coords = match on_axes.iter().any(|c| c.get() != 0) {
+            true => on_axes.iter().map(|c| c.get()).collect(),
+            false => Vec::new(),
+        };
+        Self {
+            id: self.id.clone(),
+            serial: next_serial(),
+            letters: self.letters,
+            units_per_em: self.units_per_em,
+            family_names: self.family_names.clone(),
+            family_name: self.family_name.clone(),
+            line_metrics: word_line_metrics(file.face()),
+            weight,
+            italic,
+            color: self.color,
+            math: self.math,
+            place: Place {
+                coords,
+                slant,
+                style_of: self.place.style_of.clone(),
+            },
+            varies: self.varies,
+            file,
+            plans: ShapePlans::default(),
+        }
+    }
+
+    /// Whether the file opens in a bold and in an italic style.
+    pub(crate) fn opening_style(&self) -> (bool, bool) {
+        let style = self.face().attributes();
+        (style.weight().0 >= 600, is_slanted(style.style()))
     }
 
     /// Issue #1306 — the face as the one a document's font table lists: it
     /// answers to `names` and no longer to what its own `name` table says (a
     /// part of a font may carry any name, or none), and its weight and slant
-    /// are those of its place in the table. But for a variable font: it is drawn
-    /// in the style it opens with whatever place it stands in, so it is not bold
-    /// in the place of the bold one, and bold text is thickened.
+    /// are those of its place in the table. A variable font takes them from its
+    /// axes (issue #1329); one whose axes are not used is drawn in the style it
+    /// opens with whatever place it stands in, so it is not bold in the place of
+    /// the bold one, and bold text is thickened.
     pub fn listed_as(mut self, names: Vec<String>, bold: bool, italic: bool) -> Self {
         self.family_name = names.first().cloned();
         self.family_names = names;
         let tables = self.face_rustybuzz().raw_face();
         if tables.table(Tag::from_bytes(b"fvar")).is_some() {
-            return self;
+            return self.nearest_style(bold, italic).unwrap_or(self);
         }
         if bold != self.is_bold() {
             self.weight = if bold { 700 } else { 400 };
@@ -451,7 +524,9 @@ impl LoadedFont {
         self.units_per_em
     }
 
-    /// The raw font-file bytes — used to embed the full face in a PDF.
+    /// The raw font-file bytes. Of a variable font they show the style it opens
+    /// with: whoever draws from them needs [`Self::coords`], and a PDF, which
+    /// knows no axes, takes [`Self::still_file`].
     pub fn data(&self) -> &[u8] {
         self.file.bytes()
     }
@@ -525,7 +600,7 @@ impl LoadedFont {
     }
 
     pub fn metrics(&self, px_size: f32) -> FontMetrics {
-        let m = self.face().metrics(&[]).scale(px_size);
+        let m = self.face().metrics(self.coords()).scale(px_size);
         FontMetrics {
             units_per_em: self.units_per_em,
             ascent: m.ascent,
@@ -542,10 +617,15 @@ impl LoadedFont {
         if gid == 0 {
             return Err(FontError::GlyphMissing(ch as u32));
         }
-        let gm = face.glyph_metrics(&[]).scale(px_size);
-        Ok(GlyphMetrics {
-            advance_width: gm.advance_width(gid),
-        })
+        let advance_width = if self.coords().is_empty() {
+            face.glyph_metrics(&[]).scale(px_size).advance_width(gid)
+        } else {
+            /* `swash` finds what a width gains in `HVAR` alone. */
+            let em = f32::from(self.units_per_em.max(1));
+            let advance = self.face_rustybuzz().glyph_hor_advance(GlyphId(gid));
+            f32::from(advance.unwrap_or(0)) * px_size / em
+        };
+        Ok(GlyphMetrics { advance_width })
     }
 
     /// Rasterize a glyph by character (does charmap lookup internally).
@@ -567,13 +647,19 @@ impl LoadedFont {
     /// when the font has no outline for the glyph. A blank glyph (a space)
     /// yields an empty command list.
     pub fn glyph_outline(&self, gid: u16, px_size: f32) -> Result<Vec<OutlineCmd>, FontError> {
-        use swash::zeno::{Command, PathData};
         if !(px_size.is_finite() && px_size > 0.0 && px_size <= MAX_OUTLINE_PX) {
             return Err(FontError::SizeOutOfRange);
         }
+        self.outline_at(gid, px_size)
+    }
+
+    /// [`Self::glyph_outline`]; in font units at size 0.
+    pub(crate) fn outline_at(&self, gid: u16, px_size: f32) -> Result<Vec<OutlineCmd>, FontError> {
+        use swash::zeno::{Command, PathData};
         let face = self.face();
         let mut ctx = ScaleContext::new();
-        let mut scaler = ctx.builder(face).size(px_size).hint(false).build();
+        let scaler = ctx.builder(face).size(px_size).hint(false);
+        let mut scaler = scaler.normalized_coords(self.coords()).build();
         let outline = scaler.scale_outline(gid).ok_or(FontError::NoImage)?;
         let xy = |p: swash::zeno::Point| [p.x, p.y];
         Ok(outline
@@ -597,7 +683,8 @@ impl LoadedFont {
         }
         let face = self.face();
         let mut ctx = ScaleContext::new();
-        let mut scaler = ctx.builder(face).size(px_size).hint(true).build();
+        let scaler = ctx.builder(face).size(px_size).hint(true);
+        let mut scaler = scaler.normalized_coords(self.coords()).build();
         let outline = scaler.scale_outline(gid).ok_or(FontError::NoImage)?;
         if !fits_a_mask(outline.bounds()) {
             return Err(FontError::SizeOutOfRange);
@@ -675,14 +762,13 @@ fn decoded_name(name: &rustybuzz::ttf_parser::name::Name<'_>) -> Option<String> 
     (!text.is_empty()).then(|| text.to_string())
 }
 
-/// [`LoadedFont::family_name`]: the legacy family's record in English (a face
-/// may name itself in its own language too), else its first one.
-fn listed_family(face: &rustybuzz::Face<'_>) -> Option<String> {
+/// [`LoadedFont::family_name`]: the record `kind` in English (a face may name
+/// itself in its own language too), else its first one.
+fn listed_family(face: &rustybuzz::Face<'_>, kind: u16) -> Option<String> {
     use rustybuzz::ttf_parser::PlatformId;
-    use rustybuzz::ttf_parser::name_id::FAMILY;
     let mut first = None;
     for name in face.names() {
-        if name.name_id != FAMILY {
+        if name.name_id != kind {
             continue;
         }
         let Some(text) = decoded_name(&name) else {
@@ -1410,6 +1496,8 @@ fn closest_style<'a>(
             bold && !face_bold,
             italic && !face_italic,
             face.weight().abs_diff(target),
+            /* A file of that style before the axes of another. */
+            face.style_of().is_some(),
         )
     })
 }

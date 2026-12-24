@@ -183,6 +183,8 @@ mod picture_insert;
 /// Issue #853 — where the pictures of tables and notes stand.
 mod picture_rects;
 mod plain_paste;
+#[cfg(test)]
+mod variable_fonts_tests;
 use plain_paste::PutOver;
 /// Issue #831 — what time a command records its changes at.
 mod command_clock;
@@ -14808,7 +14810,11 @@ impl Engine {
             document_tree_bytes: document_tree_bytes as u32,
             glyph_cache_entries: 0,
             undo_stack_depth: self.undo.depth(),
-            fonts_resident: self.fonts.len() as u32,
+            fonts_resident: self
+                .fonts
+                .values()
+                .filter(|face| face.style_of().is_none())
+                .count() as u32,
             last_paint_ms: self.last_paint_ms,
             last_command_ms: self.last_command_ms,
             paragraph_count: doc.paragraph_count(),
@@ -16481,17 +16487,13 @@ impl Engine {
             let scene = render::scene::build_marked_scene(pages, gap, &sheets);
             stats.layout_degraded.extend(drawn_without(&scene, 0));
             let fonts = &self.fonts;
-            vr.render(&scene, |id| {
-                fonts
-                    .get(id)
-                    .map(|f| render::vello_backend::font_data(f.shared_data()))
-            })
-            .map_err(|e| {
-                Box::new(Event::error_kind(
-                    bridge::ErrorKind::Internal,
-                    format!("vello paint: {e}"),
-                ))
-            })?;
+            vr.render(&scene, |id| fonts.get(id).cloned())
+                .map_err(|e| {
+                    Box::new(Event::error_kind(
+                        bridge::ErrorKind::Internal,
+                        format!("vello paint: {e}"),
+                    ))
+                })?;
             self.last_paint_ms = (now_ms() - paint_t0) as f32;
             self.last_paint_dims = LastPaintDims {
                 document_height: stats.document_height,
