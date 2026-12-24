@@ -5,49 +5,55 @@
 // Licensed under the MIT License or the Apache License, Version 2.0, at your
 // option. Changes: walks the pieces in CP order (no per-character search);
 // one FKP run's character formatting is cached; the piece Prm applies to the
-// paragraph mark's properties too (2.4.6.2); fields keep their cached result
-// as plain text; special characters map onto this engine's model through the
-// `engine::text_input` rules (line break U+2028, page break U+000C, nothing
-// XML 1.0 cannot carry); inline objects, notes and lists are counted for the
-// import report instead of modelled; every paragraph mark records its table
-// structure (issue #576, `table.rs`); bounded by a character budget and a
-// paragraph cap; each paragraph is formatted through its style
-// (`PapxInFkp.istd`) and the engine's one style cascade, each run through its
-// character style (issue #575). See THIRD-PARTY-NOTICES.md at the
-// repository root.
+// paragraph mark's properties too (2.4.6.2); special characters map onto this
+// engine's model through the `engine::text_input` rules (line break U+2028,
+// page break U+000C, nothing XML 1.0 cannot carry); every paragraph mark
+// records its table structure (issue #576, `table.rs`); each paragraph is
+// formatted through its style (`PapxInFkp.istd`) and the engine's one style
+// cascade, each run through its character style (issue #575); any story of
+// the document is walked, not only the main text, and fields, notes,
+// bookmarks and comment ranges become the engine's own (issues #577, #578);
+// what one import may cost is bounded in `budget.rs`. See
+// THIRD-PARTY-NOTICES.md at the repository root.
 
-//! The main-document walk: characters of CPs `[0, ccpText)` in order,
-//! split into paragraphs at their marks, each character carrying its direct
-//! formatting ([MS-DOC] 2.4.1 Retrieving Text, 2.4.2 Determining Paragraph
-//! Boundaries, 2.4.6.1 Direct Character Formatting, 2.4.6.2 Direct
-//! Paragraph Formatting), on top of the paragraph and character styles
-//! ([`crate::styles`]): a paragraph keeps its style id and its direct
-//! formatting (`direct_overrides`), its `props` are the engine's cascade of
-//! the two (`engine::StyleCascade`, as for a `.docx` paragraph); a run's
-//! span is its character style chain plus its direct formatting.
+//! The walk over a story: a range of character positions (the main text, a
+//! header, a note) in order, split into paragraphs at their marks, each
+//! character carrying its direct formatting ([MS-DOC] 2.4.1 Retrieving Text,
+//! 2.4.2 Determining Paragraph Boundaries, 2.4.6.1 Direct Character
+//! Formatting, 2.4.6.2 Direct Paragraph Formatting), on top of the paragraph
+//! and character styles ([`crate::styles`]): a paragraph keeps its style id
+//! and its direct formatting (`direct_overrides`), its `props` are the
+//! engine's cascade of the two (`engine::StyleCascade`, as for a `.docx`
+//! paragraph); a run's span is its own formatting and the name of its
+//! character style.
+//!
+//! What is no text of its own (a field's characters, a note's number, a
+//! bookmark's end) comes from [`crate::fields`] and [`crate::anchors`].
+
+use std::collections::HashMap;
+use std::ops::Range;
+use std::rc::Rc;
 
 use engine::text_input::{COLUMN_BREAK, LINE_BREAK, PAGE_BREAK, REPLACEMENT};
-use engine::{Paragraph, SpanStyle, StyleCascade, StyleRun, TextDirection};
+use engine::{
+    Bookmark, InlineKind, InlineObject, NoteKind, Paragraph, SourceMarker, SourceMarkup, SpanStyle,
+    StyleCascade, StyleRun, TextDirection,
+};
 
+use crate::anchors::{Anchors, What};
+use crate::budget::Budget;
 use crate::error::DocError;
-use crate::fkp::Bins;
+use crate::fields::{Closed, OpenFields, Overlays, overlays};
+use crate::fkp::{Bins, Run};
 use crate::le::{u16_at, u32_at};
 use crate::piece::{Piece, PieceTable, PrmRef, char_in_piece};
 use crate::props::{CharProps, ParaProps};
+use crate::report::{LegacyContent, NotImported, Report};
 use crate::sprm::{Prl, SGC_CHARACTER, SGC_PARAGRAPH, SGC_TABLE, prls, sprm_of_isprm};
 use crate::styles::StyleSheet;
 use crate::table::{MarkKind, TableMark};
 use crate::tap::Tap;
 
-/// Most characters materialised from one document, whatever its stream
-/// claims: well above any real document (Word's own text limit for a .doc
-/// is far lower in practice), small enough for the worker's memory budget.
-pub const MAX_TEXT_CHARS: u64 = 32 << 20;
-/// Most paragraphs one import creates (each one costs a model paragraph;
-/// a 500-page document has about ten thousand).
-pub const MAX_PARAGRAPHS: usize = 200_000;
-/// Fields nest at most this deep before the extra levels are only counted.
-const MAX_FIELD_DEPTH: usize = 64;
 /// `sprmPHugePapx` (2.6.2): the paragraph's properties live in the Data
 /// stream.
 const P_HUGE_PAPX: u16 = 0x6646;
@@ -55,28 +61,37 @@ const P_HUGE_PAPX: u16 = 0x6646;
 /// specification requires it to end; a hostile file need not).
 const MAX_HUGE_PAPX_HOPS: usize = 4;
 
-/// Everything the walk reads.
-pub(crate) struct Walk<'a> {
+/// What stands for an inline object in the text of a paragraph.
+const OBJECT: char = '\u{FFFC}';
+
+/// Everything a story is read from.
+#[derive(Clone, Copy)]
+pub(crate) struct Source<'a> {
     pub(crate) word: &'a [u8],
-    pub(crate) pieces: &'a PieceTable,
-    pub(crate) chpx: &'a Bins,
-    pub(crate) papx: &'a Bins,
     /// The `Data` stream (empty when the file has none): where a
     /// `sprmPHugePapx` keeps a paragraph's properties.
     pub(crate) data: &'a [u8],
+    pub(crate) pieces: &'a PieceTable,
+    pub(crate) chpx: &'a Bins,
+    pub(crate) papx: &'a Bins,
     /// The CPs at which sections end, ascending: the section mark (0x0C)
     /// just before each is a paragraph mark, not a page break.
     pub(crate) sect_ends: &'a [u32],
     /// The paragraph / character styles and the font table.
     pub(crate) styles: &'a StyleSheet,
+    /// The notes, the comments and the bookmarks.
+    pub(crate) anchors: &'a Anchors,
 }
 
-/// What the walk could not model, counted for the import report.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct Skipped {
-    pub(crate) list_paragraphs: u32,
-    pub(crate) objects: u32,
-    pub(crate) fields: u32,
+/// Which part of the document a story belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Part {
+    /// The main text. Only this one has sections, and only this one refers
+    /// to notes.
+    Main,
+    Header,
+    Note(NoteKind),
+    Comment,
 }
 
 /// A paragraph and the CP just past its mark.
@@ -95,73 +110,91 @@ struct ParaBuild {
     text: String,
     /// `(start, end, props)` byte ranges in `text`, in order, adjacent
     /// equal ones merged.
-    runs: Vec<(u32, u32, CharProps)>,
+    runs: Vec<(u32, u32, Rc<CharProps>)>,
+    objects: Vec<InlineObject>,
+    markers: Vec<SourceMarker>,
+    bookmarks: Vec<Bookmark>,
+    /// The fields that ended here.
+    closed: Vec<Closed>,
 }
 
 impl ParaBuild {
-    fn push(&mut self, c: char, props: &CharProps) {
-        let start = self.text.len() as u32;
-        self.text.push(c);
-        let end = self.text.len() as u32;
-        match self.runs.last_mut() {
-            Some((_, e, p)) if *e == start && p == props => *e = end,
-            _ => self.runs.push((start, end, props.clone())),
-        }
+    /// The next byte of the text.
+    fn at(&self) -> u32 {
+        self.text.len() as u32
     }
 
-    /// The paragraph, formatted by `pp` (its direct formatting, not yet
-    /// finished) on its style, its runs by their character formatting and
-    /// `mark` (the paragraph mark's own, `Paragraph::mark_style`).
-    fn finish(
-        self,
-        pp: ParaProps,
-        mark: &CharProps,
-        styles: &StyleSheet,
-        cascade: &StyleCascade<'_>,
-    ) -> Paragraph {
-        let style_id = styles.paragraph_style_id(pp.istd);
-        /* The direction the style gives decides a physical
-        justification's side (`ParaProps::finish`). */
-        let inherited = cascade.para(&styles.para_defaults, style_id.as_deref());
-        let direct = pp
-            .finish(inherited.direction == Some(TextDirection::Rtl))
-            .props;
-        /* What a run shows without its own formatting: the document
-        defaults, the paragraph style chain and its character style (0x81
-        turns it around). */
-        let para_run = cascade.run(&styles.run_defaults, style_id.as_deref());
-        let span_of = |p: &CharProps| {
-            let base = styles.character_base(p.istd);
-            let shown = cascade.text_style(&para_run, Some(&base));
-            p.resolve(&base, &shown, &styles.fonts)
-        };
-        let mut spans: Vec<StyleRun> = Vec::new();
-        for (start, end, p) in self.runs {
-            let style = span_of(&p);
-            if style == SpanStyle::default() {
-                continue;
-            }
-            match spans.last_mut() {
-                Some(last) if last.end == start && last.style == style => last.end = end,
-                _ => spans.push(StyleRun { start, end, style }),
-            }
+    /// Add `c`; `true` when it begins a run.
+    fn push(&mut self, c: char, props: &Rc<CharProps>) -> bool {
+        let start = self.at();
+        self.text.push(c);
+        let end = self.at();
+        if let Some((_, e, p)) = self.runs.last_mut()
+            && (Rc::ptr_eq(p, props) || p == props)
+        {
+            *e = end;
+            /* The next character is compared with the run it came with. */
+            *p = Rc::clone(props);
+            return false;
         }
-        let mark_style = span_of(mark);
-        let mut paragraph = Paragraph {
-            text: self.text,
-            spans,
-            style_id,
-            direct_overrides: direct,
-            mark_style: (mark_style != SpanStyle::default()).then(|| Box::new(mark_style)),
-            ..Paragraph::default()
-        };
-        cascade.recompute(&mut paragraph, &styles.para_defaults);
-        paragraph
+        self.runs.push((start, end, Rc::clone(props)));
+        true
+    }
+
+    fn marker(&mut self, marker: &SourceMarker) {
+        self.markers.push(SourceMarker {
+            at: self.at(),
+            ..marker.clone()
+        });
+    }
+
+    /// Give the next paragraph what stands in this one, which has no text
+    /// and is none of the document's.
+    fn hand_on(&mut self) -> ParaBuild {
+        ParaBuild {
+            markers: std::mem::take(&mut self.markers),
+            bookmarks: std::mem::take(&mut self.bookmarks),
+            ..ParaBuild::default()
+        }
     }
 }
 
+/// One story being read.
+struct Story {
+    part: Part,
+    out: Vec<ParaOut>,
+    build: ParaBuild,
+    fields: OpenFields,
+}
+
+/// Where a character is: its piece, its position and its first byte.
+#[derive(Clone, Copy)]
+struct Place<'a> {
+    piece: &'a Piece,
+    cp: u32,
+    fc: u32,
+}
+
+/// The formatting of the characters whose bytes are `[fc_start, fc_end)`, in
+/// a piece modified by `prm`.
+struct CharCache {
+    prm: u16,
+    fc_start: u32,
+    fc_end: u32,
+    props: Rc<CharProps>,
+}
+
+/// What a paragraph style gives, before the paragraph's own formatting.
+struct StyleView {
+    id: Option<String>,
+    /// The paragraph reads from right to left.
+    rtl: bool,
+    /// What its runs show: the document defaults and the style chain.
+    run: SpanStyle,
+}
+
 /// Apply a piece's `Prm` sprms of group `sgc` through `f`.
-pub(crate) fn for_prm_sprms(prm: PrmRef<'_>, sgc: u8, mut f: impl FnMut(&Prl)) {
+fn for_prm_sprms(prm: PrmRef<'_>, sgc: u8, mut f: impl FnMut(&Prl)) {
     match prm {
         PrmRef::None => {}
         PrmRef::Short { isprm, val } => {
@@ -180,47 +213,105 @@ pub(crate) fn for_prm_sprms(prm: PrmRef<'_>, sgc: u8, mut f: impl FnMut(&Prl)) {
     }
 }
 
-/// The character formatting of one FKP run inside one piece, cached while
-/// consecutive characters stay inside it.
-struct CharCache {
-    piece: usize,
-    fc_start: u32,
-    fc_end: u32,
-    props: CharProps,
+/// The character a reader sees for `c`, `None` for a control character that
+/// shows nothing.
+fn shown(c: char) -> Option<char> {
+    match c {
+        '\u{B}' | '\n' => Some(LINE_BREAK),
+        '\u{C}' => Some(PAGE_BREAK),
+        '\u{E}' => Some(COLUMN_BREAK),
+        '\u{1E}' => Some('\u{2011}'),
+        '\u{1F}' => Some('\u{AD}'),
+        '\u{FFFE}' | '\u{FFFF}' => Some(REPLACEMENT),
+        '\t' => Some('\t'),
+        c if (c as u32) < 0x20 => None,
+        c => Some(c),
+    }
 }
 
-impl Walk<'_> {
-    /// The direct character formatting at byte `fc` of piece `pi`: the
-    /// FKP's Chpx, then the piece's Prm (2.4.6.1).
-    fn char_props(
-        &self,
-        cache: &mut Option<CharCache>,
-        pi: usize,
-        piece: &Piece,
-        fc: u32,
-    ) -> CharProps {
-        if let Some(c) = cache
-            && c.piece == pi
-            && (c.fc_start..c.fc_end).contains(&fc)
+/// `c` inside a field's instruction, which is one line of text.
+fn in_instruction(c: char) -> Option<char> {
+    shown(c).map(|c| match c {
+        LINE_BREAK | PAGE_BREAK | COLUMN_BREAK | '\t' => ' ',
+        c => c,
+    })
+}
+
+/// Reads the stories of one document.
+pub(crate) struct Walk<'a> {
+    src: Source<'a>,
+    /// The engine's cascade over the imported styles, built once.
+    cascade: StyleCascade<'a>,
+    budget: Budget,
+    cache: Option<CharCache>,
+    views: HashMap<Option<u16>, Rc<StyleView>>,
+    pub(crate) report: Report,
+    /// The notes the main text refers to, in its order: the only ones that
+    /// are read.
+    pub(crate) referred: Vec<usize>,
+}
+
+impl<'a> Walk<'a> {
+    pub(crate) fn new(src: Source<'a>, budget: Budget, report: Report) -> Walk<'a> {
+        Walk {
+            src,
+            cascade: src.styles.cascade(),
+            budget,
+            cache: None,
+            views: HashMap::new(),
+            report,
+            referred: Vec::new(),
+        }
+    }
+
+    /// What was left out.
+    pub(crate) fn finish(self) -> Vec<NotImported> {
+        self.report.entries()
+    }
+
+    pub(crate) fn styles(&self) -> &'a StyleSheet {
+        self.src.styles
+    }
+
+    pub(crate) fn anchors(&self) -> &'a Anchors {
+        self.src.anchors
+    }
+
+    /// The direct character formatting of the character at `at`: the FKP's
+    /// Chpx, then the piece's Prm (2.4.6.1).
+    fn char_props(&mut self, at: Place<'_>) -> Result<Rc<CharProps>, DocError> {
+        let prm = at.piece.prm;
+        if let Some(c) = &self.cache
+            && c.prm == prm
+            && (c.fc_start..c.fc_end).contains(&at.fc)
         {
-            return c.props.clone();
+            return Ok(Rc::clone(&c.props));
         }
         let mut props = CharProps::default();
-        let run = self.chpx.lookup(self.word, fc);
-        if let Some(run) = run {
-            for p in prls(run.grpprl).filter(|p| p.sgc() == SGC_CHARACTER) {
-                props.apply(&p);
-            }
+        let run = self.src.chpx.lookup(self.src.word, at.fc);
+        self.budget.decode(run.grpprl)?;
+        for p in prls(run.grpprl).filter(|p| p.sgc() == SGC_CHARACTER) {
+            props.apply(&p);
         }
-        for_prm_sprms(self.pieces.prm(piece), SGC_CHARACTER, |p| props.apply(p));
-        let (fc_start, fc_end) = run.map_or((fc, fc + 1), |r| (r.fc_start, r.fc_end));
-        *cache = Some(CharCache {
-            piece: pi,
-            fc_start,
-            fc_end,
-            props: props.clone(),
+        self.prm_sprms(at.piece, SGC_CHARACTER, |p| props.apply(p))?;
+        let props = Rc::new(props);
+        self.cache = Some(CharCache {
+            prm,
+            fc_start: run.fc_start,
+            fc_end: run.fc_end,
+            props: Rc::clone(&props),
         });
-        props
+        Ok(props)
+    }
+
+    /// Apply what `piece` changes on top of the formatting of its text.
+    fn prm_sprms(&mut self, piece: &Piece, sgc: u8, f: impl FnMut(&Prl)) -> Result<(), DocError> {
+        let prm = self.src.pieces.prm(piece);
+        if let PrmRef::Grpprl(g) = prm {
+            self.budget.decode(g)?;
+        }
+        for_prm_sprms(prm, sgc, f);
+        Ok(())
     }
 
     /// The grpprl of a PapxInFkp. When its first Prl is
@@ -231,208 +322,401 @@ impl Walk<'_> {
     /// ignored. A row mark of a wide table needs this: its cell
     /// definitions do not fit an FKP page. What cannot be read leaves the
     /// in-page grpprl.
-    pub(crate) fn papx_grpprl<'w>(&'w self, grpprl: &'w [u8]) -> &'w [u8] {
+    fn papx_grpprl(&self, grpprl: &'a [u8]) -> &'a [u8] {
         let mut g = grpprl;
         for _ in 0..MAX_HUGE_PAPX_HOPS {
-            let Some(p) = prls(g).next() else { break };
-            if p.op != P_HUGE_PAPX {
-                break;
-            }
-            let Some(at) = u32_at(p.operand, 0).map(|v| v as usize) else {
-                break;
-            };
-            let Some(cb) = u16_at(self.data, at).and_then(|v| usize::try_from(v as i16).ok())
-            else {
-                break;
-            };
-            let Some(next) = at
-                .checked_add(2)
-                .and_then(|from| self.data.get(from..from.checked_add(cb)?))
-            else {
-                break;
-            };
+            let next = prls(g)
+                .next()
+                .filter(|p| p.op == P_HUGE_PAPX)
+                .and_then(|p| {
+                    let at = u32_at(p.operand, 0)? as usize;
+                    let cb = usize::try_from(u16_at(self.src.data, at)? as i16).ok()?;
+                    let from = at.checked_add(2)?;
+                    self.src.data.get(from..from.checked_add(cb)?)
+                });
+            let Some(next) = next else { break };
             g = next;
         }
         g
     }
 
-    /// The direct paragraph formatting of the paragraph whose mark is the
-    /// byte at `fc_mark` in `piece`: the FKP's PapxInFkp (its style, then
-    /// its sprms), then the piece's Prm (2.4.6.2). Not finished: the
-    /// justification waits for the style's direction.
-    fn para_props(&self, piece: &Piece, fc_mark: u32) -> ParaProps {
-        let mut pp = ParaProps::default();
-        if let Some(run) = self.papx.lookup(self.word, fc_mark) {
-            pp.istd = run.istd;
-            for p in prls(self.papx_grpprl(run.grpprl)).filter(|p| p.sgc() == SGC_PARAGRAPH) {
-                pp.apply(&p);
-            }
-        }
-        for_prm_sprms(self.pieces.prm(piece), SGC_PARAGRAPH, |p| pp.apply(p));
-        pp
+    /// The PAPX of the paragraph whose mark is at `at`, its properties found
+    /// wherever they are.
+    fn papx(&mut self, at: Place<'_>) -> Result<Run<'a>, DocError> {
+        let run = self.src.papx.lookup(self.src.word, at.fc);
+        let grpprl = self.papx_grpprl(run.grpprl);
+        self.budget.decode(grpprl)?;
+        Ok(Run { grpprl, ..run })
     }
 
-    /// The table properties a row mark at byte `fc_mark` of `piece`
-    /// carries: the table sprms of its PapxInFkp, then of the piece's
-    /// Prm (2.4.3: "the properties of each row mark MUST define the cells
-    /// for that table row").
-    fn tap(&self, piece: &Piece, fc_mark: u32) -> Tap {
+    /// The direct paragraph formatting of the paragraph whose mark is at
+    /// `at`: the FKP's PapxInFkp (its style, then its sprms), then the
+    /// piece's Prm (2.4.6.2). Not finished: the justification waits for the
+    /// style's direction.
+    fn para_props(&mut self, at: Place<'_>) -> Result<ParaProps, DocError> {
+        let run = self.papx(at)?;
+        let mut pp = ParaProps::of_style(run.istd);
+        for p in prls(run.grpprl).filter(|p| p.sgc() == SGC_PARAGRAPH) {
+            pp.apply(&p);
+        }
+        self.prm_sprms(at.piece, SGC_PARAGRAPH, |p| pp.apply(p))?;
+        Ok(pp)
+    }
+
+    /// The table properties the row mark at `at` carries: the table sprms
+    /// of its PapxInFkp, then of the piece's Prm (2.4.3: "the properties of
+    /// each row mark MUST define the cells for that table row").
+    fn tap(&mut self, at: Place<'_>) -> Result<Tap, DocError> {
         let mut tap = Tap::default();
-        if let Some(run) = self.papx.lookup(self.word, fc_mark) {
-            for p in prls(self.papx_grpprl(run.grpprl)).filter(|p| p.sgc() == SGC_TABLE) {
-                tap.apply(&p);
-            }
+        let run = self.papx(at)?;
+        for p in prls(run.grpprl).filter(|p| p.sgc() == SGC_TABLE) {
+            tap.apply(&p);
         }
-        for_prm_sprms(self.pieces.prm(piece), SGC_TABLE, |p| tap.apply(p));
-        tap
+        self.prm_sprms(at.piece, SGC_TABLE, |p| tap.apply(p))?;
+        Ok(tap)
     }
 
-    /// Walk CPs `[0, ccp_text)`.
-    pub(crate) fn run(&self, ccp_text: u32) -> Result<(Vec<ParaOut>, Skipped), DocError> {
-        let budget_max = (self.word.len() as u64).min(MAX_TEXT_CHARS);
-        let mut budget = budget_max;
-        let mut out: Vec<ParaOut> = Vec::new();
-        let mut skipped = Skipped::default();
-        let mut pb = ParaBuild::default();
-        let mut cache: Option<CharCache> = None;
-        /* The engine's cascade over the imported styles, built once. */
-        let cascade = self.styles.cascade();
-        /* One entry per open field: `true` once its separator was seen
-        (the cached result shows), `false` in its instruction part. */
-        let mut fields: Vec<bool> = Vec::new();
-        let mut overflow_depth = 0usize;
-        let mut cp_reached = 0u32;
-        for (pi, piece) in self.pieces.pieces().iter().enumerate() {
-            if piece.cp_start >= ccp_text {
+    /// What style `istd` gives a paragraph.
+    fn view(&mut self, istd: Option<u16>) -> Rc<StyleView> {
+        let (styles, cascade) = (self.src.styles, &self.cascade);
+        let view = self.views.entry(istd).or_insert_with(|| {
+            let id = styles.paragraph_style_id(istd);
+            let para = cascade.para(&styles.para_defaults, id.as_deref());
+            Rc::new(StyleView {
+                rtl: para.direction == Some(TextDirection::Rtl),
+                run: cascade.run(&styles.run_defaults, id.as_deref()),
+                id,
+            })
+        });
+        Rc::clone(view)
+    }
+
+    /// The span of text formatted by `p` in a paragraph whose style shows
+    /// `para_run`.
+    fn span(&self, p: &CharProps, para_run: &SpanStyle) -> SpanStyle {
+        let styles = self.src.styles;
+        /* What the run shows without its own formatting: the document
+        defaults, the paragraph style chain and its character style (0x81
+        turns it around). */
+        let base = styles.character_base(p.istd);
+        let shown = self.cascade.text_style(para_run, Some(&base));
+        p.resolve(&base, &shown, &styles.fonts)
+    }
+
+    /// The paragraph `build`, formatted by `pp` (its direct formatting, not
+    /// yet finished) on its style, its runs by their character formatting
+    /// and `mark` (the paragraph mark's own, `Paragraph::mark_style`).
+    fn paragraph(
+        &mut self,
+        build: ParaBuild,
+        pp: ParaProps,
+        mark: &CharProps,
+        found: Overlays,
+    ) -> Paragraph {
+        let view = self.view(pp.istd);
+        /* The direction the style gives decides a physical
+        justification's side (`ParaProps::finish`). */
+        let direct_overrides = pp.finish(view.rtl).props;
+        let mut spans: Vec<StyleRun> = Vec::new();
+        for (start, end, p) in &build.runs {
+            let (start, end) = (*start, *end);
+            let style = self.span(p, &view.run);
+            if style == SpanStyle::default() {
+                continue;
+            }
+            match spans.last_mut() {
+                Some(last) if last.end == start && last.style == style => last.end = end,
+                _ => spans.push(StyleRun { start, end, style }),
+            }
+        }
+        let mark_style = self.span(mark, &view.run);
+        let source_markup = (!build.markers.is_empty()).then(|| {
+            Box::new(SourceMarkup {
+                text_len: build.text.len() as u32,
+                markers: build.markers,
+                ..SourceMarkup::default()
+            })
+        });
+        let mut paragraph = Paragraph {
+            text: build.text,
+            spans,
+            style_id: view.id.clone(),
+            direct_overrides,
+            mark_style: (mark_style != SpanStyle::default()).then(|| Box::new(mark_style)),
+            inline_objects: build.objects,
+            bookmarks: build.bookmarks,
+            fields: found.fields,
+            hyperlinks: found.hyperlinks,
+            source_markup,
+            ..Paragraph::default()
+        };
+        self.cascade
+            .recompute(&mut paragraph, &self.src.styles.para_defaults);
+        paragraph
+    }
+
+    /// Add the character `c` to `build`.
+    fn put(
+        &mut self,
+        build: &mut ParaBuild,
+        c: char,
+        props: &Rc<CharProps>,
+    ) -> Result<(), DocError> {
+        if build.push(c, props) {
+            self.budget.run()?;
+        }
+        Ok(())
+    }
+
+    /// Add an inline object to `build`.
+    fn object(
+        &mut self,
+        build: &mut ParaBuild,
+        kind: InlineKind,
+        props: &Rc<CharProps>,
+    ) -> Result<(), DocError> {
+        build.objects.push(InlineObject {
+            at: build.at(),
+            kind,
+            anchor: None,
+            source_xml: None,
+            drawing: None,
+        });
+        self.put(build, OBJECT, props)
+    }
+
+    /// The paragraph that the mark `c` at `at` ends: 0x0D ends a paragraph,
+    /// 0x07 a table cell or row, a section mark the section's last
+    /// paragraph. Every mark records what it ends in the table structure; a
+    /// row mark its row's table properties (`table.rs` assembles them).
+    fn end_paragraph(&mut self, story: &mut Story, at: Place<'_>, c: char) -> Result<(), DocError> {
+        self.budget.paragraph()?;
+        let pp = self.para_props(at)?;
+        let mark = pp.table.mark(c);
+        let is_row = mark.kind == MarkKind::RowEnd;
+        let tap = match is_row {
+            true => Some(Box::new(self.tap(at)?)),
+            false => None,
+        };
+        if pp.list.or(self.src.styles.paragraph_list(pp.istd)) == Some(true) {
+            self.report.add(LegacyContent::Lists, 1);
+        }
+        story.fields.paragraph_ends();
+        let mut build = std::mem::take(&mut story.build);
+        if is_row && build.text.is_empty() {
+            /* No paragraph of the document: what stands here stands in
+            front of what follows the row. */
+            story.build = build.hand_on();
+        }
+        let closed = std::mem::take(&mut build.closed);
+        let found = overlays(closed, mark.depth > 0, &mut story.out);
+        /* The mark's own character formatting (`mark_style`); a cell / row
+        mark's paragraph goes through the same style cascade as a body
+        paragraph. */
+        let mark_props = self.char_props(at)?;
+        story.out.push(ParaOut {
+            paragraph: self.paragraph(build, pp, &mark_props, found),
+            end_cp: at.cp + 1,
+            mark,
+            tap,
+        });
+        Ok(())
+    }
+
+    /// The character `c` at `at`, which is no mark.
+    fn character(&mut self, story: &mut Story, at: Place<'_>, c: char) -> Result<(), DocError> {
+        let Story { build, fields, .. } = story;
+        match c {
+            '\u{13}' => fields.begin(),
+            '\u{14}' => fields.separate(story.out.len(), build.at()),
+            '\u{15}' => build.closed.extend(fields.end(build.at())),
+            _ if fields.hides_text() => {
+                if let Some(c) = in_instruction(c) {
+                    fields.hidden_char(c);
+                }
+            }
+            _ => {
+                let props = self.char_props(at)?;
+                if props.special.on || c < ' ' {
+                    self.special(story, at, c, &props)?;
+                } else if let Some(c) = shown(c) {
+                    self.put(build, c, &props)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// A character that stands for something else, or may (`sprmCFSpec`,
+    /// 2.6.1, says which do).
+    fn special(
+        &mut self,
+        story: &mut Story,
+        at: Place<'_>,
+        c: char,
+        props: &Rc<CharProps>,
+    ) -> Result<(), DocError> {
+        let build = &mut story.build;
+        if let Some((font, char)) = self.symbol(props) {
+            return self.object(build, InlineKind::Symbol { font, char }, props);
+        }
+        match (c, story.part) {
+            /* The number of a note: in its own text, and in the main text
+            where the note is referred to. */
+            ('\u{2}', Part::Note(kind)) => {
+                self.object(build, InlineKind::NoteSelfRef { kind }, props)?;
+            }
+            ('\u{2}', Part::Main) => match self.src.anchors.note_at(at.cp) {
+                Some(i) => self.note(build, i, props)?,
+                None => self.report.add(LegacyContent::Notes, 1),
+            },
+            /* A picture (or, with `sprmCFData`, what a field keeps there)
+            and a drawn object. */
+            ('\u{1}', _) if props.special.data => {}
+            ('\u{1}' | '\u{8}', _) => self.report.add(LegacyContent::Pictures, 1),
+            /* The ends of a structured document tag; its content stays. */
+            ('<' | '>', _) => {}
+            _ => {
+                if let Some(c) = shown(c) {
+                    self.put(build, c, props)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The symbol a character with `props` stands for: its font, and the
+    /// character of that font as `w:char` spells it.
+    fn symbol(&self, props: &CharProps) -> Option<(String, String)> {
+        let (ftc, xchar) = props.special.symbol.filter(|_| props.special.on)?;
+        let font = self.src.styles.fonts.name(ftc)?;
+        Some((font.to_owned(), format!("{xchar:04X}")))
+    }
+
+    /// A reference to note `i`.
+    fn note(
+        &mut self,
+        build: &mut ParaBuild,
+        i: usize,
+        props: &Rc<CharProps>,
+    ) -> Result<(), DocError> {
+        let note = &self.src.anchors.notes[i];
+        let (id, custom_mark_follows) = (note.id, note.custom);
+        let kind = match note.kind {
+            NoteKind::Footnote => InlineKind::FootnoteRef {
+                id,
+                custom_mark_follows,
+            },
+            NoteKind::Endnote => InlineKind::EndnoteRef {
+                id,
+                custom_mark_follows,
+            },
+        };
+        self.referred.push(i);
+        self.object(build, kind, props)
+    }
+
+    /// What stands in front of the character at `at`.
+    fn mark(&mut self, story: &mut Story, at: Place<'_>, what: &What) -> Result<(), DocError> {
+        match what {
+            What::Marker(m) => story.build.marker(m),
+            What::Heading(b) => story.build.bookmarks.push(b.clone()),
+            What::CustomNote(i) if story.part == Part::Main && !story.fields.hides_text() => {
+                let props = self.char_props(at)?;
+                self.note(&mut story.build, *i, &props)?;
+            }
+            What::CustomNote(_) => {}
+        }
+        Ok(())
+    }
+
+    /// The paragraphs of the story `cps`.
+    pub(crate) fn story(&mut self, cps: Range<u32>, part: Part) -> Result<Vec<ParaOut>, DocError> {
+        let src = self.src;
+        let mut story = Story {
+            part,
+            out: Vec::new(),
+            build: ParaBuild::default(),
+            fields: OpenFields::default(),
+        };
+        let mut marks = src.anchors.marks_in(&cps).iter().peekable();
+        let mut reached = cps.start;
+        let pieces = src.pieces.pieces();
+        let first = pieces.partition_point(|p| p.cp_end <= cps.start);
+        for piece in &pieces[first..] {
+            if piece.cp_start >= cps.end {
                 break;
             }
-            let end = piece.cp_end.min(ccp_text);
-            let mut cp = piece.cp_start;
+            let end = piece.cp_end.min(cps.end);
+            let mut cp = piece.cp_start.max(cps.start);
             while cp < end {
                 /* A piece whose bytes run past the stream end ends here:
                 the rest of it is not in the file. */
-                let Some((c, units)) = char_in_piece(self.word, piece, cp - piece.cp_start) else {
+                let Some((c, units)) = char_in_piece(src.word, piece, cp - piece.cp_start) else {
                     break;
                 };
-                if budget == 0 {
-                    return Err(DocError::TooLarge {
-                        what: "the document text (characters, bounded by the WordDocument stream)",
-                        max: budget_max,
-                    });
+                self.budget.character()?;
+                let at = Place {
+                    piece,
+                    cp,
+                    fc: piece.fc_of(cp).unwrap_or(0),
+                };
+                while let Some(m) = marks.next_if(|m| m.cp <= cp) {
+                    self.mark(&mut story, at, &m.what)?;
                 }
-                budget -= 1;
-                let fc = piece.fc_of(cp).unwrap_or(0);
-                let section_mark =
-                    c == '\u{C}' && self.sect_ends.binary_search(&cp.saturating_add(1)).is_ok();
+                let section_mark = c == '\u{C}'
+                    && part == Part::Main
+                    && src.sect_ends.binary_search(&cp.saturating_add(1)).is_ok();
                 if c == '\r' || c == '\u{7}' || section_mark {
-                    /* 0x0D ends a paragraph, 0x07 a table cell or row, a
-                    section mark the section's last paragraph. Every mark
-                    records what it ends in the table structure; a row
-                    mark its row's table properties (`table.rs` assembles
-                    them). */
-                    let pp = self.para_props(piece, fc);
-                    let mark = pp.table.mark(c);
-                    let tap =
-                        (mark.kind == MarkKind::RowEnd).then(|| Box::new(self.tap(piece, fc)));
-                    if pp.list.or(self.styles.paragraph_list(pp.istd)) == Some(true) {
-                        skipped.list_paragraphs = skipped.list_paragraphs.saturating_add(1);
-                    }
-                    /* A field still in its instruction at the paragraph end
-                    is closed here (the .docx reader's #350 rule): a stray
-                    begin character must not hide every later paragraph. */
-                    if let Some(i) = fields.iter().position(|shown| !shown) {
-                        fields.truncate(i);
-                        overflow_depth = 0;
-                    }
-                    let built = std::mem::take(&mut pb);
-                    if out.len() >= MAX_PARAGRAPHS {
-                        return Err(DocError::TooLarge {
-                            what: "the number of paragraphs",
-                            max: MAX_PARAGRAPHS as u64,
-                        });
-                    }
-                    /* The mark's own character formatting (`mark_style`);
-                    a cell / row mark's paragraph goes through the same
-                    style cascade as a body paragraph. */
-                    let mark_chp = self.char_props(&mut cache, pi, piece, fc);
-                    out.push(ParaOut {
-                        paragraph: built.finish(pp, &mark_chp, self.styles, &cascade),
-                        end_cp: cp + 1,
-                        mark,
-                        tap,
-                    });
-                    cp += units;
-                    cp_reached = cp;
-                    continue;
-                }
-                /* Fields (2.8.25 Plcfld): 0x13 begin, 0x14 separator, 0x15
-                end. The instruction is hidden, the cached result kept as
-                plain text. */
-                match c {
-                    '\u{13}' => {
-                        skipped.fields = skipped.fields.saturating_add(1);
-                        if fields.len() < MAX_FIELD_DEPTH {
-                            fields.push(false);
-                        } else {
-                            overflow_depth += 1;
-                        }
-                    }
-                    '\u{14}' => {
-                        if overflow_depth == 0
-                            && let Some(f) = fields.last_mut()
-                        {
-                            *f = true;
-                        }
-                    }
-                    '\u{15}' => {
-                        if overflow_depth > 0 {
-                            overflow_depth -= 1;
-                        } else {
-                            fields.pop();
-                        }
-                    }
-                    _ if overflow_depth > 0 || fields.iter().any(|shown| !shown) => {}
-                    /* Pictures (0x01) and drawn objects (0x08) are not
-                    imported; note (0x02) and comment (0x05) references
-                    belong to stories that are not imported either. */
-                    '\u{1}' | '\u{8}' => skipped.objects = skipped.objects.saturating_add(1),
-                    c => {
-                        let mapped = match c {
-                            '\t' => Some('\t'),
-                            '\u{B}' | '\n' => Some(LINE_BREAK),
-                            '\u{C}' => Some(PAGE_BREAK),
-                            '\u{E}' => Some(COLUMN_BREAK),
-                            '\u{1E}' => Some('\u{2011}'),
-                            '\u{1F}' => Some('\u{AD}'),
-                            '\u{FFFE}' | '\u{FFFF}' => Some(REPLACEMENT),
-                            c if (c as u32) < 0x20 => None,
-                            c => Some(c),
-                        };
-                        if let Some(m) = mapped {
-                            let props = self.char_props(&mut cache, pi, piece, fc);
-                            pb.push(m, &props);
-                        }
-                    }
+                    self.end_paragraph(&mut story, at, c)?;
+                } else {
+                    self.character(&mut story, at, c)?;
                 }
                 cp += units;
-                cp_reached = cp;
+                reached = cp;
             }
         }
-        /* Text after the last mark (a damaged document: the main text
-        always ends with one) still becomes a paragraph. */
-        if !pb.text.is_empty() {
+        let Story {
+            mut out, mut build, ..
+        } = story;
+        /* What ends with the story ends behind its last character. */
+        for m in marks {
+            if let What::Marker(m) = &m.what {
+                build.marker(m);
+            }
+        }
+        if !build.text.is_empty() {
+            /* Text after the last mark (a damaged document: every story
+            ends with one) still becomes a paragraph. */
+            let (pp, mark) = (ParaProps::default(), CharProps::default());
+            let closed = std::mem::take(&mut build.closed);
+            let found = overlays(closed, false, &mut out);
             out.push(ParaOut {
-                paragraph: pb.finish(
-                    ParaProps::default(),
-                    &CharProps::default(),
-                    self.styles,
-                    &cascade,
-                ),
-                end_cp: cp_reached,
+                paragraph: self.paragraph(build, pp, &mark, found),
+                end_cp: reached,
                 mark: TableMark::default(),
                 tap: None,
             });
+        } else if let Some(last) = out.last_mut() {
+            append_markers(&mut last.paragraph, build.markers);
         }
-        Ok((out, skipped))
+        Ok(out)
     }
+}
+
+/// Put `markers` at the end of `p`, in order.
+pub(crate) fn append_markers(p: &mut Paragraph, markers: Vec<SourceMarker>) {
+    if markers.is_empty() {
+        return;
+    }
+    let at = p.text.len() as u32;
+    let markup = p.source_markup.get_or_insert_with(|| {
+        Box::new(SourceMarkup {
+            text_len: at,
+            ..SourceMarkup::default()
+        })
+    });
+    markup
+        .markers
+        .extend(markers.into_iter().map(|m| SourceMarker { at, ..m }));
 }

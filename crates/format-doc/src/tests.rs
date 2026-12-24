@@ -498,10 +498,7 @@ fn a_field_keeps_its_result_and_hides_its_instruction() {
         texts(&out.document),
         vec!["See the site and .", "broken ", "still visible"]
     );
-    assert!(out.not_imported.contains(&NotImported {
-        content: LegacyContent::Fields,
-        count: 3
-    }));
+    assert_eq!(out.not_imported, vec![]);
 }
 
 /* ---- Tables (issue #576, [MS-DOC] 2.4.3 / 2.6.3) ---- */
@@ -1478,7 +1475,7 @@ fn a_hostile_style_sheet_terminates_and_keeps_what_it_can() {
 fn a_damaged_style_sheet_or_font_table_is_reported_not_fatal() {
     let (mut word, mut table) = streams(&styled_sample());
     let fib = crate::fib::Fib::parse(&word).expect("fib");
-    let (stsh_fc, stsh_lcb) = fib.pair(crate::fib::pair::STSHF).expect("stsh");
+    let (stsh_fc, stsh_lcb) = fib.pair(crate::fib::pair::STSHF);
     /* Shrink the STSH's declared size: the sheet ends inside a style. */
     let lcb_at = 0x9A + 8 * crate::fib::pair::STSHF + 4;
     word[lcb_at..lcb_at + 4].copy_from_slice(&(stsh_lcb - 7).to_le_bytes());
@@ -1513,7 +1510,7 @@ fn a_damaged_style_sheet_or_font_table_is_reported_not_fatal() {
 fn the_builder_font_table_reads_back() {
     let names = ["Arial".to_string(), "Traditional Arabic".to_string()];
     let t = font_table(&names);
-    let (fonts, damaged) = crate::ffn::FontTable::parse(&t, 0, t.len() as u32);
+    let (fonts, damaged) = crate::ffn::FontTable::parse(&t, (0, t.len() as u32));
     assert!(!damaged);
     assert_eq!(fonts.name(1), Some("Traditional Arabic"));
 }
@@ -1527,8 +1524,8 @@ fn the_builder_font_table_reads_back() {
 fn mutated_style_sheets_and_font_tables_import_and_save_clean() {
     let (word, table) = streams(&styled_sample());
     let fib = crate::fib::Fib::parse(&word).expect("fib");
-    let (stsh_fc, _) = fib.pair(crate::fib::pair::STSHF).expect("stsh");
-    let (ffn_fc, ffn_lcb) = fib.pair(crate::fib::pair::STTBF_FFN).expect("ffn");
+    let (stsh_fc, _) = fib.pair(crate::fib::pair::STSHF);
+    let (ffn_fc, ffn_lcb) = fib.pair(crate::fib::pair::STTBF_FFN);
     let region = stsh_fc as usize..(ffn_fc + ffn_lcb) as usize;
     let mut state = 0x2545_F491_4F6C_DD1Du64;
     let mut next = || {

@@ -149,7 +149,7 @@ impl Stsh {
     /// Parse the `STSH` at `table[fc .. fc + lcb]`. `lcb` 0 is "no style
     /// sheet" (`None`). The flag is `true` when the sheet lies outside the
     /// stream or a record runs past its end: what was read stays usable.
-    pub(crate) fn parse(table: &[u8], fc: u32, lcb: u32) -> (Option<Stsh>, bool) {
+    pub(crate) fn parse(table: &[u8], (fc, lcb): (u32, u32)) -> (Option<Stsh>, bool) {
         if lcb == 0 {
             return (None, false);
         }

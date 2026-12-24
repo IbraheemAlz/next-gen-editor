@@ -33,8 +33,19 @@
 //! nested table's paragraphs carry [`sprm::itap`] and end their cells /
 //! rows with [`sprm::inner_cell`] / [`sprm::inner_row_end`] on a `'\r'`
 //! mark.
+//!
+//! What stands beside the main text (issue #578; [`stories`]) follows it in
+//! the order of [MS-DOC] 2.3: footnotes, headers, comments, endnotes, text
+//! boxes, header text boxes, and one more paragraph mark. A spec that uses
+//! none of it, nor the document properties, is written as it always was, byte
+//! for byte: the fuzz corpus holds such files. With [`DocSpec::n_fib`] of a
+//! later Word the FIB has 0x88 pairs and an `nFibNew`, and the text starts at
+//! byte 2048.
+
+pub mod stories;
 
 use crate::cp1252;
+use stories::{BookmarkSpec, CommentSpec, NoteSpec};
 
 /// One run of text and the CHPX grpprl that formats it.
 #[derive(Debug, Clone, Default)]
@@ -180,6 +191,25 @@ pub struct DocSpec {
     pub styles: Option<StyleSheetSpec>,
     /// The font table (`fcSttbfFfn`) by `ftc`; empty writes none.
     pub fonts: Vec<String>,
+    /// The version that wrote the file: 0x00C1 (Word 97), or a later one
+    /// (0x0101: Word 2002), whose FIB is longer.
+    pub n_fib: u16,
+    pub footnotes: Vec<NoteSpec>,
+    pub endnotes: Vec<NoteSpec>,
+    /// The stories of `PlcfHdd` in its order: six note separators, then six
+    /// per section (even header, odd header, even footer, odd footer, first
+    /// header, first footer). An empty one is taken from the section before.
+    pub headers: Vec<Vec<Para>>,
+    pub comments: Vec<CommentSpec>,
+    /// `GrpXstAtnOwners`.
+    pub comment_authors: Vec<String>,
+    /// The stories of `PlcftxbxTxt` and of `PlcfHdrtxbxTxt`.
+    pub text_boxes: Vec<Vec<Para>>,
+    pub header_text_boxes: Vec<Vec<Para>>,
+    /// In the order of their starts.
+    pub bookmarks: Vec<BookmarkSpec>,
+    /// The document properties (2.7.1 `Dop`), raw; empty writes none.
+    pub dop: Vec<u8>,
 }
 
 impl DocSpec {
@@ -196,33 +226,64 @@ impl DocSpec {
             one_table: true,
             styles: None,
             fonts: Vec::new(),
+            n_fib: N_FIB_97,
+            footnotes: Vec::new(),
+            endnotes: Vec::new(),
+            headers: Vec::new(),
+            comments: Vec::new(),
+            comment_authors: Vec::new(),
+            text_boxes: Vec::new(),
+            header_text_boxes: Vec::new(),
+            bookmarks: Vec::new(),
+            dop: Vec::new(),
         }
     }
 
     /// The number of CPs of the main text (every UTF-16 unit of every run
     /// plus one mark per paragraph).
     pub fn ccp_text(&self) -> u32 {
-        self.units().len() as u32
+        stories::cps_of(&self.paragraphs)
     }
 
-    /// The logical text as `(UTF-16 unit, its CHPX grpprl, paragraph
-    /// index)` — a run's grpprl for its text, the paragraph's `mark_chpx`
-    /// for its mark.
-    fn units(&self) -> Vec<(u16, &[u8], usize)> {
-        let mut out = Vec::new();
-        for (pi, p) in self.paragraphs.iter().enumerate() {
-            for r in &p.runs {
-                for u in r.text.encode_utf16() {
-                    out.push((u, r.chpx.as_slice(), pi));
-                }
-            }
-            let mut buf = [0u16; 2];
-            for u in p.mark.encode_utf16(&mut buf) {
-                out.push((*u, p.mark_chpx.as_slice(), pi));
+    /// The number of CPs of the whole document: what the pieces must cover.
+    pub fn ccp_total(&self) -> u32 {
+        stories::cps_of(&stories::lay(self).paragraphs)
+    }
+
+    /// The CP of the first `text` in the main text.
+    pub fn cp_of(&self, text: &str) -> u32 {
+        let units: Vec<u16> = units(&self.paragraphs).iter().map(|u| u.0).collect();
+        let wanted: Vec<u16> = text.encode_utf16().collect();
+        units
+            .windows(wanted.len())
+            .position(|w| w == wanted)
+            .expect("the main text holds it") as u32
+    }
+
+    /// The CPs of the first `text` in the main text.
+    pub fn cps_of(&self, text: &str) -> std::ops::Range<u32> {
+        let start = self.cp_of(text);
+        start..start + text.encode_utf16().count() as u32
+    }
+}
+
+/// The text of `paragraphs` as `(UTF-16 unit, its CHPX grpprl, paragraph
+/// index)` — a run's grpprl for its text, the paragraph's `mark_chpx` for
+/// its mark.
+fn units(paragraphs: &[Para]) -> Vec<(u16, &[u8], usize)> {
+    let mut out = Vec::new();
+    for (pi, p) in paragraphs.iter().enumerate() {
+        for r in &p.runs {
+            for u in r.text.encode_utf16() {
+                out.push((u, r.chpx.as_slice(), pi));
             }
         }
-        out
+        let mut buf = [0u16; 2];
+        for u in p.mark.encode_utf16(&mut buf) {
+            out.push((*u, p.mark_chpx.as_slice(), pi));
+        }
     }
+    out
 }
 
 /// `istdBase` / `istdNext` "no style".
@@ -560,6 +621,14 @@ pub mod sprm {
     pub fn header_row(on: bool) -> Vec<u8> {
         prl(0x3404, &[u8::from(on)])
     }
+    /// `sprmCFSpec`: the character stands for something else.
+    pub fn special(on: bool) -> Vec<u8> {
+        prl(0x0855, &[u8::from(on)])
+    }
+    /// `sprmCSymbol`: character `xchar` of font `ftc`.
+    pub fn symbol(ftc: u16, xchar: u16) -> Vec<u8> {
+        prl(0x6A09, &[ftc.to_le_bytes(), xchar.to_le_bytes()].concat())
+    }
     /// `sprmPIlfo`: list membership.
     pub fn list(ilfo: i16) -> Vec<u8> {
         prl(0x460B, &ilfo.to_le_bytes())
@@ -617,6 +686,39 @@ pub mod sprm {
     /// `sprmSBkc`: 0 continuous, 2 new page, 3 even, 4 odd.
     pub fn section_start(bkc: u8) -> Vec<u8> {
         prl(0x3009, &[bkc])
+    }
+    /// `sprmSFTitlePage`.
+    pub fn title_page(on: bool) -> Vec<u8> {
+        prl(0x300A, &[u8::from(on)])
+    }
+    /// `sprmSNfcPgn` (an MSONFC: 1 upper roman, 2 lower roman …), and the
+    /// number the section starts at, when it does (`sprmSFPgnRestart`,
+    /// `sprmSPgnStart97`).
+    pub fn page_numbers(nfc: u8, start: Option<u16>) -> Vec<u8> {
+        let mut v = prl(0x300E, &[nfc]);
+        if let Some(start) = start {
+            v.extend(prl(0x3011, &[1]));
+            v.extend(prl(0x501C, &start.to_le_bytes()));
+        }
+        v
+    }
+    /// `sprmSNLnnMod` (a number every so many lines), `sprmSLnc` (0 each
+    /// page, 1 each section, 2 continuous), `sprmSDxaLnn` (twips) and
+    /// `sprmSLnnMin` (ONE LESS than the first number).
+    pub fn line_numbers(every: u16, lnc: u8, distance: i16, first_less_one: u16) -> Vec<u8> {
+        let mut v = prl(0x5015, &every.to_le_bytes());
+        v.extend(prl(0x3013, &[lnc]));
+        v.extend(prl(0x9016, &distance.to_le_bytes()));
+        v.extend(prl(0x501B, &first_less_one.to_le_bytes()));
+        v
+    }
+    /// `sprmSBrcTop80` (0) … `sprmSBrcRight80` (3): a page border.
+    pub fn page_border80(edge: u16, brc: [u8; 4]) -> Vec<u8> {
+        prl(0x702B + edge, &brc)
+    }
+    /// `sprmSPgbProp`: pages (3 bits), depth (2), offset from (3).
+    pub fn page_border_properties(operand: u16) -> Vec<u8> {
+        prl(0x522F, &operand.to_le_bytes())
     }
     /// `sprmCFBold` with a raw ToggleOperand (0x80 "the style's value",
     /// 0x81 "the opposite of the style's value").
@@ -950,15 +1052,25 @@ fn write_fkps(word: &mut Vec<u8>, entries: &[Entry<'_>], papx: bool) -> Vec<u8> 
     plc
 }
 
-/// Byte offset of the text in the `WordDocument` stream.
-const TEXT_AT: usize = 1024;
-/// `cbRgFcLcb` for `nFib` 0x00C1.
-const CB_RG_FC_LCB: usize = 0x5D;
+/// `nFib` of Word 97.
+const N_FIB_97: u16 = 0x00C1;
+
+/// Byte offset of the text in the `WordDocument` stream, and the count of
+/// `FibRgFcLcb` pairs (`cbRgFcLcb`), of a file of version `n_fib`.
+fn fib_shape(n_fib: u16) -> (usize, usize) {
+    if n_fib == N_FIB_97 {
+        (1024, 0x5D)
+    } else {
+        (2048, 0x88)
+    }
+}
 
 /// The two streams of `spec`: `(WordDocument, table stream)`.
 pub fn streams(spec: &DocSpec) -> (Vec<u8>, Vec<u8>) {
-    let units = spec.units();
+    let laid = stories::lay(spec);
+    let units = units(&laid.paragraphs);
     let total = units.len() as u32;
+    let (text_at, pairs) = fib_shape(spec.n_fib);
     let encodable = |u: u16| {
         char::from_u32(u32::from(u))
             .and_then(cp1252::encode)
@@ -989,7 +1101,7 @@ pub fn streams(spec: &DocSpec) -> (Vec<u8>, Vec<u8>) {
     };
 
     /* The text, piece by piece in physical order. */
-    let mut word = vec![0u8; TEXT_AT];
+    let mut word = vec![0u8; text_at];
     let mut cp_starts = Vec::with_capacity(pieces.len());
     let mut acc = 0u32;
     for p in &pieces {
@@ -1033,7 +1145,7 @@ pub fn streams(spec: &DocSpec) -> (Vec<u8>, Vec<u8>) {
         })
         .collect();
     /* GrpPrlAndIstd per paragraph: its istd, then its grpprl. */
-    let grpprl_and_istd: Vec<Vec<u8>> = spec
+    let grpprl_and_istd: Vec<Vec<u8>> = laid
         .paragraphs
         .iter()
         .map(|p| {
@@ -1119,9 +1231,54 @@ pub fn streams(spec: &DocSpec) -> (Vec<u8>, Vec<u8>) {
         place(&mut table, &font_table(&spec.fonts))
     };
 
+    /* What stands beside the main text, and the document properties: each
+    written only when the spec has it. The positions that close a list of
+    places in the main text lie past its end. */
+    let end = laid.ccp[0] + 1;
+    let mut found: Vec<(usize, (u32, u32))> = Vec::new();
+    let mut put = |i: usize, bytes: Vec<u8>| {
+        if !bytes.is_empty() {
+            found.push((i, place(&mut table, &bytes)));
+        }
+    };
+    if !spec.footnotes.is_empty() {
+        put(2, stories::note_refs(&spec.footnotes, end));
+        put(3, stories::plc(&laid.footnotes, []));
+    }
+    if !spec.endnotes.is_empty() {
+        put(46, stories::note_refs(&spec.endnotes, end));
+        put(47, stories::plc(&laid.endnotes, []));
+    }
+    put(11, stories::plc(&laid.headers, []));
+    put(56, stories::box_texts(&laid.text_boxes));
+    put(58, stories::box_texts(&laid.header_text_boxes));
+    if !spec.comments.is_empty() {
+        put(4, stories::comment_refs(&spec.comments, end));
+        put(5, stories::plc(&laid.comments, []));
+        put(36, stories::authors(&spec.comment_authors));
+        put(37, stories::comment_tags(&spec.comments));
+        let about = spec.comments.iter().filter_map(|c| c.about.clone());
+        let about: Vec<_> = about.map(|cps| (cps, None)).collect();
+        let (starts, ends) = stories::bookmark_places(&about, end);
+        put(42, starts);
+        put(43, ends);
+        if spec.n_fib != N_FIB_97 {
+            put(112, stories::comment_extra(&spec.comments));
+        }
+    }
+    if !spec.bookmarks.is_empty() {
+        let names = spec.bookmarks.iter().map(|b| (b.name.as_str(), Vec::new()));
+        put(21, stories::sttb(&names.collect::<Vec<_>>(), 0));
+        let places = spec.bookmarks.iter().map(|b| (b.cps.clone(), b.columns));
+        let (starts, ends) = stories::bookmark_places(&places.collect::<Vec<_>>(), total);
+        put(22, starts);
+        put(23, ends);
+    }
+    put(31, spec.dop.clone());
+
     /* The FIB. */
     put_u16(&mut word, 0x00, 0xA5EC); // wIdent
-    put_u16(&mut word, 0x02, 0x00C1); // nFib
+    put_u16(&mut word, 0x02, N_FIB_97); // nFib
     put_u16(&mut word, 0x06, 0x0409); // lid
     let mut flags = 0u16;
     if spec.one_table {
@@ -1139,20 +1296,29 @@ pub fn streams(spec: &DocSpec) -> (Vec<u8>, Vec<u8>) {
     put_u16(&mut word, 0x3E, 0x0016); // cslw
     let len = word.len() as u32;
     put_u32(&mut word, 0x40, len); // cbMac
-    put_u32(&mut word, 0x40 + 3 * 4, total); // ccpText
-    put_u16(&mut word, 0x98, CB_RG_FC_LCB as u16);
-    let mut pair = |i: usize, (fc, lcb): (u32, u32)| {
+    // ccpText, ccpFtn, ccpHdd, ccpAtn, ccpEdn, ccpTxbx, ccpHdrTxbx.
+    for (dword, ccp) in [3, 4, 5, 7, 8, 9, 10].into_iter().zip(laid.ccp) {
+        put_u32(&mut word, 0x40 + dword * 4, ccp);
+    }
+    put_u16(&mut word, 0x98, pairs as u16);
+    let known = [
+        (6, sed),
+        (12, bte_chpx),
+        (13, bte_papx),
+        (1, stsh),
+        (15, ffn),
+        (33, clx),
+    ];
+    for (i, (fc, lcb)) in known.into_iter().chain(found) {
         put_u32(&mut word, 0x9A + 8 * i, fc);
         put_u32(&mut word, 0x9A + 8 * i + 4, lcb);
-    };
-    pair(6, sed);
-    pair(12, bte_chpx);
-    pair(13, bte_papx);
-    pair(1, stsh);
-    pair(15, ffn);
-    pair(33, clx);
-    /* cswNew = 0 right after the blob. */
-    put_u16(&mut word, 0x9A + 8 * CB_RG_FC_LCB, 0);
+    }
+    /* cswNew right after the blob: nothing for Word 97, else nFibNew and
+    cQuickSavesNew. */
+    if spec.n_fib != N_FIB_97 {
+        put_u16(&mut word, 0x9A + 8 * pairs, 2);
+        put_u16(&mut word, 0x9A + 8 * pairs + 2, spec.n_fib);
+    }
     (word, table)
 }
 

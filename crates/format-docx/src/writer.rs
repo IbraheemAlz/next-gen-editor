@@ -3381,22 +3381,21 @@ fn object_leaf_xml(obj: &InlineObject) -> Option<String> {
     Some(out)
 }
 
-/// `<w:r …>` + `<w:rPr>` of a note reference / self-mark run: the source
-/// run's attributes and — while verified — its own `<w:rPr>` (Word's
-/// `FootnoteReference` character style); otherwise the explicit
-/// superscript that keeps the mark raised in readers without that style.
+/// `<w:r …>` + `<w:rPr>` of a note reference / self-mark run: written like
+/// any other run (issue #578: its own formatting, Word's `FootnoteReference`
+/// character style included). Where neither the run nor a character style says
+/// how high the mark stands, an explicit superscript raises it, in a reader
+/// that knows nothing of notes too.
 fn open_note_mark_run(style: &SpanStyle, src: Option<RunSource<'_>>, out: &mut String) {
-    match src {
-        Some(s) if s.run.style == *style && source_bytes_trusted() => {
-            open_source_run(style, src, out)
-        }
-        Some(s) => {
-            out.push_str("<w:r");
-            attrs_xml(&s.run.attrs, out);
-            out.push_str("><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr>");
-        }
-        None => out.push_str("<w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr>"),
+    let verified = src.is_some_and(|s| s.run.style == *style) && source_bytes_trusted();
+    if verified || style.vert_align.is_some() || style.char_style.is_some() {
+        return open_source_run(style, src, out);
     }
+    let raised = SpanStyle {
+        vert_align: Some(engine::VertAlign::Superscript),
+        ..style.clone()
+    };
+    open_source_run(&raised, src, out);
 }
 
 /// Emit the DrawingML inline-picture run for an image. Element order
@@ -5294,8 +5293,11 @@ fn write_docx_raw(
         let settings_already_present = existing_settings.is_some();
         let settings_bytes: Option<Vec<u8>> = match existing_settings {
             Some((_, xml)) => settings_patch::patch_settings_xml(xml, &doc.settings),
-            None => settings_patch::build_settings_xml(&doc.settings)
-                .map(|xml| fam(&xml).into_owned().into_bytes()),
+            None => settings_patch::build_settings_xml(
+                &doc.settings,
+                [&doc.footnote_props, &doc.endnote_props],
+            )
+            .map(|xml| fam(&xml).into_owned().into_bytes()),
         };
         let synth_settings = !settings_already_present && settings_bytes.is_some();
         /* Issue #80 — regenerate a note part when the engine touched a

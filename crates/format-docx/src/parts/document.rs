@@ -337,7 +337,7 @@ struct FieldCursor<'a> {
 /// Issue #350 — deepest complex-field nesting the reader models. Deeper
 /// fields are kept as hidden field code (their bytes ride the paragraph);
 /// a stray `begin` can no longer grow the stack without bound.
-const MAX_FIELD_NESTING: usize = 32;
+pub const MAX_FIELD_NESTING: usize = 32;
 
 /// Issue #350 — the field characters [`handle_fld_char`] never sees: those
 /// of fields nested past [`MAX_FIELD_NESTING`] (counted in `overflow`, so

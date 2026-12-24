@@ -70,6 +70,21 @@ impl Hyperlink {
         }
     }
 
+    /// [`Self::to`] with a ScreenTip.
+    fn with_tip(address: &str, tooltip: Option<&str>) -> Self {
+        let mut link = Hyperlink::to(address);
+        if let Some(tip) = tooltip {
+            let mut value = String::new();
+            html::escape_attr_into(tip, &mut value);
+            link.attrs.push(SourceAttr {
+                name: "w:tooltip".into(),
+                value,
+                ws: None,
+            });
+        }
+        link
+    }
+
     /// The value of source attribute `name`, unescaped.
     fn attr(&self, name: &str) -> Option<String> {
         self.attrs
@@ -123,19 +138,7 @@ impl ParagraphLink {
     fn edited(&self, para: &Paragraph, address: Option<&str>) -> Hyperlink {
         let mut link = match self.source {
             LinkSource::Element(i) => para.hyperlinks[i].clone(),
-            LinkSource::Field => {
-                let mut link = Hyperlink::to(&self.address);
-                if let Some(tip) = &self.tooltip {
-                    let mut value = String::new();
-                    html::escape_attr_into(tip, &mut value);
-                    link.attrs.push(SourceAttr {
-                        name: "w:tooltip".into(),
-                        value,
-                        ws: None,
-                    });
-                }
-                link
-            }
+            LinkSource::Field => Hyperlink::with_tip(&self.address, self.tooltip.as_deref()),
         };
         if let Some(address) = address {
             link.target = address.to_owned();
@@ -160,6 +163,20 @@ fn field_link(field: &Field) -> Option<(String, Option<String>)> {
         (file, place) => format!("{file}#{place}"),
     };
     Some((address, code.switch_arg("o").map(str::to_owned)))
+}
+
+impl Field {
+    /// The link a `HYPERLINK` field with an address is, over the field's
+    /// result: what Word saves for one, and what the `.doc` importer reads
+    /// (a `.doc` has no other spelling of a link).
+    pub fn as_hyperlink(&self) -> Option<Hyperlink> {
+        let (address, tooltip) = field_link(self)?;
+        Some(Hyperlink {
+            start: self.start,
+            end: self.end,
+            ..Hyperlink::with_tip(&address, tooltip.as_deref())
+        })
+    }
 }
 
 impl Paragraph {

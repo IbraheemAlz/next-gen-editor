@@ -36,7 +36,7 @@ use engine::{
 };
 
 use crate::le::u32_at;
-use crate::reader::ParaOut;
+use crate::reader::{ParaOut, append_markers};
 use crate::sprm::Prl;
 use crate::tap::{CellDef, HORZ_MERGED, Tap};
 
@@ -298,13 +298,20 @@ fn close(stack: &mut Vec<Level>, out: &mut Vec<Block>) {
     }
 }
 
-/// `true` when a merged-away cell's block is worth keeping in the cell
-/// that absorbs it: its own contents are not rendered (2.9.317), so only
-/// what would otherwise be lost — text or a table — moves.
-fn has_content(b: &Block) -> bool {
-    match b {
-        Block::Paragraph(p) => !p.text.is_empty(),
-        Block::Table(_) => true,
+/// Move the blocks of a merged-away cell into the cell that absorbs it. Its
+/// own contents are not rendered (2.9.317), so only what would otherwise be
+/// lost moves: text, a table, and the bookmarks that stand in an empty
+/// paragraph.
+fn absorb(owner: &mut Vec<Block>, blocks: Vec<Block>) {
+    for block in blocks {
+        match (block, owner.last_mut()) {
+            (Block::Paragraph(mut p), Some(Block::Paragraph(last))) if p.text.is_empty() => {
+                last.bookmarks.append(&mut p.bookmarks);
+                let markers = p.source_markup.map(|m| m.markers).unwrap_or_default();
+                append_markers(last, markers);
+            }
+            (block, _) => owner.push(block),
+        }
     }
 }
 
@@ -335,7 +342,7 @@ fn merged_cells(cells: Vec<Vec<Block>>, defs: &[CellDef]) -> Vec<MergedCell> {
         match out.last_mut() {
             Some(owner) if merged => {
                 owner.end = i + 1;
-                owner.blocks.extend(blocks.into_iter().filter(has_content));
+                absorb(&mut owner.blocks, blocks);
             }
             _ => out.push(MergedCell {
                 blocks,

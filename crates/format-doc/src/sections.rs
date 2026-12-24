@@ -2,18 +2,21 @@
 // 3a4770ef8ce037d2650c93e2d5764536549357c7, file crates/docbin/src/sections.rs.
 // Copyright (c) 2026 ArtCraft Team and the WordCraft contributors.
 // Licensed under the MIT License or the Apache License, Version 2.0, at your
-// option. Changes: only the section table is read (header / footer stories
-// are not imported); a malformed PlcfSed is a typed error; the sprms land in
-// `props::SectionGeometry`. See THIRD-PARTY-NOTICES.md at the repository
-// root.
+// option. Changes: only the section table is read here (`stories.rs` reads the
+// header and footer stories); a malformed PlcfSed is a typed error; the sprms
+// are applied in `sepx.rs` and paid for from the import's budget. See
+// THIRD-PARTY-NOTICES.md at the repository root.
 
 //! Sections ([MS-DOC] 2.8.26 PlcfSed, 2.9.243 Sed, 2.9.253 Sepx): the CP
 //! where each section ends and the grpprl of section sprms that modifies
 //! its default properties.
 
+use engine::SectionProps;
+
+use crate::budget::Budget;
 use crate::error::{DocError, malformed};
 use crate::le::{slice, u16_at, u32_at};
-use crate::props::SectionGeometry;
+use crate::sepx::Sep;
 use crate::sprm::{SGC_SECTION, prls};
 
 const PART: &str = "Table: PlcfSed";
@@ -26,7 +29,7 @@ const MAX_SECTIONS: usize = 10_000;
 #[derive(Debug, Clone)]
 pub(crate) struct Section {
     pub(crate) end_cp: u32,
-    pub(crate) props: SectionGeometry,
+    pub(crate) props: SectionProps,
 }
 
 /// Parse the `PlcfSed` at `table[fc .. fc + lcb]` and each section's
@@ -34,8 +37,8 @@ pub(crate) struct Section {
 pub(crate) fn parse(
     word: &[u8],
     table: &[u8],
-    fc: u32,
-    lcb: u32,
+    (fc, lcb): (u32, u32),
+    budget: &mut Budget,
 ) -> Result<Vec<Section>, DocError> {
     if lcb == 0 {
         return Ok(Vec::new());
@@ -68,7 +71,7 @@ pub(crate) fn parse(
         }
         let sed = 4 * (n + 1) + 12 * i;
         let fc_sepx = u32_at(plc, sed + 2).unwrap_or(u32::MAX);
-        let mut props = SectionGeometry::default();
+        let mut sep = Sep::default();
         /* fcSepx 0xFFFFFFFF: the section has the default properties.
         Sepx: cb (i16) then a grpprl of cb bytes. A Sepx outside the
         stream is read as no modifiers (the section keeps its defaults),
@@ -77,13 +80,14 @@ pub(crate) fn parse(
             && let Some(cb) = u16_at(word, fc_sepx as usize)
             && let Some(grpprl) = slice(word, fc_sepx.saturating_add(2), u32::from(cb))
         {
+            budget.decode(grpprl)?;
             for p in prls(grpprl).filter(|p| p.sgc() == SGC_SECTION) {
-                props.apply(&p);
+                sep.apply(&p);
             }
         }
         out.push(Section {
             end_cp,
-            props: props.finish(),
+            props: sep.finish(),
         });
     }
     Ok(out)

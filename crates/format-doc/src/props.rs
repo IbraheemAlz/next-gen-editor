@@ -1,10 +1,9 @@
 // Modified from WordCraft (https://github.com/storytold/wordcraft) at commit
-// 3a4770ef8ce037d2650c93e2d5764536549357c7, files crates/docbin/src/fmt.rs
-// (character / paragraph sprms) and crates/docbin/src/sections.rs (section
-// sprms). Copyright (c) 2026 ArtCraft Team and the WordCraft contributors.
-// Licensed under the MIT License or the Apache License, Version 2.0, at your
-// option. Changes: re-expressed onto this engine's model (`SpanStyle`,
-// `ParaProperties`, `PageGeometry` in twips / points); adds the right-to-left
+// 3a4770ef8ce037d2650c93e2d5764536549357c7, file crates/docbin/src/fmt.rs
+// (character / paragraph sprms). Copyright (c) 2026 ArtCraft Team and the
+// WordCraft contributors. Licensed under the MIT License or the Apache
+// License, Version 2.0, at your option. Changes: re-expressed onto this
+// engine's model (`SpanStyle`, `ParaProperties`); adds the right-to-left
 // sprms (sprmCFBiDi, sprmPFBiDi) and the complex-script twins (sprmCFBoldBi,
 // sprmCFItalicBi, sprmCHpsBi); physical (sprmPJc80) vs logical (sprmPJc)
 // justification resolved against the paragraph's CASCADED direction;
@@ -12,15 +11,13 @@
 // the run's paragraph and character styles are known (issue #575); font
 // slots kept as `ftc` indices into the font table; every measure is
 // clamped to the engine's Word bounds (`engine::point_bounds`,
-// `engine::MIN/MAX_FONT_SIZE_PT`); the text columns (their own widths, the
-// line between), the section direction and the gutter are read into the
-// `.docx` model (issue #729); borders, shading, tabs, hidden and raised
-// text are not applied yet (issue #626). See THIRD-PARTY-NOTICES.md at the
+// `engine::MIN/MAX_FONT_SIZE_PT`); borders, shading, tab stops, automatic
+// and contextual spacing (issues #626, #843) and what a special character
+// stands for (issue #577) are read too. See THIRD-PARTY-NOTICES.md at the
 // repository root.
 
 //! Single property modifiers onto the engine model ([MS-DOC] 2.6.1
-//! Character Properties, 2.6.2 Paragraph Properties, 2.6.4 Section
-//! Properties).
+//! Character Properties, 2.6.2 Paragraph Properties).
 //!
 //! The same appliers read DIRECT formatting (the FKPs' `Chpx` /
 //! `PapxInFkp`, a piece's `Prm`) and a style's own formatting (its
@@ -29,9 +26,8 @@
 //! the chain, exactly like a `.docx` style's `<w:pPr>` / `<w:rPr>`.
 
 use engine::{
-    Alignment, ColumnDef, ColumnSpec, GrabBag, LineHeight, MAX_COLUMNS, MAX_POINT_FIELD_TWIPS,
-    PageGeometry, ParaProperties, SectionType, SpanStyle, TextDirection, UnderlineStyle, VertAlign,
-    clamp_column_count, fit_margins_to_text_area,
+    Alignment, GrabBag, LineHeight, MAX_POINT_FIELD_TWIPS, ParaProperties, SpanStyle,
+    TextDirection, UnderlineStyle, VertAlign,
 };
 
 use crate::ffn::FontTable;
@@ -62,6 +58,11 @@ const C_HPS_BI: u16 = 0x4A61;
 const C_DXA_SPACE: u16 = 0x8840;
 const C_HPS_POS: u16 = 0x4845;
 const C_CHAR_SCALE: u16 = 0x4852;
+const C_PLAIN: u16 = 0x2A33;
+const C_F_SPEC: u16 = 0x0855;
+const C_F_DATA: u16 = 0x0806;
+const C_PIC_LOCATION: u16 = 0x6A03;
+const C_SYMBOL: u16 = 0x6A09;
 
 // Paragraph sprms (2.6.2).
 const P_ISTD: u16 = 0x4600;
@@ -84,26 +85,6 @@ const P_DYA_LINE: u16 = 0x6412;
 const P_F_BIDI: u16 = 0x2441;
 /// List membership — read only to report what is not imported.
 pub(crate) const P_ILFO: u16 = 0x460B;
-
-// Section sprms (2.6.4).
-const S_BKC: u16 = 0x3009;
-const S_DYA_HDR_TOP: u16 = 0xB017;
-const S_DYA_HDR_BOTTOM: u16 = 0xB018;
-const S_XA_PAGE: u16 = 0xB01F;
-const S_YA_PAGE: u16 = 0xB020;
-const S_DXA_LEFT: u16 = 0xB021;
-const S_DXA_RIGHT: u16 = 0xB022;
-const S_DYA_TOP: u16 = 0x9023;
-const S_DYA_BOTTOM: u16 = 0x9024;
-const S_DZA_GUTTER: u16 = 0xB025;
-const S_F_RTL_GUTTER: u16 = 0x322A;
-const S_C_COLUMNS: u16 = 0x500B;
-const S_DXA_COLUMNS: u16 = 0x900C;
-const S_F_EVENLY_SPACED: u16 = 0x3005;
-const S_DXA_COL_WIDTH: u16 = 0xF203;
-const S_DXA_COL_SPACING: u16 = 0xF204;
-const S_L_BETWEEN: u16 = 0x3019;
-const S_F_BIDI: u16 = 0x3228;
 
 /// Word's 16-colour `Ico` palette (2.9.119 Ico); index 0 is "automatic".
 const ICO: [[u8; 3]; 17] = [
@@ -135,16 +116,16 @@ pub(crate) fn ico_rgb(i: u8) -> Option<[u8; 4]> {
     }
 }
 
-fn i16_of(p: &Prl) -> Option<i16> {
+pub(crate) fn i16_of(p: &Prl) -> Option<i16> {
     crate::le::u16_at(p.operand, 0).map(|v| v as i16)
 }
 
-fn u16_of(p: &Prl) -> Option<u16> {
+pub(crate) fn u16_of(p: &Prl) -> Option<u16> {
     crate::le::u16_at(p.operand, 0)
 }
 
 /// A `Bool8` operand: any nonzero byte is on.
-fn bool8(p: &Prl) -> Option<bool> {
+pub(crate) fn bool8(p: &Prl) -> Option<bool> {
     p.operand.first().map(|&v| v != 0)
 }
 
@@ -214,6 +195,21 @@ fn half_points(hps: u16) -> f32 {
     (f32::from(hps) / 2.0).clamp(engine::MIN_FONT_SIZE_PT, engine::MAX_FONT_SIZE_PT)
 }
 
+/// What a character stands for when it is no text (`sprmCFSpec` and the
+/// sprms that go with it, 2.6.1).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Special {
+    /// `sprmCFSpec`: the character has a meaning of its own.
+    pub(crate) on: bool,
+    /// `sprmCFData`: a picture character (0x01) holds other data (a form
+    /// field's, a link's).
+    pub(crate) data: bool,
+    /// `sprmCPicLocation`: where in the Data stream the picture is.
+    pub(crate) picture: Option<u32>,
+    /// `sprmCSymbol`: the font (an `ftc`) and the character in it.
+    pub(crate) symbol: Option<(u16, u16)>,
+}
+
 /// The character formatting of one level (a run's direct `Chpx` and its
 /// piece's `Prm`, or a style's `UpxChpx`) as read: plain values already
 /// on `style`; the toggles, the fonts and the character style still as
@@ -234,6 +230,7 @@ pub(crate) struct CharProps {
     ftc_ascii: Option<u16>,
     ftc_other: Option<u16>,
     ftc_bi: Option<u16>,
+    pub(crate) special: Special,
 }
 
 impl CharProps {
@@ -316,6 +313,26 @@ impl CharProps {
             C_RG_FTC0 => self.ftc_ascii = u16_of(p),
             C_RG_FTC2 => self.ftc_other = u16_of(p),
             C_FTC_BI => self.ftc_bi = u16_of(p),
+            C_F_SPEC => self.special.on = toggle.is_some_and(|t| t != Toggle::Off),
+            C_F_DATA => self.special.data = bool8(p).unwrap_or(false),
+            C_PIC_LOCATION => self.special.picture = crate::le::u32_at(p.operand, 0),
+            /* CSymbolOperand (2.9.47): ftc, xchar. */
+            C_SYMBOL => {
+                self.special.symbol = u16_of(p).zip(crate::le::u16_at(p.operand, 2));
+            }
+            /* Back to the paragraph style, but for what the character is
+            and the two properties the specification keeps with it. */
+            C_PLAIN => {
+                *self = CharProps {
+                    style: SpanStyle {
+                        bg_color: self.style.bg_color,
+                        ..SpanStyle::default()
+                    },
+                    rtl: self.rtl,
+                    special: self.special,
+                    ..CharProps::default()
+                };
+            }
             _ => {}
         }
     }
@@ -386,6 +403,14 @@ pub(crate) struct ParaProps {
 }
 
 impl ParaProps {
+    /// Nothing but the paragraph style `istd`.
+    pub(crate) fn of_style(istd: Option<u16>) -> ParaProps {
+        ParaProps {
+            istd,
+            ..ParaProps::default()
+        }
+    }
+
     /// Apply one paragraph sprm (any other sprm is ignored).
     pub(crate) fn apply(&mut self, p: &Prl) {
         let props = &mut self.props;
@@ -496,137 +521,6 @@ impl ParaProps {
                 _ => Alignment::Start,
             });
         }
-        self
-    }
-}
-
-/// The section properties of one `Sepx` (2.9.253) over the default SEP.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct SectionGeometry {
-    pub(crate) geometry: PageGeometry,
-    pub(crate) section_type: SectionType,
-    /// Issue #729 — the text columns, at most [`MAX_COLUMNS`]. While the
-    /// sprms are read, `cols` holds the widths by column index; `finish`
-    /// settles which of them the section uses.
-    pub(crate) columns: ColumnSpec,
-    /// `sprmSFBiDi`: the columns are filled from right to left.
-    pub(crate) bidi: bool,
-}
-
-impl Default for SectionGeometry {
-    /// The SEP defaults a `Sepx` modifies (2.6.4: a section property a
-    /// Sepx does not set keeps its default): US Letter, 1.25 in left and
-    /// right margins, 1 in top and bottom, header / footer 0.5 in, no
-    /// gutter, a new page, one left-to-right column (evenly spaced ones are
-    /// half an inch apart, the English default of `sprmSDxaColumns`).
-    fn default() -> Self {
-        SectionGeometry {
-            geometry: PageGeometry::from_twips(12240, 15840, 1440, 1800, 1440, 1800, 720, 720),
-            section_type: SectionType::NextPage,
-            columns: ColumnSpec::single(),
-            bidi: false,
-        }
-    }
-}
-
-impl SectionGeometry {
-    /// Apply one section sprm (any other sprm is ignored). Measures are
-    /// twips; held to Word's page bounds (`engine::point_bounds`).
-    pub(crate) fn apply(&mut self, p: &Prl) {
-        let g = &mut self.geometry;
-        let side = |p: &Prl| {
-            u16_of(p).map(|v| f32::from(v.clamp(144, MAX_POINT_FIELD_TWIPS as u16)) / 20.0)
-        };
-        /* Margins are held to 0..=22 in. A negative top / bottom one is
-        exact (the body does not move for the header) and keeps its sign, as
-        in a `.docx` (issue #872). */
-        let signed = |p: &Prl| {
-            i16_of(p).map(|v| {
-                i32::from(v).clamp(-MAX_POINT_FIELD_TWIPS, MAX_POINT_FIELD_TWIPS) as f32 / 20.0
-            })
-        };
-        let margin = |p: &Prl| signed(p).map(f32::abs);
-        /* An unsigned measure (XAS_nonNeg, the gutter): 0..=22 in. */
-        let extent = |twips: u16| f32::from(twips.min(MAX_POINT_FIELD_TWIPS as u16)) / 20.0;
-        match p.op {
-            S_XA_PAGE => g.width = side(p).unwrap_or(g.width),
-            S_YA_PAGE => g.height = side(p).unwrap_or(g.height),
-            S_DXA_LEFT => g.margin_left = margin(p).unwrap_or(g.margin_left),
-            S_DXA_RIGHT => g.margin_right = margin(p).unwrap_or(g.margin_right),
-            S_DYA_TOP => g.margin_top = signed(p).unwrap_or(g.margin_top),
-            S_DYA_BOTTOM => g.margin_bottom = signed(p).unwrap_or(g.margin_bottom),
-            S_DYA_HDR_TOP => g.header_offset = margin(p).unwrap_or(g.header_offset),
-            S_DYA_HDR_BOTTOM => g.footer_offset = margin(p).unwrap_or(g.footer_offset),
-            S_DZA_GUTTER => g.gutter = u16_of(p).map_or(g.gutter, extent),
-            S_F_RTL_GUTTER => g.rtl_gutter = bool8(p).unwrap_or(g.rtl_gutter),
-            S_F_BIDI => self.bidi = bool8(p).unwrap_or(self.bidi),
-            /* The operand is one less than the number of columns (at most
-            43); whatever it says is held to the model's limit. */
-            S_C_COLUMNS => {
-                if let Some(v) = u16_of(p) {
-                    self.columns.count = clamp_column_count(u64::from(v) + 1);
-                }
-            }
-            S_DXA_COLUMNS => {
-                self.columns.gutter_pt = u16_of(p).map_or(self.columns.gutter_pt, extent);
-            }
-            S_F_EVENLY_SPACED => {
-                self.columns.equal_width = bool8(p).unwrap_or(self.columns.equal_width);
-            }
-            S_L_BETWEEN => self.columns.separator = bool8(p).unwrap_or(self.columns.separator),
-            /* SDxaColWidthOperand / SDxaColSpacingOperand: the column's
-            index (u8), then its width / the space after it (twips). */
-            S_DXA_COL_WIDTH | S_DXA_COL_SPACING => {
-                let index = p.operand.first().copied().map(usize::from);
-                if let (Some(i), Some(v)) = (index, crate::le::u16_at(p.operand, 1))
-                    && i < MAX_COLUMNS
-                {
-                    let cols = &mut self.columns.cols;
-                    if cols.len() <= i {
-                        cols.resize(i + 1, ColumnDef::default());
-                    }
-                    if p.op == S_DXA_COL_WIDTH {
-                        cols[i].width_pt = extent(v);
-                    } else {
-                        cols[i].space_pt = extent(v);
-                    }
-                }
-            }
-            /* SBkcOperand (2.6.4 sprmSBkc): 0 continuous, 1 new column,
-            2 new page, 3 even page, 4 odd page. A column break has no
-            model equivalent: it starts a new page. */
-            S_BKC => {
-                self.section_type = match p.operand.first().copied() {
-                    Some(0) => SectionType::Continuous,
-                    Some(3) => SectionType::EvenPage,
-                    Some(4) => SectionType::OddPage,
-                    _ => SectionType::NextPage,
-                };
-            }
-            _ => {}
-        }
-    }
-
-    /// Margins that leave no text area are scaled back, the same repair
-    /// the `.docx` reader applies (`fit_margins_to_text_area`), and the
-    /// columns become the model's: explicit widths only while the columns
-    /// are not evenly spaced and every one of them has its width (the format
-    /// requires it; with one missing the columns are equal).
-    pub(crate) fn finish(mut self) -> SectionGeometry {
-        fit_margins_to_text_area(&mut self.geometry);
-        let read = std::mem::take(&mut self.columns);
-        let explicit = read
-            .cols
-            .get(..usize::from(read.count))
-            .filter(|cols| !read.equal_width && cols.iter().all(|c| c.width_pt > 0.0));
-        let settled = match explicit {
-            Some(cols) => ColumnSpec::uneven(cols.to_vec(), read.gutter_pt),
-            None => ColumnSpec::equal(read.count, read.gutter_pt),
-        };
-        self.columns = ColumnSpec {
-            separator: read.separator,
-            ..settled
-        };
         self
     }
 }
