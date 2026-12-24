@@ -36,6 +36,7 @@
 //! | `SetTableProperties` | the same widths in percent | `0 ..= 600` |
 //! | `SetTableProperties` | `patch.cell_margins`, `patch.cells.margins` (issue #919) | `0 ..= 1584` each |
 //! | `ModifyStyle` | `properties.paragraph` | as `SetParagraphProperties.patch` (issue #1348) |
+//! | `ModifyStyle` | `properties.tab_stops` | as `SetTabStops.stops` (issue #1375) |
 //! | `ModifyStyle` | `properties.para_props.{indent_start_pt, indent_end_pt, first_line_pt, line_spacing_multiplier, space_before_pt, space_after_pt}` | as the direct commands |
 //!
 //! (1584 pt = 22 in, Word's largest margin / indent / spacing / tab
@@ -146,12 +147,16 @@ fn tab(field: &str, value: f32) -> Option<Refused> {
 }
 
 /// Issue #503 (residue): Word holds at most 64 tab stops per paragraph.
-fn tab_count(field: &str, len: usize) -> Option<Refused> {
-    (len > MAX_TAB_STOPS).then(|| Refused {
-        field: field.to_string(),
-        value: len as f32,
-        range: format!("at most {MAX_TAB_STOPS} tab stops per paragraph, Word's limit"),
-    })
+fn tab_list(field: &str, stops: &[bridge::BridgeTabStop]) -> Option<Refused> {
+    if stops.len() > MAX_TAB_STOPS {
+        return Some(Refused {
+            field: format!("{field} (tab stop count)"),
+            value: stops.len() as f32,
+            range: format!("at most {MAX_TAB_STOPS} tab stops per paragraph, Word's limit"),
+        });
+    }
+    let mut all = stops.iter().enumerate();
+    all.find_map(|(i, s)| tab(&format!("{field}[{i}].position_pt"), s.position_pt))
 }
 
 fn multiple(field: &str, value: f32) -> Option<Refused> {
@@ -384,16 +389,13 @@ fn first_refused(cmd: &Command) -> Option<Refused> {
             paragraph_gap("before_pt", *before_pt).or_else(|| paragraph_gap("after_pt", *after_pt))
         }
         Command::SetParagraphProperties { patch, .. } => paragraph_values(&patch.set),
-        Command::SetTabStops { stops, .. } => tab_count("stops (tab stop count)", stops.len())
-            .or_else(|| {
-                stops
-                    .iter()
-                    .enumerate()
-                    .find_map(|(i, s)| tab(&format!("stops[{i}].position_pt"), s.position_pt))
-            }),
+        Command::SetTabStops { stops, .. } => tab_list("stops", stops),
         Command::ModifyStyle { properties, .. } => {
             let settings = || paragraph_values(&properties.paragraph.as_ref()?.set);
-            (properties.para_props.as_ref().and_then(para_patch)).or_else(settings)
+            let stops = || tab_list("properties.tab_stops", properties.tab_stops.as_ref()?);
+            (properties.para_props.as_ref().and_then(para_patch))
+                .or_else(settings)
+                .or_else(stops)
         }
         Command::SetLineNumbering { numbering, .. } => numbering.as_ref().and_then(line_numbering),
         Command::SetDropCap { drop_cap: cap, .. } => drop_cap(cap),

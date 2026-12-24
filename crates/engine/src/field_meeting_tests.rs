@@ -316,7 +316,7 @@ fn a_list_goes_in_behind_the_end_of_another() {
     };
     let put = |doc: &DocumentTree, pos| {
         let (doc, first) = doc.insert_toc_at(&pos, &switches)?;
-        Some((shown(&doc), first))
+        Some((shown(&doc), first.top_block_index()))
     };
     let list = |lines: &[&str], first| Some((lines.iter().map(|l| l.to_string()).collect(), first));
     assert_eq!(put(&doc(""), at(1, 0)), list(&["⟨One\t1", "⟩", "⟨⟩"], 2));

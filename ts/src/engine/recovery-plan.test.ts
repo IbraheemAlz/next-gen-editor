@@ -6,8 +6,10 @@ import {
     recoveryRank,
     recoveryRankCeiling,
     type RecoverAttempt,
+    type TailRows,
 } from './recovery-plan';
-import type { RecoveryCandidate } from './event-log';
+import type { LoggedCommand, RecoveryCandidate } from './event-log';
+import type { Command } from './types';
 
 const snap = (seq: number, extra: Partial<RecoveryCandidate> = {}): RecoveryCandidate => ({
     seq,
@@ -53,6 +55,13 @@ describe('recoveryRank (#268)', () => {
         expect(recoveryRank(snap(1, { tailComplete: false }), evt)).toBe(2);
     });
 
+    it('ranks a base with rows missing behind it 3.25, whatever it did with the others', () => {
+        expect(recoveryRank(snap(5), restored(), 1)).toBe(3.25);
+        expect(recoveryRank(logBase(), restored({ layout_dependent_commands: 1 }), 2)).toBe(3.25);
+        expect(recoveryRank(snap(5), restored({ package_lost: true }), 1)).toBe(3);
+        expect(recoveryRank(snap(1, { tailComplete: false }), restored(), 0)).toBe(2);
+    });
+
     it('ranks a snapshot that did not restore, or a non-RECOVERED reply, -1', () => {
         expect(recoveryRank(snap(5), restored({ snapshot_restored: false }))).toBe(-1);
         expect(recoveryRank(snap(5), { type: 'ERROR' })).toBe(-1);
@@ -81,6 +90,12 @@ describe('recoveryRankCeiling (#268)', () => {
         expect(recoveryRankCeiling(logBase())).toBe(4);
         expect(recoveryRankCeiling(logBase({ tailComplete: false }))).toBe(0);
     });
+
+    it('so is what a row never written would have done (#1427)', () => {
+        expect(recoveryRankCeiling(snap(5), 1)).toBe(3.25);
+        expect(recoveryRankCeiling(logBase(), 1)).toBe(3.25);
+        expect(recoveryRankCeiling(snap(5, { partsMissing: true }), 1)).toBe(3);
+    });
 });
 
 describe('pickRecoveryBase (#241 / #268)', () => {
@@ -106,15 +121,39 @@ describe('pickRecoveryBase (#241 / #268)', () => {
         expect(choice.snapshotFallbacks).toBe(0);
     });
 
+    /** Rows `from`..=`to`, each of them typing but the last, an Undo. */
+    const rows = (from: number, to: number, without: number[] = []): LoggedCommand[] =>
+        Array.from({ length: to - from + 1 }, (_, i) => from + i)
+            .filter((seq) => !without.includes(seq))
+            .map((seq) => ({
+                seq,
+                cmd: (seq === to
+                    ? { type: 'UNDO' }
+                    : { type: 'INSERT_TEXT', text: 'x' }) as Command,
+            }));
+
     it('takes an older base that can do the Undo again the newest cannot (#1427)', async () => {
         const behind = restored({ layout_dependent_commands: 1 });
         const choice = await pickRecoveryBase(
             [snap(30), snap(20), logBase()],
             script({ 30: behind, 20: restored() }),
+            undefined,
+            { commands: rows(1, 31) },
         );
         expect(choice.base.seq).toBe(20);
         expect(choice.attempted).toEqual([30, 20]);
         expect(choice.snapshotFallbacks).toBe(0);
+    });
+
+    it('and the Redo that leads beyond the steps the newest holds (#1428)', async () => {
+        const redo = { seq: 31, cmd: { type: 'REDO' } as Command };
+        const choice = await pickRecoveryBase(
+            [snap(30), snap(20), logBase()],
+            script({ 30: restored({ layout_dependent_commands: 1 }), 20: restored() }),
+            undefined,
+            { commands: [...rows(1, 30), redo] },
+        );
+        expect(choice.attempted).toEqual([30, 20]);
     });
 
     it('stays with the newest base when no older one does better (#1427)', async () => {
@@ -122,9 +161,105 @@ describe('pickRecoveryBase (#241 / #268)', () => {
         const choice = await pickRecoveryBase(
             [snap(30), snap(20), logBase()],
             script({ 30: behind, 20: behind, 0: behind }),
+            undefined,
+            { commands: rows(1, 31) },
         );
         expect(choice.base.seq).toBe(30);
         expect(choice.attempted).toEqual([30, 20, 0, 30]);
+    });
+
+    it('takes the one that did more again, where none did everything (#1427)', async () => {
+        /* Behind @30 a click that only the page had, and the Undo. */
+        const choice = await pickRecoveryBase(
+            [snap(30), snap(20), logBase()],
+            script({
+                30: restored({ layout_dependent_commands: 2 }),
+                20: restored({ layout_dependent_commands: 1 }),
+                0: restored({ layout_dependent_commands: 1 }),
+            }),
+            undefined,
+            { commands: rows(1, 32) },
+        );
+        expect(choice.base.seq).toBe(20);
+        expect(choice.attempted).toEqual([30, 20, 0, 20]);
+    });
+
+    it('goes for an Undo no further back than the engine that died could (#1427)', async () => {
+        const behind = (left: number) => restored({ layout_dependent_commands: left });
+        /* It had come back from @20 itself, so its last Ctrl+Z took back nothing. */
+        const log: TailRows = { commands: rows(1, 41), recoveredFrom: 20 };
+        const same = await pickRecoveryBase(
+            [snap(20), snap(10), logBase()],
+            script({ 20: behind(1) }),
+            undefined,
+            log,
+        );
+        expect(same.attempted).toEqual([20]);
+        /* A later snapshot holds less to undo than @20 gives. */
+        const later = await pickRecoveryBase(
+            [snap(40), snap(20), snap(10), logBase()],
+            script({ 40: behind(3), 20: behind(1) }),
+            undefined,
+            log,
+        );
+        expect(later.base.seq).toBe(20);
+        expect(later.attempted).toEqual([40, 20]);
+        /* But any base is better than none. */
+        const unreadable = await pickRecoveryBase(
+            [snap(20), snap(10), logBase()],
+            script({ 20: { type: 'ERROR' }, 10: restored() }),
+            undefined,
+            log,
+        );
+        expect(unreadable.base.seq).toBe(10);
+    });
+
+    it('tries no older base for a row that comes out the same from each of them', async () => {
+        const click = { type: 'PLACE_CARET_AT_POINT', page: 0, at: { x: 1, y: 2 } } as Command;
+        /* The Undo @28 is in the snapshot. */
+        const commands = [...rows(1, 28), ...[29, 30, 31].map((seq) => ({ seq, cmd: click }))];
+        const choice = await pickRecoveryBase(
+            [snap(30), snap(20), logBase()],
+            script({ 30: restored({ layout_dependent_commands: 1 }) }),
+            undefined,
+            { commands },
+        );
+        expect(choice.attempted).toEqual([30]);
+    });
+
+    it('does not leave the newest base for one whose rows were never all written (#1427)', async () => {
+        const behind = restored({ layout_dependent_commands: 1 });
+        /* Row 25, a paste too large for the store, is in the snapshot @30. */
+        const commands = rows(1, 31, [25]);
+        const logs: TailRows[] = [{ commands }, { commands, journalGapSeqs: [25] }];
+        for (const log of logs) {
+            const choice = await pickRecoveryBase(
+                [snap(30), snap(20), logBase()],
+                script({ 30: behind }),
+                undefined,
+                log,
+            );
+            expect(choice.base.seq).toBe(30);
+            expect(choice.attempted).toEqual([30]);
+        }
+    });
+
+    it('takes such a base all the same where the newest does not restore or lost its package', async () => {
+        const lacking = { commands: rows(1, 31, [25]) };
+        const unreadable = await pickRecoveryBase(
+            [snap(30), snap(20), logBase()],
+            script({ 30: { type: 'ERROR' }, 20: restored() }),
+            undefined,
+            lacking,
+        );
+        expect(unreadable.attempted).toEqual([30, 20]);
+        const bare = await pickRecoveryBase(
+            [snap(30), snap(20), logBase()],
+            script({ 30: restored({ package_lost: true }), 20: restored() }),
+            undefined,
+            lacking,
+        );
+        expect(bare.base.seq).toBe(20);
     });
 
     it('falls back to an older snapshot when the newest does not restore', async () => {

@@ -42,7 +42,7 @@ fn with_toc(doc: &DocumentTree, code: &str) -> DocumentTree {
         .insert_toc_at(&top, &TocSwitches::default())
         .expect("a place for it");
     let doc = doc
-        .set_field_instruction(LogicalPos::new(BlockPath::top(first), 0), code)
+        .set_field_instruction(LogicalPos::new(first, 0), code)
         .expect("its code");
     let pages = |at: TocPlace| Some((at.paragraph + 1).to_string());
     let (doc, _) = doc.regenerate_tocs(&pages);

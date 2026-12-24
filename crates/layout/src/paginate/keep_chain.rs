@@ -128,7 +128,7 @@ impl Paginator<'_> {
         let rows = copies.iter().chain(&t.rows[from..]);
         let high = rows.fold(0.0, |h, r| h + r.size.height);
         let below = self.cur_y - (t.origin.y + t.size.height);
-        (high + below.max(0.0) + least <= self.geometry.content_height()).then_some(from)
+        (high + below.max(0.0) + least <= self.next_column_height()).then_some(from)
     }
 
     /// Whether a break in front of row `cut` of the `group`, which merged cells

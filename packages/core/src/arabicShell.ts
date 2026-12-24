@@ -85,6 +85,7 @@ export const SHELL_ARABIC: Readonly<Record<string, string | ArabicPlural>> = {
     'Next cell of the table': 'الخلية التالية في الجدول',
     'Previous cell of the table': 'الخلية السابقة في الجدول',
     'Split the table above this row': 'تقسيم الجدول فوق هذا الصف',
+    'Select the one beside the caret': 'تحديد الصورة المجاورة للمؤشر',
     'Move it, when text flows around it': 'نقلها، إذا كان النص يلتف حولها',
     'Move it by one pixel': 'نقلها بمقدار بكسل واحد',
     'Next and previous picture': 'الصورة التالية والسابقة',

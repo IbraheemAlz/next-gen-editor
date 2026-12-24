@@ -205,6 +205,9 @@ mod shape_layout;
 mod shape_look_commands;
 /// Issues #212 / #1150 — the pictures and the package beside a snapshot.
 mod snapshot_apart;
+/// Issues #1427 / #1428 — the steps of a session that the base of its replay
+/// does not hold.
+mod steps_outside;
 /// Issue #138 — text around the objects of a header, a cell and a text box.
 mod story_wrap;
 mod text_box_fit;
@@ -268,6 +271,7 @@ mod style_report;
 #[cfg(test)]
 mod style_report_tests;
 mod style_tables;
+mod tab_wire;
 mod table_cache;
 /// Issue #864 — table styles, Table Properties, distribute, AutoFit, sort.
 mod table_commands;
@@ -291,6 +295,9 @@ mod turned_lines;
 mod typed_links;
 /// Issue #774 — a typing / deleting burst is ONE undo step.
 mod undo_burst;
+/// Issue #1262 — a style of Word's changed before anything is in it.
+#[cfg(test)]
+mod unused_style_tests;
 mod vertical_walk;
 mod visual_walk;
 use undo_burst::OpenBurst;
@@ -427,15 +434,19 @@ fn compose_paint_scale(base_scale: f32, zoom: f32) -> f32 {
 /// Bound on the undo stack (`UndoStack::new(_, UNDO_CAP)`).
 const UNDO_CAP: usize = 100;
 
-/// Issue #85 — most undo-stack entries a crash-recovery snapshot carries
-/// (the current document + up to eight undo steps).
-const SNAPSHOT_UNDO_MAX_ENTRIES: usize = 9;
+/// Issue #85 — most steps behind the current document that a crash-recovery
+/// snapshot carries.
+const SNAPSHOT_UNDO_MAX_STEPS: usize = 8;
 
-/// Issue #85 — block-serialization budget for the undo window: the number
-/// of history entries × the document's block count stays under this, so
+/// Issue #85 — block-serialization budget for the undo window: what the
+/// current document and those behind it weigh together stays under this, so
 /// a one-page document persists the full window while a 50-page document
-/// (≈ 1000 blocks) persists the current tree plus one undo step. The blocks
-/// in the cells of a table count (#1071): nine entries of a table of 15,000
+/// (≈ 1000 blocks) persists the current tree plus one undo step. What Redo
+/// brings back has as much again (issue #1428): a page keeps all of it, a long
+/// document a step or two, where a run of Ctrl+Z once left up to a hundred
+/// whole documents to write. Each document counts with its own size: a large
+/// paste that was taken back is in those in front, not in the current one. The
+/// blocks in the cells of a table count (#1071): nine entries of a table of 15,000
 /// cells were 228 MB, more than the browser's store takes. Keeps a
 /// snapshot's cost proportional to ONE document serialization for large
 /// files (the 50-page fixture encodes in ≈ 2.3 ms native / one order of
@@ -523,8 +534,8 @@ struct RestoreReport {
     /// restore clamped (`DocumentTree::repair_bounds` on the current
     /// document, the sticky and the copied format and the layout config).
     bounds_repaired: u32,
-    /// Issue #1427 — [`EngineSnapshotV1::history_cut`].
-    history_cut: bool,
+    /// Issues #1427 / #1428 — whether steps are missing, and on which side.
+    outside: steps_outside::StepsOutside,
 }
 
 /// Issue #85 — everything a recovered engine needs besides its rendering
@@ -546,10 +557,14 @@ struct EngineSnapshotV1 {
     doc_history: Vec<DocumentTree>,
     undo_cursor: u32,
     /// Issue #1427 — the session had older steps than the window holds: a
-    /// replayed Undo that finds nothing to take back took one of them back
-    /// live. Absent when the window holds them all (and in older snapshots).
+    /// replayed Undo may lead to a document that is not here
+    /// ([`steps_outside::StepsOutside`]). Absent when the window holds them all
+    /// (and in older snapshots).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     history_cut: bool,
+    /// Issue #1428 — the same for the steps Redo brings back.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    redo_cut: bool,
     selection: Option<SelectionState>,
     stashed_body_selection: Option<SelectionState>,
     active_story: StoryTarget,
@@ -613,7 +628,9 @@ struct EngineSnapshotV1 {
     /// recorded), with the typing burst the CURRENT step still collects:
     /// a recovered session undoes to the same carets and continues a burst
     /// exactly as the live one would have (a replayed keystroke amends the
-    /// restored step instead of pushing one). Empty when no entry has
+    /// restored step instead of pushing one; behind a cut history that holds
+    /// this step alone it pushes the rest of it, which
+    /// [`UndoStack::undoes_less`] knows, #1427). Empty when no entry has
     /// carets (and in pre-#774 snapshots), so those bytes are unchanged.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     undo_carets: Vec<Option<UndoCarets>>,
@@ -633,8 +650,8 @@ struct EngineSnapshotV1 {
     /// where the live one did. Absent when there is none.
     #[serde(skip_serializing_if = "Option::is_none")]
     caret_in_result: Option<caret_in_result::CaretInResult>,
-    /// Issue #127 — what the file says of itself ([`file_says`]). Absent when
-    /// it says nothing, or the package does.
+    /// Issue #127 — what the file says of itself ([`file_says`]). Absent while
+    /// an opened file and the history say it all.
     #[serde(skip_serializing_if = "Option::is_none")]
     file_says: Option<file_says::FileSays>,
     /// Issue #1150 — the pictures the documents name and the larger parts of
@@ -1032,40 +1049,49 @@ fn toc_switches_from_bridge(s: &bridge::TocSwitches) -> engine::TocSwitches {
     }
 }
 
-/// Issue #81 — carry a top-level body position across a TOC
-/// regeneration (`old` → `new` differ only inside TOC regions, region
-/// for region): a position behind a region stays on its text, one inside
-/// a region's result lands on the start of the new result. Issue #696 —
-/// what stands behind the field `end` in its paragraph is no result; a
-/// second region may begin there (issue #1171).
+/// Issue #81 — carry a position across a TOC regeneration (`old` → `new`
+/// differ only inside TOC regions, region for region): a position behind a
+/// region stays on its text, one inside a region's result lands on the start
+/// of the new result. Issue #696 — what stands behind the field `end` in its
+/// paragraph is no result; a second region may begin there (issue #1171).
+/// Issue #1147 — a region moves what stands behind it in its own list of
+/// blocks, the body's or a table cell's.
 fn shift_pos_across_tocs(
     old: &DocumentTree,
     new: &DocumentTree,
     pos: BridgeLogicalPos,
 ) -> BridgeLogicalPos {
-    let Some(bridge::PathStep::Block { idx: b }) = pos.path.steps.first().cloned() else {
-        return pos;
-    };
     let (ro, rn) = (old.toc_regions(), new.toc_regions());
     if ro.len() != rn.len() {
         return pos;
     }
-    let mut moved = pos.clone();
+    let was = to_engine_pos(pos.clone());
+    let mut moved = pos;
     for (o, n) in ro.iter().zip(&rn) {
-        if o.holds(b, pos.offset) {
-            return BridgeLogicalPos {
-                path: BridgeBlockPath::top(n.first),
-                offset: n.begin,
-            };
+        let depth = o.home.len();
+        let Some((home, [engine::PathStep::Block(b), inner @ ..])) =
+            was.path.steps.split_at_checked(depth)
+        else {
+            continue;
+        };
+        if home != o.home {
+            continue;
         }
-        if (b, pos.offset) < (o.last, o.tail_end) {
-            break;
+        /* What stands in a table is behind the region or in front of it. */
+        let offset = if inner.is_empty() { was.offset } else { 0 };
+        if o.holds(*b, offset) {
+            moved.path.steps[depth] = bridge::PathStep::Block { idx: n.first };
+            moved.offset = n.begin;
+            return moved;
         }
-        moved.path.steps[0] = bridge::PathStep::Block {
+        if (*b, offset) < (o.last, o.tail_end) {
+            continue;
+        }
+        moved.path.steps[depth] = bridge::PathStep::Block {
             idx: b - o.last + n.last,
         };
-        if b == o.last {
-            moved.offset = pos.offset - o.tail_end + n.tail_end;
+        if *b == o.last {
+            moved.offset = offset - o.tail_end + n.tail_end;
         }
     }
     moved
@@ -2374,9 +2400,12 @@ impl Engine {
 
     /// Issue #1418 — a word is being composed (an input method has it open).
     /// No snapshot holds it, so the worker takes none meanwhile: behind one the
-    /// end of the composition finds nothing to commit, and the word is gone.
+    /// end of the composition finds nothing to commit, and the word is gone. Nor
+    /// does one hold that a change of the story committed it already
+    /// (`composition_flushed`): behind that one the browser's own end of it
+    /// would commit it once more, in the other story.
     pub fn composing(&self) -> bool {
-        self.composition.is_some()
+        self.composition.is_some() || self.composition_flushed
     }
 
     /// Issue #47 — moves whenever the page shows another text: with every
@@ -7079,11 +7108,12 @@ impl<'t> TablePlan<'t> {
         content height (nothing clipped away to zero). What of the row's
         borders either counts is `TableRooms::beside_height`'s. */
         let mut exact_height = false;
+        let mut at_least = 0.0;
         if let Some(rh) = props.height {
             match rh {
                 engine::RowHeight::AtLeast { twips } => {
-                    let floor = rooms.beside_height(ri, false) + twips_to_layout_px(twips, scale);
-                    row_height = row_height.max(floor);
+                    at_least = twips_to_layout_px(twips, scale);
+                    row_height = row_height.max(rooms.beside_height(ri, false) + at_least);
                 }
                 engine::RowHeight::Exact { twips } if twips > 0 => {
                     row_height = rooms.beside_height(ri, true) + twips_to_layout_px(twips, scale);
@@ -7112,6 +7142,8 @@ impl<'t> TablePlan<'t> {
             first_shown: false,
             first_paragraph: 0,
             exact_height,
+            at_least,
+            beside: rooms.beside_height(ri, exact_height),
             border_above: rooms.above(ri),
             border_below: rooms.below(ri),
             border_opening,
@@ -11062,18 +11094,18 @@ fn push_run(
     text_end: &mut u32,
     text: &str,
     (s, e): (u32, u32),
-    style: &SpanStyle,
+    (style, theme): (&SpanStyle, Option<&engine::DocumentTheme>),
     facts: &a11y_review::RunFacts,
 ) {
     if s >= e {
         return;
     }
+    let piece = &text[s as usize..e as usize];
     let run = A11yRun {
         /* Issue #730 — a run in a symbol font reads as the characters
         its codes stand for (U+F0B7 in Symbol: `•`); the stored text
         is untouched. */
-        text: engine::run_content::displayed_run_text(Some(style), &text[s as usize..e as usize])
-            .into_owned(),
+        text: engine::run_content::displayed_run_text(Some(style), piece).into_owned(),
         bold: style.bold.unwrap_or(false),
         italic: style.italic.unwrap_or(false),
         underline: style
@@ -11085,9 +11117,12 @@ fn push_run(
         link: facts.link.clone(),
         change: facts.change.clone(),
         comments: facts.comments.clone(),
+        languages: text_language::beyond_letters(style, theme, piece),
     };
     let reads_like = |r: &A11yRun| {
-        (r.bold, r.italic, r.underline) == (run.bold, run.italic, run.underline) && facts.of(r)
+        (r.bold, r.italic, r.underline) == (run.bold, run.italic, run.underline)
+            && facts.of(r)
+            && text_language::same_voice(&r.languages, &run.languages, piece)
     };
     match runs.last_mut() {
         Some(last) if *text_end == s && reads_like(last) => last.text.push_str(&run.text),
@@ -11115,7 +11150,8 @@ fn push_run(
 /// Heading 1. Without one, direct formatting.
 ///
 /// Issue #1323 — `comments` are the threads on the text; a run ends where they
-/// do, and where a tracked change does.
+/// do, and where a tracked change does. Issue #1362 — and where the language
+/// changes.
 fn a11y_runs(
     para: &engine::Paragraph,
     subs: &[A11ySentinelMark],
@@ -11127,6 +11163,7 @@ fn a11y_runs(
         (Some(s), Some(b)) => s.text_style(b, own),
         _ => own.cloned().unwrap_or_default(),
     };
+    let theme = sctx.and_then(|s| s.theme);
     let len = para.text.len() as u32;
     let mut runs: Vec<A11yRun> = Vec::new();
     let links = para.followed_links();
@@ -11152,9 +11189,10 @@ fn a11y_runs(
                     &mut text_end,
                     &para.text,
                     (cursor, m.at),
-                    style,
+                    (style, theme),
                     &facts,
                 );
+                let read = m.object.as_ref().and_then(|o| o.alt.as_ref());
                 runs.push(A11yRun {
                     text: m.text.clone(),
                     bold: style.bold.unwrap_or(false),
@@ -11168,6 +11206,7 @@ fn a11y_runs(
                     link: facts.link.clone(),
                     change: facts.change.clone(),
                     comments: facts.comments.clone(),
+                    languages: text_language::beyond_letters(style, theme, read.unwrap_or(&m.text)),
                 });
                 let stood_for = para.text[m.at as usize..].chars().next();
                 cursor = (m.at + stood_for.map_or(0, char::len_utf8) as u32).min(e);
@@ -11177,7 +11216,7 @@ fn a11y_runs(
                 &mut text_end,
                 &para.text,
                 (cursor, e),
-                style,
+                (style, theme),
                 &facts,
             );
         }
@@ -11861,9 +11900,9 @@ impl Engine {
     ///   away: the command exits to the body itself, at its commit point
     ///   (issue #341 — a refused load must leave the story open).
     /// - `BodyAndBands` — page setup: a header or footer is on a page of a
-    ///   section (issue #1113).
-    /// - `BodyOnly` — everything else (a new comment, breaks, notes, …) is
-    ///   rejected loudly.
+    ///   section (issue #1113). A page and a column break (issue #1302).
+    /// - `BodyOnly` — everything else (a new comment, a section break, notes,
+    ///   …) is rejected loudly.
     ///   The UI disables these controls in story mode (Honest UX); this
     ///   is the engine-side backstop, never the primary affordance.
     ///
@@ -12538,9 +12577,9 @@ impl Engine {
                 /* Issue #53 — `None` resolves to the engine's LIVE
                 caret, which the serialized queue guarantees reflects
                 any `PlaceCaretAtPoint`/`SetSelection` posted before
-                this insert. An explicit `at` stays honoured for the
-                harness / API callers, and `None` with no selection at
-                all keeps the Phase-1 contract (append at end of
+                this insert. An explicit `at` says where only while
+                there is no selection (`put_over_selection`), and `None`
+                without one keeps the Phase-1 contract (append at end of
                 document, emits TextInserted). */
                 match self.resolve_interactive_insert_at(at) {
                     Some(p) => self.do_insert_text_interactive(p, text),
@@ -12732,6 +12771,7 @@ impl Engine {
                 image,
                 fit,
                 more,
+                pasted: _,
             } => {
                 let images = std::iter::once(image).chain(more).collect();
                 self.at_caret(at, |e, at| e.do_insert_images(at, images, fit))
@@ -14239,13 +14279,16 @@ impl Engine {
         renderer_downgrade: Option<bridge::RendererDowngrade>,
         package: Option<Vec<u8>>,
     ) -> Event {
+        use steps_outside::{Step, StepsOutside};
         self.reset_session_state();
         /* Issue #268 — whether the restored base lost its source package. */
         let mut base_package_lost = false;
         /* Issue #503 - values the restore clamped into Word's bounds. */
         let mut bounds_repaired = 0u32;
-        /* Issue #1427 — whether the session had steps in front of the base's. */
-        let mut history_cut = false;
+        /* Issues #1427 / #1428 — the steps of the session the base lacks, and
+        the one it was `left` from. */
+        let mut outside = StepsOutside::default();
+        let mut left: Option<u64> = None;
         let snapshot_restored = if snapshot.is_empty() {
             false
         } else {
@@ -14253,7 +14296,7 @@ impl Engine {
                 Ok((_, report)) => {
                     base_package_lost = report.package_lost;
                     bounds_repaired = report.bounds_repaired;
-                    history_cut = report.history_cut;
+                    outside = report.outside;
                     true
                 }
                 Err(e) => {
@@ -14297,17 +14340,28 @@ impl Engine {
             /* Replayed events are not observable: the shell rebuilds its
             mirrors (selection, a11y tree, paint dims) after recovery. */
             let meta = cmd.meta();
+            /* Issues #1427 / #1428 — a step to a document the base does not
+            hold: there is nothing to apply. */
+            let (undoes, redoes) = (!self.undo.undoes_less(), self.undo.can_redo());
+            let step = outside.step(&cmd, undoes, redoes);
+            match step {
+                Step::Inside => {}
+                /* This one takes back what there is of it, and notes where the
+                user is (#1259). */
+                Step::Out => left = self.undo.current_step(),
+                Step::Outside => continue,
+                Step::Back => {
+                    self.come_back_to(left);
+                    continue;
+                }
+            }
+            let is_step = matches!(cmd, Command::Undo | Command::Redo);
+            let step_before = self.undo.current_step();
             /* Issue #906 — a replayed layout config keeps the user zoom of
             the one it replaces, which the replay holds stashed. */
             let keeps_zoom = matches!(cmd, Command::SetLayoutConfig { .. });
             let state_before = self.replay_state_key();
             let audit_before = self.layout_audit.counts();
-            /* Issue #1427 — this Undo took a step back live that the base
-            does not hold: here it takes nothing back. */
-            let behind_history = history_cut
-                && !tail_replaced_document
-                && matches!(cmd, Command::Undo)
-                && !self.undo.can_undo();
             let reply = Box::pin(self.apply(cmd)).await;
             let audit = self.layout_audit.counts();
             /* Issue #503 - the replay goes through the same guards as a
@@ -14320,18 +14374,16 @@ impl Engine {
             have is counted apart: the shell reports the recovery as
             degraded. Issue #712 - a refused command is not "applied". */
             let changed = state_before != self.replay_state_key();
-            let outcome = if behind_history {
-                replay_journal::ReplayOutcome::LayoutDependent
-            } else {
-                replay_journal::classify_replay(
-                    meta,
-                    &reply,
-                    audit.effect - audit_before.effect,
-                    audit.display - audit_before.display,
-                    changed,
-                )
-            };
+            let outcome = replay_journal::classify_replay(
+                meta,
+                &reply,
+                audit.effect - audit_before.effect,
+                audit.display - audit_before.display,
+                changed,
+            );
             match outcome {
+                /* `outside` counts it. */
+                _ if step == Step::Out => {}
                 replay_journal::ReplayOutcome::Applied => applied_commands += 1,
                 replay_journal::ReplayOutcome::Refused => refused_commands += 1,
                 replay_journal::ReplayOutcome::LayoutDependent => layout_dependent_commands += 1,
@@ -14339,6 +14391,9 @@ impl Engine {
             }
             if meta.new_document && (outcome == replay_journal::ReplayOutcome::Applied || changed) {
                 tail_replaced_document = true;
+                outside.begin_anew();
+            } else if !is_step && self.undo.current_step() != step_before {
+                outside.wrote();
             }
             /* A replayed `RenderPage` re-seeds the config; keep it stashed
             so the next replayed edit does not paint without fonts. */
@@ -14350,6 +14405,9 @@ impl Engine {
             }
         }
         self.replaying = false;
+        let (returned, lost) = outside.end();
+        applied_commands += returned;
+        layout_dependent_commands += lost;
         if let Some(cfg) = stashed_cfg.as_mut() {
             if let Some(base) = pending_base_scale {
                 cfg.base_scale = base.clamp(0.5, 8.0);
@@ -14427,13 +14485,24 @@ impl Engine {
         }
     }
 
-    /// Issue #85 — undo entries (current document included) the snapshot
-    /// carries for the current document size; see
-    /// [`SNAPSHOT_UNDO_BLOCK_BUDGET`].
-    fn snapshot_undo_entries(&self) -> usize {
-        let doc = self.undo.current();
-        let blocks = doc.blocks_at_every_depth(SNAPSHOT_UNDO_BLOCK_BUDGET);
-        (SNAPSHOT_UNDO_BLOCK_BUDGET / blocks.max(1)).clamp(1, SNAPSHOT_UNDO_MAX_ENTRIES)
+    /// Issue #85 — how many steps behind the current document and in front of
+    /// it the snapshot carries; see [`SNAPSHOT_UNDO_BLOCK_BUDGET`].
+    fn snapshot_undo_window(&self) -> (usize, usize) {
+        fn fitting<'a>(docs: impl Iterator<Item = &'a DocumentTree>, mut room: usize) -> usize {
+            docs.take_while(|doc| {
+                let size = doc.written_size(room + 1);
+                let fits = size <= room;
+                room = room.saturating_sub(size);
+                fits
+            })
+            .count()
+        }
+        let budget = SNAPSHOT_UNDO_BLOCK_BUDGET;
+        let left = budget - self.undo.stored().written_size(budget);
+        (
+            fitting(self.undo.behind().take(SNAPSHOT_UNDO_MAX_STEPS), left),
+            fitting(self.undo.ahead(), budget),
+        )
     }
 
     /// Issue #85 — assemble the session state the snapshot persists.
@@ -14446,10 +14515,9 @@ impl Engine {
     /// The session, its documents whole and without the source package of the
     /// current one (issue #134: it rides once, `snapshot_apart.rs` says where).
     fn capture_session(&self) -> EngineSnapshotV1 {
-        let window = self.snapshot_undo_entries();
-        let (mut doc_history, undo_cursor) = self.undo.history_window(window);
-        let history_cut = self.undo.depth() as usize > doc_history.len();
-        let undo_carets = self.window_undo_carets(window);
+        let (behind, ahead) = self.snapshot_undo_window();
+        let (mut doc_history, undo_cursor) = self.undo.history_window(behind, ahead);
+        let undo_carets = self.window_undo_carets(behind, ahead);
         let current = doc_history.get(undo_cursor);
         if let Some(pkg) = current.and_then(|d| d.source_package.clone()) {
             for d in &mut doc_history {
@@ -14477,7 +14545,8 @@ impl Engine {
             source_package: None,
             doc_history,
             undo_cursor: undo_cursor as u32,
-            history_cut,
+            history_cut: self.undo.behind().count() > behind,
+            redo_cut: self.undo.ahead().count() > ahead,
             selection: self.selection.clone(),
             stashed_body_selection: self.stashed_body_selection.clone(),
             active_story: self.active_story.clone(),
@@ -14498,23 +14567,20 @@ impl Engine {
             shows_hidden_text: self.format_marks.shows_hidden_text(),
             file_has_password: self.file_password != file_password::FilePassword::None,
             caret_in_result: self.caret_in_result().cloned(),
-            file_says: self.file_says.captured(
-                self.mutation_seq,
-                self.undo.current().source_package.is_some(),
-            ),
+            file_says: self.file_says.captured(self.mutation_seq, undo_cursor > 0),
             parts: Default::default(),
         }
     }
 
     /// Issue #774 — [`EngineSnapshotV1::undo_carets`] for an undo window
-    /// of `window` entries: each entry's recorded carets, the burst kept
-    /// only on the current step and only while it is live.
-    fn window_undo_carets(&self, window: usize) -> Vec<Option<UndoCarets>> {
+    /// of `behind` and `ahead` steps: each entry's recorded carets, the burst
+    /// kept only on the current step and only while it is live.
+    fn window_undo_carets(&self, behind: usize, ahead: usize) -> Vec<Option<UndoCarets>> {
         let current = self.undo.current_step();
         let revision = self.undo.revision();
         let carets: Vec<Option<UndoCarets>> = self
             .undo
-            .history_window_steps(window)
+            .history_window_steps(behind, ahead)
             .into_iter()
             .map(|id| {
                 let mut entry = self.undo_carets.get(&id?)?.clone();
@@ -14733,7 +14799,7 @@ impl Engine {
         RestoreReport {
             package_lost,
             bounds_repaired,
-            history_cut: s.history_cut,
+            outside: steps_outside::StepsOutside::new(s.history_cut, s.redo_cut),
         }
     }
 
@@ -18641,10 +18707,7 @@ impl Engine {
     fn go_to_selection(&mut self, range: BridgeLogicalRange, caret: BridgeLogicalPos) -> Event {
         let laid_out = self.lazy_layout.min_target_y;
         let reply = self.do_set_selection(range, caret);
-        match self.selection.as_ref().map(|s| s.caret.clone()) {
-            Some(caret) => self.arrived(&caret, laid_out, reply),
-            None => reply,
-        }
+        self.caret_arrived(laid_out, reply)
     }
 
     /// `Command::ExtendSelection` — keep the anchor, move the caret to `to`.
@@ -18659,8 +18722,9 @@ impl Engine {
         /* Issue #615 — from the anchor the user placed, not a row edge
         the selection snapped it to. */
         let anchor = self
-            .extension_ends()
-            .map_or_else(|| to.clone(), |(anchor, _)| anchor);
+            .object_anchor(&to)
+            .or_else(|| self.extension_ends().map(|(anchor, _)| anchor))
+            .unwrap_or_else(|| to.clone());
         /* Issues #77 / #570 — the moving end snaps out of a field AWAY
         from the anchor (and an anchor left inside a field the moving end
         is not in grows away from it), so every field the range reaches
@@ -18952,8 +19016,11 @@ impl Engine {
             && sel.anchor != sel.caret
         {
             let going_right = direction == MoveDirection::Right;
-            let forward = going_right != para_rtl;
             let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
+            let forward = match sel.kind {
+                SelectionKind::Object { .. } => self.leads_over(&start, &end, going_right),
+                _ => going_right != para_rtl,
+            };
             if let Some((to, affinity, hint)) = self.step_out_of_control(&start, &end, going_right)
             {
                 self.pending_format = None;
@@ -18984,6 +19051,7 @@ impl Engine {
             });
             return self.selection_changed();
         }
+        self.face_object(&mut sel, direction, extend);
         let mut new_affinity = self.caret_affinity;
         /* Epic #555 (memo §1) — a logical move shows a wrap point at the
         start of the next line; End keeps the caret at the end of its
@@ -19662,27 +19730,7 @@ impl Engine {
             let Some(para) = d.paragraph_at_path(&engine_path) else {
                 return Vec::new();
             };
-            engine::tab_stops::shown(&para.props.tab_stops)
-                .map(|s| bridge::BridgeTabStop {
-                    position_pt: s.position_pt,
-                    kind: match s.kind {
-                        engine::TabKind::Left => bridge::BridgeTabKind::Left,
-                        engine::TabKind::Center => bridge::BridgeTabKind::Center,
-                        engine::TabKind::Right => bridge::BridgeTabKind::Right,
-                        engine::TabKind::Decimal => bridge::BridgeTabKind::Decimal,
-                        engine::TabKind::Clear => bridge::BridgeTabKind::Clear,
-                        engine::TabKind::Bar => bridge::BridgeTabKind::Bar,
-                    },
-                    leader: Some(match s.leader {
-                        engine::TabLeader::None => bridge::BridgeTabLeader::None,
-                        engine::TabLeader::Dot => bridge::BridgeTabLeader::Dot,
-                        engine::TabLeader::Hyphen => bridge::BridgeTabLeader::Hyphen,
-                        engine::TabLeader::Underscore => bridge::BridgeTabLeader::Underscore,
-                        engine::TabLeader::Heavy => bridge::BridgeTabLeader::Heavy,
-                        engine::TabLeader::MiddleDot => bridge::BridgeTabLeader::MiddleDot,
-                    }),
-                })
-                .collect()
+            tab_wire::shown(&para.props.tab_stops)
         })
     }
 
@@ -20352,7 +20400,9 @@ impl Engine {
             .or(speaks)
             .unwrap_or(engine::LangSlot::Latin);
         CaretStyle {
-            language: full.language(slot, doc.theme.as_deref().map(|t| &t.font_lang)),
+            language: full
+                .language(slot, doc.theme.as_deref().map(|t| &t.font_lang))
+                .to_owned(),
             full,
             direct,
             char_style,
@@ -20622,6 +20672,29 @@ impl Engine {
         self.selection_changed()
     }
 
+    /// `new` is what a deletion, or a text in the place of another one, made
+    /// of `doc`, the tree the selection is in (the body, or the open story's),
+    /// and `caret` where the caret goes.
+    /// Issue #1446 — in review mode all of it can be struck already: then
+    /// `new` is `doc` itself and the caret goes over it. It may go far: struck
+    /// text stays, and the page behind a long passage is not laid out yet.
+    fn commit_deletion(
+        &mut self,
+        doc: &DocumentTree,
+        new: DocumentTree,
+        caret: BridgeLogicalPos,
+    ) -> Event {
+        let laid_out = self.lazy_layout.min_target_y;
+        let reply = if new.blocks.ptr_eq(&doc.blocks) {
+            self.caret_goes_over(caret)
+        } else if self.story_active() {
+            self.commit_story_edit(&new, caret)
+        } else {
+            self.commit_edit(new, caret)
+        };
+        self.caret_arrived(laid_out, reply)
+    }
+
     /* ===========================================================
     Phase 3 (#39) — story mutation path. Each handler mirrors its
     body twin: mutate the synthetic story tree with the existing pure
@@ -20726,7 +20799,7 @@ impl Engine {
             Backspace removes them, and (#757) a table selected whole;
             issue #368 — recorded, in review mode, like the body's. */
             return match self.delete_selection_or_mark(&temp, &start, &end, forward) {
-                Ok((new_doc, caret)) => self.commit_story_edit(&new_doc, caret),
+                Ok((new_doc, caret)) => self.commit_deletion(&temp, new_doc, caret),
                 Err(e) => *e,
             };
         }
@@ -20756,7 +20829,7 @@ impl Engine {
             CollapsedDelete::SelectField(lo, hi) => self.select_for_field_delete(lo, hi, forward),
             CollapsedDelete::Range(del_start, del_end) => {
                 match self.delete_seen(&temp, &del_start, &del_end, !forward) {
-                    Ok((new_doc, caret)) => self.commit_story_edit(&new_doc, caret),
+                    Ok((new_doc, caret)) => self.commit_deletion(&temp, new_doc, caret),
                     Err(e) => *e,
                 }
             }
@@ -21988,22 +22061,22 @@ impl Engine {
     /// hitting the cap stamps the last observation and records a
     /// `PageRefCap` degradation note for the next paint. Without a
     /// layout (no fonts yet) entries carry no numbers. `only`: just the
-    /// TOC that starts in this block.
+    /// TOC that starts in this paragraph.
     fn regenerate_tocs_converged(
         &self,
         doc: &DocumentTree,
-        only: Option<u32>,
+        only: Option<&EngineBlockPath>,
     ) -> (DocumentTree, bool) {
         let pages = self.heading_pages(doc, only);
         doc.regenerate_tocs_at(only, &|at| pages.as_ref()?.get(&at).cloned())
     }
 
     /// The page of everything the tables of contents of `doc` list (`only`: the
-    /// one that starts in this block), once they are up to date.
+    /// one that starts in this paragraph), once they are up to date.
     pub(crate) fn heading_pages(
         &self,
         doc: &DocumentTree,
-        only: Option<u32>,
+        only: Option<&EngineBlockPath>,
     ) -> Option<references::TocPages> {
         if !doc.has_toc() {
             return None;
@@ -22047,8 +22120,7 @@ impl Engine {
             .unwrap_or_else(|| {
                 Event::error_kind(
                     bridge::ErrorKind::UnsupportedHere,
-                    "InsertToc: place the caret in a body paragraph outside tables and \
-                              other tables of contents",
+                    "InsertToc: place the caret in a paragraph outside other tables of contents",
                 )
             })
     }
@@ -22061,39 +22133,32 @@ impl Engine {
         sw: &engine::TocSwitches,
         said: &str,
     ) -> Option<Event> {
-        let (stub_doc, first) = self.undo.current().insert_toc_at(at, sw)?;
-        let (mut new_doc, _) = self.regenerate_tocs_converged(&stub_doc, Some(first));
+        let before = self.undo.current();
+        let (stub_doc, first) = before.insert_toc_at(at, sw)?;
+        let (mut new_doc, _) = self.regenerate_tocs_converged(&stub_doc, Some(&first));
         if self.tracking_changes {
-            let split = stub_doc.blocks.len() > self.undo.current().blocks.len() + 1;
+            let blocks = |doc| engine::parent_container_len(doc, &first).unwrap_or_default();
+            let split = blocks(&stub_doc) > blocks(before) + 1;
             let date = self.current_review_date();
             let review = engine::ReviewStamp {
                 author: &self.review_author,
                 date: &date,
             };
-            new_doc = new_doc.toc_recorded(first, split, review);
+            new_doc = new_doc.toc_recorded(&first, split, review);
         }
-        let after = new_doc
-            .toc_regions()
-            .into_iter()
-            .find(|r| r.first == first)
-            .map(|r| r.last + 1)
-            .unwrap_or(first + 1);
-        let caret = if (after as usize) < new_doc.blocks.len() {
-            BridgeLogicalPos {
-                path: BridgeBlockPath::top(after),
-                offset: 0,
-            }
-        } else {
-            let last = after.saturating_sub(1);
-            let len = new_doc
-                .paragraph_at_path(&EngineBlockPath::top(last))
-                .map(|p| p.text.len() as u32)
-                .unwrap_or(0);
-            BridgeLogicalPos {
-                path: BridgeBlockPath::top(last),
-                offset: len,
-            }
+        let last = match new_doc.toc_at(&first) {
+            Some(r) => r.path(r.last),
+            None => first,
         };
+        let behind = engine::bump_last_block_index(&last);
+        let caret = to_bridge_pos(match new_doc.block_at(&behind) {
+            Some(_) => EnginePos::new(behind, 0),
+            None => {
+                let p = new_doc.paragraph_at_path(&last);
+                let len = p.map_or(0, |p| p.text.len() as u32);
+                EnginePos::new(last, len)
+            }
+        });
         self.invalidate_layout_snapshot();
         self.announce(AnnouncementPriority::Polite, said);
         Some(self.commit_edit(new_doc, caret))
@@ -22549,7 +22614,7 @@ impl Engine {
         } else {
             base.insert_text(at.clone(), &text)
         };
-        let doc = self.undo.current();
+        let doc = self.undo.current().clone();
         let new_doc = doc.text_in_its_control(new_doc, (&from, &to), &at, text.len() as u32);
         let new_doc = restyle_replacement(new_doc, replaced, &start, text.len());
         /* Issue #512 audit: `start` came out of `resolve_edit_range`, i.e.
@@ -22558,7 +22623,7 @@ impl Engine {
             path: start.path,
             offset: start.offset + text.len() as u32,
         };
-        self.commit_edit(new_doc, caret)
+        self.commit_deletion(&doc, new_doc, caret)
     }
 
     /// Sprint 14 (#14) — when track-changes is on, mark the range as
@@ -22568,21 +22633,21 @@ impl Engine {
             Ok(r) => r,
             Err(e) => return *e,
         };
+        let doc = self.undo.current().clone();
         let (new_doc, caret) = if self.tracking_changes {
             /* Marker-only tracked delete keeps text; caret lands at
             the end of the marked range (where the reviewer's own
             removed insertions moved it) so further typing extends
             past. Issue #298 — across paragraphs too; a refused range
             answers an error. */
-            let doc = self.undo.current();
-            match self.tracked_delete_rows("DeleteRange", doc, &start, &end, RowDelete::Remove) {
+            match self.tracked_delete_rows("DeleteRange", &doc, &start, &end, RowDelete::Remove) {
                 Ok(t) => (t.doc, to_bridge_pos(t.end)),
                 Err(e) => return *e,
             }
         } else {
-            self.delete_range_in(self.undo.current(), &start, &end, RowDelete::Remove)
+            self.delete_range_in(&doc, &start, &end, RowDelete::Remove)
         };
-        self.commit_edit(new_doc, caret)
+        self.commit_deletion(&doc, new_doc, caret)
     }
 
     /// `Command::SplitParagraph` — break the paragraph at the caret (replacing
@@ -22761,9 +22826,9 @@ impl Engine {
             /* Issue #615 — Delete clears the whole rows a selection
             entered, Backspace (and Cut, which dispatches it) removes them;
             issue #757 — a table selected whole goes with Backspace. */
-            let doc = self.undo.current();
-            return match self.delete_selection_or_mark(doc, &start, &end, forward) {
-                Ok((new_doc, caret)) => self.commit_edit(new_doc, caret),
+            let doc = self.undo.current().clone();
+            return match self.delete_selection_or_mark(&doc, &start, &end, forward) {
+                Ok((new_doc, caret)) => self.commit_deletion(&doc, new_doc, caret),
                 Err(e) => *e,
             };
         }
@@ -22788,9 +22853,9 @@ impl Engine {
             /* Issue #570 — the first press next to a field selects it. */
             CollapsedDelete::SelectField(lo, hi) => self.select_for_field_delete(lo, hi, forward),
             CollapsedDelete::Range(del_start, del_end) => {
-                let doc = self.undo.current();
-                match self.delete_seen(doc, &del_start, &del_end, !forward) {
-                    Ok((new_doc, caret)) => self.commit_edit(new_doc, caret),
+                let doc = self.undo.current().clone();
+                match self.delete_seen(&doc, &del_start, &del_end, !forward) {
+                    Ok((new_doc, caret)) => self.commit_deletion(&doc, new_doc, caret),
                     Err(e) => *e,
                 }
             }
@@ -24504,30 +24569,9 @@ impl Engine {
         range: BridgeLogicalRange,
         stops: Vec<bridge::BridgeTabStop>,
     ) -> Event {
-        let engine_stops: Vec<engine::TabStopPatch> = stops
-            .into_iter()
-            .map(|s| engine::TabStopPatch {
-                position_pt: s.position_pt,
-                kind: match s.kind {
-                    bridge::BridgeTabKind::Left => engine::TabKind::Left,
-                    bridge::BridgeTabKind::Center => engine::TabKind::Center,
-                    bridge::BridgeTabKind::Right => engine::TabKind::Right,
-                    bridge::BridgeTabKind::Decimal => engine::TabKind::Decimal,
-                    bridge::BridgeTabKind::Clear => engine::TabKind::Clear,
-                    bridge::BridgeTabKind::Bar => engine::TabKind::Bar,
-                },
-                leader: s.leader.map(|l| match l {
-                    bridge::BridgeTabLeader::None => engine::TabLeader::None,
-                    bridge::BridgeTabLeader::Dot => engine::TabLeader::Dot,
-                    bridge::BridgeTabLeader::Hyphen => engine::TabLeader::Hyphen,
-                    bridge::BridgeTabLeader::Underscore => engine::TabLeader::Underscore,
-                    bridge::BridgeTabLeader::Heavy => engine::TabLeader::Heavy,
-                    bridge::BridgeTabLeader::MiddleDot => engine::TabLeader::MiddleDot,
-                }),
-            })
-            .collect();
+        let stops = tab_wire::asked_for(stops);
         let (start, end) = ordered(range.start, range.end);
-        let edit = |d: &DocumentTree, s, e| d.try_set_tab_stops(s, e, engine_stops.clone());
+        let edit = |d: &DocumentTree, s, e| d.try_set_tab_stops(s, e, stops.clone());
         if self.story_active() {
             return self.format_story_paragraphs(&start, &end, edit);
         }
@@ -24585,12 +24629,18 @@ impl Engine {
     /// Issue #21 — mutate a style definition and re-cascade. Mirrors
     /// `do_apply_style`'s invalidation discipline.
     fn do_modify_style(&mut self, style_id: String, props: BridgeStyleProperties) -> Event {
+        /* Issue #1262 — one of Word's own that nothing is in yet is defined
+        with its change, in one undo step. */
+        let (doc, style_id) = match self.undo.current().with_style_defined(&style_id) {
+            Ok(defined) => defined,
+            Err(why) => return own_style_commands::refused("ModifyStyle", why),
+        };
         let para_patch = props.para_props.map(|p| {
             let direction = p.direction.map(|d| match d {
                 Direction::Ltr => engine::TextDirection::Ltr,
                 Direction::Rtl => engine::TextDirection::Rtl,
             });
-            let styled = || (self.undo.current().style_cascade()).direction(Some(&style_id));
+            let styled = || doc.style_cascade().direction(Some(&style_id));
             let rtl = direction.or_else(styled) == Some(engine::TextDirection::Rtl);
             let mut out = engine::ParaProperties {
                 alignment: p.alignment.map(|a| engine_align(a, rtl)),
@@ -24607,12 +24657,10 @@ impl Engine {
             }
             /* Issue #815 — a number switches an automatic gap the style
             has off (only then: the switch is spelled into the style). */
-            let auto = {
-                let doc = self.undo.current();
-                doc.style_cascade()
-                    .para(&doc.style_defaults, Some(&style_id))
-                    .auto_spacing
-            };
+            let auto = doc
+                .style_cascade()
+                .para(&doc.style_defaults, Some(&style_id))
+                .auto_spacing;
             if let Some(v) = p.space_before_pt {
                 out.set_space_before((v * 20.0).round() as i32);
                 out.auto_spacing.before = auto.before_on().then_some(false);
@@ -24654,14 +24702,16 @@ impl Engine {
             para: para_patch,
             settings: props
                 .paragraph
-                .map(paragraph_dialog::lowered)
+                .map(|p| paragraph_dialog::lowered(*p))
                 .unwrap_or_default(),
+            tab_stops: props.tab_stops.map(tab_wire::asked_for),
+            borders: props.borders.map(|b| border_wire::style_borders(*b)),
             run: run_patch,
             based_on,
             next: props.next,
             name: props.display_name,
         };
-        match self.undo.current().try_change_style(&style_id, change) {
+        match doc.try_change_style(&style_id, change) {
             Ok(changed) => self.commit_styles(changed, format!("Style {style_id} updated")),
             Err(why) => own_style_commands::refused("ModifyStyle", why),
         }
@@ -26304,7 +26354,7 @@ impl Engine {
     /// whole window): `snapshot_decode` asserts it right after a restore.
     /// `Err` names the entry and the first violation.
     pub fn check_history_for_fuzzing(&self) -> Result<(), String> {
-        let (entries, _) = self.undo.history_window(usize::MAX);
+        let (entries, _) = self.undo.history_window(usize::MAX, usize::MAX);
         for (i, doc) in entries.iter().enumerate() {
             let why = engine::check_text_offsets(doc)
                 .err()
@@ -27345,6 +27395,7 @@ mod tests {
                 link: None,
                 change: None,
                 comments: Vec::new(),
+                languages: Vec::new(),
             }],
         })
     }
@@ -32442,9 +32493,11 @@ mod tests {
     fn story_firewall_rejects_non_story_commands() {
         let mut engine = test_engine_with_doc(DocumentTree::from_text("body"));
         engine.do_enter_header_footer(0, bridge::HeaderFooterArea::Footer, None);
-        let rejected = engine.story_gate(&Command::InsertPageBreak {
+        let section_break = Command::InsertSectionBreak {
             at: Some(bpos_top(0, 0)),
-        });
+            kind: bridge::SectionBreakKind::NextPage,
+        };
+        let rejected = engine.story_gate(&section_break);
         assert!(matches!(rejected, Some(Event::Error { .. })));
         let allowed = engine.story_gate(&Command::InsertText {
             at: None,
@@ -32452,9 +32505,7 @@ mod tests {
         });
         assert!(allowed.is_none());
         engine.do_exit_header_footer();
-        let body_mode = engine.story_gate(&Command::InsertPageBreak {
-            at: Some(bpos_top(0, 0)),
-        });
+        let body_mode = engine.story_gate(&section_break);
         assert!(body_mode.is_none(), "firewall inert in body mode");
     }
 
@@ -36170,7 +36221,7 @@ mod tests {
             offset: 0,
         };
         let evt = engine.do_insert_toc(cell, bridge::TocSwitches::default());
-        assert!(matches!(evt, Event::Error { .. }), "table-cell TOC refused");
+        assert!(matches!(evt, Event::Error { .. }), "there is no such cell");
     }
 
     /// Issue #427 - the refusals carry a closed `ErrorKind` the shell can
@@ -36679,18 +36730,42 @@ mod snapshot_tests {
 
     #[test]
     fn undo_window_shrinks_with_document_size() {
+        /* Twenty steps of a document of `blocks` blocks, `undone` of them taken
+        back. */
+        let window = |blocks: usize, undone: usize| {
+            let mut e = engine();
+            let doc = DocumentTree::from_paragraphs((0..blocks).map(|i| i.to_string()));
+            e.undo = UndoStack::new(doc.clone(), UNDO_CAP);
+            (0..20).for_each(|_| e.undo.push(doc.clone()));
+            (0..undone).for_each(|_| assert!(e.undo.undo()));
+            e.snapshot_undo_window()
+        };
+        assert_eq!(window(3, 0), (SNAPSHOT_UNDO_MAX_STEPS, 0));
+        assert_eq!(window(1000, 0), (1, 0), "50-page doc: current + 1");
+        assert_eq!(window(5000, 0), (0, 0), "huge doc: current only");
+        /* Issue #1428 — what Redo brings back has an end as well. */
+        assert_eq!(window(3, 15), (5, 15), "a page keeps all of it");
+        assert_eq!(window(1000, 15), (1, 2));
+        assert_eq!(window(5000, 15), (0, 0));
+    }
+
+    /// Issue #1428 — the documents count with their own size: in front of a
+    /// large paste that was taken back stands a small document, and what Redo
+    /// brings back is the large one.
+    #[test]
+    fn a_large_paste_that_was_taken_back_is_not_written_for_every_step() {
         let mut e = engine();
-        assert_eq!(e.snapshot_undo_entries(), SNAPSHOT_UNDO_MAX_ENTRIES);
-        e.undo = UndoStack::new(
-            DocumentTree::from_paragraphs((0..1000).map(|i| i.to_string())),
-            UNDO_CAP,
-        );
-        assert_eq!(e.snapshot_undo_entries(), 2, "50-page doc: current + 1");
-        e.undo = UndoStack::new(
-            DocumentTree::from_paragraphs((0..5000).map(|i| i.to_string())),
-            UNDO_CAP,
-        );
-        assert_eq!(e.snapshot_undo_entries(), 1, "huge doc: current only");
+        let large = DocumentTree::from_paragraphs((0..2000).map(|i| i.to_string()));
+        e.undo = UndoStack::new(DocumentTree::from_text("a letter"), UNDO_CAP);
+        (0..30).for_each(|_| e.undo.push(large.clone()));
+        assert_eq!(e.snapshot_undo_window(), (0, 0));
+        (0..30).for_each(|_| assert!(e.undo.undo()));
+        assert_eq!(e.snapshot_undo_window(), (0, 1));
+        /* And a few paragraphs of very much text are no small document. */
+        let novel = DocumentTree::from_text(&"word ".repeat(1_000_000));
+        e.undo = UndoStack::new(novel.clone(), UNDO_CAP);
+        (0..30).for_each(|_| e.undo.push(novel.clone()));
+        assert_eq!(e.snapshot_undo_window(), (1, 0));
     }
 
     #[test]
@@ -37121,6 +37196,7 @@ mod snapshot_tests {
                 },
                 fit: bridge::ImageFit::Original,
                 more: Vec::new(),
+                pasted: false,
             },
         );
         assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
@@ -38126,6 +38202,14 @@ mod note_field_tests;
 #[cfg(test)]
 mod toc_page_tests;
 
+/// Issue #1147 — a table of contents in a table cell.
+#[cfg(test)]
+mod toc_home_tests;
+
+/// Issue #1147 — one in every kind of story, from a file and back into one.
+#[cfg(test)]
+mod toc_story_tests;
+
 /// Issues #1171 / #1218 — a second list, behind or right at the first one.
 #[cfg(test)]
 mod second_list_tests;
@@ -38453,6 +38537,9 @@ mod doc_styles_tests;
 #[cfg(all(test, feature = "fuzz-native"))]
 mod minted_paragraph_tests;
 
+/// Issue #1302 — a page and a column break in an open header or footer.
+#[cfg(test)]
+mod band_break_tests;
 /// Issues #871 / #1041 — the break commands, and what edits around a break
 /// character leave of it.
 #[cfg(test)]
@@ -39278,6 +39365,7 @@ mod wire_validation_tests {
                 },
                 fit: bridge::ImageFit::Original,
                 more: Vec::new(),
+                pasted: false,
             },
         );
         assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
@@ -39862,6 +39950,8 @@ mod a11y_nested_table_tests;
 mod a11y_review_tests;
 #[cfg(test)]
 mod caret_reading_tests;
+#[cfg(test)]
+mod voice_language_tests;
 
 /// Epic #555 — the navigation rows of the cursor matrix: selection
 /// collapse, the wrap-point line hint, the column-true vertical probe,
@@ -40106,6 +40196,10 @@ mod live_place_tests;
 #[cfg(test)]
 mod object_selection_tests;
 
+/// Issue #1388 — a picture reached from the text by keys, and the keys from there.
+#[cfg(test)]
+mod object_by_keys_tests;
+
 /// Issues #1143 / #1146 — "off" over a style that says "on", on the page.
 #[cfg(test)]
 mod style_off_tests;
@@ -40191,6 +40285,9 @@ mod review_control_tests;
 /* Issue #1320 — a list item whose text is deleted with review mode on. */
 #[cfg(test)]
 mod review_list_tests;
+/* Issue #1446 — a key over text that is struck already. */
+#[cfg(test)]
+mod review_struck_tests;
 #[cfg(test)]
 mod table_behind_control_tests;
 /* Issue #302 — the marks of a moved passage between two paragraphs. */

@@ -1,8 +1,10 @@
 //! Issue #1154 — the language list of the status bar: which language a command
 //! gives to text, and which one the caret's text is in ([`engine::LangSlot`]).
+//! Issue #1362 — and which one a voice reads the text in.
 
 use engine::{
-    DocumentTree, Lang, LangSlot, Paragraph, RangeTarget, SpanStyle, TypingFormat, is_language_tag,
+    DocumentTheme, DocumentTree, Lang, LangSlot, Paragraph, RangeTarget, SpanStyle, TypingFormat,
+    is_language_tag,
 };
 
 /// What the patch of a command says for the language `tag`: it is one of the
@@ -70,6 +72,48 @@ pub(crate) fn slot_at(para: &Paragraph, offset: u32, caret: bool) -> Option<Lang
         on.find_map(LangSlot::of_letter)
             .or_else(|| back.find_map(LangSlot::of_letter))
     }
+}
+
+/// Issue #1362 — the languages of `text` in this look that its letters do not
+/// tell a voice: French for Latin letters, Persian for Arabic ones. English and
+/// Arabic are what it takes them for anyway. A language written in letters of
+/// another kind is left out: many a file calls its Arabic text English.
+pub(crate) fn beyond_letters(
+    look: &SpanStyle,
+    theme: Option<&DocumentTheme>,
+    text: &str,
+) -> Vec<String> {
+    let theme = theme.map(|t| &t.font_lang);
+    let named = |slot: LangSlot| {
+        /* Windows names an order of sorting behind the language: `es-ES_tradnl`. */
+        let tag = look.language(slot, theme).split('_').next()?;
+        let told = match slot {
+            LangSlot::Latin => is_a(tag, "en"),
+            LangSlot::ComplexScript => is_a(tag, "ar"),
+            LangSlot::EastAsian => tag == "zh-CN",
+        };
+        let own = !told && is_language_tag(tag) && LangSlot::of_language(tag) == slot;
+        (own && has_letters(text, Some(slot))).then(|| tag.to_owned())
+    };
+    LangSlot::ALL.into_iter().filter_map(named).collect()
+}
+
+/// Whether `text` with these languages is read on in the voice of the text in
+/// front of it: in the same ones, or there is no letter in it.
+pub(crate) fn same_voice(before: &[String], languages: &[String], text: &str) -> bool {
+    before == languages || !has_letters(text, None)
+}
+
+/// Whether `tag` is a kind of `language`: `en-GB` of `en`.
+fn is_a(tag: &str, language: &str) -> bool {
+    let first = tag.split('-').next().unwrap_or_default();
+    first.eq_ignore_ascii_case(language)
+}
+
+/// Whether a letter of `slot` (`None`: of any) is in `text`.
+fn has_letters(text: &str, slot: Option<LangSlot>) -> bool {
+    let mut spoken = text.chars().filter_map(LangSlot::of_letter);
+    spoken.any(|s| slot.is_none_or(|slot| s == slot))
 }
 
 #[cfg(test)]

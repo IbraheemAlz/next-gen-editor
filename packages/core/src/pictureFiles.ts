@@ -95,17 +95,29 @@ async function decodedSize(bytes: Uint8Array, mime: string): Promise<PixelSize> 
     return { width, height };
 }
 
+interface PictureInsert {
+    command: Extract<Command, { type: 'INSERT_IMAGE' }>;
+    transfer: ArrayBuffer[];
+}
+
 /** `INSERT_IMAGE` for `pictures`, one behind the other at the engine's own
  *  caret (or in place of its selection) as one undo step, and the buffers to
  *  hand over with it. */
 export function insertPictures(
     pictures: readonly ImageBlob[],
     fit: ImageFit = PICTURE_FIT,
-): { command: Extract<Command, { type: 'INSERT_IMAGE' }>; transfer: ArrayBuffer[] } | undefined {
+): PictureInsert | undefined {
     const [image, ...more] = pictures;
     if (!image) return undefined;
     return {
         command: { type: 'INSERT_IMAGE', image, fit, ...(more.length > 0 ? { more } : {}) },
         transfer: pictures.map((p) => p.bytes.buffer as ArrayBuffer),
     };
+}
+
+/** The same for `pictures` off the clipboard: like every paste they take the
+ *  place of a selected picture, where an insert goes behind it (issue #789). */
+export function pastePictures(pictures: readonly ImageBlob[]): PictureInsert | undefined {
+    const insert = insertPictures(pictures);
+    return insert && { ...insert, command: { ...insert.command, pasted: true } };
 }

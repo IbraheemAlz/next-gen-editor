@@ -11,6 +11,7 @@ import type {
     BridgeBorderStyle,
     BridgeCellBorders,
     Color,
+    ParagraphBordersPatch,
 } from '@nge/core';
 import { DEFAULT_BORDER_EIGHTH_PT } from './borderPen';
 import { t } from './language';
@@ -30,19 +31,23 @@ export const EDGE_NAMES: Record<Edge, string> = {
     between: 'Line between paragraphs',
 };
 
-const NO_BORDERS: BridgeCellBorders = {
+export const NO_BORDERS: BridgeCellBorders = {
     top: undefined,
     right: undefined,
     bottom: undefined,
     left: undefined,
 };
-const NO_EDGES: BorderEdges = {
+export const NO_EDGES: BorderEdges = {
     top: false,
     right: false,
     bottom: false,
     left: false,
     between: false,
 };
+const marked = (of: BorderEdges, edges: readonly Edge[], to: boolean): BorderEdges => ({
+    ...of,
+    ...Object.fromEntries(edges.map((edge) => [edge, to])),
+});
 
 /** Points between the text and a line that is new, as in Word. */
 const NEW_SPACE: Record<Edge, number> = { top: 1, bottom: 1, left: 4, right: 4, between: 1 };
@@ -196,6 +201,28 @@ export function withEdges(
     return rule ? { ...sides, between: rule } : sides;
 }
 
+const sameEdge = (
+    a: BridgeBorderStroke | undefined,
+    b: BridgeBorderStroke | undefined,
+): boolean =>
+    a === b ||
+    (!!a && !!b && sameLine(a, b) && a.space_pt === b.space_pt && a.shadow === b.shadow);
+
+/** What OK says of the lines of one style (issue #1375), which were `was` and
+ *  are `now`: the edges that look otherwise, and nothing about the others.
+ *  `undefined`: there are none. */
+export function bordersChange(
+    was: BridgeCellBorders,
+    now: BridgeCellBorders,
+): ParagraphBordersPatch | undefined {
+    const changed = PARAGRAPH_EDGES.filter((edge) => !sameEdge(was[edge], now[edge]));
+    if (changed.length === 0) return undefined;
+    return {
+        lines: withEdges(NO_BORDERS, changed, (edge) => now[edge]),
+        edges: marked(NO_EDGES, changed, true),
+    };
+}
+
 export interface BorderDraft {
     borders: Accessor<BridgeCellBorders>;
     /** The edges where the selected paragraphs have other lines, until one is
@@ -225,10 +252,6 @@ export function createBorderDraft(
             touched = NO_EDGES;
         }),
     );
-    const marked = (of: BorderEdges, edges: readonly Edge[], to: boolean): BorderEdges => ({
-        ...of,
-        ...Object.fromEntries(edges.map((edge) => [edge, to])),
-    });
     return {
         borders,
         mixed,

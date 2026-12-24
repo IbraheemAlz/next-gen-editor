@@ -1,7 +1,8 @@
 //! Issue #127 — what the file says of itself (`docProps/core.xml`): who made
 //! it and when, who saved it last and when, how often. An opened file keeps
 //! what it says until a save has something new in it; a document made here
-//! begins to say it with its first save.
+//! begins to say it with its first save. An old `.doc`, a text or a page of
+//! HTML was made by somebody else at another time, and nobody here knows more.
 //!
 //! The time is the one the command brought (`SetRenderDate`), and only with
 //! the distance of that clock from UTC, in which a file counts: without it a
@@ -20,6 +21,8 @@ const NOBODY: &str = "You";
 #[serde(default)]
 pub(crate) struct FileSays {
     record: FileRecord,
+    /// The document was made here, it was in no file before.
+    made: bool,
     /// A save here wrote it.
     written: bool,
     /// The document was changed since it was opened or saved: in a snapshot.
@@ -30,6 +33,9 @@ pub(crate) struct FileSays {
     /// How many minutes the clock in force is ahead of UTC.
     #[serde(skip)]
     pub(crate) utc_offset: Option<i32>,
+    /// A save changed what the page may show (issue #1068).
+    #[serde(skip)]
+    to_paint: bool,
 }
 
 impl FileSays {
@@ -39,12 +45,14 @@ impl FileSays {
         self.written.then_some(&self.record)
     }
 
-    /// For a crash snapshot: what neither the `opened` file nor, without
-    /// one, an empty record says.
-    pub(crate) fn captured(&self, seq: u64, opened: bool) -> Option<FileSays> {
-        let says = self.written || !opened && self.record != FileRecord::default();
+    /// For a crash snapshot: what an opened file does not say itself. Whether
+    /// the document was changed is seen from the snapshot having steps to
+    /// `undo`, but a long document's has none, nor one that was protected.
+    pub(crate) fn captured(&self, seq: u64, undo: bool) -> Option<FileSays> {
+        let changed = self.changed || self.seq != seq;
+        let says = self.made || self.written || changed != undo;
         says.then(|| FileSays {
-            changed: self.changed || self.seq != seq,
+            changed,
             ..self.clone()
         })
     }
@@ -69,11 +77,12 @@ impl Engine {
 
     /// The document is a new one, made now.
     pub(crate) fn note_made(&mut self) {
+        self.file_says.made = true;
         self.file_says.record.created = self.now();
     }
 
-    /// What a snapshot kept; of one from before it was kept, `edited` says
-    /// whether the document has a history.
+    /// What a snapshot kept; without that, `edited` says whether the document
+    /// has a history.
     pub(crate) fn restore_file_says(&mut self, kept: Option<FileSays>, edited: bool) {
         self.file_says = match kept {
             Some(says) => FileSays {
@@ -88,7 +97,8 @@ impl Engine {
         };
     }
 
-    /// Set the clock with `set`; it is `east` minutes ahead of UTC.
+    /// Set the clock with `set`; it is `east` minutes ahead of UTC. The pages
+    /// that waited for theirs ([`Self::saving`]) are painted with it.
     pub(crate) fn with_utc_offset(
         &mut self,
         east: Option<i32>,
@@ -103,6 +113,11 @@ impl Engine {
         let reply = set(self);
         if !matches!(reply, Event::Error { .. }) {
             self.file_says.utc_offset = east;
+            if std::mem::take(&mut self.file_says.to_paint) {
+                self.dirty.invalidate(full_page_rect(self.scale()));
+                /* Behind a crash the fonts are still on their way. */
+                let _ = self.maybe_repaint_result();
+            }
         }
         reply
     }
@@ -137,49 +152,46 @@ impl Engine {
     /// Who made the document: its file says so, and one made here is by whoever
     /// writes it.
     pub(crate) fn document_author(&self) -> Option<String> {
-        let doc = self.undo.current();
-        let said = doc.settings.author.clone();
-        said.or_else(|| self.file_says.record.author.clone())
-            .or_else(|| {
-                let made_here = doc.source_package.is_none();
-                self.given_name().filter(|_| made_here)
-            })
+        let says = &self.file_says;
+        let said = self.undo.current().settings.author.clone();
+        said.or_else(|| says.record.author.clone())
+            .or_else(|| self.given_name().filter(|_| says.made))
     }
 
     /// Write a Word file with `save`, one save more than before when it has
     /// something new in it. A save that failed was none.
+    ///
+    /// Issue #1068 — SAVEDATE on the page is this save's then. But the clock in
+    /// force is this save's as well, and TIME on the page is not: the pages wait
+    /// for the clock they were painted with, which the shell puts back behind a
+    /// save (`clockAfter` in `render-clock.ts`).
     pub(crate) fn saving(&mut self, save: impl FnOnce(&Self) -> Event) -> Event {
         let before = self.file_says.clone();
         self.note_save();
         let reply = save(self);
         if matches!(reply, Event::Error { .. }) {
             self.file_says = before;
-        } else if self.file_says.record != before.record && self.undo.current().has_any_fields() {
-            /* Issue #1068 — SAVEDATE on the page is this save's now. */
-            self.invalidate_layout_snapshot();
-            self.dirty.invalidate(full_page_rect(self.scale()));
-            if let Err(e) = self.maybe_repaint_result() {
-                return *e;
-            }
+        } else if self.file_says.record != before.record && self.undo.current().shows_file_times() {
+            self.file_says.to_paint = true;
         }
         reply
     }
 
     fn note_save(&mut self) {
-        let made_here = self.undo.current().source_package.is_none();
         let says = &self.file_says;
+        let made = says.made;
         let changed = says.changed || says.seq != self.mutation_seq;
-        let first = made_here && !says.written;
+        let first = made && !says.written;
         let Some(now) = self.now().filter(|_| changed || first) else {
             return;
         };
-        let author = self.document_author().filter(|_| made_here);
+        let author = self.document_author().filter(|_| made);
         let name = self.given_name();
         let seq = self.mutation_seq;
         let says = &mut self.file_says;
         let record = &mut says.record;
         record.author = author;
-        record.created = record.created.or(made_here.then_some(now));
+        record.created = record.created.or(made.then_some(now));
         record.saved = Some(now);
         record.saved_by = name;
         record.revision = Some(record.revision.unwrap_or_default().saturating_add(1));
