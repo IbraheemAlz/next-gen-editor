@@ -22,7 +22,8 @@
 //! picture, a text box, a watermark) is stepped over the same way
 //! ([`CaretWalk::steps`]): the object is drawn beside the text and nothing
 //! shows at its place. Backspace and Delete take the letter and leave the
-//! object; it goes when it is selected itself, or with its paragraph.
+//! object; it goes when it is selected itself, or with its paragraph (a
+//! selection of letters around it: [`floating_delete`]).
 
 use super::*;
 use engine::{HiddenText, VisibleText};
@@ -98,7 +99,7 @@ impl<'d> CaretWalk<'d> {
     /// Whether `pos` is the end of its paragraph for a reader.
     pub(super) fn at_end(&self, pos: &BridgeLogicalPos) -> bool {
         self.steps(&bridge_to_engine_path(pos.path.clone()))
-            .is_some_and(|t| t.to_visible(pos.offset) as usize >= t.text.len())
+            .is_some_and(|t| t.at_end(pos.offset))
     }
 
     /// Whether the paragraph at `path` takes a line, so a caret can rest in
@@ -259,7 +260,7 @@ impl<'d> CaretWalk<'d> {
 }
 
 /// The bytes that hold the places of `p`'s floating objects.
-fn floating_places(p: &engine::Paragraph) -> impl Iterator<Item = (u32, u32)> + '_ {
+pub(super) fn floating_places(p: &engine::Paragraph) -> impl Iterator<Item = (u32, u32)> + '_ {
     p.inline_objects
         .iter()
         .filter(|o| o.is_floating())

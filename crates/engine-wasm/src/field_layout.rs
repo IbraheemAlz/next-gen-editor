@@ -280,6 +280,7 @@ pub(crate) fn band_block_to_source(
             let splices = resolved_splices(sp, &pb.fields);
             to_source_offsets(&mut fb.lines, sp, &spliced(sp, &splices).text, &splices);
             fb.fields.clone_from(&pb.fields);
+            fb.source.clone_from(&pb.source);
         }
         (LayoutBlock::Table(ft), LayoutBlock::Table(pt), engine::Block::Table(t)) => {
             for (fr, pr) in ft.rows.iter_mut().zip(&pt.rows) {

@@ -11,6 +11,7 @@ import { createMemo, createSignal, For, Show, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState, type LineNumberRestart } from '@nge/core';
 import { createMenu } from './createMenu';
 import { Chevron } from './icons';
+import { t } from './language';
 import { LineNumbersIcon } from './layoutIcons';
 import { LineNumbersDialog } from './LineNumbersDialog';
 import { LINE_NUMBER_RESTARTS } from './lineNumbersModel';
@@ -49,12 +50,12 @@ export const LineNumbersMenu: Component = () => {
             <button
                 class="nge-btn"
                 type="button"
-                title={gate.title('Line Numbers: number the lines in the margin')}
+                title={gate.title(t('Line Numbers: number the lines in the margin'))}
                 disabled={section() === undefined || gate.locked()}
                 {...menu.trigger}
             >
                 <LineNumbersIcon size={20} />
-                <span class="nge-btn__word">Line Numbers</span>
+                <span class="nge-btn__word">{t('Line Numbers')}</span>
                 <Chevron />
             </button>
             <Show when={menu.open() && section()}>
@@ -67,7 +68,7 @@ export const LineNumbersMenu: Component = () => {
                             type="button"
                             onClick={() => void choose(undefined)}
                         >
-                            <span>None</span>
+                            <span>{t('None')}</span>
                         </button>
                     </li>
                     <For each={LINE_NUMBER_RESTARTS}>
@@ -80,7 +81,7 @@ export const LineNumbersMenu: Component = () => {
                                     type="button"
                                     onClick={() => void choose(r.id)}
                                 >
-                                    <span>{r.item}</span>
+                                    <span>{t(r.item)}</span>
                                 </button>
                             </li>
                         )}
@@ -95,7 +96,7 @@ export const LineNumbersMenu: Component = () => {
                             disabled={lines.closed()}
                             onClick={() => void suppress(!state.lineNumbersSuppressed())}
                         >
-                            <span>Suppress for Current Paragraph</span>
+                            <span>{t('Suppress for Current Paragraph')}</span>
                         </button>
                     </li>
                     <li role="separator" class="nge-menu__separator" />
@@ -109,7 +110,7 @@ export const LineNumbersMenu: Component = () => {
                                 setDialogOpen(true);
                             }}
                         >
-                            <span>Line Numbering Options...</span>
+                            <span>{t('Line Numbering Options...')}</span>
                         </button>
                     </li>
                 </ul>

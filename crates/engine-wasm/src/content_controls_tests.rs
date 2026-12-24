@@ -895,7 +895,9 @@ fn a_link_replaces_the_prompt_of_a_control() {
     let mut e = open("");
     place(&mut e, line::NAME, 9);
     match apply(&mut e, Command::GetLinkContext) {
-        Event::LinkContext { link: None, text } => assert_eq!(text.as_deref(), Some("")),
+        Event::LinkContext {
+            link: None, text, ..
+        } => assert_eq!(text.as_deref(), Some("")),
         other => panic!("{other:?}"),
     }
     let depth = e.undo.depth();

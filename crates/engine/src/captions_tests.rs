@@ -93,6 +93,25 @@ fn a_caption_is_the_label_a_seq_field_and_the_text_in_words_style() {
     assert_eq!(texts(&out), ["picture", "Figure 1 A chart", "text"]);
 }
 
+/// An undo step holds what the edit changed: the captions behind the new one
+/// get their numbers, the text between them stays the very same.
+#[test]
+fn a_new_caption_copies_the_captions_behind_it_and_no_more() {
+    let mut doc = doc_of(&["text"; 60]);
+    for block in [50, 30] {
+        doc = below(&doc, block, &caption("Figure", "old"));
+    }
+    let doc = doc.renumber_sequences().unwrap_or(doc);
+    let out = below(&doc, 10, &caption("Figure", "new"));
+    let there = |b: &&std::sync::Arc<Block>| {
+        let mut before = doc.blocks.iter_shared();
+        !before.any(|a| std::sync::Arc::ptr_eq(a, b))
+    };
+    let new = out.blocks.iter_shared().filter(there);
+    let new: Vec<&str> = new.filter_map(|b| Some(&*b.as_paragraph()?.text)).collect();
+    assert_eq!(new, ["Figure 1 new", "Figure 2 old", "Figure 3 old"]);
+}
+
 #[test]
 fn text_goes_straight_behind_the_number_unless_it_is_a_word() {
     let doc = doc_of(&["picture"]);

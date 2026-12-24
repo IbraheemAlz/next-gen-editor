@@ -692,6 +692,15 @@ fn query_cases() -> Vec<Case> {
             vec![],
             Command::SetFieldCodeView { enabled: true },
         ),
+        case(
+            "view: formatting marks",
+            text_doc,
+            vec![],
+            Command::SetFormattingMarks {
+                enabled: true,
+                names: Default::default(),
+            },
+        ),
         case("save: docx", text_doc, vec![], Command::SaveDocx),
         case(
             "snapshot",
@@ -1572,11 +1581,17 @@ fn page_setup_families() -> Vec<(&'static str, Command)> {
         ),
         (
             "section: different first page",
-            Command::SetTitlePage { enabled: true },
+            Command::SetTitlePage {
+                enabled: true,
+                slot: None,
+            },
         ),
         (
             "document: different odd and even pages",
-            Command::SetEvenOddHeaders { enabled: true },
+            Command::SetEvenOddHeaders {
+                enabled: true,
+                slot: None,
+            },
         ),
     ]
 }
@@ -1684,8 +1699,14 @@ fn a_page_setup_no_op_keeps_the_source_bytes() {
                 at: Some(at()),
                 orientation: BridgePageOrientation::Portrait,
             },
-            Command::SetTitlePage { enabled: false },
-            Command::SetEvenOddHeaders { enabled: false },
+            Command::SetTitlePage {
+                enabled: false,
+                slot: None,
+            },
+            Command::SetEvenOddHeaders {
+                enabled: false,
+                slot: None,
+            },
         ] {
             let evt = apply(&mut e, cmd.clone());
             assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
@@ -1704,11 +1725,17 @@ fn a_header_switch_no_op_in_a_header_keeps_the_story() {
     for (label, cmd) in [
         (
             "different first page",
-            Command::SetTitlePage { enabled: true },
+            Command::SetTitlePage {
+                enabled: true,
+                slot: None,
+            },
         ),
         (
             "different odd and even pages",
-            Command::SetEvenOddHeaders { enabled: true },
+            Command::SetEvenOddHeaders {
+                enabled: true,
+                slot: None,
+            },
         ),
     ] {
         let mut e = engine_with(text_doc());

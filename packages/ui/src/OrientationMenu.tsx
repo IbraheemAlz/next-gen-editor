@@ -8,6 +8,7 @@ import { createMemo, For, Show, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState, type PageOrientation } from '@nge/core';
 import { createMenu } from './createMenu';
 import { Chevron, Icon } from './icons';
+import { t } from './language';
 import { PageIcon } from './layoutIcons';
 import { differ, sectionWords } from './pageSetupModel';
 import { laid, LETTER } from './pageSizes';
@@ -37,12 +38,14 @@ export const OrientationMenu: Component = () => {
             <button
                 class="nge-btn"
                 type="button"
-                title={gate.title(`Turn the page of ${sectionWords(section())}`)}
+                title={gate.title(
+                    t('Turn the page of {sections}', { sections: sectionWords(section()) }),
+                )}
                 disabled={section() === undefined || gate.locked()}
                 {...menu.trigger}
             >
                 <Icon name="orientation" />
-                <span class="nge-btn__word">Orientation</span>
+                <span class="nge-btn__word">{t('Orientation')}</span>
                 <Chevron />
             </button>
             <Show when={menu.open() && section()}>
@@ -58,7 +61,7 @@ export const OrientationMenu: Component = () => {
                                     onClick={() => void choose(o)}
                                 >
                                     <PageIcon page={laid(LETTER, o)} />
-                                    <span>{o}</span>
+                                    <span>{t(o)}</span>
                                 </button>
                             </li>
                         )}

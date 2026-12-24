@@ -26,6 +26,7 @@ import {
     type ProtectionRefusal,
     type StoryPolicy,
 } from '@nge/core';
+import { t } from './language';
 
 export interface ProtectionGate {
     /** The refusal the engine would answer, or `undefined`. */
@@ -53,12 +54,12 @@ function closeFirst(state: Pick<EditorState, 'editingStory'>): string | undefine
         case undefined:
             return undefined;
         case 'TextBox':
-            return 'Close the text box first';
+            return t('Close the text box first');
         case 'Footnote':
         case 'Endnote':
-            return 'Close the note first';
+            return t('Close the note first');
         default:
-            return 'Close the header or footer first';
+            return t('Close the header or footer first');
     }
 }
 

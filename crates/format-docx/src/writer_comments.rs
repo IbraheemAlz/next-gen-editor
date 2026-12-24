@@ -28,6 +28,7 @@ use crate::schema::NS_W;
 use crate::schema::anchor_patch::{Op, diff_by};
 use crate::schema::drawing_places::{attr, with_attr, without_attr};
 use crate::schema::grab_bag::NamespaceScope;
+use crate::schema::personal_info::signature;
 use crate::style_resolver::StyleResolver;
 use engine::char_styles::CharacterStyles;
 use engine::text_input::is_break;
@@ -572,11 +573,12 @@ impl<'a> Comments<'a> {
     /// (issue #1211: an empty one is no date).
     fn new_comment_xml(&mut self, id: u32) -> String {
         let def = &self.doc.comment_defs[&id];
+        let (author, date) = signature(&def.author, &def.date);
         let mut xml = format!("<w:comment w:id=\"{id}\" w:author=\"");
-        push_escaped_attr(&def.author, &mut xml);
-        if !def.date.is_empty() {
+        push_escaped_attr(author, &mut xml);
+        if !date.is_empty() {
             xml.push_str("\" w:date=\"");
-            push_escaped_attr(&def.date, &mut xml);
+            push_escaped_attr(date, &mut xml);
         }
         xml.push_str("\">");
         for line in def.lines() {
@@ -664,11 +666,12 @@ impl<'a> Comments<'a> {
 
     /// `word/people.xml`: who wrote a comment here and is not in it. Only the
     /// name: what Word keeps with it (an account, a mail address) is not
-    /// known here and is nobody's business.
+    /// known here and is nobody's business. A document that keeps no names gets
+    /// none here either.
     fn people_part(&self, source: Option<&[u8]>) -> Option<Vec<u8>> {
         let authors: BTreeSet<&str> = (self.added.iter())
             .map(|id| self.doc.comment_defs[id].author.as_str())
-            .filter(|author| !author.is_empty())
+            .filter(|author| !author.is_empty() && signature(author, "").0 == *author)
             .collect();
         let new = || {
             let mc = format!("xmlns:mc=\"{NS_MC}\" xmlns:w15=\"{NS_W15}\" mc:Ignorable=\"w15\"");

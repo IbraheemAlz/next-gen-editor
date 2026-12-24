@@ -33,6 +33,7 @@ import {
 import { Dialog } from './Dialog';
 import { refusalText } from './ErrorToast';
 import { focusEditorInput } from './focus';
+import { t } from './language';
 import { oneAtATime } from './oneAtATime';
 import { protectionGate } from './protectionGate';
 import './References.css';
@@ -42,10 +43,11 @@ export interface CaptionDialogProps {
     onClose: () => void;
 }
 
-const BESIDE: Record<CaptionSubject, string> = {
-    Picture: 'the picture',
-    Table: 'the table',
-    Text: 'this paragraph',
+/** Where the caption goes, `above` or below what it is about. */
+const PLACES: Record<CaptionSubject, { readonly above: string; readonly below: string }> = {
+    Picture: { above: 'Above the picture', below: 'Below the picture' },
+    Table: { above: 'Above the table', below: 'Below the table' },
+    Text: { above: 'Above this paragraph', below: 'Below this paragraph' },
 };
 
 const LEVELS = [1, 2, 3, 4, 5, 6, 7, 8, 9];
@@ -86,9 +88,13 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
     const chapterHint = (): string => {
         const found = inChapter() ? chapter() : undefined;
         if (found === undefined) return '';
-        if (found === null) return `There is no Heading ${level()} in the text to count from.`;
+        const n = level();
+        if (found === null) return t('There is no Heading {n} in the text to count from.', { n });
         return (above() ? found.above : found.below) === '0'
-            ? `Heading ${level()} has no number here, so the chapter reads 0. Number the headings first.`
+            ? t(
+                  'Heading {n} has no number here, so the chapter reads 0. Number the headings first.',
+                  { n },
+              )
             : '';
     };
 
@@ -141,7 +147,7 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
         await ready;
         if (gate.locked()) return;
         if (label() === '') {
-            setMessage('Enter a label.');
+            setMessage(t('Enter a label.'));
             return;
         }
         if (nowhere()) return;
@@ -164,13 +170,13 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
     return (
         <Dialog
             open={props.open}
-            title="Caption"
+            title={t('Caption')}
             onClose={close}
             size="sm"
             footer={
                 <>
                     <button class="nge-btn" type="button" onClick={close}>
-                        Cancel
+                        {t('Cancel')}
                     </button>
                     <button
                         class="nge-btn nge-btn--primary"
@@ -180,10 +186,10 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
                         title={
                             nowhere()
                                 ? chapterHint()
-                                : gate.title('Insert the caption; the ones behind it count on')
+                                : gate.title(t('Insert the caption; the ones behind it count on'))
                         }
                     >
-                        Insert
+                        {t('Insert')}
                     </button>
                 </>
             }
@@ -199,7 +205,7 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
             >
                 <div class="nge-refs__field">
                     <label class="nge-form__label" for={`${id}-text`}>
-                        Caption
+                        {t('Caption')}
                     </label>
                     <span class="nge-refs__caption" dir="auto">
                         <output class="nge-refs__number" for={`${id}-text`}>
@@ -225,7 +231,7 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
                     </span>
                 </div>
                 <label class="nge-refs__field">
-                    <span class="nge-form__label">Label</span>
+                    <span class="nge-form__label">{t('Label')}</span>
                     <select
                         class="nge-form__input"
                         value={choice()}
@@ -243,13 +249,13 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
                             )}
                         </For>
                         <option value={NEW_LABEL} selected={choice() === NEW_LABEL}>
-                            New label…
+                            {t('New label…')}
                         </option>
                     </select>
                 </label>
                 <Show when={choice() === NEW_LABEL}>
                     <label class="nge-refs__field">
-                        <span class="nge-form__label">New label</span>
+                        <span class="nge-form__label">{t('New label')}</span>
                         <input
                             class="nge-form__input"
                             type="text"
@@ -265,7 +271,7 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
                     </label>
                 </Show>
                 <label class="nge-refs__field">
-                    <span class="nge-form__label">Numbers</span>
+                    <span class="nge-form__label">{t('Numbers')}</span>
                     <select
                         class="nge-form__input"
                         value={number()}
@@ -277,7 +283,7 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
                     </select>
                 </label>
                 <div class="nge-refs__line">
-                    <span id={`${id}-place`}>Place</span>
+                    <span id={`${id}-place`}>{t('Place')}</span>
                     <span
                         class="nge-refs__choices"
                         role="radiogroup"
@@ -295,7 +301,7 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
                                             setAbove(up);
                                         }}
                                     />
-                                    {up ? 'Above' : 'Below'} {BESIDE[subject()]}
+                                    {t(PLACES[subject()][up ? 'above' : 'below'])}
                                 </label>
                             )}
                         </For>
@@ -307,7 +313,7 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
                         checked={withoutLabel()}
                         onChange={(e) => setWithoutLabel(e.currentTarget.checked)}
                     />
-                    Number only, without the label
+                    {t('Number only, without the label')}
                 </label>
                 <label class="nge-refs__check">
                     <input
@@ -318,11 +324,11 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
                             askAgain();
                         }}
                     />
-                    Include chapter number
+                    {t('Include chapter number')}
                 </label>
                 <Show when={inChapter()}>
                     <label class="nge-refs__field">
-                        <span class="nge-form__label">Chapter starts with</span>
+                        <span class="nge-form__label">{t('Chapter starts with')}</span>
                         <select
                             class="nge-form__input"
                             value={level()}
@@ -332,12 +338,12 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
                             }}
                         >
                             <For each={LEVELS}>
-                                {(n) => <option value={n}>Heading {n}</option>}
+                                {(n) => <option value={n}>{t('Heading {n}', { n })}</option>}
                             </For>
                         </select>
                     </label>
                     <label class="nge-refs__field">
-                        <span class="nge-form__label">Separator</span>
+                        <span class="nge-form__label">{t('Separator')}</span>
                         <select
                             class="nge-form__input"
                             value={separator()}
@@ -348,7 +354,7 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
                             }
                         >
                             <For each={SEPARATORS}>
-                                {(s) => <option value={s.separator}>{s.shown}</option>}
+                                {(s) => <option value={s.separator}>{t(s.shown)}</option>}
                             </For>
                         </select>
                     </label>

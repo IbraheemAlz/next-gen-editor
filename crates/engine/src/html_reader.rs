@@ -21,11 +21,11 @@ use crate::html_cell_text::{self, GivenBy};
 use crate::html_char_style::CharStyleSpan;
 use crate::html_css::Sheet;
 use crate::html_field::{FieldPart, OpenField, declared_code, declared_lock, field_parts};
-use crate::html_grid::{Fill, TableBuild};
+use crate::html_grid::TableBuild;
 use crate::html_hidden::{Hiding, hides};
 use crate::html_list_read::{ListElement, innermost_item, innermost_list, is_list_element};
 use crate::html_note::{self, NoteTexts};
-use crate::html_para::{Para, ParaLook, declared_direction, declares_mso_list_ignore};
+use crate::html_para::{Dir, Para, ParaLook, declared_direction, declares_mso_list_ignore};
 use crate::html_para_look::Origin;
 use crate::html_run::RunLook;
 use crate::html_tags::{Markup, Tag, attr, decode_entities, markup_at, raw_attr, skip_past_close};
@@ -34,7 +34,8 @@ use crate::html_text::{
 };
 use crate::text_input::sanitize_input_text_lossy;
 use crate::{
-    Block, Field, FieldSource, FieldSpan, InlineKind, InlineObject, SpanStyle, TextDirection,
+    Block, Field, FieldSource, FieldSpan, InlineKind, InlineObject, NoteKind, SpanStyle,
+    TextDirection,
 };
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -47,6 +48,10 @@ const MAX_OPEN: usize = 512;
 const MAX_REACH: usize = 64;
 /// How many of these go on behind the block they were opened in.
 const MAX_CARRIED: usize = 32;
+/// How many bytes of tags and styles one paste may have read again, because
+/// its elements overlap: each end tag asks for all that is open in its element
+/// ([`Reader::read_again`]). Past it what is open keeps the look it has.
+pub(crate) const MAX_READ_AGAIN: usize = 16 << 20;
 
 /// Issue #339 — elements whose content is never document text: metadata
 /// and raw-text elements. A whole `.html` file carries a `<head>` (title,
@@ -200,6 +205,16 @@ impl Look {
         s
     }
 
+    /// The number of a note of `kind` that stands here: in Word's character
+    /// style for one, over the look of the text around it.
+    fn of_note_number(&self, kind: NoteKind, target: &mut HtmlTarget<'_>) -> Self {
+        let style = target.character_style(kind.mark_style());
+        Look {
+            character: style.map(|id| Rc::new(CharStyleSpan::over(id))),
+            ..self.clone()
+        }
+    }
+
     /// An object that takes nothing from the text around it but whether it
     /// can be seen.
     fn bare(&self) -> Self {
@@ -333,7 +348,7 @@ pub(crate) fn read_html(
 ) -> Vec<Block> {
     let para = ParaLook {
         dir: match source {
-            Source::Page(Some(dir)) => Some(Some(dir)),
+            Source::Page(Some(dir)) => Some(Dir::To(dir)),
             _ => None,
         },
         ..ParaLook::default()
@@ -352,7 +367,7 @@ pub(crate) fn read_html(
         ended: false,
         space: false,
         unclosed: Vec::new(),
-        fill: Fill::default(),
+        styled: 0,
         origin: Origin::of(html),
     };
     reader.cur.line.starts_copy = source == Source::Fragment;
@@ -393,7 +408,8 @@ struct Reader<'h, 'r, 't> {
     space: bool,
     /// Elements that nothing behind this place closes.
     unclosed: Vec<String>,
-    fill: Fill,
+    /// Bytes of tags and styles read so far.
+    styled: usize,
     origin: Origin,
 }
 
@@ -632,7 +648,7 @@ impl<'h> Reader<'h, '_, '_> {
     /// on: behind the element, or in it when its text is all that is pasted.
     fn note_number(&mut self, tag: &Tag<'h>) -> Option<usize> {
         let note = html_note::number_of(tag)?;
-        let look = self.look();
+        let (of, look) = (note.0, self.look());
         if look.shows != Shows::All {
             return None;
         }
@@ -649,6 +665,7 @@ impl<'h> Reader<'h, '_, '_> {
                 source_xml: None,
                 drawing: None,
             };
+            let look = Rc::new(look.of_note_number(of, self.target));
             self.cur.push_object(number, &look);
         }
         Some(behind.unwrap_or(tag.after))
@@ -769,6 +786,7 @@ impl<'h> Reader<'h, '_, '_> {
             return (look, para);
         }
         let css = self.sheet.declared(name, body);
+        self.styled += body.len() + css.len();
         let says = !css.is_empty() || !matches!(name, "span" | "div" | "p" | "o:p");
         /* Most elements say nothing: they share what is around them. */
         let marked = name == "o:p" || body.contains("data-nge-") || body.contains("class");
@@ -784,6 +802,18 @@ impl<'h> Reader<'h, '_, '_> {
             }
         }
         inside
+    }
+
+    /// Issue #1145 — do `read` with an element that was read before; `None`
+    /// where the paste has had enough of that.
+    fn read_again<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> Option<T> {
+        if self.target.again == 0 {
+            return None;
+        }
+        let before = self.styled;
+        let out = read(self);
+        self.target.again = self.target.again.saturating_sub(self.styled - before);
+        Some(out)
     }
 
     fn push(&mut self, name: Cow<'h, str>, body: &'h str) {
@@ -910,7 +940,10 @@ impl<'h> Reader<'h, '_, '_> {
                 }
             };
             let (name, body) = (self.open[i].name.clone(), self.open[i].body);
-            let (mut look, para) = self.entered(&name, body, around);
+            let read = self.read_again(|reader| reader.entered(&name, body, around));
+            let Some((mut look, para)) = read else {
+                return;
+            };
             if self.open[i].replaced {
                 Rc::make_mut(&mut look).shows = Shows::Nothing;
             }
@@ -940,7 +973,7 @@ impl<'h> Reader<'h, '_, '_> {
             self.end_field(over.and_then(|o| o.field));
         }
         for (name, body) in carried {
-            self.push(name, body);
+            self.read_again(|reader| reader.push(name, body));
         }
     }
 
@@ -1065,8 +1098,7 @@ impl<'h> Reader<'h, '_, '_> {
             para.dir = Some(dir);
         }
         let side = self.para().tables;
-        let fill = self.fill.clone();
-        let table = TableBuild::new(tag.body, &css, (look, para), side, fill, self.target);
+        let table = TableBuild::new(tag.body, &css, (look, para), side, self.target);
         self.tables.push(table);
     }
 

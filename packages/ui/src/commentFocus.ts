@@ -22,10 +22,12 @@ export interface CommentPlace {
 export interface CommentList {
     /** In document order. */
     readonly threads: Accessor<readonly CommentPlace[]>;
-    /** Select its text and show it. */
+    /** The caret in front of its text, and the text in view. */
     goTo(id: number): void;
     /** With its replies. */
     remove(id: number): void;
+    /** A comment was written: list it now. */
+    refresh(): void;
 }
 
 export interface CommentFocus {

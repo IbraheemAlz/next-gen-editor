@@ -3,6 +3,7 @@
  * its settings (issue #1050). Pure and DOM-free.
  */
 import type { BridgeSectionGeometry, HeaderFooterArea, PageNumberPlace } from '@nge/core';
+import { t } from './language';
 import { readCount } from './lineNumbersModel';
 import { toWesternDigits } from './typedNumber';
 
@@ -31,7 +32,7 @@ const FORMATS: readonly { readonly id: string; readonly label: string }[] = [
 export function numberFormats(current: string): typeof FORMATS {
     return FORMATS.some((f) => f.id === current)
         ? FORMATS
-        : [...FORMATS, { id: current, label: `As in this document (${current})` }];
+        : [...FORMATS, { id: current, label: t('As in this document ({current})', { current }) }];
 }
 
 export interface NumberingDraft {
@@ -58,5 +59,5 @@ export function firstNumber(d: NumberingDraft): { startAt?: number } | { refusal
     if (!d.restarts) return {};
     const startAt = readCount(toWesternDigits(d.start), START_AT);
     if (startAt !== undefined) return { startAt };
-    return { refusal: `Enter a first page number from ${START_AT.min} to ${START_AT.max}.` };
+    return { refusal: t('Enter a first page number from {min} to {max}.', START_AT) };
 }

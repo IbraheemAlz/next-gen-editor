@@ -35,6 +35,7 @@ import {
 } from '@nge/core';
 import { createMenu } from './createMenu';
 import { Chevron, Icon } from './icons';
+import { t } from './language';
 import { MarginsMenu } from './MarginsMenu';
 import { OrientationMenu } from './OrientationMenu';
 import { PageSetupDialog } from './PageSetupDialog';
@@ -70,6 +71,12 @@ const SECTION_BREAKS: readonly {
     },
 ];
 
+const NOT_IN_TABLE = {
+    page: 'Page breaks cannot be inserted inside a table',
+    column: 'Column breaks cannot be inserted inside a table',
+    section: 'Section breaks cannot be inserted inside a table',
+} as const;
+
 /** Where a break can go: the body, outside its tables (the engine rejects a
  *  cell-anchored one: Word never paginates it). */
 function createBreaks() {
@@ -92,22 +99,24 @@ function createBreaks() {
         inBody,
         inTable,
         /** What a button for a `kind` break says of itself. */
-        title: (kind: string, what: string) =>
-            inTable() ? `${kind} breaks cannot be inserted inside a table` : what,
+        title: (kind: keyof typeof NOT_IN_TABLE, what: string) =>
+            inTable() ? t(NOT_IN_TABLE[kind]) : what,
         page: () => insert(() => cmd.insertPageBreak()),
         column: () => insert(() => cmd.insertColumnBreak()),
         section: (kind: SectionBreakKind) => insert(() => cmd.insertSectionBreak(kind)),
     };
 }
 
-const PAGE_BREAK_TITLE = withShortcut(
-    'Insert a page break at the caret — the text after it starts a new page',
-    'page-break',
-);
-const COLUMN_BREAK_TITLE = withShortcut(
-    'Insert a column break at the caret — the text after it goes on in the next column',
-    'column-break',
-);
+const pageBreakTitle = () =>
+    withShortcut(
+        t('Insert a page break at the caret — the text after it starts a new page'),
+        'page-break',
+    );
+const columnBreakTitle = () =>
+    withShortcut(
+        t('Insert a column break at the caret — the text after it goes on in the next column'),
+        'column-break',
+    );
 
 export const PageBreakButton: Component = () => {
     const breaks = createBreaks();
@@ -115,12 +124,12 @@ export const PageBreakButton: Component = () => {
         <button
             class="nge-btn"
             type="button"
-            title={breaks.gate.title(breaks.title('Page', PAGE_BREAK_TITLE))}
+            title={breaks.gate.title(breaks.title('page', pageBreakTitle()))}
             disabled={!breaks.inBody() || breaks.inTable() || breaks.gate.locked()}
             onClick={breaks.page}
         >
             <Icon name="page-break" />
-            <span class="nge-btn__word">Page Break</span>
+            <span class="nge-btn__word">{t('Page Break')}</span>
         </button>
     );
 };
@@ -160,26 +169,26 @@ export const BreaksMenu: Component = () => {
             <button
                 class="nge-btn"
                 type="button"
-                aria-label="Insert break"
-                title={breaks.gate.title('Insert a page, column or section break')}
+                aria-label={t('Insert break')}
+                title={breaks.gate.title(t('Insert a page, column or section break'))}
                 disabled={!breaks.inBody() || breaks.gate.locked()}
                 {...menu.trigger}
             >
                 <Icon name="page-break" />
-                <span class="nge-btn__word">Breaks</span>
+                <span class="nge-btn__word">{t('Breaks')}</span>
                 <Chevron />
             </button>
             <Show when={menu.open()}>
                 <ul class="nge-menu" {...menu.list}>
                     <Entry
-                        label="Page Break"
-                        title={breaks.title('Page', PAGE_BREAK_TITLE)}
+                        label={t('Page Break')}
+                        title={breaks.title('page', pageBreakTitle())}
                         aside={formatShortcutLabel('page-break')}
                         insert={breaks.page}
                     />
                     <Entry
-                        label="Column Break"
-                        title={breaks.title('Column', COLUMN_BREAK_TITLE)}
+                        label={t('Column Break')}
+                        title={breaks.title('column', columnBreakTitle())}
                         aside={formatShortcutLabel('column-break')}
                         insert={breaks.column}
                     />
@@ -187,8 +196,8 @@ export const BreaksMenu: Component = () => {
                     <For each={SECTION_BREAKS}>
                         {({ kind, label, what }) => (
                             <Entry
-                                label={label}
-                                title={breaks.title('Section', what)}
+                                label={t(label)}
+                                title={breaks.title('section', t(what))}
                                 insert={() => breaks.section(kind)}
                             />
                         )}
@@ -213,11 +222,11 @@ export const ParagraphBordersButton: Component = () => {
             <button
                 class="nge-btn nge-btn--icon"
                 type="button"
-                aria-label="Paragraph borders"
+                aria-label={t('Paragraph borders')}
                 aria-haspopup="dialog"
                 aria-pressed={hasBorders()}
                 data-active={hasBorders()}
-                title={gate.title('Paragraph borders…')}
+                title={gate.title(t('Paragraph borders…'))}
                 disabled={state.selection() === undefined || gate.locked()}
                 onClick={() => setOpen(true)}
             >
@@ -256,14 +265,16 @@ export const PageSetupButton: Component = () => {
         <button
             class="nge-btn"
             type="button"
-            aria-label="Page setup"
+            aria-label={t('Page setup')}
             aria-haspopup="dialog"
-            title={gate.title('Page setup (paper size, orientation, section direction, margins)')}
+            title={gate.title(
+                t('Page setup (paper size, orientation, section direction, margins)'),
+            )}
             disabled={state.selection() === undefined || gate.closed() || gate.locked()}
             onClick={() => requestUi(engine, 'page-setup')}
         >
             <Icon name="page-setup" />
-            <span class="nge-btn__word">Page Setup</span>
+            <span class="nge-btn__word">{t('Page Setup')}</span>
         </button>
     );
 };

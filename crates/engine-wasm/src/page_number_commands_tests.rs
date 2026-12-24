@@ -114,8 +114,20 @@ fn a_number_goes_to_the_kind_of_page_the_caret_is_on() {
     let first_and_even = |block, offset| {
         let mut e = tests::test_engine_with_doc(two_page_sections(2));
         put_caret(&mut e, bpos_top(1, 0));
-        apply(&mut e, Command::SetTitlePage { enabled: true });
-        apply(&mut e, Command::SetEvenOddHeaders { enabled: true });
+        apply(
+            &mut e,
+            Command::SetTitlePage {
+                enabled: true,
+                slot: None,
+            },
+        );
+        apply(
+            &mut e,
+            Command::SetEvenOddHeaders {
+                enabled: true,
+                slot: None,
+            },
+        );
         put_caret(&mut e, bpos_top(block, offset));
         apply(&mut e, number(HEADER, PageNumberPlace::Right, false));
         shown(&e, HEADER)
@@ -251,7 +263,13 @@ fn a_section_counts_the_way_that_was_chosen() {
     assert_eq!(shown(&e, FOOTER), ["1", "2", "- 3 -", "- 4 -"]);
 
     /* Its first page is its own as well. */
-    apply(&mut e, Command::SetTitlePage { enabled: true });
+    apply(
+        &mut e,
+        Command::SetTitlePage {
+            enabled: true,
+            slot: None,
+        },
+    );
     let own_first_page = |e: &Engine| -> Vec<bool> {
         let sections = e.undo.current().effective_sections();
         sections.iter().map(|s| s.title_pg).collect()
