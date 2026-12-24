@@ -168,9 +168,20 @@ pub(super) fn next_line<'a>(
     let cur_reachable = geom.iter().zip(&reachable).any(|(l, r)| *r && is_cur(l));
     let is_ahead =
         |l: &LineGeom| l.cut_by.is_none() && on_the_way(l, cur, going_up) == Ordering::Greater;
+    /* Issue #185 — a table beside the text is walked through to its end; the
+    lines beside it are no way out of it before. */
+    let own = |l: &LineGeom| {
+        cur.column.beside.is_some()
+            && (l.column.page(), l.column.beside) == (cur.column.page(), cur.column.beside)
+    };
+    let stays = (geom.iter().zip(&reachable))
+        .any(|(l, ok)| (!cur_reachable || *ok) && own(l) && is_ahead(l));
     let mut best: Option<&LineGeom> = None;
     for (line, ok) in geom.iter().zip(&reachable) {
         if (cur_reachable && !ok) || !is_ahead(line) {
+            continue;
+        }
+        if (stays && !own(line)) || !line.column.opens_at(x(line), &cur.column) {
             continue;
         }
         let nearer = best.is_none_or(|b| match on_the_way(line, b, going_up) {

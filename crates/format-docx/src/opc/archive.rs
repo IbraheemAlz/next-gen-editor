@@ -925,6 +925,10 @@ fn read_entries_scoped(
         /* Issue #80 — document-level note properties. */
         document.footnote_props = settings.footnote_props.clone();
         document.endnote_props = settings.endnote_props.clone();
+        /* Issue #1263 — and which of their stories are the separators. */
+        let own = &mut document.settings;
+        own.footnote_separators.named = settings.footnote_separators.clone();
+        own.endnote_separators.named = settings.endnote_separators.clone();
     }
 
     /* Issue #355 — the theme part rides `other_entries` verbatim; the

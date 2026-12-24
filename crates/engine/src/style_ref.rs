@@ -311,6 +311,8 @@ struct StyledList {
 /// The texts of the body that the headers and footers ask for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StyledTexts {
+    /// All the codes there are, and those that have an answer.
+    asked: Vec<StyleRef>,
     codes: Vec<Arc<StyleRef>>,
     lists: Vec<StyledList>,
 }
@@ -343,10 +345,11 @@ impl StyledTexts {
     /// `None` when no header or footer of `doc` asks for any.
     pub fn of_bands(doc: &DocumentTree) -> Option<Self> {
         let mut out = Self {
+            asked: band_codes(doc),
             codes: Vec::new(),
             lists: Vec::new(),
         };
-        for code in band_codes(doc) {
+        for code in out.asked.clone() {
             /* Where a header is, it is above everything. */
             if code.part == StyledPart::Position {
                 continue;
@@ -368,8 +371,8 @@ impl StyledTexts {
     }
 
     /// [`Self::of_bands`] of `doc`, which differs from the document these are
-    /// of in its blocks alone: the first `front` and the last `back` are the
-    /// same, and are not read again.
+    /// of in its blocks and in its headers alone: the first `front` and the
+    /// last `back` blocks are the same, and are not read again.
     pub fn of_changed(
         &self,
         doc: &DocumentTree,
@@ -383,7 +386,7 @@ impl StyledTexts {
                 StyledPart::FullNumber | StyledPart::RelativeNumber
             )
         };
-        if self.codes.iter().any(far) {
+        if self.codes.iter().any(far) || band_codes(doc) != self.asked {
             return Self::of_bands(doc);
         }
         let now = doc.blocks.len();

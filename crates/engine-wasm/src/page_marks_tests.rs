@@ -179,6 +179,7 @@ fn a_line_keeps_to_the_indents_of_its_paragraph() {
             }),
             source_xml: None,
             drawing: None,
+            look: None,
             anchor: None,
         }],
         ..Default::default()

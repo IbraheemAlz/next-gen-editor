@@ -21,8 +21,10 @@ export interface EventLog {
     pinned: number | null;
     /** The keys of the stored source packages (issue #212). */
     packages: string[];
-    /** What the document begins with (issue #1156). */
+    /** What the document begins with (issue #1156), and what it is called
+     *  (issue #1258). */
     firstWords: string | null;
+    documentName: string | null;
 }
 
 /** This tab's log, with everything the worker was told so far in it. */
@@ -50,6 +52,7 @@ export async function eventLog(page: Page): Promise<EventLog> {
                     const pruned = meta('pruned');
                     const pinned = meta('pinned');
                     const words = meta('first-words');
+                    const name = meta('document-name');
                     tx.onerror = () => reject(tx.error);
                     tx.oncomplete = () => {
                         db.close();
@@ -62,6 +65,7 @@ export async function eventLog(page: Page): Promise<EventLog> {
                             pruned: pruned.result?.through ?? 0,
                             pinned: pinned.result?.seq ?? null,
                             firstWords: words.result?.text ?? null,
+                            documentName: name.result?.text ?? null,
                         });
                     };
                 };

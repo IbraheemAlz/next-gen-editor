@@ -57,7 +57,13 @@ pub enum DrawingItem {
     /// the [`Self::Unclip`] that belongs to it. Whoever builds a drawing pairs
     /// them.
     Clip([f32; 4]),
+    /// Issue #869 — the same for the inside of an outline: where a picture is
+    /// cut to a shape. The item's paints say nothing.
+    ClipPath(Arc<PathItem>),
     Unclip,
+    /// Issue #942 — a shadow: fills of one colour, the largest first, whose
+    /// transparencies add up to its soft edge.
+    Shadow(Vec<Arc<PathItem>>),
 }
 
 /// A picture inside a drawing (`<pic:pic>` in a group).

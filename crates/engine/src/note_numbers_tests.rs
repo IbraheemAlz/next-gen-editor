@@ -25,6 +25,7 @@ fn line(text: &str, ids: &[(NoteKind, u32)]) -> Block {
             anchor: None,
             source_xml: None,
             drawing: None,
+            look: None,
         });
         p.text.push(MARK);
     }

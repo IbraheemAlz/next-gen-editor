@@ -1,8 +1,9 @@
 /**
  * KeptDocument - which document an offer of the recovery bar is about (issue
- * #1156): its first words and, among several, when it was last edited.
+ * #1156): its name, if it has one (issue #1258), its first words and, among
+ * several, when it was last edited.
  *
- * The words are the document's, so they run in their own direction.
+ * Name and words are the document's, so they run in their own direction.
  */
 import { Show, type Component } from 'solid-js';
 import type { PreviousSessionInfo } from '@nge/core';
@@ -19,6 +20,13 @@ export interface KeptDocumentProps {
 
 export const KeptDocument: Component<KeptDocumentProps> = (props) => (
     <span class="nge-kept-document" id={props.id}>
+        <Show when={props.entry.documentName}>
+            {(name) => (
+                <bdi class="nge-kept-document__name" dir="auto">
+                    {name()}
+                </bdi>
+            )}
+        </Show>
         <Show when={props.entry.firstWords !== undefined}>
             <Show
                 when={props.entry.firstWords}

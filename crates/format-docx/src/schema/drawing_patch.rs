@@ -689,6 +689,7 @@ pub(in crate::schema) mod tests {
             anchor: scan.anchor,
             source_xml: Some(src.as_bytes().to_vec()),
             drawing: None,
+            look: None,
         }
     }
 

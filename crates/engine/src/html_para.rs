@@ -3,6 +3,7 @@
 //! ([`Para`]).
 
 use crate::bookmarks::BookmarkEnd;
+use crate::clearing_break::BreakClear;
 use crate::html::{HtmlTarget, NO_DIRECTION, css_background_color};
 use crate::html_control::LineControls;
 use crate::html_css::{declarations, value_of};
@@ -11,11 +12,11 @@ use crate::html_para_look::{Declared, Origin};
 use crate::html_reader::Look;
 use crate::html_run::settle;
 use crate::html_tags::{attr, raw_attr};
-use crate::html_text::{Ending, LineText};
+use crate::html_text::{Ending, LINE_BREAK, LineText};
 use crate::text_input::OBJECT_SENTINEL;
 use crate::{
-    Alignment, Field, FieldSource, FieldSpan, Hyperlink, InlineObject, ParaProperties, Paragraph,
-    SpanStyle, StyleRun, TextDirection,
+    Alignment, CommentAnchor, Field, FieldSource, FieldSpan, Hyperlink, InlineObject,
+    ParaProperties, Paragraph, SpanStyle, StyleRun, TextDirection,
 };
 use std::rc::Rc;
 use text_pipeline::{ShapingDirection, first_strong_direction};
@@ -334,6 +335,10 @@ pub(crate) struct Para {
     pub mark: Option<Rc<Look>>,
     /// The look of its last line break, the only thing a blank line has.
     blank: Option<Rc<Look>>,
+    /// Issue #1352 — the line breaks that clear a side of the page.
+    clears: Vec<(usize, BreakClear)>,
+    /// Issue #1277 — the ends of comments' texts.
+    comments: Vec<(usize, CommentAnchor)>,
     /// White space in its `<o:p>`: the line of an empty paragraph, unless
     /// something follows in the paragraph.
     held: Option<(String, Rc<Look>)>,
@@ -382,12 +387,18 @@ impl Para {
         self.dress(start, look);
     }
 
-    /// A `<br>` of `kind`.
-    pub(crate) fn push_break(&mut self, kind: char, look: &Rc<Look>) {
+    /// A `<br>` of `kind`, which clears what `clear` says.
+    pub(crate) fn push_break(&mut self, kind: char, clear: Option<BreakClear>, look: &Rc<Look>) {
         self.release();
         let start = self.line.line_break(kind, &mut self.text);
+        self.clears.extend(clear.map(|clear| (start, clear)));
         self.dress(start, look);
         self.blank = Some(Rc::clone(look));
+    }
+
+    /// The text of `comment` begins or ends here.
+    pub(crate) fn push_comment(&mut self, comment: CommentAnchor) {
+        self.comments.push((self.text.len(), comment));
     }
 
     /// An object in the text, its anchor in `look`.
@@ -521,9 +532,8 @@ impl Para {
             changed: Vec::new(),
             mark_style: None,
         };
-        for (at, end) in self.marks {
-            p.push_bookmark_end(p.snap_offset(at as u32), end);
-        }
+        let marks = self.marks.into_iter();
+        p.put_bookmark_ends(marks.map(|(at, end)| (at as u32, end)).collect());
         let mut mark = match self.mark.or(self.blank.filter(|_| p.text.is_empty())) {
             Some(look) => look.style(target),
             None => implied_mark(&p),
@@ -532,6 +542,19 @@ impl Para {
             mark.vanish = Some(true);
         }
         finish_paragraph(&mut p, para, styled, item, target);
+        if !self.clears.is_empty() {
+            let direction = p.props.direction.or_else(|| first_strong(&p.text));
+            let rtl = direction == Some(TextDirection::Rtl);
+            for (at, clear) in self.clears {
+                /* The last one can have been the end of its line only. */
+                if (p.text.get(at..)).is_some_and(|rest| rest.starts_with(LINE_BREAK)) {
+                    p.add_marker(clear.on_page(rtl).marker(at as u32));
+                }
+            }
+        }
+        for (at, comment) in self.comments {
+            p.name_comment(at.min(p.text.len()) as u32, comment);
+        }
         /* What is off where the paragraph's style has it off says nothing. */
         for run in &mut p.spans {
             let named = run.style.char_style.clone();

@@ -62,7 +62,8 @@ test('an oval: its colour, its handles, its place, its text', async ({ page }) =
     let [oval] = await shapes(page);
     const accent = await painted(page, oval!, 0.5, 0.5);
     expect(accent, 'it is filled').not.toBe('#ffffff');
-    expect(await painted(page, oval!, 0.03, 0.05), 'and round').toBe('#ffffff');
+    /* In the corner away from the text, which goes on behind it. */
+    expect(await painted(page, oval!, 0.97, 0.05), 'and round').toBe('#ffffff');
 
     /* What it is, the Shape tab says and changes. */
     await openTab(page, 'Shape');

@@ -252,6 +252,7 @@ fn beside_a_picture(number: &str, code: Option<&str>) -> DocumentTree {
         })),
         source_xml: None,
         drawing: None,
+        look: None,
     };
     doc.blocks
         .push_back(engine::Block::Paragraph(engine::Paragraph {

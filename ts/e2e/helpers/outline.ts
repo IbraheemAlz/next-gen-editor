@@ -27,13 +27,14 @@ export async function savedXml(page: Page): Promise<string> {
 
 const drawnAs = (drawn: string): string => {
     if (drawn.includes('txbxContent')) return 'text box';
+    if (/<c:chart\b/.test(drawn)) return 'chart';
     return drawn.includes('<wps:wsp') ? 'shape' : 'picture';
 };
 
 /** One line per body paragraph, in document order: its text, with the objects
  *  in it named where they stand. A table is the line `[table]` (its cells left
- *  out), an object drawn by Word is `[picture]`, `[text box]`, `[line]` or
- *  `[equation]`. The
+ *  out), an object drawn by Word is `[picture]`, `[text box]`, `[chart]`,
+ *  `[line]` or `[equation]`. The
  *  body's own `<w:sectPr>` is not listed. */
 export function outline(xml: string): string[] {
     const body = xml
@@ -79,4 +80,14 @@ export function paragraphProps(xml: string, index: number): string {
     const p = [...xml.matchAll(/<w:p(?=[\s>])[^>]*>[\s\S]*?<\/w:p>|<w:p\/>/g)][index]?.[0];
     if (p === undefined) throw new Error(`no paragraph ${index}`);
     return /<w:pPr>[\s\S]*?<\/w:pPr>/.exec(p)?.[0] ?? '';
+}
+
+/** For each paragraph of the saved file: does its mark have the size `pt`?
+ *  Beside text a mark has no height (#1232), so the page does not tell. */
+export async function marksOfSize(page: Page, pt: number): Promise<boolean[]> {
+    const paragraphs = (await savedXml(page)).match(/<w:p[ >].*?<\/w:p>/gs) ?? [];
+    return paragraphs.map((p) => {
+        const mark = /<w:pPr>.*?<w:rPr>(.*?)<\/w:rPr>.*?<\/w:pPr>/s.exec(p)?.[1] ?? '';
+        return mark.includes(`<w:sz w:val="${pt * 2}"/>`);
+    });
 }

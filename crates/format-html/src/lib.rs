@@ -42,7 +42,7 @@
 
 use engine::html::{
     CellContent, CellText, InlineWriter, OpenLists, PageLook, PagePlace, TableHtml, WrittenText,
-    escape_attr_into, escape_text_into, list_room, list_tag, number_attributes,
+    corners_of, escape_attr_into, escape_text_into, list_room, list_tag, number_attributes,
     paragraph_direction, picture_place, push_attr, push_inline, push_table, push_text,
     safe_link_target,
 };
@@ -626,7 +626,9 @@ fn emit_inline_object(obj: &InlineObject, media: &Media<'_>, out: &mut String) {
             framing,
         } => {
             let key = media_key.as_deref().unwrap_or(rel_id);
-            let framed = engine::FramedImg::new(framing, *width_emu, *height_emu);
+            let corners = corners_of(obj, false);
+            let framed =
+                engine::FramedImg::new(framing, *width_emu, *height_emu, corners.as_deref());
             let emu = [*width_emu, *height_emu];
             emit_image(obj, key, emu, framed.as_ref(), media, out);
         }
@@ -1202,6 +1204,7 @@ mod tests {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             }],
             ..Default::default()
         };
@@ -1245,6 +1248,7 @@ mod tests {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             }],
             ..Default::default()
         };
@@ -1278,6 +1282,7 @@ mod tests {
             anchor: None,
             source_xml: None,
             drawing: None,
+            look: None,
         };
         let page = |object: InlineObject| {
             to_html_fragment(&doc_with(vec![Block::Paragraph(Paragraph {
@@ -1312,6 +1317,7 @@ mod tests {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             }],
             ..Default::default()
         };
@@ -1567,6 +1573,7 @@ mod tests {
             anchor: None,
             source_xml: None,
             drawing: None,
+            look: None,
         }
     }
 
@@ -1580,6 +1587,7 @@ mod tests {
             anchor: None,
             source_xml: None,
             drawing: None,
+            look: None,
         }
     }
 
@@ -1759,6 +1767,7 @@ mod tests {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             }],
             ..Default::default()
         };
@@ -1852,6 +1861,7 @@ mod tests {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             }],
             ..Default::default()
         };

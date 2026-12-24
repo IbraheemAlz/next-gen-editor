@@ -83,6 +83,9 @@ mod shading_tests;
 mod signature_tests;
 #[cfg(test)]
 mod tab_stop_tests;
+/// Issue #185 - a table beside which text runs.
+#[cfg(test)]
+mod table_position_tests;
 #[doc(hidden)]
 pub mod test_fixtures;
 #[cfg(test)]

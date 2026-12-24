@@ -20,7 +20,8 @@ export const INSERTS: ReadonlyArray<Insert> = [
     [
         'a table of contents',
         'Insert',
-        [FIELD, menuItem(8)],
+        /* The first row behind the fields, however many there are. */
+        [FIELD, '.nge-menu__separator + li button'],
         (a, b) => [a, '[field]No table of contents entries found.', b],
     ],
     ['a footnote', 'References', [labelled('Insert footnote')], (a, b) => [`${a}[footnote]${b}`]],
@@ -46,4 +47,14 @@ export const INSERTS: ReadonlyArray<Insert> = [
         (a, b) => [`${a}\u2014${b}`],
     ],
     ['an equation', 'Insert', [labelled('Equation')], (a, b) => [`${a}[equation]${b}`]],
+    [
+        'a chart',
+        'Insert',
+        [
+            'button[title="Insert a chart at the caret"]',
+            menuItem(1),
+            '[role="dialog"] button[data-nge-command="INSERT_CHART"]',
+        ],
+        (a, b) => [`${a}[chart]${b}`],
+    ],
 ];

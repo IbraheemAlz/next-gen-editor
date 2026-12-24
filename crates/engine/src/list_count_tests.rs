@@ -498,6 +498,7 @@ fn a_story_counts_through_its_cells_and_a_text_box_on_its_own() {
         anchor: None,
         source_xml: None,
         drawing: None,
+        look: None,
     });
     let nested = table(vec![cell(vec![Block::Paragraph(item())])]);
     let mut blocks = vec![

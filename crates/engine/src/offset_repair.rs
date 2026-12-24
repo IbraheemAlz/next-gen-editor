@@ -522,6 +522,7 @@ mod tests {
             anchor: None,
             source_xml: None,
             drawing: None,
+            look: None,
         }
     }
 
@@ -626,6 +627,7 @@ mod tests {
             anchor: None,
             source_xml: None,
             drawing: None,
+            look: None,
         });
         let mut block = Block::Paragraph(host);
         for _ in 0..80 {

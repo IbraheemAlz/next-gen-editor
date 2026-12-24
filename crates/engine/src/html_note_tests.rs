@@ -237,6 +237,7 @@ fn a_mark_of_its_own_comes_along() {
         anchor: None,
         source_xml: None,
         drawing: None,
+        look: None,
     });
     let body = vec![Block::Paragraph(plain("* by hand"))];
     let source = DocumentTree::from_blocks(vec![Block::Paragraph(p)]).with_updated_note_story(

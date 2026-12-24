@@ -192,8 +192,6 @@ impl Engine {
         });
         if updated.is_some() {
             self.pending_format = None;
-            /* Its text stands in every story. */
-            self.layout_cache.get_mut().clear();
         }
         self.commit_format(updated, "Style updated to match the selection")
     }

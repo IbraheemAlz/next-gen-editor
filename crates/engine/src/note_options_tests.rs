@@ -37,6 +37,7 @@ fn document(sections: u32) -> DocumentTree {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             });
             p.text.push('\u{FFFC}');
         }
