@@ -418,6 +418,26 @@ fn formatting_reaches_the_pictures_paragraph_and_keeps_it_selected() {
     }
 }
 
+/// Issue #903 — a heading is a linked style: over a few words it formats just
+/// these, but a picture is no text. Its paragraph becomes the heading.
+#[test]
+fn a_style_is_for_the_pictures_paragraph_not_for_its_run() {
+    let heading = || Command::ApplyStyle {
+        range: None,
+        style_id: Some("Heading1".into()),
+    };
+    for name in PLACES {
+        let (e, _) = session(name, |at| vec![at.select(), heading()]);
+        let path = bridge_to_engine_path(e.selection.clone().expect("the picture").caret.path);
+        let styled = e.with_selection_doc(|d| {
+            let p = d.paragraph_at_path(&path).expect("its paragraph");
+            let runs = p.spans.iter().any(|s| s.style.char_style.is_some());
+            (p.style_id.clone(), runs)
+        });
+        assert_eq!(styled, (Some("Heading1".into()), false), "{name}");
+    }
+}
+
 fn paste(text: &str) -> [Command; 2] {
     let plain = Command::PastePlain { text: text.into() };
     let html = format!("<p>{text}</p>");

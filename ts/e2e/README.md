@@ -8,7 +8,7 @@ Nothing is published before all of these pass, so a test here may not depend on 
 - A copy or a cut is `copied(page, act)` (`helpers/clipboard.ts`): it answers what this one put on the clipboard. The clipboard outlives a test, and what the test before copied is still there. `clipboardText` / `clipboardFlavours` only look, and are polled; reading the clipboard by hand fails when the copy lands in the middle.
 - The crash journal (`helpers/event-log.ts`): `eventLog` reads it with everything done so far in it, `snapshotted` and `hurryWorker` spare the seconds of the idle snapshot and of the retries, `failWrites` breaks the disk, `crash` traps the engine.
 - A timer of the page: `page.clock.install()` before it starts, then `page.clock.runFor(ms)`.
-- Before "it did not scroll": `viewAtRest`. Before a toolbar button that follows a key or a click: `settle` (#964, #1048).
+- Before "it did not scroll": `viewAtRest`. A toolbar button needs no wait behind a key or a click: it acts where the engine is (#964).
 - How long something takes is measured in `tools/perf`, never here.
 
 ## Proving

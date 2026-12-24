@@ -1590,8 +1590,7 @@ pub enum Command {
     /// in use with the number each takes there. A pure read; replies
     /// [`crate::Event::CaptionContext`].
     GetCaptionContext {
-        /// The selected picture's place in the text: a picture is selected
-        /// in the shell.
+        /// Beside the picture at this place instead of what is selected.
         #[serde(default)]
         picture: Option<LogicalPos>,
     },

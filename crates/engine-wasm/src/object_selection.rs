@@ -17,17 +17,25 @@ pub(super) fn is_object(kind: &engine::InlineKind) -> bool {
     )
 }
 
-fn covers_object(doc: &DocumentTree, sel: &SelectionState) -> bool {
-    let (a, b) = (sel.anchor.offset, sel.caret.offset);
-    let at = a.min(b);
-    sel.anchor.path == sel.caret.path
-        && a.max(b) - at == OBJECT_LEN as u32
+/// One object and no text lies between the two ends.
+pub(super) fn is_one_object(
+    doc: &DocumentTree,
+    a: &BridgeLogicalPos,
+    b: &BridgeLogicalPos,
+) -> bool {
+    let at = a.offset.min(b.offset);
+    a.path == b.path
+        && a.offset.max(b.offset) - at == OBJECT_LEN as u32
         && doc
-            .paragraph_at_path(&bridge_to_engine_path(sel.caret.path.clone()))
+            .paragraph_at_path(&bridge_to_engine_path(a.path.clone()))
             .is_some_and(|p| {
                 let mut objects = p.inline_objects.iter();
                 objects.any(|io| io.at == at && is_object(&io.kind))
             })
+}
+
+fn covers_object(doc: &DocumentTree, sel: &SelectionState) -> bool {
+    is_one_object(doc, &sel.anchor, &sel.caret)
 }
 
 /// The object `at` selected; `inserted`: because it was just put in.

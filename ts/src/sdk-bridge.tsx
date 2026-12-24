@@ -73,7 +73,6 @@ import {
 } from '@nge/ui';
 import type { EngineClient } from './engine/engine-client';
 import { devHooksEnabled } from './dev-hooks';
-import { placeCaretForTyping } from './input/typing-caret';
 
 import '@nge/ui/theme.css';
 
@@ -102,8 +101,6 @@ export interface SdkShelfProps {
      *  just moved the selection onto a comment's text). The host owns the
      *  scrolling viewport. */
     onRevealCaret?: () => void;
-    /** Issue #866 — the place of the selected picture in the text. */
-    selectedPicture?: (() => LogicalRange | undefined) | undefined;
     /** Issue #850 — the page the user is looking at, 1-based, for the
      *  status bar's page counter (the host owns the scrolling viewport). */
     pageInView?: () => number | undefined;
@@ -148,20 +145,16 @@ export const SdkShelf: Component<SdkShelfProps> = (props) => {
                         <InsertTableButton />
                         <TableDesignButton />
                         <TableLayoutButton />
-                        <SymbolPicker
-                            beforeInsert={() => placeCaretForTyping(props.client)}
-                        />
+                        <SymbolPicker />
                         <HorizontalLineButton />
                         <HeaderFooterButtons />
                         <PageNumbersMenu />
                         <FieldButtons />
-                        <ReferencesMenu selectedPicture={props.selectedPicture} />
+                        <ReferencesMenu />
                         <LinkButton />
                         <NoteButtons />
                         <TextBoxButton />
-                        <LayoutControls
-                            beforeInsert={() => placeCaretForTyping(props.client)}
-                        />
+                        <LayoutControls />
                         <PageColorMenu />
                         <WatermarkMenu />
                         <ReviewControls />

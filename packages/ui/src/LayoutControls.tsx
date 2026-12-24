@@ -69,10 +69,6 @@ import './LayoutControls.css';
 import './LayoutMenu.css';
 
 export interface LayoutControlsProps {
-    /** Runs right before a break is inserted, in the same task: the host puts
-     *  the engine's caret where the user sees it (behind a selected picture,
-     *  issue #1024). `false`: there is no place for a break, insert none. */
-    beforeInsert?: () => boolean;
     /** The space (pt) the Columns menu's presets put between columns.
      *  Default 36 pt, Word's half inch. */
     gutterPt?: number;
@@ -130,7 +126,6 @@ export const LayoutControls: Component<LayoutControlsProps> = (props) => {
     const insertBreak = (insert: () => Promise<Event>): void => {
         if (!ready() || inTable()) return;
         breaksMenu.close();
-        if (props.beforeInsert?.() === false) return;
         void insert();
     };
     const insertSectionBreak = (kind: SectionBreakKind): void =>

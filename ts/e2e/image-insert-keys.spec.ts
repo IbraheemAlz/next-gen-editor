@@ -40,7 +40,7 @@ import {
  * worker-side pixel read-back `probePagePixels` — headless Chrome never
  * composites the interactive canvas (CLAUDE.md), so a screenshot would be
  * blank. The click and key presses go through the REAL shell: `pointer.ts`
- * -> `selectImageByPoint` -> `ImageHandlesOverlay`, and the hidden
+ * -> `SELECT_OBJECT` -> `ImageHandlesOverlay`, and the hidden
  * textarea's `onKeyDown`. The flows around the selection (selected after
  * insert, copy / cut, the caret flash, entering a text box) are
  * `image-selection-flows.spec.ts`. */
@@ -660,6 +660,8 @@ test.describe('with a picture selected, Tab, PageDown and Ctrl+V act on the pict
         expect(await selected(page), 'nothing to paste: still selected').toBe(1);
         expect(await textWithPictures(page)).toBe(LINES.join('\n'));
 
+        /* Reading the text selected all of it. */
+        await clickPicture(page, (await images(page))[1]!.rect);
         await copyScreenshot(page, RED, 80);
         await page.keyboard.press('Control+v');
         await expect

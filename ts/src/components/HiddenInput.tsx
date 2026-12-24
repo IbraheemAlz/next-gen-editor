@@ -15,16 +15,12 @@ import {
 } from '@nge/core';
 import { linkDialogFor } from '@nge/ui';
 import type { EngineClient } from '../engine/engine-client';
-import type { Command, Event, MoveDirection } from '../engine/types';
+import type { Command, MoveDirection } from '../engine/types';
 import type { EngineStore } from '../state/engine-store';
 import {
     activeStoryForKeys,
-    clearSelectedImage,
-    coversPicture,
     editingStoryForPointer,
     fieldCodeViewForKeys,
-    leaveImageSelection,
-    pictureJustInserted,
     sameImageAddr,
     selectImage,
     selectedImageForKeys,
@@ -32,13 +28,9 @@ import {
 } from '../state/engine-store';
 import { editShortcut } from '../input/edit-shortcuts';
 import {
-    isModifierOnly,
-    pasteOver,
     pictureSelection,
     planImageKey,
     runImageKey,
-    selectsPicture,
-    storyMatches,
     type PictureView,
 } from '../input/image-keys';
 import {
@@ -52,7 +44,6 @@ import {
     type PasteOptions,
 } from '../input/clipboard';
 import { createClipboardPrefetch } from '../input/clipboard-cache';
-import { placeCaretForTyping } from '../input/typing-caret';
 import { devHooksEnabled, installDevHook } from '../dev-hooks';
 
 /** Map a non-composition `InputEvent` to an engine command. */
@@ -92,28 +83,12 @@ function mapInputEventToCommand(e: InputEvent): Command | null {
  *  (about two lines). */
 const PAGE_SCROLL_OVERLAP_PX = 40;
 
-/** The shortcut commands that put a character where the user types. */
-const TYPES_AT_CARET: ReadonlySet<Command['type']> = new Set([
-    'INSERT_TEXT',
-    'INSERT_PAGE_BREAK',
-    'INSERT_COLUMN_BREAK',
-]);
-
 export function HiddenInput(props: { client: EngineClient; store: EngineStore }) {
     let ref: HTMLTextAreaElement | undefined;
 
-    /* Issue #846 — a selected picture is the shell's; the link dialog asks
-       the engine about its selection. */
     const linkDialog = linkDialogFor(props.client as unknown as EngineHandle);
-    linkDialog.beforeShow = () => {
-        const img = selectedImageForKeys();
-        if (!img || !storyMatches(img, activeStoryForKeys())) return;
-        void props.client.dispatch(pictureSelection(img)).catch((err: unknown) => {
-            console.error('select the picture failed', err);
-        });
-    };
     /* Issue #789 — Tab / Shift+Tab and PageUp / PageDown with a picture
-       selected move the object selection / the view, never the caret. */
+       selected go to the next one / move the view, never the caret. */
     const viewport = (): HTMLElement | null | undefined =>
         ref?.closest<HTMLElement>('.editor-viewport');
     const pictureView: PictureView = {
@@ -255,56 +230,31 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
             return;
         }
 
-        /* Issue #44 — any real keyboard interaction (typing, navigation,
-           deletion) means the user is working with the text caret, so
-           deselect any inline image whose resize handles are showing.
-           Bare modifier presses (Shift/Ctrl/Alt/Meta) are skipped so a
-           Shift-in-preparation doesn't drop the selection.
-
-           Issue #554 — object selection REPLACES the caret, so the key is
-           first resolved against the picture: Delete / Backspace remove it,
-           arrows collapse the selection to a caret at its edge (Up / Down
-           then walk from the picture's own line), typing and Enter (#780)
-           put the caret AFTER it, Escape / Home / End before it, Tab goes to
-           the next picture and PageUp / PageDown scroll (#789) (see
-           `input/image-keys.ts`). The commands
-           are posted synchronously, ahead of any `beforeinput` this key
-           causes, so the worker applies them in key order.
-
-           Issues #506 / #789 — Ctrl+C / Ctrl+X / Ctrl+V keep the object
-           selection (the copy / cut / paste handlers below act on the
-           picture). A key that leaves it
-           keeps the caret overlay hidden until the engine placed the caret,
-           so the stale caret never flashes. The story is the one the next
-           command runs in: a click that is still entering the picture's
-           story counts as entered.
-
-           Issue #848 — a formatting key formats the picture's own paragraph
-           and keeps the object selection (`postFormatting`).
-
-           Issue #846 — Ctrl+K before the picture's own keys: a selected
-           picture stays selected and is what the link goes on. */
         const shortcut = editShortcut(e);
         if (shortcut === 'link') {
             e.preventDefault();
             linkDialog.show();
             return;
         }
-        const formats = headingShortcut(e) !== undefined || typeof shortcut === 'object';
-        if (!isModifierOnly(e.key) && !formats) {
-            const img = selectedImageForKeys();
-            const res = img
-                ? runImageKey(
-                      planImageKey(e, img),
-                      img,
-                      props.client,
-                      activeStoryForKeys(),
-                      (what, err) => console.error(`${what} failed`, err),
-                      pictureView,
-                  )
-                : undefined;
-            if (!res?.keepObject) leaveImageSelection(res?.settled);
-            if (res?.outcome === 'consumed') {
+
+        /* Issues #554 / #789 / #1024 — with a picture selected, the keys that
+           move mean something of their own (`input/image-keys.ts`). Every
+           other key goes its ordinary way, and the engine applies it to the
+           picture. The commands are posted synchronously, ahead of whatever
+           the key causes further down, so the engine takes them in key order.
+           The story is the one the next command runs in: a click that is
+           still entering the picture's story counts as entered. */
+        const picture = selectedImageForKeys();
+        if (picture) {
+            const outcome = runImageKey(
+                planImageKey(e, picture),
+                picture,
+                props.client,
+                activeStoryForKeys(),
+                (what, err) => console.error(`${what} failed`, err),
+                pictureView,
+            );
+            if (outcome === 'consumed') {
                 e.preventDefault();
                 return;
             }
@@ -465,7 +415,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
         const heading = headingShortcut(e);
         if (heading) {
             e.preventDefault();
-            postFormatting({ type: 'APPLY_STYLE', range: undefined, style_id: heading });
+            void props.client.dispatch({ type: 'APPLY_STYLE', range: undefined, style_id: heading });
             return;
         }
         /* The Ctrl / Cmd shortcuts (one table, `input/edit-shortcuts.ts`).
@@ -502,24 +452,8 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
                    selection and style; the mirror lags the reply at typing
                    speed, so toggling against it lost the second Ctrl+B of
                    "Ctrl+B, type, Ctrl+B, type". */
-                postFormatting(shortcut);
+                void props.client.dispatch(shortcut);
         }
-    };
-
-    /* A formatting key with a picture object-selected means the paragraph
-       the picture stands in, while the engine's caret is wherever it was
-       before the click (issue #554): the picture becomes the engine's
-       selection first, and stays selected. A key that types (a no-break
-       space, a page or column break) types behind it, like a letter (issue
-       #780). */
-    const postFormatting = (cmd: Command): void => {
-        const picture = selectedImageForKeys();
-        if (TYPES_AT_CARET.has(cmd.type)) {
-            if (!placeCaretForTyping(props.client)) return;
-        } else if (picture && !selectPictureInEngine(picture)) {
-            return;
-        }
-        void props.client.dispatch(cmd);
     };
 
     /* §12 — clipboard. The native copy/cut/paste events fire inside a
@@ -545,26 +479,12 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
     const prefetch = createClipboardPrefetch(props.client, props.store, prefetchEnabled);
     installDevHook('__clipboardPrefetch', prefetch);
 
-    /* Issue #506 — copy / cut with a picture object-selected act on the
-       PICTURE: its sentinel becomes the engine's selection first (posted now,
-       so it is queued ahead of the clipboard read), and the cache warmed for
-       the previous text selection is skipped. Answers the engine's reply, or
-       `null` when the picture cannot be addressed (a text-box picture outside
-       the active story): then nothing is copied - never the stale text
-       selection. */
-    const selectPictureInEngine = (picture: SelectedImageForKeys): Promise<Event> | null => {
-        if (!storyMatches(picture, activeStoryForKeys())) return null;
-        return props.client.dispatch(pictureSelection(picture));
-    };
-
     const onCopy = (e: ClipboardEvent): void => {
         e.preventDefault();
-        const picture = selectedImageForKeys();
-        if (picture && !selectPictureInEngine(picture)) return;
         /* Issue #57 — cache hit: setData synchronously, no await, no
            focus dependency. A miss falls through to the #48 async path
            unchanged. */
-        const hit = picture ? null : prefetch.take();
+        const hit = prefetch.take();
         if (hit && (isEmptyPayload(hit) || writeSync(e, hit))) return;
         copy(props.client).catch((err: unknown) => {
             /* Only a ClipboardWriteError means the BROWSER blocked the
@@ -598,24 +518,6 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
                       : 'Cut failed — an editor error occurred.',
             );
         };
-        /* Issue #506 — a picture object-selected: cut it only once the
-           engine confirms it selected exactly the picture (the cut deletes
-           the selection), and end the object selection in the same task as
-           the delete's reply. */
-        const picture = selectedImageForKeys();
-        if (picture) {
-            const selected = selectPictureInEngine(picture);
-            if (!selected) return;
-            selected
-                .then(async (evt) => {
-                    if (!selectsPicture(evt, picture)) return;
-                    await cut(props.client);
-                    const sel = props.store.selectedImage();
-                    if (sel && sameImageAddr(sel, picture)) clearSelectedImage();
-                })
-                .catch(reportCutFailure);
-            return;
-        }
         /* Issue #57 — cache hit: the synchronous write already succeeded
            when `writeSync` returns, so the delete may follow
            (write-before-delete holds). The cache is only trusted with no
@@ -633,43 +535,30 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
         }
         cut(props.client).catch(reportCutFailure);
     };
-    /* Issue #789 — a paste with a picture object-selected REPLACES the
-       picture (Word for the web), as ONE undo step: its sentinel becomes the
-       engine's selection right before the command that inserts is posted, so
-       nothing can come between the two, and nothing at all happens when there
-       is nothing to paste. The object selection ends there; the caret and the
-       selection stay undrawn until the paste is answered. A paste that is
-       refused (a protected document) or brings nothing leaves the engine's
-       selection on the picture, which is then shown selected again. A picture
-       that was only just put in stays, the paste goes behind it (`pasteOver`). */
-    const pasteHere = async (opts: Pick<PasteOptions, 'data' | 'forcePlain'>): Promise<void> => {
-        const target = { ...opts, caret: props.store.caretLogical };
+    /* Issue #789 — what is pasted REPLACES a picture the user has selected, as
+       one undo step (Word for the web); one that was only just put in stays,
+       and the paste goes behind it. The engine does that for text. A pasted
+       picture file is an `INSERT_IMAGE`, which goes behind any selected
+       picture: for a replacement the picture's place is selected as text in
+       the task of the insert, so nothing can come between the two. */
+    const pasteHere = async (opts: Omit<PasteOptions, 'beforePicture'>): Promise<void> => {
         const picture = selectedImageForKeys();
-        if (!picture) return paste(props.client, target);
-        /* Never into the stale text selection behind it. */
-        if (!storyMatches(picture, activeStoryForKeys())) return;
-        let answered = (): void => {};
-        const settled = new Promise<void>((resolve) => (answered = resolve));
-        try {
-            await paste(props.client, {
-                ...target,
-                replacing: () => {
-                    /* The user left the picture while the clipboard was
-                       being read: paste where the caret is now. */
-                    const now = selectedImageForKeys();
-                    if (!now || !sameImageAddr(now, picture)) return undefined;
-                    const over = pasteOver(picture, pictureJustInserted());
-                    if (over) void props.client.dispatch(over.select);
-                    leaveImageSelection(settled);
-                    return over?.at;
-                },
-            });
-        } finally {
-            answered();
+        const own = picture !== undefined && !props.store.selectedImage()?.inserted;
+        let replaced: SelectedImageForKeys | undefined;
+        const reply = await paste(props.client, {
+            ...opts,
+            beforePicture: () => {
+                /* The user may have left the picture while its file was read. */
+                const now = selectedImageForKeys();
+                if (!own || !now || !sameImageAddr(now, picture)) return;
+                replaced = picture;
+                void props.client.dispatch(pictureSelection(picture));
+            },
+        });
+        /* Refused (a protected document), and nothing was done since. */
+        if (replaced && reply?.type === 'ERROR' && props.client.writesInFlight === 0) {
+            selectImage(props.client, replaced);
         }
-        if (props.store.selectedImage() || props.client.writesInFlight > 0) return;
-        const same = props.store.imageRects().find((im) => sameImageAddr(im, picture));
-        if (same && coversPicture(props.store.selection().range, same)) selectImage(same);
     };
     const onPaste = (e: ClipboardEvent): void => {
         e.preventDefault();

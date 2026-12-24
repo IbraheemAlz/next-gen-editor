@@ -3,7 +3,7 @@
  * (issue #866), each a dialog of its own.
  */
 import { createSignal, Show, type Component } from 'solid-js';
-import { createEditorState, type LogicalRange } from '@nge/core';
+import { createEditorState } from '@nge/core';
 import { BookmarkDialog } from './BookmarkDialog';
 import { CaptionDialog } from './CaptionDialog';
 import { createMenu } from './createMenu';
@@ -12,20 +12,12 @@ import { FiguresDialog } from './FiguresDialog';
 import { protectionGate } from './protectionGate';
 import './References.css';
 
-export interface ReferencesMenuProps {
-    /** The selected picture's place in the text: a picture is selected in
-     *  the host, not in the engine. */
-    selectedPicture?: (() => LogicalRange | undefined) | undefined;
-}
-
 type Open = 'bookmark' | 'caption' | 'figures' | 'reference';
 
-export const ReferencesMenu: Component<ReferencesMenuProps> = (props) => {
+export const ReferencesMenu: Component = () => {
     const state = createEditorState();
     const menu = createMenu();
     const [open, setOpen] = createSignal<Open | undefined>();
-    /* Read once, as the dialog opens: focus leaving the page may drop it. */
-    const [picture, setPicture] = createSignal<LogicalRange | undefined>();
 
     const captionGate = protectionGate(state, 'insertCaption');
     const figuresGate = protectionGate(state, 'insertTableOfFigures');
@@ -44,7 +36,6 @@ export const ReferencesMenu: Component<ReferencesMenuProps> = (props) => {
     };
 
     const show = (which: Open) => {
-        setPicture(props.selectedPicture?.());
         menu.close();
         setOpen(which);
     };
@@ -113,21 +104,13 @@ export const ReferencesMenu: Component<ReferencesMenuProps> = (props) => {
                     </li>
                 </ul>
             </Show>
-            <CaptionDialog
-                open={open() === 'caption'}
-                picture={picture()}
-                onClose={() => setOpen(undefined)}
-            />
+            <CaptionDialog open={open() === 'caption'} onClose={() => setOpen(undefined)} />
             <FiguresDialog open={open() === 'figures'} onClose={() => setOpen(undefined)} />
             <CrossReferenceDialog
                 open={open() === 'reference'}
                 onClose={() => setOpen(undefined)}
             />
-            <BookmarkDialog
-                open={open() === 'bookmark'}
-                picture={picture()}
-                onClose={() => setOpen(undefined)}
-            />
+            <BookmarkDialog open={open() === 'bookmark'} onClose={() => setOpen(undefined)} />
         </div>
     );
 };

@@ -224,7 +224,8 @@ export async function answered(page: Page): Promise<void> {
  *    state (issue #678) and the physical `code` (`'Digit1'` — issue #748's
  *    Ctrl+Alt+1) — the shell's real key handler. With `types`, the
  *    `beforeinput` that inserts that text follows unless a handler cancelled
- *    the keydown - the browser's own order
+ *    the keydown - the browser's own order; so does the one that deletes, for
+ *    Backspace and Delete
  *  - `{ wheel }`: a user wheel flick over `.editor-viewport` (issue #486):
  *    the real `wheel` event, then the scroll it would have performed
  *    (`scrollTop += dy`) - a synthetic wheel event has no default action
@@ -373,11 +374,12 @@ export async function burst(page: Page, steps: BurstStep[]): Promise<void> {
                             cancelable: true,
                         }),
                     );
-                    if (typed && s.types !== undefined) {
+                    const deletes = { Backspace: 'Backward', Delete: 'Forward' }[s.key];
+                    if (typed && (s.types !== undefined || deletes)) {
                         ta.dispatchEvent(
                             new InputEvent('beforeinput', {
-                                inputType: 'insertText',
-                                data: s.types,
+                                inputType: deletes ? `deleteContent${deletes}` : 'insertText',
+                                data: s.types ?? null,
                                 bubbles: true,
                                 cancelable: true,
                             }),
