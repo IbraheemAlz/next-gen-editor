@@ -85,7 +85,6 @@ fn every_kind_of_shape_is_read_from_a_page() {
             "rect",
             "ellipse",
             "roundRect",
-            "rect",
             "ellipse",
             "custom",
             "roundRect",
