@@ -2897,12 +2897,17 @@ pub struct A11yTable {
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
 pub struct A11yRow {
     pub cells: Vec<A11yCell>,
+    /// Issue #198 — one of the rows that head the table (Word's "Repeat as
+    /// header row"): its cells name their columns. Additive.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[tsify(optional)]
+    pub header: bool,
 }
 
 /// Cell in a row — `<td role="gridcell">`. `row_span` / `col_span` are
 /// resolved at build time from `vMerge` / `gridSpan` so the DOM can stamp
-/// `aria-rowspan` / `aria-colspan` directly. PR 3b emits paragraphs
-/// only; the recursive `nodes` slot allows nested tables (Phase 5b).
+/// `aria-rowspan` / `aria-colspan` directly. `nodes` holds what a block list
+/// does, tables too (issue #198).
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
 pub struct A11yCell {
     pub row: u32,

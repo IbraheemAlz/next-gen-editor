@@ -401,10 +401,12 @@ const BIDI_OPENERS: Record<string, { override: boolean; dir: 'ltr' | 'rtl' }> = 
 const BIDI_POP = '‬';
 const BIDI_CONTROL = /[‪-‮]/;
 
-/** Build a `<td role="gridcell">` for one cell, recursing on nested nodes. */
-function buildCell(cell: A11yCell): HTMLTableCellElement {
-    const td = document.createElement('td');
-    td.setAttribute('role', 'gridcell');
+/** Build a `<td role="gridcell">` for one cell, recursing on nested nodes; one
+ *  that heads its column (issue #198) is a `<th scope="col">`. */
+function buildCell(cell: A11yCell, header: boolean): HTMLTableCellElement {
+    const td = document.createElement(header ? 'th' : 'td');
+    td.setAttribute('role', header ? 'columnheader' : 'gridcell');
+    if (header) td.setAttribute('scope', 'col');
     if (cell.row_span > 1) td.setAttribute('aria-rowspan', String(cell.row_span));
     if (cell.col_span > 1) td.setAttribute('aria-colspan', String(cell.col_span));
     td.dataset.row = String(cell.row);
@@ -416,7 +418,7 @@ function buildCell(cell: A11yCell): HTMLTableCellElement {
 function buildRow(row: A11yRow): HTMLTableRowElement {
     const tr = document.createElement('tr');
     tr.setAttribute('role', 'row');
-    for (const cell of row.cells) tr.appendChild(buildCell(cell));
+    for (const cell of row.cells) tr.appendChild(buildCell(cell, row.header ?? false));
     return tr;
 }
 

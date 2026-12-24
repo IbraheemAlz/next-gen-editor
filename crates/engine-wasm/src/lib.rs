@@ -97,10 +97,10 @@ mod export_report;
 mod field_layout;
 /// Issue #445 — the password of the open document's file.
 mod file_password;
-/// Issue #1261 — the formatting marks on the screen's pages.
-mod format_marks;
 /// Issue #1105 — floating objects between letters that are deleted.
 mod floating_delete;
+/// Issue #1261 — the formatting marks on the screen's pages.
+mod format_marks;
 /// Issue #898 — the caret in a formula, and what the keys do there.
 mod formula_edit;
 /// Issue #922 — line geometry of the pages a question is about.
@@ -11649,6 +11649,9 @@ fn a11y_rows(
         .map(|s| s.hidden.collapsed_rows(t))
         .unwrap_or_default();
     let shows = |r: u32| gone.get(r as usize) != Some(&true);
+    /* Where every row is a heading none is. */
+    let heads = t.rows.iter().take_while(|r| r.props.header).count() % t.rows.len().max(1);
+    let goes_deeper = path.matches('x').count() + 1 < MAX_TABLE_LAYOUT_DEPTH as usize;
     for (r, row) in range.clone().zip(t.rows.range(range)) {
         if !shows(r as u32) {
             continue;
@@ -11669,25 +11672,33 @@ fn a11y_rows(
                 }
                 _ => 1,
             };
-            /* PR 3b: cell paragraphs become paragraphs; nested tables
-            stay flat (recursive descent is PR 4). Issue #165 — a cell
-            paragraph's text boxes follow it inside the cell. */
+            /* Issue #165 — a cell paragraph's text boxes follow it inside the
+            cell. */
             let mut nodes: Vec<A11yNode> = Vec::with_capacity(cell.blocks.len());
+            let layer = styled.as_ref().and_then(|f| f.layer(r, c));
             for (j, b) in cell.blocks.iter().enumerate() {
-                if let engine::Block::Paragraph(p) = b {
-                    let cell_path = format!("{path}.{r}x{c}.{j}");
-                    let layer = styled.as_ref().and_then(|f| f.layer(r, c));
-                    let cell_scope = A11yScope {
-                        sctx: scope.sctx.map(|s| s.in_cell(layer)),
-                        ..scope
-                    };
-                    /* Issue #356 × #731 — the cell paragraph's direction
-                    reads its table-style layer too. */
-                    let cell_dirs = A11yDirs {
-                        styles: dirs.styles.in_table_cell(layer),
-                        ..dirs
-                    };
-                    push_a11y_paragraph(&mut nodes, p, cell_dirs, cell_scope, &cell_path);
+                let path = format!("{path}.{r}x{c}.{j}");
+                match b {
+                    engine::Block::Paragraph(p) => {
+                        let cell_scope = A11yScope {
+                            sctx: scope.sctx.map(|s| s.in_cell(layer)),
+                            ..scope
+                        };
+                        /* Issue #356 × #731 — the cell paragraph's direction
+                        reads its table-style layer too. */
+                        let cell_dirs = A11yDirs {
+                            styles: dirs.styles.in_table_cell(layer),
+                            ..dirs
+                        };
+                        push_a11y_paragraph(&mut nodes, p, cell_dirs, cell_scope, &path);
+                    }
+                    /* Issue #198 — a table in the cell has a style and rows of
+                    its own; as deep as tables are laid out. */
+                    engine::Block::Table(t) if goes_deeper => {
+                        let inner = build_a11y_table(t, j as u32, dirs, scope, &path);
+                        nodes.push(A11yNode::Table(inner));
+                    }
+                    engine::Block::Table(_) => {}
                 }
             }
             cell_breaks::read_nodes(&mut nodes, cell_breaks::Place::Cell);
@@ -11699,7 +11710,10 @@ fn a11y_rows(
                 nodes,
             });
         }
-        rows.push(A11yRow { cells: out_cells });
+        rows.push(A11yRow {
+            cells: out_cells,
+            header: r < heads,
+        });
     }
     rows
 }
@@ -39385,9 +39399,11 @@ mod long_document_perf_tests;
 mod word_select_tests;
 
 #[cfg(test)]
-mod caret_reading_tests;
+mod a11y_nested_table_tests;
 #[cfg(test)]
 mod a11y_review_tests;
+#[cfg(test)]
+mod caret_reading_tests;
 
 /// Epic #555 — the navigation rows of the cursor matrix: selection
 /// collapse, the wrap-point line hint, the column-true vertical probe,

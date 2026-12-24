@@ -126,8 +126,10 @@ fn only_regions_in_rows<'a>(
     };
     was.len() == now.len()
         && was.iter().zip(now).all(|(was, now)| {
-            let A11yRow { cells } = now;
-            was.cells.len() == cells.len() && was.cells.iter().zip(cells).all(&mut same_cell)
+            let A11yRow { cells, header } = now;
+            was.header == *header
+                && was.cells.len() == cells.len()
+                && was.cells.iter().zip(cells).all(&mut same_cell)
         })
 }
 
@@ -185,7 +187,9 @@ pub(crate) fn changed_rows(
         0 => a == b,
         _ => {
             let cells = a.cells.iter().map(moved);
-            a.cells.len() == b.cells.len() && cells.eq(b.cells.iter().cloned())
+            a.header == b.header
+                && a.cells.len() == b.cells.len()
+                && cells.eq(b.cells.iter().cloned())
         }
     };
     let tail = old.iter().rev().zip(new.iter().rev());
