@@ -18,8 +18,8 @@
 //!   cleared stays clear. Whoever shows the stops leaves them out ([`shown`]).
 
 use crate::{
-    DocumentTree, LogicalPos, MAX_TAB_STOPS, Paragraph, StyleCascade, TabKind, TabLeader, TabStop,
-    TabStopPatch,
+    DocumentTree, LogicalPos, MAX_TAB_STOPS, ParaProperties, Paragraph, ParagraphStyle,
+    StyleCascade, TabKind, TabLeader, TabStop, TabStopPatch,
 };
 
 /// Where a stop is, in twips, which is what a file holds.
@@ -143,7 +143,7 @@ impl StyleCascade<'_> {
     fn set_tab_stops(
         &self,
         para: &mut Paragraph,
-        style_defaults: &crate::ParaProperties,
+        style_defaults: &ParaProperties,
         wanted: &[TabStop],
     ) {
         let inherited = self
@@ -189,10 +189,38 @@ impl DocumentTree {
         })
     }
 
+    /// Issue #1375 — the tab stops a paragraph in the paragraph style
+    /// `style_id` shows, those of the styles beneath it included.
+    pub fn tab_stops_of_style(&self, style_id: &str) -> Vec<TabStop> {
+        let cascade = self.style_cascade();
+        let level = cascade.para(&self.style_defaults, Some(style_id));
+        shown(&level.tab_stops).copied().collect()
+    }
+
+    /// The stops `def` has to say itself for its paragraphs to show exactly
+    /// `stops`, by the rule of a paragraph ([`own_for`]).
+    pub(crate) fn own_stops_of_style(
+        &self,
+        def: &ParagraphStyle,
+        stops: &[TabStopPatch],
+    ) -> Vec<TabStop> {
+        let mut beneath = self.clone();
+        let bare = ParagraphStyle {
+            para: ParaProperties::default(),
+            ..def.clone()
+        };
+        beneath.styles.insert(def.id.clone(), bare);
+        let cascade = beneath.style_cascade();
+        let inherited = cascade.para(&self.style_defaults, Some(&def.id)).tab_stops;
+        let had = &def.para.tab_stops;
+        let wanted = with_leaders(stops, &over(inherited.clone(), had.clone()));
+        own_for(&wanted, &inherited, had)
+    }
+
     /// Give the document defaults (`None`) and every style that names no tab
     /// stops those `file` has for it: a session recovered from a build that did
-    /// not read them. No command changes a style's stops, so an empty list there
-    /// is one that was not read.
+    /// not read them. No command of such a build changed a style's stops, so an
+    /// empty list there is one that was not read.
     pub fn complete_style_tab_stops(&mut self, file: impl Fn(Option<&str>) -> Vec<TabStop>) {
         let mut completed = false;
         let mut complete = |stops: &mut Vec<TabStop>, id: Option<&str>| {

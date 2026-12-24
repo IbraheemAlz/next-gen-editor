@@ -53,6 +53,7 @@ const heading = {
         line: { rule: 'MULTIPLE', lines: 1 },
         keep_next: true,
     },
+    tab_stops: [{ position_pt: 468, kind: 'Right', leader: 'Dot' }],
 } as unknown as StyleReport;
 
 /** A character style that says "bold" and nothing else. */
@@ -71,6 +72,7 @@ const strong = {
         },
     },
     paragraph: undefined,
+    tab_stops: [],
     based_on: undefined,
     next: undefined,
     heirs: [],

@@ -1,0 +1,13 @@
+/* TabStopFields — the rows of the tab stops in "Edit style" (issue #1375). */
+.nge-tab-stops {
+    display: grid;
+    gap: var(--nge-space-2);
+    margin-block-end: var(--nge-space-2);
+}
+
+.nge-tab-stops__row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--nge-space-2);
+}

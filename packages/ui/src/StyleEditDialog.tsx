@@ -10,7 +10,7 @@
  *
  * It is the Font dialog for both sets of a run (issue #430), the colours, lines
  * and capitals the ribbon has (issue #1375), and for a paragraph style the
- * Paragraph dialog.
+ * Paragraph dialog and its tab stops.
  */
 import { createSignal, createUniqueId, For, Show, type Component } from 'solid-js';
 import {
@@ -45,6 +45,7 @@ import {
     withNow,
     type StyleForm,
 } from './styleForm';
+import { TabStopFields } from './TabStopFields';
 import { TriCheckbox } from './TriCheckbox';
 import { UNDERLINE_STYLES } from './UnderlineStyleDropdown';
 import './StyleEditDialog.css';
@@ -99,8 +100,8 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
             return;
         }
         const { properties } = change;
-        if (!properties) return props.onClose();
         void answer.send(() => {
+            if (!properties) return undefined;
             /* As from the ribbon: the file comes behind (issue #1349). */
             for (const font of fontsPicked(opened, now)) void registry.bringFont(font);
             return cmd.modifyStyle(props.style.id, properties);
@@ -130,6 +131,8 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                         type="submit"
                         form={formId}
                         disabled={answer.busy()}
+                        onPointerDown={answer.newPress}
+                        onKeyDown={answer.newPress}
                         title={t('Modify the "{name}" definition', { name: name() })}
                     >
                         {t('Apply')}
@@ -141,6 +144,7 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                 id={formId}
                 class="nge-form"
                 noValidate
+                onKeyDown={answer.newPress}
                 onSubmit={(e) => {
                     e.preventDefault();
                     apply();
@@ -349,11 +353,21 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
 
                 <Show when={form().paragraph}>
                     {(paragraph) => (
-                        <ParagraphFields
-                            id={`${ID}-paragraph`}
-                            form={paragraph()}
-                            onChange={(patch) => change({ paragraph: { ...paragraph(), ...patch } })}
-                        />
+                        <>
+                            <ParagraphFields
+                                id={`${ID}-paragraph`}
+                                form={paragraph()}
+                                onChange={(patch) =>
+                                    change({ paragraph: { ...paragraph(), ...patch } })
+                                }
+                            />
+                            <TabStopFields
+                                id={`${ID}-tab`}
+                                stops={form().tab_stops}
+                                onChange={(tab_stops) => change({ tab_stops })}
+                                onRefused={answer.refuse}
+                            />
+                        </>
                     )}
                 </Show>
 

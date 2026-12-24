@@ -3587,6 +3587,12 @@ pub struct BridgeStyleProperties {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub paragraph: Option<ParagraphPropertiesPatch>,
+    /// Issue #1375 — exactly the tab stops its paragraphs are to show, as in
+    /// [`Command::SetTabStops`]: what the style it is based on gives is left to
+    /// that one. Of a paragraph style alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub tab_stops: Option<Vec<BridgeTabStop>>,
     /// Issue #1300 — the style of the paragraph behind one of its own; of a
     /// paragraph style alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]

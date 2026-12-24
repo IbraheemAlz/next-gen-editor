@@ -1466,6 +1466,9 @@ pub struct StyleReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub paragraph: Option<crate::ParagraphValues>,
+    /// Issue #1375 — the tab stops its paragraphs show; a character style has
+    /// none.
+    pub tab_stops: Vec<BridgeTabStop>,
     /// Issue #1300 — the style it is based on; absent: on none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]

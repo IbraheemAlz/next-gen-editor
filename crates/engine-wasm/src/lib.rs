@@ -267,6 +267,7 @@ mod style_report;
 #[cfg(test)]
 mod style_report_tests;
 mod style_tables;
+mod tab_wire;
 mod table_cache;
 /// Issue #864 — table styles, Table Properties, distribute, AutoFit, sort.
 mod table_commands;
@@ -19646,27 +19647,7 @@ impl Engine {
             let Some(para) = d.paragraph_at_path(&engine_path) else {
                 return Vec::new();
             };
-            engine::tab_stops::shown(&para.props.tab_stops)
-                .map(|s| bridge::BridgeTabStop {
-                    position_pt: s.position_pt,
-                    kind: match s.kind {
-                        engine::TabKind::Left => bridge::BridgeTabKind::Left,
-                        engine::TabKind::Center => bridge::BridgeTabKind::Center,
-                        engine::TabKind::Right => bridge::BridgeTabKind::Right,
-                        engine::TabKind::Decimal => bridge::BridgeTabKind::Decimal,
-                        engine::TabKind::Clear => bridge::BridgeTabKind::Clear,
-                        engine::TabKind::Bar => bridge::BridgeTabKind::Bar,
-                    },
-                    leader: Some(match s.leader {
-                        engine::TabLeader::None => bridge::BridgeTabLeader::None,
-                        engine::TabLeader::Dot => bridge::BridgeTabLeader::Dot,
-                        engine::TabLeader::Hyphen => bridge::BridgeTabLeader::Hyphen,
-                        engine::TabLeader::Underscore => bridge::BridgeTabLeader::Underscore,
-                        engine::TabLeader::Heavy => bridge::BridgeTabLeader::Heavy,
-                        engine::TabLeader::MiddleDot => bridge::BridgeTabLeader::MiddleDot,
-                    }),
-                })
-                .collect()
+            tab_wire::shown(&para.props.tab_stops)
         })
     }
 
@@ -24489,30 +24470,9 @@ impl Engine {
         range: BridgeLogicalRange,
         stops: Vec<bridge::BridgeTabStop>,
     ) -> Event {
-        let engine_stops: Vec<engine::TabStopPatch> = stops
-            .into_iter()
-            .map(|s| engine::TabStopPatch {
-                position_pt: s.position_pt,
-                kind: match s.kind {
-                    bridge::BridgeTabKind::Left => engine::TabKind::Left,
-                    bridge::BridgeTabKind::Center => engine::TabKind::Center,
-                    bridge::BridgeTabKind::Right => engine::TabKind::Right,
-                    bridge::BridgeTabKind::Decimal => engine::TabKind::Decimal,
-                    bridge::BridgeTabKind::Clear => engine::TabKind::Clear,
-                    bridge::BridgeTabKind::Bar => engine::TabKind::Bar,
-                },
-                leader: s.leader.map(|l| match l {
-                    bridge::BridgeTabLeader::None => engine::TabLeader::None,
-                    bridge::BridgeTabLeader::Dot => engine::TabLeader::Dot,
-                    bridge::BridgeTabLeader::Hyphen => engine::TabLeader::Hyphen,
-                    bridge::BridgeTabLeader::Underscore => engine::TabLeader::Underscore,
-                    bridge::BridgeTabLeader::Heavy => engine::TabLeader::Heavy,
-                    bridge::BridgeTabLeader::MiddleDot => engine::TabLeader::MiddleDot,
-                }),
-            })
-            .collect();
+        let stops = tab_wire::asked_for(stops);
         let (start, end) = ordered(range.start, range.end);
-        let edit = |d: &DocumentTree, s, e| d.try_set_tab_stops(s, e, engine_stops.clone());
+        let edit = |d: &DocumentTree, s, e| d.try_set_tab_stops(s, e, stops.clone());
         if self.story_active() {
             return self.format_story_paragraphs(&start, &end, edit);
         }
@@ -24641,6 +24601,7 @@ impl Engine {
                 .paragraph
                 .map(paragraph_dialog::lowered)
                 .unwrap_or_default(),
+            tab_stops: props.tab_stops.map(tab_wire::asked_for),
             run: run_patch,
             based_on,
             next: props.next,

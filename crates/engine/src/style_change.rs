@@ -8,7 +8,7 @@
 
 use crate::{
     AutoSpacing, DocumentTree, ParaProperties, ParagraphPatch, ParagraphSettings, ParagraphStyle,
-    SpanStyle, StyleRefusal, char_styles,
+    SpanStyle, StyleRefusal, TabStopPatch, char_styles,
 };
 
 /// A change of a style's definition; what is absent stays as it is.
@@ -18,6 +18,8 @@ pub struct StyleChange {
     pub para: Option<ParaProperties>,
     /// The settings of its paragraphs, by the module's rule.
     pub settings: ParagraphPatch,
+    /// Exactly the tab stops its paragraphs are to show (issue #1375).
+    pub tab_stops: Option<Vec<TabStopPatch>>,
     /// Laid over its text formatting.
     pub run: Option<SpanStyle>,
     /// `Some(None)`: it is based on no style.
@@ -113,6 +115,9 @@ impl DocumentTree {
         }
         if change.settings != ParagraphPatch::default() {
             def.para = self.settled_in(&def, &change.settings);
+        }
+        if let Some(stops) = change.tab_stops {
+            def.para.tab_stops = self.own_stops_of_style(&def, &stops);
         }
         if let Some(run) = change.run.clone() {
             def.run = def.run.merged_with(run);

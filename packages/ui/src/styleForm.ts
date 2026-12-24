@@ -12,6 +12,7 @@ import {
     tEngine,
     type BridgeSpanStylePatch,
     type BridgeStyleProperties,
+    type BridgeTabStop,
     type Color,
     type FontSlot,
     type SlotFormatPatch,
@@ -32,6 +33,7 @@ import { sizeProblem, slotFormats, slotPatch, slotSeed, type SlotDraft } from '.
 import { t } from './language';
 import { AUTOMATIC_COLOR, fromHex, toHex } from './pagePalette';
 import { openForm, patchFrom, type NumberField, type ParagraphForm } from './paragraphForm';
+import { stopsChange } from './tabStopForm';
 
 /** The colour that goes by what is behind the text (issue #1070). */
 export const AUTOMATIC = 'automatic';
@@ -55,6 +57,8 @@ export interface StyleForm {
     effects: EffectsDraft;
     /** Absent for a character style. */
     paragraph: ParagraphForm | undefined;
+    /** Those of its paragraphs; a character style has none. */
+    tab_stops: readonly BridgeTabStop[];
     /** The id of the style it is based on; empty: on none. */
     based_on: string;
     /** The id of the style of the next paragraph; a character style has none. */
@@ -84,6 +88,7 @@ export function openStyle(style: StyleReport): StyleForm {
             position: silent?.position ? undefined : effects.position,
         },
         paragraph: style.paragraph && openForm(style.paragraph),
+        tab_stops: style.tab_stops,
         based_on: style.based_on?.id ?? '',
         next: style.next?.id,
     };
@@ -182,7 +187,12 @@ const said = (patch: BridgeSpanStylePatch | undefined): BridgeSpanStylePatch | u
         : undefined;
 
 /** The box a refused value stands in: the end of its id. */
-export type StyleBox = 'name' | 'latin-size' | 'cs-size' | `paragraph-${NumberField}`;
+export type StyleBox =
+    | 'name'
+    | 'latin-size'
+    | 'cs-size'
+    | `paragraph-${NumberField}`
+    | `tab-${number}-at`;
 
 export type StyleAnswer =
     /** `undefined`: nothing was changed. */
@@ -218,6 +228,8 @@ export function styleChange(
     if (paragraph && 'error' in paragraph) {
         return { error: paragraph.error, box: `paragraph-${paragraph.field}` };
     }
+    const tabs = stopsChange(opened.tab_stops, form.tab_stops);
+    if ('error' in tabs) return { error: tabs.error, box: `tab-${tabs.row}-at` };
 
     /* What is said once for all text stands with the first set. */
     const latin = slotPatch(opened.latin, form.latin);
@@ -255,6 +267,7 @@ export function styleChange(
         !run_props &&
         !complex_script &&
         !settings &&
+        !tabs.stops &&
         !moved &&
         next === undefined &&
         display_name === undefined
@@ -271,6 +284,7 @@ export function styleChange(
             ...(next === undefined ? {} : { next }),
             ...(complex_script ? { complex_script } : {}),
             ...(settings ? { paragraph: settings } : {}),
+            ...(tabs.stops ? { tab_stops: tabs.stops } : {}),
         },
     };
 }

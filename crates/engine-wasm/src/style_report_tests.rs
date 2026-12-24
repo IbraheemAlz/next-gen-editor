@@ -5,8 +5,9 @@ use super::*;
 use crate::review_record_tests::{done, open, p, parts, save};
 use crate::story_tab_tests::apply;
 use bridge::{
-    BridgeSpanStylePatch, BridgeStyleProperties, ErrorKind, NamedStyle, ParagraphPropertiesPatch,
-    ParagraphValues, StyleReport, StyleSilence, TextEffectsPatch,
+    BridgeSpanStylePatch, BridgeStyleProperties, BridgeTabKind, BridgeTabLeader, BridgeTabStop,
+    ErrorKind, NamedStyle, ParagraphPropertiesPatch, ParagraphValues, StyleReport, StyleSilence,
+    TextEffectsPatch,
 };
 
 /// `Own` (bold in the Latin set, 14 and 18 pt, 2 pt wider) on `Base` (blue,
@@ -308,6 +309,70 @@ fn lines_capitals_height_and_the_colour_behind_are_told_and_changed() {
     let mut again = open(&save(&mut e));
     let read = report(&mut again, "Own").attrs;
     assert_eq!(format!("{read:?}"), format!("{own:?}"));
+
+    apply(&mut e, Command::Undo);
+    assert!(!e.undo.can_undo(), "one step");
+    assert_eq!(definitions(&mut e), before);
+}
+
+/// Issue #1375 — the tab stops a style shows, those of the style beneath
+/// included; a change writes what that one does not say, and too many or one
+/// off the page are refused.
+#[test]
+fn tab_stops_are_told_and_changed() {
+    let paragraph = "<w:p><w:pPr><w:pStyle w:val=\"Own\"/></w:pPr><w:r><w:t>own</w:t></w:r></w:p>";
+    let styles = "<w:style w:type=\"paragraph\" w:customStyle=\"1\" w:styleId=\"Base\">\
+         <w:name w:val=\"Base\"/><w:pPr><w:tabs><w:tab w:val=\"center\" w:pos=\"4680\"/>\
+         <w:tab w:val=\"right\" w:leader=\"dot\" w:pos=\"9360\"/></w:tabs></w:pPr></w:style>\
+         <w:style w:type=\"paragraph\" w:customStyle=\"1\" w:styleId=\"Own\">\
+         <w:name w:val=\"Own\"/><w:basedOn w:val=\"Base\"/></w:style>\
+         <w:style w:type=\"character\" w:customStyle=\"1\" w:styleId=\"Loud\">\
+         <w:name w:val=\"Loud\"/></w:style>";
+    let source = format_docx::test_fixtures::package_with_styles(paragraph, "", styles);
+    let mut e = open(&source);
+    let stop = |position_pt, kind, leader| BridgeTabStop {
+        position_pt,
+        kind,
+        leader: Some(leader),
+    };
+    let center = stop(234.0, BridgeTabKind::Center, BridgeTabLeader::None);
+    let right = stop(468.0, BridgeTabKind::Right, BridgeTabLeader::Dot);
+    assert_eq!(report(&mut e, "Own").tab_stops, [center, right]);
+    assert!(report(&mut e, "Loud").tab_stops.is_empty());
+
+    let asked = |stops: Vec<BridgeTabStop>| BridgeStyleProperties {
+        tab_stops: Some(stops),
+        ..Default::default()
+    };
+    let before = definitions(&mut e);
+    change(&mut e, "Own", asked(vec![center, right]));
+    assert!(!e.undo.can_undo(), "it shows them already");
+    for (stops, field) in [
+        (vec![center; 65], "properties.tab_stops (tab stop count)"),
+        (
+            vec![center, stop(9e9, BridgeTabKind::Left, BridgeTabLeader::None)],
+            "properties.tab_stops[1].position_pt",
+        ),
+    ] {
+        let said = e.apply_sync(Command::ModifyStyle {
+            style_id: "Own".into(),
+            properties: asked(stops),
+        });
+        let Event::Error { kind, message, .. } = said else {
+            panic!("{said:?}");
+        };
+        assert_eq!(kind, ErrorKind::OutOfRange);
+        assert!(message.contains(field), "{message}");
+    }
+
+    let left = stop(72.0, BridgeTabKind::Left, BridgeTabLeader::Hyphen);
+    change(&mut e, "Own", asked(vec![left, right]));
+    assert_eq!(report(&mut e, "Own").tab_stops, [left, right]);
+    let xml = definitions(&mut e);
+    let own = xml.split("w:styleId=\"Own\"").nth(1).expect("the style");
+    let tabs = "<w:tabs><w:tab w:val=\"left\" w:leader=\"hyphen\" w:pos=\"1440\"/>\
+         <w:tab w:val=\"clear\" w:pos=\"4680\"/></w:tabs>";
+    assert!(own.contains(tabs), "{own}");
 
     apply(&mut e, Command::Undo);
     assert!(!e.undo.can_undo(), "one step");
