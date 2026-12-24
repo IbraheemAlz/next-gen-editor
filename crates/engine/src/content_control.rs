@@ -1175,7 +1175,7 @@ pub(crate) fn walk<'a>(
     }
 }
 
-fn walk_table<'a>(t: &'a Table, steps: &mut Vec<PathStep>, out: &mut Vec<Found<'a>>) {
+pub(crate) fn walk_table<'a>(t: &'a Table, steps: &mut Vec<PathStep>, out: &mut Vec<Found<'a>>) {
     let table = steps.clone();
     let cell_pos = |row: usize, cell: usize, last: bool| -> LogicalPos {
         let mut s = table.clone();

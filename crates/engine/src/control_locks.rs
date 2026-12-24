@@ -20,12 +20,13 @@
 
 use crate::content_control::{
     ContentControl, ControlKind, ControlRefusal, ControlSite, Found, PlacedControl, at_or_before,
-    find, first_pos, last_pos, walk,
+    find, first_pos, last_pos, walk, walk_table,
 };
 use crate::{
     BlockPath, DocumentTree, GridRect, LogicalPos, PathStep, RangeTarget, Table, TableRow,
     row_extents,
 };
+use std::collections::HashSet;
 
 /// What a command that types nothing changes.
 #[derive(Debug, Clone, Copy)]
@@ -299,6 +300,43 @@ fn holds_target(f: &Found<'_>, t: &RangeTarget, paragraphs: bool) -> bool {
 fn may_lock(xml: &[u8]) -> bool {
     let has = |needle: &[u8]| find(xml, 0, needle).is_some();
     has(b"ocked") || has(b"group")
+}
+
+impl Table {
+    /// Its cells, by row and index, in a control around cells or rows whose
+    /// content is fixed. A command about the cells beside them, which the locks
+    /// allow, leaves these as they are.
+    pub(crate) fn fixed_cells(&self) -> HashSet<(usize, usize)> {
+        let root = BlockPath { steps: Vec::new() };
+        let start = LogicalPos::new(root.clone(), 0);
+        let site = Site {
+            path: &root,
+            table: self,
+            first: start.clone(),
+            last: start,
+        };
+        let mut found = Vec::new();
+        walk_table(self, &mut Vec::new(), &mut found);
+        let mut out = HashSet::new();
+        for f in found.iter().filter(|f| may_lock(f.xml)) {
+            if !ContentControl::parse(f.xml).is_some_and(|c| c.content_locked) {
+                continue;
+            }
+            match site.place(f) {
+                Some(Place::Rows(from, to)) => {
+                    for r in from as usize..=to as usize {
+                        let cells = self.rows.get(r).map_or(0, |row| row.cells.len());
+                        out.extend((0..cells).map(|c| (r, c)));
+                    }
+                }
+                Some(Place::Cells { row, from, to }) => {
+                    out.extend((from..=to).map(|c| (row as usize, c as usize)));
+                }
+                _ => {}
+            }
+        }
+        out
+    }
 }
 
 impl DocumentTree {

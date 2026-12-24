@@ -1149,7 +1149,9 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   from outside it), one around blocks, rows or cells its paragraphs; around a
   table it holds everything about the table, around some rows or cells what
   touches those. Locked content may go WHOLE with its row, column or table
-  (`contentLocked` says "not changed", `sdtLocked` "stays"). WHAT a command
+  (`contentLocked` says "not changed", `sdtLocked` "stays"). The line between
+  two cells is both cells': a locked one keeps its side
+  (`Table::fixed_cells`). WHAT a command
   changes is its `.reach(..)` in `bridge::meta` (no wildcard): the engine's
   `control_gate` and the shell's `commandRefusal` read the same row, so a new
   command is refused in locked content the day it is classified

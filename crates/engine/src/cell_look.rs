@@ -144,7 +144,8 @@ fn lines_showing(
 /// for `asked` to show ([`lines_showing`]): each of `cells` gets its lines,
 /// and a cell across a named side the same line on its facing side, unless
 /// `asked` names that side of it too. A cell that reaches past `cells` (a
-/// merged one) keeps its side, which is the line of others as well.
+/// merged one) keeps its side, which is the line of others as well; so does one
+/// that a content control holds fast (issue #1045).
 pub(crate) fn line_edits(
     doc: &DocumentTree,
     table: &Table,
@@ -152,6 +153,7 @@ pub(crate) fn line_edits(
     asked: &CellBorders,
 ) -> Vec<(Cell, Option<CellBorders>)> {
     let named: HashSet<Cell> = cells.iter().copied().collect();
+    let fixed = table.fixed_cells();
     let reader = CellReader::new(table, doc);
     let mut wanted: BTreeMap<Cell, CellBorders> =
         cells.iter().map(|&cell| (cell, asked.clone())).collect();
@@ -162,8 +164,9 @@ pub(crate) fn line_edits(
             };
             for other in table.across(cell, line) {
                 let has_its_own = named.contains(&other) && facing.of(asked).is_some();
+                let stays = has_its_own || fixed.contains(&other);
                 let mut sides = table.across(other, facing).into_iter();
-                if !has_its_own && sides.all(|c| named.contains(&c)) {
+                if !stays && sides.all(|c| named.contains(&c)) {
                     *facing.of_mut(wanted.entry(other).or_default()) = Some(stroke.clone());
                 }
             }
