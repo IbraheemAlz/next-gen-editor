@@ -1491,7 +1491,10 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   - In-paragraph `<w:smartTag>` / `<w:customXml>` are opener / closer
     pairs like a run-level `<w:sdt>` (#272); `<w:delInstrText>` is read as
     the instruction of a field inside a deletion (a source prologue is
-    reused where its `del`-ness matches); `RunPad::inner` / the lead keep
+    respelled where it goes into or out of one, #1095); fields and tracked
+    ranges nest by their length, the shorter one inside; of two fields over
+    the same text the reader names the inner one first; `RunPad::inner` / the
+    lead keep
     whitespace between a run's children; an empty `<w:pict/>` run is kept
     verbatim; a source paragraph with no text mints no empty run and stays
     self-closing when nothing is inside.
@@ -1835,7 +1838,9 @@ Moved to `.claude/rules/doc-import.md`.
   target that is gone shows Word's error text. A paragraph number in context
   joins the levels above it unless its `lvlText` spells them (`%1.%2`).
 - F9 order, `Engine::updated_references_and_tocs`: `SEQ`, `REF` / `NOTEREF`,
-  the tables, then `PAGEREF`. A save updates none of them.
+  the tables, then `PAGEREF`. A save updates none of them. In review mode the
+  page numbers come from a twin of the document that is updated without records,
+  and only results that changed are recorded (`review.md`).
 - Not built: following a reference by Ctrl+click, chapter numbers, captions in
   stories, bookmarks on the clipboard (#1035); citations (#1034).
 - Both tables inserted in review mode are recorded, and an update keeps the

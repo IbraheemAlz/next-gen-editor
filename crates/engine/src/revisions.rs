@@ -821,8 +821,9 @@ pub(crate) fn remove_text(para: &mut Paragraph, s: u32, e: u32) -> TextEdit {
 /// of `removed_len` bytes at `from` (the text and the source markup were
 /// already spliced by [`Paragraph::splice_text`]): offsets at or past the
 /// gap's end move left; a range boundary inside the gap clamps to its
-/// start and a range left empty is dropped (spans, hyperlinks, fields,
-/// pending revisions); an inline object — a single U+FFFC sentinel byte,
+/// start and a range left empty is dropped (spans, hyperlinks, fields but
+/// the one that goes on in the next paragraph, pending revisions); an
+/// inline object — a single U+FFFC sentinel byte,
 /// nothing to clamp onto — whose sentinel lay inside the gap is dropped
 /// with it (issue #265, the `Paragraph::delete_text` rule), so no object
 /// is left pointing at removed text (issue #305).
