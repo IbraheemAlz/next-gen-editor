@@ -23,7 +23,7 @@ use crate::{
 };
 
 /// Every byte of the paragraph's text was put in under review.
-fn all_inserted(p: &Paragraph) -> bool {
+pub(crate) fn all_inserted(p: &Paragraph) -> bool {
     let mut upto = 0;
     let mut stretches: Vec<(u32, u32)> = p
         .revisions

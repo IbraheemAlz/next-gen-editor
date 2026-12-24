@@ -21,7 +21,9 @@
 
 use std::fmt;
 
+use crate::section_change::all_inserted;
 use crate::text_remap::TextEdit;
+use crate::tracked_format::Looks;
 use crate::{
     Block, BlockPath, DocumentTree, ImageBlob, LogicalPos, Paragraph, PathStep, ReviewStamp,
     Revision, RevisionKind, RowDelete, SourceMarkup, SpanStyle, bump_last_block_index,
@@ -312,7 +314,17 @@ impl DocumentTree {
             let review = Some(ReviewStamp { author, date });
             let right = original.as_ref().and_then(|original| {
                 let mut right = out.paragraph_at_path(&right_path)?.clone();
-                right.settle_props_change(original, review).then_some(right)
+                let mut changed = right.settle_props_change(original, review);
+                /* Issue #1158 — the right half took the look of the text in
+                front of it. Of a line that is all new nothing is left by a
+                rejection, so the mark itself has to say how it looked. */
+                if all_inserted(original) && right.mark_style != original.mark_style {
+                    let mut looks = Looks::of(self);
+                    let look = looks.at(&path, original.style_id.as_deref());
+                    right.settle_mark_change(original, review, &look);
+                    changed = true;
+                }
+                changed.then_some(right)
             });
             /* The new mark looks like the old one, and what is pending about
             that look is pending here too: a rejection finds the first one

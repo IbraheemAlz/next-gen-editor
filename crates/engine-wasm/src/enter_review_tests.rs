@@ -122,6 +122,21 @@ fn an_empty_line_is_as_it_was_after_reject_all() {
         Key::Type("three"),
     ];
     comes_and_goes("<w:p/>", 0, &last_word, &["one TWO", "THREE"]);
+    let lines = [
+        Key::Type("one "),
+        Key::Bold,
+        Key::Type("two"),
+        Key::Paste("three\nfour"),
+    ];
+    comes_and_goes("<w:p/>", 0, &lines, &["one TWOTHREE", "FOUR"]);
+    let taken_back = [
+        Key::Type("one "),
+        Key::Bold,
+        Key::Type("two"),
+        Key::Enter,
+        Key::Backspace,
+    ];
+    comes_and_goes("<w:p/>", 0, &taken_back, &["one TWO"]);
     let own = "<w:p><w:pPr><w:rPr><w:i/><w:iCs/><w:sz w:val=\"40\"/></w:rPr></w:pPr></w:p>";
     comes_and_goes(own, 0, &title, &["ONE", "TWO"]);
 }
