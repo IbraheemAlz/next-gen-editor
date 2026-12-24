@@ -247,7 +247,7 @@ fn each_markup(blocks: &mut [Block], own: &dyn Fn(&str) -> bool, f: &mut dyn FnM
                         InlineKind::Image { rel_id: key, media_key: None, .. } if own(key)
                     );
                     /* Issue #1237 - in the place of another one it has that
-                    one's bytes: the link on it goes along, its file not. */
+                    one's bytes: what they name goes along, its file not. */
                     if put_in && let Some(named) = naming_its_file(object) {
                         *object = named;
                     }

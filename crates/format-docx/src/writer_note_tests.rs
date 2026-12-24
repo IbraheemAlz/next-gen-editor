@@ -616,10 +616,11 @@ fn notes_that_change_places_keep_what_they_show() {
 }
 
 /// Issue #1237 — the file a picture showed before another one took its place
-/// goes into neither part, the link on that picture goes along.
+/// goes into neither part, what else that picture's markup names goes along.
 #[test]
 fn a_converted_note_leaves_a_replaced_file_behind() {
     const LINK: &str = "https://on-the-picture.example/";
+    const HOVER: &str = "https://hover.example/";
     for kind in KINDS {
         let mut source = with_an_own_note(kind);
         let mut patch = |name: String, from: &str, to: &str| {
@@ -628,9 +629,16 @@ fn a_converted_note_leaves_a_replaced_file_behind() {
             source.insert(name, xml.replace(from, to).into_bytes());
         };
         let name = "<wp:docPr id=\"1\" name=\"Picture\"";
-        let linked = format!("{name}><a:hlinkClick r:id=\"rId2\"/></wp:docPr>");
+        let links = "<a:hlinkClick r:id=\"rId2\"/><a:hlinkHover r:id=\"rId4\"/>";
+        let linked = format!("{name}>{links}</wp:docPr>");
         patch(notes_part(kind), &format!("{name}/>"), &linked);
         patch(notes_rels(kind), "https://secret.example/", LINK);
+        let end = "</Relationships>";
+        let hover = format!(
+            "<Relationship Id=\"rId4\" Type=\"{REL}/hyperlink\" Target=\"{HOVER}\" \
+             TargetMode=\"External\"/>{end}"
+        );
+        patch(notes_rels(kind), end, &hover);
         let mut doc = read(&zipped(&source));
         let stories = match kind {
             NoteKind::Footnote => &mut doc.footnote_stories,
@@ -665,13 +673,15 @@ fn a_converted_note_leaves_a_replaced_file_behind() {
         let again = read(&saved);
         let shown = shows(&again, kind.other(), "secret");
         assert_eq!(again.media[&shown[0]].data, b"other".to_vec());
-        assert_eq!(shown[1..], [CHART, LINK]);
+        assert_eq!(shown[1..], [CHART, LINK, LINK]);
         let rels = text_of(&saved, &notes_rels(kind.other()));
-        let row = rels.split("<Relationship ").find(|row| row.contains(LINK));
-        let id = row.and_then(|row| row.split('"').nth(1)).expect("its row");
         let notes = text_of(&saved, &notes_part(kind.other()));
-        let link = format!("<a:hlinkClick r:id=\"{id}\"/>");
-        assert!(id != "rId2" && notes.contains(&link), "{id}: {notes}");
+        for (name, address) in [("hlinkClick", LINK), ("hlinkHover", HOVER)] {
+            let row = rels.split("<Relationship ").find(|r| r.contains(address));
+            let id = row.and_then(|row| row.split('"').nth(1)).expect("a row");
+            let link = format!("<a:{name} r:id=\"{id}\"/>");
+            assert!(notes.contains(&link), "{link}: {notes}");
+        }
     }
 }
 
