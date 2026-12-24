@@ -150,9 +150,11 @@ paths:
   `<w:ffData>` of a `.docx`, and only `engine::form_field` reads that. The runs
   of a box or a list are the object's bytes, their `<w:rPr>` written by
   `format_docx::run_properties_xml`. One whose data is damaged is counted.
-- **Protection (`dop.rs`)** becomes `DocumentSettings::protection`; like a
-  `.docx`'s it cannot be lifted here. The old 32-bit password has no place in a
-  `.docx`: the copy is protected without one, and opening says so.
+- **Protection (`dop.rs`)** becomes `DocumentSettings::protection`, without its
+  password: opening says so, and one click ends it (`StopProtection`, #447). It
+  need not be lost (#1328): what Word hashes for a `.docx` is an old 32-bit hash
+  of the password (`format-docx/src/opc/protection_password.rs`), the kind of
+  number a `.doc` has. Check that against a file Word wrote before it is built.
 - **A property of letters without a field in the model** (an effect, a double
   strike: `props::EFFECTS`) goes into the run's grab bag as a `.docx` has it.
 - **Nothing trusts a number of the file.** `le.rs`, `plc.rs` and
