@@ -22,8 +22,11 @@ export interface PixelSize {
 /** More pixels than this the browser may not decode at all: let it say so. A
  *  phone's largest photos have 50 million, most have 12. */
 const MAX_PIXELS = 100_000_000;
-/** Parts of one file: a PNG of 64 MiB has 8,000 of the usual size. */
+/** Parts of one file: a JPEG has some dozen, a PNG one for every 8 KiB. */
 const MAX_PARTS = 100_000;
+/** The checksums of a PNG are added up on the page's own thread, where the browser
+ *  decodes beside it: a larger one is left to the browser. */
+const MAX_PNG_BYTES = 4 * 1024 * 1024;
 
 /** The size of the picture as a browser shows it (a photo that says it was taken
  *  upright stands upright), or `undefined`: ask the browser. */
@@ -199,6 +202,7 @@ function exifTurn(tiff: Uint8Array): number | undefined {
 
 /** PNG: chunks of a length, a name, the data and a checksum. */
 function png(b: Uint8Array): PixelSize | undefined {
+    if (b.length > MAX_PNG_BYTES) return undefined;
     let size: PixelSize | undefined;
     let filled = false;
     let at = 8;

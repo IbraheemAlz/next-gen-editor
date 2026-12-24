@@ -68,6 +68,10 @@ paths:
 - **Picture files are read in ONE place, `@nge/core` `readPictures`:** the BYTES say what a file is, every file that
   stays out is named (`reportPasteNotes`), its bounds are the engine's (`the_shell_knows_the_bounds`). Toolbar,
   paste and drop differ only in where the caret goes first. Read first, then post caret and insert in one task.
+- **The size of a picture file comes out of the file (#1368, `pictureSize.ts`), and only of one the browser will
+  decode:** whole to its end, a JPEG's tables possible and there, a PNG's checksums right (up to 4 MiB). Anything
+  else, and every GIF and WebP, is decoded as before, which is what names a damaged file. A new shortcut is compared
+  with `createImageBitmap` on DAMAGED files first: believing whatever looked whole put grey fields into the document.
 - **A drop** goes to `<FileMenu onDropPictures>`: a document among the files opens, else pictures go in at the
   pointer (`picture-drop.ts` `wayTo`: a header being edited gives way to the text that was dropped on).
 - **A photo stands the way it was held (#1097).** What every part means are the STORED pixels: a browser gets a JPEG

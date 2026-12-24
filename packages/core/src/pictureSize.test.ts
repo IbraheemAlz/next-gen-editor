@@ -172,6 +172,17 @@ describe('the size of a picture out of its file', () => {
         for (const chunks of odd) expect(pictureSizeOf(png(...chunks), 'image/png')).toBeUndefined();
     });
 
+    it('a PNG whose checksums would hold up the page is left to the browser', () => {
+        const small = png(ihdr(40, 30), idat, iend);
+        const padded = (length: number): Uint8Array => {
+            const bytes = new Uint8Array(length);
+            bytes.set(small);
+            return bytes;
+        };
+        expect(pictureSizeOf(padded(4 * 1024 * 1024), 'image/png')).toEqual(size(40, 30));
+        expect(pictureSizeOf(padded(4 * 1024 * 1024 + 1), 'image/png')).toBeUndefined();
+    });
+
     it('a size nobody can decode, no size, and another kind of file', () => {
         expect(pictureSizeOf(png(ihdr(60_000, 60_000), idat, iend), 'image/png')).toBeUndefined();
         expect(pictureSizeOf(png(ihdr(0, 30), idat, iend), 'image/png')).toBeUndefined();
