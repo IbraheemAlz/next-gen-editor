@@ -144,6 +144,22 @@ fn a_new_wrap_keeps_the_look_of_a_picture() {
     }
 }
 
+/// Issue #869 — a picture whose drawing cannot be spliced (inside an
+/// `mc:AlternateContent`) is made anew: with its look.
+#[test]
+fn a_picture_made_anew_keeps_its_look() {
+    let source = bordered_picture_docx();
+    let archive = read_docx(&source).unwrap();
+    let mut doc = archive.document.clone();
+    let block = doc.blocks.get_mut(0).unwrap();
+    let paragraph = block.as_paragraph_mut().unwrap();
+    paragraph.dirty = true;
+    paragraph.inline_objects[0].source_xml = None;
+    let saved = write_docx(&archive, &doc).unwrap();
+    assert!(!body(&saved).contains("name=\"flag.png\""), "made anew");
+    assert_eq!(looks(&read_docx(&saved).unwrap()), looks(&archive));
+}
+
 /// Issue #942 — Word's "Offset: Bottom Right" and "Perspective: Upper Left".
 #[test]
 fn a_shadow_is_read() {
